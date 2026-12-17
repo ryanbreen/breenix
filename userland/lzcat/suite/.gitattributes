@@ -1,0 +1,2 @@
+# A truncated LZMA stream ends mid-record with a literal space.
+golden/short-1.out binary

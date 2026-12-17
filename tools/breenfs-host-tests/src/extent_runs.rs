@@ -243,6 +243,40 @@ fn clean_reads_issue_one_request_per_contiguous_run_over_random_layouts() {
 /// it covers. This guards the report E3-2 adds, so it cannot be red on the
 /// old tree.
 #[test]
+fn kf_release_removes_the_entire_xattr_before_name_reuse() {
+    let disk = Disk::new();
+    let sb = superblock(0x65);
+    let mut files = Files::format(DeviceStore(&disk), &sb).unwrap();
+    let ino = files.create(2, b"release", 0o100600, at(1)).unwrap();
+    let key = b"user.large";
+    files.apply_xattr(ino, key, Some(&vec![1; 8192]), at(2)).unwrap();
+    // Low-space settlement removes the attribute directly on a private Files view.
+    files.xattr(ino, key, None, at(3)).unwrap();
+    assert!(files.list_xattrs(ino).unwrap().is_empty());
+    files.xattr(ino, key, Some(&[2; 4096]), at(4)).unwrap();
+    assert_eq!(files.xattr_value::<ops::Error>(ino, key).unwrap(), Some(vec![2; 4096]));
+}
+
+#[test]
+fn kf_seek_across_split_extents_and_a_trailing_hole() {
+    let disk = Disk::new();
+    let sb = superblock(0x64);
+    let mut files = Files::format(DeviceStore(&disk), &sb).unwrap();
+    let ino = files.create(2, b"split", 0o100644, at(1)).unwrap();
+    let bs = BLOCK_SIZE as u64;
+    files.write(&disk, ino, 0, &vec![1; 3 * BLOCK_SIZE], at(2)).unwrap();
+    files.write(&disk, ino, bs, &[2], at(3)).unwrap();
+    assert_eq!(files.extents(ino).unwrap().len(), 3);
+    let seek = |size, start, data| files.seek_region::<ops::Error>(ino, size, start, data, core::iter::empty()).unwrap();
+    assert_eq!(seek(3 * bs, 17, false), Some(3 * bs));
+    assert_eq!(seek(3 * bs, bs + 1, true), Some(bs + 1));
+    assert_eq!(seek(5 * bs, bs, false), Some(3 * bs));
+    assert_eq!(seek(5 * bs, 3 * bs + 1, false), Some(3 * bs + 1));
+    assert_eq!(seek(5 * bs, 3 * bs, true), None);
+    assert_eq!(seek(3 * bs, 3 * bs, false), None);
+}
+
+#[test]
 fn a_clean_read_reports_exactly_its_holes() {
     let disk = Disk::new();
     let sb = superblock(0x63);

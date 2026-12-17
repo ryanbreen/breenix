@@ -388,6 +388,12 @@ impl<F: FileSystem + ?Sized> FileSystem for FaultFs<F> {
     fn readlink(&self, ino: u64) -> Result<Vec<u8>, Errno> {
         self.inner.readlink(ino)
     }
+    fn seek_region(&self, node: &VNode, start: u64, data: bool) -> Result<u64, Errno> {
+        self.inner.seek_region(node, start, data)
+    }
+    fn read_atime(&self, node: &VNode, off: u64, buf: &mut [u8], atime: bool) -> Result<usize, Errno> {
+        self.inner.read_atime(node, off, buf, atime)
+    }
     fn read(&self, node: &VNode, off: u64, buf: &mut [u8]) -> Result<usize, Errno> {
         self.inner.read(node, off, buf)
     }
@@ -443,8 +449,8 @@ impl<F: FileSystem + ?Sized> FileSystem for FaultFs<F> {
     fn request_eviction(&self) {
         self.inner.request_eviction()
     }
-    fn xattr(&self, ino: u64, op: Xattr<'_>) -> Result<usize, Errno> {
-        self.inner.xattr(ino, op)
+    fn xattr_as(&self, ino: u64, op: Xattr<'_>, cred: Option<&crate::fs::permissions::Credentials>) -> Result<usize, Errno> {
+        self.inner.xattr_as(ino, op, cred)
     }
 }
 

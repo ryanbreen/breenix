@@ -1,0 +1,77 @@
+.TH BUNZIP2 1 "December 2026" Breenix "User Commands"
+.SH NAME
+bunzip2 \- restore files from bzip2 streams
+.SH SYNOPSIS
+.B bunzip2 [\-cdfkqstzvLV1\-9] [\-\-] [FILE ...]
+.SH DESCRIPTION
+Read each file as a sequence of compressed members. Strip .bz2 or .bz
+from its name to choose the output. Replace .tbz2 or .tbz with .tar.
+If the name has another ending, warn and append .out.
+.PP
+A successful file conversion preserves the mode and timestamps, then
+removes the compressed input unless -k was given. Existing outputs
+are left alone unless you give \-f. With no files, read standard input and write standard output.
+.SH OPTIONS
+.TP
+.B \-z, \-\-compress
+Compress each input instead of restoring it.
+.TP
+.B \-f, \-\-force
+Replace an existing output after success, even if the input has other
+hard links. Other names for the input keep their original data.
+When decompressing, copy input with a bad signature unchanged.
+A damaged stream with a valid header still fails. Testing always checks the header.
+.TP
+.B \-d, \-\-decompress
+Select decompression, the default.
+.TP
+.B \-c, \-\-stdout
+Write to standard output and keep the inputs.
+.TP
+.B \-k, \-\-keep
+Keep the input after creating its output.
+.TP
+.B \-t, \-\-test
+Check the block and stream checksums without producing output.
+Do not combine with an explicit -c.
+.TP
+.B \-s, \-\-small
+Use compact row indexes while decoding. Limit compression to 200,000 bytes per block.
+.TP
+.B \-1 through \-9
+Choose the compression block limit in units of 100,000 bytes. The input header supplies the limit when decoding.
+.TP
+.B \-\-fast, \-\-best
+Select level 1 or 9, respectively.
+.TP
+.B \-\-repetitive\-fast, \-\-repetitive\-best
+Report the obsolete hint and continue with the same sorting algorithm.
+.TP
+.B \-q, \-\-quiet
+Suppress optional warnings and recovery advice. Exit status is unchanged.
+.TP
+.B \-v, \-\-verbose
+Report each result on standard error, including the ratio when compressing.
+Repeat for block progress, then for more detail about checksums or encoding.
+.TP
+.B \-L, \-\-license, \-V, \-\-version
+Show the Breenix version and license, then exit.
+.TP
+.B \-h, \-\-help
+Print a summary of the options.
+.SH ENVIRONMENT
+Read arguments from BZIP2, then BZIP, then the command line.
+Whitespace separates words in either variable. Quotes are literal.
+Short options take effect before long options. Within either group,
+the last selection of operation or level wins.
+Use \-\- before a file name that begins with a dash.
+.SH EXIT STATUS
+Exit 0 on success, 1 for an option or file error, and 2 for invalid
+compressed data. Legacy randomised blocks are unsupported.
+.SH EXAMPLE
+.EX
+bunzip2 -k logs.tbz2
+bunzip2 -t data.bz2
+.EE
+.SH SEE ALSO
+bzip2(1), bzcat(1)

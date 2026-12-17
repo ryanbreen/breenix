@@ -1,0 +1,315 @@
+use super::*;
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{Seek, SeekFrom},
+    os::unix::fs::MetadataExt,
+    path::PathBuf,
+};
+
+fn sparse(file: &mut File, e: &mut Entry) -> Result<()> {
+    // GNU tar manual, --hole-detection=raw. Scan 512-byte tar blocks and
+    // coalesce adjacent data. End with a zero-length extent for a tail hole.
+    let mut spans: Vec<(u64, u64)> = vec![];
+    let mut buf = [0; 512];
+    let mut offset = 0;
+    let mut stored = 0;
+    while offset < e.size {
+        let len = 512.min(e.size - offset);
+        let data = &mut buf[..len as usize];
+        file.read_exact(data)?;
+        if data.iter().any(|&b| b != 0) {
+            if let Some(last) = spans.last_mut().filter(|(off, n)| *off + *n == offset) {
+                last.1 += len
+            } else {
+                spans.push((offset, len))
+            }
+            stored += len
+        }
+        if spans.len() >= MAX_SPANS {
+            return Err(bad("too many sparse extents"));
+        }
+        offset += len
+    }
+    file.rewind()?;
+    if stored < e.size {
+        if spans.last().is_none_or(|&(off, n)| off + n < e.size) {
+            spans.push((e.size, 0))
+        }
+        e.stored = stored;
+        e.spans = Some(spans);
+    }
+    Ok(())
+}
+pub fn account(file: &str, id: u32) -> Vec<u8> {
+    let Ok(data) = fs::read(file) else {
+        return vec![];
+    };
+    for line in data.split(|&c| c == b'\n') {
+        let mut fields = line.split(|&c| c == b':');
+        let name = fields.next().unwrap_or_default();
+        if fields.nth(1).and_then(|n| digits(n, 10).ok()) == Some(id as u64) {
+            return name.to_vec();
+        }
+    }
+    vec![]
+}
+struct Writer<'a, W> {
+    o: &'a Options,
+    format: Format,
+    out: Output<W>,
+    failure: Option<io::Error>,
+    dest: Option<Identity>,
+    inodes: BTreeMap<Identity, u64>,
+    links: BTreeMap<Identity, Vec<u8>>,
+    pending: BTreeMap<Identity, Vec<(PathBuf, Entry)>>,
+}
+impl<W: Write> Writer<'_, W> {
+    fn reject(&mut self, err: io::Error) -> Result<()> {
+        if self.out.failed {
+            return Err(err);
+        }
+        self.failure.get_or_insert(err);
+        Ok(())
+    }
+
+    fn write(&mut self, p: &Path, mut e: Entry) -> Result<()> {
+        let mut data = None;
+        if e.stored > 0 {
+            let mut file = File::open(p)?;
+            if self.o.sparse && matches!(self.format, Format::Gnu | Format::Pax) {
+                sparse(&mut file, &mut e)?
+            }
+            if self.format == Format::Crc {
+                e.check = Some(cpio::sum((&mut file).take(e.size))?);
+                file.rewind()?
+            }
+            data = Some(file)
+        }
+        e.validate()?;
+        if self.o.tar {
+            tar::header(&mut self.out, self.format, &e)?
+        } else {
+            cpio::header(&mut self.out, self.format, &e)?
+        }
+        if let Some(mut file) = data {
+            let start = self.out.pos;
+            let copy = if let Some(map) = e.spans {
+                map.into_iter().try_for_each(|(off, len)| {
+                    file.seek(SeekFrom::Start(off))?;
+                    exact(&mut file, &mut self.out, len)
+                })
+            } else {
+                exact(&mut file, &mut self.out, e.size)
+            };
+            if let Err(err) = copy {
+                // A short source cannot retract a streamed header. Report
+                // failure and fill its remaining bytes before the next one.
+                self.reject(err)?;
+                let missing = e.stored - (self.out.pos - start);
+                zeros(&mut self.out, missing)?;
+            }
+            zeros(&mut self.out, pad(e.stored, self.format.align()))?
+        }
+        if self.o.verbose {
+            let mut output: Box<dyn Write> = if self.o.tar && self.o.archive != b"-" {
+                Box::new(io::stdout())
+            } else {
+                Box::new(io::stderr())
+            };
+            output.write_all(&e.name)?;
+            output.write_all(b"\n")?
+        }
+        Ok(())
+    }
+    fn member(&mut self, base: &Path, name: &[u8], stack: &mut Vec<Vec<u8>>) -> Result<()> {
+        if self.o.excluded(name) {
+            return Ok(());
+        }
+        if name.len() > PATH_LIMIT {
+            return Err(bad("archive name too long"));
+        }
+        let p = base.join(path(name));
+        let m = fs::symlink_metadata(&p)?;
+        let id = (m.dev(), m.ino());
+        if Some(id) == self.dest {
+            return Ok(());
+        }
+        let kind = m.mode() & TYPE;
+        if self.o.tar && kind == SOCKET {
+            io::stderr().write_all(&[b"tar: ", name, b": socket ignored\n"].concat())?;
+            return Ok(());
+        }
+        let mut archive_name = name;
+        if !self.o.absolute {
+            while let Some(rest) = archive_name.strip_prefix(b"/") {
+                archive_name = rest
+            }
+        }
+        if !self.o.tar {
+            while let Some(rest) = archive_name.strip_prefix(b"./") {
+                archive_name = rest
+            }
+        }
+        let size = if kind == FILE { m.len() } else { 0 };
+        let mut e = Entry {
+            name: self.o.rewrite(archive_name.to_vec(), 0)?,
+            mode: m.mode(),
+            uid: self.o.uid.unwrap_or(m.uid()),
+            gid: self.o.gid.unwrap_or(m.gid()),
+            nlink: m.nlink(),
+            id,
+            mtime: self.o.mtime.map_or((m.mtime(), m.mtime_nsec()), |t| (t, 0)),
+            rdev: m.rdev(),
+            size,
+            stored: size,
+            ..Entry::default()
+        };
+        if self.o.tar {
+            if !self.o.numeric {
+                e.user = account("/etc/passwd", e.uid);
+                e.group = account("/etc/group", e.gid)
+            }
+            if kind == DIR && !e.name.ends_with(b"/") {
+                e.name.push(b'/')
+            }
+            if kind == FILE && m.nlink() > 1 {
+                if let Some(old) = self.links.get(&id) {
+                    e.hard = true;
+                    e.link = self.o.rewrite(old.clone(), 2)?;
+                    e.stored = 0;
+                    e.size = 0
+                }
+            }
+        } else {
+            // cpio(5) limits old device and inode identities to a word
+            // (binary) or six octal digits (odc).
+            if self.o.ignore_dev {
+                e.id.0 = 0
+            } else if self.format == Format::Bin {
+                e.id.0 &= 0xffff
+            } else if self.format == Format::Odc {
+                e.id.0 &= 0o777777
+            }
+            if self.o.renumber {
+                let n = self.inodes.len() as u64;
+                e.id.1 = *self.inodes.entry(id).or_insert(n)
+            } else {
+                e.id.1 &= match self.format {
+                    Format::Bin => 65535,
+                    Format::Odc => 0o777777,
+                    _ => u32::MAX as u64,
+                };
+            }
+            // cpio(5) new ASCII: hard-linked files carry data only on the last record.
+            if kind == FILE && m.nlink() > 1 && matches!(self.format, Format::Newc | Format::Crc) {
+                let group = self.pending.entry(id).or_default();
+                group.push((p, e));
+                if group.len() as u64 == m.nlink() {
+                    self.group(id)?
+                }
+                return Ok(());
+            }
+        }
+        if kind == SYM {
+            e.link = self
+                .o
+                .rewrite(fs::read_link(&p)?.as_os_str().as_bytes().to_vec(), 1)?
+        }
+        self.write(&p, e)?;
+        if self.o.tar && kind == FILE && m.nlink() > 1 {
+            self.links
+                .entry(id)
+                .or_insert_with(|| archive_name.to_vec());
+        }
+        if self.o.tar && m.is_dir() {
+            let mut children = vec![];
+            for child in fs::read_dir(p)? {
+                let child = match child {
+                    Ok(child) => child,
+                    Err(err) => {
+                        self.reject(err)?;
+                        continue;
+                    }
+                };
+                let mut next = name.to_vec();
+                if !next.ends_with(b"/") {
+                    next.push(b'/')
+                }
+                next.extend_from_slice(child.file_name().as_bytes());
+                children.push(next)
+            }
+            if self.o.sort {
+                children.sort()
+            }
+            stack.extend(children.into_iter().rev())
+        }
+        Ok(())
+    }
+    fn group(&mut self, id: Identity) -> Result<()> {
+        let items = self.pending.remove(&id).unwrap_or_default();
+        let count = items.len();
+        for (i, (path, mut entry)) in items.into_iter().enumerate() {
+            if i + 1 < count {
+                entry.size = 0;
+                entry.stored = 0
+            }
+            if let Err(err) = self.write(&path, entry) {
+                self.reject(err)?;
+            }
+        }
+        Ok(())
+    }
+}
+pub fn run(o: &Options) -> Result<()> {
+    let mut dest = None;
+    let sink: Box<dyn Write> = if o.archive == b"-" {
+        Box::new(io::stdout().lock())
+    } else {
+        let file = File::create(path(&o.archive))?;
+        let m = file.metadata()?;
+        dest = Some((m.dev(), m.ino()));
+        Box::new(file)
+    };
+    let format = o
+        .format
+        .unwrap_or(if o.tar { Format::Gnu } else { Format::Bin });
+    let mut writer = Writer {
+        o,
+        format,
+        out: Output {
+            inner: io::BufWriter::new(sink),
+            pos: 0,
+            failed: false,
+        },
+        failure: None,
+        dest,
+        inodes: BTreeMap::new(),
+        links: BTreeMap::new(),
+        pending: BTreeMap::new(),
+    };
+    for (base, name) in &o.files {
+        let mut stack = vec![name.clone()];
+        while let Some(item) = stack.pop() {
+            if let Err(err) = writer.member(base, &item, &mut stack) {
+                writer.reject(err)?;
+            }
+        }
+    }
+    while let Some(&id) = writer.pending.keys().next() {
+        writer.group(id)?
+    }
+    let w = &mut writer.out;
+    if o.tar {
+        zeros(w, 1024)?
+    } else {
+        cpio::finish(w, format)?
+    }
+    // GNU tar Blocking (20 blocks) and GNU cpio I/O defaults.
+    zeros(w, pad(w.pos, if o.tar { 10240 } else { 512 }))?;
+    w.flush()?;
+    if !o.tar && !o.quiet {
+        cpio::blocks(w.pos)
+    }
+    writer.failure.map_or(Ok(()), Err)
+}

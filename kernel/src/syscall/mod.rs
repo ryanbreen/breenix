@@ -66,6 +66,7 @@ pub mod pipe;
 mod close_range;
 pub mod priority;
 mod ioprio;
+mod xattr;
 pub mod prctl;
 pub mod pty;
 pub mod random;
@@ -1026,6 +1027,39 @@ const IOPRIO_SET_SYSCALL_NUMBER: u64 = 30;
 #[cfg(target_arch = "aarch64")]
 const IOPRIO_GET_SYSCALL_NUMBER: u64 = 31;
 
+// Rust libc 0.2.191 Linux SYS_*xattr numbers. Keep the ABI tables
+// separate from the shared path, link, and descriptor implementations.
+#[cfg(target_arch = "x86_64")]
+mod xattr_nr {
+    pub const SETXATTR: u64 = 188;
+    pub const LSETXATTR: u64 = 189;
+    pub const FSETXATTR: u64 = 190;
+    pub const GETXATTR: u64 = 191;
+    pub const LGETXATTR: u64 = 192;
+    pub const FGETXATTR: u64 = 193;
+    pub const LISTXATTR: u64 = 194;
+    pub const LLISTXATTR: u64 = 195;
+    pub const FLISTXATTR: u64 = 196;
+    pub const REMOVEXATTR: u64 = 197;
+    pub const LREMOVEXATTR: u64 = 198;
+    pub const FREMOVEXATTR: u64 = 199;
+}
+#[cfg(target_arch = "aarch64")]
+mod xattr_nr {
+    pub const SETXATTR: u64 = 5;
+    pub const LSETXATTR: u64 = 6;
+    pub const FSETXATTR: u64 = 7;
+    pub const GETXATTR: u64 = 8;
+    pub const LGETXATTR: u64 = 9;
+    pub const FGETXATTR: u64 = 10;
+    pub const LISTXATTR: u64 = 11;
+    pub const LLISTXATTR: u64 = 12;
+    pub const FLISTXATTR: u64 = 13;
+    pub const REMOVEXATTR: u64 = 14;
+    pub const LREMOVEXATTR: u64 = 15;
+    pub const FREMOVEXATTR: u64 = 16;
+}
+
 pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
     if let Some(r) = ipc::dispatch(number, a) {
         return Some(r);
@@ -1083,6 +1117,7 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         SETHOSTNAME_SYSCALL_NUMBER => sysinfo::sys_sethostname(a[0], a[1]),
         SETDOMAINNAME_SYSCALL_NUMBER => sysinfo::sys_setdomainname(a[0], a[1]),
         SYSLOG_SYSCALL_NUMBER => crate::log_buffer::sys_syslog(a[0], a[1], a[2]),
+        xattr_nr::SETXATTR..=xattr_nr::FREMOVEXATTR => xattr::dispatch(number, a),
         IOPRIO_SET_SYSCALL_NUMBER => ioprio::sys_ioprio_set(a[0], a[1], a[2]),
         IOPRIO_GET_SYSCALL_NUMBER => ioprio::sys_ioprio_get(a[0], a[1]),
         SYSINFO_SYSCALL_NUMBER => sysinfo::sys_sysinfo(a[0]),

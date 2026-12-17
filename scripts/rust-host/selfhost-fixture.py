@@ -27,7 +27,7 @@ def main(tree, mkfs, disk, arch="x86_64"):
     reference = MAC_REFERENCE if arch == "x86_64" else ROOT / f"toolchain/rust-host/selfhost/{arch}-mac.json"
     receipt = json.loads(reference.read_text())
     commit = git("rev-parse", "HEAD")
-    workspace = []
+    workspace = ["userland/crates/bu-ar/src"]
     for name, expected in receipt["workspace"].items():
         path = f"toolchain/{name}"
         if git("rev-parse", f"{commit}:{path}") != expected:

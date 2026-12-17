@@ -785,6 +785,9 @@ fn map_file(
         log::warn!("ETXTBSY: shared write mapping of a running image refused (ino {})", handle.ino);
     }
     published?;
+    if source._description.status_flags() & super::fs::O_NOATIME == 0 {
+        handle.filesystem.touch(handle, true);
+    }
     result
 }
 

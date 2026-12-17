@@ -564,6 +564,136 @@ fn breenfs_data_reads_dirty_pages_then_extents() {
 }
 
 #[test]
+fn kf_seek_merges_dirty_pages_with_durable_extents() {
+    let (disk, _) = fixture();
+    let fs = mount(disk);
+    let ino = fs.create(2, b"holes", NewNode::Regular { attrs: ATTRS }).unwrap();
+    let node = fs.open(ino).unwrap();
+    let bs = 4096;
+    assert_eq!(fs.seek_region(&node, 0, false), Err(Errno(ENXIO)));
+    write_at(fs.as_ref(), &node, WriteAt::Offset(bs), b"x");
+    fs.sync().unwrap();
+    write_at(fs.as_ref(), &node, WriteAt::Offset(0), b"y");
+    assert_eq!(fs.seek_region(&node, 2, false), Ok(bs + 1));
+    write_at(fs.as_ref(), &node, WriteAt::Offset(4 * bs), b"z");
+    fs.resize(&node, 6 * bs, false, &|_| Ok(())).unwrap();
+    for durable in [false, true] {
+        if durable { fs.sync().unwrap(); }
+        assert_eq!(fs.seek_region(&node, 1, false), Ok(2 * bs));
+        assert_eq!(fs.seek_region(&node, 2 * bs, true), Ok(4 * bs));
+        assert_eq!(fs.seek_region(&node, 4 * bs + 1, false), Ok(5 * bs));
+        assert_eq!(fs.seek_region(&node, 5 * bs, true), Err(Errno(ENXIO)));
+        assert_eq!(fs.seek_region(&node, 6 * bs, false), Err(Errno(ENXIO)));
+    }
+}
+
+#[test]
+fn kf_xattr_namespaces_and_permissions() {
+    use crate::permissions::Credentials;
+    let (disk, _) = fixture();
+    let fs = mount(disk);
+    let ino = fs.create(2, b"attrs", NewNode::Regular { attrs: InodeAttrs::new(0o600, 70000, 80000) }).unwrap();
+    let root = Credentials::kernel();
+    let mut owner = root.clone();
+    owner.euid = 70000;
+    let mut other = owner.clone();
+    other.euid += 1;
+    let set = |cred, name: &[u8]| fs.xattr_as(ino, Xattr::Set {
+        name, value: b"x", mode: XattrSet::Create,
+    }, Some(cred));
+    let get = |cred, name: &[u8]| fs.xattr_as(ino, Xattr::Get { name, value: &mut [] }, Some(cred));
+    assert_eq!(set(&owner, b"user.\xff"), Ok(0));
+    assert_eq!(get(&other, b"user.\xff"), Err(Errno(EACCES)));
+    assert_eq!(set(&other, b"user.other"), Err(Errno(EACCES)));
+    for name in [b"trusted.t".as_slice(), b"security.s"] {
+        assert_eq!(set(&owner, name), Err(Errno(EPERM)));
+        assert_eq!(set(&root, name), Ok(0));
+        assert_eq!(fs.xattr_as(ino, Xattr::Remove { name }, Some(&owner)), Err(Errno(EPERM)));
+    }
+    assert_eq!(get(&owner, b"trusted.t"), Err(Errno(ENODATA)));
+    assert_eq!(get(&other, b"security.s"), Ok(1));
+    assert_eq!(set(&root, b"system.a"), Err(Errno(EOPNOTSUPP)));
+    let len = fs.xattr_as(ino, Xattr::List { names: &mut [] }, Some(&owner)).unwrap();
+    let mut list = vec![0; len];
+    assert_eq!(fs.xattr_as(ino, Xattr::List { names: &mut list }, Some(&owner)), Ok(len));
+    let mut names: Vec<_> = list.split_inclusive(|b| *b == 0).collect();
+    names.sort();
+    assert_eq!(names, [b"security.s\0".as_slice(), b"user.\xff\0"]);
+    let dir = fs.create(2, b"sticky", NewNode::Directory {
+        attrs: InodeAttrs::new(0o1777, owner.euid, 0),
+    }).unwrap();
+    assert_eq!(fs.xattr_as(dir, Xattr::Set {
+        name: b"user.x", value: &[], mode: XattrSet::Upsert,
+    }, Some(&other)), Err(Errno(EPERM)));
+}
+
+#[test]
+fn kf_xattr_limits_and_atomic_replacement() {
+    use crate::permissions::Credentials;
+    let root = Credentials::kernel();
+    let (disk, ino) = fixture();
+    let fs = mount(disk.clone());
+    let mut name = [b'a'; 255];
+    name[..5].copy_from_slice(b"user.");
+    let value: Vec<_> = (0..65536).map(|i| (i / 4096) as u8).collect();
+    let set = |name: &[u8], value: &[u8]| fs.xattr_as(ino, Xattr::Set {
+        name, value, mode: XattrSet::Upsert,
+    }, Some(&root));
+    assert_eq!(set(&[b'x'; 256], &[]), Err(Errno(E2BIG)));
+    assert_eq!(set(&name, &vec![0; 65537]), Err(Errno(E2BIG)));
+    assert_eq!(set(&name, &value), Ok(0));
+    fs.sync().unwrap();
+    drop(fs);
+    let fs = mount(disk);
+    let mut out = vec![0; value.len()];
+    assert_eq!(fs.xattr_as(ino, Xattr::Get { name: &name, value: &mut out }, Some(&root)), Ok(value.len()));
+    assert_eq!(out, value);
+    assert_eq!(fs.xattr_as(ino, Xattr::List { names: &mut [] }, Some(&root)), Ok(256));
+    assert_eq!(fs.xattr_as(ino, Xattr::Set {
+        name: &name, value: b"", mode: XattrSet::Replace,
+    }, Some(&root)), Ok(0));
+    assert_eq!(fs.xattr_as(ino, Xattr::Get { name: &name, value: &mut [] }, Some(&root)), Ok(0));
+    assert_eq!(fs.xattr_as(ino, Xattr::Remove { name: &name }, Some(&root)), Ok(0));
+    assert_eq!(fs.xattr(ino, Xattr::List { names: &mut [] }), Ok(0));
+}
+
+#[test]
+fn kf_list_limit_counts_only_visible_names_including_terminators() {
+    use crate::permissions::Credentials;
+    let (disk, ino) = fixture();
+    let fs = mount(disk);
+    let root = Credentials::kernel();
+    let mut other = root.clone();
+    other.euid = 1;
+    for index in 0..256 {
+        let name = format!("user.{index:0250}");
+        fs.xattr_as(ino, Xattr::Set {
+            name: name.as_bytes(), value: &[], mode: XattrSet::Create,
+        }, Some(&root)).unwrap();
+    }
+    let length = |cred| fs.xattr_as(ino, Xattr::List { names: &mut [] }, Some(cred));
+    assert_eq!(length(&root), Ok(65536));
+    fs.xattr_as(ino, Xattr::Set {
+        name: b"trusted.extra", value: &[], mode: XattrSet::Create,
+    }, Some(&root)).unwrap();
+    assert_eq!(length(&root), Err(Errno(E2BIG)));
+    assert_eq!(length(&other), Ok(65536));
+}
+
+#[test]
+fn kf_noatime_cold_read_does_not_touch_shared_inode() {
+    use crate::time::with_unix_time;
+    let (disk, ino) = fixture();
+    let fs = mount(disk);
+    let node = fs.open(ino).unwrap();
+    let before = fs.getattr(ino).unwrap().times.atime;
+    with_unix_time(90000, || assert_eq!(fs.read_atime(&node, 0, &mut [0; 1], false), Ok(1)));
+    assert_eq!(fs.getattr(ino).unwrap().times.atime, before);
+    with_unix_time(90001, || assert_eq!(fs.read(&node, 0, &mut [0; 1]), Ok(1)));
+    assert_eq!(fs.getattr(ino).unwrap().times.atime.sec, 90001);
+}
+
+#[test]
 fn truncate_sparse_reads_zeros_and_counts_mapped_blocks() {
     let (disk, _) = fixture();
     let fs = mount(disk.clone());

@@ -358,6 +358,9 @@ pub fn open_path(path: &str, flags: u32, mode: u32) -> Option<SyscallResult> {
                     _ => 6,
                 } | if flags & O_TRUNC != 0 { 2 } else { 0 };
                 let (mode, uid, gid, _) = object.metadata();
+                if flags & crate::syscall::fs::O_NOATIME != 0 && !cred.privileged() && cred.euid != uid {
+                    return Err(errno::EPERM as u64);
+                }
                 if !cred.may(crate::fs::attrs::InodeAttrs::new(mode, uid, gid), wanted) {
                     return Err(errno::EACCES as u64);
                 }
@@ -797,6 +800,11 @@ fn seek_position(
     whence: i32,
     directory: bool,
 ) -> Result<u64, u64> {
+    use crate::syscall::fs::{SEEK_DATA, SEEK_HOLE};
+    if !directory && matches!(whence, SEEK_DATA | SEEK_HOLE) {
+        let start = u64::try_from(offset).map_err(|_| errno::EINVAL as u64)?;
+        return crate::fs::vfs::dense_region(size, start, whence == SEEK_DATA).map_err(Into::into);
+    }
     let base = match whence {
         0 => 0,
         1 => old,

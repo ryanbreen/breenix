@@ -15,7 +15,7 @@ use crate::fs::vfs::RenameMode;
 use crate::ipc::fd::FdKind;
 
 /// Open flags (POSIX compatible)
-pub use super::open_directory::{O_CREAT, O_EXCL, O_NOFOLLOW, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY};
+pub use super::open_directory::{O_CREAT, O_EXCL, O_NOATIME, O_NOFOLLOW, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY};
 #[allow(dead_code)] // Part of POSIX open() API
 pub const O_APPEND: u32 = 0x400;
 /// O_DIRECTORY - must be a directory
@@ -73,6 +73,9 @@ pub const DT_SOCK: u8 = 12;
 pub const SEEK_SET: i32 = 0;
 pub const SEEK_CUR: i32 = 1;
 pub const SEEK_END: i32 = 2;
+// Rust libc Linux constants, lseek(2), and POSIX.1-2024 lseek.
+pub const SEEK_DATA: i32 = 3;
+pub const SEEK_HOLE: i32 = 4;
 
 /// File type mode constants (POSIX S_IFMT values)
 #[allow(dead_code)] // Part of POSIX stat API
@@ -866,7 +869,7 @@ fn sys_open_install(reserved: Option<ReservedSlot>, entry: crate::ipc::fd::FileD
 /// # Arguments
 /// * `fd` - File descriptor
 /// * `offset` - Offset value
-/// * `whence` - SEEK_SET, SEEK_CUR, or SEEK_END
+/// * `whence` - SEEK_SET, SEEK_CUR, SEEK_END, SEEK_DATA, or SEEK_HOLE
 ///
 /// On a directory, the position is the getdents64 cookie: SEEK_SET and
 /// SEEK_CUR move it, SEEK_END is EINVAL.
@@ -909,7 +912,7 @@ pub fn sys_lseek(fd: i32, offset: i64, whence: i32) -> SyscallResult {
             }
         }
         FdKind::RegularFile(file) => {
-            if !matches!(whence, SEEK_SET | SEEK_CUR | SEEK_END) {
+            if !matches!(whence, SEEK_SET | SEEK_CUR | SEEK_END | SEEK_DATA | SEEK_HOLE) {
                 return SyscallResult::Err(22); // EINVAL
             }
             // Keep the original open description even if fd is closed or
@@ -931,6 +934,14 @@ pub fn sys_lseek(fd: i32, offset: i64, whence: i32) -> SyscallResult {
             let new_pos = match base.checked_add_signed(offset) {
                 Some(new_pos) if new_pos <= i64::MAX as u64 => new_pos,
                 _ => return SyscallResult::Err(22), // EINVAL
+            };
+            let new_pos = if matches!(whence, SEEK_DATA | SEEK_HOLE) {
+                match file.open.fs.seek_region(&file.open.node, new_pos, whence == SEEK_DATA) {
+                    Ok(found) => found,
+                    Err(error) => return SyscallResult::Err(error.into()),
+                }
+            } else {
+                new_pos
             };
             *position = new_pos;
             SyscallResult::Ok(new_pos)

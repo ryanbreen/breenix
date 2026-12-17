@@ -1,0 +1,449 @@
+{
+  "format": 1,
+  "program": "xz",
+  "binary": "xz",
+  "cases": [
+    {
+      "id": "none",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "crc32",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "crc64",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "sha256",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "delta",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "blocks",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "joined",
+      "argv": [
+        "--decompress",
+        "--stdout"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-l",
+        "test.xz"
+      ],
+      "source": "gnu",
+      "fixture": "list"
+    },
+    {
+      "id": "listing",
+      "argv": [
+        "--list",
+        "blocks.xz"
+      ],
+      "source": "gnu",
+      "fixture": "listing"
+    },
+    {
+      "id": "pipe-list",
+      "argv": [
+        "-l"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "low-memory",
+      "argv": [
+        "-dc",
+        "--memlimit=1MiB"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "truncate",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "seed": 23,
+        "mutation": "truncate",
+        "count": 3,
+        "status": 1,
+        "steps": 100000,
+        "memory": 33554432
+      }
+    },
+    {
+      "id": "flip",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "seed": 23,
+        "mutation": "flip",
+        "count": 3,
+        "status": 1,
+        "steps": 100000,
+        "memory": 33554432
+      }
+    },
+    {
+      "id": "length",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "seed": 23,
+        "mutation": "length",
+        "count": 3,
+        "status": 1,
+        "steps": 100000,
+        "memory": 33554432,
+        "offset": 14
+      }
+    },
+    {
+      "id": "x86",
+      "argv": [
+        "--x86"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "powerpc",
+      "argv": [
+        "--powerpc"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "ia64",
+      "argv": [
+        "--ia64"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "arm",
+      "argv": [
+        "--arm"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "armthumb",
+      "argv": [
+        "--armthumb"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "sparc",
+      "argv": [
+        "--sparc"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "arm64",
+      "argv": [
+        "--arm64"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "riscv",
+      "argv": [
+        "--riscv"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "bcj",
+      "argv": [
+        "-dc"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "as-lzma",
+      "argv": [
+        "--format=lzma",
+        "-c"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "encode-0",
+      "argv": [
+        "-0",
+        "-c",
+        "-T0"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "encode-6",
+      "argv": [
+        "-6",
+        "-c",
+        "-T0"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "encode-9",
+      "argv": [
+        "-9",
+        "-c",
+        "-T0"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "encode-9e",
+      "argv": [
+        "-9e",
+        "-c",
+        "-T0"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "member",
+      "argv": [
+        "-dtF",
+        "lzip"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "lzip-bad",
+      "argv": [
+        "-dt"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "raw-one",
+      "argv": [
+        "-dcFraw",
+        "--lzma1=lc=2,lp=1,pb=4,dict=64KiB"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "raw-two",
+      "argv": [
+        "-dc",
+        "--format=raw",
+        "--delta=dist=5",
+        "--lzma2=dict=1MiB"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "ignore",
+      "argv": [
+        "-dc",
+        "--ignore-check"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "one-stream",
+      "argv": [
+        "-dc",
+        "--single-stream"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "verbose",
+      "argv": [
+        "-tv"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "robot",
+      "argv": [
+        "--robot",
+        "-lv",
+        "test.xz"
+      ],
+      "source": "gnu",
+      "fixture": "list"
+    },
+    {
+      "id": "details",
+      "argv": [
+        "-lvv",
+        "test.xz"
+      ],
+      "source": "gnu",
+      "fixture": "list"
+    },
+    {
+      "id": "robot-details",
+      "argv": [
+        "--robot",
+        "-lvv",
+        "test.xz"
+      ],
+      "source": "gnu",
+      "fixture": "list"
+    },
+    {
+      "id": "no-chain",
+      "argv": [
+        "-Fraw",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "no-lzip",
+      "argv": [
+        "-F",
+        "lzip",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-props",
+      "argv": [
+        "--lzma2=lc=4,lp=1",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "budget",
+      "argv": [
+        "-6",
+        "--memlimit-compress=1MiB",
+        "--no-adjust",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "quiet",
+      "argv": [
+        "-qqt"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "env",
+      "argv": [
+        "-dcFauto"
+      ],
+      "source": "gnu",
+      "env": {
+        "XZ_DEFAULTS": "-z -Fxz",
+        "XZ_OPT": "-t -Flzma"
+      }
+    },
+    {
+      "id": "zero-check",
+      "argv": [
+        "-zc",
+        "-Cnone",
+        "-T1",
+        "--block-size=1024",
+        "--block-list=17,300,,0"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "filters",
+      "argv": [
+        "-zc",
+        "-T2",
+        "--block-size=4KiB",
+        "--check=sha256",
+        "--delta=dist=3",
+        "--lzma2=preset=2e,dict=12KiB,lc=2,lp=1,pb=4,mode=fast,nice=32,mf=hc4,depth=12"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "crc32-chain",
+      "argv": [
+        "-c",
+        "-Ccrc32",
+        "-T1",
+        "--flush-timeout=200",
+        "--lzma2=mf=bt3,nice=16,depth=32"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "skip-check",
+      "argv": [
+        "-dc",
+        "--ignore-check"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "env-args",
+      "argv": [
+        "-c"
+      ],
+      "env": {
+        "XZ_DEFAULTS": "-z unused -Fxz",
+        "XZ_OPT": "-d ignored"
+      },
+      "source": "gnu"
+    }
+  ]
+}

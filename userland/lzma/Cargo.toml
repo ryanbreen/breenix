@@ -1,0 +1,11 @@
+[package]
+name = "lzma"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+xz = { path = "../xz" }
+
+[lints]
+workspace = true

@@ -1403,6 +1403,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
         FdKind::RegularFile(file_ref) => {
             // Keep the open description alive and release PM before waiting
             // for its cursor or doing I/O.
+            let atime = fd_entry.status_flags() & super::fs::O_NOATIME == 0;
             let file = file_ref.clone();
             drop(manager_guard);
             let mut position = match file.position.enter() {
@@ -1426,6 +1427,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
                 to_read,
                 regular_read::CHUNK,
                 |offset, at, len| {
+                    if !atime { return None; }
                     let user = buf_ptr.checked_add(at as u64)?;
                     if len == 0 || !crate::memory::layout::is_valid_user_range(user, len) {
                         return None;
@@ -1436,7 +1438,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
                         false => regular_read::Direct::Done(read.bytes),
                     }))
                 },
-                |offset, piece| fs.read(node, offset, piece),
+                |offset, piece| fs.read_atime(node, offset, piece, atime),
                 |at, bytes| {
                     let user = buf_ptr.checked_add(at as u64).ok_or(())?;
                     copy_to_user(user, bytes.as_ptr() as u64, bytes.len()).map_err(|_| ())
@@ -3934,7 +3936,8 @@ fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
                                 return Err(super::errno::EBADF as u64);
                             }
                             FdKind::RegularFile(file) => {
-                                return Ok((file.open.fs.clone(), file.open.node.clone()));
+                                let atime = fd_entry.status_flags() & super::fs::O_NOATIME == 0;
+                                return Ok((file.open.fs.clone(), file.open.node.clone(), atime));
                             }
                             FdKind::PipeRead(_) | FdKind::PipeWrite(_) => {
                                 return Err(super::errno::ESPIPE as u64);
@@ -3950,13 +3953,13 @@ fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
             }
         });
 
-    let (fs, node) = match fd_result {
+    let (fs, node, atime) = match fd_result {
         Ok(open) => open,
         Err(e) => return SyscallResult::Err(e),
     };
 
     // The process lock and IRQ mask are released before backend I/O.
-    let data = match read_positional_file(fs.as_ref(), &node, offset as u64, count as usize) {
+    let data = match read_positional_file(fs.as_ref(), &node, offset as u64, count as usize, atime) {
         Ok(data) => data,
         Err(error) => return SyscallResult::Err(error),
     };
@@ -3972,11 +3975,12 @@ pub(super) fn read_positional_file(
     node: &crate::fs::vfs::VNode,
     offset: u64,
     count: usize,
+    atime: bool,
 ) -> Result<Vec<u8>, u64> {
     let attrs = fs.getattr(node.ino).map_err(u64::from)?;
     let length = (count as u64).min(attrs.size.saturating_sub(offset)) as usize;
     let mut data = regular_read::zeroed(length).map_err(|_| super::errno::ENOMEM as u64)?;
-    let bytes = fs.read(node, offset, &mut data).map_err(u64::from)?;
+    let bytes = fs.read_atime(node, offset, &mut data, atime).map_err(u64::from)?;
     if bytes > data.len() {
         return Err(super::errno::EIO as u64);
     }

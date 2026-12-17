@@ -91,7 +91,10 @@ impl Support {
             .cases
             .iter()
             .any(|c| c.source == "gnu" && !c.tree.is_empty());
-        let cross = suite.cases.iter().any(|c| c.cross_decode);
+        let cross = suite
+            .cases
+            .iter()
+            .any(|c| c.cross_decode || archive_member(c, &suite.binary));
         if cross != decoder.is_some() {
             return Err("cross_decode cases require --linux --cross-decode DECODER".into());
         }
@@ -128,10 +131,14 @@ impl Support {
             None
         };
         let (decoder, encoder) = if let Some(name) = decoder {
-            if !matches!(
-                name,
-                "gzip" | "bzip2" | "xz" | "lzma" | "base64" | "uudecode"
-            ) {
+            let supported = match suite.binary.as_str() {
+                "tar" | "cpio" => name == suite.binary,
+                _ => matches!(
+                    name,
+                    "gzip" | "bzip2" | "xz" | "lzma" | "base64" | "uudecode"
+                ),
+            };
+            if !supported {
                 return Err("unsupported reference decoder".into());
             }
             let decoder = Oracle::linux(name)?;
@@ -175,16 +182,27 @@ impl Support {
                 .spawn()?)
         };
         let flags: &[&str] = match decoder.name() {
+            "tar" => &["-xOf", "-", "member"],
+            "cpio" => &["-i", "--to-stdout", "--quiet", "member"],
             "base64" => &["-d"],
             "uudecode" => &["-o", "-"],
-            _ => {
-                if !decode(&["-t"], Stdio::null())?.wait()?.success() {
-                    return Err("reference integrity check failed".into());
-                }
-                &["-dc"]
-            }
+            _ => &["-dc"],
         };
-        let mut input = File::open(dir.join("inputs").join(format!("{}.in", case.id)))?;
+        if flags == ["-dc"] && !decode(&["-t"], Stdio::null())?.wait()?.success() {
+            return Err("reference integrity check failed".into());
+        }
+        let mut input = if archive_member(case, name) {
+            let root = tempfile::tempdir()?;
+            let spec = std::fs::read_to_string(dir.join("fixtures/archive-member.json"))?;
+            bu_case::Fixture::parse(&spec)?.materialize(root.path())?;
+            let path = root.path().join("member");
+            if !path.symlink_metadata()?.is_file() {
+                return Err("expected regular file member".into());
+            }
+            File::open(path)?
+        } else {
+            File::open(dir.join("inputs").join(format!("{}.in", case.id)))?
+        };
         let mut child = decode(flags, Stdio::piped())?;
         let mut output = child.stdout.take().unwrap();
         // Compare in bounded chunks, including the final EOF on both sides.
@@ -212,4 +230,8 @@ impl Support {
             decoder.version()?
         ))
     }
+}
+
+pub fn archive_member(case: &Case, binary: &str) -> bool {
+    matches!(binary, "tar" | "cpio") && case.fixture.as_deref() == Some("archive-member")
 }

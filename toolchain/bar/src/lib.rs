@@ -2,30 +2,33 @@
 
 //! Deterministic common archives per Solaris ar(3HEAD), with ELF gABI §5 symbols.
 
-use bobj::ar::{self, Archive, IndexEntry};
+// btest admits only userland and libs packages. Compile the same std-only
+// module here without adding an outside package to the self-host lockfile.
+#[path = "../../../userland/crates/bu-ar/src/lib.rs"]
+mod command;
+
+use bobj::ar::{self, IndexEntry};
 use bobj::elf::{Elf, ET_REL, SHN_UNDEF, STB_GLOBAL, STB_WEAK};
-use std::borrow::Cow;
+use command::{Error, Member};
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, OpenOptions, Permissions};
-use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::fs::File;
 use std::path::Path;
-use std::process::{self, ExitCode};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::process::ExitCode;
 
-struct Member<'a> {
-    name: &'a [u8],
-    bytes: Cow<'a, [u8]>,
-}
-
-fn encode(path: &Path, members: &[Member<'_>]) -> Result<Vec<u8>, String> {
+fn encode(path: &Path, archive: &mut Option<File>, members: &[Member]) -> Result<Vec<u8>, Error> {
+    let mut data = Vec::with_capacity(members.len());
+    for m in members {
+        let mut bytes = Vec::new();
+        m.copy(archive, &mut bytes)?;
+        data.push(bytes);
+    }
     let mut index = Vec::new();
-    for (member, entry) in members.iter().enumerate() {
-        if !entry.bytes.starts_with(b"\x7fELF") {
+    for (member, bytes) in data.iter().enumerate() {
+        if !bytes.starts_with(b"\x7fELF") {
             continue;
         }
         let result = (|| {
-            let file = Elf::parse(&entry.bytes)?;
+            let file = Elf::parse(bytes)?;
             if file.header().file_type != ET_REL {
                 return Err(bobj::Error {
                     offset: 16,
@@ -49,99 +52,23 @@ fn encode(path: &Path, members: &[Member<'_>]) -> Result<Vec<u8>, String> {
             Ok(())
         })();
         result.map_err(|error| {
-            format!(
-                "{}({}): {error}",
-                path.display(),
-                String::from_utf8_lossy(entry.name)
-            )
+            let label = [
+                path.as_os_str().as_encoded_bytes(),
+                b"(",
+                &members[member].name,
+                b")",
+            ]
+            .concat();
+            Error::at(&label, &error.to_string())
         })?;
     }
     let contents: Vec<_> = members
         .iter()
-        .map(|entry| (entry.name, entry.bytes.as_ref()))
+        .zip(&data)
+        .map(|(entry, bytes)| (entry.name.as_slice(), bytes.as_slice()))
         .collect();
-    ar::write(&contents, &index).map_err(|error| format!("{}: {error}", path.display()))
-}
-
-fn publish(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
-    static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
-    let parent = path.parent().unwrap_or_else(|| Path::new(""));
-    let directory = loop {
-        let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!(".bar-{}-{sequence}", process::id()));
-        match DirBuilder::new().mode(0o700).create(&candidate) {
-            Ok(()) => break candidate,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-    };
-    let temporary = directory.join("archive");
-    let result = (|| {
-        // New archives use the caller's umask. Replacements retain their mode.
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o666)
-            .open(&temporary)?;
-        file.write_all(bytes)?;
-        if let Some(mode) = mode {
-            file.set_permissions(Permissions::from_mode(mode))?;
-        }
-        drop(file);
-        fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    let _ = fs::remove_dir(directory);
-    result
-}
-
-fn update(path: &Path, inputs: &[OsString], replace: bool) -> Result<(), String> {
-    let at_archive = |error: io::Error| format!("{}: {error}", path.display());
-    let (bytes, mode) = match fs::File::open(path) {
-        Ok(mut file) => {
-            use std::io::Read;
-            let mode = file.metadata().map_err(at_archive)?.permissions().mode() & 0o777;
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes).map_err(at_archive)?;
-            (Some(bytes), Some(mode))
-        }
-        Err(error) if replace && error.kind() == io::ErrorKind::NotFound => (None, None),
-        Err(error) => return Err(at_archive(error)),
-    };
-    let mut members = Vec::new();
-    if let Some(bytes) = &bytes {
-        // The old directory is replaced from the surviving members, even when
-        // its offsets are corrupt. Member framing still has to be valid.
-        let original = Archive::members_for_reindex(bytes)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-        members.extend(original.into_iter().map(|entry| Member {
-            name: entry.name,
-            bytes: Cow::Borrowed(entry.bytes),
-        }));
-    }
-    for input in inputs {
-        let input = Path::new(input);
-        let at_input = |error: &dyn std::fmt::Display| format!("{}: {error}", input.display());
-        let name = input
-            .as_os_str()
-            .as_encoded_bytes()
-            .rsplit(|&byte| byte == b'/')
-            .next()
-            .filter(|name| !name.is_empty() && !name.contains(&b'\r') && !name.contains(&b'\n'))
-            .ok_or_else(|| at_input(&"invalid member name"))?;
-        let entry = Member {
-            name,
-            bytes: Cow::Owned(fs::read(input).map_err(|error| at_input(&error))?),
-        };
-        if let Some(existing) = members.iter_mut().find(|existing| existing.name == name) {
-            *existing = entry;
-        } else {
-            members.push(entry);
-        }
-    }
-    publish(path, &encode(path, &members)?, mode).map_err(at_archive)
+    ar::write(&contents, &index)
+        .map_err(|error| Error::at(path.as_os_str().as_encoded_bytes(), &error.to_string()))
 }
 
 pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
@@ -150,16 +77,14 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         let operation = operation.as_encoded_bytes();
         let operation = operation.strip_prefix(b"-").unwrap_or(operation);
         let replace = matches!(operation, b"r" | b"rc" | b"rs" | b"rcs");
-        if replace || operation == b"s" && inputs.is_empty() {
-            return match update(Path::new(archive), inputs, replace) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    eprintln!("bar: {error}");
-                    ExitCode::FAILURE
-                }
-            };
+        // Preserve the E25 index (even when empty), special header modes,
+        // and odd-size padding for the original invocations. Separate
+        // modifiers and long options belong to the extended command.
+        if (replace || operation == b"s" && inputs.is_empty())
+            && !archive.as_encoded_bytes().starts_with(b"-")
+        {
+            return command::run_with(args, Some(encode));
         }
     }
-    eprintln!("usage: bar r[c][s] archive [file ...]\n       bar s archive");
-    ExitCode::from(2)
+    command::run(args)
 }

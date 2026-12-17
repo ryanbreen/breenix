@@ -11,6 +11,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ar"
+version = "0.1.0"
+dependencies = [
+ "bu-ar",
+]
+
+[[package]]
 name = "arch"
 version = "0.1.0"
 dependencies = [
@@ -120,8 +127,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-ar"
+version = "0.1.0"
+
+[[package]]
+name = "bu-archive"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-regex",
+ "bu-sys",
+ "bu-time",
+ "bu-walk",
+ "libbreenix",
+]
+
+[[package]]
 name = "bu-bytes"
 version = "0.1.0"
+
+[[package]]
+name = "bu-bzip2"
+version = "0.1.0"
+dependencies = [
+ "bu-crc",
+]
 
 [[package]]
 name = "bu-case"
@@ -342,6 +372,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-xz"
+version = "0.1.0"
+dependencies = [
+ "bu-crc",
+ "bu-hash",
+]
+
+[[package]]
+name = "bunzip2"
+version = "0.1.0"
+dependencies = [
+ "bzip2",
+]
+
+[[package]]
+name = "bzcat"
+version = "0.1.0"
+dependencies = [
+ "bzip2",
+]
+
+[[package]]
+name = "bzip2"
+version = "0.1.0"
+dependencies = [
+ "bu-bzip2",
+ "bu-diag",
+ "bu-sys",
+]
+
+[[package]]
 name = "cal"
 version = "0.1.0"
 dependencies = [
@@ -478,6 +539,13 @@ dependencies = [
  "bu-quote",
  "bu-sys",
  "chown",
+]
+
+[[package]]
+name = "cpio"
+version = "0.1.0"
+dependencies = [
+ "bu-archive",
 ]
 
 [[package]]
@@ -1095,6 +1163,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lzcat"
+version = "0.1.0"
+dependencies = [
+ "xz",
+]
+
+[[package]]
+name = "lzma"
+version = "0.1.0"
+dependencies = [
+ "xz",
+]
+
+[[package]]
 name = "man"
 version = "0.1.0"
 dependencies = [
@@ -1686,6 +1768,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tar"
+version = "0.1.0"
+dependencies = [
+ "bu-archive",
+]
+
+[[package]]
 name = "taskset"
 version = "0.1.0"
 dependencies = [
@@ -1884,6 +1973,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "unlzma"
+version = "0.1.0"
+dependencies = [
+ "xz",
+]
+
+[[package]]
+name = "unxz"
+version = "0.1.0"
+dependencies = [
+ "xz",
+]
+
+[[package]]
 name = "uptime"
 version = "0.1.0"
 dependencies = [
@@ -2006,6 +2109,21 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "xz"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-xz",
+]
+
+[[package]]
+name = "xzcat"
+version = "0.1.0"
+dependencies = [
+ "xz",
 ]
 
 [[package]]

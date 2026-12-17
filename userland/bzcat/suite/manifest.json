@@ -1,0 +1,85 @@
+{
+  "format": 1,
+  "program": "bzcat",
+  "binary": "bzcat",
+  "cases": [
+    {
+      "id": "stdin",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "flags",
+      "argv": [
+        "-dck9"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "test",
+      "argv": [
+        "-t"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "files",
+      "argv": [
+        "y",
+        "x"
+      ],
+      "source": "gnu",
+      "fixture": "parts",
+      "tree": [
+        "x",
+        "y"
+      ]
+    },
+    {
+      "id": "plain",
+      "source": "gnu",
+      "argv": [
+        "-f",
+        "raw"
+      ],
+      "fixture": "plain",
+      "tree": [
+        "raw"
+      ]
+    },
+    {
+      "id": "force-empty",
+      "argv": [
+        "-f",
+        "a.log",
+        "empty.log",
+        "c.log"
+      ],
+      "source": "manual",
+      "fixture": "force-empty"
+    },
+    {
+      "id": "verbose",
+      "argv": [
+        "-vv"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "quiet-tail",
+      "argv": [
+        "--quiet"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "compress",
+      "argv": [
+        "-z",
+        "--fast"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    }
+  ]
+}

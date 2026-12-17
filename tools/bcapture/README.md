@@ -38,13 +38,20 @@ stdout options for the encoder. For example, run
 
     bcapture --linux --cross-decode gzip userland/gzip/suite
 
-The decoder name is gzip, bzip2, xz, lzma, base64, or uudecode. A marked row runs
-the workspace encoder. Other GNU rows still run the reference. The encoder
-must succeed. For compressed streams the named reference must accept
-`-t`, then `-dc` must reproduce the input byte for byte. Base64 has only
-the decode step (`-d`). For uudecode, `-o -` sends either format to stdout
-regardless of the embedded name. The comparison checks both end positions. A
-failure stops publication of the batch. ORACLE records the encoder,
+For tar and cpio, pass the command name as the decoder and use a GNU
+row with the fixture named `archive-member` containing one regular file
+named `member`. Leave `cross_decode` unset on these file-based rows.
+The reference produces the golden. The workspace encoder must match
+it byte for byte, and the reference must recover the file on stdout.
+
+For streams the decoder name is gzip, bzip2, xz, lzma, base64, or uudecode.
+A marked row runs the workspace encoder. Other GNU rows still run the
+reference. The encoder must succeed. For compressed streams the named
+reference must accept `-t`, then `-dc` must reproduce the input byte for
+byte. Base64 has only the decode step (`-d`). For uudecode, `-o -` sends
+either format to stdout regardless of the embedded name. The comparison
+checks both end positions. A failure stops publication of the batch.
+ORACLE records the encoder,
 musl target, decoder, image ID, and installed decoder package version.
 
 Tree and encoder captures use Cargo with rust-lld and the Linux musl target

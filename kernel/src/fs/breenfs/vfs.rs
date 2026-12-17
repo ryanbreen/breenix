@@ -849,8 +849,7 @@ mod orphan_cleanup_bound;
 #[path = "../../../../tools/breenfs-host-tests/src/write_space_pool.rs"]
 mod write_space_pool;
 
-// Extended attributes use ABI errno 61 for an absent attribute.
-const ENODATA: i32 = 61;
+use crate::fs::{permissions::Credentials, vfs::xattr::ENODATA};
 
 // Shared across cache/wait implementations and both boot and explicit mounts.
 // Admission releases the registry lock before recovery I/O.
@@ -2223,7 +2222,7 @@ impl Change {
             }
             // N's preparation may have run batches already; this one trims what is left.
             Self::TrimStep { ino } => files.trim_step(ino).map(|_| ()),
-            Self::Xattr { ino, ref name, ref value, at } => files.xattr(ino, name, value.as_deref(), at),
+            Self::Xattr { ino, ref name, ref value, at } => files.apply_xattr(ino, name, value.as_deref(), at),
             Self::Vanished { dir, ino, at } => files.front_vanished(dir, ino, at),
             Self::Cancelled => Ok(()),
             Self::Born { dir, ref name, at, ino, after } => files.create_born(dir, name, ino, at, after),
@@ -3185,7 +3184,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
         self.make_room(1)?;
         let copy = self.copy(name)?;
         let value_copy = value.map(|bytes| self.copy(bytes)).transpose()?;
-        self.files.xattr(ino, name, value, at)?;
+        self.files.apply_xattr(ino, name, value, at)?;
         self.record(|| Change::Xattr { ino, name: copy, value: value_copy, at });
         Ok(())
     }
@@ -3546,14 +3545,21 @@ impl<W: Wait> MountState<W> {
         let open = self.dirty.get(&ino);
         let hidden = open.and_then(|node| node.hide_frozen_from).unwrap_or(u64::MAX);
         let frozen = self.frozen_pages().and_then(|p| p.nodes.get(&ino));
-        let mut open = open.into_iter().flat_map(|node| node.pages.indexes()).peekable();
-        let mut frozen = frozen.into_iter().flat_map(|node| node.pages.indexes())
-            .filter(move |&i| i < hidden).peekable();
-        core::iter::from_fn(move || match (open.peek().copied(), frozen.peek().copied()) {
-            (Some(a), Some(b)) if a < b => open.next(),
-            (Some(a), Some(b)) if a == b => { frozen.next(); open.next() }
-            (Some(_), Some(_)) | (None, _) => frozen.next(),
-            (Some(_), None) => open.next(),
+        let open = open.into_iter().flat_map(|node| node.pages.indexes());
+        let frozen = frozen.into_iter().flat_map(|node| node.pages.indexes())
+            .filter(move |&i| i < hidden);
+        Self::merge_page_indexes(open, frozen)
+    }
+    fn merge_page_indexes(
+        left: impl Iterator<Item = u64>, right: impl Iterator<Item = u64>,
+    ) -> impl Iterator<Item = u64> {
+        let mut left = left.peekable();
+        let mut right = right.peekable();
+        core::iter::from_fn(move || match (left.peek().copied(), right.peek().copied()) {
+            (Some(a), Some(b)) if a < b => left.next(),
+            (Some(a), Some(b)) if a == b => { right.next(); left.next() }
+            (Some(_), Some(_)) | (None, _) => right.next(),
+            (Some(_), None) => left.next(),
         })
     }
     fn inode(&mut self, ino: u64) -> Result<Inode, Errno> {
@@ -11632,12 +11638,28 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         })
     }
 
+    fn seek_region(&self, node: &VNode, start: u64, data: bool) -> Result<u64, Errno> {
+        self.check_node(node)?;
+        let ino = node.ino;
+        self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
+            let size = state.regular(ino)?.size;
+            // A shared store is readable before writeback stages it in a generation.
+            let block = BLOCK_SIZE as u64;
+            let mapped = node.map.dirty_indexes(start / block, size.div_ceil(block));
+            let pages = MountState::<W>::merge_page_indexes(state.page_indexes(ino), mapped);
+            let result = state.files.seek_region(ino, size, start, data, pages);
+            state.observed(result)?.ok_or(Errno(ENXIO))
+        }))
+    }
     /// E3-7 (docs/plans/e3-page-cache.md 7.1, 7.3): a writable mount reads
     /// through the file's cache, under its I/O lock and no mount lock while
     /// the pages are cached; a miss fills through `fill`. A read-only mount
     /// reads in passes: its view can move to another writer's newer
     /// generation, which its passes adopt before they read (4.2).
     fn read(&self, node: &VNode, off: u64, buf: &mut [u8]) -> Result<usize, Errno> {
+        self.read_atime(node, off, buf, true)
+    }
+    fn read_atime(&self, node: &VNode, off: u64, buf: &mut [u8], atime: bool) -> Result<usize, Errno> {
         self.check_node(node)?;
         let length = if self.inner.writable {
             crate::memory::file_map::read_cached(node, off, buf, |node| self.readahead_hold(node))?
@@ -11645,7 +11667,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             self.passes(&mut ReadOp { ino: node.ino, off, buf, fills: Fills::default() })?
         };
         // An empty read, or one at or past EOF, leaves atime alone.
-        if length != 0 {
+        if atime && length != 0 {
             self.touch(node, true);
         }
         Ok(length)
@@ -11680,9 +11702,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn fill(&self, node: &VNode, _: &dyn MappingIo, pages: &mut FillBatch) -> Result<(), Errno> {
         self.check_node(node)?;
         let mut bounce = self.inner.bounce.take()?;
-        self.passes(&mut FillOp { ino: node.ino, view: None, pages, bounce: bounce.bytes(), fills: FrameFills::default() })?;
-        self.touch(node, true);
-        Ok(())
+        // Filling the shared cache (including readahead) has no open
+        // description. Charge atime to the read or mmap that requested it.
+        self.passes(&mut FillOp { ino: node.ino, view: None, pages, bounce: bounce.bytes(), fills: FrameFills::default() })
     }
     fn readlink(&self, ino: u64) -> Result<Vec<u8>, Errno> {
         self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
@@ -12498,92 +12520,55 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let result = state.files.put_inode(node.ino, inode);
         state.edited(&[node.ino], result)
     }
-    fn xattr(&self, ino: u64, op: Xattr<'_>) -> Result<usize, Errno> {
-        let mutation = matches!(op, Xattr::Set { .. } | Xattr::Remove { .. });
-        let _operation = mutation.then(|| self.inner.costs.span(CostOp::Xattr, CostPhase::Operation));
-        if !mutation {
-            let records = self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
-                state.inode(ino)?;
-                let result = state.files.list_xattrs(ino);
-                state.observed(result)
-            }))?;
-            return match op {
-                Xattr::Get { name, value } => {
-                    let record = records.iter().find(|x| x.name == name).ok_or(Errno(ENODATA))?;
-                    copy_xattr(value, &record.value)
-                }
-                Xattr::List { names } => {
-                    copy_xattr(names, &xattr_names(&records)?)
-                }
-                Xattr::Set { .. } | Xattr::Remove { .. } => Err(Errno(EINVAL)),
-            };
-        }
+    fn xattr_as(&self, ino: u64, op: Xattr<'_>, cred: Option<&Credentials>) -> Result<usize, Errno> {
+        let (name, value, mode) = match op {
+            Xattr::Set { name, value, mode } => (name, Some(value), mode),
+            Xattr::Remove { name } => (name, None, XattrSet::Replace),
+            _ => {
+                let bytes = self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
+                    let inode = state.inode(ino)?;
+                    xattr::check(&op, attributes(ino, inode)?.attrs, cred)?;
+                    let result = read_xattr(&state.files.files, ino, &op, cred);
+                    state.observed(result)
+                }))?;
+                return copy_xattr(op, &bytes);
+            }
+        };
+        let _operation = self.inner.costs.span(CostOp::Xattr, CostPhase::Operation);
         let _mutation = i7::exception("mutation");
-        let (_exact, mut state) = self.exact_mutation_lock(CostOp::Xattr, || self.mutation_admission_lock(CostOp::Xattr))?;
-        if state.committer.is_none() {
-            return Err(Errno(EROFS));
+        let lock = || self.mutation_admission_lock(CostOp::Xattr);
+        let (_exact, state) = self.exact_mutation_lock(CostOp::Xattr, lock)?;
+        if state.committer.is_none() { return Err(Errno(EROFS)); }
+        let (mut state, grant) = self.reserve_with_pressure(CostOp::Xattr, state, lock, |state| {
+            state.writable()?;
+            let inode = state.inode(ino)?;
+            xattr::check(&op, attributes(ino, inode)?.attrs, cred)?;
+            let result = state.files.xattr_value(ino, name);
+            let old = state.observed(result)?;
+            match mode {
+                XattrSet::Create if old.is_some() => return Err(Errno(EEXIST).into()),
+                XattrSet::Replace if old.is_none() => return Err(Errno(ENODATA).into()),
+                _ => (),
+            }
+            state.root_change(ino, &self.inner.root_frozen)?;
+            let edits = ops::xattr_edits_for(old.as_ref().map_or(0, Vec::len), value.map_or(0, <[u8]>::len));
+            let operation = if value.is_some() { Operation::Allocate } else { Operation::RemoveXattr };
+            let estimated = state.reserve_metadata(&[ino], edits, false, false, operation);
+            if value.is_none() && state.release_settles(Operation::RemoveXattr, &estimated) {
+                state.settle_release(Operation::RemoveXattr, self.inner.mounted_root.device.reuse_bound(),
+                    |files| files.xattr(ino, name, None, now()))?;
+                return Ok(None);
+            }
+            Ok(Some(estimated?))
+        })?;
+        let _edit = self.inner.costs.span(CostOp::Xattr, CostPhase::Edit);
+        if let Some(grant) = grant {
+            let result = state.files.xattr(ino, name, value, now());
+            state.finish_metadata(&[ino], grant, result)?;
+        } else {
+            state.edited(&[ino], Ok(()))?;
         }
-        state.inode(ino)?;
-        let result = state.files.list_xattrs(ino);
-        let records = state.observed(result)?;
-        match op {
-            Xattr::Get { name, value } => {
-                let record = records
-                    .iter()
-                    .find(|x| x.name == name)
-                    .ok_or(Errno(ENODATA))?;
-                copy_xattr(value, &record.value)
-            }
-            Xattr::List { names } => {
-                copy_xattr(names, &xattr_names(&records)?)
-            }
-            Xattr::Set { name, value, mode } => {
-                let (mut state, grant) = self.reserve_with_pressure(CostOp::Xattr, state, || self.mutation_admission_lock(CostOp::Xattr), |state| {
-                    state.writable()?;
-                    let result = state.files.list_xattrs(ino);
-                    let records = state.observed(result)?;
-                    let exists = records.iter().any(|x| x.name == name);
-                    match mode {
-                        XattrSet::Create if exists => return Err(Errno(EEXIST).into()),
-                        XattrSet::Replace if !exists => return Err(Errno(ENODATA).into()),
-                        _ => (),
-                    }
-                    state.root_change(ino, &self.inner.root_frozen)?;
-                    let grant = state.reserve_metadata(&[ino], 2, false, false, Operation::Allocate)?;
-                    Ok(grant)
-                })?;
-                let _edit = self.inner.costs.span(CostOp::Xattr, CostPhase::Edit);
-                let result = state.files.xattr(ino, name, Some(value), now());
-                state.finish_metadata(&[ino], grant, result).map(|_| 0)
-            }
-            Xattr::Remove { name } => {
-                let (mut state, grant) = self.reserve_with_pressure(CostOp::Xattr, state, || self.mutation_admission_lock(CostOp::Xattr), |state| {
-                    state.writable()?;
-                    let result = state.files.list_xattrs(ino);
-                    let records = state.observed(result)?;
-                    if !records.iter().any(|x| x.name == name) {
-                        return Err(Errno(ENODATA).into());
-                    }
-                    state.root_change(ino, &self.inner.root_frozen)?;
-                    let estimated = state.reserve_metadata(&[ino], 2, false, false, Operation::RemoveXattr);
-                    if state.release_settles(Operation::RemoveXattr, &estimated) {
-                        state.settle_release(Operation::RemoveXattr,
-                            self.inner.mounted_root.device.reuse_bound(),
-                            |files| files.xattr(ino, name, None, now()))?;
-                        return Ok(None);
-                    }
-                    Ok(Some(estimated?))
-                })?;
-                let _edit = self.inner.costs.span(CostOp::Xattr, CostPhase::Edit);
-                if let Some(grant) = grant {
-                    let result = state.files.xattr(ino, name, None, now());
-                    state.finish_metadata(&[ino], grant, result)?;
-                } else {
-                    state.edited(&[ino], Ok(()))?;
-                }
-                Ok(0)
-            }
-        }
+        Ok(0)
     }
 }
 struct GenerationRoot {
@@ -12667,6 +12652,14 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
     }
     fn max_file_size(&self) -> Result<u64, Errno> {
         self.writer.max_file_size()
+    }
+    fn seek_region(&self, node: &VNode, start: u64, data: bool) -> Result<u64, Errno> {
+        self.check_node(node)?;
+        let ino = node.ino;
+        self.read_files(|files| {
+            let size = files.inode(ino)?.size;
+            files.seek_region(ino, size, start, data, core::iter::empty())
+        })?.ok_or(Errno(ENXIO))
     }
     fn getattr(&self, ino: u64) -> Result<NodeAttrs, Errno> {
         let inode = self.read_files(|files| Ok(files.inode(ino)?))?;
@@ -12798,19 +12791,12 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
     fn clear_mapping_privilege(&self, _: &VNode) -> Result<(), Errno> {
         Err(Errno(EROFS))
     }
-    fn xattr(&self, ino: u64, op: Xattr<'_>) -> Result<usize, Errno> {
-        match op {
-            Xattr::Get { name, value } => {
-                let records = self.read_files(|files| Ok(files.list_xattrs(ino)?))?;
-                let record = records.iter().find(|record| record.name == name).ok_or(Errno(ENODATA))?;
-                copy_xattr(value, &record.value)
-            }
-            Xattr::List { names } => {
-                let records = self.read_files(|files| Ok(files.list_xattrs(ino)?))?;
-                copy_xattr(names, &xattr_names(&records)?)
-            }
-            Xattr::Set { .. } | Xattr::Remove { .. } => Err(Errno(EROFS)),
-        }
+    fn xattr_as(&self, ino: u64, op: Xattr<'_>, cred: Option<&Credentials>) -> Result<usize, Errno> {
+        if matches!(op, Xattr::Set { .. } | Xattr::Remove { .. }) { return Err(Errno(EROFS)); }
+        let attrs = self.getattr(ino)?.attrs;
+        xattr::check(&op, attrs, cred)?;
+        let bytes = self.read_files(|files| read_xattr(files, ino, &op, cred))?;
+        copy_xattr(op, &bytes)
     }
 }
 
@@ -12832,18 +12818,23 @@ fn read_directory<S: super::btree::NodeStore>(
     Ok(outcome.map(|()| cookie))
 }
 
-/// The listxattr(2) buffer: each name followed by a NUL, or ENOMEM.
-fn xattr_names(records: &[format::Xattr]) -> Result<Vec<u8>, Errno> {
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(records.iter().map(|record| record.name.len() + 1).sum())
-        .map_err(|_| Errno(ENOMEM))?;
-    for record in records {
-        bytes.extend_from_slice(&record.name);
-        bytes.push(0);
+fn read_xattr<S: super::btree::NodeStore, E: From<ops::Error>>(
+    files: &Files<'_, S>, ino: u64, op: &Xattr<'_>, cred: Option<&Credentials>,
+) -> Result<Vec<u8>, E> {
+    match op {
+        Xattr::Get { name, .. } => files.xattr_value::<E>(ino, name)?.ok_or_else(|| ops::Error::ENODATA.into()),
+        Xattr::List { .. } => files.xattr_list(ino, |name| xattr::visible(name, cred)),
+        _ => Err(ops::Error::EINVAL.into()),
     }
-    Ok(bytes)
 }
-fn copy_xattr(out: &mut [u8], bytes: &[u8]) -> Result<usize, Errno> {
+
+fn copy_xattr(op: Xattr<'_>, bytes: &[u8]) -> Result<usize, Errno> {
+    if bytes.len() > xattr::SIZE_MAX { return Err(Errno(E2BIG)); }
+    let out = match op {
+        Xattr::Get { value, .. } => value,
+        Xattr::List { names } => names,
+        _ => return Err(Errno(EINVAL)),
+    };
     if !out.is_empty() {
         if out.len() < bytes.len() {
             return Err(Errno(ERANGE));

@@ -1,0 +1,123 @@
+{
+  "format": 1,
+  "program": "bunzip2",
+  "binary": "bunzip2",
+  "cases": [
+    {
+      "id": "replace",
+      "argv": [
+        "a.tbz2",
+        "b.bz"
+      ],
+      "source": "gnu",
+      "fixture": "files",
+      "tree": [
+        "a.tbz2",
+        "b.bz",
+        {
+          "path": "a.tar",
+          "mtime": true
+        },
+        "b"
+      ]
+    },
+    {
+      "id": "keep",
+      "argv": [
+        "-dk9",
+        "b.bz"
+      ],
+      "source": "gnu",
+      "fixture": "files",
+      "tree": [
+        "b",
+        "b.bz"
+      ]
+    },
+    {
+      "id": "stdout",
+      "argv": [
+        "-c",
+        "b.bz",
+        "a.tbz2"
+      ],
+      "source": "gnu",
+      "fixture": "files",
+      "tree": [
+        "b.bz",
+        "a.tbz2"
+      ]
+    },
+    {
+      "id": "check",
+      "argv": [
+        "-t"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "-t"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "force",
+      "argv": [
+        "--force",
+        "a.tbz2"
+      ],
+      "source": "gnu",
+      "fixture": "force",
+      "tree": [
+        "a.tbz2",
+        {
+          "path": "a.tar",
+          "mtime": true
+        },
+        "other"
+      ]
+    },
+    {
+      "id": "quiet",
+      "argv": [
+        "-q",
+        "data"
+      ],
+      "source": "gnu",
+      "fixture": "unknown",
+      "tree": [
+        "data",
+        "data.out"
+      ]
+    },
+    {
+      "id": "verbose",
+      "argv": [
+        "-vt",
+        "b.bz",
+        "a.tbz2"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "force-corrupt",
+      "argv": [
+        "-qfc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "compress",
+      "argv": [
+        "--compress",
+        "--best",
+        "-c"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    }
+  ]
+}

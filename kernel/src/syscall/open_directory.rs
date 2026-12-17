@@ -22,6 +22,8 @@ use namei::{Mount, Resolved, WorkingDir};
 pub use crate::ipc::fd_flags::O_PATH;
 #[cfg(test)]
 pub const O_PATH: u32 = 0x200000;
+/// open(2), Rust libc Linux O_NOATIME on both architectures.
+pub const O_NOATIME: u32 = 0x40000;
 pub const O_RDONLY: u32 = 0;
 pub const O_WRONLY: u32 = 1;
 pub const O_RDWR: u32 = 2;
@@ -89,6 +91,9 @@ pub(super) fn check_open_access(attrs: InodeAttrs, flags: u32, cred: &Credential
     // the held directory itself is checked at fchdir or relative lookup.
     if flags & O_PATH != 0 || cred.euid == 0 {
         return Ok(());
+    }
+    if flags & O_NOATIME != 0 && cred.euid != attrs.uid {
+        return Err(crate::syscall::errno::EPERM as u64);
     }
     let mut wanted = match flags & 3 {
         O_RDONLY => 0o4,
