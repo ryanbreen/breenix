@@ -2,11 +2,12 @@
 .SH NAME
 hostname \- show or change the system node name
 .SH SYNOPSIS
-.B hostname [\-v] [\-s | \-f | \-d | \-a | \-i]
+.B hostname [\-v] [\-s | \-f | \-d | \-a | \-i | \-I | \-A]
 .br
 .B hostname [\-bv] [NAME | \-F FILE]
 .SH DESCRIPTION
 With no options, print the same node name as uname \-n.
+If several queries are given, the last one selects the output.
 Root may supply a new NAME for this boot. This changes the kernel
 value and leaves the resolver configuration alone.
 .SH OPTIONS
@@ -28,6 +29,16 @@ List aliases for the node name.
 .B \-i, \-\-ip\-address
 Print the addresses obtained by looking up the name.
 .TP
+.B \-I, \-\-all\-ip\-addresses
+Request addresses from configured interfaces without a name lookup,
+excluding loopback interfaces and IPv6 link-local addresses.
+Currently unavailable (see LIMITS).
+.TP
+.B \-A, \-\-all\-fqdns
+Request a reverse lookup for each configured interface address.
+Skip addresses with no name. Different addresses may yield the same name.
+Currently unavailable (see LIMITS).
+.TP
 .B \-F FILE, \-\-file=FILE
 Set the name from the first nonempty line after removing # comments.
 .TP
@@ -46,7 +57,9 @@ Print usage.
 .SH LIMITS
 A new name may contain up to 64 bytes. Each dot-separated label must
 start and end with an ASCII letter or digit. Interior hyphens are allowed.
-The options \-I and \-A require
-network interface enumeration (K16) and report an error until available.
+The kernel does not yet expose the list of interface addresses (K16).
+When \-I or \-A is the selected query, hostname reports this limitation
+on standard error and exits with status 1. The addresses returned by
+\-i can differ from the addresses assigned to interfaces.
 .SH SEE ALSO
 uname(1), hosts(5)

@@ -108,6 +108,41 @@
       "env": {
         "BTEST_ROOT": "1"
       }
+    },
+    {
+      "id": "addresses-short",
+      "argv": [
+        "-Is"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_HOST_INITIAL": {
+          "hex": "61312e62"
+        }
+      }
+    },
+    {
+      "id": "names-version",
+      "argv": [
+        "--all-fqdns",
+        "-V"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "names-addresses",
+      "argv": [
+        "-A",
+        "--all-ip-addresses"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     }
   ]
 }

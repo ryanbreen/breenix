@@ -23,7 +23,10 @@ Print the current node name, or change it as root.
   -v, --verbose       Describe the operation on standard error
   -V, --version       Print the release
   -h, --help          Show usage
-  -I, -A              Require network interface enumeration (K16)
+
+Unavailable until the kernel can list network interfaces (K16):
+  -I, --all-ip-addresses  List configured addresses without resolving names
+  -A, --all-fqdns         List names found by reverse lookup of interface addresses
 ";
 const OPTIONS: &[Spec] = &[
     Spec::new("short", Some('s'), Arg::Flag),
@@ -145,15 +148,15 @@ fn main() -> ExitCode {
             "file" => file = opt.value,
             "boot" => boot = true,
             "verbose" => verbose = true,
-            "all-fqdns" | "all-ip-addresses" => {
-                let key = if opt.name == "all-fqdns" { "-A" } else { "-I" };
-                return diag.error(
-                    format!("{key} needs network interface enumeration (K16)"),
-                    1,
-                );
-            }
             other => field = other,
         }
+    }
+    // In bcapture --linux with hostname 3.25, -Is selects short, and
+    // --all-fqdns -V prints the version. Check only the final query.
+    match field {
+        "all-ip-addresses" => return diag.error("-I needs network interface enumeration (K16)", 1),
+        "all-fqdns" => return diag.error("-A needs network interface enumeration (K16)", 1),
+        _ => {}
     }
     let operand = parsed.operands.first().copied();
     if parsed.operands.len() > 1
