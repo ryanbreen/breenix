@@ -99,7 +99,7 @@ fn allow_fd(rules: &OwnedFd, path: &Path, parent_fd: i32, access: u64) -> io::Re
     Ok(())
 }
 
-pub fn command(binary: &Path, dir: &Path, case: &Case, recorder: bool) -> io::Result<Command> {
+pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Result<Command> {
     let mut cmd = terminal::command(binary.as_os_str(), case.script.as_ref())?;
     bu_sys::prepare_case_child(
         &mut cmd,
@@ -124,11 +124,19 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, recorder: bool) -> io::Re
     };
     allow(&rules, dir, ALL)?;
     allow(&rules, binary, READ_FILE | EXECUTE)?;
+    if crate::needs_echo(program, case) {
+        allow(&rules, &binary.with_file_name("echo"), READ_FILE | EXECUTE)?;
+    }
+    if crate::identity(program) {
+        for path in ["/etc/passwd", "/etc/group"] {
+            allow(&rules, Path::new(path), READ_FILE)?;
+        }
+    }
     if cmd.get_program() != binary {
         allow(&rules, Path::new(cmd.get_program()), READ_FILE | EXECUTE)?;
     }
     allow(&rules, Path::new("/dev"), READ_FILE | READ_DIR)?;
-    if recorder {
+    if crate::recorder_shell(program, case) {
         // The pinned container has a private devpts mount, including ptmx.
         allow(&rules, Path::new("/dev/pts"), READ_FILE | WRITE_FILE)?;
         allow(&rules, Path::new("/bin/sh"), READ_FILE | EXECUTE)?;
