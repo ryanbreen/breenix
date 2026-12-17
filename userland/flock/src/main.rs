@@ -1,5 +1,7 @@
 //! flock(1), flock(2). Keep the open description alive while waiting.
 use bu_run::*;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use bu_sys::process::{LOCK_EX as EX, LOCK_NB as NB, LOCK_SH as SH, LOCK_UN as UN};
 use bu_sys::{launch, signal::*};
 use std::{
     ffi::OsStr,
@@ -9,10 +11,14 @@ use std::{
     process::{exit, Command},
     time::{Duration, Instant},
 };
-// libc crate LOCK_SH, LOCK_EX, LOCK_NB, LOCK_UN.
+// Breenix flock(2).
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const SH: i32 = 1;
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const EX: i32 = 2;
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const NB: i32 = 4;
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const UN: i32 = 8;
 extern "C" fn alarm_handler(_: i32) {}
 fn timed(fd: i32, op: i32, d: Duration) -> io::Result<()> {

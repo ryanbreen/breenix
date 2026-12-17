@@ -1,6 +1,10 @@
 //! macOS 27.0.1 (26A434), arm64. The probes in tests/posix.rs and
 //! tests/terminal.rs record observations where the manual omits a value.
 
+// gettimeofday(2), setitimer(2), and getrusage(2). lock_timer and
+// child_usage check timeval stride, fractional seconds, and following fields.
+pub(crate) type Microseconds = i32;
+
 // POSIX timespec, LP64 time_t and long. utimensat(2), tested by timestamps.
 #[repr(C)]
 pub(crate) struct Time {
@@ -74,6 +78,20 @@ pub(crate) struct Stat {
     pub blocks: i64,
     pub blksize: i32,
     tail: [u32; 7],
+}
+
+// fstat(2) and flock(2), unlock_pipe. Both lock and unlock on the
+// write end of an anonymous pipe return ENOTSUP on macOS 27.0.1.
+pub(crate) fn is_pipe(fd: i32) -> bool {
+    extern "C" {
+        #[cfg_attr(target_arch = "x86_64", link_name = "fstat$INODE64")]
+        fn fstat(fd: i32, out: *mut Stat) -> i32;
+    }
+    let mut stat = std::mem::MaybeUninit::<Stat>::zeroed();
+    // SAFETY: fstat validates fd and initializes the mode on success.
+    unsafe {
+        fstat(fd, stat.as_mut_ptr()) == 0 && u32::from(stat.assume_init().mode) & S_IFMT == S_IFIFO
+    }
 }
 
 // statvfs(3), volume_fields. On / and /dev the call wrote 64 bytes.
@@ -325,6 +343,26 @@ table! {
         EBADF: i32 = 9;
     }
     "kill(2), intro(2)" => process_and_descriptors { ESRCH: i32 = 3; }
+    "fcntl(2)" => launch_descriptors {
+        F_SETFD: i32 = 2;
+        FD_CLOEXEC: i32 = 1;
+    }
+    "signal(3)" => launcher_signals {
+        SIGABRT: i32 = 6;
+        SIGIO: i32 = 23;
+        SIGUSR2: i32 = 31;
+    }
+    "getpriority(2), setpriority(2)" => priority_selectors {
+        PRIO_PROCESS: i32 = 0;
+        PRIO_PGRP: i32 = 1;
+        PRIO_USER: i32 = 2;
+    }
+    "sigaction(2), siginterrupt(3)" => launcher_signals { SA_RESTART: u64 = 2; }
+    "setitimer(2)" => lock_timer { ITIMER_REAL: i32 = 0; }
+    "flock(2)" => lock_operations {
+        LOCK_SH: i32 = 1;
+        LOCK_UN: i32 = 8;
+    }
     "flock(2)" => process_and_descriptors {
         LOCK_EX: i32 = 2;
         LOCK_NB: i32 = 4;

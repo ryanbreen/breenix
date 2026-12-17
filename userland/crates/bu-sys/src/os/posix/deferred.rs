@@ -72,15 +72,18 @@ pub mod signal {
     #[cfg(target_os = "macos")]
     pub use super::super::notifications::{sigaction, sigprocmask};
     pub use super::super::process::kill;
+    #[cfg(target_os = "freebsd")]
     use super::*;
+    #[cfg(target_os = "macos")]
+    pub use crate::os::abi::SIGUSR2 as LAST_NAMED;
+    #[cfg(target_os = "macos")]
+    pub use crate::os::abi::{
+        ITIMER_REAL, SA_RESTART, SIGABRT, SIGCONT, SIGIO, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU,
+        SIGURG, SIGUSR1, SIGUSR2, SIGWINCH, SIG_BLOCK, SIG_SETMASK, SIG_UNBLOCK,
+    };
     pub use crate::os::abi::{
         SIGALRM, SIGCHLD, SIGHUP, SIGINT, SIGKILL, SIGPIPE, SIGQUIT, SIGTERM, SIGXCPU, SIGXFSZ,
         SIG_IGN,
-    };
-    #[cfg(target_os = "macos")]
-    pub use crate::os::abi::{
-        SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU, SIGURG, SIGUSR1, SIGWINCH, SIG_BLOCK,
-        SIG_SETMASK, SIG_UNBLOCK,
     };
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub struct Signal(i32);
@@ -96,6 +99,12 @@ pub mod signal {
         }
     }
     names!(
+        #[cfg(target_os = "macos")]
+        ABRT = SIGABRT,
+        #[cfg(target_os = "macos")]
+        IO = SIGIO,
+        #[cfg(target_os = "macos")]
+        USR2 = SIGUSR2,
         #[cfg(target_os = "macos")]
         CONT = SIGCONT,
         #[cfg(target_os = "macos")]
@@ -208,9 +217,13 @@ pub mod signal {
         pub it_interval: Timeval,
         pub it_value: Timeval,
     }
+    #[cfg(target_os = "macos")]
+    pub use super::super::usage::{getitimer, setitimer};
+    #[cfg(target_os = "freebsd")]
     pub fn getitimer(_: i32, _: &mut Itimerval) -> io::Result<()> {
         unsupported()
     }
+    #[cfg(target_os = "freebsd")]
     pub fn setitimer(_: i32, _: &Itimerval, _: Option<&mut Itimerval>) -> io::Result<()> {
         unsupported()
     }

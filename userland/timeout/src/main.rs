@@ -33,7 +33,8 @@ fn signal(a: &OsStr) -> i32 {
             .and_then(|s| s.parse().ok())
             .filter(|n| (0..=64).contains(n))
             .or_else(|| {
-                (SIGHUP..=SIGSYS).find(|&n| signame(n).as_bytes().strip_prefix(b"SIG") == Some(s))
+                (SIGHUP..=LAST_NAMED)
+                    .find(|&n| signame(n).as_bytes().strip_prefix(b"SIG") == Some(s))
             })
             .unwrap_or_else(|| usage("timeout", "invalid signal")),
     }

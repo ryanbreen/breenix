@@ -1,5 +1,6 @@
 //! Linux terminal interfaces for script and the replay supervisor.
 use super::*;
+use crate::launch::inherit;
 use crate::terminal::{Termios, Winsize};
 use std::{
     fs::File,
@@ -128,20 +129,6 @@ pub fn terminal_pair() -> io::Result<(File, File)> {
     inherit(master, true)?;
     inherit(slave, true)?;
     Ok(pair)
-}
-
-pub fn inherit(fd: i32, close: bool) -> io::Result<()> {
-    // SAFETY: fcntl(2) validates fd. Preserve unrelated descriptor flags.
-    unsafe {
-        let flags = crate::fcntl(fd, F_GETFD);
-        checked(flags)?;
-        let next = if close {
-            flags | FD_CLOEXEC
-        } else {
-            flags & !FD_CLOEXEC
-        };
-        checked(crate::fcntl(fd, F_SETFD, next))
-    }
 }
 
 pub fn start_session() -> io::Result<u64> {

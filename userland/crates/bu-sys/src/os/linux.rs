@@ -10,6 +10,10 @@ pub use tty::{set_terminal_attributes, terminal_attributes};
 #[path = "linux/signals.rs"]
 pub(crate) mod signals;
 
+// gettimeofday(2), setitimer(2), and getrusage(2). lock_timer and
+// child_usage check timeval stride, fractional seconds, and following fields.
+pub(crate) type Microseconds = i64;
+
 // POSIX timespec, LP64 time_t and long. utimensat(2), tested by timestamps.
 #[repr(C)]
 pub(crate) struct Time {
@@ -155,6 +159,17 @@ table! {
         EBADF: i32 = 9;
     }
     "kill(2)" => process_and_descriptors { ESRCH: i32 = 3; }
+    "getpriority(2), setpriority(2)" => priority_selectors {
+        PRIO_PROCESS: i32 = 0;
+        PRIO_PGRP: i32 = 1;
+        PRIO_USER: i32 = 2;
+    }
+    "sigaction(2), siginterrupt(3)" => launcher_signals { SA_RESTART: u64 = 0x10000000; }
+    "setitimer(2)" => lock_timer { ITIMER_REAL: i32 = 0; }
+    "flock(2)" => lock_operations {
+        LOCK_SH: i32 = 1;
+        LOCK_UN: i32 = 8;
+    }
     "flock(2)" => process_and_descriptors {
         LOCK_EX: i32 = 2;
         LOCK_NB: i32 = 4;

@@ -1,45 +1,59 @@
-//! Process control using the Breenix system call ABI.
+//! Process control for Breenix and the transitional Linux backend.
 
+#[cfg(target_os = "linux")]
+pub use crate::os::posix::jobs::{
+    flock, getpriority, reap, setpriority, Scope, Usage, LOCK_EX, LOCK_NB, LOCK_SH, LOCK_UN,
+};
+#[cfg(target_os = "breenix")]
 use libbreenix::{
     error::Error,
     syscall::{nr, raw::*},
 };
-use std::{
-    io::Result,
-    os::fd::{AsRawFd, BorrowedFd},
-};
+use std::io::Result;
+#[cfg(any(test, target_os = "breenix"))]
+use std::os::fd::AsRawFd;
+#[cfg(target_os = "breenix")]
+use std::os::fd::BorrowedFd;
 
 #[cfg(any(test, target_os = "breenix"))]
 use std::fs::File;
 #[cfg(target_os = "breenix")]
 use std::os::fd::FromRawFd;
+#[cfg(target_os = "breenix")]
 #[cfg(target_arch = "aarch64")]
 const CALLS: [u64; 4] = [141, 140, 51, 144];
+#[cfg(target_os = "breenix")]
 #[cfg(target_arch = "x86_64")]
 const CALLS: [u64; 4] = [140, 141, 161, 106];
+#[cfg(target_os = "breenix")]
 const GETPRIORITY: u64 = CALLS[0];
+#[cfg(target_os = "breenix")]
 const SETPRIORITY: u64 = CALLS[1];
 #[cfg(target_os = "breenix")]
 const CHROOT: u64 = CALLS[2];
 #[cfg(target_os = "breenix")]
 const SETGID: u64 = CALLS[3];
 
+#[cfg(target_os = "breenix")]
 fn result(raw: u64) -> Result<u64> {
     Error::from_syscall(raw as i64).map_err(super::os_error)
 }
 
 // getpriority(2), Breenix PRIO_* selectors.
+#[cfg(target_os = "breenix")]
 #[derive(Clone, Copy)]
 pub enum Scope {
     Process = 0,
     Group = 1,
     User = 2,
 }
+#[cfg(target_os = "breenix")]
 pub fn getpriority(scope: Scope, id: u32) -> Result<i32> {
     // SAFETY: scalar selector and id. The raw result is 20 minus niceness.
     let n = result(unsafe { syscall2(GETPRIORITY, scope as u64, id.into()) })?;
     Ok(20 - n as i32)
 }
+#[cfg(target_os = "breenix")]
 pub fn setpriority(scope: Scope, id: u32, nice: i32) -> Result<()> {
     // SAFETY: only integer arguments.
     result(unsafe { syscall3(SETPRIORITY, scope as u64, id.into(), nice as u64) })?;
@@ -50,6 +64,7 @@ pub fn setsid() -> Result<u64> {
     // SAFETY: setsid(2) takes no arguments.
     result(unsafe { syscall0(nr::SETSID) })
 }
+#[cfg(target_os = "breenix")]
 pub fn flock(fd: BorrowedFd<'_>, operation: i32) -> Result<()> {
     // SAFETY: live borrowed descriptor and scalar flock(2) operation.
     result(unsafe { syscall2(nr::FLOCK, fd.as_raw_fd() as u64, operation as u64) })?;
