@@ -1,5 +1,7 @@
 //! Command semantics and suffixes: bzip2 1.0.8 manual, §§2.3–2.5.
 //! https://sourceware.org/bzip2/manual/manual.html
+mod verbose;
+
 use bu_bzip2::{decode, decode_small, encode, DecodeError, Meter};
 use bu_diag::file_error;
 use std::{
@@ -35,10 +37,20 @@ impl Status {
 
 const RECOVERY: &str = "You can use the \x60bzip2recover' program to attempt to recover\ndata from undamaged sections of corrupted files.\n";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Compress,
+    Decompress,
+    Test,
+}
+
 struct Options {
     name: &'static str,
-    decompress: bool,
-    test: bool,
+    mode: Mode,
+    force: bool,
+    quiet: bool,
+    verbosity: u8,
+    width: usize,
     stdout: bool,
     keep: bool,
     small: bool,
@@ -46,14 +58,23 @@ struct Options {
     meter: Meter,
 }
 
-const HELP: &str = "[-cdkst1-9] [--] [FILE ...]
+const HELP: &str = "[-cdfkqstzvLV1-9] [--] [FILE ...]
+  -z, --compress    Create a compressed stream
+  -f, --force       Replace output files, break hard links, and copy plain input when decoding
+  -q, --quiet       Omit optional warnings
+  -v, --verbose     Report results, repeat for block and checksum details
+  -L, --license     Show the version and license
+  -V, --version     Show the version and license
+  -h, --help        Show this summary
   -d, --decompress  Restore compressed data
   -c, --stdout      Send each result to standard output and keep the input
   -k, --keep        Leave the input in place after writing a file
   -s, --small       Use compact decoding or limit compression to 200,000 bytes per block
   -t, --test        Verify every block and stream without writing a file
   -1 through -9     Set the block limit in units of 100,000 bytes (default 9)
-With no files, read standard input. Existing files are never replaced.
+  --fast, --best    Select level 1 or 9
+  --repetitive-fast, --repetitive-best   Obsolete sorting hints, ignored
+Read defaults from BZIP2, then BZIP. With no files, read standard input.
 ";
 
 // Suffix substitution, longest first. Only the final component changes.
@@ -77,22 +98,32 @@ impl Options {
         let input = path.as_os_str().as_bytes();
         for (suffix, extension) in SUFFIXES {
             if let Some(stem) = input.strip_suffix(suffix) {
-                if !self.decompress {
-                    self.message(&[b"Input file ", input, b" already has ", suffix, b" suffix."]);
+                if self.mode == Mode::Compress {
+                    if !self.quiet {
+                        self.message(&[
+                            b"Input file ",
+                            input,
+                            b" already has ",
+                            suffix,
+                            b" suffix.",
+                        ]);
+                    }
                     return None;
                 }
                 return Some(OsString::from_vec([stem, extension].concat()).into());
             }
         }
         let mut out = path.as_os_str().to_owned();
-        if self.decompress {
+        if self.mode == Mode::Decompress {
             out.push(".out");
-            self.message(&[
-                b"Can't guess original name for ",
-                input,
-                b" -- using ",
-                out.as_bytes(),
-            ]);
+            if !self.quiet {
+                self.message(&[
+                    b"Can't guess original name for ",
+                    input,
+                    b" -- using ",
+                    out.as_bytes(),
+                ]);
+            }
         } else {
             out.push(".bz2");
         }
@@ -100,6 +131,9 @@ impl Options {
     }
 
     fn data_error(&self, input: Option<&[u8]>, target: Option<&[u8]>, truncated: bool) {
+        if self.quiet && truncated {
+            return;
+        }
         eprintln!();
         if truncated {
             self.message(&[b"Compressed file ends unexpectedly;\n\tperhaps it is corrupted?  *Possible* reason follows."]);
@@ -111,6 +145,9 @@ impl Options {
             }]);
         } else {
             self.message(&[b"Data integrity error when decompressing."]);
+            if self.quiet {
+                return;
+            }
         }
         let mut err = io::stderr().lock();
         for part in [
@@ -127,6 +164,30 @@ impl Options {
         }
     }
 
+    fn restore(&mut self, mut input: impl Read, mut out: impl Write) -> Result<bool, DecodeError> {
+        // Tsai §2.2.2. Replay the signature even on a pipe. A matching
+        // partial header must still go through the decoder as truncated.
+        let mut prefix = Vec::new();
+        if self.force && self.mode == Mode::Decompress {
+            input.by_ref().take(4).read_to_end(&mut prefix)?;
+            if !b"BZh".starts_with(&prefix)
+                && !matches!(&prefix[..], [b'B', b'Z', b'h', b'1'..=b'9'])
+            {
+                out.write_all(&prefix)?;
+                io::copy(&mut input, &mut out)?;
+                return Ok(false);
+            }
+        }
+        let input = prefix.as_slice().chain(input);
+        if self.verbosity >= 2 {
+            verbose::decode(input, out, &mut self.meter, self.small, self.verbosity)
+        } else if self.small {
+            decode_small(input, out, &mut self.meter)
+        } else {
+            decode(input, out, &mut self.meter)
+        }
+    }
+
     fn stream(
         &mut self,
         source: Option<&[u8]>,
@@ -135,13 +196,23 @@ impl Options {
         out: impl Write,
     ) -> Status {
         let name = source.unwrap_or(b"(stdin)");
-        let decode = if self.small { decode_small } else { decode };
-        let result = if self.test {
-            decode(input, &mut io::sink() as &mut dyn Write, &mut self.meter)
-        } else if self.decompress {
+        if self.verbosity != 0 {
+            let mut err = io::stderr().lock();
+            let _ = err.write_all(b"  ");
+            let _ = err.write_all(name);
+            let _ = write!(
+                err,
+                ": {:width$}",
+                "",
+                width = self.width.saturating_sub(name.len())
+            );
+        }
+        let result = if self.mode == Mode::Test {
+            self.restore(input, io::sink())
+        } else if self.mode == Mode::Decompress {
             // Do not flush the final partial buffer after a failed checksum.
             let mut buf = io::BufWriter::new(out);
-            let result = decode(input, &mut buf as &mut dyn Write, &mut self.meter);
+            let result = self.restore(input, &mut buf);
             let result = result.and_then(|tail| {
                 buf.flush()?;
                 Ok(tail)
@@ -149,15 +220,26 @@ impl Options {
             let _ = buf.into_parts();
             result
         } else {
-            encode(input, out, self.level)
-                .map(|_| false)
-                .map_err(DecodeError::Io)
+            if self.verbosity == 0 {
+                encode(input, out, self.level)
+            } else {
+                verbose::encode(input, out, self.level, self.verbosity)
+            }
+            .map(|_| false)
+            .map_err(DecodeError::Io)
         };
         match result {
             Ok(tail) => {
-                if tail {
+                if tail && !self.quiet && !(self.force && self.mode == Mode::Decompress) {
                     eprintln!();
                     self.message(&[name, b": trailing garbage after EOF ignored"]);
+                }
+                if self.verbosity != 0 {
+                    match self.mode {
+                        Mode::Test => eprintln!("ok"),
+                        Mode::Decompress => eprintln!("done"),
+                        Mode::Compress => {}
+                    }
                 }
                 Status::Success
             }
@@ -169,11 +251,17 @@ impl Options {
                 self.message(&[b"randomised blocks are unsupported"]);
                 Status::Invalid
             }
-            Err(DecodeError::Magic) if !self.test => {
-                self.message(&[name, b" is not a bzip2 file."]);
+            Err(DecodeError::Magic) if self.mode != Mode::Test => {
+                if self.verbosity != 0 {
+                    eprintln!("not a bzip2 file.");
+                } else {
+                    self.message(&[name, b" is not a bzip2 file."]);
+                }
                 Status::Invalid
             }
-            Err(error @ (DecodeError::Truncated | DecodeError::Corrupt)) if !self.test => {
+            Err(error @ (DecodeError::Truncated | DecodeError::Corrupt))
+                if self.mode != Mode::Test =>
+            {
                 self.data_error(source, target, matches!(error, DecodeError::Truncated));
                 Status::Fatal
             }
@@ -184,7 +272,12 @@ impl Options {
                     DecodeError::Limit => b"decoder work limit exceeded",
                     _ => b"data integrity (CRC) error in data",
                 };
-                self.message(&[name, b": ", reason]);
+                if self.verbosity == 0 {
+                    self.message(&[name, b": ", reason]);
+                } else {
+                    let _ = io::stderr().lock().write_all(reason);
+                    eprintln!();
+                }
                 Status::Invalid
             }
         }
@@ -192,7 +285,7 @@ impl Options {
 
     fn file(&mut self, path: &Path) -> Status {
         let name = path.as_os_str().as_bytes();
-        let replace = !self.stdout && !self.test;
+        let replace = !self.stdout && self.mode != Mode::Test;
         let meta = match fs::symlink_metadata(path) {
             Ok(m) => m,
             Err(e) => return self.open_error(name, e),
@@ -205,7 +298,7 @@ impl Options {
             self.message(&[b"Input file ", name, b" is not a normal file."]);
             return Status::FileError;
         }
-        if replace && meta.nlink() > 1 {
+        if replace && !self.force && meta.nlink() > 1 {
             let links = meta.nlink() - 1;
             let desc = if links == 1 {
                 "other link"
@@ -234,7 +327,7 @@ impl Options {
             return Status::FileError;
         };
         let target = dest.as_os_str().as_bytes();
-        if fs::symlink_metadata(&dest).is_ok() {
+        if !self.force && fs::symlink_metadata(&dest).is_ok() {
             return self.create_error(target, io::ErrorKind::AlreadyExists.into());
         }
         let mut temp = dest.with_file_name(format!(".bzip2-{}", std::process::id()));
@@ -256,8 +349,14 @@ impl Options {
             self.message(&[target, b": ", file_error(&e).as_bytes()]);
             return Status::FileError;
         }
-        // Publish the completed inode without replacing a concurrent creator.
-        if let Err(e) = fs::hard_link(guard.path(), &dest) {
+        // Rename replaces the directory entry itself, including symlinks.
+        // Leave any old destination intact until the new file is complete.
+        let publish = if self.force {
+            fs::rename(guard.path(), &dest)
+        } else {
+            fs::hard_link(guard.path(), &dest)
+        };
+        if let Err(e) = publish {
             return self.create_error(target, e);
         }
         drop(guard);
@@ -301,39 +400,79 @@ impl Options {
     }
 
     fn process(&mut self) -> u8 {
+        // Manual §2.3. Split on C whitespace, without shell expansion or UTF-8 conversion.
+        let mut args = Vec::new();
+        for key in ["BZIP2", "BZIP"] {
+            if let Some(value) = env::var_os(key) {
+                args.extend(
+                    value
+                        .as_bytes()
+                        .split(|b| b.is_ascii_whitespace() || *b == 0x0b)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| OsStr::from_bytes(s).to_owned()),
+                );
+            }
+        }
+        args.extend(env::args_os().skip(1));
         let mut files = Vec::new();
+        let mut short = Vec::new();
+        let mut long = Vec::new();
         let mut operands = false;
-        for arg in env::args_os().skip(1) {
+        for arg in &args {
             let bytes = arg.as_bytes();
             if operands || !bytes.starts_with(b"-") {
                 files.push(arg);
-                continue;
+            } else if bytes == b"--" {
+                operands = true;
+            } else if bytes.starts_with(b"--") {
+                long.push(bytes);
+            } else {
+                short.push(bytes);
             }
-            // A bare dash contributes no flags or names. With no names we read stdin.
+        }
+        // The reference processes short groups first, even when a long
+        // option precedes them on the command line (suite case fast).
+        for bytes in short.into_iter().chain(long) {
             let flags: &[u8] = match bytes {
-                b"--" => {
-                    operands = true;
-                    continue;
-                }
+                b"--compress" => b"z",
                 b"--decompress" => b"d",
+                b"--force" => b"f",
                 b"--keep" => b"k",
                 b"--small" => b"s",
                 b"--test" => b"t",
                 b"--stdout" => b"c",
-                b"--help" | b"-h" => {
-                    eprint!("Usage: {} {HELP}", self.name);
-                    return 0;
+                b"--quiet" => b"q",
+                b"--verbose" => b"v",
+                b"--license" | b"--version" => b"V",
+                b"--help" => b"h",
+                b"--fast" => b"1",
+                b"--best" => b"9",
+                b"--repetitive-fast" | b"--repetitive-best" => {
+                    self.message(&[bytes, b" is redundant in versions 0.9.5 and above"]);
+                    continue;
                 }
                 _ => &bytes[1..],
             };
             for &flag in flags {
                 match flag {
                     b'c' => self.stdout = true,
-                    b'd' => self.decompress = true,
-                    b't' => self.test = true,
+                    b'd' => self.mode = Mode::Decompress,
+                    b'z' => self.mode = Mode::Compress,
+                    b't' => self.mode = Mode::Test,
+                    b'f' => self.force = true,
+                    b'q' => self.quiet = true,
+                    b'v' => self.verbosity = self.verbosity.saturating_add(1),
                     b'k' => self.keep = true,
                     b's' => self.small = true,
                     b'1'..=b'9' => self.level = flag - b'0',
+                    b'h' => {
+                        eprint!("Usage: {} {HELP}", self.name);
+                        return 0;
+                    }
+                    b'L' | b'V' => {
+                        eprintln!("{} (Breenix) {}\nPolyForm Noncommercial License 1.0.0\nUse and modification are permitted for noncommercial purposes under the license.\nSee https://polyformproject.org/licenses/noncommercial/1.0.0/ for the terms.", self.name, env!("CARGO_PKG_VERSION"));
+                        return 0;
+                    }
                     _ => {
                         self.message(&[b"Bad flag \x60", bytes, b"'"]);
                         return 1;
@@ -341,16 +480,21 @@ impl Options {
                 }
             }
         }
-        if self.test && self.stdout {
+        self.width = files
+            .iter()
+            .map(|f| f.len())
+            .max()
+            .unwrap_or(0)
+            .max(b"(stdin)".len());
+        if self.mode == Mode::Test && self.stdout {
             self.message(&[b"-c and -t cannot be used together."]);
             return 1;
         }
-        self.stdout |= self.name == "bzcat" && !self.test;
+        self.stdout |= self.name == "bzcat" && self.mode != Mode::Test;
         if self.small {
             self.level = self.level.min(2);
         }
-        if !self.test
-            && !self.decompress
+        if self.mode == Mode::Compress
             && (files.is_empty() || self.stdout)
             && io::stdout().is_terminal()
         {
@@ -358,7 +502,7 @@ impl Options {
             return 1;
         }
         if files.is_empty() {
-            if (self.decompress || self.test) && io::stdin().is_terminal() {
+            if self.mode != Mode::Compress && io::stdin().is_terminal() {
                 self.message(&[b"refusing to read compressed data from a terminal"]);
                 return 1;
             }
@@ -371,7 +515,7 @@ impl Options {
             status = status.max(self.file(Path::new(file)));
             if status == Status::Fatal {
                 let remaining = files.len() - i - 1;
-                if remaining != 0 {
+                if remaining != 0 && !self.quiet {
                     self.message(&[b"WARNING: some files have not been processed:"]);
                     self.message(&[format!(
                         "   {} specified on command line, {remaining} not processed yet.\n",
@@ -405,11 +549,10 @@ fn preserve(path: &Path, out: &File, meta: &Metadata) -> io::Result<()> {
         let _ = fchown(out, Some(meta.uid()), Some(meta.gid()));
     }
     out.set_permissions(meta.permissions())?;
-    bu_sys::set_file_times(
-        path,
-        (meta.atime(), meta.atime_nsec()),
-        (meta.mtime(), meta.mtime_nsec()),
-        true,
+    out.set_times(
+        fs::FileTimes::new()
+            .set_accessed(meta.accessed()?)
+            .set_modified(meta.modified()?),
     )
 }
 
@@ -420,16 +563,23 @@ pub fn run(name: &'static str) -> ExitCode {
         .and_then(|s| s.parse().ok());
     let mut opts = Options {
         name,
-        decompress: name != "bzip2",
+        mode: if name == "bzip2" {
+            Mode::Compress
+        } else {
+            Mode::Decompress
+        },
+        force: false,
+        quiet: false,
+        verbosity: 0,
+        width: 0,
         stdout: false,
         keep: false,
         small: false,
-        test: false,
         level: 9,
         meter: limit.map(Meter::limited).unwrap_or_default(),
     };
     let status = opts.process();
-    if opts.test && status == 2 {
+    if opts.mode == Mode::Test && !opts.quiet && status == 2 {
         eprintln!("\n{RECOVERY}");
     }
     if limit.is_some() {

@@ -34,6 +34,41 @@
         "x",
         "y"
       ]
+    },
+    {
+      "id": "plain",
+      "source": "gnu",
+      "argv": [
+        "-f",
+        "raw"
+      ],
+      "fixture": "plain",
+      "tree": [
+        "raw"
+      ]
+    },
+    {
+      "id": "verbose",
+      "argv": [
+        "-vv"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "quiet-tail",
+      "argv": [
+        "--quiet"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "compress",
+      "argv": [
+        "-z",
+        "--fast"
+      ],
+      "source": "gnu",
+      "cross_decode": true
     }
   ]
 }
