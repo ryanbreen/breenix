@@ -25,7 +25,8 @@ fn validate(mut map: Vec<[u16; 2]>, slots: usize) -> Result<Vec<[u16; 2]>> {
 
 pub fn text_map(data: &[u8], slots: usize) -> Result<Vec<[u16; 2]>> {
     fn number(s: &str) -> Result<u16> {
-        let (digits, base) = if let Some(n) = s.strip_prefix("0x") {
+        let (digits, base) = if let Some(n) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))
+        {
             (n, 16)
         } else if s.starts_with('0') {
             (s, 8)
@@ -35,7 +36,10 @@ pub fn text_map(data: &[u8], slots: usize) -> Result<Vec<[u16; 2]>> {
         u16::from_str_radix(digits, base).map_err(|_| BAD_MAP)
     }
     fn unicode(s: &str) -> Result<u16> {
-        u16::from_str_radix(s.strip_prefix("U+").ok_or(BAD_MAP)?, 16).map_err(|_| BAD_MAP)
+        match s.strip_prefix("U+") {
+            Some(hex) => u16::from_str_radix(hex, 16).map_err(|_| BAD_MAP),
+            None => number(s),
+        }
     }
     let mut map = Vec::new();
     for line in data.split(|&b| b == b'\n') {
@@ -44,29 +48,18 @@ pub fn text_map(data: &[u8], slots: usize) -> Result<Vec<[u16; 2]>> {
             .map_err(|_| BAD_MAP)?
             .split_ascii_whitespace();
         let Some(first) = words.next() else { continue };
-        if let Some((a, b)) = first.split_once('-') {
-            let (lo, hi) = (number(a)?, number(b)?);
-            if lo > hi || hi as usize >= slots {
-                return Err(BAD_MAP);
-            }
-            let (from, to) = match words.next() {
-                Some("idem") => (lo, hi),
-                Some(range) => {
-                    let (s, e) = range.split_once('-').ok_or(BAD_MAP)?;
-                    (unicode(s)?, unicode(e)?)
+        let pos = number(first)?;
+        if pos as usize >= slots {
+            return Err(BAD_MAP);
+        }
+        for word in words {
+            // psfaddtable(1), TABLE FILE FORMAT. A composed glyph's
+            // components are not individual aliases (contract §1.5).
+            if word.contains(',') {
+                for part in word.split(',') {
+                    unicode(part)?;
                 }
-                None => return Err(BAD_MAP),
-            };
-            if to.checked_sub(from) != Some(hi - lo) || words.next().is_some() {
-                return Err(BAD_MAP);
-            }
-            map.extend((from..=to).zip(lo..=hi).map(|(u, pos)| [u, pos]));
-        } else {
-            let pos = number(first)?;
-            if pos as usize >= slots {
-                return Err(BAD_MAP);
-            }
-            for word in words {
+            } else {
                 map.push([unicode(word)?, pos]);
             }
         }

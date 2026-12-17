@@ -34,6 +34,24 @@ fn raw_height_and_map_validation() {
 }
 
 #[test]
+fn text_map_numeric_aliases() {
+    assert_eq!(
+        text_map(b"65 65 0102\n0x41 0x391\n", 256).unwrap(),
+        [[65, 65], [66, 65], [913, 65]]
+    );
+}
+
+#[test]
+fn text_map_skips_sequences_but_checks_their_syntax() {
+    assert_eq!(
+        text_map(b"0x41 U+0041 U+0041,U+0301 66,67 0x391\n", 256).unwrap(),
+        [[65, 65], [913, 65]]
+    );
+    assert!(text_map(b"65 U+0041,invalid", 256).is_err());
+    assert!(text_map(b"65 65,", 256).is_err());
+}
+
+#[test]
 fn builtin_save_restores_custom_map() {
     let font = Font {
         map: vec![[0x2603, 300]],

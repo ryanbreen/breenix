@@ -30,7 +30,10 @@ a Breenix reset record. Supply either file as FONT to restore it.
 .TP
 .B \-u MAP
 Read the mapping from Unicode characters to glyph positions from MAP.
-For example, 65 U+0041 U+0391 gives two characters the same bitmap.
+Each line gives a slot followed by its aliases. Numbers are decimal,
+octal with a leading 0, or hexadecimal with a 0x prefix. Aliases also
+accept U+ notation. For example, 65 65 U+0391 gives two characters the
+same bitmap. Comma-separated sequences are checked and skipped.
 Use none to omit the embedded mapping. The console maps individual
 characters in the Basic Multilingual Plane.
 .TP
