@@ -111,6 +111,31 @@ fn header_crc_is_mandatory_even_with_ignore_check() {
 }
 
 #[test]
+fn format_errors_take_precedence_over_suffix_warnings() {
+    let path = format!("target-nosuffix-{}", std::process::id());
+    let run = |flag| xz(&[flag, &path], &[]);
+    std::fs::write(&path, b"plain text without a compressed header").unwrap();
+    let invalid = ["-d", "-dq", "-dQ"].map(run);
+    std::fs::write(&path, include_bytes!("../suite/inputs/flip.in")).unwrap();
+    let valid = run("-d");
+    let no_warn = run("-dQ");
+    std::fs::remove_file(&path).unwrap();
+    for output in invalid {
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            output.stderr,
+            format!("xz: {path}: File format not recognized\n").as_bytes()
+        );
+    }
+    assert_eq!(valid.status.code(), Some(2));
+    assert!(valid
+        .stderr
+        .ends_with(b"Filename has an unknown suffix, skipping\n"));
+    assert!(no_warn.status.success());
+    assert_eq!(no_warn.stderr, valid.stderr);
+}
+
+#[test]
 fn force_does_not_remove_source_through_link() {
     let root = std::env::current_dir()
         .unwrap()

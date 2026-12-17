@@ -594,12 +594,11 @@ fn raw(i: &mut Input<impl Read>, out: &mut impl Write, o: Options) -> Result<()>
     require(o.single || i.maybe()?.is_none())
 }
 
-pub fn read(mut r: impl Read, mut out: impl Write, opt: Options, meter: &mut Meter) -> Result<()> {
-    // Bound lookahead at the size of the legacy header. Replay the
-    // sniffed bytes even when -dcf copies an unrecognized stream.
+fn probe(r: impl Read, opt: Options) -> Result<(Vec<u8>, Option<Format>)> {
+    // Bound lookahead at the size of the legacy header.
     let mut prefix = vec![];
     if opt.format != Format::Raw {
-        r.by_ref().take(13).read_to_end(&mut prefix)?;
+        r.take(13).read_to_end(&mut prefix)?;
     }
     let xz = prefix.starts_with(MAGIC) && matches!(opt.format, Format::Auto | Format::Xz);
     let lz = prefix.starts_with(b"LZIP") && matches!(opt.format, Format::Auto | Format::Lzip);
@@ -610,8 +609,28 @@ pub fn read(mut r: impl Read, mut out: impl Write, opt: Options, meter: &mut Met
                 || d.is_power_of_two()
                 || (d.is_multiple_of(3) && (d / 3).is_power_of_two())
         });
+    let format = if xz {
+        Some(Format::Xz)
+    } else if lz {
+        Some(Format::Lzip)
+    } else if alone {
+        Some(Format::Lzma)
+    } else {
+        (opt.format == Format::Raw).then_some(Format::Raw)
+    };
+    Ok((prefix, format))
+}
+
+/// Consume just the decoder's lookahead before reporting a suffix warning.
+pub fn check_format(r: impl Read, opt: Options) -> Result<()> {
+    probe(r, opt)?.1.map(|_| ()).ok_or_else(|| error(FORMAT))
+}
+
+pub fn read(mut r: impl Read, mut out: impl Write, opt: Options, meter: &mut Meter) -> Result<()> {
+    let (prefix, format) = probe(&mut r, opt)?;
+    // Replay the sniffed bytes even when -dcf copies an unrecognized stream.
     let mut source = prefix.as_slice().chain(r);
-    if !xz && !lz && !alone && opt.format != Format::Raw {
+    let Some(format) = format else {
         if opt.passthrough {
             let mut data = [0; 16384];
             loop {
@@ -627,21 +646,21 @@ pub fn read(mut r: impl Read, mut out: impl Write, opt: Options, meter: &mut Met
         // Rejected lookahead does not pass through Input::maybe.
         meter.charge(prefix.len().max(1))?;
         return Err(error(FORMAT));
-    }
+    };
     let mut i = Input {
         r: BufReader::new(source),
         meter,
         pos: 0,
         end: usize::MAX,
     };
-    if opt.format == Format::Raw {
+    if format == Format::Raw {
         return raw(&mut i, &mut out, opt);
     }
-    if lz {
+    if format == Format::Lzip {
         return lzip(&mut i, &mut out, opt);
     }
     let b = i.maybe()?.ok_or_else(|| error(FORMAT))?;
-    if !xz {
+    if format == Format::Lzma {
         return legacy(&mut i, &mut out, opt, b);
     }
     loop {

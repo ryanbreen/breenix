@@ -291,7 +291,13 @@ fn process(path: &Path, cmd: &Command, meter: &mut Meter) -> io::Result<()> {
             "Multiple links or special mode bits, skipping",
         ));
     }
-    let dest = target(path, cmd)?;
+    let dest = match target(path, cmd) {
+        Err(warning) if cmd.mode == Mode::Decode => {
+            bu_xz::check_format(File::open(path)?, cmd.opt)?;
+            return Err(warning);
+        }
+        result => result?,
+    };
     let input = File::open(path)?;
     let src = input.metadata()?;
     if (src.dev(), src.ino()) != (meta.dev(), meta.ino()) {

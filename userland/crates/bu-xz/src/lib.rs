@@ -5,6 +5,7 @@ mod decoder;
 mod encoder;
 mod model;
 pub use container::{inspect, list, Listing};
+pub use decoder::check_format;
 
 pub const MIB: usize = 1 << 20;
 #[derive(Debug)]
