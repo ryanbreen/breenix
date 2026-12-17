@@ -3,7 +3,7 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    io,
+    io::{self, Write},
     os::{fd::AsRawFd, unix::ffi::OsStrExt},
     process::{Command, ExitCode, Stdio},
     thread,
@@ -48,11 +48,21 @@ fn consumes_next(word: &[u8], cmp: bool) -> bool {
     word.iter().position(|c| required.contains(c)) == Some(word.len() - 1)
 }
 
-fn feed(file: &OsStr, output: impl io::Write) -> bool {
-    match gzip::filter(file, output) {
+fn feed(input: gzip::Input, output: impl Write) -> bool {
+    match input.filter(output) {
         Ok(()) => true,
         Err(e) => e.kind() == io::ErrorKind::BrokenPipe,
     }
+}
+
+fn open(file: &OsStr) -> io::Result<gzip::Input> {
+    gzip::Input::open(file).map_err(|(path, e)| {
+        io::Error::other(format!(
+            "cannot open {}: {}",
+            bu_diag::input_name(path.as_os_str()),
+            bu_diag::file_error(&e)
+        ))
+    })
 }
 
 fn compare(mut cmd: Command, files: &[OsString]) -> io::Result<u8> {
@@ -67,17 +77,21 @@ fn compare(mut cmd: Command, files: &[OsString]) -> io::Result<u8> {
                 compressed.push(".gz");
                 (compressed, file.as_os_str())
             };
+            let input = open(&compressed)?;
             let mut child = cmd.arg("-").arg(plain).spawn()?;
-            success = feed(&compressed, child.stdin.take().unwrap());
+            success = feed(input, child.stdin.take().unwrap());
             child.wait()?
         }
         [left, right] if left == "-" && right == "-" => {
             // As with diff - -, both operands denote the same stream.
+            let input = open(left)?;
             let mut child = cmd.args(files).spawn()?;
-            success = feed(left, child.stdin.take().unwrap());
+            success = feed(input, child.stdin.take().unwrap());
             child.wait()?
         }
         [left, right] => {
+            let left = open(left)?;
+            let right = open(right)?;
             // proc_pid_fd(5). Inherit just the first reader. Close our
             // copy before writing so early cmp exits unblock both writers.
             let (reader, writer) = io::pipe()?;

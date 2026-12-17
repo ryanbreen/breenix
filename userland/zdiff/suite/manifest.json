@@ -2,7 +2,7 @@
   "format": 1,
   "program": "zdiff",
   "binary": "zdiff",
-  "provenance": "bcapture --linux, using the gzip and zcat reference streams. The unsuffixed operand in base uses the same comparison and tree as pair, following the manual. The reference executable requires the suffix.",
+  "provenance": "bcapture --linux, using the gzip and zcat reference streams. The unsuffixed operand in base uses the same comparison and tree as pair, following the manual. The reference executable requires the suffix. The open-error case checks the native diagnostic without a shell line number.",
   "cases": [
     {
       "id": "pair",
@@ -55,6 +55,15 @@
       ],
       "source": "gnu",
       "fixture": "tgz"
+    },
+    {
+      "id": "open-error",
+      "argv": [
+        "a.gz",
+        "nofile.gz"
+      ],
+      "fixture": "pair",
+      "source": "manual"
     }
   ]
 }

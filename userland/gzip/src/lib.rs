@@ -16,7 +16,7 @@ use std::{
 mod filter;
 mod options;
 use bu_time::{Timestamp, Zone};
-pub use filter::{comparison_base, filter, page};
+pub use filter::{comparison_base, filter, page, Input};
 use options::Options;
 use std::time::{Duration, SystemTime};
 
