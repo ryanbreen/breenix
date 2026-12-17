@@ -2,14 +2,27 @@
 .SH NAME
 chvt \- switch the visible virtual terminal
 .SH SYNOPSIS
-.B chvt N
+.B chvt
+.RB [ \-C " device" ]
+.I N
 .SH DESCRIPTION
 Bring virtual terminal N to the foreground and wait for the switch.
 The old terminal keeps its running programs. The keyboard now sends
 input to the new foreground terminal.
 .PP
 Use fgconsole to find the current number before switching. A desktop
-that owns the display can prevent a text console switch.
+that owns the display can prevent a text console switch. The target
+must already be allocated.
+.SH OPTIONS
+.TP
+.BR \-C ", " \-\-console= \fIdevice\fR
+Send the switch request through this device.
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-V ", " \-\-version
+Show the release.
 .SH EXAMPLE
 .EX
 chvt 2
