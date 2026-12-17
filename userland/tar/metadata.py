@@ -65,6 +65,18 @@ class Metadata(unittest.TestCase):
         self.assertEqual(self.member.stat().st_atime_ns, 123000000001)
         self.assertEqual(self.member.stat().st_mtime_ns, 456000000002)
 
+    def test_restore_denied_keeps_children(self):
+        # Run unprivileged against readable, system-owned time zone data.
+        zones = Path("/usr/share/zoneinfo")
+        result = subprocess.run([TAR, "-cf", "-", "--atime-preserve=replace",
+                                 "-C", zones, "Etc"], cwd=self.root,
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        names = self.run_tar("-tf", "-", stdin=result.stdout).splitlines()
+        self.assertIn(b"Etc/UTC", names)
+        self.assertIn(b"tar: Etc: Cannot utime:", result.stderr)
+        self.assertIn(b"tar: Etc/UTC: Cannot utime:", result.stderr)
+
     def test_failed_filter_keeps_source(self):
         self.run_tar("-cf", "out", "-I", "false", "--remove-files", "member", status=2)
         self.assertEqual(self.member.read_bytes(), b"DATA")

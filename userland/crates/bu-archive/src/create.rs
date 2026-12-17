@@ -123,7 +123,9 @@ impl<W: Write> Writer<'_, W> {
                 zeros(&mut self.out, missing)?;
             }
             zeros(&mut self.out, pad(e.stored, self.format.align()))?;
-            restored?;
+            if let Err(err) = restored {
+                self.reject_source(original, "utime", err)?;
+            }
         }
         if !self.o.tar && self.o.verbose {
             display::listing(self.o, &e, 0, &e.name)?;
@@ -312,7 +314,10 @@ impl<W: Write> Writer<'_, W> {
                 next.extend_from_slice(leaf.as_bytes());
                 children.push((next, ino));
             };
-            if let Some(names) = self.o.metadata.directory(&p)? {
+            let metadata = &self.o.metadata;
+            if let Some(names) =
+                metadata.directory(&p, |err| self.reject_source(name, "utime", err))?
+            {
                 for leaf in names {
                     let ino = if self.o.metadata.sort == tar::metadata::Sort::Inode {
                         fs::symlink_metadata(p.join(&leaf))?.ino()

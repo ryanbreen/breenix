@@ -233,7 +233,11 @@ impl Settings {
         Ok(())
     }
 
-    pub(crate) fn directory(&self, p: &Path) -> Result<Option<Vec<std::ffi::OsString>>> {
+    pub(crate) fn directory(
+        &self,
+        p: &Path,
+        report_restore: impl FnOnce(io::Error) -> Result<()>,
+    ) -> Result<Option<Vec<std::ffi::OsString>>> {
         if self.atime == Atime::Normal {
             return Ok(None);
         }
@@ -245,7 +249,9 @@ impl Settings {
         let names = fs::read_dir(p)?
             .map(|item| item.map(|e| e.file_name()))
             .collect::<Result<_>>();
-        self.restore(&file, &m)?;
+        if let Err(err) = self.restore(&file, &m) {
+            report_restore(err)?;
+        }
         names.map(Some)
     }
 
