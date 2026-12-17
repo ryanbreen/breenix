@@ -109,10 +109,17 @@ pub(crate) fn finish(w: &mut Output<impl Write>) -> Result<()> {
 // Report the native operand immediately, then finish writing the other
 // operands and issue the final failure status (append-absent and append-missing).
 pub(crate) fn missing(name: &[u8], action: &str) -> Result<io::Error> {
+    operand_error(
+        name,
+        format_args!("Cannot {action}: No such file or directory"),
+    )
+}
+
+fn operand_error(name: &[u8], message: impl std::fmt::Display) -> Result<io::Error> {
     let mut err = io::stderr().lock();
     err.write_all(b"tar: ")?;
     err.write_all(name)?;
-    writeln!(err, ": Cannot {action}: No such file or directory")?;
+    writeln!(err, ": {message}")?;
     Ok(bad("Exiting with failure status due to previous errors"))
 }
 
@@ -139,12 +146,22 @@ fn concatenate(o: &Options, dest: Identity, file: &mut File, pos: u64) -> Result
             return Err(bad("expected a regular archive"));
         }
         let prefix = probe(&mut source)?;
+        // Check the first block before overwriting the destination end marker.
+        if !matches!(prefix.as_slice().try_into(), Ok(h) if valid(h) || *h == [0; 512]) {
+            failure = Some(operand_error(
+                name,
+                "This does not look like a tar archive",
+            )?);
+            continue;
+        }
         // -A copies each source including its end markers (concat-full).
         // Bound the read by the size before copying, even if the source grows.
         exact(&mut prefix.as_slice().chain(source), &mut w, m.len())?;
         zeros(&mut w, pad(m.len(), 512))?;
     }
-    finish(&mut w)?;
+    if w.pos != pos || failure.is_none() {
+        finish(&mut w)?;
+    }
     failure.map_or(Ok(()), Err)
 }
 

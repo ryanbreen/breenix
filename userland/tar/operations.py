@@ -98,6 +98,17 @@ class Operations(unittest.TestCase):
         self.tar("--delete", "-f", "a", "a")
         self.assertIn(b"42/0", self.tar("-tvf", "a", "--numeric-owner"))
 
+    def test_concatenate_rejects_non_archive(self):
+        # Two member blocks and two end blocks, without record padding.
+        data = self.tar("-cf", "-", "member")[:2048]
+        for source in (b"hello world\n", b"x" * 512):
+            with self.subTest(size=len(source)):
+                self.archive.write_bytes(data)
+                (self.root / "notes").write_bytes(source)
+                self.tar("-Af", "a", "notes", status=2,
+                         error=b"notes: This does not look like a tar archive")
+                self.assertEqual(self.archive.read_bytes(), data)
+
     def test_reject_damaged_archive(self):
         data = self.tar("-cf", "-", "member")
         damaged = data[:1024] + b"x" * 512 + data[1024:]

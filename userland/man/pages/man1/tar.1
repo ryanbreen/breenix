@@ -30,7 +30,8 @@ copies. A directory operand also checks files below it.
 Append archives in operand order. The destination loses its end marker.
 Each input keeps its own end marker, so a normal listing stops at the end
 of the first appended archive. Append one archive per invocation to keep
-all members visible to a normal reader.
+all members visible to a normal reader. Skip sources without a complete
+first header or zero block, report their names, and exit with status 2.
 .TP
 .B \-\-delete
 Remove the named members, including earlier copies and descendants.
