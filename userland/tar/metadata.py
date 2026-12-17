@@ -45,6 +45,21 @@ class Metadata(unittest.TestCase):
                            "--exclude-backups", "dir")
         self.assertEqual(self.run_tar("-tf", "-", stdin=out), b"dir/\ndir/keep\n")
 
+    def test_ordinary_list_options(self):
+        (self.root / "-dash").touch()
+        (self.root / "literal").write_bytes(b"-dash\n")
+        (self.root / "normal").write_bytes(b"\n-dash\n-v\n-Csub\nin\n")
+        (self.root / "sub").mkdir()
+        (self.root / "sub/in").touch()
+        result = subprocess.run([TAR, "-cf", "out", "--verbatim-files-from", "-T", "literal",
+                                 "--no-verbatim-files-from", "-T", "normal"],
+                                cwd=self.root, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr, b"tar: normal:2: unrecognized option\n"
+                         b"tar: normal:3: unrecognized option\n"
+                         b"tar: Exiting with failure status due to previous errors\n")
+        self.assertEqual(self.run_tar("-tf", "out"), b"-dash\nin\n")
+
     def test_hard_dereference(self):
         os.link(self.member, self.root / "copy")
         archive = self.run_tar("-cf", "-", "--hard-dereference", "member", "copy")

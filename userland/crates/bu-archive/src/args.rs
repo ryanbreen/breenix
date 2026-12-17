@@ -41,6 +41,7 @@ pub struct Options {
     pub(super) verbatim: bool,
     pub(super) no_unquote: bool,
     pub(super) has_list: bool,
+    pub(super) list_error: Option<io::Error>,
     pub(super) operand_bytes: usize,
     pub hard_dereference: bool,
     pub quiet: bool,
@@ -225,20 +226,35 @@ impl Options {
         }
         let delimiter = if self.null && !exclude { 0 } else { b'\n' };
         self.has_list |= !exclude;
-        for line in buf.split(|&b| b == delimiter).filter(|s| !s.is_empty()) {
+        for (index, line) in buf.split(|&b| b == delimiter).enumerate() {
+            if line.is_empty() {
+                continue;
+            }
             if line.len() > PATH_LIMIT {
                 return Err(bad("file name too long"));
             }
             if exclude {
                 self.selection.add_pattern(line.to_vec())
-            } else if self.tar && !self.verbatim && line.starts_with(b"-C ") {
-                Rc::make_mut(&mut self.dir).push(path(&line[3..]))
             } else if self.tar && !self.verbatim && line.starts_with(b"--") {
                 let option = &line[2..];
                 if let Some(name) = option.strip_prefix(b"add-file=") {
                     self.operand(name.to_vec(), false)?;
                 } else if !self.list_flag(option) {
                     self.selection.list_option(option)?
+                }
+            } else if self.tar && !self.verbatim && line.starts_with(b"-") {
+                // List options are positional. Never interpret -v or a
+                // dash-prefixed name as a command-line operation.
+                if let Some(dir) = line
+                    .strip_prefix(b"-C")
+                    .map(<[u8]>::trim_ascii_start)
+                    .filter(|dir| !dir.is_empty())
+                {
+                    Rc::make_mut(&mut self.dir).push(path(dir));
+                } else {
+                    let location = [file, b":", (index + 1).to_string().as_bytes()].concat();
+                    self.list_error =
+                        Some(tar::edit::operand_error(&location, "unrecognized option")?);
                 }
             } else {
                 self.operand(line.to_vec(), self.verbatim)?

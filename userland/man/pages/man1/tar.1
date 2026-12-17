@@ -84,6 +84,9 @@ and ordinary list processing.
 Take each entry literally, preserving backslashes and treating option
 lines as names. The negative form restores option and escape processing
 without changing the separator.
+In ordinary lists, \-CDIR and \-C DIR change the directory for following
+names. An unsupported short option reports the list and line number.
+Tar continues reading later names and exits with status 2.
 .TP
 .B \-\-unquote, \-\-no\-unquote
 Decode backslash escapes in subsequent operands and ordinary list entries
