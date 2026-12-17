@@ -41,3 +41,9 @@ The bzcat plain-file case uses a seekable input. With the same bytes on
 the capture pipe the reference returned success with empty output. The
 host pipe test requires the unmodified bytes specified for `-f` in §2.4.
 The bunzip2 force case replaces a symlink and checks the old target too.
+
+The manual `bzcat` case `force-empty` applies §2.4 to a zero-byte file.
+With `bzcat -f a.log empty.log c.log`, the pinned bzip2 1.0.8-6 printed
+only `first`, reported truncation, and exited 2. Breenix copies zero bytes
+and continues to `c.log`. A middle file containing only `B`, `BZ`, or `BZh`
+still counts as a truncated header, as it does on the reference.

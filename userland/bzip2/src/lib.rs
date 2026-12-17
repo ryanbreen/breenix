@@ -165,11 +165,14 @@ impl Options {
     }
 
     fn restore(&mut self, mut input: impl Read, mut out: impl Write) -> Result<bool, DecodeError> {
-        // Tsai §2.2.2. Replay the signature even on a pipe. A matching
-        // partial header must still go through the decoder as truncated.
+        // Tsai §2.2.2. Replay the signature even on a pipe.
         let mut prefix = Vec::new();
         if self.force && self.mode == Mode::Decompress {
             input.by_ref().take(4).read_to_end(&mut prefix)?;
+            // Empty input has no signature. B, BZ, and BZh are truncated headers.
+            if prefix.is_empty() {
+                return Ok(false);
+            }
             if !b"BZh".starts_with(&prefix)
                 && !matches!(&prefix[..], [b'B', b'Z', b'h', b'1'..=b'9'])
             {

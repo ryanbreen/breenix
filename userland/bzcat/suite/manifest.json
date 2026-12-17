@@ -48,6 +48,17 @@
       ]
     },
     {
+      "id": "force-empty",
+      "argv": [
+        "-f",
+        "a.log",
+        "empty.log",
+        "c.log"
+      ],
+      "source": "manual",
+      "fixture": "force-empty"
+    },
+    {
       "id": "verbose",
       "argv": [
         "-vv"
