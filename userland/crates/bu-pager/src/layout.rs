@@ -288,7 +288,7 @@ impl Layout<'_, '_> {
             let selected = active.as_ref().is_some_and(|r| r.contains(&offset));
             if selected {
                 effect = Some(b'S')
-            } else if (header || pinned) && !opt.more {
+            } else if (header || pinned) && !opt.more && opt.use_color {
                 effect = Some(b'H')
             }
             if let Some(kind) = effect {

@@ -277,6 +277,15 @@ class Pager(unittest.TestCase):
         os.write(self.master, b"q")
         self.assertEqual(self.child.wait(timeout=5), 0)
 
+    def test_plain_headers(self):
+        self.launch("--header=1,2", PAGES)
+        frame = self.until(b"pipe.in")
+        self.assertIn(b"alpha", frame)
+        self.assertIn(b"THREE", frame)
+        self.assertNotIn(b"\x1b[7m", frame.split(b"\x1b[6;1H")[0])
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
     def test_empty_follow(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "log"
