@@ -24,6 +24,9 @@ use `--format=pax --pax-option=delete=atime,delete=ctime`, and change the
 script to `cat "$TAR_ARCHIVE"; echo v$TAR_VOLUME >&$TAR_FD`. Archive `member`
 and `tail`. The second volume starts with a global record containing the
 label, filename, remaining size, and offset, then `./GNUFileParts/member.2`.
+With default pax times, a 32,881-byte member, a label, and 10 KiB volumes,
+the reference adds a local header with atime and ctime set to 0 before
+each part. The fifth volume resumes at byte 30,720 (`test_pax_parts`).
 
 Run `python3 userland/tar/volumes.py PATH_TO_BUILT_TAR` on a Linux host for
 scripted and interactive changes, byte names, damaged continuations,

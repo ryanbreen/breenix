@@ -70,10 +70,13 @@ fn map_rows(buf: &mut [u8], items: &[(u64, u64)]) -> Result<()> {
     Ok(())
 }
 pub fn header(w: &mut impl Write, f: Format, e: &Entry) -> Result<()> {
+    with_fields(w, f, e, Vec::new())
+}
+pub(super) fn with_fields(w: &mut impl Write, f: Format, e: &Entry, mut p: Vec<u8>) -> Result<()> {
+    let part = !p.is_empty();
     let mut h = [0; 512];
     let gnu = f == Format::Gnu;
     let pax = f == Format::Pax;
-    let mut p = vec![];
     let mut map = vec![];
     let mut name = &e.name[..];
     let mut size = e.stored;
@@ -205,7 +208,7 @@ pub fn header(w: &mut impl Write, f: Format, e: &Entry) -> Result<()> {
         if p.len() + 512 > EXT_LIMIT {
             return Err(bad("excess tar metadata"));
         }
-        if e.dumpdir.is_some() {
+        if part || e.dumpdir.is_some() {
             // GNU tar --pax-option, default %d/PaxHeaders/%f (paxdet).
             let mut parts = e
                 .name

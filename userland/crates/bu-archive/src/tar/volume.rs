@@ -244,10 +244,16 @@ pub(crate) fn header(
                 name,
                 mode: FILE | 0o644,
                 stored: body.left,
-                mtime: (now, 0),
                 ..Entry::default()
             };
-            write::header(w, Format::Pax, &e)?;
+            // GNU tar 1.35, test_pax_parts. Unless suppressed, the part
+            // carries local zero times in addition to the global header.
+            let mut fields = Vec::new();
+            if !o.omit_times {
+                record(&mut fields, "atime", b"0")?;
+                record(&mut fields, "ctime", b"0")?;
+            }
+            write::with_fields(w, Format::Pax, &e, fields)?;
         }
     } else {
         if let Some(name) = label {

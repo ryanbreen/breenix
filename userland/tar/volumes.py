@@ -1,5 +1,6 @@
 """Exercise Breenix tar across volume changes on a byte-oriented filesystem."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -82,6 +83,17 @@ class Volumes(unittest.TestCase):
         (self.root / "num").write_bytes(b"19\n")
         self.tar("-cM", "--volno-file=num", "-fnum", "member", status=2)
         self.assertEqual((self.root / "num").read_bytes(), b"19\n")
+
+    def test_pax_parts(self):
+        # GNU tar 1.35, five-volume pax capture. The part's local times
+        # affect the space for payload and the position of the end marker.
+        os.utime(self.root / "member", ns=(1, 1))
+        parts = ["-f" + name for name in "abcde"]
+        self.tar("-c", "--format=pax", "-Vset", "-L10", *parts, "member")
+        second = (self.root / "b").read_bytes()
+        self.assertIn(b"11 atime=0\n11 ctime=0\n", second[1536:2048])
+        self.assertIn(b"GNU.volume.offset=30720\n", (self.root / "e").read_bytes()[512:1024])
+        self.assertEqual(self.tar("-xMO", *parts).stdout, self.data)
 
 
 if __name__ == "__main__":
