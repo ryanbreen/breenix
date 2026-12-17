@@ -149,7 +149,7 @@ fn run_case(
     let input = suite.join("inputs").join(format!("{}.in", case.id));
     let tree = Tree::start(case, scratch).map_err(|e| format!("process fixture: {e}"))?;
     let mut args = case.argv.clone();
-    let routing = crate::console::Console::prepare(case, binary, &mut args)
+    let routing = crate::console::Console::prepare(case, binary, &mut args, scratch, &mut goldens)
         .map_err(|e| format!("console fixture: {e}"))?;
     if let Some(clock) = clock {
         clock.expand(&mut args, &mut goldens.out);

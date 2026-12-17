@@ -704,6 +704,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fbset"
+version = "0.1.0"
+dependencies = [
+ "bu-run",
+ "libbreenix",
+]
+
+[[package]]
 name = "fgconsole"
 version = "0.1.0"
 dependencies = [
@@ -1447,6 +1455,15 @@ dependencies = [
  "bu-sys",
  "bu-vt",
  "libbreenix",
+]
+
+[[package]]
+name = "setfont"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-run",
+ "bu-vt",
 ]
 
 [[package]]

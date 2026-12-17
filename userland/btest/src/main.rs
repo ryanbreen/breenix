@@ -1,6 +1,7 @@
 mod cases;
 mod clock;
 mod console;
+mod display;
 mod fixture;
 mod install;
 mod keyboard;

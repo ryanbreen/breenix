@@ -18,7 +18,7 @@ use std::{
     process::{Command, ExitCode},
 };
 
-fn check(ok: bool, msg: &str) -> io::Result<()> {
+pub(crate) fn check(ok: bool, msg: &str) -> io::Result<()> {
     if ok {
         Ok(())
     } else {
@@ -106,6 +106,7 @@ pub fn probe() -> Option<ExitCode> {
 }
 
 pub struct Console<'a> {
+    display: Option<crate::display::Display<'a>>,
     mode: &'a str,
     program: &'a Path,
     control: File,
@@ -118,6 +119,8 @@ impl<'a> Console<'a> {
         case: &'a Case,
         program: &'a Path,
         args: &mut [OsString],
+        scratch: &'a Path,
+        golden: &mut bu_case::Goldens,
     ) -> io::Result<Option<Self>> {
         let Some(mode) = case.env.get("BTEST_CONSOLE") else {
             return Ok(None);
@@ -138,12 +141,20 @@ impl<'a> Console<'a> {
             active <= 6 && log <= 6 && mask == (1..=6).fold(0, |mask, n| mask | (1 << n)),
             "need six login terminals and two idle spares",
         )?;
+        let display = if mode == "display" {
+            Some(crate::display::Display::prepare(
+                case, program, active, scratch, args, golden,
+            )?)
+        } else {
+            None
+        };
         for arg in args {
             if arg == "{probe}" {
                 *arg = env::current_exe()?.into_os_string()
             }
         }
         Ok(Some(Self {
+            display,
             control,
             active,
             log,
@@ -199,10 +210,14 @@ impl<'a> Console<'a> {
                     fs::metadata(format!("/dev/tty{}", self.active))?.uid() == 0,
                     "foreground owned by a user",
                 )?,
-                "keys" | "first" => {}
+                "keys" | "first" | "display" => {}
                 _ => return Err(io::Error::other("unknown console case")),
             }
-            let result = execute();
+            let result = if let Some(display) = &self.display {
+                display.run(execute)?
+            } else {
+                execute()
+            };
             check(vt::state(fd)?.0 == self.active, "foreground changed")?;
             match self.mode {
                 "keys" => check(
@@ -248,8 +263,8 @@ impl<'a> Console<'a> {
             }
             Ok(result)
         })();
-        // Continue cleanup after a restoration error. The font
-        // is fixed at boot (§1.5). Only these key positions are exercised.
+        // Continue cleanup after a restoration error. Only these key
+        // positions are exercised.
         let mut restored = Ok(());
         if installed {
             if self.mode == "route" {
@@ -281,8 +296,10 @@ impl<'a> Console<'a> {
                 }
             }));
         }
-        for n in [7, 8] {
-            restored = restored.and(vt::release(fd, n));
+        if self.display.is_none() {
+            for n in [7, 8] {
+                restored = restored.and(vt::release(fd, n));
+            }
         }
         restored?;
         check(

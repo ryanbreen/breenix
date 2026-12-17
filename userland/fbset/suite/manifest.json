@@ -1,0 +1,88 @@
+{
+  "format": 1,
+  "program": "fbset",
+  "binary": "fbset",
+  "provenance": "fbset(1) and fb.modes(5). See docs/console/contract.md section 1.5.",
+  "cases": [
+    {
+      "id": "info",
+      "argv": [
+        "-i"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "display"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "id": "show",
+      "argv": [
+        "-s"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "display"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "id": "mode",
+      "argv": [
+        "{mode}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "display"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "id": "database",
+      "argv": [
+        "-db",
+        {
+          "hex": "64fe"
+        },
+        "-x",
+        {
+          "hex": "6dff"
+        }
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "display"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "id": "timing",
+      "argv": [
+        "-pixclock",
+        "10000"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "display"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "id": "unknown",
+      "argv": [
+        "99999x99999"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "display"
+      },
+      "timeout_ms": 10000
+    }
+  ]
+}

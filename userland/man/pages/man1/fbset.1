@@ -2,11 +2,12 @@
 .SH NAME
 fbset \- inspect or select a console display mode
 .SH SYNOPSIS
-.B fbset [\-i] [MODE]
+.B fbset [\-i] [\-s] [\-x] [\-db FILE] [MODE]
 .SH DESCRIPTION
 Show the current display settings or request a named mode. Select a
 mode offered by the display device while the text console owns the
 screen. A change in resolution can also change the terminal grid.
+Use a WIDTHxHEIGHT name reported by \-i or a name in /etc/fb.modes.
 .TP
 .B \-i
 Include information about the frame buffer device.
@@ -16,6 +17,12 @@ Show the current mode.
 .TP
 .B \-db FILE
 Look up mode names in FILE.
+The visible and virtual dimensions must agree and the depth must be 32.
+.TP
+.B \-x
+Print an X Modeline using the named entry's timing fields. Without
+timings, print an X Modes entry for the selected resolution. The GPU
+reports dimensions and scale only.
 .PP
 Breenix selects whole modes. Individual timing adjustments are unavailable.
 .SH EXAMPLE
