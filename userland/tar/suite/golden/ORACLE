@@ -170,3 +170,4 @@ x-verbose	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d
 x-create	Breenix tar aarch64-unknown-linux-musl	decoded by sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
 x-format	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
 x-escaped	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+x-refused	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1

@@ -1,0 +1,4 @@
+{prog}: setxattrat: Cannot set 'none.first' extended attribute for file 'member': Operation not supported
+{prog}: setxattrat: Cannot set 'none.empty' extended attribute for file 'member': Operation not supported
+{prog}: setxattrat: Cannot set 'none.first' extended attribute for file 'dir': Operation not supported
+{prog}: setxattrat: Cannot set 'none.empty' extended attribute for file 'dir': Operation not supported

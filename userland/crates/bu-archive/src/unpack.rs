@@ -214,7 +214,7 @@ fn members<R: Read>(
                             if o.incremental {
                                 dest.restore(o, &e)?;
                             }
-                            dest.root_xattrs(o, &e)?;
+                            dest.root_xattrs(o, &e);
                         }
                     }
                 }

@@ -15,7 +15,9 @@ key (#3956). GNU tar lists the local value on the first member and
 neither value on the second. `x-escaped` uses a single member and
 checks the escapes for equals and percent. `x-create` cross-decodes
 a fixed-metadata file without attributes. `x-restore` checks the output
-tree, including the member's timestamp.
+tree, including the member's timestamp. `x-refused` uses two unsupported
+`none.*` names on a file and a directory. The four warnings leave the
+exit status, modes, timestamps, and a later hard link intact.
 
 Run `python3 userland/tar/xattrs.py PATH_TO_BUILT_TAR` on a host with
 writable user attributes. The tree format omits xattrs, so these checks

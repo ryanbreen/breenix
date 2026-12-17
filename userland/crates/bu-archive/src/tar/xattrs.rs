@@ -103,9 +103,27 @@ impl Attribute {
     }
 }
 
-pub(crate) fn restore(file: &File, e: &Entry) -> Result<()> {
+pub(crate) fn restore(file: &File, e: &Entry) {
+    // A refused attribute must not prevent later sets, metadata, or hard links.
     for attr in &e.xattrs {
-        fd::set(file, &attr.name, &attr.value)?;
+        if let Err(err) = fd::set(file, &attr.name, &attr.value) {
+            let name = if e.name.is_empty() {
+                b".".as_slice()
+            } else {
+                &e.name
+            };
+            let _ = io::stderr().write_all(
+                &[
+                    b"tar: setxattrat: Cannot set '".as_slice(),
+                    &attr.name,
+                    b"' extended attribute for file '",
+                    name,
+                    b"': ",
+                    bu_diag::file_error(&err).as_bytes(),
+                    b"\n",
+                ]
+                .concat(),
+            );
+        }
     }
-    Ok(())
 }
