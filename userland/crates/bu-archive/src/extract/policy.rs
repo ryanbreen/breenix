@@ -77,19 +77,22 @@ impl Policy {
                 base
             };
             let name = plain.strip_suffix(b".tar").unwrap_or(plain);
-            if name.is_empty() || name == base {
+            if matches!(name, b"" | b"." | b"..") || name == base {
                 return Err(io::Error::other(format!(
                     "Cannot deduce top-level directory name; please set it explicitly with --one-top-level=DIR\n{}", tar::blocking::USAGE
                 )));
             }
             *top = name.to_vec();
         }
-        if top.starts_with(b"/") {
-            return Err(bad("absolute extraction directory"));
-        }
-        *top = clean(top, 0, false)?;
+        // Normalize separators and dots for prefix matching. Leave the
+        // root and parent components to filesystem lookup, including links.
+        let normalized: std::path::PathBuf = path(top)
+            .components()
+            .filter(|c| *c != std::path::Component::CurDir)
+            .collect();
+        *top = normalized.as_os_str().as_bytes().to_vec();
         if top.is_empty() {
-            return Err(bad("empty extraction directory"));
+            top.push(b'.');
         }
         Ok(())
     }

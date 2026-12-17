@@ -419,7 +419,9 @@ times as it leaves each subtree. A directory awaiting a symbolic link
 stays writable until the link is installed.
 .TP
 .B \-\-one\-top\-level[=DIR]
-Confine extraction to DIR under the destination. Use the archive basename
+Resolve DIR relative to the destination or use an absolute path.
+Parent components and existing links in DIR are followed. Member paths
+remain confined to the resolved directory. Use the archive basename
 without its recognized archive and compression suffixes if DIR is omitted.
 Specify DIR for standard input. A name already under DIR after rewriting
 and stripping keeps a single prefix. A file named exactly DIR is

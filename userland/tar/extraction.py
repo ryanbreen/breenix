@@ -133,6 +133,21 @@ class Extraction(unittest.TestCase):
         self.assertEqual(self.file.read_bytes(), b"data")
         self.assertFalse(alias.exists())
 
+    def test_top_destination_paths(self):
+        for top in ("../out", self.root / "absolute"):
+            with self.subTest(top=top):
+                self.unpack(f"--one-top-level={top}")
+                self.assertEqual((self.dest / top / "member").read_bytes(), b"hi\0\xff\n")
+
+    def test_deduced_top_link(self):
+        real = self.root / "real"
+        real.mkdir()
+        (self.dest / "a").symlink_to(real)
+        (self.dest / "a.tar").write_bytes((INPUT / "unpack-gnu.in").read_bytes())
+        subprocess.run([TAR, "-xf", "a.tar", "--one-top-level"], cwd=self.dest,
+                       check=True, timeout=5)
+        self.assertEqual((real / "member").read_bytes(), b"hi\0\xff\n")
+
     def test_container_boundary(self):
         archive = self.dest / "tree.tar"
         archive.write_bytes((INPUT / "command.in").read_bytes())

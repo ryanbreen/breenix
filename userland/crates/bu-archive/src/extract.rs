@@ -25,9 +25,13 @@ use std::{
 // POSIX openat(2), mkdirat(2), linkat(2), symlinkat(2), and mknodat(2).
 // Flag values from Breenix open_directory and the Darwin fcntl ABI.
 #[cfg(target_os = "macos")]
-const DIRECTORY: i32 = 0x100000 | 0x100;
+const FOLLOW_DIRECTORY: i32 = 0x100000;
 #[cfg(not(target_os = "macos"))]
-const DIRECTORY: i32 = (bu_sys::OpenFlags::DIRECTORY | bu_sys::OpenFlags::NOFOLLOW) as i32;
+const FOLLOW_DIRECTORY: i32 = bu_sys::OpenFlags::DIRECTORY as i32;
+#[cfg(target_os = "macos")]
+const DIRECTORY: i32 = FOLLOW_DIRECTORY | 0x100;
+#[cfg(not(target_os = "macos"))]
+const DIRECTORY: i32 = FOLLOW_DIRECTORY | bu_sys::OpenFlags::NOFOLLOW as i32;
 #[cfg(target_os = "macos")]
 const NEW: i32 = 1 | 0x200 | 0x800 | 0x100;
 #[cfg(not(target_os = "macos"))]
@@ -83,7 +87,10 @@ fn open(parent: &File, name: &CStr, flags: i32) -> Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 fn directory(parent: &File, name: &CStr, create: bool) -> Result<File> {
-    match open(parent, name, DIRECTORY) {
+    directory_with_flags(parent, name, create, DIRECTORY)
+}
+fn directory_with_flags(parent: &File, name: &CStr, create: bool, flags: i32) -> Result<File> {
+    match open(parent, name, flags) {
         Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
             // SAFETY: name is a single terminated component under parent.
             #[cfg(target_os = "breenix")]
@@ -97,7 +104,7 @@ fn directory(parent: &File, name: &CStr, create: bool) -> Result<File> {
             })?;
             #[cfg(not(target_os = "breenix"))]
             check(unsafe { mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o777) })?;
-            open(parent, name, DIRECTORY)
+            open(parent, name, flags)
         }
         result => result,
     }
@@ -345,9 +352,15 @@ impl Root {
         if self.files.contains(top) || self.symlinks.contains_key(top) {
             return Err(io::ErrorKind::NotADirectory.into());
         }
-        let mut dir = self.root.try_clone()?;
-        for part in top.split(|&b| b == b'/') {
-            dir = directory(&dir, &CString::new(part)?, true)?;
+        // Only the command-line destination follows links. All member
+        // walks start at the resulting descriptor and still use DIRECTORY.
+        let mut dir = if top.starts_with(b"/") {
+            File::open("/")?
+        } else {
+            self.root.try_clone()?
+        };
+        for part in top.split(|&b| b == b'/').filter(|p| !p.is_empty()) {
+            dir = directory_with_flags(&dir, &CString::new(part)?, true, FOLLOW_DIRECTORY)?;
         }
         self.root = dir;
         Ok(())
