@@ -99,7 +99,7 @@ fn allow_fd(rules: &OwnedFd, path: &Path, parent_fd: i32, access: u64) -> io::Re
     Ok(())
 }
 
-pub fn command(binary: &Path, dir: &Path, case: &Case) -> io::Result<Command> {
+pub fn command(binary: &Path, dir: &Path, case: &Case, recorder: bool) -> io::Result<Command> {
     let mut cmd = terminal::command(binary.as_os_str(), case.script.as_ref())?;
     bu_sys::prepare_case_child(
         &mut cmd,
@@ -128,6 +128,11 @@ pub fn command(binary: &Path, dir: &Path, case: &Case) -> io::Result<Command> {
         allow(&rules, Path::new(cmd.get_program()), READ_FILE | EXECUTE)?;
     }
     allow(&rules, Path::new("/dev"), READ_FILE | READ_DIR)?;
+    if recorder {
+        // The pinned container has a private devpts mount, including ptmx.
+        allow(&rules, Path::new("/dev/pts"), READ_FILE | WRITE_FILE)?;
+        allow(&rules, Path::new("/bin/sh"), READ_FILE | EXECUTE)?;
+    }
     // open(2): O_PATH names the device without opening it. The runner
     // may have no controlling terminal when it registers /dev/tty.
     for device in ["/dev/null", "/dev/tty"] {

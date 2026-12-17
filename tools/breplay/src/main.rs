@@ -39,6 +39,12 @@ enum Outcome {
     RefusedName,
 }
 
+// The recorder's child uses the host shell and its own nested PTY.
+// Only the explicit SHELL fixture selects this profile.
+fn recorder_shell(program: &str, case: &Case) -> bool {
+    program == "script" && case.env.get("SHELL").is_some_and(|path| path == "/bin/sh")
+}
+
 fn unsupported(program: &str, case: &Case) -> Option<String> {
     for key in case.env.keys() {
         if key.starts_with("BTEST_") && !matches!(key.as_str(), "BTEST_TERMINAL" | "BTEST_TIME") {
@@ -54,7 +60,10 @@ fn unsupported(program: &str, case: &Case) -> Option<String> {
     {
         return Some("guest account".into());
     }
-    for arg in case.argv.iter().chain(case.env.values()) {
+    let environment = case.env.iter().filter_map(|(key, value)| {
+        (key != "SHELL" || !recorder_shell(program, case)).then_some(value)
+    });
+    for arg in case.argv.iter().chain(environment) {
         let bytes = arg.as_bytes();
         for value in bytes.split(|&b| b == b'=' || b == b':') {
             if [
@@ -97,8 +106,22 @@ fn unsupported(program: &str, case: &Case) -> Option<String> {
     None
 }
 
+#[test]
+fn recorder_shell_fixture() {
+    let mut suite = Suite::parse(r#"{"format":1,"program":"script","binary":"script","cases":[{"id":"shell","source":"gnu","argv":[],"env":{"SHELL":"/bin/sh"}}]}"#).unwrap();
+    let case = &mut suite.cases[0];
+    assert_eq!(unsupported("script", case), None);
+    assert!(unsupported("other", case).is_some());
+    case.argv.push("/bin/sh".into());
+    assert!(unsupported("script", case).is_some());
+    case.argv.clear();
+    case.env.insert("SHELL".into(), "/bin/other".into());
+    assert!(unsupported("script", case).is_some());
+}
+
 fn run_case(
     suite: &Path,
+    program: &str,
     binary: &Path,
     budget: &Scratch<'_>,
     case: &Case,
@@ -122,7 +145,7 @@ fn run_case(
     }
     let input = suite.join("inputs").join(format!("{}.in", case.input_id()));
     let command_start = Instant::now();
-    let mut cmd = host::command(binary, dir, case)?;
+    let mut cmd = host::command(binary, dir, case, recorder_shell(program, case))?;
     let io_start = Instant::now();
     cmd.current_dir(dir)
         .env_clear()
@@ -251,6 +274,7 @@ fn replay(
             Some(reason) => Outcome::Unsupported(reason),
             None => run_case(
                 path,
+                &suite.program,
                 &exe,
                 &budget,
                 case,

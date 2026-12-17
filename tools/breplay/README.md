@@ -26,6 +26,13 @@ working directory, HOME, and TMPDIR. Manifest environment values override defaul
 The runner removes scratch after comparison and removes the root on return.
 It refuses an existing root, including a symlink.
 
+The `script` suite sets `SHELL=/bin/sh` for cases that record a command.
+Those cases need a second PTY inside the supervisor's sandbox. Linux uses
+the pinned container's private devpts mount. The macOS profile permits
+the PTY allocator and numbered slaves, excluding terminals present when
+the profile was built. Run only trusted suites. A terminal allocated by
+another process after that snapshot can also match the profile.
+
 The JSON result gives the program, counts, and per-case IDs, statuses, and
 diagnostics. If the filesystem refuses a fixture name during creation, each
 case using that fixture is `unsupported` with detail `host lacks the facility`.
