@@ -91,10 +91,11 @@ impl Support {
             .cases
             .iter()
             .any(|c| c.source == "gnu" && !c.tree.is_empty());
-        let cross = suite
-            .cases
-            .iter()
-            .any(|c| c.cross_decode || archive_member(c, &suite.binary));
+        let cross = suite.cases.iter().any(|c| {
+            c.cross_decode
+                || archive_member(c, &suite.binary)
+                || compressed_member(c, &suite.binary)
+        });
         if cross != decoder.is_some() {
             return Err("cross_decode cases require --linux --cross-decode DECODER".into());
         }
@@ -182,6 +183,16 @@ impl Support {
                 .spawn()?)
         };
         let flags: &[&str] = match decoder.name() {
+            "tar" if compressed_member(case, name) => {
+                // GNU tar §8.1.1 requires an explicit decoder on a pipe.
+                let flag = case
+                    .argv
+                    .iter()
+                    .filter_map(|s| s.to_str())
+                    .find(|s| matches!(*s, "-z" | "-j" | "-J" | "--lzma"))
+                    .ok_or("compressed-member needs an explicit compression flag")?;
+                &[flag, "-xOf", "-", "member"]
+            }
             "tar" => &["-xOf", "-", "member"],
             "cpio" => &["-i", "--to-stdout", "--quiet", "member"],
             "base64" => &["-d"],
@@ -191,9 +202,11 @@ impl Support {
         if flags == ["-dc"] && !decode(&["-t"], Stdio::null())?.wait()?.success() {
             return Err("reference integrity check failed".into());
         }
-        let mut input = if archive_member(case, name) {
+        let mut input = if archive_member(case, name) || compressed_member(case, name) {
             let root = tempfile::tempdir()?;
-            let spec = std::fs::read_to_string(dir.join("fixtures/archive-member.json"))?;
+            let fixture = case.fixture.as_deref().ok_or("missing member fixture")?;
+            let spec =
+                std::fs::read_to_string(dir.join("fixtures").join(format!("{fixture}.json")))?;
             bu_case::Fixture::parse(&spec)?.materialize(root.path())?;
             let path = root.path().join("member");
             if !path.symlink_metadata()?.is_file() {
@@ -234,4 +247,8 @@ impl Support {
 
 pub fn archive_member(case: &Case, binary: &str) -> bool {
     matches!(binary, "tar" | "cpio") && case.fixture.as_deref() == Some("archive-member")
+}
+
+pub fn compressed_member(case: &Case, binary: &str) -> bool {
+    binary == "tar" && case.fixture.as_deref() == Some("compressed-member")
 }

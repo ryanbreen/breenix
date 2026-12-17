@@ -45,6 +45,23 @@ fn checksum(h: &Block) -> u64 {
         .sum::<u64>()
         + 8 * 32
 }
+// POSIX pax requires an unsigned sum. GNU tar's "Checksumming"
+// compatibility rule also reads historical signed-char checksums.
+pub(super) fn valid(h: &Block) -> bool {
+    let Ok(stored) = unsigned(&h[148..156]) else {
+        return false;
+    };
+    let sum = checksum(h);
+    stored == sum || {
+        let high = h[..148]
+            .iter()
+            .chain(&h[156..])
+            .filter(|&&b| b >= 128)
+            .count() as u64;
+        sum.checked_sub(256 * high) == Some(stored)
+    }
+}
+
 fn old_map(h: &Block, r: &mut impl Read) -> Result<Vec<(u64, u64)>> {
     let mut map = vec![];
     let mut extension;
@@ -229,17 +246,27 @@ pub fn next(
     global: &mut Pax,
     failure: &mut Option<io::Error>,
 ) -> Result<Option<Entry>> {
-    let mut local = global.clone();
+    // POSIX pax extended header precedence. A later global record
+    // changes defaults. Apply this member's local keys last.
+    let mut extensions = Vec::new();
     let mut budget = EXT_LIMIT;
     loop {
         let mut h = block(r)?;
         if h == [0; 512] {
-            if budget != EXT_LIMIT || block(r)? != [0; 512] {
+            if budget != EXT_LIMIT {
                 return Err(bad("incomplete tar end marker"));
+            }
+            let position = r.pos;
+            match block(r) {
+                Ok(next) if next == [0; 512] => {}
+                Ok(_) => eprintln!("tar: A lone zero block at {}", position / 512),
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && r.pos == position => {
+                    eprintln!("tar: A lone zero block at {}", position / 512)
+                }
+                Err(e) => return Err(e),
             }
             return Ok(None);
         }
-        let valid = |h: &Block| unsigned(&h[148..156]).ok() == Some(checksum(h));
         if !valid(&h) {
             if r.pos == 512 {
                 return Err(bad(
@@ -249,7 +276,7 @@ pub fn next(
             failure.get_or_insert_with(|| bad("Skipping to next header"));
             // The size and per-member extensions belong to a lost header.
             // Scan aligned blocks without trusting that size or seeking.
-            local = global.clone();
+            extensions.clear();
             budget = EXT_LIMIT;
             loop {
                 h = block(r)?;
@@ -273,16 +300,19 @@ pub fn next(
                 .ok_or_else(|| bad("excess tar metadata"))?;
             skip(r, pad(size, 512))?;
             match flag {
-                b'L' => local.path = Some(field(&payload).to_vec()),
-                b'K' => local.link = Some(field(&payload).to_vec()),
-                b'g' => {
-                    global.parse(&payload)?;
-                    local = global.clone()
-                }
-                b'x' => local.parse(&payload)?,
-                _ => {}
+                b'g' => global.parse(&payload)?,
+                b'V' => {}
+                _ => extensions.push((flag, payload)),
             }
             continue;
+        }
+        let mut local = global.clone();
+        for (kind, payload) in extensions {
+            match kind {
+                b'L' => local.path = Some(field(&payload).to_vec()),
+                b'K' => local.link = Some(field(&payload).to_vec()),
+                _ => local.parse(&payload)?,
+            }
         }
         let mut name = field(&h[..100]).to_vec();
         if &h[257..263] == b"ustar\0" && h[345] != 0 {

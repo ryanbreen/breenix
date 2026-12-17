@@ -167,8 +167,14 @@ impl<W: Write> Writer<'_, W> {
         };
         if self.o.tar {
             if !self.o.numeric {
-                e.user = account("/etc/passwd", e.uid);
-                e.group = account("/etc/group", e.gid)
+                e.user = bu_sys::owner_name(e.uid)
+                    .unwrap_or_default()
+                    .as_bytes()
+                    .to_vec();
+                e.group = bu_sys::group_name(e.gid)
+                    .unwrap_or_default()
+                    .as_bytes()
+                    .to_vec()
             }
             if kind == DIR && !e.name.ends_with(b"/") {
                 e.name.push(b'/')
@@ -262,15 +268,18 @@ impl<W: Write> Writer<'_, W> {
     }
 }
 pub fn run(o: &Options) -> Result<()> {
-    let mut dest = None;
-    let sink: Box<dyn Write> = if o.archive == b"-" {
-        Box::new(io::stdout().lock())
-    } else {
-        let file = File::create(path(&o.archive))?;
-        let m = file.metadata()?;
-        dest = Some((m.dev(), m.ino()));
-        Box::new(file)
-    };
+    let file = (o.archive != b"-")
+        .then(|| File::create(path(&o.archive)))
+        .transpose()?;
+    let dest = file
+        .as_ref()
+        .map(File::metadata)
+        .transpose()?
+        .map(|m| (m.dev(), m.ino()));
+    filter::write(o, file, |sink| archive(o, dest, sink))
+}
+
+fn archive(o: &Options, dest: Option<Identity>, sink: &mut dyn Write) -> Result<()> {
     let format = o
         .format
         .unwrap_or(if o.tar { Format::Gnu } else { Format::Bin });

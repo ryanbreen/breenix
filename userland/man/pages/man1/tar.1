@@ -1,6 +1,6 @@
 .TH TAR 1 "December 2026" Breenix "User Commands"
 .SH NAME
-tar \- create, inspect, or extract an uncompressed tape archive
+tar \- create, inspect, or extract a plain or compressed archive
 .SH SYNOPSIS
 .B tar
 .RB { \-c | \-t | \-x }
@@ -46,13 +46,43 @@ Restore permission bits irrespective of umask. Only privileged extraction
 with this flag retains set-ID bits.
 .TP
 .B \-\-numeric\-owner
-Use numeric ownership in headers and listings.
+Use numeric ownership in headers, listings, and privileged extraction.
 .TP
 .B \-\-format=FORMAT
 Write gnu (default), ustar, pax (also posix), or v7.
 .TP
 .B \-S, \-\-sparse, \-\-hole\-detection=raw
 With \-S, scan data for zero blocks and store extents in GNU or pax output.
+.SH COMPRESSION
+For a named input, tar inspects the first block before considering the
+file suffix. A plain archive can have a compressed suffix.
+On a pipe, specify the compression format when reading.
+.TP
+.B \-z, \-\-gzip, \-\-gunzip, \-\-ungzip
+Read or write gzip data.
+.TP
+.B \-j, \-\-bzip2
+Read or write bzip2 data.
+.TP
+.B \-J, \-\-xz, \-\-lzma
+Choose xz with \-J or \-\-xz, or the older LZMA stream with \-\-lzma.
+The decoder has a 128 MiB memory budget.
+.TP
+.B \-a, \-\-auto\-compress
+On creation, choose a filter by suffix, such as .tgz, .tar.bz2,
+.tar.xz, or .tar.lzma. Unknown suffixes give plain output.
+Use \-\-no\-auto\-compress to cancel this choice.
+.TP
+.B \-Z, \-\-compress, \-\-uncompress
+Read Unix compress data internally. Writing requires compress on PATH.
+.TP
+.B \-\-zstd, \-\-lzip, \-\-lzop
+Run the corresponding program on PATH.
+.TP
+.B \-I COMMAND, \-\-use\-compress\-program=COMMAND
+Pass archive bytes through COMMAND. When reading, append \-d.
+Quote the command as one argument and supply only trusted shell text.
+A missing filter or an unsuccessful child makes tar exit with status 2.
 .SH EXTRACTION
 Leading slashes are removed. Parent components are rejected by default.
 With \-P, internal parent references can cancel preceding components
@@ -61,9 +91,9 @@ symbolic links. Extract hard links after their targets. Symbolic links
 are created last, before restoring directory permissions and times.
 .SH EXAMPLES
 .EX
-tar -cf work.tar -C project src
-tar -tf work.tar
-tar -xpf work.tar -C copy
+tar -caf work.tar.gz -C project src
+tar -tf work.tar.gz
+tar -xpf work.tar.gz -C copy
 .EE
 .SH SEE ALSO
-cpio(1)
+bzip2(1), cpio(1), gzip(1), xz(1)

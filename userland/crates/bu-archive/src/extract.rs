@@ -5,6 +5,7 @@ use super::*;
 #[cfg(target_os = "breenix")]
 use libbreenix::syscall::{nr, raw};
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
     ffi::{CStr, CString},
     fs::{File, Permissions},
@@ -12,6 +13,7 @@ use std::{
         fd::{AsRawFd, FromRawFd},
         unix::fs::{MetadataExt, PermissionsExt},
     },
+    rc::Rc,
 };
 
 // POSIX openat(2), mkdirat(2), linkat(2), symlinkat(2), and mknodat(2).
@@ -100,10 +102,26 @@ fn directory(parent: &File, name: &CStr, create: bool) -> Result<File> {
         result => result,
     }
 }
-fn unlink(parent: &File, name: &CStr) -> Result<()> {
+fn unlink(parent: &File, name: &CStr, tar: bool) -> Result<()> {
     // SAFETY: a single terminated component. No directory or symlink traversal.
     match check(unsafe { unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) }) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e)
+            if tar
+                && matches!(
+                    e.kind(),
+                    io::ErrorKind::IsADirectory | io::ErrorKind::PermissionDenied
+                ) =>
+        {
+            // unlinkat(2), AT_REMOVEDIR in the Darwin and Breenix ABIs.
+            // Remove the leaf only if it is an empty directory.
+            let remove_dir = if cfg!(target_os = "macos") {
+                0x80
+            } else {
+                0x200
+            };
+            check(unsafe { unlinkat(parent.as_raw_fd(), name.as_ptr(), remove_dir) })
+        }
         r => r,
     }
 }
@@ -168,13 +186,72 @@ impl Attr {
     }
 }
 
+// GNU tar, --numeric-owner. Resolve local account names once and
+// fall back to the recorded number if the name isn't known here.
+#[derive(Default)]
+struct Accounts(OnceCell<BTreeMap<Vec<u8>, u32>>);
+impl Accounts {
+    fn resolve(&self, file: &str, name: &[u8], fallback: u32) -> u32 {
+        if name.is_empty() {
+            return fallback;
+        }
+        self.0
+            .get_or_init(|| {
+                let mut ids = BTreeMap::new();
+                let mut data = Vec::new();
+                if let Ok(f) = File::open(file) {
+                    if f.take(EXT_LIMIT as u64 + 1).read_to_end(&mut data).is_ok()
+                        && data.len() <= EXT_LIMIT
+                    {
+                        for line in data.split(|&c| c == b'\n') {
+                            let mut fields = line.split(|&c| c == b':');
+                            let key = fields.next().unwrap_or_default();
+                            if let Some(id) = fields
+                                .nth(1)
+                                .and_then(|n| digits(n, 10).ok())
+                                .and_then(|n| u32::try_from(n).ok())
+                            {
+                                ids.entry(key.to_vec()).or_insert(id);
+                            }
+                        }
+                    }
+                }
+                ids
+            })
+            .get(name)
+            .copied()
+            .unwrap_or(fallback)
+    }
+}
+
+struct PendingLink {
+    target: Vec<u8>,
+    attr: Attr,
+    installed: OnceCell<Vec<u8>>,
+}
+fn hard_link(source: &File, old: &CStr, parent: &File, leaf: &CStr) -> Result<()> {
+    // linkat(2) without AT_SYMLINK_FOLLOW links the leaf itself.
+    check(unsafe {
+        linkat(
+            source.as_raw_fd(),
+            old.as_ptr(),
+            parent.as_raw_fd(),
+            leaf.as_ptr(),
+            0,
+        )
+    })
+}
+
 pub struct Root {
+    users: Accounts,
+    groups: Accounts,
+    tar: bool,
     root: File,
     mask: u32,
     privileged: bool,
     parents: bool,
     files: BTreeSet<Vec<u8>>,
-    symlinks: BTreeMap<Vec<u8>, (Vec<u8>, Attr)>,
+    symlinks: BTreeMap<Vec<u8>, Rc<PendingLink>>,
     dirs: BTreeMap<Vec<u8>, Attr>,
 }
 impl Root {
@@ -191,6 +268,9 @@ impl Root {
         let mask = bu_sys::replace_umask(0);
         bu_sys::replace_umask(mask);
         Ok(Self {
+            users: Accounts::default(),
+            groups: Accounts::default(),
+            tar: opts.tar,
             root: File::open(dir)?,
             mask,
             privileged,
@@ -246,7 +326,12 @@ impl Root {
         if o.tar && !o.preserve && !self.privileged {
             mode &= !self.mask
         }
-        let owner = if o.tar {
+        let owner = if o.tar && self.privileged && !o.numeric {
+            (
+                self.users.resolve("/etc/passwd", &e.user, e.uid),
+                self.groups.resolve("/etc/group", &e.group, e.gid),
+            )
+        } else if o.tar {
             (e.uid, e.gid)
         } else {
             (o.uid.unwrap_or(e.uid), o.gid.unwrap_or(e.gid))
@@ -259,6 +344,16 @@ impl Root {
         if e.hard && e.name == e.link && self.files.contains(&e.name) {
             return Ok(());
         }
+        if e.kind() != DIR && self.tar {
+            self.dirs.remove(&e.name);
+        }
+        if e.hard {
+            if let Some(link) = self.symlinks.get(&e.link).cloned() {
+                self.files.remove(&e.name);
+                self.symlinks.insert(e.name.clone(), link);
+                return Ok(());
+            }
+        }
         self.symlinks.remove(&e.name);
         self.files.remove(&e.name);
         if e.kind() == DIR {
@@ -267,7 +362,14 @@ impl Root {
             return Ok(());
         }
         if e.kind() == SYM {
-            self.symlinks.insert(e.name.clone(), (e.link.clone(), attr));
+            self.symlinks.insert(
+                e.name.clone(),
+                Rc::new(PendingLink {
+                    target: e.link.clone(),
+                    attr,
+                    installed: OnceCell::new(),
+                }),
+            );
             return Ok(());
         }
         if e.hard {
@@ -275,19 +377,10 @@ impl Root {
                 return Err(bad("hard link target is not an extracted file"));
             }
             let (source, old) = self.parent(&e.link, false)?;
-            unlink(&parent, &leaf)?;
-            // SAFETY: both single names and both parent descriptors remain live.
-            check(unsafe {
-                linkat(
-                    source.as_raw_fd(),
-                    old.as_ptr(),
-                    parent.as_raw_fd(),
-                    leaf.as_ptr(),
-                    0,
-                )
-            })?;
+            unlink(&parent, &leaf, self.tar)?;
+            hard_link(&source, &old, &parent, &leaf)?;
         } else if e.kind() == FILE {
-            unlink(&parent, &leaf)?;
+            unlink(&parent, &leaf, self.tar)?;
             let mut file = open(&parent, &leaf, NEW)?;
             if let Some(map) = &e.spans {
                 use io::{Seek, SeekFrom};
@@ -307,8 +400,8 @@ impl Root {
             if matches!(e.kind(), CHAR | BLOCK) && !self.privileged {
                 return Err(bad("device requires privilege"));
             }
-            unlink(&parent, &leaf)?;
-            // The command is single threaded. Apply the already masked mode
+            unlink(&parent, &leaf, self.tar)?;
+            // Only the extraction thread creates files. Apply the masked mode
             // at creation to avoid a symlink-following chmod.
             let previous = bu_sys::replace_umask(0);
             // SAFETY: mknodat creates the node without opening it. Only this component
@@ -332,11 +425,15 @@ impl Root {
     }
     pub fn finish(mut self) -> Result<()> {
         let mut failure = None;
-        for (name, (link, attr)) in std::mem::take(&mut self.symlinks) {
+        for (name, link) in std::mem::take(&mut self.symlinks) {
             let result = (|| {
                 let (parent, leaf) = self.parent(&name, false)?;
-                let target = CString::new(link)?;
-                unlink(&parent, &leaf)?;
+                let target = CString::new(link.target.as_slice())?;
+                unlink(&parent, &leaf, self.tar)?;
+                if let Some(first) = link.installed.get() {
+                    let (dir, old) = self.parent(first, false)?;
+                    return hard_link(&dir, &old, &parent, &leaf);
+                }
                 // SAFETY: both strings outlive the call. symlinkat stores target verbatim.
                 #[cfg(target_os = "breenix")]
                 syscall_result(unsafe {
@@ -349,7 +446,8 @@ impl Root {
                 })?;
                 #[cfg(not(target_os = "breenix"))]
                 check(unsafe { symlinkat(target.as_ptr(), parent.as_raw_fd(), leaf.as_ptr()) })?;
-                attr.apply_at(&parent, &leaf)
+                link.installed.get_or_init(|| name.clone());
+                link.attr.apply_at(&parent, &leaf)
             })();
             if let Err(err) = result {
                 failure.get_or_insert(err);
