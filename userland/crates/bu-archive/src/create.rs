@@ -122,6 +122,20 @@ impl<W: Write> Writer<'_, W> {
         }
         Ok(())
     }
+    fn different_device(&self, name: &[u8]) -> Result<()> {
+        if self.o.verbose {
+            io::stderr().write_all(
+                &[
+                    b"tar: ",
+                    name,
+                    b": file is on a different filesystem; not dumped\n",
+                ]
+                .concat(),
+            )?;
+        }
+        Ok(())
+    }
+
     fn member(
         &mut self,
         root: &selection::Operand,
@@ -143,18 +157,9 @@ impl<W: Write> Writer<'_, W> {
             return Ok(());
         }
         let kind = m.mode() & TYPE;
-        if selection.one_fs && parent_dev.is_some_and(|dev| dev != m.dev()) {
-            if self.o.verbose {
-                io::stderr().write_all(
-                    &[
-                        b"tar: ",
-                        name,
-                        b": file is on a different filesystem; not dumped\n",
-                    ]
-                    .concat(),
-                )?;
-            }
-            return Ok(());
+        let boundary = selection.one_fs && parent_dev.is_some_and(|dev| dev != m.dev());
+        if boundary && kind != DIR {
+            return self.different_device(name);
         }
         // Compare source times before --mtime. An older directory can
         // contain a newer file, so leave traversal to the recursion rules.
@@ -261,6 +266,10 @@ impl<W: Write> Writer<'_, W> {
             let mut prefix = name.to_vec();
             if !prefix.ends_with(b"/") {
                 prefix.push(b'/');
+            }
+            // Keep the mount point's header, but never inspect its contents.
+            if boundary {
+                return self.different_device(&prefix);
             }
             if let Some(tag) = root.marker(selection, &p) {
                 if self.o.verbose {
@@ -369,4 +378,39 @@ fn archive(o: &Options, dest: Option<Identity>, sink: &mut dyn Write) -> Result<
         cpio::blocks(w.pos)
     }
     writer.failure.map_or(Ok(()), Err)
+}
+
+#[test]
+fn one_file_system_keeps_mount_point_without_children() -> Result<()> {
+    let mut o = Options {
+        tar: true,
+        numeric: true,
+        ..Options::default()
+    };
+    o.selection.one_fs = true;
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dev = fs::symlink_metadata(base.join("fixtures"))?.dev();
+    let root = o.selection.operand(base, b"fixtures".to_vec());
+    let mut writer = Writer {
+        o: &o,
+        format: Format::Gnu,
+        out: Output {
+            inner: Vec::new(),
+            pos: 0,
+            failed: false,
+        },
+        failure: None,
+        dest: None,
+        inodes: BTreeMap::new(),
+        links: BTreeMap::new(),
+        pending: BTreeMap::new(),
+    };
+    let mut stack = Vec::new();
+    writer.member(&root, root.name(), Some(dev ^ 1), &mut stack)?;
+    let header = writer.out.inner;
+    assert_eq!(header.len(), 512);
+    assert!(header.starts_with(b"fixtures/\0"));
+    assert_eq!(header[156], b'5');
+    assert!(stack.is_empty());
+    Ok(())
 }
