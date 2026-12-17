@@ -218,7 +218,8 @@ fn install(limit: usize) -> io::Result<()> {
     let mut action = Sigaction::new(notify);
     action.flags |= bu_sys::signal::SA_RESTART;
     for sig in [SIGUSR1, SIGUSR2, SIGCHLD] {
-        sigaction(sig, Some(&action), None).map_err(|e| io::Error::other(e.to_string()))?;
+        sigaction(sig, Some(&action), None)
+            .map_err(|e| io::Error::other(bu_sys::errno_name(&e)))?;
     }
     Ok(())
 }
@@ -358,7 +359,7 @@ impl Jobs<'_> {
         match cmd.spawn() {
             Ok(child) => self.children.push((slot, child)),
             Err(e)
-                if e.raw_os_error() == Some(7)
+                if bu_sys::errno::argument_list_too_long(&e)
                     && !o.strict
                     && matches!(o.group, Group::Auto | Group::Args(_))
                     && words.len() > o.cmd.len() + 1 =>

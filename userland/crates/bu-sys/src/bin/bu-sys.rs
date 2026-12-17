@@ -26,7 +26,7 @@ fn main() -> io::Result<()> {
         "tty" => {
             let input = io::stdin();
             assert!(!bu_sys::isatty(input.as_fd()));
-            assert!(bu_sys::tcgetattr(input.as_fd()).is_err());
+            assert!(bu_sys::terminal_attributes(input.as_fd()).is_err());
             Ok(())
         }
         "pipe" => {

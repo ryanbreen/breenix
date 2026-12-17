@@ -421,10 +421,10 @@ fn execute(
     let pty = terminal
         .map(|input| -> io::Result<_> {
             let (mut master, slave) = bu_sys::process::terminal_pair()?;
-            let mut attrs = bu_sys::tcgetattr(slave.as_fd())
+            let mut attrs = bu_sys::terminal_attributes(slave.as_fd())
                 .map_err(|_| io::Error::other("terminal attributes"))?;
             bu_sys::terminal::cfmakeraw(&mut attrs);
-            bu_sys::tcsetattr(slave.as_fd(), bu_sys::terminal::TCSANOW, &attrs)
+            bu_sys::set_terminal_attributes(slave.as_fd(), bu_sys::terminal::TCSANOW, &attrs)
                 .map_err(|_| io::Error::other("raw terminal"))?;
             command.stdin(slave.try_clone()?).stdout(slave);
             bu_sys::nonblocking(master.as_fd())?;
@@ -466,7 +466,9 @@ fn execute(
         }
         match out.drain() {
             // read(2) on a PTY master can report EIO at slave close (libc crate EIO).
-            Err(e) if terminal.is_some() && e.raw_os_error() == Some(5) => out.reader = None,
+            Err(e) if terminal.is_some() && e.raw_os_error() == Some(bu_sys::errno::EIO) => {
+                out.reader = None
+            }
             Err(e) => return Err(format!("stdout: {e}")),
             Ok(()) => (),
         }

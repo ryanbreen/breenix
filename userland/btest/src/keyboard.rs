@@ -74,7 +74,7 @@ impl Fixture {
                 .open("/dev/tty7")?,
         );
         let mode = dev.mode()?;
-        let attrs = bu_sys::tcgetattr(dev.0.as_fd())?;
+        let attrs = bu_sys::terminal_attributes(dev.0.as_fd())?;
         let codes = [dev.code(UP)?, dev.code(0xef)?, dev.code(0x59)?];
         let mut saved = Map::default();
         if program == "loadkeys" {
@@ -209,7 +209,11 @@ impl Fixture {
                         let mut attrs = self.attrs;
                         bu_sys::terminal::cfmakeraw(&mut attrs);
                         attrs.c_lflag |= bu_sys::terminal::lflag::ECHO;
-                        bu_sys::tcsetattr(dev.0.as_fd(), bu_sys::terminal::TCSANOW, &attrs)?;
+                        bu_sys::set_terminal_attributes(
+                            dev.0.as_fd(),
+                            bu_sys::terminal::TCSANOW,
+                            &attrs,
+                        )?;
                         (&dev.0).write_all(b"\x1b[H ")?;
                         (&dev.0).write_all(b"\x1b[H")?;
                         inject(&[key::Q])?;
@@ -263,7 +267,7 @@ impl Fixture {
                 check(dev.mode()? == expected, "keyboard mode")?;
             }
             "showkey" => {
-                let a = bu_sys::tcgetattr(dev.0.as_fd())?;
+                let a = bu_sys::terminal_attributes(dev.0.as_fd())?;
                 let b = self.attrs;
                 check(
                     self.sent
@@ -305,7 +309,7 @@ impl Fixture {
             }
         }
         result = result.and(dev.set_mode(self.mode));
-        result = result.and(bu_sys::tcsetattr(
+        result = result.and(bu_sys::set_terminal_attributes(
             dev.0.as_fd(),
             bu_sys::terminal::TCSANOW,
             &self.attrs,

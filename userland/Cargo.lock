@@ -358,6 +358,7 @@ version = "0.1.0"
 dependencies = [
  "bu-machine",
  "bu-proc",
+ "bu-sys",
 ]
 
 [[package]]
@@ -373,7 +374,6 @@ dependencies = [
 name = "bu-sys"
 version = "0.1.0"
 dependencies = [
- "bbench",
  "bu-bytes",
  "libbreenix",
 ]
@@ -1048,6 +1048,7 @@ dependencies = [
  "bu-diag",
  "bu-machine",
  "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]

@@ -53,8 +53,7 @@ fn main() -> ExitCode {
                 reports.line(format_args!("rmdir: removing directory, {q}"))
             }
             if let Err(e) = std::fs::remove_dir(p) {
-                let nonempty = e.kind() == std::io::ErrorKind::DirectoryNotEmpty
-                    || e.raw_os_error() == Some(39);
+                let nonempty = bu_sys::errno::directory_not_empty(&e);
                 if !(nonempty && has("ignore-fail-on-non-empty")) {
                     let reason = if p
                         .as_os_str()

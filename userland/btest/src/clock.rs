@@ -114,7 +114,7 @@ impl Clock {
                 tv_sec: (now / 1_000_000_000) as i64,
                 tv_nsec: (now % 1_000_000_000) as i64,
             };
-            let restored = bu_sys::clock_settime(0, &stamp);
+            let restored = bu_sys::set_clock_time(0, &stamp);
             reset?;
             restored.map_err(|e| io::Error::other(format!("restore wall clock: {e:?}")))?;
             self.verify("restore")?;

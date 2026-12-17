@@ -104,7 +104,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
         if let Some(n) = id {
             match ipc_ctl(kind(tag), n, Query::ById) {
                 Ok((_, r)) => detail(out, tag, n, &r, &zone).map_err(|e| e.to_string())?,
-                Err(e) if matches!(e.raw_os_error(), Some(22 | 43)) => {
+                Err(e) if bu_machine::process::ipc_missing(&e) => {
                     eprintln!("ipcs: id {n} not found");
                     return Ok(());
                 }

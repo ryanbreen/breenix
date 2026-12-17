@@ -62,7 +62,7 @@ fn apply(device: &OsStr) -> io::Result<()> {
     // before TIOCCONS changes the route (console contract §4.1).
     if !reset {
         vt::state(&target).map_err(|e| {
-            if e.raw_os_error() == Some(libbreenix::Errno::ENOTTY as i32) {
+            if e.raw_os_error() == Some(bu_sys::errno::ENOTTY) {
                 io::Error::other("use a virtual console such as /dev/tty2")
             } else {
                 e

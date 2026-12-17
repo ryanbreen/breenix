@@ -289,7 +289,7 @@ fn ownership() -> io::Result<()> {
         copy(install, source, "installed")
             .unwrap_err()
             .raw_os_error(),
-        Some(1)
+        Some(bu_sys::errno::EPERM)
     );
     Ok(())
 }

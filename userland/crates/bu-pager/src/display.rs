@@ -43,7 +43,7 @@ pub(crate) struct Display {
 
 impl Display {
     pub fn new(more: bool) -> io::Result<Self> {
-        let mut attrs = bu_sys::tcgetattr(io::stdout().as_fd())?;
+        let mut attrs = bu_sys::terminal_attributes(io::stdout().as_fd())?;
         let tty = Terminal::open_in(InputMode::Prompt)?;
         // more(1) takes commands on the diagnostic terminal. If it has
         // been redirected, leave the line discipline unchanged.
@@ -75,7 +75,7 @@ impl Display {
     }
     pub fn resume(&self) -> io::Result<()> {
         if !self.tty.stopping() {
-            bu_sys::tcsetattr(io::stdout().as_fd(), TCSANOW, &self.attrs)?;
+            bu_sys::set_terminal_attributes(io::stdout().as_fd(), TCSANOW, &self.attrs)?;
         }
         Ok(())
     }

@@ -3,7 +3,6 @@ mod modes;
 use bu_diag::{file_error, Diagnostics};
 use bu_quote::locale;
 use bu_sys::terminal::*;
-use libbreenix::Errno;
 use std::{
     ffi::{OsStr, OsString},
     fs::OpenOptions,
@@ -212,7 +211,7 @@ fn run(o: Options<'_>) -> Result<()> {
         .map(bu_diag::input_name)
         .unwrap_or_else(|| "'standard input'".into());
     let problem = |e: io::Error| {
-        let reason = if e.raw_os_error() == Some(Errno::ENOTTY as i32) {
+        let reason = if e.raw_os_error() == Some(bu_sys::errno::ENOTTY) {
             "Inappropriate ioctl for device".to_owned()
         } else {
             file_error(&e)
@@ -221,7 +220,7 @@ fn run(o: Options<'_>) -> Result<()> {
     };
     // GNU diagnoses malformed settings even on a pipe. Validate them
     // before reporting the read error, without publishing any changes.
-    let attributes = bu_sys::tcgetattr(fd);
+    let attributes = bu_sys::terminal_attributes(fd);
     let mut t = attributes.as_ref().copied().unwrap_or_default();
     if o.settings.is_empty() {
         attributes.map_err(problem)?;
@@ -343,10 +342,11 @@ fn run(o: Options<'_>) -> Result<()> {
         output.clear();
     }
     if changed {
-        let applied = bu_sys::tcsetattr(fd, if o.no_drain { TCSANOW } else { TCSADRAIN }, &t);
+        let applied =
+            bu_sys::set_terminal_attributes(fd, if o.no_drain { TCSANOW } else { TCSADRAIN }, &t);
         write_output(&output)?;
         applied.map_err(problem)?;
-        let actual = bu_sys::tcgetattr(fd).map_err(problem)?;
+        let actual = bu_sys::terminal_attributes(fd).map_err(problem)?;
         // The reference reports a readback failure for B0 and ispeed 0
         // after applying the change. See the izero and ozero captures.
         if rates[0] == Some(0)

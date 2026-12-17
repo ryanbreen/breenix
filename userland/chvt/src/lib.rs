@@ -90,7 +90,7 @@ pub fn run(name: &str) -> ExitCode {
         vt::open(path)
     });
     let failure = |e: io::Error| {
-        let reason = if e.raw_os_error() == Some(25) {
+        let reason = if e.raw_os_error() == Some(bu_sys::errno::ENOTTY) {
             "Not a terminal".to_owned()
         } else {
             file_error(&e)

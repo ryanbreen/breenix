@@ -46,10 +46,10 @@ pub fn unprivileged() -> io::Result<()> {
 
 pub fn pair() -> io::Result<(File, File)> {
     let (master, slave) = bu_sys::process::terminal_pair()?;
-    let mut attrs = bu_sys::tcgetattr(slave.as_fd())
+    let mut attrs = bu_sys::terminal_attributes(slave.as_fd())
         .map_err(|_| io::Error::other("read terminal attributes"))?;
     bu_sys::terminal::cfmakeraw(&mut attrs);
-    bu_sys::tcsetattr(slave.as_fd(), bu_sys::terminal::TCSANOW, &attrs)
+    bu_sys::set_terminal_attributes(slave.as_fd(), bu_sys::terminal::TCSANOW, &attrs)
         .map_err(|_| io::Error::other("raw terminal"))?;
     Ok((master, slave))
 }

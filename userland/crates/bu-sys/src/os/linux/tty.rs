@@ -71,14 +71,14 @@ extern "C" {
     fn setsid() -> i32;
 }
 
-pub fn tcgetattr(fd: BorrowedFd<'_>) -> io::Result<Termios> {
+pub fn terminal_attributes(fd: BorrowedFd<'_>) -> io::Result<Termios> {
     let mut t = Attributes::default();
     // SAFETY: get writes only to the live native record.
     checked(unsafe { get(fd.as_raw_fd(), &mut t) })?;
     Ok(t.into())
 }
 
-pub fn tcsetattr(fd: BorrowedFd<'_>, action: i32, attrs: &Termios) -> io::Result<()> {
+pub fn set_terminal_attributes(fd: BorrowedFd<'_>, action: i32, attrs: &Termios) -> io::Result<()> {
     // SAFETY: the converted record lives through the call.
     checked(unsafe { set(fd.as_raw_fd(), action, &attrs.into()) })
 }

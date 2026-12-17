@@ -53,7 +53,7 @@ pub fn threads(pid: u32, all: bool) -> Result<Vec<u32>, OsString> {
         return Ok(vec![pid]);
     }
     match bu_machine::process::sched_getscheduler(pid) {
-        Err(e) if e.raw_os_error() == Some(3) => Ok(vec![tids[0]]), // ESRCH: PID only
+        Err(e) if e.raw_os_error() == Some(bu_sys::errno::ESRCH) => Ok(vec![tids[0]]), // ESRCH: PID only
         Err(e) => Err(e.to_string().into()),
         Ok(_) => Err(format!("ambiguous process and thread id {pid}").into()),
     }

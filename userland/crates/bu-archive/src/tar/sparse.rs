@@ -25,8 +25,8 @@ fn extent(file: &File, start: u64, hole: bool) -> Result<Option<u64>> {
         return Ok(Some(pos as u64));
     }
     let e = io::Error::last_os_error();
-    // lseek(2) returns ENXIO for a final hole. libbreenix::errno::ENXIO.
-    if !hole && e.raw_os_error() == Some(6) {
+    // lseek(2) returns ENXIO for a final hole.
+    if !hole && e.raw_os_error() == Some(bu_sys::errno::ENXIO) {
         Ok(None)
     } else {
         Err(e)

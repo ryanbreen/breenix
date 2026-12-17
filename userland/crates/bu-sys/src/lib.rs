@@ -1,7 +1,6 @@
 //! Process and I/O support for Breenix userland commands.
 
-mod compat;
-pub use compat::*;
+pub mod errno;
 mod mode;
 mod os;
 mod types;
