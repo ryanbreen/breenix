@@ -57,6 +57,16 @@
       ],
       "source": "gnu",
       "fixture": "late"
+    },
+    {
+      "id": "order",
+      "argv": [
+        "-l",
+        "b.gz",
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "order"
     }
   ]
 }
