@@ -359,6 +359,18 @@ fn os_error(Error::Os(errno): Error) -> io::Error {
     io::Error::from_raw_os_error(errno as i32)
 }
 
+/// Preserve symbolic errno names in command diagnostics that used them.
+pub fn errno_name(error: &io::Error) -> String {
+    if let Some(code) = error.raw_os_error() {
+        let errno = libbreenix::Errno::from_raw(code.into());
+        // from_raw maps unknown numbers to EINVAL.
+        if errno as i32 == code {
+            return format!("{errno:?}");
+        }
+    }
+    error.to_string()
+}
+
 /// Block SIGCHLD before inspecting the children so an exit between the scan
 /// and the wait remains pending. A notification is only a hint, never a reap.
 pub fn wait_for_child<T>(mut scan: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {

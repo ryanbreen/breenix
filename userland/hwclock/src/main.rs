@@ -263,7 +263,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
                             tv_nsec: corrected.nanoseconds().into(),
                         },
                     )
-                    .map_err(|e| format!("clock_settime: {e:?}"))?
+                    .map_err(clock_settime_error)?
                 }
                 return Ok(());
             }
@@ -318,6 +318,16 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
     }
     Ok(())
 }
+fn clock_settime_error(e: std::io::Error) -> String {
+    format!("clock_settime: Os({})", bu_sys::errno_name(&e))
+}
+
+#[test]
+fn clock_settime_diagnostic() {
+    let denied = std::io::Error::from_raw_os_error(1);
+    assert_eq!(clock_settime_error(denied), "clock_settime: Os(EPERM)");
+}
+
 fn decode(scale: &Zone, t: RtcTime, stamp: Timestamp) -> Result<Timestamp, OsString> {
     let date = format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
