@@ -129,7 +129,9 @@ pub(super) fn read(file: &mut File, path: &Path) -> Result<(bool, Vec<Member>)> 
             if pad != [b'\n'] {
                 return Err("missing archive member padding".into());
             }
-            if field == b"//" {
+            // Both a GNU name table and an inline BSD name are read
+            // immediately. The padding probe left the cursor at the end.
+            if field == b"//" || field.starts_with(b"#1/") {
                 file.seek(SeekFrom::Start(data))?;
             }
         }
