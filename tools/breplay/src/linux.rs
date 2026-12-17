@@ -1,0 +1,122 @@
+//! Linux only. Use the same session, caps, and PTY driver as bcapture.
+use crate::terminal;
+use bu_case::Case;
+use bu_sys::Resource;
+pub use bu_sys::{kill_process_group, nonblocking};
+use std::{
+    fs::File,
+    io,
+    os::{
+        fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
+        unix::process::CommandExt,
+    },
+    path::Path,
+    process::Command,
+};
+
+pub fn unprivileged() -> io::Result<()> {
+    let (real, effective) = bu_sys::user_ids();
+    if real == 0 || real != effective {
+        return Err(io::Error::other("requires an unprivileged account"));
+    }
+    Ok(())
+}
+
+pub fn pair() -> io::Result<(File, File)> {
+    let (master, slave) = bu_sys::process::terminal_pair()?;
+    let mut attrs = bu_sys::tcgetattr(slave.as_fd())
+        .map_err(|_| io::Error::other("read terminal attributes"))?;
+    bu_sys::termios::cfmakeraw(&mut attrs);
+    bu_sys::tcsetattr(slave.as_fd(), bu_sys::termios::TCSANOW, &attrs)
+        .map_err(|_| io::Error::other("raw terminal"))?;
+    Ok((master, slave))
+}
+
+// Linux arm64 and x86-64 syscall ABI. landlock_create_ruleset(2),
+// landlock_add_rule(2), landlock_restrict_self(2), and PR_SET_NO_NEW_PRIVS(2).
+unsafe extern "C" {
+    fn syscall(n: i64, ...) -> i64;
+    fn prctl(option: i32, ...) -> i32;
+}
+const CREATE: i64 = 444;
+const ADD: i64 = 445;
+const RESTRICT: i64 = 446;
+const NO_NEW_PRIVS: i32 = 38;
+const PATH_BENEATH: u32 = 1;
+// landlock(7), ABI 3: EXECUTE through TRUNCATE, including REFER.
+const ALL: u64 = (1 << 15) - 1;
+const EXECUTE: u64 = 1;
+const READ_FILE: u64 = 1 << 2;
+const READ_DIR: u64 = 1 << 3;
+
+fn allow(rules: &OwnedFd, path: &Path, access: u64) -> io::Result<()> {
+    // landlock_add_rule(2), struct landlock_path_beneath_attr.
+    #[repr(C, packed)]
+    struct Beneath {
+        allowed_access: u64,
+        parent_fd: i32,
+    }
+    let file = File::open(path)
+        .map_err(|e| io::Error::other(format!("open Landlock path {path:?}: {e}")))?;
+    let attr = Beneath {
+        allowed_access: access,
+        parent_fd: file.as_raw_fd(),
+    };
+    // SAFETY: Both descriptors and the packed record live through the call.
+    if unsafe { syscall(ADD, rules.as_raw_fd(), PATH_BENEATH, &attr, 0u32) } < 0 {
+        return Err(io::Error::other(format!(
+            "Landlock rule {path:?}: {}",
+            io::Error::last_os_error()
+        )));
+    }
+    Ok(())
+}
+
+pub fn command(binary: &Path, dir: &Path, case: &Case) -> io::Result<Command> {
+    let mut cmd = terminal::command(binary.as_os_str(), case.script.as_ref())?;
+    bu_sys::prepare_case_child(
+        &mut cmd,
+        &[
+            (Resource::CpuSeconds, 2),
+            (Resource::FileSize, 16 << 20),
+            (Resource::ProcessCount, 16),
+            (
+                Resource::AddressSpace,
+                case.fuzz.as_ref().map_or(64 << 20, |f| f.memory),
+            ),
+        ],
+    );
+    // landlock_create_ruleset(2): first u64 of ruleset_attr is handled_access_fs.
+    // SAFETY: pass exactly one live u64 and own the new close-on-exec fd.
+    let rules = unsafe {
+        let fd = syscall(CREATE, &ALL, 8usize, 0u32);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        OwnedFd::from_raw_fd(fd as i32)
+    };
+    allow(&rules, dir, ALL)?;
+    allow(&rules, binary, READ_FILE | EXECUTE)?;
+    if cmd.get_program() != binary {
+        allow(&rules, Path::new(cmd.get_program()), READ_FILE | EXECUTE)?;
+    }
+    allow(&rules, Path::new("/dev"), READ_FILE | READ_DIR)?;
+    // Native dynamic loaders need their shared libraries. Keep them read-only.
+    for path in ["/lib", "/lib64", "/usr/lib"] {
+        if Path::new(path).is_dir() {
+            allow(&rules, Path::new(path), READ_FILE | READ_DIR | EXECUTE)?;
+        }
+    }
+    // SAFETY: scalar calls with an owned fd, without allocations after fork.
+    unsafe {
+        cmd.pre_exec(move || {
+            if prctl(NO_NEW_PRIVS, 1usize, 0usize, 0usize, 0usize) < 0
+                || syscall(RESTRICT, rules.as_raw_fd(), 0u32) < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(cmd)
+}

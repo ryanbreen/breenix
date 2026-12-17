@@ -1,68 +1,22 @@
 use crate::fixture::{self, Tree};
-use bu_case::{
-    first_difference, json::Json, normalize_stderr, Case, Fixture, Goldens, Stdout, MAX_OUTPUT,
-};
-use std::fs::{self, DirBuilder, File, Permissions};
+use bu_case::{json::Json, Case, Fixture, Goldens, Stdout, MAX_OUTPUT};
+use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read};
 use std::os::fd::AsFd;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 use std::{ffi::OsString, io::Write, os::fd::OwnedFd, os::unix::ffi::OsStringExt};
 
+#[path = "compare.rs"]
+mod compare;
+#[path = "scratch.rs"]
+mod scratch;
+use scratch::{remove_scratch, Scratch, SCRATCH_LIMIT};
+
 const WORK: &str = "/var/lib/btest/work";
-const SCRATCH_LIMIT: u64 = 64 * 1024 * 1024;
-
-struct Scratch<'a> {
-    dir: &'a Path,
-    allowance: u64,
-    remaining: std::cell::Cell<u64>,
-}
-
-impl Scratch<'_> {
-    // Charge the largest observed footprint once, even if a temporary
-    // file disappears before the final comparison.
-    fn check(&self) -> Result<(), String> {
-        let mut left = self.allowance;
-        if let Err(e) = charge_scratch(self.dir, &mut left) {
-            self.remaining.set(0);
-            return Err(format!("scratch: {e}"));
-        }
-        self.remaining.set(self.remaining.get().min(left));
-        Ok(())
-    }
-}
-
-// stat(2) reports allocated space in 512-byte blocks, excluding sparse
-// holes. Charge each hard-linked file once.
-fn charge_scratch(root: &Path, remaining: &mut u64) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let mut seen = std::collections::BTreeSet::new();
-    let mut pending = vec![root.to_owned()];
-    while let Some(path) = pending.pop() {
-        let meta = match fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            result => result?,
-        };
-        if meta.is_dir() {
-            let entries = match fs::read_dir(path) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                result => result?,
-            };
-            for entry in entries {
-                pending.push(entry?.path());
-            }
-        } else if meta.is_file() && (meta.nlink() == 1 || seen.insert((meta.dev(), meta.ino()))) {
-            *remaining = remaining
-                .checked_sub(meta.blocks().saturating_mul(512))
-                .ok_or_else(|| io::Error::other("suite scratch exceeds 64 MiB"))?;
-        }
-    }
-    Ok(())
-}
 
 #[test]
 fn suite_budget_counts_allocated_blocks_and_never_follows_links() {
@@ -77,9 +31,9 @@ fn suite_budget_counts_allocated_blocks_and_never_follows_links() {
     symlink("..", dir.join("up")).unwrap();
     let mut remaining = stream.metadata().unwrap().blocks() * 512;
     assert!(remaining > 0 && remaining < 64 * 1024 * 1024);
-    charge_scratch(&dir, &mut remaining).unwrap();
+    scratch::charge_scratch(&dir, &mut remaining).unwrap();
     assert_eq!(remaining, 0);
-    assert!(charge_scratch(&dir, &mut remaining).is_err());
+    assert!(scratch::charge_scratch(&dir, &mut remaining).is_err());
     remove_scratch(&dir).unwrap();
 }
 
@@ -190,22 +144,6 @@ pub fn supervisor(stage: &Path, id: &str, json: bool) -> Result<Json, String> {
         ("failed", Json::number(failed)),
         ("cases", Json::Array(cases)),
     ]))
-}
-
-fn remove_scratch(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => {
-            // A case can make its directories read-only or remove traversal.
-            fs::set_permissions(path, Permissions::from_mode(0o700))?;
-            for child in fs::read_dir(path)? {
-                remove_scratch(&child?.path())?;
-            }
-            fs::remove_dir(path)
-        }
-        Ok(_) => fs::remove_file(path),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
 }
 
 fn run_case(
@@ -392,30 +330,7 @@ fn run_case(
     if let Some(t) = tree {
         t.finish().map_err(|e| e.to_string())?
     }
-    let status = match status.code() {
-        Some(code) => code.to_string(),
-        None => format!("signal:{}", status.signal().ok_or("unknown exit status")?),
-    };
-    let diagnostic = match &case.fuzz {
-        Some(spec) => spec.check(&status, &err)?,
-        None => &err,
-    };
-    let err = normalize_stderr(diagnostic, binary);
-    if case.env.contains_key("BTEST_TIME") {
-        goldens.out = fixture::times(&goldens.out, &out)?;
-        goldens.err = fixture::times(&goldens.err, &err)?;
-    }
-    if let Some(diff) = first_difference(
-        &goldens.out,
-        &out,
-        &goldens.err,
-        &err,
-        &goldens.status,
-        &status,
-    ) {
-        return Ok(Some(diff));
-    }
-    goldens.compare_tree(case, scratch)
+    compare::check(case, binary, scratch, goldens, status, &out, &err)
 }
 
 struct ChildGroup {
