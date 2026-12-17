@@ -20,7 +20,7 @@ pub struct Progress {
     totals: bool,
     signal: Option<i32>,
     start: Option<Instant>,
-    bytes: Cell<u64>,
+    pub(super) bytes: Cell<u64>,
     pub skipped: Cell<u64>,
 }
 

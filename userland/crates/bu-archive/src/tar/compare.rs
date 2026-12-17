@@ -154,7 +154,12 @@ pub(crate) fn verify(o: &Options, file: &mut File) -> Result<ExitCode> {
     use std::io::Seek;
     file.sync_all()?;
     file.rewind()?;
-    read_archive(o, file, None, &mut None)
+    // Verification continues the checkpoint sequence, but its reads
+    // must not contribute to the final write total, even on error.
+    let written = o.progress.bytes.get();
+    let result = read_archive(o, file, None, &mut None);
+    o.progress.bytes.set(written);
+    result
 }
 
 pub(crate) fn run(o: &Options, r: &mut Input<impl Read>) -> Result<ExitCode> {

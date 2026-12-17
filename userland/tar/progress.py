@@ -30,6 +30,15 @@ class Progress(unittest.TestCase):
             self.assertRegex(result.stderr, rb"^tar: " + action + rb" checkpoint 10\nTotal bytes "
                              + verb + rb": 102400 \(100KiB, [0-9]+(?:\.[0-9])?(?:[KMGTPE]i)?B/s\)\n\Z")
 
+    def test_verify_totals(self):
+        (self.root / "data").write_bytes(b"hello")
+        result = subprocess.run([TAR, "-cWf", "a", "--totals", "--checkpoint=1", "data"],
+                                cwd=self.root, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stderr.startswith(
+            b"tar: Write checkpoint 1\ntar: Read checkpoint 2\n"
+            b"Total bytes written: 10240 (10KiB, "), result.stderr)
+
     def test_list_skips_payload_records(self):
         # GNU tar 1.35 seeks over whole records between the two headers.
         (self.root / "big").write_bytes(bytes(300 * 1024))
