@@ -267,11 +267,13 @@ extern "C" {
 
 /// Start a detached session and cap both limits before exec, preserving stricter limits.
 /// Failure of either step fails the spawn.
-pub fn prepare_case_child(command: &mut std::process::Command, caps: &'static [(Resource, u64)]) {
+pub fn prepare_case_child(command: &mut std::process::Command, caps: &[(Resource, u64)]) {
     use std::os::unix::process::CommandExt;
     use std::ptr::{null, null_mut};
 
-    // SAFETY: the callback uses stack storage, setsid and prlimit syscall
+    // Copy dynamic case limits in the parent, before fork.
+    let caps = caps.to_vec();
+    // SAFETY: the callback uses the immutable copy, stack storage, setsid, and prlimit syscall
     // wrappers and raw OS errors only, with no allocation or locks after fork.
     unsafe {
         command.pre_exec(move || {
@@ -279,7 +281,7 @@ pub fn prepare_case_child(command: &mut std::process::Command, caps: &'static [(
             if setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
-            for &(resource, cap) in caps {
+            for &(resource, cap) in &caps {
                 let mut inherited = [0; 2];
                 if prlimit(0, resource as i32, null(), &mut inherited) != 0 {
                     return Err(io::Error::last_os_error());

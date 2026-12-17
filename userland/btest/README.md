@@ -185,6 +185,55 @@ failing diff. The regular golden matches the runner's usage message.
 [yes invocation]: https://www.gnu.org/software/coreutils/manual/html_node/yes-invocation.html
 [common options]: https://www.gnu.org/software/coreutils/manual/html_node/Common-options.html
 
+## Outputs and decoder cases
+
+Use `"tree":["input","input.gz",{"path":"out","mtime":true}]` to compare
+`golden/<id>.tree` after stdout, stderr, and status. This example checks
+whether the input survived, records the compressed file, and walks the
+output directory with fixed modification times. Capture with
+[`bcapture --linux`](../../tools/bcapture/README.md). Use relative paths
+with no empty, dot, or parent components. A path can use the same hex
+object as an argument. A symlink is a leaf, including a dangling link.
+
+Each line contains the hex path and either `missing` or the type, octal mode,
+UID:GID, byte size, hex link target, optional mtime in epoch seconds, and
+SHA-256 of regular file data. A dash marks an omitted field. IDs matching
+the scratch owner's IDs are written as `self`. Directory sizes are recorded
+as 0 because their storage format varies. Later hard links name the first
+path for the same device and inode. Traversal sorts siblings by native bytes.
+The stream has the same 1 MiB limit as stdout.
+
+The supervisor budgets 64 MiB of regular file data per suite. It sums the
+largest observed allocation per case at setup, during ordinary child polls,
+and before cleanup. Hard links count once per case. Sparse holes are free.
+This is a sampled budget. A file created and deleted between polls can
+escape observation. The independent file size and address space limits
+still apply.
+
+For example, a malformed input test can start with this manifest row.
+
+```json
+{"id":"short","argv":["-dc"],"source":"gnu",
+ "fuzz":{"seed":17,"count":8,"mutation":"truncate","status":1,
+         "steps":100000,"memory":33554432}}
+```
+
+Put the original bytes in `inputs/short.in` (1 byte to 1 MiB). Capture
+and replay independently generate `short-0` through `short-7`, each with its
+own goldens. The seed is an unsigned 64-bit integer. Use 1 to 4096 cases.
+`truncate` drops a nonempty suffix, `flip` toggles one bit, and `length`
+changes a four-byte field at the optional byte `offset` (default 0).
+Pick seeds whose mutations make the reference exit with the declared
+nonzero status (1 through 123). Capture refuses unexpected successes.
+
+On replay, `memory` bounds the child's address space in bytes, up to
+64 MiB. The decoder must charge work in its loop, stop at
+`BTEST_STEP_LIMIT`, and append a separate final line `BTEST_STEPS=N` to
+stderr. Report the attempted count if the budget runs out. The supervisor
+rejects missing, nonpositive, or excessive counts, removes this line,
+and compares the diagnostic. The wall-clock timeout covers a stalled
+decoder. The reference sees ordinary stdin without the meter.
+
 ## Process and terminal cases
 
 These reserved case `env` keys configure the supervisor. It removes them

@@ -126,6 +126,9 @@ version = "0.1.0"
 [[package]]
 name = "bu-case"
 version = "0.1.0"
+dependencies = [
+ "bu-hash",
+]
 
 [[package]]
 name = "bu-collate"
@@ -147,6 +150,10 @@ dependencies = [
  "bu-sys",
  "bu-walk",
 ]
+
+[[package]]
+name = "bu-crc"
+version = "0.1.0"
 
 [[package]]
 name = "bu-diag"
@@ -172,6 +179,9 @@ version = "0.1.0"
 [[package]]
 name = "bu-hash"
 version = "0.1.0"
+dependencies = [
+ "bu-crc",
+]
 
 [[package]]
 name = "bu-holds"

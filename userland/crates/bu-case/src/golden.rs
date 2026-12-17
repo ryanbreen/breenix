@@ -6,12 +6,32 @@ use std::path::Path;
 pub const MAX_OUTPUT: usize = 1024 * 1024;
 
 pub struct Goldens {
+    pub tree: Option<Vec<u8>>,
     pub out: Vec<u8>,
     pub err: Vec<u8>,
     pub status: String,
 }
 
 impl Goldens {
+    pub fn for_case(suite: &Path, case: &crate::Case) -> Result<Self, String> {
+        let mut golden = Self::load(suite, &case.id)?;
+        if !case.tree.is_empty() {
+            let path = suite.join("golden").join(format!("{}.tree", case.id));
+            golden.tree = Some(read_output(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+        }
+        Ok(golden)
+    }
+
+    pub fn compare_tree(&self, case: &crate::Case, root: &Path) -> Result<Option<String>, String> {
+        if let Some(expected) = &self.tree {
+            let actual = case
+                .record_tree(root)
+                .map_err(|e| format!("output tree: {e}"))?;
+            return Ok((*expected != actual).then(|| diff("tree", expected, &actual)));
+        }
+        Ok(None)
+    }
+
     pub fn load(suite: &Path, case: &str) -> Result<Self, String> {
         let read = |extension| {
             let path = suite.join("golden").join(format!("{case}.{extension}"));
@@ -28,6 +48,7 @@ impl Goldens {
                 format!("{case}: expected an exit code or signal:N followed by a newline")
             })?;
         Ok(Self {
+            tree: None,
             out,
             err,
             status: status.into(),

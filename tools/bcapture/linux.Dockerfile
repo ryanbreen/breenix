@@ -3,6 +3,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     coreutils grep sed gawk diffutils findutils bc procps psmisc util-linux util-linux-extra \
     lsof time pciutils usbutils adjtimex ncurses-bin tree \
     less ed vim man-db groff-base kbd xterm fbset \
+    gzip bzip2 xz-utils tar cpio binutils sharutils unzip zip ncompress lzip \
     && dpkg-query -W -f='${Package}\t${Version}\n' less ed vim man-db groff-base kbd xterm fbset \
+        gzip bzip2 xz-utils tar cpio binutils sharutils unzip zip ncompress lzip \
         > /usr/share/bcapture-versions \
     && test -x /usr/sbin/hwclock && rm -rf /var/lib/apt/lists/*

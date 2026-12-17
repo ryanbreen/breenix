@@ -33,7 +33,7 @@ pub(super) fn capture(dir: &Path, cases: &[&Case]) -> Result<Vec<Goldens>> {
         }
     }
     let output = Oracle::Debian("/bin/sh".into())
-        .command(&root, None)?
+        .command(&root, None, None)?
         .arg("/fixture/capture.sh")
         .output()?;
     if !output.status.success() || !output.stderr.is_empty() {
@@ -56,6 +56,7 @@ pub(super) fn capture(dir: &Path, cases: &[&Case]) -> Result<Vec<Goldens>> {
         let mut out = vec![0; len];
         data.read_exact(&mut out)?;
         results.push(Goldens {
+            tree: None,
             out,
             err: vec![],
             status: status.into(),
