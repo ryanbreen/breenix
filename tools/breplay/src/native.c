@@ -23,9 +23,9 @@ static int cap(int resource, rlim_t value) {
     return setrlimit(resource, &pair);
 }
 
-// sysctl(3) KERN_PROC_UID, getrlimit(2) RLIMIT_NPROC. A desktop
-// account already owns processes outside the case. Count them before
-// forking, since NPROC is per user, not per process group.
+// macOS setrlimit(2) counts the user's processes across sessions for
+// RLIMIT_NPROC. Allow 256 slots above the sysctl(3) KERN_PROC_UID sample
+// for the case and concurrent spawns in other sessions (DEV-464(2)(a)).
 int process_limit(void) {
     int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_UID, (int)getuid()};
     size_t bytes = 0;
@@ -34,7 +34,7 @@ int process_limit(void) {
     if (!list) return -1;
     int rc = sysctl(mib, 4, list, &bytes, NULL, 0);
     free(list);
-    return rc < 0 ? -1 : (int)(bytes / sizeof(struct kinfo_proc)) + 16;
+    return rc < 0 ? -1 : (int)(bytes / sizeof(struct kinfo_proc)) + 256;
 }
 
 int prepare_child(int controlling, int limit, unsigned long long memory) {

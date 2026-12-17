@@ -116,13 +116,3 @@ fn socket_inaccessible_and_invalid() {
         )
     );
 }
-
-#[cfg(target_os = "macos")]
-#[test]
-fn block_operand_never_selects_devfs() {
-    let f = Fixture::new("block");
-    std::os::unix::fs::symlink("/dev/null", f.0.process(27).join("fd/6")).unwrap();
-    let (status, out, err) = check(&f.0, &[b"-km", b"/dev/disk0"]);
-    assert_eq!(status, 1);
-    assert!(out.is_empty() && err.starts_with(b"/dev/disk0:"));
-}

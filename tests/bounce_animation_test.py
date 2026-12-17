@@ -7,7 +7,7 @@ import unittest
 
 from demo_attach_probe_test import callback
 from gt710_gr_live_unwind_test import item
-from ui_host_check import ROOT, rustc_dependencies
+from ui_host_check import ROOT, fixture_command, rustc_dependencies
 
 
 class BounceAnimation(unittest.TestCase):
@@ -166,7 +166,7 @@ fn explicit_clock_step_keeps_all_requested_frames() {
                             *rustc_dependencies('breengel', 'libbreenix'), '-o', path], check=True)
             env = os.environ.copy()
             env.pop('BREENIX_UI_CLOCK', None)
-            subprocess.run([path, '--test-threads', '1'], env=env, check=True)
+            subprocess.run([*fixture_command(path), '--test-threads', '1'], env=env, check=True)
 
 
 if __name__ == '__main__':

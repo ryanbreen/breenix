@@ -3,15 +3,19 @@
 `breplay BINARY SUITE NEW_WORK_ROOT [ALIAS ...]` runs the cases in
 `SUITE/manifest.json` as the invoking, unprivileged account. It requires
 a trusted, prebuilt command for the host and a trusted suite. It does no
-installation or guest setup. On macOS, check the command's normal dependency
-tree for the target first. Do not execute a command linked to libbreenix there.
+installation or guest setup. On macOS, the guard checks the suite program's
+Cargo tree and refuses a dependency on libbreenix. It compares the staged
+bytes with the current Cargo artifact before creating aliases or launching
+cases. Keep the checkout and Python 3 available. Use the original debug or
+release path so the guard can select the matching profile and target.
 The Linux-only dependencies of this runner use the Linux syscall ABI.
 
 From the repository root, with a compatible build of clear:
 
 ```sh
 nice -n 15 cargo build -j 8 --locked --release --manifest-path tools/breplay/Cargo.toml
-nice -n 15 tools/breplay/target/release/breplay ./clear userland/clear/suite ./clear-work
+nice -n 15 cargo build -j 8 --locked --release --manifest-path userland/Cargo.toml -p clear
+nice -n 15 tools/breplay/target/release/breplay userland/target/release/clear userland/clear/suite ./clear-work
 ```
 
 Choose a fresh leaf in a trusted directory on an executable filesystem.

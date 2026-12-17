@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from ui_host_check import rustc_dependencies
+from ui_host_check import fixture_command, rustc_dependencies
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -71,7 +71,7 @@ assert_eq!(serializations,1); assert!(!close); assert_eq!(resize,None);
                                      str(path / 'probe.rs'), *dependencies, '-o', str(path / 'probe')],
                                     capture_output=True, text=True, env=dict(os.environ, CARGO_BUILD_JOBS='4'))
             self.assertEqual(result.returncode, 0, result.stderr)
-            result = subprocess.run([str(path / 'probe')], capture_output=True, text=True)
+            result = subprocess.run(fixture_command(path / 'probe'), capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
