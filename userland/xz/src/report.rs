@@ -9,11 +9,12 @@ pub(super) fn ratio(c: u64, u: u64) -> String {
         format!("{r:.3}")
     }
 }
+const SCALE_AT: u64 = 10_000;
 pub(super) fn size(n: u64) -> String {
     let mut v = n as f64;
     for suffix in ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] {
         // xz(1) listing uses bytes through four digits (see listing.out).
-        if v < 10_000.0 {
+        if v < SCALE_AT as f64 {
             return if suffix == "B" {
                 format!("{n} B")
             } else {
@@ -68,8 +69,38 @@ fn check(id: u8) -> String {
     }
     .check_names()
 }
+fn verbose_size(n: u64) -> String {
+    if n < SCALE_AT {
+        size(n)
+    } else {
+        format!("{} ({n} B)", size(n))
+    }
+}
 fn human(out: &mut impl Write, s: &Listing) -> io::Result<()> {
-    writeln!(out,"  Streams:           {}\n  Blocks:            {}\n  Compressed size:   {}\n  Uncompressed size: {}\n  Ratio:             {}\n  Check:             {}\n  Stream Padding:    {}",s.streams,s.blocks,size(s.compressed),size(s.unpacked),ratio(s.compressed,s.unpacked),s.check_names(),size(s.padding))
+    writeln!(out, "  Streams:           {}", s.streams)?;
+    writeln!(out, "  Blocks:            {}", s.blocks)?;
+    writeln!(out, "  Compressed size:   {}", verbose_size(s.compressed))?;
+    writeln!(out, "  Uncompressed size: {}", verbose_size(s.unpacked))?;
+    writeln!(
+        out,
+        "  Ratio:             {}",
+        ratio(s.compressed, s.unpacked)
+    )?;
+    writeln!(out, "  Check:             {}", s.check_names())?;
+    writeln!(out, "  Stream Padding:    {}", size(s.padding))
+}
+#[test]
+fn verbose_sizes_include_exact_bytes() {
+    let listing = Listing {
+        compressed: 10_000,
+        unpacked: 20_000,
+        ..Listing::default()
+    };
+    let mut out = vec![];
+    human(&mut out, &listing).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("Compressed size:   9.8 KiB (10000 B)\n"));
+    assert!(text.contains("Uncompressed size: 19.5 KiB (20000 B)\n"));
 }
 impl Totals {
     pub(super) fn add(&mut self, path: &OsStr, c: &Command) -> io::Result<()> {
