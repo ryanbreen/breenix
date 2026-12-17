@@ -33,7 +33,7 @@ fn suffix(name: &[u8]) -> Option<Codec> {
     })
 }
 
-fn detect(prefix: &[u8], name: &[u8]) -> Option<Codec> {
+pub(super) fn detect(prefix: &[u8], name: &[u8]) -> Option<Codec> {
     // A real tar header can itself begin with a filter signature.
     if let Ok(h) = prefix.try_into() {
         if tar::valid(h) || *h == [0; 512] {
