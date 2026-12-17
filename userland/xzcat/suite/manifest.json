@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "program": "xzcat",
+  "binary": "xzcat",
+  "cases": [
+    {
+      "id": "automatic",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        {
+          "hex": "ff2e787a"
+        }
+      ],
+      "source": "gnu",
+      "fixture": "bytes"
+    }
+  ]
+}

@@ -1,0 +1,255 @@
+{
+  "format": 1,
+  "program": "xz",
+  "binary": "xz",
+  "cases": [
+    {
+      "id": "none",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "crc32",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "crc64",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "sha256",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "delta",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "blocks",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "joined",
+      "argv": [
+        "--decompress",
+        "--stdout"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-l",
+        "test.xz"
+      ],
+      "source": "gnu",
+      "fixture": "list"
+    },
+    {
+      "id": "listing",
+      "argv": [
+        "--list",
+        "blocks.xz"
+      ],
+      "source": "gnu",
+      "fixture": "listing"
+    },
+    {
+      "id": "pipe-list",
+      "argv": [
+        "-l"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "low-memory",
+      "argv": [
+        "-dc",
+        "--memlimit=1MiB"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "truncate",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "seed": 23,
+        "mutation": "truncate",
+        "count": 3,
+        "status": 1,
+        "steps": 100000,
+        "memory": 33554432
+      }
+    },
+    {
+      "id": "flip",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "seed": 23,
+        "mutation": "flip",
+        "count": 3,
+        "status": 1,
+        "steps": 100000,
+        "memory": 33554432
+      }
+    },
+    {
+      "id": "length",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "seed": 23,
+        "mutation": "length",
+        "count": 3,
+        "status": 1,
+        "steps": 100000,
+        "memory": 33554432,
+        "offset": 14
+      }
+    },
+    {
+      "id": "x86",
+      "argv": [
+        "--x86"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "powerpc",
+      "argv": [
+        "--powerpc"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "ia64",
+      "argv": [
+        "--ia64"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "arm",
+      "argv": [
+        "--arm"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "armthumb",
+      "argv": [
+        "--armthumb"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "sparc",
+      "argv": [
+        "--sparc"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "arm64",
+      "argv": [
+        "--arm64"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "riscv",
+      "argv": [
+        "--riscv"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "bcj",
+      "argv": [
+        "-dc"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "as-lzma",
+      "argv": [
+        "--format=lzma",
+        "-c"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "encode-0",
+      "argv": [
+        "-0",
+        "-c",
+        "-T0"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "encode-6",
+      "argv": [
+        "-6",
+        "-c",
+        "-T0"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "encode-9",
+      "argv": [
+        "-9",
+        "-c",
+        "-T0"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "encode-9e",
+      "argv": [
+        "-9e",
+        "-c",
+        "-T0"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    }
+  ]
+}
