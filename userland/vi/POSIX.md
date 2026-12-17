@@ -18,8 +18,7 @@ readonly set. The board gives no separate weight to each spelling.
 
 The synopsis has five flags for vi, seven for ex. The table groups the
 optional tags feature with navigation. Filters belong to the shared
-command language. A leading bang in a pathname never selects a shell
-after pathname expansion. A filter stages input on a private, unlinked
+command language. The parser selects shell syntax before expanding a pathname. A filter stages input on a private, unlinked
 descriptor, waits for successful exit, and replaces the range as one edit.
 
 ## Reference cases

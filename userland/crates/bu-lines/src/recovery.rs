@@ -27,7 +27,7 @@ fn same(a: &Metadata, b: &Metadata) -> bool {
 
 fn checked_file(path: &Path, before: &Metadata, private: bool) -> io::Result<File> {
     // POSIX file mode bits: startup files forbid group/other writes,
-    // recovery files forbid all group/other access. Reject hard links too.
+    // recovery files forbid group/other access. Reject hard links too.
     let allowed = |m: &Metadata| {
         m.is_file()
             && m.uid() == bu_sys::user_ids().0
@@ -105,7 +105,7 @@ fn read_record(path: &Path) -> io::Result<Record> {
     let size = u64::from_le_bytes(size);
     let mut name = Vec::new();
     reader.read_until(0, &mut name)?;
-    // A crash while writing leaves a short record. Never select it over
+    // A crash while writing leaves a short record. Prefer
     // the previous completed checkpoint.
     if meta.len().checked_sub(header + name.len() as u64) != Some(size) || name.pop() != Some(0) {
         return Err(io::ErrorKind::InvalidData.into());
@@ -220,7 +220,7 @@ impl Editor {
         } else {
             key(&self.name)?
         };
-        // O_EXCL and owner read/write only, never truncate a pre-existing
+        // O_EXCL with owner read/write permissions protects a pre-existing
         // file, including a dangling link or the document itself.
         if path.as_os_str().as_bytes() == name {
             return Err(SAVE);
@@ -274,7 +274,7 @@ impl Editor {
             return Ok(());
         }
         // POSIX -r leaves the interval unspecified. Save the first change,
-        // then coalesce edits for one second to avoid syncing every key.
+        // then coalesce edits for one second to limit sync traffic.
         if let Some(old) = &self.recovery.automatic {
             if old.created.elapsed() < Duration::from_secs(1)
                 && (self.name.is_empty() || old.name == key(&self.name)?)

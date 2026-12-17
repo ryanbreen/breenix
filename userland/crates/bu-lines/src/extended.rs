@@ -174,8 +174,7 @@ impl Editor {
         Ok(())
     }
     pub fn tag(&mut self, tag: &[u8], force: bool) -> Result<()> {
-        // POSIX ctags output. A tag supplies only an address, never an
-        // executable ex command or a shell operand.
+        // POSIX ctags output. Parse the third field as an address.
         let limit = self.num("taglength");
         for file in fields(self.value("tags").to_vec().as_slice()) {
             let Ok(data) = std::fs::read(OsStr::from_bytes(file)) else {

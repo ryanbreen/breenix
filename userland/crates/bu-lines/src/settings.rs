@@ -14,7 +14,7 @@ type Entry = (&'static str, &'static str, DefaultValue);
 
 // Names, abbreviations and defaults from Edit Options. Keep Breenix's
 // existing ro abbreviation and daily vi mode indicator. The unspecified
-// tags path is the local tags file. Zero denotes automatic screen sizing.
+// tags path is the local tags file. Use 0 for automatic sizing.
 const OPTIONS: &[Entry] = &[
     ("autoindent", "ai", Flag(false)),
     ("autoprint", "ap", Flag(true)),
