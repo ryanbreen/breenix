@@ -12,6 +12,12 @@ fn options() -> Options {
     opts
 }
 
+/// Comparisons strip the entire suffix, even for shortened tar names.
+pub fn comparison_base(name: &OsStr) -> Option<&OsStr> {
+    let suffix = options().suffix(Path::new(name))?;
+    name.as_bytes().strip_suffix(suffix).map(OsStr::from_bytes)
+}
+
 /// Stream a single operand to a consumer. A short reader (grep -q or
 /// cmp -n, for example) may close its end before the decoder is done.
 pub fn filter(name: &OsStr, output: impl Write) -> io::Result<()> {

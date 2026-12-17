@@ -47,6 +47,14 @@
         "a",
         "a.gz"
       ]
+    },
+    {
+      "id": "tgz",
+      "argv": [
+        "t.tgz"
+      ],
+      "source": "gnu",
+      "fixture": "tgz"
     }
   ]
 }

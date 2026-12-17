@@ -7,11 +7,9 @@ zcmp \- compare compressed files byte by byte
 With two operands, expand each stream if compressed and run
 .B cmp
 on the results. Use a dash to read standard input.
-With one operand, either
-.B FILE
-or
-.BR FILE.gz ,
-compare the expanded .gz copy against the plain file.
+With one operand, strip the compression suffix to find the plain file.
+For example, a.z, a\-gz, a\-z, and a.tgz each select a.
+With a bare name, append .gz to find the compressed copy.
 The compressed copy comes first in the comparison.
 Input files are left intact.
 .PP

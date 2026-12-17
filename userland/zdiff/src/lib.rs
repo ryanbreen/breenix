@@ -60,10 +60,8 @@ fn compare(mut cmd: Command, files: &[OsString]) -> io::Result<u8> {
     let success;
     let status = match files {
         [file] => {
-            // Both spellings select the same pair, in the operand order
-            // observed for the .gz spelling (suite case pair).
-            let (compressed, plain) = if let Some(base) = file.as_bytes().strip_suffix(b".gz") {
-                (file.clone(), OsStr::from_bytes(base))
+            let (compressed, plain) = if let Some(base) = gzip::comparison_base(file) {
+                (file.clone(), base)
             } else {
                 let mut compressed = file.clone();
                 compressed.push(".gz");
@@ -121,7 +119,7 @@ pub fn run(name: &str) -> ExitCode {
     while let Some(arg) = args.next() {
         match arg.as_bytes() {
             b"--help" => {
-                println!("Usage: {name} [OPTION]... FILE [FILE]\nCompare expanded input with {program}. With one name, compare the .gz copy\nand its plain file. Use -- to end option processing.");
+                println!("Usage: {name} [OPTION]... FILE [FILE]\nCompare expanded input with {program}. With one name, compare the compressed copy\nand its plain file. Use -- to end option processing.");
                 return ExitCode::SUCCESS;
             }
             b"--version" | b"-v" => {

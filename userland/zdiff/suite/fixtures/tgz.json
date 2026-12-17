@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "t",
+      "hex": "68690a"
+    },
+    {
+      "kind": "file",
+      "path": "t.tgz",
+      "hex": "1f8b0800000000000003cbc8e402007a7a6fed03000000"
+    }
+  ]
+}
