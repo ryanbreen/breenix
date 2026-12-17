@@ -14,9 +14,16 @@ for dir in "$src"/*; do
 done
 cp "$src/Cargo.lock" "$view/Cargo.lock"
 # Only the workspace root moves. Keep the original package manifests,
-# dependency edges, profiles and lock file.
+# dependency edges, profiles, and lock file. Shared dependency paths are
+# relative to this new root, where libs is a sibling of userland.
 awk -F '"' '
     BEGIN { OFS = FS }
+    /^\[/ { shared = ($0 == "[workspace.dependencies]") }
+    shared && /path[[:space:]]*=/ {
+        for (i = 2; i <= NF; i += 2)
+            if ($(i - 1) ~ /path[[:space:]]*=[[:space:]]*$/ && $i ~ /^\.\.\/libs\//)
+                $i = substr($i, 4)
+    }
     /^members[[:space:]]*=/ { print "exclude = [\"libs\"]"; members = 1 }
     members {
         for (i = 2; i <= NF; i += 2) $i = "userland/" $i

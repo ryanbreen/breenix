@@ -14,6 +14,20 @@ LAUNCHER = Path(__file__).resolve().parents[1] / "userland/btest/bootstrap/bcarg
 
 
 class BcargoTest(unittest.TestCase):
+    def test_relocated_workspace_resolves_shared_libbreenix(self):
+        source = LAUNCHER.parents[2]
+        with TemporaryDirectory() as directory:
+            view = Path(directory)
+            subprocess.run(["/bin/sh", LAUNCHER.with_name("workspace.sh"), source, view],
+                           check=True)
+            result = subprocess.run(
+                ["cargo", "tree", "--manifest-path", view / "Cargo.toml",
+                 "--offline", "--locked", "-p", "bu-sys", "-e", "normal", "--depth", "1"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("libbreenix v", result.stdout)
+
     def test_verify_checks_manifest_version_and_hello(self):
         with TemporaryDirectory() as directory:
             home = Path(directory)
