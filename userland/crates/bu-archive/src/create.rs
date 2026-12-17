@@ -123,14 +123,35 @@ impl<W: Write> Writer<'_, W> {
         }
         Ok(())
     }
-    fn member(&mut self, base: &Path, name: &[u8], stack: &mut Vec<Vec<u8>>) -> Result<()> {
-        if self.o.excluded(name) {
+    fn different_device(&self, name: &[u8]) -> Result<()> {
+        if self.o.verbose {
+            io::stderr().write_all(
+                &[
+                    b"tar: ",
+                    name,
+                    b": file is on a different filesystem; not dumped\n",
+                ]
+                .concat(),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn member(
+        &mut self,
+        root: &selection::Operand,
+        name: &[u8],
+        parent_dev: Option<u64>,
+        stack: &mut Vec<(Vec<u8>, Option<u64>)>,
+    ) -> Result<()> {
+        let selection = &self.o.selection;
+        if root.excluded(selection, name) {
             return Ok(());
         }
         if name.len() > PATH_LIMIT {
             return Err(bad("archive name too long"));
         }
-        let p = base.join(path(name));
+        let p = root.base.join(path(name));
         let m = match fs::symlink_metadata(&p) {
             Err(e) if matches!(self.o.op, b'r' | b'u') && e.kind() == io::ErrorKind::NotFound => {
                 return Err(tar::edit::missing(name, "stat")?);
@@ -142,6 +163,19 @@ impl<W: Write> Writer<'_, W> {
             return Ok(());
         }
         let kind = m.mode() & TYPE;
+        let boundary = selection.one_fs && parent_dev.is_some_and(|dev| dev != m.dev());
+        if boundary && kind != DIR {
+            return self.different_device(name);
+        }
+        // Compare source times before --mtime. An older directory can
+        // contain a newer file, so leave traversal to the recursion rules.
+        if self.o.tar && kind != DIR && !selection.changed(&m) {
+            if self.o.verbose {
+                io::stderr()
+                    .write_all(&[b"tar: ", name, b": file is unchanged; not dumped\n"].concat())?;
+            }
+            return Ok(());
+        }
         if self.o.tar && kind == SOCKET {
             io::stderr().write_all(&[b"tar: ", name, b": socket ignored\n"].concat())?;
             return Ok(());
@@ -237,7 +271,32 @@ impl<W: Write> Writer<'_, W> {
                     .or_insert_with(|| archive_name.to_vec());
             }
         }
-        if self.o.tar && m.is_dir() {
+        if self.o.tar && m.is_dir() && root.recursive() {
+            let mut prefix = name.to_vec();
+            if !prefix.ends_with(b"/") {
+                prefix.push(b'/');
+            }
+            // Stop after the mount point's header, before checking tags or children.
+            if boundary {
+                return self.different_device(&prefix);
+            }
+            if let Some(tag) = root.marker(selection, &p) {
+                if self.o.verbose {
+                    io::stderr().write_all(
+                        &[
+                            b"tar: ",
+                            &prefix[..],
+                            b": contains a cache directory tag ",
+                            tag,
+                            b"; contents not dumped\n",
+                        ]
+                        .concat(),
+                    )?;
+                }
+                prefix.extend_from_slice(tag);
+                stack.push((prefix, Some(m.dev())));
+                return Ok(());
+            }
             let mut children = vec![];
             for child in fs::read_dir(p)? {
                 let child = match child {
@@ -247,12 +306,9 @@ impl<W: Write> Writer<'_, W> {
                         continue;
                     }
                 };
-                let mut next = name.to_vec();
-                if !next.ends_with(b"/") {
-                    next.push(b'/')
-                }
+                let mut next = prefix.clone();
                 next.extend_from_slice(child.file_name().as_bytes());
-                children.push(next)
+                children.push((next, Some(m.dev())))
             }
             if self.o.sort {
                 children.sort()
@@ -287,7 +343,8 @@ pub fn run(o: &Options) -> Result<()> {
         .map(|m| (m.dev(), m.ino()));
     filter::write(o, file, |sink| {
         archive(o, dest, sink, 0, &tar::edit::Times::default())
-    })
+    })?;
+    o.selection.check_position()
 }
 
 pub(super) fn archive(
@@ -315,10 +372,10 @@ pub(super) fn archive(
         links: BTreeMap::new(),
         pending: BTreeMap::new(),
     };
-    for (base, name) in &o.files {
-        let mut stack = vec![name.clone()];
-        while let Some(item) = stack.pop() {
-            if let Err(err) = writer.member(base, &item, &mut stack) {
+    for root in &o.files {
+        let mut stack = vec![(root.name().to_vec(), None)];
+        while let Some((item, parent_dev)) = stack.pop() {
+            if let Err(err) = writer.member(root, &item, parent_dev, &mut stack) {
                 writer.reject(err)?;
             }
         }
@@ -339,4 +396,40 @@ pub(super) fn archive(
         cpio::blocks(w.pos)
     }
     writer.failure.map_or(Ok(()), Err)
+}
+
+#[test]
+fn one_file_system_keeps_mount_point_without_children() -> Result<()> {
+    let mut o = Options {
+        tar: true,
+        numeric: true,
+        ..Options::default()
+    };
+    o.selection.one_fs = true;
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dev = fs::symlink_metadata(base.join("fixtures"))?.dev();
+    let root = o.selection.operand(base, b"fixtures".to_vec());
+    let mut writer = Writer {
+        o: &o,
+        previous: &tar::edit::Times::default(),
+        format: Format::Gnu,
+        out: Output {
+            inner: Vec::new(),
+            pos: 0,
+            failed: false,
+        },
+        failure: None,
+        dest: None,
+        inodes: BTreeMap::new(),
+        links: BTreeMap::new(),
+        pending: BTreeMap::new(),
+    };
+    let mut stack = Vec::new();
+    writer.member(&root, root.name(), Some(dev ^ 1), &mut stack)?;
+    let header = writer.out.inner;
+    assert_eq!(header.len(), 512);
+    assert!(header.starts_with(b"fixtures/\0"));
+    assert_eq!(header[156], b'5');
+    assert!(stack.is_empty());
+    Ok(())
 }

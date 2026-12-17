@@ -1,5 +1,33 @@
 # Tar options and reference cases
 
+Stage 3 groups (a) and (d) bring tar to **daily 10/10, full 48/150**.
+
+## Selection and names
+
+Stage 3 group (d) adds 15 options. Count each once.
+
+- `--wildcards`, `--no-wildcards`, `--wildcards-match-slash`, and `--no-wildcards-match-slash`
+- `--anchored`, `--no-anchored`, `--ignore-case`, and `--no-ignore-case`
+- `--recursion`, `--no-recursion`, and `--one-file-system`
+- `-N` (also `--newer` and `--after-date`)
+- `--exclude-vcs`, `--exclude-caches`, and `--exclude-tag`
+
+See [GNU tar 1.35, chapter 6](https://www.gnu.org/software/tar/manual/tar.pdf#page=116)
+and [tar(1), Local file selection](https://man7.org/linux/man-pages/man1/tar.1.html).
+The `cross-slash` and `component` captures distinguish explicit wildcard
+matching from matching confined to one component. The `walk` capture
+distinguishes `.hgtags` from `.hgrags`. The `stamp` and `date-limit` cases
+compare the same archive against its exact timestamp and a later fraction.
+
+To regenerate the selection archive, capture the `selection` fixture with
+`bcapture --linux` and arguments `-cf - --owner=0 --group=0 --numeric-owner
+--mtime=@946684800 --sort=name src`. Use its output as stdin for the new
+read cases except `native-pattern`, which uses the existing `native` input.
+The `changed` case uses the cross-decoder below. The file's mtime predates
+the cutoff, but its status changes when the fixture is created.
+
+## Stage 2
+
 The board's daily ten are `-c`, `-x`, `-t`, `-f`, `-v`, `-C`, `-z`, `-j`, `-J`, and `-a`.
 The plan also includes `-p`, `--numeric-owner`, `--strip-components`, `--exclude`,
 `-T`, `-X`, `--transform`, and `-S`. For the full count, retain stage 1's
@@ -7,11 +35,10 @@ The plan also includes `-p`, `--numeric-owner`, `--strip-components`, `--exclude
 `--zstd`, and `--no-auto-compress`. Count aliases once. The ACL, SELinux,
 and remote archive refusals earn no credit.
 
-Stage 3 group (a) adds six operations to stage 2's 27, for 33/150
-full and 10/10 daily. Count `-r`, `-u`, `-A`, `-d`, `--delete`, and `--test-label`
-once each. The long forms of the short options are aliases.
-
 ## Archive operations
+
+Stage 3 group (a) adds six operations. Count `-r`, `-u`, `-A`, `-d`, `--delete`, and `--test-label`
+once each. The long forms of the short options are aliases.
 
 The edit fixtures use the first four blocks of the existing gnu or
 ustar golden, including the two end blocks. Their output trees check

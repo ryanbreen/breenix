@@ -1,0 +1,61 @@
+{
+  "entries": [
+    {
+      "path": "cache",
+      "kind": "directory",
+      "mode": "0755"
+    },
+    {
+      "path": "plain",
+      "kind": "directory",
+      "mode": "0755"
+    },
+    {
+      "path": "work",
+      "kind": "directory",
+      "mode": "0755"
+    },
+    {
+      "path": "cache/CACHEDIR.TAG",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "Signature: 8a477f597d28d172789f06886806bc55\ncomment"
+    },
+    {
+      "path": "cache/skip",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "a"
+    },
+    {
+      "path": "plain/CACHEDIR.TAG",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "short"
+    },
+    {
+      "path": "plain/keep",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "b"
+    },
+    {
+      "path": "work/marker",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "c"
+    },
+    {
+      "path": "work/skip",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "d"
+    }
+  ]
+}

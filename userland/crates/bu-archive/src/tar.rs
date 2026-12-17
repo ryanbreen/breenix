@@ -408,7 +408,7 @@ pub(super) fn test_label(o: &Options, r: &mut impl Read) -> Result<ExitCode> {
             out.write_all(b"\n")?;
         }
     }
-    if o.files.is_empty() || o.files.iter().any(|(_, p)| Some(p) == label.as_ref()) {
+    if o.files.is_empty() || o.files.iter().any(|p| Some(p.name()) == label.as_deref()) {
         return Ok(ExitCode::SUCCESS);
     }
     if o.verbose {
@@ -416,7 +416,7 @@ pub(super) fn test_label(o: &Options, r: &mut impl Read) -> Result<ExitCode> {
     }
     if o.files
         .iter()
-        .any(|(_, p)| p.iter().any(|c| b"*?[".contains(c)))
+        .any(|p| p.name().iter().any(|c| b"*?[".contains(c)))
     {
         eprintln!("tar: Pattern matching characters used in file names");
         eprintln!("tar: Use --wildcards to enable pattern matching, or --no-wildcards to suppress this warning");
@@ -437,29 +437,30 @@ impl<'a> Selection<'a> {
         }
     }
     fn select(&mut self, name: &[u8]) -> Option<&'a Path> {
-        if self.opts.excluded(name) {
+        if self.opts.selection.excluded_for_compare_or_delete(name) {
             return None;
         }
         if self.opts.files.is_empty() {
             return (self.opts.op == b'd').then_some(self.opts.dir.as_path());
         }
         let mut base = None;
-        for ((dir, p), seen) in self.opts.files.iter().zip(&mut self.found) {
+        for (operand, seen) in self.opts.files.iter().zip(&mut self.found) {
+            let p = operand.name();
             let p = p.strip_suffix(b"/").unwrap_or(p);
             if name == p || name.strip_prefix(p).is_some_and(|s| s.starts_with(b"/")) {
                 *seen = true;
-                base.get_or_insert(dir.as_path());
+                base.get_or_insert(operand.base.as_path());
             }
         }
         base
     }
     fn finish(self) -> Result<()> {
         let mut missing = false;
-        for ((_, p), seen) in self.opts.files.iter().zip(self.found) {
+        for (operand, seen) in self.opts.files.iter().zip(self.found) {
             if !seen {
                 missing = true;
                 io::stderr()
-                    .write_all(&[b"tar: ", p.as_slice(), b": Not found in archive\n"].concat())?;
+                    .write_all(&[b"tar: ", operand.name(), b": Not found in archive\n"].concat())?;
             }
         }
         if missing {

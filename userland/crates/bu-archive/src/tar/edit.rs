@@ -130,8 +130,9 @@ fn concatenate(o: &Options, dest: Identity, file: &mut File, pos: u64) -> Result
         failed: false,
     };
     let mut failure = None;
-    for (base, name) in &o.files {
-        let mut source = match File::open(base.join(path(name))) {
+    for operand in &o.files {
+        let name = operand.name();
+        let mut source = match File::open(operand.base.join(path(name))) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 failure = Some(missing(name, "open")?);
                 continue;
