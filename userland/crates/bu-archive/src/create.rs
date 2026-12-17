@@ -103,8 +103,7 @@ impl<W: Write> Writer<'_, W> {
     }
 
     fn write(&mut self, p: &Path, mut e: Entry, original: &[u8]) -> Result<bool> {
-        // A padded short read must never put this member in the link
-        // table or the queue of sources eligible for deletion.
+        // Keep padded short reads out of the link table and removal queue.
         let mut complete = true;
         let mut data = None;
         let collect = self.o.xattrs.enabled && matches!(e.kind(), FILE | DIR) && !e.hard;

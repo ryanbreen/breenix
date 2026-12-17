@@ -28,10 +28,10 @@ The `raw-link` tree checks both names after removal. With a directory
 link, Breenix refuses removal before walking the target to avoid
 deleting its contents. Run `python3 userland/tar/creation.py PATH_TO_BUILT_TAR`
 on Linux for link identities, directory cycles, ignore scope, snapshot
-device changes, level zero, raw map bytes, and changed payloads.
+device changes, full snapshots, raw map bytes, and changed payloads.
 
 The quoting inputs reuse `native`, `command`, and `list`. The warning
-cases reuse `one-zero`. For the diagnostic class list, capture
+cases reuse the single end block fixture. For the diagnostic class list, capture
 `-t --warning=oops`. For verification after append, capture
 `-rWvf a new` with `edit`. The reference lists the new member and
 then checks both the original member and the addition.

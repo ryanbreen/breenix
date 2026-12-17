@@ -129,7 +129,7 @@ impl Rule {
 impl Directory {
     fn load(&mut self, dir: &Path, file: &[u8], recursive: bool, vcs: bool) -> Result<()> {
         let p = dir.join(path(file));
-        // Ignore configuration must never cause a read from a FIFO.
+        // Check for a regular file before reading rules so a FIFO cannot stall the walk.
         match fs::symlink_metadata(&p) {
             Ok(m) if !m.is_file() => return Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),

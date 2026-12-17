@@ -1,5 +1,5 @@
-//! GNU tar 1.35 §3.8, Checkpoints. Only exec arguments are shell
-//! commands. Never interpolate archive names into command text.
+//! GNU tar 1.35 §3.8, Checkpoints. Pass archive names to the shell
+//! through its environment to keep them separate from command text.
 use super::*;
 use bu_sys::signal::{sigaction, sigmask, sigprocmask, Sigaction, SignalSet, SIG_BLOCK};
 use std::{ffi::OsStr, fs::File, process::Command, time::SystemTime};

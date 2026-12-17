@@ -148,8 +148,8 @@ fn equal(file: &mut File, body: &mut impl Read, e: &Entry) -> Result<bool> {
     compare(e.size - pos, true)
 }
 
-// GNU tar §9.8. Rewind the same descriptor after flushing. Never
-// reopen an archive path that a checkpoint command could have replaced.
+// GNU tar §9.8. Rewind the same descriptor after flushing because a
+// checkpoint command could have replaced the archive path.
 pub(crate) fn verify(o: &Options, file: &mut File) -> Result<ExitCode> {
     use std::io::Seek;
     file.sync_all()?;
