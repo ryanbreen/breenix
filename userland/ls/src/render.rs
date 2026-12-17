@@ -99,12 +99,10 @@ impl Listing<'_> {
         }
         let mut color = key;
         if key == "ln" && self.link_target {
-            color = match entry.and_then(|e| e.link.as_deref()) {
-                Some(link) => link.meta.as_ref().map_or("or", |m| kind(m).0),
-                None => path
-                    .and_then(|p| fs::metadata(p).ok())
-                    .map_or("or", |m| kind(&m).0),
-            };
+            color = entry
+                .and_then(|e| e.link.as_deref())
+                .and_then(|link| link.meta.as_ref())
+                .map_or("or", |m| kind(m).0);
         }
         let link = path
             .filter(|_| self.o.hyperlink)
@@ -295,14 +293,13 @@ impl Listing<'_> {
                 c.append(b" ", 1);
             }
             self.name(&mut c, &entry.name, Some(&entry.meta), Some(entry));
-            if let Some(link) = &entry.link {
-                match &link.target {
-                    Ok(target) => {
-                        c.append(b" -> ", 4);
-                        self.name(&mut c, target.as_os_str(), link.meta.as_ref(), None)
-                    }
-                    Err(e) => self.fail("read symbolic link", &entry.path, e, 1),
-                }
+            if let Some(Link {
+                target: Some(target),
+                meta,
+            }) = entry.link.as_deref()
+            {
+                c.append(b" -> ", 4);
+                self.name(&mut c, target.as_os_str(), meta.as_ref(), None)
             }
             cells.push(c);
         }

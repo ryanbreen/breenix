@@ -2,7 +2,7 @@
   "format": 1,
   "program": "ls",
   "binary": "ls",
-  "provenance": "proc-self-fd uses bcapture --linux with {time} for pipe inodes and the PID. Breenix procfs reports mode 0777 and size 0 for descriptor links, and btest supplies /dev/null on stdin.",
+  "provenance": "proc-self-fd is a Breenix expectation pending #3904 item 1. Our descriptor links report mode 0777 and size 0. btest supplies /dev/null on stdin and {time} matches pipe inodes and the PID. The fd-* captures isolate the directory descriptor from those standard streams.",
   "cases": [
     {
       "id": "versions",
@@ -100,8 +100,26 @@
     {
       "id": "proc-self-fd",
       "argv": ["-l", "-gG", "--time-style=+fixed", "/proc/self/fd"],
-      "source": "gnu",
+      "source": "manual",
       "env": {"BTEST_TIME": "1"}
+    },
+    {
+      "id": "fd-color",
+      "argv": ["--color=always", "-I[012]", "/proc/self/fd"],
+      "source": "gnu",
+      "env": {"LS_COLORS": "ln=target:di=34:or=31"}
+    },
+    {
+      "id": "fd-classify",
+      "argv": ["-F", "--color=always", "-I[012]", "/proc/self/fd"],
+      "source": "gnu",
+      "env": {"LS_COLORS": "ln=target:di=34:or=31"}
+    },
+    {
+      "id": "fd-recursive",
+      "argv": ["-R", "--color=always", "-I[012]", "/proc/self/fd"],
+      "source": "gnu",
+      "env": {"LS_COLORS": "ln=target:di=34:or=31"}
     }
   ]
 }
