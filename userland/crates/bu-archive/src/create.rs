@@ -56,6 +56,7 @@ pub fn account(file: &str, id: u32) -> Vec<u8> {
 }
 struct Writer<'a, W> {
     o: &'a Options,
+    previous: &'a tar::edit::Times,
     format: Format,
     out: Output<W>,
     failure: Option<io::Error>,
@@ -130,7 +131,12 @@ impl<W: Write> Writer<'_, W> {
             return Err(bad("archive name too long"));
         }
         let p = base.join(path(name));
-        let m = fs::symlink_metadata(&p)?;
+        let m = match fs::symlink_metadata(&p) {
+            Err(e) if matches!(self.o.op, b'r' | b'u') && e.kind() == io::ErrorKind::NotFound => {
+                return Err(tar::edit::missing(name, "stat")?);
+            }
+            other => other?,
+        };
         let id = (m.dev(), m.ino());
         if Some(id) == self.dest {
             return Ok(());
@@ -222,11 +228,14 @@ impl<W: Write> Writer<'_, W> {
                 .o
                 .rewrite(fs::read_link(&p)?.as_os_str().as_bytes().to_vec(), 1)?
         }
-        self.write(&p, e)?;
-        if self.o.tar && kind == FILE && m.nlink() > 1 {
-            self.links
-                .entry(id)
-                .or_insert_with(|| archive_name.to_vec());
+        // An unchanged directory may still contain changed descendants.
+        if self.previous.older(&e.name, &m) {
+            self.write(&p, e)?;
+            if self.o.tar && kind == FILE && m.nlink() > 1 {
+                self.links
+                    .entry(id)
+                    .or_insert_with(|| archive_name.to_vec());
+            }
         }
         if self.o.tar && m.is_dir() {
             let mut children = vec![];
@@ -276,19 +285,28 @@ pub fn run(o: &Options) -> Result<()> {
         .map(File::metadata)
         .transpose()?
         .map(|m| (m.dev(), m.ino()));
-    filter::write(o, file, |sink| archive(o, dest, sink))
+    filter::write(o, file, |sink| {
+        archive(o, dest, sink, 0, &tar::edit::Times::default())
+    })
 }
 
-fn archive(o: &Options, dest: Option<Identity>, sink: &mut dyn Write) -> Result<()> {
+pub(super) fn archive(
+    o: &Options,
+    dest: Option<Identity>,
+    sink: &mut dyn Write,
+    pos: u64,
+    previous: &tar::edit::Times,
+) -> Result<()> {
     let format = o
         .format
         .unwrap_or(if o.tar { Format::Gnu } else { Format::Bin });
     let mut writer = Writer {
         o,
+        previous,
         format,
         out: Output {
             inner: io::BufWriter::new(sink),
-            pos: 0,
+            pos,
             failed: false,
         },
         failure: None,
@@ -310,13 +328,13 @@ fn archive(o: &Options, dest: Option<Identity>, sink: &mut dyn Write) -> Result<
     }
     let w = &mut writer.out;
     if o.tar {
-        zeros(w, 1024)?
+        tar::edit::finish(w)?
     } else {
-        cpio::finish(w, format)?
+        cpio::finish(w, format)?;
+        // GNU cpio default block size.
+        zeros(w, pad(w.pos, 512))?;
+        w.flush()?;
     }
-    // GNU tar Blocking (20 blocks) and GNU cpio I/O defaults.
-    zeros(w, pad(w.pos, if o.tar { 10240 } else { 512 }))?;
-    w.flush()?;
     if !o.tar && !o.quiet {
         cpio::blocks(w.pos)
     }

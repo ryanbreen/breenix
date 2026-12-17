@@ -583,6 +583,25 @@
     {"id": "short-lzma", "argv": ["-tf", "short.lzma"], "source": "gnu", "fixture": "decoder"},
     {"id": "empty-compress", "argv": ["-tf", "empty.Z"], "source": "gnu", "fixture": "decoder"},
     {"id": "wrong-compress", "argv": ["-Z", "-tf", "plain.tar"], "source": "gnu", "fixture": "decoder"},
-    {"id": "short-compress", "argv": ["-tf", "short.Z"], "source": "gnu", "fixture": "decoder"}
+    {"id": "short-compress", "argv": ["-tf", "short.Z"], "source": "gnu", "fixture": "decoder"},
+    {"id": "append-copy", "argv": ["-rvf", "a", "--owner=0", "--group=0", "--numeric-owner", "member"], "source": "gnu", "fixture": "edit", "tree": ["a"]},
+    {"id": "update-new", "argv": ["--update", "-vf", "a", "--owner=0", "--group=0", "--numeric-owner", "member", "new"], "source": "gnu", "fixture": "edit", "tree": ["a"]},
+    {"id": "update-newer", "argv": ["-uf", "a", "--owner=0", "--group=0", "--numeric-owner", "member"], "source": "gnu", "fixture": "newer", "tree": ["a"]},
+    {"id": "concat-full", "argv": ["--concatenate", "-f", "a", "b", "b"], "source": "gnu", "fixture": "edit", "tree": ["a"]},
+    {"id": "append-ustar", "argv": ["-rf", "a", "--owner=0", "--group=0", "--numeric-owner", "member"], "source": "gnu", "fixture": "ust", "tree": ["a"]},
+    {"id": "append-absent", "argv": ["-rf", "a", "--owner=0", "--group=0", "--numeric-owner", "lost", "new"], "source": "gnu", "fixture": "edit", "tree": ["a"]},
+    {"id": "append-missing", "argv": ["-Af", "a", "lost", "b"], "source": "gnu", "fixture": "edit", "tree": ["a"]},
+    {"id": "compressed-edit", "argv": ["-rf", "a", "new"], "source": "gnu", "fixture": "compressed", "tree": ["a"]},
+    {"id": "delete", "argv": ["--delete", "-vf", "a", "member"], "source": "gnu", "fixture": "edit", "tree": ["a"]},
+    {"id": "delete-missing", "argv": ["--delete", "-f", "a", "other"], "source": "gnu", "fixture": "edit", "tree": ["a"]},
+    {"id": "delete-native", "argv": ["--delete", "-f", "-", {"hex": "66fffe696c65"}], "source": "gnu", "fixture": "archive-member"},
+    {"id": "pipe-multi", "argv": ["--delete", "-f", "-", "other"], "source": "gnu"},
+    {"id": "compare-data", "argv": ["--diff", "-vf", "-", "member"], "source": "gnu", "fixture": "changed"},
+    {"id": "links", "argv": ["-df", "-"], "source": "gnu", "fixture": "links"},
+    {"id": "compare-missing", "argv": ["-df", "-"], "source": "gnu"},
+    {"id": "label-gnu", "argv": ["--test-label", "-f", "-"], "source": "gnu"},
+    {"id": "label-match", "argv": ["--test-label", "-vf", "-", "other", "build-42"], "source": "gnu"},
+    {"id": "label-none", "argv": ["--test-label", "-f", "-", "build-42"], "source": "gnu"},
+    {"id": "miss-label", "argv": ["--test-label", "-vf", "-", "no"], "source": "gnu"}
   ]
 }
