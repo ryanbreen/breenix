@@ -70,6 +70,7 @@ fn end(file: &mut File, o: &mut Options) -> Result<(u64, Times)> {
         o.format.get_or_insert(match &prefix[257..263] {
             b"ustar\0" if matches!(prefix[156], b'x' | b'g') => Format::Pax,
             b"ustar\0" => Format::Ustar,
+            _ if prefix[156] == b'V' => Format::Gnu,
             b"ustar " => Format::Gnu,
             _ => Format::V7,
         });

@@ -7,40 +7,6 @@ use std::{
     path::PathBuf,
 };
 
-fn sparse(file: &mut File, e: &mut Entry) -> Result<()> {
-    // GNU tar manual, --hole-detection=raw. Scan 512-byte tar blocks and
-    // coalesce adjacent data. End with a zero-length extent for a tail hole.
-    let mut spans: Vec<(u64, u64)> = vec![];
-    let mut buf = [0; 512];
-    let mut offset = 0;
-    let mut stored = 0;
-    while offset < e.size {
-        let len = 512.min(e.size - offset);
-        let data = &mut buf[..len as usize];
-        file.read_exact(data)?;
-        if data.iter().any(|&b| b != 0) {
-            if let Some(last) = spans.last_mut().filter(|(off, n)| *off + *n == offset) {
-                last.1 += len
-            } else {
-                spans.push((offset, len))
-            }
-            stored += len
-        }
-        if spans.len() >= MAX_SPANS {
-            return Err(bad("too many sparse extents"));
-        }
-        offset += len
-    }
-    file.rewind()?;
-    if stored < e.size {
-        if spans.last().is_none_or(|&(off, n)| off + n < e.size) {
-            spans.push((e.size, 0))
-        }
-        e.stored = stored;
-        e.spans = Some(spans);
-    }
-    Ok(())
-}
 pub fn account(file: &str, id: u32) -> Vec<u8> {
     let Ok(data) = fs::read(file) else {
         return vec![];
@@ -105,15 +71,19 @@ impl<W: Write> Writer<'_, W> {
     fn write(&mut self, p: &Path, mut e: Entry, original: &[u8]) -> Result<()> {
         let mut data = None;
         if e.stored > 0 {
-            let mut file = File::open(p)?;
+            let mut file = self.o.metadata.open(p)?;
+            let source = file.metadata()?;
+            if (source.dev(), source.ino()) != e.id && self.o.tar {
+                return Err(bad("source changed before reading"));
+            }
             if self.o.sparse && matches!(self.format, Format::Gnu | Format::Pax) {
-                sparse(&mut file, &mut e)?
+                tar::sparse::scan(&mut file, &mut e, self.o.metadata.raw)?
             }
             if self.format == Format::Crc {
                 e.check = Some(cpio::sum((&mut file).take(e.size))?);
                 file.rewind()?
             }
-            data = Some(file)
+            data = Some((file, source))
         }
         e.validate()?;
         if self.o.tar {
@@ -125,11 +95,11 @@ impl<W: Write> Writer<'_, W> {
                 };
                 display::listing(self.o, &e, self.out.pos / 512, name)?;
             }
-            tar::header(&mut self.out, self.format, &e)?
+            tar::header(&mut self.out, self.format, &e, &self.o.metadata)?
         } else {
             cpio::header(&mut self.out, self.format, &e)?
         }
-        if let Some(mut file) = data {
+        if let Some((mut file, source)) = data {
             let start = self.out.pos;
             let copy = if let Some(map) = e.spans.take() {
                 map.into_iter().try_for_each(|(off, len)| {
@@ -139,6 +109,7 @@ impl<W: Write> Writer<'_, W> {
             } else {
                 exact(&mut file, &mut self.out, e.size)
             };
+            let restored = self.o.metadata.restore(&file, &source);
             if let Err(err) = copy {
                 // A short source cannot retract a streamed header. Report
                 // failure and fill its remaining bytes before the next one.
@@ -146,7 +117,8 @@ impl<W: Write> Writer<'_, W> {
                 let missing = e.stored - (self.out.pos - start);
                 zeros(&mut self.out, missing)?;
             }
-            zeros(&mut self.out, pad(e.stored, self.format.align()))?
+            zeros(&mut self.out, pad(e.stored, self.format.align()))?;
+            restored?;
         }
         if !self.o.tar && self.o.verbose {
             display::listing(self.o, &e, 0, &e.name)?;
@@ -229,30 +201,21 @@ impl<W: Write> Writer<'_, W> {
         let mut e = Entry {
             name: self.o.rewrite(archive_name.to_vec(), 0)?,
             dumpdir,
-            times: (self.o.incremental && !self.o.omit_times)
+            times: (self.o.incremental || self.format == Format::Pax)
                 .then(|| [(m.atime(), m.atime_nsec()), (m.ctime(), m.ctime_nsec())]),
             mode: m.mode(),
             uid: self.o.uid.unwrap_or(m.uid()),
             gid: self.o.gid.unwrap_or(m.gid()),
             nlink: m.nlink(),
             id,
-            mtime: self.o.mtime.map_or((m.mtime(), m.mtime_nsec()), |t| (t, 0)),
+            mtime: (m.mtime(), m.mtime_nsec()),
             rdev: m.rdev(),
             size,
             stored: size,
             ..Entry::default()
         };
         if self.o.tar {
-            if !self.o.numeric {
-                e.user = bu_sys::owner_name(e.uid)
-                    .unwrap_or_default()
-                    .as_bytes()
-                    .to_vec();
-                e.group = bu_sys::group_name(e.gid)
-                    .unwrap_or_default()
-                    .as_bytes()
-                    .to_vec()
-            }
+            self.o.metadata.apply(&mut e, self.o.numeric)?;
             if kind == DIR && !e.name.ends_with(b"/") {
                 e.name.push(b'/')
             }
@@ -305,6 +268,7 @@ impl<W: Write> Writer<'_, W> {
         let edit_dir = self.o.incremental && self.o.op != b'c' && kind == DIR;
         if !edit_dir && self.previous.older(&e.name, &m) {
             self.write(&p, e, name)?;
+            self.o.metadata.remember(&p, &m);
             if self.o.tar && kind == FILE && m.nlink() > 1 {
                 self.links
                     .entry(id)
@@ -338,22 +302,40 @@ impl<W: Write> Writer<'_, W> {
                 return Ok(());
             }
             let mut children = vec![];
-            for child in fs::read_dir(p)? {
-                let child = match child {
-                    Ok(child) => child,
-                    Err(err) => {
-                        self.reject(err)?;
-                        continue;
-                    }
-                };
+            let mut add = |leaf: &std::ffi::OsStr, ino| {
                 let mut next = prefix.clone();
-                next.extend_from_slice(child.file_name().as_bytes());
-                children.push((next, Some(m.dev())))
+                next.extend_from_slice(leaf.as_bytes());
+                children.push((next, ino));
+            };
+            if let Some(names) = self.o.metadata.directory(&p)? {
+                for leaf in names {
+                    let ino = if self.o.metadata.sort == tar::metadata::Sort::Inode {
+                        fs::symlink_metadata(p.join(&leaf))?.ino()
+                    } else {
+                        0
+                    };
+                    add(&leaf, ino);
+                }
+            } else {
+                use std::os::unix::fs::DirEntryExt;
+                for child in fs::read_dir(p)? {
+                    match child {
+                        Ok(child) => add(&child.file_name(), child.ino()),
+                        Err(err) => self.reject(err)?,
+                    }
+                }
             }
-            if self.o.sort {
-                children.sort()
+            match self.o.metadata.sort {
+                tar::metadata::Sort::Name => children.sort_unstable(),
+                tar::metadata::Sort::Inode => children.sort_by_key(|item| item.1),
+                tar::metadata::Sort::None => (),
             }
-            stack.extend(children.into_iter().rev())
+            stack.extend(
+                children
+                    .into_iter()
+                    .rev()
+                    .map(|(name, _)| (name, Some(m.dev()))),
+            )
         }
         Ok(())
     }
@@ -431,6 +413,11 @@ pub(super) fn archive(
         links: BTreeMap::new(),
         pending: BTreeMap::new(),
     };
+    if o.tar && pos == 0 {
+        o.metadata
+            .pax
+            .start(&mut writer.out, format, o.metadata.label.as_deref())?;
+    }
     if let Some(backup) = backup {
         backup.scan(o, dest, &mut writer)?;
     } else {

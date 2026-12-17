@@ -685,6 +685,22 @@
     {"id": "del-first", "argv": ["--delete", "-i", "-b2", "-f", "-", "member"], "source": "gnu"},
     {"id": "size-zero", "argv": ["-t", "--record-size=0"], "source": "gnu"},
     {"id": "i-damage", "argv": ["-tiR"], "source": "gnu"},
-    {"id": "large-miss", "argv": ["--delete", "-f", "-", "--record-size=1025K", "absent"], "source": "gnu"}
+    {"id": "large-miss", "argv": ["--delete", "-f", "-", "--record-size=1025K", "absent"], "source": "gnu"},
+    {"id": "identities", "argv": ["-cf", "-", "--owner=project:123", "--group=team:456", "--mode=go+u,go-w", "--mtime=2000-01-01 00:00:00 UTC", "member"], "source": "gnu", "fixture": "archive-member"},
+    {"id": "clamped", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@1234567890", "--clamp-mtime", "--mode=0640", "--sort=none", "--atime-preserve=system", "member"], "source": "gnu", "fixture": "archive-member"},
+    {"id": "pax-fraction", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@123.1234", "--format=pax", "--pax-option=delete=[ac]time,exthdr.name=%d/E/%f,exthdr.mtime=7", "member"], "source": "gnu", "fixture": "archive-member"},
+    {"id": "pax-keys", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--format=pax", "--pax-option=delete=atime,delete=ctime,globexthdr.name=G.%n,globexthdr.mtime=42,comment=archive,uname:=project", "member"], "source": "gnu", "fixture": "archive-member"},
+    {"id": "volume", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--format=pax", "--label=build-42", "--pax-option=delete=atime,delete=ctime,globexthdr.mtime=42", "member"], "source": "gnu", "fixture": "archive-member"},
+    {"id": "remove-source", "argv": ["-cf", "archive", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--remove-files", "--sort=name", "--atime-preserve", "d"], "source": "gnu", "fixture": "start", "tree": [{"path": "archive"}, {"path": "d"}]},
+    {"id": "check-label", "argv": ["-tf", "-", "--label=build-*"], "source": "gnu"},
+    {"id": "wrong-label", "argv": ["-xf", "-", "--label=other"], "source": "gnu"},
+    {"id": "no-time", "argv": ["-cf", "-", "--clamp-mtime", "member"], "source": "gnu", "fixture": "sample"},
+    {"id": "seek-data", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--hole-detection=seek", "--sparse-version=0.1", "--format=pax", "--pax-option=delete=atime,delete=ctime", "member"], "source": "gnu", "fixture": "archive-member"},
+    {"id": "override-local", "argv": ["-tf", "-", "--format=pax", "--pax-option=path:=local"], "source": "gnu"},
+    {"id": "restore-gap-gnu", "argv": ["-xf", "-", "--format=pax", "--pax-option=delete=atime"], "source": "gnu", "tree": [{"path": "member", "mtime": true}]},
+    {"id": "restore-gap-00", "argv": ["-xf", "-", "--format=pax", "--pax-option=delete=atime"], "source": "gnu", "tree": [{"path": "member", "mtime": true}]},
+    {"id": "restore-gap-01", "argv": ["-xf", "-", "--format=pax", "--pax-option=delete=atime"], "source": "gnu", "tree": [{"path": "member", "mtime": true}]},
+    {"id": "restore-gap-10", "argv": ["-xf", "-", "--format=pax", "--pax-option=delete=atime"], "source": "gnu", "tree": [{"path": "member", "mtime": true}]},
+    {"id": "interleave", "argv": ["-tvf", "-", "--numeric-owner", "--full-time", "--format=pax", "--pax-option=uid:=123"], "source": "gnu"}
   ]
 }

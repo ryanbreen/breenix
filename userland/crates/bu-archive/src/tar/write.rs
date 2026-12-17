@@ -23,18 +23,41 @@ fn emit(w: &mut impl Write, h: &mut Block) -> Result<()> {
     put(&mut h[148..156], format!("{sum:06o}\0 ").as_bytes());
     w.write_all(h)
 }
-fn prefix(w: &mut impl Write, name: &[u8], flag: u8, data: &[u8], mtime: i64) -> Result<()> {
+// GNU Volume Header. The label-gnu capture has no mode, IDs, or magic.
+pub(super) fn volume(w: &mut impl Write, name: &[u8], now: i64) -> Result<()> {
+    let mut h = [0; 512];
+    put(&mut h[..100], name);
+    num(&mut h[136..148], now, false)?;
+    h[156] = b'V';
+    emit(w, &mut h)
+}
+
+pub(super) fn prefix(
+    w: &mut impl Write,
+    name: &[u8],
+    flag: u8,
+    data: &[u8],
+    mtime: i64,
+) -> Result<()> {
     let mut h = [0; 512];
     put(&mut h[..100], name);
     num(&mut h[100..108], 0o644, false)?;
     num(&mut h[108..116], 0, false)?;
     num(&mut h[116..124], 0, false)?;
     num(&mut h[124..136], data.len() as i64, false)?;
-    num(&mut h[136..148], mtime, false)?;
+    if data.len() + 512 > EXT_LIMIT {
+        return Err(bad("excess tar metadata"));
+    }
+    let stamp = if (0..1 << 33).contains(&mtime) {
+        mtime
+    } else {
+        0
+    };
+    num(&mut h[136..148], stamp, false)?;
     h[156] = flag;
     put(
         &mut h[257..265],
-        if flag == b'x' {
+        if matches!(flag, b'x' | b'g') {
             b"ustar\x0000"
         } else {
             b"ustar  \0"
@@ -44,14 +67,22 @@ fn prefix(w: &mut impl Write, name: &[u8], flag: u8, data: &[u8], mtime: i64) ->
     w.write_all(data)?;
     zeros(w, pad(data.len() as u64, 512))
 }
-fn record(p: &mut Vec<u8>, key: &str, value: &[u8]) -> Result<()> {
+pub(super) fn record(p: &mut Vec<u8>, key: &str, value: &[u8]) -> Result<()> {
+    raw_record(p, key.as_bytes(), value)
+}
+pub(super) fn raw_record(p: &mut Vec<u8>, key: &[u8], value: &[u8]) -> Result<()> {
     // The decimal length includes its own digits, the space, '=', and LF.
     let base = key.len() + value.len() + 3;
     let mut n = base + 1;
     while n != base + n.to_string().len() {
         n = base + n.to_string().len()
     }
-    write!(p, "{n} {key}=")?;
+    if p.len() + n > EXT_LIMIT {
+        return Err(bad("excess tar metadata"));
+    }
+    write!(p, "{n} ")?;
+    p.extend_from_slice(key);
+    p.push(b'=');
     p.extend_from_slice(value);
     p.push(b'\n');
     Ok(())
@@ -63,13 +94,20 @@ fn map_rows(buf: &mut [u8], items: &[(u64, u64)]) -> Result<()> {
     }
     Ok(())
 }
-pub fn header(w: &mut impl Write, f: Format, e: &Entry) -> Result<()> {
+pub fn header(
+    w: &mut impl Write,
+    f: Format,
+    e: &Entry,
+    settings: &metadata::Settings,
+) -> Result<()> {
     let mut h = [0; 512];
     let gnu = f == Format::Gnu;
     let pax = f == Format::Pax;
     let mut p = vec![];
     let mut map = vec![];
+    let sparse_name;
     let mut name = &e.name[..];
+    let rules = &settings.pax;
     let mut size = e.stored;
     let mut flag = match e.kind() {
         FILE if e.hard => b'1',
@@ -85,25 +123,10 @@ pub fn header(w: &mut impl Write, f: Format, e: &Entry) -> Result<()> {
     };
     // GNU tar manual, Tar Internals. In old GNU headers the access
     // and change times occupy the first two fields of the prefix area.
-    if let Some(times) = e.times {
-        for ((sec, ns), (offset, key)) in times.into_iter().zip([(345, "atime"), (357, "ctime")]) {
-            if gnu {
-                num(&mut h[offset..offset + 12], sec, true)?
-            }
-            if pax {
-                let total = i128::from(sec) * 1_000_000_000 + i128::from(ns);
-                record(
-                    &mut p,
-                    key,
-                    format!(
-                        "{}{}.{:09}",
-                        if total < 0 { "-" } else { "" },
-                        total.abs() / 1_000_000_000,
-                        total.abs() % 1_000_000_000
-                    )
-                    .as_bytes(),
-                )?;
-            }
+    if gnu {
+        if let Some([atime, ctime]) = e.times {
+            num(&mut h[345..357], atime.0, true)?;
+            num(&mut h[357..369], ctime.0, true)?;
         }
     }
     if let Some(data) = &e.dumpdir {
@@ -121,27 +144,29 @@ pub fn header(w: &mut impl Write, f: Format, e: &Entry) -> Result<()> {
             h[482] = u8::from(spans.len() > 4);
             num(&mut h[483..495], number(e.size)?, true)?
         } else if pax {
-            record(&mut p, "GNU.sparse.major", b"1")?;
-            record(&mut p, "GNU.sparse.minor", b"0")?;
-            record(&mut p, "GNU.sparse.name", name)?;
-            record(&mut p, "GNU.sparse.realsize", e.size.to_string().as_bytes())?;
-            writeln!(map, "{}", spans.len())?;
-            for (off, len) in spans {
-                writeln!(map, "{off}\n{len}")?
-            }
-            map.resize(map.len().next_multiple_of(512), 0);
+            settings.version.encode(&mut p, &mut map, e, spans)?;
             size += map.len() as u64;
-            name = b"./GNUSparseFile/member"
+            if settings.version != sparse::Version::Zero {
+                sparse_name = keywords::expand(b"%d/GNUSparseFile.%p/%f", &e.name)?;
+                name = &sparse_name;
+            }
         }
     }
     for (v, kind, key) in [(&e.link[..], b'K', "linkpath"), (name, b'L', "path")] {
-        if v.len() <= 100 {
+        if v.len() <= 100
+            || (kind == b'L'
+                && pax
+                && e.spans.is_some()
+                && settings.version != sparse::Version::Zero)
+        {
             continue;
         }
         if gnu {
             prefix(w, b"././@LongLink", kind, &[v, b"\0"].concat(), 0)?
         } else if pax {
-            record(&mut p, key, v)?
+            if !rules.deleted(key.as_bytes()) {
+                record(&mut p, key, v)?;
+            }
         } else if f == Format::Ustar && kind == b'L' {
             let pos = (0..name.len().min(156))
                 .rev()
@@ -165,19 +190,20 @@ pub fn header(w: &mut impl Write, f: Format, e: &Entry) -> Result<()> {
     ] {
         let dest = &mut h[pos..pos + width];
         if pax && (v < 0 || v >= 1i64 << (3 * (width - 1)) || (key == "mtime" && e.mtime.1 != 0)) {
-            let text = if key == "mtime" && e.mtime.1 != 0 {
-                let ns = i128::from(v) * 1_000_000_000 + i128::from(e.mtime.1);
-                format!(
-                    "{}{}.{:09}",
-                    if ns < 0 { "-" } else { "" },
-                    ns.abs() / 1_000_000_000,
-                    ns.abs() % 1_000_000_000
-                )
+            if !rules.deleted(key.as_bytes()) {
+                let text = if key == "mtime" {
+                    keywords::time(e.mtime)
+                } else {
+                    v.to_string()
+                };
+                record(&mut p, key, text.as_bytes())?;
+            }
+            let base = if (0..1i64 << (3 * (width - 1))).contains(&v) {
+                v
             } else {
-                v.to_string()
+                0
             };
-            record(&mut p, key, text.as_bytes())?;
-            num(dest, 0, false)?
+            num(dest, base, false)?
         } else {
             num(dest, v, gnu)?
         }
@@ -195,28 +221,20 @@ pub fn header(w: &mut impl Write, f: Format, e: &Entry) -> Result<()> {
             num(&mut h[337..345], number(b)?, gnu)?
         }
     }
-    if !p.is_empty() {
-        if p.len() + 512 > EXT_LIMIT {
-            return Err(bad("excess tar metadata"));
+    if pax {
+        for (key, value) in [("uname", &e.user), ("gname", &e.group)] {
+            if (value.len() >= 32 || !value.is_ascii()) && !rules.deleted(key.as_bytes()) {
+                record(&mut p, key, value)?;
+            }
         }
-        if e.dumpdir.is_some() {
-            // GNU tar --pax-option, default %d/PaxHeaders/%f (paxdet).
-            let mut parts = e
-                .name
-                .strip_suffix(b"/")
-                .unwrap_or(&e.name)
-                .rsplitn(2, |&c| c == b'/');
-            let leaf = parts.next().unwrap_or_default();
-            let label = [parts.next().unwrap_or(b"."), b"/PaxHeaders/", leaf].concat();
-            let mtime = if (0..1 << 33).contains(&e.mtime.0) {
-                e.mtime.0
-            } else {
-                0
-            };
-            prefix(w, &label, b'x', &p, mtime)?
-        } else {
-            prefix(w, b"./PaxHeaders/member", b'x', &p, 0)?
+        if let Some([atime, ctime]) = e.times {
+            for (key, t) in [("atime", atime), ("ctime", ctime)] {
+                if !rules.deleted(key.as_bytes()) {
+                    record(&mut p, key, keywords::time(t).as_bytes())?;
+                }
+            }
         }
+        rules.extended(w, e, p)?;
     }
     emit(w, &mut h)?;
     if gnu {

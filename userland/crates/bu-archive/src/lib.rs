@@ -73,7 +73,7 @@ struct Entry {
     mtime: (i64, i64),
     precise_time: bool,
     dumpdir: Option<Vec<u8>>,
-    // Source access and change times for incremental archives.
+    // Source access and change times for pax and incremental archives.
     times: Option<[(i64, i64); 2]>,
     id: Identity,
     nlink: u64,
@@ -214,6 +214,7 @@ fn run(is_tar: bool, steps: &mut Option<u64>) -> Result<ExitCode> {
         }),
     };
     result.and(opts.progress.report(writing, true))?;
+    opts.metadata.remove_sources()?;
     Ok(status)
 }
 
