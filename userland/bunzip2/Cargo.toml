@@ -1,0 +1,11 @@
+[package]
+name = "bunzip2"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bzip2 = { path = "../bzip2" }
+
+[lints]
+workspace = true

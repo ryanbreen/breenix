@@ -187,16 +187,52 @@ def manifest_bytes(tree, files):
     return "".join(f"{digest(tree / path)}  {path.as_posix()}\n" for path in files).encode()
 
 
-def busybox_inputs():
-    vendor = ROOT / "vendor/busybox"
+# The 25.11d2 workload measures a fixed applet list. The image's libc
+# configuration and patch series have since dropped ps and timeout.
+# Keep the original Breenix build inputs pinned with their C inventory.
+BUSYBOX_REVISION = "2da78a561c60f59c3fdc0250176022fe594d953e"
+BUSYBOX_ARCHIVE = Path("vendor/busybox/busybox-1.37.0.tar.bz2")
+
+
+def busybox_files():
     return {
         BUSYBOX / "busybox.sh": ROOT / "toolchain/corpus/busybox.sh",
         BUSYBOX / "mac-applets.txt": ROOT / "toolchain/corpus/busybox-mac-applets.txt",
-        **{BUSYBOX / path.relative_to(ROOT): path for path in (
-            vendor / "busybox-1.37.0.tar.bz2", vendor / "breenix-libc.config",
-            *sorted((vendor / "patches").iterdir()),
-        )},
     }
+
+
+def busybox_inputs():
+    pins = json.loads((ROOT / "toolchain/docs/busybox-c-inventory.json").read_text())["inputs"]
+    vendor = BUSYBOX / "vendor/busybox"
+    if any(not re.fullmatch(r"[A-Za-z0-9_-]+\.patch", name) for name in pins["patches"]):
+        raise ValueError("invalid BusyBox workload patch name")
+    return {
+        **{path: digest(source) for path, source in busybox_files().items()},
+        BUSYBOX / BUSYBOX_ARCHIVE: pins["archive"],
+        vendor / "breenix-libc.config": pins["config"],
+        vendor / "patches/series": pins["series"],
+        **{vendor / "patches" / name: sha for name, sha in pins["patches"].items()},
+    }
+
+
+def stage_busybox(corpus):
+    files = busybox_files()
+    files[BUSYBOX / BUSYBOX_ARCHIVE] = ROOT / BUSYBOX_ARCHIVE
+    for path, expected in busybox_inputs().items():
+        destination = corpus / path.relative_to(CORPUS)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if path in files:
+            shutil.copyfile(files[path], destination)
+        else:
+            # Export the configuration and patch set together, from local
+            # Git objects. A shallow clone needs the pinned revision.
+            relative = path.relative_to(BUSYBOX)
+            with destination.open("wb") as output:
+                subprocess.run(["git", "--no-lazy-fetch", "cat-file", "blob",
+                                f"{BUSYBOX_REVISION}:{relative}"], cwd=ROOT,
+                               stdout=output, check=True)
+        if digest(destination) != expected:
+            raise ValueError(f"BusyBox workload digest mismatch for {path}")
 
 
 def format_busybox_scratch(path):
@@ -334,7 +370,9 @@ def seal(bundle, commit, arch, tool_record, milestone=None):
     busybox = busybox_inputs() if milestone in BUSYBOX_MILESTONES else {}
     if {path for path in files if path.is_relative_to(BUSYBOX)} != busybox.keys():
         raise ValueError("BusyBox inputs differ from the selected fixture file set")
-    sources.update(busybox)
+    for path, expected in busybox.items():
+        if digest(tree / path) != expected:
+            raise ValueError(f"staged bytes differ from the pinned workload for {path}")
 
     if arch == "x86_64":
         fixtures = corpus / "assembler"
