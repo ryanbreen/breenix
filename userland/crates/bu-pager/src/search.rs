@@ -14,7 +14,7 @@ pub struct View<'a> {
     pub top: usize,
     pub page: &'a Page,
     pub layout: &'a Layout<'a, 'a>,
-    pub display: &'a Display,
+    pub display: &'a mut Display,
 }
 
 pub struct Search {
@@ -167,6 +167,7 @@ impl Search {
         view: View<'_>,
         new_search: bool,
         reverse: bool,
+        mut acknowledge: impl FnMut(&mut Display) -> io::Result<bool>,
     ) -> io::Result<Option<(usize, usize)>> {
         let View {
             index,
@@ -234,10 +235,20 @@ impl Search {
                     return Ok(Some((file, pos)));
                 }
             } else if opt.files[file] != "-" {
-                let mut other = Source::new(InputFile::open(&opt.files[file], opt)?, opt)?;
-                let start = if backwards { other.len } else { 0 };
-                if let Some(pos) = self.find(&mut other, start, reverse, display, opt)? {
-                    return Ok(Some((file, pos)));
+                let name = &opt.files[file];
+                match InputFile::open(name, opt).and_then(|input| Source::new(input, opt)) {
+                    Ok(mut other) => {
+                        let start = if backwards { other.len } else { 0 };
+                        if let Some(pos) = self.find(&mut other, start, reverse, display, opt)? {
+                            return Ok(Some((file, pos)));
+                        }
+                    }
+                    Err(e) => {
+                        display.prompt(&super::open_notice(name, &e))?;
+                        if !acknowledge(display)? {
+                            break;
+                        }
+                    }
                 }
             }
             if !self.across || self.wrap {

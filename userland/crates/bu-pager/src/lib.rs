@@ -97,6 +97,7 @@ fn page_file(
     let mut once = None;
     let mut count = 0usize;
     let mut pending_keys = keys::Pending::default();
+    let mut pending_input = None;
     if startup {
         decoder.push(&opt.initial)
     }
@@ -335,9 +336,10 @@ fn page_file(
         } else {
             Duration::MAX
         };
-        let queued = pending_keys.queue.pop_front();
-        let mapped = queued.is_some();
-        let input = if let Some(key) = queued {
+        let mapped = pending_input.is_none() && !pending_keys.queue.is_empty();
+        let input = if let Some(input) = pending_input.take() {
+            input
+        } else if let Some(key) = pending_keys.queue.pop_front() {
             Input::Key(key)
         } else {
             decoder.read(&mut display.tty, timeout)?
@@ -677,9 +679,19 @@ fn page_file(
                     top: top.byte,
                     page: &page,
                     layout: &layout,
-                    display: &display,
+                    display: &mut display,
                 };
-                if let Some((file, pos)) = query.navigate(&mut src, view, new_search, reverse)? {
+                let found = query.navigate(&mut src, view, new_search, reverse, |display| {
+                    // Let the normal key loop handle signals and commands such as q.
+                    match decoder.read(&mut display.tty, Duration::MAX)? {
+                        Input::Key(Key::Enter) => Ok(true),
+                        input => {
+                            pending_input = Some(input);
+                            Ok(false)
+                        }
+                    }
+                })?;
+                if let Some((file, pos)) = found {
                     query.hit = Some(pos);
                     if file != index {
                         return Ok(Action::Found(file, pos, query));
@@ -688,7 +700,7 @@ fn page_file(
                         top = layout.place(&mut src, pos)?;
                         shift = query.visible_shift(&mut src, pos, opt, width, shift)?;
                     }
-                } else if editing.is_none() {
+                } else if editing.is_none() && pending_input.is_none() {
                     message = Some(b"Pattern not found  (press RETURN)".to_vec())
                 }
                 search = Some(query);

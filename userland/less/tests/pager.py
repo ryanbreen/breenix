@@ -233,6 +233,19 @@ class Pager(unittest.TestCase):
         os.write(self.master, b"q")
         self.assertEqual(self.child.wait(timeout=5), 0)
 
+    def test_search_past_missing(self):
+        with tempfile.TemporaryDirectory() as root:
+            last = Path(root) / "last"
+            last.write_bytes(b"bar\nmatched here\n")
+            self.launch("--search-options=E", PAGES, "missing", last)
+            self.until(b"pipe.in")
+            os.write(self.master, b"/bar\r")
+            self.until(b"missing: No such file or directory  (press RETURN)")
+            os.write(self.master, b"\r")
+            self.until(b"matched here")
+            os.write(self.master, b"q")
+            self.assertEqual(self.child.wait(timeout=5), 0)
+
     def test_empty_follow(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "log"
