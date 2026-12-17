@@ -22,7 +22,8 @@ Choose a fresh leaf in a trusted directory on an executable filesystem.
 The runner creates it with mode 0700, stages a read-only copy under the
 manifest's binary name, and hard-links optional aliases in the same private
 bin directory. This directory is the default PATH. Each case has its own
-working directory, HOME, and TMPDIR. Manifest environment values override defaults.
+working directory and HOME. TMPDIR points there too, except in the `env`
+suite, which inspects the captured environment. Manifest values override defaults.
 The runner removes scratch after comparison and removes the root on return.
 It refuses an existing root, including a symlink.
 
@@ -31,7 +32,29 @@ command with the same target and profile. For example, build `-p find -p echo`
 and pass the path to `find` as usual. The runner copies the sibling executable
 into the private PATH and applies the same native safety checks to both files.
 It also stages `echo` for `xargs`, whose default command is implicit. An alias
-cannot replace the helper.
+cannot replace the helper. The other sibling binaries use the same staging
+and verification steps. Build the helpers alongside the command as needed.
+
+| Suites | Additional sibling binaries |
+|---|---|
+| nice, setsid | true, false, or tty as named in the arguments |
+| timeout, taskset, flock, time, xargs | true or false as named in the arguments |
+| stdbuf | printenv |
+| man | head |
+| vi, ex | tr |
+| watch | touch, cat |
+| kill | cat |
+
+The `kill` fixtures substitute the PID of a sandboxed `cat` reading from
+a private pipe. After the command exits, the runner requires the specified
+signal or a live child that exits successfully on EOF. On macOS the nested
+`flock` command uses the staged binary in place of `/proc/self/exe`.
+
+Cases that launch a shell can read `/bin/sh`. For commands that search PATH
+for `sh`, a private link points there. Shell access alone does not grant the
+recorder's PTY permissions. On Linux, job-control scripts re-execute a copy
+of breplay on the private executable volume. The `df` child gets read access
+to its own `/proc/self/mounts` after fork.
 
 Linux grants read and execute access to the staged helper for those cases.
 The `id`, `groups`, `whoami`, and `logname` suites can read the pinned image's
@@ -57,6 +80,12 @@ tab-separated fields. Case IDs refer to the shared manifest.
 | `parenb` | `stty` | `macos` | Require the native PTY record, stderr, and exit status under `SUITE/hosts/macos/golden/`. |
 | `restore` | `macos-stty-save` | saved modes | Replace the final colon-separated hex operand with the macOS save word. |
 | `bytes` | `create` | `2` | The command must create the filename at zero-based manifest argv index 2. |
+| `relative` | `nice` | `inherited` | Add the inherited niceness to the zero-baseline capture and apply the host ceiling. |
+
+The `nice` variant reads the launcher's priority with getpriority(2) before
+the command runs. At niceness 15, the captured increments 4, 2, and 10
+require 19, 17, and 19 on Linux or 19, 17, and 20 on macOS, each with
+a trailing newline. The ceilings come from the hosts' getpriority(2) manuals.
 
 Use `stdout` for host data such as signal lists from `kill -l`, system
 information from `uname`, and filesystem types from `stat -f` and `df`.

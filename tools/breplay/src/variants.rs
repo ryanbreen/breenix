@@ -14,6 +14,7 @@ use std::{
 #[derive(Default)]
 pub struct Variant<'a> {
     stdout: bool,
+    nice: bool,
     stty: bool,
     argv: Option<Vec<OsString>>,
     creates: Vec<&'a OsStr>,
@@ -67,6 +68,11 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
             (Some("stdout"), Some(os @ ("linux" | "macos" | "freebsd")), None) => {
                 variant.stdout |= os == env::consts::OS;
             }
+            (Some("nice"), Some("inherited"), None)
+                if suite.program == "nice" && case.argv.last().is_some_and(|a| a == "nice") =>
+            {
+                variant.nice = true;
+            }
             (Some("stty"), Some("macos"), None)
                 if suite.program == "stty" && case.script.is_some() =>
             {
@@ -103,8 +109,8 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
             }
             _ => return Err(format!("hosts.tsv: invalid declaration {line:?}").into()),
         }
-        if variant.stdout && variant.stty {
-            return Err(format!("{id}: conflicting terminal and stdout variants").into());
+        if variant.stdout && (variant.stty || variant.nice) {
+            return Err(format!("{id}: conflicting stdout variants").into());
         }
     }
     Ok(variants)
@@ -116,7 +122,30 @@ impl Variant<'_> {
     }
 
     pub fn goldens(&self, suite: &Path, case: &Case) -> Result<Goldens> {
+        self.goldens_with_priority(suite, case, host::priority)
+    }
+
+    pub(super) fn goldens_with_priority(
+        &self,
+        suite: &Path,
+        case: &Case,
+        priority: fn() -> io::Result<(i32, i32)>,
+    ) -> Result<Goldens> {
         let mut golden = Goldens::for_case(suite, case)?;
+        if self.nice {
+            // The 3 nested nice captures in #3996 start at priority 0.
+            // getpriority(2) supplies the inherited baseline before launch.
+            let delta: i32 = std::str::from_utf8(&golden.out)?
+                .strip_suffix('\n')
+                .ok_or("missing nice newline")?
+                .parse()?;
+            if !(0..=19).contains(&delta) || golden.out != format!("{delta}\n").as_bytes() {
+                return Err("expected a canonical nonnegative nice capture".into());
+            }
+            let (inherited, maximum) = priority()?;
+            let expected = (inherited + delta).min(maximum);
+            golden.out = format!("{expected}\n").into_bytes();
+        }
         if self.stty {
             let native = Goldens::load(&suite.join("hosts/macos"), &case.id)?;
             golden.out = native.out;
