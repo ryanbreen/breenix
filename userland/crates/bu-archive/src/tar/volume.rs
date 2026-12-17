@@ -1,6 +1,6 @@
 //! GNU tar 1.35 §§9.6–9.7 and Tar Internals. Volume framing stays
-//! below the archive decoder. Only the first label is a logical header.
-//! All other prefixes belong to the medium, never to an extracted path.
+//! below the archive decoder. It lists the first label and consumes
+//! continuation headers before forwarding the next payload bytes.
 use super::*;
 use blocking::USAGE;
 use bu_bytes::ByteSlice;
@@ -186,7 +186,7 @@ pub(super) fn first(o: &Options, h: &Block, label: Option<&[u8]>) -> Result<()> 
 }
 
 // The volume-list and volume-write captures fix the old GNU V and M
-// layouts. In particular, unused fields (including magic) are all NUL.
+// layouts. Leave unused fields (including magic) NUL-filled.
 // The offset occupies the old GNU field after atime and ctime.
 pub(crate) fn header(
     w: &mut impl Write,
@@ -247,7 +247,7 @@ pub(crate) fn header(
                 ..Entry::default()
             };
             // GNU tar 1.35, test_pax_parts. Unless suppressed, the part
-            // carries local zero times in addition to the global header.
+            // carries local atime=0 and ctime=0 after the global header.
             let mut fields = Vec::new();
             if !o.omit_times {
                 record(&mut fields, "atime", b"0")?;
@@ -552,8 +552,8 @@ impl Writer<'_> {
 
 impl Write for Writer<'_> {
     fn write(&mut self, buf: &[u8]) -> Result<usize> {
-        // BufWriter may flush again on drop. Never request another tape
-        // after a failed change or a rejected script.
+        // BufWriter may flush again on drop. Latch failures so dropping
+        // the writer cannot run a rejected script a second time.
         if self.failed {
             return Err(bad("archive write failed"));
         }
