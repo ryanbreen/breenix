@@ -73,7 +73,7 @@ impl<W: Write> Writer<'_, W> {
         Ok(())
     }
 
-    fn write(&mut self, p: &Path, mut e: Entry) -> Result<()> {
+    fn write(&mut self, p: &Path, mut e: Entry, original: &[u8]) -> Result<()> {
         let mut data = None;
         if e.stored > 0 {
             let mut file = File::open(p)?;
@@ -88,13 +88,21 @@ impl<W: Write> Writer<'_, W> {
         }
         e.validate()?;
         if self.o.tar {
+            if self.o.verbose {
+                let name = if self.o.display.transformed {
+                    &e.name
+                } else {
+                    original
+                };
+                display::listing(self.o, &e, self.out.pos / 512, name)?;
+            }
             tar::header(&mut self.out, self.format, &e)?
         } else {
             cpio::header(&mut self.out, self.format, &e)?
         }
         if let Some(mut file) = data {
             let start = self.out.pos;
-            let copy = if let Some(map) = e.spans {
+            let copy = if let Some(map) = e.spans.take() {
                 map.into_iter().try_for_each(|(off, len)| {
                     file.seek(SeekFrom::Start(off))?;
                     exact(&mut file, &mut self.out, len)
@@ -111,14 +119,8 @@ impl<W: Write> Writer<'_, W> {
             }
             zeros(&mut self.out, pad(e.stored, self.format.align()))?
         }
-        if self.o.verbose {
-            let mut output: Box<dyn Write> = if self.o.tar && self.o.archive != b"-" {
-                Box::new(io::stdout())
-            } else {
-                Box::new(io::stderr())
-            };
-            output.write_all(&e.name)?;
-            output.write_all(b"\n")?
+        if !self.o.tar && self.o.verbose {
+            display::listing(self.o, &e, 0, &e.name)?;
         }
         Ok(())
     }
@@ -138,6 +140,9 @@ impl<W: Write> Writer<'_, W> {
         let kind = m.mode() & TYPE;
         if self.o.tar && kind == SOCKET {
             io::stderr().write_all(&[b"tar: ", name, b": socket ignored\n"].concat())?;
+            return Ok(());
+        }
+        if !self.o.confirm("add", name)? {
             return Ok(());
         }
         let mut archive_name = name;
@@ -222,7 +227,7 @@ impl<W: Write> Writer<'_, W> {
                 .o
                 .rewrite(fs::read_link(&p)?.as_os_str().as_bytes().to_vec(), 1)?
         }
-        self.write(&p, e)?;
+        self.write(&p, e, name)?;
         if self.o.tar && kind == FILE && m.nlink() > 1 {
             self.links
                 .entry(id)
@@ -260,7 +265,7 @@ impl<W: Write> Writer<'_, W> {
                 entry.size = 0;
                 entry.stored = 0
             }
-            if let Err(err) = self.write(&path, entry) {
+            if let Err(err) = self.write(&path, entry, &[]) {
                 self.reject(err)?;
             }
         }
@@ -287,7 +292,13 @@ fn archive(o: &Options, dest: Option<Identity>, sink: &mut dyn Write) -> Result<
         o,
         format,
         out: Output {
-            inner: io::BufWriter::new(sink),
+            inner: io::BufWriter::with_capacity(
+                progress::RECORD,
+                progress::Records {
+                    inner: sink,
+                    options: o,
+                },
+            ),
             pos: 0,
             failed: false,
         },
@@ -315,7 +326,10 @@ fn archive(o: &Options, dest: Option<Identity>, sink: &mut dyn Write) -> Result<
         cpio::finish(w, format)?
     }
     // GNU tar Blocking (20 blocks) and GNU cpio I/O defaults.
-    zeros(w, pad(w.pos, if o.tar { 10240 } else { 512 }))?;
+    zeros(
+        w,
+        pad(w.pos, if o.tar { progress::RECORD as u64 } else { 512 }),
+    )?;
     w.flush()?;
     if !o.tar && !o.quiet {
         cpio::blocks(w.pos)

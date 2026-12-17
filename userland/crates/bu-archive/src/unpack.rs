@@ -15,88 +15,6 @@ impl<R: Read> Read for Body<'_, R> {
         Ok(n)
     }
 }
-fn mode(e: &Entry) -> Vec<u8> {
-    let mut s = b"----------".to_vec();
-    s[0] = match e.kind() {
-        DIR => b'd',
-        SYM => b'l',
-        BLOCK => b'b',
-        CHAR => b'c',
-        FIFO => b'p',
-        SOCKET => b's',
-        _ if e.hard => b'h',
-        _ => b'-',
-    };
-    for i in 0..9 {
-        if e.mode & (256 >> i) != 0 {
-            s[1 + i] = b"rwx"[i % 3]
-        }
-    }
-    for (bit, i, c) in [(0o4000, 3, b's'), (0o2000, 6, b's'), (0o1000, 9, b't')] {
-        if e.mode & bit != 0 {
-            s[i] = if s[i] == b'-' {
-                c.to_ascii_uppercase()
-            } else {
-                c
-            }
-        }
-    }
-    s
-}
-fn listing(o: &Options, e: &Entry, zone: &std::cell::OnceCell<bu_time::Zone>) -> Result<()> {
-    let mut out = io::stdout().lock();
-    if o.verbose {
-        let mut user = e.user.clone();
-        let mut group = e.group.clone();
-        if !o.tar {
-            user = create::account("/etc/passwd", e.uid);
-            group = create::account("/etc/group", e.gid)
-        }
-        if o.numeric || user.is_empty() {
-            user = e.uid.to_string().into_bytes()
-        }
-        if o.numeric || group.is_empty() {
-            group = e.gid.to_string().into_bytes()
-        }
-        let zone = zone.get_or_init(|| {
-            bu_time::Zone::load(std::env::var("TZ").ok().as_deref())
-                .unwrap_or_else(|_| bu_time::Zone::utc())
-        });
-        let t = bu_time::Timestamp::new(e.mtime.0, 0).map_err(|_| bad("invalid file time"))?;
-        let time = zone
-            .format(t, if o.tar { "%Y-%m-%d %H:%M" } else { "%b %e  %Y" })
-            .map_err(|_| bad("invalid listing date"))?;
-        out.write_all(&mode(e))?;
-        if o.tar {
-            out.write_all(&[b" ", &user[..], b"/", &group[..]].concat())?;
-            // The list golden places the units digit in column 30.
-            let width = 17usize.saturating_sub(user.len() + group.len()).max(1);
-            write!(out, " {:width$} {time} ", e.size)?
-        } else {
-            write!(out, " {:3} ", e.nlink)?;
-            out.write_all(&user)?;
-            write!(
-                out,
-                "{:width$}",
-                "",
-                width = 9usize.saturating_sub(user.len())
-            )?;
-            out.write_all(&group)?;
-            write!(
-                out,
-                " {:size$} {time} ",
-                e.size,
-                size = 16usize.saturating_sub(group.len())
-            )?
-        }
-    }
-    out.write_all(&e.name)?;
-    if o.verbose && (e.kind() == SYM || e.hard) {
-        out.write_all(if e.hard { b" link to " } else { b" -> " })?;
-        out.write_all(&e.link)?
-    }
-    out.write_all(b"\n")
-}
 #[derive(Default)]
 struct Group {
     aliases: Vec<Vec<u8>>,
@@ -183,7 +101,6 @@ fn members<R: Read>(
     root: &mut Option<Root>,
     failure: &mut Option<io::Error>,
 ) -> Result<()> {
-    let zone = std::cell::OnceCell::new();
     let mut fmt = o.format;
     let mut global = tar::Pax::default();
     let mut links = BTreeMap::<Identity, Group>::new();
@@ -192,7 +109,7 @@ fn members<R: Read>(
     let mut budget = METADATA_LIMIT;
     loop {
         let next = if o.tar {
-            tar::next(r, &mut global, failure)?
+            tar::next(r, &mut global, failure, o)?
         } else {
             cpio::next(r, &mut fmt)?
         };
@@ -210,6 +127,7 @@ fn members<R: Read>(
                 }
             }))
             && !o.excluded(&e.name);
+        let data_block = r.pos / 512;
         let mut body = Body {
             inner: r.take(e.stored),
             check: e.check.map(|_| 0),
@@ -223,10 +141,12 @@ fn members<R: Read>(
         };
         if selected || pending.is_some() {
             if o.op == b't' {
-                listing(o, &e, &zone)?
+                o.preview(&mut e)?
             }
             if let Some(dest) = root {
                 let result = (|| -> Result<()> {
+                    let original =
+                        (o.tar && o.verbose && !o.display.transformed).then(|| e.name.clone());
                     e.name = match pending {
                         Some(alias) => alias,
                         None => clean(
@@ -247,18 +167,17 @@ fn members<R: Read>(
                     } else if e.kind() == SYM {
                         e.link = o.rewrite(std::mem::take(&mut e.link), 1)?
                     }
-                    if !e.name.is_empty() {
+                    if !e.name.is_empty() && o.confirm("extract", &e.name)? {
                         budget = budget
                             .checked_sub(charge(&e))
                             .ok_or_else(|| bad("extraction metadata limit exceeded"))?;
                         if o.verbose {
-                            let mut stream: Box<dyn Write> = if o.tar {
-                                Box::new(io::stdout())
-                            } else {
-                                Box::new(io::stderr())
-                            };
-                            stream.write_all(&e.name)?;
-                            stream.write_all(b"\n")?
+                            display::listing(
+                                o,
+                                &e,
+                                data_block,
+                                original.as_deref().unwrap_or(&e.name),
+                            )?;
                         }
                         if !o.tar && e.nlink > 1 && e.kind() == FILE {
                             let group = links.entry(e.id).or_default();

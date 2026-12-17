@@ -59,3 +59,21 @@ short-lzma	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb
 empty-compress	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tar	tar 1.35+dfsg-3.1
 wrong-compress	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tar	tar 1.35+dfsg-3.1
 short-compress	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tar	tar 1.35+dfsg-3.1
+blocks	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+transform-show	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+transform-hide	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+ask-create	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+index	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+write-block	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+bad-interval	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+bad-signal	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+ask-extract	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+signal	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+ask-no	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+fraction	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+dots	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+detail	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+dirs	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+eof	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+bad-header	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+checkpoint-stream	Breenix tar aarch64-unknown-linux-musl	decoded by sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1

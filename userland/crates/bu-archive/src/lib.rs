@@ -3,9 +3,11 @@
 mod args;
 mod cpio;
 mod create;
+mod display;
 mod extract;
 mod filter;
 mod names;
+mod progress;
 mod tar;
 mod unpack;
 pub mod zip;
@@ -55,6 +57,7 @@ impl Format {
 type Identity = (u64, u64);
 #[derive(Default)]
 struct Entry {
+    header_block: u64,
     name: Vec<u8>,
     link: Vec<u8>,
     hard: bool,
@@ -188,19 +191,29 @@ impl<W: Write> Write for Output<W> {
     }
 }
 fn run(is_tar: bool, steps: &mut Option<u64>) -> Result<()> {
-    let Some(opts) = Options::parse(is_tar)? else {
+    let Some(mut opts) = Options::parse(is_tar)? else {
         return Ok(());
     };
-    if opts.op == b'c' {
-        return create::run(&opts);
-    }
-    filter::read(&opts, |stream| read_archive(&opts, stream, steps))
+    opts.start_display()?;
+    let writing = opts.op == b'c';
+    let result = if writing {
+        create::run(&opts)
+    } else {
+        filter::read(&opts, |stream| read_archive(&opts, stream, steps))
+    };
+    result.and(opts.progress.report(writing, true))
 }
 
 fn read_archive(opts: &Options, stream: &mut dyn Read, steps: &mut Option<u64>) -> Result<()> {
     let is_tar = opts.tar;
     let mut input = Input {
-        inner: io::BufReader::new(stream),
+        inner: io::BufReader::with_capacity(
+            progress::RECORD,
+            progress::Records {
+                inner: stream,
+                options: opts,
+            },
+        ),
         pos: 0,
         limit: std::env::var("BTEST_STEP_LIMIT")
             .ok()

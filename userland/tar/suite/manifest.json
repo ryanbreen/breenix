@@ -583,6 +583,24 @@
     {"id": "short-lzma", "argv": ["-tf", "short.lzma"], "source": "gnu", "fixture": "decoder"},
     {"id": "empty-compress", "argv": ["-tf", "empty.Z"], "source": "gnu", "fixture": "decoder"},
     {"id": "wrong-compress", "argv": ["-Z", "-tf", "plain.tar"], "source": "gnu", "fixture": "decoder"},
-    {"id": "short-compress", "argv": ["-tf", "short.Z"], "source": "gnu", "fixture": "decoder"}
+    {"id": "short-compress", "argv": ["-tf", "short.Z"], "source": "gnu", "fixture": "decoder"},
+    {"id": "blocks", "argv": ["-tvRf", "-", "--numeric-owner", "--utc", "--full-time", "--checkpoint=1"], "source": "gnu"},
+    {"id": "transform-show", "argv": ["-t", "--transform=s,^,dir/new-,", "--strip-components=1", "--show-transformed-names"], "source": "gnu"},
+    {"id": "transform-hide", "argv": ["-xv", "--transform=s,^,new-,"], "source": "gnu", "tree": [{"path": "new-member"}]},
+    {"id": "ask-create", "argv": ["-cvwf", "a.tar", "--transform=s,^,new-,", "member", "member"], "source": "gnu", "fixture": "sample"},
+    {"id": "index", "argv": ["-tR", "--index-file=idx"], "source": "gnu", "tree": [{"path": "idx"}]},
+    {"id": "write-block", "argv": ["-cvRf", "a.tar", "--checkpoint=1", "--transform=s,^,new-,", "--show-transformed-names", "member"], "source": "gnu", "fixture": "sample"},
+    {"id": "bad-interval", "argv": ["-t", "--checkpoint=foo"], "source": "gnu"},
+    {"id": "bad-signal", "argv": ["-t", "--totals=foo"], "source": "gnu"},
+    {"id": "ask-extract", "argv": ["-xvwRf", "plain.tar", "--transform=s,^,new-,", "--show-stored-names"], "source": "gnu", "fixture": "decoder", "tree": [{"path": "new-member"}]},
+    {"id": "signal", "argv": ["-t", "--totals=USR1"], "source": "gnu"},
+    {"id": "ask-no", "argv": ["-xvwf", "plain.tar", "--transform=s,^,new-,"], "source": "gnu", "fixture": "decoder", "tree": [{"path": "new-member"}]},
+    {"id": "fraction", "argv": ["-tvR", "--full-time"], "source": "gnu"},
+    {"id": "dots", "argv": ["-t", "--checkpoint=.1"], "source": "gnu"},
+    {"id": "detail", "argv": ["-cvvRf", "a.tar", "--full-time", "--numeric-owner", "--owner=0", "--group=0", "member"], "source": "gnu", "fixture": "sample"},
+    {"id": "dirs", "argv": ["-cvRf", "a.tar", "--transform=s,^,prefix/,", "dir"], "source": "gnu", "fixture": "list"},
+    {"id": "eof", "argv": ["-tR"], "source": "gnu"},
+    {"id": "bad-header", "argv": ["-tR"], "source": "gnu"},
+    {"id": "checkpoint-stream", "argv": ["-cf", "-", "--checkpoint=1", "--numeric-owner", "--owner=0", "--group=0", "--mtime=@946684800", "member"], "source": "gnu", "fixture": "archive-member"}
   ]
 }

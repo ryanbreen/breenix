@@ -1,4 +1,4 @@
-# Tar stage 2
+# Tar stage 3, progress and output
 
 The board's daily ten are `-c`, `-x`, `-t`, `-f`, `-v`, `-C`, `-z`, `-j`, `-J`, and `-a`.
 The plan also includes `-p`, `--numeric-owner`, `--strip-components`, `--exclude`,
@@ -7,6 +7,10 @@ The plan also includes `-p`, `--numeric-owner`, `--strip-components`, `--exclude
 `--zstd`, and `--no-auto-compress`. Count aliases once. The ACL, SELinux,
 and remote archive refusals earn no credit.
 
+Group (f) adds eight options to stage 2's 27 for **35/150 full** and
+**10/10 daily**. Count `--checkpoint`, `--totals`, `--index-file`, `-R`,
+`--show-transformed-names`, `--utc`, `--full-time`, and `-w`.
+
 ## Reference cases
 
 Run `bcapture --linux --cross-decode tar userland/tar/suite`. The
@@ -14,6 +18,18 @@ Run `bcapture --linux --cross-decode tar userland/tar/suite`. The
 `compressed-member`, the reference extracts the file from the Breenix
 archive and compares it to the fixture. The argument identifying the
 compressor must be a separate word.
+
+The progress cases use GNU tar 1.35 through the Linux capture driver.
+`fraction` reads a pax archive captured from `sample` with
+`-cf - --format=pax --pax-option=delete=atime,delete=ctime --numeric-owner
+--mtime=@946684800.1234 --owner=0 --group=0 member`. `eof` stops after the
+first two blocks of `list`. `bad-header` supplies a block of 0x01 bytes
+followed by three blocks of 0x00. The prompt cases use standard input for
+answers and compare the extracted tree on acceptance and refusal.
+
+Run `python3 userland/tar/progress.py PATH_TO_BUILT_TAR` for the variable
+transfer rate, on-demand totals, and byte-oriented index output.
+See the [GNU tar manual, chapters 3 and 6](https://www.gnu.org/software/tar/manual/tar.pdf#page=60).
 
 The compressed input samples come from separate `bcapture --linux`
 creation cases with the same file and fixed metadata as `create-gzip`.

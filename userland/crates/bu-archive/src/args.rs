@@ -9,6 +9,8 @@ use std::{collections::VecDeque, path::PathBuf};
 #[derive(Default)]
 pub struct Options {
     pub tar: bool,
+    pub display: display::Display,
+    pub progress: progress::Progress,
     pub compression: Option<Codec>,
     pub auto: bool,
     pub op: u8,
@@ -62,6 +64,11 @@ Create, list, or unpack an archive. Use - for the stream.
   -I COMMAND, --use-compress-program=COMMAND   use COMMAND (add -d to read)
   --zstd, --lzip, --lzop   run an external filter
   -C DIR   resolve following names under DIR     -v   show members
+  -R, --block-number   label archive blocks    -w, --interactive   ask before copying
+  --index-file=FILE   save the listing          --show-transformed-names   display rewrites
+  --full-time   include seconds and fractions   --utc   list times in UTC
+  --checkpoint[=N]   report every N records (default 10)
+  --totals[=SIGNAL]   report bytes and speed at completion or on SIGNAL
   -T LIST  read more names                       -X   read exclusion patterns
   --exclude=GLOB   omit matches                  --transform=EXPR   rewrite names
   --strip-components=N   remove N leading parts on extraction
@@ -101,6 +108,7 @@ impl Options {
     }
     fn names(&mut self, file: &[u8], exclude: bool) -> Result<()> {
         let mut input: Box<dyn Read> = if file == b"-" {
+            self.display.stdin_used = true;
             Box::new(io::stdin().lock())
         } else {
             Box::new(std::fs::File::open(path(file))?)
@@ -189,7 +197,7 @@ impl Options {
                     b"create" => o.operation(b'c')?,
                     b"extract" => o.operation(b'x')?,
                     b"list" => o.operation(b't')?,
-                    b"verbose" => o.verbose = true,
+                    b"verbose" => o.verbose(),
                     b"file" => o.file(arg()?)?,
                     b"format" => o.format = Some(fmt(&arg()?, tar)?),
                     b"directory" => o.dir.push(path(&arg()?)),
@@ -204,6 +212,16 @@ impl Options {
                         o.compress(Codec::Program(key.to_vec()))?
                     }
                     b"use-compress-program" if tar => o.compress(Codec::Program(arg()?))?,
+                    b"checkpoint" if tar => o.progress.checkpoint(inline.take())?,
+                    b"totals" if tar => o.progress.totals(inline.take())?,
+                    b"index-file" if tar => o.display.index = Some(arg()?),
+                    b"block-number" if tar => o.display.blocks = true,
+                    b"show-transformed-names" | b"show-stored-names" if tar => {
+                        o.display.transformed = true
+                    }
+                    b"utc" if tar => o.display.utc = true,
+                    b"full-time" if tar => o.display.full_time = true,
+                    b"interactive" | b"confirmation" if tar => o.display.interactive = true,
                     b"numeric-owner" if tar => o.numeric = true,
                     b"absolute-names" if tar => o.absolute = true,
                     b"same-permissions" | b"preserve-permissions" if tar => o.preserve = true,
@@ -284,7 +302,7 @@ impl Options {
                     (true, b'c') | (false, b'o') => o.operation(b'c')?,
                     (true, b'x') | (false, b'i') => o.operation(b'x')?,
                     (_, b't') => o.operation(b't')?,
-                    (_, b'v') => o.verbose = true,
+                    (_, b'v') => o.verbose(),
                     (true, b'f') | (false, b'F' | b'I' | b'O') => o.file(arg()?)?,
                     (true, b'C') | (false, b'D') => o.dir.push(path(&arg()?)),
                     (_, b'H') => o.format = Some(fmt(&arg()?, tar)?),
@@ -294,6 +312,8 @@ impl Options {
                     (true, b'J') => o.compress(Codec::Xz)?,
                     (true, b'Z') => o.compress(Codec::Compress)?,
                     (true, b'I') => o.compress(Codec::Program(arg()?))?,
+                    (true, b'R') => o.display.blocks = true,
+                    (true, b'w') => o.display.interactive = true,
                     (true, b'p') => o.preserve = true,
                     (true, b'P') => o.absolute = true,
                     (true, b'S') => o.sparse = true,
