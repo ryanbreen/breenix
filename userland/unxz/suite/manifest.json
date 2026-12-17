@@ -52,6 +52,58 @@
       ],
       "fixture": "collision",
       "source": "gnu"
+    },
+    {
+      "id": "force",
+      "argv": [
+        "-kf",
+        "out.xz"
+      ],
+      "source": "gnu",
+      "tree": [
+        "out.xz",
+        "out",
+        "protected"
+      ],
+      "fixture": "collision"
+    },
+    {
+      "id": "suffix",
+      "argv": [
+        "-S.bin",
+        "--no-sparse",
+        "zero.bin"
+      ],
+      "source": "gnu",
+      "tree": [
+        "zero.bin",
+        "zero"
+      ],
+      "fixture": "suffix"
+    },
+    {
+      "id": "lzip",
+      "argv": [
+        "a.lz"
+      ],
+      "source": "gnu",
+      "tree": [
+        "a.lz",
+        "a"
+      ],
+      "fixture": "lzip"
+    },
+    {
+      "id": "no-warn",
+      "argv": [
+        "-qQ",
+        "a"
+      ],
+      "source": "gnu",
+      "tree": [
+        "a"
+      ],
+      "fixture": "no-warn"
     }
   ]
 }

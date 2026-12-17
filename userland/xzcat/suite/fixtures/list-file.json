@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "path": "names",
+      "kind": "file",
+      "hex": "2d0a",
+      "mode": "0640"
+    },
+    {
+      "path": "-",
+      "kind": "file",
+      "hex": "fd377a585a000004e6d6b44603c0201e21010c0000000000db0bd462e0001d00185d0031184a2bff17133d00efff740517ae625356beb045680000004ad8e1b3d9acaad40001381eb33416cd1fb6f37d010000000004595a",
+      "mode": "0640"
+    }
+  ]
+}

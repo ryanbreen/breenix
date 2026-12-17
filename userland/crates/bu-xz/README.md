@@ -1,7 +1,7 @@
 # bu-xz
 
 The library reads and writes streams through Read and Write. Only index
-listing needs Seek. Format::Auto writes XZ and recognizes XZ or legacy LZMA
+listing needs Seek. Format::Auto writes XZ and recognizes XZ, legacy LZMA, or lzip
 on input. An archive caller supplies its own destination. No path comes
 from a compressed stream.
 
@@ -22,9 +22,24 @@ from a compressed stream.
   supplies the presets, alias defaults, block sizing, memory estimates,
   and file handling.
 
+- The lzip 1.25 manual, section 5, *File format*, defines the six-byte
+  member header, dictionary exponent and sixteenths, default LZMA
+  properties, CRC32, and little-endian data and member sizes. The xz(1)
+  lzip section describes the earlier version without a member size.
+- xz(1), *Custom compressor filter chains*, supplies property limits,
+  match finder widths, search controls, and Delta distances. Its
+  *Robot mode* tables define record fields and version numbers. The
+  robot-details fixture supplies the fixed decoder overhead for listings.
+  Search depths, parser horizons, buffer sizes, and worker caps are local
+  engineering choices.
+
 ## Encoding choices
 
-A pair table and chains of triples find candidates in the sliding window.
+A pair table and hash chains find candidates in the sliding window.
+Explicit binary tree finders partition older suffixes around each new
+root. Positions slide by multiples of 16 to retain the four context bits.
+Delta filters each have their own history. The encoder computes XZ checks
+before filtering, and the decoder checks after reversing the chain.
 The parser prices alternative literals, distances, and repeat matches
 using the current probabilities without updating them. It keeps the
 cheapest path to each position in a bounded lookahead, stops at a long
@@ -37,9 +52,11 @@ For automatic threading, the worker count is bounded by available parallelism
 and the budget divided by the preset cost plus three block buffers. A
 single worker remains possible under the soft limit. Blocks are emitted
 in input order with boundaries determined by the preset. The
-default worker budget is 256 MiB. As in xz(1), decoding has no default
-memory limit. A nonzero --memlimit sets both the decoder limit and the
-worker budget, and zero restores their respective defaults. History
+default soft worker budget is 256 MiB. Explicit limits can reduce the
+worker count, switch to streaming, or shrink the dictionary. Parallel
+decoding batches sized blocks within both budgets, with fixed output
+slices and ordered writes. Unsized blocks and step-metered runs decode
+serially. As in xz(1), decoding has no default hard limit. History
 grows with output up to the dictionary size. The decoder compares a running
 SHA-256 of block records with the index, avoiding a record array. Listing
 and encoding cap index storage at 8 MiB.
@@ -62,3 +79,12 @@ Capture the xz and lzma suites with --cross-decode xz and --cross-decode
 lzma respectively. The other four names use ordinary Linux captures.
 The manual BCJ errors use btest's normalized program slot. The output
 tree cases check removal, retention, mode, content, and collision handling.
+
+The full-list fixtures use the same pinned image. Capture as-lzma.in with
+lzip -c for a member, concatenate it twice for member.in, and change the
+final member-size byte to one for lzip-bad.in. The raw inputs come from
+encode-6.in using the raw-one and raw-two filter arguments with -c.
+For ignore.in and skip-check.in, flip the low bit of byte 52 or 60
+respectively in flip.in (zero-based). Only the latter lies inside the
+payload checksum. The no-sparse tree uses 64 KiB of zeros compressed
+with xz -c. The force tree reuses the destination-link collision fixture.

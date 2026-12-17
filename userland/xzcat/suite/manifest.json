@@ -17,6 +17,29 @@
       ],
       "source": "gnu",
       "fixture": "bytes"
+    },
+    {
+      "id": "pass",
+      "argv": [
+        "-f"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "by-name",
+      "argv": [
+        "--files0"
+      ],
+      "source": "gnu",
+      "fixture": "bytes"
+    },
+    {
+      "id": "list-file",
+      "argv": [
+        "--files=names"
+      ],
+      "source": "gnu",
+      "fixture": "list-file"
     }
   ]
 }

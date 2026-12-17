@@ -78,13 +78,7 @@ pub fn block(h: &[u8]) -> Result<Block> {
         let prop = next(&mut s)? as usize;
         match id {
             3 if i < flags & 3 => delta.push(prop + 1),
-            0x21 if i == flags & 3 && prop <= 40 => {
-                dict = if prop == 40 {
-                    u32::MAX as usize
-                } else {
-                    (2 + (prop & 1)) << (prop / 2 + 11)
-                }
-            }
+            0x21 if i == flags & 3 && prop <= 40 => dict = dictionary(prop as u8),
             _ => return Err(error(UNSUPPORTED)),
         }
     }
@@ -105,6 +99,26 @@ pub struct Listing {
     pub compressed: u64,
     pub unpacked: u64,
     pub checks: u16,
+    pub padding: u64,
+    pub details: Vec<StreamInfo>,
+}
+pub struct StreamInfo {
+    pub offset: u64,
+    pub compressed: u64,
+    pub unpacked: u64,
+    pub padding: u64,
+    pub check: u8,
+    pub blocks: Vec<BlockInfo>,
+}
+pub struct BlockInfo {
+    pub size: u64,
+    pub unpacked: u64,
+    pub header: u64,
+    pub flags: String,
+    pub packed: u64,
+    pub check: String,
+    pub filters: String,
+    pub memory: usize,
 }
 impl Listing {
     pub fn check_names(&self) -> String {
@@ -144,7 +158,12 @@ trait ReadSeek: Read + Seek {}
 impl<T: Read + Seek> ReadSeek for T {}
 
 /// Walk backwards using footer sizes to skip the compressed payload.
-pub fn list(mut r: impl Read + Seek) -> Result<Listing> {
+pub fn list(r: impl Read + Seek) -> Result<Listing> {
+    inspect(r, 0)
+}
+pub fn inspect(mut r: impl Read + Seek, detail: u8) -> Result<Listing> {
+    let mut padding = 0;
+    let mut budget = 8 * MIB; // Same bound as the index, across all streams.
     let mut end = r.seek(SeekFrom::End(0))?;
     if end < 12 || &at::<6>(&mut r, 0)? != MAGIC {
         return Err(error(FORMAT));
@@ -157,9 +176,14 @@ pub fn list(mut r: impl Read + Seek) -> Result<Listing> {
         require(end >= 12)?;
         let f = at::<12>(&mut r, end - 12)?;
         if f[8..] == [0; 4] {
+            padding += 4;
+            info.padding += 4;
             end -= 4;
             continue;
         }
+        let stream_end = end;
+        let before = info.unpacked;
+        let mut records = vec![];
         let (size, id) = footer(&f)?;
         require(size <= end - 12)?;
         if size > 8 * MIB as u64 {
@@ -179,18 +203,98 @@ pub fn list(mut r: impl Read + Seek) -> Result<Listing> {
             end = end
                 .checked_sub((unpadded + 3) & !3)
                 .ok_or_else(|| error(BAD))?;
-            info.unpacked = info
-                .unpacked
-                .checked_add(number(&mut s)?)
-                .ok_or_else(|| error(BAD))?;
+            let bytes = number(&mut s)?;
+            if detail > 0 {
+                budget = budget
+                    .checked_sub(std::mem::size_of::<BlockInfo>() + 256)
+                    .ok_or_else(|| error("Index exceeds memory limit"))?;
+                records.push((unpadded, bytes));
+            }
+            info.unpacked = info.unpacked.checked_add(bytes).ok_or_else(|| error(BAD))?;
         }
         require(s.len() < 4 && s.iter().all(|&b| b == 0) && end >= 12)?;
         end -= 12;
         require(header(&at::<12>(&mut r, end)?)? == id)?;
+        if detail > 0 {
+            budget = budget
+                .checked_sub(std::mem::size_of::<StreamInfo>())
+                .ok_or_else(|| error("Index exceeds memory limit"))?;
+            let mut stream = StreamInfo {
+                offset: end,
+                compressed: stream_end - end,
+                unpacked: info.unpacked - before,
+                padding,
+                check: id,
+                blocks: vec![],
+            };
+            let mut offset = end + 12;
+            for (unpadded, unpacked) in records {
+                let size = unpadded.next_multiple_of(4);
+                let mut item = BlockInfo {
+                    size,
+                    unpacked,
+                    header: 0,
+                    packed: 0,
+                    memory: 0,
+                    flags: String::new(),
+                    check: String::new(),
+                    filters: String::new(),
+                };
+                if detail >= 2 {
+                    let len = (1 + u64::from(at::<1>(&mut r, offset)?[0])) * 4;
+                    let check = if id == 0 { 0 } else { 4u64 << ((id - 1) / 3) };
+                    require(len >= 8 && len + check < unpadded)?;
+                    let mut h = vec![0; len as usize];
+                    r.seek(SeekFrom::Start(offset))?;
+                    r.read_exact(&mut h)?;
+                    let b = block(&h)?;
+                    item.header = len;
+                    item.packed = unpadded - len - check;
+                    require(
+                        b.packed.is_none_or(|n| n == item.packed)
+                            && b.unpacked.is_none_or(|n| n == unpacked),
+                    )?;
+                    item.flags = format!(
+                        "{}{}",
+                        if b.packed.is_some() { 'c' } else { '-' },
+                        if b.unpacked.is_some() { 'u' } else { '-' }
+                    );
+                    // xz-utils 5.8.1 robot-details capture, fixed LZMA2 context.
+                    item.memory = b.dict + 66168;
+                    for d in b.delta.iter().rev() {
+                        item.filters.push_str(&format!("--delta=dist={d} "));
+                    }
+                    let (scale, unit) = if b.dict.is_multiple_of(MIB) {
+                        (MIB, "MiB")
+                    } else {
+                        (1024, "KiB")
+                    };
+                    item.filters
+                        .push_str(&format!("--lzma2=dict={}{unit}", b.dict / scale));
+                    let mut sum = vec![0; check as usize];
+                    r.seek(SeekFrom::Start(offset + size - check))?;
+                    r.read_exact(&mut sum)?;
+                    if matches!(id, 1 | 4) {
+                        sum.reverse()
+                    }
+                    if id == 0 {
+                        item.check.push('-')
+                    }
+                    for c in sum {
+                        item.check.push_str(&format!("{c:02x}"))
+                    }
+                }
+                offset += size;
+                stream.blocks.push(item)
+            }
+            info.details.push(stream);
+        }
+        padding = 0;
         info.streams += 1;
         info.blocks += count;
         info.checks |= 1 << id;
     }
+    info.details.reverse();
     require(info.streams != 0)?;
     Ok(info)
 }
@@ -208,32 +312,47 @@ fn finish(buf: &mut Vec<u8>) {
     }
     buf.extend_from_slice(&crc32(0, buf).to_le_bytes())
 }
-pub fn start(w: &mut impl Write) -> Result<()> {
+pub fn start(w: &mut impl Write, id: u8) -> Result<()> {
     w.write_all(MAGIC)?;
-    let mut flags = vec![0, 4]; // xz(1) default CRC64
+    let mut flags = vec![0, id];
     flags.extend_from_slice(&crc32(0, &flags).to_le_bytes());
     w.write_all(&flags)
 }
-pub fn block_header(dict: usize, sizes: Option<(usize, usize)>) -> Vec<u8> {
+// .xz 5.3.1. Legacy auto-detection in xz(1) accepts the same sizes.
+pub fn dictionary(prop: u8) -> usize {
+    if prop == 40 {
+        u32::MAX as usize
+    } else {
+        (2usize + usize::from(prop & 1)) << (prop / 2 + 11)
+    }
+}
+pub fn property(size: usize) -> u8 {
+    (0..=39).find(|&p| dictionary(p) >= size).unwrap_or(40)
+}
+pub fn block_header(o: Options, sizes: Option<(usize, usize)>) -> Vec<u8> {
     let mut h = vec![0, 0];
     if let Some((c, u)) = sizes {
         h[1] = 0xc0;
         put(&mut h, c as u64);
         put(&mut h, u as u64)
     }
-    h.extend_from_slice(&[0x21, 1, 2 * (dict.ilog2() as u8 - 12)]);
+    for d in o.delta.into_iter().filter(|&d| d != 0) {
+        h[1] += 1;
+        h.extend_from_slice(&[3, 1, (d - 1) as u8]);
+    }
+    h.extend_from_slice(&[0x21, 1, property(o.dict())]);
     h[0] = h.len().div_ceil(4) as u8;
     finish(&mut h);
     h
 }
-pub fn end(w: &mut impl Write, count: u64, records: &[u8]) -> Result<()> {
+pub fn end(w: &mut impl Write, id: u8, count: u64, records: &[u8]) -> Result<()> {
     let mut index = vec![0];
     put(&mut index, count);
     index.extend_from_slice(records);
     finish(&mut index);
     w.write_all(&index)?;
     let mut tail = ((index.len() / 4 - 1) as u32).to_le_bytes().to_vec();
-    tail.extend_from_slice(&[0, 4]);
+    tail.extend_from_slice(&[0, id]);
     w.write_all(&crc32(0, &tail).to_le_bytes())?;
     w.write_all(&tail)?;
     w.write_all(b"YZ")
