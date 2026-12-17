@@ -17,7 +17,7 @@ def directory_record(data):
     header[124:136] = b"%011o\0" % len(data)
     header[148:156] = b" " * 8
     header[148:156] = b"%06o\0 " % sum(header)
-    return header + data.ljust(512, b"\0") + bytes(1024)
+    return header + data + bytes(-len(data) % 512) + bytes(1024)
 
 
 class Incremental(unittest.TestCase):
@@ -149,6 +149,20 @@ class Incremental(unittest.TestCase):
             self.tar("-xGf", level, "-C", "out")
         self.assertEqual((self.root / "out/d/first").read_bytes(), b"new")
         self.assertTrue((self.root / "out/d/second").is_dir())
+
+    def test_large_dumpdir(self):
+        inventory = b"".join(b"Yfile-%06d.txt\0" % i for i in range(70000)) + b"\0"
+        fixture = Path(__file__).with_name("suite") / "inputs/inc-list.in"
+        stream = directory_record(inventory)[:-1024] + fixture.read_bytes()[1024:]
+        for flag in ("-tf", "-tGf", "-tGvvf"):
+            with self.subTest(flag=flag):
+                listing = self.tar(flag, "-", "--numeric-owner", data=stream)
+                if flag == "-tGvvf":
+                    self.assertIn(b"Y file-069999.txt\n", listing)
+                    self.assertTrue(listing.endswith(b" d/sub/a\n"))
+                else:
+                    self.assertEqual(listing, b"d/\nd/sub/\nd/b\nd/z\nd/sub/a\n")
+        self.tar("-tf", "-", data=stream[:1024], status=2, error=b"Unexpected EOF")
 
     def test_cycle(self):
         for name in ("a", "b"):

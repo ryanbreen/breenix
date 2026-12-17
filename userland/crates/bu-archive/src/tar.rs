@@ -423,7 +423,19 @@ fn scan(
             if e.dumpdir.is_some() || e.spans.is_some() {
                 return Err(bad("conflicting dumpdir metadata"));
             }
-            e.dumpdir = Some(bytes(r, e.stored, EXT_LIMIT)?);
+            // A GNU inventory is a member body. Only restore and detailed
+            // incremental listings need its records. Grow with actual input
+            // so a short stream cannot allocate the declared size up front.
+            if o.incremental && (o.op == b'x' || o.op == b't' && o.display.detailed) {
+                if e.stored > unpack::METADATA_LIMIT as u64 {
+                    return Err(bad("archive metadata too large"));
+                }
+                let mut data = Vec::new();
+                exact(r, &mut data, e.stored)?;
+                e.dumpdir = Some(data);
+            } else {
+                skip(r, e.stored)?;
+            }
             skip(r, pad(e.stored, 512))?;
             e.stored = 0;
         }
