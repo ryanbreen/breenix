@@ -794,6 +794,14 @@ impl TermEmu {
                 0x1b => {}
                 _ => {
                     match byte {
+                        // RIS (ECMA-48, VT100). Keep the display configuration
+                        // and signal a new screen to observers such as bterm.
+                        b'c' => *self = Self {
+                            wide_cells: self.wide_cells,
+                            screen_generation: self.screen_generation.wrapping_add(1),
+                            scroll_generation: self.scroll_generation,
+                            ..Self::new(self.cols, self.rows)
+                        },
                         b'D' => self.index(false),
                         b'M' => self.index(true),
                         b'H' => self.tabs[self.cursor_x] = true,
@@ -996,4 +1004,32 @@ impl TermEmu {
         }
     }
 
+}
+
+#[test]
+fn ris_restores_power_on_state() {
+    let mut vt = TermEmu::new_wide(12, 4);
+    vt.feed(b"history\nmain\n\n\n");
+    assert!(!vt.scrollback.lines.is_empty());
+    vt.feed(b"\x1b[?1049h\x1b[?1;2004h\x1b[?7;25l\x1b[3g\x1b[2;3r");
+    vt.feed(b"\x1b[1;4;7;31;44m\x1b[2;3H\x1bHdirty\x1b7");
+    let generation = vt.screen_generation();
+
+    vt.feed(b"\x1bc");
+    assert!(vt.cells.iter().all(|cell| cell.ch == ' ' && cell.bg == BG_COLOR));
+    assert_eq!(vt.cursor(), (0, 0));
+    assert!(vt.scrollback.lines.is_empty());
+    assert_ne!(vt.screen_generation(), generation);
+    assert!(!vt.alternate_screen() && vt.main_screen.is_none());
+    assert!(vt.cursor_visible() && vt.autowrap && !vt.pending_wrap);
+    assert!(!vt.application_cursor_keys() && !vt.bracketed_paste());
+    assert_eq!((vt.scroll_top, vt.scroll_bottom), (0, 3));
+
+    vt.feed(b"q\x1b8\t");
+    let cell = vt.cell(0, 0);
+    assert_eq!((cell.ch, cell.fg, cell.bg), ('q', FG_COLOR, BG_COLOR));
+    assert!(!cell.bold && !cell.underline && !cell.inverse);
+    assert_eq!(vt.cursor(), (8, 0));
+    vt.feed("界".as_bytes());
+    assert_eq!(vt.cursor(), (10, 0));
 }
