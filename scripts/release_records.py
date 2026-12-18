@@ -55,6 +55,9 @@ def inventories():
             result[command] = Inventory(names, full)
     for command, family in families.items():
         row = result[command]
+        if command in witnesses:
+            # Flags absent from the family parser belong to this name alone.
+            local[command] |= row.full - result[family].full
         if local[command] == {"*"}:
             local[command] = row.full
         if family in families or not row.full - local[command] <= result[family].full:
@@ -70,7 +73,7 @@ OPTIONS, ALIASES, LOCAL, WITNESSES = inventories()
 def coverage(command, cases, by_case):
     """Only successful comparisons of eligible case arguments count."""
     inventory = OPTIONS[command]
-    local = LOCAL[command] if command in WITNESSES else set()
+    local = LOCAL[command] - inventory.full if command in WITNESSES else set()
     if not isinstance(by_case, dict) or by_case.keys() != cases.keys():
         raise ValueError("option evidence does not match the cases")
     passed = set()

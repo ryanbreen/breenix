@@ -24,7 +24,7 @@ import subprocess
 import sys
 
 from release_records import (ALIASES, CASE_FIELDS, COMMIT, LOCAL, OPTIONS, REASONS,
-                             WITNESSES, build_matcher, coverage, directory)
+                             build_matcher, coverage, directory)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/speedbench"))
@@ -417,8 +417,9 @@ def option_row(run, command, suite):
     sources = [(suite, set())]
     if command in ALIASES:
         full = LOCAL[command]
-        daily = full if command in WITNESSES else daily & full
-        mode = f", {next(iter(full))}" if command in WITNESSES else ""
+        defaults = full - OPTIONS[command].full
+        daily = (daily & full) | defaults
+        mode = f", {next(iter(defaults))}" if defaults else ""
         label = f"{command} ({ALIASES[command]}{mode})"
     else:
         sources.extend((other, LOCAL[name]) for name, other in run.suites.items()
