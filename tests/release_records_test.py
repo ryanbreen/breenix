@@ -40,6 +40,28 @@ class RecordsTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, "")
 
+    def test_links_run_is_recorded_only_as_bu(self):
+        path = self.base / "guest.json"
+        suite = {"pkg": "echo", "binary": {"path": "/links/bu", "sha256": "2" * 64},
+                 "passed": 1, "failed": 0, "cases": [{"id": "literal", "status": "pass"}]}
+        summary = {"kind": "summary", "links": "/links", "selection": ["echo"], "unknown": [],
+                   "tree": {"commit": COMMIT, "dirty": False}, "suites": [suite]}
+        path.write_text(json.dumps(summary))
+        result = self.script("release_records.py", "--btest", path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"echo\tliteral\tpass\t-\t{COMMIT}\n", result.stdout)
+        result = self.script("release_records.py", "--btest", path, "--arch", "aarch64")
+        self.assertIn("a run through links has the bu form", result.stderr)
+        built = {key: value for key, value in suite.items() if key != "binary"} | {"build": {"status": "ok"}}
+        # A build under "links", or an installed binary without it, is neither form.
+        for change in ({"suites": [built]}, {"links": None}):
+            path.write_text(json.dumps({**summary, **change}))
+            self.assertNotEqual(self.script("release_records.py", "--btest", path).returncode, 0)
+        del summary["links"]
+        path.write_text(json.dumps({**summary, "suites": [built]}))
+        result = self.script("release_records.py", "--btest", path, "--arch", "aarch64", "--form", "bu")
+        self.assertIn("a run through links has the bu form", result.stderr)
+
     def test_cache_and_coverage_require_passed_cases(self):
         run = {"host": "macos", "arch": "aarch64", "form": "individual",
                "commit": COMMIT, "runner": COMMIT, "toolchain": "1.90.0"}

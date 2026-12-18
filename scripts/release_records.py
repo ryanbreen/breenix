@@ -85,13 +85,15 @@ def guest(summary):
     if (summary["kind"] != "summary" or summary["unknown"] or tree["dirty"] is not False
             or not re.fullmatch(COMMIT, tree["commit"]) or "error" in summary or "reportError" in summary):
         raise ValueError("expected a clean btest summary with known packages")
+    links = bool(summary.get("links"))
     suites = {}
     for suite in summary["suites"]:
         command = suite["pkg"]
         if (not re.fullmatch(r"[a-z0-9]+(?:[-_][a-z0-9]+)*", command) or command in suites
                 or "status" in suite or "error" in suite or "recordError" in suite
-                or suite["build"]["status"] != "ok" or not suite["cases"]):
-            raise ValueError("expected one fresh build and case record per command")
+                or ("binary" in suite) != links or ("build" in suite) == links
+                or not links and suite["build"]["status"] != "ok" or not suite["cases"]):
+            raise ValueError("expected one fresh build, or installed binary, and case record per command")
         cases = {}
         for row in suite["cases"]:
             case = row["id"]
@@ -105,7 +107,7 @@ def guest(summary):
         suites[command] = cases
     if not suites or sorted(suites) != sorted(summary["selection"]):
         raise ValueError("guest suites disagree with selection")
-    return tree["commit"], suites
+    return tree["commit"], suites, "bu" if links else "individual"
 
 
 def save_guest(commit, suites, arch, form):
@@ -141,9 +143,11 @@ def main():
     parser.add_argument("--form", choices=("bu", "individual"), default="individual")
     args = parser.parse_args()
     if args.btest:
-        commit, suites = guest(json.loads(args.btest.read_text()))
+        commit, suites, form = guest(json.loads(args.btest.read_text()))
         if args.commit and args.commit != commit:
             parser.error("guest commit mismatch")
+        if args.arch and args.form != form:
+            parser.error("a run through links has the bu form, and a built suite the individual form")
         if args.arch:
             save_guest(commit, suites, args.arch, args.form)
         print(*CASE_FIELDS, sep="\t")
