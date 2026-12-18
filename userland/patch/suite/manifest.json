@@ -233,6 +233,7 @@
     },
     {"id": "input", "argv": ["-i", "change", "-o", "-", "left"], "source": "gnu", "fixture": "input"},
     {"id": "merged", "argv": ["--merge", "-o", "-", "right"], "source": "gnu", "fixture": "pair"},
-    {"id": "merge-hunks", "argv": ["--merge", "-o", "-"], "source": "gnu", "fixture": "merge-hunks"}
+    {"id": "merge-hunks", "argv": ["--merge", "-o", "-"], "source": "gnu", "fixture": "merge-hunks"},
+    {"id": "merge-placed", "argv": ["--merge", "-o", "-"], "source": "gnu", "fixture": "merge-placed"}
   ]
 }

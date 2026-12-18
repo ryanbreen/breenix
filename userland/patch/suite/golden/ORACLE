@@ -26,3 +26,4 @@ bad-backup	breenix-w2f-patch patch	GNU patch 2.7.6
 input	breenix-w2f-patch patch	GNU patch 2.7.6
 merged	breenix-w2f-patch patch	GNU patch 2.7.6
 merge-hunks	breenix-w2f-patch patch	GNU patch 2.7.6
+merge-placed	breenix-w2f-patch patch	GNU patch 2.7.6
