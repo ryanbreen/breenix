@@ -160,6 +160,8 @@ logs/
 # BREENIX_RUST_FORK_LIBRARY at <fork>/library, or create this symlink locally.
 /rust-fork
 /rust-fork-hosted
+/gate-rust-fork/
+/gate-rust-fork-hosted/
 /rust-fork-e6
 /rust-fork-e6-hosted
 

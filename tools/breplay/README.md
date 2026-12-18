@@ -189,6 +189,9 @@ excerpt is limited to 4,096 characters after comparison.
 
 The supervisor uses the suite's case deadlines, a 60-second suite deadline,
 a 1 MiB limit per captured stream, and btest's 64 MiB scratch accounting.
+Each case starts with default signal actions and an empty signal mask. A
+runner launched by nohup or from a background shell ignores HUP, INT, or
+QUIT, and the case would otherwise inherit that through exec.
 It starts a session per case and cleans up the process group. On macOS,
 kill(2) returns EPERM for a group with only exiting members, and for an
 emptied group that the kernel has not released (#4054). Cleanup then accepts the

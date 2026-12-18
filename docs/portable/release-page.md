@@ -124,34 +124,45 @@ the command offers that form. For example, alphabet selectors belong to
 basenc. Help and version count only where the plan requests them.
 
 The three tab-separated fields are commands, daily names, and full groups.
-Commands sharing a row still need separate evidence. Spaces separate
+Sharing a row alone does not imply shared evidence. Spaces separate
 groups. Commas join spellings, with the recorded name first. Mark each
 spelling that takes a required value with `:` and each that accepts an
 attached optional value with `?`. For example, `-p:,--tmpdir?` is one
 mktemp group. A standalone colon is expr's match operator.
 
-Names beginning with `@` describe usage. The matcher skips option values
-before checking a date format, a lone flock descriptor, a chmod mode,
-an ownership operand, or a positional sed script. A script alone cannot
-prove addresses or commands such as `s///g`, `p`, `d`, `y`, `a`, `i`, `c`,
-`e`, `F`, and `z`. Those behaviors, editor actions (editing, substitution,
-writing and quitting, and visual selection), and creation of `nohup.out`
-remain named gaps because argv cannot establish them.
+The `#alias` rows implement the portable plan’s section 4.1 families
+for names in `core.tsv` with a common option interface. The command
+entry points identify the shared parser. For example, bracket invokes
+test with a required closing delimiter. The `#family` rows retain the
+listed options locally. A star keeps a distinct interface local, so
+`zcmp -i` cannot count as `zdiff -i`.
 
-Some forms require a plain invocation. For example,
-`whoami @no-args` requires an empty argument vector after the program
-name, and more's `@+line` requires a leading plus and digits. A dash in
-the page numerator means the command lacks option evidence. An option
-with no matching case remains listed. Regenerate records when the
-canonical names or tiers change. The page checks the recorded arrays against the passing case IDs.
-The matcher counts exit zero and exit one for differences, false predicates,
-and unsuccessful searches in cmp, diff, test, bracket, and the grep family.
-Other nonzero goldens receive no credit. Compression levels are distinct.
-Only macOS and FreeBSD can exclude an option whose matching cases uniformly
-report `host lacks the facility`. The displayed fractions retain the original
-denominators. Declared option refusals checked by their named error
-goldens are listed outside the numerator. Host terminal rejections come
-from the stty suite's declared host goldens.
+A family counts a shared option once across passing cases from the same
+run. The alias row scores its own mode or distinct options. The witness columns name
+a reviewed case and its exact arguments, one field per argument. A dash
+in the case field means the name still needs a witness. An explicit
+override does not prove a default. For example, vdir’s `-g` selects
+long format even when invoked as ls. Both unlzma and lzcat still need
+evidence that distinguishes LZMA-only decoding from automatic detection.
+
+Daily coverage requires 100% on each host. Full coverage is informational.
+The page lists gaps, host limitations, and tested refusals. Neither a
+refusal nor an unsupported case adds to the numerator.
+
+Names beginning with `@` describe usage. The matcher checks positional
+sed scripts and complete editor input sequences. The nohup terminal
+case checks a diagnostic. `@nohup.out` stays uncovered until a case
+compares the file and its contents. An empty argument vector is
+required for `@no-args`.
+Nonzero exits can be evidence for false predicates, differences,
+unsuccessful searches, and false. Bare logname and reset require success.
+For yes, a captured prefix followed by SIGPIPE can demonstrate strings.
+
+Use `--rematch` on the page generator to rescore saved records after a
+matcher change. It builds the guarded native breplay, checks the suite
+trees against the recorded commit, and calls `--option-map` once per
+command. Recorded pass, fail, and unsupported outcomes remain unchanged.
+The cache and raw record hashes stay intact.
 
 ## Publication checks
 

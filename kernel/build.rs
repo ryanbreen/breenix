@@ -342,17 +342,26 @@ fn source_commit() -> Option<(String, bool)> {
     // A commit can move the branch without touching src. Ask Git for the
     // paths so this also works in a linked worktree and at a detached HEAD.
     let watch = |name: &str| {
-        if let Some(path) = git(&["rev-parse", "--git-path", name]) {
-            println!(
-                "cargo:rerun-if-changed={}",
-                String::from_utf8_lossy(&path).trim_end()
-            );
+        let Some(path) = git(&["rev-parse", "--git-path", name]) else {
+            return false;
+        };
+        let path = String::from_utf8_lossy(&path);
+        let path = path.trim_end();
+        if !Path::new(path).exists() {
+            return false;
         }
+        println!("cargo:rerun-if-changed={path}");
+        true
     };
     watch("HEAD");
     watch("index");
     if let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"]) {
-        watch(String::from_utf8_lossy(&branch).trim_end());
+        if !watch(String::from_utf8_lossy(&branch).trim_end()) {
+            // Cargo treats a missing input as stale even on a no-op build. A new
+            // loose ref can supersede the packed entry without rewriting it.
+            watch("packed-refs");
+            watch("refs/heads");
+        }
     }
     let head = String::from_utf8(git(&["rev-parse", "HEAD"])?).ok()?;
     let head = head.trim();
