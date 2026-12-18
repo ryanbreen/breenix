@@ -2,6 +2,7 @@ use crate::{error_value, Result};
 use bu_machine::klog::Control;
 use bu_opt::{Arg::*, Spec};
 use std::ffi::{OsStr, OsString};
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -189,15 +190,19 @@ impl<'a> Options<'a> {
         })?;
         let has = |name: &str| parsed.options.iter().any(|o| o.name == name);
         if has("help") || has("version") {
-            if has("help") {
-                println!(
-                    "{HELP}\nLevels: {}\nFacilities: {}",
-                    LEVELS.join(" "),
-                    FAC.join(" ")
-                );
-            } else {
-                println!("dmesg {}", env!("CARGO_PKG_VERSION"));
-            }
+            bu_diag::stdout(|out| {
+                if has("help") {
+                    writeln!(
+                        out,
+                        "{HELP}\nLevels: {}\nFacilities: {}",
+                        LEVELS.join(" "),
+                        FAC.join(" ")
+                    )
+                } else {
+                    writeln!(out, "dmesg {}", env!("CARGO_PKG_VERSION"))
+                }
+            })
+            .map_err(|e| e.to_string())?;
             return Ok(None);
         }
         if !parsed.operands.is_empty() {

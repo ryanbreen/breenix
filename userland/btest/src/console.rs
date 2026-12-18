@@ -86,8 +86,8 @@ fn os(libbreenix::error::Error::Os(e): libbreenix::error::Error) -> io::Error {
     io::Error::from_raw_os_error(e as i32)
 }
 
-pub fn probe() -> Option<ExitCode> {
-    let mut args = env::args_os();
+pub fn probe(argv: &[OsString]) -> Option<ExitCode> {
+    let mut args = argv.iter();
     let name = args.next()?;
     if name == "-supervisor" && args.len() == 0 {
         println!("\rVT-LOGIN");

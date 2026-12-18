@@ -192,13 +192,14 @@ impl Args {
 
 pub fn command(
     name: &str,
+    argv: impl Iterator<Item = OsString>,
     help: &str,
     options: &[(&str, u8)],
     run: fn(Args) -> io::Result<()>,
 ) -> ExitCode {
     let execute = || {
         let mut args = Args::default();
-        let mut words = std::env::args_os().skip(1);
+        let mut words = argv.skip(1);
         while let Some(word) = words.next() {
             let bytes = word.as_bytes();
             if bytes == b"--" {
@@ -244,13 +245,11 @@ pub fn command(
             };
             for (i, &flag) in flags.iter().enumerate() {
                 match flag {
-                    b'h' => return writeln!(io::stdout(), "{help}"),
+                    b'h' => return bu_diag::stdout(|out| writeln!(out, "{help}")),
                     b'V' => {
-                        return writeln!(
-                            io::stdout(),
-                            "{name} (Breenix) {}",
-                            env!("CARGO_PKG_VERSION")
-                        )
+                        return bu_diag::stdout(|out| {
+                            writeln!(out, "{name} (Breenix) {}", env!("CARGO_PKG_VERSION"))
+                        })
                     }
                     b'C' if name != "showkey" => {
                         let path = if i + 1 < flags.len() {

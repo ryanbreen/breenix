@@ -29,8 +29,8 @@ pub fn options<'a>(
     for o in &p.options {
         let diag = bu_diag::Diagnostics(name);
         let status = match o.name {
-            "help" => diag.help(&format!("Usage: {name} {help}\n  -h, --help     Show usage\n  -V, --version  Show version\n"), 0),
-            "version" => diag.version(env!("CARGO_PKG_VERSION"), 0),
+            "help" => diag.report_help(&format!("Usage: {name} {help}\n  -h, --help     Show usage\n  -V, --version  Show version\n"), 0),
+            "version" => diag.report_version(env!("CARGO_PKG_VERSION"), 0),
             _ => continue,
         };
         std::process::exit(i32::from(status != std::process::ExitCode::SUCCESS))

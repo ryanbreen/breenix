@@ -123,8 +123,8 @@ pub fn command(program: &std::ffi::OsStr, script: Option<&Script>) -> io::Result
     }
 }
 
-pub fn job() -> io::Result<()> {
-    let mut args = std::env::args_os().skip(2);
+/// Run the program and arguments that follow `__pty-job`.
+pub fn job(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()> {
     let mut cmd = Command::new(args.next().ok_or(io::ErrorKind::InvalidInput)?);
     cmd.args(args);
     let mut saved = Termios::default();
