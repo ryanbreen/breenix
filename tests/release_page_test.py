@@ -176,6 +176,12 @@ class ReleasePageTest(unittest.TestCase):
         _, page, _ = self.generate()
         self.assertNotIn("sample", page)
 
+    def test_unexplained_case_is_named(self):
+        self.edit("macos/uname.json", lambda r: r["cases"][1].update(detail="reason missing"))
+        _, page, _ = self.generate()
+        self.assertIn("<td>uname</td><td>no recorded reason</td><td>list</td>", page)
+        self.assertNotIn("reason missing", page)
+
 
 if __name__ == "__main__":
     unittest.main()

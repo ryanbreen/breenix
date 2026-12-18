@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT / "tools/speedbench"))
 from bench import ROWS
 
 REASONS = ("privileged", "keyboard", "clock", "console", "host lacks the facility")
+UNEXPLAINED = "no recorded reason"
 SYSTEMS = {"macos": "macOS", "linux": "Linux", "freebsd": "FreeBSD", "breenix": "Breenix"}
 ARCHES = {"aarch64": "ARM64", "x86_64": "x86-64"}
 FORMS = {"bu": "bu links", "individual": "individual binaries"}
@@ -478,14 +479,14 @@ def tables(data, core):
 
     rows = []
     for run in runs:
-        tally = dict.fromkeys([*REASONS, "no recorded reason"], 0)
+        reasons = dict.fromkeys([*REASONS, UNEXPLAINED], 0)
         for suite in run.suites.values():
-            tally["no recorded reason"] += undeclared(suite)
+            reasons[UNEXPLAINED] += undeclared(suite)
             for status, reason in (suite.cases or {}).values():
                 if status == "unsupported" and reason in REASONS:
-                    tally[reason] += 1
+                    reasons[reason] += 1
         total = sum(run.totals())
-        rows.append([run.name, *map(str, tally.values()), f"{100 * run.totals()[2] / total:.1f}%" if total else "—"])
+        rows.append([run.name, *map(str, reasons.values()), f"{100 * run.totals()[2] / total:.1f}%" if total else "—"])
     yield Table("Unsupported cases by reason", "The limit is 5% of a host's cases.",
                 ["Run", *(r[0].upper() + r[1:] for r in REASONS), "No recorded reason", "Share of cases"],
                 rows, summary=True)
@@ -530,11 +531,16 @@ def tables(data, core):
                 ["Command", *(r.name for r in runs)],
                 [[c, *(suite_cell(r, c) for r in runs)] for c in core.commands])
 
-    rows = [[run.name, command, reason,
-             ", ".join(case for case in core.cases[command] or []
-                       if suite.cases.get(case) == ("unsupported", reason))]
-            for run in runs for command, suite in run.suites.items() if suite.cases
-            for reason in REASONS if ("unsupported", reason) in suite.cases.values()]
+    rows = []
+    for run in runs:
+        for command, suite in run.suites.items():
+            named = {}
+            for case in core.cases[command] or []:
+                status, reason = (suite.cases or {}).get(case, (None, None))
+                if status == "unsupported":
+                    named.setdefault(reason if reason in REASONS else UNEXPLAINED, []).append(case)
+            rows += [[run.name, command, reason, ", ".join(named[reason])]
+                     for reason in [*REASONS, UNEXPLAINED] if reason in named]
     yield Table("Known differences: unsupported cases", "", ["Run", "Command", "Reason", "Cases"], rows)
     yield Table("Known differences: host data",
                 "The suites declare separate expected output for these cases on the named host.",
