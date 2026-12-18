@@ -2181,6 +2181,7 @@ name = "xz"
 version = "0.1.0"
 dependencies = [
  "bu-diag",
+ "bu-sys",
  "bu-xz",
 ]
 

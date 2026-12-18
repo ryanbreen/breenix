@@ -67,6 +67,19 @@ pub fn system(key: i32) -> io::Result<Option<i64>> {
     query(-1, || unsafe { sysconf(key) })
 }
 
+/// Physical memory in bytes for percentage-based command limits.
+#[cfg(not(target_os = "breenix"))]
+pub fn physical_memory() -> io::Result<usize> {
+    // Stable configuration keys for _PHYS_PAGES and PAGESIZE in os/config.rs.
+    let positive = |key| match system(key)? {
+        Some(n @ 1..) => Ok(n as usize),
+        _ => Err(io::Error::from(io::ErrorKind::Unsupported)),
+    };
+    positive(85)?
+        .checked_mul(positive(30)?)
+        .ok_or_else(|| io::Error::other("physical memory size overflow"))
+}
+
 pub fn path(key: i32, file: &Path) -> io::Result<Option<i64>> {
     let path = CString::new(file.as_os_str().as_bytes())?;
     #[cfg(all(target_os = "linux", target_env = "musl"))]

@@ -97,12 +97,20 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
                 }
             }
             (Some("create"), Some(index), None) => {
-                let name = case
-                    .argv
-                    .get(index.parse::<usize>()?)
-                    .ok_or_else(|| format!("{id}: missing output argument {index}"))?;
+                let name = if index == "tree" {
+                    // An archive header can supply the output name instead of argv.
+                    if case.tree.len() != 1 {
+                        return Err(format!("{id}: expected one output path").into());
+                    }
+                    case.tree.keys().next().unwrap().as_os_str()
+                } else {
+                    case.argv
+                        .get(index.parse::<usize>()?)
+                        .ok_or_else(|| format!("{id}: missing output argument {index}"))?
+                        .as_os_str()
+                };
                 // A single component keeps fixture symlinks out of the parent path.
-                if Path::new(name).file_name() != Some(name.as_os_str()) {
+                if Path::new(name).file_name() != Some(name) {
                     return Err(format!("{id}: expected a single output filename").into());
                 }
                 variant.creates.push(name);
