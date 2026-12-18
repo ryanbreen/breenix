@@ -242,6 +242,28 @@ fn interfaces() -> Result<Vec<u8>> {
     Ok(out.into_bytes())
 }
 
+/// The first name that getent(1) lists after an address, or its domain.
+#[cfg(any(test, target_os = "freebsd"))]
+fn resolved(table: &str, domain: bool) -> Option<String> {
+    let name = table.lines().next()?.split_ascii_whitespace().nth(1)?;
+    let name = if domain {
+        name.split_once('.').map_or("", |(_, rest)| rest)
+    } else {
+        name
+    };
+    Some(format!("{name}\n"))
+}
+
+#[test]
+fn resolver_name_and_domain() {
+    let table = "192.0.2.4      node.a.example node\n192.0.2.5      other.example\n";
+    assert_eq!(resolved(table, false).unwrap(), "node.a.example\n");
+    assert_eq!(resolved(table, true).unwrap(), "a.example\n");
+    assert_eq!(resolved("::1\t\tlocalhost\n", true).unwrap(), "\n");
+    assert_eq!(resolved("192.0.2.4\n", false), None);
+    assert_eq!(resolved("", false), None);
+}
+
 fn host_name(argv: &[OsString]) -> Result<Vec<u8>> {
     #[cfg(target_os = "linux")]
     return tool("/usr/bin/hostname", argv);
@@ -267,6 +289,18 @@ fn host_name(argv: &[OsString]) -> Result<Vec<u8>> {
             .find_map(|line| line.strip_prefix(b"name: "))
             .ok_or("the resolver does not know this host")?;
         return Ok([name, b"\n"].concat());
+    }
+    #[cfg(target_os = "freebsd")]
+    if let Some(flag) = argv.last().filter(|a| *a == "-f" || *a == "-d") {
+        // Here hostname(1) prints the node name for -f and trims it for -d.
+        // The options under test ask the resolver, which getent(1) reports.
+        let mut node = tool("/usr/bin/uname", &["-n".into()])?;
+        node.pop();
+        let name = std::os::unix::ffi::OsStringExt::from_vec(node);
+        let table = String::from_utf8(tool("/usr/bin/getent", &["hosts".into(), name])?)?;
+        return Ok(resolved(&table, flag == "-d")
+            .ok_or("the resolver does not know this host")?
+            .into_bytes());
     }
     #[cfg(not(target_os = "linux"))]
     {

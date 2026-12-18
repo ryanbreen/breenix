@@ -162,6 +162,9 @@ keeps the gate open. The macOS row shows, for example, `3/4 + 1 privileged`,
 and the table "Privileged options on macOS" names each option with the runs
 that pass it. The rule covers macOS alone, and only these four options. Any
 other daily option stays a gap there, whatever reason its case gives.
+FreeBSD gets no such credit. `renice -u` passes there, because the guest
+keeps an account for replay. chroot's three options need root, so a FreeBSD
+run leaves them open, for macOS too.
 
 Names beginning with `@` describe usage. The matcher checks positional
 sed scripts and complete editor input sequences. The nohup terminal

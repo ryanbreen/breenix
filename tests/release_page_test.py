@@ -76,6 +76,7 @@ class ReleasePageTest(unittest.TestCase):
         # Passing on Linux does not stand in for a host that did not pass it.
         for other in (measured("freebsd", "unsupported", "privileged"), measured("breenix", "fail")):
             self.assertFalse(row(mac, linux, other)[1])
+        self.assertTrue(row(mac, linux, guest, measured("freebsd", "pass"))[1])
         self.assertFalse(row(mac)[1])
         self.assertFalse(row(mac, measured("linux", "pass", commit="2" * 40))[1])
         # Only the privileged reason counts, and only on macOS.
@@ -264,6 +265,15 @@ class ReleasePageTest(unittest.TestCase):
         self.edit("release.json", lambda m: m["runs"][0].update(link="records/sample-user/sample-host"))
         _, page, _ = self.generate()
         self.assertNotIn("sample", page)
+
+    def test_freebsd_differences_are_listed(self):
+        path = self.base / "userland/uname/suite/hosts.tsv"
+        path.write_text(path.read_text() + "system\tstderr\tfreebsd\nlist\tstdout\tfreebsd\n")
+        table = self.base / "freebsd.tsv"
+        table.write_text(table.read_text().replace("gzip\towner\tpass\t-", "gzip\towner\tunsupported\tprivileged"))
+        _, page, _ = self.generate()
+        self.assertIn("<tr><td>uname</td><td>FreeBSD</td><td>system, list</td></tr>", page)
+        self.assertIn("<tr><td>FreeBSD x86-64, bu links</td><td>gzip</td><td>privileged</td><td>owner</td></tr>", page)
 
     def test_unexplained_case_is_named(self):
         self.edit("macos/uname.json", lambda r: r["cases"][1].update(detail="reason missing"))

@@ -44,6 +44,12 @@ pub fn priority() -> io::Result<(i32, i32)> {
     ))
 }
 
+/// As process 1 the runner has a PID namespace of its own (pid_namespaces(7)),
+/// so the suite's processes are the whole account.
+pub fn private_account() -> io::Result<bool> {
+    Ok(std::process::id() == 1)
+}
+
 /// chroot(2) needs CAP_SYS_CHROOT. Accept root only where the bounding set
 /// keeps the process from gaining more than the suite needs.
 pub fn contained_root() -> io::Result<bool> {

@@ -24,7 +24,7 @@ mod terminal;
 mod variants;
 
 use bu_case::{json::Json, Case, Fixture, Stdout, Suite};
-use bu_sys::signal;
+use bu_sys::{process, signal};
 use scratch::{remove_scratch, Scratch, SCRATCH_LIMIT};
 use std::{
     env,
@@ -606,7 +606,14 @@ fn run_case(
         }
         let (old, maximum) = host::priority().op("getpriority")?;
         let new = (old + delta).min(maximum);
-        goldens.out = line(&id, old, new);
+        // The login session can have a lower nice value than the runner, and
+        // getpriority(2) reports the lowest in the account.
+        let shown = if kind == "user ID" {
+            process::getpriority(process::Scope::User, 0).op("getpriority")?
+        } else {
+            old
+        };
+        goldens.out = line(&id, shown, new);
         if !relative {
             absolute = Some(new.to_string());
         }
@@ -704,10 +711,13 @@ fn stage(program: &str, binary: &Path, exe: &Path) -> Result<()> {
 }
 
 // renice -u reaches the account's other processes that the caller can see.
-// As process 1 the runner has a PID namespace of its own (pid_namespaces(7)),
-// so only then are the suite's processes the whole account.
-fn shared_account(program: &str, case: &Case, runner: u32) -> bool {
-    program == "renice" && case.argv.iter().any(|a| a == "-u" || a == "--user") && runner != 1
+// Run it only where the host shows that the suite has the account to itself.
+fn shared_account(
+    program: &str,
+    case: &Case,
+    private: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<bool> {
+    Ok(program == "renice" && case.argv.iter().any(|a| a == "-u" || a == "--user") && !private()?)
 }
 
 fn replay(
@@ -782,7 +792,9 @@ fn replay(
             remaining: remaining.into(),
         };
         let variant = variants.remove(case.id.as_str()).unwrap_or_default();
-        let reason = if shared_account(&suite.program, case, std::process::id()) {
+        let shared = shared_account(&suite.program, case, host::private_account)
+            .op("list the account's processes")?;
+        let reason = if shared {
             Some(Reason::Privileged)
         } else {
             unsupported(&suite.program, case, &variant)
