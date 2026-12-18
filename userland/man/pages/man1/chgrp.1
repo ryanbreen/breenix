@@ -7,8 +7,9 @@ chgrp \- change the group of a file
 Give a group name or numeric ID. The file owner stays the same.
 .SH OPTIONS
 .TP
-.B \-\-from=GROUP
-Change only entries currently carrying this group.
+.B \-\-from=GROUP, \-\-from=[OWNER]:[GROUP]
+Change only entries currently carrying this group. With a colon, match the
+owner, the group, or both.
 .TP
 .B \-\-reference=FILE
 Take the new value from FILE instead of supplying it separately.
