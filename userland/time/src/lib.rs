@@ -112,7 +112,14 @@ impl Report<'_> {
                 b'k' => u.nsignals.to_string(),
                 // getrusage(2) integral memory fields are unmaintained on the target.
                 b'X' | b'D' | b'p' | b'K' | b't' => "0".into(),
+                // Stable PAGESIZE key from bu-sys's os/config.rs.
+                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+                b'Z' => match bu_sys::configuration::system(30) {
+                    Ok(Some(n @ 1..)) => n.to_string(),
+                    _ => "?".into(),
+                },
                 // Breenix user page size on both architectures (kernel memory layout).
+                #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
                 b'Z' => "4096".into(),
                 _ => {
                     out.extend([b'?', k]);
