@@ -22,11 +22,12 @@ from pathlib import Path
 import re
 import sys
 
+from release_records import CASE_FIELDS, COMMIT, OPTIONS, REASONS, coverage, directory
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/speedbench"))
 from bench import ROWS
 
-REASONS = ("privileged", "keyboard", "clock", "console", "host lacks the facility")
 UNEXPLAINED = "no recorded reason"
 SYSTEMS = {"macos": "macOS", "linux": "Linux", "freebsd": "FreeBSD", "breenix": "Breenix"}
 ARCHES = {"aarch64": "ARM64", "x86_64": "x86-64"}
@@ -37,8 +38,6 @@ REQUIRED = [("macos", "aarch64"), ("linux", "aarch64"), ("linux", "x86_64"), ("f
 TIMED = REQUIRED[:3]
 SPEED_BAR = 1.20
 LICENSES = ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE")
-COMMIT = r"[0-9a-f]{40}"
-CASE_FIELDS = ["command", "case", "status", "reason", "origin"]
 COUNT_FIELDS = ["command", "passed", "failed", "unsupported"]
 DISAGREE = "counts disagree with the cases"
 
@@ -84,6 +83,9 @@ class Suite:
     cases: dict | None
     sha256: str | None = None
     problem: str | None = None
+    options: dict | None = None
+    refusals: set = field(default_factory=set)
+    missing_modes: set = field(default_factory=set)
 
     @property
     def clean(self):
@@ -152,14 +154,49 @@ class Core:
                         cases.append(case)
         return found
 
+    def refusals(self, command, suite, host):
+        """Read only declared case names and the checkout's expected diagnostics."""
+        root = self.root / command / "suite"
+        if command == "stty":
+            for line in (root / "hosts.tsv").read_text().splitlines():
+                case, kind, system = line.split("\t")
+                if kind != "stty" or system != host or suite.cases.get(case, ("",))[0] != "pass":
+                    continue
+                golden = root / "hosts" / host / "golden"
+                match = re.match(r"\{prog\}: invalid argument ‘([a-zA-Z0-9]+)’", (golden / f"{case}.err").read_text())
+                if match and (golden / f"{case}.status").read_text().strip() == "1":
+                    suite.missing_modes.add(match[1])
+        # Only the refused switch is a tested refusal, even in a cluster.
+        declared = {
+            "man": {"refuse-t": "-t", "refuse-h": "-H", "refuse-x": "-X", "refuse-z": "-Z"},
+            "which": {"aliases": "-i"},
+            "zgrep": {"recursive": "-r"},
+            "zmore": {"option": "-n"},
+            "tar": {c: "--" + c for c in ("acls", "selinux", "rmt-command", "rsh-command")},
+            "xz": {c: "--" + c for c in ("x86", "arm", "arm64", "armthumb", "ia64",
+                                         "powerpc", "riscv", "sparc")},
+        }
+        for case, name in declared.get(command, {}).items():
+            if (case in (self.cases[command] or [])
+                    and suite.cases.get(case, ("",))[0] == "pass"
+                    and (root / f"golden/{case}.status").read_text().strip() in ("1", "2")
+                    and re.search(rb"not supported|unsupported output device|unknown option",
+                                  (root / f"golden/{case}.err").read_bytes())):
+                suite.refusals.add(name)
+
 
 def tally(cases):
     states = [status for status, _ in cases.values()]
     return tuple(map(states.count, ("pass", "fail", "unsupported")))
 
 
-def read_json_suite(data):
+def read_json_suite(data, run, cached):
     record = json.loads(data)
+    if cached or record.get("options") is not None:
+        if (record["host"], record["arch"], record["form"]) != (*run.target, run.form):
+            raise ValueError("record belongs to another target")
+        if record.get("commit", None if cached else run.commit) != run.commit:
+            raise ValueError("record belongs to another commit")
     cases = {}
     for case in record["cases"]:
         if case["id"] in cases:
@@ -168,7 +205,11 @@ def read_json_suite(data):
     stored = tuple(count(record[k]) for k in ("passed", "failed", "unsupported"))
     # The case rows are the evidence. Stored totals are only checked against them.
     problem = None if stored == tally(cases) else DISAGREE
-    return record["program"], Suite(tally(cases), cases, digest(data), problem)
+    command = record["program"]
+    options = record.get("options")
+    if options is not None and options != coverage(command, cases, options["by_case"]):
+        raise ValueError("option coverage disagrees with passing cases")
+    return command, Suite(tally(cases), cases, digest(data), problem, options)
 
 
 def read_table(path):
@@ -212,7 +253,9 @@ def check_suite(suite, declared):
 
 
 def load_run(row, base, core):
-    path = base / row["records"]
+    cached = "records" not in row
+    path = (directory(row["commit"], row["host"], row["arch"], row["form"])
+            if cached else base / row["records"])
     raw = path.is_dir()
     run = Run(
         target=(choice(row, "host", SYSTEMS), choice(row, "arch", ARCHES)),
@@ -231,7 +274,7 @@ def load_run(row, base, core):
     if raw:
         suites = {}
         for file in sorted(path.glob("*.json")):
-            command, suite = read_json_suite(file.read_bytes())
+            command, suite = read_json_suite(file.read_bytes(), run, cached)
             if command in suites:
                 raise ValueError("two records for one suite")
             suites[command] = suite
@@ -249,6 +292,8 @@ def load_run(row, base, core):
         if command in suites:
             run.suites[command] = suites[command]
             suites[command].problem = check_suite(suites[command], core.cases[command])
+            if suites[command].options is not None:
+                core.refusals(command, suites[command], run.target[0])
     return run
 
 
@@ -363,6 +408,60 @@ def binary_gaps(data, core, target):
     return len(clean), gaps
 
 
+def option_row(run, command, suite):
+    """Raw fractions keep the listed denominators visible, even for host exclusions."""
+    inventory = OPTIONS[command]
+    options = suite.options
+    missing = [f"{mode} (host terminal rejects this mode)" for mode in sorted(suite.missing_modes)]
+    missing.extend(f"{name} (tested refusal)" for name in sorted(suite.refusals))
+    excluded = set()
+    for name in sorted(inventory.full - set(options["full"]) - suite.refusals):
+        results = [suite.cases[c] for c, names in options["by_case"].items() if name in names]
+        if not results:
+            reason = "no matching case"
+        elif any(status != "unsupported" for status, _ in results):
+            reason = "no passing case"
+        else:
+            reasons = {r if r in REASONS else UNEXPLAINED for _, r in results}
+            reason = ", ".join(sorted(reasons))
+            if run.target[0] in ("macos", "freebsd") and reasons == {"host lacks the facility"}:
+                excluded.add(name)
+        missing.append(f"{name} ({reason})")
+    fractions = []
+    met = suite.clean
+    for key, names, total, bar in zip(("daily", "full"), (inventory.daily, inventory.full),
+                                      inventory.totals, (100, 90)):
+        covered = len(set(options[key]) - suite.refusals)
+        listed = max(total, len(names))
+        fractions.append(f"{covered}/{listed}")
+        if len(names) < total:
+            missing.append(f"{total - len(names)} {key} without a listed name")
+            met = False
+        eligible = listed - len(excluded & names)
+        met &= covered * 100 >= eligible * bar
+    # Untested gaps keep the criterion open even above 90%.
+    met &= inventory.full - set(options["full"]) - suite.refusals <= excluded
+    return [run.name, command, *fractions, missing or "—"], met
+
+
+def option_criteria(data, core):
+    gaps = []
+    good = 0
+    for target in REQUIRED:
+        runs = [r for r in data["runs"] if covers(target, r.target) and r.commit == data["commit"]]
+        if not runs:
+            gaps.append(f"{target_name(target)}: no run at the release commit")
+            continue
+        missing = min(len(core.commands) - sum(
+            option_row(run, c, s)[1] for c, s in run.suites.items() if s.options is not None)
+            for run in runs)
+        if missing:
+            gaps.append(f"{target_name(target)}: {plural(missing, 'command')} without sufficient coverage")
+        else:
+            good += 1
+    return "3. Options", f"{good} of {len(REQUIRED)} required hosts meet the option bar.", gaps
+
+
 def criteria(data, core):
     """Rows of (criterion, what the records show, what is missing)."""
     runs = data["runs"]
@@ -377,8 +476,7 @@ def criteria(data, core):
     rows.append(("2. Hosts", f"{len(seen)} of {len(REQUIRED)} required hosts have a record for each core suite at the release commit.",
                  [f"{target_name(t)}: no full run at the release commit" for t in REQUIRED if t not in seen]))
 
-    rows.append(("3. Options", "The run records do not carry option coverage.",
-                 ["A per-host record of the daily and full options, with each refused or host-lacking option"]))
+    rows.append(option_criteria(data, core))
 
     gaps, good = [], 0
     for target in REQUIRED:
@@ -549,6 +647,15 @@ def tables(data, core):
     yield Table("Commands by host", "Each cell gives cases passed/failed/unsupported.",
                 ["Command", *(r.name for r in runs)],
                 [[c, *(suite_cell(r, c) for r in runs)] for c in core.commands])
+
+    yield Table("Option coverage by host",
+                "Options exercised by passing cases over options listed, excluding tested refusals from the numerator. "
+                "Daily requires 100% and full requires 90% with tested "
+                "refusals for the remainder. Only macOS and FreeBSD can exclude unavailable facilities. "
+                "The fractions include those exclusions. Unnamed board entries stay open.",
+                ["Run", "Command", "Daily", "Full", "Uncovered options and reasons"],
+                [option_row(r, c, s)[0] if s.options is not None else [r.name, c, "—", "—", "no option record"]
+                 for r in runs for c, s in r.suites.items()])
 
     rows = []
     for run in runs:
