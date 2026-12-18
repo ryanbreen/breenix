@@ -163,7 +163,7 @@ fn shell(program: &str, case: &Case) -> bool {
                     | "check-link"
             ),
             "ed" => case.id == "shell",
-            "sed" => matches!(case.id.as_str(), "mode" | "permissions"),
+            "sed" => matches!(case.id.as_str(), "mode" | "permissions" | "shell"),
             "split" => case
                 .argv
                 .iter()
