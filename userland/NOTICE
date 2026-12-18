@@ -1,16 +1,15 @@
 Breenix Wonderland
 Copyright (c) 2026 Ryan Breen
 
-Breenix Wonderland is the portable core of the Breenix userland: the commands
-in core.tsv, the bu multi-call binary, and the crates they use from this
-directory. Each of these packages declares
+Breenix Wonderland is the portable core of the Breenix userland: the packages
+listed in core.tsv. Each of them declares
 
     license = "MIT OR Apache-2.0"
 
 in its Cargo.toml. You may use them under the MIT License (LICENSE-MIT) or the
-Apache License, Version 2.0 (LICENSE-APACHE), at your option. The
-manual pages belong to the man package. A package here that does not declare
-this license is not part of the core, and neither file applies to it.
+Apache License, Version 2.0 (LICENSE-APACHE), at your option. The manual
+pages belong to the man package. A package here that does not declare this
+license is not part of the core, and neither file applies to it.
 
 The license texts are the SPDX License List 3.27.0 texts of MIT and Apache-2.0
 (https://spdx.org/licenses/), with the copyright line of MIT filled in.
@@ -18,9 +17,10 @@ The license texts are the SPDX License List 3.27.0 texts of MIT and Apache-2.0
 Unicode data
 ------------
 
-crates/bu-locale/src/width.rs and crates/bu-pcre/src/categories.rs are
-generated from the Unicode Character Database 17.0.0
-(https://www.unicode.org/Public/17.0.0/ucd/). These terms apply to that data:
+The text files in data/unicode come from the Unicode Character Database 17.0.0
+(https://www.unicode.org/Public/17.0.0/ucd/). crates/bu-locale/src/width.rs and
+crates/bu-pcre/src/categories.rs are generated from that database. These terms
+apply to that data:
 
 UNICODE LICENSE V3
 

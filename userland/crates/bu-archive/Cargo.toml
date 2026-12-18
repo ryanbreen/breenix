@@ -22,7 +22,7 @@ bu-regex = { path = "../bu-regex" }
 bu-walk = { path = "../bu-walk" }
 
 [target.'cfg(target_os = "breenix")'.dependencies]
-libbreenix = { path = "../../../libs/libbreenix", features = ["std"] }
+libbreenix = { workspace = true }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -1,6 +1,5 @@
 //! The portable core names its product and license the same way everywhere.
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::{env, fs};
 
@@ -11,50 +10,26 @@ const UNNAMED: &[&str] = &[
     "unzip",
 ];
 
+/// Each row is a package directory. Rows with a slash are support crates.
 fn core() -> impl Iterator<Item = &'static str> {
     include_str!("../../../core.tsv")
         .lines()
         .filter(|s| !s.starts_with('#'))
 }
 
-/// Return the packages in this directory that a manifest names by path.
-fn dependencies(userland: &Path, package: &Path, manifest: &str) -> Vec<PathBuf> {
-    manifest
-        .lines()
-        .filter_map(|s| s.split_once("path = \"")?.1.split_once('"'))
-        .map(|(path, _)| package.join(path))
-        .filter(|path| path.join("Cargo.toml").is_file())
-        .map(|path| path.canonicalize().unwrap())
-        .filter(|path| path.starts_with(userland))
-        .collect()
-}
-
 #[test]
 fn core_manifests_declare_the_license() {
-    let bu = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let userland = bu.ancestors().nth(2).unwrap().canonicalize().unwrap();
+    let userland = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for file in ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"] {
         assert!(userland.join(file).is_file(), "missing {file}");
     }
-    // bu also dispatches commands outside the core on Breenix.
-    let manifest = fs::read_to_string(bu.join("Cargo.toml")).unwrap();
-    let mut missing = Vec::new();
-    if !manifest.lines().any(|s| s == LICENSE) {
-        missing.push(bu.to_owned());
-    }
-    let mut seen = BTreeSet::new();
-    let mut queue: Vec<_> = core().map(|name| userland.join(name)).collect();
-    while let Some(package) = queue.pop() {
-        if !seen.insert(package.clone()) {
-            continue;
-        }
-        let manifest = fs::read_to_string(package.join("Cargo.toml")).unwrap();
-        queue.extend(dependencies(&userland, &package, &manifest));
-        if !manifest.lines().any(|s| s == LICENSE) {
-            missing.push(package);
-        }
-    }
-    assert!(seen.len() > core().count(), "no libraries found");
+    let missing: Vec<_> = core()
+        .filter(|package| {
+            let manifest = userland.join(package).join("Cargo.toml");
+            let manifest = fs::read_to_string(manifest).unwrap();
+            !manifest.lines().any(|s| s == LICENSE)
+        })
+        .collect();
     assert!(missing.is_empty(), "no license field: {missing:?}");
 }
 
@@ -73,7 +48,7 @@ fn core_text_names_the_product() {
     };
     let mut wrong = Vec::new();
     let mut unnamed = Vec::new();
-    for name in core() {
+    for name in core().filter(|s| !s.contains('/')) {
         let option = match name {
             "clear" | "reset" => "-V",
             "resize" => "-v",
