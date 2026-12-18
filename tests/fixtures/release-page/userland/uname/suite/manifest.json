@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "program": "uname",
+  "binary": "uname",
+  "cases": [
+    {
+      "id": "system",
+      "source": "manual",
+      "argv": []
+    },
+    {
+      "id": "list",
+      "source": "manual",
+      "argv": []
+    }
+  ]
+}

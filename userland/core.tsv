@@ -1,4 +1,4 @@
-# command
+# Workspace member paths. Top-level members are commands.
 ar
 arch
 awk
@@ -160,3 +160,38 @@ zfgrep
 zgrep
 zless
 zmore
+# Dispatcher and support packages
+crates/bu
+crates/bu-ar
+crates/bu-archive
+crates/bu-bytes
+crates/bu-bzip2
+crates/bu-case
+crates/bu-collate
+crates/bu-color
+crates/bu-copy
+crates/bu-crc
+crates/bu-diag
+crates/bu-diff
+crates/bu-flate
+crates/bu-fmt
+crates/bu-hash
+crates/bu-human
+crates/bu-io
+crates/bu-lines
+crates/bu-locale
+crates/bu-lzw
+crates/bu-num
+crates/bu-opt
+crates/bu-pager
+crates/bu-pcre
+crates/bu-quote
+crates/bu-regex
+crates/bu-roff
+crates/bu-run
+crates/bu-screen
+crates/bu-sys
+crates/bu-time
+crates/bu-walk
+crates/bu-xz
+time/wait
