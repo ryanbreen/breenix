@@ -33,7 +33,7 @@ impl From<NativeTime> for Timeval {
             tv_sec: t.sec,
             #[cfg(target_os = "macos")]
             tv_usec: i64::from(t.usec),
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             tv_usec: t.usec,
         }
     }

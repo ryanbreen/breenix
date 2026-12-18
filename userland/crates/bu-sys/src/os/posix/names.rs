@@ -62,6 +62,36 @@ pub fn system_fields() -> io::Result<[OsString; 6]> {
         let value = CStr::from_bytes_until_nul(&field).map_err(|_| io::ErrorKind::InvalidData)?;
         *dest = OsString::from_vec(value.to_bytes().to_vec());
     }
+    #[cfg(target_os = "freebsd")]
+    for (index, name) in [(1, c"kern.hostname"), (3, c"kern.version")] {
+        // The exported uname(3) truncates these to 31 bytes. sysctl(3)
+        // returns the full strings checked by system_names against uname(1).
+        if result[index].len() == abi::UTS_WIDTH - 1 {
+            extern "C" {
+                fn sysctlbyname(
+                    name: *const c_char,
+                    out: *mut u8,
+                    len: *mut usize,
+                    new: *const u8,
+                    size: usize,
+                ) -> i32;
+            }
+            let mut bytes = vec![0; 4096];
+            let mut len = bytes.len();
+            // SAFETY: counted writable storage and a null new-value pointer.
+            checked(unsafe {
+                sysctlbyname(name.as_ptr(), bytes.as_mut_ptr(), &mut len, ptr::null(), 0)
+            })?;
+            bytes.truncate(len);
+            if bytes.pop() != Some(0) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            if index == 3 && bytes.last() == Some(&b'\n') {
+                bytes.pop();
+            }
+            result[index] = OsString::from_vec(bytes);
+        }
+    }
     Ok(result)
 }
 

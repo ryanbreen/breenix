@@ -1,18 +1,18 @@
 //! GNU Coreutils manual §stty. Ordering and defaults follow bcapture
 //! --linux. Only the host table knows the masks and character indices.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "linux"))]
 pub use bu_sys::terminal::DISABLED;
 use bu_sys::terminal::{cc, Termios};
 #[cfg(target_os = "linux")]
 use bu_sys::terminal::{cc::VSWTC, BAUD, RATES};
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "linux"))]
 use bu_sys::terminal::{CONTROL, INPUT, LOCAL, OUTPUT, TAB_BITS};
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "linux"))]
 use cc::{VDISCARD, VREPRINT};
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "macos", target_os = "freebsd", target_os = "linux")))]
 #[path = "breenix.rs"]
 mod breenix;
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "macos", target_os = "freebsd", target_os = "linux")))]
 pub use breenix::*;
 use std::fmt::Write;
 
@@ -24,14 +24,14 @@ pub const CHARS: &[(&str, usize, u8)] = &[
     ("eof", cc::VEOF, 4),
     ("eol", cc::VEOL, DISABLED),
     ("eol2", cc::VEOL2, DISABLED),
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
     ("swtch", VSWTC, DISABLED),
     ("start", cc::VSTART, 17),
     ("stop", cc::VSTOP, 19),
     ("susp", cc::VSUSP, 26),
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     ("dsusp", cc::VDSUSP, DISABLED),
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     ("status", cc::VSTATUS, DISABLED),
     ("rprnt", VREPRINT, 18),
     ("werase", cc::VWERASE, 23),
@@ -91,6 +91,10 @@ fn simple(t: &mut Termios, word: &str) -> bool {
                 let shift = mask.trailing_zeros();
                 let n = u32::from(*digit).wrapping_sub(u32::from(b'0') + first);
                 let value = if key == "tab" {
+                    #[cfg(target_os = "freebsd")]
+                    if matches!(n, 1 | 2) {
+                        return false;
+                    }
                     // macOS uses a separate expansion bit for tab3.
                     let Some(&v) = TAB_BITS.get(n as usize) else {
                         return false;
@@ -165,9 +169,20 @@ pub fn apply(t: &mut Termios, word: &str) -> bool {
         _ => return simple(t, word),
     };
     list.split_ascii_whitespace().all(|part| {
+        // FreeBSD has no fill or delay fields. Its PTY ignores EXTPROC
+        // changes through tcsetattr. Only the group reset omits these.
+        #[cfg(target_os = "freebsd")]
+        if word == "sane"
+            && matches!(
+                part,
+                "-ofill" | "-ofdel" | "nl0" | "cr0" | "bs0" | "vt0" | "ff0" | "-extproc"
+            )
+        {
+            return true;
+        }
         // These groups clear obsolete translation flags where they exist.
         // Explicit requests for a missing flag still fail.
-        if cfg!(target_os = "macos")
+        if cfg!(any(target_os = "macos", target_os = "freebsd"))
             && matches!(word, "raw" | "-cooked" | "sane")
             && matches!(part, "-xcase" | "-iuclc" | "-olcuc")
         {
@@ -178,7 +193,7 @@ pub fn apply(t: &mut Termios, word: &str) -> bool {
 }
 
 // Accepted baud operands, expressed directly as decimal rates on macOS.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
 const RATES: &[u32] = &[
     0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 7200, 9600, 14400, 19200,
     28800, 38400, 57600, 76800, 115200, 230400, 460800, 500000, 576000, 921600, 1000000, 1152000,
@@ -195,20 +210,20 @@ pub fn rate(word: &str) -> Option<u32> {
     };
     RATES.contains(&n).then_some(n)
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
 pub fn set_rate(t: &mut Termios, n: u32) {
     t.c_ispeed = n;
     t.c_ospeed = n;
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
 pub fn set_rate(t: &mut Termios, n: u32) {
     let i = RATES.iter().position(|&v| v == n).unwrap() as u32;
     t.c_cflag = (t.c_cflag & !(BAUD | (BAUD << 16))) | if i < 16 { i } else { 0x1000 | (i - 16) };
 }
 pub fn speed(t: &Termios, verbose: bool) -> String {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     let (input, output) = (t.c_ispeed, t.c_ospeed);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
     let (input, output) = {
         let decode = |bits: u32| RATES[((bits & 15) | ((bits & 0x1000) >> 8)) as usize];
         (decode(t.c_cflag >> 16), decode(t.c_cflag))
@@ -221,9 +236,9 @@ pub fn speed(t: &Termios, verbose: bool) -> String {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
 const SAVED_SLOTS: usize = bu_sys::terminal::NATIVE_NCCS;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
 const SAVED_SLOTS: usize = cc::NCCS;
 
 pub fn save(t: &Termios) -> String {
@@ -231,7 +246,7 @@ pub fn save(t: &Termios) -> String {
         "{:x}:{:x}:{:x}:{:x}",
         t.c_iflag, t.c_oflag, t.c_cflag, t.c_lflag
     );
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     let _ = write!(text, ":{:x}:{:x}", t.c_ispeed, t.c_ospeed);
     for c in &t.c_cc[..SAVED_SLOTS] {
         let _ = write!(text, ":{c:x}");
@@ -248,7 +263,7 @@ pub fn restore(t: &mut Termios, value: &str) -> Option<()> {
         c_lflag: next()?,
         ..*t
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     {
         new.c_ispeed = next()?;
         new.c_ospeed = next()?;

@@ -29,7 +29,7 @@ impl Drop for Group {
 }
 
 // POSIX poll(2): pollfd has int fd, short events, and short revents.
-// Darwin and Linux poll(2) use POLLIN=1 and POLLOUT=4.
+// Darwin, FreeBSD, and Linux poll(2) use POLLIN=1 and POLLOUT=4.
 #[repr(C)]
 struct PollFd {
     fd: i32,
@@ -38,7 +38,7 @@ struct PollFd {
 }
 #[cfg(target_os = "linux")]
 type Count = usize;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
 type Count = u32;
 unsafe extern "C" {
     fn poll(fds: *mut PollFd, n: Count, timeout: i32) -> i32;
@@ -91,9 +91,9 @@ pub fn run(
     let mut master = None;
     let mut pending = input.unwrap_or_default();
     let mut pipe: Option<File> = None;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     let mut playback = None;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     if let Some(script) = &case.script {
         if input.is_some() {
             let (reader, writer) = io::pipe()?;
@@ -107,7 +107,7 @@ pub fn run(
         playback = Some(state);
     }
     if case.env.contains_key("BTEST_TERMINAL") {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "freebsd"))]
         let (tty, slave) = host::pair(true)?;
         #[cfg(target_os = "linux")]
         let (tty, slave) = host::pair()?;
@@ -145,12 +145,12 @@ pub fn run(
                 status = Some(group.finish()?);
             }
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "freebsd"))]
         let previous = out.len();
         let drained = drain(&mut stdout, &mut out, prefix, pty)?;
         drain(&mut stderr, &mut err, None, false)?;
         let done = status.is_some() && drained && stderr.is_none();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "freebsd"))]
         if let Some(p) = &mut playback {
             if let Some(record) = p.advance(
                 &mut stdout,

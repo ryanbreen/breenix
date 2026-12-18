@@ -94,7 +94,7 @@ pub fn path(key: i32, file: &Path) -> io::Result<Option<i64>> {
     let native = key;
     // SAFETY: the terminated path lives through the query.
     let result = query(-1, || unsafe { pathconf(path.as_ptr().cast(), native) });
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     // MAX_CANON, MAX_INPUT, and VDISABLE apply only to terminals.
     // getconf -a reports these as undefined for a directory.
     if matches!(key, 1 | 2 | 8)
