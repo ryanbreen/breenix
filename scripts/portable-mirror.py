@@ -125,7 +125,10 @@ compile_error!("Build for Breenix from the full Breenix tree.");
 
 def project(root, split, source, commit):
     manifest = git(root, "show", f"{split}:Cargo.toml")
-    packages = set(tomllib.loads(manifest)["workspace"]["members"])
+    # Cargo also makes path dependencies such as time/wait implicit members.
+    # Inspect the split itself, including packages omitted from workspace.members.
+    files = git(root, "ls-tree", "-r", "--name-only", split).splitlines()
+    packages = {path.removesuffix("/Cargo.toml") for path in files if path.endswith("/Cargo.toml")}
     members = [line for line in git(root, "show", f"{split}:core.tsv").splitlines()
                if line and not line.startswith("#")]
     core = set(members)
@@ -134,7 +137,7 @@ def project(root, split, source, commit):
 
     # Start with an empty index so a retired package cannot survive a sync.
     # Exclusions also cover nested non-core packages inside a core command.
-    names = set(git(root, "ls-tree", "--name-only", split).splitlines())
+    names = {path.partition("/")[0] for path in files}
     extra = names & (LICENSES | {"data", "closed_stdio.py"})
     if extra & LICENSES and not LICENSES <= extra:
         raise ValueError("incomplete license files")

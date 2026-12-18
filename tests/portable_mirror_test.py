@@ -87,6 +87,16 @@ doctest = false
         return git(self.dest, "rev-parse", "HEAD")
 
     def test_split_history_and_standalone_workspace(self):
+        # Like time/wait, a path dependency can be an implicit workspace member.
+        self.write("tool/helper/Cargo.toml", """[package]
+name = "helper"
+version = "0.1.0"
+edition.workspace = true
+""")
+        self.write("tool/helper/src/lib.rs", "")
+        self.append("tool/Cargo.toml", '[dependencies]\nhelper = { path = "helper" }\n')
+        self.append("core.tsv", "tool/helper\n")
+        self.commit("add implicit member")
         (self.source / "unrelated").touch()
         self.commit("outside userland")
         self.write("tool/src/lib.rs", "pub fn core() {}")
@@ -94,7 +104,7 @@ doctest = false
         self.write("tool/src/lib.rs", "uncommitted")
         self.sync()
         self.assertEqual(git(self.dest, "log", "--format=%s", "HEAD^").splitlines(),
-                         ["update tool", "initial packages"])
+                         ["update tool", "add implicit member", "initial packages"])
         self.assertEqual(git(self.dest, "log", "-1", "--format=%an %at", "HEAD^"),
                          "Fixture 978307200")
         self.assertIn(source, git(self.dest, "log", "-1", "--format=%B"))
@@ -107,7 +117,7 @@ doctest = false
             self.assertEqual((self.dest / path).read_bytes(), (self.root / path).read_bytes())
         self.assertIn("Breenix Wonderland", (self.dest / "README.md").read_text())
         manifest = tomllib.loads((self.dest / "Cargo.toml").read_text())
-        self.assertEqual(set(manifest["workspace"]["members"]), {"tool", "crates/bu"})
+        self.assertEqual(set(manifest["workspace"]["members"]), {"tool", "tool/helper", "crates/bu"})
         self.assertEqual(manifest["profile"]["release"]["panic"], "abort")
         bu = tomllib.loads((self.dest / "crates/bu/Cargo.toml").read_text())
         self.assertNotIn("target", bu)
@@ -117,7 +127,7 @@ doctest = false
                                          "--prefix", "none", "--format", "{p}"], cwd=self.dest)
         # Cargo separates the workspace roots with blank lines.
         names = {line.split()[0] for line in graph.splitlines() if line.strip()}
-        self.assertEqual(names, {b"tool", b"bu"})
+        self.assertEqual(names, {b"tool", b"helper", b"bu"})
         for repo in (self.dest, self.source):
             self.assertEqual(git(repo, "remote"), "")
 
