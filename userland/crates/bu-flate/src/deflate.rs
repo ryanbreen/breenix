@@ -52,25 +52,54 @@ struct Block {
     literals: [u32; 286],
     distances: [u32; 30],
 }
+
+#[test]
+fn chain_reaches_position_zero_at_the_window_limit() {
+    let mut data = vec![0; WINDOW];
+    data[..5].copy_from_slice(b"abcde");
+    // The newer key differs by (1, -2, 1), so its base-257 hash
+    // differs by exactly 65536. Search must follow its link back to 0.
+    data[100..103].copy_from_slice(b"b`d");
+    data.extend_from_slice(b"abcde");
+    for level in [1, 6] {
+        let block = Block::parse(&data, WINDOW, level);
+        assert!(matches!(
+            block.tokens.as_slice(),
+            [Token::Match {
+                len: 5,
+                dist: 32768,
+                ..
+            }]
+        ));
+    }
+}
+
 impl Block {
     fn parse(data: &[u8], start: usize, level: u8) -> Self {
         // Index one block plus the previous window. Each chain only
         // points backwards. An all-ones index terminates the chain.
         // Our base-257 hash uses one more than the byte alphabet size,
         // with 16 bucket bits to keep head storage at 256 KiB.
-        // Complement heads so zero-filled buckets denote empty chains.
-        // Only positions with a full three-byte key need a link.
-        let mut heads = vec![0u32; 1 << 16];
-        let prev: Vec<_> = data
-            .windows(3)
-            .enumerate()
-            .map(|(i, key)| {
-                let hash = ((usize::from(key[0]) * 257 + usize::from(key[1])) * 257
-                    + usize::from(key[2]))
-                    & 65535;
-                !std::mem::replace(&mut heads[hash], !(i as u32))
-            })
-            .collect();
+        let hash = |key: &[u8]| {
+            ((usize::from(key[0]) * 257 + usize::from(key[1])) * 257 + usize::from(key[2])) & 65535
+        };
+        // On x86-64 the direct loop avoids reloading the bucket slice
+        // and checking the iterator position for each three-byte key.
+        let prev = if cfg!(target_arch = "x86_64") {
+            let mut heads = vec![u32::MAX; 1 << 16];
+            let mut prev = vec![u32::MAX; data.len()];
+            for (i, key) in data.windows(3).enumerate() {
+                prev[i] = std::mem::replace(&mut heads[hash(key)], i as u32);
+            }
+            prev
+        } else {
+            // Complement heads so zero-filled buckets denote empty chains.
+            let mut heads = vec![0u32; 1 << 16];
+            data.windows(3)
+                .enumerate()
+                .map(|(i, key)| !std::mem::replace(&mut heads[hash(key)], !(i as u32)))
+                .collect()
+        };
         // The greedy level has no pending match or lookahead. Give its
         // short chain a constant bound in the token loop.
         if level == 1 {
