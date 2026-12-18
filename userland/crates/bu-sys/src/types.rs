@@ -27,6 +27,9 @@ impl Timespec {
 
 /// A signal disposition: the default, `SIG_IGN`, or a handler. Safe code
 /// cannot make one from a number, so it cannot install a stray address.
+///
+/// A handler interrupts arbitrary code, so write it with async-signal-safe
+/// calls and atomics only. The type does not check this.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Handler(pub(crate) u64);
 impl Handler {
