@@ -97,16 +97,29 @@ edition.workspace = true
         self.append("tool/Cargo.toml", '[dependencies]\nhelper = { path = "helper" }\n')
         self.append("core.tsv", "tool/helper\n")
         self.commit("add implicit member")
+        git(self.source, "checkout", "-qb", "side")
+        self.write("tool/src/side.rs", "pub fn side() {}")
+        with patch.dict(os.environ, GIT_AUTHOR_NAME="Contributor",
+                        GIT_AUTHOR_DATE="2002-02-02T00:00:00Z"):
+            self.commit("side work")
+        git(self.source, "checkout", "-q", "main")
         (self.source / "unrelated").touch()
         self.commit("outside userland")
         self.write("tool/src/lib.rs", "pub fn core() {}")
-        source = self.commit("update tool")
+        self.commit("update tool")
+        git(self.source, "merge", "-q", "-m", "merge side", "side")
+        source = git(self.source, "rev-parse", "HEAD")
         self.write("tool/src/lib.rs", "uncommitted")
         self.sync()
-        self.assertEqual(git(self.dest, "log", "--format=%s", "HEAD^").splitlines(),
-                         ["update tool", "add implicit member", "initial packages"])
-        self.assertEqual(git(self.dest, "log", "-1", "--format=%an %at", "HEAD^"),
-                         "Fixture 978307200")
+        history = git(self.dest, "log", "--topo-order", "--format=%an %at %s", "HEAD^")
+        self.assertEqual(history.splitlines(), [
+            "Fixture 978307200 merge side",
+            "Contributor 1012608000 side work",
+            "Fixture 978307200 update tool",
+            "Fixture 978307200 add implicit member",
+            "Fixture 978307200 initial packages",
+        ])
+        self.assertEqual(git(self.dest, "log", "-1", "--format=%s", "HEAD^^2"), "side work")
         self.assertIn(source, git(self.dest, "log", "-1", "--format=%B"))
         self.assertEqual(git(self.dest, "rev-parse", "HEAD^1^{tree}"),
                          git(self.source, "rev-parse", "HEAD:userland"))
@@ -146,6 +159,8 @@ edition.workspace = true
         self.assertEqual((self.dest / "guest/src/lib.rs").read_text(), "pub fn promoted() {}")
         self.assertEqual(self.sync(), new)
         self.assertEqual(git(self.dest, "status", "--porcelain"), "")
+        git(self.source, "commit", "--amend", "-qm", "rewrite promotion")
+        self.assertEqual(self.sync(success=False), new)
 
     def test_failed_projection_and_dirty_checkout_leave_main_intact(self):
         old = self.sync()
