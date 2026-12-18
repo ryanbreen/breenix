@@ -791,11 +791,12 @@ def rematch(data, core):
         for command, suite in run.suites.items():
             if suite.options is None:
                 continue
-            if command not in maps:
+            key = command, run.target[0]
+            if key not in maps:
                 path = core.root / command / "suite"
                 subprocess.run(["git", "diff", "--quiet", run.commit, "--", path], cwd=ROOT, check=True)
-                maps[command] = json.loads(subprocess.check_output([runner, "--option-map", path]))
-            suite.options = coverage(command, suite.cases, maps[command])
+                maps[key] = json.loads(subprocess.check_output([runner, "--option-map", path, run.target[0]]))
+            suite.options = coverage(command, suite.cases, maps[key])
 
 
 def main():

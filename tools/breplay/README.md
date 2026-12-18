@@ -53,7 +53,9 @@ and verification steps. Build the helpers alongside the command as needed.
 |---|---|
 | env | nice and nohup for SIGPIPE inheritance |
 | nice, setsid | true, false, or tty as named in the arguments |
-| timeout, taskset, flock, time, xargs | true or false as named in the arguments |
+| timeout, taskset, flock, xargs | true or false as named in the arguments, and echo and sleep for flock's `wait` |
+| time | true, false, or sleep as named in the arguments |
+| chroot | id or touch as named in the arguments |
 | stdbuf | printenv |
 | man | head |
 | ed | cat for shell |
@@ -94,7 +96,11 @@ write access.
 The detached `logname` case needs no guest account. For `renice`, the runner
 reads the inherited priority and translates the zero-based captures to the
 private child PID and host priority range. At nice 15, `change` requests
-absolute priority 19, and `relative` adds 2 to reach 17.
+absolute priority 19, and `relative` adds 2 to reach 17. The `group` case
+names group 0, which setpriority(2) reads as the caller's own group. Its
+`user` case names user 0, the caller's own account, and so also changes the
+account's other processes in the same PID namespace. It runs only when the
+runner is process 1 of a container, not on a shared account.
 
 The `script` suite sets `SHELL=/bin/sh` for cases that record a command.
 Those cases need a second PTY inside the supervisor's sandbox. Linux uses
@@ -122,6 +128,7 @@ tab-separated fields. Case IDs refer to the shared manifest.
 | `effective` | `account` | `inherited` | Replace the guest account in the capture with what the host's `id -un` (`whoami`) or `id -Gn` (`groups`) prints. |
 | `version` | `run` | `unprivileged` | Run this case of a `BTEST_ROOT` suite as the invoking account. It ends before any privileged call. |
 | `invalid` | `run` | `inherited-name` | The same, for a case whose `BTEST_HOST_INITIAL` names the guest. The host keeps its own name in place of that one. |
+| `addresses` | `query` | `inherited` | For `hostname`, require what the host's own tools print instead of the guest golden. |
 | `set` | `unsupported` | `privileged` | The case needs root on macOS, Linux, and FreeBSD. |
 | `x-refused` | `macos-unsupported` | `host lacks the facility` | Only macOS lacks it. `linux-unsupported` and `freebsd-unsupported` work the same way. |
 | `native` | `refused-name` | `macos` | The file system on macOS refuses a name this case needs. |
@@ -138,6 +145,16 @@ root, so chroot's `missing` case runs there. macOS and Linux check first.
 It is refused when the manifest expects the case to set the host name.
 The runner reads uname(2) before and after each `run` case, and the case
 fails if the host name changed. It reads the name and does not set it.
+
+A `query` row compares with hostname(1) on the host, run with the same
+arguments. On macOS and FreeBSD `-I` is checked against ifconfig(8), because
+hostname(1) lacks it there. On macOS `-f` is checked against dscacheutil(1).
+Apple's `-f` prints the node name, and Debian's prints the resolver's name.
+The macOS profile lets this suite read `/etc/hosts` and reach the system
+resolver. On Linux it can read `/etc/hosts`.
+
+`{uname:s}` and the fields `n`, `r`, `v`, and `m` in an expected stdout are
+filled in from the host's uname(1). btest fills them from uname(2).
 
 The `nice` variant reads the launcher's priority with getpriority(2) before
 the command runs. At niceness 15, the captured increments 4, 2, and 10
@@ -173,14 +190,17 @@ in the manifest's native argv. The `daily` and `full` arrays under `options`
 are the distinct names exercised by passing comparisons. The matcher reads each
 golden status. It credits status 0 and ordinary exit-one differences or
 false results for cmp, diff, test, bracket, and the grep family. It also
-credits comm's `strict` and patch's `forward` refusals by case name. Other
-nonzero exits leave the case map empty. The result identifies the
+credits comm's `strict` and patch's `forward` refusals by case name, 124 and
+137 for timeout, which stand for the limit and for KILL, and 8 for watch,
+where `-e` stopped it. Other nonzero exits leave the case map empty. The result identifies the
 host OS, architecture, and binary form. See the
 [release page instructions](../../docs/portable/release-page.md) for storage,
 guest conversion, and the limits of the option inventory.
 
-`breplay --option-map SUITE` prints just the ID-to-name map without launching
-a command. The guest converter uses this mode with the matching checkout.
+`breplay --option-map SUITE [HOST]` prints just the ID-to-name map without
+launching a command. Name a host to credit the cases that its `query` rows
+answer. A guest refuses those, so `breenix` or no name leaves them empty.
+The guest converter uses this mode with the matching checkout.
 The matcher recognizes exact names, grouped short flags, attached values,
 and separate required arguments. It stops at `--`. It does not expand long
 abbreviations or infer options from input, shell strings, or environment data.
@@ -206,7 +226,19 @@ processes. Some Mac systems reject the address-space limit with EINVAL.
 
 Linux requires Landlock ABI 3 or later. For the musl baseline use the pinned
 bcapture Linux image with a non-root UID, read-only inputs, an executable
-work tmpfs, no capabilities, and no network. The Linux PTY driver is shared
+work tmpfs, no capabilities, and no network.
+
+Two suites need different container options.
+
+- `chroot` needs root for chroot(2). Drop the default capabilities, add back
+  SETGID, SETUID, and SYS_CHROOT, and use `--user=0:0`. The runner accepts
+  root only with exactly that bounding set, and only for this suite. Its
+  privileged cases then run. On macOS and FreeBSD they stay unsupported.
+- `hostname` needs a name that resolves and an address to list. Give the
+  container `--hostname=node.example.test` and a private network made with
+  `docker network create --internal --ipv6 NAME`.
+
+The Linux PTY driver is shared
 with btest and bcapture. On macOS the runner uses sandbox-exec and compiles
 a small native adapter for POSIX limits and terminal attributes. It translates
 measured terminal state into btest's record format. The host restrictions

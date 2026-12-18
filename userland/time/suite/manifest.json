@@ -50,6 +50,8 @@
       "env": {
         "BTEST_TIME": "1"
       }
-    }
+    },
+    {"id": "portable", "argv": ["-p", "true"], "source": "manual", "env": {"BTEST_TIME": "1"}},
+    {"id": "verbose", "argv": ["-v", "sleep", "0.05"], "source": "manual", "env": {"BTEST_TIME": "1"}}
   ]
 }

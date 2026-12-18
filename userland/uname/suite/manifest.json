@@ -25,6 +25,9 @@
       ],
       "source": "manual"
     },
-    {"id": "raw-bytes", "argv": [{"hex": "61ff62e9"}], "source": "gnu"}
+    {"id": "raw-bytes", "argv": [{"hex": "61ff62e9"}], "source": "gnu"},
+    {"id": "all", "argv": ["-a"], "source": "manual"},
+    {"id": "node", "argv": ["-n"], "source": "manual"},
+    {"id": "machine", "argv": ["-m"], "source": "manual"}
   ]
 }

@@ -157,6 +157,11 @@ fn run_case(
     let scratch = budget.dir;
     let deadline = deadline.min(Instant::now() + case.timeout);
     let mut goldens = Goldens::for_case(suite, case)?;
+    compare::system(&mut goldens.out, |field| {
+        let fields = bu_sys::system_fields().map_err(|e| format!("uname: {e}"))?;
+        let index = "snrvm".find(field).ok_or("unknown uname field")?;
+        Ok(fields[index].as_encoded_bytes().to_vec())
+    })?;
     fs::create_dir(scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
     if let Some(fixture) = &case.fixture {
         let path = suite.join("fixtures").join(format!("{fixture}.json"));
@@ -218,10 +223,18 @@ fn run_case(
         deadline,
     )
     .map_err(|e| format!("console fixture: {e}"))?;
+    let mut path = OsString::from("/usr/bin:/bin");
+    if binary.ends_with("flock") {
+        // Its cases start a second flock, which must also be the staged one.
+        let staged = binary.parent().ok_or("no staging directory")?;
+        path = [staged.as_os_str(), ":".as_ref(), &path]
+            .into_iter()
+            .collect();
+    }
     command
         .current_dir(scratch)
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", path)
         .env("HOME", scratch)
         .env("TZ", "UTC")
         .env("LC_ALL", "C.UTF-8")
