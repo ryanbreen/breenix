@@ -81,6 +81,16 @@ class UserlandWorkspaceTest(unittest.TestCase):
         self.assertIn(dispatcher, core)
         packages = {Path(p["manifest_path"]).parent: p for p in cargo_metadata(WORKSPACE)["packages"]}
         for member in sorted(core):
+            # Cargo metadata resolves an inherited path, so read the manifest.
+            # A direct path would not resolve in the split tree.
+            manifest = tomllib.loads((member / "Cargo.toml").read_text())
+            for table in [manifest, *manifest.get("target", {}).values()]:
+                for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    for name, dep in table.get(kind, {}).items():
+                        spec = dep if isinstance(dep, dict) else {}
+                        if spec.get("package", name) == "libbreenix":
+                            self.assertIs(spec.get("workspace"), True,
+                                          f"{member.name} must inherit libbreenix from the workspace")
             for dep in packages[member]["dependencies"]:
                 if dep["target"] == 'cfg(target_os = "breenix")':
                     if dep["name"] == "libbreenix":
