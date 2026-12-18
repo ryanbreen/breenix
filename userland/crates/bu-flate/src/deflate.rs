@@ -89,8 +89,8 @@ impl Block {
         let hash = |key: &[u8]| {
             ((usize::from(key[0]) * 257 + usize::from(key[1])) * 257 + usize::from(key[2])) & 65535
         };
-        // Reuse both allocations across blocks. Every reachable link is
-        // overwritten here, so only the bucket heads need to be reset.
+        // Reset the bucket heads but reuse the link storage. The loop
+        // overwrites prev[i] before a search can reach position i.
         let Chains { heads, prev } = chains;
         heads.clear();
         heads.resize(1 << 16, u32::MAX);
