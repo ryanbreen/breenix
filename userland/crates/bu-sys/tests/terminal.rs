@@ -13,8 +13,8 @@ fn terminal_pair() -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-mod mac {
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+mod bsd {
     use super::*;
     use bu_sys::{
         launch, process, set_terminal_attributes, signal::*, terminal::*, terminal_attributes,
@@ -171,6 +171,7 @@ mod mac {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn child_notification() -> io::Result<()> {
         let mut exited = None;

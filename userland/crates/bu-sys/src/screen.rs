@@ -83,7 +83,7 @@ mod backend {
 mod backend {
     use super::*;
     use crate::os::{abi, posix::checked};
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     use crate::terminal as tty;
     #[cfg(target_os = "linux")]
     use abi::tty;
@@ -93,7 +93,7 @@ mod backend {
     };
     use std::os::fd::AsRawFd;
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     pub use abi::signals::signal_mask;
     #[cfg(target_os = "macos")]
     pub fn signal_mask() -> io::Result<u64> {
@@ -104,7 +104,7 @@ mod backend {
     pub fn raw(t: &mut Termios) -> io::Result<()> {
         #[cfg(target_os = "linux")]
         tty::cfmakeraw(t);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "freebsd"))]
         tty::cfmakeraw(t)?;
         t.c_cc[VMIN] = 1;
         t.c_cc[VTIME] = 0;

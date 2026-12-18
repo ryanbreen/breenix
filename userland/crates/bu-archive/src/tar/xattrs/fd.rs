@@ -21,6 +21,31 @@ fn archive_attributes() -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(test, target_os = "freebsd"))]
+#[test]
+fn descriptor_attributes() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("attr-{}", std::process::id()));
+    let file = File::create_new(&path)?;
+    let name = b"user.sample";
+    set(&file, name, b"bytes")?;
+    let out = std::process::Command::new("/usr/sbin/getextattr")
+        .args(["-q", "user", "sample"])
+        .arg(&path)
+        .output()?;
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout.trim_ascii(), b"bytes");
+    std::fs::remove_file(path)?;
+    let mut buf = [0; 64];
+    assert_eq!(list(&file, &mut buf)?, 12);
+    assert_eq!(&buf[..12], b"user.sample\0");
+    set(&file, name, b"\xff\0")?;
+    assert_eq!(get(&file, name, &mut buf)?, 2);
+    assert_eq!(&buf[..2], b"\xff\0");
+    remove(&file, name)?;
+    assert_eq!(list(&file, &mut buf)?, 0);
+    Ok(())
+}
+
 #[cfg(target_os = "breenix")]
 mod native {
     use super::*;

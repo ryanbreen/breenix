@@ -7,7 +7,7 @@ use std::{io, os::unix::process::CommandExt, process::Command};
 #[path = "linux/tty.rs"]
 pub(crate) mod tty;
 pub use tty::{set_terminal_attributes, terminal_attributes};
-#[path = "linux/signals.rs"]
+#[path = "signals.rs"]
 pub(crate) mod signals;
 
 // gettimeofday(2), setitimer(2), and getrusage(2). lock_timer and

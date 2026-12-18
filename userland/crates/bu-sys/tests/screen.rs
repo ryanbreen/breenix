@@ -1,5 +1,5 @@
 //! PTY and signal probes on arm64 macOS 27.0.1 and Linux 7.0.14 (pinned image).
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 use bu_sys::{launch, process, screen::*, signal::*, terminal_attributes};
 use std::{io, os::fd::AsFd, process::Command};
 

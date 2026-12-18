@@ -8,10 +8,10 @@ pub use crate::os::abi::{
 pub mod cc {
     #[cfg(target_os = "linux")]
     pub use crate::os::abi::{NCCS, VSWTC};
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     pub use crate::os::abi::{VDSUSP, VSTATUS};
     // The owned record includes a zero-filled tail beyond the native slots.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     pub const NCCS: usize = 32;
     pub use crate::os::abi::{
         VDISCARD, VEOF, VEOL, VEOL2, VERASE, VINTR, VKILL, VLNEXT, VMIN, VQUIT, VREPRINT, VSTART,

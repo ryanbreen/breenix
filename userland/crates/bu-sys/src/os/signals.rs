@@ -1,6 +1,8 @@
 //! Convert the command mask to a native sigset_t at the C boundary.
-use super::*;
+use super::Time;
+use crate::os::posix::checked;
 use crate::signal::{sigmask, Sigaction};
+use std::io;
 use std::{ptr, time::Duration};
 
 // sigsetops(3) and sigaction(2), Linux LP64. notifications tests the
@@ -8,14 +10,26 @@ use std::{ptr, time::Duration};
 // The mask is opaque storage, accessed only by the POSIX set operations.
 #[derive(Default)]
 #[repr(C)]
+#[cfg(target_os = "linux")]
 struct Set([u64; 16]);
+
+// FreeBSD sigaction(2) and sigsetops(3), masks_and_actions and
+// launcher_signals. The flags precede the four native mask words.
+#[cfg(target_os = "freebsd")]
+#[derive(Default)]
+#[repr(C)]
+struct Set([u32; 4]);
 
 #[derive(Default)]
 #[repr(C)]
 struct Action {
     handler: usize,
-    mask: Set,
+    #[cfg(target_os = "freebsd")]
     flags: u32,
+    mask: Set,
+    #[cfg(target_os = "linux")]
+    flags: u32,
+    #[cfg(target_os = "linux")]
     restorer: usize,
 }
 
@@ -121,6 +135,7 @@ pub fn sigaction(sig: i32, new: Option<&Sigaction>, old: Option<&mut Sigaction>)
             handler: a.handler as usize,
             mask: Set::from_bits(a.mask)?,
             flags: a.flags as u32,
+            #[cfg(target_os = "linux")]
             restorer: a.restorer as usize,
         }),
         None => None,
@@ -143,6 +158,9 @@ pub fn sigaction(sig: i32, new: Option<&Sigaction>, old: Option<&mut Sigaction>)
             handler: saved.handler as u64,
             mask: saved.mask.bits()?,
             flags: saved.flags.into(),
+            #[cfg(target_os = "freebsd")]
+            restorer: 0,
+            #[cfg(target_os = "linux")]
             restorer: saved.restorer as u64,
         };
     }

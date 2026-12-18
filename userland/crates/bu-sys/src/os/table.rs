@@ -4,7 +4,7 @@ macro_rules! table {
     ($($source:literal => $probe:ident { $($name:ident : $ty:ty = $value:expr;)* })*) => {
         $($(#[doc = concat!($source, ", tested by ", stringify!($probe))]
              pub const $name: $ty = $value;)*)*
-        #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+        #[cfg(all(test, any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
         pub(super) const ROW_NAMES: &[&str] = &[$($(stringify!($name),)*)*];
         #[test]
         fn cited_rows_have_probes() {
