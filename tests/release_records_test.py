@@ -12,6 +12,13 @@ COMMIT = "1" * 40
 
 
 class RecordsTest(unittest.TestCase):
+    def test_core_daily_names(self):
+        from scripts.release_records import OPTIONS
+
+        commands = {line for line in (ROOT / "userland/core.tsv").read_text().splitlines()
+                    if line and not line.startswith("#") and "/" not in line}
+        self.assertEqual(commands, {c for c, row in OPTIONS.items() if row.daily})
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

@@ -73,6 +73,13 @@ fn usage_errors_do_not_exercise_options_but_differences_do() {
 }
 
 #[test]
+fn effective_identity_requires_the_bare_invocation() {
+    let map = option_map("whoami");
+    assert!(map.contains(r#""effective":["@no-args"]"#), "{map}");
+    assert!(map.contains(r#""extra":[]"#), "{map}");
+}
+
+#[test]
 fn compression_levels_are_distinct() {
     let map = option_map("bunzip2");
     assert!(map.contains(r#""keep":["-9","-d","-k"]"#), "{map}");

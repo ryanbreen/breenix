@@ -13,6 +13,7 @@ struct OptionName {
 
 pub struct Inventory {
     daily: BTreeSet<&'static str>,
+    forms: Vec<&'static str>,
     spellings: BTreeMap<&'static [u8], OptionName>,
 }
 
@@ -26,24 +27,63 @@ impl Inventory {
                     .next()
                     .is_some_and(|names| names.split(',').any(|n| n == program))
             })?;
-        let daily = row.nth(3)?.split_ascii_whitespace().collect();
+        let daily = row.nth(1)?.split_ascii_whitespace().collect();
+        let mut forms = Vec::new();
         let mut spellings = BTreeMap::new();
-        for group in row.next()?.split_ascii_whitespace().filter(|s| *s != "-") {
-            let names = group.trim_end_matches([':', '?']);
-            let option = OptionName {
-                name: names.split(',').next()?,
-                required: group.ends_with(':'),
-                optional: group.ends_with('?'),
-            };
-            for spelling in names.split(',') {
+        for group in row.next()?.split_ascii_whitespace() {
+            if group.starts_with('@') {
+                forms.push(group);
+                continue;
+            }
+            let name = group.split(',').next()?.trim_end_matches([':', '?']);
+            for token in group.split(',') {
+                // A lone colon is expr's infix match operator.
+                let spelling = if token == ":" {
+                    token
+                } else {
+                    token.trim_end_matches([':', '?'])
+                };
+                let option = OptionName {
+                    name,
+                    required: token != spelling && token.ends_with(':'),
+                    optional: token.ends_with('?'),
+                };
                 spellings.insert(spelling.as_bytes(), option);
             }
         }
-        Some(Self { daily, spellings })
+        Some(Self {
+            daily,
+            forms,
+            spellings,
+        })
     }
 
     fn matches(&self, program: &str, case: &Case) -> BTreeSet<&'static str> {
         let mut found = BTreeSet::new();
+        // Only plain invocations prove a usage form. Do not infer a script's
+        // contents or an editor command from the presence of a file.
+        let first = case.argv.first().map(|s| s.as_bytes()).unwrap_or_default();
+        let plain = !first.starts_with(b"-") || first == b"-";
+        for &form in &self.forms {
+            let matched = match form {
+                "@no-args" => case.argv.is_empty(),
+                "@source-dest" => plain && case.argv.len() == 2,
+                "@file" | "@terminal" => plain && case.argv.len() == 1,
+                "@user" => plain && !case.argv.is_empty(),
+                "@input" | "@strings" | "@script" => plain,
+                "@command" | "@duration" | "@format" => plain && !case.argv.is_empty(),
+                "@+line" => {
+                    first.starts_with(b"+")
+                        && first.len() > 1
+                        && first[1..].iter().all(u8::is_ascii_digit)
+                }
+                "@+/pattern" => first.starts_with(b"+/") && first.len() > 2,
+                _ => false,
+            };
+            if matched {
+                found.insert(form);
+            }
+        }
         let posix = case.env.contains_key("POSIXLY_CORRECT");
         let echo = program == "echo";
         if echo && posix && case.argv.first().is_none_or(|s| s != "-n") {
@@ -68,6 +108,17 @@ impl Inventory {
             );
         let mut args = case.argv.iter().map(|s| s.as_bytes());
         while let Some(word) = args.next() {
+            // ar accepts its operation and modifiers with or without a dash.
+            let operation;
+            let word = if program == "ar"
+                && args.len() + 1 == case.argv.len()
+                && !word.starts_with(b"-")
+            {
+                operation = [b"-".as_slice(), word].concat();
+                operation.as_slice()
+            } else {
+                word
+            };
             if word == b"--" {
                 break;
             }
@@ -78,14 +129,23 @@ impl Inventory {
                 args.find(|arg| matches!(*arg, b";" | b"+"));
                 continue;
             }
-            let key = if word.starts_with(b"--") || program == "dd" {
+            let numeric_signal = program == "kill"
+                && args.len() + 1 == case.argv.len()
+                && word.starts_with(b"-")
+                && word.len() > 1
+                && word[1..].iter().all(u8::is_ascii_digit);
+            let key = if program == "find" && word.starts_with(b"-newer") && word.len() == 8 {
+                b"-newerXY".as_slice()
+            } else if numeric_signal {
+                b"-s".as_slice()
+            } else if word.starts_with(b"--") || program == "dd" {
                 word.split(|&b| b == b'=').next().unwrap()
             } else {
                 word
             };
             if let Some(option) = self.spellings.get(key) {
                 found.insert(option.name);
-                if option.required && key == word {
+                if option.required && !numeric_signal && !word.contains(&b'=') {
                     args.next();
                 }
                 continue;

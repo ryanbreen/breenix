@@ -1,0 +1,141 @@
+command	old_daily	new_daily	old_full	new_full	reason
+ar	1	7	1	26	Distinct daily forms -v -r -c -s -t -x -d. Added -r -c -s -t -x -d -q -m -p -O -a -b -D -U -u -f -P -N -o -S -T -l --output --plugin --target
+arch	5	6	8	11	Distinct daily forms -a -r -m -s -n @no-args. Added @no-args. Aliases --sysname=-s --release=-r. 12 prior named groups
+awk	5	7	40	28	Distinct daily forms -F -f -v -i --csv -M -P. Added -d -g -D -I -s. 23 prior named groups
+b2sum	2	5	6	16	Distinct daily forms -a -c --tag --untagged --raw. Full roster -c --tag -z --ignore-missing --quiet --status --strict -w -a --base64 --raw --untagged --debug -b -t -l
+base32	2	6	14	12	Distinct daily forms --base64 --base64url --base16 --z85 -d -w. Full roster -d -i -w --base64 --base64url --base32 --base32hex --base16 --base2msbf --base2lsbf --z85 --base58
+base64	2	6	14	12	Distinct daily forms --base64 --base64url --base16 --z85 -d -w. Full roster -d -i -w --base64 --base64url --base32 --base32hex --base16 --base2msbf --base2lsbf --z85 --base58
+basename	3	3	4	3	Full roster -a -s -z
+basenc	2	6	14	12	Distinct daily forms --base64 --base64url --base16 --z85 -d -w. Full roster -d -i -w --base64 --base64url --base32 --base32hex --base16 --base2msbf --base2lsbf --z85 --base58
+bc	2	2	2	5	Full roster -l -q -i -s -w
+bracket	9	9	9	36	Added -L -ne -lt -le -gt -ge ! -a -o = != < > -b -c -g -G -k -O -p -r -s -S -t -u -w -x
+bunzip2	5	6	15	21	Distinct daily forms -d -k -c -1 -t -9. Full roster -d -z -k -f -c -t -v -q -s -L -1 -2 -3 -4 -5 -6 -7 -8 -9 --repetitive-fast --repetitive-best
+bzcat	5	6	15	21	Distinct daily forms -d -k -c -1 -t -9. Full roster -d -z -k -f -c -t -v -q -s -L -1 -2 -3 -4 -5 -6 -7 -8 -9 --repetitive-fast --repetitive-best
+bzip2	5	6	15	21	Distinct daily forms -d -k -c -1 -t -9. Full roster -d -z -k -f -c -t -v -q -s -L -1 -2 -3 -4 -5 -6 -7 -8 -9 --repetitive-fast --repetitive-best
+cal	4	4	15	13	Full roster -1 -3 -n -S -s -m -t -j -y -Y -c --reform --iso
+chgrp	2	4	12	13	Distinct daily forms -R -h --from --reference. Aliases --quiet=-f. 14 prior named groups
+chmod	3	4	9	12	Distinct daily forms -R -v -c --reference. Added -h --dereference. 10 prior named groups
+chown	2	4	12	13	Distinct daily forms -R -h --from --reference. Aliases --quiet=-f. 14 prior named groups
+chroot	1	3	5	3	Distinct daily forms --userspec --groups --skip-chdir. Full roster --userspec --groups --skip-chdir
+cksum	2	5	6	16	Distinct daily forms -a -c --tag --untagged --raw. Full roster -c --tag -z --ignore-missing --quiet --status --strict -w -a --base64 --raw --untagged --debug -b -t -l
+cmp	5	5	9	6	Aliases --silent=-s. 7 prior named groups
+column	5	5	10	16	Aliases --separator=-s. 17 prior named groups
+comm	3	4	8	8	Distinct daily forms -1 -2 -3 --check-order
+cp	8	12	24	28	Distinct daily forms -a -r -p -v -i -u -n --parents -t --backup --sparse --reflink. Aliases --context=-Z --update=-u -R=-r --preserve=-p -b=--backup. 33 prior named groups
+cpio	8	9	8	24	Distinct daily forms -o -i -t -d -m -v -H -0 --no-absolute-filenames. Added --no-preserve-owner --only-verify-crc --quiet --reproducible -R. 19 prior named groups
+cut	4	6	10	11	Distinct daily forms -d -f -c -b --complement -O. Full roster -b -c -f -F -d --complement -n -O -s -w -z
+date	6	5	9	10	Distinct daily forms -d -u -I -R -r. Aliases --rfc-2822=-R --rfc-822=-R --uct=-u --universal=-u. 14 prior named groups
+dc	1	1	1	4	Added @script. 3 prior named groups
+dd	1	7	5	13	Distinct daily forms if of bs count status conv oflag. Full roster if of bs count status conv oflag iflag obs ibs cbs skip seek
+df	4	6	20	17	Distinct daily forms -h -T -i --output -x --total. Full roster -a -B -h -H -i -k -l -m --no-sync --output -P --sync -t -T --total -x -v
+diff	9	11	50	58	Distinct daily forms -u -r -q -N -w -b -B -y --color --strip-trailing-cr -x. Digits specify one context count. Aliases --context=-c --unified=-u -1=-0 -2=-0 -3=-0 -4=-0 -5=-0 -6=-0 -7=-0 -8=-0 -9=-0. 69 prior named groups
+dir	11	14	58	58	Distinct daily forms -l -a -h -t -r -R -1 -d -F -S --color --group-directories-first --time-style -v. Aliases --classify=-F
+dircolors	1	1	6	4	Aliases --bourne-shell=-b --c-shell=-c
+dirname	1	1	2	1	Full roster -z
+dos2unix	3	3	3	11	Full roster -n -o -k -q -f -s -b -r -m -l -e
+du	4	7	26	25	Distinct daily forms -s -h -d -a -c --exclude --apparent-size. Aliases -H=-D
+ed	2	2	2	10	Aliases --silent=-q. 11 prior named groups
+egrep	19	23	60	45	Distinct daily forms -r -n -i -E -F -P -v -c -l -L -o -w -x -A -B -C -q -s -z --include --exclude --exclude-dir --color. Aliases -y=-i --colour=--color --silent=-q. 48 prior named groups
+env	4	4	6	12	Full roster -i -0 -u -C -a -S -v --env0-from --block-signal --default-signal --ignore-signal --list-signal-handling
+ex	4	1	4	8	Distinct daily forms @file. Added @file. 7 prior named groups
+expand	2	2	4	2	Full roster -t -i
+expr	6	9	6	17	Distinct daily forms match substr index length + - * / %. Added + - * / % = != < <= > >= & |. 4 prior named groups
+false	1	2	1	2	Distinct daily forms --help --version. Full roster --help --version
+fgrep	19	23	60	45	Distinct daily forms -r -n -i -E -F -P -v -c -l -L -o -w -x -A -B -C -q -s -z --include --exclude --exclude-dir --color. Aliases -y=-i --colour=--color --silent=-q. 48 prior named groups
+find	19	19	40	68	Added -o -a ! -newerXY. 64 prior named groups
+flock	4	4	8	11	Added -c. Aliases --nb=-n --wait=-w -e=-x. 13 prior named groups
+fold	3	3	5	4	Full roster -b -c -s -w
+gawk	5	7	40	28	Distinct daily forms -F -f -v -i --csv -M -P. Added -d -g -D -I -s. 23 prior named groups
+getconf	1	1	1	2	Full roster -a -v
+getopt	3	3	10	9	Full roster -a -l -o -n -q -Q -s -T -u
+grep	19	23	60	45	Distinct daily forms -r -n -i -E -F -P -v -c -l -L -o -w -x -A -B -C -q -s -z --include --exclude --exclude-dir --color. Aliases -y=-i --colour=--color --silent=-q. 48 prior named groups
+groups	5	6	9	10	Distinct daily forms -u -g -G -n -r @no-args. Added @no-args @user. 8 prior named groups
+gunzip	8	16	20	27	Distinct daily forms -d -k -c -1 -r -l -t -n -2 -3 -4 -5 -6 -7 -8 -9. Added -H -z. 25 prior named groups
+gzip	8	16	20	26	Distinct daily forms -d -k -c -1 -r -l -t -n -2 -3 -4 -5 -6 -7 -8 -9. Added -H. 25 prior named groups
+hd	5	5	8	12	Full roster -b -X -c -C -d -o -x -e -f -n -s -v
+head	5	3	7	5	Distinct daily forms -n -c -q. Negative counts are values of -n. Aliases --silent=-q. 6 prior named groups
+hexdump	5	5	8	12	Full roster -b -X -c -C -d -o -x -e -f -n -s -v
+id	5	5	9	8	Full roster -Z -g -G -n -r -u -z -a
+install	7	7	17	16	Added -s. Aliases --context=-Z -b=--backup
+join	6	7	11	13	Distinct daily forms -t -1 -2 -a -v -o --header. Full roster -1 -2 -a -e -i -j -o -t -v --header --check-order --nocheck-order -z
+kill	4	3	4	3	Distinct daily forms -s -l -L. Aliases -9=-s
+less	8	8	80	42	Added -k -w -z --file-size --follow-name --lesskey-content --no-search-headers. 35 prior named groups
+ln	7	7	12	13	Aliases -F=-d -b=--backup. 15 prior named groups
+ls	11	14	58	58	Distinct daily forms -l -a -h -t -r -R -1 -d -F -S --color --group-directories-first --time-style -v. Aliases --classify=-F
+lzcat	7	17	40	51	Distinct daily forms -d -k -c -T -0 -e -l -F -1 -2 -3 -4 -5 -6 -7 -8 -9. Full roster -d -k -c -T -0 -1 -2 -3 -4 -5 -6 -7 -8 -9 -e -l -F -C -S -M -z -f -t -q -v -Q --single-stream --ignore-check --no-sparse --no-adjust --robot --info-memory --files --files0 --lzma1 --lzma2 --delta --memlimit-compress --memlimit-decompress --memlimit-mt-decompress --block-size --block-list --flush-timeout --x86 --powerpc --ia64 --arm --armthumb --sparc --arm64 --riscv
+lzma	7	17	40	51	Distinct daily forms -d -k -c -T -0 -e -l -F -1 -2 -3 -4 -5 -6 -7 -8 -9. Full roster -d -k -c -T -0 -1 -2 -3 -4 -5 -6 -7 -8 -9 -e -l -F -C -S -M -z -f -t -q -v -Q --single-stream --ignore-check --no-sparse --no-adjust --robot --info-memory --files --files0 --lzma1 --lzma2 --delta --memlimit-compress --memlimit-decompress --memlimit-mt-decompress --block-size --block-list --flush-timeout --x86 --powerpc --ia64 --arm --armthumb --sparc --arm64 --riscv
+man	3	3	3	7	Full roster -a -f -k -t -H -X -Z
+md5sum	2	5	6	16	Distinct daily forms -a -c --tag --untagged --raw. Full roster -c --tag -z --ignore-missing --quiet --status --strict -w -a --base64 --raw --untagged --debug -b -t -l
+mkdir	3	3	7	4	Aliases --context=-Z. 5 prior named groups
+mkfifo	1	1	3	2	Aliases --context=-Z
+mknod	1	1	4	2	Aliases --context=-Z. 3 prior named groups
+mktemp	3	4	8	6	Distinct daily forms -d -t -p --suffix. Aliases --tmpdir=-p. 7 prior named groups
+more	1	2	10	11	Distinct daily forms @+line @+/pattern. Added @+line @+/pattern. 9 prior named groups
+mv	7	8	13	12	Distinct daily forms -i -f -v -n -u -t -T --backup. Added --no-copy. Aliases --context=-Z --update=-u -b=--backup. 14 prior named groups
+nl	4	4	13	11	Full roster -b -d -f -h -i -l -n -p -s -v -w
+nohup	2	1	2	1	Distinct daily forms @command. Added @command. 0 prior named groups
+od	7	7	18	23	Aliases -S=--strings -e=-F -h=-x -X=-H -I=-l -L=-l -o=-B. 30 prior named groups
+paste	3	3	4	3	Full roster -d -s -z
+patch	6	8	6	28	Distinct daily forms -p -R -N -i --dry-run -b -E --merge. Aliases --quiet=-s. 29 prior named groups
+printenv	1	1	2	1	Full roster -0
+readlink	3	5	10	9	Distinct daily forms -s -e -m --relative-to --relative-base. Aliases -q=-s
+realpath	3	5	10	10	Distinct daily forms -s -e -m --relative-to --relative-base. Aliases --no-symlinks=-s
+reset	1	1	1	13	Added @terminal @no-args. 11 prior named groups
+resize	1	1	1	3	Added -c -u
+rev	1	1	1	2	Added -0 @input. 0 prior named groups
+rm	4	7	10	10	Distinct daily forms -r -f -i -I -v --one-file-system --preserve-root. Aliases -R=-r
+rmdir	1	2	4	3	Distinct daily forms -p --ignore-fail-on-non-empty. Full roster -p -v --ignore-fail-on-non-empty
+script	4	4	10	14	Full roster -a -c -E -e -f --force -B -I -O -T -t -m -o -q
+scriptreplay	2	2	4	10	Aliases -T=-t. 11 prior named groups
+sed	9	7	25	14	Distinct daily forms -i -E -n -e -f -s -z. Aliases --silent=-n -r=-E. 16 prior named groups
+seq	3	3	4	3	Full roster -f -s -w
+sha1sum	2	5	6	16	Distinct daily forms -a -c --tag --untagged --raw. Full roster -c --tag -z --ignore-missing --quiet --status --strict -w -a --base64 --raw --untagged --debug -b -t -l
+sha224sum	2	5	6	16	Distinct daily forms -a -c --tag --untagged --raw. Full roster -c --tag -z --ignore-missing --quiet --status --strict -w -a --base64 --raw --untagged --debug -b -t -l
+sha256sum	2	5	6	16	Distinct daily forms -a -c --tag --untagged --raw. Full roster -c --tag -z --ignore-missing --quiet --status --strict -w -a --base64 --raw --untagged --debug -b -t -l
+sha384sum	2	5	6	16	Distinct daily forms -a -c --tag --untagged --raw. Full roster -c --tag -z --ignore-missing --quiet --status --strict -w -a --base64 --raw --untagged --debug -b -t -l
+sha512sum	2	5	6	16	Distinct daily forms -a -c --tag --untagged --raw. Full roster -c --tag -z --ignore-missing --quiet --status --strict -w -a --base64 --raw --untagged --debug -b -t -l
+shuf	4	4	10	7	Full roster -e -i -n -o --random-source -r -z
+sort	12	13	40	29	Distinct daily forms -n -r -k -t -u -h -V -s -f -o -m --parallel -S. Aliases --check=-c. 30 prior named groups
+split	5	7	14	13	Distinct daily forms -l -b -n -d -a --additional-suffix --filter. Aliases --numeric-suffixes=-d --hex-suffixes=-x. 15 prior named groups
+stat	3	4	8	6	Distinct daily forms -c -f -L --printf. Full roster -L -f --cached -c --printf -t
+strings	4	4	4	8	Full roster -a -n -t -e -f -w -s -o
+stty	2	7	2	9	Distinct daily forms -a sane raw -echo size cols rows. Added sane raw -echo size cols rows. 3 prior named groups
+sync	2	2	3	2	Full roster -d -f
+tac	2	2	4	3	Full roster -b -r -s
+tar	10	18	150	150	Distinct daily forms -c -x -t -f -v -C -z -j -J -a --exclude --strip-components -p --numeric-owner --transform -T -X -S
+tee	2	2	4	3	Aliases --output-error=-p
+test	9	9	9	36	Added -L -ne -lt -le -gt -ge ! -a -o = != < > -b -c -g -G -k -O -p -r -s -S -t -u -w -x
+time	5	5	5	6	Full roster -v -f -o -a -p -q
+timeout	2	4	5	5	Distinct daily forms -s -k -p -f
+tput	6	6	6	10	Full roster -T -S -x -v clear cols lines setaf sgr0 bold
+tree	6	7	6	7	Distinct daily forms -L -a -d -f -h -I --dirsfirst. Full roster -L -a -d -f -h -I --dirsfirst
+true	1	2	1	2	Distinct daily forms --help --version. Full roster --help --version
+truncate	5	3	5	4	Distinct daily forms -s -r -c. Full roster -c -o -r -s
+tset	1	1	1	13	Added @terminal @no-args. 11 prior named groups
+uname	5	5	8	10	Aliases --sysname=-s --release=-r. 12 prior named groups
+uncompress	8	16	20	26	Distinct daily forms -d -k -c -1 -r -l -t -n -2 -3 -4 -5 -6 -7 -8 -9. Added -H. 25 prior named groups
+unexpand	2	3	4	3	Distinct daily forms -t -a --first-only. Full roster -t -a --first-only
+unix2dos	3	3	3	11	Full roster -n -o -k -q -f -s -b -r -m -l -e
+unlzma	7	17	40	51	Distinct daily forms -d -k -c -T -0 -e -l -F -1 -2 -3 -4 -5 -6 -7 -8 -9. Full roster -d -k -c -T -0 -1 -2 -3 -4 -5 -6 -7 -8 -9 -e -l -F -C -S -M -z -f -t -q -v -Q --single-stream --ignore-check --no-sparse --no-adjust --robot --info-memory --files --files0 --lzma1 --lzma2 --delta --memlimit-compress --memlimit-decompress --memlimit-mt-decompress --block-size --block-list --flush-timeout --x86 --powerpc --ia64 --arm --armthumb --sparc --arm64 --riscv
+unxz	7	17	40	51	Distinct daily forms -d -k -c -T -0 -e -l -F -1 -2 -3 -4 -5 -6 -7 -8 -9. Full roster -d -k -c -T -0 -1 -2 -3 -4 -5 -6 -7 -8 -9 -e -l -F -C -S -M -z -f -t -q -v -Q --single-stream --ignore-check --no-sparse --no-adjust --robot --info-memory --files --files0 --lzma1 --lzma2 --delta --memlimit-compress --memlimit-decompress --memlimit-mt-decompress --block-size --block-list --flush-timeout --x86 --powerpc --ia64 --arm --armthumb --sparc --arm64 --riscv
+unzip	6	6	6	7	Added -x
+uudecode	1	2	1	5	Distinct daily forms -m @no-args. Added @no-args. 4 prior named groups
+uuencode	1	1	1	4	Full roster -o -c -m -e
+vdir	11	14	58	58	Distinct daily forms -l -a -h -t -r -R -1 -d -F -S --color --group-directories-first --time-style -v. Aliases --classify=-F
+vi	4	1	4	8	Distinct daily forms @file. Added @file. 7 prior named groups
+view	4	1	4	8	Distinct daily forms @file. Added @file. 7 prior named groups
+watch	6	6	12	13	Full roster -n -p -d -g -q -b -e -c -C -t -w -r -x
+wc	5	6	7	8	Distinct daily forms -l -w -c -m -L --files0-from. Full roster -l -w -m -c -L --files0-from --total --debug
+which	1	3	3	10	Distinct daily forms -a --skip-dot --show-tilde. Full roster -a --skip-dot --show-dot --skip-tilde --show-tilde --tty-only -i --skip-alias --read-functions --skip-functions
+xargs	8	8	30	16	Aliases -E=-e -i=-I -L=-l. 19 prior named groups
+xxd	6	6	6	13	Aliases -P=-p. 14 prior named groups
+xz	7	17	40	51	Distinct daily forms -d -k -c -T -0 -e -l -F -1 -2 -3 -4 -5 -6 -7 -8 -9. Full roster -d -k -c -T -0 -1 -2 -3 -4 -5 -6 -7 -8 -9 -e -l -F -C -S -M -z -f -t -q -v -Q --single-stream --ignore-check --no-sparse --no-adjust --robot --info-memory --files --files0 --lzma1 --lzma2 --delta --memlimit-compress --memlimit-decompress --memlimit-mt-decompress --block-size --block-list --flush-timeout --x86 --powerpc --ia64 --arm --armthumb --sparc --arm64 --riscv
+xzcat	7	17	40	51	Distinct daily forms -d -k -c -T -0 -e -l -F -1 -2 -3 -4 -5 -6 -7 -8 -9. Full roster -d -k -c -T -0 -1 -2 -3 -4 -5 -6 -7 -8 -9 -e -l -F -C -S -M -z -f -t -q -v -Q --single-stream --ignore-check --no-sparse --no-adjust --robot --info-memory --files --files0 --lzma1 --lzma2 --delta --memlimit-compress --memlimit-decompress --memlimit-mt-decompress --block-size --block-list --flush-timeout --x86 --powerpc --ia64 --arm --armthumb --sparc --arm64 --riscv
+zcat	8	16	20	26	Distinct daily forms -d -k -c -1 -r -l -t -n -2 -3 -4 -5 -6 -7 -8 -9. Added -H. 25 prior named groups
+zcmp	1	4	1	6	Distinct daily forms -s -n -i -l. Aliases --silent=-s. 7 prior named groups
+zdiff	1	5	1	58	Distinct daily forms -u -L -i -w -q. Digits specify one context count. Aliases --context=-c --unified=-u -1=-0 -2=-0 -3=-0 -4=-0 -5=-0 -6=-0 -7=-0 -8=-0 -9=-0. 69 prior named groups
+zegrep	1	9	1	45	Distinct daily forms -e -f -H -h -i -n -c -l -q. Aliases -y=-i --colour=--color --silent=-q. 48 prior named groups
+zfgrep	1	9	1	45	Distinct daily forms -e -f -H -h -i -n -c -l -q. Aliases -y=-i --colour=--color --silent=-q. 48 prior named groups
+zgrep	1	9	1	45	Distinct daily forms -e -f -H -h -i -n -c -l -q. Aliases -y=-i --colour=--color --silent=-q. 48 prior named groups
+zless	1	1	1	36	Added @input. 35 prior named groups
+zmore	1	1	1	10	Added @input. 9 prior named groups

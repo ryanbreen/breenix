@@ -109,24 +109,36 @@ the SHA-256 that the run measured. The cached JSON keeps that digest as `binary`
 
 ## Option evidence
 
-[options.tsv](../../tools/breplay/options.tsv) is a release input. The
-`gnu-userland` items from `vigil-cli breenix projects show --json` supply
-`dailyUsage` examples and numeric daily and full totals. The board has no
-full roster. The manifests supply argv, without daily or full labels.
-The inventory normalizes the daily examples and groups short and long names
-from the commands' option declarations, custom parsers, and suite notes.
-For example, cat uses its `Spec` table, and tar uses its suite's accounting
-of operations and settings. Generic help and version switches are omitted
-unless named in the daily examples. Review the inventory with changes to
-those inputs. No run results belong in it.
+[options.tsv](../../tools/breplay/options.tsv) supplies both denominators.
+The [reconciliation](option-totals.tsv) compares the December 18
+`gnu-userland` board snapshot with the counts of distinct names. It records
+only commands whose totals moved. The snapshot is historical and has no
+role in scoring.
 
-The columns are command names, the two board totals, daily names, and full
-option groups. Commas join aliases. The first spelling is the recorded name.
-A trailing `:` takes a required value, and `?` takes an attached optional
-value. A lone dash denotes an empty list. The denominator is the larger of
-the named count and the board total. Extra named options stay visible.
-Unnamed slots, including usage examples without switches, keep the criterion
-open. The page checks the recorded arrays against the passing case IDs.
+Start with the daily usage examples in the GNU userland plan and the
+board. Expand clusters and explicit compression ranges. Count repeated
+values once (including negative counts for head). Use the command pages in
+`userland/man/pages` for names and aliases, supplementing the existing
+declarations, parsers, and suite notes. Keep family requests even when
+a particular command lacks that switch. For example, the plan repeats
+basenc's alphabet selectors for base64. A successful default invocation
+cannot demonstrate those selectors. Help and version count only where
+the plan requests them. Interactive keystrokes and program text are
+outside the argv matcher.
+
+The three tab-separated fields are commands, daily names, and full groups.
+Commands sharing a row still need separate evidence. Spaces separate
+groups. Commas join spellings, with the recorded name first. Mark each
+spelling that takes a required value with `:` and each that accepts an
+attached optional value with `?`. For example, `-p:,--tmpdir?` is one
+mktemp group. A standalone colon is expr's match operator.
+
+Names beginning with `@` describe operand forms. For example,
+`whoami @no-args` requires an empty argument vector after the program
+name, and more's `@+line` requires a leading plus and digits. A dash in
+the page numerator means the command lacks option evidence. An option
+with no matching case remains listed. Regenerate records when the
+canonical names or tiers change. The page checks the recorded arrays against the passing case IDs.
 The matcher counts exit zero and exit one for differences, false predicates,
 and unsuccessful searches in cmp, diff, test, bracket, and the grep family.
 Other nonzero goldens receive no credit. Compression levels are distinct.
