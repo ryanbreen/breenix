@@ -64,8 +64,6 @@ fgrep = { path = "../../fgrep" }
 find = { path = "../../find" }
 flock = { path = "../../flock" }
 fold = { path = "../../fold" }
-free = { path = "../../free" }
-fuser = { path = "../../fuser" }
 gawk = { path = "../../gawk" }
 getconf = { path = "../../getconf" }
 getopt = { path = "../../getopt" }
@@ -86,8 +84,6 @@ link = { path = "../../link" }
 ln = { path = "../../ln" }
 logname = { path = "../../logname" }
 ls = { path = "../../ls" }
-lspci = { path = "../../lspci" }
-lsusb = { path = "../../lsusb" }
 lzcat = { path = "../../lzcat" }
 lzma = { path = "../../lzma" }
 man = { path = "../../man" }
@@ -105,14 +101,9 @@ nproc = { path = "../../nproc" }
 od = { path = "../../od" }
 paste = { path = "../../paste" }
 patch = { path = "../../patch" }
-pidof = { path = "../../pidof" }
-pmap = { path = "../../pmap" }
 printenv = { path = "../../printenv" }
 printf = { path = "../../printf" }
-ps = { path = "../../ps" }
-pstree = { path = "../../pstree" }
 pwd = { path = "../../pwd" }
-pwdx = { path = "../../pwdx" }
 readlink = { path = "../../readlink" }
 realpath = { path = "../../realpath" }
 renice = { path = "../../renice" }
@@ -136,11 +127,9 @@ sleep = { path = "../../sleep" }
 sort = { path = "../../sort" }
 split = { path = "../../split" }
 stat = { path = "../../stat" }
-stdbuf = { path = "../../stdbuf" }
 strings = { path = "../../strings" }
 stty = { path = "../../stty" }
 sync = { path = "../../sync" }
-sysctl = { path = "../../sysctl" }
 tac = { path = "../../tac" }
 tail = { path = "../../tail" }
 tar = { path = "../../tar" }
@@ -165,13 +154,11 @@ unlink = { path = "../../unlink" }
 unlzma = { path = "../../unlzma" }
 unxz = { path = "../../unxz" }
 unzip = { path = "../../unzip" }
-uptime = { path = "../../uptime" }
 uudecode = { path = "../../uudecode" }
 uuencode = { path = "../../uuencode" }
 vdir = { path = "../../vdir" }
 vi = { path = "../../vi" }
 view = { path = "../../view" }
-vmstat = { path = "../../vmstat" }
 watch = { path = "../../watch" }
 wc = { path = "../../wc" }
 which = { path = "../../which" }
@@ -190,9 +177,8 @@ zgrep = { path = "../../zgrep" }
 zless = { path = "../../zless" }
 zmore = { path = "../../zmore" }
 
-# These link libbreenix. Its raw system calls use Breenix's numbers, so a macOS
-# or FreeBSD host must never run them. Linux runs them in the pinned container.
-[target.'cfg(any(target_os = "breenix", target_os = "linux"))'.dependencies]
+# The guest keeps these commands in bu as well as in standalone binaries.
+[target.'cfg(target_os = "breenix")'.dependencies]
 adjtimex = { path = "../../adjtimex" }
 btest = { path = "../../btest" }
 chrt = { path = "../../chrt" }
@@ -202,6 +188,8 @@ dmesg = { path = "../../dmesg" }
 dumpkeys = { path = "../../dumpkeys" }
 fbset = { path = "../../fbset" }
 fgconsole = { path = "../../fgconsole" }
+free = { path = "../../free" }
+fuser = { path = "../../fuser" }
 hwclock = { path = "../../hwclock" }
 ionice = { path = "../../ionice" }
 ipcrm = { path = "../../ipcrm" }
@@ -211,16 +199,27 @@ killall = { path = "../../killall" }
 loadkeys = { path = "../../loadkeys" }
 lscpu = { path = "../../lscpu" }
 lsof = { path = "../../lsof" }
+lspci = { path = "../../lspci" }
+lsusb = { path = "../../lsusb" }
 openvt = { path = "../../openvt" }
 pgrep = { path = "../../pgrep" }
+pidof = { path = "../../pidof" }
 pidwait = { path = "../../pidwait" }
 pkill = { path = "../../pkill" }
+pmap = { path = "../../pmap" }
+ps = { path = "../../ps" }
+pstree = { path = "../../pstree" }
+pwdx = { path = "../../pwdx" }
 setconsole = { path = "../../setconsole" }
 setfont = { path = "../../setfont" }
 setkeycodes = { path = "../../setkeycodes" }
 setlogcons = { path = "../../setlogcons" }
 showkey = { path = "../../showkey" }
+stdbuf = { path = "../../stdbuf" }
+sysctl = { path = "../../sysctl" }
 taskset = { path = "../../taskset" }
+uptime = { path = "../../uptime" }
+vmstat = { path = "../../vmstat" }
 
 [[test]]
 name = "entry"

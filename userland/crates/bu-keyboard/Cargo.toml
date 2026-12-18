@@ -6,7 +6,7 @@ publish.workspace = true
 
 [dependencies]
 bu-diag = { path = "../bu-diag" }
-libbreenix = { path = "../../../libs/libbreenix", features = ["std"] }
+libbreenix = { workspace = true }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
