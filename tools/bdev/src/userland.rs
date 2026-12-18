@@ -139,6 +139,17 @@ pub(super) struct Entry {
 /// Absolute path on the box to what is there.
 pub(super) type Tree = BTreeMap<String, Entry>;
 
+impl Entry {
+    /// Whether this is the content that the record has. The mode and owner come later.
+    fn holds(&self, other: &Entry) -> bool {
+        match (&self.node, &other.node) {
+            (Node::File { sha256: a, .. }, Node::File { sha256: b, .. }) => a == b,
+            (Node::Dir { .. }, Node::Dir { .. }) => true,
+            (a, b) => a == b,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub(super) struct Change {
     pub name: String,
@@ -166,6 +177,8 @@ pub(super) struct Sync {
     pub only: Vec<String>,
     /// The sync's own directory, with the files it replaced, is still on the box.
     pub kept: bool,
+    /// That directory's device and inode. Another one at its path is someone else's.
+    pub directory_inode: String,
     pub changes: Vec<Change>,
 }
 
@@ -439,6 +452,11 @@ remove() {
     fi
     rm -f "$3"
 }
+# Delete one name in a sync's directory, if it still is what the last look found there.
+drop() {
+    [ "$(identity "$1")" = "$2" ] || return 0
+    if [ -d "$1" ] && [ ! -L "$1" ]; then rmdir "$1" || :; else rm -f "$1"; fi
+}
 "#;
 
 /// Root's view of the box. Tests give it a directory instead of / and their own tools.
@@ -497,20 +515,23 @@ impl Live<'_> {
         checked(output, &format!("upload {path}")).map(drop)
     }
 
-    fn put_record(&self, name: &str, record: &Record) -> Result<()> {
+    /// Publish the record by a rename out of the sync's own directory.
+    fn put_record(&self, sync: &Sync, name: &str, record: &Record) -> Result<()> {
         let mut bytes = serde_json::to_vec_pretty(record)?;
         bytes.push(b'\n');
         let mut file = tempfile::tempfile()?;
         file.write_all(&bytes)?;
         io::Seek::rewind(&mut file)?;
         let digest = format!("{:x}", Sha256::digest(&bytes));
-        self.put(
-            &self.state(name),
-            file.into(),
-            bytes.len() as u64,
-            &digest,
-            0o644,
-        )
+        let stage = self.at(&format!("{}/record", sync.directory()));
+        self.put(&stage, file.into(), bytes.len() as u64, &digest, 0o644)?;
+        self.script(&format!(
+            "mv -fT {} {}\nsync {}\n",
+            quote(&stage),
+            quote(&self.state(name)),
+            quote(&self.at(STATE))
+        ))
+        .map(drop)
     }
 
     pub fn inventory<'p>(&self, paths: impl IntoIterator<Item = &'p String>) -> Result<Tree> {
@@ -590,7 +611,7 @@ impl Live<'_> {
     }
 
     /// Put each change's `new` node in place. `files` holds the new bytes, by path.
-    pub fn install(&self, mut record: Record, sync: Sync, files: &Path) -> Result<Record> {
+    pub fn install(&self, mut record: Record, mut sync: Sync, files: &Path) -> Result<Record> {
         let mut changes = sync.changes.clone();
         let created: BTreeSet<_> = changes
             .iter()
@@ -609,14 +630,14 @@ impl Live<'_> {
         }
         // mkdir refuses a name that is taken, so the directory starts empty and is this sync's.
         let directory = quote(&self.at(&sync.directory()));
-        claim.push_str(&format!("mkdir -m 700 {directory}\n"));
-        self.script(&claim)?;
+        claim.push_str(&format!("mkdir -m 700 {directory}\nidentity {directory}\n"));
+        sync.directory_inode = String::from_utf8(self.script(&claim)?)?.trim().to_owned();
         if sync.only.is_empty() {
             record.commit = sync.commit.clone();
         }
         record.syncs.push(sync.clone());
         // Until the record is finished, a rollback undoes whatever part of the sync was done.
-        self.put_record(PENDING, &record)?;
+        self.put_record(&sync, PENDING, &record)?;
 
         let mut first: BTreeMap<&str, String> = BTreeMap::new();
         let mut prepare = String::new();
@@ -682,7 +703,7 @@ impl Live<'_> {
         }
         // The record now names the very files that the next script puts in place.
         record.syncs.last_mut().expect("this sync").changes = changes.clone();
-        self.put_record(PENDING, &record)?;
+        self.put_record(&sync, PENDING, &record)?;
         self.script(&commit)?;
         let now = self.inventory(changes.iter().map(|change| &change.path))?;
         if let Some(change) = changes.iter().find(|c| now.get(&c.path) != c.new.as_ref()) {
@@ -690,23 +711,65 @@ impl Live<'_> {
         }
         let older = record.syncs.len().saturating_sub(KEEP);
         let mut dropped = Vec::new();
-        for sync in &mut record.syncs[..older] {
-            if std::mem::take(&mut sync.kept) {
-                dropped.push(sync.directory());
+        for old in &mut record.syncs[..older] {
+            if old.kept {
+                dropped.push(old.clone());
+                old.kept = false;
             }
         }
-        self.finish(&record, &dropped)?;
+        self.finish(&sync, &record, &dropped)?;
         Ok(record)
     }
 
-    /// Publish the record, and then remove the directories that it no longer speaks for.
-    fn finish(&self, record: &Record, directories: &[String]) -> Result<()> {
-        self.put_record(RECORD, record)?;
-        let mut script = format!("rm -f {}\nsync\n", quote(&self.state(PENDING)));
-        for directory in directories {
-            script.push_str(&format!("rm -rf {}\n", quote(&self.at(directory))));
+    /// Publish the record, and then clear the directories that it no longer speaks for.
+    fn finish(&self, sync: &Sync, record: &Record, dropped: &[Sync]) -> Result<()> {
+        self.put_record(sync, RECORD, record)?;
+        self.script(&format!("rm -f {}\nsync\n", quote(&self.state(PENDING))))?;
+        dropped.iter().try_for_each(|sync| self.clear(sync))
+    }
+
+    /// Delete what a sync put in its own directory, and then the directory if it is empty.
+    fn clear(&self, sync: &Sync) -> Result<()> {
+        let names: Vec<_> = (0..sync.changes.len())
+            .flat_map(|index| {
+                [
+                    sync.old_file(index),
+                    sync.gone_file(index),
+                    sync.new_file(index),
+                ]
+            })
+            .collect();
+        let found = self.inventory(&names)?;
+        let directory = quote(&self.at(&sync.directory()));
+        let mut script = format!(
+            "if [ \"$(identity {directory})\" = {} ]; then\n:\n",
+            quote(&sync.directory_inode)
+        );
+        for (change, names) in sync.changes.iter().zip(names.chunks(3)) {
+            for name in names {
+                let Some(entry) = found.get(name) else {
+                    continue;
+                };
+                // An interrupted sync's record may not have its new files' inodes yet.
+                let arrived =
+                    *name == names[2] && change.new.as_ref().is_some_and(|new| entry.holds(new));
+                let mut recorded = [&change.old, &change.new].into_iter().flatten();
+                if arrived || recorded.any(|known| known.inode == entry.inode) {
+                    let name = quote(&self.at(name));
+                    script.push_str(&format!("drop {name} {}\n", quote(&entry.inode)));
+                }
+            }
         }
-        self.script(&script).map(drop)
+        script.push_str(&format!(
+            "rmdir {directory} || :\nfi\n[ ! -d {directory} ] || echo left\n"
+        ));
+        if !self.script(&script)?.is_empty() {
+            eprintln!(
+                "bdev: left {}, which holds something the sync did not put there",
+                sync.directory()
+            );
+        }
+        Ok(())
     }
 
     /// What to do about a sync that failed, from what the box recorded of it.
@@ -728,6 +791,14 @@ impl Live<'_> {
         let sync = record.syncs.pop().ok_or("no userland sync to roll back")?;
         if !sync.kept {
             return Err("the files that sync replaced are no longer kept".into());
+        }
+        let directory = sync.directory();
+        let found = self.inventory([&directory])?;
+        if found.get(&directory).map(|entry| &entry.inode) != Some(&sync.directory_inode) {
+            return Err(format!(
+                "{directory} is not the directory that sync made, so nothing was rolled back"
+            )
+            .into());
         }
         let live = self.inventory(sync.changes.iter().map(|change| &change.path))?;
         // The inode counts here: a path is as it was only when it names the same file.
@@ -779,7 +850,7 @@ impl Live<'_> {
         }
         self.script(&(commit + &directories))?;
         record.commit = sync.previous_commit.clone();
-        self.finish(&record, &[sync.directory()])?;
+        self.finish(&sync, &record, std::slice::from_ref(&sync))?;
         Ok((record, sync))
     }
 }
@@ -1119,6 +1190,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
                 .try_into()?,
             only: only.clone(),
             kept: true,
+            directory_inode: String::new(),
             changes,
         };
         let record = live

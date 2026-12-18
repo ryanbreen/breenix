@@ -394,6 +394,7 @@ fn sync(commit: &str, previous: &str, only: &[&str], changes: Vec<Change>) -> Sy
         time_unix_ms: 1,
         only: only.iter().map(|name| name.to_string()).collect(),
         kept: true,
+        directory_inode: String::new(),
         changes,
     }
 }
@@ -658,6 +659,7 @@ fn an_interrupted_sync_is_undone_by_the_same_rollback() {
         live.rollback(&image("base")).unwrap();
         assert_eq!(fixture.contents(), original);
         assert!(!live.record(&image("base")).unwrap().1);
+        assert!(!fixture.path("box/var/lib/btest/userland-sync-1").exists());
     });
 }
 
@@ -698,7 +700,10 @@ fn a_failed_sync_is_told_apart_from_the_one_before_it() {
         let base = live.record(&image("base")).unwrap().0;
         let first = sync("first", "base", &[], change(&two));
         let record = live.install(base, first, &fixture.path("built")).unwrap();
-        let three = Tree::from([fixture.built("bin/cat", "three", "755")]);
+        let three = Tree::from([
+            fixture.built("bin/cat", "three", "4755"),
+            fixture.built("bin/su", "su", "755"),
+        ]);
         let mut next = sync("next", "first", &[], change(&three));
         next.time_unix_ms = 2;
 
@@ -713,7 +718,7 @@ fn a_failed_sync_is_told_apart_from_the_one_before_it() {
 
         // The next try gets past that point, and the upload of the new file fails.
         next.time_unix_ms = 3;
-        let staged = works.replacen('\n', "\ncase $1 in */new-*) exit 1 ;; esac\n", 1);
+        let staged = works.replacen('\n', "\ncase $1 in */new-1) exit 1 ;; esac\n", 1);
         fs::write(&bput, staged).unwrap();
         live.install(record, next.clone(), &fixture.path("built"))
             .unwrap_err();
@@ -731,6 +736,8 @@ fn a_failed_sync_is_told_apart_from_the_one_before_it() {
         let shown = status(&record, pending);
         assert_eq!(shown["commit"], "first");
         assert!(shown["interrupted"].is_null());
+        // The file that did arrive had neither its recorded inode nor its full mode.
+        assert!(!fixture.path("box/var/lib/btest/userland-sync-3").exists());
         let cat = fs::read_to_string(fixture.path("box/bin/cat")).unwrap();
         assert_eq!(cat, "two");
     });
@@ -849,15 +856,23 @@ fn a_sync_names_nothing_beside_a_live_file() {
     }
     install_and_roll_back(&fixture, &wanted, &[], None);
     let log = fs::read_to_string(log).unwrap();
-    let named = |directory: &str| -> BTreeSet<String> {
+    let named = |tool: &str, directory: &str| -> BTreeSet<String> {
         let directory = fixture.path("box").join(directory).display().to_string();
         log.lines()
             .filter_map(|line| line.split_once(' '))
+            .filter(|(name, _)| tool.is_empty() || *name == tool)
             .filter_map(|(_, argument)| argument.strip_prefix(&directory))
             .map(str::to_owned)
             .collect()
     };
-    assert_eq!(named("bin"), BTreeSet::from(["/cat".to_owned()]));
+    assert_eq!(named("", "bin"), BTreeSet::from(["/cat".to_owned()]));
+    // bput writes a temporary name beside its destination, so the record waits there too.
+    assert_eq!(
+        named("bput", "var/lib/btest"),
+        ["new-0", "record"]
+            .map(|name| format!("/userland-sync-1/{name}"))
+            .into()
+    );
 }
 
 #[test]
@@ -966,4 +981,58 @@ fn a_rollback_never_removes_a_file_put_there_at_the_last_moment() {
     fixture.once_before("bin/tool", &other);
     fixture.with(|live| live.rollback(&image("base")).unwrap_err());
     other_owners_file_is_intact(&fixture);
+}
+
+/// Put another directory, with a file in it, where the sync on the fixture made its own.
+fn replace_directory(fixture: &Fixture) -> PathBuf {
+    let directory = fixture.path("box/var/lib/btest/userland-sync-1");
+    fs::rename(&directory, fixture.path("aside")).unwrap();
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("mine"), "mine").unwrap();
+    directory.join("mine")
+}
+
+#[test]
+fn a_rollback_leaves_a_directory_it_did_not_make() {
+    let fixture = Fixture::new();
+    install_tool(&fixture, "ours", "").unwrap();
+    let mine = replace_directory(&fixture);
+    // The rollback of an added file needs no backup from the directory.
+    let _ = fixture.with(|live| live.rollback(&image("base")));
+    assert_eq!(fs::read_to_string(mine).unwrap(), "mine");
+}
+
+#[test]
+fn a_rollback_leaves_a_file_it_did_not_put_in_its_directory() {
+    let fixture = Fixture::new();
+    install_tool(&fixture, "ours", "").unwrap();
+    let mine = fixture.path("box/var/lib/btest/userland-sync-1/mine");
+    fs::write(&mine, "mine").unwrap();
+    fixture.with(|live| live.rollback(&image("base")).unwrap());
+    assert!(!fixture.path("box/bin/tool").exists());
+    assert_eq!(fs::read_to_string(mine).unwrap(), "mine");
+}
+
+#[test]
+fn an_expired_sync_takes_only_its_own_directory() {
+    let fixture = Fixture::new();
+    install_tool(&fixture, "ours", "").unwrap();
+    let mine = replace_directory(&fixture);
+    fixture.with(|live| {
+        for time in 2..=5 {
+            let wanted = Tree::from([fixture.built("bin/tool", &time.to_string(), "755")]);
+            let found = live.inventory(wanted.keys()).unwrap();
+            let changes = select(&wanted, &found, &[], &Tree::new()).unwrap();
+            let (record, _) = live.record(&image("base")).unwrap();
+            let mut next = sync("next", "base", &[], changes);
+            next.time_unix_ms = time;
+            live.install(record, next, &fixture.path("built")).unwrap();
+        }
+    });
+    let kept = [2, 3, 4, 5].map(|time| {
+        let name = format!("box/var/lib/btest/userland-sync-{time}");
+        fixture.path(&name).exists()
+    });
+    assert_eq!(kept, [false, true, true, true]);
+    assert_eq!(fs::read_to_string(mine).unwrap(), "mine");
 }

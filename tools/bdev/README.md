@@ -168,9 +168,10 @@ is under `interrupted`.
 
 `--rollback` undoes the last sync, and also one that stopped partway. It renames the
 replaced files themselves back, so each is again the same inode, with the hard links it had.
-It changes only the paths in the record, and then removes the sync's directory. It refuses,
-before any change, if a path was modified on the box since that sync. That includes a
-replaced file modified through another hard link. `btest rollback` likewise refuses a
+It changes only the paths in the record. Then it deletes what the sync put in its
+directory, and the directory if it is then empty. It refuses, before any change, if
+the directory is not the one the sync made, or if a path was modified on the box since that
+sync. That includes a replaced file modified through another hard link. `btest rollback` likewise refuses a
 package whose file a sync has replaced.
 
 A sync does not remove a command that the target commit no longer has. If the command
