@@ -85,13 +85,20 @@ def guest(summary):
     if (summary["kind"] != "summary" or summary["unknown"] or tree["dirty"] is not False
             or not re.fullmatch(COMMIT, tree["commit"]) or "error" in summary or "reportError" in summary):
         raise ValueError("expected a clean btest summary with known packages")
+    links = bool(summary.get("links"))
+    binaries = set()
     suites = {}
     for suite in summary["suites"]:
         command = suite["pkg"]
         if (not re.fullmatch(r"[a-z0-9]+(?:[-_][a-z0-9]+)*", command) or command in suites
                 or "status" in suite or "error" in suite or "recordError" in suite
-                or suite["build"]["status"] != "ok" or not suite["cases"]):
-            raise ValueError("expected one fresh build and case record per command")
+                or ("binary" in suite) != links or ("build" in suite) == links
+                or not links and suite["build"]["status"] != "ok" or not suite["cases"]):
+            raise ValueError("expected one fresh build, or installed binary, and case record per command")
+        if links:
+            if not re.fullmatch(r"[0-9a-f]{64}", suite["binary"]["sha256"]):
+                raise ValueError("invalid binary digest")
+            binaries.add(suite["binary"]["sha256"])
         cases = {}
         for row in suite["cases"]:
             case = row["id"]
@@ -105,14 +112,33 @@ def guest(summary):
         suites[command] = cases
     if not suites or sorted(suites) != sorted(summary["selection"]):
         raise ValueError("guest suites disagree with selection")
-    return tree["commit"], suites
+    binary = None
+    if links:
+        binary, = binaries
+    return tree["commit"], suites, binary
 
 
-def save_guest(commit, suites, arch, form):
-    # Build the native matcher from this checkout. It only parses manifests.
+def check_binary(binary, arch):
+    """The stamp names the synced sources, not the installed file that a links run measured."""
+    subprocess.run([sys.executable, ROOT / "scripts/userspace-manifest.py", "check", "--arch", arch],
+                   check=True, cwd=ROOT, stdout=sys.stderr)
+    built = ROOT / "userspace/programs" / ("aarch64" if arch == "aarch64" else "") / ".userspace-manifest.json"
+    if json.loads(built.read_text())["elfs"]["bu.elf"] != binary:
+        raise ValueError("the binary this run measured is not the bu built from its commit")
+
+
+def save_guest(commit, suites, arch, binary):
+    # A links run is checked against the whole guest build, so no source may differ.
+    inputs = [] if binary else ["--", "userland", "tools/breplay"]
     if (subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip() != commit
-            or subprocess.check_output(["git", "status", "--porcelain", "--", "userland", "tools/breplay"], cwd=ROOT)):
+            or subprocess.check_output(["git", "status", "--porcelain", *inputs], cwd=ROOT)):
         raise ValueError("guest commit differs from checkout")
+    if binary:
+        check_binary(binary, arch)
+    suites = {command: cases for command, cases in suites.items() if command in OPTIONS}
+    if not suites:
+        return
+    # Build the native matcher from this checkout. It only parses manifests.
     manifest = ROOT / "tools/breplay/Cargo.toml"
     subprocess.run([sys.executable, ROOT / "scripts/host_safety.py", "check",
                     "--manifest-path", manifest, "-p", "breplay"], check=True, cwd=ROOT)
@@ -122,14 +148,13 @@ def save_guest(commit, suites, arch, form):
         "--message-format=json-render-diagnostics", "--manifest-path", manifest], cwd=ROOT)
     runner, = [item["executable"] for item in map(json.loads, build.splitlines())
                if item.get("executable") and item["target"]["name"] == "breplay"]
+    form = {"form": "bu", "binary": binary} if binary else {"form": "individual"}
     for command, cases in suites.items():
-        if command not in OPTIONS:
-            continue
         output = subprocess.check_output([runner, "--option-map", ROOT / "userland" / command / "suite"])
         options = coverage(command, cases, json.loads(output))
         rows = [dict(id=case, status=status, detail=None) for case, (status, _) in cases.items()]
         passed = sum(row["status"] == "pass" for row in rows)
-        save(dict(host="breenix", arch=arch, form=form, program=command, cases=rows, options=options,
+        save(dict(host="breenix", arch=arch, **form, program=command, cases=rows, options=options,
                   passed=passed, failed=len(rows) - passed, unsupported=0), commit)
 
 
@@ -141,11 +166,15 @@ def main():
     parser.add_argument("--form", choices=("bu", "individual"), default="individual")
     args = parser.parse_args()
     if args.btest:
-        commit, suites = guest(json.loads(args.btest.read_text()))
+        commit, suites, binary = guest(json.loads(args.btest.read_text()))
         if args.commit and args.commit != commit:
             parser.error("guest commit mismatch")
+        if args.arch and (args.form == "bu") != bool(binary):
+            parser.error("a run through links has the bu form, and a built suite the individual form")
+        if binary and not args.arch:
+            parser.error("a run through links needs --arch, to check its binary against that build")
         if args.arch:
-            save_guest(commit, suites, args.arch, args.form)
+            save_guest(commit, suites, args.arch, binary)
         print(*CASE_FIELDS, sep="\t")
         for command, cases in suites.items():
             for case, (status, _) in cases.items():

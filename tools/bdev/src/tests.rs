@@ -457,7 +457,7 @@ fn test_keeps_the_summary_and_returns_the_runner_status() {
     let script = files.path().join("ssh");
     fs::write(&script, concat!(
         "#!/bin/sh\nfor request do :; done\n",
-        "case \"$request\" in *\"'/remote/home/bin/btest' 'run' 'yes' '--json'\") ;; *) exit 90;; esac\n",
+        "case \"$request\" in *\"'/remote/home/bin/btest' 'run' '--links' '/opt/bu' 'yes' '--json'\") ;; *) exit 90;; esac\n",
         "printf '%s\\n' '{\"kind\":\"case\",\"pkg\":\"yes\",\"id\":\"default-y\",\"status\":\"fail\",\"diff\":\"--- expected.out\\n+++ actual.out\"}'\n",
         "printf '%s\\n' '{\"kind\":\"summary\",\"suites\":[]}'\nexit 7\n",
     )).unwrap();
@@ -474,6 +474,7 @@ fn test_keeps_the_summary_and_returns_the_runner_status() {
     let status = crate::testing::run_btest(
         &remote,
         "/remote/home/bin/btest",
+        Some("/opt/bu"),
         &["yes".into()],
         None,
         &receipt,

@@ -1,4 +1,5 @@
 //! Run each entry in a fresh process because commands can exit or change signals.
+//! The commands that only Breenix links are covered by the guest suite in btest/bu.
 use std::ffi::OsString;
 use std::process::{Command, ExitCode};
 
@@ -157,59 +158,9 @@ const ENTRIES: &[(&str, Entry)] = &[
     ("xz", |args| xz::run_with_args("xz", args)),
 ];
 
-// These commands are linked into bu only on Breenix.
-#[cfg(target_os = "breenix")]
-const BREENIX_ENTRIES: &[(&str, Entry)] = &[
-    ("adjtimex", adjtimex::main),
-    ("btest", btest::main),
-    ("chrt", chrt::main),
-    ("deallocvt", deallocvt::main),
-    ("dmesg", dmesg::main),
-    ("dumpkeys", dumpkeys::main),
-    ("fbset", fbset::main),
-    ("fgconsole", fgconsole::main),
-    ("free", free::main),
-    ("fuser", fuser::main),
-    ("hwclock", hwclock::main),
-    ("ionice", ionice::main),
-    ("ipcrm", ipcrm::main),
-    ("ipcs", ipcs::main),
-    ("kbd_mode", kbd_mode::main),
-    ("killall", killall::main),
-    ("loadkeys", loadkeys::main),
-    ("lscpu", lscpu::main),
-    ("lsof", lsof::main),
-    ("lspci", lspci::main),
-    ("lsusb", lsusb::main),
-    ("openvt", openvt::main),
-    ("pidof", pidof::main),
-    ("pidwait", pidwait::main),
-    ("pkill", pkill::main),
-    ("pmap", pmap::main),
-    ("ps", ps::main),
-    ("pstree", pstree::main),
-    ("pwdx", pwdx::main),
-    ("setconsole", setconsole::main),
-    ("setfont", setfont::main),
-    ("setkeycodes", setkeycodes::main),
-    ("setlogcons", setlogcons::main),
-    ("showkey", showkey::main),
-    ("stdbuf", stdbuf::main),
-    ("sysctl", sysctl::main),
-    ("taskset", taskset::main),
-    ("uptime", uptime::main),
-    ("vmstat", vmstat::main),
-];
-#[cfg(not(target_os = "breenix"))]
-const BREENIX_ENTRIES: &[(&str, Entry)] = &[];
-
-fn entries() -> impl Iterator<Item = &'static (&'static str, Entry)> {
-    ENTRIES.iter().chain(BREENIX_ENTRIES)
-}
-
 fn main() -> ExitCode {
     if let Ok(name) = std::env::var("BU_ENTRY_CHILD") {
-        let (_, entry) = entries().find(|(key, _)| *key == name).unwrap();
+        let (_, entry) = ENTRIES.iter().find(|(key, _)| *key == name).unwrap();
         let command = name.strip_prefix("prototype-").unwrap_or(&name);
         let option = std::env::var_os("BU_ENTRY_OPTION").unwrap();
         let mut argv = vec![OsString::from(command), option];
@@ -221,7 +172,7 @@ fn main() -> ExitCode {
     }
 
     let exe = std::env::current_exe().unwrap();
-    for &(name, _) in entries() {
+    for &(name, _) in ENTRIES {
         let invoke = |option: &str| {
             let output = Command::new(&exe)
                 .arg("--decoy")
@@ -243,6 +194,6 @@ fn main() -> ExitCode {
         };
         assert_ne!(invoke(first), invoke(second), "{name} ignored argv");
     }
-    println!("{} entry points passed", entries().count());
+    println!("{} entry points passed", ENTRIES.len());
     ExitCode::SUCCESS
 }

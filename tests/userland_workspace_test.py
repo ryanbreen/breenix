@@ -71,25 +71,77 @@ def check_workspace(root):
     return problems
 
 
+def core_dependency_problems(root):
+    # Check each edge, including optional, test, and target-specific edges.
+    # Cargo must resolve even inactive path dependencies in a split tree.
+    core = {root / line for line in (root / "core.tsv").read_text().splitlines()
+            if line and not line.startswith("#")}
+    dispatcher = root / "crates/bu"
+    packages = {Path(p["manifest_path"]).parent: p for p in cargo_metadata(root)["packages"]}
+    problems = [] if dispatcher in core else ["crates/bu is not in the core"]
+    for member in sorted(core):
+        manifest = tomllib.loads((member / "Cargo.toml").read_text())
+        for dep in packages[member]["dependencies"]:
+            if dep["target"] == 'cfg(target_os = "breenix")':
+                if dep["name"] == "libbreenix":
+                    # Cargo metadata resolves an inherited path, so find this
+                    # edge in the manifest. A direct path would not resolve in
+                    # the split tree. An edge with no entry here also fails.
+                    kind = f'{dep["kind"]}-dependencies' if dep["kind"] else "dependencies"
+                    key = dep["rename"] or dep["name"]
+                    specs = [table[name][key]
+                             for table in [manifest, *manifest.get("target", {}).values()]
+                             for name in {kind, kind.replace("-", "_")}
+                             if key in table.get(name, {})]
+                    if not specs or any(not isinstance(spec, dict) or spec.get("workspace") is not True
+                                        for spec in specs):
+                        problems.append(f"{member.name} must inherit libbreenix from the workspace")
+                    continue
+                # Only Breenix's dispatcher also embeds guest commands.
+                if member == dispatcher and dep.get("path") == str(root / dep["name"]):
+                    continue
+            if not dep.get("path") or Path(dep["path"]) not in core:
+                problems.append(f'{member.name} depends on non-core {dep["name"]}')
+    return problems
+
+
 class UserlandWorkspaceTest(unittest.TestCase):
     def test_core_dependency_closure(self):
-        # Check each edge, including optional, test, and target-specific edges.
-        # Cargo must resolve even inactive path dependencies in a split tree.
-        core = {WORKSPACE / line for line in (WORKSPACE / "core.tsv").read_text().splitlines()
-                if line and not line.startswith("#")}
-        dispatcher = WORKSPACE / "crates/bu"
-        self.assertIn(dispatcher, core)
-        packages = {Path(p["manifest_path"]).parent: p for p in cargo_metadata(WORKSPACE)["packages"]}
-        for member in sorted(core):
-            for dep in packages[member]["dependencies"]:
-                if dep["target"] == 'cfg(target_os = "breenix")':
-                    if dep["name"] == "libbreenix":
-                        continue
-                    # Only Breenix's dispatcher also embeds guest commands.
-                    if member == dispatcher and dep.get("path") == str(WORKSPACE / dep["name"]):
-                        continue
-                if not dep.get("path") or Path(dep["path"]) not in core:
-                    self.fail(f'{member.name} depends on non-core {dep["name"]}')
+        problems = core_dependency_problems(WORKSPACE)
+        self.assertFalse(problems, "\n".join(problems))
+
+    def test_direct_libbreenix_path_is_rejected_in_each_spelling(self):
+        # Cargo also accepts underscores in the 2021 edition's table names.
+        direct = '{ path = "../../../libs/libbreenix" }'
+        problem = "bu must inherit libbreenix from the workspace"
+        for table, spec, expected in (
+            ("dependencies", "{ workspace = true }", []),
+            ("dependencies", direct, [problem]),
+            ("dev-dependencies", direct, [problem]),
+            ("dev_dependencies", direct, [problem]),
+            ("build_dependencies", direct, [problem]),
+        ):
+            with self.subTest(table=table, spec=spec), TemporaryDirectory() as directory:
+                base = Path(directory).resolve()
+                root, library = base / "userland", base / "libs/libbreenix"
+                for package, text in (
+                    (library, '[package]\nname = "libbreenix"\nversion = "0.1.0"\nedition = "2021"\n'),
+                    (root / "crates/bu",
+                     '[package]\nname = "bu"\nversion = "0.1.0"\nedition = "2021"\n'
+                     f"[target.'cfg(target_os = \"breenix\")'.{table}]\nlibbreenix = {spec}\n"),
+                ):
+                    (package / "src").mkdir(parents=True)
+                    (package / "src/lib.rs").touch()
+                    (package / "Cargo.toml").write_text(text, encoding="utf-8")
+                (root / "Cargo.toml").write_text(
+                    '[workspace]\nresolver = "2"\nmembers = ["crates/bu"]\n'
+                    '[workspace.dependencies]\nlibbreenix = { path = "../libs/libbreenix" }\n',
+                    encoding="utf-8"
+                )
+                (root / "core.tsv").write_text("crates/bu\n", encoding="utf-8")
+                subprocess.run(["cargo", "generate-lockfile", "--offline", "--quiet"],
+                               cwd=root, check=True)
+                self.assertEqual(core_dependency_problems(root), expected)
 
     def test_workspace_builds_without_host_packages(self):
         problems = check_workspace(WORKSPACE)

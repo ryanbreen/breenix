@@ -1,0 +1,6 @@
+missing	macos-unsupported	privileged
+missing	linux-unsupported	privileged
+missing	run	unprivileged
+identity	unsupported	privileged
+skip	run	unprivileged
+version	run	unprivileged

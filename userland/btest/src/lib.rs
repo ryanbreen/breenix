@@ -6,6 +6,7 @@ mod fixture;
 mod install;
 mod keyboard;
 mod kmsg;
+mod links;
 mod selection;
 mod terminal;
 mod vt;
@@ -74,7 +75,11 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         }
         [action, args @ ..] if action == "run" && !args.is_empty() => {
             let json = args.last().is_some_and(|arg| arg == "--json");
-            report(&args[..args.len() - usize::from(json)], json)
+            let args = &args[..args.len() - usize::from(json)];
+            match args {
+                [flag, dir, args @ ..] if flag == "--links" => report(args, Some(dir), json),
+                _ => report(args, None, json),
+            }
         }
         [action, stage, id, options @ ..]
             if action == "__case-supervisor"
@@ -109,7 +114,7 @@ fn run_lock() -> Result<File, String> {
     Ok(file)
 }
 
-fn report(packages: &[String], json: bool) -> ExitCode {
+fn report(packages: &[String], links: Option<&String>, json: bool) -> ExitCode {
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock before epoch");
@@ -126,11 +131,14 @@ fn report(packages: &[String], json: bool) -> ExitCode {
         ("startedAtUnixMs".into(), Json::number(started.as_millis())),
         ("path".into(), path.to_string_lossy().into_owned().into()),
     ]);
+    if let Some(dir) = links {
+        fields.insert("links".into(), dir.clone().into());
+    }
     let lock = run_lock();
     let mut code = match lock
         .as_ref()
         .map_err(Clone::clone)
-        .and_then(|_| run(packages, &id, json))
+        .and_then(|_| run(packages, links, &id, json))
     {
         Ok(run) => {
             fields.insert(
@@ -312,7 +320,10 @@ fn select(packages: &[String], snapshot: Option<&String>) -> Result<Selection, S
     })
 }
 
-fn run(packages: &[String], id: &str, json: bool) -> Result<Run, String> {
+fn run(packages: &[String], links: Option<&String>, id: &str, json: bool) -> Result<Run, String> {
+    if links.is_some() && packages.iter().any(|name| !package_name(name)) {
+        return Err("--links takes package names".into());
+    }
     let selected = select(packages, None)?;
     eprintln!("{}", selected.event());
     let Selection {
@@ -338,6 +349,17 @@ fn run(packages: &[String], id: &str, json: bool) -> Result<Run, String> {
     if toolchain.is_empty() {
         return Err("empty toolchain id".into());
     }
+    if let Some(dir) = links {
+        let (suites, failed) = links::run(Path::new(dir), &names, &workspace, &graph, id, json)?;
+        return Ok(Run {
+            selection: names,
+            unknown,
+            suites,
+            toolchain,
+            tree,
+            failed,
+        });
+    }
     let cache = home.join(".cache/btest/target");
     let mut results = Vec::new();
     let mut suites = Vec::new();
@@ -352,13 +374,7 @@ fn run(packages: &[String], id: &str, json: bool) -> Result<Run, String> {
             continue;
         }
         let dir = &pass.dir;
-        let suite = load_suite(dir)?;
-        if suite.program != *package || suite.binary != *package {
-            return Err(format!(
-                "{}: suite program and binary must match package {package}",
-                dir.display()
-            ));
-        }
+        let suite = named_suite(dir, package)?;
         suites.push((pass, suite));
     }
     let mut failed = false;
@@ -392,7 +408,7 @@ fn run(packages: &[String], id: &str, json: bool) -> Result<Run, String> {
                 Ok(digest) => {
                     build.insert("status".into(), "ok".into());
                     build.insert("sha256".into(), digest.clone().into());
-                    match run_suite(&pass.dir, &suite, &binary, id, json) {
+                    match run_suite(&pass.dir, &suite, &binary, false, id, json) {
                         Ok(cases) => {
                             match pass.record(&cases, suite.cases.len(), &digest) {
                                 Ok(complete) => failed |= !complete,
@@ -495,6 +511,17 @@ pub(crate) fn load_suite(dir: &Path) -> Result<Suite, String> {
     Suite::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+fn named_suite(dir: &Path, package: &str) -> Result<Suite, String> {
+    let suite = load_suite(dir)?;
+    if suite.program != package || suite.binary != package {
+        return Err(format!(
+            "{}: suite program and binary must match package {package}",
+            dir.display()
+        ));
+    }
+    Ok(suite)
+}
+
 struct Stage(PathBuf);
 
 impl Drop for Stage {
@@ -507,6 +534,7 @@ fn run_suite(
     dir: &Path,
     suite: &Suite,
     binary: &Path,
+    installed: bool,
     id: &str,
     json: bool,
 ) -> Result<BTreeMap<String, Json>, String> {
@@ -553,7 +581,14 @@ fn run_suite(
     let supervisor = stage.0.join("supervisor");
     let current = env::current_exe().map_err(|e| format!("current executable: {e}"))?;
     copy(&current, &supervisor, 0o555)?;
-    copy(binary, &staged_bin.join(&suite.binary), 0o555)?;
+    let staged = staged_bin.join(&suite.binary);
+    if installed {
+        // Follow the installed link itself. The btest account needs access to it.
+        std::os::unix::fs::symlink(binary, staged)
+            .map_err(|e| format!("stage {}: {e}", binary.display()))?;
+    } else {
+        copy(binary, &staged, 0o555)?;
+    }
     let mut command = Command::new("/usr/bin/sudo");
     command.current_dir("/").arg("-n");
     if fixture::privileged(suite)? {

@@ -1,0 +1,409 @@
+{
+  "format": 1,
+  "program": "bu",
+  "binary": "bu",
+  "cases": [
+    {
+      "id": "adjtimex",
+      "argv": [
+        "adjtimex",
+        "zzz"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "btest",
+      "argv": [
+        "btest",
+        "--help"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "chrt",
+      "argv": [
+        "chrt",
+        "zzz"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "chvt",
+      "argv": [
+        "chvt",
+        "zzz"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "deallocvt",
+      "argv": [
+        "deallocvt",
+        "zzz"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "dmesg",
+      "argv": [
+        "dmesg",
+        "-F",
+        "absent"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "dumpkeys",
+      "argv": [
+        "dumpkeys",
+        "-C",
+        "absent"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "fbset",
+      "argv": [
+        "fbset",
+        "zzz"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "fgconsole",
+      "argv": [
+        "fgconsole",
+        "zzz"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "free",
+      "argv": [
+        "free",
+        "-s",
+        "zzz"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "fuser",
+      "argv": [
+        "fuser",
+        "absent"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "hwclock",
+      "argv": [
+        "hwclock",
+        "-f",
+        "absent"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "ionice",
+      "argv": [
+        "ionice",
+        "--version"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "ipcrm",
+      "argv": [
+        "ipcrm",
+        "-m",
+        "invalid"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "ipcs",
+      "argv": [
+        "ipcs",
+        "-m",
+        "-i",
+        "999999"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "kbd-mode",
+      "argv": [
+        "kbd_mode",
+        "-C",
+        "absent"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "killall",
+      "argv": [
+        "killall",
+        "-s",
+        "0"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "loadkeys",
+      "argv": [
+        "loadkeys",
+        "absent"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "lscpu",
+      "argv": [
+        "lscpu",
+        "-s",
+        "absent"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "lsof",
+      "argv": [
+        "lsof",
+        "absent"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "lspci",
+      "argv": [
+        "lspci",
+        "-nn"
+      ],
+      "source": "manual",
+      "env": {
+        "BREENIX_BUS_ROOT": "."
+      }
+    },
+    {
+      "id": "lsusb",
+      "argv": [
+        "lsusb",
+        "-t"
+      ],
+      "source": "manual",
+      "env": {
+        "BREENIX_BUS_ROOT": "."
+      }
+    },
+    {
+      "id": "openvt",
+      "argv": [
+        "openvt",
+        "--version"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "pgrep",
+      "argv": [
+        "pgrep",
+        "["
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "pidof",
+      "argv": [
+        "pidof",
+        "--version"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "pidwait",
+      "argv": [
+        "pidwait",
+        "["
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "pkill",
+      "argv": [
+        "pkill",
+        "["
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "pmap",
+      "argv": [
+        "pmap",
+        "4194304"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "ps",
+      "argv": [
+        "ps",
+        "--version"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "pstree",
+      "argv": [
+        "pstree",
+        "zzz"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "pwdx",
+      "argv": [
+        "pwdx",
+        "zzz"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "setconsole",
+      "argv": [
+        "setconsole",
+        "zzz"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "setfont",
+      "argv": [
+        "setfont",
+        "absent"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "setkeycodes",
+      "argv": [
+        "setkeycodes",
+        "1"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "setlogcons",
+      "argv": [
+        "setlogcons",
+        "zzz"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "showkey",
+      "argv": [
+        "showkey"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "stdbuf",
+      "argv": [
+        "stdbuf",
+        "--version"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "sysctl",
+      "argv": [
+        "sysctl",
+        "zzz"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "taskset",
+      "argv": [
+        "taskset",
+        "zzz",
+        "true"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "uptime",
+      "argv": [
+        "uptime",
+        "-s"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_TIME": "1"
+      }
+    },
+    {
+      "id": "vmstat",
+      "argv": [
+        "vmstat",
+        "1",
+        "zzz"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "reexec-holder",
+      "argv": [
+        "env",
+        "-a",
+        "setconsole-holder",
+        "/proc/self/exe",
+        "--version"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "reexec-worker",
+      "argv": [
+        "env",
+        "-a",
+        "/tmp/bt12a",
+        "/proc/self/exe",
+        "__fixture"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "reexec-supervisor",
+      "argv": [
+        "env",
+        "-a",
+        "supervisor",
+        "/proc/self/exe",
+        "__vt-restore",
+        "invalid"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "reexec-login-supervisor",
+      "argv": [
+        "env",
+        "-a",
+        "-supervisor",
+        "/proc/self/exe",
+        "__vt-restore",
+        "invalid"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "reexec-vt-restore",
+      "argv": [
+        "__vt-restore",
+        "invalid"
+      ],
+      "source": "manual"
+    }
+  ]
+}

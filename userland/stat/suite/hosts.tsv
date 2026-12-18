@@ -1,0 +1,5 @@
+raw-file	refused-name	macos
+byte-precision	refused-name	macos
+volume-stdin	refused-name	macos
+procfs	macos-unsupported	host lacks the facility
+procfs	freebsd-unsupported	host lacks the facility

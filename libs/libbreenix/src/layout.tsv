@@ -9,6 +9,7 @@ dir usr/lib/breenix 0755 0 0
 dir usr/include 0755 0 0
 dir usr/libexec 0755 0 0
 dir usr/libexec/breenix 0755 0 0
+dir usr/libexec/breenix/bu 0755 0 0
 dir usr/libexec/breenix/test 0755 0 0
 dir usr/libexec/breenix/deep 0755 0 0
 dir usr/libexec/breenix/libc 0755 0 0
@@ -121,6 +122,7 @@ bin true bin 0755 0
 bin false bin 0755 0
 bin basename bin 0755 0
 bin bracket usr/libexec/breenix 0755 0
+bin bu usr/libexec/breenix/bu 0755 0
 bin dirname bin 0755 0
 bin dmesg bin 0755 0
 bin echo bin 0755 0
@@ -272,3 +274,25 @@ bin test_* usr/libexec/breenix 0755 0
 bin mount sbin 0755 0
 bin smbfsd sbin 0755 0
 bin * usr/bin 0755 0
+# links DIRECTORY TARGET NAME... Relative symlinks to one file in the same directory.
+# These are the names in userland/crates/bu/src/table.rs, kept off PATH. The programs
+# above stay the installed commands.
+links usr/libexec/breenix/bu bu [ adjtimex ar arch awk b2sum base32 base64 basename basenc bc
+links usr/libexec/breenix/bu bu bracket btest bunzip2 bzcat bzip2 cal cat chgrp chmod chown chroot
+links usr/libexec/breenix/bu bu chrt chvt cksum clear cmp column comm cp cpio cut date dc dd
+links usr/libexec/breenix/bu bu deallocvt df diff dir dircolors dirname dmesg dos2unix du dumpkeys
+links usr/libexec/breenix/bu bu echo ed egrep env ex expand expr false fbset fgconsole fgrep find
+links usr/libexec/breenix/bu bu flock fold free fuser gawk getconf getopt grep groups gunzip gzip hd
+links usr/libexec/breenix/bu bu head hexdump hostname hwclock id install ionice ipcrm ipcs join
+links usr/libexec/breenix/bu bu kbd_mode kill killall less link ln loadkeys logname ls lscpu lsof
+links usr/libexec/breenix/bu bu lspci lsusb lzcat lzma man md5sum mkdir mkfifo mknod mktemp more mv
+links usr/libexec/breenix/bu bu nice nl nohup nproc od openvt paste patch pgrep pidof pidwait pkill
+links usr/libexec/breenix/bu bu pmap printenv printf ps pstree pwd pwdx readlink realpath renice
+links usr/libexec/breenix/bu bu reset resize rev rm rmdir script scriptreplay sed seq setconsole
+links usr/libexec/breenix/bu bu setfont setkeycodes setlogcons setsid sha1sum sha224sum sha256sum
+links usr/libexec/breenix/bu bu sha384sum sha512sum showkey shuf sleep sort split stat stdbuf
+links usr/libexec/breenix/bu bu strings stty sync sysctl tac tail tar taskset tee test time timeout
+links usr/libexec/breenix/bu bu touch tput tr tree true truncate tset tty uname uncompress unexpand
+links usr/libexec/breenix/bu bu uniq unix2dos unlink unlzma unxz unzip uptime uudecode uuencode vdir
+links usr/libexec/breenix/bu bu vi view vmstat watch wc which whoami xargs xxd xz xzcat yes zcat
+links usr/libexec/breenix/bu bu zcmp zdiff zegrep zfgrep zgrep zless zmore
