@@ -5,7 +5,56 @@
 
 const VACANT: u32 = u32::MAX;
 
+// For small two-byte buckets a single radix pass and short local sorts
+// can finish the BWT directly. Keep the six following bytes as a big-endian
+// key, then a flag for rotation zero and the preceding byte. If any eight
+// bytes tie, only the full circular sort can decide their relative order.
+fn sparse(block: &[u8]) -> Option<(Vec<u8>, usize)> {
+    if block.len() < 65536 {
+        return None;
+    }
+    let mut ring = Vec::with_capacity(block.len() + 8);
+    ring.push(block[block.len() - 1]);
+    ring.extend_from_slice(block);
+    ring.extend_from_slice(&block[..7]);
+    let mut ends = vec![0u32; 1 << 16];
+    for pair in ring[1..block.len() + 2].windows(2) {
+        let count = &mut ends[u16::from_be_bytes([pair[0], pair[1]]) as usize];
+        *count += 1;
+        if *count > 64 {
+            return None;
+        }
+    }
+    let mut total = 0;
+    for end in &mut ends {
+        let count = *end;
+        *end = total;
+        total += count;
+    }
+    let mut keys = vec![0u64; block.len()];
+    for (i, window) in ring.windows(9).enumerate() {
+        let prefix = u64::from_be_bytes(window[1..].try_into().unwrap());
+        let cursor = &mut ends[(prefix >> 48) as usize];
+        keys[*cursor as usize] = (prefix << 16) | (u64::from(i == 0) << 8) | u64::from(window[0]);
+        *cursor += 1;
+    }
+    let mut start = 0;
+    for end in ends {
+        let bucket = &mut keys[start..end as usize];
+        bucket.sort_unstable();
+        if bucket.windows(2).any(|w| w[0] >> 16 == w[1] >> 16) {
+            return None;
+        }
+        start = end as usize;
+    }
+    let origin = keys.iter().position(|key| key & 256 != 0).unwrap();
+    Some((keys.into_iter().map(|key| key as u8).collect(), origin))
+}
+
 pub fn transform(block: &[u8]) -> (Vec<u8>, usize) {
+    if let Some(result) = sparse(block) {
+        return result;
+    }
     let mut last = Vec::with_capacity(block.len());
     let mut origin = 0;
     for pos in rotations(block, 256) {
@@ -132,6 +181,32 @@ fn rotations<T: Copy + Ord + Into<u32>>(text: &[T], alphabet: usize) -> Vec<u32>
 #[cfg(test)]
 mod tests {
     use super::transform;
+
+    #[test]
+    fn sparse_rotations_match_induced_sort() {
+        // Exercise the circular prefix at both ends and a tie across the seam.
+        let mut seed = 1u32;
+        let mut block: Vec<_> = (0..100_000)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as u8
+            })
+            .collect();
+        for tied in [false, true] {
+            if tied {
+                block.copy_within(99_996.., 100);
+                block.copy_within(..4, 104);
+            }
+            let order = super::rotations(&block, 256);
+            let (last, origin) = transform(&block);
+            assert_eq!(order[origin], 0);
+            for (&pos, byte) in order.iter().zip(last) {
+                assert_eq!(byte, block[super::predecessor(pos, block.len())]);
+            }
+        }
+    }
 
     #[test]
     fn rotations_match_explicit_sort() {

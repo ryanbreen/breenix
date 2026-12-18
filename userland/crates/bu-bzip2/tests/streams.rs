@@ -3,6 +3,36 @@ use bu_bzip2::{decode, encode, DecodeError, Meter};
 const INPUT: &[u8] = include_bytes!("../../../bzip2/suite/inputs/level-1.in");
 
 #[test]
+fn lookahead_across_short_reads() {
+    use std::io::Read;
+
+    struct SingleByte<'a>(&'a [u8]);
+    impl Read for SingleByte<'_> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let n = out.len().min(1);
+            self.0.read(&mut out[..n])
+        }
+    }
+    let members = include_bytes!("../../../bzip2/suite/inputs/members.in");
+    let mut expected = Vec::new();
+    let mut meter = Meter::default();
+    assert!(!decode(SingleByte(members), &mut expected, &mut meter).unwrap());
+    let mut exact = Meter::limited(meter.steps);
+    let mut actual = Vec::new();
+    assert!(!decode(&members[..], &mut actual, &mut exact).unwrap());
+    assert_eq!(actual, expected);
+    assert_eq!(exact.steps, meter.steps);
+    assert!(matches!(
+        decode(
+            &members[..members.len() - 1],
+            std::io::sink(),
+            &mut Meter::default()
+        ),
+        Err(DecodeError::Truncated)
+    ));
+}
+
+#[test]
 fn multiblock_and_size() {
     // bcapture --linux bzip2 1.0.8-6, same input at each level (suite README).
     for (level, reference) in [(1, 64618), (6, 61447), (9, 61447)] {

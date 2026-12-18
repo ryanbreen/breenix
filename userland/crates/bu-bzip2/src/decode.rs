@@ -161,7 +161,8 @@ impl<R: Read> Bits<'_, R> {
         Ok(table)
     }
     fn block<T: From<u8> + Clone>(&mut self, limit: usize, rows: &mut Vec<T>) -> Result<()> {
-        let mut stack = self.alphabet()?;
+        let stack = self.alphabet()?;
+        let mut dictionary = super::mtf::Dictionary::new(&stack);
         let eob = stack.len() + 1;
         let count = self.take(3)? as usize;
         if !(2..=TABLES).contains(&count) {
@@ -188,10 +189,10 @@ impl<R: Read> Bits<'_, R> {
                 let (value, n) = if sym < 2 {
                     let n = (sym + 1) * place;
                     place *= 2;
-                    (stack[0], n)
+                    (dictionary.front(), n)
                 } else {
                     place = 1;
-                    (promote(&mut stack, sym - 1), 1)
+                    (dictionary.decode(sym - 1), 1)
                 };
                 if n > limit - rows.len() {
                     return Err(Corrupt);
@@ -213,13 +214,31 @@ struct Table {
     order: Vec<u16>,
 }
 impl Table {
+    // Keep the short-code lookup inside the symbol loop. Use only
+    // buffered bytes here and leave refills and EOF to the bit reader.
+    #[inline(always)]
     fn read<R: Read>(&self, bits: &mut Bits<'_, R>) -> Result<usize> {
-        let prefix = bits.peek(FAST as u32)?;
+        let width = FAST as u32;
+        let prefix = if bits.left + 8 >= width && !bits.input.buffer().is_empty() {
+            if bits.left < width {
+                bits.meter.charge(1)?;
+                bits.bits = (bits.bits << 8) | u64::from(bits.input.buffer()[0]);
+                bits.left += 8;
+                bits.input.consume(1);
+            }
+            ((bits.bits >> (bits.left - width)) & ((1 << FAST) - 1)) as u32
+        } else {
+            bits.peek(width)?
+        };
         let (sym, len) = self.fast[prefix as usize];
         if len != 0 {
             bits.left -= u32::from(len);
             return Ok(sym as usize);
         }
+        self.long(bits, prefix)
+    }
+
+    fn long<R: Read>(&self, bits: &mut Bits<'_, R>, prefix: u32) -> Result<usize> {
         bits.left -= FAST as u32;
         let mut code = prefix;
         for n in FAST + 1..=MAX_BITS {
