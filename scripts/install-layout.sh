@@ -61,6 +61,18 @@ if [ -f "$binaries/bracket.elf" ]; then
     rm -f "$root/bin/["
     ln -s ../usr/libexec/breenix/bracket "$root/bin/["
 fi
+# The multi-call binary picks a command from the name it is run as. Relative
+# links follow an update of that one file. Hard links would not.
+if [ -f "$binaries/bu.elf" ]; then
+    set -f  # "[" is one of the names.
+    while read -r kind directory target names; do
+        [ "$kind" = links ] || continue
+        for name in $names; do
+            ln -s "$target" "$root/$directory/$name"
+        done
+    done < "$table"
+    set +f
+fi
 # Preserve legacy callers across atomic replacements of the /bin programs.
 if [ -f "$binaries/userland-sync.elf" ] || [ -f "$binaries/sync.elf" ]; then
     ln -s ../../bin/sync "$root/usr/bin/sync"

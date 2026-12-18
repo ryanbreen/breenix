@@ -5,7 +5,12 @@ edition.workspace = true
 license = "MIT OR Apache-2.0"
 publish.workspace = true
 
-# Cargo discovers src/bin/bu.rs. Only the individual commands go in guest images.
+# The explicit target marks bu as a program for guest images. Its names are
+# linked under /usr/libexec/breenix/bu, beside the individual commands in PATH.
+[[bin]]
+name = "bu"
+path = "src/bin/bu.rs"
+
 [lints.rust]
 unsafe_code = "forbid"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }

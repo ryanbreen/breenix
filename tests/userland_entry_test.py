@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -7,11 +8,40 @@ import unittest
 
 
 WORKSPACE = Path(__file__).resolve().parents[1] / "userland"
+TABLE_ROW = r'^(?:    #\[cfg\((.+)\)\]\n)?    \("([^"]+)", '
 
 
 class UserlandEntryTest(unittest.TestCase):
     def test_dispatch_table_is_current(self):
         subprocess.run([sys.executable, WORKSPACE / "crates/bu/generate.py", "--check"], check=True)
+
+    def test_layout_links_every_command(self):
+        rows = [line.split() for line in
+                (WORKSPACE.parent / "libs/libbreenix/src/layout.tsv").read_text().splitlines()]
+        links = [row[1:] for row in rows if row and row[0] == "links"]
+        self.assertEqual({(d, t) for d, t, *_ in links}, {("usr/libexec/breenix/bu", "bu")})
+        names = [name for _, _, *row in links for name in row]
+        self.assertEqual(sorted(names), sorted(name for _, name in self.table()))
+
+    def test_guest_suite_runs_every_breenix_command(self):
+        # Cargo tests cannot build in the guest, so the commands that only
+        # Breenix links run through `btest run --links` instead.
+        suite = WORKSPACE / "btest/bu"
+        manifest = json.loads((suite / "manifest.json").read_text())
+        cases = {case["id"]: case["argv"] for case in manifest["cases"]}
+        guest = {name for cfg, name in self.table() if cfg == 'target_os = "breenix"'}
+        self.assertIn("setconsole", guest)
+        for name in sorted(guest):
+            self.assertEqual(cases.pop(name.replace("_", "-"), [None])[0], name)
+        # The rest reach the names a running command gives its own child.
+        self.assertTrue(cases and all(id.startswith("reexec-") for id in cases))
+        golden = {f"{case['id']}.{kind}" for case in manifest["cases"]
+                  for kind in ("out", "err", "status")}
+        self.assertEqual({path.name for path in (suite / "golden").iterdir()}, golden)
+
+    def table(self):
+        text = (WORKSPACE / "crates/bu/src/table.rs").read_text()
+        return re.findall(TABLE_ROW, text, re.M)
 
     def test_entry_libraries_leave_process_arguments_to_main(self):
         # Help and version can return before a second argv read for operands.

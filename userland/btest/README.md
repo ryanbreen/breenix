@@ -45,6 +45,30 @@ Pass `--json` after the package names to stream a JSON line for each completed
 case before the summary. Case lines carry `kind: "case"` and the package
 name. The report file contains the summary with its full case results.
 
+## Run suites through the multi-call binary
+
+`btest run --links /usr/libexec/breenix/bu head bu` runs each suite against
+`DIR/head`, a link to the multi-call binary `DIR/bu`, instead of building
+the package. `DIR` is an absolute path that the `btest` account can enter.
+The runner refuses a name that does not resolve to `DIR/bu`. The case
+executes the installed link, so it exercises the link, the name lookup, and
+the command. Suite data still comes from the synced workspace. Commands that
+a case starts itself come from `PATH`, which stays `/usr/bin:/bin`.
+
+Such a run checks an installed file rather than the synced sources, so it
+neither reads nor writes the pass records that `btest install` trusts. In the
+summary, `links` holds the directory, and each suite has a `binary` with the
+`path` and `sha256` of the file that ran in place of a build digest.
+
+The suite named `bu` lives in `btest/bu` and exists only in this mode. It
+runs the 41 commands that `bu` links only on Breenix, with an argument that
+changes the result if the command reads the process arguments instead of the
+ones `bu` passes. `ionice` and `pidof` have no such argument. Their cases show
+only that the name reaches the command, and the source check in
+`tests/userland_entry_test.py` covers their arguments. That test also keeps
+the cases equal to the command table. The remaining cases run the names that
+`setconsole` and `btest` give to their own child processes.
+
 ## Install and rollback
 
 Run `btest install yes --dry-run` to check a clean main or ancestor stamp

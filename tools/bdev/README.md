@@ -48,6 +48,11 @@ bdev test --changed
 bdev test --changed --base HEAD
 ```
 
+`bdev test --links /usr/libexec/breenix/bu head bu` runs the named suites
+through the multi-call binary in that directory on the box. It syncs the
+suite data without a build, and it cannot be combined with `--changed`.
+See [btest](../../userland/btest/README.md#run-suites-through-the-multi-call-binary).
+
 `--changed` uses `git diff --name-only origin/main...HEAD` and includes
 uncommitted paths. Use `--base HEAD` to isolate uncommitted edits. The Mac
 uses Cargo metadata for preflight and sends changed paths on stdin to
