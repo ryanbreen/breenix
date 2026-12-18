@@ -18,6 +18,7 @@ fn a_failure_credits_only_its_reviewed_option() {
         ("install", r#""owner":[]"#),
         ("install", r#""owner-denied":["-o"]"#),
         ("readlink", r#""missing":[]"#),
+        ("realpath", r#""existing":["-e"]"#),
         ("readlink", r#""silent":["-s"]"#),
     ] {
         let map = option_map(program);

@@ -53,6 +53,7 @@
 #witness	install	-g	group-denied	-d	-g	1	new
 #witness	install	-o	owner-denied	-o	0	src/f	new
 #witness	readlink	-s	silent	-vs	file
+#witness	realpath	-e	existing	-e	absent
 ar	-v -r -c -s -t -x -d	-v -r -c -s -t -x -d -q -m -p -O -a -b,-i -D -U -u -f -P -N -o -S -T,--thin -l:,--record-libdeps: --output: --plugin: --target:
 arch,logname,whoami	@no-args	@no-args
 awk,gawk	-F -f -v -i --csv -M -P	-F:,--field-separator: -f:,--file: -v:,--assign: -i:,--include: --csv,-k -M,--bignum -P,--posix -b,--characters-as-bytes -e:,--source: -E:,--exec: -l:,--load: -m: -r,--re-interval -S,--sandbox -t,--lint-old -W: -O,--optimize -c,--traditional -N,--use-lc-numeric --non-decimal-data,-n --pretty-print?,-o? --lint?,-L? --profile?,-p? -d?,--dump-variables? -g,--gen-pot -D?,--debug? -I,--trace -s,--no-optimize
