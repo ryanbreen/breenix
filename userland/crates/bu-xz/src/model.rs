@@ -71,6 +71,7 @@ impl Default for State {
     }
 }
 impl State {
+    #[inline(always)]
     pub fn advance(&mut self, t: Token) {
         let s = self.kind;
         self.kind = match t {
@@ -195,6 +196,7 @@ impl Model {
     }
     // On decode, the range code supplies the decisions. On encode, 'emit'
     // supplies them. The two paths update exactly the same probabilities.
+    #[inline(always)]
     pub fn token(
         &mut self,
         c: &mut impl Bits,
@@ -210,9 +212,15 @@ impl Model {
         if c.bit(&mut self.is_match[s][p], usize::from(!literal))? == 0 {
             let ctx = ((pos & self.lp_mask) << self.lc) | (prev as usize >> (8 - self.lc));
             let table = &mut self.lit[ctx];
-            let mut matched = s >= 7;
-            let mut node = 1;
             let v = if let Token::Literal(b) = emit { b } else { 0 };
+            // Only literals after a match use a predicted prefix.
+            if s < 7 {
+                return Ok(Token::Literal(
+                    c.tree(&mut table[..256], 8, false, v as usize)? as u8,
+                ));
+            }
+            let mut matched = true;
+            let mut node = 1;
             for i in (0..8).rev() {
                 let expected = (predict as usize >> i) & 1;
                 let offset = if matched { (1 + expected) << 8 } else { 0 };
