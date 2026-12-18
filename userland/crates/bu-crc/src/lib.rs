@@ -34,7 +34,8 @@ macro_rules! reflected {
 
 // RFC 1952 §8 and The .xz File Format 1.2.1 §6. These CRCs
 // complement the state on entry and exit (Cook's CRC catalogue).
-reflected!(IEEE, u32, 0xedb88320, 32);
+const IEEE_POLY: u32 = 0xedb88320;
+reflected!(IEEE, u32, IEEE_POLY, 32);
 const XZ_POLY: u64 = 0xc96c5795d7870f42;
 reflected!(XZ, u64, XZ_POLY, 8);
 
@@ -70,7 +71,11 @@ macro_rules! slice {
 
 /// Reflected IEEE CRC-32 for gzip, zip, and xz.
 pub fn crc32(previous: u32, bytes: &[u8]) -> u32 {
-    let mut state = !previous;
+    let state = !previous;
+    !fold::crc32(state, bytes).unwrap_or_else(|| crc32_tables(state, bytes))
+}
+
+fn crc32_tables(mut state: u32, bytes: &[u8]) -> u32 {
     // CRC is linear. Advance each of four independent words by the
     // 32 bytes to its successor. Fold the last group in stream order.
     let mut groups = bytes.chunks_exact(32);
@@ -97,7 +102,7 @@ pub fn crc32(previous: u32, bytes: &[u8]) -> u32 {
     for &byte in chunks.remainder() {
         state = state >> 8 ^ IEEE[0][(state as u8 ^ byte) as usize];
     }
-    !state
+    state
 }
 
 /// Most significant bit first, for bzip2 block checks.

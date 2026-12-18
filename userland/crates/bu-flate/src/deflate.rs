@@ -42,6 +42,24 @@ fn distance_code(distance: usize) -> usize {
     2 * high + ((d >> (high - 1)) & 1)
 }
 
+#[inline]
+fn common_prefix(target: &[u8], source: &[u8]) -> usize {
+    let mut n = 0;
+    while n + 8 <= target.len() {
+        let a = u64::from_le_bytes(target[n..n + 8].try_into().unwrap());
+        let b = u64::from_le_bytes(source[n..n + 8].try_into().unwrap());
+        let diff = a ^ b;
+        if diff != 0 {
+            return n + (diff.trailing_zeros() / 8) as usize;
+        }
+        n += 8;
+    }
+    while n < target.len() && target[n] == source[n] {
+        n += 1;
+    }
+    n
+}
+
 #[derive(Clone, Copy)]
 enum Token {
     Byte(u8),
@@ -80,6 +98,42 @@ fn chain_reaches_position_zero_at_the_window_limit() {
     }
 }
 
+#[test]
+fn lazy_probe_must_beat_the_current_match() {
+    // The first match is "abcd". The probe at 'b' either ties it
+    // or wins by one byte at the very end of the block.
+    for (tail, wins) in [(b"abcde".as_slice(), false), (b"abcdef", true)] {
+        let prefix = b"abcd!bcdef?";
+        let data = [prefix.as_slice(), tail].concat();
+        let block = Block::parse(&data, prefix.len(), 6, &mut Chains::default());
+        if wins {
+            assert!(matches!(
+                block.tokens.as_slice(),
+                [
+                    Token::Byte(b'a'),
+                    Token::Match {
+                        len: 5,
+                        dist: 7,
+                        ..
+                    }
+                ]
+            ));
+        } else {
+            assert!(matches!(
+                block.tokens.as_slice(),
+                [
+                    Token::Match {
+                        len: 4,
+                        dist: 11,
+                        ..
+                    },
+                    Token::Byte(b'e')
+                ]
+            ));
+        }
+    }
+}
+
 impl Block {
     fn parse(data: &[u8], start: usize, level: u8, chains: &mut Chains) -> Self {
         // Index one block plus the previous window. Each chain only
@@ -109,48 +163,44 @@ impl Block {
 
     fn tokens<const GREEDY: bool>(data: &[u8], start: usize, prev: &[u32], level: u8) -> Self {
         let (depth, nice, lazy) = SEARCH[if GREEDY { 1 } else { level as usize }];
-        let best = |pos: usize| {
+        let best = |pos: usize, minimum: usize| {
             let max = 258.min(data.len() - pos);
-            if max < 3 {
+            if max <= minimum {
                 return (0, 0);
             }
             let target = &data[pos..pos + max];
-            let mut len = 2;
+            let mut len = minimum;
             let mut dist = 0;
+            // A longer match must agree on both the last matching byte
+            // and the next byte. Shift the slice only when the best
+            // length changes, leaving the chain indices unchanged.
+            let probe = |len: usize| {
+                let bytes = &data[len - 1..];
+                (bytes, *bytes[pos..].first_chunk::<2>().unwrap())
+            };
+            let (mut bytes, mut suffix) = probe(len);
             let mut candidate = prev[pos] as usize;
-            for _ in 0..depth {
-                if candidate >= pos || pos - candidate > WINDOW {
-                    break;
-                }
-                if target[len] == data[candidate + len] {
+            let first = pos.saturating_sub(WINDOW);
+            let mut remaining = depth;
+            while candidate < pos && candidate >= first && remaining != 0 {
+                remaining -= 1;
+                if bytes[candidate..].first_chunk::<2>().unwrap() == &suffix {
                     let source = &data[candidate..candidate + max];
-                    let mut n = 0;
-                    while n + 8 <= max {
-                        let a = u64::from_le_bytes(target[n..n + 8].try_into().unwrap());
-                        let b = u64::from_le_bytes(source[n..n + 8].try_into().unwrap());
-                        let diff = a ^ b;
-                        if diff != 0 {
-                            n += (diff.trailing_zeros() / 8) as usize;
-                            break;
-                        }
-                        n += 8;
-                    }
-                    while n < max && target[n] == source[n] {
-                        n += 1;
-                    }
+                    let n = common_prefix(target, source);
                     if n > len {
                         len = n;
                         dist = pos - candidate;
                         if len >= nice || len == max {
                             break;
                         }
+                        (bytes, suffix) = probe(len);
                     }
                 }
                 candidate = prev[candidate] as usize;
             }
             // Our cost heuristic drops three-byte matches that need
             // more than ten distance extra bits (RFC 1951 §3.2.5).
-            if len == 2 || (len == 3 && dist > 4096) {
+            if dist == 0 || (len == 3 && dist > 4096) {
                 (0, 0)
             } else {
                 (len, dist)
@@ -165,9 +215,10 @@ impl Block {
         let mut pos = start;
         let mut pending = None;
         while pos < data.len() {
-            let (len, dist) = pending.take().unwrap_or_else(|| best(pos));
+            let (len, dist) = pending.take().unwrap_or_else(|| best(pos, 2));
             if len != 0 && len <= lazy {
-                let next = best(pos + 1);
+                // A tie keeps this match, so search only for improvements.
+                let next = best(pos + 1, len);
                 if next.0 > len {
                     pending = Some(next)
                 }
