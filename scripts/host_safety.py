@@ -104,7 +104,7 @@ def linux_runner(image, binary, *args):
     command = [
         "docker", "run", "--rm", "--pull=never", "--network=none", "--read-only",
         "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=65534:65534",
-        "--tmpfs=/tmp:exec,mode=1777", "--env=HOME=/tmp", "--env=BREENIX_PREMERGE",
+        "--tmpfs=/tmp:exec,mode=1777", "--env=BREENIX_PREMERGE",
         "--env=BREENIX_UI_WIDGETS",
         "--env=RUST_TEST_THREADS=8", "--env=RAYON_NUM_THREADS=8",
         "--volume", f"{ROOT}:{ROOT}:ro", "--workdir", str(cwd), *mounts,

@@ -223,10 +223,6 @@ impl Editor {
     /// Run a command-line editor. GNU ed(1) distinguishes command errors
     /// (1) from an unexpected end of input on a modified buffer (2).
     pub fn session(&mut self, file: Option<&[u8]>, initial: &[Vec<u8>]) -> u8 {
-        // The native Mac command-file runner has no Breenix/Linux syscall ABI.
-        if cfg!(target_vendor = "apple") {
-            return self.line_session(file, initial, &mut io::stdin().lock());
-        }
         let Ok(tty) = Terminal::open_input(InputMode::Line {
             catch_term: self.options.ex,
         }) else {

@@ -108,6 +108,13 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
                         return Err(format!("{id}: expected one output path").into());
                     }
                     case.tree.keys().next().unwrap().as_os_str()
+                } else if index == "tree-bytes" {
+                    let mut names = case.tree.keys().filter(|path| path.to_str().is_none());
+                    let name = names.next().ok_or("missing byte filename")?;
+                    if names.next().is_some() {
+                        return Err(format!("{id}: ambiguous byte filename").into());
+                    }
+                    name.as_os_str()
                 } else {
                     case.argv
                         .get(index.parse::<usize>()?)

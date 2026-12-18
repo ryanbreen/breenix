@@ -118,6 +118,7 @@ facility”. The latter label includes runner restrictions. In particular,
 watch `key-suspend` needs supervision of a stopped foreground job, which
 this version of playback lacks. FreeBSD supports job control. The table
 preserves that run's label for audit, and the case remains unverified.
+Subsequent runs report a runner failure for this case (#4053).
 
 ### FreeBSD 15.2 observations for #4049
 

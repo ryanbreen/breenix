@@ -11,6 +11,9 @@ bu-case = { path = "../../userland/crates/bu-case" }
 bu-locale = { path = "../../userland/crates/bu-locale" }
 libvt = { path = "../../libs/libvt" }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+bu-sys = { path = "../../userland/crates/bu-sys" }
+
 [target.'cfg(target_os = "freebsd")'.dependencies]
 bu-hash = { path = "../../userland/crates/bu-hash" }
 bu-sys = { path = "../../userland/crates/bu-sys" }

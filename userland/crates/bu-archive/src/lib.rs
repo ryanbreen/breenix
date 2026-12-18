@@ -202,6 +202,8 @@ fn run(is_tar: bool, steps: &mut Option<u64>) -> Result<ExitCode> {
     let Some(mut opts) = Options::parse(is_tar)? else {
         return Ok(ExitCode::SUCCESS);
     };
+    #[cfg(target_os = "macos")]
+    opts.metadata.prepare_reads()?;
     opts.start_display()?;
     let mut status = ExitCode::SUCCESS;
     let mut rejected = opts.list_error.take();

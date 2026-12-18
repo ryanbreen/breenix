@@ -2,6 +2,14 @@
 # Cargo uses each package as cwd. Give tests private scratch for relative
 # writes (including ../target), keeping fixture inputs and artifacts read-only.
 set -eu
+# Match the pinned image account even when its login directory is absent.
+# Writable scratch remains under /tmp.
+while IFS=: read -r name password uid gid gecos home shell; do
+    if [ "$uid" = 65534 ]; then
+        export HOME="$home"
+        break
+    fi
+done < /etc/passwd
 if [ "$1" = /fixture ]; then
     # Some standalone rustc fixtures write next to their own executable.
     shift

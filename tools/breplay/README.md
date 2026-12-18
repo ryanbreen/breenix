@@ -23,7 +23,9 @@ The runner creates it with mode 0700, stages a read-only copy under the
 manifest's binary name, and hard-links optional aliases in the same private
 bin directory. This directory is the default PATH. Each case has its own
 working directory and HOME. TMPDIR points there too, except in the `env`
-suite, which inspects the captured environment. Manifest values override defaults.
+suite, which inspects the captured environment, and tar's `volume` case,
+which records the default temporary directory in a PAX header.
+Manifest values override defaults.
 The runner removes scratch after comparison and removes the root on return.
 It refuses an existing root, including a symlink.
 
@@ -42,6 +44,9 @@ and verification steps. Build the helpers alongside the command as needed.
 | timeout, taskset, flock, time, xargs | true or false as named in the arguments |
 | stdbuf | printenv |
 | man | head |
+| ed | cat for shell |
+| sed | stat for mode and permissions |
+| tar | cat for command, child-ignore, and child-reset, ln for check-link, and gzip for filter |
 | vi, ex | tr |
 | watch | touch, cat |
 | kill | cat |
@@ -57,14 +62,16 @@ uses the command's default search path unless the fixture supplies PATH.
 
 The `kill` fixtures substitute the PID of a sandboxed `cat` reading from
 a private pipe. After the command exits, the runner requires the specified
-signal or a live child that exits successfully on EOF. On macOS the nested
+signal or a live child that exits successfully on EOF. On macOS and FreeBSD the nested
 `flock` command uses the staged binary in place of `/proc/self/exe`.
 
 Cases that launch a shell can read `/bin/sh`. For commands that search PATH
 for `sh`, a private link points there. Shell access alone does not grant the
 recorder's PTY permissions. On Linux, job-control scripts re-execute a copy
 of breplay on the private executable volume. The `df` child gets read access
-to its own `/proc/self/mounts` after fork.
+to its own `/proc/self/mounts` after fork. Only tar's `x-unsupported`
+case gets directory listing access under `/proc` and read access to
+`/proc/version`. A missing version file makes that fixture unavailable.
 
 Linux grants read and execute access to the staged helper for those cases.
 The `id`, `groups`, `whoami`, and `logname` suites can read the pinned image's
@@ -91,6 +98,7 @@ tab-separated fields. Case IDs refer to the shared manifest.
 | `restore` | `macos-stty-save` | saved modes | Replace the final colon-separated hex operand with the macOS save word. |
 | `bytes` | `create` | `2` | The command must create the filename at zero-based manifest argv index 2. |
 | `encoded-name` | `create` | `tree` | The input supplies the single output name listed in the manifest tree. |
+| `full-extract` | `create` | `tree-bytes` | Probe the single non-UTF-8 output name among several tree entries. |
 | `relative` | `nice` | `inherited` | Add the inherited niceness to the zero-baseline capture and apply the host ceiling. |
 
 The `nice` variant reads the launcher's priority with getpriority(2) before
@@ -122,7 +130,8 @@ counting as a pass.
 
 Exit 0 requires a nonempty suite accounted for by passes and refused file
 names. Exit 1 means a failure or another unsupported case, such as a guest
-fixture or a macOS foreground job script. Exit 2 means a setup error.
+fixture. On macOS and FreeBSD, watch's `key-suspend` is a runner failure
+until playback can supervise a stopped job (#4053). Exit 2 means a setup error.
 Missing goldens, timeouts, and comparison differences fail. The diagnostic
 excerpt is limited to 4,096 characters after comparison.
 

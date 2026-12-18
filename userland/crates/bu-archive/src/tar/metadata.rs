@@ -197,7 +197,16 @@ impl Settings {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn prepare_reads(&self) -> Result<()> {
+        if self.atime == Atime::System {
+            bu_sys::disable_atime_updates()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn open(&self, p: &Path) -> Result<File> {
+        #[cfg(not(target_os = "macos"))]
         if self.atime == Atime::System {
             #[cfg(target_os = "linux")]
             {

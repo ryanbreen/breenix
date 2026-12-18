@@ -605,16 +605,16 @@ impl Root {
                 })?;
                 #[cfg(not(target_os = "breenix"))]
                 {
-                    // FreeBSD applies umask to the link itself. Create it
-                    // with the archive link permissions, without following it.
-                    #[cfg(target_os = "freebsd")]
-                    let previous = bu_sys::replace_umask(0);
-                    let created = check(unsafe {
+                    // Both hosts mask symlink permissions. Restore the mask
+                    // before propagating any failure from symlinkat.
+                    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+                    let mask = bu_sys::replace_umask(0);
+                    let result = check(unsafe {
                         symlinkat(target.as_ptr(), parent.as_raw_fd(), leaf.as_ptr())
                     });
-                    #[cfg(target_os = "freebsd")]
-                    bu_sys::replace_umask(previous);
-                    created?;
+                    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+                    bu_sys::replace_umask(mask);
+                    result?;
                 }
                 link.installed.get_or_init(|| name.clone());
                 link.attr.apply_at(&parent, &leaf)
