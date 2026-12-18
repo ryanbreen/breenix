@@ -138,10 +138,15 @@ impl<const LOG: bool> Bits for Price<LOG> {
 struct Heads {
     pair: usize,
     root: usize,
+    #[cfg(target_arch = "aarch64")]
     short: [u32; 2],
 }
 
+#[cfg(target_arch = "aarch64")]
 const PREFIXES: usize = 1 << 19;
+// The additional prefix lookups and resumed matches slowed binary
+// compression on x86-64. Keep the scalar triple tree outside ARM64.
+const SPLIT_TREE: bool = cfg!(target_arch = "aarch64");
 
 // Direct short matches and a chain or tree of suffixes. Links are relative,
 // so the window can slide without revisiting any entry in the hash table.
@@ -149,6 +154,7 @@ struct Finder {
     pairs: Vec<usize>,
     heads: Vec<usize>,
     split: bool,
+    #[cfg(target_arch = "aarch64")]
     prefixes: Vec<u32>,
     links: Vec<u32>,
     dict: usize,
@@ -210,6 +216,7 @@ impl Finder {
             pairs: vec![0; 65536],
             heads: vec![0; (o.dict() / 8).clamp(1 << 15, 1 << 20)],
             split: k == 6 && !o.extreme && o.search.finder.is_none() && o.search.dict == 0,
+            #[cfg(target_arch = "aarch64")]
             prefixes: vec![],
             links: vec![],
             dict: o.dict(),
@@ -221,6 +228,7 @@ impl Finder {
         // Multiplicative hash, using the golden ratio fraction.
         (word.wrapping_mul(0x9e3779b9) >> (32 - self.heads.len().ilog2())) as usize
     }
+    #[cfg(target_arch = "aarch64")]
     fn prefix(word: u32) -> usize {
         (word.wrapping_mul(0x9e3779b9) >> (32 - PREFIXES.ilog2())) as usize
     }
@@ -254,7 +262,7 @@ impl Finder {
             }
             if j % 5 == 3 {
                 let at = start + j - 3;
-                let h = if self.split && j + 1 < bytes.len() {
+                let h = if SPLIT_TREE && self.split && j + 1 < bytes.len() {
                     self.long_hash(word, bytes[j + 1])
                 } else {
                     self.hash(word & 0xffffff)
@@ -276,35 +284,40 @@ impl Finder {
             .sum::<u64>()
             < 90000
     }
-    #[inline(always)]
+    #[cfg_attr(target_arch = "aarch64", inline(always))]
     fn insert<const STORED: bool>(&mut self, s: &[u8], pos: usize) -> Heads {
         let mut pair = 0;
         let mut prev = 0;
+        #[cfg(target_arch = "aarch64")]
         let mut short = [0; 2];
         if s.len() >= 2 {
             let key = u16::from_le_bytes([s[0], s[1]]) as usize;
             pair = std::mem::replace(&mut self.pairs[key], pos + 1);
-            if self.tree && self.split {
-                if !STORED && self.prefixes.is_empty() {
-                    self.prefixes.resize(2 * PREFIXES, 0);
-                }
-                // Only hints use truncated positions. Check both the distance
-                // and the actual bytes before offering a short match.
-                let now = (pos + 1) as u32;
-                if !STORED && s.len() >= 3 {
-                    let triple = key as u32 | (u32::from(s[2]) << 16);
-                    let h = Self::prefix(triple);
-                    short[0] = now.wrapping_sub(std::mem::replace(&mut self.prefixes[h], now));
-                }
-                if s.len() >= 4 {
-                    let word = u32::from_le_bytes(s[..4].try_into().unwrap());
-                    if !STORED {
-                        let h = PREFIXES + Self::prefix(word);
-                        short[1] = now.wrapping_sub(std::mem::replace(&mut self.prefixes[h], now));
+            if SPLIT_TREE && self.tree && self.split {
+                #[cfg(target_arch = "aarch64")]
+                {
+                    if !STORED && self.prefixes.is_empty() {
+                        self.prefixes.resize(2 * PREFIXES, 0);
                     }
-                    if s.len() >= 5 {
-                        let h = self.long_hash(word, s[4]);
-                        prev = std::mem::replace(&mut self.heads[h], pos + 1);
+                    // Only hints use truncated positions. Check both the distance
+                    // and the actual bytes before offering a short match.
+                    let now = (pos + 1) as u32;
+                    if !STORED && s.len() >= 3 {
+                        let triple = key as u32 | (u32::from(s[2]) << 16);
+                        let h = Self::prefix(triple);
+                        short[0] = now.wrapping_sub(std::mem::replace(&mut self.prefixes[h], now));
+                    }
+                    if s.len() >= 4 {
+                        let word = u32::from_le_bytes(s[..4].try_into().unwrap());
+                        if !STORED {
+                            let h = PREFIXES + Self::prefix(word);
+                            short[1] =
+                                now.wrapping_sub(std::mem::replace(&mut self.prefixes[h], now));
+                        }
+                        if s.len() >= 5 {
+                            let h = self.long_hash(word, s[4]);
+                            prev = std::mem::replace(&mut self.heads[h], pos + 1);
+                        }
                     }
                 }
             } else if s.len() >= self.width {
@@ -328,6 +341,7 @@ impl Finder {
         Heads {
             pair: pos + 1 - pair,
             root: link as usize,
+            #[cfg(target_arch = "aarch64")]
             short,
         }
     }
@@ -346,6 +360,7 @@ impl Finder {
         Heads {
             pair,
             root: mut d,
+            #[cfg(target_arch = "aarch64")]
             short,
         }: Heads,
     ) -> (usize, usize) {
@@ -357,6 +372,7 @@ impl Finder {
         // consumes their candidates or needs matches beyond the key.
         let limit = if COLLECT { MAX_LEN } else { self.nice }.min(data.len() - at);
         let mut best = 2;
+        #[cfg(target_arch = "aarch64")]
         if COLLECT && !self.prefixes.is_empty() {
             // The root will be compared below. Price each distance only
             // once when several prefix lengths found the same suffix.
@@ -656,7 +672,7 @@ impl Parser {
     // Shortest path over a bounded lookahead, retaining the cheapest
     // history per position. End the search early at a long match.
     fn parse(&mut self, rc: &mut Range, data: &[u8], start: usize, base: usize) -> Result<usize> {
-        if self.finder.tree && self.finder.split {
+        if SPLIT_TREE && self.finder.tree && self.finder.split {
             self.search::<true>(rc, data, start, base)
         } else {
             self.search::<false>(rc, data, start, base)
@@ -694,8 +710,7 @@ impl Parser {
             let pos = base + at;
             // Stage the independent prefix and root loads together.
             let (pair, mut d) = {
-                if (SPLIT || cfg!(target_arch = "aarch64")) && self.finder.tree && heads.len() == 0
-                {
+                if cfg!(target_arch = "aarch64") && self.finder.tree && heads.len() == 0 {
                     let count = self.finder.nice.min(batch.len()).min(horizon - j);
                     for (k, head) in batch[..count].iter_mut().enumerate() {
                         *head = self.finder.insert::<false>(&data[at + k..], pos + k);
@@ -766,7 +781,7 @@ impl Parser {
                 }
             }
             if long.is_none() {
-                let count = if self.finder.tree {
+                let count = if SPLIT_TREE && self.finder.tree {
                     self.finder.candidates.len()
                 } else {
                     self.finder.depth
@@ -776,7 +791,12 @@ impl Parser {
                         break;
                     }
                     let n = if self.finder.tree {
+                        #[cfg(target_arch = "aarch64")]
                         let (dist, n) = self.finder.candidates[index];
+                        #[cfg(not(target_arch = "aarch64"))]
+                        let Some(&(dist, n)) = self.finder.candidates.get(index) else {
+                            break;
+                        };
                         d = dist;
                         n
                     } else {
@@ -842,17 +862,21 @@ impl Parser {
         }
         for k in indexed..end {
             let at = start + k;
-            let head = heads
-                .next()
-                .copied()
-                .unwrap_or_else(|| self.finder.insert::<false>(&data[at..], base + at));
-            self.finder.walk::<false>(data, at, base + at, head);
+            if cfg!(target_arch = "aarch64") {
+                let head = heads
+                    .next()
+                    .copied()
+                    .unwrap_or_else(|| self.finder.insert::<false>(&data[at..], base + at));
+                self.finder.walk::<false>(data, at, base + at, head);
+            } else {
+                self.finder.index::<false>(data, at, base + at);
+            }
         }
         self.tokens.clear();
         let mut p = end;
         while p > 0 {
             let path = self.paths[p];
-            if path.resumed != 0 {
+            if SPLIT_TREE && path.resumed != 0 {
                 let m = path.resumed as usize;
                 self.tokens.push(Token::Rep(0, m));
                 p -= m;
@@ -1015,8 +1039,12 @@ fn chunks(input: impl Read, w: &mut impl Write, o: Options) -> Result<(usize, us
                 // Preserve the long-match tree for repeated noise. Stored
                 // packets do not need a dense index of short prefixes.
                 let pos = src.base + at;
-                let head = finder.insert::<true>(&src.data[at..], pos);
-                finder.walk::<false>(&src.data, at, pos, head);
+                if SPLIT_TREE {
+                    let head = finder.insert::<true>(&src.data[at..], pos);
+                    finder.walk::<false>(&src.data, at, pos, head);
+                } else {
+                    finder.index::<false>(&src.data, at, pos);
+                }
             }
         } else {
             while src.at < src.data.len() && rc.bytes.len() + rc.run < 60 * 1024 {
@@ -1243,6 +1271,7 @@ fn check_run_prices<const LOG: bool>() {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn early_match_indexes_only_the_consumed_prefix() {
     let mut data: Vec<u8> = (0..70).collect();
@@ -1282,6 +1311,7 @@ fn match_crossing_the_lookahead_is_kept() {
     assert!(matches!(parser.tokens.first(), Some(Token::Match(250, 32))));
 }
 
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn distant_match_can_resume_after_one_different_byte() {
     let mut data = vec![0; 8192];
@@ -1309,6 +1339,7 @@ fn distant_match_can_resume_after_one_different_byte() {
     );
 }
 
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn short_prefixes_do_not_exhaust_the_long_match_budget() {
     let data = b"abcde\xff!abcdX!abcY!abcde\xff";

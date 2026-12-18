@@ -41,7 +41,7 @@ buffer exceeds the 64 KiB stored packet limit. Short inputs
 and lower presets use a chain with one link per position. Explicit finder
 settings override that choice. Tree insertion partitions older suffixes
 around the new root and records improving match lengths during the walk.
-The default level 6 tree hashes five bytes and keeps separate hints for
+On ARM64 the default level 6 tree hashes five bytes and keeps separate hints for
 three-byte and four-byte prefixes. These two tables use 4 MiB together.
 The encoder checks the hinted distance and compares the input bytes
 before using a match. Stored packets seed the tree without updating
