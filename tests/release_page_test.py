@@ -56,15 +56,16 @@ class ReleasePageTest(unittest.TestCase):
         self.addCleanup(sys.path.pop, 0)
         page = runpy.run_path(str(ROOT / "scripts/release-page.py"))
 
-        def measured(host, status, reason=None, commit=COMMIT):
+        def measured(host, status, reason=None, commit=COMMIT, command="renice", name="-u",
+                     rest=("-g", "-n", "-p")):
             run = page["Run"]((host, "aarch64"), "individual", commit, "", "", None, None, False, True)
             cases = {"user": (status, reason), "rest": ("pass", None)}
-            options = page["coverage"]("renice", cases, {"user": ["-u"], "rest": ["-g", "-n", "-p"]})
-            run.suites["renice"] = page["Suite"](page["tally"](cases), cases, options=options)
+            options = page["coverage"](command, cases, {"user": [name], "rest": list(rest)})
+            run.suites[command] = page["Suite"](page["tally"](cases), cases, options=options)
             return run
 
-        def row(run, *others):
-            return page["option_row"](run, "renice", run.suites["renice"], [run, *others])
+        def row(run, *others, command="renice"):
+            return page["option_row"](run, command, run.suites[command], [run, *others])
 
         mac = measured("macos", "unsupported", "privileged")
         linux, guest = measured("linux", "pass"), measured("breenix", "pass")
@@ -81,6 +82,11 @@ class ReleasePageTest(unittest.TestCase):
         self.assertFalse(row(measured("macos", "unsupported", "host lacks the facility"), linux)[1])
         self.assertFalse(row(measured("macos", "fail"), linux)[1])
         self.assertFalse(row(measured("freebsd", "unsupported", "privileged"), linux)[1])
+        # Reading the short host name needs no privilege, whatever its case says.
+        host = dict(command="hostname", name="-s", rest=("-I", "-d", "-f"))
+        cells, met = row(measured("macos", "unsupported", "privileged", **host),
+                         measured("linux", "pass", **host), command="hostname")
+        self.assertEqual((cells[2], met), ("3/4", False))
 
         class Core:
             commands, cases, root = ["renice"], {"renice": ["user", "rest"]}, self.base / "userland"

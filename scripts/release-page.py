@@ -31,6 +31,8 @@ sys.path.insert(0, str(ROOT / "tools/speedbench"))
 from bench import ROWS
 
 UNEXPLAINED = "no recorded reason"
+# The daily options that need root or change other processes.
+PRIVILEGED = {"chroot": {"--groups", "--skip-chdir", "--userspec"}, "renice": {"-u"}}
 SYSTEMS = {"macos": "macOS", "linux": "Linux", "freebsd": "FreeBSD", "breenix": "Breenix"}
 ARCHES = {"aarch64": "ARM64", "x86_64": "x86-64"}
 FORMS = {"bu": "bu links", "individual": "individual binaries"}
@@ -460,7 +462,7 @@ def privileged(run, command, suite, names, runs):
         return {}
     others = [r for r in runs if r.target[0] != "macos" and r.commit == run.commit]
     found = {}
-    for name in names:
+    for name in names & PRIVILEGED.get(command, set()):
         results = [suite.cases[c] for c, listed in suite.options["by_case"].items() if name in listed]
         if not results or any(result != ("unsupported", "privileged") for result in results):
             continue

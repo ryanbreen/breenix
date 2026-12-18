@@ -158,7 +158,8 @@ tested on macOS when it passes in every run on the other hosts at the same
 commit, and in at least one. A host that reports it unsupported or failed
 keeps the gate open. The macOS row shows, for example, `3/4 + 1 privileged`,
 and the table "Privileged options on macOS" names each option with the runs
-that pass it. The rule covers macOS alone.
+that pass it. The rule covers macOS alone, and only these four options. Any
+other daily option stays a gap there, whatever reason its case gives.
 
 Names beginning with `@` describe usage. The matcher checks positional
 sed scripts and complete editor input sequences. The nohup terminal
