@@ -13,8 +13,8 @@ other implementations' source, and they use no third-party crates.
 ## Build
 
 Install [rustup](https://rustup.rs). It reads the compiler version from
-`rust-toolchain.toml`. Then build `bu`, a single program that holds every
-command:
+`rust-toolchain.toml`. Then build `bu`, a single program that holds the
+commands in `core.tsv`:
 
 ```sh
 cargo build --release --locked -p bu
@@ -26,7 +26,8 @@ target/release/bu --install DIR --symlink
 The last line fills DIR with a link for each command. Put DIR on your PATH to
 use them by name. `--hardlink` makes hard links instead.
 
-Each command is also a package with its own binary. Build one, or all of them:
+A command is also a package with its own binary. Build one, or the whole
+workspace:
 
 ```sh
 cargo build --release --locked -p sort
@@ -46,8 +47,9 @@ To build for Breenix itself, use the full Breenix tree.
 
 ## Test
 
-Each command keeps its cases and expected output in `COMMAND/suite`. Run some
-suites, or all of them, with Python 3.11 or later:
+A command keeps its cases and expected output in `COMMAND/suite`. Name the
+suites to run, or give no name to run the whole list. The script needs
+Python 3.11 or later:
 
 ```sh
 python3 support/replay.py sort uniq
