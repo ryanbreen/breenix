@@ -39,6 +39,7 @@ LICENSES = ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE")
 COMMIT = r"[0-9a-f]{40}"
 CASE_FIELDS = ["command", "case", "status", "reason", "origin"]
 COUNT_FIELDS = ["command", "passed", "failed", "unsupported"]
+DISAGREE = "counts disagree with the cases"
 
 
 def target_name(target):
@@ -145,6 +146,11 @@ class Core:
         return found
 
 
+def tally(cases):
+    states = [status for status, _ in cases.values()]
+    return tuple(map(states.count, ("pass", "fail", "unsupported")))
+
+
 def read_json_suite(data):
     record = json.loads(data)
     cases = {}
@@ -152,8 +158,10 @@ def read_json_suite(data):
         if case["id"] in cases:
             raise ValueError("duplicate case in a record")
         cases[case["id"]] = (case["status"], case["detail"])
-    counts = tuple(count(record[k]) for k in ("passed", "failed", "unsupported"))
-    return record["program"], Suite(counts, cases, digest(data))
+    stored = tuple(count(record[k]) for k in ("passed", "failed", "unsupported"))
+    # The case rows are the evidence. Stored totals are only checked against them.
+    problem = None if stored == tally(cases) else DISAGREE
+    return record["program"], Suite(tally(cases), cases, digest(data), problem)
 
 
 def read_table(path):
@@ -177,8 +185,7 @@ def read_table(path):
             raise ValueError("duplicate case in a case table")
         cases[command][case] = (status, None if reason == "-" else reason)
     for command, found in cases.items():
-        states = [status for status, _ in found.values()]
-        suites[command] = Suite(tuple(map(states.count, ("pass", "fail", "unsupported"))), found)
+        suites[command] = Suite(tally(found), found)
     return suites, origins.pop()
 
 
@@ -189,10 +196,9 @@ def check_suite(suite, declared):
     if suite.cases is None:
         total = sum(suite.counts)
         return None if total == len(declared) else f"{total} of {len(declared)} cases"
-    states = [status for status, _ in suite.cases.values()]
-    if tuple(map(states.count, ("pass", "fail", "unsupported"))) != suite.counts \
-            or sum(suite.counts) != len(states):
-        return "counts disagree with the cases"
+    # A status outside the three kinds leaves the sum short.
+    if suite.problem or sum(suite.counts) != len(suite.cases):
+        return DISAGREE
     missing = len(set(declared) - set(suite.cases))
     extra = len(set(suite.cases) - set(declared))
     return f"{plural(missing, 'case')} missing, {extra} undeclared" if missing or extra else None

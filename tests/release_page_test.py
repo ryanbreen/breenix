@@ -165,6 +165,12 @@ class ReleasePageTest(unittest.TestCase):
         self.assertIn("| FreeBSD x86-64, bu links | 2 | 0 | 1 | 0 | 0 | 6 | 0 | 2 |", summary)
         self.assertIn("<td>0/0/2 unsupported only</td>", page)
 
+    def test_contradictory_totals_do_not_replace_the_cases(self):
+        self.edit("macos/gzip.json", lambda r: r.update(passed=4, failed=0, unsupported=0))
+        _, page, summary = self.generate()
+        self.assertIn("<td class=\"bad\">2/1/1 incomplete (counts disagree with the cases)</td>", page)
+        self.assertIn("| macOS ARM64, bu links | 1 | 1 | 0 | 1 | 0 | 5 | 1 | 2 |", summary)
+
 
 if __name__ == "__main__":
     unittest.main()
