@@ -8,6 +8,14 @@ metadata with its directory and file rows. The installer uses the same table
 for generation mount-point modes. Test programs and the `test` and `deep`
 fixtures live under `/usr/libexec/breenix`, including the libc suite's applet links.
 
+The multi-call binary `bu` is installed at `/usr/libexec/breenix/bu/bu` with a
+relative symlink beside it for each command name. The `links` rows of the
+table list those names. `/bin`, `/sbin`, and `/usr/bin` keep one program per
+command. The directory is outside the default `PATH`, so a command reaches
+`bu` only by its full path or by a `PATH` that names the directory. It sits
+under `/usr/libexec/breenix` with the other programs that other programs run.
+With symlinks, replacing `bu` updates the linked names at once. Hard links would not.
+
 `BREENIX-USERLAND 2` completion records contain the generation ID and the line
 `shared etc var opt srv tmp run`. The kernel binds those directories from
 `/.breenix-shared`, binds `/root` from the partition root, and mounts `/home`

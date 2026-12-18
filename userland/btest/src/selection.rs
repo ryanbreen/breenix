@@ -141,11 +141,18 @@ impl Graph {
         (names.into_iter().collect(), unknown)
     }
 
-    pub fn plan(&self, name: &str, toolchain: &str, passed: &Path) -> Result<Pass, String> {
-        let pkg = self
-            .suites
+    fn package(&self, name: &str) -> Result<&Package, String> {
+        self.suites
             .get(name)
-            .ok_or_else(|| format!("no suite for {name}"))?;
+            .ok_or_else(|| format!("no suite for {name}"))
+    }
+
+    pub fn suite_dir(&self, name: &str) -> Result<PathBuf, String> {
+        Ok(self.root.join(&self.package(name)?.dir).join("suite"))
+    }
+
+    pub fn plan(&self, name: &str, toolchain: &str, passed: &Path) -> Result<Pass, String> {
+        let pkg = self.package(name)?;
         let mut files = BTreeSet::from([
             PathBuf::from("userland/Cargo.lock"),
             PathBuf::from("userland/btest/bootstrap/bcargo"),
@@ -159,7 +166,7 @@ impl Graph {
         let digest = hash_inputs(&self.root, toolchain, files)
             .map_err(|e| format!("hash inputs for {name}: {e}"))?;
         Ok(Pass {
-            dir: self.root.join(&pkg.dir).join("suite"),
+            dir: self.suite_dir(name)?,
             digest,
             record: passed.join(format!("{name}.json")),
         })
@@ -230,6 +237,12 @@ pub(super) fn valid_hash(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+pub fn complete(counts: &BTreeMap<String, Json>, total: usize) -> bool {
+    total > 0
+        && matches!(counts.get("passed"),Some(Json::Number(n)) if n==&total.to_string())
+        && matches!(counts.get("failed"),Some(Json::Number(n)) if n=="0")
+}
+
 pub struct Pass {
     pub dir: PathBuf,
     pub digest: String,
@@ -263,10 +276,7 @@ impl Pass {
         total: usize,
         binary: &str,
     ) -> Result<bool, String> {
-        if total > 0
-            && matches!(counts.get("passed"),Some(Json::Number(n)) if n==&total.to_string())
-            && matches!(counts.get("failed"),Some(Json::Number(n)) if n=="0")
-        {
+        if complete(counts, total) {
             let record = Json::object([
                 ("digest", self.digest.clone().into()),
                 ("sha256", binary.into()),
