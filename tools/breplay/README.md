@@ -102,8 +102,10 @@ Use `stdout` for host data such as signal lists from `kill -l`, system
 information from `uname`, and filesystem types from `stat -f` and `df`.
 The OS field accepts `linux`, `macos`, or `freebsd`. The shared goldens
 remain required. A stdout declaration keeps stderr, status, and output
-trees shared. The two stty declarations apply only to scripted stty cases
-on macOS. See [the PTY observations](../../userland/stty/suite/hosts/macos/README.md).
+trees shared. For scripted stty cases, use the host name in the `stty` row and the
+corresponding `macos-stty-save` or `freebsd-stty-save` field for restore.
+See the [macOS](../../userland/stty/suite/hosts/macos/README.md) and
+[FreeBSD](../../docs/portable/freebsd-vm.md#core-replay) observations.
 The guest runner and capture tool read the original manifest.
 
 Declare `create` only for a required new file in the case directory.

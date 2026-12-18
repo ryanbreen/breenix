@@ -1,2 +1,4 @@
 list	stdout	macos
 table	stdout	macos
+list	stdout	freebsd
+table	stdout	freebsd

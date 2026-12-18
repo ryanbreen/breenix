@@ -5,7 +5,7 @@ use std::{
     process::ExitCode,
 };
 fn name(n: i32) -> &'static str {
-    if !cfg!(target_os = "macos") && n == SIGIO {
+    if !cfg!(any(target_os = "macos", target_os = "freebsd")) && n == SIGIO {
         return "POLL";
     }
     signame(n).strip_prefix("SIG").unwrap_or("UNKNOWN")

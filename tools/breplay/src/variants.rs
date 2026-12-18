@@ -22,11 +22,16 @@ pub struct Variant<'a> {
 
 #[test]
 fn replay_stty_native_outcomes() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../userland/stty/suite");
+    // Cross-built tests run from the package directory on the guest.
+    let path = env::current_dir().unwrap().join("../../userland/stty/suite");
     let suite = Suite::parse(&fs::read_to_string(path.join("manifest.json")).unwrap()).unwrap();
     let mut variants = load(&path, &suite).unwrap();
     for (id, accepted, text) in [
-        ("parenb", cfg!(target_os = "macos"), "Invalid argument"),
+        (
+            "parenb",
+            cfg!(any(target_os = "macos", target_os = "freebsd")),
+            "Invalid argument",
+        ),
         (
             "input",
             cfg!(target_os = "linux"),
@@ -73,12 +78,12 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
             {
                 variant.nice = true;
             }
-            (Some("stty"), Some("macos"), None)
+            (Some("stty"), Some(os @ ("macos" | "freebsd")), None)
                 if suite.program == "stty" && case.script.is_some() =>
             {
-                variant.stty = cfg!(target_os = "macos");
+                variant.stty |= os == env::consts::OS;
             }
-            (Some("macos-stty-save"), Some(value), None)
+            (Some(field @ ("macos-stty-save" | "freebsd-stty-save")), Some(value), None)
                 if suite.program == "stty" && case.script.is_some() =>
             {
                 // Require a saved mode word on both sides so a variant
@@ -91,7 +96,7 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
                 if !last.to_str().is_some_and(saved) || !saved(value) {
                     return Err(format!("{id}: invalid saved terminal modes").into());
                 }
-                if cfg!(target_os = "macos") {
+                if field.strip_suffix("-stty-save") == Some(env::consts::OS) {
                     *last = value.into();
                     variant.argv = Some(argv);
                 }
@@ -155,7 +160,7 @@ impl Variant<'_> {
             golden.out = format!("{expected}\n").into_bytes();
         }
         if self.stty {
-            let native = Goldens::load(&suite.join("hosts/macos"), &case.id)?;
+            let native = Goldens::load(&suite.join("hosts").join(env::consts::OS), &case.id)?;
             golden.out = native.out;
             golden.err = native.err;
             golden.status = native.status;
