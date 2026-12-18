@@ -1,6 +1,7 @@
 //! Regular expressions for Breenix's UTF-8 locale. Pass one record at a
 //! time. NUL is an ordinary scalar, including in the pattern. All spans
 //! are byte offsets in the original string, even after case folding.
+mod ascii;
 mod candidates;
 mod capture;
 mod compile;
@@ -102,6 +103,7 @@ pub struct Regex(Prog, Box<Search>);
 struct Search {
     cache: Mutex<dfa::Cache>,
     prefix: Option<prefix::Prefix>,
+    ascii: Option<ascii::Scan>,
 }
 
 #[test]
@@ -128,11 +130,13 @@ impl Regex {
 
     fn from_prog(p: Prog) -> Self {
         let prefix = prefix::Prefix::new(&p);
+        let ascii = ascii::Scan::new(&p);
         Self(
             p,
             Box::new(Search {
                 cache: Mutex::default(),
                 prefix,
+                ascii,
             }),
         )
     }
@@ -159,6 +163,14 @@ impl Regex {
         self.is_match_bytes(text.as_bytes())
     }
     pub fn is_match_bytes(&self, text: &[u8]) -> Result<bool, Error> {
+        if let Some(scan) = &self.1.ascii {
+            return Ok(scan.find(text).is_some());
+        }
+        if let Some(prefix) = &self.1.prefix {
+            if prefix.complete {
+                return Ok(prefix.find(text, self.0.icase).is_some());
+            }
+        }
         Ok(self.find_bytes(text)?.is_some())
     }
 
@@ -218,10 +230,15 @@ impl Regex {
         from: usize,
         edges: (bool, bool),
     ) -> Result<Option<Range<usize>>, Error> {
-        if !text.is_boundary(from) {
+        if from != 0 && !text.is_boundary(from) {
             return Err(Error::Offset);
         }
         if !self.0.backrefs && self.0.minimal == 0 {
+            if let Some(scan) = &self.1.ascii {
+                return Ok(scan
+                    .find(&text[from..])
+                    .map(|m| from + m.start..from + m.end));
+            }
             // Keep the original text for assertions.
             let mut from = from;
             if let Some(prefix) = &self.1.prefix {

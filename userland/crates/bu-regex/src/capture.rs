@@ -10,6 +10,32 @@ use std::{
 const NONE: usize = usize::MAX;
 type Slots = Vec<usize>;
 
+#[cfg(test)]
+thread_local! {
+    static TRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn repeated_unit_skips_unequal_ascii_but_keeps_scalar_starts() {
+    let re = crate::Regex::new(r"(.)\1\1", Default::default()).unwrap();
+    let before = TRIES.get();
+    assert_eq!(
+        re.captures("abcaabbccc").unwrap().unwrap(),
+        [Some(7..10), Some(7..8)]
+    );
+    assert_eq!(TRIES.get() - before, 1);
+    assert_eq!(re.find("abééé"), Ok(Some(2..8)));
+    let folded = crate::Regex::new(
+        r"([a-z])\1",
+        crate::Options {
+            icase: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(folded.find("kK"), Ok(Some(0..4)));
+}
+
 fn blank(p: &Prog) -> Slots {
     vec![NONE; 2 * (p.nsub + 1 + p.minimal as usize)]
 }
@@ -345,6 +371,28 @@ pub(super) fn separator(
     Ok((caps.and_then(|mut v| v[0].take()), live))
 }
 
+// A leading single-unit capture followed by immediate references must
+// repeat the same byte when the first unit is ASCII and folding is off.
+// Bound the lookahead even for a long chain of references.
+fn repeated_unit(p: &Prog) -> usize {
+    if p.icase || p.fragments {
+        return 0;
+    }
+    match p.insts.as_slice() {
+        [Inst::Save(0), Inst::Clear(..), Inst::Save(2), Inst::Rune(_)
+        | Inst::Bracket(_)
+        | Inst::Word(_)
+        | Inst::Space(_)
+        | Inst::Any
+        | Inst::AnyButNewline, Inst::Save(3), rest @ ..] => rest
+            .iter()
+            .take(8)
+            .take_while(|op| matches!(op, Inst::Backref(1)))
+            .count(),
+        _ => 0,
+    }
+}
+
 fn paths(
     p: &Prog,
     text: &[u8],
@@ -375,6 +423,8 @@ fn paths(
         }
     };
     let mut starts = candidates.starts.into_iter().rev();
+    // Partial separators must retain incomplete starts.
+    let repeats = if live.is_none() { repeated_unit(p) } else { 0 };
     let mut byte_starts = (from..=text.len()).filter(|&i| !p.icase || text.is_boundary(i));
     let mut boundaries = text[from..]
         .unit_indices()
@@ -387,7 +437,17 @@ fn paths(
     } else {
         boundaries.next()
     } {
+        if repeats != 0 {
+            let Some(bytes) = text[start..].get(..=repeats) else {
+                break;
+            };
+            if bytes[0].is_ascii() && bytes[1..].iter().any(|&b| b != bytes[0]) {
+                continue;
+            }
+        }
         let mut best: Option<Slots> = None;
+        #[cfg(test)]
+        TRIES.set(TRIES.get() + 1);
         stack.push(Step::Try(0, start));
         while let Some(step) = stack.pop() {
             let (mut pc, mut pos) = match step {
