@@ -781,9 +781,10 @@ fn replay(
     }
     // A filesystem refusal accounts for a case without granting it a pass.
     let ok = passed + refused_names == suite.cases.len();
-    let options = options::Inventory::load(&suite.program).map_or(Json::Null, |inventory| {
-        inventory.record(&suite.program, &suite.cases, Some(&passed_ids))
-    });
+    let options = options::Inventory::load(&suite.program)
+        .map(|inventory| inventory.record(path, &suite.program, &suite.cases, Some(&passed_ids)))
+        .transpose()?
+        .unwrap_or(Json::Null);
     Ok((
         Json::object([
             ("program", suite.program.into()),
@@ -823,13 +824,16 @@ fn run() -> Result<bool> {
     const USAGE: &str = "Usage: breplay [--package NAME] BINARY SUITE NEW_WORK_ROOT [ALIAS ...]";
     let first = args.next().ok_or(USAGE)?;
     if first == "--option-map" {
-        let path = PathBuf::from(args.next().ok_or(USAGE)?).join("manifest.json");
+        let path = PathBuf::from(args.next().ok_or(USAGE)?);
         if args.next().is_some() {
             return Err("expected one suite directory".into());
         }
-        let suite = Suite::parse(&fs::read_to_string(path)?)?;
+        let suite = Suite::parse(&fs::read_to_string(path.join("manifest.json"))?)?;
         let inventory = options::Inventory::load(&suite.program).ok_or("no option inventory")?;
-        println!("{}", inventory.record(&suite.program, &suite.cases, None));
+        println!(
+            "{}",
+            inventory.record(&path, &suite.program, &suite.cases, None)?
+        );
         return Ok(true);
     }
     let (package, binary) = if first == "--package" {

@@ -118,6 +118,9 @@ value. A lone dash denotes an empty list. The denominator is the larger of
 the named count and the board total. Extra named options stay visible.
 Unnamed slots, including usage examples without switches, keep the criterion
 open. The page checks the recorded arrays against the passing case IDs.
+The matcher counts exit zero and exit one for differences, false predicates,
+and unsuccessful searches in cmp, diff, test, bracket, and the grep family.
+Other nonzero goldens receive no credit. Compression levels are distinct.
 Only macOS and FreeBSD can exclude an option whose matching cases uniformly
 report `host lacks the facility`. The displayed fractions retain the original
 denominators. Declared option refusals checked by their named error

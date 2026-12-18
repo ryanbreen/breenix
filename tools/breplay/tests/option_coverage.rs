@@ -4,6 +4,10 @@ use std::{env, fs, process::Command};
 fn option_map_respects_clusters_values_aliases_and_raw_bytes() {
     let dir = env::temp_dir().join(format!("option-map-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
+    fs::create_dir(dir.join("golden")).unwrap();
+    for case in ["group", "value", "alias"] {
+        fs::write(dir.join(format!("golden/{case}.status")), "0\n").unwrap();
+    }
     fs::write(
         dir.join("manifest.json"),
         r#"{
@@ -42,4 +46,35 @@ fn echo_operands_do_not_count_as_switches() {
         assert!(map.contains(&format!("\"{id}\":[]")), "{map}");
     }
     assert!(map.contains(r#""group":["-E","-e","-n"]"#));
+}
+
+fn option_map(program: &str) -> String {
+    let result = Command::new(env!("CARGO_BIN_EXE_breplay"))
+        .arg("--option-map")
+        .arg(format!("../../userland/{program}/suite"))
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    String::from_utf8(result.stdout).unwrap()
+}
+
+#[test]
+fn usage_errors_do_not_exercise_options_but_differences_do() {
+    for (program, case) in [
+        ("mktemp", "short"),
+        ("tput", "unknown"),
+        ("df", "conflict"),
+        ("bracket", "missing"),
+    ] {
+        let map = option_map(program);
+        assert!(map.contains(&format!("\"{case}\":[]")), "{map}");
+    }
+    assert!(option_map("cmp").contains(r#""quiet":["-s"]"#));
+}
+
+#[test]
+fn compression_levels_are_distinct() {
+    let map = option_map("bunzip2");
+    assert!(map.contains(r#""keep":["-9","-d","-k"]"#), "{map}");
+    assert!(!map.contains(r#""-1""#));
 }

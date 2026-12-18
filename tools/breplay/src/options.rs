@@ -122,11 +122,40 @@ impl Inventory {
         found
     }
 
-    pub fn record(&self, program: &str, cases: &[Case], passed: Option<&BTreeSet<&str>>) -> Json {
+    pub fn record(
+        &self,
+        suite: &std::path::Path,
+        program: &str,
+        cases: &[Case],
+        passed: Option<&BTreeSet<&str>>,
+    ) -> std::io::Result<Json> {
         let mut covered = BTreeSet::new();
         let mut by_case = BTreeMap::new();
         for case in cases {
-            let names = self.matches(program, case);
+            // A correct diagnostic can pass comparison before any flag takes effect.
+            // Status 1 also represents an ordinary difference or false predicate.
+            let status =
+                std::fs::read_to_string(suite.join("golden").join(format!("{}.status", case.id)))?;
+            let exercised = status.trim() == "0"
+                || status.trim() == "1"
+                    && matches!(
+                        program,
+                        "cmp"
+                            | "diff"
+                            | "test"
+                            | "bracket"
+                            | "grep"
+                            | "egrep"
+                            | "fgrep"
+                            | "zgrep"
+                            | "zegrep"
+                            | "zfgrep"
+                    );
+            let names = if exercised {
+                self.matches(program, case)
+            } else {
+                BTreeSet::new()
+            };
             if passed.is_some_and(|ids| ids.contains(case.id.as_str())) {
                 covered.extend(names.iter().copied());
             }
@@ -136,9 +165,9 @@ impl Inventory {
             );
         }
         if passed.is_none() {
-            return Json::Object(by_case);
+            return Ok(Json::Object(by_case));
         }
-        Json::object([
+        Ok(Json::object([
             (
                 "daily",
                 Json::Array(
@@ -154,6 +183,6 @@ impl Inventory {
                 Json::Array(covered.into_iter().map(Json::from).collect()),
             ),
             ("by_case", Json::Object(by_case)),
-        ])
+        ]))
     }
 }

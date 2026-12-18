@@ -39,7 +39,7 @@ OPTIONS = inventories()
 
 
 def coverage(command, cases, by_case):
-    """Only successful comparisons count, including expected error exits."""
+    """Only successful comparisons of eligible case arguments count."""
     inventory = OPTIONS[command]
     if not isinstance(by_case, dict) or by_case.keys() != cases.keys():
         raise ValueError("option evidence does not match the cases")

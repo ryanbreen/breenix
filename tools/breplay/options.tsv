@@ -7,7 +7,7 @@ base32,base64,basenc	2	14	--base64 --base64url --base16 --z85 -d -w	-d,--decode 
 basename	3	4	-s -a -z	-a,--multiple -s,--suffix: -z,--zero
 bc	2	2	-l -q	-l,--mathlib -q,--quiet -i,--interactive -s,--standard -w,--warn
 bracket,test	9	9	-f -d -e -z -n -eq -nt -ot -ef	-f -d -e -z -n -eq -nt -ot -ef
-bunzip2,bzcat,bzip2	5	15	-d -k -c -1 -t	-d,--decompress -z,--compress -k,--keep -f,--force -c,--stdout -t,--test -v,--verbose -q,--quiet -s,--small -L,--license -1,-2,-3,-4,-5,-6,-7,-8,-9,--fast,--best --repetitive-fast --repetitive-best
+bunzip2,bzcat,bzip2	5	15	-d -k -c -1 -t	-d,--decompress -z,--compress -k,--keep -f,--force -c,--stdout -t,--test -v,--verbose -q,--quiet -s,--small -L,--license -1,--fast -2 -3 -4 -5 -6 -7 -8 -9,--best --repetitive-fast --repetitive-best
 cal	4	15	-3 -y -m -j	-1,--one -3,--three -n,--months: -S,--span -s,--sunday -m,--monday -t,--saturday -j,--julian -y,--year -Y,--twelve -c,--columns: --reform: --iso
 cat	7	10	-n -A -s -b -E -T -v	-A,--show-all -b,--number-nonblank -e -E,--show-ends -n,--number -s,--squeeze-blank -T,--show-tabs -v,--show-nonprinting -t -u
 chgrp,chown	2	12	-R -h --from --reference	--from: --reference: -R,--recursive -c,--changes -v,--verbose -f,--silent --quiet --preserve-root --no-preserve-root -h,--no-dereference --dereference -H -L -P
@@ -44,7 +44,7 @@ fold	3	5	-w -s -b	-b,--bytes -c,--characters -s,--spaces -w,--width:
 getconf	1	1	-a	-a,--all -v,--specification:
 getopt	3	10	-o -l -n	-a,--alternative -l,--longoptions: -o,--options: -n,--name: -q,--quiet -Q,--quiet-output -s,--shell: -T,--test -u,--unquoted
 groups,id	5	9	-u -g -G -n -r	-Z,--context -g,--group -G,--groups -n,--name -r,--real -u,--user -z,--zero -a
-gunzip,gzip,uncompress,zcat	8	20	-d -k -c -1 -r -l -t -n	-d,--decompress,--uncompress -k,--keep -c,--stdout,--to-stdout -1,-2,-3,-4,-5,-6,-7,-8,-9,--fast,--best -r,--recursive -l,--list -t,--test -n,--no-name -N,--name -a,--ascii -f,--force -S,--suffix: -q,--quiet,--silent -v,--verbose --rsyncable --synchronous -L,--license
+gunzip,gzip,uncompress,zcat	8	20	-d -k -c -1 -r -l -t -n	-d,--decompress,--uncompress -k,--keep -c,--stdout,--to-stdout -1,--fast -2 -3 -4 -5 -6 -7 -8 -9,--best -r,--recursive -l,--list -t,--test -n,--no-name -N,--name -a,--ascii -f,--force -S,--suffix: -q,--quiet,--silent -v,--verbose --rsyncable --synchronous -L,--license
 hd,hexdump	5	8	-C -n -s -v -e	-b,--one-byte-octal -X,--one-byte-hex -c,--one-byte-char -C,--canonical -d,--two-bytes-decimal -o,--two-bytes-octal -x,--two-bytes-hex -e,--format: -f,--format-file: -n,--length: -s,--skip: -v,--no-squeezing
 head	5	7	-n -c -q	-c,--bytes: -n,--lines: -q,--quiet --silent -v,--verbose -z,--zero-terminated
 hostname	4	10	-f -s -d -I	-s,--short -f,--fqdn --long -d,--domain -a,--alias -i,--ip-address -I,--all-ip-addresses -A,--all-fqdns -b,--boot -F,--file: -v,--verbose
@@ -54,7 +54,7 @@ kill	4	4	-9 -l -s -L	-9 -l,--list -s,--signal: -L,--table
 less	8	80	-R -S -N -F -X -i +F +G	-R -S -N -F -X -i +G +F -m -M -P: -J -s -~ -#: -x: -r -u -U -e -E -K -I -a -A -g -G -p: -j: -t: -T: --lesskey-src: --header: --wordwrap --incsearch
 link,logname,printf,rev,sleep,unlink,whoami,yes	1	1	-	-
 ln	7	12	-s -f -r -n -T -t -v	-s,--symbolic -f,--force -i,--interactive -r,--relative -n,--no-dereference -T,--no-target-directory -t,--target-directory: -v,--verbose -L,--logical -P,--physical -d,--directory -F --backup? -S,--suffix: -b
-lzcat,lzma,unlzma,unxz,xz,xzcat	7	40	-d -k -c -T -0 -e -l -F	-d,--decompress,--uncompress -k,--keep -c,--stdout,--to-stdout -T,--threads: -0,-1,-2,-3,-4,-5,-6,-7,-8,-9,--fast,--best -e,--extreme -l,--list -F,--format: -C,--check: -S,--suffix: -M,--memlimit,--memory: -z,--compress -f,--force -t,--test -q,--quiet -v,--verbose -Q,--no-warn --single-stream --ignore-check --no-sparse --no-adjust --robot --info-memory --files? --files0? --lzma1? --lzma2? --delta? --memlimit-compress: --memlimit-decompress: --memlimit-mt-decompress: --block-size: --block-list: --flush-timeout: --x86 --powerpc --ia64 --arm --armthumb --sparc --arm64 --riscv
+lzcat,lzma,unlzma,unxz,xz,xzcat	7	40	-d -k -c -T -0 -e -l -F	-d,--decompress,--uncompress -k,--keep -c,--stdout,--to-stdout -T,--threads: -0,--fast -1 -2 -3 -4 -5 -6 -7 -8 -9,--best -e,--extreme -l,--list -F,--format: -C,--check: -S,--suffix: -M,--memlimit,--memory: -z,--compress -f,--force -t,--test -q,--quiet -v,--verbose -Q,--no-warn --single-stream --ignore-check --no-sparse --no-adjust --robot --info-memory --files? --files0? --lzma1? --lzma2? --delta? --memlimit-compress: --memlimit-decompress: --memlimit-mt-decompress: --block-size: --block-list: --flush-timeout: --x86 --powerpc --ia64 --arm --armthumb --sparc --arm64 --riscv
 man	3	3	-k -f -a	-a,--all -f,--whatis -k,--apropos -t,--troff -H,--html? -X,--gxditview? -Z,--ditroff
 mkdir	3	7	-p -m -v	-p,--parents -m,--mode: -v,--verbose -Z --context?
 mkfifo	1	3	-m	-m,--mode: --context? -Z

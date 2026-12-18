@@ -416,7 +416,7 @@ def option_row(run, command, suite):
     missing = [f"{mode} (host terminal rejects this mode)" for mode in sorted(suite.missing_modes)]
     missing.extend(f"{name} (tested refusal)" for name in sorted(suite.refusals))
     excluded = set()
-    for name in sorted(inventory.full - set(options["full"])):
+    for name in sorted(inventory.full - set(options["full"]) - suite.refusals):
         results = [suite.cases[c] for c, names in options["by_case"].items() if name in names]
         if not results:
             reason = "no matching case"
@@ -441,7 +441,7 @@ def option_row(run, command, suite):
         eligible = listed - len(excluded & names)
         met &= covered * 100 >= eligible * bar
     # Untested gaps keep the criterion open even above 90%.
-    met &= inventory.full - set(options["full"]) <= excluded
+    met &= inventory.full - set(options["full"]) - suite.refusals <= excluded
     return [run.name, command, *fractions, missing or "—"], met
 
 
