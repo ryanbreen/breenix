@@ -1,4 +1,5 @@
 use super::{pair, read_settings};
+use crate::{job::Job, Operation};
 use bu_case::{Script, Step, MAX_OUTPUT};
 use libvt::TermEmu;
 use std::{
@@ -21,6 +22,7 @@ pub(super) fn closed(script: &Script) -> bool {
 }
 
 pub struct Playback<'a> {
+    pub job: Option<Job>,
     control: File,
     vt: TermEmu,
     script: &'a Script,
@@ -30,20 +32,21 @@ pub struct Playback<'a> {
 }
 impl<'a> Playback<'a> {
     pub fn start(script: &'a Script, cmd: &mut Command, piped: bool) -> io::Result<(File, Self)> {
-        let (master, slave) = pair(false)?;
+        let (master, slave) = pair(false).op("open PTY")?;
         if !piped {
-            cmd.stdin(slave.try_clone()?);
+            cmd.stdin(slave.try_clone().op("duplicate PTY slave")?);
         }
         if closed(script) {
             if piped || script.steps.len() != 1 {
                 return Err(io::Error::other("invalid closed PTY stdout"));
             }
-            cmd.stdout(crate::unwritable_stdout()?);
+            cmd.stdout(crate::unwritable_stdout().op("prepare closed stdout")?);
         } else {
-            cmd.stdout(slave.try_clone()?);
+            cmd.stdout(slave.try_clone().op("duplicate PTY slave")?);
         }
         let mut p = Self {
-            control: master.try_clone()?,
+            job: Job::attach(script, cmd)?,
+            control: master.try_clone().op("duplicate PTY master")?,
             vt: TermEmu::new_wide(80, 24),
             script,
             index: 0,
@@ -60,7 +63,7 @@ impl<'a> Playback<'a> {
     }
     fn resize(&mut self, rows: u16, cols: u16) -> io::Result<()> {
         // a master copy is held for the final settings check.
-        super::resize(&self.control, rows, cols)?;
+        super::resize(&self.control, rows, cols).op("resize PTY")?;
         self.vt.resize(cols.into(), rows.into());
         Ok(())
     }
@@ -104,7 +107,7 @@ impl<'a> Playback<'a> {
                         self.vt.replies.drain(..n);
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
-                    Err(e) => return Err(e),
+                    Err(e) => return Err(e).op("write PTY reply"),
                 }
                 if !self.vt.replies.is_empty() {
                     return Ok(None);
@@ -129,10 +132,21 @@ impl<'a> Playback<'a> {
                     return Ok(None)
                 }
                 Step::Signal(n) => {
-                    // unreaped child of this case.
-                    super::signal(pid.unwrap() as i32, *n)?;
+                    if let Some(job) = &self.job {
+                        job.signal(*n)?;
+                    } else {
+                        super::signal(pid.unwrap() as i32, *n).op("signal PTY child")?;
+                    }
                 }
-                Step::Stopped => return Err(io::Error::other("foreground job fixture")),
+                Step::Stopped => {
+                    if pid.is_none() {
+                        return Err(io::Error::other("child exited before stop"));
+                    }
+                    if !self.job.as_ref().unwrap().stopped()? {
+                        return Ok(None);
+                    }
+                    self.settings("stopped")?;
+                }
                 Step::Exit { terminal_only, .. } if done => {
                     self.settings("after")?;
                     if !terminal_only {

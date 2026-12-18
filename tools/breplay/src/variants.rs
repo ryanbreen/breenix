@@ -1,6 +1,6 @@
 //! Host declarations live beside the manifest so guest replay and capture
 //! continue to use the original cases and goldens.
-use crate::{host, Result};
+use crate::{host, Operation, Result};
 use bu_case::{Case, Goldens, Suite, MAX_OUTPUT};
 use std::{
     collections::BTreeMap,
@@ -23,7 +23,9 @@ pub struct Variant<'a> {
 #[test]
 fn replay_stty_native_outcomes() {
     // Cross-built tests run from the package directory on the guest.
-    let path = env::current_dir().unwrap().join("../../userland/stty/suite");
+    let path = env::current_dir()
+        .unwrap()
+        .join("../../userland/stty/suite");
     let suite = Suite::parse(&fs::read_to_string(path.join("manifest.json")).unwrap()).unwrap();
     let mut variants = load(&path, &suite).unwrap();
     for (id, accepted, text) in [
@@ -56,7 +58,7 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
     let mut variants = BTreeMap::new();
     let text = match fs::read_to_string(dir.join("hosts.tsv")) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(variants),
-        result => result?,
+        result => result.op("read hosts.tsv")?,
     };
     for line in text.lines() {
         let mut fields = line.split('\t');
@@ -162,7 +164,7 @@ impl Variant<'_> {
             if !(0..=19).contains(&delta) || golden.out != format!("{delta}\n").as_bytes() {
                 return Err("expected a canonical nonnegative nice capture".into());
             }
-            let (inherited, maximum) = priority()?;
+            let (inherited, maximum) = priority().op("getpriority")?;
             let expected = (inherited + delta).min(maximum);
             golden.out = format!("{expected}\n").into_bytes();
         }
@@ -180,7 +182,8 @@ impl Variant<'_> {
             let file = File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             golden.out.clear();
             file.take(MAX_OUTPUT as u64 + 1)
-                .read_to_end(&mut golden.out)?;
+                .read_to_end(&mut golden.out)
+                .op("read host golden")?;
             if golden.out.len() > MAX_OUTPUT {
                 return Err("host golden exceeds 1 MiB".into());
             }
@@ -193,7 +196,7 @@ impl Variant<'_> {
         for name in &self.creates {
             let path = dir.join(name);
             match File::create_new(&path) {
-                Ok(_) => fs::remove_file(path)?,
+                Ok(_) => fs::remove_file(path).op("unlink output name probe")?,
                 Err(e) if host::invalid_name(&e) => supported = false,
                 Err(e) => return Err(format!("create {name:?}: {e}").into()),
             }

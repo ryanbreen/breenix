@@ -80,6 +80,26 @@ fn launch_paths_are_scoped() {
 }
 
 #[test]
+fn available_host_fixtures() {
+    for (program, id) in [
+        ("mktemp", "absolute"),
+        ("logname", "detached"),
+        ("renice", "change"),
+        ("renice", "relative"),
+        #[cfg(target_os = "linux")]
+        ("ls", "proc-self-fd"),
+        #[cfg(target_os = "linux")]
+        ("find", "proc-status"),
+        #[cfg(target_os = "linux")]
+        ("stat", "procfs"),
+    ] {
+        let (_, suite) = suite(program);
+        let case = suite.cases.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(unsupported(program, case), None, "{program}/{id}");
+    }
+}
+
+#[test]
 fn process_fixture_requires_a_private_target() {
     let (_, suite) = suite("kill");
     let mut case = suite.cases.into_iter().find(|c| c.id == "send").unwrap();

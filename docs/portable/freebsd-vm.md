@@ -118,7 +118,8 @@ facility”. The latter label includes runner restrictions. In particular,
 watch `key-suspend` needs supervision of a stopped foreground job, which
 this version of playback lacks. FreeBSD supports job control. The table
 preserves that run's label for audit, and the case remains unverified.
-Subsequent runs report a runner failure for this case (#4053).
+Replay now supervises this foreground job and compares its stopped and
+final terminal settings with the shared capture (#4053).
 
 ### FreeBSD 15.2 observations for #4049
 
@@ -143,7 +144,9 @@ Subsequent runs report a runner failure for this case (#4053).
   a child launch inside the scan. The scan-error probe checks mask restoration.
 * FreeBSD open(2) lacks the per-open O_NOATIME flag. The tar clamped case
   requires `--atime-preserve=system`. Changing timestamps after reading
-  cannot provide that behavior.
+  cannot provide that behavior. The `refuse_system_atime` test checks the
+  diagnostic and exit status. The `clamped-unsorted` sibling exercises
+  `--clamp-mtime` and unsorted order without requesting that facility.
 
 The guest's getconf PATH_MAX query returned 1024. The primary group of
 account zero was wheel and its group list also included operator. The

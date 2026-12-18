@@ -154,6 +154,9 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
         allow(&rules, Path::new("/proc"), READ_DIR)?;
         allow(&rules, Path::new("/proc/version"), READ_FILE)?;
     }
+    if program == "find" && case.id == "proc-status" {
+        allow(&rules, Path::new("/proc"), READ_DIR)?;
+    }
     if crate::identity(program) {
         for path in ["/etc/passwd", "/etc/group"] {
             allow(&rules, Path::new(path), READ_FILE)?;
@@ -188,21 +191,27 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
             allow(&rules, Path::new(path), READ_FILE | READ_DIR | EXECUTE)?;
         }
     }
-    let mounts = program == "df";
+    let proc_entry = match (program, case.id.as_str()) {
+        ("df", _) => Some((c"/proc/self/mounts", READ_FILE)),
+        ("ls", "proc-self-fd" | "fd-color" | "fd-classify" | "fd-recursive") => {
+            Some((c"/proc/self/fd", READ_DIR))
+        }
+        _ => None,
+    };
     // SAFETY: static C string and owned fds, without allocations after fork.
     unsafe {
         cmd.pre_exec(move || {
-            if mounts {
-                // proc_pid_mounts(5): /proc/mounts resolves via self. Pin the
-                // child's file after fork, before applying its Landlock rules.
+            if let Some((path, access)) = proc_entry {
+                // proc_pid_mounts(5) and proc_pid_fd(5). Resolve self after
+                // fork, before applying the child's Landlock rules.
                 // Linux open(2) O_RDONLY, checked by mount_read_is_local_to_df.
                 const O_RDONLY: i32 = 0;
-                let fd = open(c"/proc/self/mounts".as_ptr(), O_RDONLY);
+                let fd = open(path.as_ptr(), O_RDONLY);
                 if fd < 0 {
                     return Err(io::Error::last_os_error());
                 }
                 let table = OwnedFd::from_raw_fd(fd);
-                add_rule(&rules, table.as_raw_fd(), READ_FILE)?;
+                add_rule(&rules, table.as_raw_fd(), access)?;
             }
             if prctl(NO_NEW_PRIVS, 1usize, 0usize, 0usize, 0usize) < 0
                 || syscall(RESTRICT, rules.as_raw_fd(), 0u32) < 0
