@@ -1,16 +1,23 @@
 """Run the mirror CLI against small, local Git histories and real Cargo."""
 
+import importlib.util
+import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import tomllib
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/portable-mirror.py"
+spec = importlib.util.spec_from_file_location("replay", SCRIPT.with_suffix("") / "replay.py")
+replay = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(replay)
 
 
 def git(repo, *args):
@@ -80,8 +87,8 @@ doctest = false
         git(self.source, "commit", "-qm", message)
         return git(self.source, "rev-parse", "HEAD")
 
-    def sync(self, success=True):
-        run = subprocess.run([sys.executable, SCRIPT, self.dest], cwd=self.source,
+    def sync(self, *options, success=True):
+        run = subprocess.run([sys.executable, SCRIPT, *options, self.dest], cwd=self.source,
                              capture_output=True, text=True)
         self.assertEqual(run.returncode == 0, success, run.stderr)
         return git(self.dest, "rev-parse", "HEAD")
@@ -129,7 +136,12 @@ edition.workspace = true
             self.assertFalse((self.dest / path).exists(), path)
         for path in ("data/unicode/LICENSE.txt", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"):
             self.assertEqual((self.dest / path).read_bytes(), (self.root / path).read_bytes())
-        self.assertIn("Breenix Wonderland", (self.dest / "README.md").read_text())
+        readme = (self.dest / "README.md").read_text()
+        for text in ("# Breenix Wonderland", "-p bu", "-p sort", "git am --directory=userland",
+                     "MIT OR Apache-2.0"):
+            self.assertIn(text, readme)
+        self.assertTrue(os.access(self.dest / "support/replay.py", os.X_OK))
+        self.assertEqual((self.dest / "support/BREENIX-COMMIT").read_text().strip(), source)
         manifest = tomllib.loads((self.dest / "Cargo.toml").read_text())
         self.assertEqual(set(manifest["workspace"]["members"]), {"tool", "tool/helper", "crates/bu"})
         self.assertEqual(manifest["profile"]["release"]["panic"], "abort")
@@ -145,6 +157,47 @@ edition.workspace = true
         for repo in (self.dest, self.source):
             self.assertEqual(git(repo, "remote"), "")
 
+    def test_workflows_pin_actions_and_hold_no_secrets(self):
+        self.sync()
+        workflows = list((self.dest / ".github/workflows").iterdir())
+        self.assertEqual([file.name for file in workflows], ["ci.yml"])
+        text = workflows[0].read_text()
+        uses = [line for line in text.splitlines() if "uses:" in line]
+        self.assertTrue(uses)
+        for line in uses:
+            self.assertRegex(line, r"uses: [\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
+        self.assertNotRegex(text, r"(?i)secrets|pull_request_target|\w+: write")
+        self.assertEqual(re.findall(r"runner: (\S+)", text),
+                         ["macos-26", "ubuntu-24.04", "ubuntu-24.04-arm"])
+        self.assertIn("cargo build --workspace", text)
+        self.assertIn("support/replay.py", text)
+
+    def test_release_tag_comes_from_core_release(self):
+        self.sync("--tag", success=False)
+        self.write("CORE-RELEASE", "# the release\n0.1.0\n")
+        commit = self.commit("name the release")
+        head = self.sync("--tag")
+        self.assertEqual(git(self.dest, "rev-parse", "v0.1.0^{commit}"), head)
+        self.assertEqual(git(self.dest, "cat-file", "-t", "v0.1.0"), "tag")
+        self.assertIn(commit, git(self.dest, "tag", "-l", "--format=%(contents)", "v0.1.0"))
+        self.assertEqual(self.sync("--tag"), head)
+        # A release keeps its tag. The next one needs a new version.
+        self.write("tool/src/lib.rs", "pub fn later() {}")
+        self.commit("change after the release")
+        later = self.sync("--tag", success=False)
+        self.assertNotEqual(later, head)
+        self.assertEqual(git(self.dest, "rev-parse", "v0.1.0^{commit}"), head)
+
+    def test_replay_counts_an_incomplete_suite_as_failed(self):
+        cases = [{"id": "a", "status": "pass", "detail": None},
+                 {"id": "b", "status": "unsupported", "detail": "console"}]
+        whole = {"passed": 1, "failed": 0, "unsupported": 1, "cases": cases}
+        for record, complete in ((whole, True), (whole | {"cases": cases[:1]}, False),
+                                 (dict.fromkeys(whole, 0) | {"cases": []}, False), (None, False)):
+            stdout = json.dumps(record).encode() if record else b""
+            result = replay.check("tool", SimpleNamespace(stdout=stdout, returncode=1))
+            self.assertEqual(result is not None, complete, record)
+
     def test_sync_merges_split_and_recomputes_membership(self):
         old = self.sync()
         self.write("guest/src/lib.rs", "pub fn promoted() {}")
@@ -159,6 +212,11 @@ edition.workspace = true
         self.assertNotIn("tool", (self.dest / "Cargo.lock").read_text())
         self.assertEqual((self.dest / "guest/src/lib.rs").read_text(), "pub fn promoted() {}")
         self.assertEqual(self.sync(), new)
+        # The runner pin ignores a commit that changes neither it nor userland.
+        (self.source / "unrelated").touch()
+        self.commit("outside userland")
+        self.assertEqual(self.sync(), new)
+        git(self.source, "reset", "-q", "--soft", "HEAD^")
         self.assertEqual(git(self.dest, "status", "--porcelain"), "")
         git(self.source, "commit", "--amend", "-qm", "rewrite promotion")
         self.assertEqual(self.sync(success=False), new)

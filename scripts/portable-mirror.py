@@ -10,6 +10,8 @@ Repeat with the same destination after upstream changes. The mirror's main
 branch contains the portable files. Its split parents retain the complete
 userland history, including guest packages and their original license terms.
 Apply contributions upstream before syncing. Publication is a separate step.
+
+With --tag, also tag the result as the release named in userland/CORE-RELEASE.
 """
 
 import argparse
@@ -17,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -25,32 +28,10 @@ import tomllib
 
 STUB = "support/no-breenix"
 LICENSES = {"LICENSE-MIT", "LICENSE-APACHE", "NOTICE"}
-README = """# Breenix Wonderland
-
-Build the portable commands with `cargo build --release --locked --offline`.
-Run `target/release/bu --list` to see the command names. Use
-`target/release/bu --install DIR --symlink` to install links in a private directory.
-
-This repository mirrors Breenix's userland. Send patches upstream against
-the userland directory. The Breenix target needs the full operating system tree.
-"""
-
-CI = """name: Portable builds
-on: [push, pull_request]
-permissions:
-  contents: read
-jobs:
-  build:
-    strategy:
-      matrix:
-        runner: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - run: nice -n 15 cargo build --workspace --locked --offline -j 8
-"""
+# Files that exist only in the mirror: README.md, ci.yml, and replay.py.
+FILES = Path(__file__).resolve().with_suffix("")
+# What the mirror's suite runner is built from.
+RUNNER = ("userland", "libs", "tools/breplay", "tools/bcapture", "scripts/host_safety.py")
 
 
 def git(repo, *args):
@@ -155,10 +136,15 @@ def project(root, split, source, commit):
     else:
         license_text = "Preview only. The upstream license files are pending."
         print(license_text, file=sys.stderr)
-    (root / "README.md").write_text(README + "\n" + license_text + "\n")
+    (root / "README.md").write_text((FILES / "README.md").read_text() + license_text + "\n")
     workflows = root / ".github/workflows"
     workflows.mkdir(parents=True)
-    (workflows / "build.yml").write_text(CI)
+    shutil.copy(FILES / "ci.yml", workflows)
+    shutil.copy(FILES / "replay.py", root / "support")
+    # The suite runner stays in Breenix. Pin the latest commit that changed it,
+    # so an unrelated upstream commit does not alter the mirror.
+    runner = git(source, "log", "-1", "--format=%H", commit, "--", *RUNNER)
+    (root / "support/BREENIX-COMMIT").write_text(runner + "\n")
     # Match the upstream compiler without installing kernel targets or tools.
     if git(source, "ls-tree", commit, "rust-toolchain.toml"):
         pin = tomllib.loads(git(source, "show", f"{commit}:rust-toolchain.toml"))
@@ -227,13 +213,34 @@ def sync(source, dest):
         return head
 
 
+def tag(source, dest, head):
+    commit = git(source, "rev-parse", "HEAD")
+    lines = git(source, "show", f"{commit}:userland/CORE-RELEASE").splitlines()
+    versions = [line for line in lines if line and not line.startswith("#")]
+    if len(versions) != 1 or not re.fullmatch(r"\d+\.\d+\.\d+", versions[0]):
+        raise ValueError("expected one MAJOR.MINOR.PATCH line in userland/CORE-RELEASE")
+    name = f"v{versions[0]}"
+    if git(dest, "tag", "--list", name):
+        if git(dest, "rev-parse", f"{name}^{{commit}}") != head:
+            raise ValueError(f"{name} already names another commit. Update userland/CORE-RELEASE")
+    else:
+        git(dest, "tag", "-a", name, head, "-m",
+            f"Breenix Wonderland {versions[0]}\n\nFrom Breenix commit {commit}")
+    return name
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("destination", type=Path, help="local mirror directory")
+    parser.add_argument("--tag", action="store_true", help="tag the release in userland/CORE-RELEASE")
     args = parser.parse_args()
     os.environ["GIT_ALLOW_PROTOCOL"] = "file"
     try:
-        print(sync(Path.cwd(), args.destination.resolve()))
+        destination = args.destination.resolve()
+        head = sync(Path.cwd(), destination)
+        print(head)
+        if args.tag:
+            print(tag(Path.cwd(), destination, head))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"portable-mirror: {error}\n")
 
