@@ -77,7 +77,7 @@ class ReleasePageTest(unittest.TestCase):
         self.assertIn("1 suite without a record", rest)
         self.assertIn("Breenix ARM64: no run", rest)
 
-    def test_complete_evidence_leaves_options_open(self):
+    def complete(self):
         (self.base / "bin").mkdir()
         for name in ("bu", "echo", "gzip", "uname"):
             (self.base / "bin" / name).write_bytes(name.encode())
@@ -107,6 +107,9 @@ class ReleasePageTest(unittest.TestCase):
         shutil.copy(self.base / "speed.json", self.base / "x86.json")
         self.edit("speed.json", lambda r: rows(r, ["macos", "linux"]))
         self.edit("x86.json", lambda r: rows(r, ["linux"]))
+
+    def test_complete_evidence_leaves_options_open(self):
+        self.complete()
         run, _, summary = self.generate()
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stdout, "6 of 7 criteria met, 1 open.\n")
@@ -188,6 +191,18 @@ class ReleasePageTest(unittest.TestCase):
         run, _, _ = self.generate()
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("expected a count", run.stderr)
+
+    def test_failed_breenix_bu_run_opens_binaries(self):
+        self.complete()
+        table = (self.base / "freebsd.tsv").read_text()
+        (self.base / "failed.tsv").write_text(table.replace("echo\tplain\tpass", "echo\tplain\tfail"))
+        self.edit("release.json", lambda m: [r.update(records="failed.tsv") for r in m["runs"]
+                                             if (r["host"], r["form"]) == ("breenix", "bu")])
+        _, _, summary = self.generate()
+        state, rest = self.state(summary, "5. Binaries")
+        self.assertEqual(state, "open")
+        self.assertIn("Breenix ARM64: no clean run of the bu links", rest)
+        self.assertIn("Breenix x86-64: no clean run of the bu links", rest)
 
 
 if __name__ == "__main__":

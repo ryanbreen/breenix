@@ -368,8 +368,10 @@ def criteria(data, core):
 
     gaps, good = [], 0
     for target in REQUIRED:
-        # Breenix installs the individual commands.
-        for form in ["individual"] if target[0] == "breenix" else FORMS:
+        # Breenix installs the individual commands. Its bu is held to the bar once a run includes it.
+        forms = [f for f in FORMS if (target[0], f) != ("breenix", "bu")
+                 or any(covers(target, r.target) and r.form == f for r in runs)]
+        for form in forms:
             if any(covers(target, r.target) and r.form == form and not run_gaps(r, core) for r in runs):
                 good += 1
             else:
@@ -379,7 +381,7 @@ def criteria(data, core):
             gaps.append(f"{target_name(target)}: no sizes")
         for artifact in built:
             absent = {"bu", *core.commands} - set(artifact["files"])
-            if target[0] == "breenix":
+            if "bu" not in forms:
                 absent.discard("bu")
             if absent:
                 gaps.append(f"{target_name(target)}: {len(absent)} of the binaries without a size")
