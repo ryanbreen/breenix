@@ -183,17 +183,21 @@ fn filename(out: &mut impl Write, name: &[u8], escape: bool) -> io::Result<()> {
     Ok(())
 }
 
-pub fn run(name: &str) -> ExitCode {
-    run_with_args(name, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args("cksum", env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+pub fn run_with_args(
+    name: &str,
+    version: &str,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> ExitCode {
     let diag = Diagnostics(name);
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 1);
     }
     let args: Vec<_> = argv.skip(1).collect();
-    let (opts, mut paths) = match options::parse(&diag, &args) {
+    let (opts, mut paths) = match options::parse(&diag, version, &args) {
         Ok(v) => v,
         Err(status) => return status,
     };

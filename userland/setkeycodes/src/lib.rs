@@ -5,6 +5,7 @@ use std::{io, process::ExitCode};
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     command(
         "setkeycodes",
+        env!("CARGO_PKG_VERSION"),
         argv,
         "Usage: setkeycodes [-C DEVICE] SCANCODE KEYCODE ...
 Give each scan position in hex (including an optional E0 prefix) and

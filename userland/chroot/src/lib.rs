@@ -146,6 +146,7 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()> {
     const HELP:&str="[--userspec=USER[:GROUP]] [--groups=G1,G2,...] [--skip-chdir] ROOT [COMMAND [ARG]...]\nRun under ROOT with the selected identity, defaulting to an interactive shell. Keep the current directory only when ROOT is /.";
     let p = options(
         "chroot",
+        env!("CARGO_PKG_VERSION"),
         &args,
         [
             Spec::new("userspec", None, Required),

@@ -200,11 +200,12 @@ impl<W: Write> Write for Output<W> {
 }
 fn run(
     is_tar: bool,
+    version: &'static str,
     argv: impl Iterator<Item = std::ffi::OsString>,
     steps: &mut Option<u64>,
 ) -> Result<ExitCode> {
     let mut info = bu_diag::Reports::default();
-    let Some(mut opts) = Options::parse(is_tar, argv, &mut info)? else {
+    let Some(mut opts) = Options::parse(is_tar, version, argv, &mut info)? else {
         return Ok(info.finish(
             &bu_diag::Diagnostics(if is_tar { "tar" } else { "cpio" }),
             ExitCode::SUCCESS,
@@ -282,9 +283,13 @@ fn read_archive(
     res
 }
 
-pub fn run_with_args(is_tar: bool, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+pub fn run_with_args(
+    is_tar: bool,
+    version: &'static str,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> ExitCode {
     let mut meter = None;
-    let result = run(is_tar, argv, &mut meter);
+    let result = run(is_tar, version, argv, &mut meter);
     let prog = if is_tar { "tar" } else { "cpio" };
     if let Err(e) = &result {
         let _ = writeln!(io::stderr(), "{prog}: {e}");

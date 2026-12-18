@@ -230,11 +230,15 @@ pub fn decode_base64(field: &[u8]) -> Option<Vec<u8>> {
     (canonical == field).then_some(bytes)
 }
 
-pub fn run(name: &str) -> ExitCode {
-    run_with_args(name, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args("basenc", env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+pub fn run_with_args(
+    name: &str,
+    version: &str,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> ExitCode {
     let diag = Diagnostics(name);
     let args = argv.skip(1).collect::<Vec<_>>();
     let parsed = match bu_opt::getopt_long(
@@ -268,7 +272,7 @@ pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>)
     for o in parsed.options {
         match o.name {
             "help" => return diag.help(&help, 0),
-            "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
+            "version" => return diag.version(version, 0),
             "decode" => c.decode = true,
             "ignore-garbage" => c.ignore = true,
             "wrap" => {

@@ -46,6 +46,7 @@ enum Mode {
 
 struct Options {
     name: &'static str,
+    version: &'static str,
     mode: Mode,
     force: bool,
     quiet: bool,
@@ -476,7 +477,7 @@ impl Options {
                         eprint!(
                             "{} (Breenix Wonderland) {}\n{}",
                             self.name,
-                            env!("CARGO_PKG_VERSION"),
+                            self.version,
                             bu_diag::LICENSE
                         );
                         return 0;
@@ -564,12 +565,13 @@ fn preserve(path: &Path, out: &File, meta: &Metadata) -> io::Result<()> {
     )
 }
 
-pub fn run(name: &'static str) -> ExitCode {
-    run_with_args(name, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args("bzip2", env!("CARGO_PKG_VERSION"), argv)
 }
 
 pub fn run_with_args(
     name: &'static str,
+    version: &'static str,
     argv: impl Iterator<Item = std::ffi::OsString>,
 ) -> ExitCode {
     let limit = env::var_os("BTEST_STEP_LIMIT")
@@ -578,6 +580,7 @@ pub fn run_with_args(
         .and_then(|s| s.parse().ok());
     let mut opts = Options {
         name,
+        version,
         mode: if name == "bzip2" {
             Mode::Compress
         } else {

@@ -48,6 +48,25 @@ class UserlandEntryTest(unittest.TestCase):
         text = (WORKSPACE / "crates/bu/src/table.rs").read_text()
         return re.findall(TABLE_ROW, text, re.M)
 
+    def test_libraries_take_the_version_from_their_command(self):
+        # CARGO_PKG_VERSION names the crate being compiled. A support crate,
+        # or a command that also serves aliases, would print its own.
+        families = set(re.findall(r'^    \("[^"]+", "([^"]+)"', (WORKSPACE / "crates/bu/src/table.rs").read_text(), re.M))
+        for source in sorted(WORKSPACE.glob("crates/bu-*/src/**/*.rs")):
+            self.assertNotIn("CARGO_PKG_VERSION", source.read_text(), source)
+        checked = 0
+        for family in sorted(families):
+            text = (WORKSPACE / family / "src/lib.rs").read_text()
+            if "fn run_with_args(" not in text:
+                continue
+            checked += 1
+            entry = re.search(r"pub fn main\(.*?\n\}", text, re.S)[0]
+            self.assertIn('env!("CARGO_PKG_VERSION")', entry, family)
+            for source in (WORKSPACE / family / "src").rglob("*.rs"):
+                rest = source.read_text().replace(entry, "")
+                self.assertNotIn("CARGO_PKG_VERSION", rest, source)
+        self.assertGreater(checked, 20)
+
     def test_entry_libraries_leave_process_arguments_to_main(self):
         # Help and version can return before a second argv read for operands.
         bu = WORKSPACE / "crates/bu"
@@ -68,12 +87,4 @@ class UserlandEntryTest(unittest.TestCase):
                     continue
                 with self.subTest(command=command, file=source.relative_to(src)):
                     text = source.read_text()
-                    # Older family libraries have a standalone run() wrapper.
-                    # Only that wrapper may read process arguments.
-                    if source == src / "lib.rs" and "pub fn main(" not in text:
-                        text = re.sub(
-                            r"pub fn run\([^\n]*\) -> ExitCode \{\n"
-                            r"    run_with_args\((?:\w+, )?std::env::args_os\(\)\)\n\}",
-                            "", text, count=1,
-                        )
                     self.assertIsNone(re.search(r"\benv\s*::\s*args(?:_os)?\b", text))

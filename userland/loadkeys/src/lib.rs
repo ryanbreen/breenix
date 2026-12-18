@@ -13,6 +13,7 @@ use std::{
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     command(
         "loadkeys",
+        env!("CARGO_PKG_VERSION"),
         argv,
         "Usage: loadkeys [-C DEVICE] [-cspqt] [-d | MAP ...]
 Load us, uk, de, fr, dvorak or a keymaps(5) file. Read stdin for - or no name.

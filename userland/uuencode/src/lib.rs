@@ -26,11 +26,15 @@ Read mail text from each FILE or standard input and recover its attachment.
   -v, --version             Show the release
 ";
 
-pub fn run(name: &str) -> ExitCode {
-    run_with_args(name, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args("uuencode", env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+pub fn run_with_args(
+    name: &str,
+    version: &str,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> ExitCode {
     let diag = Diagnostics(name);
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 1);
@@ -63,7 +67,7 @@ pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>)
     for opt in parsed.options {
         match opt.name {
             "help" => return diag.help(if decoding { DECODE } else { ENCODE }, 0),
-            "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
+            "version" => return diag.version(version, 0),
             "base64" => mime = true,
             "encode-file-name" => encoded = true,
             "ignore-chmod" => ignore = true,

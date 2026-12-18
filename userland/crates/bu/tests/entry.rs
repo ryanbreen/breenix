@@ -25,7 +25,7 @@ const ENTRIES: &[(&str, Entry)] = &[
     ("cmp", cmp::main),
     ("column", column::main),
     ("comm", comm::main),
-    ("cp", |args| cp::run_with_args("cp", args)),
+    ("cp", cp::main),
     ("cpio", cpio::main),
     ("cut", cut::main),
     ("date", date::main),
@@ -51,10 +51,10 @@ const ENTRIES: &[(&str, Entry)] = &[
     ("fold", fold::main),
     ("getconf", getconf::main),
     ("getopt", getopt::main),
-    ("grep", |args| grep::run_with_args("grep", args)),
+    ("grep", grep::main),
     ("groups", groups::main),
     ("gunzip", gunzip::main),
-    ("gzip", |args| gzip::run_with_args("gzip", args)),
+    ("gzip", gzip::main),
     ("hd", hd::main),
     ("head", head::main),
     ("hostname", hostname::main),
@@ -65,7 +65,7 @@ const ENTRIES: &[(&str, Entry)] = &[
     ("link", link::main),
     ("ln", ln::main),
     ("logname", logname::main),
-    ("ls", |args| ls::run_with_args("ls", args)),
+    ("ls", ls::main),
     ("lzcat", lzcat::main),
     ("lzma", lzma::main),
     ("man", man::main),
@@ -145,17 +145,17 @@ const ENTRIES: &[(&str, Entry)] = &[
     ("zegrep", zegrep::main),
     ("zfgrep", zfgrep::main),
     ("zmore", zmore::main),
-    ("prototype-awk", gawk::run_with_args),
+    ("prototype-awk", gawk::main),
     ("prototype-less", |args| {
-        bu_pager::run_with_args(bu_pager::Mode::Less, args)
+        bu_pager::run_with_args(bu_pager::Mode::Less, env!("CARGO_PKG_VERSION"), args)
     }),
     ("sed", sed::main),
     ("stty", stty::main),
     ("prototype-tar", |args| {
-        bu_archive::run_with_args(true, args)
+        bu_archive::run_with_args(true, env!("CARGO_PKG_VERSION"), args)
     }),
-    ("vi", |args| vi::run_with_args("vi", args)),
-    ("xz", |args| xz::run_with_args("xz", args)),
+    ("vi", vi::main),
+    ("xz", xz::main),
 ];
 
 fn main() -> ExitCode {

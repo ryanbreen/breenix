@@ -192,6 +192,7 @@ impl Args {
 
 pub fn command(
     name: &str,
+    version: &str,
     argv: impl Iterator<Item = OsString>,
     help: &str,
     options: &[(&str, u8)],
@@ -248,7 +249,7 @@ pub fn command(
                     b'h' => return bu_diag::stdout(|out| writeln!(out, "{help}")),
                     b'V' => {
                         return bu_diag::stdout(|out| {
-                            writeln!(out, "{name} (Breenix Wonderland) {}", env!("CARGO_PKG_VERSION"))
+                            writeln!(out, "{name} (Breenix Wonderland) {version}")
                         })
                     }
                     b'C' if name != "showkey" => {

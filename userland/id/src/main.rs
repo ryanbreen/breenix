@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    id::run("id")
+    id::main(std::env::args_os())
 }

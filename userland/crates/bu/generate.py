@@ -42,14 +42,10 @@ def row(name, families):
     package = "bracket" if name == "[" else name
     family = families.get(name, name)
     source = (ROOT / package / "src/lib.rs").read_text()
-    if "pub fn main(" in source:
-        entry = f"r#{package}::main" if package in ("true", "false") else f"{package}::main"
-    elif package == "test":
-        entry = "|a| test_expr::run_with_args(false, a)"
-    elif package == "gawk":
-        entry = "gawk::run_with_args"
-    else:
-        entry = f'|a| {package}::run_with_args("{package}", a)'
+    if "pub fn main(" not in source:
+        sys.exit(f"{package} has no main entry")
+    library = {"test": "test_expr", "true": "r#true", "false": "r#false"}.get(package, package)
+    entry = f"{library}::main"
 
     implementation = (ROOT / family / "src/lib.rs").read_text()
     if "bu_sys::restore_sigpipe()" in implementation:

@@ -38,7 +38,12 @@ impl Search {
         Ok(self.stdin_patterns.as_ref().unwrap().path().as_os_str())
     }
 
-    fn parse<'a>(&mut self, name: &str, args: &'a [OsString]) -> Result<Vec<&'a OsStr>, OsString> {
+    fn parse<'a>(
+        &mut self,
+        name: &str,
+        version: &str,
+        args: &'a [OsString],
+    ) -> Result<Vec<&'a OsStr>, OsString> {
         let mut files = Vec::new();
         let mut i = 0;
         while let Some(arg) = args.get(i) {
@@ -62,10 +67,7 @@ impl Search {
                         std::process::exit(0)
                     }
                     "version" => {
-                        info(format_args!(
-                            "{name} (Breenix Wonderland) {}",
-                            env!("CARGO_PKG_VERSION")
-                        ))?;
+                        info(format_args!("{name} (Breenix Wonderland) {version}"))?;
                         std::process::exit(0)
                     }
                     "directories"
@@ -185,14 +187,14 @@ impl Search {
     }
 }
 
-pub fn run(name: &str) -> ExitCode {
-    run_with_args(name, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args("zgrep", env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+pub fn run_with_args(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
     let mut search = Search::default();
-    let files = match search.parse(name, &args) {
+    let files = match search.parse(name, version, &args) {
         Ok(files) => files,
         Err(message) => {
             let _ = io::stderr()

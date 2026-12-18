@@ -206,15 +206,16 @@ impl Options {
     }
 }
 
-pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
-    run_with(args, None)
+pub fn run(version: &str, args: impl IntoIterator<Item = OsString>) -> ExitCode {
+    run_with(version, args, None)
 }
 
 pub(crate) fn run_with(
+    version: &str,
     args: impl IntoIterator<Item = OsString>,
     encoder: Option<Encoder>,
 ) -> ExitCode {
-    match Options::parse(args.into_iter())
+    match Options::parse(version, args.into_iter())
         .and_then(|opt| opt.map_or(Ok(()), |o| Options { encoder, ..o }.execute()))
     {
         Ok(()) => ExitCode::SUCCESS,

@@ -11,6 +11,7 @@ use std::{
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     command(
         "dumpkeys",
+        env!("CARGO_PKG_VERSION"),
         argv,
         "Usage: dumpkeys [-C DEVICE] [-ilnf] [-k|-t|-d]
 Write keymaps(5) text for the console. Use -i for limits or -l for symbols.

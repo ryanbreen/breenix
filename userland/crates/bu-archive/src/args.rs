@@ -10,6 +10,7 @@ const LIST_LIMIT: usize = 8 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Options {
+    pub version: &'static str,
     pub xattrs: tar::xattrs::Policy,
     pub tar: bool,
     pub display: display::Display,
@@ -309,10 +310,12 @@ impl Options {
     }
     pub fn parse(
         tar: bool,
+        version: &'static str,
         argv: impl Iterator<Item = std::ffi::OsString>,
         out: &mut bu_diag::Reports,
     ) -> Result<Option<Self>> {
         let mut o = Self {
+            version,
             tar,
             dir: Rc::new(PathBuf::from(".")),
             archive: b"-".to_vec(),
@@ -351,10 +354,7 @@ impl Options {
                     }
                     b"version" => {
                         let name = if tar { "tar" } else { "cpio" };
-                        out.line(format_args!(
-                            "{name} (Breenix Wonderland) {}",
-                            env!("CARGO_PKG_VERSION")
-                        ));
+                        out.line(format_args!("{name} (Breenix Wonderland) {version}"));
                         return Ok(None);
                     }
                     b"create" => o.operation(b'c')?,
