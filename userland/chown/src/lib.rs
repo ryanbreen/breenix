@@ -317,7 +317,7 @@ pub fn run_with_args(
                     _ => "OWNER[:GROUP]",
                 };
                 let extra = if grp {
-                    "  --from=[[OWNER]:]GROUP  Only change matching files\n"
+                    "  --from=GROUP  Only change files in this group\n"
                 } else if name == "chown" {
                     "  --from=OWNER[:GROUP]  Only change matching files\n"
                 } else {
@@ -338,11 +338,7 @@ pub fn run_with_args(
             "silent" | "quiet" => quiet = true,
             "reference" => reference = o.value,
             "from" => {
-                let value = o.value.unwrap();
-                // A bare chgrp value names a group here. With a colon it is
-                // the documented OWNER:GROUP, where either may be omitted.
-                let bare = grp && !value.as_bytes().contains(&b':');
-                from = match Owner::parse(value, bare) {
+                from = match Owner::parse(o.value.unwrap(), grp) {
                     Ok(v) => v,
                     Err(e) => return d.error(e, 1),
                 }
