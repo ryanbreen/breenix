@@ -114,6 +114,8 @@ case IDs. The resulting 2,495 cases include 2,447 passes, 18 failures
 The unsupported cases split between privileged (15) and host lacks the
 facility (15). The latter include the stopped foreground job in watch and
 the absent procfs version file in tar. The table counts neither as a pass.
+In subsequent runs, breplay reports watch `key-suspend` as a runner
+failure (#4053). The historical count above predates that correction.
 
 The guest's getconf PATH_MAX query returned 1024. The primary group of
 account zero was wheel and its group list also included operator. The

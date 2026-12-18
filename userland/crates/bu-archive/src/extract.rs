@@ -604,7 +604,18 @@ impl Root {
                     )
                 })?;
                 #[cfg(not(target_os = "breenix"))]
-                check(unsafe { symlinkat(target.as_ptr(), parent.as_raw_fd(), leaf.as_ptr()) })?;
+                {
+                    // Darwin masks symlink permissions too. Restore the mask
+                    // before propagating any failure from symlinkat.
+                    #[cfg(target_os = "macos")]
+                    let mask = bu_sys::replace_umask(0);
+                    let result = check(unsafe {
+                        symlinkat(target.as_ptr(), parent.as_raw_fd(), leaf.as_ptr())
+                    });
+                    #[cfg(target_os = "macos")]
+                    bu_sys::replace_umask(mask);
+                    result?;
+                }
                 link.installed.get_or_init(|| name.clone());
                 link.attr.apply_at(&parent, &leaf)
             })();

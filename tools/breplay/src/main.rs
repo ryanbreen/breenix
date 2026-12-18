@@ -116,13 +116,9 @@ fn helpers(program: &str, case: &Case) -> Vec<&'static str> {
         }
     }
     match (program, case.id.as_str()) {
-        #[cfg(target_os = "freebsd")]
         ("ed", "shell") | ("tar", "command" | "child-ignore" | "child-reset") => names.push("cat"),
-        #[cfg(target_os = "freebsd")]
         ("sed", "mode" | "permissions") => names.push("stat"),
-        #[cfg(target_os = "freebsd")]
         ("tar", "check-link") => names.push("ln"),
-        #[cfg(target_os = "freebsd")]
         ("tar", "filter") => names.push("gzip"),
         ("split", "filter" | "verbose-filter") => names.push("cat"),
         ("zcmp", _) => names.push("cmp"),
@@ -153,6 +149,21 @@ fn shell(program: &str, case: &Case) -> bool {
     recorder_shell(program, case)
         || path_shell(program, case)
         || match program {
+            "tar" => matches!(
+                case.id.as_str(),
+                "filter"
+                    | "command"
+                    | "command-bytes"
+                    | "volume-script"
+                    | "volume-info"
+                    | "volume-stop"
+                    | "child-ignore"
+                    | "child-reset"
+                    | "action-exec"
+                    | "check-link"
+            ),
+            "ed" => case.id == "shell",
+            "sed" => matches!(case.id.as_str(), "mode" | "permissions"),
             "split" => case
                 .argv
                 .iter()
@@ -182,20 +193,17 @@ fn private_target(program: &str, case: &Case) -> bool {
 }
 
 fn unsupported(program: &str, case: &Case) -> Option<Reason> {
-    #[cfg(target_os = "freebsd")]
+    if program == "tar"
+        && case.id == "x-unsupported"
+        && !Path::new("/proc/version").try_exists().unwrap_or(true)
     {
-        // Playback cannot supervise a stopped foreground job. The tar
-        // fixture reads a Linux procfs file absent on the stock guest.
-        if case.script.as_ref().is_some_and(|s| {
-            s.steps
-                .iter()
-                .any(|step| matches!(step, bu_case::Step::Stopped))
-        }) || (program == "tar"
-            && case.id == "x-unsupported"
-            && !Path::new("/proc/version").try_exists().unwrap_or(true))
-        {
-            return Some(Reason::MissingFacility);
-        }
+        return Some(Reason::MissingFacility);
+    }
+    // Darwin open(2) lacks O_NOATIME. Its flat xattr namespace accepts
+    // both names that the Linux namespace refusal fixture rejects.
+    #[cfg(target_os = "macos")]
+    if program == "tar" && matches!(case.id.as_str(), "clamped" | "x-refused") {
+        return Some(Reason::MissingFacility);
     }
     if matches!(program, "adjtimex" | "hwclock") {
         return Some(Reason::Clock);
@@ -262,21 +270,6 @@ fn unsupported(program: &str, case: &Case) -> Option<Reason> {
                 return Some(Reason::MissingFacility);
             }
         }
-    }
-    #[cfg(target_os = "macos")]
-    if case.script.as_ref().is_some_and(|s| {
-        s.steps.iter().any(|step| {
-            matches!(
-                step,
-                bu_case::Step::Stopped
-                    | bu_case::Step::Exit {
-                        expect_signal: Some(_),
-                        ..
-                    }
-            )
-        })
-    }) {
-        return Some(Reason::MissingFacility);
     }
     None
 }
@@ -383,16 +376,54 @@ fn run_case(
     if start >= deadline {
         return Err("case or suite timed out before setup".into());
     }
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    if case.script.as_ref().is_some_and(|s| {
+        s.steps
+            .iter()
+            .any(|step| matches!(step, bu_case::Step::Stopped))
+    }) {
+        return Err("runner gap #4053: stopped foreground job supervision".into());
+    }
     let dir = budget.dir;
     let goldens = variant.goldens(suite, case)?;
     DirBuilder::new().mode(0o700).create(dir)?;
     if let Some(name) = &case.fixture {
         let spec = fs::read_to_string(suite.join("fixtures").join(format!("{name}.json")))?;
-        if let Err(e) = Fixture::parse(&spec)?.materialize(dir) {
+        let fixture = Fixture::parse(&spec)?;
+        // Darwin applies the process mask to symlinks. The single-threaded
+        // runner stages fixtures in a private directory with explicit modes.
+        #[cfg(target_os = "macos")]
+        let mask = bu_sys::replace_umask(0);
+        let result = fixture.materialize(dir);
+        #[cfg(target_os = "macos")]
+        bu_sys::replace_umask(mask);
+        if let Err(e) = result {
             if e.kind() == io::ErrorKind::InvalidFilename || host::invalid_name(&e) {
                 return Ok(Outcome::RefusedName);
             }
             return Err(format!("fixture {name}: {e}").into());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if program == "tar" && case.id == "mapped" {
+        // The capture maps the fixture owner's IDs, which vary by host.
+        use std::os::unix::fs::MetadataExt;
+        let member = fs::metadata(dir.join("member"))?;
+        for (map, id, dest) in [
+            ("u", member.uid(), "archive:41"),
+            ("g", member.gid(), "staff:42"),
+        ] {
+            let path = dir.join(map);
+            let key = format!("+{id} ");
+            if !fs::read_to_string(&path)?
+                .lines()
+                .any(|line| line.starts_with(&key))
+            {
+                writeln!(
+                    fs::OpenOptions::new().append(true).open(path)?,
+                    "{key}{dest}"
+                )?;
+            }
         }
     }
     if !variant.names_supported(dir)? {
@@ -408,10 +439,13 @@ fn run_case(
     if program != "env" {
         cmd.env("TMPDIR", dir);
     }
-    // This PAX fixture serializes the default temporary directory in
-    // the global header name. It streams the archive to stdout.
-    #[cfg(target_os = "freebsd")]
+    // This PAX fixture streams to stdout and serializes the capture's
+    // /tmp in the header. On macOS, temp_dir() without TMPDIR selects
+    // a per-account directory instead.
     if program == "tar" && case.id == "volume" {
+        #[cfg(target_os = "macos")]
+        cmd.env("TMPDIR", "/tmp");
+        #[cfg(not(target_os = "macos"))]
         cmd.env_remove("TMPDIR");
     }
     // Let which use its documented default search path when PATH is absent.
