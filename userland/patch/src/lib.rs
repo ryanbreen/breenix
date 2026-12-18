@@ -339,8 +339,8 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
         let mut mismatch = false;
         let mut failed = false;
         let mut skipped = false;
-        // A creation's empty old range matches any file. Never treat it
-        // as permission to insert another copy into an existing target.
+        // A creation has an empty old range, which matches an existing
+        // target too. Skip it there instead of inserting another copy.
         let occupied = creating && exists && !source.is_empty() && !has("force");
         let bytes = if empty_change {
             if creating && exists {
