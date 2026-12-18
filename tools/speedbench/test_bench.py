@@ -32,6 +32,15 @@ class BenchTest(unittest.TestCase):
         self.assertEqual(bench.summary(exact, 101, 100)["bar"], "pass")
         self.assertEqual(bench.summary(exact, 102, 100)["bar"], "miss")
 
+    def test_speed_bar_is_the_unrounded_upper_endpoint(self):
+        for ours, bar in ((1.0001, "pass"), (1.2, "pass"), (1.2001, "miss")):
+            result = bench.summary([pair(ours, 1)] * 5, 100, 100)
+            self.assertEqual(result["bar"], bar, ours)
+        # A median inside the bar does not pass when the interval crosses it.
+        wide = [pair(1.1, 1)] * 3 + [pair(1.3, 1)] * 2
+        result = bench.summary(wide, 100, 100)
+        self.assertEqual((result["ratio"], result["bar"]), (1.1, "miss"))
+
     def test_one_minute_load(self):
         with patch("bench.subprocess.check_output", return_value="{ 9.00 14.00 12.00 }"):
             self.assertEqual(bench.load_gate(), 9)

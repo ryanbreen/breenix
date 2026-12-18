@@ -205,8 +205,7 @@ impl Table<LITERALS> {
                 let len = entry & 63;
                 let after = self.entries[i >> len];
                 if after & SPECIAL == 0 && len + (after >> 6 & 63) <= LITERAL_BITS {
-                    self.entries[i] =
-                        (after & !FIRST | entry & FIRST) + (len | len << 6 | 1 << 12);
+                    self.entries[i] = (after & !FIRST | entry & FIRST) + (len | len << 6 | 1 << 12);
                 }
             }
         }
@@ -385,7 +384,8 @@ impl Word {
 enum Stop {
     Short,
     End,
-    Corrupt,
+    // With the length of a match that reaches before the output.
+    Corrupt(usize),
 }
 
 // Two refills of up to seven bytes each, then a whole word.
@@ -446,7 +446,8 @@ fn tokens(
         }
         if entry < MATCH {
             if entry < END {
-                let second = (bits.low >> LITERAL_BITS) as usize & ((1 << trees.literal.second) - 1);
+                let second =
+                    (bits.low >> LITERAL_BITS) as usize & ((1 << trees.literal.second) - 1);
                 entry = literal[(entry & 0xffff) as usize + second];
             }
             if entry < SPECIAL {
@@ -456,7 +457,7 @@ fn tokens(
             }
             if entry < MATCH {
                 if entry >= INVALID {
-                    break Stop::Corrupt;
+                    break Stop::Corrupt(0);
                 }
                 bits.consume(entry);
                 break Stop::End;
@@ -474,13 +475,13 @@ fn tokens(
                 entry = distances[(entry & 0xffff) as usize + second];
             }
             if entry >= SPECIAL {
-                break Stop::Corrupt;
+                break Stop::Corrupt(0);
             }
         }
         let distance = 1 + (entry >> 12) as usize + bits.extra(entry);
         bits.consume(entry);
         if distance > pos.wrapping_sub(oldest) || distance > window {
-            break Stop::Corrupt;
+            break Stop::Corrupt(if distance > window { 0 } else { length });
         }
         copy(buf, pos, distance, length);
         pos = pos.wrapping_add(length);
@@ -514,10 +515,13 @@ fn careful(
                 return Err(corrupt());
             }
             let distance = DIST[d] + bits.take(dist_extra(d))?;
-            if distance > window.min(history.pos - history.oldest()) {
+            if distance > window {
                 return Err(corrupt());
             }
             work.charge(length as u64)?;
+            if distance > history.pos - history.oldest() {
+                return Err(corrupt());
+            }
             copy(&mut history.buf, history.pos, distance, length);
             history.advance(length)?;
         }
@@ -560,8 +564,15 @@ fn compressed(
             let start = history.pos;
             let limit = start.saturating_add(usize::try_from(budget).unwrap_or(usize::MAX));
             let reach = (history.oldest(), window);
-            let (stop, pos, matches) =
-                tokens(trees, span, &mut word, &mut history.buf, start, limit, reach);
+            let (stop, pos, matches) = tokens(
+                trees,
+                span,
+                &mut word,
+                &mut history.buf,
+                start,
+                limit,
+                reach,
+            );
             // Return the whole bytes after the last token.
             let left = word.left & 63;
             bits.input.consume(word.at - (left / 8) as usize);
@@ -572,8 +583,8 @@ fn compressed(
             match stop {
                 Stop::Short => (),
                 Stop::End => return work.charge(1),
-                Stop::Corrupt => {
-                    work.charge(1)?;
+                Stop::Corrupt(length) => {
+                    work.charge(1 + length as u64)?;
                     return Err(corrupt());
                 }
             }
