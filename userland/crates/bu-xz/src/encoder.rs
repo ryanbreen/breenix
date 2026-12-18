@@ -518,9 +518,9 @@ impl Parser {
         let mut indexed = horizon;
         // Slot prices expire when emission updates the probability model.
         let mut slots = [[0; 64]; 4];
-        // Table lookups for consecutive suffixes are independent of the
-        // tree walks. A long match consumes at least nice bytes, so every
-        // staged head is used, even when the search ends early.
+        // Table lookups can run ahead of tree walks. A match that stops
+        // the search consumes at least nice bytes, so cap the batch at
+        // that length and drain its remaining heads in the skip loop.
         let mut batch = [(0, 0); 32];
         let mut heads = [].iter();
         for j in 0..horizon {
