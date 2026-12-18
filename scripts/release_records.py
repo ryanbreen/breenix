@@ -18,7 +18,6 @@ CASE_FIELDS = ["command", "case", "status", "reason", "origin"]
 class Inventory:
     daily: frozenset
     full: frozenset
-    totals: tuple
 
 
 def inventories():
@@ -26,13 +25,19 @@ def inventories():
     for line in (ROOT / "tools/breplay/options.tsv").read_text().splitlines():
         if line.startswith("#"):
             continue
-        commands, d, f, daily, groups = line.split("\t")
-        names = frozenset(daily.split()) - {"-"}
-        full = frozenset(g.rstrip(":?").split(",")[0] for g in groups.split() if g != "-")
+        commands, daily, groups = line.split("\t")
+        names = frozenset(daily.split())
+        aliases = [[s.rstrip(":?") if s != ":" else s for s in group.split(",")]
+                   for group in groups.split()]
+        spellings = [s for group in aliases for s in group]
+        full = frozenset(group[0] for group in aliases)
+        if (not names or len(names) != len(daily.split()) or "" in spellings
+                or len(set(spellings)) != len(spellings)):
+            raise ValueError(f"empty or duplicate option in {commands}")
         for command in commands.split(","):
             if not names <= full or command in result:
                 raise ValueError(f"invalid option inventory for {command}")
-            result[command] = Inventory(names, full, (int(d), int(f)))
+            result[command] = Inventory(names, full)
     return result
 
 
