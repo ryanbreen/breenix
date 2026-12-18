@@ -92,13 +92,20 @@ nice -n 15 python3 scripts/release_records.py --btest PATH/TO/summary.json > PAT
 ```
 
 Add `--arch aarch64` or `--arch x86_64` to also save per-command JSON with
-option evidence. Add `--form bu` for a run through the links, which is a
-summary from `bdev test --links DIR`. The form must match the summary. This requires
+option evidence. The form must match the summary. This requires
 the guest's source commit checked out locally. The converter builds the
 guarded native breplay and reads the suite declarations. It uses the
 commit in the guest tree stamp, maps case errors to failures, and rejects
 dirty stamps, cached passes without cases, and inconsistent summaries.
 Use the cached JSON for option coverage. A case table alone has no option data.
+
+Add `--form bu` for a run through the links, which is a summary from
+`bdev test --links DIR`. That run measures an installed file, and the tree
+stamp does not say what it was built from. So the converter also requires
+`--arch`, a checkout without local changes, and that architecture's guest
+programs built there with `userspace/programs/build.sh`. It refuses the run
+unless the build record matches the checkout's sources and its `bu.elf` has
+the SHA-256 that the run measured. The cached JSON keeps that digest as `binary`.
 
 ## Option evidence
 
