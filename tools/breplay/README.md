@@ -99,9 +99,9 @@ absolute priority 19, and `relative` adds 2 to reach 17.
 The `script` suite sets `SHELL=/bin/sh` for cases that record a command.
 Those cases need a second PTY inside the supervisor's sandbox. Linux uses
 the pinned container's private devpts mount. The macOS profile permits
-the PTY allocator and numbered slaves, excluding terminals present when
-the profile was built. Run only trusted suites. A terminal allocated by
-another process after that snapshot can also match the profile.
+the PTY allocator and the slaves that the sandboxed process allocated. It
+refuses other terminals, so suites can run in parallel. Run only trusted
+suites.
 
 The `resize` suite uses the same `SHELL=/bin/sh` value to select output
 syntax. It keeps the ordinary sandbox profile without shell access.
@@ -131,6 +131,8 @@ runner still infers a reason from the fixture. A `refused-name` row
 does not skip the case: the runner tries the name each time and runs the
 case if the file system accepts it. A refusal without a row fails.
 `run` is for commands that print a version or reject their arguments.
+On FreeBSD, chroot(2) reports a missing directory before it checks for
+root, so chroot's `missing` case runs there. macOS and Linux check first.
 It is refused when the manifest expects the case to set the host name.
 
 The `nice` variant reads the launcher's priority with getpriority(2) before

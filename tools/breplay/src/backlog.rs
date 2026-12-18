@@ -1,7 +1,9 @@
 use super::*;
 
 fn suite(program: &str) -> (PathBuf, Suite) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    // Cross-built tests run from the package directory on the guest.
+    let path = env::current_dir()
+        .unwrap()
         .join("../../userland")
         .join(program)
         .join("suite");
@@ -119,8 +121,7 @@ fn available_host_fixtures() {
 
 #[test]
 fn core_suites_declare_their_reasons() {
-    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../userland/core.tsv");
-    let core = fs::read_to_string(core).unwrap();
+    let core = fs::read_to_string("../../userland/core.tsv").unwrap();
     let mut missing = Vec::new();
     // Nested members are support packages without suites.
     for program in core
