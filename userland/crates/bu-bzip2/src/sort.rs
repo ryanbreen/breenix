@@ -3,7 +3,10 @@
 //! Sort the rotations from Tsai §2.2.1.2 directly. Position 0 follows
 //! the last symbol, so the sort needs no sentinel.
 
-const VACANT: u32 = u32::MAX;
+const VACANT: u32 = 0;
+// Blocks have at most 900,000 positions. Reserve the high bit for the
+// type of the preceding rotation while inducing the order.
+const PREV_S: u32 = 1 << 31;
 
 // For small two-byte buckets a single radix pass and short local sorts
 // can finish the BWT directly. Keep the six following bytes as a big-endian
@@ -76,41 +79,49 @@ fn predecessor(pos: u32, n: usize) -> usize {
 
 struct Buckets<'a, T> {
     text: &'a [T],
-    small: Vec<bool>,
+    lms: Vec<bool>,
     ends: Vec<u32>,
 }
 impl<T: Copy + Ord + Into<u32>> Buckets<'_, T> {
-    fn boundary(&self, i: usize) -> bool {
-        self.small[i] && !self.small[predecessor(i as u32, self.text.len())]
-    }
-
     // Place leftmost S (LMS) rotations at bucket tails. The forward pass
     // induces their L predecessors, and the reverse pass induces S.
+    // On equal symbols the predecessor inherits the current type, so
+    // the comparison is strict for L and inclusive for S.
     fn induce(&self, seeds: &[u32]) -> Vec<u32> {
+        // Complement tagged indices until the final visit to each slot.
+        // This keeps the zero-filled workspace distinct from rotation 0.
         let mut sa = vec![VACANT; self.text.len()];
         let mut cursor = self.ends.clone();
         for &s in seeds.iter().rev() {
             let tail = &mut cursor[self.text[s as usize].into() as usize];
             *tail -= 1;
-            sa[*tail as usize] = s;
+            sa[*tail as usize] = !s;
         }
         cursor[0] = 0;
         cursor[1..].copy_from_slice(&self.ends[..self.ends.len() - 1]);
         for i in 0..sa.len() {
-            let p = predecessor(sa[i], sa.len());
-            if p < sa.len() && !self.small[p] {
+            // LMS seeds have L predecessors. Skip vacancies and S predecessors.
+            if !sa[i] < PREV_S {
+                let p = predecessor(!sa[i], sa.len());
+                let q = predecessor(p as u32, sa.len());
                 let head = &mut cursor[self.text[p].into() as usize];
-                sa[*head as usize] = p as u32;
+                sa[*head as usize] = !(p as u32 | (u32::from(self.text[q] < self.text[p]) << 31));
                 *head += 1;
             }
         }
         cursor.copy_from_slice(&self.ends);
         for i in (0..sa.len()).rev() {
-            let p = predecessor(sa[i], sa.len());
-            if p < sa.len() && self.small[p] {
+            // An S rotation sorts before its successor, so the reverse
+            // scan fills its slot before visiting it. Strip the tag here.
+            debug_assert_ne!(sa[i], VACANT);
+            sa[i] = !sa[i];
+            if sa[i] >= PREV_S {
+                sa[i] &= !PREV_S;
+                let p = predecessor(sa[i], sa.len());
+                let q = predecessor(p as u32, sa.len());
                 let tail = &mut cursor[self.text[p].into() as usize];
                 *tail -= 1;
-                sa[*tail as usize] = p as u32;
+                sa[*tail as usize] = !(p as u32 | (u32::from(self.text[q] <= self.text[p]) << 31));
             }
         }
         sa
@@ -124,8 +135,8 @@ impl<T: Copy + Ord + Into<u32>> Buckets<'_, T> {
             }
             a = if a + 1 == self.text.len() { 0 } else { a + 1 };
             b = if b + 1 == self.text.len() { 0 } else { b + 1 };
-            if self.boundary(a) || self.boundary(b) {
-                return self.boundary(a) && self.boundary(b) && self.text[a] == self.text[b];
+            if self.lms[a] || self.lms[b] {
+                return self.lms[a] && self.lms[b] && self.text[a] == self.text[b];
             }
         }
     }
@@ -139,24 +150,34 @@ fn rotations<T: Copy + Ord + Into<u32>>(text: &[T], alphabet: usize) -> Vec<u32>
         return (0..n as u32).rev().collect();
     };
     let mut ends = vec![0; alphabet];
-    for &v in text {
-        ends[v.into() as usize] += 1;
+    let mut lms = vec![false; n];
+    let mut positions = Vec::with_capacity(n / 2);
+    let mut small = text[n - 1] < different;
+    for i in (0..n).rev() {
+        ends[text[i].into() as usize] += 1;
+        let p = predecessor(i as u32, n);
+        let prev_small = text[p] < text[i] || (text[p] == text[i] && small);
+        if small && !prev_small {
+            lms[i] = true;
+            positions.push(i as u32);
+        }
+        small = prev_small;
     }
+    positions.reverse();
     for i in 1..alphabet {
         ends[i] += ends[i - 1];
     }
-    let mut small = vec![false; n];
-    small[n - 1] = text[n - 1] < different;
-    for i in (0..n - 1).rev() {
-        small[i] = text[i] < text[i + 1] || (text[i] == text[i + 1] && small[i + 1]);
-    }
-    let buckets = Buckets { text, small, ends };
-    let positions: Vec<u32> = (0..n)
-        .filter(|&i| buckets.boundary(i))
-        .map(|i| i as u32)
-        .collect();
+    let buckets = Buckets { text, lms, ends };
     let mut order = buckets.induce(&positions);
-    order.retain(|&s| buckets.boundary(s as usize));
+    // Compact in place. A non-boundary leaves the write cursor in place
+    // for the next rotation to overwrite.
+    let mut count = 0;
+    for i in 0..n {
+        let pos = order[i];
+        order[count] = pos;
+        count += usize::from(buckets.lms[pos as usize]);
+    }
+    order.truncate(count);
     // Two boundaries cannot be adjacent, so half-size indexing is unique.
     let mut names = vec![0; n.div_ceil(2)];
     let mut name = 0u32;
