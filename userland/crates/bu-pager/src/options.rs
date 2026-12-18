@@ -285,7 +285,11 @@ fn defaults(mut rest: &[u8], more: bool) -> impl Iterator<Item = OsString> + '_ 
 }
 
 impl Options {
-    pub fn parse(mode: Mode, argv: impl Iterator<Item = OsString>) -> io::Result<Option<Self>> {
+    pub fn parse(
+        mode: Mode,
+        version: &str,
+        argv: impl Iterator<Item = OsString>,
+    ) -> io::Result<Option<Self>> {
         let more = mode == Mode::More;
         // Defaults from less(1) -b, -x, -P, -T, --intr, --rscroll and field widths.
         let mut opt = Self {
@@ -322,12 +326,7 @@ impl Options {
                 }
                 b"--version" | b"-V" => {
                     bu_diag::stdout(|out| {
-                        writeln!(
-                            out,
-                            "{} (Breenix Wonderland) {}",
-                            mode.name(),
-                            env!("CARGO_PKG_VERSION")
-                        )
+                        writeln!(out, "{} (Breenix Wonderland) {version}", mode.name())
                     })?;
                     return Ok(None);
                 }

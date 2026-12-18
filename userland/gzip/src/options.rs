@@ -33,6 +33,7 @@ const LONG: &[Spec] = &[
 // and GZIP allowlist follow gzip 1.13 (bcapture --linux).
 #[derive(Default)]
 pub(super) struct Options {
+    version: &'static str,
     pub decode: bool,
     pub stdout: bool,
     pub keep: bool,
@@ -91,7 +92,7 @@ fn error(parts: &[&[u8]]) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn info(command: &str, flag: u8, mut out: impl Write) -> io::Result<()> {
+fn info(command: &str, version: &str, flag: u8, mut out: impl Write) -> io::Result<()> {
     match flag {
         b'h' => {
             let action = match command {
@@ -105,20 +106,18 @@ fn info(command: &str, flag: u8, mut out: impl Write) -> io::Result<()> {
             )
         }
         b'L' => write!(out, "Breenix Wonderland gzip\n{}", bu_diag::LICENSE),
-        _ => writeln!(
-            out,
-            "{command} (Breenix Wonderland) {}",
-            env!("CARGO_PKG_VERSION")
-        ),
+        _ => writeln!(out, "{command} (Breenix Wonderland) {}", version),
     }
 }
 
 impl Options {
     pub fn parse(
         command: &str,
+        version: &'static str,
         argv: impl Iterator<Item = OsString>,
     ) -> Result<(Self, Vec<OsString>), ExitCode> {
         let mut opts = Self {
+            version,
             decode: command != "gzip",
             stdout: command == "zcat",
             level: 6,
@@ -276,9 +275,12 @@ impl Options {
                     }
                     b'h' | b'L' | b'V' => {
                         let (name, result) = if command == "uncompress" && b != b'L' {
-                            (command, info(command, b, bu_diag::FilterOutput))
+                            (
+                                command,
+                                info(command, self.version, b, bu_diag::FilterOutput),
+                            )
                         } else {
-                            ("gzip", info(command, b, bu_sys::Stdout))
+                            ("gzip", info(command, self.version, b, bu_sys::Stdout))
                         };
                         return Err(match result {
                             Ok(()) => ExitCode::SUCCESS,

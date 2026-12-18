@@ -448,11 +448,11 @@ impl Run<'_> {
         }
     }
 }
-pub fn run(name: &str) -> ExitCode {
-    run_with_args(name, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args("xz", env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+pub fn run_with_args(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let cmd = match Command::parse(name, argv) {
         Ok(c) => c,
         Err(e) => {
@@ -463,7 +463,7 @@ pub fn run_with_args(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCo
         }
     };
     if cmd.info != 0 {
-        return report::info(name, &cmd);
+        return report::info(name, version, &cmd);
     }
     let limit = env::var_os("BTEST_STEP_LIMIT").and_then(|s| options::number(s.as_bytes()).ok());
     let mut state = Run {

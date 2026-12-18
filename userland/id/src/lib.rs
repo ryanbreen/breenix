@@ -56,11 +56,15 @@ fn login_requires_a_terminal_granted_to_the_account() {
     );
 }
 
-pub fn run(name: &str) -> ExitCode {
-    run_with_args(name, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args("id", env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+pub fn run_with_args(
+    name: &str,
+    version: &str,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> ExitCode {
     let diag = Diagnostics(name);
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 1);
@@ -79,7 +83,7 @@ pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>)
                 "logname" => "Usage: logname [--help] [--version]\nShow the login account for this terminal.\n",
                 _ => HELP
             }, 0),
-            "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
+            "version" => return diag.version(version, 0),
             _ => {}
         }
     }

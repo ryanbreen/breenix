@@ -236,7 +236,7 @@ impl Options {
                     Command::new("/bin/sh")
                         .arg("-c")
                         .arg(OsStr::from_bytes(cmd))
-                        .env("TAR_VERSION", env!("CARGO_PKG_VERSION"))
+                        .env("TAR_VERSION", self.version)
                         .env("TAR_ARCHIVE", OsStr::from_bytes(&self.archive))
                         .env(
                             "TAR_BLOCKING_FACTOR",

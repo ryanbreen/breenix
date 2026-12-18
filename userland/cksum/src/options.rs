@@ -60,6 +60,7 @@ fn table(name: &str) -> Vec<Spec> {
 
 pub(super) fn parse<'a>(
     diag: &Diagnostics,
+    version: &str,
     args: &'a [OsString],
 ) -> Result<(Options, Vec<&'a OsStr>), ExitCode> {
     let name = diag.0;
@@ -86,7 +87,7 @@ pub(super) fn parse<'a>(
         };
         match opt.name {
             "help" => return Err(diag.help(&help(name), 0)),
-            "version" => return Err(diag.version(env!("CARGO_PKG_VERSION"), 0)),
+            "version" => return Err(diag.version(version, 0)),
             "algorithm" => {
                 let Some(value) = raw.to_str().filter(|v| ALGORITHMS.contains(v)) else {
                     let mut msg = format!(

@@ -1,3 +1,3 @@
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
-    pgrep::run_with_args("killall", argv)
+    pgrep::run_with_args("killall", env!("CARGO_PKG_VERSION"), argv)
 }

@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    hexdump::run("hexdump")
+    hexdump::main(std::env::args_os())
 }

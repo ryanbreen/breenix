@@ -105,6 +105,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
     let p = vt::options(
         "openvt",
+        env!("CARGO_PKG_VERSION"),
         &args,
         [
             Spec::new("console", Some('c'), Required),

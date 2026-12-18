@@ -45,11 +45,15 @@ fn error(name: &str, prefix: &[u8], value: &OsStr, suffix: &[u8]) -> ExitCode {
     ExitCode::FAILURE
 }
 
-pub fn run(name: &str) -> ExitCode {
-    run_with_args(name, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args("chvt", env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+pub fn run_with_args(
+    name: &str,
+    version: &str,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> ExitCode {
     let diag = Diagnostics(name);
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 1);
@@ -70,7 +74,7 @@ pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>)
             "help" => {
                 return diag.report_help(&[if query { QUERY } else { SWITCH }, COMMON].concat(), 0)
             }
-            "version" => return diag.report_version(env!("CARGO_PKG_VERSION"), 0),
+            "version" => return diag.report_version(version, 0),
             _ => unreachable!(),
         }
     }

@@ -256,11 +256,15 @@ fn dump(
     Ok(())
 }
 
-pub fn run(name: &str) -> ExitCode {
-    run_with_args(name, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args("hexdump", env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+pub fn run_with_args(
+    name: &str,
+    version: &str,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> ExitCode {
     let d = Diagnostics(name);
     let args = argv.skip(1).collect::<Vec<_>>();
     let p = match bu_opt::getopt_long(OPT, &args) {
@@ -276,7 +280,7 @@ Formats consist of repeated [count/size] quoted printf fields.
     for o in &p.options {
         match o.name {
             "help" => return d.help(&help, 0),
-            "version" => return d.version(env!("CARGO_PKG_VERSION"), 0),
+            "version" => return d.version(version, 0),
             _ => (),
         }
     }

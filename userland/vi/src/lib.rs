@@ -42,11 +42,15 @@ const OPTIONS: &[Spec] = &[
     Spec::new("help", None, Arg::Flag),
     Spec::new("version", None, Arg::Flag),
 ];
-pub fn run(name: &str) -> ExitCode {
-    run_with_args(name, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args("vi", env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+pub fn run_with_args(
+    name: &str,
+    version: &'static str,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> ExitCode {
     let diag = Diagnostics(name);
     let mut visual = name != "ex";
     let mut silent = false;
@@ -58,6 +62,7 @@ pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>)
         Err(err) => return diag.usage_os(&err, 1),
     };
     let mut opts = Options {
+        version,
         ex: true,
         readonly: name == "view",
         ..Default::default()
@@ -72,7 +77,7 @@ pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>)
                     0,
                 );
             }
-            "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
+            "version" => return diag.version(version, 0),
             "readonly" => opts.readonly = true,
             "silent" if name == "ex" => silent = true,
             "window" => {

@@ -30,6 +30,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::Exi
     const HELP:&str="[-i MODE] [-o MODE] [-e MODE] COMMAND [ARG]...\nSet input, output or error buffering. Use 0 for immediate I/O, L for output lines or a size in bytes (K, KB, KiB and larger units accepted).";
     let p = options(
         "stdbuf",
+        env!("CARGO_PKG_VERSION"),
         &args,
         [
             Spec::new("input", Some('i'), Required),

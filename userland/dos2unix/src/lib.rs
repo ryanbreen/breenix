@@ -198,11 +198,15 @@ impl Mode {
     }
 }
 
-pub fn run(name: &str) -> ExitCode {
-    run_with_args(name, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args("dos2unix", env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+pub fn run_with_args(
+    name: &str,
+    version: &str,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> ExitCode {
     let d = Diagnostics(name);
     let args = argv.skip(1).collect::<Vec<_>>();
     let dos = name == "unix2dos";
@@ -254,7 +258,7 @@ Convert line endings in place, in file pairs (-n) or as a filter.
             }
             match o.name {
                 "help" => return d.help(&help, 0),
-                "version" => return d.version(env!("CARGO_PKG_VERSION"), 0),
+                "version" => return d.version(version, 0),
                 "newfile" => pair = true,
                 "oldfile" => pair = false,
                 "keepdate" => mode.keep = true,

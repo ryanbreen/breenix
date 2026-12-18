@@ -17,6 +17,7 @@ use std::{
 
 #[derive(Default)]
 pub struct Config {
+    pub version: &'static str,
     pub source: String,
     pub args: Vec<Vec<u8>>,
     pub vars: Vec<(String, Vec<u8>)>,
@@ -290,10 +291,13 @@ fn takes_next(word: &str) -> bool {
     false
 }
 
-pub fn parse(mut argv: impl Iterator<Item = OsString>) -> Result<Option<Config>, (u8, Vec<u8>)> {
+pub fn parse(
+    version: &'static str,
+    mut argv: impl Iterator<Item = OsString>,
+) -> Result<Option<Config>, (u8, Vec<u8>)> {
     let path = argv.next().unwrap_or_default();
     let name = Path::new(&path).file_name().unwrap_or(OsStr::new("gawk"));
-    parse_options(name, &argv.collect::<Vec<_>>()).map_err(|e| {
+    parse_options(name, version, &argv.collect::<Vec<_>>()).map_err(|e| {
         let status = if e.starts_with(b"fatal:") || e.windows(7).any(|w| w == b": fatal") {
             2
         } else {
@@ -303,7 +307,11 @@ pub fn parse(mut argv: impl Iterator<Item = OsString>) -> Result<Option<Config>,
     })
 }
 
-fn parse_options(program: &OsStr, mut args: &[OsString]) -> Result<Option<Config>, Vec<u8>> {
+fn parse_options(
+    program: &OsStr,
+    version: &'static str,
+    mut args: &[OsString],
+) -> Result<Option<Config>, Vec<u8>> {
     let display = program.as_bytes().diagnostic().to_string();
     let name = display.as_str();
     let specs: Vec<_> = OPTIONS
@@ -311,6 +319,7 @@ fn parse_options(program: &OsStr, mut args: &[OsString]) -> Result<Option<Config
         .map(|&(ch, long, arg, _)| Spec::new(long, Some(ch), arg))
         .collect();
     let mut config = Config {
+        version,
         posix: env::var_os("POSIXLY_CORRECT").is_some(),
         args: vec![program.as_bytes().to_vec()],
         ..Config::default()
@@ -376,12 +385,7 @@ fn parse_options(program: &OsStr, mut args: &[OsString]) -> Result<Option<Config
             let s = syntax(bytes);
             match opt.name {
                 "help" => return output(help(name)),
-                "version" => {
-                    return output(format!(
-                        "{name} (Breenix Wonderland) {}\n",
-                        env!("CARGO_PKG_VERSION")
-                    ))
-                }
+                "version" => return output(format!("{name} (Breenix Wonderland) {version}\n")),
                 "copyright" => {
                     return output(format!("Breenix Wonderland gawk\n{}", bu_diag::LICENSE))
                 }
