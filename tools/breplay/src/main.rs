@@ -668,6 +668,7 @@ fn stage(program: &str, binary: &Path, exe: &Path) -> Result<()> {
 fn replay(
     path: &Path,
     suite: Suite,
+    package: Option<&str>,
     binary: &Path,
     root: &Path,
     aliases: impl Iterator<Item = OsString>,
@@ -676,7 +677,15 @@ fn replay(
     let bin = root.join("bin");
     fs::create_dir(&bin).op("create staging directory")?;
     let exe = bin.join(&suite.binary);
-    stage(&suite.program, binary, &exe)?;
+    if let Some(package) = package {
+        // Keep the artifact outside PATH. The suite runs through an actual
+        // command link, even when canonicalization resolved a symlink to bu.
+        let artifact = root.join(".artifact");
+        stage(package, binary, &artifact)?;
+        fs::hard_link(artifact, &exe).op("link suite binary")?;
+    } else {
+        stage(&suite.program, binary, &exe)?;
+    }
     let mut siblings = std::collections::BTreeSet::new();
     let mut sh = false;
     for case in &suite.cases {
@@ -687,7 +696,12 @@ fn replay(
         sh |= path_shell(&suite.program, case);
     }
     for name in siblings {
-        stage(name, &binary.with_file_name(name), &bin.join(name))?;
+        if package == Some("bu") {
+            // Give only the helpers this suite requested the verified bytes.
+            fs::hard_link(&exe, bin.join(name)).op("link bu helper")?;
+        } else {
+            stage(name, &binary.with_file_name(name), &bin.join(name))?;
+        }
     }
     if sh {
         symlink("/bin/sh", bin.join("sh")).op("link shell")?;
@@ -788,8 +802,19 @@ fn unwritable_stdout() -> io::Result<Stdio> {
 fn run() -> Result<bool> {
     host::unprivileged()?;
     let mut args = env::args_os().skip(1);
-    const USAGE: &str = "Usage: breplay BINARY SUITE NEW_WORK_ROOT [ALIAS ...]";
-    let binary = PathBuf::from(args.next().ok_or(USAGE)?);
+    const USAGE: &str = "Usage: breplay [--package NAME] BINARY SUITE NEW_WORK_ROOT [ALIAS ...]";
+    let first = args.next().ok_or(USAGE)?;
+    let (package, binary) = if first == "--package" {
+        let name = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .filter(|s| bu_case::package_name(s))
+            .ok_or(USAGE)?;
+        (Some(name), args.next().ok_or(USAGE)?)
+    } else {
+        (None, first)
+    };
+    let binary = PathBuf::from(binary);
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     if binary == Path::new("__pty-job") {
         job::supervise()?;
@@ -817,7 +842,7 @@ fn run() -> Result<bool> {
         .canonicalize()
         .op("resolve work root")
         .map_err(Into::into)
-        .and_then(|dir| replay(&path, suite, &binary, &dir, args));
+        .and_then(|dir| replay(&path, suite, package.as_deref(), &binary, &dir, args));
     remove_scratch(&root).op("remove work root")?;
     let (record, ok) = result?;
     println!("{record}");

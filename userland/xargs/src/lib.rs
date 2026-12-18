@@ -186,7 +186,7 @@ fn parse(argv: impl Iterator<Item = OsString>) -> Result<Result<Options, ExitCod
         o.group = group;
     }
     if limits {
-        eprintln!("Your environment variables take up {env_size} bytes\nPOSIX upper limit on argument length (this system): {capacity}\nPOSIX smallest allowable upper limit on argument length (all systems): 4096\nMaximum length of command we could actually use: {}\nSize of command buffer we are actually using: {}\nMaximum parallelism (--max-procs must be no greater): {}",capacity.saturating_sub(env_size),o.size,i32::MAX)
+        let _ = writeln!(io::stderr(), "Your environment variables take up {env_size} bytes\nPOSIX upper limit on argument length (this system): {capacity}\nPOSIX smallest allowable upper limit on argument length (all systems): 4096\nMaximum length of command we could actually use: {}\nSize of command buffer we are actually using: {}\nMaximum parallelism (--max-procs must be no greater): {}",capacity.saturating_sub(env_size),o.size,i32::MAX);
     }
     o.cmd = parsed.operands.into_iter().map(OsString::from).collect();
     if o.cmd.is_empty() {

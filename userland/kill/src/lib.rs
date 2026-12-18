@@ -104,7 +104,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     }
     let signal = signal.unwrap_or(SIGTERM);
     if targets.is_empty() {
-        eprintln!("kill: missing process ID");
+        let _ = writeln!(io::stderr(), "kill: missing process ID");
         return ExitCode::FAILURE;
     }
     let mut failed = false;
@@ -115,7 +115,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
             continue;
         };
         if let Err(e) = kill(pid, signal) {
-            eprintln!("kill: ({pid}): {e}");
+            let _ = writeln!(io::stderr(), "kill: ({pid}): {e}");
             failed = true
         }
     }

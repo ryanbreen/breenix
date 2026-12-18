@@ -174,14 +174,14 @@ fn help(tar: bool, out: &mut bu_diag::Reports) {
   -O, --to-stdout   concatenate file data        --to-command=COMMAND   pipe each file"
         ))
     } else {
-        println!(
+        out.line(format_args!(
             "Usage: cpio -o|-i|-t [OPTION]... [PATTERN]...
 Create from a name list, unpack from stdin, or list an archive.
   -H bin|odc|newc|crc   select format     -0   read NUL-delimited names
   -d   make parents   -m   keep times    -v   show processed names
   --no-absolute-filenames   strip roots   -F FILE   use FILE as archive
   --reproducible   normalize inode and device numbers"
-        )
+        ))
     }
 }
 impl Options {
@@ -350,11 +350,11 @@ impl Options {
                         return Ok(None);
                     }
                     b"version" => {
-                        if tar {
-                            out.line(format_args!("tar (Breenix) {}", env!("CARGO_PKG_VERSION")));
-                        } else {
-                            println!("cpio (Breenix) {}", env!("CARGO_PKG_VERSION"));
-                        }
+                        let name = if tar { "tar" } else { "cpio" };
+                        out.line(format_args!(
+                            "{name} (Breenix) {}",
+                            env!("CARGO_PKG_VERSION")
+                        ));
                         return Ok(None);
                     }
                     b"create" => o.operation(b'c')?,
@@ -425,11 +425,11 @@ impl Options {
                     b"show-defaults" if tar => {
                         // GNU 1.35 defaults capture. Remote program names are
                         // informational only. Remote transport remains disabled.
-                        println!(
+                        out.line(format_args!(
                             "--format=gnu -f- -b{} --quoting-style=escape \
                              --rmt-command=/usr/sbin/rmt --rsh-command=/usr/bin/rsh",
                             tar::blocking::Blocking::default().size / 512
-                        );
+                        ));
                         return Ok(None);
                     }
                     b"exclude-ignore" | b"exclude-ignore-recursive" if tar => {
