@@ -155,9 +155,10 @@ Serialize these runs with other users of the box, as for `sync`.
 installed too. The box's recorded commit then stays the same. A command with several names
 keeps the old file under the others. The next whole sync makes them one file again.
 
-The first sync after an image build replaces most binaries. rustc puts the
-source path into its crate hashes, so the same source built in another checkout has
-different bytes. Later syncs build in the same place.
+The image and sync builds use the same userspace recipe. It remaps checkout
+paths and gives rustc stable crate identities. The sync still compares the SHA-256
+of the complete file, its size, mode, and ownership, and checks hard links.
+An image built before this change can still need a one-time replacement.
 
 The record is `/var/lib/btest/userland-sync.json`. It is separate from btest's
 `installed.json`, whose readers expect one history per package. It holds the
@@ -185,3 +186,9 @@ or the image's own records in `/usr/lib/breenix`. New services and configuration
 therefore arrive with the next image.
 
 Run the Mac checks with `cargo test --locked --manifest-path tools/bdev/Cargo.toml`.
+
+The two `same_commit_` tests need the pinned Rust fork, the image build tools,
+and e2fsprogs. They cross-build ARM64 commands in two temporary trees and
+compare local ext2 images without connecting to a box. After
+`scripts/rust-fork.sh sync`, run them from the repository root with
+`nice -n 15 python3 scripts/host_safety.py test --offline --manifest-path tools/bdev/Cargo.toml -j 8 --bin bdev -- same_commit_ --test-threads 8`.
