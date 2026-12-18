@@ -18,7 +18,7 @@ Set up the controlling terminal.
   --help    Print usage
 ";
 // terminfo(5), is2, then the margin reset. ncurses 6.5 tset sends these bytes
-// for xterm types. See the bare case in tset's suite.
+// for xterm types. See the hosts' bare case in tset's suite.
 const XTERM_INIT: &[u8] = b"\x1b[!p\x1b[?3;4l\x1b[4l\x1b>\x1b[?69l\r";
 
 const OPTIONS: &[Spec] = &[
@@ -118,7 +118,7 @@ pub fn tset_with_args(version: &str, argv: impl Iterator<Item = std::ffi::OsStri
             keys.push((index, value, o.name));
         }
     }
-    let tty = match controlling_terminal() {
+    let mut tty = match controlling_terminal() {
         Ok(tty) => tty,
         Err(e) => {
             let (status, reason) = terminal_error(e);
@@ -183,13 +183,19 @@ pub fn tset_with_args(version: &str, argv: impl Iterator<Item = std::ffi::OsStri
         }
     }
     if !has("no-init") {
-        let init = if term.starts_with("xterm") {
-            XTERM_INIT
+        let sent = if cfg!(target_os = "breenix") {
+            tty.write_all(entry.init)
         } else {
-            entry.init
+            // tset(1) sends the initialization strings to standard error.
+            std::io::stderr()
+                .lock()
+                .write_all(if term.starts_with("xterm") {
+                    XTERM_INIT
+                } else {
+                    entry.init
+                })
         };
-        // tset(1) sends the initialization strings to standard error.
-        if let Err(e) = std::io::stderr().lock().write_all(init) {
+        if let Err(e) = sent {
             return diag.error(e, 1);
         }
     }
