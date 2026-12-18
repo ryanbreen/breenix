@@ -2,7 +2,7 @@
 use super::Time;
 use crate::os::posix::checked;
 use crate::signal::{sigmask, Sigaction};
-use crate::{Handler, Restorer};
+use crate::Handler;
 use std::io;
 use std::{ptr, time::Duration};
 
@@ -139,19 +139,24 @@ pub fn wait_signal(bits: u64, remaining: Option<Duration>) -> io::Result<Option<
 
 pub fn sigaction(sig: i32, new: Option<&Sigaction>, old: Option<&mut Sigaction>) -> io::Result<()> {
     let next = match new {
-        Some(a) => Some(Action {
-            handler: a.handler.0 as usize,
-            mask: Set::from_bits(a.mask)?,
-            flags: a.flags as u32,
-            #[cfg(target_os = "linux")]
-            restorer: a.restorer.0 as usize,
-        }),
+        Some(a) => {
+            let (address, flags) = a.handler.to_system(a.flags)?;
+            Some(Action {
+                handler: address as usize,
+                mask: Set::from_bits(a.mask)?,
+                flags: flags as u32,
+                // The C library supplies its own (sigaction(2)).
+                #[cfg(target_os = "linux")]
+                restorer: 0,
+            })
+        }
         None => None,
     };
     let mut saved = Action::default();
     // SAFETY: the call reads next or null and writes one record to saved unless
     // that is null. The records are separate locals with the host's layout. A
-    // Handler only names live code. Std has no signal actions.
+    // Handler names live code and supplies the flag for its arguments. Std has
+    // no signal actions.
     checked(unsafe {
         action(
             sig,
@@ -164,14 +169,11 @@ pub fn sigaction(sig: i32, new: Option<&Sigaction>, old: Option<&mut Sigaction>)
         )
     })?;
     if let Some(out) = old {
+        let (handler, flags) = Handler::from_system(saved.handler as u64, saved.flags.into());
         *out = Sigaction {
-            handler: Handler(saved.handler as u64),
+            handler,
             mask: saved.mask.bits()?,
-            flags: saved.flags.into(),
-            #[cfg(target_os = "freebsd")]
-            restorer: Restorer(0),
-            #[cfg(target_os = "linux")]
-            restorer: Restorer(saved.restorer as u64),
+            flags,
         };
     }
     Ok(())

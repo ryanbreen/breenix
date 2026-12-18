@@ -13,20 +13,10 @@ const IGNORED: u8 = 2;
 static PIPE_ACTION: AtomicU8 = AtomicU8::new(UNKNOWN);
 
 // POSIX exec preserves ignored signals and resets caught signals to default.
-#[cfg(not(target_os = "freebsd"))]
 fn pipe_ignored() -> io::Result<bool> {
     let mut action = signal::Sigaction::default();
     signal::sigaction(signal::SIGPIPE, None, Some(&mut action))?;
     Ok(action.handler == signal::SIG_IGN)
-}
-
-// FreeBSD's sigaction table is still pending. POSIX signal returns the
-// previous disposition. Restore it immediately in the single-threaded caller.
-#[cfg(target_os = "freebsd")]
-fn pipe_ignored() -> io::Result<bool> {
-    let old = super::set_disposition(signal::SIGPIPE, signal::SIG_IGN)?;
-    super::set_disposition(signal::SIGPIPE, old)?;
-    Ok(old == signal::SIG_IGN)
 }
 
 extern "C" fn snapshot() {
@@ -89,9 +79,9 @@ pub fn restore_sigpipe() {
 /// resets SIGPIPE before running the child's pre_exec callbacks.
 pub fn preserve_sigpipe(command: &mut Command) -> &mut Command {
     let ignored = pipe_ignored().map_err(|error| error.kind());
-    // SAFETY: the callback reads captured scalars and calls only signal(3),
-    // which is async-signal-safe, so it cannot meet a lock held at the
-    // fork. Std has no safe hook between fork and exec.
+    // SAFETY: the callback reads captured scalars and calls only sigaction(2)
+    // and sigsetops(3), which are async-signal-safe, so it cannot meet a lock
+    // held at the fork. Std has no safe hook between fork and exec.
     unsafe {
         command.pre_exec(move || {
             if ignored? {

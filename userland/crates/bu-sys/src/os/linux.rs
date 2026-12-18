@@ -200,6 +200,7 @@ table! {
         PRIO_USER: i32 = 2;
     }
     "sigaction(2), siginterrupt(3)" => launcher_signals { SA_RESTART: u64 = 0x10000000; }
+    "sigaction(2)" => reused_handler { SA_SIGINFO: u64 = 4; }
     "setitimer(2)" => lock_timer { ITIMER_REAL: i32 = 0; }
     "flock(2)" => lock_operations {
         LOCK_SH: i32 = 1;
@@ -212,7 +213,6 @@ table! {
     "signal(2)" => scratch_cleanup {
         SIG_DFL: u64 = 0;
         SIG_IGN: u64 = 1;
-        SIG_ERR: usize = usize::MAX;
     }
     // Linux signal(7), standard signal numbering, x86/ARM column.
     // signal_numbers also checks /bin/kill -l in the pinned image.

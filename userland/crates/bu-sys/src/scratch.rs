@@ -1,7 +1,7 @@
 //! Named temporary files for a single-process external sort.
 use super::{
     set_disposition,
-    signal::{SIG_DFL, SIG_IGN},
+    signal::{sigaction, Sigaction, SIG_DFL, SIG_IGN},
     Handler,
 };
 use std::cell::UnsafeCell;
@@ -77,20 +77,11 @@ fn edit<T>(action: impl FnOnce(&mut Vec<CString>) -> io::Result<T>) -> io::Resul
             SIGHUP, SIGINT, SIGTERM, SIGQUIT, SIGALRM, SIGXCPU, SIGXFSZ, SIGPIPE,
         ] {
             // Preserve dispositions inherited from nohup or a background shell.
-            #[cfg(target_os = "breenix")]
-            {
-                use super::signal::{sigaction, Sigaction};
-                let mut old = Sigaction::default();
-                sigaction(sig, None, Some(&mut old))
-                    .map_err(|e| io::Error::other(crate::errno_name(&e)))?;
-                if old.handler == SIG_IGN {
-                    continue;
-                }
-            }
-            let previous = set_disposition(sig, Handler::call(terminate))?;
-            // Native tools cannot query dispositions with a Breenix syscall.
-            if cfg!(not(target_os = "breenix")) && previous == SIG_IGN {
-                set_disposition(sig, previous)?;
+            let mut old = Sigaction::default();
+            sigaction(sig, None, Some(&mut old))
+                .map_err(|e| io::Error::other(crate::errno_name(&e)))?;
+            if old.handler != SIG_IGN {
+                set_disposition(sig, Handler::call(terminate))?;
             }
         }
         *installed = true;

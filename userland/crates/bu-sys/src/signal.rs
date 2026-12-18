@@ -17,9 +17,9 @@ use native as numbers;
 pub use native::{ITIMER_REAL, SA_RESTART, SIG_BLOCK, SIG_SETMASK};
 use std::io;
 
-use crate::{Handler, Restorer};
-pub const SIG_DFL: Handler = Handler(numbers::SIG_DFL);
-pub const SIG_IGN: Handler = Handler(numbers::SIG_IGN);
+use crate::Handler;
+pub const SIG_DFL: Handler = Handler::named(numbers::SIG_DFL);
+pub const SIG_IGN: Handler = Handler::named(numbers::SIG_IGN);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Signal(i32);
@@ -68,8 +68,7 @@ impl Signal {
 pub use native::signame;
 #[cfg(target_os = "breenix")]
 pub use native::{
-    sigmask, ITIMER_PROF, ITIMER_VIRTUAL, SA_NODEFER, SA_ONSTACK, SA_RESETHAND, SA_RESTORER,
-    SA_SIGINFO, SIG_UNBLOCK,
+    sigmask, ITIMER_PROF, ITIMER_VIRTUAL, SA_NODEFER, SA_ONSTACK, SA_RESETHAND, SIG_UNBLOCK,
 };
 
 /// Bit in the command mask. The POSIX backend converts it to a native set.
@@ -128,22 +127,15 @@ pub fn kill(pid: i32, signal: i32) -> io::Result<()> {
 pub struct Sigaction {
     pub handler: Handler,
     pub flags: u64,
-    pub restorer: Restorer,
     pub mask: u64,
 }
 impl Sigaction {
-    #[cfg(target_os = "linux")]
     pub fn new(handler: extern "C" fn(i32)) -> Self {
         Self {
             handler: Handler::call(handler),
             ..Self::default()
         }
     }
-    #[cfg(target_os = "linux")]
-    pub fn new_without_restorer(handler: extern "C" fn(i32)) -> Self {
-        Self::new(handler)
-    }
-    #[cfg(target_os = "linux")]
     pub fn ignore() -> Self {
         Self {
             handler: SIG_IGN,
@@ -152,33 +144,23 @@ impl Sigaction {
     }
     #[cfg(target_os = "breenix")]
     fn from_native(a: native::Sigaction) -> Self {
+        let (handler, flags) = Handler::from_system(a.handler, a.flags & !native::SA_RESTORER);
         Self {
-            handler: Handler(a.handler),
-            flags: a.flags,
-            restorer: Restorer(a.restorer),
+            handler,
+            flags,
             mask: a.mask,
         }
     }
     #[cfg(target_os = "breenix")]
-    fn native(&self) -> native::Sigaction {
-        native::Sigaction {
-            handler: self.handler.0,
-            flags: self.flags,
-            restorer: self.restorer.0,
+    fn native(&self) -> io::Result<native::Sigaction> {
+        let (handler, flags) = self.handler.to_system(self.flags)?;
+        // Every handler returns through the same code.
+        Ok(native::Sigaction {
+            handler,
+            flags: flags | native::SA_RESTORER,
+            restorer: native::__restore_rt as *const () as u64,
             mask: self.mask,
-        }
-    }
-    #[cfg(target_os = "breenix")]
-    pub fn new(handler: extern "C" fn(i32)) -> Self {
-        Self::from_native(native::Sigaction::new(handler))
-    }
-    #[cfg(target_os = "breenix")]
-    pub fn new_without_restorer(handler: extern "C" fn(i32)) -> Self {
-        Self::from_native(native::Sigaction::new_without_restorer(handler))
-    }
-    #[cfg(target_os = "breenix")]
-    pub fn ignore() -> Self {
-        Self::from_native(native::Sigaction::ignore())
+        })
     }
     pub fn default_action() -> Self {
         Self::default()
@@ -190,10 +172,11 @@ pub fn sigaction(
     action: Option<&Sigaction>,
     old: Option<&mut Sigaction>,
 ) -> io::Result<()> {
+    let next = action.map(Sigaction::native).transpose()?;
     let mut saved = native::Sigaction::default();
     native::sigaction(
         sig,
-        action.map(Sigaction::native).as_ref(),
+        next.as_ref(),
         old.as_ref().map(|_| &mut saved),
     )
     .map_err(os_error)?;

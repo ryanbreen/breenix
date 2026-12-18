@@ -30,17 +30,40 @@ impl Timespec {
 ///
 /// A handler interrupts arbitrary code, so write it with async-signal-safe
 /// calls and atomics only. The type does not check this.
+///
+/// It remembers whether the code takes three arguments, so `Sigaction::flags`
+/// never holds `SA_SIGINFO`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Handler(pub(crate) u64);
+pub struct Handler {
+    address: u64,
+    siginfo: bool,
+}
 impl Handler {
+    /// `SIG_DFL` or `SIG_IGN`.
+    pub(crate) const fn named(address: u64) -> Self {
+        Self {
+            address,
+            siginfo: false,
+        }
+    }
     pub(crate) fn call(handler: extern "C" fn(i32)) -> Self {
-        Self(handler as *const () as u64)
+        Self::named(handler as *const () as u64)
+    }
+    /// Split an action read from the system into its handler and other flags.
+    pub(crate) fn from_system(address: u64, flags: u64) -> (Self, u64) {
+        let code = ![os::SIG_DFL, os::SIG_IGN].contains(&address);
+        let siginfo = code && flags & os::SA_SIGINFO != 0;
+        (Self { address, siginfo }, flags & !os::SA_SIGINFO)
+    }
+    /// The address and the complete flags to install.
+    pub(crate) fn to_system(self, flags: u64) -> std::io::Result<(u64, u64)> {
+        if flags & os::SA_SIGINFO != 0 {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let siginfo = if self.siginfo { os::SA_SIGINFO } else { 0 };
+        Ok((self.address, flags | siginfo))
     }
 }
-
-/// The code a handler returns through, where the system asks for one.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Restorer(pub(crate) u64);
 
 /// Child CPU time in seconds and microseconds, peak RSS in KiB, and the
 /// other counters, in getrusage(2) order.

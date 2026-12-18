@@ -1,7 +1,7 @@
 //! Keep a parent alive across the keyboard signals meant for its child.
 use crate::{
     set_disposition,
-    signal::{SIGINT, SIGQUIT, SIG_IGN},
+    signal::{sigaction, SIGINT, SIGQUIT, SIG_IGN},
     Handler,
 };
 use std::{
@@ -21,8 +21,8 @@ pub fn with_pager_signals(run: impl FnOnce() -> io::Result<()>) -> io::Result<()
 
     fn protect(sig: i32, run: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         let old = set_disposition(sig, Handler::call(catch))?;
-        let restore = || set_disposition(sig, old).map(|_| ());
-        if old == SIG_IGN {
+        let restore = || sigaction(sig, Some(&old), None);
+        if old.handler == SIG_IGN {
             restore()?;
             return run();
         }
@@ -40,10 +40,10 @@ pub fn with_pager_signals(run: impl FnOnce() -> io::Result<()>) -> io::Result<()
 pub fn spawn_shielded(command: &mut Command) -> io::Result<Child> {
     for sig in [SIGINT, SIGQUIT] {
         let old = set_disposition(sig, SIG_IGN)?;
-        // SAFETY: the callback owns two integers and calls only signal(3),
-        // which is async-signal-safe, so it cannot meet a lock held at the
-        // fork. Std cannot set a child's signal dispositions.
-        unsafe { command.pre_exec(move || set_disposition(sig, old).map(|_| ())) };
+        // SAFETY: the callback owns plain values and calls only sigaction(2)
+        // and sigsetops(3), which are async-signal-safe, so it cannot meet a
+        // lock held at the fork. Std cannot set a child's signal dispositions.
+        unsafe { command.pre_exec(move || sigaction(sig, Some(&old), None)) };
     }
     command.spawn()
 }

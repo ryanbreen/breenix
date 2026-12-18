@@ -139,6 +139,48 @@ fn launcher_signals() -> io::Result<()> {
 }
 
 #[test]
+fn reused_handler() -> io::Result<()> {
+    const SA_SIGINFO: u64 = if cfg!(target_os = "linux") { 4 } else { 0x40 };
+    // Std installs a three-argument SIGSEGV handler before main. It resets
+    // the action of a signal that is not a guard-page fault and returns.
+    if std::env::var_os("PROCESS_STAGE").is_none() {
+        assert!(child("reused_handler", "deliver")?.status()?.success());
+        return Ok(());
+    }
+    let mut old = Sigaction::default();
+    sigaction(SIGSEGV, None, Some(&mut old))?;
+    assert_ne!(old.handler, SIG_DFL);
+    // The argument count belongs to the handler, so it is not a flag here.
+    assert_eq!(old.flags & SA_SIGINFO, 0);
+    let wrong = Sigaction {
+        flags: SA_SIGINFO,
+        ..Sigaction::default()
+    };
+    let error = sigaction(SIGUSR2, Some(&wrong), None).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    let reused = Sigaction {
+        handler: old.handler,
+        ..Sigaction::default()
+    };
+    sigaction(SIGUSR2, Some(&reused), None)?;
+    let mut installed = Sigaction::default();
+    sigaction(SIGUSR2, None, Some(&mut installed))?;
+    assert_eq!(installed.handler, old.handler);
+    // Restoring the pager's previous handler keeps its arguments too.
+    sigaction(SIGINT, Some(&reused), None)?;
+    launch::with_pager_signals(|| Ok(()))?;
+    extern "C" {
+        fn raise(number: i32) -> i32;
+    }
+    for number in [SIGUSR2, SIGINT] {
+        // The handler runs before raise returns, so a bad call ends the child.
+        // SAFETY: raise(3) takes one integer. Std cannot send a signal.
+        assert_eq!(unsafe { raise(number) }, 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn shielded_child() -> io::Result<()> {
     use std::os::unix::process::ExitStatusExt;
     // Dispositions are process-wide, so change them in a process of our own.

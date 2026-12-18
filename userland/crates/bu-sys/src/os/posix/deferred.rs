@@ -39,9 +39,9 @@ pub mod signal {
     pub use crate::os::abi::{
         SIGALRM, SIGCHLD, SIGHUP, SIGINT, SIGKILL, SIGPIPE, SIGQUIT, SIGTERM, SIGXCPU, SIGXFSZ,
     };
-    use crate::{Handler, Restorer};
-    pub const SIG_DFL: Handler = Handler(crate::os::abi::SIG_DFL);
-    pub const SIG_IGN: Handler = Handler(crate::os::abi::SIG_IGN);
+    use crate::Handler;
+    pub const SIG_DFL: Handler = Handler::named(crate::os::abi::SIG_DFL);
+    pub const SIG_IGN: Handler = Handler::named(crate::os::abi::SIG_IGN);
     #[cfg(target_os = "freebsd")]
     use std::io;
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -138,7 +138,6 @@ pub mod signal {
     pub struct Sigaction {
         pub handler: Handler,
         pub flags: u64,
-        pub restorer: Restorer,
         pub mask: u64,
     }
     impl Sigaction {
@@ -147,9 +146,6 @@ pub mod signal {
                 handler: Handler::call(handler),
                 ..Self::default()
             }
-        }
-        pub fn new_without_restorer(handler: extern "C" fn(i32)) -> Self {
-            Self::new(handler)
         }
         pub fn ignore() -> Self {
             Self {

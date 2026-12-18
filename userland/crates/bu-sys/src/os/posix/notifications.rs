@@ -4,7 +4,7 @@ use super::{
     checked,
     signal::{sigmask, Sigaction, SignalSet, SIGCHLD, SIG_BLOCK, SIG_SETMASK},
 };
-use crate::{Handler, Restorer};
+use crate::Handler;
 use std::{
     io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
@@ -98,20 +98,21 @@ impl SignalSet {
 pub fn sigaction(n: i32, new: Option<&Sigaction>, old: Option<&mut Sigaction>) -> io::Result<()> {
     let record = new
         .map(|a| -> io::Result<Action> {
-            if a.restorer != Restorer(0) || a.flags > u32::MAX as u64 {
+            let (address, flags) = a.handler.to_system(a.flags)?;
+            if flags > u32::MAX as u64 {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             Ok(Action {
-                handler: a.handler.0 as usize,
+                handler: address as usize,
                 mask: native(a.mask)?,
-                flags: a.flags as i32,
+                flags: flags as i32,
             })
         })
         .transpose()?;
     let mut saved = Action::default();
     // SAFETY: sigaction(2) reads record or null and writes saved. They are
-    // separate locals with the host's layout. A Handler only names live
-    // code. Std has no signal actions.
+    // separate locals with the host's layout. A Handler names live code and
+    // supplies the flag for its arguments. Std has no signal actions.
     checked(unsafe {
         action(
             n,
@@ -120,11 +121,12 @@ pub fn sigaction(n: i32, new: Option<&Sigaction>, old: Option<&mut Sigaction>) -
         )
     })?;
     if let Some(out) = old {
+        let flags = saved.flags as u32 as u64;
+        let (handler, flags) = Handler::from_system(saved.handler as u64, flags);
         *out = Sigaction {
-            handler: Handler(saved.handler as u64),
+            handler,
             mask: saved.mask.into(),
-            flags: saved.flags as u32 as u64,
-            restorer: Restorer(0),
+            flags,
         };
     }
     Ok(())

@@ -44,26 +44,18 @@ pub fn terminal_columns(fd: std::os::fd::BorrowedFd<'_>) -> Option<u16> {
     terminal::window_size(fd).ok().map(|ws| ws.ws_col)
 }
 
-#[cfg(target_os = "breenix")]
-const SIG_ERR: usize = usize::MAX;
-#[cfg(not(target_os = "breenix"))]
-use os::abi::SIG_ERR;
-
-/// Replace one signal's disposition and return the previous one. This is
-/// async-signal-safe, for use in handlers and between fork and exec.
-fn set_disposition(number: i32, next: Handler) -> io::Result<Handler> {
-    extern "C" {
-        fn signal(number: i32, handler: usize) -> usize;
-    }
-    // SAFETY: a Handler is the default, the ignore action, a function with
-    // static lifetime and the C handler ABI, or a value this process got
-    // from the system. A delivery therefore enters live code. Std cannot
-    // set a signal disposition.
-    let old = unsafe { signal(number, next.0 as usize) };
-    if old == SIG_ERR {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(Handler(old as u64))
+/// Replace one signal's action, restarting interrupted calls as signal(3)
+/// does, and return the previous one. This is async-signal-safe, for use in
+/// handlers and between fork and exec.
+fn set_disposition(number: i32, handler: Handler) -> io::Result<signal::Sigaction> {
+    let next = signal::Sigaction {
+        handler,
+        flags: signal::SA_RESTART,
+        ..Default::default()
+    };
+    let mut old = signal::Sigaction::default();
+    signal::sigaction(number, Some(&next), Some(&mut old))?;
+    Ok(old)
 }
 
 /// Use the default SIGPIPE action so an output pipeline can stop its producer.
