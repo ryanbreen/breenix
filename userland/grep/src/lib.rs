@@ -402,11 +402,15 @@ impl<W: Write> Run<'_, W> {
     }
 }
 
-pub fn run(name: &str) -> ExitCode {
-    run_with_args(name, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args("grep", env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+pub fn run_with_args(
+    name: &str,
+    version: &str,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> ExitCode {
     let diag = Diagnostics("grep");
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, TROUBLE);
@@ -446,7 +450,7 @@ Try 'grep --help' for more information."
     };
     match o.mode {
         '?' => return diag.help(options::HELP, 0),
-        'V' => return diag.version(env!("CARGO_PKG_VERSION"), 0),
+        'V' => return diag.version(version, 0),
         _ => {}
     }
     if o.list != Some(false)

@@ -122,6 +122,7 @@ pub fn main(mut argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     }
     let p = vt::options(
         "setconsole",
+        env!("CARGO_PKG_VERSION"),
         &args,
         [bu_run::Spec::new("reset", Some('r'), bu_run::Flag)],
         "[-r | DEVICE]

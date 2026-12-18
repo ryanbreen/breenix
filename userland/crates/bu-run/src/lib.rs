@@ -34,6 +34,7 @@ pub fn usage(name: &str, reason: impl Into<OsString>) -> ! {
 }
 pub fn options<'a, const N: usize>(
     name: &str,
+    version: &str,
     args: &'a [OsString],
     specs: [Spec; N],
     help: &str,
@@ -49,9 +50,7 @@ pub fn options<'a, const N: usize>(
     for o in &parsed.options {
         let result = match o.name {
             "help" => bu_diag::stdout(|out| writeln!(out, "Usage: {name} {help}")),
-            "version" => {
-                bu_diag::stdout(|out| writeln!(out, "{name} {}", env!("CARGO_PKG_VERSION")))
-            }
+            "version" => bu_diag::stdout(|out| writeln!(out, "{name} {version}")),
             _ => continue,
         };
         result.unwrap_or_else(|e| fail(name, e.to_string(), 1));

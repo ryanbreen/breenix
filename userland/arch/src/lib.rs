@@ -1,3 +1,3 @@
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
-    uname::run_with_args("arch", argv)
+    uname::run_with_args("arch", env!("CARGO_PKG_VERSION"), argv)
 }

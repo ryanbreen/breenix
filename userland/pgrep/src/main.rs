@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    pgrep::run("pgrep")
+    pgrep::main(std::env::args_os())
 }

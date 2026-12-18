@@ -65,6 +65,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::Exi
     let args: Vec<_> = argv.skip(1).collect();
     let p = options(
         "nohup",
+        env!("CARGO_PKG_VERSION"),
         &args,
         [],
         "COMMAND [ARG]...\nIgnore hangups and append terminal output to nohup.out here or in HOME.",

@@ -572,15 +572,19 @@ fn same(a: &Metadata, b: &Metadata) -> bool {
     a.dev() == b.dev() && a.ino() == b.ino()
 }
 
-pub fn run(command: &str) -> ExitCode {
-    run_with_args(command, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args("gzip", env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(command: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+pub fn run_with_args(
+    command: &str,
+    version: &'static str,
+    argv: impl Iterator<Item = OsString>,
+) -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         return bu_diag::Diagnostics("gzip").error(e, 1);
     }
-    let (opts, files) = match Options::parse(command, argv) {
+    let (opts, files) = match Options::parse(command, version, argv) {
         Ok(parsed) => parsed,
         Err(code) => return code,
     };

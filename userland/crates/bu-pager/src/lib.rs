@@ -727,8 +727,12 @@ fn page_file(
     }
 }
 
-fn execute(mode: Mode, argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<u8> {
-    let Some(mut opt) = Options::parse(mode, argv)? else {
+fn execute(
+    mode: Mode,
+    version: &str,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> io::Result<u8> {
+    let Some(mut opt) = Options::parse(mode, version, argv)? else {
         return Ok(0);
     };
     let mut addresses = if let Some(tag) = opt.tag.clone() {
@@ -831,12 +835,12 @@ fn execute(mode: Mode, argv: impl Iterator<Item = std::ffi::OsString>) -> io::Re
     Ok(status)
 }
 
-pub fn run(mode: Mode) -> ExitCode {
-    run_with_args(mode, std::env::args_os())
-}
-
-pub fn run_with_args(mode: Mode, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
-    match execute(mode, argv) {
+pub fn run_with_args(
+    mode: Mode,
+    version: &str,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> ExitCode {
+    match execute(mode, version, argv) {
         Ok(status) => ExitCode::from(status),
         Err(e) => {
             bu_diag::Diagnostics(mode.name()).error(bu_diag::file_error(&e), bu_diag::FAILURE)

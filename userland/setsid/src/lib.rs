@@ -7,6 +7,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     const HELP:&str="[-cfw] COMMAND [ARG]...\nStart a session. -c claims stdin as controlling terminal, -f always forks, -w waits for the command.";
     let p = options(
         "setsid",
+        env!("CARGO_PKG_VERSION"),
         &args,
         [
             Spec::new("ctty", Some('c'), Flag),

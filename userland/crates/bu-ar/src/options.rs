@@ -45,7 +45,7 @@ pub(super) struct Options {
 }
 
 impl Options {
-    pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Self>> {
+    pub fn parse(release: &str, mut args: impl Iterator<Item = OsString>) -> Result<Option<Self>> {
         let mut opt = Self::default();
         let mut position = None;
         let mut count = false;
@@ -132,7 +132,7 @@ impl Options {
                 break word;
             }
             if version {
-                super::line(concat!("ar (Breenix Wonderland) ", env!("CARGO_PKG_VERSION")).as_bytes())?;
+                super::line(format!("ar (Breenix Wonderland) {release}").as_bytes())?;
                 return Ok(None);
             }
         };

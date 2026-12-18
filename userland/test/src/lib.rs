@@ -23,11 +23,15 @@ Separate every operand, operator and bracket with spaces.
   --help, --version            Show this guide or the version without a closing bracket
 ";
 
-pub fn run(bracket: bool) -> ExitCode {
-    run_with_args(bracket, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args(false, env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(bracket: bool, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+pub fn run_with_args(
+    bracket: bool,
+    version: &str,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> ExitCode {
     let mut args = argv;
     let path = args.next().unwrap_or_default();
     let name = std::path::Path::new(&path)
@@ -43,9 +47,7 @@ pub fn run_with_args(bracket: bool, argv: impl Iterator<Item = std::ffi::OsStrin
     if bracket {
         match bu_opt::information(words.iter().cloned()) {
             Some(Info::Help) => return diag.help(HELP, SUCCESS),
-            Some(Info::Version) => {
-                return Diagnostics("[").version(env!("CARGO_PKG_VERSION"), SUCCESS)
-            }
+            Some(Info::Version) => return Diagnostics("[").version(version, SUCCESS),
             None => {}
         }
         if expr.pop() != Some(b"]".as_slice()) {

@@ -8,6 +8,7 @@ use std::{
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     command(
         "kbd_mode",
+        env!("CARGO_PKG_VERSION"),
         argv,
         "Usage: kbd_mode [-C DEVICE] [-f] [-a|-u|-k|-s|-d]
 Report the current keyboard mode, or choose single-byte (-a), UTF-8 (-u),

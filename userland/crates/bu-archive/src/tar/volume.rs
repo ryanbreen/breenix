@@ -473,7 +473,7 @@ impl<'a> Media<'a> {
         let mut cmd = Command::new("/bin/sh");
         cmd.arg("-c")
             .arg(OsStr::from_bytes(command))
-            .env("TAR_VERSION", env!("CARGO_PKG_VERSION"))
+            .env("TAR_VERSION", self.o.version)
             .env("TAR_ARCHIVE", OsStr::from_bytes(&self.name))
             .env("TAR_VOLUME", self.number.to_string())
             .env(

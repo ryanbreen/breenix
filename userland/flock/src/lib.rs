@@ -57,6 +57,7 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<i32> {
     const HELP:&str="[-xesuonF] [-w SECONDS] [-E CODE] FILE COMMAND [ARG]...\nOr FILE -c SCRIPT, FD or --fd FD COMMAND. -x/-e exclusive, -s shared, -u unlock. -n returns immediately on conflict, -w limits waiting, -E chooses conflict status. -o closes the child descriptor, -F replaces the locker. --verbose reports acquisition.";
     let p = options(
         "flock",
+        env!("CARGO_PKG_VERSION"),
         &args,
         [
             Spec::new("exclusive", Some('x'), Flag),

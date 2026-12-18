@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    grep::run("grep")
+    grep::main(std::env::args_os())
 }

@@ -1,8 +1,8 @@
-//! CRC-64/XZ by carry-less multiplication, after Gopal et al., "Fast CRC
+//! CRC-32 and CRC-64/XZ by carry-less multiplication, after Gopal et al., "Fast CRC
 //! Computation for Generic Polynomials Using PCLMULQDQ Instruction"
 //! (Intel, 2009), sections "Folding" and "Bit Reflection". The constants
 //! are computed here from the polynomial. Tables reduce the final word.
-use super::{crc64_tables, XZ_POLY};
+use super::{crc32_tables, crc64_tables, IEEE_POLY, XZ_POLY};
 
 const STRIDE: usize = 64;
 /// Shorter inputs go to the tables.
@@ -11,20 +11,21 @@ const LEAST: usize = 2 * STRIDE;
 // x^n modulo the polynomial, bit-reflected. The product of two reflected
 // words is one place short of 128 bits, so folding a 16-byte word over d
 // bits takes x^(d + 63) for its first half and x^(d - 1) for its second.
-const fn power(n: usize) -> u64 {
+// For CRC-32 the reflected polynomial occupies the low 32 bits. The
+// first 32 shifts move the seed to bit 31, giving the corresponding
+// powers x^(d + 31) and x^(d - 33) for the narrower remainder.
+const fn power(poly: u64, n: usize) -> u64 {
     let mut r = 1 << 63;
     let mut i = 0;
     while i < n {
-        r = (r >> 1) ^ if r & 1 != 0 { XZ_POLY } else { 0 };
+        r = (r >> 1) ^ if r & 1 != 0 { poly } else { 0 };
         i += 1;
     }
     r
 }
-const fn keys(bytes: usize) -> [u64; 2] {
-    [power(8 * bytes + 63), power(8 * bytes - 1)]
+const fn keys(poly: u64, bytes: usize) -> [u64; 2] {
+    [power(poly, 8 * bytes + 63), power(poly, 8 * bytes - 1)]
 }
-const FAR: [u64; 2] = keys(STRIDE);
-const NEAR: [u64; 2] = keys(16);
 
 fn word(bytes: &[u8]) -> [u64; 2] {
     let (a, b) = bytes[..16].split_at(8);
@@ -34,9 +35,10 @@ fn word(bytes: &[u8]) -> [u64; 2] {
 // One body for both instruction sets. Each supplies the conversions, and
 // step(x, keys, y), which folds x forward and adds y.
 macro_rules! folded {
-    ($state:ident, $bytes:ident, $load:expr, $store:expr, $step:expr) => {{
+    ($poly:ident, $state:ident, $bytes:ident, $load:expr, $store:expr, $step:expr) => {{
         let (load, store, step) = ($load, $store, $step);
-        let (far, near) = (load(FAR), load(NEAR));
+        let far = load(const { keys($poly, STRIDE) });
+        let near = load(const { keys($poly, 16) });
         let mut groups = $bytes.chunks_exact(STRIDE);
         let first = groups.next().unwrap();
         let [a, b] = word(first);
@@ -60,15 +62,16 @@ macro_rules! folded {
         for (out, half) in tail.chunks_exact_mut(8).zip(store(x)) {
             out.copy_from_slice(&half.to_le_bytes());
         }
-        crc64_tables(crc64_tables(0, &tail), groups.remainder())
+        (tail, groups.remainder())
     }};
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq")]
-fn multiply(state: u64, bytes: &[u8]) -> u64 {
+fn multiply<const POLY: u64>(state: u64, bytes: &[u8]) -> ([u8; 16], &[u8]) {
     use core::arch::x86_64::*;
     folded!(
+        POLY,
         state,
         bytes,
         |w: [u64; 2]| _mm_set_epi64x(w[1] as i64, w[0] as i64),
@@ -88,9 +91,10 @@ fn multiply(state: u64, bytes: &[u8]) -> u64 {
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon,aes")]
-fn multiply(state: u64, bytes: &[u8]) -> u64 {
+fn multiply<const POLY: u64>(state: u64, bytes: &[u8]) -> ([u8; 16], &[u8]) {
     use core::arch::aarch64::*;
     folded!(
+        POLY,
         state,
         bytes,
         |w: [u64; 2]| vcombine_u64(vcreate_u64(w[0]), vcreate_u64(w[1])),
@@ -107,9 +111,9 @@ fn multiply(state: u64, bytes: &[u8]) -> u64 {
     )
 }
 
-/// Advance the complemented state, unless the caller should use the tables.
+/// Fold complete stripes into one word, leaving a short suffix.
 #[allow(unsafe_code)]
-pub fn crc64(state: u64, bytes: &[u8]) -> Option<u64> {
+fn fold<const POLY: u64>(state: u64, bytes: &[u8]) -> Option<([u8; 16], &[u8])> {
     if bytes.len() < LEAST {
         return None;
     }
@@ -117,7 +121,7 @@ pub fn crc64(state: u64, bytes: &[u8]) -> Option<u64> {
     if std::arch::is_x86_feature_detected!("pclmulqdq") {
         // SAFETY: the processor has the one feature multiply enables
         // beyond the x86-64 baseline. The function itself is safe code.
-        return Some(unsafe { multiply(state, bytes) });
+        return Some(unsafe { multiply::<POLY>(state, bytes) });
     }
     #[cfg(target_arch = "aarch64")]
     if std::arch::is_aarch64_feature_detected!("neon")
@@ -125,9 +129,19 @@ pub fn crc64(state: u64, bytes: &[u8]) -> Option<u64> {
     {
         // SAFETY: the processor has both features multiply enables. The
         // function itself is safe code.
-        return Some(unsafe { multiply(state, bytes) });
+        return Some(unsafe { multiply::<POLY>(state, bytes) });
     }
     None
+}
+
+pub fn crc32(state: u32, bytes: &[u8]) -> Option<u32> {
+    let (word, rest) = fold::<{ IEEE_POLY as u64 }>(u64::from(state), bytes)?;
+    Some(crc32_tables(crc32_tables(0, &word), rest))
+}
+
+pub fn crc64(state: u64, bytes: &[u8]) -> Option<u64> {
+    let (word, rest) = fold::<XZ_POLY>(state, bytes)?;
+    Some(crc64_tables(crc64_tables(0, &word), rest))
 }
 
 #[test]
@@ -142,6 +156,12 @@ fn folds_match_the_tables() {
             for state in [0, !0, 0x0123_4567_89ab_cdef] {
                 if let Some(sum) = crc64(state, bytes) {
                     assert_eq!(sum, crc64_tables(state, bytes), "{start}..{end}");
+                    let seed = state as u32;
+                    assert_eq!(
+                        crc32(seed, bytes),
+                        Some(crc32_tables(seed, bytes)),
+                        "{start}..{end}"
+                    );
                     folded += 1;
                 }
             }

@@ -15,6 +15,7 @@ pub const DEVICE: Spec = Spec::new("console", Some('C'), Arg::Required);
 
 pub fn options<'a>(
     name: &str,
+    version: &str,
     args: &'a [OsString],
     specs: impl IntoIterator<Item = Spec>,
     help: &str,
@@ -30,7 +31,7 @@ pub fn options<'a>(
         let diag = bu_diag::Diagnostics(name);
         let status = match o.name {
             "help" => diag.report_help(&format!("Usage: {name} {help}\n  -h, --help     Show usage\n  -V, --version  Show version\n"), 0),
-            "version" => diag.report_version(env!("CARGO_PKG_VERSION"), 0),
+            "version" => diag.report_version(version, 0),
             _ => continue,
         };
         std::process::exit(i32::from(status != std::process::ExitCode::SUCCESS))

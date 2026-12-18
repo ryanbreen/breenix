@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    ls::run("ls")
+    ls::main(std::env::args_os())
 }
