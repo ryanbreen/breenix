@@ -792,15 +792,14 @@ fn parse(options: &[String]) -> Result<Action> {
 }
 
 /// The commit the booted image was built from: the dev VM's record beside its SSH
-/// configuration, or the inventory that the x86 development image carries.
-fn booted_image(remote: &BoxPaths<'_>, vm: Option<&Path>) -> Result<Image> {
-    let commit = if let Some(record) = vm {
-        fs::read_to_string(record)?.trim().to_owned()
-    } else {
-        let inventory = remote.run(&["/bin/cat", &format!("{IMAGE_RECORDS}/userland.json")])?;
-        let inventory: serde_json::Value = serde_json::from_slice(&inventory)?;
-        inventory["commit"].as_str().unwrap_or_default().to_owned()
-    };
+/// configuration. No other box can name its running kernel's commit. Its
+/// userland.json does not count, because a kernel-only flash leaves that file alone.
+pub(super) fn booted_image(remote: &BoxPaths<'_>, vm: Option<&Path>) -> Result<Image> {
+    let record = vm.ok_or(
+        "this box does not report its running kernel's commit, so a sync cannot tell \
+         whether the kernel would have to change; flash it instead",
+    )?;
+    let commit = fs::read_to_string(record)?.trim().to_owned();
     if commit.len() != 40 || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("the box does not record the commit of its image".into());
     }

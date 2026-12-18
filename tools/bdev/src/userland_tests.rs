@@ -150,6 +150,43 @@ fn image_inputs_cover_what_the_kernel_reads_outside_its_directory() {
     }
 }
 
+#[test]
+fn a_box_that_cannot_name_its_running_kernel_is_refused() {
+    let files = tempfile::tempdir().unwrap();
+    // After a kernel-only flash, the inventory still names the older userland's commit.
+    let ssh = files.path().join("ssh");
+    let commit = "8d40755d5939".repeat(4)[..40].to_owned();
+    fs::write(
+        &ssh,
+        format!(
+            "#!/bin/sh\nfor request do :; done\ncase $request in\n\
+             */proc/mounts*) echo 'gen-a / breenfs rw 0 0' ;;\n\
+             *) echo '{{\"commit\": \"{commit}\"}}' ;;\nesac\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    let remote = BoxPaths {
+        host: "devbox",
+        source: "/unused/source",
+        cache: "/unused/cache",
+        ssh_program: &ssh,
+        ssh_args: &[],
+    };
+    let error = booted_image(&remote, None).unwrap_err().to_string();
+    assert!(error.contains("running kernel"), "{error}");
+    // The development VM's host records the commit of the run that it boots.
+    let record = files.path().join("source-commit");
+    fs::write(&record, format!("{commit}\n")).unwrap();
+    assert_eq!(
+        booted_image(&remote, Some(&record)).unwrap(),
+        Image {
+            commit,
+            root: "gen-a".into()
+        }
+    );
+}
+
 /// A directory that stands in for a box's /, with the box's commands it needs.
 struct Fixture {
     files: tempfile::TempDir,
