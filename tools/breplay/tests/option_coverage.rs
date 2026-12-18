@@ -133,4 +133,5 @@ fn diagnostics_do_not_prove_no_argument_defaults() {
 #[test]
 fn automatic_detection_also_decodes_tlz() {
     assert!(!option_map("unlzma").contains("@default-d-lzma"));
+    assert!(option_map("lzcat").contains(r#""defaults":["@default-dc-lzma","#));
 }

@@ -35,7 +35,8 @@ non-UTF-8 bytes in the initial search, prompt and file name.
 | `-n` | no-lines |
 | `-P` `--use-backslash` | custom |
 | `-D` `-J` `--use-color` `--status-col-width` `--line-num-width` | status |
-| `-N` `-R` `-S` | columns |
+| `-N` `-S` | columns |
+| `-R` | columns, colors |
 | `-F` `-X` | short |
 | `-s` `-~` | squeeze |
 | `-c` `-h` `-y` `-z` | window |

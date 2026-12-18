@@ -218,7 +218,7 @@
         }
       ],
       "source": "gnu",
-      "fixture": "pages",
+      "fixture": "bytes",
       "env": {
         "TERM": "xterm"
       }
@@ -1071,6 +1071,20 @@
         {"wait":"red fox","row":1,"any_col":true},
         {"screen":true},
         {"send":"Y"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "colors",
+      "argv": ["-R", "hues"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true,"colors":true},
+        {"send":"q"},
         {"exit":true}
       ]
     }

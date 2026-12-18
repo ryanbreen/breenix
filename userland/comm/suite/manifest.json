@@ -61,6 +61,7 @@
     {"id": "raw-input", "argv": ["-", "f"], "source": "gnu", "fixture": "raw-input"},
     {"id": "last-order", "argv": ["a", "b"], "source": "gnu", "fixture": "last-order"},
     {"id": "one-file", "argv": ["a"], "source": "gnu"},
-    {"id": "extra-file", "argv": ["a", "b", "c"], "source": "gnu"}
+    {"id": "extra-file", "argv": ["a", "b", "c"], "source": "gnu"},
+    {"id": "ordered", "argv": ["--check-order", "left", "right"], "source": "gnu", "fixture": "total"}
   ]
 }

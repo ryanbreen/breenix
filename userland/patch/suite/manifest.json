@@ -230,6 +230,8 @@
       ],
       "source": "gnu",
       "fixture": "bad-backup"
-    }
+    },
+    {"id": "input", "argv": ["-N", "-i", "change", "-o", "-", "left"], "source": "gnu", "fixture": "input"},
+    {"id": "merged", "argv": ["--merge", "-o", "-", "right"], "source": "gnu", "fixture": "pair"}
   ]
 }

@@ -32,6 +32,7 @@
         "--single-stream"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "defaults", "argv": ["-f", "a.lzma", "b.xz"], "source": "gnu", "fixture": "defaults", "tree": ["a.lzma", "b.xz"]}
   ]
 }

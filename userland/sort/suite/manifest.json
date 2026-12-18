@@ -128,6 +128,7 @@
     {"id": "bad-random", "argv": ["-R", "--random-source=missing"], "source": "gnu"},
     {"id": "directory", "argv": ["."], "source": "gnu"},
     {"id": "raw-option-value", "argv": [{"hex": "2d2d736f72743dffe9"}], "source": "gnu"},
-    {"id": "latin-argument", "argv": ["-t", {"hex": "e9"}, "-k2"], "source": "gnu"}
+    {"id": "latin-argument", "argv": ["-t", {"hex": "e9"}, "-k2"], "source": "gnu"},
+    {"id": "reverse", "argv": ["-nr"], "source": "gnu"}
   ]
 }

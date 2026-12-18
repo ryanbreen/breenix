@@ -2,7 +2,7 @@
 # Section 4.1 families, restricted to shared command implementations in core.tsv.
 # Each #alias row gives the command, family, local mode, witness case, and exact argv.
 # vdir's long case currently forces long output with -g. Only the bare operand proves the default.
-# A dash means no witness yet. The stdin-only lzcat cases cannot distinguish implicit -c.
+# A dash means no witness yet. With -f, lzcat copies b.xz as is, which automatic detection would decode.
 #alias	false	true	@exit-1	plain
 # Partial families list the alias-only names. A star retains the entire
 # interface locally when the two commands use different option languages.
@@ -28,7 +28,7 @@
 #alias	fgrep	grep	@default-F	mode	-n	a+b
 #alias	gunzip	gzip	@default-d	members
 #alias	hd	hexdump	@default-C	alias
-#alias	lzcat	xz	@default-dc-lzma	-
+#alias	lzcat	xz	@default-dc-lzma	defaults	-f	a.lzma	b.xz
 #alias	lzma	xz	@default-lzma	encode-0	-0	-c	-T0
 #alias	uncompress	gzip	@default-d	bits12	-c
 #alias	unix2dos	dos2unix	@crlf	expand	-q
