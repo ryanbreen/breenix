@@ -35,6 +35,57 @@ fn zombie_group_cleanup() -> io::Result<()> {
     assert!(result?.success());
     Ok(())
 }
+// The last close of a PTY slave waits for its output, so an unread
+// master holds the member in exit. kill(2) then returns EPERM for it.
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn exiting_group_cleanup() -> io::Result<()> {
+    use std::{os::unix::process::CommandExt, process::Stdio};
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+        fn group_exited(pid: i32) -> i32;
+    }
+    let mut group = Group(
+        Command::new("/bin/cat")
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .spawn()?,
+        false,
+    );
+    let pgid = group.0.id() as i32;
+    let (mut master, slave) = host::pair(true)?;
+    // SAFETY: group_exited only queries the process table.
+    let live = unsafe { group_exited(pgid) };
+    let mut member = Command::new("/bin/sh")
+        .args(["-c", "read go; printf held"])
+        .process_group(pgid)
+        .stdin(Stdio::piped())
+        .stdout(slave)
+        .spawn()?;
+    assert!(group.0.wait()?.success());
+    member.stdin.take().unwrap().write_all(b"\n")?;
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    // SAFETY: signal 0 only checks the private group, which the unreaped
+    // member keeps allocated.
+    while unsafe { kill(-pgid, 0) } == 0 {
+        assert!(Instant::now() < deadline, "member did not exit");
+        std::thread::yield_now();
+    }
+    let error = io::Error::last_os_error();
+    let held = member.try_wait()?.is_none();
+    let result = group.finish();
+    let mut out = [0; 4];
+    master.read_exact(&mut out)?;
+    assert!(member.wait()?.success());
+    // A live member still counts, and an empty group does not.
+    // SAFETY: as above.
+    assert_eq!((live, unsafe { group_exited(pgid) }), (0, 1));
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(held && &out == b"held");
+    assert!(result?.success());
+    Ok(())
+}
+
 impl Group {
     fn finish(&mut self) -> io::Result<ExitStatus> {
         let cleanup = host::kill_process_group(self.0.id()).op("kill process group");

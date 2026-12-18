@@ -1,0 +1,6 @@
+default	refused-name	macos
+deterministic	refused-name	macos
+truncate	refused-name	macos
+thin	refused-name	macos
+deps	refused-name	macos
+paths	refused-name	macos

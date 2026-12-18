@@ -84,12 +84,13 @@ of breplay on the private executable volume. After fork, `df` can read
 its own mount table, and the descriptor cases of `ls` can list their own
 `/proc/self/fd`. The `find` case `proc-status` and tar's `x-unsupported`
 can list directories under `/proc`. Only the latter can read `/proc/version`.
-A missing version file makes that fixture unavailable.
+The suites declare these cases unsupported on macOS and FreeBSD, which have
+no `/proc` here.
 
 Linux grants read and execute access to the staged helper for those cases.
 The `id`, `groups`, `whoami`, and `logname` suites can read the pinned image's
 `/etc/passwd` and `/etc/group`. The rules grant neither directory access nor
-write access. Cases requiring the guest account still report unsupported.
+write access.
 The detached `logname` case needs no guest account. For `renice`, the runner
 reads the inherited priority and translates the zero-based captures to the
 private child PID and host priority range. At nice 15, `change` requests
@@ -98,9 +99,9 @@ absolute priority 19, and `relative` adds 2 to reach 17.
 The `script` suite sets `SHELL=/bin/sh` for cases that record a command.
 Those cases need a second PTY inside the supervisor's sandbox. Linux uses
 the pinned container's private devpts mount. The macOS profile permits
-the PTY allocator and numbered slaves, excluding terminals present when
-the profile was built. Run only trusted suites. A terminal allocated by
-another process after that snapshot can also match the profile.
+the PTY allocator and the slaves that the sandboxed process allocated. It
+refuses other terminals, so suites can run in parallel. Run only trusted
+suites.
 
 The `resize` suite uses the same `SHELL=/bin/sh` value to select output
 syntax. It keeps the ordinary sandbox profile without shell access.
@@ -117,6 +118,25 @@ tab-separated fields. Case IDs refer to the shared manifest.
 | `encoded-name` | `create` | `tree` | The input supplies the single output name listed in the manifest tree. |
 | `full-extract` | `create` | `tree-bytes` | Probe the single non-UTF-8 output name among several tree entries. |
 | `relative` | `nice` | `inherited` | Add the inherited niceness to the zero-baseline capture and apply the host ceiling. |
+| `effective` | `account` | `inherited` | Replace the guest account in the capture with what the host's `id -un` (`whoami`) or `id -Gn` (`groups`) prints. |
+| `version` | `run` | `unprivileged` | Run this case of a `BTEST_ROOT` suite as the invoking account. It ends before any privileged call. |
+| `invalid` | `run` | `inherited-name` | The same, for a case whose `BTEST_HOST_INITIAL` names the guest. The host keeps its own name in place of that one. |
+| `set` | `unsupported` | `privileged` | The case needs root on macOS, Linux, and FreeBSD. |
+| `x-refused` | `macos-unsupported` | `host lacks the facility` | Only macOS lacks it. `linux-unsupported` and `freebsd-unsupported` work the same way. |
+| `native` | `refused-name` | `macos` | The file system on macOS refuses a name this case needs. |
+
+An unsupported case takes one of the five reasons listed below. The test
+`core_suites_declare_their_reasons` fails when a core case cannot run on
+the host under test and its suite gives no reason. Outside the core, the
+runner still infers a reason from the fixture. A `refused-name` row
+does not skip the case: the runner tries the name each time and runs the
+case if the file system accepts it. A refusal without a row fails.
+`run` is for commands that print a version or reject their arguments.
+On FreeBSD, chroot(2) reports a missing directory before it checks for
+root, so chroot's `missing` case runs there. macOS and Linux check first.
+It is refused when the manifest expects the case to set the host name.
+The runner reads uname(2) before and after each `run` case, and the case
+fails if the host name changed. It reads the name and does not set it.
 
 The `nice` variant reads the launcher's priority with getpriority(2) before
 the command runs. At niceness 15, the captured increments 4, 2, and 10
@@ -169,7 +189,10 @@ excerpt is limited to 4,096 characters after comparison.
 
 The supervisor uses the suite's case deadlines, a 60-second suite deadline,
 a 1 MiB limit per captured stream, and btest's 64 MiB scratch accounting.
-It starts a session per case and cleans up the process group. Child limits
+It starts a session per case and cleans up the process group. On macOS,
+kill(2) returns EPERM for a group with only exiting members, and for an
+emptied group that the kernel has not released (#4054). Cleanup then accepts the
+group if sysctl(3) lists no member that can still run. Child limits
 cover CPU time, file size, process count, and address space where supported.
 The Mac process allowance accounts for the invoking account's existing
 processes. Some Mac systems reject the address-space limit with EINVAL.

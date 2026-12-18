@@ -1,6 +1,6 @@
 //! Host declarations live beside the manifest so guest replay and capture
 //! continue to use the original cases and goldens.
-use crate::{host, Operation, Result};
+use crate::{host, Operation, Outcome, Reason, Result};
 use bu_case::{Case, Goldens, Suite, MAX_OUTPUT};
 use std::{
     collections::BTreeMap,
@@ -9,6 +9,7 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     path::Path,
+    process::Command,
 };
 
 #[derive(Default)]
@@ -18,6 +19,10 @@ pub struct Variant<'a> {
     stty: bool,
     argv: Option<Vec<OsString>>,
     creates: Vec<&'a OsStr>,
+    refused: bool,
+    pub unsupported: Option<Reason>,
+    pub unprivileged: bool,
+    pub account: Option<&'static str>,
 }
 
 #[test]
@@ -129,6 +134,47 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
                 }
                 variant.creates.push(name);
             }
+            (Some("refused-name"), Some(os @ ("linux" | "macos" | "freebsd")), None) => {
+                variant.refused |= os == env::consts::OS;
+            }
+            (
+                Some(
+                    field @ ("unsupported"
+                    | "linux-unsupported"
+                    | "macos-unsupported"
+                    | "freebsd-unsupported"),
+                ),
+                Some(reason),
+                None,
+            ) => {
+                let reason = Reason::parse(reason)
+                    .ok_or_else(|| format!("{id}: unknown reason {reason:?}"))?;
+                let os = field.strip_suffix("-unsupported");
+                if os.is_none_or(|os| os == env::consts::OS)
+                    && variant.unsupported.replace(reason).is_some()
+                {
+                    return Err(format!("{id}: more than one reason").into());
+                }
+            }
+            // The manifest marks a whole suite for root. This case ends before
+            // any privileged call, so the host name must stay as it was.
+            // inherited-name puts the host's own name in place of the one
+            // that the guest fixture sets first.
+            (Some("run"), Some(name @ ("unprivileged" | "inherited-name")), None)
+                if case.env.contains_key("BTEST_ROOT")
+                    && !case.env.contains_key("BTEST_HOST_EXPECT")
+                    && case.env.contains_key("BTEST_HOST_INITIAL")
+                        == (name == "inherited-name") =>
+            {
+                variant.unprivileged = true;
+            }
+            (Some("account"), Some("inherited"), None) if case.argv.is_empty() => {
+                variant.account = Some(match suite.program.as_str() {
+                    "whoami" => "-un",
+                    "groups" => "-Gn",
+                    _ => return Err(format!("{id}: no account query").into()),
+                });
+            }
             _ => return Err(format!("hosts.tsv: invalid declaration {line:?}").into()),
         }
         if variant.stdout && (variant.stty || variant.nice) {
@@ -136,6 +182,19 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
         }
     }
     Ok(variants)
+}
+
+/// btest's hostname fixture makes the same uname(2) check in the guest.
+pub fn keep_name<T>(
+    query: impl Fn() -> io::Result<OsString>,
+    run: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let before = query().op("read host name")?;
+    let result = run();
+    if query().op("read host name")? != before {
+        return Err("the host name changed during the case".into());
+    }
+    result
 }
 
 impl Variant<'_> {
@@ -168,6 +227,21 @@ impl Variant<'_> {
             let expected = (inherited + delta).min(maximum);
             golden.out = format!("{expected}\n").into_bytes();
         }
+        if let Some(query) = self.account {
+            // The capture names the guest's account. POSIX id(1) on this host
+            // names the invoking one, independently of our lookup.
+            if golden.out != b"btest\n" {
+                return Err("expected the guest account capture".into());
+            }
+            let id = Command::new("/usr/bin/id")
+                .arg(query)
+                .output()
+                .op("run id")?;
+            if !id.status.success() || id.stdout.len() < 2 {
+                return Err(format!("id {query} failed: {}", id.status).into());
+            }
+            golden.out = id.stdout;
+        }
         if self.stty {
             let native = Goldens::load(&suite.join("hosts").join(env::consts::OS), &case.id)?;
             golden.out = native.out;
@@ -189,6 +263,15 @@ impl Variant<'_> {
             }
         }
         Ok(golden)
+    }
+
+    /// The file system refused a name. It counts only where the suite says so.
+    pub fn refused_name(&self) -> Result<Outcome> {
+        if self.refused {
+            Ok(Outcome::RefusedName)
+        } else {
+            Err("the file system refused a name, and hosts.tsv does not declare it".into())
+        }
     }
 
     pub fn names_supported(&self, dir: &Path) -> Result<bool> {
