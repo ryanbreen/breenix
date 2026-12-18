@@ -63,7 +63,7 @@ impl Search {
                     }
                     "version" => {
                         info(format_args!(
-                            "{name} (Breenix) {}",
+                            "{name} (Breenix Wonderland) {}",
                             env!("CARGO_PKG_VERSION")
                         ))?;
                         std::process::exit(0)

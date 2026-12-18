@@ -14,8 +14,8 @@ fn version_and_license_identify_this_implementation() {
         let out = command().arg(arg).output().unwrap();
         assert!(out.status.success() && out.stdout.is_empty());
         let text = String::from_utf8(out.stderr).unwrap();
-        assert!(text.contains("Breenix") && text.contains(env!("CARGO_PKG_VERSION")));
-        assert!(text.contains("PolyForm Noncommercial"));
+        assert!(text.contains("(Breenix Wonderland)") && text.contains(env!("CARGO_PKG_VERSION")));
+        assert!(text.contains("SPDX-License-Identifier: MIT OR Apache-2.0\n"));
     }
 }
 

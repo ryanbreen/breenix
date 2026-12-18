@@ -324,7 +324,7 @@ impl Options {
                     bu_diag::stdout(|out| {
                         writeln!(
                             out,
-                            "{} (Breenix) {}",
+                            "{} (Breenix Wonderland) {}",
                             mode.name(),
                             env!("CARGO_PKG_VERSION")
                         )

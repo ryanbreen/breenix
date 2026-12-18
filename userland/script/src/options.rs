@@ -111,7 +111,7 @@ pub fn parse(args: &[OsString]) -> Result<Option<Options<'_>>, OsString> {
             }
             "version" => {
                 bu_diag::stdout(|out| {
-                    writeln!(out, "script (Breenix) {}", env!("CARGO_PKG_VERSION"))
+                    writeln!(out, "script (Breenix Wonderland) {}", env!("CARGO_PKG_VERSION"))
                 })
                 .map_err(|e| e.to_string())?;
                 return Ok(None);

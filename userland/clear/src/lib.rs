@@ -13,7 +13,7 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     for arg in args {
         if arg == "-V" {
-            return writeln!(stdout, "clear (Breenix) {}", env!("CARGO_PKG_VERSION"));
+            return writeln!(stdout, "clear (Breenix Wonderland) {}", env!("CARGO_PKG_VERSION"));
         }
         keep_scrollback |= arg == "-x";
     }
