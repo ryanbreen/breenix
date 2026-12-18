@@ -61,6 +61,28 @@ fn matches_cross_windows_and_short_input_buffers() {
 }
 
 #[test]
+fn fixed_distances_at_the_window_limit() {
+    // A full stored window followed by a fixed length-three match.
+    // Code 29 with all extra bits set reaches the first byte. Codes
+    // 30 and 31 are reserved even with a full history (RFC 1951 §3.2.6).
+    let mut stream = vec![0, 0, 128, 255, 127];
+    stream.extend_from_slice(b"abc");
+    stream.resize(5 + 32768, 0);
+    for code in [0xde, 0x3e, 0x7e] {
+        let mut input = stream.clone();
+        input.extend_from_slice(&[3, code, 255, 15, 0]);
+        let mut out = Vec::new();
+        let result = decode(&mut &input[..], &mut out, Format::Raw, &mut Work::default());
+        if code == 0xde {
+            result.unwrap();
+            assert_eq!(&out[32768..], b"abc");
+        } else {
+            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        }
+    }
+}
+
+#[test]
 fn raw_lookahead_preserves_stored_blocks_and_following_bytes() {
     // RFC 1951 §3.2. A fixed 'A', a stored block starting two bits into
     // the third byte, and a final fixed 'B' followed by unrelated bytes.

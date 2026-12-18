@@ -70,17 +70,30 @@ struct Tree {
     table: Vec<u16>,
     width: u8,
 }
+#[derive(Clone, Copy)]
+enum Alphabet {
+    Lengths,
+    Literals,
+    Distances,
+}
 impl Tree {
-    fn new(lengths: &[u8], complete: bool) -> io::Result<Self> {
-        let codes = canonical(lengths, complete)?;
+    fn new(lengths: &[u8], alphabet: Alphabet) -> io::Result<Self> {
+        let codes = canonical(lengths, matches!(alphabet, Alphabet::Lengths))?;
         let width = lengths.iter().copied().max().unwrap_or(0);
         let mut table = vec![0; 1 << width];
         for (symbol, (&len, code)) in lengths.iter().zip(codes).enumerate() {
             if len == 0 {
                 continue;
             }
-            let value = match symbol {
-                257..=285 => {
+            let value = match (alphabet, symbol) {
+                // Distance minus one is a two-bit prefix followed by
+                // the extra bits. Reserve MATCH for invalid codes 30 and 31.
+                (Alphabet::Distances, 0..=29) => {
+                    let extra = usize::from(dist_extra(symbol));
+                    (((DIST[symbol] - 1) >> extra) << 4) | extra
+                }
+                (Alphabet::Distances, _) => MATCH,
+                (Alphabet::Literals, 257..=285) => {
                     let i = symbol - 257;
                     MATCH | (usize::from(EXTRA[i]) << 8) | (LENGTH[i] - 3)
                 }
@@ -128,7 +141,7 @@ fn dynamic(bits: &mut Bits<impl BufRead>, work: &mut Work) -> io::Result<(Tree, 
     for &index in &ORDER[..nc] {
         lengths[index] = bits.take(3)? as u8;
     }
-    let tree = Tree::new(&lengths, true)?;
+    let tree = Tree::new(&lengths, Alphabet::Lengths)?;
     let mut alphabet = Vec::with_capacity(nl + nd);
     while alphabet.len() < nl + nd {
         work.charge(1)?;
@@ -147,8 +160,8 @@ fn dynamic(bits: &mut Bits<impl BufRead>, work: &mut Work) -> io::Result<(Tree, 
         return Err(corrupt());
     }
     Ok((
-        Tree::new(&alphabet[..nl], false)?,
-        Tree::new(&alphabet[nl..], false)?,
+        Tree::new(&alphabet[..nl], Alphabet::Literals)?,
+        Tree::new(&alphabet[nl..], Alphabet::Distances)?,
     ))
 }
 
@@ -169,13 +182,19 @@ impl<W: Write> History<'_, W> {
     fn advance(&mut self, n: usize) -> io::Result<()> {
         self.pos += n;
         if self.pos >= END {
-            let end = self.pos;
-            // Remove the batch from pending output before a fallible write.
-            self.pos -= BATCH;
-            self.out.write_all(&self.buf[WINDOW..END])?;
-            self.buf.copy_within(BATCH..end, 0);
-            self.full = true;
+            self.flush_batch()?;
         }
+        Ok(())
+    }
+
+    #[cold]
+    fn flush_batch(&mut self) -> io::Result<()> {
+        let end = self.pos;
+        // Remove the batch from pending output before a fallible write.
+        self.pos -= BATCH;
+        self.out.write_all(&self.buf[WINDOW..END])?;
+        self.buf.copy_within(BATCH..end, 0);
+        self.full = true;
         Ok(())
     }
 
@@ -282,7 +301,11 @@ fn step(
         n @ MATCH.. => {
             let length = 3 + (n & 255) + bits.extra((n >> 8) as u8 & 7)?;
             let d = bits.code(dist)?;
-            let distance = *DIST.get(d).ok_or_else(corrupt)? + bits.extra(dist_extra(d))?;
+            if d == MATCH {
+                return Err(corrupt());
+            }
+            let extra = (d & 15) as u8;
+            let distance = 1 + (((d >> 4) << extra) | bits.extra(extra)?);
             if distance > window {
                 return Err(corrupt());
             }
@@ -359,7 +382,10 @@ fn blocks(
             let (literal, dist) = match kind {
                 1 => {
                     if fixed.is_none() {
-                        fixed = Some((Tree::new(&FIXED, false)?, Tree::new(&[5; 32], false)?));
+                        fixed = Some((
+                            Tree::new(&FIXED, Alphabet::Literals)?,
+                            Tree::new(&[5; 32], Alphabet::Distances)?,
+                        ));
                     }
                     fixed.as_ref().ok_or_else(corrupt)?
                 }
