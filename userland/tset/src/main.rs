@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    reset::tset()
+    tset::main(std::env::args_os())
 }

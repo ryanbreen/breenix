@@ -88,7 +88,7 @@ pub fn initialize(reset: bool) -> Result<(), (u8, String)> {
 
 mod setup;
 mod terminal;
-pub use setup::tset;
+pub use setup::{tset, tset_with_args};
 pub use terminal::{dimensions, entry, Entry};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
