@@ -266,6 +266,7 @@ impl Totals {
 }
 
 pub(super) fn info(name: &str, c: &Command) -> ExitCode {
+    let mut out = bu_diag::Reports::default();
     match c.info {
         b'V' => {
             if c.robot {
@@ -274,13 +275,13 @@ pub(super) fn info(name: &str, c: &Command) -> ExitCode {
                 let minor = env!("CARGO_PKG_VERSION_MINOR").parse::<u64>().unwrap();
                 let patch = env!("CARGO_PKG_VERSION_PATCH").parse::<u64>().unwrap();
                 let n = ((major * 1000 + minor) * 1000 + patch) * 10 + 2;
-                println!("XZ_VERSION={n}\nLIBLZMA_VERSION={n}")
+                out.line(format_args!("XZ_VERSION={n}\nLIBLZMA_VERSION={n}"))
             } else {
-                println!(
+                out.line(format_args!(
                     "{name} (Breenix) {}\nbu-xz {}",
                     env!("CARGO_PKG_VERSION"),
                     env!("CARGO_PKG_VERSION")
-                )
+                ))
             }
         }
         b'M' => {
@@ -294,7 +295,10 @@ pub(super) fn info(name: &str, c: &Command) -> ExitCode {
             let mt = if c.decode == 0 { mt } else { mt.min(c.decode) };
             let cpus = std::thread::available_parallelism().map_or(1, usize::from);
             if c.robot {
-                println!("{ram}\t{}\t{}\t{mt}\t{soft}\t{cpus}", c.compress, c.decode)
+                out.line(format_args!(
+                    "{ram}\t{}\t{}\t{mt}\t{soft}\t{cpus}",
+                    c.compress, c.decode
+                ))
             } else {
                 let bound = |n: usize| {
                     if n == 0 {
@@ -303,11 +307,11 @@ pub(super) fn info(name: &str, c: &Command) -> ExitCode {
                         format!("{} MiB", n.div_ceil(MIB))
                     }
                 };
-                println!("Hardware information:\n  Amount of physical memory (RAM): {}\n  Number of processor threads: {cpus}\nMemory usage limits:\n  Compression: {}\n  Decompression: {}\n  Multi-threaded decompression: {}",bound(ram),bound(c.compress),bound(c.decode),bound(mt))
+                out.line(format_args!("Hardware information:\n  Amount of physical memory (RAM): {}\n  Number of processor threads: {cpus}\nMemory usage limits:\n  Compression: {}\n  Decompression: {}\n  Multi-threaded decompression: {}",bound(ram),bound(c.compress),bound(c.decode),bound(mt)))
             }
         }
         _ => {
-            println!(
+            out.line(format_args!(
                 "Usage: {name} [OPTION]... [FILE]...
 Read a dash or no files from standard input.
   -z, -d, -t, -l       Compress, decode, verify, or list XZ indexes
@@ -322,9 +326,9 @@ Read a dash or no files from standard input.
   -M, --memlimit=SIZE  Limit memory for coding
   -q, -v, -Q           Reduce messages, show details, or clear warning status
   -h, -H, -V           Print help, longer help, or the version"
-            );
+            ));
             if c.info == b'H' {
-                println!(
+                out.line(format_args!(
                     "  --files[=FILE]       Read newline-terminated names
   --files0[=FILE]      Read NUL-terminated names
   --single-stream      Stop at the first stream boundary
@@ -340,9 +344,9 @@ Read a dash or no files from standard input.
   --no-adjust          Preserve compression settings under memory pressure
   --robot              Write machine-readable reports
   --info-memory        Display processor and memory limits"
-                )
+                ))
             }
         }
     }
-    ExitCode::SUCCESS
+    out.finish(&bu_diag::Diagnostics(name), ExitCode::SUCCESS)
 }

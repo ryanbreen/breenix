@@ -1,0 +1,3 @@
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
+    mknod::run_with_args("mkfifo", argv)
+}

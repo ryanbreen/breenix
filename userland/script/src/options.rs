@@ -6,6 +6,7 @@ use bu_opt::{
 };
 use std::{
     ffi::{OsStr, OsString},
+    io::Write,
     os::unix::ffi::OsStrExt,
 };
 
@@ -105,11 +106,14 @@ pub fn parse(args: &[OsString]) -> Result<Option<Options<'_>>, OsString> {
         let v = opt.value.unwrap_or_default();
         match opt.name {
             "help" => {
-                println!("{HELP}");
+                bu_diag::stdout(|out| writeln!(out, "{HELP}")).map_err(|e| e.to_string())?;
                 return Ok(None);
             }
             "version" => {
-                println!("script (Breenix) {}", env!("CARGO_PKG_VERSION"));
+                bu_diag::stdout(|out| {
+                    writeln!(out, "script (Breenix) {}", env!("CARGO_PKG_VERSION"))
+                })
+                .map_err(|e| e.to_string())?;
                 return Ok(None);
             }
             "append" => o.append = true,

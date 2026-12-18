@@ -49,11 +49,15 @@ const OPTIONS: &[Spec] = &[
     Spec::new("version", None, Arg::Flag),
 ];
 pub fn run(name: &str) -> ExitCode {
+    run_with_args(name, std::env::args_os())
+}
+
+pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let diag = Diagnostics(name);
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 1);
     }
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let args: Vec<_> = argv.skip(1).collect();
     let link = name == "readlink";
     let table = if link { LINK } else { OPTIONS };
     let parsed = match bu_opt::getopt_long(table, &args) {

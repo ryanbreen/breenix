@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    mknod::run("mkfifo")
+    mkfifo::main(std::env::args_os())
 }
