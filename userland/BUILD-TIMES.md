@@ -95,7 +95,7 @@ parent ignored that signal.
 Finish the timing run by changing one line in the scratch copy.
 
 ```bash
-sed -i '' 's/= b"y";/= b"Y";/' "$proof/workspace/yes/src/main.rs"
+sed -i '' 's/= b"y";/= b"Y";/' "$proof/workspace/yes/src/lib.rs"
 for profile in release dev-box; do
     host_build aarch64-apple-darwin "$profile" > "$proof/host-$profile-rebuild.log" 2>&1
     breenix_build "$fixture" "$fixture/bin/rustc" x86_64-breenix "$profile" > "$proof/guest-$profile-rebuild.log" 2>&1

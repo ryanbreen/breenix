@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    zgrep::run("zegrep")
+    zegrep::main(std::env::args_os())
 }

@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    zdiff::run("zcmp")
+    zcmp::main(std::env::args_os())
 }

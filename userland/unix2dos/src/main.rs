@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    dos2unix::run("unix2dos")
+    unix2dos::main(std::env::args_os())
 }

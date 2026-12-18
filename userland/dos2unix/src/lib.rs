@@ -199,8 +199,12 @@ impl Mode {
 }
 
 pub fn run(name: &str) -> ExitCode {
+    run_with_args(name, std::env::args_os())
+}
+
+pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let d = Diagnostics(name);
-    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let args = argv.skip(1).collect::<Vec<_>>();
     let dos = name == "unix2dos";
     let mut mode = Mode {
         dos,
