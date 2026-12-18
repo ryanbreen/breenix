@@ -152,7 +152,7 @@ Names beginning with `@` describe usage. The matcher checks positional
 sed scripts, complete editor input sequences, and terminal redirection
 for nohup. An empty argument vector is required for `@no-args`.
 Nonzero exits can be evidence for false predicates, differences,
-unsuccessful searches, false, and the bare logname and reset operations.
+unsuccessful searches, and false. Bare logname and reset require success.
 For yes, a captured prefix followed by SIGPIPE can demonstrate strings.
 
 Use `--rematch` on the page generator to rescore saved records after a

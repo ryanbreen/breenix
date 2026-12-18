@@ -316,9 +316,6 @@ impl Inventory {
                 || program == "yes"
                     && status.trim() == "signal:13"
                     && matches!(case.stdout, Stdout::Prefix(_))
-                || matches!(program, "logname" | "reset")
-                    && case.argv.is_empty()
-                    && status.trim() == "1"
                 || status.trim() == "1"
                     && matches!(
                         program,

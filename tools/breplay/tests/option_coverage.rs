@@ -13,7 +13,6 @@ fn usage_forms_require_actions() {
     assert!(editor.contains(r#""edit":["@editing","@file","@substitution","@write-quit"]"#));
     assert!(editor.contains("@visual"));
     assert!(!option_map("arch").contains("@no-args"));
-    assert!(option_map("logname").contains(r#""detached":["@no-args"]"#));
     assert!(option_map("nohup").contains(r#""terminal":["@command","@nohup.out"]"#));
     assert!(option_map("yes").contains(r#""multiple-strings":["@strings"]"#));
     assert!(!option_map("yes").contains(r#""default-y":["@strings"]"#));
@@ -122,4 +121,11 @@ fn daily_operands_follow_options_and_their_values() {
     }
     assert!(option_map("date").contains(r#""iso":["-I","-d"]"#));
     assert!(option_map("sed").contains(r#""scripts":["-e","-f","-n"]"#));
+}
+
+#[test]
+fn diagnostics_do_not_prove_no_argument_defaults() {
+    for name in ["logname", "reset"] {
+        assert!(!option_map(name).contains("@no-args"), "{name}");
+    }
 }
