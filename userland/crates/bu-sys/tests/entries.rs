@@ -39,6 +39,79 @@ fn entry<'a>(parent: &'a File, name: &'a str) -> Entry<'a> {
     }
 }
 
+#[cfg(target_os = "freebsd")]
+#[test]
+fn freebsd_files() -> io::Result<()> {
+    use bu_sys::{Access, OpenFlags};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let temp = Temp::new("open")?;
+    let file = temp.0.join("file");
+    let fifo = temp.0.join("pipe");
+    let link = temp.0.join("link");
+    fs::write(&file, b"data")?;
+    symlink("file", &link)?;
+    symlink("loop", temp.0.join("loop"))?;
+    let open = |path: &Path, flags: u32| {
+        File::options()
+            .read(true)
+            .custom_flags(flags as i32)
+            .open(path)
+    };
+    // FreeBSD open(2) and intro(2) distinguish EMLINK from ELOOP.
+    assert_eq!(
+        open(&link, OpenFlags::NOFOLLOW).unwrap_err().raw_os_error(),
+        Some(31)
+    );
+    assert_eq!(
+        File::open(temp.0.join("loop")).unwrap_err().raw_os_error(),
+        Some(62)
+    );
+    open(&file, OpenFlags::NOFOLLOW)?;
+    open(&temp.0, OpenFlags::DIRECTORY)?;
+    assert_eq!(
+        open(&file, OpenFlags::DIRECTORY).unwrap_err().kind(),
+        io::ErrorKind::NotADirectory
+    );
+    bu_sys::make_node(&fifo, bu_sys::S_IFIFO | 0o600, 0)?;
+    let mut reader = open(&fifo, OpenFlags::NONBLOCK)?;
+    let _writer = File::options().write(true).open(&fifo)?;
+    assert_eq!(
+        std::io::Read::read(&mut reader, &mut [0])
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    for (path, kind) in [(&file, '-'), (&link, 'l'), (&temp.0, 'd')] {
+        let status = Status {
+            st_mode: fs::symlink_metadata(path)?.mode(),
+            ..Default::default()
+        };
+        assert_eq!(
+            (status.is_file(), status.is_symlink(), status.is_dir()),
+            (kind == '-', kind == 'l', kind == 'd')
+        );
+    }
+    assert_eq!(fs::metadata(&fifo)?.mode() & 0o170000, bu_sys::S_IFIFO);
+    assert_eq!(
+        fs::metadata("/dev/null")?.mode() & 0o170000,
+        bu_sys::S_IFCHR
+    );
+    assert!(bu_sys::mode_string(bu_sys::S_IFBLK).starts_with('b'));
+    for (i, mode) in [0o400, 0o200, 0o100].into_iter().enumerate() {
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode))?;
+        for (j, access) in [Access::READ, Access::WRITE, Access::EXECUTE]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(
+                bu_sys::check_access(file.as_os_str().as_bytes(), access).is_ok(),
+                i == j
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn status_fields() -> io::Result<()> {
     let tmp = Temp::new("status-fields")?;
@@ -264,4 +337,23 @@ fn node_mode() -> io::Result<()> {
         "{err}"
     );
     Ok(())
+}
+
+// stat(1) %Hr and %Lr with synthetic stat(2) records. Real devfs nodes
+// on the release VM exercise only the low byte. See freebsd-vm.md.
+#[cfg(target_os = "freebsd")]
+#[test]
+fn high_device_numbers() {
+    use bu_sys::device::{encode, major, minor};
+    for (raw, hi, lo) in [
+        (256, 1, 0),
+        (65536, 0, 65536),
+        (1099511627776, 256, 0),
+        (281474976710656, 65536, 0),
+        (72057594037927936, 16777216, 0),
+        (u64::MAX, u64::MAX, 18446744073709486335),
+    ] {
+        assert_eq!((major(raw), minor(raw)), (hi, lo));
+        assert_eq!(encode(hi, lo), raw & 0xffff_ff00_ffff_ffff);
+    }
 }

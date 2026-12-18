@@ -1,5 +1,5 @@
-//! PTY probes on arm64 macOS 27.0.1 and Linux 7.0.14.
-#![cfg(any(target_os = "macos", target_os = "linux"))]
+//! PTY probes on arm64 macOS 27.0.1, Linux 7.0.14, and amd64 FreeBSD 15.2.
+#![cfg(any(target_os = "macos", target_os = "linux", target_os = "freebsd"))]
 use bu_sys::{process, set_terminal_attributes, terminal::*, terminal_attributes};
 use std::{io, os::fd::AsFd};
 
@@ -31,7 +31,24 @@ fn terminal_flags() -> io::Result<()> {
                 _ if selected == 0 => format!("-{key}"),
                 _ => key.to_owned(),
             };
-            #[cfg(target_os = "macos")]
+            // FreeBSD PTYs keep CREAD enabled. Check both attempts to
+            // disable it against the complete, unchanged native record.
+            #[cfg(target_os = "freebsd")]
+            if key == "cread" {
+                assert_eq!(mask, 0x800);
+                assert_eq!(initial.c_cflag & mask, mask);
+                set_terminal_attributes(fd, TCSANOW, &initial)?;
+                assert!(std::process::Command::new("/bin/stty")
+                    .arg("-cread")
+                    .stdin(slave.try_clone()?)
+                    .status()?
+                    .success());
+                assert_eq!(terminal_attributes(fd)?, initial);
+                set_terminal_attributes(fd, TCSADRAIN, &t)?;
+                assert_eq!(terminal_attributes(fd)?, initial);
+                continue;
+            }
+            #[cfg(any(target_os = "macos", target_os = "freebsd"))]
             {
                 set_terminal_attributes(fd, TCSANOW, &initial)?;
                 let out = std::process::Command::new("/bin/stty")
@@ -154,6 +171,19 @@ fn control_slots() -> io::Result<()> {
             t.c_cc[..19],
             [5, 6, 7, 3, 13, 4, 12, 255, 1, 2, 11, 8, 9, 10, 14, 15, 9, 7, 20]
         );
+    }
+    #[cfg(target_os = "freebsd")]
+    {
+        let mut expected = t;
+        expected.c_cc[cc::VDSUSP] = 8;
+        expected.c_cc[cc::VSTATUS] = 20;
+        set_terminal_attributes(fd, TCSANOW, &t)?;
+        assert!(std::process::Command::new("/bin/stty")
+            .args(["dsusp", "^H", "status", "^T"])
+            .stdin(slave.try_clone()?)
+            .status()?
+            .success());
+        assert_eq!(terminal_attributes(fd)?, expected);
     }
     set_terminal_attributes(fd, TCSANOW, &t)?;
     assert_eq!(terminal_attributes(fd)?.c_cc, t.c_cc);

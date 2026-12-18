@@ -197,9 +197,13 @@ fn process_and_descriptors() -> io::Result<()> {
     assert_eq!(r.read(&mut [0])?, 1);
     assert!(!bu_sys::isatty(r.as_fd()));
     assert!(!bu_sys::isatty_fd(u32::MAX));
-    let status = Command::new(env!("CARGO_BIN_EXE_bu-sys"))
-        .arg("pipe")
-        .status()?;
+    // Cross-built probes travel with the helper. The build machine's
+    // absolute Cargo path is not a path on the FreeBSD guest.
+    #[cfg(target_os = "freebsd")]
+    let helper = std::env::current_exe()?.parent().unwrap().join("../bu-sys");
+    #[cfg(not(target_os = "freebsd"))]
+    let helper = env!("CARGO_BIN_EXE_bu-sys");
+    let status = Command::new(helper).arg("pipe").status()?;
     assert_eq!(status.signal(), Some(bu_sys::signal::SIGPIPE));
     let exe = std::env::current_exe()?;
     let lock = File::open(&exe)?;

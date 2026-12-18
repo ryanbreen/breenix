@@ -20,7 +20,7 @@ fn realtime_bounds() {
     assert!((before..=after).contains(&value));
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
 fn oracle(args: &[&str]) -> std::collections::HashMap<String, String> {
     let output = std::process::Command::new("/usr/bin/getconf")
         .arg("-a")
@@ -40,10 +40,24 @@ fn oracle(args: &[&str]) -> std::collections::HashMap<String, String> {
 
 #[test]
 pub(crate) fn system_names() {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     let limits = oracle(&[]);
     for &(name, key, native) in SC {
         let result = configuration::system(key).unwrap_or_else(|e| panic!("{name}: {e}"));
+        #[cfg(target_os = "freebsd")]
+        {
+            let label = if name == "_PHYS_PAGES" {
+                "PHYS_PAGES"
+            } else {
+                name
+            };
+            assert_eq!(
+                result.map(|v| v.to_string()),
+                limits.get(label).filter(|s| *s != "undefined").cloned(),
+                "{name} ({native:?})"
+            );
+            assert_eq!(native.is_some(), limits.contains_key(label), "{name}");
+        }
         if native.is_none() {
             assert_eq!(result, None, "{name}");
             continue;
@@ -117,11 +131,25 @@ fn musl_limit(key: i32) -> Option<i64> {
 
 #[test]
 pub(crate) fn path_names() {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     let limits = oracle(&["."]);
     for &(name, key, native) in PC {
         let result =
             configuration::path(key, Path::new(".")).unwrap_or_else(|e| panic!("{name}: {e}"));
+        #[cfg(target_os = "freebsd")]
+        {
+            let label = if name == "_PHYS_PAGES" {
+                "PHYS_PAGES"
+            } else {
+                name
+            };
+            assert_eq!(
+                result.map(|v| v.to_string()),
+                limits.get(label).filter(|s| *s != "undefined").cloned(),
+                "{name} ({native:?})"
+            );
+            assert_eq!(native.is_some(), limits.contains_key(label), "{name}");
+        }
         if native.is_none() {
             assert_eq!(result, None, "{name}");
             continue;
@@ -151,8 +179,16 @@ pub(crate) fn path_names() {
 
 #[test]
 pub(crate) fn string_names() {
+    #[cfg(target_os = "freebsd")]
+    let limits = oracle(&[]);
     for &(name, key, native) in CS {
         let result = configuration::string(key).unwrap_or_else(|e| panic!("{name}: {e}"));
+        #[cfg(target_os = "freebsd")]
+        assert_eq!(
+            result.as_ref().map(|v| v.0.as_slice()),
+            limits.get(name).map(String::as_bytes),
+            "{name}"
+        );
         if native.is_none() {
             assert!(result.is_none(), "{name}");
         } else if key == 0 {

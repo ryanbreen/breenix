@@ -1,5 +1,5 @@
 //! ARM64 probes on macOS 27.0.1 and Linux 7.0.14 in the pinned image.
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 use bu_sys::{launch, process::*, signal::*};
 use std::{
     fs::File,
@@ -114,7 +114,7 @@ fn launcher_signals() -> io::Result<()> {
     extern "C" {
         fn siginterrupt(sig: i32, interrupt: i32) -> i32;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     for (n, name) in [(SIGABRT, "ABRT"), (SIGIO, "IO"), (SIGUSR2, "USR2")] {
         let output = Command::new("/bin/kill")
             .args(["-l", &n.to_string()])

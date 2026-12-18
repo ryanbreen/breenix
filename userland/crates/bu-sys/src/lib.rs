@@ -17,7 +17,6 @@ pub use mode::mode_string;
 pub use types::*;
 mod pager;
 mod scratch;
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "breenix"))]
 pub mod screen;
 mod stdio;
 pub use scratch::ScratchFile;

@@ -20,11 +20,8 @@ use std::{
 mod deferred;
 mod directory;
 mod filesystem;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod flags;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod jobs;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod usage;
 #[cfg(not(target_os = "linux"))]
 pub use abi::device;
@@ -32,9 +29,9 @@ pub use directory::{directory_names, visit_directory, Entry};
 pub use filesystem::{fstatfs, statfs};
 #[cfg(not(target_os = "linux"))]
 pub use filesystem::{mount_target, mounts};
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 pub mod terminal;
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 pub use terminal::{set_terminal_attributes, terminal_attributes};
 #[cfg(target_os = "macos")]
 mod notifications;
@@ -44,7 +41,7 @@ pub use deferred::*;
 pub use notifications::wait_for_child;
 #[cfg(test)]
 pub(crate) mod config_probes;
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 mod signal_probes;
 use crate::configuration;
 pub mod identity;
@@ -269,21 +266,9 @@ pub mod process {
         // SAFETY: kill(2) takes two signed scalar arguments.
         checked(unsafe { crate::kill(pid, signal) })
     }
-    #[cfg(target_os = "freebsd")]
-    pub fn flock(fd: BorrowedFd<'_>, operation: i32) -> io::Result<()> {
-        launch::lock_number(fd.as_raw_fd(), operation)
-    }
-    #[cfg(target_os = "macos")]
     pub use super::jobs::{
         flock, getpriority, reap, setpriority, Scope, Usage, LOCK_EX, LOCK_NB, LOCK_SH, LOCK_UN,
     };
-    #[cfg(target_os = "freebsd")]
-    #[derive(Clone, Copy)]
-    pub enum Scope {
-        Process,
-        Group,
-        User,
-    }
     #[cfg(target_os = "macos")]
     pub use super::terminal::terminal_pair;
 
@@ -326,14 +311,6 @@ pub mod process {
         checked(sid)?;
         Ok(sid as u64)
     }
-    #[cfg(target_os = "freebsd")]
-    pub fn getpriority(_: Scope, _: u32) -> io::Result<i32> {
-        unsupported()
-    }
-    #[cfg(target_os = "freebsd")]
-    pub fn setpriority(_: Scope, _: u32, _: i32) -> io::Result<()> {
-        unsupported()
-    }
     pub use super::credentials::*;
 }
 
@@ -343,11 +320,9 @@ pub mod launch {
         signals::wait_signal,
         tty::{controlling_stdout, session},
     };
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub use super::jobs::{inherit, monitor};
     use super::*;
-    #[cfg(target_os = "freebsd")]
-    use std::time::Duration;
+
     pub fn redirect(from: &impl AsFd, to: u32) -> io::Result<()> {
         // SAFETY: dup2 validates the destination and borrows the source.
         checked(unsafe { dup2(from.as_fd().as_raw_fd(), to as i32) })
@@ -382,12 +357,7 @@ pub mod launch {
     }
     #[cfg(not(target_os = "linux"))]
     pub fn session(ctty: bool) -> io::Result<()> {
-        #[cfg(target_os = "freebsd")]
-        if ctty {
-            return unsupported();
-        }
         process::setsid()?;
-        #[cfg(target_os = "macos")]
         if ctty {
             terminal::controlling(0)?;
         }
@@ -400,27 +370,14 @@ pub mod launch {
         }
     }
     #[cfg(target_os = "freebsd")]
-    pub fn inherit(_: i32, _: bool) -> io::Result<()> {
-        unsupported()
-    }
-    #[cfg(target_os = "freebsd")]
-    pub fn monitor(_: &mut Command, _: u64, _: bool) -> io::Result<fn()> {
-        unsupported()
-    }
+    pub use super::abi::signals::wait_signal;
     #[cfg(target_os = "macos")]
     pub use super::notifications::wait_signal;
-    #[cfg(target_os = "freebsd")]
-    pub fn wait_signal(_: u64, _: Option<Duration>) -> io::Result<Option<i32>> {
-        unsupported()
-    }
     #[cfg(not(target_os = "linux"))]
     pub fn controlling_stdout(cmd: &mut Command) {
-        #[cfg(target_os = "macos")]
         // SAFETY: only ioctl and errno conversion between fork and exec.
         unsafe {
             cmd.pre_exec(|| terminal::controlling(1));
         }
-        #[cfg(target_os = "freebsd")]
-        refuse_spawn(cmd)
     }
 }

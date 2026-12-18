@@ -1,6 +1,6 @@
 //! Keep this pipe in its own process. A concurrent fork for stty or
 //! kill can hold the writer until exec and postpone the EOF notification.
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 use bu_sys::{process, screen::*};
 use std::{
     io::{self, Write},

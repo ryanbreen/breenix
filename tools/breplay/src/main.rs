@@ -4,6 +4,9 @@ mod backlog;
 mod capture;
 #[path = "../../../userland/btest/src/compare.rs"]
 mod compare;
+#[cfg(target_os = "freebsd")]
+#[path = "freebsd.rs"]
+mod host;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod host;
@@ -430,7 +433,7 @@ fn run_case(
     } else {
         capture::run(cmd, case, bytes.as_deref(), deadline, budget)?
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     let result = capture::run(cmd, case, bytes.as_deref(), deadline, budget)?;
     if let Some(target) = target {
         target.finish()?;
@@ -451,7 +454,9 @@ fn stage(program: &str, binary: &Path, exe: &Path) -> Result<()> {
     io::copy(&mut input, &mut output)?;
     output.set_permissions(fs::Permissions::from_mode(0o555))?;
     drop(output);
-    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    #[cfg(cross_freebsd)]
+    host::verify(program, exe)?;
+    #[cfg(any(target_os = "macos", all(target_os = "freebsd", not(cross_freebsd))))]
     if !std::process::Command::new("python3")
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),

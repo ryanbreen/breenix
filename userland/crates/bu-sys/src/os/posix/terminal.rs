@@ -1,23 +1,31 @@
-//! macOS terminal boundary. The native speed and flag words are wider
+//! BSD terminal boundary. On macOS, the native speed and flag words are wider
 //! than the public fields. Reject unrepresentable state before editing it.
 use super::{abi, checked};
 use std::{
-    ffi::{c_char, CStr, OsStr},
-    fs::File,
     io,
-    os::{
-        fd::{AsRawFd, BorrowedFd, FromRawFd},
-        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
-    },
+    os::fd::{AsRawFd, BorrowedFd},
 };
 
 pub use super::flags::*;
 pub use abi::NATIVE_NCCS;
+#[cfg(target_os = "macos")]
+use std::{
+    ffi::{c_char, CStr, OsStr},
+    fs::File,
+    os::{
+        fd::FromRawFd,
+        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    },
+};
 
 extern "C" {
+    #[cfg(target_os = "macos")]
     fn posix_openpt(flags: i32) -> i32;
+    #[cfg(target_os = "macos")]
     fn grantpt(fd: i32) -> i32;
+    #[cfg(target_os = "macos")]
     fn unlockpt(fd: i32) -> i32;
+    #[cfg(target_os = "macos")]
     fn ptsname_r(fd: i32, buf: *mut c_char, len: usize) -> i32;
     fn ioctl(fd: i32, request: u64, ...) -> i32;
     fn poll(fds: *mut abi::PollFd, count: u32, timeout: i32) -> i32;
@@ -29,6 +37,7 @@ extern "C" {
     fn raw(attrs: *mut abi::Attributes);
 }
 
+#[cfg(target_os = "macos")]
 pub fn terminal_pair() -> io::Result<(File, File)> {
     let mut name = [0u8; 1024];
     // SAFETY: grantpt(3). Own the master before any fallible setup and use
@@ -91,20 +100,27 @@ pub struct Termios {
 }
 impl Termios {
     fn native(&self) -> abi::Attributes {
+        #[cfg(target_os = "macos")]
+        let native = u64::from;
+        #[cfg(target_os = "freebsd")]
+        let native = std::convert::identity;
         let mut v = abi::Attributes {
-            input: self.c_iflag.into(),
-            output: self.c_oflag.into(),
-            control: self.c_cflag.into(),
-            local: self.c_lflag.into(),
-            ispeed: self.c_ispeed.into(),
-            ospeed: self.c_ospeed.into(),
+            input: native(self.c_iflag),
+            output: native(self.c_oflag),
+            control: native(self.c_cflag),
+            local: native(self.c_lflag),
+            ispeed: native(self.c_ispeed),
+            ospeed: native(self.c_ospeed),
             ..Default::default()
         };
         v.chars.copy_from_slice(&self.c_cc[..abi::NATIVE_NCCS]);
         v
     }
     fn from_native(v: abi::Attributes) -> io::Result<Self> {
+        #[cfg(target_os = "macos")]
         let word = |n: u64| u32::try_from(n).map_err(|_| io::ErrorKind::InvalidData);
+        #[cfg(target_os = "freebsd")]
+        let word = |n: u32| Ok::<_, io::Error>(n);
         let mut t = Self {
             c_iflag: word(v.input)?,
             c_oflag: word(v.output)?,
@@ -127,8 +143,10 @@ pub fn terminal_attributes(fd: BorrowedFd<'_>) -> io::Result<Termios> {
 pub fn set_terminal_attributes(fd: BorrowedFd<'_>, action: i32, t: &Termios) -> io::Result<()> {
     // The PTY driver owns EXTPROC independently of tcsetattr. Do not
     // request a PTY-specific operation on ordinary mode updates.
+    #[cfg(target_os = "macos")]
     let previous = terminal_attributes(fd)?;
     set_number(fd.as_raw_fd(), action, t)?;
+    #[cfg(target_os = "macos")]
     if (previous.c_lflag ^ t.c_lflag) & abi::EXTPROC != 0 {
         let enabled = i32::from(t.c_lflag & abi::EXTPROC != 0);
         // SAFETY: the request reads one live int from the caller.
@@ -205,6 +223,7 @@ pub(crate) fn poll_empty(timeout: i32) -> io::Result<()> {
 // poll(2) does not support some devices. On macOS 27.0.1 an idle
 // /dev/tty returned revents 32 while its PTY slave returned 0. A read
 // would block the pager before it could observe EOF on piped stdin.
+#[cfg(target_os = "macos")]
 pub(crate) fn poll_keys(fd: BorrowedFd<'_>, timeout: std::time::Duration) -> io::Result<bool> {
     use std::ptr;
     extern "C" {
