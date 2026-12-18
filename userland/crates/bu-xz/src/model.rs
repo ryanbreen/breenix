@@ -13,6 +13,15 @@ pub const DEFAULT_PROP: u8 = 93; // xz(1) defaults lc=3, lp=0, pb=2
 pub trait Bits {
     const UPDATE: bool = true;
     fn split(&mut self, prob: Option<u16>, emit: usize) -> Result<usize>;
+    // The low four distance bits belong to the alignment tree.
+    #[inline]
+    fn direct(&mut self, width: usize, d: usize) -> Result<usize> {
+        let mut value = 0;
+        for i in (4..width).rev() {
+            value |= self.split(None, (d >> i) & 1)? << i;
+        }
+        Ok(value)
+    }
     // Keep the probability update with the range split in the bit loops.
     #[inline(always)]
     fn bit(&mut self, p: &mut u16, v: usize) -> Result<usize> {
@@ -178,9 +187,7 @@ impl Model {
         if slot < 14 {
             value += c.tree(&mut self.near[slot - 4], width, true, d)?;
         } else {
-            for i in (4..width).rev() {
-                value |= c.split(None, (d >> i) & 1)? << i
-            }
+            value |= c.direct(width, d)?;
             value |= c.tree(&mut self.align, 4, true, d)?;
         }
         Ok(value)
