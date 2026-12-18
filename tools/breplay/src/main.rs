@@ -186,6 +186,7 @@ fn shell(program: &str, case: &Case) -> bool {
                     | "child-reset"
                     | "action-exec"
                     | "check-link"
+                    | "sparse"
             ),
             "ed" => case.id == "shell",
             "sed" => matches!(case.id.as_str(), "mode" | "permissions" | "shell"),

@@ -10,3 +10,4 @@ argument-ff	Homebrew gsync	sync (GNU coreutils) 9.12
 input-ff	Homebrew gsync	sync (GNU coreutils) 9.12
 argument-latin	Homebrew gsync	sync (GNU coreutils) 9.12
 input-latin	Homebrew gsync	sync (GNU coreutils) 9.12
+filesystem	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 sync	coreutils 9.7-3

@@ -55,6 +55,8 @@
       ],
       "source": "gnu"
     },
-    {"id": "raw-bytes", "argv": [{"hex": "642f61ff62e9"}], "source": "gnu"}
+    {"id": "raw-bytes", "argv": [{"hex": "642f61ff62e9"}], "source": "gnu"},
+    {"id": "types", "argv": ["-T", "."], "source": "gnu", "stdout_prefix_bytes": 19},
+    {"id": "inodes", "argv": ["-hi", "."], "source": "gnu", "stdout_prefix_bytes": 51}
   ]
 }

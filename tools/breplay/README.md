@@ -112,6 +112,7 @@ tab-separated fields. Case IDs refer to the shared manifest.
 | Case ID | Field | Value | Meaning |
 |---|---|---|---|
 | `list` | `stdout` | `macos` | On macOS, require `SUITE/hosts/macos/list.out` for stdout. |
+| `bare` | `stderr` | `macos` | On macOS, require `SUITE/hosts/macos/bare.err` for stderr. |
 | `parenb` | `stty` | `macos` | Require the native PTY record, stderr, and exit status under `SUITE/hosts/macos/golden/`. |
 | `restore` | `macos-stty-save` | saved modes | Replace the final colon-separated hex operand with the macOS save word. |
 | `bytes` | `create` | `2` | The command must create the filename at zero-based manifest argv index 2. |
@@ -147,7 +148,9 @@ Use `stdout` for host data such as signal lists from `kill -l`, system
 information from `uname`, and filesystem types from `stat -f` and `df`.
 The OS field accepts `linux`, `macos`, or `freebsd`. The shared goldens
 remain required. A stdout declaration keeps stderr, status, and output
-trees shared. For scripted stty cases, use the host name in the `stty` row and the
+trees shared. A `stderr` row shares everything but stderr. Use it where
+Breenix keeps its own words and the hosts follow the reference tool.
+For scripted stty cases, use the host name in the `stty` row and the
 corresponding `macos-stty-save` or `freebsd-stty-save` field for restore.
 See the [macOS](../../userland/stty/suite/hosts/macos/README.md) and
 [FreeBSD](../../docs/portable/freebsd-vm.md#core-replay) observations.

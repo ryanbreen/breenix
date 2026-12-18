@@ -167,6 +167,7 @@
         "absent"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "together", "source": "gnu", "argv": ["-P2", "-n2", "/bin/sh", "-c", ": >$0; while test ! -e $1; do :; done; echo met"]}
   ]
 }
