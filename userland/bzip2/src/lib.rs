@@ -473,7 +473,12 @@ impl Options {
                         return 0;
                     }
                     b'L' | b'V' => {
-                        eprintln!("{} (Breenix) {}\nPolyForm Noncommercial License 1.0.0\nUse and modification are permitted for noncommercial purposes under the license.\nSee https://polyformproject.org/licenses/noncommercial/1.0.0/ for the terms.", self.name, env!("CARGO_PKG_VERSION"));
+                        eprint!(
+                            "{} (Breenix Wonderland) {}\n{}",
+                            self.name,
+                            env!("CARGO_PKG_VERSION"),
+                            bu_diag::LICENSE
+                        );
                         return 0;
                     }
                     _ => {

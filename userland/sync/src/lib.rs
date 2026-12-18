@@ -5,7 +5,7 @@ use std::process::ExitCode;
 const HELP: &str = "Usage: sync [OPTION]... [FILE]...
 Flush pending writes for each FILE, or all storage with no FILE.
   -d, --data          Flush file data and essential metadata
-  -f, --file-system   Flush filesystems (all mounts on Breenix)
+  -f, --file-system   Flush filesystems (all mounts)
       --help       Show usage
       --version    Show the release
 ";

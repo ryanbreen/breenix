@@ -217,7 +217,7 @@ fn main() -> ExitCode {
         } else if o.list {
             writeln!(io::stdout(), "{}", top::FIELDS.replace(' ', "\n"))
         } else if o.version {
-            writeln!(io::stdout(), "top (Breenix) {}", env!("CARGO_PKG_VERSION"))
+            writeln!(io::stdout(), "top (Breenix Wonderland) {}", env!("CARGO_PKG_VERSION"))
         } else {
             if let Some(root) = snapshots {
                 o.replay(&root).map_err(|e| e.to_string().into_bytes())?;

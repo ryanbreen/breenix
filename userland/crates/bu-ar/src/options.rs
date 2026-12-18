@@ -132,7 +132,7 @@ impl Options {
                 break word;
             }
             if version {
-                super::line(concat!("ar (Breenix) ", env!("CARGO_PKG_VERSION")).as_bytes())?;
+                super::line(concat!("ar (Breenix Wonderland) ", env!("CARGO_PKG_VERSION")).as_bytes())?;
                 return Ok(None);
             }
         };

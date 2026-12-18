@@ -117,7 +117,7 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()> {
             b"-v" => {
                 return writeln!(
                     io::stdout(),
-                    "resize (Breenix) {}",
+                    "resize (Breenix Wonderland) {}",
                     env!("CARGO_PKG_VERSION")
                 )
             }
