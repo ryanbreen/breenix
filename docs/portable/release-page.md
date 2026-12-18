@@ -42,7 +42,10 @@ absent. Evidence needs a version for each host but Linux, and a checksum for
 each binary a run used. `host` is `macos`, `linux`, `freebsd`, or `breenix`. `form` is `bu`
 for suites run through its links, or `individual`.
 
-`records` takes one of these:
+Omit `records` to load a run from
+`~/Library/Caches/breenix-wonderland/records/COMMIT/HOST-ARCH-FORM/`.
+The commit, host, architecture, and form in the cached JSON must agree with
+the manifest. To use an explicit path, set `records` to one of the following.
 
 - A directory of `*.json` files, each the output of one
   [breplay](../../tools/breplay/README.md) run.
@@ -64,13 +67,70 @@ The page applies the release bar: the interval's upper end is at most 1.20
 and the output is at most 101% of the reference's size. `artifacts` takes a
 directory of built binaries and records each length and SHA-256.
 
-## What it does not read
+## Saving records
 
-- **Options.** No run record carries option coverage per host, so that
-  criterion stays open.
-- **Guest runs.** Convert a Breenix run to a case table first.
-- **NOTICE.** The page checks that the file exists. A person checks that it
-  names each data file.
+Pipe breplay's JSON to the writer on the collecting machine. For example,
+after building the command and runner at the release commit, use
+
+```sh
+set -o pipefail
+nice -n 15 tools/breplay/target/release/breplay userland/target/release/echo userland/echo/suite ./echo-work |
+  python3 scripts/release_records.py --commit "$(git rev-parse HEAD)"
+```
+
+For a container run, pipe its stdout to the same writer outside the container.
+The writer stores one `COMMAND.json` per run directory and refuses to replace
+an existing record. Keep the pipeline status, since the runner also reports
+failed comparisons in JSON. Saved case details retain only recognized
+unsupported reasons. Inspect the original runner output for diagnostics.
+
+For a guest, use the saved btest summary that bdev collected. To produce a
+five-column case table for the manifest, run
+
+```sh
+nice -n 15 python3 scripts/release_records.py --btest PATH/TO/summary.json > PATH/TO/cases.tsv
+```
+
+Add `--arch aarch64` or `--arch x86_64` to also save per-command JSON with
+option evidence. Add `--form bu` for a run through the links. This requires
+the guest's source commit checked out locally. The converter builds the
+guarded native breplay and reads the suite declarations. It uses the
+commit in the guest tree stamp, maps case errors to failures, and rejects
+dirty stamps, cached passes without cases, and inconsistent summaries.
+Use the cached JSON for option coverage. A case table alone has no option data.
+
+## Option evidence
+
+[options.tsv](../../tools/breplay/options.tsv) is a release input. The
+`gnu-userland` items from `vigil-cli breenix projects show --json` supply
+`dailyUsage` examples and numeric daily and full totals. The board has no
+full roster. The manifests supply argv, without daily or full labels.
+The inventory normalizes the daily examples and groups short and long names
+from the commands' option declarations, custom parsers, and suite notes.
+For example, cat uses its `Spec` table, and tar uses its suite's accounting
+of operations and settings. Generic help and version switches are omitted
+unless named in the daily examples. Review the inventory with changes to
+those inputs. No run results belong in it.
+
+The columns are command names, the two board totals, daily names, and full
+option groups. Commas join aliases. The first spelling is the recorded name.
+A trailing `:` takes a required value, and `?` takes an attached optional
+value. A lone dash denotes an empty list. The denominator is the larger of
+the named count and the board total. Extra named options stay visible.
+Unnamed slots, including usage examples without switches, keep the criterion
+open. The page checks the recorded arrays against the passing case IDs.
+The matcher counts exit zero and exit one for differences, false predicates,
+and unsuccessful searches in cmp, diff, test, bracket, and the grep family.
+Other nonzero goldens receive no credit. Compression levels are distinct.
+Only macOS and FreeBSD can exclude an option whose matching cases uniformly
+report `host lacks the facility`. The displayed fractions retain the original
+denominators. Declared option refusals checked by their named error
+goldens are listed outside the numerator. Host terminal rejections come
+from the stty suite's declared host goldens.
+
+## Publication checks
+
+The page checks that NOTICE exists. A person checks the data file credits.
 
 Failure details, reference paths, record file names, and unknown fields are
 not copied to the page, and a path or an IP address in the result stops the
