@@ -199,8 +199,8 @@ fn unsupported(program: &str, case: &Case) -> Option<Reason> {
     {
         return Some(Reason::MissingFacility);
     }
-    // Neither host supports per-open O_NOATIME.
-    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    // FreeBSD lacks system atime preservation for these reads.
+    #[cfg(target_os = "freebsd")]
     if program == "tar"
         && case.id == "clamped"
         && case.argv.iter().any(|arg| arg == "--atime-preserve=system")

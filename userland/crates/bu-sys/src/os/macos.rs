@@ -5,6 +5,30 @@
 // child_usage check timeval stride, fractional seconds, and following fields.
 pub(crate) type Microseconds = i32;
 
+/// Disable access time updates for subsequent reads by this process.
+pub fn disable_atime_updates() -> std::io::Result<()> {
+    // getiopolicy_np(3). A macOS arm64 probe printing these three
+    // sys/resource.h constants in argument order returned 2, 0, and 1.
+    const IOPOL_TYPE_VFS_ATIME_UPDATES: i32 = 2;
+    const IOPOL_SCOPE_PROCESS: i32 = 0;
+    const IOPOL_ATIME_UPDATES_OFF: i32 = 1;
+    extern "C" {
+        fn setiopolicy_np(kind: i32, scope: i32, policy: i32) -> i32;
+    }
+    // SAFETY: The documented policy takes only integer arguments.
+    let result = unsafe {
+        setiopolicy_np(
+            IOPOL_TYPE_VFS_ATIME_UPDATES,
+            IOPOL_SCOPE_PROCESS,
+            IOPOL_ATIME_UPDATES_OFF,
+        )
+    };
+    if result == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 // POSIX timespec, LP64 time_t and long. utimensat(2), tested by timestamps.
 #[repr(C)]
 pub(crate) struct Time {
