@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    grep::run("egrep")
+    egrep::main(std::env::args_os())
 }

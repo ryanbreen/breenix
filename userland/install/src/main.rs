@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    cp::run("install")
+    install::main(std::env::args_os())
 }

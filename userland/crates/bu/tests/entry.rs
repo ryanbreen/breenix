@@ -1,0 +1,122 @@
+//! Run each entry in a fresh process because commands can exit or change signals.
+use std::ffi::OsString;
+use std::process::{Command, ExitCode};
+
+type Entry = fn(std::vec::IntoIter<OsString>) -> ExitCode;
+
+const ENTRIES: &[(&str, Entry)] = &[
+    ("ar", ar::main),
+    ("arch", arch::main),
+    ("awk", awk::main),
+    ("b2sum", b2sum::main),
+    ("base32", base32::main),
+    ("base64", base64::main),
+    ("basename", basename::main),
+    ("bc", bc::main),
+    ("bracket", bracket::main),
+    ("bunzip2", bunzip2::main),
+    ("bzcat", bzcat::main),
+    ("cal", cal::main),
+    ("cat", cat::main),
+    ("chgrp", chgrp::main),
+    ("chmod", chmod::main),
+    ("chroot", chroot::main),
+    ("cmp", cmp::main),
+    ("column", column::main),
+    ("comm", comm::main),
+    ("cp", |args| cp::run_with_args("cp", args)),
+    ("cpio", cpio::main),
+    ("cut", cut::main),
+    ("date", date::main),
+    ("dc", dc::main),
+    ("dd", dd::main),
+    ("df", df::main),
+    ("diff", diff::main),
+    ("dir", dir::main),
+    ("dircolors", dircolors::main),
+    ("dirname", dirname::main),
+    ("du", du::main),
+    ("echo", echo::main),
+    ("ed", ed::main),
+    ("egrep", egrep::main),
+    ("env", env::main),
+    ("ex", ex::main),
+    ("expand", expand::main),
+    ("expr", expr::main),
+    ("false", r#false::main),
+    ("fgrep", fgrep::main),
+    ("find", find::main),
+    ("flock", flock::main),
+    ("fold", fold::main),
+    ("getconf", getconf::main),
+    ("getopt", getopt::main),
+    ("grep", |args| grep::run_with_args("grep", args)),
+    ("groups", groups::main),
+    ("gunzip", gunzip::main),
+    ("gzip", |args| gzip::run_with_args("gzip", args)),
+    ("hd", hd::main),
+    ("head", head::main),
+    ("hostname", hostname::main),
+    ("install", install::main),
+    ("join", join::main),
+    ("kill", kill::main),
+    ("less", less::main),
+    ("link", link::main),
+    ("ln", ln::main),
+    ("logname", logname::main),
+    ("ls", |args| ls::run_with_args("ls", args)),
+    ("lzcat", lzcat::main),
+    ("lzma", lzma::main),
+    ("man", man::main),
+    ("md5sum", md5sum::main),
+    ("mkdir", mkdir::main),
+    ("prototype-awk", gawk::run_with_args),
+    ("prototype-less", |args| {
+        bu_pager::run_with_args(bu_pager::Mode::Less, args)
+    }),
+    ("sed", sed::main),
+    ("stty", stty::main),
+    ("tar", |args| bu_archive::run_with_args(true, args)),
+    ("vi", |args| vi::run_with_args("vi", args)),
+    ("xz", |args| xz::run_with_args("xz", args)),
+];
+
+fn main() -> ExitCode {
+    if let Ok(name) = std::env::var("BU_ENTRY_CHILD") {
+        let (_, entry) = ENTRIES.iter().find(|(key, _)| *key == name).unwrap();
+        let command = name.strip_prefix("prototype-").unwrap_or(&name);
+        let option = std::env::var_os("BU_ENTRY_OPTION").unwrap();
+        let mut argv = vec![OsString::from(command), option];
+        if command == "bracket" {
+            argv[0] = "[".into();
+            argv.push("]".into());
+        }
+        return entry(argv.into_iter());
+    }
+
+    let exe = std::env::current_exe().unwrap();
+    for &(name, _) in ENTRIES {
+        let invoke = |option: &str| {
+            let output = Command::new(&exe)
+                .arg("--decoy")
+                .env("BU_ENTRY_CHILD", name)
+                .env("BU_ENTRY_OPTION", option)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.code().is_some(),
+                "{name} {option}: {output:?}"
+            );
+            (output.status, output.stdout, output.stderr)
+        };
+        // Process arguments stay identical. Only the supplied argv changes.
+        let (first, second) = if name == "bracket" {
+            ("", "nonempty")
+        } else {
+            ("--help", "--version")
+        };
+        assert_ne!(invoke(first), invoke(second), "{name} ignored argv");
+    }
+    println!("{} entry points passed", ENTRIES.len());
+    ExitCode::SUCCESS
+}
