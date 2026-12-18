@@ -83,6 +83,29 @@ impl Bits for Price {
         self.0 += PRICES[mass as usize];
         Ok(bit)
     }
+    #[inline(always)]
+    fn direct(&mut self, width: usize, d: usize) -> Result<usize> {
+        self.0 += (width as u32 - 4) * 64;
+        Ok(d & ((1 << width) - 16))
+    }
+    // The symbol is already known. Each prefix indexes one probability,
+    // so pricing a bit need not wait for the preceding tree step.
+    #[inline(always)]
+    fn tree(&mut self, t: &mut [u16], width: usize, reverse: bool, v: usize) -> Result<usize> {
+        let top = 1 << width;
+        let value = v & (top - 1);
+        let path = top
+            | if reverse {
+                v.reverse_bits() >> (usize::BITS as usize - width)
+            } else {
+                value
+            };
+        for shift in (0..width).rev() {
+            let prefix = path >> shift;
+            self.split(Some(t[prefix >> 1]), prefix & 1)?;
+        }
+        Ok(value)
+    }
 }
 
 // Direct short matches and a chain or tree of suffixes. Links are relative,
@@ -326,6 +349,7 @@ impl Path {
         self.relax(to, t, price.0);
         Ok(())
     }
+    #[inline(always)]
     fn relax(&self, to: &mut Path, t: Token, cost: u32) {
         if cost < to.cost {
             *to = Path {
@@ -360,6 +384,10 @@ impl Path {
             };
             let mut price = Price(self.cost);
             if let Some(base) = fixed {
+                // A length can only increase this fixed cost.
+                if to.cost <= base {
+                    continue;
+                }
                 price.0 = base;
                 model.length(&mut price, pos, rep, n)?;
             } else {
@@ -859,6 +887,61 @@ pub fn write(input: impl Read, mut w: impl Write, o: Options, blocks: &[usize]) 
     }
     end(&mut w, o.check, count, &records)
 }
+#[test]
+fn match_run_prices_agree_with_individual_tokens() {
+    // Use the default tree and direct-bit walks as the independent cost.
+    struct Bitwise(Price);
+    impl Bits for Bitwise {
+        const UPDATE: bool = false;
+        fn split(&mut self, p: Option<u16>, bit: usize) -> Result<usize> {
+            self.0.split(p, bit)
+        }
+    }
+    let mut model = Model::new(DEFAULT_PROP, true).unwrap();
+    let from = Path {
+        cost: 37,
+        state: State::default(),
+        token: Token::End,
+    };
+    let mut rc = Range::new();
+    for (pos, t) in [
+        Token::Rep(0, 21),
+        Token::Match(1, 10),
+        Token::Match(63, 17),
+        Token::Rep(2, 9),
+        Token::Match(1_234_567, MAX_LEN),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let first = match t {
+            Token::Rep(0, _) => 1,
+            Token::Rep(..) => 2,
+            _ => 3,
+        };
+        for _ in 0..3 {
+            let mut paths = vec![
+                Path {
+                    cost: u32::MAX,
+                    ..from
+                };
+                t.len() + 1
+            ];
+            from.runs(&mut model, pos, &mut paths, first, t).unwrap();
+            for (n, path) in paths.iter().enumerate().skip(first) {
+                assert_eq!(path.token.len(), n);
+                let mut price = Bitwise(Price(from.cost));
+                model
+                    .token(&mut price, from.state, pos, 0, 0, path.token)
+                    .unwrap();
+                let Bitwise(Price(expected)) = price;
+                assert_eq!(path.cost, expected);
+            }
+            model.token(&mut rc, from.state, pos, 0, 0, t).unwrap();
+        }
+    }
+}
+
 #[test]
 fn match_crossing_the_lookahead_is_kept() {
     let mut data: Vec<u8> = (0..250).collect();
