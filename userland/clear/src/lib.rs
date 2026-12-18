@@ -1,3 +1,26 @@
+//! Clear the display and, unless -x is given, scrollback.
+
+use std::io::{self, Write};
+
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
+    use std::process::Termination;
+    run(argv).report()
+}
+
+fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()> {
+    let args = argv.skip(1);
+    let mut keep_scrollback = false;
+    let mut stdout = io::stdout().lock();
+    for arg in args {
+        if arg == "-V" {
+            return writeln!(stdout, "clear (Breenix) {}", env!("CARGO_PKG_VERSION"));
+        }
+        keep_scrollback |= arg == "-x";
+    }
+    stdout.write_all(sequence(keep_scrollback))?;
+    stdout.flush()
+}
+
 /// Breenix's display erase and optional scrollback erase.
 pub fn sequence(keep_scrollback: bool) -> &'static [u8] {
     if keep_scrollback {

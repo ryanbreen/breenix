@@ -1,6 +1,8 @@
 use std::ffi::OsStr;
+use std::os::unix::process::ExitStatusExt;
 use std::os::unix::{ffi::OsStrExt, process::CommandExt};
-use std::process::Command;
+use std::process::{Command, Output};
+use std::{fs, io};
 
 fn bu() -> Command {
     Command::new(env!("CARGO_BIN_EXE_bu"))
@@ -36,4 +38,118 @@ fn unknown_name_is_reported_verbatim() {
     assert_eq!(out.status.code(), Some(127));
     assert_eq!(out.stderr, b"bu: unknown command: bad\xff\n");
     assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn installed_names_match_list_and_preserve_existing_files() {
+    let list = bu().arg("--list").output().unwrap();
+    assert!(list.status.success());
+    let names = std::str::from_utf8(&list.stdout)
+        .unwrap()
+        .lines()
+        .collect::<Vec<_>>();
+    for command in include_str!("../../../core.tsv")
+        .lines()
+        .filter(|s| !s.starts_with('#'))
+    {
+        assert!(names.contains(&command), "missing {command}");
+    }
+    for mode in ["--symlink", "--hardlink"] {
+        let dir = std::env::temp_dir().join(format!("bu-{}-{mode}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        // A hard link needs the executable on the same filesystem.
+        let exe = dir.join("bu");
+        fs::copy(env!("CARGO_BIN_EXE_bu"), &exe).unwrap();
+        let install = || {
+            Command::new(&exe)
+                .arg("--install")
+                .arg(&dir)
+                .arg(mode)
+                .output()
+                .unwrap()
+        };
+        let result = install();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), names.len() + 1);
+        for name in &names {
+            let path = dir.join(name);
+            assert!(path.is_file());
+            assert_eq!(path.is_symlink(), mode == "--symlink");
+        }
+        assert!(Command::new(dir.join("["))
+            .args(["x", "]"])
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(
+            Command::new(dir.join("false")).status().unwrap().code(),
+            Some(1)
+        );
+        let first = dir.join(names[0]);
+        fs::remove_file(&first).unwrap();
+        fs::write(&first, b"keep").unwrap();
+        assert!(!install().status.success());
+        assert_eq!(fs::read(&first).unwrap(), b"keep");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+fn closed_pipe(name: &str, option: &str, ignored: bool) -> Output {
+    let (reader, writer) = io::pipe().unwrap();
+    drop(reader);
+    let mut cmd = bu();
+    if ignored {
+        // The Rust test process ignores SIGPIPE. Command normally resets it.
+        bu_sys::preserve_sigpipe(&mut cmd);
+    }
+    cmd.arg0(name).arg(option).stdout(writer).output().unwrap()
+}
+
+#[test]
+fn standalone_pipe_dispositions() {
+    let pipe = Some(bu_sys::signal::SIGPIPE);
+    assert_eq!(closed_pipe("yes", "x", true).status.signal(), pipe);
+    assert_eq!(closed_pipe("nice", "--help", false).status.signal(), pipe);
+    assert_eq!(closed_pipe("nice", "--help", true).status.code(), Some(1));
+    assert_eq!(
+        closed_pipe("strings", "--help", false).status.code(),
+        Some(1)
+    );
+}
+
+#[test]
+fn archive_information_write_errors() {
+    for (name, option) in [
+        ("cpio", "--help"),
+        ("cpio", "--version"),
+        ("tar", "--show-defaults"),
+    ] {
+        let out = closed_pipe(name, option, false);
+        assert_eq!(out.status.code(), Some(1), "{name} {option}: {out:?}");
+        assert!(out
+            .stderr
+            .starts_with(format!("{name}: write error: ").as_bytes()));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn private_reexecution_names() {
+    let holder = bu()
+        .arg0("setconsole-holder")
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(holder.status.success(), "{holder:?}");
+    assert!(holder.stdout.windows(10).any(|s| s == b"setconsole"));
+    let worker = bu().arg0("/tmp/bt12a").arg("__fixture").output().unwrap();
+    assert!(worker.status.success(), "{worker:?}");
+    assert_eq!(worker.stdout, b"+");
+    let supervisor = bu()
+        .arg0("supervisor")
+        .arg("__vt-restore")
+        .arg("invalid")
+        .output()
+        .unwrap();
+    assert_eq!(supervisor.status.code(), Some(1));
 }

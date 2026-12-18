@@ -41,10 +41,6 @@ fn key(s: &[u8]) -> Option<u8> {
         _ => None,
     }
 }
-pub fn tset() -> ExitCode {
-    tset_with_args(env::args_os())
-}
-
 pub fn tset_with_args(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let diag = Diagnostics("tset");
     if let Err(e) = bu_sys::default_sigpipe() {

@@ -282,10 +282,6 @@ fn read_archive(
     res
 }
 
-pub fn main(is_tar: bool) -> ExitCode {
-    run_with_args(is_tar, std::env::args_os())
-}
-
 pub fn run_with_args(is_tar: bool, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let mut meter = None;
     let result = run(is_tar, argv, &mut meter);
