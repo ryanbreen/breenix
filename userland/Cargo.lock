@@ -508,13 +508,13 @@ dependencies = [
 name = "cksum"
 version = "0.1.0"
 dependencies = [
+ "basenc",
  "bu-diag",
  "bu-hash",
  "bu-io",
  "bu-opt",
  "bu-quote",
  "bu-sys",
- "libbreenix",
 ]
 
 [[package]]

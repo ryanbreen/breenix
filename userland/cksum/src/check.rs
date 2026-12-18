@@ -1,6 +1,5 @@
 use super::{Algorithm, Diagnostics, Options};
 use bu_quote::Style;
-use libbreenix::ssh::keys::base64_decode;
 use std::{
     ffi::OsStr,
     io::{self, BufRead, Write},
@@ -118,8 +117,7 @@ fn decode(s: &[u8], allow_base64: bool) -> Option<Vec<u8>> {
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
             .collect()
     } else if allow_base64 {
-        let decoded = base64_decode(s).ok()?;
-        (super::base64_encode(&decoded, true).as_bytes() == s).then_some(decoded)
+        basenc::decode_base64(s)
     } else {
         None
     }
