@@ -53,7 +53,7 @@ and verification steps. Build the helpers alongside the command as needed.
 |---|---|
 | env | nice and nohup for SIGPIPE inheritance |
 | nice, setsid | true, false, or tty as named in the arguments |
-| timeout, taskset, flock, xargs | true or false as named in the arguments, and sleep for flock's `wait` |
+| timeout, taskset, flock, xargs | true or false as named in the arguments, and echo and sleep for flock's `wait` |
 | time | true, false, or sleep as named in the arguments |
 | chroot | id or touch as named in the arguments |
 | stdbuf | printenv |

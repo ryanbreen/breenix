@@ -154,7 +154,7 @@ fn helpers(program: &str, case: &Case) -> Vec<&'static str> {
         ("zless", _) => names.extend(["less", "gzip"]),
         ("zmore", _) => names.push("more"),
         ("man", "pager") => names.push("head"),
-        ("flock", "wait") => names.push("sleep"),
+        ("flock", "wait") => names.extend(["echo", "sleep"]),
         ("vi", "filter-lines") | ("ex", "filter") => names.push("tr"),
         ("watch", "change" | "diff") => names.push("touch"),
         ("watch", "key-interrupt" | "key-quit" | "key-suspend" | "key-terminate") => {
