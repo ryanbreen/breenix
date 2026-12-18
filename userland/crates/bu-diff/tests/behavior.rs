@@ -221,3 +221,63 @@ fn ambiguous_insertion_joins_deletion() {
         "1a2\n> c\n9c10\n< #x\n---\n> #y\n"
     );
 }
+
+#[test]
+fn merge_places_each_change() {
+    use Outcome::{AlreadyApplied, Conflict, Merged as Placed};
+    let swap = "@@ -1,5 +1,5 @@\n a\n-b\n+B\n c\n-d\n+D\n e\n";
+    let grow = "@@ -1,5 +1,8 @@\n a\n b\n-x\n+1\n+2\n+3\n+4\n c\n d\n";
+    let append = "@@ -1,2 +1,3 @@\n a\n b\n+new\n";
+    let last = "@@ -1,3 +1,3 @@\n a\n b\n-c\n+C\n";
+    let delete = "@@ -1,3 +1,2 @@\n a\n-b\n c\n";
+    for (source, delta, expected, outcomes) in [
+        (
+            "a\nB\nc\nd\ne\n",
+            swap,
+            "a\nB\nc\nD\ne\n",
+            vec![AlreadyApplied(2), Placed(4)],
+        ),
+        // The old text does not occur, so the hunk keeps its stated place.
+        (
+            "z\n",
+            delete,
+            "<<<<<<<\nz\n=======\na\nc\n>>>>>>>\n",
+            vec![Conflict(1, 6)],
+        ),
+        // The same context further down must not swallow the conflict.
+        (
+            "a\nX\nc\nq\na\nc\n",
+            delete,
+            "a\n<<<<<<<\nX\n=======\n>>>>>>>\nc\nq\na\nc\n",
+            vec![Conflict(2, 5)],
+        ),
+        (
+            "a\nb\n1\n2\n3\n4\nc\nd\n",
+            grow,
+            "a\nb\n1\n2\n3\n4\nc\nd\n",
+            vec![AlreadyApplied(3)],
+        ),
+        (
+            "a\nb\nnew\n",
+            append,
+            "a\nb\nnew\n",
+            vec![AlreadyApplied(3)],
+        ),
+        (
+            "a\nb\nX\n",
+            append,
+            "a\nb\n<<<<<<<\nX\n=======\nnew\n>>>>>>>\n",
+            vec![Conflict(3, 7)],
+        ),
+        (
+            "a\nb\nX",
+            last,
+            "a\nb\n<<<<<<<\nX\n=======\nC\n>>>>>>>\n",
+            vec![Conflict(3, 7)],
+        ),
+    ] {
+        let merged = merge(source.as_bytes(), delta.as_bytes(), false, false, false).unwrap();
+        assert_eq!(String::from_utf8(merged.bytes).unwrap(), expected);
+        assert_eq!(merged.hunks, [outcomes]);
+    }
+}

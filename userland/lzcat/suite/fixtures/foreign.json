@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "dictionary",
+      "hex": "5d01000400ffffffffffffffff00341a3d502bdffffff8020000"
+    },
+    {
+      "kind": "file",
+      "path": "size",
+      "hex": "5d000004000000000000001000"
+    }
+  ]
+}

@@ -67,6 +67,7 @@
       ],
       "source": "gnu",
       "fixture": "order"
-    }
+    },
+    {"id": "skip", "argv": ["-i1", "a.gz", "b"], "source": "gnu", "fixture": "skip"}
   ]
 }

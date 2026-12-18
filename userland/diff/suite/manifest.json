@@ -353,6 +353,8 @@
       ],
       "fixture": "forward",
       "source": "gnu"
-    }
+    },
+    {"id": "space-change", "argv": ["-b", "a", "b"], "source": "gnu", "fixture": "space"},
+    {"id": "all-space", "argv": ["-w", "a", "b"], "source": "gnu", "fixture": "space"}
   ]
 }

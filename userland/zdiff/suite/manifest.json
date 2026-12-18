@@ -64,6 +64,9 @@
       ],
       "fixture": "pair",
       "source": "manual"
-    }
+    },
+    {"id": "labels", "argv": ["-u", "-La", "-Lb", "-a", "a.gz"], "source": "gnu", "fixture": "pair"},
+    {"id": "brief", "argv": ["-q", "a.gz"], "source": "gnu", "fixture": "pair"},
+    {"id": "all-space", "argv": ["-aw", "a.gz"], "source": "gnu", "fixture": "space"}
   ]
 }

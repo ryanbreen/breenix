@@ -1,8 +1,11 @@
 //! Single-file text patches. Parsing and placement finish in memory, so
 //! a rejected or malformed hunk never leaves a partially written file.
 use super::{content, render::MISSING};
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 use PatchError::Malformed;
+
+mod merge;
+pub use merge::{merge, Merged, Outcome};
 
 #[derive(Clone, Copy)]
 pub struct PatchOptions {
@@ -272,6 +275,24 @@ fn parse(delta: &[u8]) -> Result<Vec<Hunk<'_>>> {
     Ok(hunks)
 }
 
+// Strip one transport CR only when headers and data use CRLF
+// throughout. LF headers with CRLF data describe literal CR bytes.
+fn transport(delta: &[u8]) -> Cow<'_, [u8]> {
+    if !delta.ends_with(b"\r\n")
+        || !delta
+            .split_inclusive(|&c| c == b'\n')
+            .all(|line| line.ends_with(b"\r\n"))
+    {
+        return Cow::Borrowed(delta);
+    }
+    let mut bytes = Vec::with_capacity(delta.len());
+    for line in delta.split_inclusive(|&c| c == b'\n') {
+        bytes.extend_from_slice(&line[..line.len() - 2]);
+        bytes.push(b'\n');
+    }
+    Cow::Owned(bytes)
+}
+
 fn loose_match(mut a: &[u8], mut b: &[u8]) -> bool {
     let blank = |c: &u8| matches!(c, b' ' | b'\t');
     while let (Some(x), Some(y)) = (a.first(), b.first()) {
@@ -383,24 +404,7 @@ pub fn apply_partial(
 ) -> Result<Partial> {
     let mut rejected = Vec::new();
     let mut ranges = Vec::new();
-    // Strip one transport CR only when headers and data use CRLF
-    // throughout. LF headers with CRLF data describe literal CR bytes.
-    let normalized;
-    let delta = if delta.ends_with(b"\r\n")
-        && delta
-            .split_inclusive(|&c| c == b'\n')
-            .all(|line| line.ends_with(b"\r\n"))
-    {
-        let mut bytes = Vec::with_capacity(delta.len());
-        for line in delta.split_inclusive(|&c| c == b'\n') {
-            bytes.extend_from_slice(&line[..line.len() - 2]);
-            bytes.push(b'\n');
-        }
-        normalized = bytes;
-        &normalized
-    } else {
-        delta
-    };
+    let delta = &transport(delta);
     let src = split(source);
     let mut result = Applied {
         bytes: Vec::new(),
