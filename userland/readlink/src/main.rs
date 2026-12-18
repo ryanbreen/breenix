@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    realpath::run("readlink")
+    readlink::main(std::env::args_os())
 }

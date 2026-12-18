@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     env,
     ffi::{OsStr, OsString},
-    io,
+    io::{self, Write},
     os::unix::ffi::{OsStrExt, OsStringExt},
 };
 
@@ -313,15 +313,22 @@ impl Options {
                     break;
                 }
                 b"--help" | b"-?" if !more => {
-                    println!("{LESS}");
+                    bu_diag::stdout(|out| writeln!(out, "{LESS}"))?;
                     return Ok(None);
                 }
                 b"--help" | b"-h" if more => {
-                    println!("{MORE}");
+                    bu_diag::stdout(|out| writeln!(out, "{MORE}"))?;
                     return Ok(None);
                 }
                 b"--version" | b"-V" => {
-                    println!("{} (Breenix) {}", mode.name(), env!("CARGO_PKG_VERSION"));
+                    bu_diag::stdout(|out| {
+                        writeln!(
+                            out,
+                            "{} (Breenix) {}",
+                            mode.name(),
+                            env!("CARGO_PKG_VERSION")
+                        )
+                    })?;
                     return Ok(None);
                 }
                 [b'+', cmd @ ..] if !more => {

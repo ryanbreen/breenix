@@ -198,7 +198,37 @@ dependencies = [
  "man",
  "md5sum",
  "mkdir",
+ "mkfifo",
+ "mktemp",
+ "more",
+ "mv",
+ "nice",
+ "nl",
+ "nohup",
+ "nproc",
+ "od",
+ "paste",
+ "patch",
+ "printenv",
+ "printf",
+ "pwd",
+ "readlink",
+ "renice",
+ "resize",
+ "rev",
+ "rm",
+ "rmdir",
+ "script",
+ "scriptreplay",
  "sed",
+ "seq",
+ "setsid",
+ "sha1sum",
+ "sha224sum",
+ "sha256sum",
+ "sha384sum",
+ "sha512sum",
+ "shuf",
  "stty",
  "vi",
  "xz",
@@ -1173,6 +1203,7 @@ dependencies = [
 name = "kill"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-sys",
 ]
 
@@ -1386,6 +1417,7 @@ dependencies = [
 name = "nice"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-sys",
 ]
 

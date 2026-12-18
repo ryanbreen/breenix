@@ -6,7 +6,7 @@ use bu_sys::{launch, signal::*};
 use std::{
     ffi::OsStr,
     fs::{File, OpenOptions},
-    io,
+    io::{self, Write},
     os::fd::AsRawFd,
     process::{Command, ExitCode},
     time::{Duration, Instant},
@@ -130,10 +130,21 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<i32> {
         return Err(e);
     }
     if verbose {
-        println!(
+        if let Err(e) = writeln!(
+            io::stdout().lock(),
             "flock: getting lock took {:.6} seconds",
             start.elapsed().as_secs_f64()
-        );
+        ) {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "flock: write error: {}",
+                file_error(&e)
+            );
+            // A timing report must not prevent execution or mask the command status.
+            if words.is_empty() {
+                return Ok(1);
+            }
+        }
     }
     if words.is_empty() {
         return Ok(0);

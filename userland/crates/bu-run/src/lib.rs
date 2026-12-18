@@ -47,17 +47,15 @@ pub fn options<'a, const N: usize>(
     let parsed =
         bu_opt::parse_native(&table, args, true, |_| false).unwrap_or_else(|e| usage(name, e));
     for o in &parsed.options {
-        match o.name {
-            "help" => {
-                println!("Usage: {name} {help}");
-                exit(0)
-            }
+        let result = match o.name {
+            "help" => bu_diag::stdout(|out| writeln!(out, "Usage: {name} {help}")),
             "version" => {
-                println!("{name} {}", env!("CARGO_PKG_VERSION"));
-                exit(0)
+                bu_diag::stdout(|out| writeln!(out, "{name} {}", env!("CARGO_PKG_VERSION")))
             }
-            _ => (),
-        }
+            _ => continue,
+        };
+        result.unwrap_or_else(|e| fail(name, e.to_string(), 1));
+        exit(0)
     }
     parsed
 }

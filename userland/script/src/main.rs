@@ -1,10 +1,3 @@
-mod log;
-mod options;
-#[cfg_attr(target_os = "linux", path = "linux.rs")]
-#[cfg_attr(any(target_os = "macos", target_os = "freebsd"), path = "macos.rs")]
-mod platform;
-mod record;
-
 fn main() -> std::process::ExitCode {
-    record::main()
+    script::main(std::env::args_os())
 }

@@ -83,6 +83,36 @@ lzma = { path = "../../lzma" }
 man = { path = "../../man" }
 md5sum = { path = "../../md5sum" }
 mkdir = { path = "../../mkdir" }
+mkfifo = { path = "../../mkfifo" }
+mktemp = { path = "../../mktemp" }
+more = { path = "../../more" }
+mv = { path = "../../mv" }
+nice = { path = "../../nice" }
+nl = { path = "../../nl" }
+nohup = { path = "../../nohup" }
+nproc = { path = "../../nproc" }
+od = { path = "../../od" }
+paste = { path = "../../paste" }
+patch = { path = "../../patch" }
+printenv = { path = "../../printenv" }
+printf = { path = "../../printf" }
+pwd = { path = "../../pwd" }
+readlink = { path = "../../readlink" }
+renice = { path = "../../renice" }
+resize = { path = "../../resize" }
+rev = { path = "../../rev" }
+rm = { path = "../../rm" }
+rmdir = { path = "../../rmdir" }
+script = { path = "../../script" }
+scriptreplay = { path = "../../scriptreplay" }
+seq = { path = "../../seq" }
+setsid = { path = "../../setsid" }
+sha1sum = { path = "../../sha1sum" }
+sha224sum = { path = "../../sha224sum" }
+sha256sum = { path = "../../sha256sum" }
+sha384sum = { path = "../../sha384sum" }
+sha512sum = { path = "../../sha512sum" }
+shuf = { path = "../../shuf" }
 
 [[test]]
 name = "entry"

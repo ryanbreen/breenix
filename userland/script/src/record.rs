@@ -242,16 +242,16 @@ fn run(o: Options<'_>, mut logs: Logs) -> io::Result<u8> {
         0
     })
 }
-fn start() -> Result<u8, OsString> {
-    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+fn start(argv: impl Iterator<Item = std::ffi::OsString>) -> Result<u8, OsString> {
+    let args = argv.skip(1).collect::<Vec<_>>();
     let Some(opts) = crate::options::parse(&args)? else {
         return Ok(0);
     };
     let logs = Logs::open(&opts)?;
     run(opts, logs).map_err(|e| e.to_string().into())
 }
-pub fn main() -> ExitCode {
-    match start() {
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    match start(argv) {
         Ok(code) => code.into(),
         Err(e) => {
             let _ = io::stderr().write_all(&[b"script: ", e.as_bytes(), b"\n"].concat());

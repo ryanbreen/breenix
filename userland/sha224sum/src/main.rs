@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    cksum::run("sha224sum")
+    sha224sum::main(std::env::args_os())
 }

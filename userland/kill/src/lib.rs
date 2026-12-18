@@ -81,12 +81,14 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
                 }
             }
             b"--help" | b"-h" => {
-                println!("Usage: kill [-SIGNAL | -s SIGNAL | --signal SIGNAL] [--] PID...\nSend TERM by default. Use -l [SIGNAL] to list or translate names and -L for a table.");
-                return ExitCode::SUCCESS;
+                let mut out = bu_diag::Reports::default();
+                out.line(format_args!("Usage: kill [-SIGNAL | -s SIGNAL | --signal SIGNAL] [--] PID...\nSend TERM by default. Use -l [SIGNAL] to list or translate names and -L for a table."));
+                return out.finish(&bu_diag::Diagnostics("kill"), ExitCode::SUCCESS);
             }
             b"--version" | b"-V" => {
-                println!("kill {}", env!("CARGO_PKG_VERSION"));
-                return ExitCode::SUCCESS;
+                let mut out = bu_diag::Reports::default();
+                out.line(format_args!("kill {}", env!("CARGO_PKG_VERSION")));
+                return out.finish(&bu_diag::Diagnostics("kill"), ExitCode::SUCCESS);
             }
             b"-s" | b"--signal" => words.next().unwrap_or_default(),
             _ => a
