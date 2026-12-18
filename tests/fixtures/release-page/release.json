@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "commit": "1111111111111111111111111111111111111111",
+  "runs": [
+    {
+      "host": "macos",
+      "arch": "aarch64",
+      "form": "bu",
+      "commit": "1111111111111111111111111111111111111111",
+      "runner": "2222222222222222222222222222222222222222",
+      "toolchain": "nightly-2025-06-24",
+      "records": "macos",
+      "version": "27.0",
+      "published": true
+    },
+    {
+      "host": "linux",
+      "arch": "aarch64",
+      "form": "bu",
+      "commit": "1111111111111111111111111111111111111111",
+      "runner": "2222222222222222222222222222222222222222",
+      "toolchain": "nightly-2025-06-24",
+      "records": "linux.tsv",
+      "image": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+    },
+    {
+      "host": "freebsd",
+      "arch": "x86_64",
+      "form": "bu",
+      "commit": "1111111111111111111111111111111111111111",
+      "runner": "2222222222222222222222222222222222222222",
+      "toolchain": "nightly-2025-06-24",
+      "records": "freebsd.tsv",
+      "version": "15.2"
+    }
+  ],
+  "speed": [
+    {
+      "arch": "aarch64",
+      "results": "speed.json"
+    }
+  ]
+}

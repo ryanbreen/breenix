@@ -1,0 +1,1 @@
+{"cases":[{"detail":null,"id":"system","status":"pass"},{"detail":"host lacks the facility","id":"list","status":"unsupported"}],"failed":0,"passed":1,"program":"uname","unsupported":1}
