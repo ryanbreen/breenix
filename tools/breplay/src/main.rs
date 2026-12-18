@@ -740,16 +740,27 @@ fn replay(
         let variant = variants.remove(case.id.as_str()).unwrap_or_default();
         let mut outcome = match unsupported(&suite.program, case, &variant) {
             Some(reason) => Outcome::Unsupported(reason),
-            None => run_case(
-                path,
-                &suite.program,
-                &exe,
-                &budget,
-                case,
-                variant,
-                deadline.min(Instant::now() + case.timeout),
-            )
-            .unwrap_or_else(|e| Outcome::Fail(e.to_string())),
+            None => {
+                let unprivileged = variant.unprivileged;
+                let run = || {
+                    run_case(
+                        path,
+                        &suite.program,
+                        &exe,
+                        &budget,
+                        case,
+                        variant,
+                        deadline.min(Instant::now() + case.timeout),
+                    )
+                };
+                if unprivileged {
+                    let node = || bu_sys::system_fields().map(|[_, node, ..]| node);
+                    variants::keep_name(node, run)
+                } else {
+                    run()
+                }
+                .unwrap_or_else(|e| Outcome::Fail(e.to_string()))
+            }
         };
         if let Err(e) = budget.check() {
             outcome = Outcome::Fail(e);

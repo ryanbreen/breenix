@@ -4,7 +4,7 @@ show	unsupported	privileged
 short	unsupported	privileged
 boot	unsupported	privileged
 addresses-short	unsupported	privileged
-invalid	run	unprivileged
+invalid	run	inherited-name
 addresses	run	unprivileged
 names	run	unprivileged
 names-version	run	unprivileged

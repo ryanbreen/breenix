@@ -120,6 +120,7 @@ tab-separated fields. Case IDs refer to the shared manifest.
 | `relative` | `nice` | `inherited` | Add the inherited niceness to the zero-baseline capture and apply the host ceiling. |
 | `effective` | `account` | `inherited` | Replace the guest account in the capture with what the host's `id -un` (`whoami`) or `id -Gn` (`groups`) prints. |
 | `version` | `run` | `unprivileged` | Run this case of a `BTEST_ROOT` suite as the invoking account. It ends before any privileged call. |
+| `invalid` | `run` | `inherited-name` | The same, for a case whose `BTEST_HOST_INITIAL` names the guest. The host keeps its own name in place of that one. |
 | `set` | `unsupported` | `privileged` | The case needs root on macOS, Linux, and FreeBSD. |
 | `x-refused` | `macos-unsupported` | `host lacks the facility` | Only macOS lacks it. `linux-unsupported` and `freebsd-unsupported` work the same way. |
 | `native` | `refused-name` | `macos` | The file system on macOS refuses a name this case needs. |
@@ -134,6 +135,8 @@ case if the file system accepts it. A refusal without a row fails.
 On FreeBSD, chroot(2) reports a missing directory before it checks for
 root, so chroot's `missing` case runs there. macOS and Linux check first.
 It is refused when the manifest expects the case to set the host name.
+The runner reads uname(2) before and after each `run` case, and the case
+fails if the host name changed. It reads the name and does not set it.
 
 The `nice` variant reads the launcher's priority with getpriority(2) before
 the command runs. At niceness 15, the captured increments 4, 2, and 10

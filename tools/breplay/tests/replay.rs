@@ -302,7 +302,7 @@ fn main() {
         "{out}"
     );
     println!("ok refused fixture names count as complete and preserve runnable cases");
-    for id in ["declared", "here", "elsewhere", "unneeded"] {
+    for id in ["declared", "here", "elsewhere", "unneeded", "named"] {
         golden(id, b"", b"", "0\n");
     }
     fs::write(
@@ -317,9 +317,10 @@ fn main() {
         r#"{"id":"declared","source":"manual","argv":["linked"]},
         {"id":"here","source":"manual","argv":["linked"]},
         {"id":"elsewhere","source":"manual","argv":["linked"]},
-        {"id":"unneeded","source":"manual","argv":["linked"],"env":{"BTEST_ROOT":"1"}}"#,
+        {"id":"unneeded","source":"manual","argv":["linked"],"env":{"BTEST_ROOT":"1"}},
+        {"id":"named","source":"manual","argv":["linked"],"env":{"BTEST_ROOT":"1","BTEST_HOST_INITIAL":"a1.b"}}"#,
         1,
-        [2, 0, 2],
+        [2, 0, 3],
     );
     for reason in ["console", "clock"] {
         assert!(out.contains(&format!(r#""detail":"{reason}""#)), "{out}");
@@ -331,6 +332,9 @@ fn main() {
             "more than one reason",
         ),
         ("declared\trun\tunprivileged\n", "invalid declaration"),
+        // The fixture's own host name cannot be dropped silently.
+        ("named\trun\tunprivileged\n", "invalid declaration"),
+        ("unneeded\trun\tinherited-name\n", "invalid declaration"),
     ] {
         fs::write(dir.join("hosts.tsv"), rows).unwrap();
         let result = Command::new(env!("CARGO_BIN_EXE_breplay"))
@@ -341,6 +345,12 @@ fn main() {
         let message = String::from_utf8(result.stderr).unwrap();
         assert!(message.contains(error), "{message}");
     }
+    fs::write(dir.join("hosts.tsv"), "named\trun\tinherited-name\n").unwrap();
+    run(
+        r#"{"id":"named","source":"manual","argv":["linked"],"env":{"BTEST_ROOT":"1","BTEST_HOST_INITIAL":"a1.b"}}"#,
+        0,
+        [1, 0, 0],
+    );
     fs::remove_file(dir.join("hosts.tsv")).unwrap();
     println!("ok declared reasons, other hosts, and root suites without privileged calls");
     fs::write(

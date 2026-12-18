@@ -143,6 +143,19 @@ fn core_suites_declare_their_reasons() {
 }
 
 #[test]
+fn root_suite_case_keeps_the_host_name() {
+    // The query stands in for uname(2), so this test renames no host.
+    let name = std::cell::RefCell::new(OsString::from("before"));
+    let query = || Ok(name.borrow().clone());
+    assert_eq!(variants::keep_name(query, || Ok(7)).unwrap(), 7);
+    let renamed = variants::keep_name(query, || {
+        *name.borrow_mut() = "after".into();
+        Ok(7)
+    });
+    assert!(renamed.unwrap_err().to_string().contains("host name"));
+}
+
+#[test]
 fn process_fixture_requires_a_private_target() {
     let (_, suite) = suite("kill");
     let mut case = suite.cases.into_iter().find(|c| c.id == "send").unwrap();

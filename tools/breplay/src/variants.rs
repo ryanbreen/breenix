@@ -157,10 +157,14 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
                 }
             }
             // The manifest marks a whole suite for root. This case ends before
-            // any privileged call, and it checks no name set during the case.
-            (Some("run"), Some("unprivileged"), None)
+            // any privileged call, so the host name must stay as it was.
+            // inherited-name puts the host's own name in place of the one
+            // that the guest fixture sets first.
+            (Some("run"), Some(name @ ("unprivileged" | "inherited-name")), None)
                 if case.env.contains_key("BTEST_ROOT")
-                    && !case.env.contains_key("BTEST_HOST_EXPECT") =>
+                    && !case.env.contains_key("BTEST_HOST_EXPECT")
+                    && case.env.contains_key("BTEST_HOST_INITIAL")
+                        == (name == "inherited-name") =>
             {
                 variant.unprivileged = true;
             }
@@ -178,6 +182,19 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
         }
     }
     Ok(variants)
+}
+
+/// btest's hostname fixture makes the same uname(2) check in the guest.
+pub fn keep_name<T>(
+    query: impl Fn() -> io::Result<OsString>,
+    run: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let before = query().op("read host name")?;
+    let result = run();
+    if query().op("read host name")? != before {
+        return Err("the host name changed during the case".into());
+    }
+    result
 }
 
 impl Variant<'_> {
