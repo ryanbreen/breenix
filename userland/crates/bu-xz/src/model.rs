@@ -113,10 +113,10 @@ impl State {
     }
 }
 
-struct Length {
-    choice: [u16; 2],
-    small: [[[u16; 8]; 16]; 2],
-    high: [u16; 256],
+pub(super) struct Length {
+    pub(super) choice: [u16; 2],
+    pub(super) small: [[[u16; 8]; 16]; 2],
+    pub(super) high: [u16; 256],
 }
 impl Length {
     fn new() -> Self {
@@ -137,17 +137,17 @@ impl Length {
 }
 
 pub struct Model {
-    lc: usize,
-    lp_mask: usize,
-    pb_mask: usize,
-    lit: Vec<[u16; 768]>,
-    is_match: [[u16; 16]; 12],
-    rep: [[u16; 4]; 12],
-    long: [[u16; 16]; 12],
-    lengths: [Length; 2],
-    slots: [[u16; 64]; 4],
-    near: [[u16; 32]; 10],
-    align: [u16; 16],
+    pub(super) lc: usize,
+    pub(super) lp_mask: usize,
+    pub(super) pb_mask: usize,
+    pub(super) lit: Vec<[u16; 768]>,
+    pub(super) is_match: [[u16; 16]; 12],
+    pub(super) rep: [[u16; 4]; 12],
+    pub(super) long: [[u16; 16]; 12],
+    pub(super) lengths: [Length; 2],
+    pub(super) slots: [[u16; 64]; 4],
+    pub(super) near: [[u16; 32]; 10],
+    pub(super) align: [u16; 16],
 }
 impl Model {
     pub fn new(prop: u8, lzma2: bool) -> Result<Self> {

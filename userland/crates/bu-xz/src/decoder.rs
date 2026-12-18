@@ -1,5 +1,11 @@
 use super::{container::*, model::*, *};
 use io::{BufReader, Result};
+mod burst;
+
+// Bytes between writes. The ring extends the dictionary by as much, so
+// that the part being written and the copies past a match stay clear of
+// the bytes a distance can reach.
+const FLUSH: usize = 1 << 16;
 
 struct Input<'a, R> {
     r: BufReader<R>,
@@ -81,42 +87,6 @@ impl<R: Read> Bits for Range<'_, '_, R> {
         }
         Ok(usize::from(!below))
     }
-    #[inline]
-    fn direct(&mut self, width: usize, _: usize) -> Result<usize> {
-        let mut bits = width - 4;
-        let mut value = 0;
-        while bits != 0 {
-            if (TOP / 2..TOP).contains(&self.range) {
-                // Normalization multiplies the range by 256.
-                // Up to eight halvings are exact, and only the last
-                // can put the range below TOP again.
-                self.normalize()?;
-                let n = bits.min(8);
-                self.range >>= n;
-                value = (value << n) | (self.code / self.range) as usize;
-                self.code %= self.range;
-                bits -= n;
-            } else {
-                value = (value << 1) | self.split(None, 0)?;
-                bits -= 1;
-            }
-        }
-        Ok(value << 4)
-    }
-    // The leading one of the tree index is followed by the decoded
-    // bits in traversal order. Reverse once for low-bit-first trees.
-    #[inline(always)]
-    fn tree(&mut self, t: &mut [u16], width: usize, reverse: bool, _: usize) -> Result<usize> {
-        let mut node = 1usize;
-        for _ in 0..width {
-            node = (node << 1) | self.bit(&mut t[node], 0)?;
-        }
-        Ok(if reverse {
-            node.reverse_bits() >> (usize::BITS as usize - width)
-        } else {
-            node - (1 << width)
-        })
-    }
 }
 
 pub(super) enum Check {
@@ -173,11 +143,15 @@ impl Check {
 // precede the integrity check and use a separate ring.
 struct Window<'a, W> {
     out: &'a mut W,
+    // A ring that doubles up to size + FLUSH before it first wraps.
     history: Vec<u8>,
     size: usize,
+    // Bytes since the dictionary reset, and the ring index of the next.
     pos: usize,
+    at: usize,
+    // Ring index of the first byte not yet written.
+    done: usize,
     total: u64,
-    pending: usize,
     filtered: Vec<u8>,
     delta: Vec<(usize, [u8; 256])>,
     check: Check,
@@ -204,33 +178,31 @@ impl<'a, W: Write> Window<'a, W> {
             history: vec![],
             size,
             pos: 0,
+            at: 0,
+            done: 0,
             total: 0,
-            pending: 0,
             filtered: vec![],
             delta: delta.into_iter().map(|d| (d, [0; 256])).collect(),
             check: Check::new(check),
         })
     }
     #[inline(always)]
-    fn slot(&self, pos: usize) -> usize {
-        if self.size.is_power_of_two() {
-            pos & (self.size - 1)
-        } else {
-            pos % self.size
-        }
-    }
-    #[inline(always)]
     fn get(&self, d: usize) -> Result<u8> {
         require(d <= self.pos && d <= self.size)?;
-        Ok(self.history[self.slot(self.pos - d)])
+        let from = if d <= self.at {
+            self.at
+        } else {
+            self.at + self.history.len()
+        };
+        Ok(self.history[from - d])
     }
     fn flush(&mut self) -> Result<()> {
-        let n = std::mem::take(&mut self.pending);
+        let raw = &self.history[self.done..self.at];
+        let n = raw.len();
         if n == 0 {
             return Ok(());
         }
-        let end = self.slot(self.pos - 1) + 1;
-        let raw = &self.history[end - n..end];
+        self.done = self.at;
         let bytes = if self.delta.is_empty() {
             raw
         } else {
@@ -249,64 +221,45 @@ impl<'a, W: Write> Window<'a, W> {
         self.check.update(bytes);
         Ok(())
     }
-    // Pending bytes form one contiguous slice of raw history. Publish
-    // them before the dictionary wraps or a reset discards that slice.
+    // Unwritten bytes form one contiguous slice of the ring.
     #[inline]
-    fn advance(&mut self, n: usize, end: usize) -> Result<()> {
+    fn advance(&mut self, n: usize) -> Result<()> {
         self.pos += n;
         self.total += n as u64;
-        self.pending += n;
-        if self.pending >= 16384 || end == self.size {
+        self.at += n;
+        if self.at - self.done >= FLUSH {
             self.flush()?;
         }
         Ok(())
     }
-    fn push(&mut self, b: u8) -> Result<()> {
-        let dst = self.slot(self.pos);
-        if self.pos < self.size {
-            self.reserve_history(1)?;
-            self.history.push(b)
-        } else {
-            self.history[dst] = b
-        }
-        self.advance(1, dst + 1)
-    }
-    fn copy_match(&mut self, d: usize, n: usize) -> Result<()> {
-        require(d <= self.pos && d <= self.size)?;
-        // Wraparound uses the byte path.
-        // The source may overlap the destination when n > d.
-        let src = self.slot(self.pos - d);
-        let dst = self.slot(self.pos);
-        if src + n <= self.size && dst + n <= self.size {
-            if self.pos < self.size {
-                self.reserve_history(n)?;
-                // Initialize the growing dictionary directly from the match.
-                if n <= d {
-                    self.history.extend_from_within(src..src + n);
-                } else if d == 1 {
-                    self.history.resize(dst + n, self.history[src]);
-                } else {
-                    for k in 0..n {
-                        self.history.push(self.history[src + k]);
-                    }
-                }
-            } else if n <= d {
-                self.history.copy_within(src..src + n, dst);
-            } else if d == 1 {
-                let byte = self.history[src];
-                self.history[dst..dst + n].fill(byte);
-            } else {
-                for k in 0..n {
-                    self.history[dst + k] = self.history[src + k];
-                }
-            }
-            self.advance(n, dst + n)?;
-        } else {
-            for _ in 0..n {
-                self.push(self.get(d)?)?;
-            }
+    // Make room for n bytes at the cursor unless the ring has its full
+    // length. Wrap once the cursor reaches the end.
+    #[inline]
+    fn reserve(&mut self, n: usize) -> Result<()> {
+        if self.history.len() - self.at < n {
+            self.grow(n)?;
         }
         Ok(())
+    }
+    #[cold]
+    fn grow(&mut self, n: usize) -> Result<()> {
+        let old = self.history.len();
+        let len = (2 * old).max(old + n).max(4096).min(self.size + FLUSH);
+        self.history
+            .try_reserve_exact(len - old)
+            .map_err(|_| error("Memory allocation failed"))?;
+        self.history.resize(len, 0);
+        if self.at == len {
+            self.flush()?;
+            self.at = 0;
+            self.done = 0;
+        }
+        Ok(())
+    }
+    fn push(&mut self, b: u8) -> Result<()> {
+        self.reserve(1)?;
+        self.history[self.at] = b;
+        self.advance(1)
     }
     fn run(
         &mut self,
@@ -327,6 +280,10 @@ impl<'a, W: Write> Window<'a, W> {
         };
         let mut left = len;
         loop {
+            if let burst::Stop::End = self.burst(&mut rc, model, state, &mut left)? {
+                rc.normalize()?;
+                return require(!chunk && (len == u64::MAX || left == 0) && rc.code == 0);
+            }
             if left == 0 {
                 rc.normalize()?;
             }
@@ -354,7 +311,9 @@ impl<'a, W: Write> Window<'a, W> {
             if let Token::Literal(b) = token {
                 self.push(b)?
             } else {
-                self.copy_match(state.reps[0], n)?;
+                for _ in 0..n {
+                    self.push(self.get(state.reps[0])?)?;
+                }
             }
             require(n == token.len())?;
         }
@@ -377,34 +336,15 @@ impl<'a, W: Write> Window<'a, W> {
             if input.is_empty() {
                 return Err(error(EOF));
             }
-            let start = self.slot(self.pos);
-            let len = left.min(input.len()).min(self.size - start);
-            let bytes = &input[..len];
-            if self.pos < self.size {
-                self.reserve_history(len)?;
-                self.history.extend_from_slice(bytes);
-            } else {
-                self.history[start..start + len].copy_from_slice(bytes);
-            }
+            let wanted = left.min(input.len());
+            self.reserve(wanted)?;
+            let len = wanted.min(self.history.len() - self.at);
+            self.history[self.at..][..len].copy_from_slice(&input[..len]);
             i.r.consume(len);
             i.meter.charge(len - 1)?;
             i.pos += len;
             left -= len;
-            self.advance(len, start + len)?;
-        }
-        Ok(())
-    }
-    fn reserve_history(&mut self, len: usize) -> Result<()> {
-        if self.history.capacity() - self.history.len() < len {
-            let extra = self
-                .history
-                .len()
-                .max(4096)
-                .max(len)
-                .min(self.size - self.pos);
-            self.history
-                .try_reserve_exact(extra)
-                .map_err(|_| error("Memory allocation failed"))?;
+            self.advance(len)?;
         }
         Ok(())
     }
@@ -419,9 +359,9 @@ impl<'a, W: Write> Window<'a, W> {
                 return Ok(());
             }
             if control == 1 || control >= 224 {
+                // No distance reaches back past a reset, so reuse the ring.
                 self.flush()?;
-                self.pos = 0;
-                self.history.clear();
+                (self.pos, self.at, self.done) = (0, 0, 0);
                 prop = None
             } else {
                 require(self.pos != 0)?
@@ -909,6 +849,49 @@ fn dictionary_reset_preserves_pending_output() {
     assert_eq!(out, [0xff, 0x00, 0x80]);
 }
 
+// A reset puts the earlier bytes out of reach, so the next packets reuse
+// their space. The delta, the check, and the total run on.
+#[test]
+fn dictionary_resets_reuse_the_history() {
+    let data: Vec<u8> = (0..200_000u32).map(|i| (i % 1000 / 7) as u8).collect();
+    let opt = Options {
+        format: Format::Raw,
+        threads: 1,
+        ..Options::default()
+    };
+    let mut frame = vec![];
+    encode(data.as_slice(), &mut frame, opt).unwrap();
+    assert_eq!(frame.pop(), Some(0));
+    let mut lengths = vec![];
+    for count in [1, 40] {
+        let mut packets = frame.repeat(count);
+        packets.push(0);
+        let mut input = Input {
+            r: BufReader::new(packets.as_slice()),
+            meter: &mut Meter::default(),
+            pos: 0,
+            end: usize::MAX,
+        };
+        let mut out = vec![];
+        let mut window = Window::new(&mut out, 64 * MIB, usize::MAX, 1, vec![1]).unwrap();
+        window.chunks(&mut input).unwrap();
+        window.flush().unwrap();
+        lengths.push(window.history.len());
+        let (total, sum) = (window.total, window.check.bytes().unwrap());
+        let mut last = 0u8;
+        let expected: Vec<u8> = (data.repeat(count).iter())
+            .map(|b| {
+                last = last.wrapping_add(*b);
+                last
+            })
+            .collect();
+        assert!(out == expected);
+        assert_eq!(total, expected.len() as u64);
+        assert_eq!(sum, bu_crc::crc32(0, &expected).to_le_bytes());
+    }
+    assert_eq!(lengths[0], lengths[1]);
+}
+
 #[test]
 fn stored_packet_wraps_and_releases_truncated_prefix() {
     // A stored packet can wrap the dictionary several times. Check the
@@ -943,39 +926,71 @@ fn stored_packet_wraps_and_releases_truncated_prefix() {
     }
 }
 
+// With an input buffer below its lookahead the burst loop declines, so
+// the checked path decodes the whole stream.
 #[test]
-fn direct_distances_agree_with_individual_splits() {
-    for width in 6..=30 {
-        for range in [TOP / 32, TOP / 2, TOP - 1, TOP, TOP + 1, u32::MAX] {
-            for code in [0, range / 2, range - 1] {
-                let decode = |group: bool| {
-                    let mut input = Input {
-                        r: BufReader::new(&[0xa3, 0xff, 0x08, 0xc1][..]),
-                        meter: &mut Meter::default(),
-                        pos: 0,
-                        end: 4,
-                    };
-                    let mut rc = Range {
-                        input: &mut input,
-                        range,
-                        code,
-                    };
-                    let value = if group {
-                        rc.direct(width, 0)
-                    } else {
-                        (4..width)
-                            .rev()
-                            .try_fold(0, |v, i| rc.split(None, 0).map(|bit| v | (bit << i)))
-                    };
-                    (
-                        value.map_err(|e| e.to_string()),
-                        rc.range,
-                        rc.code,
-                        rc.input.pos,
-                    )
-                };
-                assert_eq!(decode(true), decode(false));
+fn bursts_agree_with_checked_tokens() {
+    let mut data = vec![];
+    let mut x = 1u32;
+    for i in 0..2500usize {
+        x = x.wrapping_mul(0x0019_660d).wrapping_add(0x3c6e_f35f);
+        match x >> 29 {
+            0..=2 => data.push((x >> 8) as u8),
+            3 => data.extend_from_slice(&(i as u32 / 3).to_le_bytes()),
+            kind => {
+                // Periods 1 to 40, recent repeats, and reach past one wrap.
+                let reach = [40, 300, 4000, 70000][kind as usize - 4];
+                let d = 1 + (x >> 8) as usize % reach;
+                for _ in 0..2 + (x >> 4) as usize % 300 {
+                    data.push(data.len().checked_sub(d).map_or(7, |k| data[k]));
+                }
             }
+        }
+    }
+    let base = Options {
+        format: Format::Raw,
+        threads: 1,
+        memory: usize::MAX,
+        ..Options::default()
+    };
+    for (lzma1, prop, dict, delta) in [
+        (false, 93, 4096, 0),
+        (false, 2 * 45 + 2 * 9 + 2, 1 << 16, 3),
+        (true, 4 * 45 + 4 * 9, 4097, 0),
+    ] {
+        let mut opt = Options {
+            lzma1,
+            prop,
+            delta: [delta, 0, 0],
+            ..base
+        };
+        opt.search.dict = dict;
+        let mut frame = vec![];
+        encode(data.as_slice(), &mut frame, opt).unwrap();
+        let run = |frame: &[u8], capacity, limit| {
+            let mut out = vec![];
+            let mut meter = Meter::new(limit);
+            let mut input = Input {
+                r: BufReader::with_capacity(capacity, frame),
+                meter: &mut meter,
+                pos: 0,
+                end: usize::MAX,
+            };
+            let result = raw(&mut input, &mut out, opt).map_err(|e| e.to_string());
+            (result, out, meter.steps)
+        };
+        let whole = run(&frame, 8192, u64::MAX);
+        assert_eq!(whole.0, Ok(()));
+        assert!(whole.1 == data);
+        assert!(whole == run(&frame, 16, u64::MAX));
+        let half = whole.2 / 2;
+        assert!(run(&frame, 8192, half) == run(&frame, 16, half));
+        for k in 1..60 {
+            let at = k * frame.len() / 60;
+            assert!(run(&frame[..at], 8192, u64::MAX) == run(&frame[..at], 16, u64::MAX));
+            let mut bad = frame.clone();
+            bad[at] ^= 1 << (k % 8);
+            assert!(run(&bad, 8192, u64::MAX) == run(&bad, 16, u64::MAX), "{at}");
         }
     }
 }
