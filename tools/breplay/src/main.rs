@@ -200,7 +200,7 @@ fn unsupported(program: &str, case: &Case) -> Option<Reason> {
     // the ordinary command profile, without the recorder's exec grant.
     let environment = case.env.iter().filter_map(|(key, value)| {
         let shell = key == "SHELL" && value == "/bin/sh" && matches!(program, "script" | "resize");
-        // which only checks executable metadata. It never launches the result.
+        // which checks executable metadata without launching the result.
         let lookup = program == "which" && key == "PATH" && value == ".:/bin";
         (!shell && !lookup).then_some(value)
     });
