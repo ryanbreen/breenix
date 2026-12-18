@@ -1,0 +1,80 @@
+use std::{env, fs, process::Command};
+
+#[test]
+fn option_map_respects_clusters_values_aliases_and_raw_bytes() {
+    let dir = env::temp_dir().join(format!("option-map-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::create_dir(dir.join("golden")).unwrap();
+    for case in ["group", "value", "alias"] {
+        fs::write(dir.join(format!("golden/{case}.status")), "0\n").unwrap();
+    }
+    fs::write(
+        dir.join("manifest.json"),
+        r#"{
+        "format":1,"program":"head","binary":"head","cases":[
+        {"id":"group","source":"manual","argv":["-qn2","--lines=4","--","-v"]},
+        {"id":"value","source":"manual","argv":["--bytes","-v",{"hex":"2d6eff"}]},
+        {"id":"alias","source":"manual","argv":["--quiet","-q","-n","--","-v"]}]}"#,
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_breplay"))
+        .arg("--option-map")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8(result.stderr).unwrap()
+    );
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap().trim(),
+        r#"{"alias":["-n","-q","-v"],"group":["-n","-q"],"value":["-c","-n"]}"#
+    );
+}
+
+#[test]
+fn echo_operands_do_not_count_as_switches() {
+    let result = Command::new(env!("CARGO_BIN_EXE_breplay"))
+        .args(["--option-map", "../../userland/echo/suite"])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let map = String::from_utf8(result.stdout).unwrap();
+    for id in ["literal", "invalid", "posix", "raw-bytes"] {
+        assert!(map.contains(&format!("\"{id}\":[]")), "{map}");
+    }
+    assert!(map.contains(r#""group":["-E","-e","-n"]"#));
+}
+
+fn option_map(program: &str) -> String {
+    let result = Command::new(env!("CARGO_BIN_EXE_breplay"))
+        .arg("--option-map")
+        .arg(format!("../../userland/{program}/suite"))
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    String::from_utf8(result.stdout).unwrap()
+}
+
+#[test]
+fn usage_errors_do_not_exercise_options_but_differences_do() {
+    for (program, case) in [
+        ("mktemp", "short"),
+        ("tput", "unknown"),
+        ("df", "conflict"),
+        ("bracket", "missing"),
+    ] {
+        let map = option_map(program);
+        assert!(map.contains(&format!("\"{case}\":[]")), "{map}");
+    }
+    assert!(option_map("cmp").contains(r#""quiet":["-s"]"#));
+}
+
+#[test]
+fn compression_levels_are_distinct() {
+    let map = option_map("bunzip2");
+    assert!(map.contains(r#""keep":["-9","-d","-k"]"#), "{map}");
+    assert!(!map.contains(r#""-1""#));
+}
