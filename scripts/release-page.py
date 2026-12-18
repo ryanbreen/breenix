@@ -151,7 +151,7 @@ class Core:
             path = self.root / command / "suite/hosts.tsv"
             for line in path.read_text().splitlines() if path.is_file() else []:
                 case, kind, value = line.split("\t")
-                host = value if kind in ("stdout", "stty") else kind.removesuffix("-stty-save")
+                host = value if kind in ("stdout", "stderr", "stty") else kind.removesuffix("-stty-save")
                 if host in SYSTEMS and case in (self.cases[command] or []):
                     cases = found.setdefault((command, host), [])
                     if case not in cases:

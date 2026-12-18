@@ -60,6 +60,10 @@ pub fn priority() -> io::Result<(i32, i32)> {
     // setpriority(PRIO_PROCESS, 0, 25) read back as 20.
     Ok((value, 20))
 }
+/// The account is a person's, so a suite must not change its other processes.
+pub fn private_account() -> io::Result<bool> {
+    Ok(false)
+}
 pub fn contained_root() -> io::Result<bool> {
     // SAFETY: no arguments.
     let (uid, euid) = unsafe { (native::getuid(), native::geteuid()) };

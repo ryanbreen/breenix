@@ -91,12 +91,36 @@ mkdir -p target
 nice -n 15 cargo build --manifest-path tools/breplay/Cargo.toml --target "$target" \
   -j 8 --release --locked --offline --message-format=json-render-diagnostics >target/replay.jsonl
 out=$(jq -r 'select(.reason=="build-script-executed" and (.package_id|contains("breplay")))|.out_dir' target/replay.jsonl)
-COPYFILE_DISABLE=1 tar -cf - userland/cat/suite \
+COPYFILE_DISABLE=1 tar -cf - userland/cat/suite userland/cat/Cargo.toml \
   -C "$PWD/tools/breplay/target/$target/release" breplay \
   -C "$out/artifacts/$target/release" cat |
   scripts/freebsd-vm.sh ssh tar -xf -
 scripts/freebsd-vm.sh ssh nice -n 15 ./breplay ./cat userland/cat/suite work-cat
 ```
+
+Copy each command's `Cargo.toml` beside its suite. The version cases read
+the expected number from it, and fail without it.
+
+### A run for the release page
+
+Set `BREPLAY_PACKAGES` to the names in `core.txt` and stage the 161 checked
+commands in one directory, so that each suite finds its helpers. Replay the
+suites one at a time and save each record under the build's commit, as the
+[release page](release-page.md#saving-records) describes. For one suite:
+
+```sh
+set -o pipefail
+scripts/freebsd-vm.sh ssh nice -n 15 ./breplay ./cat userland/cat/suite work-cat |
+  python3 scripts/release_records.py --commit "$(git rev-parse HEAD)"
+```
+
+The records go under `freebsd-x86_64-individual`. In the page's manifest, a
+run with host `freebsd`, arch `x86_64`, and version `15.2` reads them.
+
+Replay renice over its own connection. Its `user` case raises the nice value
+of the account's processes, which an unprivileged account cannot undo.
+The runner first lists the account's processes with ps(1). It runs the case
+only when they are the runner and the login session above it.
 
 ## Probe record
 
@@ -120,6 +144,32 @@ this version of playback lacks. FreeBSD supports job control. The table
 preserves that run's label for audit, and the case remains unverified.
 Replay now supervises this foreground job and compares its stopped and
 final terminal settings with the shared capture (#4053).
+
+### Release run observations
+
+On 2026-12-18 the 161 suites ran once with option recording, at commit
+1265b708a8dd: 2,540 cases passed, 13 failed, and 18 were unsupported. The
+nine suites that a fix or a staging error touched ran again at 1c9c40ddfeee:
+54 passed, 0 failed, and 8 were unsupported.
+
+Taking the later result of each suite gives 2,571 cases, of which 2,554
+passed, 0 failed, and 17 were unsupported: 8 privileged, and 9 that need
+procfs, per-descriptor nodes, or O_NOATIME. Those passing cases covered 646
+of the 649 daily options. The other three are chroot's. These totals span
+two commits. No commit has a full run without failures, so they are
+observations and earn no credit on the release page.
+
+* The root file system's device is `/dev/gpt/rootfs`. Its 15 characters
+  widen the first column of `df -T .` and `df -hi .` by one, so the `types`
+  and `inodes` cases have FreeBSD goldens. Each is one byte longer than the
+  shared golden, so it ends at the same place in the header. A guest with
+  another root device needs its own.
+* hostname(1) documents `-f` as the default behavior and `-d` as the domain
+  in the node name. Both printed the node name, which has no dot. The same
+  options of our command ask the resolver. The runner takes the expected
+  name from `getent hosts`, whose canonical name had a domain.
+* chroot(2) needs root. `security.bsd.unprivileged_chroot` was 0, so the
+  `identity`, `groups`, and `directory` cases are unsupported.
 
 ### FreeBSD 15.2 observations for #4049
 
