@@ -141,9 +141,10 @@ A family counts a shared option once across passing cases from the same
 run. The alias row scores its own mode or distinct options. The witness columns name
 a reviewed case and its exact arguments, one field per argument. A dash
 in the case field means the name still needs a witness. An explicit
-override does not prove a default. For example, vdir’s `-g` selects
-long format even when invoked as ls. Both unlzma and lzcat still need
-evidence that distinguishes LZMA-only decoding from automatic detection.
+override is not evidence of a default. For example, vdir’s `-g` selects
+long format even when invoked as ls. The lzcat witness decodes an LZMA file
+and, with `-f`, copies an xz file unchanged, which automatic detection
+would decode. unlzma still needs evidence of that kind.
 
 Daily coverage requires 100% on each host. Full coverage is informational.
 The page lists gaps, host limitations, and tested refusals. Neither a
@@ -156,6 +157,8 @@ compares the file and its contents. An empty argument vector is
 required for `@no-args`.
 Nonzero exits can be evidence for false predicates, differences,
 unsuccessful searches, and false. Bare logname and reset require success.
+Two reviewed refusals count by case name because only the option causes
+them: comm’s `strict` for `--check-order` and patch’s `forward` for `-N`.
 For yes, a captured prefix followed by SIGPIPE can demonstrate strings.
 The `#witness` rows name a command, an option, and a reviewed case with
 its exact arguments. Each case exits nonzero with the option's own effect

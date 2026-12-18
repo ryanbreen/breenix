@@ -444,6 +444,13 @@
         "XZ_OPT": "-d ignored"
       },
       "source": "gnu"
-    }
+    },
+    {"id": "level-1", "argv": ["-1", "-T1"], "source": "gnu"},
+    {"id": "level-2", "argv": ["-2", "-T1"], "source": "gnu"},
+    {"id": "level-3", "argv": ["-3", "-T1"], "source": "gnu"},
+    {"id": "level-4", "argv": ["-4", "-T1"], "source": "gnu"},
+    {"id": "level-5", "argv": ["-5", "-T1"], "source": "gnu"},
+    {"id": "level-7", "argv": ["-7", "-T1"], "source": "gnu"},
+    {"id": "level-8", "argv": ["-8", "-T1"], "source": "gnu"}
   ]
 }

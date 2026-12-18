@@ -111,6 +111,16 @@ fn usage_errors_do_not_exercise_options_but_differences_do() {
 }
 
 #[test]
+fn reviewed_refusals_prove_their_option() {
+    let comm = option_map("comm");
+    assert!(comm.contains(r#""strict":["--check-order"]"#), "{comm}");
+    assert!(comm.contains(r#""unsorted":[]"#), "{comm}");
+    let patch = option_map("patch");
+    assert!(patch.contains(r#""forward":["-N","-p"]"#), "{patch}");
+    assert!(patch.contains(r#""reject":[]"#), "{patch}");
+}
+
+#[test]
 fn effective_identity_requires_the_bare_invocation() {
     let map = option_map("whoami");
     assert!(map.contains(r#""effective":["@no-args"]"#), "{map}");
@@ -151,4 +161,5 @@ fn diagnostics_do_not_prove_no_argument_defaults() {
 #[test]
 fn automatic_detection_also_decodes_tlz() {
     assert!(!option_map("unlzma").contains("@default-d-lzma"));
+    assert!(option_map("lzcat").contains(r#""defaults":["-f","@default-dc-lzma"]"#));
 }

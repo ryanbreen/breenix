@@ -69,6 +69,11 @@
       "path": "literal",
       "kind": "file",
       "text": "apple\npear\na.b\nthree\nfour\nfive\nsix\n"
+    },
+    {
+      "path": "hues",
+      "kind": "file",
+      "text": "\u001b[31mred\u0001more\u001b[0m\nplain\n"
     }
   ]
 }

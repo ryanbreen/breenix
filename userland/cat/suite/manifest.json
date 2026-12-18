@@ -34,6 +34,9 @@
     {"id": "raw-input", "argv": [], "source": "gnu"},
     {"id": "tabs-long", "argv": ["--tabs"], "source": "gnu"},
     {"id": "buffer-long", "argv": ["--unbuffered"], "source": "gnu"},
-    {"id": "space-name", "argv": ["no such/file"], "source": "gnu"}
+    {"id": "space-name", "argv": ["no such/file"], "source": "gnu"},
+    {"id": "ends", "argv": ["-E", "f"], "source": "gnu", "fixture": "marks"},
+    {"id": "tabs", "argv": ["-T", "f"], "source": "gnu", "fixture": "marks"},
+    {"id": "nonprinting", "argv": ["-v", "f"], "source": "gnu", "fixture": "marks"}
   ]
 }

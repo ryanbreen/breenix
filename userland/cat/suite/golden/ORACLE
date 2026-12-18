@@ -7,3 +7,6 @@ raw-input	Homebrew gcat	cat (GNU coreutils) 9.12
 tabs-long	Homebrew gcat	cat (GNU coreutils) 9.12
 buffer-long	Homebrew gcat	cat (GNU coreutils) 9.12
 space-name	Homebrew gcat	cat (GNU coreutils) 9.12
+ends	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cat	coreutils 9.7-3
+tabs	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cat	coreutils 9.7-3
+nonprinting	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cat	coreutils 9.7-3
