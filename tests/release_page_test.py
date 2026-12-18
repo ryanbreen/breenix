@@ -204,6 +204,19 @@ class ReleasePageTest(unittest.TestCase):
         self.assertIn("Breenix ARM64: no clean run of the bu links", rest)
         self.assertIn("Breenix x86-64: no clean run of the bu links", rest)
 
+    def test_freebsd_architectures_do_not_combine(self):
+        self.complete()
+
+        def split(manifest):
+            for run in manifest["runs"]:
+                if (run["host"], run["form"]) == ("freebsd", "bu"):
+                    run["arch"] = "aarch64"
+        self.edit("release.json", split)
+        _, _, summary = self.generate()
+        state, rest = self.state(summary, "5. Binaries")
+        self.assertEqual(state, "open")
+        self.assertIn("FreeBSD x86-64: no clean run of the bu links", rest)
+
 
 if __name__ == "__main__":
     unittest.main()

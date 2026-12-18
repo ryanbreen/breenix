@@ -341,6 +341,25 @@ def run_gaps(run, core):
     return gaps
 
 
+def binary_gaps(data, core, target):
+    """One host's clean runs by binary form, and what its binaries lack."""
+    runs = [r for r in data["runs"] if r.target == target]
+    # Breenix installs the individual commands. Its bu is held to the bar once a run includes it.
+    forms = [f for f in FORMS if (target[0], f) != ("breenix", "bu") or any(r.form == f for r in runs)]
+    clean = {r.form for r in runs if not run_gaps(r, core)}
+    gaps = [f"{target_name(target)}: no clean run of the {FORMS[f]}" for f in forms if f not in clean]
+    built = [a for a in data["artifacts"] if a["target"] == target]
+    if not built:
+        gaps.append(f"{target_name(target)}: no sizes")
+    for artifact in built:
+        absent = {"bu", *core.commands} - set(artifact["files"])
+        if "bu" not in forms:
+            absent.discard("bu")
+        if absent:
+            gaps.append(f"{target_name(target)}: {len(absent)} of the binaries without a size")
+    return len(clean), gaps
+
+
 def criteria(data, core):
     """Rows of (criterion, what the records show, what is missing)."""
     runs = data["runs"]
@@ -367,24 +386,13 @@ def criteria(data, core):
     rows.append(("4. Suites", f"{good} of {len(REQUIRED)} required hosts meet the bar.", gaps))
 
     gaps, good = [], 0
+    supplied = {r.target for r in runs} | {a["target"] for a in data["artifacts"]}
     for target in REQUIRED:
-        # Breenix installs the individual commands. Its bu is held to the bar once a run includes it.
-        forms = [f for f in FORMS if (target[0], f) != ("breenix", "bu")
-                 or any(covers(target, r.target) and r.form == f for r in runs)]
-        for form in forms:
-            if any(covers(target, r.target) and r.form == form and not run_gaps(r, core) for r in runs):
-                good += 1
-            else:
-                gaps.append(f"{target_name(target)}: no clean run of the {FORMS[form]}")
-        built = [a for a in data["artifacts"] if covers(target, a["target"])]
-        if not built:
-            gaps.append(f"{target_name(target)}: no sizes")
-        for artifact in built:
-            absent = {"bu", *core.commands} - set(artifact["files"])
-            if "bu" not in forms:
-                absent.discard("bu")
-            if absent:
-                gaps.append(f"{target_name(target)}: {len(absent)} of the binaries without a size")
+        # Judge each architecture alone and report the one with fewer gaps.
+        found = [binary_gaps(data, core, t) for t in sorted(supplied) if covers(target, t)]
+        clean, missing = min(found or [binary_gaps(data, core, target)], key=lambda f: len(f[1]))
+        good += clean
+        gaps += missing
     lock = core.root / "Cargo.lock"
     crates = lock.read_text().count("\nsource = ") if lock.is_file() else None
     if crates is None:
