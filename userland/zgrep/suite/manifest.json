@@ -130,6 +130,7 @@
         "hi"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "number", "argv": ["-an", "hi", "raw"], "source": "gnu", "fixture": "members"}
   ]
 }

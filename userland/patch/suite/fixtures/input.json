@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "left",
+      "text": "top\nold\nend\n"
+    },
+    {
+      "kind": "file",
+      "path": "change",
+      "text": "--- left\n+++ left\n@@ -1,3 +1,3 @@\n top\n-old\n+new\n end\n"
+    }
+  ]
+}

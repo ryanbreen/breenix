@@ -206,6 +206,8 @@ impl Layout<'_, '_> {
                 Unit::Scalar('\x08') if bs == Processing::Raw => (bytes, 0),
                 Unit::Scalar('\r') if cr == Processing::Raw => (bytes, 0),
                 Unit::Scalar(c) if c.is_ascii_control() && !opt.raw => {
+                    // less(1), NATIONAL CHARACTER SETS and -D (C).
+                    effect = (!opt.more).then_some(b'C');
                     control = [b'^', bytes[0] ^ 0x40];
                     (&control[..], 2)
                 }
@@ -291,16 +293,15 @@ impl Layout<'_, '_> {
             } else if (header || pinned) && !opt.more && opt.use_color {
                 effect = Some(b'H')
             }
+            let mut standout = selected && !opt.use_color;
             if let Some(kind) = effect {
-                line.extend_from_slice(&opt.style(kind))
+                let style = opt.style(kind);
+                standout |= kind == b'C' && *style == *b"\x1b[7m";
+                line.extend_from_slice(&style)
             }
             line.extend_from_slice(part);
             if effect.is_some() {
-                line.extend_from_slice(if selected && !opt.use_color {
-                    b"\x1b[27m"
-                } else {
-                    b"\x1b[m"
-                })
+                line.extend_from_slice(if standout { b"\x1b[27m" } else { b"\x1b[m" })
             }
             cell += cols;
             if opt.wrap && matches!(tail[0], b' ' | b'\t') {

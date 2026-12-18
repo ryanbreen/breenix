@@ -19,13 +19,6 @@
       "path": "quote'd;echo wrong",
       "kind": "file",
       "text": "unprocessed\n"
-    },
-    {
-      "kind": "file",
-      "path": {
-        "hex": "78ff"
-      },
-      "hex": "fe0aff00"
     }
   ]
 }

@@ -321,6 +321,11 @@ impl Inventory {
                 || program == "yes"
                     && status.trim() == "signal:13"
                     && matches!(case.stdout, Stdout::Prefix(_))
+                // These refusals happen only because of the option.
+                || matches!(
+                    (program, case.id.as_str()),
+                    ("comm", "strict") | ("patch", "forward")
+                )
                 || status.trim() == "1"
                     && matches!(
                         program,

@@ -23,3 +23,7 @@ negative-offset	breenix-w2f-patch patch	GNU patch 2.7.6
 kept-delete	breenix-w2f-patch patch	GNU patch 2.7.6
 empty-create	breenix-w2f-patch patch	GNU patch 2.7.6
 bad-backup	breenix-w2f-patch patch	GNU patch 2.7.6
+input	breenix-w2f-patch patch	GNU patch 2.7.6
+merged	breenix-w2f-patch patch	GNU patch 2.7.6
+merge-hunks	breenix-w2f-patch patch	GNU patch 2.7.6
+merge-placed	breenix-w2f-patch patch	GNU patch 2.7.6
