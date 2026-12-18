@@ -26,6 +26,7 @@ pub trait Bits {
         }
         Ok(b)
     }
+    #[inline(always)]
     fn tree(&mut self, t: &mut [u16], width: usize, reverse: bool, v: usize) -> Result<usize> {
         let mut node = 1;
         let mut value = 0;
@@ -183,6 +184,15 @@ impl Model {
         }
         Ok(value)
     }
+    pub(super) fn length(
+        &mut self,
+        c: &mut impl Bits,
+        pos: usize,
+        rep: bool,
+        n: usize,
+    ) -> Result<usize> {
+        self.lengths[rep as usize].code(c, pos & self.pb_mask, n)
+    }
     // On decode, the range code supplies the decisions. On encode, 'emit'
     // supplies them. The two paths update exactly the same probabilities.
     pub fn token(
@@ -215,7 +225,7 @@ impl Model {
         let rep = &mut self.rep[s];
         let i = if let Token::Rep(i, _) = emit { i } else { 4 };
         if c.bit(&mut rep[0], usize::from(i != 4))? == 0 {
-            let n = self.lengths[0].code(c, p, emit.len().max(2))?;
+            let n = self.length(c, pos, false, emit.len().max(2))?;
             let d = if let Token::Match(d, _) = emit {
                 d - 1
             } else {
@@ -240,7 +250,7 @@ impl Model {
         };
         Ok(Token::Rep(
             index,
-            self.lengths[1].code(c, p, emit.len().max(2))?,
+            self.length(c, pos, true, emit.len().max(2))?,
         ))
     }
 }
