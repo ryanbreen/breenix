@@ -63,7 +63,7 @@ fn matches_cross_windows_and_short_input_buffers() {
 #[test]
 fn fixed_distances_at_the_window_limit() {
     // A full stored window followed by a fixed length-three match.
-    // Code 29 with all extra bits set reaches the first byte. Codes
+    // Code 29 with 13 extra bits set reaches the first byte. Codes
     // 30 and 31 are reserved even with a full history (RFC 1951 §3.2.6).
     let mut stream = vec![0, 0, 128, 255, 127];
     stream.extend_from_slice(b"abc");
