@@ -47,10 +47,18 @@ before filtering, and the decoder checks after reversing the chain.
 The parser prices alternative literals, distances, and repeat matches
 using the current probabilities without updating them. It keeps the
 cheapest path to each position in a bounded lookahead, stops at a long
-match, and updates the model as it emits the chosen path. Search depths
+match, and updates the model as it emits the chosen path. With automatic
+tree selection it lets matches starting inside the lookahead finish
+beyond it. Lengths sharing the same distance or repeat selector reuse
+that part of the price while the model is frozen. Search depths
 and cutoffs are local tuning parameters. The arithmetic encoder defers
 carries until the next byte is stable. Legacy output uses an unknown
 size and an end marker. LZMA2 can store an incompressible packet verbatim.
+For full 64 KiB packets the automatic tree path checks literal-context
+frequencies, repeated words, and sampled dictionary matches. When these
+suggest little compression, it stores the packet without a trial encode
+and indexes one suffix in four for later matches. This heuristic can
+miss savings on data that appears random.
 
 For automatic threading, the worker count is bounded by available parallelism
 and the budget divided by the preset cost plus three block buffers. A

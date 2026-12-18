@@ -18,7 +18,16 @@ impl<R: Read> Input<'_, R> {
         self.pos += 1;
         Ok(Some(b[0]))
     }
+    #[inline(always)]
     fn byte(&mut self) -> Result<u8> {
+        use io::BufRead;
+        if let Some(&b) = self.r.buffer().first() {
+            require(self.pos < self.end)?;
+            self.meter.charge(1)?;
+            self.r.consume(1);
+            self.pos += 1;
+            return Ok(b);
+        }
         self.maybe()?.ok_or_else(|| error(EOF))
     }
     fn fill(&mut self, out: &mut [u8]) -> Result<()> {
@@ -56,20 +65,29 @@ impl<R: Read> Bits for Range<'_, '_, R> {
         self.normalize()?;
         let bound = p.map_or(self.range >> 1, |prob| (self.range >> 11) * prob as u32);
         let bit = self.code >= bound;
-        if bit {
-            self.code -= bound;
-            self.range = if p.is_none() {
-                bound
-            } else {
-                self.range - bound
-            }
+        self.code -= if bit { bound } else { 0 };
+        self.range = if bit && p.is_some() {
+            self.range - bound
         } else {
-            self.range = bound
-        }
+            bound
+        };
         if self.code >= self.range {
             return Err(error(BAD));
         }
         Ok(bit as usize)
+    }
+    // The leading one of the tree index is followed by the decoded
+    // bits in traversal order. Reverse once for low-bit-first trees.
+    fn tree(&mut self, t: &mut [u16], width: usize, reverse: bool, _: usize) -> Result<usize> {
+        let mut node = 1usize;
+        for _ in 0..width {
+            node = node * 2 + self.bit(&mut t[node], 0)?;
+        }
+        Ok(if reverse {
+            node.reverse_bits() >> (usize::BITS as usize - width)
+        } else {
+            node - (1 << width)
+        })
     }
 }
 
@@ -163,9 +181,11 @@ impl<'a, W: Write> Window<'a, W> {
             check: Check::new(check),
         })
     }
+    #[inline(always)]
     fn get(&self, d: usize) -> Result<u8> {
         require(d <= self.pos && d <= self.size)?;
-        Ok(self.history[(self.pos - d) % self.size])
+        let p = self.pos - d;
+        Ok(self.history[if p < self.size { p } else { p % self.size }])
     }
     fn flush(&mut self) -> Result<()> {
         self.out.write_all(&self.buf)?;
@@ -190,6 +210,44 @@ impl<'a, W: Write> Window<'a, W> {
         self.buf.push(b);
         if self.buf.len() == self.buf.capacity() {
             self.flush()?
+        }
+        Ok(())
+    }
+    fn copy_match(&mut self, d: usize, n: usize) -> Result<()> {
+        require(d <= self.pos && d <= self.size)?;
+        // Delta, wraparound, and mid-match flushes use the byte path.
+        // The source may overlap the destination when n > d.
+        let src = (self.pos - d) % self.size;
+        let dst = self.pos % self.size;
+        if self.delta.is_empty()
+            && n <= self.buf.capacity() - self.buf.len()
+            && src + n <= self.size
+            && dst + n <= self.size
+        {
+            if self.pos < self.size {
+                self.reserve_history(n)?;
+                self.history.resize(dst + n, 0);
+            }
+            if n <= d {
+                self.history.copy_within(src..src + n, dst);
+            } else if d == 1 {
+                let byte = self.history[src];
+                self.history[dst..dst + n].fill(byte);
+            } else {
+                for k in 0..n {
+                    self.history[dst + k] = self.history[src + k];
+                }
+            }
+            self.buf.extend_from_slice(&self.history[dst..dst + n]);
+            self.pos += n;
+            self.total += n as u64;
+            if self.buf.len() == self.buf.capacity() {
+                self.flush()?;
+            }
+        } else {
+            for _ in 0..n {
+                self.push(self.get(d)?)?;
+            }
         }
         Ok(())
     }
@@ -239,9 +297,7 @@ impl<'a, W: Write> Window<'a, W> {
             if let Token::Literal(b) = token {
                 self.push(b)?
             } else {
-                for _ in 0..n {
-                    self.push(self.get(state.reps[0])?)?
-                }
+                self.copy_match(state.reps[0], n)?;
             }
             require(n == token.len())?;
         }
@@ -736,6 +792,33 @@ pub fn read(mut r: impl Read, mut out: impl Write, opt: Options, meter: &mut Met
         }
     }
 }
+#[test]
+fn overlapping_matches_across_window_and_output_boundaries() {
+    let mut input = Vec::new();
+    for i in 0..300 {
+        let width = 1 + i % 41;
+        input.extend((0..273).map(|n| (i + n % width) as u8));
+    }
+    let mut opt = Options {
+        threads: 1,
+        format: Format::Raw,
+        ..Options::default()
+    };
+    opt.search.dict = 4103;
+    let mut frame = vec![];
+    encode(input.as_slice(), &mut frame, opt).unwrap();
+    for single in [true, false] {
+        let mut out = vec![];
+        let mut meter = Meter::default();
+        opt.single = single;
+        decode(frame.as_slice(), &mut out, opt, &mut meter).unwrap();
+        assert!(out == input);
+        // Multi-stream mode also charges the trailing EOF probe.
+        let bytes = (frame.len() + input.len()) as u64;
+        assert_eq!(meter.steps, bytes + u64::from(!single));
+    }
+}
+
 #[test]
 fn stored_packet_wraps_and_releases_truncated_prefix() {
     // A stored packet can wrap the dictionary several times. Check the

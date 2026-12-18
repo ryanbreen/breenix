@@ -124,3 +124,29 @@ fn limits_and_bad_index() {
         include_bytes!("../../../xz/suite/inputs/encode-6.in").len()
     );
 }
+
+#[test]
+fn stored_packets_seed_later_matches() {
+    // Incompressible bytes must still be available to a subsequent packet.
+    let mut seed = 1234567u32;
+    let mut data = Vec::new();
+    for _ in 0..(3 * 65536) {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        data.push(seed as u8);
+    }
+    data.extend_from_within(..65536);
+    let opt = Options {
+        threads: 1,
+        format: Format::Raw,
+        ..Options::default()
+    };
+    let mut frame = Vec::new();
+    encode(data.as_slice(), &mut frame, opt).unwrap();
+    assert_eq!(&frame[..3], &[1, 255, 255]);
+    assert!(frame.len() < 3 * 65536 + 1024);
+    let mut restored = Vec::new();
+    decode(frame.as_slice(), &mut restored, opt, &mut Meter::default()).unwrap();
+    assert!(restored == data);
+}
