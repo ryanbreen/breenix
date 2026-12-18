@@ -36,6 +36,20 @@ fn replay_native_settings() -> io::Result<()> {
 }
 
 #[test]
+fn zero_speed() -> io::Result<()> {
+    let (master, slave) = pair(false)?;
+    let mut t = bu_sys::terminal_attributes(slave.as_fd())?;
+    t.c_ispeed = 0;
+    t.c_ospeed = 0;
+    bu_sys::set_terminal_attributes(slave.as_fd(), TCSADRAIN, &t)?;
+    let actual = bu_sys::terminal_attributes(master.as_fd())?;
+    // FreeBSD 15.2 stty 0 followed by stty -g reports both rates as 50.
+    assert_eq!((actual.c_ispeed, actual.c_ospeed), (50, 50));
+    assert_eq!(read_settings(&master)?[4], 0xb1);
+    Ok(())
+}
+
+#[test]
 fn child_limits() -> io::Result<()> {
     let mut cmd = Command::new("/bin/sh");
     limits(&mut cmd, 64 << 20);
@@ -235,6 +249,7 @@ fn read_settings(master: &File) -> io::Result<[u32; 26]> {
     let cs = mask(CONTROL, "cs");
     let speed = match (t.c_ispeed, t.c_ospeed) {
         (0, 0) => 0,
+        (50, 50) => 1,
         (9600, 9600) => 13,
         (38400, 38400) => 15,
         _ => return Err(io::ErrorKind::Unsupported.into()),

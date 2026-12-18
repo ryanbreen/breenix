@@ -95,10 +95,9 @@ pub fn monitor(cmd: &mut Command, mask: u64, foreground: bool) -> io::Result<imp
         if mask & sigmask(n) == 0 {
             continue;
         }
-        // An inherited ignore would survive exec. On macOS a default
-        // SIGCHLD can be discarded before the first wait registers.
+        // Both BSD hosts can discard default SIGCHLD before the wait.
         let action = Sigaction::default();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "freebsd"))]
         let action = if n == crate::signal::SIGCHLD {
             extern "C" fn child_exited(_: i32) {}
             Sigaction::new(child_exited)

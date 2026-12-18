@@ -604,7 +604,18 @@ impl Root {
                     )
                 })?;
                 #[cfg(not(target_os = "breenix"))]
-                check(unsafe { symlinkat(target.as_ptr(), parent.as_raw_fd(), leaf.as_ptr()) })?;
+                {
+                    // FreeBSD applies umask to the link itself. Create it
+                    // with the archive link permissions, without following it.
+                    #[cfg(target_os = "freebsd")]
+                    let previous = bu_sys::replace_umask(0);
+                    let created = check(unsafe {
+                        symlinkat(target.as_ptr(), parent.as_raw_fd(), leaf.as_ptr())
+                    });
+                    #[cfg(target_os = "freebsd")]
+                    bu_sys::replace_umask(previous);
+                    created?;
+                }
                 link.installed.get_or_init(|| name.clone());
                 link.attr.apply_at(&parent, &leaf)
             })();

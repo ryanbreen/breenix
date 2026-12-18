@@ -4,6 +4,10 @@ version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 
+[[test]]
+name = "freebsd_wait"
+harness = false
+
 [dependencies]
 bu-bytes = { path = "../bu-bytes" }
 

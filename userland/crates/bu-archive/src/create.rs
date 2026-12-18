@@ -314,6 +314,15 @@ impl<W: Write> Writer<'_, W> {
             nlink: m.nlink(),
             id,
             mtime: (m.mtime(), m.mtime_nsec()),
+            // FreeBSD stat(2) returns NODEV for ordinary files. Only
+            // character and block devices have an archive device number.
+            #[cfg(target_os = "freebsd")]
+            rdev: if matches!(kind, CHAR | BLOCK) {
+                m.rdev()
+            } else {
+                0
+            },
+            #[cfg(not(target_os = "freebsd"))]
             rdev: m.rdev(),
             size,
             stored: size,
