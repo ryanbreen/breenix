@@ -142,9 +142,14 @@ again. The [replay record](freebsd-15.2/replay.tsv) gives the result by case.
   records to stat(1) with an unsigned decimal operand as the raw device
   number. `high_device_numbers` records the inputs and outputs. Input
   1099511627776 produced (256, 0). Bits 32 through 39 are unused.
-* Two existing checks remain red under #4021. FreeBSD open(2) returns
-  EMLINK (31) for a final symlink with O_NOFOLLOW and ELOOP (62) for a
-  loop. `files` requires equality. `freebsd_files` independently checks
-  both errors and the remaining file operations. The skeleton test
-  `deferred_apis_refuse_native_calls` requires Unsupported even for the
-  newly available native signal mask. Neither assertion was removed.
+* Under ruling DEV-478(1) for #4021, `files` asserts EMLINK for O_NOFOLLOW
+  on a final symlink and ELOOP for a loop on FreeBSD, as open(2) documents.
+  Linux and macOS keep the equality.
+  `deferred_apis_refuse_native_calls` refuses only the deferred child wait
+  and asserts that the terminal attribute and signal-mask queries succeed.
+* Two checks remain red and await a ruling in #4034. `files` next requires a new
+  file's group to equal the effective group ID. FreeBSD open(2) assigns
+  the containing directory's group, and the temporary directory belongs to
+  group 0. `inherited_pipe_operand` names `/dev/fd/N`, and fd(4) states that
+  devfs(4) provides only the first three nodes unless fdescfs(4) is mounted
+  on `/dev/fd`. The guest does not mount fdescfs. Neither assertion was changed.

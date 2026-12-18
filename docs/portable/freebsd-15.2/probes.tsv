@@ -14,7 +14,7 @@ bu-sys	bsd::readiness	ok
 bu-sys	bsd::session_size	ok
 bu-sys	child_usage	ok
 bu-sys	control_slots	ok
-bu-sys	deferred_apis_refuse_native_calls	FAILED
+bu-sys	deferred_apis_refuse_native_calls	fixed
 bu-sys	device_numbers	ok
 bu-sys	dispositions	ok
 bu-sys	errno_devices	ok
@@ -24,6 +24,7 @@ bu-sys	file_status::display_names_do_not_require_login_credentials	ok
 bu-sys	files	FAILED
 bu-sys	freebsd_files	ok
 bu-sys	high_device_numbers	fixed
+bu-sys	inherited_pipe_operand	FAILED
 bu-sys	input_readiness	ok
 bu-sys	job_signals	ok
 bu-sys	launch_descriptors	ok
