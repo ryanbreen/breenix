@@ -170,7 +170,9 @@ Use `stdout` for host data such as signal lists from `kill -l`, system
 information from `uname`, and filesystem types from `stat -f` and `df`.
 The OS field accepts `linux`, `macos`, or `freebsd`. The shared goldens
 remain required. A stdout declaration keeps stderr, status, and output
-trees shared. A `stderr` row shares everything but stderr. Use it where
+trees shared. When the case sets `stdout_prefix_bytes`, the runner reads as
+many bytes as the host's file holds, so that file must reach as far into the
+output as the shared golden does. A `stderr` row shares everything but stderr. Use it where
 Breenix keeps its own words and the hosts follow the reference tool.
 For scripted stty cases, use the host name in the `stty` row and the
 corresponding `macos-stty-save` or `freebsd-stty-save` field for restore.

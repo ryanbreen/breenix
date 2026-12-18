@@ -155,8 +155,9 @@ procfs, per-descriptor nodes, or O_NOATIME. Passing cases covered 646 of the
 
 * The root file system's device is `/dev/gpt/rootfs`. Its 15 characters
   widen the first column of `df -T .` and `df -hi .` by one, so the `types`
-  and `inodes` cases have FreeBSD goldens. A guest with another root device
-  needs its own.
+  and `inodes` cases have FreeBSD goldens. Each is one byte longer than the
+  shared golden, so it ends at the same place in the header. A guest with
+  another root device needs its own.
 * hostname(1) documents `-f` as the default behavior and `-d` as the domain
   in the node name. Both printed the node name, which has no dot. The same
   options of our command ask the resolver. The runner takes the expected

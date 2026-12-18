@@ -645,14 +645,15 @@ fn run_case(
         )
         .into());
     }
+    let prefix = variant.prefix(case, &goldens.out);
     #[cfg(target_os = "linux")]
     let result = if let Some(script) = &case.script {
         terminal::run(&mut cmd, script, deadline, bytes.as_deref()).op("run Linux PTY script")?
     } else {
-        capture::run(cmd, case, bytes.as_deref(), deadline, budget)?
+        capture::run(cmd, case, prefix, bytes.as_deref(), deadline, budget)?
     };
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-    let result = capture::run(cmd, case, bytes.as_deref(), deadline, budget)?;
+    let result = capture::run(cmd, case, prefix, bytes.as_deref(), deadline, budget)?;
     if let Some(target) = target {
         target.finish()?;
     }

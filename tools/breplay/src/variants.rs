@@ -1,7 +1,7 @@
 //! Host declarations live beside the manifest so guest replay and capture
 //! continue to use the original cases and goldens.
 use crate::{host, Operation, Outcome, Reason, Result};
-use bu_case::{Case, Goldens, Suite, MAX_OUTPUT};
+use bu_case::{Case, Goldens, Stdout, Suite, MAX_OUTPUT};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
@@ -58,6 +58,34 @@ fn replay_stty_native_outcomes() {
         if !accepted {
             assert!(std::str::from_utf8(&expected.err).unwrap().contains(text));
         }
+    }
+}
+
+#[test]
+fn host_prefix_keeps_the_shared_checks() {
+    let path = env::current_dir().unwrap().join("../../userland/df/suite");
+    let suite = Suite::parse(&fs::read_to_string(path.join("manifest.json")).unwrap()).unwrap();
+    for id in ["types", "inodes"] {
+        let case = suite.cases.iter().find(|c| c.id == id).unwrap();
+        let shared = Goldens::for_case(&path, case).unwrap().out;
+        let host = fs::read(path.join(format!("hosts/freebsd/{id}.out"))).unwrap();
+        // Only the padding may differ, up to the last byte checked.
+        let words = |bytes: &[u8]| -> Vec<String> {
+            let text = std::str::from_utf8(bytes).unwrap();
+            text.split(' ')
+                .filter(|w| !w.is_empty())
+                .map(String::from)
+                .collect()
+        };
+        assert_eq!(words(&host), words(&shared), "{id}");
+        let declared = Variant {
+            stdout: true,
+            ..Variant::default()
+        };
+        assert_eq!(declared.prefix(case, &host), Some(host.len()));
+        assert_eq!(Variant::default().prefix(case, &host), Some(shared.len()));
+        // An empty host file still has to meet a byte of output.
+        assert_eq!(declared.prefix(case, b""), Some(1));
     }
 }
 
@@ -324,6 +352,16 @@ pub fn keep_name<T>(
 impl Variant<'_> {
     pub fn args<'a>(&'a self, case: &'a Case) -> &'a [OsString] {
         self.argv.as_deref().unwrap_or(&case.argv)
+    }
+
+    /// How much stdout to read before closing it. A host's own capture can be
+    /// longer than the shared one, so its length decides how far to check.
+    pub fn prefix(&self, case: &Case, expected: &[u8]) -> Option<usize> {
+        match case.stdout {
+            Stdout::Prefix(_) if self.stdout => Some(expected.len().max(1)),
+            Stdout::Prefix(n) => Some(n),
+            _ => None,
+        }
     }
 
     pub fn goldens(&self, suite: &Path, case: &Case) -> Result<Goldens> {
