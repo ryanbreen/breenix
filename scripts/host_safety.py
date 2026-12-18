@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = Path(__file__).resolve()
@@ -42,13 +43,14 @@ def linked(target, selection, *, tests=False):
 
 
 def check_core():
-    # Select the commands together so Cargo follows their shared libraries
-    # without pulling in guest tools or the raw-call benchmarks.
+    # Include the dispatcher and support packages as roots as well. A member
+    # path need not match its package name (for example, time/wait).
     workspace = ROOT / "userland"
-    selection = ["--manifest-path", str(workspace / "Cargo.toml"), "-p", "bu-sys"]
+    selection = ["--manifest-path", str(workspace / "Cargo.toml")]
     for line in (workspace / "core.tsv").read_text().splitlines():
         if line and not line.startswith("#"):
-            selection.extend(["-p", line])
+            manifest = tomllib.loads((workspace / line / "Cargo.toml").read_text())
+            selection.extend(["-p", manifest["package"]["name"]])
     for target in ("aarch64-apple-darwin", "x86_64-unknown-freebsd", *MUSL.values(),
                    "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"):
         if linked(target, selection, tests=True):

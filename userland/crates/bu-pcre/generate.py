@@ -2,7 +2,7 @@
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
-data = here.parents[2] / "vendor/unicode/UnicodeData.txt"
+data = here.parents[1] / "data/unicode/UnicodeData.txt"
 # Unicode 17 CaseFolding.txt (C and S). Simple upper/lower pairs
 # connect each fold class except these three pairs without a case mapping.
 folds = {}

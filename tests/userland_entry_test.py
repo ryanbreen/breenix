@@ -17,7 +17,7 @@ class UserlandEntryTest(unittest.TestCase):
         # Help and version can return before a second argv read for operands.
         bu = WORKSPACE / "crates/bu"
         manifest = tomllib.loads((bu / "Cargo.toml").read_text())
-        # Commands that link libbreenix are listed for Breenix and Linux only.
+        # Include the guest commands as well as the portable entries.
         dependencies = dict(manifest["dependencies"])
         del dependencies["bu-sys"]
         for target in manifest["target"].values():

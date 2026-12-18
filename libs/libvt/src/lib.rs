@@ -29,7 +29,7 @@ const ANSI_COLORS: [Color; 8] = [
     Color::rgb(229, 229, 229), // 7: white
 ];
 
-// Unicode Mn and Me ranges from vendor/unicode/UnicodeData.txt.
+// Unicode Mn and Me ranges from userland/data/unicode/UnicodeData.txt.
 const COMBINING: &[(u32, u32)] = &[
     (0x300, 0x36f),
     (0x483, 0x489),

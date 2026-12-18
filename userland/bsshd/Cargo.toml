@@ -9,7 +9,7 @@ name = "bsshd"
 path = "src/bsshd.rs"
 
 [dependencies]
-libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
+libbreenix = { workspace = true }
 
 [lints.rust]
 # The existing daemon and its SFTP worker use Breenix's low-level C ABI.

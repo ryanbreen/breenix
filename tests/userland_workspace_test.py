@@ -72,6 +72,25 @@ def check_workspace(root):
 
 
 class UserlandWorkspaceTest(unittest.TestCase):
+    def test_core_dependency_closure(self):
+        # Check each edge, including optional, test, and target-specific edges.
+        # Cargo must resolve even inactive path dependencies in a split tree.
+        core = {WORKSPACE / line for line in (WORKSPACE / "core.tsv").read_text().splitlines()
+                if line and not line.startswith("#")}
+        dispatcher = WORKSPACE / "crates/bu"
+        self.assertIn(dispatcher, core)
+        packages = {Path(p["manifest_path"]).parent: p for p in cargo_metadata(WORKSPACE)["packages"]}
+        for member in sorted(core):
+            for dep in packages[member]["dependencies"]:
+                if dep["target"] == 'cfg(target_os = "breenix")':
+                    if dep["name"] == "libbreenix":
+                        continue
+                    # Only Breenix's dispatcher also embeds guest commands.
+                    if member == dispatcher and dep.get("path") == str(WORKSPACE / dep["name"]):
+                        continue
+                if not dep.get("path") or Path(dep["path"]) not in core:
+                    self.fail(f'{member.name} depends on non-core {dep["name"]}')
+
     def test_workspace_builds_without_host_packages(self):
         problems = check_workspace(WORKSPACE)
         self.assertFalse(problems, "\n".join(problems))
