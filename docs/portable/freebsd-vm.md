@@ -147,6 +147,12 @@ final terminal settings with the shared capture (#4053).
 
 ### Release run observations
 
+On 2026-12-18 the 161 suites ran once with option recording, and the nine
+that a fix or a staging error touched ran again. Of 2,571 cases, 2,554
+passed, 0 failed, and 17 were unsupported: 8 privileged, and 9 that need
+procfs, per-descriptor nodes, or O_NOATIME. Passing cases covered 646 of the
+649 daily options. The other three are chroot's.
+
 * The root file system's device is `/dev/gpt/rootfs`. Its 15 characters
   widen the first column of `df -T .` and `df -hi .` by one, so the `types`
   and `inodes` cases have FreeBSD goldens. A guest with another root device
