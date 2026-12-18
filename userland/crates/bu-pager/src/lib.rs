@@ -727,8 +727,8 @@ fn page_file(
     }
 }
 
-fn execute(mode: Mode) -> io::Result<u8> {
-    let Some(mut opt) = Options::parse(mode)? else {
+fn execute(mode: Mode, argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<u8> {
+    let Some(mut opt) = Options::parse(mode, argv)? else {
         return Ok(0);
     };
     let mut addresses = if let Some(tag) = opt.tag.clone() {
@@ -832,7 +832,11 @@ fn execute(mode: Mode) -> io::Result<u8> {
 }
 
 pub fn run(mode: Mode) -> ExitCode {
-    match execute(mode) {
+    run_with_args(mode, std::env::args_os())
+}
+
+pub fn run_with_args(mode: Mode, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    match execute(mode, argv) {
         Ok(status) => ExitCode::from(status),
         Err(e) => {
             eprintln!("{}: {}", mode.name(), bu_diag::file_error(&e));

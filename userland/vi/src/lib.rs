@@ -12,7 +12,6 @@ use bu_screen::{Decoder, Input, InputMode, Key, Screen, Terminal};
 use bu_sys::signal::{SIGINT, SIGQUIT};
 use edit::Visual;
 use std::{
-    env,
     io::{self, IsTerminal, Write},
     os::unix::ffi::OsStrExt,
     process::ExitCode,
@@ -44,12 +43,16 @@ const OPTIONS: &[Spec] = &[
     Spec::new("version", None, Arg::Flag),
 ];
 pub fn run(name: &str) -> ExitCode {
+    run_with_args(name, std::env::args_os())
+}
+
+pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let diag = Diagnostics(name);
     let mut visual = name != "ex";
     let mut silent = false;
     let mut recover = false;
     let mut tag = None;
-    let args: Vec<_> = env::args_os().skip(1).collect();
+    let args: Vec<_> = argv.skip(1).collect();
     let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
         Ok(p) => p,
         Err(err) => return diag.usage_os(&err, 1),

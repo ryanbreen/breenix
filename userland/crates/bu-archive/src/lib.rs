@@ -198,8 +198,12 @@ impl<W: Write> Write for Output<W> {
         self.inner.flush()
     }
 }
-fn run(is_tar: bool, steps: &mut Option<u64>) -> Result<ExitCode> {
-    let Some(mut opts) = Options::parse(is_tar)? else {
+fn run(
+    is_tar: bool,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+    steps: &mut Option<u64>,
+) -> Result<ExitCode> {
+    let Some(mut opts) = Options::parse(is_tar, argv)? else {
         return Ok(ExitCode::SUCCESS);
     };
     #[cfg(target_os = "macos")]
@@ -275,8 +279,12 @@ fn read_archive(
 }
 
 pub fn main(is_tar: bool) -> ExitCode {
+    run_with_args(is_tar, std::env::args_os())
+}
+
+pub fn run_with_args(is_tar: bool, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let mut meter = None;
-    let result = run(is_tar, &mut meter);
+    let result = run(is_tar, argv, &mut meter);
     let prog = if is_tar { "tar" } else { "cpio" };
     if let Err(e) = &result {
         eprintln!("{prog}: {e}");

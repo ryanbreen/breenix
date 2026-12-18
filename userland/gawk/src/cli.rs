@@ -290,8 +290,7 @@ fn takes_next(word: &str) -> bool {
     false
 }
 
-pub fn parse() -> Result<Option<Config>, (u8, Vec<u8>)> {
-    let mut argv = env::args_os();
+pub fn parse(mut argv: impl Iterator<Item = OsString>) -> Result<Option<Config>, (u8, Vec<u8>)> {
     let path = argv.next().unwrap_or_default();
     let name = Path::new(&path).file_name().unwrap_or(OsStr::new("gawk"));
     parse_options(name, &argv.collect::<Vec<_>>()).map_err(|e| {

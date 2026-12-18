@@ -114,7 +114,10 @@ https://polyformproject.org/licenses/noncommercial/1.0.0/\n";
 }
 
 impl Options {
-    pub fn parse(command: &str) -> Result<(Self, Vec<OsString>), ExitCode> {
+    pub fn parse(
+        command: &str,
+        argv: impl Iterator<Item = OsString>,
+    ) -> Result<(Self, Vec<OsString>), ExitCode> {
         let mut opts = Self {
             decode: command != "gzip",
             stdout: command == "zcat",
@@ -137,7 +140,7 @@ impl Options {
                 );
             }
         }
-        opts.arguments(command, std::env::args_os().skip(1), false, &mut files)?;
+        opts.arguments(command, argv.skip(1), false, &mut files)?;
         if opts.list || opts.test {
             opts.decode = true;
             opts.stdout = true;

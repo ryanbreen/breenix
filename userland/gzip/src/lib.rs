@@ -573,10 +573,14 @@ fn same(a: &Metadata, b: &Metadata) -> bool {
 }
 
 pub fn run(command: &str) -> ExitCode {
+    run_with_args(command, std::env::args_os())
+}
+
+pub fn run_with_args(command: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         return bu_diag::Diagnostics("gzip").error(e, 1);
     }
-    let (opts, files) = match Options::parse(command) {
+    let (opts, files) = match Options::parse(command, argv) {
         Ok(parsed) => parsed,
         Err(code) => return code,
     };

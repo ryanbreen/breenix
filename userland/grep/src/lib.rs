@@ -403,11 +403,15 @@ impl<W: Write> Run<'_, W> {
 }
 
 pub fn run(name: &str) -> ExitCode {
+    run_with_args(name, std::env::args_os())
+}
+
+pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let diag = Diagnostics("grep");
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, TROUBLE);
     }
-    let o = match Options::parse(name, &options::arguments()) {
+    let o = match Options::parse(name, &options::arguments(argv.skip(1))) {
         Ok(o) => o,
         Err(options::ParseError::File(path, e)) => {
             report(&path, &file_error(&e));
