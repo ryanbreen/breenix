@@ -112,6 +112,12 @@ fn helpers(program: &str, case: &Case) -> Vec<&'static str> {
         }
     }
     match (program, case.id.as_str()) {
+        ("split", "filter" | "verbose-filter") => names.push("cat"),
+        ("zcmp", _) => names.push("cmp"),
+        ("zdiff", _) => names.push("diff"),
+        ("zgrep" | "zegrep" | "zfgrep", _) | ("zmore", "pager") => names.push("grep"),
+        ("zless", _) => names.extend(["less", "gzip"]),
+        ("zmore", _) => names.push("more"),
         ("man", "pager") => names.push("head"),
         ("vi", "filter-lines") | ("ex", "filter") => names.push("tr"),
         ("watch", "change" | "diff") => names.push("touch"),
@@ -135,6 +141,11 @@ fn shell(program: &str, case: &Case) -> bool {
     recorder_shell(program, case)
         || path_shell(program, case)
         || match program {
+            "split" => case
+                .argv
+                .iter()
+                .any(|a| a.as_bytes().starts_with(b"--filter=")),
+            "zless" => true,
             "env" | "xargs" => case.argv.iter().any(|a| a == "/bin/sh"),
             "less" => {
                 case.env.contains_key("LESSOPEN")
@@ -189,10 +200,12 @@ fn unsupported(program: &str, case: &Case) -> Option<Reason> {
     // the ordinary command profile, without the recorder's exec grant.
     let environment = case.env.iter().filter_map(|(key, value)| {
         let shell = key == "SHELL" && value == "/bin/sh" && matches!(program, "script" | "resize");
-        (!shell).then_some(value)
+        // which checks executable metadata without launching the result.
+        let lookup = program == "which" && key == "PATH" && value == ".:/bin";
+        (!shell && !lookup).then_some(value)
     });
     let args = case.argv.iter().filter(|arg| {
-        !(matches!(program, "env" | "xargs") && *arg == "/bin/sh"
+        !(matches!(program, "env" | "xargs" | "which") && *arg == "/bin/sh"
             || program == "flock" && *arg == "/proc/self/exe")
     });
     for arg in args.chain(environment) {
@@ -368,8 +381,11 @@ fn run_case(
     if program != "env" {
         cmd.env("TMPDIR", dir);
     }
-    cmd.env("PATH", binary.parent().unwrap())
-        .env("HOME", dir)
+    // Let which use its documented default search path when PATH is absent.
+    if program != "which" {
+        cmd.env("PATH", binary.parent().unwrap());
+    }
+    cmd.env("HOME", dir)
         .env("TZ", "UTC")
         .env("LC_ALL", "C.UTF-8")
         .envs(case.env.iter().filter(|(k, _)| !k.starts_with("BTEST_")))

@@ -10,6 +10,60 @@ fn suite(program: &str) -> (PathBuf, Suite) {
 }
 
 #[test]
+fn text_helpers() {
+    for (program, id, names, sh) in [
+        ("zcmp", "limit", &["cmp"][..], false),
+        ("zdiff", "both", &["diff"], false),
+        ("zgrep", "labels", &["grep"], false),
+        ("zless", "quoted", &["less", "gzip"], true),
+        ("zmore", "pager", &["grep"], false),
+        ("zmore", "named", &["more"], false),
+        ("split", "filter", &["cat"], true),
+        ("split", "filter-exit", &[], true),
+        ("split", "hex", &[], false),
+    ] {
+        let (_, suite) = suite(program);
+        let case = suite.cases.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(helpers(program, case), names, "{program}/{id}");
+        assert_eq!(shell(program, case), sh, "{program}/{id}");
+    }
+}
+
+#[test]
+fn lookup_paths_are_metadata_only() {
+    let (_, suite) = suite("which");
+    for case in &suite.cases {
+        assert_eq!(unsupported("which", case), None, "{}", case.id);
+        assert!(!shell("which", case));
+    }
+    let mut other = suite.cases.into_iter().next().unwrap();
+    other.argv.push("/bin/other".into());
+    assert_eq!(unsupported("which", &other), Some(Reason::MissingFacility));
+}
+
+#[test]
+fn decoded_output_name() {
+    use std::os::unix::ffi::OsStrExt;
+    let (path, suite) = suite("uudecode");
+    let variants = variants::load(&path, &suite).unwrap();
+    let case = suite.cases.iter().find(|c| c.id == "encoded-name").unwrap();
+    let dir = env::temp_dir().join(format!("breplay-output-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let supported = variants[case.id.as_str()].names_supported(&dir).unwrap();
+    let name = dir.join(std::ffi::OsStr::from_bytes(b"a\xffb"));
+    let actual = match File::create_new(&name) {
+        Ok(_) => {
+            fs::remove_file(name).unwrap();
+            true
+        }
+        Err(e) if host::invalid_name(&e) => false,
+        Err(e) => panic!("{e}"),
+    };
+    fs::remove_dir(dir).unwrap();
+    assert_eq!(supported, actual);
+}
+
+#[test]
 fn launch_paths_are_scoped() {
     for (program, id, path) in [
         ("xargs", "abort", "/bin/sh"),

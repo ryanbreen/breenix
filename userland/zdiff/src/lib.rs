@@ -4,7 +4,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     io::{self, Write},
-    os::{fd::AsRawFd, unix::ffi::OsStrExt},
+    os::unix::ffi::OsStrExt,
     process::{Command, ExitCode, Stdio},
     thread,
 };
@@ -92,12 +92,9 @@ fn compare(mut cmd: Command, files: &[OsString]) -> io::Result<u8> {
         [left, right] => {
             let left = open(left)?;
             let right = open(right)?;
-            // proc_pid_fd(5). Inherit just the first reader. Close our
-            // copy before writing so early cmp exits unblock both writers.
+            // Close our copy before writing so early cmp exits unblock both writers.
             let (reader, writer) = io::pipe()?;
-            let fd = reader.as_raw_fd();
-            bu_sys::launch::inherit(fd, false)?;
-            let mut child = cmd.arg(format!("/proc/self/fd/{fd}")).arg("-").spawn()?;
+            let mut child = cmd.arg(bu_sys::inherit_pipe(&reader)?).arg("-").spawn()?;
             drop(reader);
             let second = child.stdin.take().unwrap();
             // diff may drain its first operand before reading the second.
@@ -148,9 +145,14 @@ pub fn run(name: &str) -> ExitCode {
                 cmd.arg(&arg);
                 if consumes_next(word, cmp) {
                     let Some(value) = args.next() else {
-                        eprintln!(
-                            "{name}: {}: option requires an argument",
-                            arg.to_string_lossy()
+                        let _ = io::stderr().lock().write_all(
+                            &[
+                                name.as_bytes(),
+                                b": ",
+                                arg.as_bytes(),
+                                b": option requires an argument\n",
+                            ]
+                            .concat(),
                         );
                         return 2.into();
                     };

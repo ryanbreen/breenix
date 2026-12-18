@@ -8,5 +8,8 @@ publish.workspace = true
 bu-diag = { path = "../crates/bu-diag" }
 bu-xz = { path = "../crates/bu-xz" }
 
+[target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "freebsd"))'.dependencies]
+bu-sys = { path = "../crates/bu-sys" }
+
 [lints]
 workspace = true

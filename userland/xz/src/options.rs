@@ -24,6 +24,12 @@ fn bounded(s: &[u8], min: usize, max: usize) -> Usage<usize> {
         Err("Value outside the allowed range")
     }
 }
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "freebsd"))]
+pub(super) fn ram() -> usize {
+    bu_sys::configuration::physical_memory().unwrap_or(512 * MIB)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "freebsd")))]
 pub(super) fn ram() -> usize {
     std::fs::read_to_string("/proc/meminfo")
         .ok()
