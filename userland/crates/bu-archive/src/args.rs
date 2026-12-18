@@ -79,9 +79,9 @@ fn fmt(value: &[u8], tar: bool) -> Result<Format> {
         _ => return Err(bad("unsupported archive format")),
     })
 }
-fn help(tar: bool) {
+fn help(tar: bool, out: &mut bu_diag::Reports) {
     if tar {
-        println!(
+        out.line(format_args!(
             "Usage: tar OPERATION [-f ARCHIVE] [OPTION]... [NAME]...
   -c create   -t list   -x unpack   -d compare with disk
   -r append   -u append newer files   -A append archives
@@ -172,7 +172,7 @@ fn help(tar: bool) {
   --delay-directory-restore   finish directory attributes at the end
   -m, --touch   use extraction time
   -O, --to-stdout   concatenate file data        --to-command=COMMAND   pipe each file"
-        )
+        ))
     } else {
         println!(
             "Usage: cpio -o|-i|-t [OPTION]... [PATTERN]...
@@ -310,6 +310,7 @@ impl Options {
     pub fn parse(
         tar: bool,
         argv: impl Iterator<Item = std::ffi::OsString>,
+        out: &mut bu_diag::Reports,
     ) -> Result<Option<Self>> {
         let mut o = Self {
             tar,
@@ -345,15 +346,15 @@ impl Options {
                 };
                 match key {
                     b"help" => {
-                        help(tar);
+                        help(tar, out);
                         return Ok(None);
                     }
                     b"version" => {
-                        println!(
-                            "{} (Breenix) {}",
-                            if tar { "tar" } else { "cpio" },
-                            env!("CARGO_PKG_VERSION")
-                        );
+                        if tar {
+                            out.line(format_args!("tar (Breenix) {}", env!("CARGO_PKG_VERSION")));
+                        } else {
+                            println!("cpio (Breenix) {}", env!("CARGO_PKG_VERSION"));
+                        }
                         return Ok(None);
                     }
                     b"create" => o.operation(b'c')?,

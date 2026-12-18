@@ -203,8 +203,12 @@ fn run(
     argv: impl Iterator<Item = std::ffi::OsString>,
     steps: &mut Option<u64>,
 ) -> Result<ExitCode> {
-    let Some(mut opts) = Options::parse(is_tar, argv)? else {
-        return Ok(ExitCode::SUCCESS);
+    let mut info = bu_diag::Reports::default();
+    let Some(mut opts) = Options::parse(is_tar, argv, &mut info)? else {
+        return Ok(info.finish(
+            &bu_diag::Diagnostics(if is_tar { "tar" } else { "cpio" }),
+            ExitCode::SUCCESS,
+        ));
     };
     #[cfg(target_os = "macos")]
     opts.metadata.prepare_reads()?;

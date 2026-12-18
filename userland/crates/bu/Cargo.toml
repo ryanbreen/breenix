@@ -113,6 +113,28 @@ sha256sum = { path = "../../sha256sum" }
 sha384sum = { path = "../../sha384sum" }
 sha512sum = { path = "../../sha512sum" }
 shuf = { path = "../../shuf" }
+sleep = { path = "../../sleep" }
+sort = { path = "../../sort" }
+split = { path = "../../split" }
+stat = { path = "../../stat" }
+strings = { path = "../../strings" }
+sync = { path = "../../sync" }
+tac = { path = "../../tac" }
+tail = { path = "../../tail" }
+tar = { path = "../../tar" }
+tee = { path = "../../tee" }
+time = { path = "../../time" }
+timeout = { path = "../../timeout" }
+touch = { path = "../../touch" }
+tput = { path = "../../tput" }
+tr = { path = "../../tr" }
+tree = { path = "../../tree" }
+true = { path = "../../true" }
+truncate = { path = "../../truncate" }
+tset = { path = "../../tset" }
+tty = { path = "../../tty" }
+uncompress = { path = "../../uncompress" }
+unexpand = { path = "../../unexpand" }
 
 [[test]]
 name = "entry"

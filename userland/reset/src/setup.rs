@@ -42,21 +42,25 @@ fn key(s: &[u8]) -> Option<u8> {
     }
 }
 pub fn tset() -> ExitCode {
+    tset_with_args(env::args_os())
+}
+
+pub fn tset_with_args(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let diag = Diagnostics("tset");
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 1);
     }
-    let args: Vec<_> = env::args_os().skip(1).collect();
+    let args: Vec<_> = argv.skip(1).collect();
     let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
         Ok(p) => p,
         Err(e) => return diag.usage(e, 1),
     };
     let has = |name| parsed.options.iter().any(|o| o.name == name);
     if has("help") {
-        return diag.help(HELP, 0);
+        return diag.report_help(HELP, 0);
     }
     if has("version") {
-        return diag.version(env!("CARGO_PKG_VERSION"), 0);
+        return diag.report_version(env!("CARGO_PKG_VERSION"), 0);
     }
     let mut query = has("query");
     let mut explicit = None;

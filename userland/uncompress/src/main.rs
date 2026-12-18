@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    gzip::run("uncompress")
+    uncompress::main(std::env::args_os())
 }

@@ -91,11 +91,10 @@ fn error(parts: &[&[u8]]) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn info(command: &str, flag: u8) -> io::Result<()> {
+fn info(command: &str, flag: u8, mut out: impl Write) -> io::Result<()> {
     const LICENSE: &[u8] = b"Breenix gzip uses the PolyForm Noncommercial License 1.0.0.\n\
 Use, modification, and distribution are subject to the noncommercial terms at\n\
 https://polyformproject.org/licenses/noncommercial/1.0.0/\n";
-    let mut out = bu_sys::Stdout;
     match flag {
         b'h' => {
             let action = match command {
@@ -275,10 +274,15 @@ impl Options {
                         break;
                     }
                     b'h' | b'L' | b'V' => {
-                        return Err(match info(command, b) {
+                        let (name, result) = if command == "uncompress" && b != b'L' {
+                            (command, info(command, b, bu_diag::FilterOutput))
+                        } else {
+                            ("gzip", info(command, b, bu_sys::Stdout))
+                        };
+                        return Err(match result {
                             Ok(()) => ExitCode::SUCCESS,
-                            Err(e) => bu_diag::Diagnostics("gzip").error(e, 1),
-                        })
+                            Err(e) => bu_diag::Diagnostics(name).error(e, 1),
+                        });
                     }
                     _ => return Err(error(&[b"invalid option -- '", &[b], b"'"])),
                 }

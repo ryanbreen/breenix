@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    bu_archive::main(true)
+    tar::main(std::env::args_os())
 }
