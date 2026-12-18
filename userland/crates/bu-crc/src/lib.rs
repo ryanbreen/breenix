@@ -1,6 +1,9 @@
 //! Streaming archive checksums. Pass the previous result to continue,
 //! starting from 0 for CRCs and 1 for Adler-32.
 #![no_std]
+// Processor feature detection.
+extern crate std;
+mod fold;
 
 // Kounavis and Berry, ISCC 2005, slicing-by-8. Row n is the contribution
 // of one byte followed by n NUL bytes. The two reflected widths share
@@ -32,7 +35,8 @@ macro_rules! reflected {
 // RFC 1952 §8 and The .xz File Format 1.2.1 §6. These CRCs
 // complement the state on entry and exit (Cook's CRC catalogue).
 reflected!(IEEE, u32, 0xedb88320, 32);
-reflected!(XZ, u64, 0xc96c5795d7870f42, 8);
+const XZ_POLY: u64 = 0xc96c5795d7870f42;
+reflected!(XZ, u64, XZ_POLY, 8);
 
 // Tsai, BZIP2 Format Specification §2.2.3.1. Reflect both sides of
 // the table lookup to obtain the forward polynomial 0x04c11db7.
@@ -112,7 +116,10 @@ pub fn crc32_bzip2(previous: u32, bytes: &[u8]) -> u32 {
 
 /// Reflected CRC-64/XZ.
 pub fn crc64(previous: u64, bytes: &[u8]) -> u64 {
-    let mut state = !previous;
+    let state = !previous;
+    !fold::crc64(state, bytes).unwrap_or_else(|| crc64_tables(state, bytes))
+}
+fn crc64_tables(mut state: u64, bytes: &[u8]) -> u64 {
     let mut chunks = bytes.chunks_exact(8);
     for chunk in &mut chunks {
         let word = u64::from_le_bytes(chunk.try_into().unwrap()) ^ state;
@@ -121,7 +128,7 @@ pub fn crc64(previous: u64, bytes: &[u8]) -> u64 {
     for &byte in chunks.remainder() {
         state = state >> 8 ^ XZ[0][(state as u8 ^ byte) as usize];
     }
-    !state
+    state
 }
 
 /// RFC 1950 §§2.2 and 8.2 define the modulus, word layout, and
