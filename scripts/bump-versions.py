@@ -27,6 +27,11 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 RECORD = "userland/VERSIONS-BASE"
 WORKSPACE = "userland/Cargo.toml"
+# Files a program embeds from a package that it is not built from.
+EMBEDDED = {
+    "userland/btest": {"userland/setfont/fonts/breen-8x12.psf",
+                       "userland/setfont/fonts/breen-8x16.psf"},
+}
 # A missing Git object or Rust toolchain is an error here, not a download.
 ENV = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "RUSTUP_AUTO_INSTALL": "0"}
 VERSION = re.compile(r'(?m)(^\[package\]\n(?:(?!\[).*\n)*?version = ")([^"\n]*)(")')
@@ -187,7 +192,8 @@ def bump(base, target):
     manifests = {f"{directory}/Cargo.toml" for _, directory, _, command in found if command}
     changes = {}
     for path in changed_paths(start, target, manifests):
-        parts = {owner(path, directories)}
+        parts = {owner(path, directories),
+                 *(part for part, files in EMBEDDED.items() if path in files)}
         if path == WORKSPACE:
             parts = inheritors(start, target, directories)
         for part in parts:

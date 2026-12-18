@@ -8,10 +8,12 @@ command changes, so it tells you whether a box runs the bytes you expect.
 
 `scripts/bump-versions.py [BASE] [TARGET]` compares two commits. `BASE` is the
 commit that a box last installed, and `TARGET` is `HEAD` by default. It raises
-the patch version by one for each command with a changed file in either place:
+the patch version by one for each command with a changed file in one of these:
 
 - its own package, including its tests and suite
 - a package it is built from, at any depth, for any target
+- a file that `EMBEDDED` in the tool lists for either of those, such as the two
+  `setfont` fonts inside `btest`
 
 Development dependencies do not count, because they are not in the program.
 `bu` counts as a command. The other `bu-*` crates and libbreenix keep their

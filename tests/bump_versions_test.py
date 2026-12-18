@@ -3,6 +3,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -142,6 +143,23 @@ edition = "2021"
         self.commit()
         self.assertEqual(self.rows(base), [
             [name, "0.1.0", "0.1.1", "userland/Cargo.toml"] for name in ("alias", "bu", "one")])
+
+    def test_a_font_embedded_in_btest_raises_btest(self):
+        source = (SCRIPT.parents[1] / "userland/btest/src/display.rs").read_text()
+        fonts = re.findall(r'include_bytes!\("\.\./\.\./(setfont/[^"]+)"\)', source)
+        self.assertEqual(len(fonts), 2)
+        root = self.root / "userland/Cargo.toml"
+        root.write_text(root.read_text().replace('"one"', '"one", "btest", "setfont"'))
+        self.package("userland/btest", "main")
+        self.package("userland/setfont", "main")
+        self.cargo("update", "--workspace", "--offline")
+        base = self.commit()
+        for font in fonts:
+            self.write(f"userland/{font}", "new glyphs")
+        self.commit()
+        paths = " ".join(sorted(f"userland/{font}" for font in fonts))
+        self.assertEqual(self.rows(base), [
+            [name, "0.1.0", "0.1.1", paths] for name in ("btest", "setfont")])
 
     def test_a_version_the_tool_did_not_raise_counts_as_a_change(self):
         for directory in ("crates/bu-shared", "two"):
