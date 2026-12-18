@@ -79,6 +79,13 @@ class RecordsTest(unittest.TestCase):
                           cases=[dict(id=case, status="pass", detail=None)],
                           host="macos", arch="aarch64", form="individual")
             (records / f"{command}.json").write_text(json.dumps(record))
+        flags = {"all": "-a", "keyword": "-k", "exact": "-f", "refuse-t": "-t",
+                 "refuse-h": "-H", "refuse-x": "-X", "refuse-z": "-Z"}
+        man = dict(record, program="man", passed=len(flags),
+                   cases=[dict(id=c, status="pass", detail=None) for c in flags],
+                   options=dict(daily=["-a", "-f", "-k"], full=sorted(flags.values()),
+                                by_case={c: [name] for c, name in flags.items()}))
+        (records / "man.json").write_text(json.dumps(man))
         run = dict(host="macos", arch="aarch64", form="individual", commit=COMMIT,
                    runner=COMMIT, toolchain="1.90.0", records="records")
         manifest = self.base / "release.json"
@@ -88,3 +95,6 @@ class RecordsTest(unittest.TestCase):
         page = (self.base / "out/index.html").read_text()
         self.assertIn("--acls (tested refusal)", page)
         self.assertIn("iuclc (host terminal rejects this mode)", page)
+        self.assertIn("<td>man</td><td>3/3</td><td>3/7</td>", page)
+        for flag in ("-t", "-H", "-X", "-Z"):
+            self.assertIn(f"{flag} (tested refusal)", page)

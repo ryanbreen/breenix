@@ -120,7 +120,7 @@ Unnamed slots, including usage examples without switches, keep the criterion
 open. The page checks the recorded arrays against the passing case IDs.
 Only macOS and FreeBSD can exclude an option whose matching cases uniformly
 report `host lacks the facility`. The displayed fractions retain the original
-denominators. Explicit tar and xz refusals checked by their named error
+denominators. Declared option refusals checked by their named error
 goldens are listed outside the numerator. Host terminal rejections come
 from the stty suite's declared host goldens.
 

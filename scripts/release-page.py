@@ -167,16 +167,23 @@ class Core:
                 match = re.match(r"\{prog\}: invalid argument ‘([a-zA-Z0-9]+)’", (golden / f"{case}.err").read_text())
                 if match and (golden / f"{case}.status").read_text().strip() == "1":
                     suite.missing_modes.add(match[1])
-        # These suites use the long name as the case ID for explicit refusals.
-        # Check the diagnostic to distinguish errors such as missing files.
-        if command in ("tar", "xz"):
-            for case in self.cases[command] or []:
-                name = "--" + case
-                if (suite.cases.get(case, ("",))[0] == "pass"
-                        and name in suite.options["by_case"][case]
-                        and (root / f"golden/{case}.status").read_text().strip() in ("1", "2")
-                        and b"are not supported" in (root / f"golden/{case}.err").read_bytes()):
-                    suite.refusals.add(name)
+        # Only the refused switch is a tested refusal, even in a cluster.
+        declared = {
+            "man": {"refuse-t": "-t", "refuse-h": "-H", "refuse-x": "-X", "refuse-z": "-Z"},
+            "which": {"aliases": "-i"},
+            "zgrep": {"recursive": "-r"},
+            "zmore": {"option": "-n"},
+            "tar": {c: "--" + c for c in ("acls", "selinux", "rmt-command", "rsh-command")},
+            "xz": {c: "--" + c for c in ("x86", "arm", "arm64", "armthumb", "ia64",
+                                         "powerpc", "riscv", "sparc")},
+        }
+        for case, name in declared.get(command, {}).items():
+            if (case in (self.cases[command] or [])
+                    and suite.cases.get(case, ("",))[0] == "pass"
+                    and (root / f"golden/{case}.status").read_text().strip() in ("1", "2")
+                    and re.search(rb"not supported|unsupported output device|unknown option",
+                                  (root / f"golden/{case}.err").read_bytes())):
+                suite.refusals.add(name)
 
 
 def tally(cases):
