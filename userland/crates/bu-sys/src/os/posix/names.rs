@@ -31,7 +31,7 @@ struct Address {
 #[repr(C)]
 struct Interface {
     next: *const Interface,
-    name: *const c_char,
+    _name: *const c_char,
     flags: u32,
     address: *const c_void,
 }
@@ -197,8 +197,8 @@ pub fn interface_addresses() -> io::Result<Vec<IpAddr>> {
     let list = Interfaces(head);
     let mut current = list.0.cast_const();
     let mut found = Vec::new();
-    // SAFETY: the list, its names, and its addresses are borrowed until list
-    // drops. No native pointers escape.
+    // SAFETY: the list and its addresses are borrowed until list drops. No
+    // native pointers escape.
     while let Some(entry) = unsafe { current.as_ref() } {
         current = entry.next;
         if entry.address.is_null() {
@@ -207,27 +207,27 @@ pub fn interface_addresses() -> io::Result<Vec<IpAddr>> {
         let Some(&(_, len)) = families.iter().find(|f| f.0 == header(entry.address)) else {
             continue;
         };
-        // SAFETY: the family fixes the length, and the name is terminated.
-        let (name, address) = unsafe {
-            let name = CStr::from_ptr(entry.name).to_bytes().to_vec();
-            (name, numeric(entry.address, len)?)
-        };
-        found.push((name, address));
+        // SAFETY: the family fixes the length.
+        let address = unsafe { numeric(entry.address, len) }?;
+        if listed(entry.flags, &address) {
+            found.push(address);
+        }
     }
-    // A loopback interface can carry other addresses too.
-    let loopback: Vec<_> = found
-        .iter()
-        .filter(|(_, address)| address.is_loopback())
-        .map(|(name, _)| name.clone())
-        .collect();
-    Ok(found
-        .into_iter()
-        .filter(|(name, address)| {
-            !loopback.contains(name)
-                && !matches!(address, IpAddr::V6(v6) if v6.is_unicast_link_local())
-        })
-        .map(|(_, address)| address)
-        .collect())
+    Ok(found)
+}
+
+/// A loopback interface can carry addresses outside 127/8, so ask its flag.
+fn listed(flags: u32, address: &IpAddr) -> bool {
+    flags & abi::IFF_LOOPBACK == 0
+        && !matches!(address, IpAddr::V6(v6) if v6.is_unicast_link_local())
+}
+
+#[test]
+fn loopback_interfaces_are_not_listed() {
+    let address = IpAddr::from([192, 0, 2, 7]);
+    assert!(listed(0x1, &address));
+    assert!(!listed(0x1 | abi::IFF_LOOPBACK, &address));
+    assert!(!listed(0x1, &"fe80::1".parse().unwrap()));
 }
 
 /// std's ToSocketAddrs requires UTF-8 and omits the canonical name.
