@@ -22,13 +22,12 @@ from pathlib import Path
 import re
 import sys
 
-from release_records import CASE_FIELDS, COMMIT, OPTIONS, coverage, directory
+from release_records import CASE_FIELDS, COMMIT, OPTIONS, REASONS, coverage, directory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/speedbench"))
 from bench import ROWS
 
-REASONS = ("privileged", "keyboard", "clock", "console", "host lacks the facility")
 UNEXPLAINED = "no recorded reason"
 SYSTEMS = {"macos": "macOS", "linux": "Linux", "freebsd": "FreeBSD", "breenix": "Breenix"}
 ARCHES = {"aarch64": "ARM64", "x86_64": "x86-64"}

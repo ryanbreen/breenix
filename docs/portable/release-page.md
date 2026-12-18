@@ -81,7 +81,8 @@ nice -n 15 tools/breplay/target/release/breplay userland/target/release/echo use
 For a container run, pipe its stdout to the same writer outside the container.
 The writer stores one `COMMAND.json` per run directory and refuses to replace
 an existing record. Keep the pipeline status, since the runner also reports
-failed comparisons in JSON.
+failed comparisons in JSON. Saved case details retain only recognized
+unsupported reasons. Inspect the original runner output for diagnostics.
 
 For a guest, use the saved btest summary that bdev collected. To produce a
 five-column case table for the manifest, run

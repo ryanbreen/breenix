@@ -98,3 +98,15 @@ class RecordsTest(unittest.TestCase):
         self.assertIn("<td>man</td><td>3/3</td><td>3/7</td>", page)
         for flag in ("-t", "-H", "-X", "-Z"):
             self.assertIn(f"{flag} (tested refusal)", page)
+
+    def test_cache_drops_private_diagnostics(self):
+        cases = [dict(id="physical", status="fail", detail="private diff"),
+                 dict(id="other", status="unsupported", detail="private reason"),
+                 dict(id="clock", status="unsupported", detail="clock")]
+        record = dict(program="pwd", host="macos", arch="aarch64", form="individual",
+                      passed=0, failed=1, unsupported=2, cases=cases)
+        saved = self.script("release_records.py", "--commit", COMMIT, data=json.dumps(record))
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        raw = next(self.base.rglob("pwd.json")).read_text()
+        self.assertNotIn("private", raw)
+        self.assertEqual([row["detail"] for row in json.loads(raw)["cases"]], [None, None, "clock"])

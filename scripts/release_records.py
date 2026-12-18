@@ -10,6 +10,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path.home() / "Library/Caches/breenix-wonderland/records"
 COMMIT = r"[0-9a-f]{40}"
+REASONS = ("privileged", "keyboard", "clock", "console", "host lacks the facility")
 CASE_FIELDS = ["command", "case", "status", "reason", "origin"]
 
 
@@ -64,6 +65,10 @@ def save(record, commit):
     command = record["program"]
     if command not in OPTIONS or record.get("commit", commit) != commit:
         raise ValueError("unknown core command or mismatched commit")
+    # Raw diffs can contain local paths or machine identifiers.
+    for case in record["cases"]:
+        if case["status"] != "unsupported" or case.get("detail") not in REASONS:
+            case["detail"] = None
     folder = directory(commit, record["host"], record["arch"], record["form"])
     folder.mkdir(parents=True, exist_ok=True)
     dest = folder / f"{command}.json"
