@@ -157,6 +157,8 @@ compares the file and its contents. An empty argument vector is
 required for `@no-args`.
 Nonzero exits can be evidence for false predicates, differences,
 unsuccessful searches, and false. Bare logname and reset require success.
+Two reviewed refusals count by case name because only the option causes
+them: comm’s `strict` for `--check-order` and patch’s `forward` for `-N`.
 For yes, a captured prefix followed by SIGPIPE can demonstrate strings.
 
 Use `--rematch` on the page generator to rescore saved records after a

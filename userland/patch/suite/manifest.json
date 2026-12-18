@@ -231,7 +231,7 @@
       "source": "gnu",
       "fixture": "bad-backup"
     },
-    {"id": "input", "argv": ["-N", "-i", "change", "-o", "-", "left"], "source": "gnu", "fixture": "input"},
+    {"id": "input", "argv": ["-i", "change", "-o", "-", "left"], "source": "gnu", "fixture": "input"},
     {"id": "merged", "argv": ["--merge", "-o", "-", "right"], "source": "gnu", "fixture": "pair"},
     {"id": "merge-hunks", "argv": ["--merge", "-o", "-"], "source": "gnu", "fixture": "merge-hunks"}
   ]
