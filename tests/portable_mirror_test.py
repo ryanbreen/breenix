@@ -229,6 +229,20 @@ edition.workspace = true
                 result = replay.check("tool", SimpleNamespace(stdout=stdout, returncode=code))
                 self.assertEqual(result is not None, complete)
 
+    def test_replay_finds_its_builds_with_a_custom_target_directory(self):
+        self.write("one/Cargo.toml", '[package]\nname = "one"\nversion = "0.1.0"\n[workspace]\n')
+        self.write("one/src/main.rs", "fn main() {}\n")
+        subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=self.root / "one", check=True)
+        self.enterContext(patch.dict(os.environ, CARGO_TARGET_DIR=str(self.source / "elsewhere")))
+        self.enterContext(patch.object(replay, "ROOT", self.root))
+        self.assertTrue(replay.build(self.root / "one/Cargo.toml", "one", None).is_file())
+        # A marker alone does not stand for a runner that is missing.
+        self.write("support/BREENIX-COMMIT", "commit\n")
+        self.write("target/breenix/ready-native", "commit")
+        with (patch.object(replay, "BREENIX", self.root / "target/breenix"),
+              patch.object(replay, "run", side_effect=InterruptedError), self.assertRaises(InterruptedError)):
+            replay.runner(None)
+
     def test_sync_merges_split_and_recomputes_membership(self):
         old = self.sync()
         self.write("guest/src/lib.rs", "pub fn promoted() {}")

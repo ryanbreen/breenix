@@ -37,16 +37,20 @@ def run(*args, **kwargs):
 
 
 def build(manifest, package, target):
+    # breplay's macOS guard asks Cargo for the same artifact, so use the environment.
+    output = ROOT / "target"
+    os.environ["CARGO_TARGET_DIR"] = str(output)
     flags = ["--target", target] if target else []
     run("cargo", "build", "--release", "--locked", "--offline",
         "--manifest-path", manifest, "-p", package, *flags, cwd=ROOT)
-    return manifest.parent / "target" / (target or "") / "release" / package
+    return output / (target or "") / "release" / package
 
 
 def runner(target):
     commit = (ROOT / "support/BREENIX-COMMIT").read_text().strip()
     ready = BREENIX / f"ready-{target or 'native'}"
-    if not ready.exists() or ready.read_text() != commit:
+    breplay = ROOT / "target" / (target or "") / "release/breplay"
+    if not breplay.is_file() or not ready.exists() or ready.read_text() != commit:
         shutil.rmtree(BREENIX, ignore_errors=True)
         BREENIX.mkdir(parents=True)
         # Fetch the needed paths alone. Checkout reads their blobs from the remote.
@@ -59,7 +63,7 @@ def runner(target):
         USERLAND.rename(BREENIX / "userland-upstream")
         USERLAND.symlink_to(ROOT)
         ready.write_text(commit)
-    return BREENIX / "tools/breplay/target" / (target or "") / "release/breplay"
+    return breplay
 
 
 def image():
