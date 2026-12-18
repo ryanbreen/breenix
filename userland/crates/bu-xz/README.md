@@ -41,11 +41,23 @@ buffer exceeds the 64 KiB stored packet limit. Short inputs
 and lower presets use a chain with one link per position. Explicit finder
 settings override that choice. Tree insertion partitions older suffixes
 around the new root and records improving match lengths during the walk.
-On ARM64 the default level 6 tree hashes five bytes and keeps separate hints for
+The default level 6 tree hashes five bytes and keeps separate hints for
 three-byte and four-byte prefixes. These two tables use 4 MiB together.
 The encoder checks the hinted distance and compares the input bytes
 before using a match. Stored packets seed the tree without updating
 these hints. Other automatic trees use three-byte keys.
+Tables and tree edges hold the low 32 bits of a position, so a slide leaves
+them alone. An entry or edge exactly 4 GiB old reads as distance 0, which
+is rejected. Lookups run in batches of up to 32 positions, and loading each
+batch's table entries and tree roots together overlaps their cache misses.
+
+The suffixes left between the two bounds of a tree walk share at least the
+shorter of their prefixes with the new one, so each comparison starts there
+(Manber and Myers, *Suffix arrays*, SIAM J. Comput. 22(5), 1993). Suffixes
+indexed just before a refill are ordered by the bytes known at the time, so
+that bound only steers the walk. A candidate is compared again from its
+first byte before the parser sees it.
+
 Positions slide by multiples of 16 to retain the four context bits.
 Delta filters each have their own history. The encoder computes XZ checks
 before filtering, and the decoder checks after reversing the chain.
@@ -54,8 +66,10 @@ using the current probabilities without updating them. It keeps the
 cheapest path to each position in a bounded lookahead, stops at a long
 match, and updates the model as it emits the chosen path. With automatic
 tree selection it lets matches starting inside the lookahead finish
-beyond it. Lengths sharing the same distance or repeat selector reuse
-that part of the price while the model is frozen.
+beyond it. The model is frozen while a segment is priced, so length, slot,
+and distance prices come from tables filled once per segment. A path step
+keeps a price, a token, and a length, and the state follows from the
+previous step when the search arrives there.
 
 With the five-byte tree, the parser rounds logarithmic costs to 1/64 bit.
 It can price a match, one differing byte, and a repeat at the same
