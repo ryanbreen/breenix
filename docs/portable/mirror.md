@@ -55,8 +55,10 @@ On 2026-12-18 an x86-64 Linux 6.8 host built the image as
 sha256:e04b169602f089b3ca4bdd2e789757356e1ee925ba0557b6a718622316db8491
 ```
 
-The `cksum` suite ran once there through breplay and a static musl `bu`,
-both cross-built from 238d20f97632. It passed 57 of 57 cases.
+The `cksum` suite ran there through breplay and a static musl `bu`, both
+cross-built from 1c7828c2d61f. It passed 57 of 57 cases. The
+[release page instructions](release-page.md#saving-records) say how to save
+the runner's output.
 
 To repeat it, build on a machine with the pinned toolchain:
 
