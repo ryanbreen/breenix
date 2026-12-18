@@ -171,6 +171,9 @@ edition.workspace = true
                          ["macos-26", "ubuntu-24.04", "ubuntu-24.04-arm"])
         self.assertIn("cargo build --workspace", text)
         self.assertIn("support/replay.py", text)
+        # Breenix has no hosted CI. The workflow exists only in the mirror.
+        tracked = git(SCRIPT.parent, "ls-files", "portable-mirror").splitlines()
+        self.assertEqual([path for path in tracked if path.endswith((".yml", ".yaml"))], [])
 
     def test_release_tag_comes_from_core_release(self):
         self.sync("--tag", success=False)

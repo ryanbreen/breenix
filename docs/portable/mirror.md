@@ -13,7 +13,7 @@ nice -n 15 python3 scripts/portable-mirror.py target/breenix-wonderland
 | Mirror path | Source |
 | --- | --- |
 | `README.md` | `scripts/portable-mirror/README.md`, plus the license line |
-| `.github/workflows/ci.yml` | `scripts/portable-mirror/ci.yml` |
+| `.github/workflows/ci.yml` | The `CI` text in `scripts/portable-mirror.py` |
 | `support/replay.py` | `scripts/portable-mirror/replay.py` |
 | `support/BREENIX-COMMIT` | The latest commit that changed `userland/` or the suite runner |
 | `support/no-breenix` | The placeholder for libbreenix |

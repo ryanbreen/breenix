@@ -84,6 +84,7 @@ of another implementation of these commands or of a C library.
 
 `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, this README, `.github`, and
 `support` are generated for this repository. To change one of them, send the
-change to `scripts/portable-mirror` in Breenix, or open an issue.
+change to `scripts/portable-mirror.py` or `scripts/portable-mirror` in
+Breenix, or open an issue.
 
 ## License

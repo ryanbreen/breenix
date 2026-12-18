@@ -28,10 +28,46 @@ import tomllib
 
 STUB = "support/no-breenix"
 LICENSES = {"LICENSE-MIT", "LICENSE-APACHE", "NOTICE"}
-# Files that exist only in the mirror: README.md, ci.yml, and replay.py.
+# Files that exist only in the mirror: README.md and replay.py.
 FILES = Path(__file__).resolve().with_suffix("")
 # What the mirror's suite runner is built from.
 RUNNER = ("userland", "libs", "tools/breplay", "tools/bcapture", "scripts/host_safety.py")
+# Breenix has no hosted CI, so its tree holds no workflow file.
+CI = """name: Build and replay
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  replay:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS ARM64
+            runner: macos-26
+            target: aarch64-apple-darwin
+          - name: Linux x86-64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - name: Linux ARM64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Both commands read the pinned nightly from rust-toolchain.toml.
+      - run: rustup toolchain install
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --workspace --release --locked --offline
+      - run: python3 support/replay.py
+"""
 
 
 def git(repo, *args):
@@ -140,7 +176,7 @@ def project(root, split, source, commit):
     (root / "README.md").write_text(f"{readme}\n{license_text}\n")
     workflows = root / ".github/workflows"
     workflows.mkdir(parents=True)
-    shutil.copy(FILES / "ci.yml", workflows)
+    (workflows / "ci.yml").write_text(CI)
     shutil.copy(FILES / "replay.py", root / "support")
     # The suite runner stays in Breenix. Pin the latest commit that changed it,
     # so an unrelated upstream commit does not alter the mirror.
