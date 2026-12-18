@@ -42,6 +42,7 @@ impl Range {
     }
 }
 impl Bits for Range {
+    #[inline(always)]
     fn split(&mut self, p: Option<u16>, bit: usize) -> Result<usize> {
         let bound = p.map_or(self.range >> 1, |prob| (self.range >> 11) * prob as u32);
         if bit == 1 {
@@ -62,19 +63,29 @@ impl Bits for Range {
 
 // Linear interpolation between powers of two approximates -log2(p).
 // Prices use 64 units per bit. Trial symbols leave the model untouched.
+const PRICES: [u32; TOTAL as usize] = {
+    let mut table = [0; TOTAL as usize];
+    let mut mass = 1u32;
+    while mass < TOTAL {
+        let log = mass.ilog2();
+        table[mass as usize] = (12 - log) * 64 - ((mass << 6) >> log);
+        mass += 1;
+    }
+    table
+};
 struct Price(u32);
 impl Bits for Price {
     const UPDATE: bool = false;
+    #[inline(always)]
     fn split(&mut self, p: Option<u16>, bit: usize) -> Result<usize> {
         let prob = u32::from(p.unwrap_or((TOTAL / 2) as u16));
         let mass = if bit == 0 { prob } else { TOTAL - prob };
-        let log = mass.ilog2();
-        self.0 += (12 - log) * 64 - ((mass << 6) >> log);
+        self.0 += PRICES[mass as usize];
         Ok(bit)
     }
 }
 
-// A direct pair lookup and a chain of prior triples. Links are relative,
+// Direct short matches and a chain or tree of suffixes. Links are relative,
 // so the window can slide without revisiting any entry in the hash table.
 struct Finder {
     pairs: Vec<usize>,
@@ -85,8 +96,9 @@ struct Finder {
     nice: usize,
     width: usize,
     tree: bool,
+    automatic_tree: bool,
     children: Vec<[u32; 2]>,
-    candidates: Vec<usize>,
+    candidates: Vec<(usize, usize)>,
     horizon: usize,
 }
 impl Finder {
@@ -126,6 +138,7 @@ impl Finder {
         };
         Self {
             tree,
+            automatic_tree: o.search.finder.is_none() && k >= 4,
             width,
             children: vec![],
             candidates: vec![],
@@ -177,25 +190,45 @@ impl Finder {
             return (pair, d);
         }
         self.candidates.clear();
+        let limit = MAX_LEN.min(data.len() - at);
+        let mut best = 2;
         if self.children.len() < self.dict {
             self.children.push([0; 2]);
         }
         self.children[pos % self.dict] = [0; 2];
         let mut holes = [(pos, 0), (pos, 1)];
-        let len = self.nice.min(data.len() - at);
+        let len = self.nice.min(limit);
         for _ in 0..self.depth {
             if d > at || d >= self.dict {
                 break;
             }
-            self.candidates.push(d);
             let old = pos - d;
-            let order = data[at - d..at - d + len].cmp(&data[at..at + len]);
-            let side = usize::from(order.is_gt());
+            let n = length(data, at, d, limit);
+            if n > best {
+                self.candidates.push((d, n));
+                best = n;
+            }
+            if n >= len {
+                // Replace an equal key, retaining both of its neighbours.
+                // Links are distances from the parent that owns the edge.
+                let children = self.children[old % self.dict];
+                for ((parent, edge), child) in holes.into_iter().zip(children) {
+                    let distance = parent - old + child as usize;
+                    self.children[parent % self.dict][edge] = if child != 0 && distance < self.dict
+                    {
+                        distance as u32
+                    } else {
+                        0
+                    };
+                }
+                return (pair, d);
+            }
+            let side = usize::from(data[at + n - d] > data[at + n]);
             let (parent, edge) = holes[side];
             self.children[parent % self.dict][edge] = (parent - old) as u32;
             holes[side] = (old, 1 - side);
             let next = self.children[old % self.dict][1 - side];
-            if next == 0 || order.is_eq() {
+            if next == 0 {
                 break;
             }
             d += next as usize;
@@ -203,7 +236,7 @@ impl Finder {
         for (p, edge) in holes {
             self.children[p % self.dict][edge] = 0
         }
-        (pair, self.candidates.first().copied().unwrap_or(usize::MAX))
+        (pair, d)
     }
 }
 
@@ -260,8 +293,18 @@ fn length(data: &[u8], p: usize, d: usize, limit: usize) -> usize {
     if d > p {
         return 0;
     }
+    let a = &data[p..p + limit];
+    let b = &data[p - d..p - d + limit];
     let mut n = 0;
-    while n < limit && data[p + n] == data[p + n - d] {
+    for (x, y) in a.chunks_exact(8).zip(b.chunks_exact(8)) {
+        let diff =
+            u64::from_le_bytes(x.try_into().unwrap()) ^ u64::from_le_bytes(y.try_into().unwrap());
+        if diff != 0 {
+            return n + diff.trailing_zeros() as usize / 8;
+        }
+        n += 8;
+    }
+    while n < limit && a[n] == b[n] {
         n += 1
     }
     n
@@ -287,6 +330,12 @@ impl Parser {
     // Shortest path over a bounded lookahead, retaining the cheapest
     // history per position. End the search early at a long match.
     fn parse(&mut self, rc: &mut Range, data: &[u8], start: usize, base: usize) -> Result<usize> {
+        // Choose once per dictionary. A chain needs half the link storage
+        // for inputs that fit in a single stored LZMA2 packet. Larger
+        // blocks benefit from partitioning long chains of common triples.
+        if base == 0 && start == 0 && self.finder.automatic_tree {
+            self.finder.tree = data.len() > 65536;
+        }
         let horizon = (data.len() - start).min(self.finder.horizon);
         let blank = Path {
             cost: u32::MAX,
@@ -322,11 +371,26 @@ impl Parser {
             }
             if long.is_none() {
                 for index in 0..self.finder.depth {
-                    if d > at || d > self.finder.dict || best >= limit {
+                    if best >= limit {
                         break;
                     }
-                    if data[at + best] == data[at + best - d] {
-                        let n = length(data, at, d, limit);
+                    let n = if self.finder.tree {
+                        let Some(&(dist, n)) = self.finder.candidates.get(index) else {
+                            break;
+                        };
+                        d = dist;
+                        n
+                    } else {
+                        if d > at || d > self.finder.dict {
+                            break;
+                        }
+                        if data[at + best] == data[at + best - d] {
+                            length(data, at, d, limit)
+                        } else {
+                            0
+                        }
+                    };
+                    if n > best {
                         if n >= self.finder.nice {
                             long = Some(Token::Match(d, n));
                             break;
@@ -336,12 +400,7 @@ impl Parser {
                         }
                         best = best.max(n)
                     }
-                    if self.finder.tree {
-                        let Some(&next) = self.finder.candidates.get(index + 1) else {
-                            break;
-                        };
-                        d = next;
-                    } else {
+                    if !self.finder.tree {
                         d += self.finder.links[(pos - d) % self.finder.dict] as usize;
                     }
                 }
@@ -651,4 +710,22 @@ pub fn write(input: impl Read, mut w: impl Write, o: Options, blocks: &[usize]) 
         }
     }
     end(&mut w, o.check, count, &records)
+}
+#[test]
+fn tree_keeps_neighbours_of_a_replaced_suffix() {
+    // The newer "aaaa" replaces the older root at the nice length.
+    // "aaab" must remain reachable through the root's right subtree.
+    let data = b"aaabXaaaaYaaaaZaaab";
+    let mut finder = Finder::new(Options {
+        search: Search {
+            finder: Some(FinderKind::Bt2),
+            nice: 4,
+            ..Search::default()
+        },
+        ..Options::default()
+    });
+    for at in 0..=15 {
+        finder.index(data, at, at);
+    }
+    assert!(finder.candidates.contains(&(15, 4)));
 }

@@ -35,9 +35,13 @@ from a compressed stream.
 
 ## Encoding choices
 
-A pair table and hash chains find candidates in the sliding window.
-Explicit binary tree finders partition older suffixes around each new
-root. Positions slide by multiples of 16 to retain the four context bits.
+A pair table and a hash chain or binary tree find candidates in the
+sliding window. Presets 4 through 9 use a tree keyed by triples when the
+first input buffer exceeds the 64 KiB stored packet limit. Short inputs
+and lower presets use a chain with one link per position. Explicit finder
+settings override that choice. Tree insertion partitions older suffixes
+around the new root and records improving match lengths during the walk.
+Positions slide by multiples of 16 to retain the four context bits.
 Delta filters each have their own history. The encoder computes XZ checks
 before filtering, and the decoder checks after reversing the chain.
 The parser prices alternative literals, distances, and repeat matches
