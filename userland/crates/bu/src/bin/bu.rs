@@ -55,6 +55,7 @@ fn main() -> ExitCode {
         };
         match command.as_bytes() {
             b"--list" if argv.len() == 1 => return report(list()),
+            b"--version" if argv.len() == 1 => return report(version()),
             b"--install" => {
                 return match &argv[1..] {
                     [dir] => report(install(dir, false)),
@@ -94,6 +95,11 @@ fn list() -> io::Result<()> {
     out.flush()
 }
 
+fn version() -> io::Result<()> {
+    let version = env!("CARGO_PKG_VERSION");
+    writeln!(io::stdout(), "bu (Breenix Wonderland) {version}")
+}
+
 fn install(dir: &OsStr, hard: bool) -> io::Result<()> {
     let exe = std::env::current_exe()?;
     let exe = if hard { exe.canonicalize()? } else { exe };
@@ -121,6 +127,6 @@ fn report(result: io::Result<()>) -> ExitCode {
 }
 
 fn usage() -> ExitCode {
-    let _ = io::stderr().write_all(b"Usage: bu COMMAND [ARG...]\n       bu --list\n       bu --install DIR [--symlink|--hardlink]\n");
+    let _ = io::stderr().write_all(b"Usage: bu COMMAND [ARG...]\n       bu --list\n       bu --version\n       bu --install DIR [--symlink|--hardlink]\n");
     ExitCode::from(2)
 }
