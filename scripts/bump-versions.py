@@ -24,7 +24,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 RECORD = "userland/VERSIONS-BASE"
-VERSION = re.compile(r'(?ms)(^\[package\]\n(?:(?!\[).*\n)*?version = ")([^"\n]*)(")')
+VERSION = re.compile(r'(?m)(^\[package\]\n(?:(?!\[).*\n)*?version = ")([^"\n]*)(")')
 
 
 def git(*args):

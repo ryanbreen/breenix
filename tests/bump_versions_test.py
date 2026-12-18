@@ -150,6 +150,18 @@ edition = "2021"
         self.assertEqual(len(self.rows(self.base)), 3)
         self.assertEqual(self.versions()["one"], "0.1.1")
 
+    def test_a_long_manifest_without_its_own_version_is_read_quickly(self):
+        # Kernel and tool manifests can inherit the version, or have none.
+        lines = "".join(f'key{n} = "value"\n' for n in range(60))
+        for text in (lines, lines + "\n"):
+            self.write("tools/other/Cargo.toml", "[package]\nversion.workspace = true\n" + text)
+            self.commit()
+        result = subprocess.run(
+            [sys.executable, self.root / "scripts/bump-versions.py", "HEAD~1"],
+            capture_output=True, text=True, timeout=20)
+        self.assertEqual((result.returncode, result.stdout),
+                         (0, "No command needs a new version.\n"), result.stderr)
+
     def test_a_run_without_a_starting_point_is_refused(self):
         result = self.bump()
         self.assertNotEqual(result.returncode, 0)
