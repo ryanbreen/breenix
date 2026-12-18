@@ -5,10 +5,10 @@
 //! Cache eviction costs at most another closure per input scalar.
 use super::{Context, Inst, Prog};
 use bu_bytes::ByteSlice;
-use std::{collections::HashMap, ops::Range, rc::Rc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 // Instructions reached from the same start share a single register.
-type State = Rc<[(u32, usize)]>;
+type State = Arc<[(u32, usize)]>;
 
 // A raw literal and a scalar can leave the same position at different
 // widths. Queue each continuation at its actual byte offset. Four buckets
@@ -70,6 +70,25 @@ struct Edge {
     accept: Option<usize>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn reuse_whole_record_transitions() {
+    fn shared<T: Send + Sync>() {}
+    shared::<super::Regex>();
+    let re = super::Regex::new("^a+$", Default::default()).unwrap();
+    assert_eq!(re.find_at_bytes(b"aaa", 0), Ok(Some(0..3)));
+    let warm = BUILDS.get();
+    assert_eq!(re.is_match_bytes(b"aaaa"), Ok(true));
+    assert_eq!(BUILDS.get(), warm);
+    assert_eq!(re.find_in_chunk("aaa", 0, (false, true)), Ok(None));
+    assert_eq!(re.find_in_chunk("aaa", 0, (true, false)), Ok(None));
+    assert_eq!(re.find_at_bytes(b"a", 0), Ok(Some(0..1)));
+}
+
 fn transition(
     p: &Prog,
     state: &[(u32, usize)],
@@ -78,6 +97,8 @@ fn transition(
     stamp: usize,
     edges: (bool, bool),
 ) -> (State, Vec<usize>, Option<usize>) {
+    #[cfg(test)]
+    BUILDS.set(BUILDS.get() + 1);
     let mut next = Vec::new();
     let mut origins = Vec::new();
     let mut accept = None;
@@ -142,6 +163,7 @@ pub(super) struct Cache {
     // One direct slot per ASCII input for each small subset ID. The
     // complete key still checks assertions on the left of the cursor.
     ascii: Vec<[u16; 128]>,
+    assertions: bool,
     ids: HashMap<State, usize>,
     states: Vec<State>,
     seen: Vec<usize>,
@@ -168,7 +190,7 @@ impl Cache {
             self.ids.clear();
             self.states.clear();
             self.weight = 0;
-            self.intern(Rc::from([]));
+            self.intern(Arc::from([]));
             id = self.intern(live);
         }
         let key = (id, cx);
@@ -229,16 +251,40 @@ pub(super) fn cached(
     memo: &mut Cache,
 ) -> (Option<Range<usize>>, usize) {
     if memo.states.is_empty() {
-        memo.intern(Rc::from([]));
+        memo.intern(Arc::from([]));
+        memo.assertions = p.insts.iter().any(|inst| matches!(inst, Inst::Assert(_)));
     }
     let mut state = 0;
     let mut starts = Vec::new();
-    let mut next_starts = Vec::new();
     let mut best: Option<Range<usize>> = None;
     let mut pos = from;
     loop {
-        let cx = Context::at(text, pos, p.word_edges);
-        let edge = memo.edge(p, state, cx, edges);
+        // Without assertions the prior unit cannot affect a transition.
+        // The dense slot alone identifies a cached ASCII edge.
+        let slot = if !memo.assertions && pos < text.len() {
+            memo.ascii
+                .get(state)
+                .and_then(|row| row.get(text[pos] as usize))
+                .copied()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let edge = if slot != 0 {
+            &memo.edges[usize::from(slot) - 1]
+        } else {
+            memo.edge(p, state, Context::at(text, pos, p.word_edges), edges)
+        };
+        let next = edge.key.1.next;
+        if edge.next == 0 && edge.accept.is_none() && best.is_none() {
+            let Some(c) = next else {
+                return (None, starts.first().copied().unwrap_or(pos));
+            };
+            starts.clear();
+            state = 0;
+            pos += c.width();
+            continue;
+        }
         starts.push(pos);
         if let Some(i) = edge.accept {
             if (!nonempty || starts[i] < pos) && best.as_ref().is_none_or(|m| starts[i] <= m.start)
@@ -248,7 +294,7 @@ pub(super) fn cached(
         }
         // Before the end assertion, the ordered registers still contain
         // paths which could consume the first character of the next chunk.
-        let Some(c) = cx.next else {
+        let Some(c) = next else {
             return (best, starts[0]);
         };
         if let Some(m) = &best {
@@ -256,11 +302,53 @@ pub(super) fn cached(
                 break;
             }
         }
-        next_starts.clear();
-        next_starts.extend(edge.origins.iter().map(|&i| starts[i]));
-        std::mem::swap(&mut starts, &mut next_starts);
+        // Seeds are visited in register order and adjacent duplicates
+        // collapse, so each source lies at or beyond its destination.
+        for (dst, &src) in edge.origins.iter().enumerate() {
+            starts[dst] = starts[src];
+        }
+        starts.truncate(edge.origins.len());
         state = edge.next;
         pos += c.width();
     }
     (best, text.len())
+}
+
+#[test]
+fn plain_edges_ignore_left_context() {
+    let re = crate::Regex::new("[0-9]{2}", Default::default()).unwrap();
+    assert_eq!(re.find("x!x"), Ok(None));
+    let warm = BUILDS.get();
+    assert_eq!(re.find("xx!x"), Ok(None));
+    assert_eq!(BUILDS.get(), warm);
+    assert_eq!(re.find("α1x23"), Ok(Some(4..6)));
+}
+
+#[test]
+fn required_prefix_keeps_context_and_folding() {
+    let re = crate::Regex::new(r"\<abc[0-9]", Default::default()).unwrap();
+    let before = BUILDS.get();
+    assert_eq!(re.find_bytes(b"\xffabx"), Ok(None));
+    assert_eq!(BUILDS.get(), before);
+    for n in 0..17 {
+        let mut bytes = vec![b'x'; n + 1];
+        bytes.extend_from_slice(b"abc1 abc2");
+        assert_eq!(re.find_bytes(&bytes), Ok(Some(n + 6..n + 10)));
+    }
+    let folded = crate::Regex::new(
+        "k@",
+        crate::Options {
+            icase: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(folded.find("k`xxxxxxK@"), Ok(Some(8..10)));
+    let warm = BUILDS.get();
+    assert_eq!(folded.find("K@"), Ok(Some(0..4)));
+    assert_eq!(
+        folded.find_bytes(b"\xff......\xe2\x84\xaa@"),
+        Ok(Some(7..11))
+    );
+    assert_eq!(BUILDS.get(), warm);
 }

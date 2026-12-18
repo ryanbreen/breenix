@@ -1,14 +1,28 @@
 use super::{compile, dfa, Assert, Error, Inst, Regex};
-use bu_bytes::ByteSlice;
-use std::{cell::RefCell, ops::Range};
+use std::ops::Range;
 
 /// One search program and a bounded transition cache for whole records.
 pub struct Union {
     regex: Regex,
-    cache: Box<RefCell<dfa::Cache>>,
 }
 
 impl Union {
+    /// Whether searching a block of LF-terminated lines gives the same
+    /// nonempty matches as searching each line separately.
+    pub fn can_scan_lines(&self) -> bool {
+        let p = &self.regex.0;
+        !p.fragments
+            && !p.backrefs
+            && p.minimal == 0
+            && p.insts.iter().all(|&inst| match inst {
+                // LF is a non-word neighbor on either side. Both tests
+                // also hold on empty input, so the nullable check suffices.
+                Inst::Assert(a) => matches!(a, Assert::AfterNonWord | Assert::BeforeNonWord),
+                _ => !p.takes(inst, bu_bytes::Unit::Scalar('\n')),
+            })
+            && self.regex.is_match_bytes(b"") == Ok(false)
+    }
+
     /// Search the original record so assertions can inspect malformed neighbors.
     pub fn find_at_bytes(&self, text: &[u8], from: usize) -> Result<Option<Range<usize>>, Error> {
         let p = &self.regex.0;
@@ -22,21 +36,7 @@ impl Union {
             }
             return Ok(dfa::fragments(p, text, from));
         }
-        if p.backrefs || p.minimal != 0 {
-            return self.regex.find_at_bytes(text, from);
-        }
-        if !text.is_boundary(from) {
-            return Err(Error::Offset);
-        }
-        Ok(dfa::cached(
-            p,
-            text,
-            from,
-            false,
-            (true, true),
-            &mut self.cache.borrow_mut(),
-        )
-        .0)
+        self.regex.find_at_bytes(text, from)
     }
 
     pub fn find_in_chunk(
@@ -103,7 +103,7 @@ impl Regex {
         }
         let mut exits = Vec::new();
         let count = parts.len();
-        for (i, Regex(mut arm)) in parts.into_iter().enumerate() {
+        for (i, Regex(mut arm, _)) in parts.into_iter().enumerate() {
             if arm.word_edges != p.word_edges
                 || arm.latin1_icase != p.latin1_icase
                 || arm.icase != p.icase
@@ -147,8 +147,7 @@ impl Regex {
         }
         p.insts.push(Inst::Match);
         Ok(Union {
-            regex: Self(p),
-            cache: Box::default(),
+            regex: Self::from_prog(p),
         })
     }
 }

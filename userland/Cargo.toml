@@ -44,6 +44,9 @@ opt-level = 3
 [profile.release.package.bu-flate]
 opt-level = 3
 
+[profile.release.package.bu-regex]
+opt-level = 3
+
 # bbench's build recipe. The Linux guest builds bbench in this workspace; Breenix
 # builds it in userspace/programs, whose bbench profiles are these same tables, so
 # both systems run one recipe (DEV-311(4b); userland/bbench/test_rig.py checks

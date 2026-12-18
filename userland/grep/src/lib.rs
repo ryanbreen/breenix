@@ -64,6 +64,52 @@ struct Run<'a, W> {
     printed: bool,
 }
 
+// Input ends at LF. A match selects its whole line once, including
+// overlapping matches. Inverted output can copy entire gaps at once.
+fn scan_lines(
+    re: &bu_regex::Union,
+    mut buf: &[u8],
+    o: &Options,
+    out: &mut impl Write,
+) -> io::Result<usize> {
+    let mut count = 0;
+    loop {
+        let hit = re.find_at_bytes(buf, 0).map_err(io::Error::other)?;
+        let (start, end) = match &hit {
+            Some(m) => {
+                let start = buf[..m.start]
+                    .iter()
+                    .rposition(|&b| b == b'\n')
+                    .map_or(0, |i| i + 1);
+                let end = m.end + buf[m.end..].iter().position(|&b| b == b'\n').unwrap() + 1;
+                (start, end)
+            }
+            None => (buf.len(), buf.len()),
+        };
+        let selected = if o.invert {
+            &buf[..start]
+        } else {
+            &buf[start..end]
+        };
+        if !selected.is_empty() {
+            if o.count {
+                count += if o.invert {
+                    selected.iter().filter(|&&b| b == b'\n').count()
+                } else {
+                    1
+                };
+            } else {
+                out.write_all(selected)?;
+                count = 1;
+            }
+        }
+        if end == buf.len() {
+            return Ok(count);
+        }
+        buf = &buf[end..];
+    }
+}
+
 impl<W: Write> Run<'_, W> {
     fn error(&mut self, path: &OsStr, e: io::Error) {
         self.failed = true;
@@ -214,6 +260,23 @@ impl<W: Write> Run<'_, W> {
         let mut read_error = None;
         let mut inspected = 0usize;
         let detect = o.binary != Binary::Text && o.delim != 0;
+        let lines = if o.delim == b'\n'
+            && !show
+            && !o.number
+            && !o.byte
+            && !o.context
+            && !o.only
+            && !o.color
+            && !o.flush
+            && !o.quiet
+            && o.list.is_none()
+            && o.max.is_none()
+        {
+            self.search.lines(o)
+        } else {
+            None
+        };
+        let mut fresh = false;
         'records: while count < limit || trailing > 0 {
             let mut bytes = Vec::new();
             let mut len = 0;
@@ -229,12 +292,31 @@ impl<W: Write> Run<'_, W> {
                     }
                 };
                 // Classify the buffered block before publishing its first line.
-                if detect && !binary && inspected == 0 {
+                if inspected == 0 {
                     inspected = buf.len();
-                    if buf.contains(&0) {
+                    fresh = true;
+                    if detect && !binary && buf.contains(&0) {
                         binary = true;
                         if o.binary == Binary::Skip {
                             break 'records;
+                        }
+                    }
+                }
+                // Leave a partial record for the original assembler. A
+                // malformed block also needs its per-line binary handling.
+                if fresh && len == 0 && !binary {
+                    fresh = false;
+                    if let Some(re) = lines {
+                        if let Some(last) = buf.iter().rposition(|&b| b == b'\n') {
+                            let block = &buf[..=last];
+                            if !detect || std::str::from_utf8(block).is_ok() {
+                                let hits = scan_lines(re, block, o, printer.out)?;
+                                self.matched |= hits != 0;
+                                count += hits;
+                                input.consume(last + 1);
+                                inspected -= last + 1;
+                                continue 'records;
+                            }
                         }
                     }
                 }
