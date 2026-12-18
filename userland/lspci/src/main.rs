@@ -18,6 +18,7 @@ List PCI functions in address order. Breenix has no pci.ids database.
 ";
 
 fn main() -> ExitCode {
+    bu_sys::restore_sigpipe();
     let diag = bu_diag::Diagnostics("lspci");
     let args: Vec<_> = env::args_os().skip(1).collect();
     let flags = match bu_opt::parse_native(

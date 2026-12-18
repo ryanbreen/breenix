@@ -37,6 +37,7 @@ and verification steps. Build the helpers alongside the command as needed.
 
 | Suites | Additional sibling binaries |
 |---|---|
+| env | nice and nohup for SIGPIPE inheritance |
 | nice, setsid | true, false, or tty as named in the arguments |
 | timeout, taskset, flock, time, xargs | true or false as named in the arguments |
 | stdbuf | printenv |
@@ -44,6 +45,15 @@ and verification steps. Build the helpers alongside the command as needed.
 | vi, ex | tr |
 | watch | touch, cat |
 | kill | cat |
+| split | cat for the two filters that invoke it |
+| zcmp, zdiff | cmp or diff, respectively |
+| zgrep, zegrep, zfgrep | grep |
+| zless | less and gzip |
+| zmore | more or grep, as selected by PAGER |
+
+The split filters and zless preprocessor use the shell. The which suite
+looks up executable metadata without launching the named programs. It
+uses the command's default search path unless the fixture supplies PATH.
 
 The `kill` fixtures substitute the PID of a sandboxed `cat` reading from
 a private pipe. After the command exits, the runner requires the specified
@@ -80,6 +90,7 @@ tab-separated fields. Case IDs refer to the shared manifest.
 | `parenb` | `stty` | `macos` | Require the native PTY record, stderr, and exit status under `SUITE/hosts/macos/golden/`. |
 | `restore` | `macos-stty-save` | saved modes | Replace the final colon-separated hex operand with the macOS save word. |
 | `bytes` | `create` | `2` | The command must create the filename at zero-based manifest argv index 2. |
+| `encoded-name` | `create` | `tree` | The input supplies the single output name listed in the manifest tree. |
 | `relative` | `nice` | `inherited` | Add the inherited niceness to the zero-baseline capture and apply the host ceiling. |
 
 The `nice` variant reads the launcher's priority with getpriority(2) before

@@ -3,7 +3,6 @@ mod check;
 mod options;
 
 use bu_diag::Diagnostics;
-use libbreenix::ssh::keys::base64_encode;
 use std::{
     ffi::OsStr,
     io::{self, BufRead, Write},
@@ -154,7 +153,7 @@ impl Options {
                 out.write_all(b") = ")?;
             }
             if self.base64 {
-                out.write_all(base64_encode(bytes, true).as_bytes())?;
+                basenc::write_base64(bytes, out)?;
             } else {
                 for b in bytes {
                     write!(out, "{b:02x}")?;

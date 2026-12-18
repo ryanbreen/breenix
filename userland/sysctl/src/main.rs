@@ -282,6 +282,7 @@ fn run(args: &[OsString], root: &Path, out: &mut dyn Write) -> io::Result<bool> 
 }
 
 fn main() -> ExitCode {
+    bu_sys::restore_sigpipe();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match run(&args, Path::new("/"), &mut io::stdout().lock()) {
         Ok(true) => ExitCode::SUCCESS,

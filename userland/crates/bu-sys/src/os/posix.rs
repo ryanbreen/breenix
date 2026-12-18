@@ -249,7 +249,6 @@ pub fn child_directory(cmd: &mut Command, dir: File) {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
 pub fn errno_name(error: &io::Error) -> String {
     // The signal and clock diagnostics keep symbolic names for OS errors.
     match error.raw_os_error() {

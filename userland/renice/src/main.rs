@@ -14,6 +14,7 @@ fn user_id(s: &OsStr) -> Option<u32> {
         })
 }
 fn main() -> ExitCode {
+    bu_sys::restore_sigpipe();
     let mut out = bu_diag::Reports::default();
     let status = run(&mut out);
     out.finish(&bu_diag::Diagnostics("renice"), status)

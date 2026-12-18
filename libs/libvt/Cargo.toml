@@ -5,3 +5,6 @@ edition = "2021"
 
 [dependencies]
 bu-locale = { path = "../../userland/crates/bu-locale" }
+
+# Keep stable Cargo from loading the kernel workspace through this path dependency.
+[workspace]

@@ -1,4 +1,4 @@
-//! Process control for Breenix and the transitional Linux backend.
+//! Process control for Breenix and Linux.
 
 #[cfg(target_os = "linux")]
 pub use crate::os::posix::jobs::{
@@ -151,7 +151,7 @@ fn open_slave(path: &std::ffi::OsStr) -> Result<File> {
     File::options()
         .read(true)
         .write(true)
-        .custom_flags(libbreenix::pty::O_NOCTTY)
+        .custom_flags(crate::terminal::O_NOCTTY)
         .open(path)
 }
 

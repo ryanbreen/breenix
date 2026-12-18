@@ -110,11 +110,21 @@ fn input(name: &OsStr) -> io::Result<Box<dyn BufRead>> {
         Ok(Box::new(BufReader::new(f)))
     }
 }
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn percentage_budget() {
+    let pages = bu_sys::configuration::system(85).unwrap().unwrap();
+    let size = bu_sys::configuration::system(30).unwrap().unwrap();
+    assert_eq!(budget("25%").unwrap(), (pages * size / 4) as usize);
+}
+
 fn budget(s: &str) -> io::Result<usize> {
     let bad = || io::Error::other(format!("invalid --buffer-size argument ‘{s}’"));
     if let Some(percent) = s.strip_suffix('%') {
-        let mem = std::fs::read_to_string("/proc/meminfo")?;
-        let kb = mem
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "freebsd"))]
+        let bytes = bu_sys::configuration::physical_memory()?;
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "freebsd")))]
+        let bytes = std::fs::read_to_string("/proc/meminfo")?
             .lines()
             .find_map(|l| {
                 l.strip_prefix("MemTotal:")?
@@ -123,9 +133,10 @@ fn budget(s: &str) -> io::Result<usize> {
                     .parse::<usize>()
                     .ok()
             })
-            .ok_or_else(bad)?;
+            .ok_or_else(bad)?
+            .saturating_mul(1024);
         let pct = percent.parse::<usize>().map_err(|_| bad())?;
-        return Ok(kb.saturating_mul(1024).saturating_mul(pct) / 100);
+        return Ok(bytes.saturating_mul(pct) / 100);
     }
     if let Some(n) = s.strip_suffix('b') {
         return n.parse().map_err(|_| bad());

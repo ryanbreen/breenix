@@ -25,6 +25,7 @@ fn mode(value: &OsStr) -> Option<String> {
     (n <= isize::MAX as usize).then(|| n.to_string())
 }
 fn main() {
+    bu_sys::restore_sigpipe();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     const HELP:&str="[-i MODE] [-o MODE] [-e MODE] COMMAND [ARG]...\nSet input, output or error buffering. Use 0 for immediate I/O, L for output lines or a size in bytes (K, KB, KiB and larger units accepted).";
     let p = options(

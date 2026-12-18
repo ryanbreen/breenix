@@ -2,6 +2,7 @@
 use bu_run::*;
 use std::process::exit;
 fn main() {
+    bu_sys::restore_sigpipe();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     const HELP:&str="[-cfw] COMMAND [ARG]...\nStart a session. -c claims stdin as controlling terminal, -f always forks, -w waits for the command.";
     let p = options(
@@ -20,6 +21,7 @@ fn main() {
     if has("fork")
         || bu_sys::launch::group_leader().unwrap_or_else(|e| fail("setsid", file_error(&e), 1))
     {
+        bu_sys::preserve_sigpipe(&mut cmd);
         bu_sys::launch::new_session(&mut cmd, has("ctty"));
         if has("wait") {
             exit(status(

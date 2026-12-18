@@ -21,6 +21,7 @@ fn error(what: &str, operand: &[u8], suffix: &str) {
     );
 }
 fn main() -> ExitCode {
+    bu_sys::restore_sigpipe();
     let mut args = std::env::args_os().skip(1).peekable();
     let mut adjustment = None;
     while let Some(arg) = args.peek() {
@@ -95,7 +96,9 @@ fn main() -> ExitCode {
             return 125.into();
         }
     }
-    let e = Command::new(&cmd).args(args).exec();
+    let e = bu_sys::preserve_sigpipe(&mut Command::new(&cmd))
+        .args(args)
+        .exec();
     error("cannot run ", cmd.as_encoded_bytes(), &format!(": {e}"));
     if e.kind() == io::ErrorKind::NotFound {
         127.into()

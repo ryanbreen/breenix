@@ -54,6 +54,16 @@
       "source": "manual"
     },
     {
+      "id": "inherit-ignore",
+      "argv": ["--ignore-signal=PIPE", "env", "nice", "-n0", "nohup", "/bin/sh", "-s"],
+      "source": "manual"
+    },
+    {
+      "id": "inherit-default",
+      "argv": ["--default-signal=PIPE", "env", "nice", "-n0", "nohup", "/bin/sh", "-s"],
+      "source": "manual"
+    },
+    {
       "id": "debug",
       "argv": [
         "-vi",

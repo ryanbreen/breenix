@@ -162,6 +162,22 @@ fn child_usage() -> io::Result<()> {
 }
 
 #[test]
+fn inherited_pipe_operand() -> io::Result<()> {
+    use io::Write;
+    if let Some(path) = std::env::var_os("PROCESS_STAGE") {
+        assert_eq!(std::fs::read(path)?, b"\xff\0left");
+        return Ok(());
+    }
+    let (reader, mut writer) = io::pipe()?;
+    let path = bu_sys::inherit_pipe(&reader)?;
+    writer.write_all(b"\xff\0left")?;
+    drop(writer);
+    assert!(child("inherited_pipe_operand", &path)?.status()?.success());
+    assert_eq!(path, format!("/dev/fd/{}", reader.as_raw_fd()));
+    Ok(())
+}
+
+#[test]
 fn launch_descriptors() -> io::Result<()> {
     if let Ok(stage) = std::env::var("PROCESS_STAGE") {
         let mut action = Sigaction::default();

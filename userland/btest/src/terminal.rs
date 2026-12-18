@@ -50,7 +50,12 @@ fn settings(master: &File, out: &mut Vec<u8>, phase: &str) -> io::Result<()> {
         "{phase} {}x{} {:x}:{:x}:{:x}:{:x}:{}",
         w.ws_row, w.ws_col, t.c_iflag, t.c_oflag, t.c_cflag, t.c_lflag, t.c_line
     )?;
-    for c in IoctlTermios::from(t).c_cc {
+    #[cfg(not(target_os = "linux"))]
+    let controls = &IoctlTermios::from(t).c_cc;
+    #[cfg(target_os = "linux")]
+    // The capture records only the TCGETS prefix of the POSIX array.
+    let controls = &t.c_cc[..IoctlTermios::default().c_cc.len()];
+    for c in controls {
         write!(out, ":{c:x}")?;
     }
     writeln!(out)
