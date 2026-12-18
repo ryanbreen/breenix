@@ -73,7 +73,7 @@
     {
       "path": "hues",
       "kind": "file",
-      "text": "\u001b[31mred\u001b[0m\u0001\nplain\n"
+      "text": "\u001b[31mred\u0001more\u001b[0m\nplain\n"
     }
   ]
 }

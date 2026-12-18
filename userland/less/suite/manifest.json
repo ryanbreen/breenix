@@ -82,7 +82,7 @@
     {
       "id": "short",
       "argv": [
-        "-FX",
+        "-F",
         "tiny"
       ],
       "source": "gnu",
@@ -1084,6 +1084,34 @@
         {"resize":true,"rows":6,"cols":64},
         {"wait":"(END)","row":6,"any_col":true},
         {"screen":true,"colors":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "palette",
+      "argv": ["-R", "--use-color", "hues"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true,"colors":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "keep-screen",
+      "argv": ["-X", "pages"],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":40},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
         {"send":"q"},
         {"exit":true}
       ]
