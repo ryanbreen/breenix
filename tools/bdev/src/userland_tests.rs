@@ -151,6 +151,41 @@ fn image_inputs_cover_what_the_kernel_reads_outside_its_directory() {
 }
 
 #[test]
+fn a_box_without_a_vm_record_reports_its_kernel_in_proc_version() {
+    let files = tempfile::tempdir().unwrap();
+    let ssh = files.path().join("ssh");
+    fs::write(
+        &ssh,
+        "#!/bin/sh\nfor request do :; done\ncase $request in\n\
+         */proc/version*) cat \"$0.version\" ;;\n\
+         */proc/mounts*) echo 'gen-b / breenfs rw 0 0' ;;\n\
+         *) exit 1 ;;\nesac\n",
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    let remote = BoxPaths {
+        host: "devbox",
+        source: "/unused/source",
+        cache: "/unused/cache",
+        ssh_program: &ssh,
+        ssh_args: &[],
+    };
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let version = ssh.with_extension("version");
+    let prefix = "Breenix version 0.1.0 (kernel) (rustc nightly) #1";
+    for suffix in ["", "-dirty"] {
+        fs::write(&version, format!("{prefix} commit={commit}{suffix}\n")).unwrap();
+        let image = booted_image(&remote, None).unwrap();
+        assert_eq!(image.commit, commit);
+        assert_eq!(image.root, "gen-b");
+    }
+    for field in ["", " commit=unknown", " commit=1234", " commit=HEAD"] {
+        fs::write(&version, format!("{prefix}{field}\n")).unwrap();
+        assert!(booted_image(&remote, None).is_err(), "{field}");
+    }
+}
+
+#[test]
 fn a_box_that_cannot_name_its_running_kernel_is_refused() {
     let files = tempfile::tempdir().unwrap();
     // After a kernel-only flash, the inventory still names the older userland's commit.

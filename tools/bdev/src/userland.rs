@@ -1075,17 +1075,23 @@ fn parse(options: &[String]) -> Result<Action> {
     })
 }
 
-/// The commit the booted image was built from: the dev VM's record beside its SSH
-/// configuration. No other box can name its running kernel's commit. Its
-/// userland.json does not count, because a kernel-only flash leaves that file alone.
+/// Prefer the dev VM's image record. A kernel-only flash leaves userland.json
+/// alone, so only the running kernel can supply a missing record.
 pub(super) fn booted_image(remote: &BoxPaths<'_>, vm: Option<&Path>) -> Result<Image> {
-    let record = vm.ok_or(
-        "this box does not report its running kernel's commit, so a sync cannot tell \
-         whether the kernel would have to change; flash it instead",
-    )?;
-    let commit = fs::read_to_string(record)?.trim().to_owned();
+    let commit = if let Some(record) = vm {
+        fs::read_to_string(record)?.trim().to_owned()
+    } else {
+        let version = String::from_utf8(remote.run(&["/bin/cat", "/proc/version"])?)?;
+        let commit = version
+            .trim_end()
+            .split_once(" commit=")
+            .filter(|(prefix, _)| prefix.starts_with("Breenix version ") && !prefix.contains('\n'))
+            .map(|(_, value)| value)
+            .ok_or("this box does not report its running kernel's commit; flash it instead")?;
+        commit.strip_suffix("-dirty").unwrap_or(commit).to_owned()
+    };
     if commit.len() != 40 || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("the box does not record the commit of its image".into());
+        return Err("the box does not record a valid running kernel commit; flash it instead".into());
     }
     let mounts = String::from_utf8(remote.run(&["/bin/cat", "/proc/mounts"])?)?;
     let root = mounts
