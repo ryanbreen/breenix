@@ -1,11 +1,13 @@
 """Run scripts/bump-versions.py on a small Git repository with real Cargo."""
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
 import tomllib
 import unittest
 from unittest.mock import patch
@@ -166,6 +168,40 @@ edition = "2021"
         result = self.bump()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("no BASE given", result.stderr)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def recorder(self):
+        """Serve 404 on loopback, and return the URL and the paths asked for."""
+        asked = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                self.send_error(404)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        Thread(target=server.serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{server.server_port}", asked
+
+    def test_a_missing_git_object_is_refused_without_a_fetch(self):
+        self.write("userland/one/src/lib.rs", "pub const A: u8 = 1;\n")
+        self.commit()
+        self.rows(self.base)
+        self.commit()
+        self.git("config", "uploadpack.allowFilter", "true")
+        clone = self.root.with_name("clone")
+        self.git("clone", "-q", "--filter=blob:none", self.root.as_uri(), str(clone))
+        self.root = clone
+        url, asked = self.recorder()
+        self.git("remote", "set-url", "origin", url)
+        result = self.bump()
+        self.assertEqual(asked, [])
+        self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
     def test_a_graph_from_another_commit_is_refused(self):

@@ -15,6 +15,7 @@ docs/userland-versions.md.
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -24,11 +25,14 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 RECORD = "userland/VERSIONS-BASE"
+# A missing Git object is an error here, not a reason to contact the remote.
+ENV = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
 VERSION = re.compile(r'(?m)(^\[package\]\n(?:(?!\[).*\n)*?version = ")([^"\n]*)(")')
 
 
 def git(*args):
-    return subprocess.run(["git", *args], cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout
+    return subprocess.run(["git", *args], cwd=ROOT, env=ENV, check=True,
+                          stdout=subprocess.PIPE).stdout
 
 
 def commit(name):
@@ -36,14 +40,15 @@ def commit(name):
 
 
 def is_ancestor(old, new):
-    status = subprocess.run(["git", "merge-base", "--is-ancestor", old, new], cwd=ROOT).returncode
+    status = subprocess.run(["git", "merge-base", "--is-ancestor", old, new],
+                            cwd=ROOT, env=ENV).returncode
     if status > 1:
         sys.exit(status)
     return status == 0
 
 
 def cargo(*args):
-    return subprocess.run(["cargo", *args, "--offline"], cwd=ROOT / "userland",
+    return subprocess.run(["cargo", *args, "--offline"], cwd=ROOT / "userland", env=ENV,
                           check=True, stdout=subprocess.PIPE).stdout
 
 
@@ -75,8 +80,10 @@ def starting_commit(base, target):
 
 
 def manifest_at(revision, path):
-    result = subprocess.run(["git", "show", f"{revision}:{path}"], cwd=ROOT, capture_output=True)
-    return result.stdout.decode() if result.returncode == 0 else None
+    """Return the file's text, or None if the commit has no such path."""
+    if not git("ls-tree", "-z", revision, "--", path):
+        return None
+    return git("show", f"{revision}:{path}").decode()
 
 
 def only_version_differs(old, new):
