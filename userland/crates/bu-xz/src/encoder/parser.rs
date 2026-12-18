@@ -706,3 +706,16 @@ fn table_prices_agree_with_individual_decisions() {
     check_prices::<false>(true);
     check_prices::<true>(true);
 }
+
+#[test]
+fn a_pair_repeated_after_4_gib_is_not_a_match() {
+    for tree in [false, true] {
+        let mut parser = Parser::new(Options::default()).unwrap();
+        parser.finder.tree = tree;
+        for base in [0, 1 << 32] {
+            assert_eq!(parser.search::<true>(b"AB", 0, base), 2);
+            let literals = |t: &Token| matches!(t, Token::Literal(_));
+            assert!(parser.tokens.iter().all(literals));
+        }
+    }
+}

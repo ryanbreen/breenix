@@ -60,11 +60,12 @@ pub(super) struct Finder {
     staged: std::ops::Range<usize>,
 }
 
-// Replace a table entry and return the distance to the old one.
+// Replace a table entry and return the distance to the old one. An entry
+// exactly 4 GiB old holds the same 32 bits as the new one.
 #[inline(always)]
 fn swap(entry: &mut u32, now: u32) -> u32 {
     let old = std::mem::replace(entry, now);
-    if old == 0 {
+    if old == 0 || old == now {
         NONE
     } else {
         now.wrapping_sub(old)
@@ -358,7 +359,8 @@ impl Finder {
         let mut d = head.root;
         for _ in 0..self.depth {
             let dist = d as usize;
-            if dist > reach {
+            // An edge exactly 4 GiB old gives 0.
+            if dist.wrapping_sub(1) >= reach {
                 break;
             }
             let (old, wrapped) = slot.overflowing_sub(dist);
@@ -479,4 +481,22 @@ fn candidates_survive_suffixes_cut_short_by_a_refill() {
         }
         assert!(offered > 10_000);
     }
+}
+
+// Links keep 32 bits of a position, so one exactly 4 GiB old looks like
+// the current position. An edge can get that old, because a node takes over
+// the edges of the equal suffix it replaces.
+#[test]
+fn a_tree_edge_4_gib_old_is_not_a_match() {
+    let data = b"abcdefabcdeg";
+    let base = 1 << 32;
+    let mut finder = Finder::new(Options::default());
+    finder.tree = true;
+    for at in 0..6 {
+        finder.index::<true>(data, at, base + at);
+    }
+    // Both edges of the first suffix lead to position 6.
+    finder.children[0] = [7; 2];
+    finder.index::<true>(data, 6, base + 6);
+    assert_eq!(finder.candidates.all(), [(6, 5)]);
 }

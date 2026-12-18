@@ -47,7 +47,8 @@ The encoder checks the hinted distance and compares the input bytes
 before using a match. Stored packets seed the tree without updating
 these hints. Other automatic trees use three-byte keys.
 Tables and tree edges hold the low 32 bits of a position, so a slide leaves
-them alone. Lookups run in batches of up to 32 positions, and loading each
+them alone. An entry or edge exactly 4 GiB old reads as distance 0, which
+is rejected. Lookups run in batches of up to 32 positions, and loading each
 batch's table entries and tree roots together overlaps their cache misses.
 
 The suffixes left between the two bounds of a tree walk share at least the
