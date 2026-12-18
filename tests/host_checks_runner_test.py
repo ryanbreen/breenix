@@ -83,6 +83,20 @@ class HostSafetyTests(unittest.TestCase):
                     "--manifest-path", str(ROOT / "userland/Cargo.toml"), "-p", name
                 ], tests=True), (name, target))
 
+    def test_core_closures(self):
+        self.safety.main("check-core")
+
+    def test_linux_only_edge_refused(self):
+        def linux_only(target, selection, *, tests):
+            self.assertTrue(tests)
+            for name in ("bu-sys", "cat", "cp", "sort"):
+                self.assertIn(name, selection)
+            return target == "aarch64-unknown-linux-musl"
+
+        with patch.object(self.safety, "linked", side_effect=linux_only):
+            with self.assertRaisesRegex(ValueError, "aarch64-unknown-linux-musl.*libbreenix"):
+                self.safety.main("check-core")
+
     @classmethod
     def setUpClass(cls):
         spec = importlib.util.spec_from_file_location("host_safety", ROOT / "scripts/host_safety.py")

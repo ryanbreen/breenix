@@ -1,6 +1,6 @@
-#[cfg(any(target_os = "breenix", target_os = "linux"))]
+#[cfg(target_os = "breenix")]
 mod breenix;
-#[cfg(any(target_os = "breenix", target_os = "linux"))]
+#[cfg(target_os = "breenix")]
 pub(crate) use breenix::signal;
 #[cfg(target_os = "breenix")]
 pub(crate) use breenix::{

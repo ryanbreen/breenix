@@ -7,6 +7,7 @@ pub use crate::os::abi::signals::{sigaction, sigprocmask};
 pub use crate::os::abi::{ITIMER_REAL, SA_RESTART, SIG_BLOCK, SIG_IGN, SIG_SETMASK};
 #[cfg(target_os = "linux")]
 pub use crate::os::posix::usage::{getitimer, setitimer};
+#[cfg(target_os = "breenix")]
 use crate::os::signal as native;
 #[cfg(target_os = "breenix")]
 use crate::os_error;
@@ -61,10 +62,21 @@ impl Signal {
 
 #[cfg(target_os = "breenix")]
 pub use native::signame;
+#[cfg(target_os = "breenix")]
 pub use native::{
     sigmask, ITIMER_PROF, ITIMER_VIRTUAL, SA_NODEFER, SA_ONSTACK, SA_RESETHAND, SA_RESTORER,
     SA_SIGINFO, SIG_DFL, SIG_UNBLOCK,
 };
+
+/// Bit in the command mask. The POSIX backend converts it to a native set.
+#[cfg(target_os = "linux")]
+pub const fn sigmask(number: i32) -> u64 {
+    if number > 0 && number <= u64::BITS as i32 {
+        1 << (number - 1)
+    } else {
+        0
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SignalSet(pub(crate) u64);

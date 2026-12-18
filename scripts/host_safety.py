@@ -41,6 +41,20 @@ def linked(target, selection, *, tests=False):
     return b"libbreenix" in names
 
 
+def check_core():
+    # Select the commands together so Cargo follows their shared libraries
+    # without pulling in guest tools or the raw-call benchmarks.
+    workspace = ROOT / "userland"
+    selection = ["--manifest-path", str(workspace / "Cargo.toml"), "-p", "bu-sys"]
+    for line in (workspace / "core.tsv").read_text().splitlines():
+        if line and not line.startswith("#"):
+            selection.extend(["-p", line])
+    for target in ("aarch64-apple-darwin", "x86_64-unknown-freebsd", *MUSL.values(),
+                   "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"):
+        if linked(target, selection, tests=True):
+            raise ValueError(f"refusing portable core on {target}: closure includes libbreenix")
+
+
 def replay(package, staged, original):
     target = native_target()
     probe = package == "probe"
@@ -187,7 +201,9 @@ def cargo(action, args):
 
 
 def main(action, *args):
-    if action == "check":
+    if action == "check-core":
+        check_core()
+    elif action == "check":
         target = native_target()
         if linked(target, args):
             raise ValueError(f"refusing native execution on {target}: closure includes libbreenix")
@@ -198,7 +214,7 @@ def main(action, *args):
     elif action in ("test", "run"):
         cargo(action, list(args))
     else:
-        raise ValueError("expected check, test, run, replay, or linux")
+        raise ValueError("expected check, check-core, test, run, replay, or linux")
 
 
 if __name__ == "__main__":

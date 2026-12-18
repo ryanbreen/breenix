@@ -7,7 +7,7 @@ publish.workspace = true
 [dependencies]
 bu-bytes = { path = "../bu-bytes" }
 
-[target.'cfg(any(target_os = "breenix", target_os = "linux"))'.dependencies]
+[target.'cfg(target_os = "breenix")'.dependencies]
 libbreenix.workspace = true
 
 [lints.rust]
