@@ -87,16 +87,23 @@ def manifest_at(revision, path):
 
 
 def only_version_differs(old, new):
-    """An earlier run's own edits are not a reason to raise a version again."""
     return None not in (old, new) and VERSION.sub(r"\1\3", old) == VERSION.sub(r"\1\3", new)
 
 
-def changed_paths(start, target):
+def raised_before(start, target, path):
+    """An earlier run's own edit is not a reason to raise a version again."""
+    old, new = manifest_at(start, path), manifest_at(target, path)
+    if not only_version_differs(old, new):
+        return False
+    old, new = VERSION.search(old), VERSION.search(new)
+    return bool(old and new) and new[2] == raised(old[2], path)
+
+
+def changed_paths(start, target, manifests):
     names = git("diff", "--name-only", "--no-renames", "-z", start, target).decode(
         errors="surrogateescape").split("\0")[:-1]
     return [name for name in names
-            if not (name.endswith("Cargo.toml")
-                    and only_version_differs(manifest_at(start, name), manifest_at(target, name)))]
+            if not (name in manifests and raised_before(start, target, name))]
 
 
 def require_target_manifests(target, directories):
@@ -156,8 +163,10 @@ def bump(base, target):
     found = packages()
     directories = {directory for _, directory, _, _ in found}
     require_target_manifests(target, directories)
+    # The tool raises only the versions of commands.
+    manifests = {f"{directory}/Cargo.toml" for _, directory, _, command in found if command}
     changes = {}
-    for path in changed_paths(start, target):
+    for path in changed_paths(start, target, manifests):
         changes.setdefault(owner(path, directories), []).append(path)
 
     rows, edits = [], []

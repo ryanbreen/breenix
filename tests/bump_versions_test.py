@@ -122,6 +122,16 @@ edition = "2021"
         self.commit()
         self.assertEqual([row[0] for row in self.rows(self.base)], ["alias", "bu", "one"])
 
+    def test_a_version_the_tool_did_not_raise_counts_as_a_change(self):
+        for directory in ("crates/bu-shared", "two"):
+            manifest = self.root / f"userland/{directory}/Cargo.toml"
+            manifest.write_text(manifest.read_text().replace('"0.1.0"', '"0.2.0"', 1))
+        self.cargo("update", "--workspace", "--offline")
+        self.commit()
+        self.assertEqual([row[:3] for row in self.rows(self.base)], [
+            ["alias", "0.1.0", "0.1.1"], ["bu", "0.1.0", "0.1.1"],
+            ["one", "0.1.0", "0.1.1"], ["two", "0.2.0", "0.2.1"]])
+
     def test_a_second_run_changes_nothing_and_the_next_starts_at_the_record(self):
         self.write("userland/one/src/lib.rs", "pub const A: u8 = 1;\n")
         target = self.commit()
@@ -153,16 +163,17 @@ edition = "2021"
         self.assertEqual(self.versions()["one"], "0.1.1")
 
     def test_a_long_manifest_without_its_own_version_is_read_quickly(self):
-        # Kernel and tool manifests can inherit the version, or omit it.
         lines = "".join(f'key{n} = "value"\n' for n in range(60))
         for text in (lines, lines + "\n"):
-            self.write("tools/other/Cargo.toml", "[package]\nversion.workspace = true\n" + text)
+            self.write("userland/two/Cargo.toml",
+                       '[package]\nname = "two"\nedition = "2021"\n' + text)
+            self.cargo("update", "--workspace", "--offline")
             self.commit()
         result = subprocess.run(
             [sys.executable, self.root / "scripts/bump-versions.py", "HEAD~1"],
             capture_output=True, text=True, timeout=20)
-        self.assertEqual((result.returncode, result.stdout),
-                         (0, "No command needs a new version.\n"), result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("userland/two/Cargo.toml: no package version", result.stderr)
 
     def test_a_run_without_a_starting_point_is_refused(self):
         result = self.bump()

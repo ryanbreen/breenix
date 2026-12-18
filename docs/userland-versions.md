@@ -52,6 +52,10 @@ The next run starts at `target`. These runs leave the versions as they are:
 - a run for a second box whose last install is older than `target`, with no
   other change
 
+Only a command version that went up by one patch counts as an earlier run's
+edit. Any other version change, such as a new version for a `bu-*` crate, is a
+change to that package.
+
 Omit `BASE` after the first run. If you give a `BASE` that is newer than
 `target`, the tool uses it and prints a note, because the commands that changed
 between the two keep their versions.
