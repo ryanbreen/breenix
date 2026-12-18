@@ -36,11 +36,16 @@ from a compressed stream.
 ## Encoding choices
 
 A pair table and a hash chain or binary tree find candidates in the
-sliding window. Presets 4 through 9 use a tree keyed by triples when the
-first input buffer exceeds the 64 KiB stored packet limit. Short inputs
+sliding window. Presets 4 through 9 use a tree when the first input
+buffer exceeds the 64 KiB stored packet limit. Short inputs
 and lower presets use a chain with one link per position. Explicit finder
 settings override that choice. Tree insertion partitions older suffixes
 around the new root and records improving match lengths during the walk.
+The default level 6 tree hashes five bytes and keeps separate hints for
+three-byte and four-byte prefixes. These two tables use 4 MiB together.
+The encoder checks the hinted distance and compares the input bytes
+before using a match. Stored packets seed the tree without updating
+these hints. Other automatic trees use three-byte keys.
 Positions slide by multiples of 16 to retain the four context bits.
 Delta filters each have their own history. The encoder computes XZ checks
 before filtering, and the decoder checks after reversing the chain.
@@ -50,7 +55,15 @@ cheapest path to each position in a bounded lookahead, stops at a long
 match, and updates the model as it emits the chosen path. With automatic
 tree selection it lets matches starting inside the lookahead finish
 beyond it. Lengths sharing the same distance or repeat selector reuse
-that part of the price while the model is frozen. Search depths
+that part of the price while the model is frozen.
+
+With the five-byte tree, the parser rounds logarithmic costs to 1/64 bit.
+It can price a match, one differing byte, and a repeat at the same
+distance together. This keeps a useful distance available even when
+a cheaper prefix would displace it. It can also resume the previous
+distance after a literal. When a match continues, the parser skips
+splitting it into a match and an immediate repeat if it already has
+a path to the end of that run. Search depths
 and cutoffs are local tuning parameters. The arithmetic encoder defers
 carries until the next byte is stable. Legacy output uses an unknown
 size and an end marker. LZMA2 can store an incompressible packet verbatim.
