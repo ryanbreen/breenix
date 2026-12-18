@@ -34,15 +34,12 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     if argv.get(1).is_some_and(|arg| arg == "__pty-job") {
         return ExitCode::from(u8::from(terminal::job(argv.into_iter().skip(2)).is_err()));
     }
-    let Ok(args) = argv
+    // Like std::env::args, panic on any word that is not valid UTF-8, including the name.
+    let args: Vec<_> = argv
         .into_iter()
+        .map(|arg| arg.into_string().unwrap())
         .skip(1)
-        .map(OsString::into_string)
-        .collect::<Result<Vec<_>, _>>()
-    else {
-        eprintln!("btest: {USAGE}");
-        return ExitCode::from(2);
-    };
+        .collect();
     match args.as_slice() {
         [action] if action == "__fixture" => ExitCode::from(u8::from(fixture::worker().is_err())),
         [action, number] if action == "__vt-restore" => {
