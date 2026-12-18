@@ -339,6 +339,9 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
         let mut mismatch = false;
         let mut failed = false;
         let mut skipped = false;
+        // A creation's empty old range matches any file. Never treat it
+        // as permission to insert another copy into an existing target.
+        let occupied = creating && exists && !source.is_empty() && !has("force");
         let bytes = if empty_change {
             if creating && exists {
                 progress(&[b"Skipping existing file ", name, b"."])?;
@@ -351,7 +354,7 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 return Err(invalid("cannot reverse an ed script"));
             }
             bu_diff::apply_ed(&source, delta).map_err(|_| invalid(GARBAGE))?
-        } else if has("merge") && !(creating && exists && !source.is_empty() && !has("force")) {
+        } else if has("merge") && !occupied {
             let merged =
                 bu_diff::merge(&source, delta, opt.reverse, has("ignore-whitespace"), diff3)
                     .map_err(|_| invalid(GARBAGE))?;
@@ -387,9 +390,7 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                     .map_err(|_| invalid(GARBAGE))
             };
             let mut result = apply(opt)?;
-            // A creation's empty old range matches any file. Never treat it
-            // as permission to insert another copy into an existing target.
-            if creating && exists && !source.is_empty() && !has("force") {
+            if occupied {
                 progress(&[
                     b"The next patch would create the file ",
                     name,
