@@ -69,9 +69,18 @@ worker count, switch to streaming, or shrink the dictionary. Parallel
 decoding batches sized blocks within both budgets, with fixed output
 slices and ordered writes. Unsized blocks and step-metered runs decode
 serially. As in xz(1), decoding has no default hard limit. History
-grows with output up to the dictionary size. The decoder compares a running
+grows with output up to the dictionary size plus one 64 KiB write. That
+margin keeps the bytes awaiting a write, and the copies that run past a
+match, out of reach of a distance. The decoder compares a running
 SHA-256 of block records with the index, avoiding a record array. Listing
 and encoding cap index storage at 8 MiB.
+
+decoder/burst.rs decodes tokens from the middle of a packet. It tests
+once per token for 32 bytes of input, room for the longest match, the
+declared size, and the step limit, then keeps the range coder in local
+state. Tree decisions select their results, and the decisions that choose
+a token's kind branch. The checked loop in decoder.rs handles the edges
+and gives the same output, errors, and step counts.
 
 ## Reproducing the fixtures
 
