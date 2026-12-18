@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    ls::run("dir")
+    dir::main(std::env::args_os())
 }

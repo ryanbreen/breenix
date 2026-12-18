@@ -24,7 +24,11 @@ Separate every operand, operator and bracket with spaces.
 ";
 
 pub fn run(bracket: bool) -> ExitCode {
-    let mut args = std::env::args_os();
+    run_with_args(bracket, std::env::args_os())
+}
+
+pub fn run_with_args(bracket: bool, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    let mut args = argv;
     let path = args.next().unwrap_or_default();
     let name = std::path::Path::new(&path)
         .file_name()
@@ -37,7 +41,7 @@ pub fn run(bracket: bool) -> ExitCode {
     let words: Vec<_> = args.collect();
     let mut expr: Vec<_> = words.iter().map(|word| word.as_bytes()).collect();
     if bracket {
-        match bu_opt::information(std::env::args_os().skip(1)) {
+        match bu_opt::information(words.iter().cloned()) {
             Some(Info::Help) => return diag.help(HELP, SUCCESS),
             Some(Info::Version) => {
                 return Diagnostics("[").version(env!("CARGO_PKG_VERSION"), SUCCESS)

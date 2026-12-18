@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    gawk::run()
+    awk::main(std::env::args_os())
 }

@@ -252,6 +252,10 @@ impl Change<'_> {
 }
 
 pub fn run(name: &str) -> ExitCode {
+    run_with_args(name, std::env::args_os())
+}
+
+pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let d = Diagnostics(name);
     if let Err(e) = bu_sys::default_sigpipe() {
         return d.error(e, 1);
@@ -259,7 +263,7 @@ pub fn run(name: &str) -> ExitCode {
     let chmod = name == "chmod";
     let grp = name == "chgrp";
     let mut minus_modes = Vec::new();
-    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut args: Vec<_> = argv.skip(1).collect();
     // Minus can start a symbolic or numeric mode, even after a flag.
     if chmod {
         let mut scanning = true;

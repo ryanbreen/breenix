@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    chown::run("chmod")
+    chmod::main(std::env::args_os())
 }

@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    cksum::run("b2sum")
+    b2sum::main(std::env::args_os())
 }

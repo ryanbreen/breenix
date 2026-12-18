@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    basenc::run("base32")
+    base32::main(std::env::args_os())
 }
