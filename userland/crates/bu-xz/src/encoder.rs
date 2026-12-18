@@ -257,7 +257,17 @@ impl Finder {
     // Insert the suffix as a new binary tree root. Partition the old
     // tree along the search path, keeping only in-window children.
     fn index<const COLLECT: bool>(&mut self, data: &[u8], at: usize, pos: usize) -> (usize, usize) {
-        let (pair, mut d) = self.insert(&data[at..], pos);
+        let head = self.insert(&data[at..], pos);
+        self.walk::<COLLECT>(data, at, pos, head)
+    }
+    #[cfg_attr(not(target_arch = "aarch64"), inline(always))]
+    fn walk<const COLLECT: bool>(
+        &mut self,
+        data: &[u8],
+        at: usize,
+        pos: usize,
+        (pair, mut d): (usize, usize),
+    ) -> (usize, usize) {
         if !self.tree {
             return (pair, d);
         }
@@ -509,10 +519,34 @@ impl Parser {
         let mut indexed = horizon;
         // Slot prices expire when emission updates the probability model.
         let mut slots = [[0; 64]; 4];
+        // Table lookups can run ahead of tree walks. A match that stops
+        // the search consumes at least nice bytes, so cap the batch at
+        // that length and drain its remaining heads in the skip loop.
+        #[cfg(target_arch = "aarch64")]
+        let mut batch = [(0, 0); 32];
+        #[cfg(target_arch = "aarch64")]
+        let mut heads = [].iter();
         for j in 0..horizon {
             let at = start + j;
             let pos = base + at;
+            // Staging improved ARM64 kernel compression but slowed text
+            // compression on x86-64. Keep scalar insertion elsewhere.
+            #[cfg(not(target_arch = "aarch64"))]
             let (pair, mut d) = self.finder.index::<true>(data, at, pos);
+            #[cfg(target_arch = "aarch64")]
+            let (pair, mut d) = {
+                if self.finder.tree && heads.len() == 0 {
+                    let count = self.finder.nice.min(batch.len()).min(horizon - j);
+                    for (k, head) in batch[..count].iter_mut().enumerate() {
+                        *head = self.finder.insert(&data[at + k..], pos + k);
+                    }
+                    heads = batch[..count].iter();
+                }
+                match heads.next() {
+                    Some(&head) => self.finder.walk::<true>(data, at, pos, head),
+                    None => self.finder.index::<true>(data, at, pos),
+                }
+            };
             let steps = &mut self.paths[j..];
             let from = steps[0];
             let limit = MAX_LEN.min(data.len() - at);
@@ -605,8 +639,18 @@ impl Parser {
             from.offer(&mut self.model, data, at, steps, Token::Literal(data[at]))?;
         }
         for k in indexed..end {
+            #[cfg(not(target_arch = "aarch64"))]
             self.finder
                 .index::<false>(data, start + k, base + start + k);
+            #[cfg(target_arch = "aarch64")]
+            {
+                let at = start + k;
+                let head = heads
+                    .next()
+                    .copied()
+                    .unwrap_or_else(|| self.finder.insert(&data[at..], base + at));
+                self.finder.walk::<false>(data, at, base + at, head);
+            }
         }
         self.tokens.clear();
         let mut p = end;
@@ -977,6 +1021,34 @@ fn match_run_prices_agree_with_individual_tokens() {
             }
             model.token(&mut rc, from.state, pos, 0, 0, t).unwrap();
         }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn early_match_indexes_only_the_consumed_prefix() {
+    let mut data: Vec<u8> = (0..70).collect();
+    data.extend_from_within(..9);
+    data.extend(100..=250);
+    let mut parser = Parser::new(Options::default()).unwrap();
+    parser.finder.tree = true;
+    parser.finder.nice = 8;
+    let mut expected = Finder::new(Options::default());
+    expected.tree = true;
+    expected.nice = 8;
+    let mut start = 0;
+    while start < data.len() {
+        let end = parser.parse(&mut Range::new(), &data, start, 0).unwrap();
+        if start == 0 {
+            assert_eq!(end, 79);
+        }
+        for at in start..end {
+            expected.index::<true>(&data, at, at);
+        }
+        assert_eq!(parser.finder.pairs, expected.pairs);
+        assert_eq!(parser.finder.heads, expected.heads);
+        assert_eq!(parser.finder.children, expected.children);
+        start = end;
     }
 }
 
