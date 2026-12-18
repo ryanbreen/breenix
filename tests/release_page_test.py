@@ -50,6 +50,51 @@ class ReleasePageTest(unittest.TestCase):
         self.assertEqual(measured("readlink", [])[0][2], "0/4")
         self.assertEqual(measured("chown", [])[0][2], "0/5")
 
+    def test_privileged_option_needs_every_other_host(self):
+        import runpy
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.pop, 0)
+        page = runpy.run_path(str(ROOT / "scripts/release-page.py"))
+
+        def measured(host, status, reason=None, commit=COMMIT):
+            run = page["Run"]((host, "aarch64"), "individual", commit, "", "", None, None, False, True)
+            cases = {"user": (status, reason), "rest": ("pass", None)}
+            options = page["coverage"]("renice", cases, {"user": ["-u"], "rest": ["-g", "-n", "-p"]})
+            run.suites["renice"] = page["Suite"](page["tally"](cases), cases, options=options)
+            return run
+
+        def row(run, *others):
+            return page["option_row"](run, "renice", run.suites["renice"], [run, *others])
+
+        mac = measured("macos", "unsupported", "privileged")
+        linux, guest = measured("linux", "pass"), measured("breenix", "pass")
+        cells, met = row(mac, linux, guest)
+        self.assertTrue(met)
+        self.assertEqual(cells[2], "3/4 + 1 privileged")
+        self.assertIn("-u (privileged)", cells[4])
+        # Passing on Linux does not stand in for a host that did not pass it.
+        for other in (measured("freebsd", "unsupported", "privileged"), measured("breenix", "fail")):
+            self.assertFalse(row(mac, linux, other)[1])
+        self.assertFalse(row(mac)[1])
+        self.assertFalse(row(mac, measured("linux", "pass", commit="2" * 40))[1])
+        # Only the privileged reason counts, and only on macOS.
+        self.assertFalse(row(measured("macos", "unsupported", "host lacks the facility"), linux)[1])
+        self.assertFalse(row(measured("macos", "fail"), linux)[1])
+        self.assertFalse(row(measured("freebsd", "unsupported", "privileged"), linux)[1])
+
+        class Core:
+            commands, cases, root = ["renice"], {"renice": ["user", "rest"]}, self.base / "userland"
+            host_data = staticmethod(dict)
+        data = {"commit": COMMIT, "mirror": None, "runs": [mac, linux, guest], "speed": [], "artifacts": []}
+        table, = [t for t in page["tables"](data, Core()) if t.title == "Privileged options on macOS"]
+        self.assertTrue(table.summary)
+        self.assertEqual(table.rows, [[mac.name, "renice", "-u", [linux.name, guest.name]]])
+        gaps = page["option_criteria"](data, Core())[2]
+        self.assertFalse([g for g in gaps if g.startswith("macOS")], gaps)
+        data["runs"] = [mac]
+        gaps = page["option_criteria"](data, Core())[2]
+        self.assertIn("macOS ARM64: 1 command without sufficient coverage", gaps)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
