@@ -87,7 +87,7 @@ impl<R: Read> Bits for Range<'_, '_, R> {
         let mut value = 0;
         while bits != 0 {
             if (TOP / 2..TOP).contains(&self.range) {
-                // Normalization appends eight zero bits to the range.
+                // Normalization multiplies the range by 256.
                 // Up to eight halvings are exact, and only the last
                 // can put the range below TOP again.
                 self.normalize()?;
