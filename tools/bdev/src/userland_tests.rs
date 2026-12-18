@@ -673,6 +673,54 @@ fn a_failed_sync_is_told_apart_from_the_one_before_it() {
 }
 
 #[test]
+fn a_name_that_is_not_utf8_is_read_from_the_image() {
+    let files = tempfile::tempdir().unwrap();
+    let path = |name: &str| files.path().join(name);
+    for directory in ["root/bin", "root/sbin", "root/usr", "out"] {
+        fs::create_dir_all(path(directory)).unwrap();
+    }
+    fs::write(path("root/usr/child_test"), "child").unwrap();
+    // As scripts/install-layout.sh does: a hard link that APFS cannot hold.
+    fs::write(
+        path("link"),
+        b"link /usr/child_test \"/usr/child_test\xff\"\n",
+    )
+    .unwrap();
+    let run = |program: &str, words: &[&str]| {
+        let output = std::process::Command::new(program)
+            .env("PATH", search_path())
+            .args(words)
+            .current_dir(files.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    run(
+        "mke2fs",
+        &["-q", "-t", "ext2", "-d", "root", "image", "1024k"],
+    );
+    run("debugfs", &["-w", "-f", "link", "image"]);
+    let tree = image_tree(&path("image"), &path("out"), &search_path()).unwrap();
+    let found: Vec<_> = tree
+        .iter()
+        .filter(|(path, _)| path.starts_with("/usr/child_test"))
+        .collect();
+    let [(plain, node), (other, same)] = found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!((plain.as_str(), node), ("/usr/child_test", same));
+    assert_eq!(name_bytes(other), b"/usr/child_test\xff");
+    // A UTF-8 name is itself, unless it holds a character that stands for a byte.
+    assert_eq!(name_text("caf\u{e9}".as_bytes()), "caf\u{e9}");
+    let private = "\u{e0ff}".as_bytes();
+    assert_eq!(name_bytes(&name_text(private)), private);
+    assert_eq!(
+        fs::read_to_string(path("out").join(&other[1..])).unwrap(),
+        "child"
+    );
+}
+
+#[test]
 fn a_file_is_not_put_over_a_directory() {
     let node = |mode: &str| Node::Dir {
         mode: mode.into(),

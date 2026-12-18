@@ -126,9 +126,10 @@ bdev --host arm64-dev sync-userland --status
 `--commit REF` picks another commit; the default is the local `origin/main`.
 Serialize these runs with other users of the box, as for `sync`.
 
-1. It reads the commit the box's image was built from. For the development VM
-   that is `vm/source-commit` beside its `ssh_config`. Elsewhere it is the
-   `commit` in the box's `/usr/lib/breenix/userland.json`.
+1. It reads the commit the running image was built from: `vm/source-commit` beside
+   the development VM's `ssh_config`. It refuses any other box. The `commit` in a
+   box's `/usr/lib/breenix/userland.json` is not its kernel's after a kernel-only
+   flash, and the kernel does not report its own.
 2. It refuses, and names the paths, when that commit and the target differ in
    `kernel/` or another input of the boot image (`IMAGE_INPUTS` in
    `src/userland.rs`). Those changes need `scripts/devvm.sh upgrade` or a flash.
@@ -143,7 +144,8 @@ Serialize these runs with other users of the box, as for `sync`.
    place. Running programs keep the file they started from.
 
 `--only COMMAND` installs the named commands from `/bin`, `/sbin`, `/usr/bin`, and
-`/usr/sbin` alone, and can be repeated. The box's recorded commit then stays the same.
+`/usr/sbin` alone, and can be repeated. If the command is a link, the file it runs is
+installed too. The box's recorded commit then stays the same.
 
 The first sync after an image build replaces most binaries. rustc puts the
 source path into its crate hashes, so the same source built in another checkout has
@@ -154,20 +156,20 @@ The record is `/var/lib/btest/userland-sync.json`. It is separate from btest's
 image's commit, the userland's commit, and each sync's changes with the name, path,
 old and new SHA-256, mode, and owner. Replaced files stay in
 `/var/lib/btest/sync-prev` for the last three syncs. Another system image starts a
-new record.
-`--status` prints both commits and the last sync.
+new record. In a name that is not UTF-8, the record writes each stray byte as the
+character U+E000 plus that byte.
+`--status` prints both commits and the last complete sync. A sync that stopped partway
+is under `interrupted`.
 
 `--rollback` undoes the last sync, and also one that stopped partway. It refuses,
 before any change, if a path was modified on the box since that sync. `btest rollback` likewise
 refuses a package whose file a sync has replaced.
 
-A sync does not remove a command that the target commit no longer has, unless the
-command moved to another of those four directories. It does not touch `/etc`, `/lib`,
+A sync does not remove a command that the target commit no longer has. If the command
+moved to another of those four directories, the old copy goes only when it is still what
+a recorded sync installed. Otherwise the sync prints `KEEP` and leaves it, as the first
+sync after an image does. A sync does not touch `/etc`, `/lib`,
 or the image's own records in `/usr/lib/breenix`. New services and configuration
 therefore arrive with the next image.
-
-An x86 box also needs `"cache"` in its configuration, and `BREENIX_E6_DEVBOX`,
-`BREENIX_MAC_RUSTC`, and `BREENIX_MAC_CARGO` set as for
-[its image build](../../scripts/devbox/README.md#build-the-x86-development-image).
 
 Run the Mac checks with `cargo test --locked --manifest-path tools/bdev/Cargo.toml`.

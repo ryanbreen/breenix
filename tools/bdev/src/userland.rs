@@ -88,6 +88,46 @@ pub(super) enum Node {
     Other,
 }
 
+/// Stands for byte 0x00 of a name that is not UTF-8. Records and the Mac's file system
+/// need text, so each byte that is not part of a character becomes a private-use one.
+const RAW: u32 = 0xe000;
+
+/// The text for a name's bytes.
+pub(super) fn name_text(bytes: &[u8]) -> String {
+    let raw = |byte: &u8| char::from_u32(RAW + u32::from(*byte)).expect("private-use character");
+    let mut text = String::new();
+    for chunk in bytes.utf8_chunks() {
+        for character in chunk.valid().chars() {
+            // A name's own private-use character would read back as a byte.
+            if (RAW + 0x80..=RAW + 0xff).contains(&u32::from(character)) {
+                text.extend(
+                    character
+                        .encode_utf8(&mut [0; 4])
+                        .as_bytes()
+                        .iter()
+                        .map(raw),
+                );
+            } else {
+                text.push(character);
+            }
+        }
+        text.extend(chunk.invalid().iter().map(raw));
+    }
+    text
+}
+
+/// The bytes that `name_text` stands for.
+pub(super) fn name_bytes(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len());
+    for character in text.chars() {
+        match u32::from(character).checked_sub(RAW) {
+            Some(byte @ 0x80..=0xff) => bytes.push(byte as u8),
+            _ => bytes.extend(character.encode_utf8(&mut [0; 4]).bytes()),
+        }
+    }
+    bytes
+}
+
 /// Absolute path on the box to what is there.
 pub(super) type Tree = BTreeMap<String, Node>;
 
@@ -368,7 +408,7 @@ impl Live<'_> {
         );
         let mut stdin = child.stdin.take().unwrap();
         // The script produces output only after the function has arrived in full.
-        let written = stdin.write_all(script.as_bytes());
+        let written = stdin.write_all(&name_bytes(&script));
         drop(stdin);
         let output = checked(child.wait_with_output()?, "script on the box")?;
         written?;
@@ -414,13 +454,21 @@ impl Live<'_> {
             .map(|path| format!("look {}\n", quote(&self.at(path))))
             .collect();
         let mut tree = Tree::new();
-        for line in String::from_utf8(self.script(&body)?)?.lines() {
-            let fields: Vec<_> = line.splitn(3, '\t').collect();
-            let [kind, path, detail] = fields[..] else {
+        let listing = self.script(&body)?;
+        for line in listing
+            .split(|&byte| byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            let fields: Vec<_> = line
+                .splitn(3, |&byte| byte == b'\t')
+                .map(name_text)
+                .collect();
+            let line = name_text(line);
+            let [kind, path, detail] = &fields[..] else {
                 return Err(format!("unexpected listing line {line:?}").into());
             };
             let words: Vec<_> = detail.split(' ').collect();
-            let node = match (kind, &words[..]) {
+            let node = match (kind.as_str(), &words[..]) {
                 ("link", _) => Node::Link {
                     target: detail.into(),
                 },
@@ -685,8 +733,15 @@ fn symlink(target: &str, stage: &str) -> String {
     format!("rm -f {1}\nln -s {0} {1}\n", quote(target), quote(stage))
 }
 
+/// PATH with e2fsprogs, which Homebrew does not link.
+pub(super) fn search_path() -> OsString {
+    let mut path = env::var_os("PATH").unwrap_or_default();
+    path.push(":/opt/homebrew/opt/e2fsprogs/sbin:/usr/local/opt/e2fsprogs/sbin");
+    path
+}
+
 /// Read /bin, /sbin and /usr out of a packed image. The files land under `files`.
-fn image_tree(image: &Path, files: &Path, path: &OsString) -> Result<Tree> {
+pub(super) fn image_tree(image: &Path, files: &Path, path: &OsString) -> Result<Tree> {
     let debugfs = |request: &[OsString]| -> Result<Vec<u8>> {
         let mut command = Command::new("debugfs");
         command.env("PATH", path).args(request).arg(image);
@@ -710,17 +765,13 @@ fn image_tree(image: &Path, files: &Path, path: &OsString) -> Result<Tree> {
             .split(|&byte| byte == b'\n')
             .filter(|line| !line.is_empty())
         {
-            // One suite fixture is a hard link whose name is not UTF-8.
-            let Ok(line) = std::str::from_utf8(line) else {
-                eprintln!("skipping {directory}/{}", String::from_utf8_lossy(line));
-                continue;
-            };
+            let line = name_text(line);
             if let Some(request) = line.strip_prefix("debugfs: ls -p \"") {
                 directory = request.trim_end_matches('"').into();
                 continue;
             }
             let fields: Vec<_> = line.split('/').collect();
-            let ["", _, mode, uid, gid, name, _, ""] = fields[..] else {
+            let ["", inode, mode, uid, gid, name, _, ""] = fields[..] else {
                 return Err(format!("unexpected debugfs line {line:?}").into());
             };
             let mode = u32::from_str_radix(mode, 8)?;
@@ -749,6 +800,11 @@ fn image_tree(image: &Path, files: &Path, path: &OsString) -> Result<Tree> {
                     continue;
                 }
                 0o10 => {
+                    // One suite fixture is a hard link whose name APFS cannot hold.
+                    if name_bytes(name) != name.as_bytes() {
+                        let dump = format!("dump <{inode}> {}", file.display());
+                        debugfs(&["-R".into(), dump.into()])?;
+                    }
                     let bytes = fs::read(&file)?;
                     Node::File {
                         sha256: format!("{:x}", Sha256::digest(&bytes)),
@@ -795,8 +851,7 @@ fn checkout(repo: &Path, source: &Path, commit: &str) -> Result<()> {
 
 /// Run the image recipe that scripts/vm-persistent.sh runs, without the kernel or network.
 fn build(source: &Path, arch: &str) -> Result<(tempfile::TempDir, Tree)> {
-    let mut path = env::var_os("PATH").unwrap_or_default();
-    path.push(":/opt/homebrew/opt/e2fsprogs/sbin:/usr/local/opt/e2fsprogs/sbin");
+    let path = search_path();
     let recipe: [&[&str]; 3] = [
         &["scripts/rust-fork.sh", "sync"],
         &["userspace/programs/build.sh", "--arch", arch],
@@ -976,7 +1031,10 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
                 (None, _) => "ADD",
                 _ => "REPLACE",
             };
-            eprintln!("{label} {}", change.path);
+            eprintln!(
+                "{label} {}",
+                String::from_utf8_lossy(&name_bytes(&change.path))
+            );
         }
         for path in found.keys().filter(|path| !wanted.contains_key(*path)) {
             if only.is_empty() && !changes.iter().any(|change| change.path == *path) {
