@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -71,6 +72,11 @@ doctest = false
         self.write("LICENSE-MIT", "MIT text")
         self.write("LICENSE-APACHE", "Apache text")
         self.write("NOTICE", "notices")
+        # The tool writes mirror files from its own commit, so the fixture carries it.
+        self.script = self.source / "scripts/portable-mirror.py"
+        shutil.copytree(SCRIPT.with_suffix(""), self.script.with_suffix(""),
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy(SCRIPT, self.script)
         self.commit("initial packages")
 
     def write(self, path, data):
@@ -88,7 +94,7 @@ doctest = false
         return git(self.source, "rev-parse", "HEAD")
 
     def sync(self, *options, success=True):
-        run = subprocess.run([sys.executable, SCRIPT, *options, self.dest], cwd=self.source,
+        run = subprocess.run([sys.executable, self.script, *options, self.dest], cwd=self.source,
                              capture_output=True, text=True)
         self.assertEqual(run.returncode == 0, success, run.stderr)
         return git(self.dest, "rev-parse", "HEAD")
@@ -174,6 +180,17 @@ edition.workspace = true
         # Breenix has no hosted CI. The workflow exists only in the mirror.
         tracked = git(SCRIPT.parent, "ls-files", "portable-mirror").splitlines()
         self.assertEqual([path for path in tracked if path.endswith((".yml", ".yaml"))], [])
+
+    def test_uncommitted_mirror_files_are_refused(self):
+        old = self.sync()
+        files = self.script.with_suffix("")
+        for file in (self.script, files / "README.md", files / "replay.py"):
+            committed = file.read_bytes()
+            file.write_bytes(committed + b"\n# LOCAL-ONLY\n")
+            with self.subTest(file=file.name):
+                self.assertEqual(self.sync("--tag", success=False), old)
+            file.write_bytes(committed)
+        self.assertEqual(self.sync(), old)
 
     def test_release_tag_comes_from_core_release(self):
         self.sync("--tag", success=False)

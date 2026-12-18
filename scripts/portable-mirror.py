@@ -219,6 +219,12 @@ def sync(source, dest):
     split = git(source, "subtree", "split", "--quiet", "--prefix=userland", commit)
     if git(source, "rev-parse", f"{split}^{{tree}}") != git(source, "rev-parse", f"{commit}:userland"):
         raise ValueError("split tree differs from userland")
+    # This script and its files supply mirror content, so they come from the commit too.
+    script = Path(__file__).resolve()
+    for file in (script, FILES / "README.md", FILES / "replay.py"):
+        path = file.relative_to(script.parents[1]).as_posix()
+        if file.read_bytes() != subprocess.check_output(["git", "show", f"{commit}:{path}"], cwd=source):
+            raise ValueError(f"{path} differs from {commit}")
     dest.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=dest.parent) as tmp:
         root = Path(tmp) / "mirror"
