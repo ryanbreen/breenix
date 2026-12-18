@@ -32,7 +32,7 @@
 #alias	lzma	xz	@default-lzma	encode-0	-0	-c	-T0
 #alias	uncompress	gzip	@default-d	bits12	-c
 #alias	unix2dos	dos2unix	@crlf	expand	-q
-#alias	unlzma	xz	@default-d-lzma	replace	test.tlz
+#alias	unlzma	xz	@default-d-lzma	-
 #alias	unxz	xz	@default-d	replace	b.xz
 #alias	vdir	ls	@default-l	long	f10
 #alias	view	vi	@default-R	readonly	doc

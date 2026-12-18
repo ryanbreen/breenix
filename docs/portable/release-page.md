@@ -142,7 +142,8 @@ run. The alias row scores its own mode or distinct options. The witness columns 
 a reviewed case and its exact arguments, one field per argument. A dash
 in the case field means the name still needs a witness. An explicit
 override does not prove a default. For example, vdir’s `-g` selects
-long format even when invoked as ls.
+long format even when invoked as ls. Both unlzma and lzcat still need
+evidence that distinguishes LZMA-only decoding from automatic detection.
 
 Daily coverage requires 100% on each host. Full coverage is informational.
 The page lists gaps, host limitations, and tested refusals. Neither a

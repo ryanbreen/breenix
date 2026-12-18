@@ -129,3 +129,8 @@ fn diagnostics_do_not_prove_no_argument_defaults() {
         assert!(!option_map(name).contains("@no-args"), "{name}");
     }
 }
+
+#[test]
+fn automatic_detection_also_decodes_tlz() {
+    assert!(!option_map("unlzma").contains("@default-d-lzma"));
+}
