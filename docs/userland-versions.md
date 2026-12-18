@@ -33,8 +33,8 @@ the new version, and the changed paths. The tool also updates
 `userland/Cargo.lock` offline and writes `userland/VERSIONS-BASE`. It does not
 commit.
 
-The tool never uses the network. In a partial clone that lacks a file it must
-read, it stops before it edits anything.
+The tool never uses the network. It stops before it edits anything if a partial
+clone lacks a file it must read, or if rustup lacks the pinned toolchain.
 
 ## Repeat runs
 

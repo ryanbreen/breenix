@@ -204,6 +204,21 @@ edition = "2021"
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
+    @unittest.skipUnless(shutil.which("rustup"), "Cargo is not run by rustup")
+    def test_a_missing_toolchain_is_refused_without_a_download(self):
+        shutil.copy(SCRIPT.parents[1] / "rust-toolchain.toml", self.root)
+        self.write("userland/one/src/lib.rs", "pub const A: u8 = 1;\n")
+        self.commit()
+        url, asked = self.recorder()
+        empty = self.root.with_name("rustup")
+        empty.mkdir()
+        with patch.dict(os.environ, RUSTUP_HOME=str(empty), RUSTUP_DIST_SERVER=url):
+            os.environ.pop("RUSTUP_TOOLCHAIN", None)
+            result = self.bump(self.base)
+        self.assertEqual(asked, [])
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
     def test_a_graph_from_another_commit_is_refused(self):
         self.write("userland/one/src/lib.rs", "pub const A: u8 = 1;\n")
         target = self.commit()

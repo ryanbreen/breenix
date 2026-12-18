@@ -25,8 +25,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 RECORD = "userland/VERSIONS-BASE"
-# A missing Git object is an error here, not a reason to contact the remote.
-ENV = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+# A missing Git object or Rust toolchain is an error here, not a download.
+ENV = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "RUSTUP_AUTO_INSTALL": "0"}
 VERSION = re.compile(r'(?m)(^\[package\]\n(?:(?!\[).*\n)*?version = ")([^"\n]*)(")')
 
 
