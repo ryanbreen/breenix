@@ -839,8 +839,7 @@ pub fn run_with_args(mode: Mode, argv: impl Iterator<Item = std::ffi::OsString>)
     match execute(mode, argv) {
         Ok(status) => ExitCode::from(status),
         Err(e) => {
-            eprintln!("{}: {}", mode.name(), bu_diag::file_error(&e));
-            ExitCode::FAILURE
+            bu_diag::Diagnostics(mode.name()).error(bu_diag::file_error(&e), bu_diag::FAILURE)
         }
     }
 }

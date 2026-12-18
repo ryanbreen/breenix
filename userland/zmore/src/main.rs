@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    zless::run("zmore")
+    zmore::main(std::env::args_os())
 }

@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    xz::run("unxz")
+    unxz::main(std::env::args_os())
 }
