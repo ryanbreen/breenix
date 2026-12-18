@@ -119,12 +119,9 @@ Start with the daily usage examples in the GNU userland plan and the
 board. Expand clusters and explicit compression ranges. Count repeated
 values once (including negative counts for head). Use the command pages in
 `userland/man/pages` for names and aliases, supplementing the existing
-declarations, parsers, and suite notes. Keep family requests even when
-a particular command lacks that switch. For example, the plan repeats
-basenc's alphabet selectors for base64. A successful default invocation
-cannot demonstrate those selectors. Help and version count only where
-the plan requests them. Interactive keystrokes and program text are
-outside the argv matcher.
+declarations, parsers, and suite notes. Apply family examples only where
+the command offers that form. For example, alphabet selectors belong to
+basenc. Help and version count only where the plan requests them.
 
 The three tab-separated fields are commands, daily names, and full groups.
 Commands sharing a row still need separate evidence. Spaces separate

@@ -186,3 +186,19 @@ class RecordsTest(unittest.TestCase):
         raw = next(self.base.rglob("pwd.json")).read_text()
         self.assertNotIn("private", raw)
         self.assertEqual([row["detail"] for row in json.loads(raw)["cases"]], [None, None, "clock"])
+
+    def test_command_specific_options(self):
+        from scripts.release_records import OPTIONS
+
+        for command in ("base32", "base64"):
+            self.assertEqual(OPTIONS[command].full, {"-d", "-i", "-w"})
+        for command in ("b2sum", "md5sum", "sha1sum", "sha224sum", "sha256sum",
+                        "sha384sum", "sha512sum"):
+            self.assertEqual(OPTIONS[command].daily, {"-c", "--tag"})
+            self.assertEqual("-l" in OPTIONS[command].full, command == "b2sum")
+        self.assertIn("-f", OPTIONS["readlink"].daily)
+        for command, rejected in {
+            "groups": "-u", "arch": "-m", "uudecode": "-m", "uuencode": "-o",
+            "gunzip": "-z", "gzip": "-H", "rev": "-0", "unzip": "-x", "install": "-s",
+        }.items():
+            self.assertNotIn(rejected, OPTIONS[command].full)
