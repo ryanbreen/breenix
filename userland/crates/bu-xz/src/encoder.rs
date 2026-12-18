@@ -260,6 +260,7 @@ impl Finder {
         let head = self.insert(&data[at..], pos);
         self.walk::<COLLECT>(data, at, pos, head)
     }
+    #[cfg_attr(not(target_arch = "aarch64"), inline(always))]
     fn walk<const COLLECT: bool>(
         &mut self,
         data: &[u8],
@@ -521,21 +522,30 @@ impl Parser {
         // Table lookups can run ahead of tree walks. A match that stops
         // the search consumes at least nice bytes, so cap the batch at
         // that length and drain its remaining heads in the skip loop.
+        #[cfg(target_arch = "aarch64")]
         let mut batch = [(0, 0); 32];
+        #[cfg(target_arch = "aarch64")]
         let mut heads = [].iter();
         for j in 0..horizon {
             let at = start + j;
             let pos = base + at;
-            if self.finder.tree && heads.len() == 0 {
-                let count = self.finder.nice.min(batch.len()).min(horizon - j);
-                for (k, head) in batch[..count].iter_mut().enumerate() {
-                    *head = self.finder.insert(&data[at + k..], pos + k);
+            // Staging improved ARM64 kernel compression but slowed text
+            // compression on x86-64. Keep scalar insertion elsewhere.
+            #[cfg(not(target_arch = "aarch64"))]
+            let (pair, mut d) = self.finder.index::<true>(data, at, pos);
+            #[cfg(target_arch = "aarch64")]
+            let (pair, mut d) = {
+                if self.finder.tree && heads.len() == 0 {
+                    let count = self.finder.nice.min(batch.len()).min(horizon - j);
+                    for (k, head) in batch[..count].iter_mut().enumerate() {
+                        *head = self.finder.insert(&data[at + k..], pos + k);
+                    }
+                    heads = batch[..count].iter();
                 }
-                heads = batch[..count].iter();
-            }
-            let (pair, mut d) = match heads.next() {
-                Some(&head) => self.finder.walk::<true>(data, at, pos, head),
-                None => self.finder.index::<true>(data, at, pos),
+                match heads.next() {
+                    Some(&head) => self.finder.walk::<true>(data, at, pos, head),
+                    None => self.finder.index::<true>(data, at, pos),
+                }
             };
             let steps = &mut self.paths[j..];
             let from = steps[0];
@@ -629,12 +639,18 @@ impl Parser {
             from.offer(&mut self.model, data, at, steps, Token::Literal(data[at]))?;
         }
         for k in indexed..end {
-            let at = start + k;
-            let head = heads
-                .next()
-                .copied()
-                .unwrap_or_else(|| self.finder.insert(&data[at..], base + at));
-            self.finder.walk::<false>(data, at, base + at, head);
+            #[cfg(not(target_arch = "aarch64"))]
+            self.finder
+                .index::<false>(data, start + k, base + start + k);
+            #[cfg(target_arch = "aarch64")]
+            {
+                let at = start + k;
+                let head = heads
+                    .next()
+                    .copied()
+                    .unwrap_or_else(|| self.finder.insert(&data[at..], base + at));
+                self.finder.walk::<false>(data, at, base + at, head);
+            }
         }
         self.tokens.clear();
         let mut p = end;
@@ -1008,6 +1024,7 @@ fn match_run_prices_agree_with_individual_tokens() {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn early_match_indexes_only_the_consumed_prefix() {
     let mut data: Vec<u8> = (0..70).collect();
