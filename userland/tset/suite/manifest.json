@@ -5,6 +5,7 @@
   "cases": [
     {"id":"query","argv":["-q"],"env":{"TERM":"xterm-256color"},"source":"gnu"},
     {"id":"bad-key","argv":["-e","abc"],"env":{},"source":"manual"},
-    {"id": "native-name", "argv": ["-q", {"hex": "61ff62e9"}], "source": "gnu", "env": {}}
+    {"id": "native-name", "argv": ["-q", {"hex": "61ff62e9"}], "source": "gnu", "env": {}},
+    {"id": "bare", "argv": [], "env": {"TERM": "xterm-256color"}, "source": "gnu", "steps": [{"exit": true}]}
   ]
 }

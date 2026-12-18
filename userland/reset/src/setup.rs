@@ -17,6 +17,10 @@ Set up the controlling terminal.
   -V, --version  Print the release
   --help    Print usage
 ";
+// terminfo(5), is2, then the margin reset. ncurses 6.5 tset sends these bytes
+// for xterm types. See the bare case in tset's suite.
+const XTERM_INIT: &[u8] = b"\x1b[!p\x1b[?3;4l\x1b[4l\x1b>\x1b[?69l\r";
+
 const OPTIONS: &[Spec] = &[
     Spec::new("help", None, Arg::Flag),
     Spec::new("version", Some('V'), Arg::Flag),
@@ -114,7 +118,7 @@ pub fn tset_with_args(version: &str, argv: impl Iterator<Item = std::ffi::OsStri
             keys.push((index, value, o.name));
         }
     }
-    let mut tty = match controlling_terminal() {
+    let tty = match controlling_terminal() {
         Ok(tty) => tty,
         Err(e) => {
             let (status, reason) = terminal_error(e);
@@ -179,7 +183,13 @@ pub fn tset_with_args(version: &str, argv: impl Iterator<Item = std::ffi::OsStri
         }
     }
     if !has("no-init") {
-        if let Err(e) = tty.write_all(entry.init) {
+        let init = if term.starts_with("xterm") {
+            XTERM_INIT
+        } else {
+            entry.init
+        };
+        // tset(1) sends the initialization strings to standard error.
+        if let Err(e) = std::io::stderr().lock().write_all(init) {
             return diag.error(e, 1);
         }
     }
