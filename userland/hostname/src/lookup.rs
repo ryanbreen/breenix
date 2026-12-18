@@ -163,4 +163,21 @@ mod tests {
         assert_eq!(record.render("alias"), b"A other");
         assert_eq!(record.render("ip-address"), format!("{v4} {v6}").as_bytes());
     }
+
+    #[test]
+    fn suite_name_differs_from_its_canonical_name() {
+        // The fqdn case sets this name in the guest, whose /etc/hosts holds
+        // just this line. Printing the node name would not match the golden.
+        let manifest = include_str!("../suite/manifest.json");
+        let golden = include_bytes!("../suite/golden/fqdn.out");
+        let row = manifest
+            .lines()
+            .find(|l| l.contains(r#""id": "fqdn""#))
+            .unwrap();
+        let name = row.split(r#""BTEST_HOST_INITIAL": ""#).nth(1).unwrap();
+        let name = name.split('"').next().unwrap().as_bytes();
+        let record = hosts(b"127.0.0.1 localhost\n", name).unwrap();
+        assert_eq!(record.render("fqdn"), golden.trim_ascii_end());
+        assert_ne!(name, golden.trim_ascii_end());
+    }
 }
