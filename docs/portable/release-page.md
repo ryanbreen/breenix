@@ -141,7 +141,7 @@ A family counts a shared option once across passing cases from the same
 run. The alias row scores its own mode or distinct options. The witness columns name
 a reviewed case and its exact arguments, one field per argument. A dash
 in the case field means the name still needs a witness. An explicit
-override says nothing about a default. For example, vdir’s `-g` selects
+override is not evidence of a default. For example, vdir’s `-g` selects
 long format even when invoked as ls. The lzcat witness decodes an LZMA file
 and, with `-f`, copies an xz file unchanged, which automatic detection
 would decode. unlzma still needs evidence of that kind.

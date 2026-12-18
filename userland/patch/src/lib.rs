@@ -28,7 +28,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     }
 }
 
-use bu_diff::{apply_partial, PatchOptions};
+use bu_diff::{apply_partial, Outcome, PatchOptions};
 use std::{
     fs,
     path::{Component, Path, PathBuf},
@@ -41,7 +41,7 @@ Apply text edits from a file or standard input.
   -F N -l                limit fuzz or relax horizontal spacing
   -b -B PREFIX -V METHOD -z SUFFIX    configure backup names
   -o FILE -r FILE -E     output, rejects and removal of empty files
-  --merge                mark conflicting unified edits in the output
+  --merge[=diff3]        merge each hunk and mark conflicts in the output
   --dry-run -s           check without writing or suppress progress
   --help                 display usage    -v, --version  show release
 ";
@@ -351,6 +351,36 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 return Err(invalid("cannot reverse an ed script"));
             }
             bu_diff::apply_ed(&source, delta).map_err(|_| invalid(GARBAGE))?
+        } else if has("merge") && !(creating && exists && !source.is_empty() && !has("force")) {
+            let merged =
+                bu_diff::merge(&source, delta, opt.reverse, has("ignore-whitespace"), diff3)
+                    .map_err(|_| invalid(GARBAGE))?;
+            mismatch = merged.moved;
+            for (n, outcomes) in (1..).zip(&merged.hunks) {
+                let mut report = format!("Hunk #{n}");
+                let mut last = "";
+                for outcome in outcomes {
+                    let (verb, lines) = match outcome {
+                        Outcome::AlreadyApplied(at) => ("already applied", at.to_string()),
+                        Outcome::Merged(at) => ("merged", at.to_string()),
+                        Outcome::Conflict(from, to) => {
+                            status = 1;
+                            ("NOT MERGED", format!("{from}-{to}"))
+                        }
+                    };
+                    match last {
+                        "" => report.push_str(&format!(" {verb} at {lines}")),
+                        same if same == verb => report.push_str(&format!(",{lines}")),
+                        _ => report.push_str(&format!(", {verb} at {lines}")),
+                    }
+                    last = verb;
+                }
+                if !outcomes.is_empty() {
+                    mismatch = true;
+                    say(&[report.as_bytes(), b"."])?;
+                }
+            }
+            merged.bytes
         } else {
             let apply = |opts| {
                 apply_partial(&source, delta, opts, has("ignore-whitespace"))
@@ -390,169 +420,92 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                         mismatch = true;
                         result = other;
                         dest_null = creating;
-                    } else if !has("merge") {
-                        if ask(
-                            "Reversed (or previously applied) patch detected!  Assume -R? [n] ",
-                            output,
-                        )? {
-                            result = other;
-                            dest_null = creating;
-                            mismatch = true;
-                        } else if !ask("Apply anyway? [n] ", output)? {
-                            message("Skipping patch.".into())?;
-                            skipped = true;
-                            result.rejected = (1..=result.ranges.len()).collect();
-                            result.applied.bytes = source.clone();
-                        }
+                    } else if ask(
+                        "Reversed (or previously applied) patch detected!  Assume -R? [n] ",
+                        output,
+                    )? {
+                        result = other;
+                        dest_null = creating;
+                        mismatch = true;
+                    } else if !ask("Apply anyway? [n] ", output)? {
+                        message("Skipping patch.".into())?;
+                        skipped = true;
+                        result.rejected = (1..=result.ranges.len()).collect();
+                        result.applied.bytes = source.clone();
                     }
                 }
             }
-            if has("merge") && !skipped && !result.rejected.is_empty() {
-                if result.ranges.len() != 1 || !delta[offsets[0]..].starts_with(b"@@ ") {
-                    return Err(invalid("merging requires one conflicting unified hunk"));
-                }
-                let range = &result.ranges[0];
-                let mut rows = delta[offsets[0]..]
-                    .split_inclusive(|&c| c == b'\n')
-                    .skip(1)
-                    .collect::<Vec<_>>();
-                let leading = rows.iter().take_while(|r| r[0] == b' ').count();
-                let trailing = rows[leading..]
-                    .iter()
-                    .rev()
-                    .take_while(|r| r[0] == b' ')
-                    .count();
-                let mut src = source.split_inclusive(|&c| c == b'\n');
-                let mut marked = Vec::new();
-                for line in src.by_ref().take(range.start) {
-                    marked.extend_from_slice(line);
-                }
-                // Only claim local lines bounded by matching context. Without
-                // anchors keep the existing insertion and leave the file intact.
-                let mut local = Vec::new();
-                if leading + trailing > 0 {
-                    for row in &rows[..leading] {
-                        if src.next() != Some(&row[1..]) {
-                            return Err(invalid("merge context mismatch"));
+            let total = result.ranges.len();
+            let mut placements = result.applied.hunks.iter();
+            let mut rejects = vec![];
+            for (i, range) in result.ranges.iter().enumerate() {
+                let n = i + 1;
+                if result.rejected.binary_search(&n).is_ok() {
+                    failed = true;
+                    if !skipped {
+                        message(format!("Hunk #{n} FAILED at {}.", range.start + 1))?;
+                    }
+                    let start = *offsets.get(i).ok_or_else(|| invalid(GARBAGE))?;
+                    let end = offsets.get(n).copied().unwrap_or(delta.len());
+                    let block = &delta[start..end];
+                    if block[0].is_ascii_digit() {
+                        normal_reject(block, &mut rejects)?
+                    } else {
+                        rejects.extend_from_slice(block)
+                    }
+                } else {
+                    let placement = placements.next().ok_or_else(|| invalid(GARBAGE))?;
+                    if placement.fuzz > 0 || placement.offset != 0 {
+                        mismatch = true;
+                        let mut info = format!("Hunk #{n} succeeded at {}", placement.start + 1);
+                        if placement.fuzz > 0 {
+                            info.push_str(&format!(" with fuzz {}", placement.fuzz))
                         }
-                        marked.extend(&row[1..]);
-                    }
-                    for line in src
-                        .by_ref()
-                        .take(range.len().saturating_sub(leading + trailing))
-                    {
-                        local.extend_from_slice(line);
-                    }
-                    let mut tail = src.clone();
-                    if rows[rows.len() - trailing..]
-                        .iter()
-                        .any(|r| tail.next() != Some(&r[1..]))
-                    {
-                        return Err(invalid("merge context mismatch"));
-                    }
-                    rows.truncate(rows.len() - trailing);
-                }
-                let begin = marked.iter().filter(|&&c| c == b'\n').count() + 1;
-                marked.extend(b"<<<<<<<\n");
-                marked.extend(local);
-                let sign = if opt.reverse { b'-' } else { b'+' };
-                if diff3 {
-                    marked.extend(b"|||||||\n");
-                    for row in &rows[leading..] {
-                        if row[0] != sign && row[0] != b'\\' {
-                            marked.extend(&row[1..]);
+                        if placement.offset != 0 {
+                            info.push_str(&format!(
+                                " (offset {} line{})",
+                                placement.offset,
+                                if placement.offset == 1 { "" } else { "s" }
+                            ))
                         }
+                        message(format!("{info}."))?;
                     }
                 }
-                marked.extend(b"=======\n");
-                for row in &rows[leading..] {
-                    if row[0] == sign || row[0] == b' ' {
-                        marked.extend(&row[1..]);
-                    }
-                }
-                marked.extend(b">>>>>>>\n");
-                let end = marked.iter().filter(|&&c| c == b'\n').count();
-                for line in src {
-                    marked.extend_from_slice(line);
-                }
-                say(&[format!("Hunk #1 NOT MERGED at {begin}-{end}.").as_bytes()])?;
+            }
+            if failed {
                 status = 1;
-                mismatch = true;
-                marked
-            } else {
-                let total = result.ranges.len();
-                let mut placements = result.applied.hunks.iter();
-                let mut rejects = vec![];
-                for (i, range) in result.ranges.iter().enumerate() {
-                    let n = i + 1;
-                    if result.rejected.binary_search(&n).is_ok() {
-                        failed = true;
-                        if !skipped {
-                            message(format!("Hunk #{n} FAILED at {}.", range.start + 1))?;
-                        }
-                        let start = *offsets.get(i).ok_or_else(|| invalid(GARBAGE))?;
-                        let end = offsets.get(n).copied().unwrap_or(delta.len());
-                        let block = &delta[start..end];
-                        if block[0].is_ascii_digit() {
-                            normal_reject(block, &mut rejects)?
-                        } else {
-                            rejects.extend_from_slice(block)
-                        }
-                    } else {
-                        let placement = placements.next().ok_or_else(|| invalid(GARBAGE))?;
-                        if placement.fuzz > 0 || placement.offset != 0 {
-                            mismatch = true;
-                            let mut info =
-                                format!("Hunk #{n} succeeded at {}", placement.start + 1);
-                            if placement.fuzz > 0 {
-                                info.push_str(&format!(" with fuzz {}", placement.fuzz))
-                            }
-                            if placement.offset != 0 {
-                                info.push_str(&format!(
-                                    " (offset {} line{})",
-                                    placement.offset,
-                                    if placement.offset == 1 { "" } else { "s" }
-                                ))
-                            }
-                            message(format!("{info}."))?;
-                        }
+                let path = raw("reject-file").map(PathBuf::from).unwrap_or_else(|| {
+                    let mut path = target.clone().into_os_string();
+                    path.push(".rej");
+                    path.into()
+                });
+                let text = format!(
+                    "{} out of {total} hunk{} {}",
+                    result.rejected.len(),
+                    if total == 1 { "" } else { "s" },
+                    if skipped { "ignored" } else { "FAILED" }
+                );
+                if !dry && path != Path::new("-") {
+                    if path == target {
+                        return Err(invalid("reject file is the input file"));
                     }
-                }
-                if failed {
-                    status = 1;
-                    let path = raw("reject-file").map(PathBuf::from).unwrap_or_else(|| {
-                        let mut path = target.clone().into_os_string();
-                        path.push(".rej");
-                        path.into()
-                    });
-                    let text = format!(
-                        "{} out of {total} hunk{} {}",
-                        result.rejected.len(),
-                        if total == 1 { "" } else { "s" },
-                        if skipped { "ignored" } else { "FAILED" }
-                    );
-                    if !dry && path != Path::new("-") {
-                        if path == target {
-                            return Err(invalid("reject file is the input file"));
-                        }
-                        let mut content = if context || delta[offsets[0]].is_ascii_digit() {
-                            [b"*** ".as_slice(), name, b"\n--- ", name, b"\n"].concat()
-                        } else {
-                            [b"--- ".as_slice(), name, b"\n+++ ", name, b"\n"].concat()
-                        };
-                        content.extend(rejects);
-                        say(&[
-                            text.as_bytes(),
-                            b" -- saving rejects to file ",
-                            path.as_os_str().as_bytes(),
-                        ])?;
-                        pending_rejects.push((path, content));
+                    let mut content = if context || delta[offsets[0]].is_ascii_digit() {
+                        [b"*** ".as_slice(), name, b"\n--- ", name, b"\n"].concat()
                     } else {
-                        say(&[text.as_bytes()])?;
-                    }
+                        [b"--- ".as_slice(), name, b"\n+++ ", name, b"\n"].concat()
+                    };
+                    content.extend(rejects);
+                    say(&[
+                        text.as_bytes(),
+                        b" -- saving rejects to file ",
+                        path.as_os_str().as_bytes(),
+                    ])?;
+                    pending_rejects.push((path, content));
+                } else {
+                    say(&[text.as_bytes()])?;
                 }
-                result.applied.bytes
             }
+            result.applied.bytes
         };
         if dest_null && !bytes.is_empty() && !failed {
             say(&[
