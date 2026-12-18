@@ -398,6 +398,8 @@ An undecodable byte has a separate hex record at its cell. Exit also
 records the final screen. Capture an alternate screen before quitting.
 For changing process data, `{"exit":true,"terminal_only":true}` compares
 the exit status, stderr and terminal records without the final display.
+For a sequence that leaves no mark on the screen, `{"exit":true,"output":true}`
+records the PTY's output bytes as hex in place of that display.
 
 The signal numbers follow signal(7) and the key bytes follow termios(3).
 After sending Ctrl-Z use `{"stopped":true}` to require a waitpid(2) stop

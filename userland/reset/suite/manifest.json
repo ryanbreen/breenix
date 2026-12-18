@@ -2,10 +2,11 @@
   "program": "reset",
   "binary": "reset",
   "format": 1,
-  "provenance": "Without a controlling terminal, opening /dev/tty returns ENXIO. The diagnostic is specific to Breenix. The reset_termios test covers the line discipline and RIS bytes.",
+  "provenance": "Without a controlling terminal, opening /dev/tty returns ENXIO. The diagnostic is specific to Breenix. The bare case records the repaired modes and the RIS bytes (ESC c) on the controlling terminal. Its expectation is this command's own contract. ncurses 6.5 reset also starts with ESC c, then adds the terminal's initialization strings and turns on more modes.",
   "cases": [
     {"id": "no-terminal", "argv": [], "source": "manual"},
     {"id": "native-name", "argv": [{"hex": "61ff62e9"}], "source": "gnu", "env": {}},
-    {"id": "short-version", "source": "manual", "argv": ["-V"]}
+    {"id": "short-version", "source": "manual", "argv": ["-V"]},
+    {"id": "bare", "argv": [], "source": "manual", "env": {"TERM": "xterm"}, "steps": [{"exit": true, "output": true}]}
   ]
 }

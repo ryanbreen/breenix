@@ -110,3 +110,13 @@ pub(super) fn screen(vt: &TermEmu, colors: bool) -> String {
     }
     result
 }
+
+/// The PTY's output as hex, for sequences that leave no mark on the screen.
+pub fn bytes(received: &[u8]) -> Vec<u8> {
+    let mut line = String::from("output ");
+    for b in received {
+        line.push_str(&format!("{b:02x}"));
+    }
+    line.push('\n');
+    line.into_bytes()
+}

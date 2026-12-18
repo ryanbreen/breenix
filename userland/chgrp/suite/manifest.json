@@ -55,7 +55,9 @@
     {"id": "argument-ff", "argv": [{"hex": "2d2d626164ff"}], "source": "gnu", "env": {"LC_ALL": "C"}},
     {"id": "input-ff", "argv": ["", "a"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"},
     {"id": "argument-latin", "argv": [{"hex": "2d2d626164e9"}], "source": "gnu", "env": {"LC_ALL": "C"}},
-    {"id": "input-latin", "argv": ["", "a"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"}
+    {"id": "input-latin", "argv": ["", "a"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"},
+    {"id": "filter", "argv": ["--from=12345", "0", "src/f"], "fixture": "tree", "source": "gnu", "env": {"LC_ALL": "C"}},
+    {"id": "filter-invalid", "argv": ["--from=:", "0", "src/f"], "fixture": "tree", "source": "manual", "env": {"LC_ALL": "C"}}
   ],
   "provenance": "The denial case runs as the unprivileged suite account. Assigning ID zero would require root."
 }
