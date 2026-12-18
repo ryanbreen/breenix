@@ -155,3 +155,38 @@ fn private_reexecution_names() {
         .unwrap();
     assert_eq!(supervisor.status.code(), Some(1));
 }
+
+#[cfg(any(target_os = "linux", target_os = "breenix"))]
+#[test]
+fn nested_flock_keeps_its_name() {
+    for mode in ["--symlink", "--hardlink"] {
+        let dir = std::env::temp_dir().join(format!("nested-{}-{mode}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let exe = dir.join("bu");
+        fs::copy(env!("CARGO_BIN_EXE_bu"), &exe).unwrap();
+        assert!(Command::new(exe)
+            .arg("--install")
+            .arg(&dir)
+            .arg(mode)
+            .status()
+            .unwrap()
+            .success());
+        let out = Command::new(dir.join("flock"))
+            .current_dir(&dir)
+            .args([
+                "-x",
+                "lock",
+                "/proc/self/exe",
+                "-n",
+                "-E",
+                "42",
+                "lock",
+                "true",
+            ])
+            .output()
+            .unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(out.status.code(), Some(42), "{mode}: {out:?}");
+        assert!(out.stderr.is_empty());
+    }
+}
