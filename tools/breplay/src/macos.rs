@@ -115,23 +115,15 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
         profile.push_str(r#"(allow file-read-data (literal "/bin/sh"))"#);
     }
     if crate::recorder_shell(program, case) {
-        // Only new PTY device names can be opened for writing. Protect
-        // terminals already in use, including the invoking session.
+        // Opening /dev/ptmx gives the process an extension for its own slave.
+        // Other terminals stay protected, including the invoking session.
+        // recorder_terminals is the recorded probe for both halves.
         profile.push_str(
             r##"
-            (allow file-write-data (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9][0-9][0-9]+$"))
+            (allow file-write-data (literal "/dev/ptmx")
+                (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))
         "##,
         );
-        for entry in std::fs::read_dir("/dev").op("list PTY devices")? {
-            let name = entry.op("read PTY directory entry")?.file_name();
-            if let Some(index) = name.to_str().and_then(|n| n.strip_prefix("ttys")) {
-                if index.len() >= 3 && index.bytes().all(|b| b.is_ascii_digit()) {
-                    profile.push_str(&format!(
-                        "(deny file-write-data (literal \"/dev/ttys{index}\"))\n"
-                    ));
-                }
-            }
-        }
     }
     cmd.arg("-D")
         .arg(root)
@@ -174,6 +166,52 @@ fn read_settings(master: &File) -> io::Result<[u32; 26]> {
     }
     check(rc)?;
     Ok(values)
+}
+
+// Another suite can free a terminal between the preparation of a recorder
+// case and its openpty(3), which then receives the same device name. The
+// recorder may use that terminal, but not one it did not allocate.
+#[test]
+fn recorder_terminals() -> io::Result<()> {
+    use std::os::unix::ffi::OsStringExt;
+    let suite = bu_case::Suite::parse(
+        r#"{"format":1,"program":"script","binary":"script","cases":[{"id":"terminal","source":"manual","argv":[],"env":{"SHELL":"/bin/sh"}}]}"#,
+    )
+    .unwrap();
+    let dir = std::env::temp_dir()
+        .canonicalize()?
+        .join(format!("breplay-terminal-{}", std::process::id()));
+    std::fs::create_dir(&dir)?;
+    let run = |program: &str, args: &[OsString], freed: Vec<(File, File)>| {
+        let mut cmd = command(Path::new(program), &dir, &suite.cases[0], "script")?;
+        drop(freed);
+        cmd.args(args).stdin(std::process::Stdio::null()).output()
+    };
+    // Another process can take a freed name first, so free several.
+    let held = (0..8).map(|_| pair(true)).collect::<io::Result<_>>()?;
+    let reused = run(
+        "/usr/bin/script",
+        &["-q", "/dev/null", "/bin/echo", "over"].map(OsString::from),
+        held,
+    )?;
+    let (_master, slave) = pair(true)?;
+    let name = Command::new("/usr/bin/tty").stdin(slave).output()?.stdout;
+    let name = OsString::from_vec(name.trim_ascii_end().to_vec());
+    let mut write = OsString::from("printf over > ");
+    write.push(&name);
+    let foreign = run("/bin/sh", &["-c".into(), write], Vec::new())?;
+    std::fs::remove_dir(dir)?;
+    assert!(
+        reused.status.success() && reused.stdout.ends_with(b"over\r\n"),
+        "{reused:?}"
+    );
+    assert!(name.to_str().is_some_and(|n| n.starts_with("/dev/ttys")));
+    assert!(!foreign.status.success(), "{foreign:?}");
+    assert!(
+        foreign.stderr.ends_with(b"Operation not permitted\n"),
+        "{foreign:?}"
+    );
+    Ok(())
 }
 
 #[test]
