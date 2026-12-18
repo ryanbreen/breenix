@@ -73,14 +73,40 @@ const PRICES: [u32; TOTAL as usize] = {
     }
     table
 };
-struct Price(u32);
-impl Bits for Price {
+// Repeated squaring of a normalized Q31 mantissa gives one fractional
+// log bit per step. Round to the nearest 1/64 bit after the seventh.
+const LOG_PRICES: [u32; TOTAL as usize] = {
+    let mut table = [0; TOTAL as usize];
+    let mut mass = 1u32;
+    while mass < TOTAL {
+        let log = mass.ilog2();
+        let mut x = (mass as u64) << (31 - log);
+        let mut fraction = 0;
+        let mut i = 0;
+        while i < 7 {
+            x = (x * x) >> 31;
+            let bit = x >> 32;
+            x >>= bit;
+            fraction = fraction * 2 + bit as u32;
+            i += 1;
+        }
+        table[mass as usize] = (11 - log) * 64 - ((fraction + 1) >> 1);
+        mass += 1;
+    }
+    table
+};
+struct Price<const LOG: bool = false>(u32);
+impl<const LOG: bool> Bits for Price<LOG> {
     const UPDATE: bool = false;
     #[inline(always)]
     fn split(&mut self, p: Option<u16>, bit: usize) -> Result<usize> {
         let prob = u32::from(p.unwrap_or((TOTAL / 2) as u16));
         let mass = if bit == 0 { prob } else { TOTAL - prob };
-        self.0 += PRICES[mass as usize];
+        self.0 += if LOG {
+            LOG_PRICES[mass as usize]
+        } else {
+            PRICES[mass as usize]
+        };
         Ok(bit)
     }
     #[inline(always)]
@@ -108,11 +134,28 @@ impl Bits for Price {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Heads {
+    pair: usize,
+    root: usize,
+    #[cfg(target_arch = "aarch64")]
+    short: [u32; 2],
+}
+
+#[cfg(target_arch = "aarch64")]
+const PREFIXES: usize = 1 << 19;
+// The additional prefix lookups and resumed matches slowed binary
+// compression on x86-64. Keep the scalar triple tree outside ARM64.
+const SPLIT_TREE: bool = cfg!(target_arch = "aarch64");
+
 // Direct short matches and a chain or tree of suffixes. Links are relative,
 // so the window can slide without revisiting any entry in the hash table.
 struct Finder {
     pairs: Vec<usize>,
     heads: Vec<usize>,
+    split: bool,
+    #[cfg(target_arch = "aarch64")]
+    prefixes: Vec<u32>,
     links: Vec<u32>,
     dict: usize,
     depth: usize,
@@ -172,6 +215,9 @@ impl Finder {
             },
             pairs: vec![0; 65536],
             heads: vec![0; (o.dict() / 8).clamp(1 << 15, 1 << 20)],
+            split: k == 6 && !o.extreme && o.search.finder.is_none() && o.search.dict == 0,
+            #[cfg(target_arch = "aarch64")]
+            prefixes: vec![],
             links: vec![],
             dict: o.dict(),
             depth,
@@ -181,6 +227,13 @@ impl Finder {
     fn hash(&self, word: u32) -> usize {
         // Multiplicative hash, using the golden ratio fraction.
         (word.wrapping_mul(0x9e3779b9) >> (32 - self.heads.len().ilog2())) as usize
+    }
+    #[cfg(target_arch = "aarch64")]
+    fn prefix(word: u32) -> usize {
+        (word.wrapping_mul(0x9e3779b9) >> (32 - PREFIXES.ilog2())) as usize
+    }
+    fn long_hash(&self, word: u32, fifth: u8) -> usize {
+        self.hash(word ^ (u32::from(fifth) * 0x01010101))
     }
     // Look for structure before paying for a trial parse of a full stored
     // packet. A uniform byte distribution alone misses duplicated noise.
@@ -208,8 +261,12 @@ impl Finder {
                 hits += 1;
             }
             if j % 5 == 3 {
-                let h = self.hash(word & 0xffffff);
                 let at = start + j - 3;
+                let h = if SPLIT_TREE && self.split && j + 1 < bytes.len() {
+                    self.long_hash(word, bytes[j + 1])
+                } else {
+                    self.hash(word & 0xffffff)
+                };
                 let d = base + at + 1 - self.heads[h];
                 if d <= at && d <= self.dict && data[at - d..at - d + 4] == bytes[j - 3..=j] {
                     hits += 1;
@@ -227,13 +284,43 @@ impl Finder {
             .sum::<u64>()
             < 90000
     }
-    fn insert(&mut self, s: &[u8], pos: usize) -> (usize, usize) {
+    #[cfg_attr(target_arch = "aarch64", inline(always))]
+    fn insert<const STORED: bool>(&mut self, s: &[u8], pos: usize) -> Heads {
         let mut pair = 0;
         let mut prev = 0;
+        #[cfg(target_arch = "aarch64")]
+        let mut short = [0; 2];
         if s.len() >= 2 {
             let key = u16::from_le_bytes([s[0], s[1]]) as usize;
             pair = std::mem::replace(&mut self.pairs[key], pos + 1);
-            if s.len() >= self.width {
+            if SPLIT_TREE && self.tree && self.split {
+                #[cfg(target_arch = "aarch64")]
+                {
+                    if !STORED && self.prefixes.is_empty() {
+                        self.prefixes.resize(2 * PREFIXES, 0);
+                    }
+                    // Only hints use truncated positions. Check both the distance
+                    // and the actual bytes before offering a short match.
+                    let now = (pos + 1) as u32;
+                    if !STORED && s.len() >= 3 {
+                        let triple = key as u32 | (u32::from(s[2]) << 16);
+                        let h = Self::prefix(triple);
+                        short[0] = now.wrapping_sub(std::mem::replace(&mut self.prefixes[h], now));
+                    }
+                    if s.len() >= 4 {
+                        let word = u32::from_le_bytes(s[..4].try_into().unwrap());
+                        if !STORED {
+                            let h = PREFIXES + Self::prefix(word);
+                            short[1] =
+                                now.wrapping_sub(std::mem::replace(&mut self.prefixes[h], now));
+                        }
+                        if s.len() >= 5 {
+                            let h = self.long_hash(word, s[4]);
+                            prev = std::mem::replace(&mut self.heads[h], pos + 1);
+                        }
+                    }
+                }
+            } else if s.len() >= self.width {
                 let word = match self.width {
                     2 => key as u32,
                     3 => key as u32 | (u32::from(s[2]) << 16),
@@ -244,20 +331,24 @@ impl Finder {
             }
         }
         let link = (pos + 1 - prev).min(self.dict + 1) as u32;
-        if self.tree {
-            return (pos + 1 - pair, link as usize);
+        if !self.tree {
+            if self.links.len() < self.dict {
+                self.links.push(link)
+            } else {
+                self.links[pos % self.dict] = link
+            }
         }
-        if self.links.len() < self.dict {
-            self.links.push(link)
-        } else {
-            self.links[pos % self.dict] = link
+        Heads {
+            pair: pos + 1 - pair,
+            root: link as usize,
+            #[cfg(target_arch = "aarch64")]
+            short,
         }
-        (pos + 1 - pair, link as usize)
     }
     // Insert the suffix as a new binary tree root. Partition the old
     // tree along the search path, keeping only in-window children.
     fn index<const COLLECT: bool>(&mut self, data: &[u8], at: usize, pos: usize) -> (usize, usize) {
-        let head = self.insert(&data[at..], pos);
+        let head = self.insert::<false>(&data[at..], pos);
         self.walk::<COLLECT>(data, at, pos, head)
     }
     #[cfg_attr(not(target_arch = "aarch64"), inline(always))]
@@ -266,7 +357,12 @@ impl Finder {
         data: &[u8],
         at: usize,
         pos: usize,
-        (pair, mut d): (usize, usize),
+        Heads {
+            pair,
+            root: mut d,
+            #[cfg(target_arch = "aarch64")]
+            short,
+        }: Heads,
     ) -> (usize, usize) {
         if !self.tree {
             return (pair, d);
@@ -276,6 +372,20 @@ impl Finder {
         // consumes their candidates or needs matches beyond the key.
         let limit = if COLLECT { MAX_LEN } else { self.nice }.min(data.len() - at);
         let mut best = 2;
+        #[cfg(target_arch = "aarch64")]
+        if COLLECT && !self.prefixes.is_empty() {
+            // The root will be compared below. Price each distance only
+            // once when several prefix lengths found the same suffix.
+            for dist in short.map(|v| v as usize) {
+                if dist != 0 && dist <= self.dict && (dist != d || d == self.dict) {
+                    let n = length(data, at, dist, limit);
+                    if n > best {
+                        self.candidates.push((dist, n));
+                        best = n;
+                    }
+                }
+            }
+        }
         if self.children.len() <= pos && self.children.len() < self.dict {
             self.children.push([0; 2]);
         }
@@ -338,11 +448,14 @@ impl Finder {
 #[derive(Clone, Copy)]
 struct Path {
     cost: u32,
+    // Length of a repeat after one literal. The token is either that
+    // literal or a match immediately before it.
+    resumed: u16,
     state: State,
     token: Token,
 }
 impl Path {
-    fn offer(
+    fn offer<const LOG: bool>(
         &self,
         model: &mut Model,
         data: &[u8],
@@ -354,7 +467,7 @@ impl Path {
         if to.cost <= self.cost {
             return Ok(());
         }
-        let mut price = Price(self.cost);
+        let mut price = Price::<LOG>(self.cost);
         symbol(model, &mut price, self.state, data, pos, t)?;
         self.relax(to, t, price.0);
         Ok(())
@@ -364,15 +477,68 @@ impl Path {
         if cost < to.cost {
             *to = Path {
                 cost,
+                resumed: 0,
                 state: self.state,
                 token: t,
             };
             to.state.advance(t)
         }
     }
+    // A cheaper prefix can evict a useful distance. Price the complete
+    // sequence before discarding the state at the first mismatch.
+    #[inline(always)]
+    fn resume(
+        &self,
+        model: &mut Model,
+        data: &[u8],
+        at: usize,
+        steps: &mut [Path],
+        first: Token,
+    ) -> Result<()> {
+        let (n, d) = match first {
+            Token::Match(d, n) => (n, d),
+            Token::Rep(k, n) => (n, self.state.reps[k]),
+            Token::Literal(_) => (0, self.state.reps[0]),
+            Token::End => unreachable!(),
+        };
+        if n + 3 >= steps.len() {
+            return Ok(());
+        }
+        let p = at + n + 1;
+        if data[p..p + 2] != data[p - d..p - d + 2] {
+            return Ok(());
+        }
+        let m = length(data, p, d, steps.len() - n - 2);
+        let to = &mut steps[n + 1 + m];
+        if to.cost <= self.cost {
+            return Ok(());
+        }
+        let mut state = self.state;
+        let mut price = Price::<true>(self.cost);
+        let sequence = [
+            (at, first),
+            (p - 1, Token::Literal(data[p - 1])),
+            (p, Token::Rep(0, m)),
+        ];
+        for &(pos, token) in &sequence[usize::from(n == 0)..] {
+            symbol(model, &mut price, state, data, pos, token)?;
+            if price.0 >= to.cost {
+                return Ok(());
+            }
+            state.advance(token);
+        }
+        *to = Path {
+            cost: price.0,
+            state,
+            token: first,
+            resumed: m as u16,
+        };
+        Ok(())
+    }
+
     // Only the slot tree and length vary across a normal match run.
     // Price the other distance bits once, even for the short lengths.
-    fn runs(
+    fn runs<const LOG: bool>(
         &self,
         model: &mut Model,
         slots: &mut [[u32; 64]; 4],
@@ -387,7 +553,7 @@ impl Path {
                 return Ok(());
             }
             let slot = Model::slot(d - 1);
-            let mut common = Price(self.cost);
+            let mut common = Price::<LOG>(self.cost);
             model.match_prefix(&mut common, self.state.kind, pos)?;
             model.distance_tail(&mut common, slot, d - 1)?;
             for (n, to) in (first..).zip(targets) {
@@ -397,11 +563,11 @@ impl Path {
                 let group = (n - 2).min(3);
                 let cost = &mut slots[group][slot];
                 if *cost == 0 {
-                    let mut price = Price(0);
+                    let mut price = Price::<LOG>(0);
                     model.slot_bits(&mut price, group, slot)?;
                     *cost = price.0;
                 }
-                let mut price = Price(common.0 + *cost);
+                let mut price = Price::<LOG>(common.0 + *cost);
                 if to.cost > price.0 {
                     model.length(&mut price, pos, false, n)?;
                     self.relax(to, Token::Match(d, n), price.0);
@@ -418,7 +584,7 @@ impl Path {
                 continue;
             }
             let t = Token::Rep(k, n);
-            let mut price = Price(self.cost);
+            let mut price = Price::<LOG>(self.cost);
             if let Some(base) = fixed {
                 // A length can only increase this fixed cost.
                 if to.cost <= base {
@@ -430,7 +596,7 @@ impl Path {
                 // No literal context is read on a match.
                 model.token(&mut price, self.state, pos, 0, 0, t)?;
                 if n >= 2 && n < token.len() {
-                    let mut length = Price(0);
+                    let mut length = Price::<LOG>(0);
                     model.length(&mut length, pos, true, n)?;
                     fixed = Some(price.0 - length.0);
                 }
@@ -506,9 +672,24 @@ impl Parser {
     // Shortest path over a bounded lookahead, retaining the cheapest
     // history per position. End the search early at a long match.
     fn parse(&mut self, rc: &mut Range, data: &[u8], start: usize, base: usize) -> Result<usize> {
+        if SPLIT_TREE && self.finder.tree && self.finder.split {
+            self.search::<true>(rc, data, start, base)
+        } else {
+            self.search::<false>(rc, data, start, base)
+        }
+    }
+
+    fn search<const SPLIT: bool>(
+        &mut self,
+        rc: &mut Range,
+        data: &[u8],
+        start: usize,
+        base: usize,
+    ) -> Result<usize> {
         let horizon = (data.len() - start).min(self.finder.horizon);
         let blank = Path {
             cost: u32::MAX,
+            resumed: 0,
             state: self.state,
             token: Token::End,
         };
@@ -522,23 +703,17 @@ impl Parser {
         // Table lookups can run ahead of tree walks. A match that stops
         // the search consumes at least nice bytes, so cap the batch at
         // that length and drain its remaining heads in the skip loop.
-        #[cfg(target_arch = "aarch64")]
-        let mut batch = [(0, 0); 32];
-        #[cfg(target_arch = "aarch64")]
+        let mut batch = [Heads::default(); 32];
         let mut heads = [].iter();
         for j in 0..horizon {
             let at = start + j;
             let pos = base + at;
-            // Staging improved ARM64 kernel compression but slowed text
-            // compression on x86-64. Keep scalar insertion elsewhere.
-            #[cfg(not(target_arch = "aarch64"))]
-            let (pair, mut d) = self.finder.index::<true>(data, at, pos);
-            #[cfg(target_arch = "aarch64")]
+            // Stage the independent prefix and root loads together.
             let (pair, mut d) = {
-                if self.finder.tree && heads.len() == 0 {
+                if cfg!(target_arch = "aarch64") && self.finder.tree && heads.len() == 0 {
                     let count = self.finder.nice.min(batch.len()).min(horizon - j);
                     for (k, head) in batch[..count].iter_mut().enumerate() {
-                        *head = self.finder.insert(&data[at + k..], pos + k);
+                        *head = self.finder.insert::<false>(&data[at + k..], pos + k);
                     }
                     heads = batch[..count].iter();
                 }
@@ -561,7 +736,19 @@ impl Parser {
                     long = Some(Token::Rep(k, n));
                     break;
                 }
-                from.runs(
+                // Prefer a single longer match to splitting a run into
+                // two tokens at the same distance. Only prune when the
+                // far endpoint already has a path, even past the horizon.
+                if SPLIT
+                    && k == 0
+                    && from.token.len() >= 2
+                    && from.resumed == 0
+                    && steps[n].cost != u32::MAX
+                {
+                    best = best.max(n);
+                    continue;
+                }
+                from.runs::<SPLIT>(
                     &mut self.model,
                     &mut slots,
                     at,
@@ -569,10 +756,19 @@ impl Parser {
                     if k == 0 { 1 } else { 2 },
                     Token::Rep(k, n),
                 )?;
+                if SPLIT && n >= 2 {
+                    from.resume(
+                        &mut self.model,
+                        data,
+                        at,
+                        &mut steps[..=horizon - j],
+                        Token::Rep(k, n),
+                    )?;
+                }
                 best = best.max(n)
             }
             if long.is_none() && pair <= at && pair <= self.finder.dict && best < 2 {
-                from.runs(
+                from.runs::<SPLIT>(
                     &mut self.model,
                     &mut slots,
                     at,
@@ -585,11 +781,19 @@ impl Parser {
                 }
             }
             if long.is_none() {
-                for index in 0..self.finder.depth {
+                let count = if SPLIT_TREE && self.finder.tree {
+                    self.finder.candidates.len()
+                } else {
+                    self.finder.depth
+                };
+                for index in 0..count {
                     if best >= limit {
                         break;
                     }
                     let n = if self.finder.tree {
+                        #[cfg(target_arch = "aarch64")]
+                        let (dist, n) = self.finder.candidates[index];
+                        #[cfg(not(target_arch = "aarch64"))]
                         let Some(&(dist, n)) = self.finder.candidates.get(index) else {
                             break;
                         };
@@ -610,7 +814,7 @@ impl Parser {
                             long = Some(Token::Match(d, n));
                             break;
                         }
-                        from.runs(
+                        from.runs::<SPLIT>(
                             &mut self.model,
                             &mut slots,
                             at,
@@ -618,6 +822,15 @@ impl Parser {
                             (best + 1).max(3),
                             Token::Match(d, n),
                         )?;
+                        if SPLIT {
+                            from.resume(
+                                &mut self.model,
+                                data,
+                                at,
+                                &mut steps[..=horizon - j],
+                                Token::Match(d, n),
+                            )?;
+                        }
                         best = best.max(n)
                     }
                     if !self.finder.tree {
@@ -627,7 +840,7 @@ impl Parser {
             }
             if let Some(t) = long {
                 end = j + t.len();
-                from.offer(&mut self.model, data, at, steps, t)?;
+                from.offer::<SPLIT>(&mut self.model, data, at, steps, t)?;
                 indexed = j + 1;
                 break;
             }
@@ -636,26 +849,43 @@ impl Parser {
             if self.finder.tree && self.finder.automatic_tree {
                 end = end.max(j + best);
             }
-            from.offer(&mut self.model, data, at, steps, Token::Literal(data[at]))?;
+            from.offer::<SPLIT>(&mut self.model, data, at, steps, Token::Literal(data[at]))?;
+            if SPLIT && steps[1].state.reps[0] != from.state.reps[0] {
+                from.resume(
+                    &mut self.model,
+                    data,
+                    at,
+                    &mut steps[..=horizon - j],
+                    Token::Literal(data[at]),
+                )?;
+            }
         }
         for k in indexed..end {
-            #[cfg(not(target_arch = "aarch64"))]
-            self.finder
-                .index::<false>(data, start + k, base + start + k);
-            #[cfg(target_arch = "aarch64")]
-            {
-                let at = start + k;
+            let at = start + k;
+            if cfg!(target_arch = "aarch64") {
                 let head = heads
                     .next()
                     .copied()
-                    .unwrap_or_else(|| self.finder.insert(&data[at..], base + at));
+                    .unwrap_or_else(|| self.finder.insert::<false>(&data[at..], base + at));
                 self.finder.walk::<false>(data, at, base + at, head);
+            } else {
+                self.finder.index::<false>(data, at, base + at);
             }
         }
         self.tokens.clear();
         let mut p = end;
         while p > 0 {
-            let t = self.paths[p].token;
+            let path = self.paths[p];
+            if SPLIT_TREE && path.resumed != 0 {
+                let m = path.resumed as usize;
+                self.tokens.push(Token::Rep(0, m));
+                p -= m;
+                if !matches!(path.token, Token::Literal(_)) {
+                    p -= 1;
+                    self.tokens.push(Token::Literal(data[start + p]));
+                }
+            }
+            let t = path.token;
             self.tokens.push(t);
             p -= t.len()
         }
@@ -806,7 +1036,15 @@ fn chunks(input: impl Read, w: &mut impl Write, o: Options) -> Result<(usize, us
                 .children
                 .resize(finder.dict.min(src.base + src.at), [0; 2]);
             for at in (start..src.at).step_by(4) {
-                finder.index::<false>(&src.data, at, src.base + at);
+                // Preserve the long-match tree for repeated noise. Stored
+                // packets do not need a dense index of short prefixes.
+                let pos = src.base + at;
+                if SPLIT_TREE {
+                    let head = finder.insert::<true>(&src.data[at..], pos);
+                    finder.walk::<false>(&src.data, at, pos, head);
+                } else {
+                    finder.index::<false>(&src.data, at, pos);
+                }
             }
         } else {
             while src.at < src.data.len() && rc.bytes.len() + rc.run < 60 * 1024 {
@@ -970,9 +1208,15 @@ pub fn write(input: impl Read, mut w: impl Write, o: Options, blocks: &[usize]) 
 }
 #[test]
 fn match_run_prices_agree_with_individual_tokens() {
+    check_run_prices::<false>();
+    check_run_prices::<true>();
+}
+
+#[cfg(test)]
+fn check_run_prices<const LOG: bool>() {
     // Use the default tree and direct-bit walks as the independent cost.
-    struct Bitwise(Price);
-    impl Bits for Bitwise {
+    struct Bitwise<const EXACT: bool>(Price<EXACT>);
+    impl<const EXACT: bool> Bits for Bitwise<EXACT> {
         const UPDATE: bool = false;
         fn split(&mut self, p: Option<u16>, bit: usize) -> Result<usize> {
             self.0.split(p, bit)
@@ -981,6 +1225,7 @@ fn match_run_prices_agree_with_individual_tokens() {
     let mut model = Model::new(DEFAULT_PROP, true).unwrap();
     let from = Path {
         cost: 37,
+        resumed: 0,
         state: State::default(),
         token: Token::End,
     };
@@ -991,6 +1236,8 @@ fn match_run_prices_agree_with_individual_tokens() {
         Token::Match(63, 17),
         Token::Rep(2, 9),
         Token::Match(1_234_567, MAX_LEN),
+        Token::Rep(1, 7),
+        Token::Rep(3, 18),
     ]
     .into_iter()
     .enumerate()
@@ -1008,11 +1255,11 @@ fn match_run_prices_agree_with_individual_tokens() {
                 };
                 t.len() + 1
             ];
-            from.runs(&mut model, &mut [[0; 64]; 4], pos, &mut paths, first, t)
+            from.runs::<LOG>(&mut model, &mut [[0; 64]; 4], pos, &mut paths, first, t)
                 .unwrap();
             for (n, path) in paths.iter().enumerate().skip(first) {
                 assert_eq!(path.token.len(), n);
-                let mut price = Bitwise(Price(from.cost));
+                let mut price = Bitwise(Price::<LOG>(from.cost));
                 model
                     .token(&mut price, from.state, pos, 0, 0, path.token)
                     .unwrap();
@@ -1047,6 +1294,7 @@ fn early_match_indexes_only_the_consumed_prefix() {
         }
         assert_eq!(parser.finder.pairs, expected.pairs);
         assert_eq!(parser.finder.heads, expected.heads);
+        assert_eq!(parser.finder.prefixes, expected.prefixes);
         assert_eq!(parser.finder.children, expected.children);
         start = end;
     }
@@ -1061,6 +1309,48 @@ fn match_crossing_the_lookahead_is_kept() {
     let end = parser.parse(&mut Range::new(), &data, 0, 0).unwrap();
     assert_eq!(end, data.len());
     assert!(matches!(parser.tokens.first(), Some(Token::Match(250, 32))));
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn distant_match_can_resume_after_one_different_byte() {
+    let mut data = vec![0; 8192];
+    data[..12].copy_from_slice(b"abcdX1234567");
+    data[8180..8183].copy_from_slice(b"abc");
+    data.extend_from_slice(b"abcdY1234567");
+    let mut parser = Parser::new(Options::default()).unwrap();
+    parser.finder.tree = true;
+    parser.state.reps[0] = 12;
+    for i in 0..8192 {
+        parser.finder.index::<false>(&data, i, i);
+    }
+    parser.parse(&mut Range::new(), &data, 8192, 0).unwrap();
+    assert!(
+        matches!(
+            parser.tokens.as_slice(),
+            [
+                Token::Rep(0, 7),
+                Token::Literal(b'Y'),
+                Token::Match(8192, 4)
+            ]
+        ),
+        "{:?}",
+        parser.tokens
+    );
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn short_prefixes_do_not_exhaust_the_long_match_budget() {
+    let data = b"abcde\xff!abcdX!abcY!abcde\xff";
+    let mut finder = Finder::new(Options::default());
+    finder.tree = true;
+    finder.depth = 1;
+    let at = data.len() - 6;
+    for i in 0..=at {
+        finder.index::<true>(data, i, i);
+    }
+    assert_eq!(finder.candidates, [(5, 3), (11, 4), (18, 6)]);
 }
 
 #[test]
