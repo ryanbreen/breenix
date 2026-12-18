@@ -33,6 +33,11 @@ class UserlandEntryTest(unittest.TestCase):
         self.assertIn("setconsole", guest)
         for name in sorted(guest):
             self.assertEqual(cases.pop(name.replace("_", "-"), [None])[0], name)
+        # These act on processes and segments the suite does not own, so their
+        # arguments must be refused before either command looks for a target.
+        argv = {case["id"]: case["argv"] for case in manifest["cases"]}
+        self.assertEqual(argv["killall"], ["killall", "-s", "0"])
+        self.assertEqual(argv["ipcrm"], ["ipcrm", "-m", "invalid"])
         # The rest reach the names a running command gives its own child.
         self.assertTrue(cases and all(id.startswith("reexec-") for id in cases))
         golden = {f"{case['id']}.{kind}" for case in manifest["cases"]

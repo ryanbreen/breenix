@@ -116,7 +116,7 @@
       "argv": [
         "ipcrm",
         "-m",
-        "999999"
+        "invalid"
       ],
       "source": "manual"
     },
@@ -143,7 +143,8 @@
       "id": "killall",
       "argv": [
         "killall",
-        "zzz"
+        "-s",
+        "0"
       ],
       "source": "manual"
     },
