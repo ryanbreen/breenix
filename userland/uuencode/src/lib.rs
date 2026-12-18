@@ -27,6 +27,10 @@ Read mail text from each FILE or standard input and recover its attachment.
 ";
 
 pub fn run(name: &str) -> ExitCode {
+    run_with_args(name, std::env::args_os())
+}
+
+pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let diag = Diagnostics(name);
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 1);
@@ -47,7 +51,7 @@ pub fn run(name: &str) -> ExitCode {
             Spec::new("encode-file-name", Some('e'), Arg::Flag),
         ]
     });
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let args: Vec<_> = argv.skip(1).collect();
     let parsed = match bu_opt::getopt_native(&options, &args) {
         Ok(p) => p,
         Err(e) => return diag.usage_os(&e, 1),

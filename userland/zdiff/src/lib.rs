@@ -1,7 +1,6 @@
 //! GNU gzip zdiff(1) and zcmp(1). The child owns the comparison and
 //! its output. Only the input side of each pipe belongs to this wrapper.
 use std::{
-    env,
     ffi::{OsStr, OsString},
     io::{self, Write},
     os::unix::ffi::OsStrExt,
@@ -123,21 +122,33 @@ fn compare(mut cmd: Command, files: &[OsString]) -> io::Result<u8> {
     })
 }
 
+fn info(name: &str, text: std::fmt::Arguments<'_>) -> ExitCode {
+    match bu_diag::stdout(|out| writeln!(out, "{text}")) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => bu_diag::Diagnostics(name).error(e, bu_diag::TROUBLE),
+    }
+}
+
 pub fn run(name: &str) -> ExitCode {
+    run_with_args(name, std::env::args_os())
+}
+
+pub fn run_with_args(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let cmp = name == "zcmp";
     let program = if cmp { "cmp" } else { "diff" };
-    let mut args = env::args_os().skip(1);
+    let mut args = argv.skip(1);
     let mut cmd = Command::new(program);
     let mut files = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_bytes() {
             b"--help" => {
-                println!("Usage: {name} [OPTION]... FILE [FILE]\nCompare expanded input with {program}. With one name, compare the compressed copy\nand its plain file. Use -- to end option processing.");
-                return ExitCode::SUCCESS;
+                return info(name, format_args!("Usage: {name} [OPTION]... FILE [FILE]\nCompare expanded input with {program}. With one name, compare the compressed copy\nand its plain file. Use -- to end option processing."));
             }
             b"--version" | b"-v" => {
-                println!("{name} (Breenix) {}", env!("CARGO_PKG_VERSION"));
-                return ExitCode::SUCCESS;
+                return info(
+                    name,
+                    format_args!("{name} (Breenix) {}", env!("CARGO_PKG_VERSION")),
+                );
             }
             b"--" => {
                 files.extend(args);

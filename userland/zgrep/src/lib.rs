@@ -21,6 +21,10 @@ fn unsupported(option: &OsStr) -> OsString {
     message
 }
 
+fn info(text: std::fmt::Arguments<'_>) -> Result<(), OsString> {
+    bu_diag::stdout(|out| writeln!(out, "{text}")).map_err(|e| e.to_string().into())
+}
+
 impl Search {
     // grep's stdin is the decoded file. Preserve -f - across invocations
     // without holding an unbounded pattern file in memory.
@@ -54,11 +58,14 @@ impl Search {
                 let (key, kind) = bu_opt::long_option(grep::OPTIONS, word)?;
                 match key {
                     "help" => {
-                        println!("Usage: {name} [GREP-OPTION]... PATTERN [FILE]...\nSearch compressed or plain files. With -e or -f, omit PATTERN.\nUse -H for labels, -h to hide them, and - for standard input.\nDirectory traversal, file selection, and NUL modes are unavailable.");
+                        info(format_args!("Usage: {name} [GREP-OPTION]... PATTERN [FILE]...\nSearch compressed or plain files. With -e or -f, omit PATTERN.\nUse -H for labels, -h to hide them, and - for standard input.\nDirectory traversal, file selection, and NUL modes are unavailable."))?;
                         std::process::exit(0)
                     }
                     "version" => {
-                        println!("{name} (Breenix) {}", env!("CARGO_PKG_VERSION"));
+                        info(format_args!(
+                            "{name} (Breenix) {}",
+                            env!("CARGO_PKG_VERSION")
+                        ))?;
                         std::process::exit(0)
                     }
                     "directories"
@@ -179,7 +186,11 @@ impl Search {
 }
 
 pub fn run(name: &str) -> ExitCode {
-    let args: Vec<_> = env::args_os().skip(1).collect();
+    run_with_args(name, std::env::args_os())
+}
+
+pub fn run_with_args(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let args: Vec<_> = argv.skip(1).collect();
     let mut search = Search::default();
     let files = match search.parse(name, &args) {
         Ok(files) => files,

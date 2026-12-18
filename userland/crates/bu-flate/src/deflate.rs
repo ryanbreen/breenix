@@ -52,31 +52,58 @@ struct Block {
     literals: [u32; 286],
     distances: [u32; 30],
 }
+
+#[derive(Default)]
+struct Chains {
+    heads: Vec<u32>,
+    prev: Vec<u32>,
+}
+
+#[test]
+fn chain_reaches_position_zero_at_the_window_limit() {
+    let mut data = vec![0; WINDOW];
+    data[..5].copy_from_slice(b"abcde");
+    // The newer key differs by (1, -2, 1), so its base-257 hash
+    // differs by exactly 65536. Search must follow its link back to 0.
+    data[100..103].copy_from_slice(b"b`d");
+    data.extend_from_slice(b"abcde");
+    for level in [1, 6] {
+        let block = Block::parse(&data, WINDOW, level, &mut Chains::default());
+        assert!(matches!(
+            block.tokens.as_slice(),
+            [Token::Match {
+                len: 5,
+                dist: 32768,
+                ..
+            }]
+        ));
+    }
+}
+
 impl Block {
-    fn parse(data: &[u8], start: usize, level: u8) -> Self {
+    fn parse(data: &[u8], start: usize, level: u8, chains: &mut Chains) -> Self {
         // Index one block plus the previous window. Each chain only
         // points backwards. An all-ones index terminates the chain.
         // Our base-257 hash uses one more than the byte alphabet size,
         // with 16 bucket bits to keep head storage at 256 KiB.
-        // Complement heads so zero-filled buckets denote empty chains.
-        // Only positions with a full three-byte key need a link.
-        let mut heads = vec![0u32; 1 << 16];
-        let prev: Vec<_> = data
-            .windows(3)
-            .enumerate()
-            .map(|(i, key)| {
-                let hash = ((usize::from(key[0]) * 257 + usize::from(key[1])) * 257
-                    + usize::from(key[2]))
-                    & 65535;
-                !std::mem::replace(&mut heads[hash], !(i as u32))
-            })
-            .collect();
+        let hash = |key: &[u8]| {
+            ((usize::from(key[0]) * 257 + usize::from(key[1])) * 257 + usize::from(key[2])) & 65535
+        };
+        // Reset the bucket heads but reuse the link storage. The loop
+        // overwrites prev[i] before a search can reach position i.
+        let Chains { heads, prev } = chains;
+        heads.clear();
+        heads.resize(1 << 16, u32::MAX);
+        prev.resize(data.len(), u32::MAX);
+        for (i, key) in data.windows(3).enumerate() {
+            prev[i] = std::mem::replace(&mut heads[hash(key)], i as u32);
+        }
         // The greedy level has no pending match or lookahead. Give its
         // short chain a constant bound in the token loop.
         if level == 1 {
-            Self::tokens::<true>(data, start, &prev, level)
+            Self::tokens::<true>(data, start, prev, level)
         } else {
-            Self::tokens::<false>(data, start, &prev, level)
+            Self::tokens::<false>(data, start, prev, level)
         }
     }
 
@@ -352,6 +379,7 @@ pub(super) fn deflate(
     let mut data = Vec::with_capacity(WINDOW + BLOCK + 1);
     let mut start = 0;
     let mut bits = Bits::default();
+    let mut chains = Chains::default();
     loop {
         let target = start + BLOCK + 1;
         input
@@ -368,7 +396,7 @@ pub(super) fn deflate(
         bits.put(u16::from(last), 1);
         let mut stored = true;
         if level != 0 {
-            let block = Block::parse(&data[..end], start, level);
+            let block = Block::parse(&data[..end], start, level, &mut chains);
             let fixed = block.cost(&FIXED, &[5; 32]);
             let lit = lengths(&block.literals, 15);
             let dist = lengths(&block.distances, 15);

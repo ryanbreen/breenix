@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    vi::run("view")
+    view::main(std::env::args_os())
 }
