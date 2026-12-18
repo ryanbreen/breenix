@@ -273,10 +273,17 @@ fn dispositions() -> io::Result<()> {
 
 #[cfg(target_os = "freebsd")]
 #[test]
-fn deferred_apis_refuse_native_calls() -> io::Result<()> {
+fn native_queries_and_scan_error() -> io::Result<()> {
     use bu_sys::{Signal, SignalSet};
-    // The child wait stays deferred.
-    let error = bu_sys::wait_for_child::<()>(|| panic!("unexpected scan")).unwrap_err();
+    let before = SignalSet::current()?;
+    let mut scanned = false;
+    let error = bu_sys::wait_for_child::<()>(|| {
+        scanned = true;
+        Err(io::ErrorKind::Unsupported.into())
+    })
+    .unwrap_err();
+    assert!(scanned);
+    assert_eq!(SignalSet::current()?, before);
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     // PU3-G0 made the terminal and signal-mask queries native.
     let (_master, slave) = bu_sys::process::terminal_pair()?;

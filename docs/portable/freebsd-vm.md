@@ -102,18 +102,47 @@ scripts/freebsd-vm.sh ssh nice -n 15 ./breplay ./cat userland/cat/suite work-cat
 
 ### Core replay
 
-The [command table](freebsd-15.2/runtime.tsv) records the latest observation
-for each case on FreeBSD 15.2 amd64. The first pass used the guarded build
-from 4a40f9417bac and native stdout declarations for getconf, groups, id,
-kill, and uname. Across 161 suites, 2,293 cases passed, 174 failed, and 28
-were unsupported. Focused checks of changed paths replaced only the matching
-case IDs. The resulting 2,495 cases include 2,447 passes, 18 failures
-(#4049), and 30 unsupported cases. Of the 161 suites, 143 passed in full,
-11 had unsupported cases without failures, and 7 had failures.
+The [case table](freebsd-15.2/runtime.tsv) comes from a single guarded
+breplay run on FreeBSD 15.2 amd64 on 2026-12-18. The origin column names
+the source commit for the runner, commands, and suites. The command and
+case columns identify a manifest case after fuzz expansion. The status
+and reason come from breplay's JSON, with a dash for a null detail.
 
-The unsupported cases split between privileged (15) and host lacks the
-facility (15). The latter include the stopped foreground job in watch and
-the absent procfs version file in tar. The table counts neither as a pass.
+The 161 suites account for 2,495 cases. Of these, 2,464 passed, 0 failed,
+and 31 were unsupported. Of the 161 suites, 149 passed in full, and 12
+included unsupported cases. Of the 18 failures in #4049, 17 passed, and
+tar `clamped` required a facility absent on this host.
+
+The runner reported 15 privileged cases and 16 under “host lacks the
+facility”. The latter label includes runner restrictions. In particular,
+watch `key-suspend` needs supervision of a stopped foreground job, which
+this version of playback lacks. FreeBSD supports job control. The table
+preserves that run's label for audit, and the case remains unverified.
+
+### FreeBSD 15.2 observations for #4049
+
+* On a regular file, `stat -f '%r'` returned 18446744073709551615.
+  Encoding that sentinel overflowed the cpio fields and left only the
+  trailer. The newc, crc, odc, and bin cases require the original member
+  bytes. Only character and block devices supply a device number.
+* Creating a symbolic link under masks 022 and 000 gave modes 0755 and
+  0777, respectively. The runner clears the mask during fixture creation,
+  and extraction clears it around symlinkat(2). Both restore the previous
+  mask before returning an error. The tree comparison still checks 0777.
+* The descriptor case unlocks fd 1. FreeBSD rejected the pipe with
+  “Operation not supported” and accepted a regular file. The runner reads
+  the unlinked output file back under the same 1 MiB limit.
+* On a private PTY, `stty 38400`, `stty 0`, and `stty -g` gave
+  `ispeed=50:ospeed=50`. The zero_speed probe checks the rates and the
+  B50 encoding in the terminal record. In 2 of 2 cases (`zero` and
+  `ozero`), the expected output includes the requested speed and an
+  incomplete-change diagnostic on readback.
+* The monitor catches blocked SIGCHLD so the exit can wake sigtimedwait(2).
+  The freebsd_wait probe checks notification before reaping and forces
+  a child launch inside the scan. The scan-error probe checks mask restoration.
+* FreeBSD open(2) lacks the per-open O_NOATIME flag. The tar clamped case
+  requires `--atime-preserve=system`. Changing timestamps after reading
+  cannot provide that behavior.
 
 The guest's getconf PATH_MAX query returned 1024. The primary group of
 account zero was wheel and its group list also included operator. The
@@ -177,8 +206,8 @@ again. The [replay record](freebsd-15.2/replay.tsv) gives the result by case.
 * Under ruling DEV-478(1) for #4021, `files` asserts EMLINK for O_NOFOLLOW
   on a final symlink and ELOOP for a loop on FreeBSD, as open(2) documents.
   Linux and macOS keep the equality.
-  `deferred_apis_refuse_native_calls` refuses only the deferred child wait
-  and asserts that the terminal attribute and signal-mask queries succeed.
+  `native_queries_and_scan_error` also checks the terminal attribute and
+  signal-mask queries.
 * Under ruling DEV-479(2) for #4034, `files` asserts on FreeBSD that a new
   file takes the containing directory's group, as open(2) documents. Linux
   and macOS keep the effective group assertion. fd(4) states that devfs(4)

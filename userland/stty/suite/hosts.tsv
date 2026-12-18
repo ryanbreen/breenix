@@ -53,3 +53,5 @@ delays	stty	freebsd
 more-delays	stty	freebsd
 reset-delays	stty	freebsd
 no-read	stty	freebsd
+zero	stty	freebsd
+ozero	stty	freebsd

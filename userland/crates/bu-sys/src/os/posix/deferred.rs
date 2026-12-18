@@ -21,10 +21,6 @@ pub enum Resource {
 pub fn prepare_case_child(cmd: &mut Command, _: &[(Resource, u64)]) {
     refuse_spawn(cmd)
 }
-#[cfg(target_os = "freebsd")]
-pub fn wait_for_child<T>(_: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
-    unsupported()
-}
 
 pub mod signal {
     #[cfg(target_os = "macos")]
