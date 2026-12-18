@@ -183,6 +183,11 @@ impl Sync {
     fn old_file(&self, index: usize) -> String {
         format!("{}/old-{index}", self.directory())
     }
+
+    /// Where a removed file goes first, so that what is deleted is known.
+    fn gone_file(&self, index: usize) -> String {
+        format!("{}/gone-{index}", self.directory())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -402,13 +407,38 @@ together() {
     second=$(stat -c %d "$2/.")
     [ "$first" = "$second" ] || fail "$2 is on another file system than $1"
 }
-# Replace or remove only the file whose device and inode the record has for this path.
-expect() {
-    found=$(stat -c '%d:%i' "$1" 2> /dev/null) || :
-    [ "$found" = "$2" ] || fail "changed on the box during the sync: $1"
+identity() { stat -c '%d:%i' "$1" 2> /dev/null || :; }
+changed() { fail "changed on the box during the sync: $1"; }
+# Back up, replace, or remove only the file whose device and inode the record has for
+# this path. With -T, the last name is taken as it is, even if it leads to a directory.
+expect() { [ "$(identity "$1")" = "$2" ] || changed "$1"; }
+# A hard link in the sync's own directory to the file at a path.
+keep() {
+    expect "$1" "$3"
+    ln -PT "$1" "$2"
+    [ "$(identity "$2")" = "$3" ] || { rm -f "$2"; changed "$1"; }
 }
-place() { expect "$2" "$3"; mv -f "$1" "$2"; }
-remove() { expect "$1" "$2"; rm -f "$1"; }
+place() {
+    expect "$2" "$3"
+    # ln refuses a name that is taken. A directory replaces only an empty one.
+    if [ -z "$3" ] && { [ -L "$1" ] || [ ! -d "$1" ]; }; then
+        ln -PT "$1" "$2"
+        rm -f "$1"
+    else
+        mv -fT "$1" "$2"
+    fi
+}
+# The rename takes one file whole. If it is not the recorded one, it goes back.
+remove() {
+    expect "$1" "$2"
+    mv -fT "$1" "$3"
+    if [ "$(identity "$3")" != "$2" ]; then
+        ln -PT "$3" "$1" || fail "$1 is now at $3"
+        rm -f "$3"
+        changed "$1"
+    fi
+    rm -f "$3"
+}
 "#;
 
 /// Root's view of the box. Tests give it a directory instead of / and their own tools.
@@ -595,17 +625,18 @@ impl Live<'_> {
             let path = quote(&self.at(&change.path));
             if change.old.is_some() {
                 let kept = quote(&self.at(&sync.old_file(index)));
-                prepare.push_str(&format!("ln -P {path} {kept}\n"));
+                prepare.push_str(&format!("keep {path} {kept} {}\n", inode(&change.old)));
             }
             let Some(new) = &change.new else {
-                commit.push_str(&format!("remove {path} {}\n", inode(&change.old)));
+                let gone = quote(&self.at(&sync.gone_file(index)));
+                commit.push_str(&format!("remove {path} {} {gone}\n", inode(&change.old)));
                 continue;
             };
             let file = self.at(&sync.new_file(index));
             let stage = quote(&file);
             if let Some(source) = first.get(new.inode.as_str()) {
                 // Applets are one file under many names in the image too.
-                prepare.push_str(&format!("ln -P {source} {stage}\n"));
+                prepare.push_str(&format!("ln -PT {source} {stage}\n"));
             } else {
                 match &new.node {
                     Node::File {
@@ -740,7 +771,10 @@ impl Live<'_> {
                 (None, Some(Node::Dir { .. })) => {
                     directories.insert_str(0, &format!("rmdir {path} || :\n"));
                 }
-                (None, _) => commit.push_str(&format!("remove {path} {installed}\n")),
+                (None, _) => {
+                    let gone = quote(&self.at(&sync.gone_file(index)));
+                    commit.push_str(&format!("remove {path} {installed} {gone}\n"));
+                }
             }
         }
         self.script(&(commit + &directories))?;

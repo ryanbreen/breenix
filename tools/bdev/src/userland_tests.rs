@@ -222,6 +222,19 @@ impl Fixture {
         );
         tool("tools/sha256sum", "exec shasum -a 256");
         tool("tools/sync", ":");
+        // Breenix's -T takes the last name as it is. macOS has only -h, which still enters
+        // a directory that is not behind a link.
+        for (name, flags) in [("mv", "-f"), ("ln", "-P")] {
+            tool(
+                &format!("tools/{name}"),
+                &format!(
+                    "if [ \"$1\" = {flags}T ]; then\n\
+                    [ -L \"$3\" ] || [ ! -d \"$3\" ] || exit 1\n\
+                    shift\nset -- {flags} -h \"$@\"\nfi\nexec /bin/{name} \"$@\""
+                ),
+            );
+        }
+        tool("tools/rm", "exec /bin/rm \"$@\"");
         tool(
             "tools/stat",
             "format=$(printf '%s' \"$2\" | sed 's/%a/%Mp%Lp/; s/%s/%z/')\n\
@@ -320,6 +333,29 @@ impl Fixture {
 
     fn inode(&self, path: &str) -> u64 {
         self.path("box").join(path).metadata().unwrap().ino()
+    }
+
+    /// Have the box's `tool` run `text` before its own work. Returns what it was before.
+    fn first(&self, tool: &str, text: &str) -> String {
+        let tool = self.path("tools").join(tool);
+        let works = fs::read_to_string(&tool).unwrap();
+        fs::write(&tool, works.replacen('\n', &format!("\n{text}\n"), 1)).unwrap();
+        works
+    }
+
+    /// Run `text` once, between the box's last check of `path` and its next change there.
+    fn once_before(&self, path: &str, text: &str) {
+        let (path, ran) = (self.path("box").join(path), self.path("ran"));
+        for tool in ["ln", "mv", "rm"] {
+            self.first(
+                tool,
+                &format!(
+                    "case \" $* \" in *' {} '*) if mkdir '{}' 2> /dev/null; then {text}; fi ;; esac",
+                    path.display(),
+                    ran.display()
+                ),
+            );
+        }
     }
 
     fn record(&self) -> serde_json::Value {
@@ -601,20 +637,14 @@ fn an_interrupted_sync_is_undone_by_the_same_rollback() {
         let changes = select(&wanted, &found, &[], &tar(&fixture)).unwrap();
         let (record, _) = live.record(&image("base")).unwrap();
         // /bin/sh is renamed after /bin/cat. Its failure stops the sync between the two.
-        let mv = fixture.path("tools/mv");
-        fs::write(
-            &mv,
-            "#!/bin/sh\ncase $3 in */bin/sh) exit 1 ;; esac\nexec /bin/mv \"$@\"\n",
-        )
-        .unwrap();
-        fs::set_permissions(&mv, fs::Permissions::from_mode(0o755)).unwrap();
+        let mv = fixture.first("mv", "case $3 in */bin/sh) exit 1 ;; esac");
         live.install(
             record,
             sync("next", "base", &[], changes),
             &fixture.path("built"),
         )
         .unwrap_err();
-        fs::remove_file(mv).unwrap();
+        fs::write(fixture.path("tools/mv"), mv).unwrap();
         assert_eq!(
             fs::read_to_string(fixture.path("box/bin/cat")).unwrap(),
             "new cat"
@@ -785,17 +815,12 @@ fn install_and_roll_back(fixture: &Fixture, wanted: &Tree, only: &[&str], failin
         assert!(!changes.is_empty());
         let (record, _) = live.record(&image("base")).unwrap();
         let next = sync("next", "base", only, changes);
-        let mv = fixture.path("tools/mv");
-        if let Some(path) = failing {
-            let text =
-                format!("#!/bin/sh\ncase $3 in */{path}) exit 1 ;; esac\nexec /bin/mv \"$@\"\n");
-            fs::write(&mv, text).unwrap();
-            fs::set_permissions(&mv, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let mv = failing
+            .map(|path| fixture.first("mv", &format!("case $3 in */{path}) exit 1 ;; esac")));
         let installed = live.install(record, next, &fixture.path("built"));
         assert_eq!(installed.is_err(), failing.is_some());
-        if failing.is_some() {
-            fs::remove_file(mv).unwrap();
+        if let Some(mv) = mv {
+            fs::write(fixture.path("tools/mv"), mv).unwrap();
         }
         live.rollback(&image("base")).unwrap();
     });
@@ -809,28 +834,30 @@ fn a_sync_names_nothing_beside_a_live_file() {
     let log = fixture.path("log");
     for name in ["bput", "ln", "mkdir", "mv", "rm", "rmdir"] {
         let tool = fixture.path("tools").join(name);
-        let real = if name == "bput" {
-            fs::rename(&tool, fixture.path("bput")).unwrap();
-            fixture.path("bput").display().to_string()
+        let real = if tool.exists() {
+            fs::rename(&tool, fixture.path(name)).unwrap();
+            fixture.path(name).display().to_string()
         } else {
             format!("/bin/{name}")
         };
         let text = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nexec '{real}' \"$@\"\n",
+            "#!/bin/sh\nprintf '{name} %s\\n' \"$@\" >> '{}'\nexec '{real}' \"$@\"\n",
             log.display()
         );
         fs::write(&tool, text).unwrap();
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
     }
     install_and_roll_back(&fixture, &wanted, &[], None);
-    let live = fixture.path("box/bin").display().to_string();
-    let named: BTreeSet<_> = fs::read_to_string(log)
-        .unwrap()
-        .lines()
-        .filter_map(|argument| argument.strip_prefix(&live))
-        .map(str::to_owned)
-        .collect();
-    assert_eq!(named, BTreeSet::from(["/cat".to_owned()]));
+    let log = fs::read_to_string(log).unwrap();
+    let named = |directory: &str| -> BTreeSet<String> {
+        let directory = fixture.path("box").join(directory).display().to_string();
+        log.lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter_map(|(_, argument)| argument.strip_prefix(&directory))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(named("bin"), BTreeSet::from(["/cat".to_owned()]));
 }
 
 #[test]
@@ -867,4 +894,76 @@ fn a_rollback_restores_links_to_names_the_sync_did_not_replace() {
             "{only:?} {failing:?}"
         );
     }
+}
+
+#[test]
+fn a_link_to_a_directory_is_replaced_and_not_followed() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.path("box/local")).unwrap();
+    fs::write(fixture.path("box/local/new-0"), "mine").unwrap();
+    fs::write(fixture.path("box/local/old-0"), "mine").unwrap();
+    symlink("../local", fixture.path("box/bin/cat")).unwrap();
+    let wanted = Tree::from([fixture.built("bin/cat", "new", "755")]);
+    install_and_roll_back(&fixture, &wanted, &[], None);
+    for name in ["new-0", "old-0"] {
+        let path = fixture.path("box/local").join(name);
+        assert_eq!(fs::read_to_string(path).unwrap(), "mine");
+    }
+    let link = fs::read_link(fixture.path("box/bin/cat")).unwrap();
+    assert_eq!(link, Path::new("../local"));
+}
+
+/// Install `text` at /bin/tool, with another owner at work just before the box touches it.
+fn install_tool(fixture: &Fixture, text: &str, other: &str) -> bsync::Result<Record> {
+    let wanted = Tree::from([fixture.built("bin/tool", text, "755")]);
+    fixture.with(|live| {
+        let found = live.inventory(wanted.keys()).unwrap();
+        let changes = select(&wanted, &found, &[], &Tree::new()).unwrap();
+        let (record, _) = live.record(&image("base")).unwrap();
+        if !other.is_empty() {
+            fixture.once_before("bin/tool", other);
+        }
+        let next = sync("next", "base", &[], changes);
+        live.install(record, next, &fixture.path("built"))
+    })
+}
+
+/// A fixture with another owner's file, and the command that puts it over /bin/tool.
+fn other_owner() -> (Fixture, String) {
+    let fixture = Fixture::new();
+    fs::write(fixture.path("mine"), "mine").unwrap();
+    let (from, to) = (fixture.path("mine"), fixture.path("box/bin/tool"));
+    let text = format!("/bin/mv -f '{}' '{}'", from.display(), to.display());
+    (fixture, text)
+}
+
+fn other_owners_file_is_intact(fixture: &Fixture) {
+    assert!(fixture.path("ran").exists());
+    let path = fixture.path("box/bin/tool");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
+    assert_eq!(path.metadata().unwrap().nlink(), 1);
+}
+
+#[test]
+fn a_new_command_never_replaces_a_name_taken_at_the_last_moment() {
+    let (fixture, other) = other_owner();
+    install_tool(&fixture, "ours", &other).unwrap_err();
+    other_owners_file_is_intact(&fixture);
+}
+
+#[test]
+fn a_backup_keeps_no_link_to_a_file_it_did_not_expect() {
+    let (fixture, other) = other_owner();
+    fixture.installed("bin/tool", "old");
+    install_tool(&fixture, "ours", &other).unwrap_err();
+    other_owners_file_is_intact(&fixture);
+}
+
+#[test]
+fn a_rollback_never_removes_a_file_put_there_at_the_last_moment() {
+    let (fixture, other) = other_owner();
+    install_tool(&fixture, "ours", "").unwrap();
+    fixture.once_before("bin/tool", &other);
+    fixture.with(|live| live.rollback(&image("base")).unwrap_err());
+    other_owners_file_is_intact(&fixture);
 }

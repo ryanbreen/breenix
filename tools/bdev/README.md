@@ -142,9 +142,11 @@ Serialize these runs with other users of the box, as for `sync`.
 5. It syncs the source tree as `sync --delete` does. Then it creates the sync's own
    directory, `/var/lib/btest/userland-sync-<time>`, readable by root alone. It sends
    each new file there, checks its SHA-256, and makes a hard link there to each file it
-   will replace. Last, it renames the new files into place. Each rename first checks that
-   the path still holds the file that the sync found there. Running programs keep the file
-   they started from.
+   will replace. Last, it puts the new files in place. Each change first checks that
+   the path still holds the file that the sync found there. The link for a new command
+   fails if the name exists, and a removed file is checked again before it is deleted. A
+   replacement is a separate check and rename, because the kernel has no rename that
+   names the file it expects. Running programs keep the file they started from.
 
 `--only COMMAND` installs the named commands from `/bin`, `/sbin`, `/usr/bin`, and
 `/usr/sbin` alone, and can be repeated. If the command is a link, the file it runs is
