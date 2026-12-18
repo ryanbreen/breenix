@@ -357,7 +357,7 @@ fn source_commit() -> Option<(String, bool)> {
     watch("index");
     if let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"]) {
         if !watch(String::from_utf8_lossy(&branch).trim_end()) {
-            // Cargo treats a missing input as stale on every build. A new
+            // Cargo treats a missing input as stale even on a no-op build. A new
             // loose ref can supersede the packed entry without rewriting it.
             watch("packed-refs");
             watch("refs/heads");
