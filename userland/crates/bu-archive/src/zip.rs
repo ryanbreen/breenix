@@ -8,6 +8,7 @@ use super::{bad, bytes, extract, path, DIR, FILE, PATH_LIMIT, SYM, TYPE};
 use bu_time::{Timestamp, Zone};
 use std::{
     collections::BTreeSet,
+    ffi::OsString,
     fs::File,
     io::{self, Read, Result, Seek, Write},
     os::unix::ffi::OsStringExt,
@@ -113,9 +114,9 @@ Extract ZIP members selected by name. Quote shell patterns.
   -q  omit progress messages";
 
 impl Options {
-    fn parse() -> Result<Option<Self>> {
+    fn parse(argv: impl Iterator<Item = OsString>) -> Result<Option<Self>> {
         let mut opts = Self::default();
-        let mut args = std::env::args_os().skip(1).map(|s| s.into_vec());
+        let mut args = argv.skip(1).map(|s| s.into_vec());
         let mut options = true;
         while let Some(arg) = args.next() {
             if options && arg == b"--" {
@@ -123,7 +124,7 @@ impl Options {
                 continue;
             }
             if options && (arg == b"--help" || arg == b"-h") {
-                println!("{HELP}");
+                bu_diag::stdout(|out| writeln!(out, "{HELP}"))?;
                 return Ok(None);
             }
             if options && arg.starts_with(b"-") && arg.len() > 1 {
@@ -333,7 +334,7 @@ fn line(out: &mut impl Write, data: &[u8]) -> Result<()> {
     writeln!(out)
 }
 
-pub fn main() -> ExitCode {
+pub fn run_with_args(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let limit = std::env::var("BTEST_STEP_LIMIT")
         .ok()
         .and_then(|s| s.parse().ok());
@@ -341,16 +342,13 @@ pub fn main() -> ExitCode {
         limit: limit.unwrap_or(u64::MAX),
         steps: 0,
     };
-    let result = Options::parse().and_then(|opts| opts.map_or(Ok(()), |o| o.run(&mut work)));
-    if let Err(err) = &result {
-        eprintln!("unzip: {err}");
-    }
+    let result = Options::parse(argv).and_then(|opts| opts.map_or(Ok(()), |o| o.run(&mut work)));
+    let status = match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => bu_diag::Diagnostics("unzip").error(err, bu_diag::TROUBLE),
+    };
     if limit.is_some() {
         eprintln!("BTEST_STEPS={}", work.steps);
     }
-    if result.is_ok() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(2)
-    }
+    status
 }

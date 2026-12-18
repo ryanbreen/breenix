@@ -8,6 +8,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bu-diag = { path = "../crates/bu-diag" }
 bu-opt = { path = "../crates/bu-opt" }
 grep = { path = "../grep" }
 gzip = { path = "../gzip" }

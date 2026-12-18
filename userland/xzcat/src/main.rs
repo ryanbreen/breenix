@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    xz::run("xzcat")
+    xzcat::main(std::env::args_os())
 }
