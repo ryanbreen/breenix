@@ -26,6 +26,16 @@ struct Address {
     next: *const Address,
 }
 
+// getifaddrs(3) on each host lists these fields first, in this order.
+// interface_addresses checks them against the host's own listing.
+#[repr(C)]
+struct Interface {
+    next: *const Interface,
+    name: *const c_char,
+    flags: u32,
+    address: *const c_void,
+}
+
 type Fields = [[u8; abi::UTS_WIDTH]; abi::UTS_COUNT];
 
 extern "C" {
@@ -42,6 +52,8 @@ extern "C" {
         head: *mut *mut Address,
     ) -> i32;
     fn freeaddrinfo(head: *mut Address);
+    fn getifaddrs(head: *mut *mut Interface) -> i32;
+    fn freeifaddrs(head: *mut Interface);
     fn getnameinfo(
         addr: *const c_void,
         len: u32,
@@ -115,9 +127,7 @@ impl Drop for Answers {
     }
 }
 
-/// std's ToSocketAddrs requires UTF-8 and omits the canonical name.
-pub fn resolve_host(name: &[u8]) -> io::Result<(Vec<u8>, Vec<IpAddr>)> {
-    let query = CString::new(name)?;
+fn answers(query: &CStr) -> io::Result<Answers> {
     let hints = Address {
         flags: abi::AI_CANONNAME,
         ..Address::default()
@@ -128,7 +138,101 @@ pub fn resolve_host(name: &[u8]) -> io::Result<(Vec<u8>, Vec<IpAddr>)> {
     if rc != 0 || head.is_null() {
         return Err(io::ErrorKind::NotFound.into());
     }
-    let answers = Answers(head);
+    Ok(Answers(head))
+}
+
+/// # Safety
+/// `socket` must point to a socket address of `len` bytes.
+unsafe fn numeric(socket: *const c_void, len: u32) -> io::Result<IpAddr> {
+    let mut buf = [0u8; 256];
+    // SAFETY: the caller vouches for the address. Only request numeric host
+    // output in the live buffer.
+    let rc = unsafe {
+        getnameinfo(
+            socket,
+            len,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            ptr::null_mut(),
+            0,
+            abi::NI_NUMERICHOST,
+        )
+    };
+    if rc != 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    CStr::from_bytes_until_nul(&buf)
+        .ok()
+        .and_then(|s| s.to_str().ok())
+        .and_then(|s| s.split('%').next()?.parse().ok())
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+struct Interfaces(*mut Interface);
+impl Drop for Interfaces {
+    fn drop(&mut self) {
+        // SAFETY: only the original successful result owns the list.
+        unsafe { freeifaddrs(self.0) }
+    }
+}
+
+/// The configured addresses in the host's order, without the loopback
+/// interface and IPv6 link-local addresses (hostname(1), -I).
+pub fn interface_addresses() -> io::Result<Vec<IpAddr>> {
+    // Linux, macOS, and FreeBSD start a socket address with two bytes that
+    // identify its family. Take them and the length from the resolver's own
+    // records instead of declaring family numbers.
+    // SAFETY: a socket address is longer than two bytes.
+    let header = |socket: *const c_void| unsafe { socket.cast::<[u8; 2]>().read() };
+    let mut families = Vec::new();
+    for literal in [c"127.0.0.1", c"::1"] {
+        let found = answers(literal)?;
+        // SAFETY: answers returns a nonempty list that outlives this borrow.
+        let entry = unsafe { &*found.0 };
+        families.push((header(entry.socket), entry.len));
+    }
+    let mut head = ptr::null_mut();
+    // SAFETY: a writable result slot.
+    checked(unsafe { getifaddrs(&mut head) })?;
+    let list = Interfaces(head);
+    let mut current = list.0.cast_const();
+    let mut found = Vec::new();
+    // SAFETY: the list, its names, and its addresses are borrowed until list
+    // drops. No native pointers escape.
+    while let Some(entry) = unsafe { current.as_ref() } {
+        current = entry.next;
+        if entry.address.is_null() {
+            continue;
+        }
+        let Some(&(_, len)) = families.iter().find(|f| f.0 == header(entry.address)) else {
+            continue;
+        };
+        // SAFETY: the family fixes the length, and the name is terminated.
+        let (name, address) = unsafe {
+            let name = CStr::from_ptr(entry.name).to_bytes().to_vec();
+            (name, numeric(entry.address, len)?)
+        };
+        found.push((name, address));
+    }
+    // A loopback interface can carry other addresses too.
+    let loopback: Vec<_> = found
+        .iter()
+        .filter(|(_, address)| address.is_loopback())
+        .map(|(name, _)| name.clone())
+        .collect();
+    Ok(found
+        .into_iter()
+        .filter(|(name, address)| {
+            !loopback.contains(name)
+                && !matches!(address, IpAddr::V6(v6) if v6.is_unicast_link_local())
+        })
+        .map(|(_, address)| address)
+        .collect())
+}
+
+/// std's ToSocketAddrs requires UTF-8 and omits the canonical name.
+pub fn resolve_host(name: &[u8]) -> io::Result<(Vec<u8>, Vec<IpAddr>)> {
+    let answers = answers(&CString::new(name)?)?;
     let mut current = answers.0.cast_const();
     let mut canonical = name.to_vec();
     let mut addresses = Vec::new();
@@ -141,28 +245,8 @@ pub fn resolve_host(name: &[u8]) -> io::Result<(Vec<u8>, Vec<IpAddr>)> {
                 .to_bytes()
                 .to_vec();
         }
-        let mut buf = [0u8; 256];
-        // SAFETY: borrow this node's address with its own length. Only
-        // request numeric host output in the live buffer.
-        let rc = unsafe {
-            getnameinfo(
-                entry.socket,
-                entry.len,
-                buf.as_mut_ptr(),
-                buf.len() as u32,
-                ptr::null_mut(),
-                0,
-                abi::NI_NUMERICHOST,
-            )
-        };
-        if rc != 0 {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let address = CStr::from_bytes_until_nul(&buf)
-            .ok()
-            .and_then(|s| s.to_str().ok())
-            .and_then(|s| s.split('%').next()?.parse::<IpAddr>().ok())
-            .ok_or(io::ErrorKind::InvalidData)?;
+        // SAFETY: borrow this node's address with its own length.
+        let address = unsafe { numeric(entry.socket, entry.len) }?;
         if !addresses.contains(&address) {
             addresses.push(address);
         }

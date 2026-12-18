@@ -39,6 +39,14 @@ const VERBOSE: &[u8] = b"\tCommand being timed: \"%C\"
 \tPage size (bytes): %Z
 \tExit status: %x";
 
+// Breenix user page size on both architectures (kernel memory layout).
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+fn page_size() -> io::Result<usize> {
+    Ok(4096)
+}
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+use bu_sys::configuration::page_size;
+
 impl Report<'_> {
     fn format(&self, fmt: &[u8]) -> Vec<u8> {
         let u = &self.usage;
@@ -112,8 +120,7 @@ impl Report<'_> {
                 b'k' => u.nsignals.to_string(),
                 // getrusage(2) integral memory fields are unmaintained on the target.
                 b'X' | b'D' | b'p' | b'K' | b't' => "0".into(),
-                // Breenix user page size on both architectures (kernel memory layout).
-                b'Z' => "4096".into(),
+                b'Z' => page_size().map_or_else(|_| "?".into(), |n| n.to_string()),
                 _ => {
                     out.extend([b'?', k]);
                     continue;
