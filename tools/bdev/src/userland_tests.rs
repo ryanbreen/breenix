@@ -224,8 +224,8 @@ impl Fixture {
         tool("tools/sync", ":");
         tool(
             "tools/stat",
-            "case $2 in *%s) size=' %z' ;; *) size= ;; esac\n\
-            /usr/bin/stat -f \"%Mp%Lp %u %g$size\" \"$3\" | sed 's/^0//'",
+            "format=$(printf '%s' \"$2\" | sed 's/%a/%Mp%Lp/; s/%s/%z/')\n\
+            /usr/bin/stat -f \"$format\" \"$3\" | sed 's/ 0\\([0-7]\\)/ \\1/'",
         );
         tool("ssh", &format!(
             "for request do :; done\nPATH={}:/usr/bin:/bin\nexport PATH\nrequest=${{request#\"/usr/bin/sudo '-n' \"}}\n\
@@ -271,7 +271,7 @@ impl Fixture {
     }
 
     /// A new file for the sync to send.
-    fn built(&self, path: &str, text: &str, mode: &str) -> (String, Node) {
+    fn built(&self, path: &str, text: &str, mode: &str) -> (String, Entry) {
         let file = self.path("built").join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, text).unwrap();
@@ -282,7 +282,7 @@ impl Fixture {
             uid: self.uid,
             gid: self.gid,
         };
-        (format!("/{path}"), node)
+        (format!("/{path}"), entry(path, node))
     }
 
     /// Each installed path with its mode and text or link target.
@@ -318,10 +318,30 @@ impl Fixture {
         rows
     }
 
+    fn inode(&self, path: &str) -> u64 {
+        self.path("box").join(path).metadata().unwrap().ino()
+    }
+
     fn record(&self) -> serde_json::Value {
         let path = self.path("box/var/lib/btest/userland-sync.json");
         serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
     }
+}
+
+fn entry(inode: &str, node: Node) -> Entry {
+    Entry {
+        inode: inode.into(),
+        node,
+    }
+}
+
+fn link(target: &str) -> Entry {
+    entry(
+        &format!("link to {target}"),
+        Node::Link {
+            target: target.into(),
+        },
+    )
 }
 
 fn image(commit: &str) -> Image {
@@ -337,6 +357,7 @@ fn sync(commit: &str, previous: &str, only: &[&str], changes: Vec<Change>) -> Sy
         previous_commit: previous.into(),
         time_unix_ms: 1,
         only: only.iter().map(|name| name.to_string()).collect(),
+        kept: true,
         changes,
     }
 }
@@ -348,42 +369,37 @@ fn before(fixture: &Fixture) -> Tree {
     fs::hard_link(fixture.path("box/bin/ash"), fixture.path("box/bin/sh")).unwrap();
     fixture.installed("usr/bin/tar", "moved tar");
     fixture.installed("usr/bin/mine", "installed by hand");
-    fixture.installed("bin/.cat.bdev-new", "unrelated");
     symlink("../bin/cat", fixture.path("box/sbin/cat")).unwrap();
-    let directory = |mode: &str| Node::Dir {
-        mode: mode.into(),
-        uid: fixture.uid,
-        gid: fixture.gid,
+    let directory = |path: &str, mode: &str| {
+        let node = Node::Dir {
+            mode: mode.into(),
+            uid: fixture.uid,
+            gid: fixture.gid,
+        };
+        (path.to_owned(), entry(path, node))
     };
+    // The image holds its box as one file too.
+    let mut sh = fixture.built("bin/sh", "new box", "755");
+    sh.1.inode = "bin/ash".into();
     Tree::from([
         // A directory's mode belongs to the box once it exists.
-        ("/bin".into(), directory("700")),
-        ("/usr/bu".into(), directory("755")),
+        directory("/bin", "700"),
+        directory("/usr/bu", "755"),
         fixture.built("bin/cat", "new cat", "755"),
         fixture.built("bin/yes", "same yes", "755"),
         fixture.built("bin/ash", "new box", "755"),
-        fixture.built("bin/sh", "new box", "755"),
+        sh,
         fixture.built("bin/tar", "moved tar", "755"),
         fixture.built("bin/[", "bracket", "755"),
         fixture.built("usr/bin/su", "su", "4755"),
-        (
-            "/sbin/cat".into(),
-            Node::Link {
-                target: "../bin/tar".into(),
-            },
-        ),
-        (
-            "/usr/bu/cat".into(),
-            Node::Link {
-                target: "bu".into(),
-            },
-        ),
+        ("/sbin/cat".into(), link("../bin/tar")),
+        ("/usr/bu/cat".into(), link("bu")),
     ])
 }
 
 /// What an earlier sync put on the fixture: the tar that the target commit moves.
 fn tar(fixture: &Fixture) -> Tree {
-    Tree::from([fixture.built("usr/bin/tar", "moved tar", "755")])
+    fixture.with(|live| live.inventory(&["/usr/bin/tar".to_owned()]).unwrap())
 }
 
 #[test]
@@ -391,11 +407,12 @@ fn a_sync_installs_changed_bytes_records_them_and_rolls_back() {
     let fixture = Fixture::new();
     let wanted = before(&fixture);
     let original = fixture.contents();
+    let earlier = tar(&fixture);
     // A running command keeps its inode, so the replacement must be a rename.
     let running = fs::File::open(fixture.path("box/bin/cat")).unwrap();
     fixture.with(|live| {
         let look = || live.inventory(&candidates(&wanted)).unwrap();
-        let changes = select(&wanted, &look(), &[], &tar(&fixture)).unwrap();
+        let changes = select(&wanted, &look(), &[], &earlier).unwrap();
         let paths: BTreeSet<_> = changes.iter().map(|change| change.path.as_str()).collect();
         assert_eq!(
             paths,
@@ -415,22 +432,16 @@ fn a_sync_installs_changed_bytes_records_them_and_rolls_back() {
 
         let (record, pending) = live.record(&image("base")).unwrap();
         assert!(!pending && record.commit == "base");
-        // A name this sync would stage under is someone else's file until the record is written.
-        let taken = fixture
-            .path("box")
-            .join(&staged(&changes[0].path, 1, 0)[1..]);
-        fs::write(&taken, "theirs").unwrap();
+        // A directory that is already there is someone else's.
         let next = sync("next", "base", &[], changes.clone());
+        let taken = fixture.path("box").join(&next.directory()[1..]);
+        fs::create_dir(&taken).unwrap();
+        fs::write(taken.join("old-0"), "theirs").unwrap();
         live.install(record.clone(), next, &fixture.path("built"))
             .unwrap_err();
-        assert_eq!(fs::read_to_string(&taken).unwrap(), "theirs");
+        assert_eq!(fs::read_to_string(taken.join("old-0")).unwrap(), "theirs");
         assert!(!live.record(&image("base")).unwrap().1);
-        fs::remove_file(taken).unwrap();
-        // An earlier backup that no longer holds the bytes it is named for.
-        let kept = fixture.path("box/var/lib/btest/sync-prev");
-        fs::create_dir_all(&kept).unwrap();
-        let digest = format!("{:x}", Sha256::digest("old cat"));
-        fs::write(kept.join(digest), "bad").unwrap();
+        fs::remove_dir_all(&taken).unwrap();
         live.install(
             record,
             sync("next", "base", &[], changes),
@@ -440,7 +451,6 @@ fn a_sync_installs_changed_bytes_records_them_and_rolls_back() {
         assert_eq!(
             fixture.contents(),
             [
-                "bin/.cat.bdev-new 755 unrelated",
                 "bin/[ 755 bracket",
                 "bin/ash 755 new box",
                 "bin/cat 755 new cat",
@@ -457,6 +467,8 @@ fn a_sync_installs_changed_bytes_records_them_and_rolls_back() {
             ]
         );
         assert_eq!(std::io::read_to_string(&running).unwrap(), "old cat");
+        // Applets are one file under many names, as in the image.
+        assert_eq!(fixture.inode("bin/ash"), fixture.inode("bin/sh"));
 
         let json = fixture.record();
         assert_eq!(json["commit"], "next");
@@ -479,11 +491,10 @@ fn a_sync_installs_changed_bytes_records_them_and_rolls_back() {
         );
 
         let placed = placed(&live.record(&image("base")).unwrap().0);
-        let new_cat = fixture.built("bin/cat", "new cat", "755").1;
-        assert_eq!(placed.get("/bin/cat"), Some(&new_cat));
+        assert_eq!(placed.get("/bin/cat"), look().get("/bin/cat"));
         assert_eq!(placed.get("/usr/bin/tar"), None);
         // The same commit again selects no change, and another image starts afresh.
-        assert_eq!(select(&wanted, &look(), &[], &tar(&fixture)).unwrap(), []);
+        assert_eq!(select(&wanted, &look(), &[], &earlier).unwrap(), []);
         assert_eq!(live.record(&image("base")).unwrap().0.commit, "next");
         assert_eq!(live.record(&image("flashed")).unwrap().0.commit, "flashed");
         assert!(live.rollback(&image("flashed")).is_err());
@@ -501,9 +512,7 @@ fn a_sync_installs_changed_bytes_records_them_and_rolls_back() {
 
         assert_eq!(live.rollback(&image("base")).unwrap().0.commit, "base");
         assert_eq!(fixture.contents(), original);
-        // Applets are one file under many names again.
-        let inode = |path: &str| fixture.path(path).metadata().unwrap().ino();
-        assert_eq!(inode("box/bin/ash"), inode("box/bin/sh"));
+        assert!(!taken.exists());
         assert_eq!(fixture.record()["syncs"].as_array().unwrap().len(), 0);
     });
 }
@@ -553,14 +562,14 @@ fn a_local_command_with_a_shipped_name_stays() {
 #[test]
 fn a_command_that_is_a_link_brings_the_file_it_runs() {
     let fixture = Fixture::new();
-    let link = |target: &str| Node::Link {
-        target: target.into(),
-    };
-    let directory = Node::Dir {
-        mode: "755".into(),
-        uid: fixture.uid,
-        gid: fixture.gid,
-    };
+    let directory = entry(
+        "directory",
+        Node::Dir {
+            mode: "755".into(),
+            uid: fixture.uid,
+            gid: fixture.gid,
+        },
+    );
     let bracket = "/usr/libexec/breenix/bracket";
     let wanted = Tree::from([
         ("/bin/[".into(), link("../usr/libexec/breenix/bracket")),
@@ -623,6 +632,30 @@ fn an_interrupted_sync_is_undone_by_the_same_rollback() {
 }
 
 #[test]
+fn a_file_created_during_the_upload_is_not_replaced() {
+    let fixture = Fixture::new();
+    let wanted = Tree::from([fixture.built("bin/tool", "ours", "755")]);
+    let theirs = fixture.path("box/bin/tool");
+    let bput = fixture.path("tools/bput");
+    let works = fs::read_to_string(&bput).unwrap();
+    let during = format!(
+        "\ncase $1 in */new-*) echo theirs > '{}' ;; esac\n",
+        theirs.display()
+    );
+    fs::write(&bput, works.replacen('\n', &during, 1)).unwrap();
+    fixture.with(|live| {
+        let found = live.inventory(wanted.keys()).unwrap();
+        let changes = select(&wanted, &found, &[], &Tree::new()).unwrap();
+        let (record, _) = live.record(&image("base")).unwrap();
+        let next = sync("next", "base", &[], changes);
+        live.install(record, next, &fixture.path("built"))
+            .unwrap_err();
+        assert!(live.rollback(&image("base")).is_err());
+    });
+    assert_eq!(fs::read_to_string(theirs).unwrap(), "theirs\n");
+}
+
+#[test]
 fn a_failed_sync_is_told_apart_from_the_one_before_it() {
     let fixture = Fixture::new();
     fixture.installed("bin/cat", "one");
@@ -648,8 +681,9 @@ fn a_failed_sync_is_told_apart_from_the_one_before_it() {
         let advice = live.advice(&image("base"), &next);
         assert!(!advice.contains("--rollback"), "{advice}");
 
-        // Past that point, the upload of the new file fails.
-        let staged = works.replacen('\n', "\ncase $1 in */bin/.bdev-*) exit 1 ;; esac\n", 1);
+        // The next try gets past that point, and the upload of the new file fails.
+        next.time_unix_ms = 3;
+        let staged = works.replacen('\n', "\ncase $1 in */new-*) exit 1 ;; esac\n", 1);
         fs::write(&bput, staged).unwrap();
         live.install(record, next.clone(), &fixture.path("built"))
             .unwrap_err();
@@ -734,10 +768,103 @@ fn a_file_is_not_put_over_a_directory() {
         uid: 0,
         gid: 0,
     };
-    let wanted = Tree::from([("/bin/cat".into(), file)]);
-    let live = Tree::from([("/bin/cat".into(), node("755"))]);
+    let wanted = Tree::from([("/bin/cat".into(), entry("1", file))]);
+    let live = Tree::from([("/bin/cat".into(), entry("2", node("755")))]);
     let error = select(&wanted, &live, &[], &Tree::new())
         .unwrap_err()
         .to_string();
     assert_eq!(error, "/bin/cat on the box has another file type");
+}
+
+/// Install `wanted` on the fixture and roll it back. `failing` is a path whose rename fails.
+fn install_and_roll_back(fixture: &Fixture, wanted: &Tree, only: &[&str], failing: Option<&str>) {
+    let names: Vec<_> = only.iter().map(|name| name.to_string()).collect();
+    fixture.with(|live| {
+        let found = live.inventory(&candidates(wanted)).unwrap();
+        let changes = select(wanted, &found, &names, &Tree::new()).unwrap();
+        assert!(!changes.is_empty());
+        let (record, _) = live.record(&image("base")).unwrap();
+        let next = sync("next", "base", only, changes);
+        let mv = fixture.path("tools/mv");
+        if let Some(path) = failing {
+            let text =
+                format!("#!/bin/sh\ncase $3 in */{path}) exit 1 ;; esac\nexec /bin/mv \"$@\"\n");
+            fs::write(&mv, text).unwrap();
+            fs::set_permissions(&mv, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let installed = live.install(record, next, &fixture.path("built"));
+        assert_eq!(installed.is_err(), failing.is_some());
+        if failing.is_some() {
+            fs::remove_file(mv).unwrap();
+        }
+        live.rollback(&image("base")).unwrap();
+    });
+}
+
+#[test]
+fn a_sync_names_nothing_beside_a_live_file() {
+    let fixture = Fixture::new();
+    fixture.installed("bin/cat", "old");
+    let wanted = Tree::from([fixture.built("bin/cat", "new", "755")]);
+    let log = fixture.path("log");
+    for name in ["bput", "ln", "mkdir", "mv", "rm", "rmdir"] {
+        let tool = fixture.path("tools").join(name);
+        let real = if name == "bput" {
+            fs::rename(&tool, fixture.path("bput")).unwrap();
+            fixture.path("bput").display().to_string()
+        } else {
+            format!("/bin/{name}")
+        };
+        let text = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nexec '{real}' \"$@\"\n",
+            log.display()
+        );
+        fs::write(&tool, text).unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    install_and_roll_back(&fixture, &wanted, &[], None);
+    let live = fixture.path("box/bin").display().to_string();
+    let named: BTreeSet<_> = fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .filter_map(|argument| argument.strip_prefix(&live))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(named, BTreeSet::from(["/cat".to_owned()]));
+}
+
+#[test]
+fn equal_files_that_were_never_linked_stay_separate() {
+    let fixture = Fixture::new();
+    fixture.installed("usr/bin/alpha", "same");
+    fixture.installed("usr/bin/beta", "same");
+    let inodes = || ["alpha", "beta"].map(|name| fixture.inode(&format!("usr/bin/{name}")));
+    let original = inodes();
+    assert_ne!(original[0], original[1]);
+    let wanted = Tree::from([
+        fixture.built("usr/bin/alpha", "new alpha", "755"),
+        fixture.built("usr/bin/beta", "new beta", "755"),
+    ]);
+    install_and_roll_back(&fixture, &wanted, &[], None);
+    assert_eq!(inodes(), original);
+}
+
+#[test]
+fn a_rollback_restores_links_to_names_the_sync_did_not_replace() {
+    for (only, failing) in [(&["ash"][..], None), (&[][..], Some("bin/sh"))] {
+        let fixture = Fixture::new();
+        fixture.installed("bin/ash", "old box");
+        fs::hard_link(fixture.path("box/bin/ash"), fixture.path("box/bin/sh")).unwrap();
+        let original = fixture.inode("bin/ash");
+        let wanted = Tree::from([
+            fixture.built("bin/ash", "new box", "755"),
+            fixture.built("bin/sh", "new box", "755"),
+        ]);
+        install_and_roll_back(&fixture, &wanted, only, failing);
+        assert_eq!(
+            ["bin/ash", "bin/sh"].map(|path| fixture.inode(path)),
+            [original; 2],
+            "{only:?} {failing:?}"
+        );
+    }
 }

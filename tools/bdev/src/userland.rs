@@ -22,8 +22,7 @@ const STATE: &str = "/var/lib/btest";
 /// Beside btest's installed.json, whose readers expect one history per package.
 const RECORD: &str = "userland-sync.json";
 const PENDING: &str = "userland-sync.next";
-const PREVIOUS: &str = "sync-prev";
-/// Syncs whose replaced bytes stay on the box.
+/// Syncs whose replaced files stay on the box.
 const KEEP: usize = 3;
 const TOOLS: &str = "/bin:/usr/bin:/sbin:/usr/sbin";
 const ROOTS: [&str; 3] = ["/bin", "/sbin", "/usr"];
@@ -128,15 +127,24 @@ pub(super) fn name_bytes(text: &str) -> Vec<u8> {
     bytes
 }
 
+/// What is at a path, and the inode that holds it: hard links to one file share it.
+/// On the box it is the device and inode, in the image debugfs's inode number.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(super) struct Entry {
+    pub inode: String,
+    #[serde(flatten)]
+    pub node: Node,
+}
+
 /// Absolute path on the box to what is there.
-pub(super) type Tree = BTreeMap<String, Node>;
+pub(super) type Tree = BTreeMap<String, Entry>;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub(super) struct Change {
     pub name: String,
     pub path: String,
-    pub old: Option<Node>,
-    pub new: Option<Node>,
+    pub old: Option<Entry>,
+    pub new: Option<Entry>,
 }
 
 /// The booted system: the commit it was built from and the source of its / mount.
@@ -156,7 +164,25 @@ pub(super) struct Sync {
     pub time_unix_ms: u64,
     /// The commands named with --only. Such a sync leaves the box's commit alone.
     pub only: Vec<String>,
+    /// The sync's own directory, with the files it replaced, is still on the box.
+    pub kept: bool,
     pub changes: Vec<Change>,
+}
+
+impl Sync {
+    /// The directory that this sync creates. New files wait there until they are renamed
+    /// into place, beside a hard link to each file they replace.
+    pub fn directory(&self) -> String {
+        format!("{STATE}/userland-sync-{}", self.time_unix_ms)
+    }
+
+    fn new_file(&self, index: usize) -> String {
+        format!("{}/new-{index}", self.directory())
+    }
+
+    fn old_file(&self, index: usize) -> String {
+        format!("{}/old-{index}", self.directory())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -234,7 +260,7 @@ pub(super) fn placed(record: &Record) -> Tree {
     let mut tree = Tree::new();
     for change in record.syncs.iter().flat_map(|sync| &sync.changes) {
         match &change.new {
-            Some(node) => tree.insert(change.path.clone(), node.clone()),
+            Some(entry) => tree.insert(change.path.clone(), entry.clone()),
             None => tree.remove(&change.path),
         };
     }
@@ -243,7 +269,7 @@ pub(super) fn placed(record: &Record) -> Tree {
 
 /// The wanted paths that the link at `path` needs: its target and the directories above it.
 fn behind(wanted: &Tree, path: &str) -> Vec<String> {
-    let Some(Node::Link { target }) = wanted.get(path) else {
+    let Some(Node::Link { target }) = wanted.get(path).map(|entry| &entry.node) else {
         return Vec::new();
     };
     let mut full = PathBuf::from(path);
@@ -296,16 +322,19 @@ pub(super) fn select(
         .filter(|path| !wanted.contains_key(path))
         .filter(|path| {
             live.get(path)
-                .is_some_and(|node| placed.get(path) == Some(node))
+                .is_some_and(|entry| placed.get(path) == Some(entry))
         })
         .map(|path| (path, None));
-    let installed = wanted.iter().map(|(path, node)| (path.clone(), Some(node)));
+    let installed = wanted
+        .iter()
+        .map(|(path, entry)| (path.clone(), Some(entry)));
     for (path, new) in installed.chain(moved) {
         let old = live.get(&path);
-        if old == new || !only.is_empty() && !chosen.contains(&path) {
+        let nodes = (old.map(|entry| &entry.node), new.map(|entry| &entry.node));
+        if nodes.0 == nodes.1 || !only.is_empty() && !chosen.contains(&path) {
             continue;
         }
-        match (old, new) {
+        match nodes {
             (Some(Node::Dir { .. }), Some(Node::Dir { .. })) => continue,
             (Some(Node::Dir { .. } | Node::Other), None) => continue,
             (Some(Node::Dir { .. } | Node::Other), Some(_)) | (Some(_), Some(Node::Dir { .. })) => {
@@ -336,44 +365,50 @@ pub(super) fn candidates(wanted: &Tree) -> BTreeSet<String> {
     paths
 }
 
-fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
+fn inode(entry: &Option<Entry>) -> String {
+    quote(entry.as_ref().map_or("", |entry| &entry.inode))
 }
 
-/// Where a sync's change waits, in the directory it will be renamed within. The sync's
-/// time and the change's place in its record make the name that sync's own.
-pub(super) fn staged(path: &str, time_unix_ms: u64, index: usize) -> String {
-    let (parent, _) = path.rsplit_once('/').expect("absolute path");
-    format!("{parent}/.bdev-{time_unix_ms}-{index}")
+fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 const FUNCTIONS: &str = r#"
 fail() { printf 'bdev: %s\n' "$*" >&2; exit 1; }
 look() {
     if [ -L "$1" ]; then
-        target=$(readlink "$1")
-        printf 'link\t%s\t%s\n' "$1" "$target"
+        kind=link
+        detail=$(stat -c '%d:%i' "$1")
+        detail="$detail $(readlink "$1")"
     elif [ -d "$1" ]; then
-        meta=$(stat -c '%a %u %g' "$1")
-        printf 'dir\t%s\t%s\n' "$1" "$meta"
+        kind=dir
+        detail=$(stat -c '%d:%i %a %u %g' "$1")
     elif [ -f "$1" ]; then
-        meta=$(stat -c '%a %u %g %s' "$1")
-        sum=$(sha256sum < "$1")
-        printf 'file\t%s\t%s %s\n' "$1" "$meta" "${sum%% *}"
+        kind=file
+        detail=$(stat -c '%d:%i %a %u %g %s' "$1")
+        detail="$detail $(sha256sum < "$1")"
+        detail=${detail%  -}
     elif [ -e "$1" ]; then
-        printf 'other\t%s\t\n' "$1"
+        kind=other
+        detail=$(stat -c '%d:%i -' "$1")
+    else
+        return 0
     fi
+    printf '%s\t%s\t%s\n' "$kind" "$1" "$detail"
 }
-# bput checks the live bytes against the record and replaces an earlier copy whole.
-keep() { bput "$2" "$3" "$4" 600 < "$1"; }
-restore() {
-    [ -f "$1" ] || fail "the previous bytes are no longer kept: $1"
-    bput "$2" "$3" "$4" "$5" < "$1"
+# A rename replaces a file whole only within one file system.
+together() {
+    first=$(stat -c %d "$1/.")
+    second=$(stat -c %d "$2/.")
+    [ "$first" = "$second" ] || fail "$2 is on another file system than $1"
 }
-place() {
-    [ ! -d "$2" ] || fail "expected a file or link: $2"
-    mv -f "$1" "$2"
+# Replace or remove only the file whose device and inode the record has for this path.
+expect() {
+    found=$(stat -c '%d:%i' "$1" 2> /dev/null) || :
+    [ "$found" = "$2" ] || fail "changed on the box during the sync: $1"
 }
+place() { expect "$2" "$3"; mv -f "$1" "$2"; }
+remove() { expect "$1" "$2"; rm -f "$1"; }
 "#;
 
 /// Root's view of the box. Tests give it a directory instead of / and their own tools.
@@ -467,6 +502,9 @@ impl Live<'_> {
             let [kind, path, detail] = &fields[..] else {
                 return Err(format!("unexpected listing line {line:?}").into());
             };
+            let (inode, detail) = detail
+                .split_once(' ')
+                .ok_or_else(|| format!("unexpected listing line {line:?}"))?;
             let words: Vec<_> = detail.split(' ').collect();
             let node = match (kind.as_str(), &words[..]) {
                 ("link", _) => Node::Link {
@@ -490,7 +528,8 @@ impl Live<'_> {
             let path = path
                 .strip_prefix(self.root)
                 .ok_or("listing left the root")?;
-            tree.insert(path.into(), node);
+            let inode = inode.into();
+            tree.insert(path.into(), Entry { inode, node });
         }
         Ok(tree)
     }
@@ -522,106 +561,121 @@ impl Live<'_> {
 
     /// Put each change's `new` node in place. `files` holds the new bytes, by path.
     pub fn install(&self, mut record: Record, sync: Sync, files: &Path) -> Result<Record> {
-        let changes = sync.changes.clone();
-        let time = sync.time_unix_ms;
-        // A rollback removes these names once the record below claims them.
-        let names = changes.iter().enumerate();
-        let names: Vec<_> = names.map(|(i, c)| staged(&c.path, time, i)).collect();
-        if let Some(name) = self.inventory(&names)?.keys().next() {
-            return Err(format!("{name} already exists on the box").into());
+        let mut changes = sync.changes.clone();
+        let created: BTreeSet<_> = changes
+            .iter()
+            .filter(|change| change.old.is_none())
+            .map(|change| change.path.as_str())
+            .collect();
+        let parents: BTreeSet<_> = changes
+            .iter()
+            .filter_map(|change| Some(change.path.rsplit_once('/')?.0))
+            .filter(|parent| !created.contains(parent))
+            .collect();
+        let state = quote(&self.at(STATE));
+        let mut claim = format!("mkdir -p {state}\n");
+        for parent in parents {
+            claim.push_str(&format!("together {state} {}\n", quote(&self.at(parent))));
         }
-        let previous = self.state(PREVIOUS);
-        let mut prepare = format!("mkdir -p -m 700 {}\n", quote(&previous));
-        let mut kept = BTreeSet::new();
-        for change in &changes {
-            match &change.new {
-                Some(Node::Dir { mode, uid, gid }) => prepare.push_str(&format!(
-                    "mkdir {0}\nchown {uid}:{gid} {0}\nchmod {mode} {0}\n",
-                    quote(&self.at(&change.path))
-                )),
-                // Applets share one copy.
-                _ => match &change.old {
-                    Some(Node::File { sha256, size, .. }) if kept.insert(sha256) => {
-                        prepare.push_str(&format!(
-                            "keep {} {} {size} {sha256}\n",
-                            quote(&self.at(&change.path)),
-                            quote(&format!("{previous}/{sha256}"))
-                        ));
-                    }
-                    _ => {}
-                },
-            }
-        }
+        // This fails if the name is taken, so all that is ever inside is this sync's.
+        let directory = quote(&self.at(&sync.directory()));
+        claim.push_str(&format!("mkdir -m 700 {directory}\n"));
+        self.script(&claim)?;
         if sync.only.is_empty() {
             record.commit = sync.commit.clone();
         }
-        record.syncs.push(sync);
-        // Until the last script renames this copy into place, a rollback undoes
-        // whatever part of the sync was done.
+        record.syncs.push(sync.clone());
+        // Until the record is finished, a rollback undoes whatever part of the sync was done.
         self.put_record(PENDING, &record)?;
+
+        let mut first: BTreeMap<&str, String> = BTreeMap::new();
+        let mut prepare = String::new();
+        let mut commit = String::new();
+        for (index, change) in sync.changes.iter().enumerate() {
+            let path = quote(&self.at(&change.path));
+            if change.old.is_some() {
+                let kept = quote(&self.at(&sync.old_file(index)));
+                prepare.push_str(&format!("ln -P {path} {kept}\n"));
+            }
+            let Some(new) = &change.new else {
+                commit.push_str(&format!("remove {path} {}\n", inode(&change.old)));
+                continue;
+            };
+            let file = self.at(&sync.new_file(index));
+            let stage = quote(&file);
+            if let Some(source) = first.get(new.inode.as_str()) {
+                // Applets are one file under many names in the image too.
+                prepare.push_str(&format!("ln -P {source} {stage}\n"));
+            } else {
+                match &new.node {
+                    Node::File {
+                        sha256,
+                        size,
+                        mode,
+                        uid,
+                        gid,
+                    } => {
+                        let bits = u32::from_str_radix(mode, 8)?;
+                        let source = fs::File::open(files.join(&change.path[1..]))?;
+                        self.put(&file, source.into(), *size, sha256, bits)?;
+                        // bput publishes as root with permission bits only.
+                        prepare.push_str(&format!("chown {uid}:{gid} {stage}\n"));
+                        prepare.push_str(&format!("chmod {mode} {stage}\n"));
+                    }
+                    Node::Link { target } => {
+                        prepare.push_str(&format!("ln -s {} {stage}\n", quote(target)));
+                    }
+                    Node::Dir { mode, uid, gid } => prepare.push_str(&format!(
+                        "mkdir {stage}\nchown {uid}:{gid} {stage}\nchmod {mode} {stage}\n"
+                    )),
+                    Node::Other => return Err("unsupported file type".into()),
+                }
+                first.insert(&new.inode, stage.clone());
+            }
+            commit.push_str(&format!("place {stage} {path} {}\n", inode(&change.old)));
+        }
         self.script(&prepare)?;
 
-        let mut first: BTreeMap<String, String> = BTreeMap::new();
-        let mut finish = String::new();
-        let mut commit = String::new();
-        for (change, stage) in changes.iter().zip(&names) {
-            let path = self.at(&change.path);
-            let stage = self.at(stage);
-            match &change.new {
-                Some(Node::File {
-                    sha256,
-                    size,
-                    mode,
-                    uid,
-                    gid,
-                }) => {
-                    let bits = u32::from_str_radix(mode, 8)?;
-                    // Applets are one file under many names. Send it once and link it.
-                    let identity = format!("{sha256} {mode} {uid} {gid}");
-                    if let Some(source) = first.get(&identity) {
-                        finish.push_str(&format!("ln -f {} {}\n", quote(source), quote(&stage)));
-                    } else {
-                        let file = fs::File::open(files.join(&change.path[1..]))?;
-                        self.put(&stage, file.into(), *size, sha256, bits)?;
-                        finish.push_str(&metadata(&stage, bits, *uid, *gid));
-                        first.insert(identity, stage.clone());
-                    }
-                }
-                Some(Node::Link { target }) => finish.push_str(&symlink(target, &stage)),
-                Some(Node::Dir { .. }) => continue,
-                Some(Node::Other) => return Err("unsupported file type".into()),
-                None => {
-                    commit.push_str(&format!("rm -f {}\n", quote(&path)));
-                    continue;
-                }
+        let names: Vec<_> = (0..changes.len())
+            .flat_map(|index| [sync.old_file(index), sync.new_file(index)])
+            .collect();
+        let staged = self.inventory(&names)?;
+        for (change, names) in changes.iter_mut().zip(names.chunks(2)) {
+            let new = staged.get(&names[1]);
+            if staged.get(&names[0]) != change.old.as_ref()
+                || new.map(|entry| &entry.node) != change.new.as_ref().map(|entry| &entry.node)
+            {
+                return Err(format!("{} changed while the sync was prepared", change.path).into());
             }
-            commit.push_str(&format!("place {} {}\n", quote(&stage), quote(&path)));
+            change.new = new.cloned();
         }
-        self.script(&finish)?;
+        // The record now names the very files that the next script puts in place.
+        record.syncs.last_mut().expect("this sync").changes = changes.clone();
+        self.put_record(PENDING, &record)?;
         self.script(&commit)?;
         let now = self.inventory(changes.iter().map(|change| &change.path))?;
         if let Some(change) = changes.iter().find(|c| now.get(&c.path) != c.new.as_ref()) {
             return Err(format!("{} differs from what was installed", change.path).into());
         }
-        let kept: BTreeSet<_> = record
-            .syncs
-            .iter()
-            .rev()
-            .take(KEEP)
-            .flat_map(|sync| &sync.changes)
-            .filter_map(|change| match &change.old {
-                Some(Node::File { sha256, .. }) => Some(sha256.as_str()),
-                _ => None,
-            })
-            .collect();
-        let kept = kept.into_iter().collect::<Vec<_>>().join(" ");
-        self.script(&format!(
-            "mv -f {} {}\nsync\nfor old in $(ls {previous}); do\ncase ' {kept} ' in *\" $old \"*) ;; *) rm -f {previous}/\"$old\";; esac\ndone",
-            quote(&self.state(PENDING)),
-            quote(&self.state(RECORD)),
-            previous = quote(&previous),
-        ))?;
+        let older = record.syncs.len().saturating_sub(KEEP);
+        let mut dropped = Vec::new();
+        for sync in &mut record.syncs[..older] {
+            if std::mem::take(&mut sync.kept) {
+                dropped.push(sync.directory());
+            }
+        }
+        self.finish(&record, &dropped)?;
         Ok(record)
+    }
+
+    /// Publish the record, and then remove the directories that it no longer speaks for.
+    fn finish(&self, record: &Record, directories: &[String]) -> Result<()> {
+        self.put_record(RECORD, record)?;
+        let mut script = format!("rm -f {}\nsync\n", quote(&self.state(PENDING)));
+        for directory in directories {
+            script.push_str(&format!("rm -rf {}\n", quote(&self.at(directory))));
+        }
+        self.script(&script).map(drop)
     }
 
     /// What to do about a sync that failed, from what the box recorded of it.
@@ -641,15 +695,30 @@ impl Live<'_> {
     pub fn rollback(&self, image: &Image) -> Result<(Record, Sync)> {
         let (mut record, _) = self.record(image)?;
         let sync = record.syncs.pop().ok_or("no userland sync to roll back")?;
+        if !sync.kept {
+            return Err("the files that sync replaced are no longer kept".into());
+        }
         let live = self.inventory(sync.changes.iter().map(|change| &change.path))?;
-        let differs: Vec<_> = sync
+        // The inode counts here: a path is as it was only when it names the same file.
+        let undo: Vec<_> = sync
             .changes
             .iter()
-            .filter(|c| {
-                let now = live.get(&c.path);
-                now != c.old.as_ref() && now != c.new.as_ref()
+            .enumerate()
+            .filter(|(_, change)| live.get(&change.path) != change.old.as_ref())
+            .collect();
+        let kept = self.inventory(
+            &undo
+                .iter()
+                .map(|(index, _)| sync.old_file(*index))
+                .collect::<Vec<_>>(),
+        )?;
+        let differs: Vec<_> = undo
+            .iter()
+            .filter(|(index, change)| {
+                live.get(&change.path) != change.new.as_ref()
+                    || kept.get(&sync.old_file(*index)) != change.old.as_ref()
             })
-            .map(|change| change.path.as_str())
+            .map(|(_, change)| change.path.as_str())
             .collect();
         if !differs.is_empty() {
             return Err(format!(
@@ -658,79 +727,27 @@ impl Live<'_> {
             )
             .into());
         }
-        let mut first: BTreeMap<String, String> = BTreeMap::new();
-        let (mut prepare, mut commit, mut directories) =
-            (String::new(), String::new(), String::new());
-        for (index, change) in sync.changes.iter().enumerate() {
-            let path = self.at(&change.path);
-            let stage = self.at(&staged(&change.path, sync.time_unix_ms, index));
-            // An interrupted sync can leave its own upload here.
-            if !matches!(change.new, Some(Node::Dir { .. })) {
-                prepare.push_str(&format!("rm -f {}\n", quote(&stage)));
-            }
-            if live.get(&change.path) == change.old.as_ref() {
-                continue;
-            }
-            match (&change.old, &change.new) {
-                (
-                    Some(Node::File {
-                        sha256,
-                        size,
-                        mode,
-                        uid,
-                        gid,
-                    }),
-                    _,
-                ) => {
-                    let bits = u32::from_str_radix(mode, 8)?;
-                    // Restore applets as install places them: one file under many names.
-                    let identity = format!("{sha256} {mode} {uid} {gid}");
-                    if let Some(source) = first.get(&identity) {
-                        prepare.push_str(&format!("ln -f {} {}\n", quote(source), quote(&stage)));
-                    } else {
-                        prepare.push_str(&format!(
-                            "restore {} {} {size} {sha256} {:o}\n",
-                            quote(&self.state(&format!("{PREVIOUS}/{sha256}"))),
-                            quote(&stage),
-                            bits & 0o777
-                        ));
-                        prepare.push_str(&metadata(&stage, bits, *uid, *gid));
-                        first.insert(identity, stage.clone());
-                    }
+        let (mut commit, mut directories) = (String::new(), String::new());
+        for (index, change) in undo {
+            let path = quote(&self.at(&change.path));
+            let installed = inode(&change.new);
+            match (&change.old, change.new.as_ref().map(|entry| &entry.node)) {
+                (Some(_), _) => {
+                    let kept = quote(&self.at(&sync.old_file(index)));
+                    commit.push_str(&format!("place {kept} {path} {installed}\n"));
                 }
-                (Some(Node::Link { target }), _) => prepare.push_str(&symlink(target, &stage)),
                 // Keep a directory that something else has since used.
                 (None, Some(Node::Dir { .. })) => {
-                    directories.insert_str(0, &format!("rmdir {} || :\n", quote(&path)));
-                    continue;
+                    directories.insert_str(0, &format!("rmdir {path} || :\n"));
                 }
-                (None, _) => {
-                    commit.push_str(&format!("rm -f {}\n", quote(&path)));
-                    continue;
-                }
-                _ => return Err("unsupported file type in the record".into()),
+                (None, _) => commit.push_str(&format!("remove {path} {installed}\n")),
             }
-            commit.push_str(&format!("place {} {}\n", quote(&stage), quote(&path)));
         }
-        self.script(&prepare)?;
         self.script(&(commit + &directories))?;
         record.commit = sync.previous_commit.clone();
-        self.put_record(RECORD, &record)?;
-        self.script(&format!("rm -f {}\nsync", quote(&self.state(PENDING))))?;
+        self.finish(&record, &[sync.directory()])?;
         Ok((record, sync))
     }
-}
-
-/// bput publishes as root with permission bits only.
-fn metadata(path: &str, bits: u32, uid: u32, gid: u32) -> String {
-    if (uid, gid) == (0, 0) && bits & !0o777 == 0 {
-        return String::new();
-    }
-    format!("chown {uid}:{gid} {0}\nchmod {bits:o} {0}\n", quote(path))
-}
-
-fn symlink(target: &str, stage: &str) -> String {
-    format!("rm -f {1}\nln -s {0} {1}\n", quote(target), quote(stage))
 }
 
 /// PATH with e2fsprogs, which Homebrew does not link.
@@ -779,14 +796,13 @@ pub(super) fn image_tree(image: &Path, files: &Path, path: &OsString) -> Result<
             let bits = format!("{:o}", mode & 0o7777);
             if name == "." {
                 pending.remove(&directory);
-                tree.insert(
-                    directory.clone(),
-                    Node::Dir {
-                        mode: bits,
-                        uid,
-                        gid,
-                    },
-                );
+                let node = Node::Dir {
+                    mode: bits,
+                    uid,
+                    gid,
+                };
+                let inode = inode.into();
+                tree.insert(directory.clone(), Entry { inode, node });
                 continue;
             }
             let path = format!("{directory}/{name}");
@@ -822,7 +838,8 @@ pub(super) fn image_tree(image: &Path, files: &Path, path: &OsString) -> Result<
                 },
                 _ => return Err(format!("unsupported file type in the image: {path}").into()),
             };
-            tree.insert(path, node);
+            let inode = inode.into();
+            tree.insert(path, Entry { inode, node });
         }
         if let Some(missing) = pending.first() {
             return Err(format!("the image has no directory {missing}").into());
@@ -1067,12 +1084,13 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
                 .as_millis()
                 .try_into()?,
             only: only.clone(),
+            kept: true,
             changes,
         };
         let record = live
             .install(record, sync.clone(), files.path())
             .map_err(|error| format!("{error}\n{}", live.advice(&image, &sync)))?;
-        report(&record, Some(&sync))
+        report(&record, record.syncs.last())
     })
 }
 
