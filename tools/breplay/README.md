@@ -145,6 +145,22 @@ diagnostics. Unsupported details are `privileged`, `keyboard`, `clock`,
 output name uses the last reason and counts toward completion without
 counting as a pass.
 
+For a core command, `options.by_case` maps case IDs to option names matched
+in the manifest's native argv. The `daily` and `full` arrays under `options`
+are the distinct names exercised by passing comparisons. The matcher reads each
+golden status. It credits exit zero and ordinary exit-one differences or
+false results for cmp, diff, test, bracket, and the grep family. Other
+nonzero exits leave the case map empty. The result identifies the
+host OS, architecture, and binary form. See the
+[release page instructions](../../docs/portable/release-page.md) for storage,
+guest conversion, and the limits of the option inventory.
+
+`breplay --option-map SUITE` prints just the ID-to-name map without launching
+a command. The guest converter uses this mode with the matching checkout.
+The matcher recognizes exact names, grouped short flags, attached values,
+and separate required arguments. It stops at `--`. It does not expand long
+abbreviations or infer options from input, shell strings, or environment data.
+
 Exit 0 requires a nonempty suite accounted for by passes and refused file
 names. Exit 1 means a failure or another unsupported case, such as a guest
 fixture. Exit 2 means a setup error.
