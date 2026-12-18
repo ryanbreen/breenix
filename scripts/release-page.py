@@ -527,7 +527,7 @@ def tables(data, core):
     for name in LICENSES:
         path = core.root / name
         rows.append([name, digest(path.read_bytes()) if path.is_file() else "missing"])
-    yield Table("License and notices", "The core is offered under MIT OR Apache-2.0.", ["File", "SHA-256"], rows, summary=True)
+    yield Table("License and notices", "The core's license is MIT OR Apache-2.0 once these files are in place.", ["File", "SHA-256"], rows, summary=True)
 
     artifacts = data["artifacts"]
     yield Table("Artifact checksums", "", ["Binary", "Host", "Bytes", "SHA-256"],
