@@ -1,4 +1,6 @@
-use bu_copy::{Backup, Engine, Follow, Operation, Options, Overwrite, Preserve, Sparse};
+use bu_copy::{
+    Backup, Engine, Follow, Operation, Options, Overwrite, OwnershipError, Preserve, Sparse,
+};
 use bu_diag::{file_error, Diagnostics};
 use bu_opt::{Arg, Spec};
 use std::io::BufRead;
@@ -153,12 +155,24 @@ impl Install {
         }
         if self.directory {
             if self.owner.is_some() || self.group.is_some() {
-                unix::chown(path, self.owner, self.group)?
+                unix::chown(path, self.owner, self.group)
+                    .map_err(|e| io::Error::new(e.kind(), OwnershipError(e)))?
             }
             fs::set_permissions(path, fs::Permissions::from_mode(self.bits()))?;
         }
         Ok(())
     }
+}
+
+/// Breenix keeps its first wording for a refused owner or group.
+const NAMES_OWNERSHIP: bool = cfg!(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "freebsd"
+));
+
+fn ownership(e: &io::Error) -> Option<&io::Error> {
+    e.get_ref()?.downcast_ref::<OwnershipError>().map(|e| &e.0)
 }
 
 fn help(name: &str) -> String {
@@ -426,12 +440,15 @@ fn execute(name: &str, version: &str, argv: impl Iterator<Item = std::ffi::OsStr
         let mut status = ExitCode::SUCCESS;
         for f in files {
             if let Err(e) = install.mkdir(Path::new(f), verbose) {
+                let refused = ownership(&e);
+                let what = if NAMES_OWNERSHIP && refused.is_some() {
+                    "change owner and permissions of"
+                } else {
+                    "create directory"
+                };
+                let reason = file_error(refused.unwrap_or(&e));
                 status = d.error(
-                    format!(
-                        "cannot create directory {}: {}",
-                        quote(Path::new(f)),
-                        file_error(&e)
-                    ),
+                    format!("cannot {what} {}: {reason}", quote(Path::new(f))),
                     1,
                 )
             }
@@ -564,8 +581,11 @@ fn execute(name: &str, version: &str, argv: impl Iterator<Item = std::ffi::OsStr
             }
             Ok(_) => (),
             Err(e) => {
-                let reason = file_error(&e);
+                let reason = file_error(ownership(&e).unwrap_or(&e));
                 let msg = match reason.as_str() {
+                    _ if NAMES_OWNERSHIP && ownership(&e).is_some() => {
+                        format!("cannot change ownership of {}: {reason}", quote(&dst))
+                    }
                     "source and destination are the same file" | "same directory" => {
                         format!("{} and {} are the same file", quote(src), quote(&dst))
                     }
@@ -606,7 +626,7 @@ fn execute(name: &str, version: &str, argv: impl Iterator<Item = std::ffi::OsStr
                     {
                         format!("cannot stat {}: {reason}", quote(src))
                     }
-                    _ if e.raw_os_error().is_some() => format!(
+                    _ if e.raw_os_error().is_some() || ownership(&e).is_some() => format!(
                         "cannot {} {} to {}: {reason}",
                         if moving { "move" } else { "copy" },
                         quote(src),

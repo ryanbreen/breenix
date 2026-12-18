@@ -2,3 +2,4 @@ pipe	Homebrew gtty	tty (GNU coreutils) 9.12
 quiet	Homebrew gtty	tty (GNU coreutils) 9.12
 extra	Homebrew gtty	tty (GNU coreutils) 9.12
 raw-bytes	Homebrew gtty	tty (GNU coreutils) 9.12
+terminal	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tty	coreutils 9.7-3

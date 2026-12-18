@@ -13,9 +13,10 @@ struct OptionName {
 
 const INVENTORY: &str = include_str!("../options.tsv");
 
-struct DefaultMode {
+/// A reviewed case and its exact arguments.
+struct Witness {
     name: &'static str,
-    witness: &'static str,
+    case: &'static str,
     argv: Vec<&'static str>,
 }
 
@@ -28,8 +29,27 @@ fn credit(program: &str, found: &mut BTreeSet<&'static str>, name: &'static str)
     found.insert(name);
 }
 
+impl Witness {
+    fn parse(mut fields: std::str::Split<'static, char>) -> Option<Self> {
+        Some(Self {
+            name: fields.next()?,
+            case: fields.next()?,
+            argv: fields.collect(),
+        })
+    }
+    fn proves(&self, case: &Case) -> bool {
+        case.id == self.case
+            && case
+                .argv
+                .iter()
+                .map(|a| a.as_bytes())
+                .eq(self.argv.iter().map(|a| a.as_bytes()))
+    }
+}
+
 pub struct Inventory {
-    mode: Option<DefaultMode>,
+    mode: Option<Witness>,
+    failures: Vec<Witness>,
     daily: BTreeSet<&'static str>,
     forms: Vec<&'static str>,
     spellings: BTreeMap<&'static [u8], OptionName>,
@@ -48,14 +68,18 @@ impl Inventory {
             if fields.next()? != program {
                 return None;
             }
-            let name = fields.nth(1)?;
-            daily.insert(name);
-            Some(DefaultMode {
-                name,
-                witness: fields.next()?,
-                argv: fields.collect(),
-            })
+            fields.next()?;
+            let mode = Witness::parse(fields)?;
+            daily.insert(mode.name);
+            Some(mode)
         });
+        let failures = INVENTORY
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.strip_prefix("#witness\t")?.split('\t');
+                (fields.next()? == program).then(|| Witness::parse(fields))?
+            })
+            .collect();
         let mut forms = Vec::new();
         let mut spellings = BTreeMap::new();
         for group in row.next()?.split_ascii_whitespace() {
@@ -81,6 +105,7 @@ impl Inventory {
         }
         Some(Self {
             mode,
+            failures,
             daily,
             forms,
             spellings,
@@ -91,13 +116,7 @@ impl Inventory {
         let mut found = BTreeSet::new();
         // A successful override cannot demonstrate what the name selects.
         if let Some(mode) = &self.mode {
-            if case.id == mode.witness
-                && case
-                    .argv
-                    .iter()
-                    .map(|a| a.as_bytes())
-                    .eq(mode.argv.iter().map(|a| a.as_bytes()))
-            {
+            if mode.proves(case) {
                 found.insert(mode.name);
             }
         }
@@ -365,7 +384,12 @@ impl Inventory {
             let names = if exercised {
                 self.matches(program, case)
             } else {
-                BTreeSet::new()
+                // Credit one named option, not the rest of the arguments.
+                self.failures
+                    .iter()
+                    .filter(|w| w.proves(case))
+                    .map(|w| w.name)
+                    .collect()
             };
             if passed.is_some_and(|ids| ids.contains(case.id.as_str())) {
                 covered.extend(names.iter().copied());

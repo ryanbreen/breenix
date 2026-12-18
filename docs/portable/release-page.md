@@ -162,6 +162,11 @@ and reset require success.
 Two reviewed refusals count by case name because only the option causes
 them: comm’s `strict` for `--check-order` and patch’s `forward` for `-N`.
 For yes, a captured prefix followed by SIGPIPE can demonstrate strings.
+The `#witness` rows name a command, an option, and a reviewed case with
+its exact arguments. Each case exits nonzero with the option's own effect
+in its golden. For example, `getopt -n demo` prefixes the diagnostic with
+`demo`, `readlink -vs` silences it, and `install -o 0` without privileges
+reports the refused ownership change. Only the named option is credited.
 
 Use `--rematch` on the page generator to rescore saved records after a
 matcher change. It builds the guarded native breplay, checks the suite

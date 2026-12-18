@@ -5,3 +5,5 @@ duplicate	Homebrew gdf	df (GNU coreutils) 9.12
 filter	Homebrew gdf	df (GNU coreutils) 9.12
 unknown	Homebrew gdf	df (GNU coreutils) 9.12
 raw-bytes	Homebrew gdf	df (GNU coreutils) 9.12
+types	Homebrew gdf	df (GNU coreutils) 9.12
+inodes	Homebrew gdf	df (GNU coreutils) 9.12
