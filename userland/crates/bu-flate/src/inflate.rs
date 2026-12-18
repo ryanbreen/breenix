@@ -647,8 +647,9 @@ fn blocks(
         if kind == 0 {
             bits.low = 0;
             bits.left = 0;
-            let mut n = bits.take(16)?;
-            if n ^ bits.take(16)? != 65535 {
+            let [a, b, c, d] = read(bits.input)?;
+            let mut n = usize::from(u16::from_le_bytes([a, b]));
+            if n ^ usize::from(u16::from_le_bytes([c, d])) != 65535 {
                 return Err(corrupt());
             }
             work.charge(n as u64)?;
