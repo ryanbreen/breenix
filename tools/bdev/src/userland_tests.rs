@@ -623,6 +623,56 @@ fn an_interrupted_sync_is_undone_by_the_same_rollback() {
 }
 
 #[test]
+fn a_failed_sync_is_told_apart_from_the_one_before_it() {
+    let fixture = Fixture::new();
+    fixture.installed("bin/cat", "one");
+    let two = Tree::from([fixture.built("bin/cat", "two", "755")]);
+    fixture.with(|live| {
+        let change = |wanted: &Tree| {
+            let found = live.inventory(wanted.keys()).unwrap();
+            select(wanted, &found, &[], &Tree::new()).unwrap()
+        };
+        let base = live.record(&image("base")).unwrap().0;
+        let first = sync("first", "base", &[], change(&two));
+        let record = live.install(base, first, &fixture.path("built")).unwrap();
+        let three = Tree::from([fixture.built("bin/cat", "three", "755")]);
+        let mut next = sync("next", "first", &[], change(&three));
+        next.time_unix_ms = 2;
+
+        // The upload of the pending record fails, so the box's last sync is still the first.
+        let bput = fixture.path("tools/bput");
+        let works = fs::read_to_string(&bput).unwrap();
+        fs::write(&bput, "#!/bin/sh\nexit 1\n").unwrap();
+        live.install(record.clone(), next.clone(), &fixture.path("built"))
+            .unwrap_err();
+        let advice = live.advice(&image("base"), &next);
+        assert!(!advice.contains("--rollback"), "{advice}");
+
+        // Past that point, the upload of the new file fails.
+        let staged = works.replacen('\n', "\ncase $1 in */bin/.bdev-*) exit 1 ;; esac\n", 1);
+        fs::write(&bput, staged).unwrap();
+        live.install(record, next.clone(), &fixture.path("built"))
+            .unwrap_err();
+        let advice = live.advice(&image("base"), &next);
+        assert!(advice.contains("--rollback"), "{advice}");
+        let (record, pending) = live.record(&image("base")).unwrap();
+        let shown = status(&record, pending);
+        assert_eq!(shown["commit"], "first");
+        assert_eq!(shown["sync"]["commit"], "first");
+        assert_eq!(shown["interrupted"]["commit"], "next");
+
+        fs::write(&bput, works).unwrap();
+        live.rollback(&image("base")).unwrap();
+        let (record, pending) = live.record(&image("base")).unwrap();
+        let shown = status(&record, pending);
+        assert_eq!(shown["commit"], "first");
+        assert!(shown["interrupted"].is_null());
+        let cat = fs::read_to_string(fixture.path("box/bin/cat")).unwrap();
+        assert_eq!(cat, "two");
+    });
+}
+
+#[test]
 fn a_file_is_not_put_over_a_directory() {
     let node = |mode: &str| Node::Dir {
         mode: mode.into(),

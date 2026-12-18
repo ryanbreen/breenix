@@ -576,6 +576,19 @@ impl Live<'_> {
         Ok(record)
     }
 
+    /// What to do about a sync that failed, from what the box recorded of it.
+    pub fn advice(&self, image: &Image, sync: &Sync) -> &'static str {
+        let Ok((record, _)) = self.record(image) else {
+            return "the box's record cannot be read; see sync-userland --status once it can";
+        };
+        let last = record.syncs.last().map(|last| last.time_unix_ms);
+        if last == Some(sync.time_unix_ms) {
+            "undo this sync with sync-userland --rollback"
+        } else {
+            "this sync stopped before it replaced any file; there is nothing to undo"
+        }
+    }
+
     /// Undo the last sync. It can be repeated after an interruption.
     pub fn rollback(&self, image: &Image) -> Result<(Record, Sync)> {
         let (mut record, _) = self.record(image)?;
@@ -903,8 +916,8 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     let (commit, only, dry_run) = match action {
         Action::Status => {
             return on_box(&mut |live, image| {
-                let (record, _) = live.record(&image)?;
-                report(&record, record.syncs.last())
+                let (record, pending) = live.record(&image)?;
+                print(&status(&record, pending))
             });
         }
         Action::Rollback => {
@@ -1000,7 +1013,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         };
         let record = live
             .install(record, sync.clone(), files.path())
-            .map_err(|error| format!("{error}\nundo this sync with sync-userland --rollback"))?;
+            .map_err(|error| format!("{error}\n{}", live.advice(&image, &sync)))?;
         report(&record, Some(&sync))
     })
 }
@@ -1030,6 +1043,22 @@ fn report(record: &Record, sync: Option<&Sync>) -> Result<()> {
         "commit": record.commit,
         "sync": sync,
     });
-    println!("{}", serde_json::to_string_pretty(&summary)?);
+    print(&summary)
+}
+
+/// The last complete sync with its commit, and the sync that stopped partway, if one did.
+pub(super) fn status(record: &Record, pending: bool) -> serde_json::Value {
+    let mut done = record.syncs.iter().rev();
+    let interrupted = if pending { done.next() } else { None };
+    serde_json::json!({
+        "image": record.image,
+        "commit": interrupted.map_or(&record.commit, |sync| &sync.previous_commit),
+        "sync": done.next(),
+        "interrupted": interrupted,
+    })
+}
+
+fn print(summary: &serde_json::Value) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(summary)?);
     Ok(())
 }
