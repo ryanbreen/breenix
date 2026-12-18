@@ -88,7 +88,12 @@ fn files() -> io::Result<()> {
     }
     assert!(bu_sys::check_access(b"a\0b", Access::READ).is_err());
     assert_eq!(fs::metadata(&file)?.uid(), bu_sys::user_ids().1);
+    #[cfg(not(target_os = "freebsd"))]
     assert_eq!(fs::metadata(&file)?.gid(), bu_sys::effective_gid());
+    // FreeBSD open(2): "When a new file is created, it is assigned the
+    // group of the directory which contains it."
+    #[cfg(target_os = "freebsd")]
+    assert_eq!(fs::metadata(&file)?.gid(), fs::metadata(&root)?.gid());
     fs::remove_dir_all(root)
 }
 

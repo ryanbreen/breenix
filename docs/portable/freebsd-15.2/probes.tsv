@@ -12,7 +12,7 @@ bu-sys	bsd::masks_and_actions	ok
 bu-sys	bsd::modes	ok
 bu-sys	bsd::readiness	ok
 bu-sys	bsd::session_size	ok
-bu-sys	child_usage	ok
+bu-sys	child_usage	fixed
 bu-sys	control_slots	ok
 bu-sys	deferred_apis_refuse_native_calls	fixed
 bu-sys	device_numbers	ok
@@ -21,10 +21,10 @@ bu-sys	errno_devices	ok
 bu-sys	errno_files	ok
 bu-sys	file_status::account_bytes_do_not_discard_the_table	ok
 bu-sys	file_status::display_names_do_not_require_login_credentials	ok
-bu-sys	files	FAILED
+bu-sys	files	fixed
 bu-sys	freebsd_files	ok
 bu-sys	high_device_numbers	fixed
-bu-sys	inherited_pipe_operand	FAILED
+bu-sys	inherited_pipe_operand	fixed
 bu-sys	input_readiness	ok
 bu-sys	job_signals	ok
 bu-sys	launch_descriptors	ok
@@ -65,4 +65,5 @@ bu-sys	terminal_pair	ok
 bu-sys	terminal_path	ok
 bu-sys	timestamp_markers	ok
 bu-sys	timestamps	ok
+bu-sys	unopened_pipe_operand	ok
 bu-sys	volume_fields	ok

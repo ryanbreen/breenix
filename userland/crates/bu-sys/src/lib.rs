@@ -24,18 +24,8 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 pub use stdio::{preserve_sigpipe, restore_sigpipe, stderr, stdin, stdout_ready};
 
-/// Make a pipe reader available as a file operand in the next child.
-/// Keep the reader alive through spawn, then drop it before feeding the pipe.
-pub fn inherit_pipe(reader: &io::PipeReader) -> io::Result<String> {
-    use std::os::fd::AsRawFd;
-    let fd = reader.as_raw_fd();
-    launch::inherit(fd, false)?;
-    #[cfg(target_os = "breenix")]
-    let directory = "/proc/self/fd";
-    #[cfg(not(target_os = "breenix"))]
-    let directory = "/dev/fd";
-    Ok(format!("{directory}/{fd}"))
-}
+mod pipe;
+pub use pipe::{descriptor_path, inherit_pipe, PipeOperand};
 
 #[cfg(any(target_os = "breenix", target_os = "linux"))]
 include!("legacy.rs");

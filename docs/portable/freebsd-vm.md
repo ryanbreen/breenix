@@ -147,9 +147,21 @@ again. The [replay record](freebsd-15.2/replay.tsv) gives the result by case.
   Linux and macOS keep the equality.
   `deferred_apis_refuse_native_calls` refuses only the deferred child wait
   and asserts that the terminal attribute and signal-mask queries succeed.
-* Two checks remain red and await a ruling in #4034. `files` next requires a new
-  file's group to equal the effective group ID. FreeBSD open(2) assigns
-  the containing directory's group, and the temporary directory belongs to
-  group 0. `inherited_pipe_operand` names `/dev/fd/N`, and fd(4) states that
-  devfs(4) provides only the first three nodes unless fdescfs(4) is mounted
-  on `/dev/fd`. The guest does not mount fdescfs. Neither assertion was changed.
+* Under ruling DEV-479(2) for #4034, `files` asserts on FreeBSD that a new
+  file takes the containing directory's group, as open(2) documents. Linux
+  and macOS keep the effective group assertion. fd(4) states that devfs(4)
+  provides only `/dev/fd/0` to `/dev/fd/2` unless fdescfs(4) is mounted.
+  The guest stays stock, without fdescfs. When the descriptor's node is
+  missing, `inherit_pipe` passes a named pipe (mkfifo(2)) in a private 0700
+  directory instead. A thread copies the pipe into it and removes the
+  directory once the child opens it. `inherited_pipe_operand` checks this
+  choice, and `unopened_pipe_operand` checks that a child that exits without
+  opening the operand still ends the writer with EPIPE.
+* `child_usage` once read `ru_maxrss` 16212 KiB for a child that touched
+  16 MiB and exited. getrusage(2) counts memory in statistics clock ticks
+  of execution, and `kern.clockrate` reported stathz 127. Two recorded
+  probes ran 40 children per mode. Children that exited at once read below
+  16 MiB in 4 and then 2 of 40. Children that slept for 30 ms after touching
+  the memory fell below in 8 of 40. None of the 40 that stayed on a CPU for
+  30 ms fell below. Their readings ranged from 20008 to 20036 KiB. On FreeBSD the test's child now runs for
+  50 ms before it exits. The bound is unchanged.

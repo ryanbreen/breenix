@@ -142,6 +142,17 @@ fn child_usage() -> io::Result<()> {
         for page in memory.chunks_mut(4096) {
             page[0] = 1;
         }
+        // getrusage(2) on FreeBSD counts memory in statistics clock ticks
+        // of execution. The guest probe (stathz 127) saw ru_maxrss below
+        // 16 MiB in 2 of 40 children that exited at once and in none of 40
+        // that stayed on a CPU for 30 ms, so run for several ticks.
+        #[cfg(target_os = "freebsd")]
+        {
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_millis(50) {
+                std::hint::black_box(&memory);
+            }
+        }
         std::hint::black_box(memory);
         return Ok(());
     }
@@ -169,11 +180,53 @@ fn inherited_pipe_operand() -> io::Result<()> {
         return Ok(());
     }
     let (reader, mut writer) = io::pipe()?;
-    let path = bu_sys::inherit_pipe(&reader)?;
+    let name = format!("/dev/fd/{}", reader.as_raw_fd());
+    // FreeBSD fd(4): /dev/fd/N beyond 2 exists only with fdescfs(4).
+    // Without it the operand is a named pipe, mkfifo(2).
+    let named = !cfg!(target_os = "freebsd") || std::path::Path::new(&name).exists();
+    assert_eq!(bu_sys::descriptor_path(reader.as_raw_fd()).is_some(), named);
+    let operand = bu_sys::inherit_pipe(reader)?;
+    let path = operand.path().to_owned();
+    if named {
+        assert_eq!(path.as_os_str(), name.as_str());
+    } else {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+        assert!(std::fs::metadata(&path)?.file_type().is_fifo());
+        let dir = std::fs::metadata(path.parent().unwrap())?;
+        assert_eq!(dir.permissions().mode() & 0o7777, 0o700);
+    }
     writer.write_all(b"\xff\0left")?;
     drop(writer);
-    assert!(child("inherited_pipe_operand", &path)?.status()?.success());
-    assert_eq!(path, format!("/dev/fd/{}", reader.as_raw_fd()));
+    let mut cmd = child("inherited_pipe_operand", "")?;
+    assert!(cmd.env("PROCESS_STAGE", &operand).status()?.success());
+    drop(operand);
+    // The bridge removes the name once the child opens it, before it
+    // copies the bytes that the child has now read.
+    if !named {
+        assert!(!path.parent().unwrap().exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn unopened_pipe_operand() -> io::Result<()> {
+    use io::Write;
+    if std::env::var_os("PROCESS_STAGE").is_some() {
+        return Ok(());
+    }
+    let (reader, mut writer) = io::pipe()?;
+    let operand = bu_sys::inherit_pipe(reader)?;
+    let path = operand.path().to_owned();
+    assert!(child("unopened_pipe_operand", "exit")?.status()?.success());
+    drop(operand);
+    // Once the child exits without opening the operand, the writer sees
+    // EPIPE (the harness ignores SIGPIPE) instead of blocking on a full pipe.
+    let err = writer.write_all(&vec![0; 1 << 20]).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+    if path.as_os_str().as_encoded_bytes().starts_with(b"/dev/fd/") {
+        return Ok(());
+    }
+    assert!(!path.parent().unwrap().exists());
     Ok(())
 }
 
