@@ -1,0 +1,163 @@
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "tests/fixtures/release-page"
+COMMIT = "1" * 40
+
+
+class ReleasePageTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name) / "release"
+        shutil.copytree(FIXTURE, self.base)
+        # The repository ignores lock files, so this one is written here.
+        (self.base / "userland/Cargo.lock").write_text('version = 4\n\n[[package]]\nname = "echo"\n')
+
+    def edit(self, name, change):
+        path = self.base / name
+        value = json.loads(path.read_text())
+        change(value)
+        path.write_text(json.dumps(value))
+
+    def generate(self):
+        out = self.base / "out"
+        run = subprocess.run([sys.executable, ROOT / "scripts/release-page.py", self.base / "release.json",
+                              "--userland", self.base / "userland", "--out", out], capture_output=True, text=True)
+        if run.returncode:
+            self.assertFalse(out.exists(), "a refused page was written")
+            return run, None, None
+        return run, (out / "index.html").read_text(), (out / "summary.md").read_text()
+
+    def state(self, summary, criterion):
+        return re.search(rf"^\| {re.escape(criterion)} \| (\w+) \| (.*)$", summary, re.M).groups()
+
+    def test_sample_records(self):
+        directory = self.base / "bin"
+        directory.mkdir()
+        for name, size in (("bu", 300), ("echo", 400), ("gzip", 600)):
+            (directory / name).write_bytes(b"x" * size)
+        self.edit("release.json", lambda m: m.update(artifacts=[
+            {"host": "macos", "arch": "aarch64", "commit": COMMIT, "directory": "bin"}]))
+        run, page, summary = self.generate()
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+        # Full, with unsupported, failed, no record, then the case counts.
+        self.assertIn("| macOS ARM64, bu links | 1 | 1 | 1 | 0 | 5 | 1 | 2 |", summary)
+        self.assertIn("| Linux ARM64, bu links | 1 | 1 | 0 | 1 | 5 | 0 | 1 |", summary)
+        self.assertIn("| FreeBSD x86-64, bu links | 3 | 0 | 0 | 0 | 8 | 0 | 0 |", summary)
+        self.assertIn("| macOS ARM64, bu links | gzip | damaged-1 | failed |", summary)
+        # Reasons in their fixed order. Totals alone carry no reason.
+        self.assertIn("| macOS ARM64, bu links | 1 | 0 | 0 | 0 | 1 | 0 | 25.0% |", summary)
+        self.assertIn("| Linux ARM64, bu links | 0 | 0 | 0 | 0 | 0 | 1 | 16.7% |", summary)
+
+        # The upper end 1.20 and size 101% pass. The stored 1.00 verdict is ignored.
+        self.assertIn("| gzip-1.kernel | 1.150 [1.100, 1.200] | 101.00% | pass |", summary)
+        self.assertRegex(summary, r"\| gzip-6\.kernel \| .* \| miss \|")
+        self.assertRegex(summary, r"\| gzip-9\.kernel \| .* \| miss \|")
+        self.assertIn("| macOS ARM64 | gzip-1.kernel | — | — | not measured |", summary)
+
+        self.assertIn("| macOS ARM64 | 300 | 2 | 1,000 | 30.0% |", summary)
+        self.assertIn(hashlib.sha256(b"x" * 300).hexdigest(), page)
+        self.assertIn('<a href="records/macos/gzip.json">gzip</a>', page)
+        self.assertIn("<tr><td>uname</td><td>macOS</td><td>system</td></tr>", page)
+
+        state, rest = self.state(summary, "4. Suites")
+        self.assertEqual(state, "open")
+        self.assertIn("1 of 6 required hosts", rest)
+        self.assertIn("1 suite without a record", rest)
+        self.assertIn("Breenix ARM64: no run", rest)
+
+    def test_complete_evidence_leaves_options_open(self):
+        (self.base / "bin").mkdir()
+        for name in ("bu", "echo", "gzip", "uname"):
+            (self.base / "bin" / name).write_bytes(name.encode())
+        for name in ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE"):
+            (self.base / "userland" / name).write_text(name)
+        sys.path.insert(0, str(ROOT / "tools/speedbench"))
+        from bench import ROWS
+
+        hosts = [("macos", "aarch64"), ("linux", "aarch64"), ("linux", "x86_64"), ("freebsd", "x86_64"),
+                 ("breenix", "aarch64"), ("breenix", "x86_64")]
+
+        def complete(manifest):
+            run = manifest["runs"][2]
+            manifest["mirror"] = "4" * 40
+            manifest["runs"] = [
+                {**run, "host": host, "arch": arch, "form": form, "link": "records/all", "image": "sha256:" + "3" * 64}
+                for host, arch in hosts for form in ("bu", "individual")]
+            manifest["artifacts"] = [{"host": host, "arch": arch, "commit": COMMIT, "directory": "bin"}
+                                     for host, arch in hosts]
+            manifest["speed"] = [{"arch": "aarch64", "results": "speed.json"},
+                                 {"arch": "x86_64", "results": "x86.json"}]
+        self.edit("release.json", complete)
+
+        def rows(report, systems):
+            row = report["rows"][0]
+            report["rows"] = [{**row, "host": host, "name": name} for host in systems for name in ROWS]
+        shutil.copy(self.base / "speed.json", self.base / "x86.json")
+        self.edit("speed.json", lambda r: rows(r, ["macos", "linux"]))
+        self.edit("x86.json", lambda r: rows(r, ["linux"]))
+        run, _, summary = self.generate()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout, "6 of 7 criteria met, 1 open.\n")
+        self.assertEqual(self.state(summary, "3. Options")[0], "open")
+
+    def test_truncated_record_fails_its_suite(self):
+        # The totals agree with the remaining cases, so only the manifest shows the gap.
+        def truncate(record):
+            record["cases"].pop()
+            record["passed"] -= 1
+        self.edit("macos/echo.json", truncate)
+        # These totals claim a pass that no case result supports.
+        self.edit("macos/uname.json", lambda r: r.update(passed=2))
+        _, page, summary = self.generate()
+        self.assertIn("| macOS ARM64, bu links | 0 | 0 | 3 | 0 |", summary)
+        self.assertIn("| macOS ARM64, bu links | echo | — | 1 case missing, 0 undeclared |", summary)
+        self.assertIn("counts disagree with the cases", page)
+
+    def test_output_names_no_person_or_machine(self):
+        secrets = ["/" + "Users/sample/private", "/home/sample", "192.0.2.7", "2001:db8::7", "sample-host.local"]
+        text = " ".join(secrets)
+
+        def poison(record):
+            record["host"] = record["path"] = text
+            for case in record["cases"]:
+                if case["detail"]:
+                    case["detail"] = text
+            record["cases"].append({"id": text, "status": "fail", "detail": text})
+            record["failed"] += 1
+        for command in ("gzip", "uname"):
+            self.edit(f"macos/{command}.json", poison)
+        self.edit("speed.json", lambda r: [row.update(reference=text) for row in r["rows"]])
+        self.edit("release.json", lambda m: m["runs"][0].update(account=text))
+        (self.base / "macos/gzip.json").rename(self.base / "macos/sample-host.local.json")
+        run, page, summary = self.generate()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("| macOS ARM64, bu links | gzip |", summary)
+        for output in (page, summary):
+            for secret in [*secrets, "sample"]:
+                self.assertNotIn(secret, output)
+            self.assertNotIn(str(self.base), output)
+
+        for key, value in (("version", "192.0.2.7"), ("link", "/home/sample"), ("toolchain", text), ("host", text)):
+            with self.subTest(key):
+                shutil.copy(FIXTURE / "release.json", self.base)
+                shutil.rmtree(self.base / "out", ignore_errors=True)
+                self.edit("release.json", lambda m: m["runs"][0].update({key: value}))
+                run, page, _ = self.generate()
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(key, run.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

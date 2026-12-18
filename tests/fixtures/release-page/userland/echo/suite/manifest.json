@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "program": "echo",
+  "binary": "echo",
+  "cases": [
+    {
+      "id": "plain",
+      "source": "manual",
+      "argv": []
+    },
+    {
+      "id": "escape",
+      "source": "manual",
+      "argv": []
+    }
+  ]
+}

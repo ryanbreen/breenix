@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "program": "gzip",
+  "binary": "gzip",
+  "cases": [
+    {
+      "id": "level",
+      "source": "manual",
+      "argv": []
+    },
+    {
+      "id": "owner",
+      "source": "manual",
+      "argv": []
+    },
+    {
+      "id": "damaged",
+      "source": "manual",
+      "argv": [],
+      "fuzz": {
+        "mutation": "flip",
+        "seed": 1,
+        "count": 2,
+        "status": 1,
+        "steps": 1000,
+        "memory": 1048576
+      }
+    }
+  ]
+}
