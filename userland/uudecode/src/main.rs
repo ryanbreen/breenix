@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    uuencode::run("uudecode")
+    uudecode::main(std::env::args_os())
 }

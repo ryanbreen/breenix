@@ -230,8 +230,30 @@ dependencies = [
  "sha512sum",
  "shuf",
  "stty",
+ "uniq",
+ "unix2dos",
+ "unlink",
+ "unlzma",
+ "unxz",
+ "unzip",
+ "uudecode",
+ "vdir",
  "vi",
+ "view",
+ "watch",
+ "wc",
+ "which",
+ "whoami",
+ "xargs",
+ "xxd",
  "xz",
+ "xzcat",
+ "yes",
+ "zcat",
+ "zcmp",
+ "zegrep",
+ "zfgrep",
+ "zmore",
 ]
 
 [[package]]
@@ -2238,6 +2260,7 @@ name = "watch"
 version = "0.1.0"
 dependencies = [
  "bu-bytes",
+ "bu-diag",
  "bu-locale",
  "bu-opt",
  "bu-screen",
@@ -2359,6 +2382,7 @@ dependencies = [
 name = "zgrep"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sys",
  "grep",
@@ -2369,6 +2393,7 @@ dependencies = [
 name = "zless"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "gzip",
 ]
 

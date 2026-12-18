@@ -2,26 +2,30 @@
 //! as a quoted positional parameter, never as part of a shell command.
 use std::{
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     io::{self, Write},
     os::unix::{ffi::OsStrExt, process::CommandExt},
     process::{Command, ExitCode, Stdio},
 };
 
-fn page(name: &str) -> io::Result<u8> {
+fn page(name: &str, argv: impl Iterator<Item = OsString>) -> io::Result<u8> {
     let more = name == "zmore";
-    let mut args = env::args_os().skip(1).peekable();
+    let mut args = argv.skip(1).peekable();
     if let Some(arg) = args.peek() {
         if arg == "--help" {
             if more {
-                println!("Usage: zmore [--] [FILE]...\nPage plain or compressed text. Set PAGER to supply pager options.");
+                bu_diag::stdout(|out| {
+                    writeln!(out, "Usage: zmore [--] [FILE]...\nPage plain or compressed text. Set PAGER to supply pager options.")
+                })?;
             } else {
-                println!("Usage: {name} [OPTION]... [FILE]...\nPage plain or compressed text. Put pager options before file names.\nUse -- before a name beginning with a dash.");
+                bu_diag::stdout(|out| {
+                    writeln!(out, "Usage: {name} [OPTION]... [FILE]...\nPage plain or compressed text. Put pager options before file names.\nUse -- before a name beginning with a dash.")
+                })?;
             }
             return Ok(0);
         }
         if arg == "--version" {
-            println!("{name} (Breenix) {}", env!("CARGO_PKG_VERSION"));
+            bu_diag::stdout(|out| writeln!(out, "{name} (Breenix) {}", env!("CARGO_PKG_VERSION")))?;
             return Ok(0);
         }
         if more && arg == "--" {
@@ -94,7 +98,11 @@ fn page(name: &str) -> io::Result<u8> {
 }
 
 pub fn run(name: &str) -> ExitCode {
-    match page(name) {
+    run_with_args(name, std::env::args_os())
+}
+
+pub fn run_with_args(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+    match page(name, argv) {
         Ok(code) => code.into(),
         Err(e) => {
             eprintln!("{name}: {e}");

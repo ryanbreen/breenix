@@ -30,9 +30,16 @@ fn main() {
         "unlzma",
         "unxz",
         "xzcat",
+        "watch",
+        "zless",
+        "zmore",
     ]
     .into_iter()
-    .flat_map(|name| ["--help", "--version"].map(|flag| (name, vec![flag], 1)));
+    .map(|name| (name, 1))
+    // Status 1 from these means a difference or no match.
+    .chain(["zcmp", "zdiff", "zegrep", "zfgrep", "zgrep"].map(|name| (name, 2)))
+    .flat_map(|(name, status)| ["--help", "--version"].map(|flag| (name, vec![flag], status)))
+    .chain([("unzip", vec!["--help"], 2)]);
     File::create_new(&lock).unwrap();
     // A failed timing report must still let the locked command run.
     let ordinary = [
