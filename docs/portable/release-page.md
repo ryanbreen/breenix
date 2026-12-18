@@ -142,17 +142,30 @@ run. The alias row scores its own mode or distinct options. The witness columns 
 a reviewed case and its exact arguments, one field per argument. A dash
 in the case field means the name still needs a witness. An explicit
 override is not evidence of a default. For example, vdir’s `-g` selects
-long format even when invoked as ls. The lzcat witness decodes an LZMA file
+long format even when invoked as ls. The page still shows a record made
+before a default was renamed or given another witness, but gives that
+evidence no credit. The lzcat witness decodes an LZMA file
 and, with `-f`, copies an xz file unchanged, which automatic detection
-would decode. unlzma still needs evidence of that kind.
+would decode. The unlzma witness does the same. The vdir witness lists two
+empty directories, where the totals show `-l` and an escaped heading shows `-b`.
 
 Daily coverage requires 100% on each host. Full coverage is informational.
 The page lists gaps, host limitations, and tested refusals. Neither a
 refusal nor an unsupported case adds to the numerator.
 
+Some daily options need root or change other processes: chroot's three, and
+`renice -u`. No test runs as root on macOS, so their cases are unsupported
+there with the reason `privileged`. The daily gate counts such an option as
+tested on macOS when it passes in every run on the other hosts at the same
+commit, and in at least one. A host that reports it unsupported or failed
+keeps the gate open. The macOS row shows, for example, `3/4 + 1 privileged`,
+and the table "Privileged options on macOS" names each option with the runs
+that pass it. The rule covers macOS alone, and only these four options. Any
+other daily option stays a gap there, whatever reason its case gives.
+
 Names beginning with `@` describe usage. The matcher checks positional
 sed scripts and complete editor input sequences. The nohup terminal
-case checks a diagnostic. `@nohup.out` stays uncovered until a case
+case checks a diagnostic. `@nohup.out` needs a terminal case that also
 compares the file and its contents. An empty argument vector is
 required for `@no-args`.
 Nonzero exits can be evidence for false predicates, differences,

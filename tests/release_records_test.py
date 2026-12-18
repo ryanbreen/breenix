@@ -146,6 +146,34 @@ class RecordsTest(unittest.TestCase):
             path.write_text(json.dumps(forged))
             self.assertNotEqual(self.script(*args).returncode, 0)
 
+    def test_older_default_is_shown_but_not_credited(self):
+        # vdir's default was once named @default-l, with the empty case as its witness.
+        records = self.base / "records"
+        records.mkdir()
+        options = {"daily": ["@default-l"], "full": ["-g", "@default-l"],
+                   "by_case": {"empty": ["@default-l"], "long": ["-g"]}}
+        record = dict(program="vdir", passed=2, failed=0, unsupported=0, options=options,
+                      cases=[dict(id=case, status="pass", detail=None) for case in options["by_case"]],
+                      host="macos", arch="aarch64", form="individual")
+        run = dict(host="macos", arch="aarch64", form="individual", commit=COMMIT,
+                   runner=COMMIT, toolchain="1.90.0", records="records")
+        manifest = self.base / "release.json"
+        manifest.write_text(json.dumps(dict(format=1, commit=COMMIT, runs=[run])))
+
+        def generate():
+            (records / "vdir.json").write_text(json.dumps(record))
+            return self.script("release-page.py", manifest, "--out", self.base / "out")
+        result = generate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = (self.base / "out/summary.md").read_text()
+        self.assertRegex(summary, r"vdir \| — \| 4 cases missing, 0 undeclared")
+        page = (self.base / "out/index.html").read_text()
+        self.assertRegex(page, r"<td>vdir \(ls, @default-lb\)</td><td>0/1</td><td>0/1</td>")
+        self.assertIn("@default-lb (no matching case)", page)
+        # A total that its cases do not support is still refused.
+        options["full"].append("@default-lb")
+        self.assertNotEqual(generate().returncode, 0)
+
     def test_verified_refusals_are_named(self):
         records = self.base / "records"
         records.mkdir()

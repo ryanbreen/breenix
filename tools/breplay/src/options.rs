@@ -157,8 +157,14 @@ impl Inventory {
                 "@user" => plain && !case.argv.is_empty(),
                 "@input" => plain,
                 "@strings" => plain && !case.argv.is_empty(),
-                // @nohup.out needs a witness comparing the redirected file's
-                // contents. The terminal diagnostic alone cannot prove a write.
+                // The terminal diagnostic does not show what was written, so
+                // the case must also compare the file and its contents.
+                "@nohup.out" => {
+                    plain
+                        && !case.argv.is_empty()
+                        && case.env.contains_key("BTEST_TERMINAL")
+                        && case.tree.contains_key(std::path::Path::new("nohup.out"))
+                }
                 "@script" => program == "dc" && plain,
                 "@format" => program == "printf" && plain && !case.argv.is_empty(),
                 "@command" | "@duration" => plain && !case.argv.is_empty(),

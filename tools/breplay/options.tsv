@@ -1,8 +1,10 @@
 # commands	daily names	full groups (comma joins aliases, : required per spelling, ? optional per spelling, @ operand form)
 # Section 4.1 families, restricted to shared command implementations in core.tsv.
 # Each #alias row gives the command, family, local mode, witness case, and exact argv.
-# vdir's long case forces long output with -g. A long listing of an empty directory is just its total.
-# A dash means no witness yet. With -f, lzcat copies b.xz as is, which automatic detection would decode.
+# vdir's long case forces long output with -g. The defaults case lists two empty directories. Their totals
+# show -l, and the doubled backslash in a heading shows -b.
+# With -f, lzcat and unlzma copy b.xz as is, which automatic detection would decode.
+# A dash in the case field means no witness yet.
 #alias	false	true	@exit-1	plain
 # Partial families list the alias-only names. A star retains the entire
 # interface locally when the two commands use different option languages.
@@ -32,9 +34,9 @@
 #alias	lzma	xz	@default-lzma	encode-0	-0	-c	-T0
 #alias	uncompress	gzip	@default-d	bits12	-c
 #alias	unix2dos	dos2unix	@crlf	expand	-q
-#alias	unlzma	xz	@default-d-lzma	-
+#alias	unlzma	xz	@default-d-lzma	defaults	-fc	a.lzma	b.xz
 #alias	unxz	xz	@default-d	replace	b.xz
-#alias	vdir	ls	@default-l	empty	empty
+#alias	vdir	ls	@default-lb	defaults	empty	a\b
 #alias	view	vi	@default-R	readonly	doc
 #alias	xzcat	xz	@default-dc	list-file	--files=names
 #alias	zcat	gzip	@default-dc	magic	raw

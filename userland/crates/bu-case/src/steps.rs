@@ -27,6 +27,8 @@ pub enum Step {
     },
     Exit {
         terminal_only: bool,
+        /// Record the PTY's output bytes in place of the final screen.
+        output: bool,
         stdout_closed: bool,
         expect_signal: Option<i32>,
     },
@@ -110,6 +112,7 @@ impl Script {
             } else if f.boolean("exit")? {
                 Step::Exit {
                     terminal_only: f.boolean("terminal_only")?,
+                    output: f.boolean("output")?,
                     stdout_closed: f.boolean("stdout_closed")?,
                     expect_signal: match f.integer("expect_signal")? {
                         Some(n @ 1..=64) => Some(n as i32),

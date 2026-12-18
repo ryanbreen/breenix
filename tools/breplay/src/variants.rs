@@ -181,7 +181,8 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
             }
             (Some("account"), Some("inherited"), None) if case.argv.is_empty() => {
                 variant.account = Some(match suite.program.as_str() {
-                    "whoami" => "-un",
+                    // The pseudoterminal belongs to the account that opened it.
+                    "whoami" | "logname" => "-un",
                     "groups" => "-Gn",
                     _ => return Err(format!("{id}: no account query").into()),
                 });

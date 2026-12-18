@@ -270,6 +270,7 @@ pub fn run(
     bu_sys::nonblocking(stderr.as_fd())?;
     let mut err = Vec::new();
     let mut count = 0;
+    let mut received = Vec::new();
     let mut buffer = [0; 8192];
     let mut closed = false;
     let mut err_closed = false;
@@ -295,6 +296,7 @@ pub fn run(
                         child.1 = Some(group as u32);
                     }
                     count += n;
+                    received.extend_from_slice(&buffer[..n]);
                     vt.feed(&buffer[..n]);
                 }
                 Err(e) if e.raw_os_error() == Some(Errno::EIO as i32) => closed = true,
@@ -357,6 +359,7 @@ pub fn run(
                 }
                 Step::Exit {
                     terminal_only,
+                    output,
                     expect_signal,
                     ..
                 } if done => {
@@ -367,7 +370,9 @@ pub fn run(
                         )));
                     }
                     settings(&master, &mut out, "after")?;
-                    if !terminal_only {
+                    if *output {
+                        out.extend(display::bytes(&received));
+                    } else if !terminal_only {
                         out.extend_from_slice(screen(&vt, false).as_bytes());
                     }
                     if out.len() > MAX_OUTPUT {

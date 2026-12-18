@@ -29,6 +29,7 @@ pub struct Playback<'a> {
     index: usize,
     launch: usize,
     record: Vec<u8>,
+    received: Vec<u8>,
 }
 impl<'a> Playback<'a> {
     pub fn start(script: &'a Script, cmd: &mut Command, piped: bool) -> io::Result<(File, Self)> {
@@ -52,6 +53,7 @@ impl<'a> Playback<'a> {
             index: 0,
             launch: 0,
             record: Vec::new(),
+            received: Vec::new(),
         };
         while let Step::Resize { rows, cols } = script.steps[p.index] {
             p.resize(rows, cols)?;
@@ -88,6 +90,7 @@ impl<'a> Playback<'a> {
         done: bool,
     ) -> io::Result<Option<Vec<u8>>> {
         self.vt.feed(bytes);
+        self.received.extend_from_slice(bytes);
         if done {
             self.vt.finish_utf8();
         }
@@ -147,9 +150,15 @@ impl<'a> Playback<'a> {
                     }
                     self.settings("stopped")?;
                 }
-                Step::Exit { terminal_only, .. } if done => {
+                Step::Exit {
+                    terminal_only,
+                    output,
+                    ..
+                } if done => {
                     self.settings("after")?;
-                    if !terminal_only {
+                    if *output {
+                        self.record.extend(display::bytes(&self.received));
+                    } else if !terminal_only {
                         self.record
                             .extend(display::screen(&self.vt, false).as_bytes());
                     }
