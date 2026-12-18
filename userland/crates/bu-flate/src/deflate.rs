@@ -6,7 +6,7 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 // for which we will look one byte ahead. Level 0 bypasses search.
 const SEARCH: [(usize, usize, usize); 10] = [
     (0, 0, 0),
-    (8, 32, 0),
+    (3, 16, 0),
     (24, 96, 12),
     (48, 128, 24),
     (80, 160, 32),
@@ -54,19 +54,34 @@ struct Block {
 }
 impl Block {
     fn parse(data: &[u8], start: usize, level: u8) -> Self {
-        let (depth, nice, lazy) = SEARCH[level as usize];
         // Index one block plus the previous window. Each chain only
         // points backwards. An all-ones index terminates the chain.
         // Our base-257 hash uses one more than the byte alphabet size,
         // with 16 bucket bits to keep head storage at 256 KiB.
-        let mut heads = vec![u32::MAX; 1 << 16];
-        let mut prev = vec![u32::MAX; data.len()];
-        for (i, key) in data.windows(3).enumerate() {
-            let hash = ((usize::from(key[0]) * 257 + usize::from(key[1])) * 257
-                + usize::from(key[2]))
-                & 65535;
-            prev[i] = std::mem::replace(&mut heads[hash], i as u32);
+        // Complement heads so zero-filled buckets denote empty chains.
+        // Only positions with a full three-byte key need a link.
+        let mut heads = vec![0u32; 1 << 16];
+        let prev: Vec<_> = data
+            .windows(3)
+            .enumerate()
+            .map(|(i, key)| {
+                let hash = ((usize::from(key[0]) * 257 + usize::from(key[1])) * 257
+                    + usize::from(key[2]))
+                    & 65535;
+                !std::mem::replace(&mut heads[hash], !(i as u32))
+            })
+            .collect();
+        // The greedy level has no pending match or lookahead. Give its
+        // short chain a constant bound in the token loop.
+        if level == 1 {
+            Self::tokens::<true>(data, start, &prev, level)
+        } else {
+            Self::tokens::<false>(data, start, &prev, level)
         }
+    }
+
+    fn tokens<const GREEDY: bool>(data: &[u8], start: usize, prev: &[u32], level: u8) -> Self {
+        let (depth, nice, lazy) = SEARCH[if GREEDY { 1 } else { level as usize }];
         let best = |pos: usize| {
             let max = 258.min(data.len() - pos);
             if max < 3 {
