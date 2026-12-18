@@ -138,7 +138,7 @@ def project(root, split, source, commit):
     # Start with an empty index so a retired package cannot survive a sync.
     # Exclusions also cover nested non-core packages inside a core command.
     names = {path.partition("/")[0] for path in files}
-    extra = names & (LICENSES | {"data", "closed_stdio.py"})
+    extra = names & (LICENSES | {"data"})
     if extra & LICENSES and not LICENSES <= extra:
         raise ValueError("incomplete license files")
     excluded = [f":(exclude,literal){path}" for path in packages - core
