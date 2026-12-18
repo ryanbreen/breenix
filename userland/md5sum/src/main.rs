@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    cksum::run("md5sum")
+    md5sum::main(std::env::args_os())
 }
