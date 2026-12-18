@@ -1,4 +1,4 @@
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 use bu_screen::{InputMode, Terminal};
 use bu_sys::{launch, process, terminal_attributes};
 use std::{io, os::fd::AsFd, process::Command};

@@ -146,6 +146,10 @@ impl Terminal {
             Some(File::options().read(true).write(true).open("/dev/tty")?)
         };
         let signals = screen::signal_mask()?;
+        // FreeBSD signal(3) assigns 32 to SIGTHR. sigfillset includes it,
+        // but sigaction rejects a handler for it (foreground_restore).
+        #[cfg(target_os = "freebsd")]
+        let signals = signals & !sigmask(32);
         if OWNED.swap(true, Ordering::AcqRel) {
             return Err(io::Error::other("terminal already in use"));
         }

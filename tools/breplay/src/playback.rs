@@ -4,7 +4,7 @@ use libvt::TermEmu;
 use std::{
     fs::File,
     io::{self, Write},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 #[path = "../../../userland/btest/src/screen.rs"]
@@ -38,7 +38,7 @@ impl<'a> Playback<'a> {
             if piped || script.steps.len() != 1 {
                 return Err(io::Error::other("invalid closed PTY stdout"));
             }
-            cmd.stdout(Stdio::from(io::pipe()?.0));
+            cmd.stdout(crate::unwritable_stdout()?);
         } else {
             cmd.stdout(slave.try_clone()?);
         }

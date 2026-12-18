@@ -73,7 +73,7 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         // Keep the command's descriptor diagnostic independent of host strerror.
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
         Err(e) if e.raw_os_error() == Some(bu_sys::errno::EBADF) => bu_sys::finish(
             "yes",
             Err(io::Error::other(format!(

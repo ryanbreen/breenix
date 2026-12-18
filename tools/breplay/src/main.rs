@@ -116,6 +116,14 @@ fn helpers(program: &str, case: &Case) -> Vec<&'static str> {
         }
     }
     match (program, case.id.as_str()) {
+        #[cfg(target_os = "freebsd")]
+        ("ed", "shell") | ("tar", "command" | "child-ignore" | "child-reset") => names.push("cat"),
+        #[cfg(target_os = "freebsd")]
+        ("sed", "mode" | "permissions") => names.push("stat"),
+        #[cfg(target_os = "freebsd")]
+        ("tar", "check-link") => names.push("ln"),
+        #[cfg(target_os = "freebsd")]
+        ("tar", "filter") => names.push("gzip"),
         ("split", "filter" | "verbose-filter") => names.push("cat"),
         ("zcmp", _) => names.push("cmp"),
         ("zdiff", _) => names.push("diff"),
@@ -174,6 +182,21 @@ fn private_target(program: &str, case: &Case) -> bool {
 }
 
 fn unsupported(program: &str, case: &Case) -> Option<Reason> {
+    #[cfg(target_os = "freebsd")]
+    {
+        // Playback cannot supervise a stopped foreground job. The tar
+        // fixture reads a Linux procfs file absent on the stock guest.
+        if case.script.as_ref().is_some_and(|s| {
+            s.steps
+                .iter()
+                .any(|step| matches!(step, bu_case::Step::Stopped))
+        }) || (program == "tar"
+            && case.id == "x-unsupported"
+            && !Path::new("/proc/version").try_exists().unwrap_or(true))
+        {
+            return Some(Reason::MissingFacility);
+        }
+    }
     if matches!(program, "adjtimex" | "hwclock") {
         return Some(Reason::Clock);
     }
@@ -385,6 +408,12 @@ fn run_case(
     if program != "env" {
         cmd.env("TMPDIR", dir);
     }
+    // This PAX fixture serializes the default temporary directory in
+    // the global header name. It streams the archive to stdout.
+    #[cfg(target_os = "freebsd")]
+    if program == "tar" && case.id == "volume" {
+        cmd.env_remove("TMPDIR");
+    }
     // Let which use its documented default search path when PATH is absent.
     if program != "which" {
         cmd.env("PATH", binary.parent().unwrap());
@@ -420,7 +449,7 @@ fn run_case(
         cmd.stdin(Stdio::null());
     }
     cmd.stdout(match case.stdout {
-        Stdout::Closed => Stdio::from(io::pipe()?.0),
+        Stdout::Closed => unwritable_stdout()?,
         _ => Stdio::piped(),
     });
     budget.check()?;
@@ -428,7 +457,10 @@ fn run_case(
     for arg in variant.args(case) {
         if let Some(target) = target.as_ref().filter(|_| arg == "{pid}") {
             cmd.arg(target.child.id().to_string());
-        } else if cfg!(target_os = "macos") && program == "flock" && arg == "/proc/self/exe" {
+        } else if cfg!(any(target_os = "macos", target_os = "freebsd"))
+            && program == "flock"
+            && arg == "/proc/self/exe"
+        {
             cmd.arg(binary);
         } else {
             cmd.arg(arg);
@@ -600,6 +632,15 @@ fn replay(
         ]),
         ok,
     ))
+}
+
+fn unwritable_stdout() -> io::Result<Stdio> {
+    // FreeBSD pipes are bidirectional. Use a read-only descriptor so
+    // write(2) reports EBADF even when the other pipe end is gone.
+    #[cfg(target_os = "freebsd")]
+    return File::open("/dev/null").map(Stdio::from);
+    #[cfg(not(target_os = "freebsd"))]
+    Ok(Stdio::from(io::pipe()?.0))
 }
 
 fn run() -> Result<bool> {

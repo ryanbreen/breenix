@@ -100,6 +100,38 @@ scripts/freebsd-vm.sh ssh nice -n 15 ./breplay ./cat userland/cat/suite work-cat
 
 ## Probe record
 
+### Core replay
+
+The [command table](freebsd-15.2/runtime.tsv) records the latest observation
+for each case on FreeBSD 15.2 amd64. The first pass used the guarded build
+from 4a40f9417bac and native stdout declarations for getconf, groups, id,
+kill, and uname. Across 161 suites, 2,293 cases passed, 174 failed, and 28
+were unsupported. Focused checks of changed paths replaced only the matching
+case IDs. The resulting 2,495 cases include 2,447 passes, 18 failures
+(#4049), and 30 unsupported cases. Of the 161 suites, 143 passed in full,
+11 had unsupported cases without failures, and 7 had failures.
+
+The unsupported cases split between privileged (15) and host lacks the
+facility (15). The latter include the stopped foreground job in watch and
+the absent procfs version file in tar. The table counts neither as a pass.
+
+The guest's getconf PATH_MAX query returned 1024. The primary group of
+account zero was wheel and its group list also included operator. The
+signal list from kill(1) used IO for 23. The release fields came from
+uname(1). For foreground_restore, sigfillset(3) included signal 32
+(SIGTHR in signal(3)). Of the signals from 1 through 64 tested with
+sigaction(2), excluding KILL and STOP, only 32 returned EINVAL.
+
+The stty records use the [mode probes](freebsd-15.2/stty.tsv) and the
+runner's initial PTY settings. The saved word contains the two decimal
+rates in hexadecimal and the native control slots. FreeBSD accepted
+cs5, cs6, cs7, and parity changes. Clearing CREAD left it set, so the
+no-read case requires the incomplete-operation diagnostic and unchanged
+state. The delay operands cr2, cr3, and nl1 have no native flags. Those
+cases require the invalid-argument diagnostic and unchanged state.
+
+### ABI probes
+
 The guest reported FreeBSD 15.2-RELEASE amd64. The [test record](freebsd-15.2/probes.tsv)
 counts distinct top-level probes across the initial run and targeted checks
 after changes. `fixed` marks a failing observation corrected and checked
