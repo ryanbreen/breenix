@@ -1,0 +1,4 @@
+missing	unsupported	privileged
+identity	unsupported	privileged
+skip	run	unprivileged
+version	run	unprivileged

@@ -1,0 +1,9 @@
+raw-entry	refused-name	macos
+proc-self-fd	macos-unsupported	host lacks the facility
+fd-color	macos-unsupported	host lacks the facility
+fd-classify	macos-unsupported	host lacks the facility
+fd-recursive	macos-unsupported	host lacks the facility
+proc-self-fd	freebsd-unsupported	host lacks the facility
+fd-color	freebsd-unsupported	host lacks the facility
+fd-classify	freebsd-unsupported	host lacks the facility
+fd-recursive	freebsd-unsupported	host lacks the facility

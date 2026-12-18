@@ -33,12 +33,20 @@ fn text_helpers() {
 fn lookup_paths_are_metadata_only() {
     let (_, suite) = suite("which");
     for case in &suite.cases {
-        assert_eq!(unsupported("which", case), None, "{}", case.id);
+        assert_eq!(
+            unsupported("which", case, &Default::default()),
+            None,
+            "{}",
+            case.id
+        );
         assert!(!shell("which", case));
     }
     let mut other = suite.cases.into_iter().next().unwrap();
     other.argv.push("/bin/other".into());
-    assert_eq!(unsupported("which", &other), Some(Reason::MissingFacility));
+    assert_eq!(
+        unsupported("which", &other, &Default::default()),
+        Some(Reason::MissingFacility)
+    );
 }
 
 #[test]
@@ -72,10 +80,16 @@ fn launch_paths_are_scoped() {
     ] {
         let (_, suite) = suite(program);
         let mut case = suite.cases.into_iter().find(|c| c.id == id).unwrap();
-        assert_eq!(unsupported(program, &case), None);
-        assert_eq!(unsupported("cat", &case), Some(Reason::MissingFacility));
+        assert_eq!(unsupported(program, &case, &Default::default()), None);
+        assert_eq!(
+            unsupported("cat", &case, &Default::default()),
+            Some(Reason::MissingFacility)
+        );
         case.argv.push(format!("{path}/other").into());
-        assert_eq!(unsupported(program, &case), Some(Reason::MissingFacility));
+        assert_eq!(
+            unsupported(program, &case, &Default::default()),
+            Some(Reason::MissingFacility)
+        );
     }
 }
 
@@ -95,18 +109,49 @@ fn available_host_fixtures() {
     ] {
         let (_, suite) = suite(program);
         let case = suite.cases.iter().find(|c| c.id == id).unwrap();
-        assert_eq!(unsupported(program, case), None, "{program}/{id}");
+        assert_eq!(
+            unsupported(program, case, &Default::default()),
+            None,
+            "{program}/{id}"
+        );
     }
+}
+
+#[test]
+fn core_suites_declare_their_reasons() {
+    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../userland/core.tsv");
+    let core = fs::read_to_string(core).unwrap();
+    let mut missing = Vec::new();
+    // Nested members are support packages without suites.
+    for program in core
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.contains('/'))
+    {
+        let (path, suite) = suite(program);
+        let mut variants = variants::load(&path, &suite).unwrap();
+        for case in &suite.cases {
+            let variant = variants.remove(case.id.as_str()).unwrap_or_default();
+            if let Some(reason) = unsupported(program, case, &variant) {
+                if variant.unsupported.is_none() {
+                    missing.push(format!("{program} {}: {}", case.id, reason.as_str()));
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "undeclared:\n{}", missing.join("\n"));
 }
 
 #[test]
 fn process_fixture_requires_a_private_target() {
     let (_, suite) = suite("kill");
     let mut case = suite.cases.into_iter().find(|c| c.id == "send").unwrap();
-    assert_eq!(unsupported("kill", &case), None);
-    assert_eq!(unsupported("pkill", &case), Some(Reason::MissingFacility));
+    assert_eq!(unsupported("kill", &case, &Default::default()), None);
+    assert_eq!(
+        unsupported("pkill", &case, &Default::default()),
+        Some(Reason::MissingFacility)
+    );
     case.argv.push("-1".into());
-    assert!(unsupported("kill", &case).is_some());
+    assert!(unsupported("kill", &case, &Default::default()).is_some());
 }
 
 #[test]

@@ -235,7 +235,7 @@ fn main() {
         dir.join("hosts.tsv"),
         format!(
             "local\tstdout\t{host}\nlocal\tcreate\t1\n\
-         native\tstdout\t{other}\nnative\tcreate\t1\n\
+         native\tstdout\t{other}\nnative\tcreate\t1\nnative\trefused-name\t{host}\n\
          conflict\tcreate\t1\ndiagnostic\tstdout\t{host}\nmissing-host\tstdout\t{host}\n"
         ),
     )
@@ -273,6 +273,20 @@ fn main() {
     for id in ["one", "two", "long"] {
         golden(id, b"\xff", b"", "0\n");
     }
+    // A refusal the suite does not declare is a failure, not a missing facility.
+    let out = run(
+        r#"{"id":"long","source":"manual","fixture":"long","argv":["fixture"]}"#,
+        1,
+        [0, 1, 0],
+    );
+    assert!(out.contains("does not declare it"), "{out}");
+    fs::write(
+        dir.join("hosts.tsv"),
+        ["one", "two", "long"]
+            .map(|id| format!("{id}\trefused-name\t{host}\n"))
+            .concat(),
+    )
+    .unwrap();
     let counts = if accepts_bytes { [3, 0, 1] } else { [1, 0, 3] };
     let out = run(
         r#"{"id":"one","source":"manual","fixture":"bytes","argv":["fixture"]},
@@ -288,6 +302,47 @@ fn main() {
         "{out}"
     );
     println!("ok refused fixture names count as complete and preserve runnable cases");
+    for id in ["declared", "here", "elsewhere", "unneeded"] {
+        golden(id, b"", b"", "0\n");
+    }
+    fs::write(
+        dir.join("hosts.tsv"),
+        format!(
+            "declared\tunsupported\tconsole\nhere\t{host}-unsupported\tclock\n\
+             elsewhere\t{other}-unsupported\tkeyboard\nunneeded\trun\tunprivileged\n"
+        ),
+    )
+    .unwrap();
+    let out = run(
+        r#"{"id":"declared","source":"manual","argv":["linked"]},
+        {"id":"here","source":"manual","argv":["linked"]},
+        {"id":"elsewhere","source":"manual","argv":["linked"]},
+        {"id":"unneeded","source":"manual","argv":["linked"],"env":{"BTEST_ROOT":"1"}}"#,
+        1,
+        [2, 0, 2],
+    );
+    for reason in ["console", "clock"] {
+        assert!(out.contains(&format!(r#""detail":"{reason}""#)), "{out}");
+    }
+    for (rows, error) in [
+        ("declared\tunsupported\tslow\n", "unknown reason"),
+        (
+            "declared\tunsupported\tclock\ndeclared\tunsupported\tclock\n",
+            "more than one reason",
+        ),
+        ("declared\trun\tunprivileged\n", "invalid declaration"),
+    ] {
+        fs::write(dir.join("hosts.tsv"), rows).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_breplay"))
+            .args([env::current_exe().unwrap().as_path(), &dir, &root])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        let message = String::from_utf8(result.stderr).unwrap();
+        assert!(message.contains(error), "{message}");
+    }
+    fs::remove_file(dir.join("hosts.tsv")).unwrap();
+    println!("ok declared reasons, other hosts, and root suites without privileged calls");
     fs::write(
         dir.join("fixtures/data.json"),
         r#"{"entries":[{"path":"data","kind":"file","hex":"80"},{"path":"outside","kind":"symlink","target":"../escaped"}]}"#,

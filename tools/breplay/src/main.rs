@@ -57,7 +57,7 @@ enum Outcome {
     RefusedName,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Reason {
     Privileged,
     Keyboard,
@@ -67,6 +67,18 @@ enum Reason {
 }
 
 impl Reason {
+    fn parse(name: &str) -> Option<Self> {
+        [
+            Self::Privileged,
+            Self::Keyboard,
+            Self::Clock,
+            Self::Console,
+            Self::MissingFacility,
+        ]
+        .into_iter()
+        .find(|reason| reason.as_str() == name)
+    }
+
     fn as_str(&self) -> &'static str {
         match self {
             Self::Privileged => "privileged",
@@ -207,25 +219,11 @@ fn private_target(program: &str, case: &Case) -> bool {
     )
 }
 
-fn unsupported(program: &str, case: &Case) -> Option<Reason> {
-    if program == "tar"
-        && case.id == "x-unsupported"
-        && !Path::new("/proc/version").try_exists().unwrap_or(true)
-    {
-        return Some(Reason::MissingFacility);
-    }
-    // FreeBSD lacks system atime preservation for these reads.
-    #[cfg(target_os = "freebsd")]
-    if program == "tar"
-        && case.id == "clamped"
-        && case.argv.iter().any(|arg| arg == "--atime-preserve=system")
-    {
-        return Some(Reason::MissingFacility);
-    }
-    // Darwin's flat xattr namespace accepts both names the fixture rejects.
-    #[cfg(target_os = "macos")]
-    if program == "tar" && case.id == "x-refused" {
-        return Some(Reason::MissingFacility);
+// A suite's hosts.tsv gives the reason. The checks below also keep a case
+// that needs the guest from running when its suite has no declaration.
+fn unsupported(program: &str, case: &Case, variant: &variants::Variant<'_>) -> Option<Reason> {
+    if variant.unsupported.is_some() {
+        return variant.unsupported;
     }
     if matches!(program, "adjtimex" | "hwclock") {
         return Some(Reason::Clock);
@@ -236,18 +234,23 @@ fn unsupported(program: &str, case: &Case) -> Option<Reason> {
     if case.env.contains_key("BTEST_CONSOLE") || case.env.contains_key("BTEST_VT") {
         return Some(Reason::Console);
     }
-    if case.env.contains_key("BTEST_ROOT") {
+    if case.env.contains_key("BTEST_ROOT") && !variant.unprivileged {
         return Some(Reason::Privileged);
     }
     for key in case.env.keys() {
-        if key == "BTEST_PROCESS" && private_target(program, case) {
+        if key == "BTEST_PROCESS" && private_target(program, case)
+            || variant.unprivileged && matches!(key.as_str(), "BTEST_ROOT" | "BTEST_HOST_INITIAL")
+        {
             continue;
         }
         if key.starts_with("BTEST_") && !matches!(key.as_str(), "BTEST_TERMINAL" | "BTEST_TIME") {
             return Some(Reason::MissingFacility);
         }
     }
-    if identity(program) && program != "logname" && case.argv.is_empty()
+    if identity(program)
+        && program != "logname"
+        && case.argv.is_empty()
+        && variant.account.is_none()
         || matches!(program, "whoami" | "groups" | "id" | "pgrep" | "killall")
             && case.argv.iter().any(|s| s == "btest")
     {
@@ -321,7 +324,9 @@ fn unsupported(program: &str, case: &Case) -> Option<Reason> {
 fn fixture_reasons() {
     let suite = Suite::parse(r#"{"format":1,"program":"hwclock","binary":"hwclock","cases":[{"id":"clock","source":"manual","argv":[],"env":{"BTEST_ROOT":"1"}}]}"#).unwrap();
     assert_eq!(
-        unsupported("hwclock", &suite.cases[0]).unwrap().as_str(),
+        unsupported("hwclock", &suite.cases[0], &Default::default())
+            .unwrap()
+            .as_str(),
         "clock"
     );
 }
@@ -331,26 +336,26 @@ fn replay_resize_shell_is_data_only() {
     let mut suite =
         Suite::parse(include_str!("../../../userland/resize/suite/manifest.json")).unwrap();
     let case = &mut suite.cases[0];
-    assert_eq!(unsupported("resize", case), None);
+    assert_eq!(unsupported("resize", case, &Default::default()), None);
     assert!(!recorder_shell("resize", case));
     case.env.insert("SHELL".into(), "/bin/other".into());
-    assert!(unsupported("resize", case).is_some());
+    assert!(unsupported("resize", case, &Default::default()).is_some());
     case.env.insert("SHELL".into(), "/bin/sh".into());
     case.argv.push("/bin/sh".into());
-    assert!(unsupported("resize", case).is_some());
+    assert!(unsupported("resize", case, &Default::default()).is_some());
 }
 
 #[test]
 fn recorder_shell_fixture() {
     let mut suite = Suite::parse(r#"{"format":1,"program":"script","binary":"script","cases":[{"id":"shell","source":"gnu","argv":[],"env":{"SHELL":"/bin/sh"}}]}"#).unwrap();
     let case = &mut suite.cases[0];
-    assert_eq!(unsupported("script", case), None);
-    assert!(unsupported("other", case).is_some());
+    assert_eq!(unsupported("script", case, &Default::default()), None);
+    assert!(unsupported("other", case, &Default::default()).is_some());
     case.argv.push("/bin/sh".into());
-    assert!(unsupported("script", case).is_some());
+    assert!(unsupported("script", case, &Default::default()).is_some());
     case.argv.clear();
     case.env.insert("SHELL".into(), "/bin/other".into());
-    assert!(unsupported("script", case).is_some());
+    assert!(unsupported("script", case, &Default::default()).is_some());
 }
 
 // A private cat blocks on our pipe in its own restricted session. Its PID
@@ -442,7 +447,7 @@ fn run_case(
         bu_sys::replace_umask(mask);
         if let Err(e) = result {
             if e.kind() == io::ErrorKind::InvalidFilename || host::invalid_name(&e) {
-                return Ok(Outcome::RefusedName);
+                return variant.refused_name();
             }
             return Err(format!("fixture {name}: {e}").into());
         }
@@ -475,7 +480,7 @@ fn run_case(
         }
     }
     if !variant.names_supported(dir)? {
-        return Ok(Outcome::RefusedName);
+        return variant.refused_name();
     }
     let input = suite.join("inputs").join(format!("{}.in", case.input_id()));
     let command_start = Instant::now();
@@ -730,7 +735,8 @@ fn replay(
             allowance: remaining,
             remaining: remaining.into(),
         };
-        let mut outcome = match unsupported(&suite.program, case) {
+        let variant = variants.remove(case.id.as_str()).unwrap_or_default();
+        let mut outcome = match unsupported(&suite.program, case, &variant) {
             Some(reason) => Outcome::Unsupported(reason),
             None => run_case(
                 path,
@@ -738,7 +744,7 @@ fn replay(
                 &exe,
                 &budget,
                 case,
-                variants.remove(case.id.as_str()).unwrap_or_default(),
+                variant,
                 deadline.min(Instant::now() + case.timeout),
             )
             .unwrap_or_else(|e| Outcome::Fail(e.to_string())),

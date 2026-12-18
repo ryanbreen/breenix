@@ -1,0 +1,4 @@
+selfstatus	macos-unsupported	host lacks the facility
+proc-status	macos-unsupported	host lacks the facility
+selfstatus	freebsd-unsupported	host lacks the facility
+proc-status	freebsd-unsupported	host lacks the facility

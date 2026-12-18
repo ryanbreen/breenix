@@ -1,0 +1,11 @@
+set	unsupported	privileged
+file	unsupported	privileged
+show	unsupported	privileged
+short	unsupported	privileged
+boot	unsupported	privileged
+addresses-short	unsupported	privileged
+invalid	run	unprivileged
+addresses	run	unprivileged
+names	run	unprivileged
+names-version	run	unprivileged
+names-addresses	run	unprivileged
