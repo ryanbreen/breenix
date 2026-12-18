@@ -69,8 +69,7 @@ impl Read for LazySource {
 struct Pool;
 impl Read for Pool {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
-        libbreenix::crypto::rand::getrandom_bytes(b)
-            .map_err(|_| io::Error::other("cannot obtain random bytes"))
+        bu_sys::random_bytes(b).map_err(|_| io::Error::other("cannot obtain random bytes"))
     }
 }
 
