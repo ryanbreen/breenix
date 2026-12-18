@@ -48,6 +48,19 @@ it is left running; `stop --force` skips the sync and quits, which the guest
 sees as a power cut. The guest's `sync` does not propagate write errors.
 A successful stop can therefore still lose writes if the host disk fills up.
 
+## Update the userland
+
+When only userland changed, update the running VM. QEMU and open sessions continue:
+
+```sh
+bdev --host arm64-dev sync-userland
+```
+
+It refuses a commit that changes the kernel or another input of the boot image.
+Only those need the upgrade below.
+[bdev](../tools/bdev/README.md#update-a-running-boxs-userland) describes the
+record it keeps, its rollback, and what it leaves to the next image.
+
 ## Upgrade the system
 
 Save work outside `/home` first. An upgrade discards the old system disk,

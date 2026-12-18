@@ -1532,13 +1532,7 @@ fn generate_ext2() -> Result<String, i32> {
 
 /// Generate /proc/version content
 fn generate_version() -> Result<String, i32> {
-    render(format_args!(
-        "Breenix version {} ({}) (rustc {}) #{}\n",
-        env!("CARGO_PKG_VERSION"),
-        env!("CARGO_PKG_NAME"),
-        "nightly", // Could be made more specific
-        1          // Build number placeholder
-    ))
+    render(format_args!("{}\n", env!("BREENIX_PROC_VERSION")))
 }
 
 /// Generate /proc/breenix/frames: the frame census, then what became of process

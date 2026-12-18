@@ -58,7 +58,11 @@ catalog! {
 // allow 64 bytes excluding the terminating NUL.
 pub const OSTYPE: &str = "Breenix";
 pub const RELEASE: &str = "0.1.0";
-pub const VERSION: &str = "Breenix 0.1";
+// Host tests include this module without the kernel build script.
+pub const VERSION: &str = match option_env!("BREENIX_KERNEL_VERSION") {
+    Some(version) => version,
+    None => "Breenix 0.1 unknown",
+};
 pub const NAME_MAX: usize = 64;
 type Field = [u8; NAME_MAX + 1];
 

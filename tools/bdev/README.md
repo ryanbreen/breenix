@@ -110,4 +110,78 @@ elapsed time when reported by `time`. For packages with E25 output pins,
 it includes and checks the on-box artifact SHA-256. The pinned bobj
 artifact is `libbobj.rlib`.
 
+## Update a running box's userland
+
+`sync-userland` brings a box's installed userland to a commit on `origin/main`
+without a restart. Use it when only userland changed. It does not run suites.
+
+```sh
+bdev --host arm64-dev sync-userland --dry-run
+bdev --host arm64-dev sync-userland
+bdev --host arm64-dev sync-userland --only id
+bdev --host arm64-dev sync-userland --rollback
+bdev --host arm64-dev sync-userland --status
+```
+
+`--commit REF` picks another commit; the default is the local `origin/main`.
+Serialize these runs with other users of the box, as for `sync`.
+
+1. It reads `vm/source-commit` beside the development VM's `ssh_config`. When
+   that record is absent, it reads the running kernel's `commit=` field from
+   `/proc/version`. A missing, unknown, or malformed commit stops the sync.
+   For a `-dirty` build, the comparison covers the named commit and cannot
+   account for local edits. A kernel-only flash can leave an older commit in
+   `/usr/lib/breenix/userland.json`, so that file cannot identify the kernel.
+2. It refuses, and names the paths, when that commit and the target differ in
+   `kernel/` or another input of the boot image (`IMAGE_INPUTS` in
+   `src/userland.rs`). Those changes need `scripts/devvm.sh upgrade` or a flash.
+3. It checks the target out in
+   `~/Library/Caches/breenix-devbox/userland/source` and builds the userspace
+   and the ext2 image there with the scripts the image build uses, with Cargo
+   offline. It stops if the build changed a tracked file, such as a lock file.
+4. It compares `/bin`, `/sbin`, and `/usr` in that image with the box, and prints
+   `ADD`, `REPLACE`, or `REMOVE` for each difference. `--dry-run` ends here.
+5. It syncs the source tree as `sync --delete` does. Then it creates the sync's own
+   directory, `/var/lib/btest/userland-sync-<time>`, readable by root alone. It sends
+   each new file there, checks its SHA-256, and makes a hard link there to each file it
+   will replace. Last, it puts the new files in place. Each change first checks that
+   the path still holds the file that the sync found there. The link for a new command
+   fails if the name exists, and a removed file is checked again before it is deleted. A
+   replacement is a separate check and rename, because the kernel has no rename that
+   names the file it expects. Running programs keep the file they started from.
+
+`--only COMMAND` installs the named commands from `/bin`, `/sbin`, `/usr/bin`, and
+`/usr/sbin` alone, and can be repeated. If the command is a link, the file it runs is
+installed too. The box's recorded commit then stays the same. A command with several names
+keeps the old file under the others. The next whole sync makes them one file again.
+
+The first sync after an image build replaces most binaries. rustc puts the
+source path into its crate hashes, so the same source built in another checkout has
+different bytes. Later syncs build in the same place.
+
+The record is `/var/lib/btest/userland-sync.json`. It is separate from btest's
+`installed.json`, whose readers expect one history per package. It holds the
+image's commit, the userland's commit, and each sync's changes with the name, path,
+and the old and new file's device, inode, SHA-256, mode, and owner. The directories of the
+last three syncs, with the files they replaced, stay on the box. Another system image starts
+a new record. In a name that is not UTF-8, the record writes each stray byte as the
+character U+E000 plus that byte.
+`--status` prints both commits and the last complete sync. A sync that stopped partway
+is under `interrupted`.
+
+`--rollback` undoes the last sync, and also one that stopped partway. It renames the
+replaced files themselves back, so each is again the same inode, with the hard links it had.
+It changes only the paths in the record. Then it deletes what the sync put in its
+directory, and the directory if it is then empty. It refuses, before any change, if
+the directory is not the one the sync made, or if a path was modified on the box since that
+sync. That includes a replaced file modified through another hard link. `btest rollback` likewise refuses a
+package whose file a sync has replaced.
+
+A sync does not remove a command that the target commit no longer has. If the command
+moved to another of those four directories, the old copy goes only when it is still what
+a recorded sync installed. Otherwise the sync prints `KEEP` and leaves it, as the first
+sync after an image does. A sync does not touch `/etc`, `/lib`,
+or the image's own records in `/usr/lib/breenix`. New services and configuration
+therefore arrive with the next image.
+
 Run the Mac checks with `cargo test --locked --manifest-path tools/bdev/Cargo.toml`.
