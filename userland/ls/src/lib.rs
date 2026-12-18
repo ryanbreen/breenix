@@ -331,11 +331,15 @@ impl Listing<'_> {
 }
 
 pub fn run(name: &str) -> ExitCode {
+    run_with_args(name, std::env::args_os())
+}
+
+pub fn run_with_args(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let diag = Diagnostics(name);
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 2);
     }
-    let args = env::args_os().skip(1).collect::<Vec<_>>();
+    let args = argv.skip(1).collect::<Vec<_>>();
     let parsed = match bu_opt::getopt_long(SPECS, &args) {
         Ok(p) => p,
         Err(e) => return diag.usage(e, 2),

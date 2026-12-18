@@ -622,11 +622,15 @@ impl Evaluator<'_> {
     }
 }
 pub fn run() -> ExitCode {
+    run_with_args(std::env::args_os())
+}
+
+pub fn run_with_args(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         eprintln!("{e}");
         return 2.into();
     }
-    let cfg = match cli::parse() {
+    let cfg = match cli::parse(argv) {
         Ok(Some(c)) => c,
         Ok(None) => return ExitCode::SUCCESS,
         Err((status, e)) => {

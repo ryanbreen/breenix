@@ -449,7 +449,11 @@ impl Run<'_> {
     }
 }
 pub fn run(name: &str) -> ExitCode {
-    let cmd = match Command::parse(name) {
+    run_with_args(name, std::env::args_os())
+}
+
+pub fn run_with_args(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let cmd = match Command::parse(name, argv) {
         Ok(c) => c,
         Err(e) => {
             if !e.is_empty() {

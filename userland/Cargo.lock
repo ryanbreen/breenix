@@ -127,6 +127,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu"
+version = "0.1.0"
+dependencies = [
+ "bu-archive",
+ "bu-pager",
+ "cp",
+ "find",
+ "gawk",
+ "grep",
+ "gzip",
+ "ls",
+ "sed",
+ "stty",
+ "vi",
+ "xz",
+]
+
+[[package]]
 name = "bu-ar"
 version = "0.1.0"
 

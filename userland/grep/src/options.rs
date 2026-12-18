@@ -372,9 +372,8 @@ impl Options {
 }
 
 // Translate the historical -NUM spelling only in option position.
-pub fn arguments() -> Vec<OsString> {
+pub fn arguments(mut words: impl Iterator<Item = OsString>) -> Vec<OsString> {
     let mut args = Vec::new();
-    let mut words = std::env::args_os().skip(1);
     let mut value = false;
     while let Some(arg) = words.next() {
         let bytes = arg.as_bytes();

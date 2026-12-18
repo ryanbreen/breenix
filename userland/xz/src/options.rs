@@ -368,7 +368,7 @@ impl Command {
         }
         Ok(())
     }
-    pub(super) fn parse(name: &str) -> Usage<Self> {
+    pub(super) fn parse(name: &str, argv: impl Iterator<Item = OsString>) -> Usage<Self> {
         let legacy = matches!(name, "lzma" | "unlzma" | "lzcat");
         let mut c = Self {
             mode: if matches!(name, "xz" | "lzma") {
@@ -397,7 +397,7 @@ impl Command {
                 )?;
             }
         }
-        c.parse_args(env::args_os().skip(1), &mut chain, false)?;
+        c.parse_args(argv.skip(1), &mut chain, false)?;
         if c.info != 0 {
             return Ok(c);
         }

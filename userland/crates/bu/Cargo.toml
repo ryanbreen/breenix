@@ -1,0 +1,23 @@
+[package]
+name = "bu"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-archive = { path = "../bu-archive" }
+bu-pager = { path = "../bu-pager" }
+cp = { path = "../../cp" }
+find = { path = "../../find" }
+gawk = { path = "../../gawk" }
+grep = { path = "../../grep" }
+gzip = { path = "../../gzip" }
+ls = { path = "../../ls" }
+sed = { path = "../../sed" }
+stty = { path = "../../stty" }
+vi = { path = "../../vi" }
+xz = { path = "../../xz" }
+
+# Cargo discovers src/bin/bu.rs. Only the individual commands go in guest images.
+[lints]
+workspace = true

@@ -217,10 +217,14 @@ fn help(name: &str) -> String {
 }
 
 pub fn run(name: &str) -> ExitCode {
-    let status = execute(name);
+    run_with_args(name, std::env::args_os())
+}
+
+pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    let status = execute(name, argv);
     REPORTS.take().finish(&Diagnostics(name), status)
 }
-fn execute(name: &str) -> ExitCode {
+fn execute(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let d = Diagnostics(name);
     if let Err(e) = bu_sys::default_sigpipe() {
         return d.error(e, 1);
@@ -243,7 +247,7 @@ fn execute(name: &str) -> ExitCode {
     } else {
         table.extend(COPY)
     }
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let args: Vec<_> = argv.skip(1).collect();
     let parsed = match bu_opt::getopt_native(&table, &args) {
         Ok(p) => p,
         Err(e) => return d.usage_os(&e, 1),

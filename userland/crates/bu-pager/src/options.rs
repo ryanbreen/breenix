@@ -285,7 +285,7 @@ fn defaults(mut rest: &[u8], more: bool) -> impl Iterator<Item = OsString> + '_ 
 }
 
 impl Options {
-    pub fn parse(mode: Mode) -> io::Result<Option<Self>> {
+    pub fn parse(mode: Mode, argv: impl Iterator<Item = OsString>) -> io::Result<Option<Self>> {
         let more = mode == Mode::More;
         // Defaults from less(1) -b, -x, -P, -T, --intr, --rscroll and field widths.
         let mut opt = Self {
@@ -305,7 +305,7 @@ impl Options {
             ..Self::default()
         };
         let env_args = env::var_os(if more { "MORE" } else { "LESS" }).unwrap_or_default();
-        let mut args = defaults(env_args.as_bytes(), more).chain(env::args_os().skip(1));
+        let mut args = defaults(env_args.as_bytes(), more).chain(argv.skip(1));
         while let Some(arg) = args.next() {
             match arg.as_bytes() {
                 b"--" => {

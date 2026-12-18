@@ -307,14 +307,17 @@ impl Options {
         self.archive = name;
         Ok(())
     }
-    pub fn parse(tar: bool) -> Result<Option<Self>> {
+    pub fn parse(
+        tar: bool,
+        argv: impl Iterator<Item = std::ffi::OsString>,
+    ) -> Result<Option<Self>> {
         let mut o = Self {
             tar,
             dir: Rc::new(PathBuf::from(".")),
             archive: b"-".to_vec(),
             ..Self::default()
         };
-        let mut args: VecDeque<_> = std::env::args_os().skip(1).map(|s| s.into_vec()).collect();
+        let mut args: VecDeque<_> = argv.skip(1).map(|s| s.into_vec()).collect();
         let mut start = None;
         let mut first = true;
         let mut literal = false;
