@@ -10,7 +10,7 @@ pub use fuzz::Fuzz;
 pub use steps::{Script, Step};
 
 pub use fixture::Fixture;
-pub use golden::{first_difference, normalize_stderr, Goldens, MAX_OUTPUT};
+pub use golden::{expand_versions, first_difference, normalize_stderr, Goldens, MAX_OUTPUT};
 
 use json::Json;
 use std::collections::{BTreeMap, BTreeSet};
