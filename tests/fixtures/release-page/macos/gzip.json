@@ -1,0 +1,1 @@
+{"cases":[{"detail":null,"id":"level","status":"pass"},{"detail":"privileged","id":"owner","status":"unsupported"},{"detail":null,"id":"damaged-0","status":"pass"},{"detail":"stdout differs at byte 3","id":"damaged-1","status":"fail"}],"failed":1,"passed":2,"program":"gzip","unsupported":1}

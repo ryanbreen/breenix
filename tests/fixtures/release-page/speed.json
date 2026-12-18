@@ -1,0 +1,53 @@
+{
+  "head": "1111111111111111111111111111111111111111",
+  "rows": [
+    {
+      "host": "linux",
+      "name": "gzip-1.kernel",
+      "reference": "/usr/bin/gzip",
+      "status": "verified",
+      "ratio": 1.15,
+      "ci": [
+        1.1,
+        1.2
+      ],
+      "ours_bytes": 1010,
+      "ref_bytes": 1000,
+      "bar": "miss"
+    },
+    {
+      "host": "linux",
+      "name": "gzip-6.kernel",
+      "reference": "/usr/bin/gzip",
+      "status": "verified",
+      "ratio": 1.15,
+      "ci": [
+        1.1,
+        1.2001
+      ],
+      "ours_bytes": 1000,
+      "ref_bytes": 1000,
+      "bar": "miss"
+    },
+    {
+      "host": "linux",
+      "name": "gzip-9.kernel",
+      "reference": "/usr/bin/gzip",
+      "status": "verified",
+      "ratio": 0.5,
+      "ci": [
+        0.4,
+        0.6
+      ],
+      "ours_bytes": 1011,
+      "ref_bytes": 1000,
+      "bar": "miss"
+    },
+    {
+      "host": "macos",
+      "name": "gzip-1.kernel",
+      "reference": null,
+      "status": "unavailable"
+    }
+  ]
+}

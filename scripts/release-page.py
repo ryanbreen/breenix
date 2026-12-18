@@ -1,0 +1,699 @@
+#!/usr/bin/env python3
+"""Build the Breenix Wonderland release page from recorded runs.
+
+    python3 scripts/release-page.py MANIFEST [--out DIR] [--userland DIR]
+
+MANIFEST is JSON. Its paths are relative to the manifest's directory.
+docs/portable/release-page.md describes the fields. The output is index.html
+and summary.md, under target/release-page by default.
+
+The page prints names from the checkout, checked identifiers, numbers, and
+fixed text. Failure details, reference paths, and file names in the records can
+name a person or a machine, so they are not copied. Rerun this after a
+change to the records instead of editing the page.
+"""
+import argparse
+from dataclasses import dataclass, field
+import hashlib
+import html
+import ipaddress
+import json
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools/speedbench"))
+from bench import ROWS
+
+REASONS = ("privileged", "keyboard", "clock", "console", "host lacks the facility")
+UNEXPLAINED = "no recorded reason"
+SYSTEMS = {"macos": "macOS", "linux": "Linux", "freebsd": "FreeBSD", "breenix": "Breenix"}
+ARCHES = {"aarch64": "ARM64", "x86_64": "x86-64"}
+FORMS = {"bu": "bu links", "individual": "individual binaries"}
+# One FreeBSD architecture satisfies the host list.
+REQUIRED = [("macos", "aarch64"), ("linux", "aarch64"), ("linux", "x86_64"), ("freebsd", None),
+            ("breenix", "aarch64"), ("breenix", "x86_64")]
+TIMED = REQUIRED[:3]
+SPEED_BAR = 1.20
+LICENSES = ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE")
+COMMIT = r"[0-9a-f]{40}"
+CASE_FIELDS = ["command", "case", "status", "reason", "origin"]
+COUNT_FIELDS = ["command", "passed", "failed", "unsupported"]
+DISAGREE = "counts disagree with the cases"
+
+
+def target_name(target):
+    host, arch = target
+    return f"{SYSTEMS[host]} {ARCHES[arch]}" if arch else SYSTEMS[host]
+
+
+def checked(row, key, pattern, optional=False):
+    value = row.get(key)
+    if value is None and optional:
+        return None
+    if not isinstance(value, str) or not re.fullmatch(pattern, value):
+        raise ValueError(f"invalid or missing {key}")
+    return value
+
+
+def choice(row, key, names):
+    if row.get(key) not in names:
+        raise ValueError(f"{key} must be one of {', '.join(names)}")
+    return row[key]
+
+
+def plural(n, noun):
+    return f"{n:,} {noun}" if n == 1 else f"{n:,} {noun}s"
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def count(value):
+    if type(value) is not int or value < 0:
+        raise ValueError("expected a count")
+    return value
+
+
+@dataclass
+class Suite:
+    """One command's result. cases is None when only the totals survive."""
+    counts: tuple
+    cases: dict | None
+    sha256: str | None = None
+    problem: str | None = None
+
+    @property
+    def clean(self):
+        return not self.problem and not self.counts[1]
+
+
+@dataclass
+class Run:
+    target: tuple
+    form: str
+    commit: str
+    toolchain: str
+    runner: str
+    version: str | None
+    image: str | None
+    published: bool
+    raw: bool
+    table: str | None = None
+    suites: dict = field(default_factory=dict)
+
+    @property
+    def name(self):
+        return f"{target_name(self.target)}, {FORMS[self.form]}"
+
+    @property
+    def link(self):
+        """Where the release puts the records. Built from fixed names, so it cannot carry a private one."""
+        return f"records/{'-'.join([*self.target, self.form])}" if self.published else None
+
+    def totals(self):
+        return [sum(s.counts[i] for s in self.suites.values()) for i in range(3)]
+
+
+class Core:
+    """The commands, their declared cases, and the license files in a checkout."""
+
+    def __init__(self, root):
+        self.root = root
+        # Nested members are the dispatcher and support packages.
+        lines = (root / "core.tsv").read_text().splitlines()
+        self.commands = [s for s in lines if s and not s.startswith("#") and "/" not in s]
+        self.cases = {c: self.declared(c) for c in self.commands}
+
+    def declared(self, command):
+        path = self.root / command / "suite/manifest.json"
+        if not path.is_file():
+            return None
+        ids = []
+        for case in json.loads(path.read_text())["cases"]:
+            # bu-case numbers the mutations that one fuzz row declares.
+            repeat = case.get("fuzz", {}).get("count")
+            ids += [case["id"]] if repeat is None else [f"{case['id']}-{i}" for i in range(repeat)]
+        return ids
+
+    def host_data(self):
+        """Cases whose expected output the suites declare per host."""
+        found = {}
+        for command in self.commands:
+            path = self.root / command / "suite/hosts.tsv"
+            for line in path.read_text().splitlines() if path.is_file() else []:
+                case, kind, value = line.split("\t")
+                host = value if kind in ("stdout", "stty") else kind.removesuffix("-stty-save")
+                if host in SYSTEMS and case in (self.cases[command] or []):
+                    cases = found.setdefault((command, host), [])
+                    if case not in cases:
+                        cases.append(case)
+        return found
+
+
+def tally(cases):
+    states = [status for status, _ in cases.values()]
+    return tuple(map(states.count, ("pass", "fail", "unsupported")))
+
+
+def read_json_suite(data):
+    record = json.loads(data)
+    cases = {}
+    for case in record["cases"]:
+        if case["id"] in cases:
+            raise ValueError("duplicate case in a record")
+        cases[case["id"]] = (case["status"], case["detail"])
+    stored = tuple(count(record[k]) for k in ("passed", "failed", "unsupported"))
+    # The case rows are the evidence. Stored totals are only checked against them.
+    problem = None if stored == tally(cases) else DISAGREE
+    return record["program"], Suite(tally(cases), cases, digest(data), problem)
+
+
+def read_table(path):
+    """Read a case table, or the per-suite totals left when its records are gone."""
+    header, *rows = [line.split("\t") for line in path.read_text().splitlines()]
+    if header not in (CASE_FIELDS, COUNT_FIELDS) or any(len(r) != len(header) for r in rows):
+        raise ValueError("expected a case table or a count table")
+    suites = {}
+    if header == COUNT_FIELDS:
+        for command, *values in rows:
+            if command in suites:
+                raise ValueError("duplicate suite in a count table")
+            suites[command] = Suite(tuple(count(int(v)) for v in values), None)
+        return suites, None
+    origins = {row[4] for row in rows}
+    if len(origins) != 1:
+        raise ValueError("a case table must come from one commit")
+    cases = {}
+    for command, case, status, reason, _ in rows:
+        if case in cases.setdefault(command, {}):
+            raise ValueError("duplicate case in a case table")
+        cases[command][case] = (status, None if reason == "-" else reason)
+    for command, found in cases.items():
+        suites[command] = Suite(tally(found), found)
+    return suites, origins.pop()
+
+
+def check_suite(suite, declared):
+    """An incomplete or inconsistent record never counts as a passing suite."""
+    if not declared:
+        return "no declared cases"
+    if suite.cases is None:
+        total = sum(suite.counts)
+        return None if total == len(declared) else f"{total} of {len(declared)} cases"
+    # A status outside the three kinds leaves the sum short.
+    if suite.problem or sum(suite.counts) != len(suite.cases):
+        return DISAGREE
+    missing = len(set(declared) - set(suite.cases))
+    extra = len(set(suite.cases) - set(declared))
+    return f"{plural(missing, 'case')} missing, {extra} undeclared" if missing or extra else None
+
+
+def load_run(row, base, core):
+    path = base / row["records"]
+    raw = path.is_dir()
+    run = Run(
+        target=(choice(row, "host", SYSTEMS), choice(row, "arch", ARCHES)),
+        form=choice(row, "form", FORMS),
+        commit=checked(row, "commit", COMMIT),
+        toolchain=checked(row, "toolchain", r"nightly-\d{4}-\d\d-\d\d|\d+\.\d+\.\d+"),
+        runner=checked(row, "runner", COMMIT),
+        # Four numeric parts would be indistinguishable from an IPv4 address.
+        version=checked(row, "version", r"\d+(\.\d+){0,2}", optional=True),
+        image=checked(row, "image", r"sha256:[0-9a-f]{64}", optional=True),
+        published=row.get("published", False),
+        raw=raw,
+    )
+    if type(run.published) is not bool:
+        raise ValueError("published must be true or false")
+    if raw:
+        suites = {}
+        for file in sorted(path.glob("*.json")):
+            command, suite = read_json_suite(file.read_bytes())
+            if command in suites:
+                raise ValueError("two records for one suite")
+            suites[command] = suite
+    else:
+        suites, origin = read_table(path)
+        if origin not in (None, run.commit):
+            raise ValueError("the case table names another commit")
+        if any(s.cases is not None for s in suites.values()):
+            run.raw = True
+            run.table = digest(path.read_bytes())
+    if not suites:
+        raise ValueError("a run has no records")
+    # Guest tools outside the core have suites too. They are not released.
+    for command in core.commands:
+        if command in suites:
+            run.suites[command] = suites[command]
+            suites[command].problem = check_suite(suites[command], core.cases[command])
+    return run
+
+
+def load_speed(row, base, seen):
+    report = json.loads((base / row["results"]).read_text())
+    arch = choice(row, "arch", ARCHES)
+    commit = checked(report, "head", COMMIT)
+    rows = []
+    for item in report["rows"]:
+        target = (choice(item, "host", SYSTEMS), arch)
+        name = choice(item, "name", ROWS)
+        if (target, name) in seen:
+            raise ValueError("two records for one speed row")
+        seen.add((target, name))
+        entry = {"target": target, "name": name, "commit": commit, "state": "not measured"}
+        if item["status"] == "verified":
+            values = [float(item["ratio"]), *map(float, item["ci"])]
+            size = count(item["ours_bytes"]) / count(item["ref_bytes"])
+            # speedbench scores against 1.00. The release bar is wider.
+            good = values[2] <= SPEED_BAR and 100 * item["ours_bytes"] <= 101 * item["ref_bytes"]
+            entry.update(values=values, size=size, state="pass" if good else "miss")
+        elif item["status"] == "error":
+            entry["state"] = "error"
+        rows.append(entry)
+    return rows
+
+
+def load_artifacts(row, base, core):
+    directory = base / row["directory"]
+    files = {}
+    for name in ["bu", *core.commands]:
+        path = directory / name
+        if path.is_file():
+            data = path.read_bytes()
+            files[name] = (len(data), digest(data))
+    if not files:
+        raise ValueError("an artifact directory has no core binaries")
+    return {"target": (choice(row, "host", SYSTEMS), choice(row, "arch", ARCHES)),
+            "commit": checked(row, "commit", COMMIT), "files": files}
+
+
+def load(path, core):
+    manifest = json.loads(path.read_text())
+    if manifest.get("format") != 1:
+        raise ValueError("manifest format must be 1")
+    base = path.parent
+    seen = set()
+    data = {
+        "commit": checked(manifest, "commit", COMMIT),
+        "mirror": checked(manifest, "mirror", COMMIT, optional=True),
+        "runs": [load_run(r, base, core) for r in manifest.get("runs", [])],
+        "speed": [s for r in manifest.get("speed", []) for s in load_speed(r, base, seen)],
+        "artifacts": [load_artifacts(r, base, core) for r in manifest.get("artifacts", [])],
+    }
+    for rows in ([(r.target, r.form) for r in data["runs"]], [a["target"] for a in data["artifacts"]]):
+        if len(rows) != len(set(rows)):
+            raise ValueError("two entries describe the same host and form")
+    return data
+
+
+def covers(required, target):
+    return required[0] == target[0] and required[1] in (None, target[1])
+
+
+def undeclared(suite):
+    """Unsupported cases without a reason from the fixed list."""
+    if suite.cases is None:
+        return suite.counts[2]
+    return sum(status == "unsupported" and reason not in REASONS
+               for status, reason in suite.cases.values())
+
+
+def run_gaps(run, core, commit):
+    """Why one run does not meet the suite criterion for the release commit."""
+    gaps = [] if run.commit == commit else [f"recorded at {run.commit[:12]}, not the release commit"]
+    absent = len(core.commands) - len(run.suites)
+    broken = sum(s.problem is not None for s in run.suites.values())
+    passed, failed, unsupported = run.totals()
+    total = passed + failed + unsupported
+    unexplained = sum(map(undeclared, run.suites.values()))
+    if absent:
+        gaps.append(f"{plural(absent, 'suite')} without a record")
+    if broken:
+        gaps.append(plural(broken, "incomplete suite"))
+    if failed:
+        gaps.append(plural(failed, "failed case"))
+    if unexplained:
+        gaps.append(f"{plural(unexplained, 'unsupported case')} without a recorded reason")
+    if 20 * unsupported > total:
+        gaps.append(f"{100 * unsupported / total:.1f}% unsupported, over the 5% limit")
+    return gaps
+
+
+def binary_gaps(data, core, target):
+    """One host's clean runs by binary form, and what its binaries lack."""
+    runs = [r for r in data["runs"] if r.target == target]
+    # Breenix installs the individual commands. Its bu is held to the bar once a run includes it.
+    forms = [f for f in FORMS if (target[0], f) != ("breenix", "bu") or any(r.form == f for r in runs)]
+    clean = {r.form for r in runs if not run_gaps(r, core, data["commit"])}
+    gaps = [f"{target_name(target)}: no clean run of the {FORMS[f]}" for f in forms if f not in clean]
+    built = [a for a in data["artifacts"] if a["target"] == target]
+    if not built:
+        gaps.append(f"{target_name(target)}: no sizes")
+    for artifact in built:
+        if artifact["commit"] != data["commit"]:
+            gaps.append(f"{target_name(target)}: sizes from another commit")
+        absent = {"bu", *core.commands} - set(artifact["files"])
+        if "bu" not in forms:
+            absent.discard("bu")
+        if absent:
+            gaps.append(f"{target_name(target)}: {len(absent)} of the binaries without a size")
+    return len(clean), gaps
+
+
+def criteria(data, core):
+    """Rows of (criterion, what the records show, what is missing)."""
+    runs = data["runs"]
+    rows = []
+    lacking = [c for c in core.commands if not core.cases[c]]
+    declared = sum(len(c or []) for c in core.cases.values())
+    rows.append(("1. Commands", f"{len(core.commands)} core commands and {declared:,} declared cases.",
+                 [f"No suite for {', '.join(lacking)}"] if lacking else []))
+
+    complete = [r for r in runs if len(r.suites) == len(core.commands) and r.commit == data["commit"]]
+    seen = [t for t in REQUIRED if any(covers(t, r.target) for r in complete)]
+    rows.append(("2. Hosts", f"{len(seen)} of {len(REQUIRED)} required hosts have a record for each core suite at the release commit.",
+                 [f"{target_name(t)}: no full run at the release commit" for t in REQUIRED if t not in seen]))
+
+    rows.append(("3. Options", "The run records do not carry option coverage.",
+                 ["A per-host record of the daily and full options, with each refused or host-lacking option"]))
+
+    gaps, good = [], 0
+    for target in REQUIRED:
+        held = [r for r in runs if covers(target, r.target)]
+        found = [f"{r.name}: {'; '.join(g)}" for r in held if (g := run_gaps(r, core, data["commit"]))]
+        gaps += found or ([] if held else [f"{target_name(target)}: no run"])
+        good += bool(held) and not found
+    rows.append(("4. Suites", f"{good} of {len(REQUIRED)} required hosts meet the bar.", gaps))
+
+    gaps, good = [], 0
+    supplied = {r.target for r in runs} | {a["target"] for a in data["artifacts"]}
+    for target in REQUIRED:
+        # Judge each architecture alone and report the one with fewer gaps.
+        found = [binary_gaps(data, core, t) for t in sorted(supplied) if covers(target, t)]
+        clean, missing = min(found or [binary_gaps(data, core, target)], key=lambda f: len(f[1]))
+        good += clean
+        gaps += missing
+    lock = core.root / "Cargo.lock"
+    crates = lock.read_text().count("\nsource = ") if lock.is_file() else None
+    if crates is None:
+        gaps.append("No lock file to check for third-party crates")
+    elif crates:
+        gaps.append(f"{plural(crates, 'third-party crate')} in the lock file")
+    gaps += [f"No {name} file" for name in LICENSES if not (core.root / name).is_file()]
+    crate_text = "The lock file has no third-party crate." if crates == 0 else ""
+    rows.append(("5. Binaries", f"{plural(good, 'clean run')} by binary form. {crate_text}".strip(), gaps))
+
+    gaps = []
+    commits = {r.commit for r in runs} | {s["commit"] for s in data["speed"]} | {a["commit"] for a in data["artifacts"]}
+    if commits - {data["commit"]}:
+        gaps.append("Evidence from other commits: " + ", ".join(c[:12] for c in sorted(commits - {data["commit"]})))
+    if data["mirror"] is None:
+        gaps.append("The public repository's commit")
+    files = {a["target"]: set(a["files"]) for a in data["artifacts"]}
+    for run in runs:
+        used = {"bu"} if run.form == "bu" else set(core.commands)
+        absent = [label for label, value in (
+            ("case results", run.raw), ("links to the records", run.link),
+            ("host version", run.version or run.target[0] == "linux"),
+            ("container image", run.image or run.target[0] != "linux"),
+            ("artifact checksums", used <= files.get(run.target, set()))) if not value]
+        if absent:
+            gaps.append(f"{run.name}: no {', no '.join(absent)}")
+    if not runs:
+        gaps.append("No runs")
+    rows.append(("6. Evidence", "This page is generated. The tables below name each commit, tool, and checksum.", gaps))
+
+    gaps = []
+    for target in TIMED:
+        timed = [s for s in data["speed"] if s["target"] == target]
+        misses = sum(s["state"] != "pass" for s in timed)
+        if not timed:
+            gaps.append(f"{target_name(target)}: no timings")
+            continue
+        if misses:
+            gaps.append(f"{target_name(target)}: {misses} of {len(timed)} rows not passing")
+        old = sum(s["commit"] != data["commit"] for s in timed)
+        if old:
+            gaps.append(f"{target_name(target)}: {old} of {len(timed)} rows from another commit")
+        if len(timed) < len(ROWS):
+            gaps.append(f"{target_name(target)}: {len(ROWS) - len(timed)} of {len(ROWS)} rows not recorded")
+    passed = sum(s["state"] == "pass" for s in data["speed"])
+    rows.append(("Speed", f"{passed} of {len(data['speed'])} recorded rows pass.", gaps))
+    return rows
+
+
+@dataclass
+class Table:
+    title: str
+    note: str
+    head: list
+    rows: list
+    # The summary leaves out the long tables.
+    summary: bool = False
+    folded: bool = False
+
+
+def suite_cell(run, command):
+    suite = run.suites.get(command)
+    if suite is None:
+        return "no record"
+    text = "/".join(map(str, suite.counts))
+    if suite.problem:
+        text += f" incomplete ({suite.problem})"
+    elif suite.counts[1]:
+        text += " failed"
+    elif not suite.counts[0]:
+        text += " unsupported only"
+    return text
+
+
+def tables(data, core):
+    runs = data["runs"]
+    yield Table("Release criteria", "A criterion is met when nothing is listed as missing.",
+                ["Criterion", "State", "Records show", "Missing"],
+                [[name, "open" if gaps else "met", shown, gaps or "—"]
+                 for name, shown, gaps in criteria(data, core)], summary=True)
+
+    rows = []
+    for run in runs:
+        suites = run.suites.values()
+        full = sum(s.clean and not s.counts[2] for s in suites)
+        partial = sum(s.clean and s.counts[0] > 0 and s.counts[2] > 0 for s in suites)
+        # Each case was unsupported.
+        idle = sum(s.clean and not s.counts[0] for s in suites)
+        failed = sum(not s.clean for s in suites)
+        rows.append([run.name, str(full), str(partial), str(idle), str(failed),
+                     str(len(core.commands) - len(suites)),
+                     *(f"{n:,}" for n in run.totals())])
+    yield Table("Suites by host", "An incomplete suite counts as failed.",
+                ["Run", "Suites passed in full", "Passed with unsupported cases", "Unsupported cases only",
+                 "Suites failed", "No record", "Cases passed", "Cases failed", "Cases unsupported"], rows, summary=True)
+
+    yield Table("Provenance", "", ["Run", "Commit", "Replay tool", "Toolchain", "Host version", "Container image", "Records"],
+                [[r.name, r.commit, r.runner, r.toolchain, r.version or "—", r.image or "—",
+                  "by case" if r.raw else "suite totals only"] for r in runs], summary=True)
+
+    rows = []
+    for run in runs:
+        reasons = dict.fromkeys([*REASONS, UNEXPLAINED], 0)
+        for suite in run.suites.values():
+            reasons[UNEXPLAINED] += undeclared(suite)
+            for status, reason in (suite.cases or {}).values():
+                if status == "unsupported" and reason in REASONS:
+                    reasons[reason] += 1
+        total = sum(run.totals())
+        rows.append([run.name, *map(str, reasons.values()), f"{100 * run.totals()[2] / total:.1f}%" if total else "—"])
+    yield Table("Unsupported cases by reason", "The limit is 5% of a host's cases.",
+                ["Run", *(r[0].upper() + r[1:] for r in REASONS), "No recorded reason", "Share of cases"],
+                rows, summary=True)
+
+    rows = []
+    for run in runs:
+        for command, suite in run.suites.items():
+            if suite.problem:
+                rows.append([run.name, command, "—", suite.problem])
+            if suite.cases is None and suite.counts[1]:
+                rows.append([run.name, command, f"{suite.counts[1]} not named", "failed"])
+            for case in core.cases[command] or []:
+                if (suite.cases or {}).get(case, ("",))[0] == "fail":
+                    rows.append([run.name, command, case, "failed"])
+    yield Table("Failed and incomplete suites",
+                "The raw record holds the failure text, which can name local paths.",
+                ["Run", "Command", "Case", "Result"], rows, summary=True)
+
+    rows = []
+    for s in data["speed"]:
+        cells = ["—", "—"]
+        if "values" in s:
+            ratio, low, high = s["values"]
+            cells = [f"{ratio:.3f} [{low:.3f}, {high:.3f}]", f"{100 * s['size']:.2f}%"]
+        rows.append([target_name(s["target"]), s["name"], *cells, s["state"], s["commit"][:12]])
+    yield Table("Speed against the reference tools",
+                f"Time is ours divided by the reference, with its 95% interval. A row passes when the interval's "
+                f"upper end is at most {SPEED_BAR:.2f} and the output is at most 101% of the reference's size.",
+                ["Host", "Row", "Time ratio", "Output size", "Result", "Commit"], rows, summary=True)
+
+    rows = []
+    for a in data["artifacts"]:
+        sizes = {name: size for name, (size, _) in a["files"].items()}
+        bu = sizes.pop("bu", None)
+        total = sum(sizes.values())
+        rows.append([target_name(a["target"]), f"{bu:,}" if bu else "—", str(len(sizes)), f"{total:,}",
+                     f"{100 * bu / total:.1f}%" if bu and total else "—", a["commit"][:12]])
+    yield Table("Artifact sizes", "File lengths in bytes, as built.",
+                ["Host", "bu", "Individual binaries", "Their total", "bu as a share", "Commit"], rows, summary=True)
+
+    yield Table("Commands by host", "Each cell gives cases passed/failed/unsupported.",
+                ["Command", *(r.name for r in runs)],
+                [[c, *(suite_cell(r, c) for r in runs)] for c in core.commands])
+
+    rows = []
+    for run in runs:
+        for command, suite in run.suites.items():
+            named = {}
+            for case in core.cases[command] or []:
+                status, reason = (suite.cases or {}).get(case, (None, None))
+                if status == "unsupported":
+                    named.setdefault(reason if reason in REASONS else UNEXPLAINED, []).append(case)
+            rows += [[run.name, command, reason, ", ".join(named[reason])]
+                     for reason in [*REASONS, UNEXPLAINED] if reason in named]
+    yield Table("Known differences: unsupported cases", "", ["Run", "Command", "Reason", "Cases"], rows)
+    yield Table("Known differences: host data",
+                "The suites declare separate expected output for these cases on the named host.",
+                ["Command", "Host", "Cases"],
+                [[command, SYSTEMS[host], ", ".join(cases)] for (command, host), cases in core.host_data().items()])
+
+    rows = []
+    for name in LICENSES:
+        path = core.root / name
+        rows.append([name, digest(path.read_bytes()) if path.is_file() else "missing"])
+    yield Table("License and notices", "The core's license is MIT OR Apache-2.0 once these files are in place.", ["File", "SHA-256"], rows, summary=True)
+
+    artifacts = data["artifacts"]
+    yield Table("Artifact checksums", "", ["Binary", "Host", "Bytes", "SHA-256"],
+                [[name, target_name(a["target"]), f"{size:,}", sha]
+                 for a in artifacts for name, (size, sha) in a["files"].items()], folded=True)
+    yield Table("Record checksums", "", ["Run", "Command", "SHA-256"],
+                [[r.name, (c, f"{r.link}/{c}.json") if r.link else c, s.sha256]
+                 for r in runs for c, s in r.suites.items() if s.sha256]
+                + [[r.name, ("case table", f"{r.link}.tsv") if r.link else "case table", r.table]
+                   for r in runs if r.table], folded=True)
+
+
+STYLE = """
+:root { color-scheme: light dark; --line: #8885; --bad: #b3261e; --good: #1b6e3c; }
+@media (prefers-color-scheme: dark) { :root { --bad: #ff9a90; --good: #7fd6a2; } }
+body { font: 15px/1.5 system-ui, sans-serif; max-width: 76rem; margin: 2rem auto; padding: 0 1rem; }
+h1 { margin-bottom: .2rem; } h2 { margin-top: 2.2rem; font-size: 1.15rem; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; vertical-align: top; padding: .3rem .7rem; border-bottom: 1px solid var(--line); }
+td ul { margin: 0; padding-left: 1.1rem; }
+.bad { color: var(--bad); font-weight: 600; } .good { color: var(--good); font-weight: 600; }
+.hash { font: 12px ui-monospace, monospace; overflow-wrap: anywhere; }
+"""
+
+
+def html_cell(value):
+    if isinstance(value, list):
+        return "<td><ul>" + "".join(f"<li>{html.escape(v)}</li>" for v in value) + "</ul></td>"
+    if isinstance(value, tuple):
+        return f'<td><a href="{html.escape(value[1])}">{html.escape(value[0])}</a></td>'
+    kind = ""
+    if value in ("open", "miss", "missing", "error", "no record") or value.endswith("failed") or "incomplete" in value:
+        kind = ' class="bad"'
+    elif value in ("met", "pass"):
+        kind = ' class="good"'
+    elif re.fullmatch(r"(sha256:)?[0-9a-f]{40,}", value):
+        kind = ' class="hash"'
+    return f"<td{kind}>{html.escape(value)}</td>"
+
+
+def headline(sections):
+    states = [row[1] for row in sections[0].rows]
+    left = states.count("open")
+    return f"{len(states) - left} of {len(states)} criteria met, {left} open."
+
+
+def render_html(data, sections):
+    out = ['<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
+           '<meta name="viewport" content="width=device-width, initial-scale=1">'
+           f"<title>Breenix Wonderland release evidence</title><style>{STYLE}</style></head><body>",
+           f"<h1>Breenix Wonderland release evidence</h1><p><strong>{headline(sections)}</strong></p>",
+           f'<p>Breenix commit <span class="hash">{data["commit"]}</span><br>Public repository commit '
+           f'<span class="hash">{data["mirror"] or "not recorded"}</span></p>']
+    for table in sections:
+        out.append(f"<h2>{table.title}</h2>")
+        if table.note:
+            out.append(f"<p>{table.note}</p>")
+        if not table.rows:
+            out.append("<p>None recorded.</p>")
+            continue
+        body = ('<div class="scroll"><table><thead><tr>' + "".join(f"<th>{h}</th>" for h in table.head)
+                + "</tr></thead><tbody>\n"
+                + "\n".join("<tr>" + "".join(map(html_cell, row)) + "</tr>" for row in table.rows)
+                + "\n</tbody></table></div>")
+        out.append(f"<details><summary>{plural(len(table.rows), 'row')}</summary>{body}</details>" if table.folded else body)
+    return "\n".join(out) + "\n</body></html>\n"
+
+
+def render_markdown(data, sections):
+    out = ["# Breenix Wonderland release evidence", f"**{headline(sections)}**",
+           f"Breenix commit `{data['commit']}`. Public repository commit "
+           + (f"`{data['mirror']}`." if data["mirror"] else "not recorded.")]
+    for table in sections:
+        if not table.summary:
+            continue
+        out.append(f"## {table.title}")
+        if table.note:
+            out.append(table.note)
+        if not table.rows:
+            out.append("None recorded.")
+            continue
+        lines = [table.head, ["---"] * len(table.head)]
+        lines += [["<br>".join(v) if isinstance(v, list) else v for v in row] for row in table.rows]
+        out.append("\n".join("| " + " | ".join(line) + " |" for line in lines))
+    return "\n\n".join(out) + "\n"
+
+
+def refuse_private(text):
+    """A last check behind the field checks, before anything is written."""
+    if re.search(r"/(Users|home|private|var/folders|tmp)/|[\w.+-]+@[\w-]+\.\w", text):
+        raise ValueError("refusing to write a local path or an address")
+    for token in re.findall(r"[0-9A-Fa-f:.]{3,}", text):
+        try:
+            ipaddress.ip_address(token.strip("."))
+        except ValueError:
+            continue
+        raise ValueError("refusing to write an IP address")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("--out", type=Path, default=ROOT / "target/release-page")
+    parser.add_argument("--userland", type=Path, default=ROOT / "userland")
+    opts = parser.parse_args()
+    out = opts.out.resolve()
+    if out.is_relative_to(ROOT) and not out.is_relative_to(ROOT / "target"):
+        parser.error("generated pages belong under target/")
+    core = Core(opts.userland)
+    data = load(opts.manifest, core)
+    sections = list(tables(data, core))
+    pages = {"index.html": render_html(data, sections), "summary.md": render_markdown(data, sections)}
+    for text in pages.values():
+        refuse_private(text)
+    out.mkdir(parents=True, exist_ok=True)
+    for name, text in pages.items():
+        (out / name).write_text(text)
+    print(headline(sections))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        sys.exit(f"release-page: {type(error).__name__}: {error}")
