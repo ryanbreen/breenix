@@ -343,15 +343,12 @@ pub fn run_with_args(argv: impl Iterator<Item = OsString>) -> ExitCode {
         steps: 0,
     };
     let result = Options::parse(argv).and_then(|opts| opts.map_or(Ok(()), |o| o.run(&mut work)));
-    if let Err(err) = &result {
-        eprintln!("unzip: {err}");
-    }
+    let status = match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => bu_diag::Diagnostics("unzip").error(err, bu_diag::TROUBLE),
+    };
     if limit.is_some() {
         eprintln!("BTEST_STEPS={}", work.steps);
     }
-    if result.is_ok() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(2)
-    }
+    status
 }

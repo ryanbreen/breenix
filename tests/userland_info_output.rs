@@ -1,10 +1,6 @@
 //! Build with rustc --edition=2021 -Zon-broken-pipe=error to keep SIGPIPE
 //! ignored across exec. Pass the directory of standalone release binaries.
-use std::{
-    fs::File,
-    path::PathBuf,
-    process::{Command, Stdio},
-};
+use std::{fs::File, os::fd::OwnedFd, path::PathBuf, process::Command};
 
 fn main() {
     let bin = PathBuf::from(std::env::args_os().nth(1).unwrap());
@@ -53,7 +49,7 @@ fn main() {
     for (name, args, expected) in ordinary.into_iter().chain(info) {
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
-        let mut sinks = vec![("closed pipe", Stdio::from(writer))];
+        let mut sinks = vec![("closed pipe", OwnedFd::from(writer))];
         if cfg!(target_os = "linux") {
             sinks.push((
                 "full device",
@@ -65,6 +61,18 @@ fn main() {
             ));
         }
         for (sink, stdout) in sinks {
+            // With stderr on the same sink the diagnostic is lost. Check the status.
+            let shared = Command::new(bin.join(name))
+                .args(&args)
+                .stdout(stdout.try_clone().unwrap())
+                .stderr(stdout.try_clone().unwrap())
+                .status()
+                .unwrap();
+            count += 1;
+            if shared.code() != Some(expected) {
+                eprintln!("{name} {args:?} ({sink} for both outputs) {shared:?}");
+                failures += 1;
+            }
             let output = Command::new(bin.join(name))
                 .args(&args)
                 .stdout(stdout)

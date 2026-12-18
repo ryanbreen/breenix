@@ -104,9 +104,6 @@ pub fn run(name: &str) -> ExitCode {
 pub fn run_with_args(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     match page(name, argv) {
         Ok(code) => code.into(),
-        Err(e) => {
-            eprintln!("{name}: {e}");
-            1.into()
-        }
+        Err(e) => bu_diag::Diagnostics(name).error(e, bu_diag::FAILURE),
     }
 }
