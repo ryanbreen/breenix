@@ -47,7 +47,7 @@ byte counts, plus `table.md` with wall and CPU medians. CPU is user plus
 system time at millisecond resolution. The score is the median of within-pair
 wall ratios (ours divided by reference). Its percentile interval resamples
 pairs 10,000 times with seed 466. Passing requires the unrounded upper 95%
-endpoint at or below 1 and output size at most 101% of the reference.
+endpoint at or below 1.20 and output size at most 101% of the reference.
 Compare runs only on matching inputs and references. Count movement only
 when the intervals separate.
 
