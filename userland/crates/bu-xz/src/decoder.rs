@@ -81,6 +81,28 @@ impl<R: Read> Bits for Range<'_, '_, R> {
         }
         Ok(usize::from(!below))
     }
+    #[inline]
+    fn direct(&mut self, width: usize, _: usize) -> Result<usize> {
+        let mut bits = width - 4;
+        let mut value = 0;
+        while bits != 0 {
+            if (TOP / 2..TOP).contains(&self.range) {
+                // Normalization multiplies the range by 256.
+                // Up to eight halvings are exact, and only the last
+                // can put the range below TOP again.
+                self.normalize()?;
+                let n = bits.min(8);
+                self.range >>= n;
+                value = (value << n) | (self.code / self.range) as usize;
+                self.code %= self.range;
+                bits -= n;
+            } else {
+                value = (value << 1) | self.split(None, 0)?;
+                bits -= 1;
+            }
+        }
+        Ok(value << 4)
+    }
     // The leading one of the tree index is followed by the decoded
     // bits in traversal order. Reverse once for low-bit-first trees.
     #[inline(always)]
@@ -918,5 +940,42 @@ fn stored_packet_wraps_and_releases_truncated_prefix() {
         window.flush().unwrap();
         assert_eq!(out, bytes[..n]);
         assert_eq!(input.meter.steps, (4 + n + bytes.len()) as u64);
+    }
+}
+
+#[test]
+fn direct_distances_agree_with_individual_splits() {
+    for width in 6..=30 {
+        for range in [TOP / 32, TOP / 2, TOP - 1, TOP, TOP + 1, u32::MAX] {
+            for code in [0, range / 2, range - 1] {
+                let decode = |group: bool| {
+                    let mut input = Input {
+                        r: BufReader::new(&[0xa3, 0xff, 0x08, 0xc1][..]),
+                        meter: &mut Meter::default(),
+                        pos: 0,
+                        end: 4,
+                    };
+                    let mut rc = Range {
+                        input: &mut input,
+                        range,
+                        code,
+                    };
+                    let value = if group {
+                        rc.direct(width, 0)
+                    } else {
+                        (4..width)
+                            .rev()
+                            .try_fold(0, |v, i| rc.split(None, 0).map(|bit| v | (bit << i)))
+                    };
+                    (
+                        value.map_err(|e| e.to_string()),
+                        rc.range,
+                        rc.code,
+                        rc.input.pos,
+                    )
+                };
+                assert_eq!(decode(true), decode(false));
+            }
+        }
     }
 }

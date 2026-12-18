@@ -171,14 +171,30 @@ impl Model {
             align: [HALF; 16],
         })
     }
-    fn distance(&mut self, c: &mut impl Bits, n: usize, d: usize) -> Result<usize> {
-        let slot = if d < 4 {
+    pub(super) fn slot(d: usize) -> usize {
+        if d < 4 {
             d
         } else {
             let log = d.ilog2() as usize;
             2 * log + ((d >> (log - 1)) & 1)
-        };
-        let slot = c.tree(&mut self.slots[(n - 2).min(3)], 6, false, slot)?;
+        }
+    }
+    #[inline]
+    pub(super) fn slot_bits(
+        &mut self,
+        c: &mut impl Bits,
+        group: usize,
+        slot: usize,
+    ) -> Result<usize> {
+        c.tree(&mut self.slots[group], 6, false, slot)
+    }
+    #[inline]
+    pub(super) fn distance_tail(
+        &mut self,
+        c: &mut impl Bits,
+        slot: usize,
+        d: usize,
+    ) -> Result<usize> {
         if slot < 4 {
             return Ok(slot);
         }
@@ -191,6 +207,15 @@ impl Model {
             value |= c.tree(&mut self.align, 4, true, d)?;
         }
         Ok(value)
+    }
+    fn distance(&mut self, c: &mut impl Bits, n: usize, d: usize) -> Result<usize> {
+        let slot = self.slot_bits(c, (n - 2).min(3), Self::slot(d))?;
+        self.distance_tail(c, slot, d)
+    }
+    pub(super) fn match_prefix(&mut self, c: &mut impl Bits, s: usize, pos: usize) -> Result<()> {
+        c.bit(&mut self.is_match[s][pos & self.pb_mask], 1)?;
+        c.bit(&mut self.rep[s][0], 0)?;
+        Ok(())
     }
     pub(super) fn length(
         &mut self,
