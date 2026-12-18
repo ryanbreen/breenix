@@ -605,14 +605,14 @@ impl Root {
                 })?;
                 #[cfg(not(target_os = "breenix"))]
                 {
-                    // Darwin masks symlink permissions too. Restore the mask
+                    // Both hosts mask symlink permissions. Restore the mask
                     // before propagating any failure from symlinkat.
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
                     let mask = bu_sys::replace_umask(0);
                     let result = check(unsafe {
                         symlinkat(target.as_ptr(), parent.as_raw_fd(), leaf.as_ptr())
                     });
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
                     bu_sys::replace_umask(mask);
                     result?;
                 }

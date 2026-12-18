@@ -199,10 +199,17 @@ fn unsupported(program: &str, case: &Case) -> Option<Reason> {
     {
         return Some(Reason::MissingFacility);
     }
-    // Darwin open(2) lacks O_NOATIME. Its flat xattr namespace accepts
-    // both names that the Linux namespace refusal fixture rejects.
+    // Neither host supports per-open O_NOATIME.
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    if program == "tar"
+        && case.id == "clamped"
+        && case.argv.iter().any(|arg| arg == "--atime-preserve=system")
+    {
+        return Some(Reason::MissingFacility);
+    }
+    // Darwin's flat xattr namespace accepts both names the fixture rejects.
     #[cfg(target_os = "macos")]
-    if program == "tar" && matches!(case.id.as_str(), "clamped" | "x-refused") {
+    if program == "tar" && case.id == "x-refused" {
         return Some(Reason::MissingFacility);
     }
     if matches!(program, "adjtimex" | "hwclock") {
@@ -390,12 +397,12 @@ fn run_case(
     if let Some(name) = &case.fixture {
         let spec = fs::read_to_string(suite.join("fixtures").join(format!("{name}.json")))?;
         let fixture = Fixture::parse(&spec)?;
-        // Darwin applies the process mask to symlinks. The single-threaded
+        // Each host applies the process mask to symlinks. The single-threaded
         // runner stages fixtures in a private directory with explicit modes.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "freebsd"))]
         let mask = bu_sys::replace_umask(0);
         let result = fixture.materialize(dir);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "freebsd"))]
         bu_sys::replace_umask(mask);
         if let Err(e) = result {
             if e.kind() == io::ErrorKind::InvalidFilename || host::invalid_name(&e) {
@@ -486,6 +493,18 @@ fn run_case(
         Stdout::Closed => unwritable_stdout()?,
         _ => Stdio::piped(),
     });
+    // FreeBSD flock(2) needs a lockable descriptor. Preserve the
+    // stdout comparison by capturing the bytes in an unlinked file.
+    #[cfg(target_os = "freebsd")]
+    let descriptor = if program == "flock" && case.id == "descriptor" {
+        let path = dir.join(".stdout");
+        let file = File::create_new(&path)?;
+        fs::remove_file(path)?;
+        cmd.stdout(file.try_clone()?);
+        Some(file)
+    } else {
+        None
+    };
     budget.check()?;
     let target = Target::start(binary, dir, case)?;
     for arg in variant.args(case) {
@@ -523,6 +542,20 @@ fn run_case(
     }
     budget.check()?;
     let (status, out, err) = result;
+    #[cfg(target_os = "freebsd")]
+    let out = if let Some(mut file) = descriptor {
+        use std::io::Read;
+        file.rewind()?;
+        let mut bytes = Vec::new();
+        file.take(bu_case::MAX_OUTPUT as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > bu_case::MAX_OUTPUT {
+            return Err("stdout limit exceeded".into());
+        }
+        bytes
+    } else {
+        out
+    };
     let diff = compare::check(case, binary, dir, goldens, status, &out, &err)?;
     if Instant::now() >= deadline {
         return Err("case or suite timed out".into());

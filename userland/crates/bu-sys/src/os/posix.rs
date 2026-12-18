@@ -39,6 +39,42 @@ mod notifications;
 pub use deferred::*;
 #[cfg(target_os = "macos")]
 pub use notifications::wait_for_child;
+
+/// FreeBSD discards default SIGCHLD even when blocked. Catch it before
+/// scanning so an exit during the scan stays pending for sigtimedwait.
+#[cfg(target_os = "freebsd")]
+pub fn wait_for_child<T>(mut scan: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
+    use signal::{sigaction, sigmask, Sigaction, Signal, SignalSet, SIGCHLD};
+    extern "C" fn child_exited(_: i32) {}
+    let mut mask = SignalSet::default();
+    mask.insert(Signal::CHLD);
+    let old = mask.block()?;
+    let mut prior = Sigaction::default();
+    if let Err(e) = sigaction(
+        SIGCHLD,
+        Some(&Sigaction::new(child_exited)),
+        Some(&mut prior),
+    ) {
+        old.restore()?;
+        return Err(e);
+    }
+    let result = loop {
+        match scan() {
+            Ok(Some(value)) => break Ok(value),
+            Err(e) => break Err(e),
+            Ok(None) => {}
+        }
+        if let Err(e) = launch::wait_signal(sigmask(SIGCHLD), None) {
+            if e.kind() != io::ErrorKind::Interrupted {
+                break Err(e);
+            }
+        }
+    };
+    let restored = sigaction(SIGCHLD, Some(&prior), None);
+    old.restore()?;
+    restored?;
+    result
+}
 #[cfg(test)]
 pub(crate) mod config_probes;
 #[cfg(test)]
