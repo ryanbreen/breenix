@@ -1,6 +1,27 @@
 use std::{env, fs, process::Command};
 
 #[test]
+fn name_defaults_need_a_witness_without_an_override() {
+    assert!(option_map("egrep").contains(r#""mode":["-n","@default-E"]"#));
+    assert!(option_map("bracket").contains(r#""true":["=","@closing-bracket"]"#));
+    assert!(!option_map("vdir").contains("@default-l"));
+}
+
+#[test]
+fn usage_forms_require_actions() {
+    let editor = option_map("vi");
+    assert!(editor.contains(r#""edit":["@editing","@file","@substitution","@write-quit"]"#));
+    assert!(editor.contains("@visual"));
+    assert!(!option_map("arch").contains("@no-args"));
+    assert!(option_map("logname").contains(r#""detached":["@no-args"]"#));
+    assert!(option_map("nohup").contains(r#""terminal":["@command","@nohup.out"]"#));
+    assert!(option_map("yes").contains(r#""multiple-strings":["@strings"]"#));
+    assert!(!option_map("yes").contains(r#""default-y":["@strings"]"#));
+    assert!(option_map("sed").contains("@addresses"));
+    assert!(option_map("sed").contains("@script-commands"));
+}
+
+#[test]
 fn option_map_respects_clusters_values_aliases_and_raw_bytes() {
     let dir = env::temp_dir().join(format!("option-map-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
@@ -94,7 +115,7 @@ fn daily_operands_follow_options_and_their_values() {
         ("chmod", r#""classes":["-v","@symbolic"]"#),
         ("chmod", r#""numeric":["-v","@octal"]"#),
         ("chown", r#""filter":["--from","@user:group"]"#),
-        ("sed", r#""range":["-n","-s","@script"]"#),
+        ("sed", r#""range":["-n","-s","@addresses","@script"]"#),
     ] {
         let map = option_map(program);
         assert!(map.contains(evidence), "{program} {map}");

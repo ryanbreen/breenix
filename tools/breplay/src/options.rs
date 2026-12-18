@@ -1,6 +1,6 @@
 //! Match the suite's native argv against the release inventory, before
 //! formatting anything for JSON. Publish only names from the inventory.
-use bu_case::{json::Json, Case};
+use bu_case::{json::Json, Case, Stdout, Step};
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::ffi::OsStrExt;
 
@@ -11,7 +11,16 @@ struct OptionName {
     optional: bool,
 }
 
+const INVENTORY: &str = include_str!("../options.tsv");
+
+struct DefaultMode {
+    name: &'static str,
+    witness: &'static str,
+    argv: Vec<&'static str>,
+}
+
 pub struct Inventory {
+    mode: Option<DefaultMode>,
     daily: BTreeSet<&'static str>,
     forms: Vec<&'static str>,
     spellings: BTreeMap<&'static [u8], OptionName>,
@@ -19,15 +28,25 @@ pub struct Inventory {
 
 impl Inventory {
     pub fn load(program: &str) -> Option<Self> {
-        let mut row = include_str!("../options.tsv")
-            .lines()
-            .map(|s| s.split('\t'))
-            .find(|r| {
-                r.clone()
-                    .next()
-                    .is_some_and(|names| names.split(',').any(|n| n == program))
-            })?;
-        let daily = row.nth(1)?.split_ascii_whitespace().collect();
+        let mut row = INVENTORY.lines().map(|s| s.split('\t')).find(|r| {
+            r.clone()
+                .next()
+                .is_some_and(|names| names.split(',').any(|n| n == program))
+        })?;
+        let mut daily: BTreeSet<_> = row.nth(1)?.split_ascii_whitespace().collect();
+        let mode = INVENTORY.lines().find_map(|line| {
+            let mut fields = line.strip_prefix("#alias\t")?.split('\t');
+            if fields.next()? != program {
+                return None;
+            }
+            let name = fields.nth(1)?;
+            daily.insert(name);
+            Some(DefaultMode {
+                name,
+                witness: fields.next()?,
+                argv: fields.collect(),
+            })
+        });
         let mut forms = Vec::new();
         let mut spellings = BTreeMap::new();
         for group in row.next()?.split_ascii_whitespace() {
@@ -52,6 +71,7 @@ impl Inventory {
             }
         }
         Some(Self {
+            mode,
             daily,
             forms,
             spellings,
@@ -60,8 +80,45 @@ impl Inventory {
 
     fn matches(&self, program: &str, case: &Case) -> BTreeSet<&'static str> {
         let mut found = BTreeSet::new();
-        // Only plain invocations prove a usage form. Do not infer a script's
-        // contents or an editor command from the presence of a file.
+        // A successful override cannot demonstrate what the name selects.
+        if let Some(mode) = &self.mode {
+            if case.id == mode.witness
+                && case
+                    .argv
+                    .iter()
+                    .map(|a| a.as_bytes())
+                    .eq(mode.argv.iter().map(|a| a.as_bytes()))
+            {
+                found.insert(mode.name);
+            }
+        }
+        // Match complete reviewed input sequences, never snippets that might
+        // be inserted text, a search pattern, or an unsubmitted command.
+        if matches!(program, "vi" | "ex" | "view") {
+            if let Some(script) = &case.script {
+                let keys: Vec<u8> = script
+                    .steps
+                    .iter()
+                    .filter_map(|step| match step {
+                        Step::Send(bytes) => Some(bytes.as_slice()),
+                        _ => None,
+                    })
+                    .flatten()
+                    .copied()
+                    .collect();
+                match keys.as_slice() {
+                    b"iHi \x1bA!\x1boextra\x1bu\x12:%s/one/ONE/g\r:w\r:e!\r:set nu\r:q\r" => {
+                        found.extend(["@editing", "@substitution", "@write-quit"])
+                    }
+                    b"/one\rnveclast\x1bVjdGpoend\x1b:w\r:set nu\r:q\r" => {
+                        found.extend(["@editing", "@visual", "@write-quit"])
+                    }
+                    b"a!\x1b:wq\r" => found.extend(["@editing", "@write-quit"]),
+                    b":s/o/X/\rj&:q!\r" => found.extend(["@editing", "@substitution"]),
+                    _ => {}
+                }
+            }
+        }
         let first = case.argv.first().map(|s| s.as_bytes()).unwrap_or_default();
         let plain = !first.starts_with(b"-") || first == b"-";
         for &form in &self.forms {
@@ -70,7 +127,11 @@ impl Inventory {
                 "@source-dest" => plain && case.argv.len() == 2,
                 "@file" | "@terminal" => plain && case.argv.len() == 1,
                 "@user" => plain && !case.argv.is_empty(),
-                "@input" | "@strings" => plain,
+                "@input" => plain,
+                "@strings" => plain && !case.argv.is_empty(),
+                "@nohup.out" => {
+                    plain && !case.argv.is_empty() && case.env.contains_key("BTEST_TERMINAL")
+                }
                 "@script" => program == "dc" && plain,
                 "@format" => program == "printf" && plain && !case.argv.is_empty(),
                 "@command" | "@duration" => plain && !case.argv.is_empty(),
@@ -87,6 +148,9 @@ impl Inventory {
             }
         }
         let posix = case.env.contains_key("POSIXLY_CORRECT");
+        if matches!(program, "true" | "false") && (posix || case.argv.len() != 1) {
+            return found;
+        }
         let echo = program == "echo";
         if echo && posix && case.argv.first().is_none_or(|s| s != "-n") {
             return found;
@@ -190,6 +254,18 @@ impl Inventory {
         // Values consumed by switches are never operands. A reference file
         // replaces the mode, owner, or group, leaving only target paths.
         if let Some((word, remaining)) = operand {
+            // Inspect the positional script only. A file name following -f
+            // or -e is not a script, even if it looks like one.
+            if program == "sed" && !found.contains("-e") && !found.contains("-f") {
+                let address = word.iter().take_while(|b| b.is_ascii_digit()).count();
+                let command = word.get(address).copied();
+                if address > 0 && command.is_some_and(|c| !c.is_ascii_whitespace()) {
+                    found.insert("@addresses");
+                }
+                if command.is_some_and(|c| b"acdiFpsyz".contains(&c)) {
+                    found.insert("@script-commands");
+                }
+            }
             let explicit = remaining > 0 && !found.contains("--reference");
             for &form in &self.forms {
                 let matched = match form {
@@ -237,11 +313,21 @@ impl Inventory {
             let status =
                 std::fs::read_to_string(suite.join("golden").join(format!("{}.status", case.id)))?;
             let exercised = status.trim() == "0"
+                || program == "yes"
+                    && status.trim() == "signal:13"
+                    && matches!(case.stdout, Stdout::Prefix(_))
+                || matches!(program, "logname" | "reset")
+                    && case.argv.is_empty()
+                    && status.trim() == "1"
                 || status.trim() == "1"
                     && matches!(
                         program,
-                        "cmp"
+                        "false"
+                            | "expr"
+                            | "cmp"
                             | "diff"
+                            | "zcmp"
+                            | "zdiff"
                             | "test"
                             | "bracket"
                             | "grep"

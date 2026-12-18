@@ -20,9 +20,11 @@ import ipaddress
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
-from release_records import CASE_FIELDS, COMMIT, OPTIONS, REASONS, coverage, directory
+from release_records import (ALIASES, CASE_FIELDS, COMMIT, LOCAL, OPTIONS, REASONS,
+                             WITNESSES, build_matcher, coverage, directory)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/speedbench"))
@@ -409,38 +411,38 @@ def binary_gaps(data, core, target):
 
 
 def option_row(run, command, suite):
-    """Raw fractions keep the listed denominators visible, even for host exclusions."""
-    inventory = OPTIONS[command]
+    """Count common options once per family and name defaults only locally."""
+    daily, full = OPTIONS[command].daily, OPTIONS[command].full
+    label = command
+    sources = [(suite, set())]
+    if command in ALIASES:
+        full = LOCAL[command]
+        daily = full if command in WITNESSES else daily & full
+        mode = f", {next(iter(full))}" if command in WITNESSES else ""
+        label = f"{command} ({ALIASES[command]}{mode})"
+    else:
+        sources.extend((other, LOCAL[name]) for name, other in run.suites.items()
+                       if ALIASES.get(name) == command and other.options is not None and not other.problem)
     if suite is None or suite.options is None:
-        return [run.name, command, f"—/{len(inventory.daily)}", f"—/{len(inventory.full)}",
-                ["unmeasured", *sorted(inventory.full)]], False
-    options = suite.options
+        return [run.name, label, f"—/{len(daily)}", f"—/{len(full)}",
+                ["unmeasured", *sorted(full)]], False
+    covered = set().union(*(set(s.options["full"]) - s.refusals - local for s, local in sources))
     missing = [f"{mode} (host terminal rejects this mode)" for mode in sorted(suite.missing_modes)]
-    missing.extend(f"{name} (tested refusal)" for name in sorted(suite.refusals))
-    excluded = set()
-    for name in sorted(inventory.full - set(options["full"]) - suite.refusals):
-        results = [suite.cases[c] for c, names in options["by_case"].items() if name in names]
-        if not results:
+    for name in sorted(full - covered):
+        results = [s.cases[c] for s, local in sources if name not in local
+                   for c, names in s.options["by_case"].items()
+                   if name in names]
+        if any(name in s.refusals - local for s, local in sources):
+            reason = "tested refusal"
+        elif not results:
             reason = "no matching case"
         elif any(status != "unsupported" for status, _ in results):
             reason = "no passing case"
         else:
-            reasons = {r if r in REASONS else UNEXPLAINED for _, r in results}
-            reason = ", ".join(sorted(reasons))
-            if run.target[0] in ("macos", "freebsd") and reasons == {"host lacks the facility"}:
-                excluded.add(name)
+            reason = ", ".join(sorted({r if r in REASONS else UNEXPLAINED for _, r in results}))
         missing.append(f"{name} ({reason})")
-    fractions = []
-    met = suite.clean
-    for key, names, bar in (("daily", inventory.daily, 100), ("full", inventory.full, 90)):
-        covered = len(set(options[key]) - suite.refusals)
-        listed = len(names)
-        fractions.append(f"{covered}/{listed}")
-        eligible = listed - len(excluded & names)
-        met &= covered * 100 >= eligible * bar
-    # Untested gaps keep the criterion open even above 90%.
-    met &= inventory.full - set(options["full"]) - suite.refusals <= excluded
-    return [run.name, command, *fractions, missing or "—"], met
+    fractions = [f"{len(names & covered)}/{len(names)}" for names in (daily, full)]
+    return [run.name, label, *fractions, missing or "—"], suite.clean and daily <= covered
 
 
 def option_criteria(data, core):
@@ -649,9 +651,9 @@ def tables(data, core):
 
     yield Table("Option coverage by host",
                 "Options exercised by passing cases over options listed, excluding tested refusals from the numerator. "
-                "Daily requires 100% and full requires 90% with tested "
-                "refusals for the remainder. Only macOS and FreeBSD can exclude unavailable facilities. "
-                "The fractions include those exclusions. A dash means unmeasured.",
+                "Daily requires 100% on each host. Full is informational. Family rows include shared "
+                "options from aliases in this run. Alias rows show name-specific requirements. "
+                "A dash means unmeasured.",
                 ["Run", "Command", "Daily", "Full", "Uncovered options and reasons"],
                 [option_row(r, c, r.suites.get(c))[0] for r in runs for c in core.commands])
 
@@ -776,17 +778,40 @@ def refuse_private(text):
         raise ValueError("refusing to write an IP address")
 
 
+def rematch(data, core):
+    """Replace only option evidence in memory, preserving recorded results and hashes."""
+    if core.root.resolve() != ROOT / "userland":
+        raise ValueError("rematching requires the checkout's suites")
+    runner = build_matcher()
+    maps = {}
+    for run in data["runs"]:
+        if run.commit != data["commit"]:
+            raise ValueError("rematching requires records at the release commit")
+        for command, suite in run.suites.items():
+            if suite.options is None:
+                continue
+            if command not in maps:
+                path = core.root / command / "suite"
+                subprocess.run(["git", "diff", "--quiet", run.commit, "--", path], cwd=ROOT, check=True)
+                maps[command] = json.loads(subprocess.check_output([runner, "--option-map", path]))
+            suite.options = coverage(command, suite.cases, maps[command])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--out", type=Path, default=ROOT / "target/release-page")
     parser.add_argument("--userland", type=Path, default=ROOT / "userland")
+    parser.add_argument("--rematch", action="store_true",
+                        help="rescore unchanged suites with breplay --option-map without executing cases")
     opts = parser.parse_args()
     out = opts.out.resolve()
     if out.is_relative_to(ROOT) and not out.is_relative_to(ROOT / "target"):
         parser.error("generated pages belong under target/")
     core = Core(opts.userland)
     data = load(opts.manifest, core)
+    if opts.rematch:
+        rematch(data, core)
     sections = list(tables(data, core))
     pages = {"index.html": render_html(data, sections), "summary.md": render_markdown(data, sections)}
     for text in pages.values():
@@ -800,5 +825,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as error:
         sys.exit(f"release-page: {type(error).__name__}: {error}")

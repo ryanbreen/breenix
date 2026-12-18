@@ -15,6 +15,34 @@ COMMIT = "1" * 40
 
 
 class ReleasePageTest(unittest.TestCase):
+    def test_family_evidence_and_local_default(self):
+        import runpy
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.pop, 0)
+        page = runpy.run_path(str(ROOT / "scripts/release-page.py"))
+        run = page["Run"](("linux", "aarch64"), "individual", COMMIT, "", "", None, None, False, True)
+        row = page["option_row"]
+
+        def measured(command, names):
+            cases = {"mode": ("pass", None)}
+            options = page["coverage"](command, cases, {"mode": sorted(names)})
+            run.suites[command] = page["Suite"]((1, 0, 0), cases, options=options)
+            return row(run, command, run.suites[command])
+
+        measured("egrep", ["-n"])
+        flags = page["OPTIONS"]["grep"].daily
+        cells, met = measured("grep", flags - {"-n"})
+        self.assertTrue(met)
+        self.assertEqual(cells[2], f"{len(flags)}/{len(flags)}")
+        self.assertIn(" (no matching case)", str(cells[4]))
+        self.assertFalse(row(run, "egrep", run.suites["egrep"])[1])
+        self.assertTrue(measured("egrep", ["@default-E"])[1])
+        measured("zcmp", ["-i"])
+        self.assertIn("-i (no matching case)", measured("zdiff", [])[0][4])
+        measured("chown", ["--from"])
+        self.assertEqual(measured("chgrp", ["@group"])[0][2], "1/1")
+        self.assertEqual(measured("chown", [])[0][2], "0/5")
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
