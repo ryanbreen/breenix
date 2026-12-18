@@ -11,7 +11,7 @@
       "toolchain": "nightly-2025-06-24",
       "records": "macos",
       "version": "27.0",
-      "link": "records/macos"
+      "published": true
     },
     {
       "host": "linux",

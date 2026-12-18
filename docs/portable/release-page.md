@@ -28,14 +28,14 @@ Paths are relative to the manifest. Commits are full hashes.
     "commit": "COMMIT", "runner": "BREPLAY COMMIT",
     "toolchain": "nightly-2025-06-24", "version": "13",
     "image": "sha256:CONTAINER IMAGE ID",
-    "records": "linux", "link": "records/linux"
+    "records": "linux", "published": true
   }],
   "speed": [{"arch": "aarch64", "results": "speed/results.json"}],
   "artifacts": [{"host": "linux", "arch": "aarch64", "commit": "COMMIT", "directory": "release"}]
 }
 ```
 
-`mirror`, `version`, `image`, and `link` are optional. The page lists what is
+`mirror`, `version`, `image`, and `published` are optional. The page lists what is
 absent. `host` is `macos`, `linux`, `freebsd`, or `breenix`. `form` is `bu`
 for suites run through its links, or `individual`.
 
@@ -50,10 +50,11 @@ for suites run through its links, or `individual`.
   unsupported. Use it only when the case results are gone. The page marks the
   run as suite totals only, and its unsupported cases have no recorded reason.
 
-`link` is where the release publishes those records, relative to the page. A
-directory's records are linked as `LINK/COMMAND.json` and a case table as
-`LINK.tsv`. Review a record before publishing it, because failure text can
-contain local paths.
+Set `published` when the release publishes those records beside the page. A
+directory's records go at `records/HOST-ARCH-FORM/COMMAND.json` and a case
+table at `records/HOST-ARCH-FORM.tsv`, for example
+`records/linux-aarch64-bu/gzip.json`. Review a record before publishing it,
+because failure text can contain local paths.
 
 `speed` takes `results.json` files from [speedbench](../../tools/speedbench/README.md).
 The page applies the release bar: the interval's upper end is at most 1.20

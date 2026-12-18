@@ -68,7 +68,7 @@ class ReleasePageTest(unittest.TestCase):
 
         self.assertIn("| macOS ARM64 | 300 | 2 | 1,000 | 30.0% |", summary)
         self.assertIn(hashlib.sha256(b"x" * 300).hexdigest(), page)
-        self.assertIn('<a href="records/macos/gzip.json">gzip</a>', page)
+        self.assertIn('<a href="records/macos-aarch64-bu/gzip.json">gzip</a>', page)
         self.assertIn("<tr><td>uname</td><td>macOS</td><td>system</td></tr>", page)
 
         state, rest = self.state(summary, "4. Suites")
@@ -93,7 +93,7 @@ class ReleasePageTest(unittest.TestCase):
             run = manifest["runs"][2]
             manifest["mirror"] = "4" * 40
             manifest["runs"] = [
-                {**run, "host": host, "arch": arch, "form": form, "link": "records/all", "image": "sha256:" + "3" * 64}
+                {**run, "host": host, "arch": arch, "form": form, "published": True, "image": "sha256:" + "3" * 64}
                 for host, arch in hosts for form in ("bu", "individual")]
             manifest["artifacts"] = [{"host": host, "arch": arch, "commit": COMMIT, "directory": "bin"}
                                      for host, arch in hosts]
@@ -149,7 +149,7 @@ class ReleasePageTest(unittest.TestCase):
                 self.assertNotIn(secret, output)
             self.assertNotIn(str(self.base), output)
 
-        for key, value in (("version", "192.0.2.7"), ("link", "/home/sample"), ("toolchain", text), ("host", text)):
+        for key, value in (("version", "192.0.2.7"), ("published", "/home/sample"), ("toolchain", text), ("host", text)):
             with self.subTest(key):
                 shutil.copy(FIXTURE / "release.json", self.base)
                 shutil.rmtree(self.base / "out", ignore_errors=True)
@@ -170,6 +170,11 @@ class ReleasePageTest(unittest.TestCase):
         _, page, summary = self.generate()
         self.assertIn("<td class=\"bad\">2/1/1 incomplete (counts disagree with the cases)</td>", page)
         self.assertIn("| macOS ARM64, bu links | 1 | 1 | 0 | 1 | 0 | 5 | 1 | 2 |", summary)
+
+    def test_private_link_is_not_copied(self):
+        self.edit("release.json", lambda m: m["runs"][0].update(link="records/sample-user/sample-host"))
+        _, page, _ = self.generate()
+        self.assertNotIn("sample", page)
 
 
 if __name__ == "__main__":

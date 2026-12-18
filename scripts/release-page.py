@@ -98,7 +98,7 @@ class Run:
     runner: str
     version: str | None
     image: str | None
-    link: str | None
+    published: bool
     raw: bool
     table: str | None = None
     suites: dict = field(default_factory=dict)
@@ -106,6 +106,11 @@ class Run:
     @property
     def name(self):
         return f"{target_name(self.target)}, {FORMS[self.form]}"
+
+    @property
+    def link(self):
+        """Where the release puts the records. Built from fixed names, so it cannot carry a private one."""
+        return f"records/{'-'.join([*self.target, self.form])}" if self.published else None
 
     def totals(self):
         return [sum(s.counts[i] for s in self.suites.values()) for i in range(3)]
@@ -216,9 +221,11 @@ def load_run(row, base, core):
         # Four numeric parts would be indistinguishable from an IPv4 address.
         version=checked(row, "version", r"\d+(\.\d+){0,2}", optional=True),
         image=checked(row, "image", r"sha256:[0-9a-f]{64}", optional=True),
-        link=checked(row, "link", r"[a-z0-9-]+(/[a-z0-9-]+)*", optional=True),
+        published=row.get("published", False),
         raw=raw,
     )
+    if type(run.published) is not bool:
+        raise ValueError("published must be true or false")
     if raw:
         suites = {}
         for file in sorted(path.glob("*.json")):
