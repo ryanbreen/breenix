@@ -245,5 +245,9 @@ pub fn finish(w: &mut impl Write, f: Format) -> Result<()> {
 }
 pub fn blocks(n: u64) {
     let count = n.div_ceil(512);
-    eprintln!("{count} block{}", if count == 1 { "" } else { "s" })
+    let _ = writeln!(
+        io::stderr(),
+        "{count} block{}",
+        if count == 1 { "" } else { "s" }
+    );
 }

@@ -282,16 +282,12 @@ fn read_archive(
     res
 }
 
-pub fn main(is_tar: bool) -> ExitCode {
-    run_with_args(is_tar, std::env::args_os())
-}
-
 pub fn run_with_args(is_tar: bool, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let mut meter = None;
     let result = run(is_tar, argv, &mut meter);
     let prog = if is_tar { "tar" } else { "cpio" };
     if let Err(e) = &result {
-        eprintln!("{prog}: {e}");
+        let _ = writeln!(io::stderr(), "{prog}: {e}");
         if is_tar
             && matches!(
                 e.to_string().as_str(),
@@ -301,11 +297,14 @@ pub fn run_with_args(is_tar: bool, argv: impl Iterator<Item = std::ffi::OsString
                     | "Unexpected EOF in archive"
             )
         {
-            eprintln!("tar: Exiting with failure status due to previous errors")
+            let _ = writeln!(
+                io::stderr(),
+                "tar: Exiting with failure status due to previous errors"
+            );
         }
     }
     if let Some(n) = meter {
-        eprintln!("BTEST_STEPS={n}")
+        let _ = writeln!(io::stderr(), "BTEST_STEPS={n}");
     }
     result.unwrap_or(ExitCode::from(2))
 }

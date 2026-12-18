@@ -34,7 +34,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     if argv.get(1).is_some_and(|arg| arg == "__pty-job") {
         return ExitCode::from(u8::from(terminal::job(argv.into_iter().skip(2)).is_err()));
     }
-    // Like std::env::args, panic on any word that is not valid UTF-8, including the name.
+    // The management CLI expects UTF-8, including the name.
     let args: Vec<_> = argv
         .into_iter()
         .map(|arg| arg.into_string().unwrap())

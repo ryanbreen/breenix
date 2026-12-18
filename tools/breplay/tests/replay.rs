@@ -12,6 +12,10 @@ fn probe() {
     let args: Vec<_> = env::args_os().collect();
     let open_rw = |path: &str| fs::File::options().read(true).write(true).open(path);
     match args[1].as_bytes() {
+        b"linked" => {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(fs::metadata(&args[0]).unwrap().nlink(), 2);
+        }
         #[cfg(target_os = "linux")]
         b"accounts" => {
             for path in ["/etc/passwd", "/etc/group"] {
@@ -131,6 +135,21 @@ fn main() {
         }
     };
     let root = dir.join("private");
+    // Verify the probe artifact while retaining the suite's program identity.
+    golden("linked", b"", b"", "0\n");
+    fs::write(dir.join("manifest.json"),
+        r#"{"format":1,"program":"clear","binary":"probe","cases":[{"id":"linked","source":"manual","argv":["linked"]}]}"#).unwrap();
+    let staged = Command::new(env!("CARGO_BIN_EXE_breplay"))
+        .args(["--package", "probe"])
+        .args([env::current_exe().unwrap().as_path(), &dir, &root])
+        .output()
+        .unwrap();
+    assert!(staged.status.success(), "{staged:?}");
+    let Json::Object(summary) = Json::parse(std::str::from_utf8(&staged.stdout).unwrap()).unwrap()
+    else {
+        panic!("{staged:?}");
+    };
+    assert_eq!(summary["program"].to_string(), r#""clear""#);
     #[cfg(target_os = "linux")]
     {
         // Stand in for each command in the pinned image. The child has to

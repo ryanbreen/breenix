@@ -1,6 +1,6 @@
 # Replay a userland suite on a host
 
-`breplay BINARY SUITE NEW_WORK_ROOT [ALIAS ...]` runs the cases in
+`breplay [--package NAME] BINARY SUITE NEW_WORK_ROOT [ALIAS ...]` runs the cases in
 `SUITE/manifest.json` as the invoking, unprivileged account. It requires
 a trusted, prebuilt command for the host and a trusted suite. It does no
 installation or guest setup. On macOS, the guard checks the suite program's
@@ -9,6 +9,18 @@ bytes with the current Cargo artifact before creating aliases or launching
 cases. Keep the checkout and Python 3 available. Use the original debug or
 release path so the guard can select the matching profile and target.
 The Linux-only dependencies of this runner use the Linux syscall ABI.
+
+For a multi-call link, pass `--package bu` to verify the Cargo artifact
+behind the link. Keep the suite manifest unchanged. Its program selects
+the helpers, shell access, and host variants. The runner hard-links the
+verified executable under the required helper names in its private PATH.
+For example, after building the release binary and checking its native
+dependency tree, run
+
+```sh
+userland/target/release/bu --install ./links
+nice -n 15 tools/breplay/target/release/breplay --package bu ./links/find userland/find/suite ./find-work
+```
 
 From the repository root, with a compatible build of clear:
 

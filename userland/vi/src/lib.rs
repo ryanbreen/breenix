@@ -152,7 +152,9 @@ pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>)
     }
     if visual {
         if files.len() > 1 {
-            println!("{} files to edit", files.len());
+            if let Err(e) = writeln!(io::stdout(), "{} files to edit", files.len()) {
+                return diag.error(format_args!("write error: {}", bu_diag::file_error(&e)), 1);
+            }
         }
         for line in initial.drain(..) {
             if let Err(e) = editor.command(&line, &mut io::empty(), &mut io::sink()) {

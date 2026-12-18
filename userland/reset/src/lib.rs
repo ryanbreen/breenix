@@ -88,7 +88,7 @@ pub fn initialize(reset: bool) -> Result<(), (u8, String)> {
 
 mod setup;
 mod terminal;
-pub use setup::{tset, tset_with_args};
+pub use setup::tset_with_args;
 pub use terminal::{dimensions, entry, Entry};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -100,4 +100,23 @@ fn symbolic_attribute_error() {
         apply(reader.as_fd(), true).unwrap_err(),
         "tcgetattr: ENOTTY"
     );
+}
+
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
+    let mut args = argv.skip(1).peekable();
+    let explicit = args.peek().is_some();
+    if args.any(|s| s == "-V") {
+        return bu_diag::Diagnostics("reset").version(env!("CARGO_PKG_VERSION"), 0);
+    }
+    // An explicit terminal type uses the same descriptor probing as tput reset.
+    if explicit {
+        if let Err((status, reason)) = initialize(true) {
+            return bu_diag::Diagnostics("reset").error(reason, status);
+        }
+        return bu_diag::Diagnostics("reset").finish(bu_io::stdout(|out| out.write_all(RIS)), 0);
+    }
+    if let Err(error) = restore() {
+        return bu_diag::Diagnostics("reset").error(error, 1);
+    }
+    std::process::ExitCode::SUCCESS
 }

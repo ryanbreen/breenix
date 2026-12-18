@@ -4,26 +4,17 @@ version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 
-[dependencies]
-bu-archive = { path = "../bu-archive" }
-bu-pager = { path = "../bu-pager" }
-cp = { path = "../../cp" }
-find = { path = "../../find" }
-gawk = { path = "../../gawk" }
-grep = { path = "../../grep" }
-gzip = { path = "../../gzip" }
-ls = { path = "../../ls" }
-sed = { path = "../../sed" }
-stty = { path = "../../stty" }
-vi = { path = "../../vi" }
-xz = { path = "../../xz" }
-
 # Cargo discovers src/bin/bu.rs. Only the individual commands go in guest images.
 [lints.rust]
 unsafe_code = "forbid"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
 
 [dev-dependencies]
+bu-archive = { path = "../bu-archive" }
+bu-pager = { path = "../bu-pager" }
+
+[dependencies]
+bu-sys = { path = "../bu-sys" }
 ar = { path = "../../ar" }
 arch = { path = "../../arch" }
 awk = { path = "../../awk" }
@@ -31,18 +22,24 @@ b2sum = { path = "../../b2sum" }
 base32 = { path = "../../base32" }
 base64 = { path = "../../base64" }
 basename = { path = "../../basename" }
+basenc = { path = "../../basenc" }
 bc = { path = "../../bc" }
 bracket = { path = "../../bracket" }
 bunzip2 = { path = "../../bunzip2" }
 bzcat = { path = "../../bzcat" }
+bzip2 = { path = "../../bzip2" }
 cal = { path = "../../cal" }
 cat = { path = "../../cat" }
 chgrp = { path = "../../chgrp" }
 chmod = { path = "../../chmod" }
+chown = { path = "../../chown" }
 chroot = { path = "../../chroot" }
+cksum = { path = "../../cksum" }
+clear = { path = "../../clear" }
 cmp = { path = "../../cmp" }
 column = { path = "../../column" }
 comm = { path = "../../comm" }
+cp = { path = "../../cp" }
 cpio = { path = "../../cpio" }
 cut = { path = "../../cut" }
 date = { path = "../../date" }
@@ -53,6 +50,7 @@ diff = { path = "../../diff" }
 dir = { path = "../../dir" }
 dircolors = { path = "../../dircolors" }
 dirname = { path = "../../dirname" }
+dos2unix = { path = "../../dos2unix" }
 du = { path = "../../du" }
 echo = { path = "../../echo" }
 ed = { path = "../../ed" }
@@ -63,15 +61,23 @@ expand = { path = "../../expand" }
 expr = { path = "../../expr" }
 false = { path = "../../false" }
 fgrep = { path = "../../fgrep" }
+find = { path = "../../find" }
 flock = { path = "../../flock" }
 fold = { path = "../../fold" }
+free = { path = "../../free" }
+fuser = { path = "../../fuser" }
+gawk = { path = "../../gawk" }
 getconf = { path = "../../getconf" }
 getopt = { path = "../../getopt" }
+grep = { path = "../../grep" }
 groups = { path = "../../groups" }
 gunzip = { path = "../../gunzip" }
+gzip = { path = "../../gzip" }
 hd = { path = "../../hd" }
 head = { path = "../../head" }
+hexdump = { path = "../../hexdump" }
 hostname = { path = "../../hostname" }
+id = { path = "../../id" }
 install = { path = "../../install" }
 join = { path = "../../join" }
 kill = { path = "../../kill" }
@@ -79,12 +85,16 @@ less = { path = "../../less" }
 link = { path = "../../link" }
 ln = { path = "../../ln" }
 logname = { path = "../../logname" }
+ls = { path = "../../ls" }
+lspci = { path = "../../lspci" }
+lsusb = { path = "../../lsusb" }
 lzcat = { path = "../../lzcat" }
 lzma = { path = "../../lzma" }
 man = { path = "../../man" }
 md5sum = { path = "../../md5sum" }
 mkdir = { path = "../../mkdir" }
 mkfifo = { path = "../../mkfifo" }
+mknod = { path = "../../mknod" }
 mktemp = { path = "../../mktemp" }
 more = { path = "../../more" }
 mv = { path = "../../mv" }
@@ -95,17 +105,25 @@ nproc = { path = "../../nproc" }
 od = { path = "../../od" }
 paste = { path = "../../paste" }
 patch = { path = "../../patch" }
+pidof = { path = "../../pidof" }
+pmap = { path = "../../pmap" }
 printenv = { path = "../../printenv" }
 printf = { path = "../../printf" }
+ps = { path = "../../ps" }
+pstree = { path = "../../pstree" }
 pwd = { path = "../../pwd" }
+pwdx = { path = "../../pwdx" }
 readlink = { path = "../../readlink" }
+realpath = { path = "../../realpath" }
 renice = { path = "../../renice" }
+reset = { path = "../../reset" }
 resize = { path = "../../resize" }
 rev = { path = "../../rev" }
 rm = { path = "../../rm" }
 rmdir = { path = "../../rmdir" }
 script = { path = "../../script" }
 scriptreplay = { path = "../../scriptreplay" }
+sed = { path = "../../sed" }
 seq = { path = "../../seq" }
 setsid = { path = "../../setsid" }
 sha1sum = { path = "../../sha1sum" }
@@ -118,12 +136,16 @@ sleep = { path = "../../sleep" }
 sort = { path = "../../sort" }
 split = { path = "../../split" }
 stat = { path = "../../stat" }
+stdbuf = { path = "../../stdbuf" }
 strings = { path = "../../strings" }
+stty = { path = "../../stty" }
 sync = { path = "../../sync" }
+sysctl = { path = "../../sysctl" }
 tac = { path = "../../tac" }
 tail = { path = "../../tail" }
 tar = { path = "../../tar" }
 tee = { path = "../../tee" }
+test = { path = "../../test" }
 time = { path = "../../time" }
 timeout = { path = "../../timeout" }
 touch = { path = "../../touch" }
@@ -134,6 +156,7 @@ true = { path = "../../true" }
 truncate = { path = "../../truncate" }
 tset = { path = "../../tset" }
 tty = { path = "../../tty" }
+uname = { path = "../../uname" }
 uncompress = { path = "../../uncompress" }
 unexpand = { path = "../../unexpand" }
 uniq = { path = "../../uniq" }
@@ -142,42 +165,38 @@ unlink = { path = "../../unlink" }
 unlzma = { path = "../../unlzma" }
 unxz = { path = "../../unxz" }
 unzip = { path = "../../unzip" }
+uptime = { path = "../../uptime" }
 uudecode = { path = "../../uudecode" }
+uuencode = { path = "../../uuencode" }
 vdir = { path = "../../vdir" }
+vi = { path = "../../vi" }
 view = { path = "../../view" }
+vmstat = { path = "../../vmstat" }
 watch = { path = "../../watch" }
 wc = { path = "../../wc" }
 which = { path = "../../which" }
 whoami = { path = "../../whoami" }
 xargs = { path = "../../xargs" }
 xxd = { path = "../../xxd" }
+xz = { path = "../../xz" }
 xzcat = { path = "../../xzcat" }
 yes = { path = "../../yes" }
 zcat = { path = "../../zcat" }
 zcmp = { path = "../../zcmp" }
+zdiff = { path = "../../zdiff" }
 zegrep = { path = "../../zegrep" }
 zfgrep = { path = "../../zfgrep" }
+zgrep = { path = "../../zgrep" }
+zless = { path = "../../zless" }
 zmore = { path = "../../zmore" }
-free = { path = "../../free" }
-fuser = { path = "../../fuser" }
-lspci = { path = "../../lspci" }
-lsusb = { path = "../../lsusb" }
-pidof = { path = "../../pidof" }
-pmap = { path = "../../pmap" }
-ps = { path = "../../ps" }
-pstree = { path = "../../pstree" }
-pwdx = { path = "../../pwdx" }
-stdbuf = { path = "../../stdbuf" }
-sysctl = { path = "../../sysctl" }
-uptime = { path = "../../uptime" }
-vmstat = { path = "../../vmstat" }
 
 # These link libbreenix. Its raw system calls use Breenix's numbers, so a macOS
 # or FreeBSD host must never run them. Linux runs them in the pinned container.
-[target.'cfg(any(target_os = "breenix", target_os = "linux"))'.dev-dependencies]
+[target.'cfg(any(target_os = "breenix", target_os = "linux"))'.dependencies]
 adjtimex = { path = "../../adjtimex" }
 btest = { path = "../../btest" }
 chrt = { path = "../../chrt" }
+chvt = { path = "../../chvt" }
 deallocvt = { path = "../../deallocvt" }
 dmesg = { path = "../../dmesg" }
 dumpkeys = { path = "../../dumpkeys" }
@@ -193,6 +212,7 @@ loadkeys = { path = "../../loadkeys" }
 lscpu = { path = "../../lscpu" }
 lsof = { path = "../../lsof" }
 openvt = { path = "../../openvt" }
+pgrep = { path = "../../pgrep" }
 pidwait = { path = "../../pidwait" }
 pkill = { path = "../../pkill" }
 setconsole = { path = "../../setconsole" }
