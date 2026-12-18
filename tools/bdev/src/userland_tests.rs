@@ -348,6 +348,7 @@ fn before(fixture: &Fixture) -> Tree {
     fs::hard_link(fixture.path("box/bin/ash"), fixture.path("box/bin/sh")).unwrap();
     fixture.installed("usr/bin/tar", "moved tar");
     fixture.installed("usr/bin/mine", "installed by hand");
+    fixture.installed("bin/.cat.bdev-new", "unrelated");
     symlink("../bin/cat", fixture.path("box/sbin/cat")).unwrap();
     let directory = |mode: &str| Node::Dir {
         mode: mode.into(),
@@ -409,6 +410,17 @@ fn a_sync_installs_changed_bytes_records_them_and_rolls_back() {
 
         let (record, pending) = live.record(&image("base")).unwrap();
         assert!(!pending && record.commit == "base");
+        // A name this sync would stage under is someone else's file until the record is written.
+        let taken = fixture
+            .path("box")
+            .join(&staged(&changes[0].path, 1, 0)[1..]);
+        fs::write(&taken, "theirs").unwrap();
+        let next = sync("next", "base", &[], changes.clone());
+        live.install(record.clone(), next, &fixture.path("built"))
+            .unwrap_err();
+        assert_eq!(fs::read_to_string(&taken).unwrap(), "theirs");
+        assert!(!live.record(&image("base")).unwrap().1);
+        fs::remove_file(taken).unwrap();
         live.install(
             record,
             sync("next", "base", &[], changes),
@@ -418,6 +430,7 @@ fn a_sync_installs_changed_bytes_records_them_and_rolls_back() {
         assert_eq!(
             fixture.contents(),
             [
+                "bin/.cat.bdev-new 755 unrelated",
                 "bin/[ 755 bracket",
                 "bin/ash 755 new box",
                 "bin/cat 755 new cat",

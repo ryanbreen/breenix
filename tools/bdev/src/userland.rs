@@ -248,10 +248,11 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-/// Where a new file waits, in the directory it will be renamed within.
-fn staged(path: &str) -> String {
-    let (parent, name) = path.rsplit_once('/').expect("absolute path");
-    format!("{parent}/.{name}.bdev-new")
+/// Where a sync's change waits, in the directory it will be renamed within. The sync's
+/// time and the change's place in its record make the name that sync's own.
+pub(super) fn staged(path: &str, time_unix_ms: u64, index: usize) -> String {
+    let (parent, _) = path.rsplit_once('/').expect("absolute path");
+    format!("{parent}/.bdev-{time_unix_ms}-{index}")
 }
 
 const FUNCTIONS: &str = r#"
@@ -421,6 +422,13 @@ impl Live<'_> {
     /// Put each change's `new` node in place. `files` holds the new bytes, by path.
     pub fn install(&self, mut record: Record, sync: Sync, files: &Path) -> Result<Record> {
         let changes = sync.changes.clone();
+        let time = sync.time_unix_ms;
+        // A rollback removes these names once the record below claims them.
+        let names = changes.iter().enumerate();
+        let names: Vec<_> = names.map(|(i, c)| staged(&c.path, time, i)).collect();
+        if let Some(name) = self.inventory(&names)?.keys().next() {
+            return Err(format!("{name} already exists on the box").into());
+        }
         let previous = self.state(PREVIOUS);
         let mut prepare = format!("mkdir -p -m 700 {}\n", quote(&previous));
         for change in &changes {
@@ -444,9 +452,9 @@ impl Live<'_> {
         let mut first: BTreeMap<String, String> = BTreeMap::new();
         let mut finish = String::new();
         let mut commit = String::new();
-        for change in &changes {
+        for (change, stage) in changes.iter().zip(&names) {
             let path = self.at(&change.path);
-            let stage = staged(&path);
+            let stage = self.at(stage);
             match &change.new {
                 Some(Node::File {
                     sha256,
@@ -538,9 +546,9 @@ impl Live<'_> {
         }
         let (mut prepare, mut commit, mut directories) =
             (String::new(), String::new(), String::new());
-        for change in &sync.changes {
+        for (index, change) in sync.changes.iter().enumerate() {
             let path = self.at(&change.path);
-            let stage = staged(&path);
+            let stage = self.at(&staged(&change.path, sync.time_unix_ms, index));
             // An interrupted sync can leave its own upload here.
             if !matches!(change.new, Some(Node::Dir { .. })) {
                 prepare.push_str(&format!("rm -f {}\n", quote(&stage)));
