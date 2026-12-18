@@ -57,7 +57,7 @@ size and an end marker. LZMA2 can store an incompressible packet verbatim.
 For full 64 KiB packets the automatic tree path checks literal-context
 frequencies, repeated words, and sampled dictionary matches. When these
 suggest little compression, it stores the packet without a trial encode
-and indexes every fourth suffix for later matches. This heuristic can
+and indexes one suffix in four for later matches. This heuristic can
 miss savings on data that appears random.
 
 For automatic threading, the worker count is bounded by available parallelism

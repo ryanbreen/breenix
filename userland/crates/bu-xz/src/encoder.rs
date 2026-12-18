@@ -672,8 +672,8 @@ fn chunks(input: impl Read, w: &mut impl Write, o: Options) -> Result<(usize, us
         let mut rc = Range::new();
         let store = parser.finder.incompressible(&src.data, start, src.base);
         if store {
-            // Index every fourth suffix. A later copy can start a match
-            // within three bytes, and old tree links retain their positions.
+            // Sample one suffix in four. Keep absolute positions so
+            // the existing tree links still refer to the right bytes.
             let finder = &mut parser.finder;
             src.at += 65536;
             finder
