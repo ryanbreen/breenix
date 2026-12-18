@@ -7,15 +7,34 @@ use std::{
 };
 
 /// The operand name and the descriptor the next child must inherit.
-/// Keep it alive through spawn, then drop it before feeding the pipe.
+/// Close the parent descriptor after spawn and keep the operand until
+/// the input writer is closed and the child has exited.
 pub struct PipeOperand {
     path: OsString,
-    _held: OwnedFd,
+    held: Option<OwnedFd>,
+    #[cfg(target_os = "freebsd")]
+    writer: Option<std::thread::JoinHandle<()>>,
 }
 
 impl PipeOperand {
     pub fn path(&self) -> &Path {
         Path::new(&self.path)
+    }
+
+    /// Let an early child exit reach the producer as EPIPE.
+    pub fn close_parent(&mut self) {
+        self.held = None;
+    }
+}
+
+#[cfg(target_os = "freebsd")]
+impl Drop for PipeOperand {
+    fn drop(&mut self) {
+        // On spawn failure we still own the watch pipe's write end.
+        self.close_parent();
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
     }
 }
 
@@ -49,7 +68,9 @@ pub fn inherit_pipe(reader: io::PipeReader) -> io::Result<PipeOperand> {
             crate::launch::inherit(fd, false)?;
             Ok(PipeOperand {
                 path: path.into(),
-                _held: reader.into(),
+                held: Some(reader.into()),
+                #[cfg(target_os = "freebsd")]
+                writer: None,
             })
         }
         #[cfg(target_os = "freebsd")]
@@ -135,10 +156,7 @@ mod fifo {
                 let _ = io::copy(&mut reader, &mut out);
             }
         });
-        if let Err(e) = writer {
-            remove(&fifo);
-            return Err(e);
-        }
+        let writer = writer.inspect_err(|_| remove(&fifo))?;
         // The next child holds the only write end, so end of file on
         // `watch` means the child has exited or closed it.
         let watched = io::pipe().and_then(|(mut watch, held)| {
@@ -153,10 +171,12 @@ mod fifo {
         match watched {
             Ok(held) => Ok(PipeOperand {
                 path: fifo.into_os_string(),
-                _held: held.into(),
+                held: Some(held.into()),
+                writer: Some(writer),
             }),
             Err(e) => {
                 release(&gone, &fifo);
+                let _ = writer.join();
                 Err(e)
             }
         }

@@ -208,6 +208,25 @@ fn inherited_pipe_operand() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "freebsd")]
+#[test]
+fn failed_spawn_pipe_operand() -> io::Result<()> {
+    let (reader, _writer) = io::pipe()?;
+    let named = bu_sys::descriptor_path(reader.as_raw_fd()).is_none();
+    let operand = bu_sys::inherit_pipe(reader)?;
+    let dir = operand.path().parent().unwrap().to_owned();
+    let err = Command::new(dir.join("missing-program"))
+        .arg(&operand)
+        .spawn()
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    drop(operand);
+    if named {
+        assert!(!dir.try_exists()?);
+    }
+    Ok(())
+}
+
 #[test]
 fn unopened_pipe_operand() -> io::Result<()> {
     use io::Write;
@@ -219,14 +238,14 @@ fn unopened_pipe_operand() -> io::Result<()> {
     let path = operand.path().to_owned();
     assert!(child("unopened_pipe_operand", "exit")?.status()?.success());
     drop(operand);
+    // A large write can mask deferred cleanup by waiting for the bridge.
+    if !path.as_os_str().as_encoded_bytes().starts_with(b"/dev/fd/") {
+        assert!(!path.parent().unwrap().try_exists()?);
+    }
     // Once the child exits without opening the operand, the writer sees
     // EPIPE (the harness ignores SIGPIPE) instead of blocking on a full pipe.
     let err = writer.write_all(&vec![0; 1 << 20]).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
-    if path.as_os_str().as_encoded_bytes().starts_with(b"/dev/fd/") {
-        return Ok(());
-    }
-    assert!(!path.parent().unwrap().exists());
     Ok(())
 }
 

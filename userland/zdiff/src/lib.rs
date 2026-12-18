@@ -94,9 +94,9 @@ fn compare(mut cmd: Command, files: &[OsString]) -> io::Result<u8> {
             let right = open(right)?;
             // Close our copy before writing so early cmp exits unblock both writers.
             let (reader, writer) = io::pipe()?;
-            let operand = bu_sys::inherit_pipe(reader)?;
+            let mut operand = bu_sys::inherit_pipe(reader)?;
             let mut child = cmd.arg(&operand).arg("-").spawn()?;
-            drop(operand);
+            operand.close_parent();
             let second = child.stdin.take().unwrap();
             // diff may drain its first operand before reading the second.
             // cmp can alternate between them. Neither pipe may block the other.
@@ -110,6 +110,7 @@ fn compare(mut cmd: Command, files: &[OsString]) -> io::Result<u8> {
                 Ok(one && two)
             });
             let status = child.wait()?;
+            drop(operand);
             success = sent?;
             status
         }
