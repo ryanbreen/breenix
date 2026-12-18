@@ -1,7 +1,6 @@
 set	unsupported	privileged
 file	unsupported	privileged
 show	unsupported	privileged
-short	unsupported	privileged
 boot	unsupported	privileged
 addresses-short	unsupported	privileged
 invalid	run	inherited-name
@@ -9,3 +8,11 @@ addresses	run	unprivileged
 names	run	unprivileged
 names-version	run	unprivileged
 names-addresses	run	unprivileged
+short	run	inherited-name
+short	query	inherited
+fqdn	run	inherited-name
+fqdn	query	inherited
+domain	run	inherited-name
+domain	query	inherited
+addresses	query	inherited
+names-addresses	query	inherited

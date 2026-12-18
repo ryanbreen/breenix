@@ -52,6 +52,8 @@
       "env": {
         "BTEST_ROOT": "1"
       }
-    }
+    },
+    {"id": "groups", "argv": ["--userspec=0:3", "--groups=1,2", "--skip-chdir", "/", "id", "-G"], "source": "manual", "env": {"BTEST_ROOT": "1"}},
+    {"id": "directory", "argv": ["--skip-chdir", "/", "touch", "made"], "source": "manual", "env": {"BTEST_ROOT": "1"}, "tree": ["made"]}
   ]
 }

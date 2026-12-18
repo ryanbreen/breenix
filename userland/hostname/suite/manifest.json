@@ -143,6 +143,8 @@
       "env": {
         "BTEST_ROOT": "1"
       }
-    }
+    },
+    {"id": "fqdn", "argv": ["-f"], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_HOST_INITIAL": "localhost"}},
+    {"id": "domain", "argv": ["-d"], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_HOST_INITIAL": "localhost"}}
   ]
 }

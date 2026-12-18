@@ -1,2 +1,3 @@
 status	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 timeout	coreutils 9.7-3
 disabled	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 timeout	coreutils 9.7-3
+signal	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a timeout	coreutils 9.7-3

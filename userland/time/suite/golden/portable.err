@@ -1,0 +1,3 @@
+real {time}
+user {time}
+sys {time}

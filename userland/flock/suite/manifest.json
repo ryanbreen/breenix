@@ -75,6 +75,8 @@
         "lock",
         "true"
       ]
-    }
+    },
+    {"id": "nonblocking", "argv": ["-xn", "lock", "-c", "flock -n lock echo no || echo busy"], "source": "gnu"},
+    {"id": "wait", "argv": ["-w", "1", "lock", "-c", "flock -w 0.05 lock echo no || echo expired"], "source": "gnu"}
   ]
 }
