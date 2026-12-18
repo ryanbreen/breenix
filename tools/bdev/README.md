@@ -150,7 +150,8 @@ Serialize these runs with other users of the box, as for `sync`.
 
 `--only COMMAND` installs the named commands from `/bin`, `/sbin`, `/usr/bin`, and
 `/usr/sbin` alone, and can be repeated. If the command is a link, the file it runs is
-installed too. The box's recorded commit then stays the same.
+installed too. The box's recorded commit then stays the same. A command with several names
+keeps the old file under the others. The next whole sync makes them one file again.
 
 The first sync after an image build replaces most binaries. rustc puts the
 source path into its crate hashes, so the same source built in another checkout has

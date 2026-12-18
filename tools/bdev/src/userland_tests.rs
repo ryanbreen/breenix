@@ -1036,3 +1036,35 @@ fn an_expired_sync_takes_only_its_own_directory() {
     assert_eq!(kept, [false, true, true, true]);
     assert_eq!(fs::read_to_string(mine).unwrap(), "mine");
 }
+
+#[test]
+fn a_whole_sync_joins_links_that_a_selective_one_split() {
+    let fixture = Fixture::new();
+    fixture.installed("bin/ash", "old box");
+    fs::hard_link(fixture.path("box/bin/ash"), fixture.path("box/bin/sh")).unwrap();
+    let mut sh = fixture.built("bin/sh", "new box", "755");
+    sh.1.inode = "bin/ash".into();
+    let wanted = Tree::from([fixture.built("bin/ash", "new box", "755"), sh]);
+    let inodes = || ["bin/ash", "bin/sh"].map(|path| fixture.inode(path));
+    fixture.with(|live| {
+        let changes = |only: &[String]| {
+            let found = live.inventory(wanted.keys()).unwrap();
+            select(&wanted, &found, only, &Tree::new()).unwrap()
+        };
+        let install = |time: u64, only: &[&str]| {
+            let names: Vec<_> = only.iter().map(|name| name.to_string()).collect();
+            let mut next = sync("next", "base", only, changes(&names));
+            next.time_unix_ms = time;
+            let (record, _) = live.record(&image("base")).unwrap();
+            live.install(record, next, &fixture.path("built")).unwrap();
+        };
+        install(1, &["ash"]);
+        let split = inodes();
+        assert_ne!(split[0], split[1]);
+        install(2, &[]);
+        assert_eq!(inodes()[0], inodes()[1]);
+        assert_eq!(changes(&[]), []);
+        live.rollback(&image("base")).unwrap();
+        assert_eq!(inodes(), split);
+    });
+}

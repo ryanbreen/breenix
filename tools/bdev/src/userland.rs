@@ -305,6 +305,24 @@ fn behind(wanted: &Tree, path: &str) -> Vec<String> {
         .collect()
 }
 
+/// The paths whose image file has several names, when those are separate files on the box.
+/// A sync of one name with --only splits them, and equal bytes alone do not show it.
+fn split(wanted: &Tree, live: &Tree) -> BTreeSet<String> {
+    let mut files: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+    for (path, entry) in wanted {
+        if matches!(entry.node, Node::File { .. }) {
+            files.entry(&entry.inode).or_default().push(path);
+        }
+    }
+    let inode = |path: &String| live.get(path).map(|entry| &entry.inode);
+    files
+        .into_values()
+        .filter(|names| names.iter().any(|path| inode(path) != inode(names[0])))
+        .flatten()
+        .cloned()
+        .collect()
+}
+
 /// The differences to install. Directories are created when missing and otherwise left alone.
 /// An old copy of a moved command goes only if it is still what a recorded sync put there.
 pub(super) fn select(
@@ -334,6 +352,12 @@ pub(super) fn select(
             }
         }
     }
+    // One new file then takes those names.
+    let split = if only.is_empty() {
+        split(wanted, live)
+    } else {
+        BTreeSet::new()
+    };
     let mut changes = Vec::new();
     let moved = candidates(wanted)
         .into_iter()
@@ -349,7 +373,8 @@ pub(super) fn select(
     for (path, new) in installed.chain(moved) {
         let old = live.get(&path);
         let nodes = (old.map(|entry| &entry.node), new.map(|entry| &entry.node));
-        if nodes.0 == nodes.1 || !only.is_empty() && !chosen.contains(&path) {
+        let same = nodes.0 == nodes.1 && !split.contains(&path);
+        if same || !only.is_empty() && !chosen.contains(&path) {
             continue;
         }
         match nodes {
