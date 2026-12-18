@@ -98,6 +98,27 @@ fn ascii_runs_cross_word_boundaries_without_building_transitions() {
 }
 
 #[test]
+fn delimited_suffix_checks_late_candidates_at_record_end() {
+    for tail in ["!a", "!abcd", "!abcdefg", "!abcdefgh", "!abcdefghi"] {
+        let re = super::Regex::new(&format!(":[a-z]+{tail}"), Default::default()).unwrap();
+        for pad in 0..16 {
+            let mut text = vec![0xff; pad];
+            text.extend_from_slice(b":a!bx\xff");
+            // A matching suffix with no preceding class must be skipped.
+            text.extend_from_slice(tail.as_bytes());
+            text.extend_from_slice(b":z");
+            text.extend_from_slice(tail.as_bytes());
+            for end in [text.len() - 1, text.len()] {
+                let record = &text[..end];
+                let expected = find(&re.0, record, 0, (true, true));
+                assert_eq!(re.is_match_bytes(record), Ok(expected.is_some()));
+                assert_eq!(re.find_bytes(record), Ok(expected));
+            }
+        }
+    }
+}
+
+#[test]
 fn literal_delimited_class_and_alternatives_match_the_dfa() {
     for (pattern, text) in [
         ("a:[a-z_]+!", &b"a:!a:abc\xffa:__d!a:z!"[..]),
@@ -371,6 +392,8 @@ fn required_prefix_keeps_context_and_folding() {
     for n in 0..17 {
         let mut bytes = vec![b'x'; n + 1];
         bytes.extend_from_slice(b"abc1 abc2");
+        assert_eq!(re.is_match_bytes(&bytes[..n + 5]), Ok(false));
+        assert_eq!(re.is_match_bytes(&bytes), Ok(true));
         assert_eq!(re.find_bytes(&bytes), Ok(Some(n + 6..n + 10)));
     }
     let folded = crate::Regex::new(

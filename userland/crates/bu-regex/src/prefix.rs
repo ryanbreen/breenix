@@ -68,11 +68,17 @@ impl Prefix {
         })
     }
 
+    #[inline]
     pub(super) fn find(&self, text: &[u8], fold: bool) -> Option<Range<usize>> {
-        let key = &self.bytes;
-        if !fold {
-            return self.exact(text);
+        if fold {
+            self.folded(text)
+        } else {
+            self.exact(text)
         }
+    }
+
+    fn folded(&self, text: &[u8]) -> Option<Range<usize>> {
+        let key = &self.bytes;
         let last = key.len() - 1;
         let count = text.len().checked_sub(last)?;
         let verify = |pos: usize| {
@@ -121,6 +127,7 @@ impl Prefix {
         )
     }
 
+    #[inline]
     fn exact(&self, text: &[u8]) -> Option<Range<usize>> {
         let len = self.bytes.len();
         let last = text.len().checked_sub(len)?;
@@ -135,7 +142,10 @@ impl Prefix {
         // Adjacent probes cover eight starts with only nine bytes,
         // even when fewer than eight full literals would fit.
         while let Some(block) = text[i..].first_chunk::<9>() {
-            let mut hits = zeros((chunk(block, 0) ^ self.first) | (chunk(block, 1) ^ self.second));
+            let diff = (chunk(block, 0) ^ self.first) | (chunk(block, 1) ^ self.second);
+            // A zero byte borrows from its neighbor. This may also flag
+            // a following 01 byte, but every candidate is verified below.
+            let mut hits = diff.wrapping_sub(splat(1)) & !diff & splat(0x80);
             while hits != 0 {
                 let pos = i + hits.trailing_zeros() as usize / 8;
                 if text[pos..].starts_with(&self.bytes) {
@@ -148,9 +158,13 @@ impl Prefix {
                 return None;
             }
         }
-        (i..=last)
-            .find(|&pos| text[pos] == self.first as u8 && text[pos..].starts_with(&self.bytes))
-            .map(|pos| pos..pos + len)
+        while i <= last {
+            if text[i] == self.first as u8 && text[i..].starts_with(&self.bytes) {
+                return Some(i..i + len);
+            }
+            i += 1;
+        }
+        None
     }
 }
 

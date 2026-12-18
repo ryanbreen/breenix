@@ -166,9 +166,12 @@ impl Regex {
         if let Some(scan) = &self.1.ascii {
             return Ok(scan.find(text).is_some());
         }
-        if let Some(prefix) = &self.1.prefix {
-            if prefix.complete {
-                return Ok(prefix.find(text, self.0.icase).is_some());
+        if !self.0.backrefs && self.0.minimal == 0 {
+            if let Some(prefix) = &self.1.prefix {
+                let Some(hit) = prefix.find(text, self.0.icase) else {
+                    return Ok(false);
+                };
+                return Ok(prefix.complete || self.scan_record(text, hit.start, false).0.is_some());
             }
         }
         Ok(self.find_bytes(text)?.is_some())
