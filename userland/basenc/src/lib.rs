@@ -203,6 +203,33 @@ impl Codec<'_> {
     }
 }
 
+const BASE64: Codec<'static> = Codec {
+    name: "base64",
+    decode: false,
+    ignore: false,
+    wrap: 0,
+};
+
+/// Write a padded base64 field without line breaks.
+pub fn write_base64(bytes: &[u8], out: &mut impl Write) -> io::Result<()> {
+    BASE64.convert(bytes, out)
+}
+
+/// Decode one canonical field. The streaming decoder also accepts line
+/// breaks and concatenated groups, so compare with the unwrapped encoding.
+pub fn decode_base64(field: &[u8]) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    Codec {
+        decode: true,
+        ..BASE64
+    }
+    .convert(field, &mut bytes)
+    .ok()?;
+    let mut canonical = Vec::new();
+    write_base64(&bytes, &mut canonical).ok()?;
+    (canonical == field).then_some(bytes)
+}
+
 pub fn run(name: &str) -> ExitCode {
     let diag = Diagnostics(name);
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
