@@ -1,4 +1,4 @@
-//! Exercise the transitional Linux backend in the pinned container.
+//! Exercise the Linux backend in the pinned container.
 #![cfg(target_os = "linux")]
 
 use bu_sys::{
