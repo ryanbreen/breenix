@@ -147,7 +147,7 @@ pub fn run_with_args(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCo
             b"--version" | b"-v" => {
                 return info(
                     name,
-                    format_args!("{name} (Breenix) {}", env!("CARGO_PKG_VERSION")),
+                    format_args!("{name} (Breenix Wonderland) {}", env!("CARGO_PKG_VERSION")),
                 );
             }
             b"--" => {

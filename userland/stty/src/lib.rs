@@ -127,7 +127,7 @@ fn parse(args: &[OsString]) -> Result<Options<'_>> {
                     return Ok(o);
                 } else if value.is_none() && b"version".starts_with(name) {
                     o.message = Some(concat!(
-                        "stty (Breenix userland) ",
+                        "stty (Breenix Wonderland) ",
                         env!("CARGO_PKG_VERSION"),
                         "\n"
                     ));

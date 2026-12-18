@@ -585,7 +585,7 @@ impl Editor {
             b'T' if ex => self.recover(&self.filename(s.trim_ascii())?, force)?,
             b'U' if ex => self.tag(s.trim_ascii(), force)?,
             b'J' if ex => {
-                writeln!(out, "Breenix ex {}", env!("CARGO_PKG_VERSION")).map_err(|_| WRITE)?
+                writeln!(out, "Breenix Wonderland ex {}", env!("CARGO_PKG_VERSION")).map_err(|_| WRITE)?
             }
             b'H' if ex => {
                 out.flush().map_err(|_| WRITE)?;

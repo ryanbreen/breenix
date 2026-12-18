@@ -248,7 +248,7 @@ pub fn command(
                     b'h' => return bu_diag::stdout(|out| writeln!(out, "{help}")),
                     b'V' => {
                         return bu_diag::stdout(|out| {
-                            writeln!(out, "{name} (Breenix) {}", env!("CARGO_PKG_VERSION"))
+                            writeln!(out, "{name} (Breenix Wonderland) {}", env!("CARGO_PKG_VERSION"))
                         })
                     }
                     b'C' if name != "showkey" => {

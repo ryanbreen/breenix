@@ -69,7 +69,7 @@ const HELP: &str = "\
       --synchronous               Sync file output before removing input
   -h, --help                      Show these options
   -L, --license                   Show the license terms
-  -V, --version                   Show the Breenix version
+  -V, --version                   Show the version
 Read standard input for a dash or when no files are given.
 ";
 
@@ -92,9 +92,6 @@ fn error(parts: &[&[u8]]) -> ExitCode {
 }
 
 fn info(command: &str, flag: u8, mut out: impl Write) -> io::Result<()> {
-    const LICENSE: &[u8] = b"Breenix gzip uses the PolyForm Noncommercial License 1.0.0.\n\
-Use, modification, and distribution are subject to the noncommercial terms at\n\
-https://polyformproject.org/licenses/noncommercial/1.0.0/\n";
     match flag {
         b'h' => {
             let action = match command {
@@ -107,8 +104,12 @@ https://polyformproject.org/licenses/noncommercial/1.0.0/\n";
                 "Usage: {command} [OPTION]... [FILE]...\n{action}\n{HELP}"
             )
         }
-        b'L' => out.write_all(LICENSE),
-        _ => writeln!(out, "{command} (Breenix) {}", env!("CARGO_PKG_VERSION")),
+        b'L' => write!(out, "Breenix Wonderland gzip\n{}", bu_diag::LICENSE),
+        _ => writeln!(
+            out,
+            "{command} (Breenix Wonderland) {}",
+            env!("CARGO_PKG_VERSION")
+        ),
     }
 }
 

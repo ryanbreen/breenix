@@ -20,6 +20,12 @@ fn error(what: &str, operand: &[u8], suffix: &str) {
         .concat(),
     );
 }
+// Other hosts weight CPU time by nice.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+const CPU_TIME: &str = "";
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+const CPU_TIME: &str = "\nBreenix records the value without weighting CPU time yet.";
+
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     bu_sys::restore_sigpipe();
     let mut args = argv.skip(1).peekable();
@@ -33,7 +39,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
             }
             b"--help" => {
                 let mut out = bu_diag::Reports::default();
-                out.line(format_args!("Usage: nice [-n N | --adjustment=N] [COMMAND [ARG]...]\nPrint niceness or add N (default 10) before running COMMAND.\nBreenix records the value without weighting CPU time yet."));
+                out.line(format_args!("Usage: nice [-n N | --adjustment=N] [COMMAND [ARG]...]\nPrint niceness or add N (default 10) before running COMMAND.{CPU_TIME}"));
                 return out.finish(&bu_diag::Diagnostics("nice"), ExitCode::SUCCESS);
             }
             b"--version" => {

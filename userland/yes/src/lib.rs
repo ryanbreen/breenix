@@ -12,7 +12,7 @@ Repeat the STRINGs as one line. With no STRING, repeat y.
   --version  Show the version and exit
   --         End option processing
 ";
-const VERSION: &str = concat!("yes (Breenix) ", env!("CARGO_PKG_VERSION"), "\n");
+const VERSION: &str = concat!("yes (Breenix Wonderland) ", env!("CARGO_PKG_VERSION"), "\n");
 
 fn write_output(
     argv: impl Iterator<Item = std::ffi::OsString>,

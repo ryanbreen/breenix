@@ -13,6 +13,12 @@ fn user_id(s: &OsStr) -> Option<u32> {
             std::str::from_utf8(f.nth(1)?).ok()?.parse().ok()
         })
 }
+// Other hosts weight CPU time by nice.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+const CPU_TIME: &str = "";
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+const CPU_TIME: &str = " Breenix does not yet weight CPU time by nice.";
+
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     bu_sys::restore_sigpipe();
     let mut out = bu_diag::Reports::default();
@@ -24,7 +30,7 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>, out: &mut bu_diag::Report
     let mut relative = false;
     match args.peek().map(|a| a.as_encoded_bytes()) {
         Some(b"-h" | b"--help") => {
-            out.line(format_args!("Usage: renice [-n | --priority | --relative] N [-p PID | -g GROUP | -u USER]...\nReport and set nice values. Breenix does not yet weight CPU time by nice.\nWith POSIXLY_CORRECT, -n adds N to the old value."));
+            out.line(format_args!("Usage: renice [-n | --priority | --relative] N [-p PID | -g GROUP | -u USER]...\nReport and set nice values.{CPU_TIME}\nWith POSIXLY_CORRECT, -n adds N to the old value."));
             return ExitCode::SUCCESS;
         }
         Some(b"-V" | b"--version") => {
