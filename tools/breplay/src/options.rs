@@ -1,0 +1,159 @@
+//! Match the suite's native argv against the release inventory, before
+//! formatting anything for JSON. Publish only names from the inventory.
+use bu_case::{json::Json, Case};
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::ffi::OsStrExt;
+
+#[derive(Clone, Copy)]
+struct OptionName {
+    name: &'static str,
+    required: bool,
+    optional: bool,
+}
+
+pub struct Inventory {
+    daily: BTreeSet<&'static str>,
+    spellings: BTreeMap<&'static [u8], OptionName>,
+}
+
+impl Inventory {
+    pub fn load(program: &str) -> Option<Self> {
+        let mut row = include_str!("../options.tsv")
+            .lines()
+            .map(|s| s.split('\t'))
+            .find(|r| {
+                r.clone()
+                    .next()
+                    .is_some_and(|names| names.split(',').any(|n| n == program))
+            })?;
+        let daily = row.nth(3)?.split_ascii_whitespace().collect();
+        let mut spellings = BTreeMap::new();
+        for group in row.next()?.split_ascii_whitespace().filter(|s| *s != "-") {
+            let names = group.trim_end_matches([':', '?']);
+            let option = OptionName {
+                name: names.split(',').next()?,
+                required: group.ends_with(':'),
+                optional: group.ends_with('?'),
+            };
+            for spelling in names.split(',') {
+                spellings.insert(spelling.as_bytes(), option);
+            }
+        }
+        Some(Self { daily, spellings })
+    }
+
+    fn matches(&self, program: &str, case: &Case) -> BTreeSet<&'static str> {
+        let mut found = BTreeSet::new();
+        let posix = case.env.contains_key("POSIXLY_CORRECT");
+        let echo = program == "echo";
+        if echo && posix && case.argv.first().is_none_or(|s| s != "-n") {
+            return found;
+        }
+        // Do not credit flags passed to a child command.
+        let stop_at_operand = posix
+            || matches!(
+                program,
+                "echo"
+                    | "env"
+                    | "nice"
+                    | "nohup"
+                    | "timeout"
+                    | "setsid"
+                    | "flock"
+                    | "time"
+                    | "xargs"
+                    | "watch"
+                    | "chroot"
+                    | "getopt"
+            );
+        let mut args = case.argv.iter().map(|s| s.as_bytes());
+        while let Some(word) = args.next() {
+            if word == b"--" {
+                break;
+            }
+            if program == "find" && matches!(word, b"-exec" | b"-execdir" | b"-ok" | b"-okdir") {
+                if let Some(option) = self.spellings.get(word) {
+                    found.insert(option.name);
+                }
+                args.find(|arg| matches!(*arg, b";" | b"+"));
+                continue;
+            }
+            let key = if word.starts_with(b"--") || program == "dd" {
+                word.split(|&b| b == b'=').next().unwrap()
+            } else {
+                word
+            };
+            if let Some(option) = self.spellings.get(key) {
+                found.insert(option.name);
+                if option.required && key == word {
+                    args.next();
+                }
+                continue;
+            }
+            if !word.starts_with(b"-") || word == b"-" {
+                if stop_at_operand {
+                    break;
+                }
+                continue;
+            }
+            // An invalid echo cluster and the rest of its argv are literal.
+            if echo && !word[1..].iter().all(|b| b"neE".contains(b)) {
+                break;
+            }
+            if word.starts_with(b"--")
+                || matches!(program, "test" | "bracket" | "find")
+                || program == "stty" && !word[1..].iter().all(|b| b"agF".contains(b))
+            {
+                continue;
+            }
+            for (index, &flag) in word.iter().enumerate().skip(1) {
+                let Some(option) = self.spellings.get([b'-', flag].as_slice()) else {
+                    break;
+                };
+                found.insert(option.name);
+                if option.required || option.optional {
+                    if option.required && index + 1 == word.len() {
+                        args.next();
+                    }
+                    break;
+                }
+            }
+        }
+        found
+    }
+
+    pub fn record(&self, program: &str, cases: &[Case], passed: Option<&BTreeSet<&str>>) -> Json {
+        let mut covered = BTreeSet::new();
+        let mut by_case = BTreeMap::new();
+        for case in cases {
+            let names = self.matches(program, case);
+            if passed.is_some_and(|ids| ids.contains(case.id.as_str())) {
+                covered.extend(names.iter().copied());
+            }
+            by_case.insert(
+                case.id.clone(),
+                Json::Array(names.into_iter().map(Json::from).collect()),
+            );
+        }
+        if passed.is_none() {
+            return Json::Object(by_case);
+        }
+        Json::object([
+            (
+                "daily",
+                Json::Array(
+                    covered
+                        .intersection(&self.daily)
+                        .copied()
+                        .map(Json::from)
+                        .collect(),
+                ),
+            ),
+            (
+                "full",
+                Json::Array(covered.into_iter().map(Json::from).collect()),
+            ),
+            ("by_case", Json::Object(by_case)),
+        ])
+    }
+}

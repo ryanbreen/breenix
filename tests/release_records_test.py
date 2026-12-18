@@ -1,0 +1,90 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+COMMIT = "1" * 40
+
+
+class RecordsTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+
+    def script(self, script, *args, data=None):
+        return subprocess.run([sys.executable, ROOT / "scripts" / script, *args],
+                              env={**os.environ, "HOME": str(self.base)}, input=data,
+                              capture_output=True, text=True)
+
+    def test_guest_table_keeps_errors_and_rejects_cache_hits(self):
+        path = self.base / "guest.json"
+        suite = {"pkg": "echo", "build": {"status": "ok"}, "passed": 1, "failed": 1,
+                 "cases": [{"id": "literal", "status": "pass"},
+                           {"id": "group", "status": "error", "error": "private"}]}
+        summary = {"kind": "summary", "selection": ["echo"], "unknown": [],
+                   "tree": {"commit": COMMIT, "dirty": False}, "suites": [suite]}
+        path.write_text(json.dumps(summary))
+        result = self.script("release_records.py", "--btest", path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "command\tcase\tstatus\treason\torigin\n"
+                         f"echo\tliteral\tpass\t-\t{COMMIT}\necho\tgroup\tfail\t-\t{COMMIT}\n")
+        for change in ({"failed": 0}, {"status": "already-passed"}, {"cases": []}):
+            summary["suites"] = [{**suite, **change}]
+            path.write_text(json.dumps(summary))
+            result = self.script("release_records.py", "--btest", path)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+
+    def test_cache_and_coverage_require_passed_cases(self):
+        run = {"host": "macos", "arch": "aarch64", "form": "individual",
+               "commit": COMMIT, "runner": COMMIT, "toolchain": "1.90.0"}
+        manifest = self.base / "release.json"
+        manifest.write_text(json.dumps({"format": 1, "commit": COMMIT, "runs": [run]}))
+        cases = [{"id": "plain", "status": "pass", "detail": None},
+                 {"id": "escape", "status": "unsupported", "detail": "host lacks the facility"}]
+        options = {"daily": ["-n"], "full": ["-n"], "by_case": {"plain": ["-n"], "escape": ["-e"]}}
+        record = dict(program="echo", passed=1, failed=0, unsupported=1, cases=cases, options=options,
+                      host="macos", arch="aarch64", form="individual")
+        saved = self.script("release_records.py", "--commit", COMMIT, data=json.dumps(record))
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        path = (self.base / "Library/Caches/breenix-wonderland/records" / COMMIT
+                / "macos-aarch64-individual/echo.json")
+        self.assertTrue(path.is_file())
+        args = ("release-page.py", manifest, "--out", self.base / "out",
+                "--userland", ROOT / "tests/fixtures/release-page/userland")
+        result = self.script(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        page = (self.base / "out/index.html").read_text()
+        self.assertIn("<td>echo</td><td>1/3</td><td>1/3</td>", page)
+        self.assertIn("-e (host lacks the facility)", page)
+        self.assertIn("-E (no matching case)", page)
+        original = path.read_text()
+        for bad in ("-e", "--private-machine"):
+            forged = json.loads(original)
+            forged["options"]["daily"].append(bad)
+            path.write_text(json.dumps(forged))
+            self.assertNotEqual(self.script(*args).returncode, 0)
+
+    def test_verified_refusals_are_named(self):
+        records = self.base / "records"
+        records.mkdir()
+        for command, case, flags in [("tar", "acls", ["--acls", "-t"]), ("stty", "input", [])]:
+            options = {"daily": flags[1:], "full": flags, "by_case": {case: flags}}
+            record = dict(program=command, passed=1, failed=0, unsupported=0, options=options,
+                          cases=[dict(id=case, status="pass", detail=None)],
+                          host="macos", arch="aarch64", form="individual")
+            (records / f"{command}.json").write_text(json.dumps(record))
+        run = dict(host="macos", arch="aarch64", form="individual", commit=COMMIT,
+                   runner=COMMIT, toolchain="1.90.0", records="records")
+        manifest = self.base / "release.json"
+        manifest.write_text(json.dumps(dict(format=1, commit=COMMIT, runs=[run])))
+        result = self.script("release-page.py", manifest, "--out", self.base / "out")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        page = (self.base / "out/index.html").read_text()
+        self.assertIn("--acls (tested refusal)", page)
+        self.assertIn("iuclc (host terminal rejects this mode)", page)

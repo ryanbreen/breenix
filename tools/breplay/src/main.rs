@@ -15,6 +15,7 @@ mod host;
 mod host;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod job;
+mod options;
 #[path = "../../../userland/btest/src/scratch.rs"]
 mod scratch;
 #[cfg(target_os = "linux")]
@@ -723,6 +724,7 @@ fn replay(
     let mut skipped = 0;
     let mut refused_names = 0;
     let mut records = Vec::new();
+    let mut passed_ids = std::collections::BTreeSet::new();
     for case in &suite.cases {
         let dir = root.join(format!("case-{}", case.id));
         let budget = Scratch {
@@ -752,6 +754,7 @@ fn replay(
         }
         let (status, detail) = match outcome {
             Outcome::Pass => {
+                passed_ids.insert(case.id.as_str());
                 passed += 1;
                 ("pass", Json::Null)
             }
@@ -778,9 +781,24 @@ fn replay(
     }
     // A filesystem refusal accounts for a case without granting it a pass.
     let ok = passed + refused_names == suite.cases.len();
+    let options = options::Inventory::load(&suite.program).map_or(Json::Null, |inventory| {
+        inventory.record(&suite.program, &suite.cases, Some(&passed_ids))
+    });
     Ok((
         Json::object([
             ("program", suite.program.into()),
+            ("host", env::consts::OS.into()),
+            ("arch", env::consts::ARCH.into()),
+            (
+                "form",
+                if package == Some("bu") {
+                    "bu"
+                } else {
+                    "individual"
+                }
+                .into(),
+            ),
+            ("options", options),
             ("passed", Json::number(passed)),
             ("failed", Json::number(failed)),
             ("unsupported", Json::number(skipped + refused_names)),
@@ -804,6 +822,16 @@ fn run() -> Result<bool> {
     let mut args = env::args_os().skip(1);
     const USAGE: &str = "Usage: breplay [--package NAME] BINARY SUITE NEW_WORK_ROOT [ALIAS ...]";
     let first = args.next().ok_or(USAGE)?;
+    if first == "--option-map" {
+        let path = PathBuf::from(args.next().ok_or(USAGE)?).join("manifest.json");
+        if args.next().is_some() {
+            return Err("expected one suite directory".into());
+        }
+        let suite = Suite::parse(&fs::read_to_string(path)?)?;
+        let inventory = options::Inventory::load(&suite.program).ok_or("no option inventory")?;
+        println!("{}", inventory.record(&suite.program, &suite.cases, None));
+        return Ok(true);
+    }
     let (package, binary) = if first == "--package" {
         let name = args
             .next()
