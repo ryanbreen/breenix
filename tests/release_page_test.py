@@ -217,6 +217,31 @@ class ReleasePageTest(unittest.TestCase):
         self.assertEqual(state, "open")
         self.assertIn("FreeBSD x86-64: no clean run of the bu links", rest)
 
+    def test_evidence_from_another_commit_meets_nothing(self):
+        self.complete()
+        other = "5" * 40
+        (self.base / "old.tsv").write_text((self.base / "freebsd.tsv").read_text().replace(COMMIT, other))
+
+        def age(manifest):
+            for run in manifest["runs"]:
+                if (run["host"], run["arch"], run["form"]) == ("linux", "aarch64", "bu") or run["host"] == "macos":
+                    run.update(commit=other, records="old.tsv")
+            manifest["artifacts"][2]["commit"] = other
+        self.edit("release.json", age)
+        self.edit("x86.json", lambda r: r.update(head=other))
+        _, _, summary = self.generate()
+        for criterion, gap in (("2. Hosts", "macOS ARM64: no full run at the release commit"),
+                               ("4. Suites", "Linux ARM64, bu links: recorded at 555555555555"),
+                               ("5. Binaries", "Linux ARM64: no clean run of the bu links"),
+                               ("5. Binaries", "Linux x86-64: sizes from another commit"),
+                               ("Speed", "Linux x86-64: 36 of 36 rows from another commit")):
+            state, rest = self.state(summary, criterion)
+            self.assertEqual(state, "open")
+            self.assertIn(gap, rest)
+        self.assertIn("4 of 6 required hosts meet the bar", summary)
+        # The older results stay on the page.
+        self.assertIn("| Linux ARM64, bu links | 3 | 0 | 0 | 0 | 0 | 8 | 0 | 0 |", summary)
+
 
 if __name__ == "__main__":
     unittest.main()

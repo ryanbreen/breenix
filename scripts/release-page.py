@@ -320,9 +320,9 @@ def undeclared(suite):
                for status, reason in suite.cases.values())
 
 
-def run_gaps(run, core):
-    """Why one run does not meet the suite criterion."""
-    gaps = []
+def run_gaps(run, core, commit):
+    """Why one run does not meet the suite criterion for the release commit."""
+    gaps = [] if run.commit == commit else [f"recorded at {run.commit[:12]}, not the release commit"]
     absent = len(core.commands) - len(run.suites)
     broken = sum(s.problem is not None for s in run.suites.values())
     passed, failed, unsupported = run.totals()
@@ -346,12 +346,14 @@ def binary_gaps(data, core, target):
     runs = [r for r in data["runs"] if r.target == target]
     # Breenix installs the individual commands. Its bu is held to the bar once a run includes it.
     forms = [f for f in FORMS if (target[0], f) != ("breenix", "bu") or any(r.form == f for r in runs)]
-    clean = {r.form for r in runs if not run_gaps(r, core)}
+    clean = {r.form for r in runs if not run_gaps(r, core, data["commit"])}
     gaps = [f"{target_name(target)}: no clean run of the {FORMS[f]}" for f in forms if f not in clean]
     built = [a for a in data["artifacts"] if a["target"] == target]
     if not built:
         gaps.append(f"{target_name(target)}: no sizes")
     for artifact in built:
+        if artifact["commit"] != data["commit"]:
+            gaps.append(f"{target_name(target)}: sizes from another commit")
         absent = {"bu", *core.commands} - set(artifact["files"])
         if "bu" not in forms:
             absent.discard("bu")
@@ -369,10 +371,10 @@ def criteria(data, core):
     rows.append(("1. Commands", f"{len(core.commands)} core commands and {declared:,} declared cases.",
                  [f"No suite for {', '.join(lacking)}"] if lacking else []))
 
-    complete = [r for r in runs if len(r.suites) == len(core.commands)]
+    complete = [r for r in runs if len(r.suites) == len(core.commands) and r.commit == data["commit"]]
     seen = [t for t in REQUIRED if any(covers(t, r.target) for r in complete)]
-    rows.append(("2. Hosts", f"{len(seen)} of {len(REQUIRED)} required hosts have a record for each core suite.",
-                 [f"{target_name(t)}: no full run" for t in REQUIRED if t not in seen]))
+    rows.append(("2. Hosts", f"{len(seen)} of {len(REQUIRED)} required hosts have a record for each core suite at the release commit.",
+                 [f"{target_name(t)}: no full run at the release commit" for t in REQUIRED if t not in seen]))
 
     rows.append(("3. Options", "The run records do not carry option coverage.",
                  ["A per-host record of the daily and full options, with each refused or host-lacking option"]))
@@ -380,7 +382,7 @@ def criteria(data, core):
     gaps, good = [], 0
     for target in REQUIRED:
         held = [r for r in runs if covers(target, r.target)]
-        found = [f"{r.name}: {'; '.join(g)}" for r in held if (g := run_gaps(r, core))]
+        found = [f"{r.name}: {'; '.join(g)}" for r in held if (g := run_gaps(r, core, data["commit"]))]
         gaps += found or ([] if held else [f"{target_name(target)}: no run"])
         good += bool(held) and not found
     rows.append(("4. Suites", f"{good} of {len(REQUIRED)} required hosts meet the bar.", gaps))
@@ -429,6 +431,9 @@ def criteria(data, core):
             continue
         if misses:
             gaps.append(f"{target_name(target)}: {misses} of {len(timed)} rows not passing")
+        old = sum(s["commit"] != data["commit"] for s in timed)
+        if old:
+            gaps.append(f"{target_name(target)}: {old} of {len(timed)} rows from another commit")
         if len(timed) < len(ROWS):
             gaps.append(f"{target_name(target)}: {len(ROWS) - len(timed)} of {len(ROWS)} rows not recorded")
     passed = sum(s["state"] == "pass" for s in data["speed"])

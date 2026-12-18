@@ -13,6 +13,8 @@ Run it from the checkout of the release commit. The core list, the declared
 cases, the host declarations, the lock file, and the license files come from
 that checkout's `userland/`. A suite whose record lacks a declared case, or
 whose counts disagree with its cases, is incomplete and counts as failed.
+Runs, sizes, and timings from another commit are shown, but they do not meet
+a criterion.
 
 ## Manifest
 
