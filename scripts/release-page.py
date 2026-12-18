@@ -122,8 +122,9 @@ class Core:
 
     def __init__(self, root):
         self.root = root
+        # Nested members are the dispatcher and support packages.
         lines = (root / "core.tsv").read_text().splitlines()
-        self.commands = [s.split("\t")[0] for s in lines if s and not s.startswith("#")]
+        self.commands = [s for s in lines if s and not s.startswith("#") and "/" not in s]
         self.cases = {c: self.declared(c) for c in self.commands}
 
     def declared(self, command):
