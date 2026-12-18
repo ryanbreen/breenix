@@ -7,8 +7,6 @@ extern "C" {
     fn sysconf(name: i32) -> i64;
     fn pathconf(path: *const u8, name: i32) -> i64;
     fn confstr(name: i32, buf: *mut u8, len: usize) -> usize;
-    #[cfg(target_os = "breenix")]
-    fn __errno_location() -> *mut i32;
 }
 
 #[cfg(not(target_os = "breenix"))]
@@ -21,27 +19,13 @@ fn selector(rows: &[config::Row], key: i32) -> io::Result<Option<i32>> {
 
 // A sentinel with unchanged errno means the limit is indeterminate.
 fn query<T: PartialEq>(sentinel: T, call: impl FnOnce() -> T) -> io::Result<Option<T>> {
-    #[cfg(target_os = "breenix")]
-    // SAFETY: Breenix exposes a writable errno slot for the current thread.
-    unsafe {
-        *__errno_location() = 0
-    };
-    #[cfg(target_os = "breenix")]
-    let unchanged = 0;
-    #[cfg(not(target_os = "breenix"))]
-    let unchanged = {
-        // fcntl(2) sets EBADF for an invalid descriptor. That distinguishes
-        // unchanged errno from the documented scalar and pathname errors.
-        // SAFETY: F_GETFD takes no third argument and -1 cannot name a file.
-        unsafe { crate::fcntl(-1, crate::os::F_GETFD) };
-        crate::os::EBADF
-    };
+    crate::errno::clear();
     let value = call();
     if value != sentinel {
         return Ok(Some(value));
     }
     let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(unchanged) {
+    if error.raw_os_error() == Some(0) {
         Ok(None)
     } else {
         Err(error)
@@ -63,7 +47,7 @@ pub fn system(key: i32) -> io::Result<Option<i64>> {
     else {
         return Ok(None);
     };
-    // SAFETY: the argument is a scalar query number.
+    // SAFETY: sysconf(3) takes one integer. Std has no system limits.
     query(-1, || unsafe { sysconf(key) })
 }
 
@@ -92,7 +76,8 @@ pub fn path(key: i32, file: &Path) -> io::Result<Option<i64>> {
     };
     #[cfg(target_os = "breenix")]
     let native = key;
-    // SAFETY: the terminated path lives through the query.
+    // SAFETY: pathconf(2) only reads the terminated path, which outlives the
+    // call. Std has no path limits.
     let result = query(-1, || unsafe { pathconf(path.as_ptr().cast(), native) });
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     // MAX_CANON, MAX_INPUT, and VDISABLE apply only to terminals.
@@ -107,19 +92,29 @@ pub fn path(key: i32, file: &Path) -> io::Result<Option<i64>> {
     result
 }
 
+/// Copy as much of a string as fits and return its size with the terminator.
+fn copy_string(key: i32, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    let out = if buf.is_empty() {
+        std::ptr::null_mut()
+    } else {
+        buf.as_mut_ptr()
+    };
+    // SAFETY: confstr(3) writes at most buf.len() bytes to the exclusive slice,
+    // and skips a null pointer. Std has no configuration strings.
+    query(0, || unsafe { confstr(key, out, buf.len()) })
+}
+
 pub fn string(key: i32) -> io::Result<Option<bu_bytes::ByteString>> {
     #[cfg(not(target_os = "breenix"))]
     let Some(key) = selector(CS, key)?
     else {
         return Ok(None);
     };
-    // SAFETY: a zero capacity requests only the required size.
-    let Some(len) = query(0, || unsafe { confstr(key, std::ptr::null_mut(), 0) })? else {
+    let Some(len) = copy_string(key, &mut [])? else {
         return Ok(None);
     };
     let mut bytes = vec![0; len];
-    // SAFETY: the allocation has len writable bytes including the terminator.
-    let Some(actual) = query(0, || unsafe { confstr(key, bytes.as_mut_ptr(), len) })? else {
+    let Some(actual) = copy_string(key, &mut bytes)? else {
         return Ok(None);
     };
     if actual > len {

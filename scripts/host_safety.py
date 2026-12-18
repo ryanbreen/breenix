@@ -44,7 +44,7 @@ def linked(target, selection, *, tests=False):
 
 def check_core():
     # Include the dispatcher and support packages as roots as well. A member
-    # path need not match its package name (for example, time/wait).
+    # path need not match its package name.
     workspace = ROOT / "userland"
     selection = ["--manifest-path", str(workspace / "Cargo.toml")]
     for line in (workspace / "core.tsv").read_text().splitlines():

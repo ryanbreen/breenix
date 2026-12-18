@@ -8,75 +8,18 @@ mod links;
 pub(crate) mod policy;
 mod replace;
 pub(crate) mod zip;
-#[cfg(target_os = "breenix")]
-use libbreenix::syscall::{nr, raw};
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
-    ffi::{CStr, CString},
+    ffi::{CStr, CString, OsStr},
     fs::{File, Permissions},
     os::{
-        fd::{AsFd, AsRawFd, FromRawFd},
-        unix::fs::{MetadataExt, PermissionsExt},
+        fd::{AsFd, AsRawFd},
+        unix::fs::{fchown, MetadataExt, PermissionsExt},
     },
     rc::Rc,
 };
 
-const FOLLOW_DIRECTORY: i32 = bu_sys::OpenFlags::DIRECTORY as i32;
-const DIRECTORY: i32 = FOLLOW_DIRECTORY | bu_sys::OpenFlags::NOFOLLOW as i32;
-#[cfg(target_os = "breenix")]
-const NEW: i32 = 1 | 0x40 | 0x80 | bu_sys::OpenFlags::NOFOLLOW as i32;
-#[cfg(target_os = "breenix")]
-const INSPECT: i32 = 0x200000 | bu_sys::OpenFlags::NOFOLLOW as i32;
-
-// POSIX openat, mkdirat, linkat, symlinkat, and mknodat.
-// mkdirat(2) and mknodat(2) take mode_t, as in bu_sys::make_node.
-extern "C" {
-    #[cfg(target_os = "breenix")]
-    fn fchownat(fd: i32, path: *const std::ffi::c_char, uid: u32, gid: u32, flags: i32) -> i32;
-    fn openat(fd: i32, path: *const std::ffi::c_char, flags: i32, ...) -> i32;
-    #[cfg(not(target_os = "breenix"))]
-    fn mkdirat(fd: i32, name: *const std::ffi::c_char, mode: bu_sys::Mode) -> i32;
-    fn unlinkat(fd: i32, name: *const std::ffi::c_char, flags: i32) -> i32;
-    fn linkat(
-        from: i32,
-        old: *const std::ffi::c_char,
-        to: i32,
-        new: *const std::ffi::c_char,
-        flags: i32,
-    ) -> i32;
-    #[cfg(not(target_os = "breenix"))]
-    fn symlinkat(target: *const std::ffi::c_char, dir: i32, name: *const std::ffi::c_char) -> i32;
-    fn fchown(fd: i32, uid: u32, gid: u32) -> i32;
-    #[cfg(target_os = "freebsd")]
-    fn mknodat(fd: i32, name: *const std::ffi::c_char, mode: bu_sys::Mode, dev: u64) -> i32;
-    #[cfg(any(target_os = "linux", target_os = "breenix"))]
-    fn mknodat(fd: i32, name: *const std::ffi::c_char, mode: u32, dev: u64) -> i32;
-    #[cfg(target_os = "macos")]
-    fn mkfifoat(fd: i32, name: *const std::ffi::c_char, mode: u16) -> i32;
-}
-// The E6 static library lacks the two hosted *at exports. Use the
-// same negative errno convention as bu_sys::directory on this target.
-#[cfg(target_os = "breenix")]
-fn syscall_result(value: u64) -> Result<()> {
-    match value as i64 {
-        error @ ..=-1 => Err(io::Error::from_raw_os_error(-error as i32)),
-        _ => Ok(()),
-    }
-}
-fn check(rc: i32) -> Result<()> {
-    if rc < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-fn open(parent: &File, name: &CStr, flags: i32) -> Result<File> {
-    // SAFETY: live directory and C string. A successful open transfers a new fd.
-    let fd = unsafe { openat(parent.as_raw_fd(), name.as_ptr(), flags, 0o600u32) };
-    check(fd)?;
-    Ok(unsafe { File::from_raw_fd(fd) })
-}
 fn entry<'a>(parent: &'a File, name: &'a CStr) -> bu_sys::Entry<'a> {
     bu_sys::Entry {
         parent: Some(parent),
@@ -85,38 +28,25 @@ fn entry<'a>(parent: &'a File, name: &'a CStr) -> bu_sys::Entry<'a> {
 }
 
 fn create_new(parent: &File, leaf: &CStr) -> Result<File> {
-    #[cfg(target_os = "breenix")]
-    return open(parent, leaf, NEW);
-    #[cfg(not(target_os = "breenix"))]
     entry(parent, leaf).create_new(0o600)
 }
 
 fn directory(parent: &File, name: &CStr, create: bool) -> Result<File> {
-    directory_with_flags(parent, name, create, DIRECTORY)
+    component(parent, name, create, false)
 }
-fn directory_with_flags(parent: &File, name: &CStr, create: bool, flags: i32) -> Result<File> {
-    match open(parent, name, flags) {
+fn component(parent: &File, name: &CStr, create: bool, follow: bool) -> Result<File> {
+    let entry = entry(parent, name);
+    match entry.open_component(follow) {
         Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
-            // SAFETY: name is a single terminated component under parent.
-            #[cfg(target_os = "breenix")]
-            syscall_result(unsafe {
-                raw::syscall3(
-                    nr::MKDIRAT,
-                    parent.as_raw_fd() as u64,
-                    name.as_ptr() as u64,
-                    0o777,
-                )
-            })?;
-            #[cfg(not(target_os = "breenix"))]
-            check(unsafe { mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o777) })?;
-            open(parent, name, flags)
+            entry.create_directory(0o777)?;
+            entry.open_component(follow)
         }
         result => result,
     }
 }
 fn unlink(parent: &File, name: &CStr, tar: bool) -> Result<()> {
-    // SAFETY: a single terminated component. No directory or symlink traversal.
-    match check(unsafe { unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) }) {
+    let entry = entry(parent, name);
+    match entry.remove(false) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e)
             if tar
@@ -126,10 +56,7 @@ fn unlink(parent: &File, name: &CStr, tar: bool) -> Result<()> {
                 ) =>
         {
             // Remove the leaf only if it is an empty directory.
-            #[cfg(target_os = "breenix")]
-            return check(unsafe { unlinkat(parent.as_raw_fd(), name.as_ptr(), 0x200) });
-            #[cfg(not(target_os = "breenix"))]
-            entry(parent, name).remove(true)
+            entry.remove(true)
         }
         r => r,
     }
@@ -167,10 +94,6 @@ impl Attr {
     // Do not follow the final link when restoring ownership or timestamps.
     fn apply_at(&self, dir: &File, name: &CStr) -> Result<()> {
         if let Some((uid, gid)) = self.owner {
-            #[cfg(target_os = "breenix")]
-            // SAFETY: live dirfd, terminated name, and AT_SYMLINK_NOFOLLOW.
-            check(unsafe { fchownat(dir.as_raw_fd(), name.as_ptr(), uid, gid, 0x100) })?;
-            #[cfg(not(target_os = "breenix"))]
             entry(dir, name).set_owner_nofollow(uid, gid)?;
         }
         if let Some((tv_sec, tv_nsec)) = self.time {
@@ -180,8 +103,7 @@ impl Attr {
     }
     fn apply_member(&self, file: &File, tar_name: Option<&[u8]>) -> Result<()> {
         if let Some((uid, gid)) = self.owner {
-            // SAFETY: open descriptor and scalar account IDs.
-            if let Err(err) = check(unsafe { fchown(file.as_raw_fd(), uid, gid) }) {
+            if let Err(err) = fchown(file, Some(uid), Some(gid)) {
                 let Some(name) = tar_name else {
                     return Err(err);
                 };
@@ -291,17 +213,7 @@ struct PendingLink {
     installed: OnceCell<Vec<u8>>,
 }
 fn hard_link(source: &File, old: &CStr, parent: &File, leaf: &CStr) -> Result<()> {
-    // SAFETY: both names remain terminated under live directory descriptors.
-    // linkat(2) without AT_SYMLINK_FOLLOW links the leaf itself.
-    check(unsafe {
-        linkat(
-            source.as_raw_fd(),
-            old.as_ptr(),
-            parent.as_raw_fd(),
-            leaf.as_ptr(),
-            0,
-        )
-    })
+    entry(source, old).link_to(&entry(parent, leaf))
 }
 
 pub struct Root {
@@ -350,15 +262,15 @@ impl Root {
         if self.files.contains(top) || self.symlinks.contains_key(top) {
             return Err(io::ErrorKind::NotADirectory.into());
         }
-        // Follow links in the command-line destination. Member walks
-        // start at the resulting descriptor and still use DIRECTORY.
+        // Follow links in the command-line destination. Member walks start at
+        // the resulting descriptor and do not follow links.
         let mut dir = if top.starts_with(b"/") {
             File::open("/")?
         } else {
             self.root.try_clone()?
         };
         for part in top.split(|&b| b == b'/').filter(|p| !p.is_empty()) {
-            dir = directory_with_flags(&dir, &CString::new(part)?, true, FOLLOW_DIRECTORY)?;
+            dir = component(&dir, &CString::new(part)?, true, true)?;
         }
         self.root = dir;
         Ok(())
@@ -399,7 +311,7 @@ impl Root {
         let (parent, leaf) = self.parent(&e.name, self.parents)?;
         if !o.tar && !o.unconditional && e.kind() != DIR {
             #[cfg(target_os = "breenix")]
-            let existing = open(&parent, &leaf, INSPECT);
+            let existing = entry(&parent, &leaf).pin_nofollow();
             #[cfg(not(target_os = "breenix"))]
             let existing = entry(&parent, &leaf).status();
             let newer = match existing {
@@ -556,23 +468,9 @@ impl Root {
             // Only the extraction thread creates files. Apply the masked mode
             // at creation to avoid a symlink-following chmod.
             let previous = bu_sys::replace_umask(0);
-            // SAFETY: mknodat creates the node without opening it. Only this component
-            // is passed to the kernel, relative to the verified parent.
-            #[cfg(not(target_os = "macos"))]
-            let created = check(unsafe {
-                mknodat(
-                    parent.as_raw_fd(),
-                    leaf.as_ptr(),
-                    (e.kind() | mode) as _,
-                    e.rdev,
-                )
-            });
-            #[cfg(target_os = "macos")]
-            let created = if e.kind() == FIFO {
-                check(unsafe { mkfifoat(parent.as_raw_fd(), leaf.as_ptr(), mode as u16) })
-            } else {
-                Err(bad("host does not support mknodat"))
-            };
+            // This creates the node without opening it, relative to the
+            // verified parent.
+            let created = entry(&parent, &leaf).make_node(e.kind() | mode, e.rdev);
             bu_sys::replace_umask(previous);
             created?;
             return attr.apply_at(&parent, &leaf);
@@ -593,29 +491,14 @@ impl Root {
                     let (dir, old) = self.parent(first, false)?;
                     return hard_link(&dir, &old, &parent, &leaf);
                 }
-                // SAFETY: both strings outlive the call. symlinkat stores target verbatim.
-                #[cfg(target_os = "breenix")]
-                syscall_result(unsafe {
-                    raw::syscall3(
-                        nr::SYMLINKAT,
-                        target.as_ptr() as u64,
-                        parent.as_raw_fd() as u64,
-                        leaf.as_ptr() as u64,
-                    )
-                })?;
-                #[cfg(not(target_os = "breenix"))]
-                {
-                    // Both hosts mask symlink permissions. Restore the mask
-                    // before propagating any failure from symlinkat.
-                    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-                    let mask = bu_sys::replace_umask(0);
-                    let result = check(unsafe {
-                        symlinkat(target.as_ptr(), parent.as_raw_fd(), leaf.as_ptr())
-                    });
-                    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-                    bu_sys::replace_umask(mask);
-                    result?;
-                }
+                // macOS and FreeBSD mask symlink permissions. Restore the mask
+                // before propagating any failure.
+                #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+                let mask = bu_sys::replace_umask(0);
+                let result = entry(&parent, &leaf).symlink(OsStr::from_bytes(target.to_bytes()));
+                #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+                bu_sys::replace_umask(mask);
+                result?;
                 link.installed.get_or_init(|| name.clone());
                 link.attr.apply_at(&parent, &leaf)
             })();

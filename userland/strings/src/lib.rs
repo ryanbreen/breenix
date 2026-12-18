@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 const HELP: &str =
     "Usage: strings [-afow] [-n COUNT] [-t d|o|x] [-e s|S|b|l|B|L] [-s END] [FILE]...
 Find runs of printable bytes. Select 7/8-bit or big/little-endian 16/32-bit input.

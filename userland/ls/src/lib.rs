@@ -1,4 +1,5 @@
 //! The three entry points differ only in their initial format and quoting.
+#![forbid(unsafe_code)]
 mod options;
 mod render;
 use bu_diag::Diagnostics;

@@ -93,7 +93,8 @@ pub fn seek_extent(file: &std::fs::File, start: u64, hole: bool) -> io::Result<O
     }
     let offset = i64::try_from(start).map_err(|_| io::ErrorKind::InvalidInput)?;
     let whence = if hole { SEEK_HOLE } else { SEEK_DATA };
-    // SAFETY: borrowed descriptor, bounded offset, and documented seek selector.
+    // SAFETY: lseek(2) takes the number of a live descriptor and two
+    // integers. Std cannot seek to data or a hole.
     let position = unsafe { lseek(file.as_raw_fd(), offset, whence) };
     if position >= 0 {
         return Ok(Some(position as u64));
@@ -209,7 +210,7 @@ table! {
         LOCK_NB: i32 = 4;
     }
     "signal(2)" => scratch_cleanup {
-        SIG_DFL: usize = 0;
+        SIG_DFL: u64 = 0;
         SIG_IGN: u64 = 1;
         SIG_ERR: usize = usize::MAX;
     }
@@ -387,17 +388,22 @@ pub fn prepare_case_child(command: &mut Command, caps: &[(Resource, u64)]) {
     }
     crate::launch::new_session(command, false);
     let caps = caps.to_vec();
-    // SAFETY: the limits are copied before fork. Each call uses stack
-    // storage and scalar errno conversion. Preserve stricter limits.
-    unsafe {
-        command.pre_exec(move || {
-            for &(resource, cap) in &caps {
-                let mut limits = [0; 2];
-                checked(getrlimit(resource as i32, &mut limits))?;
-                let limits = limits.map(|limit| limit.min(cap));
-                checked(setrlimit(resource as i32, &limits))?;
-            }
-            Ok(())
-        });
-    }
+    // Preserve stricter limits.
+    let cap_limits = move || {
+        for &(resource, cap) in &caps {
+            let mut limits = [0; 2];
+            // SAFETY: getrlimit(2) writes two 64-bit words to the exclusive
+            // array. Std has no resource limits.
+            checked(unsafe { getrlimit(resource as i32, &mut limits) })?;
+            let limits = limits.map(|limit| limit.min(cap));
+            // SAFETY: setrlimit(2) only reads two live 64-bit words. Std has
+            // no resource limits.
+            checked(unsafe { setrlimit(resource as i32, &limits) })?;
+        }
+        Ok(())
+    };
+    // SAFETY: the callback owns a copy of the limits and only makes system
+    // calls on its stack, so it neither allocates nor takes a lock after the
+    // fork. Std has no safe hook between fork and exec.
+    unsafe { command.pre_exec(cap_limits) };
 }

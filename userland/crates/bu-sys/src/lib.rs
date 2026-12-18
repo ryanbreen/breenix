@@ -1,6 +1,7 @@
 //! Process and I/O support for Breenix userland commands.
 
 pub mod configuration;
+pub mod cpu;
 pub mod errno;
 mod file_status;
 #[cfg(any(target_os = "breenix", target_os = "linux"))]
@@ -21,6 +22,9 @@ mod pager;
 mod scratch;
 pub mod screen;
 mod stdio;
+#[cfg(not(target_os = "breenix"))]
+#[cfg_attr(target_os = "freebsd", path = "xattr/freebsd.rs")]
+pub mod xattr;
 pub use scratch::ScratchFile;
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -40,37 +44,41 @@ pub fn terminal_columns(fd: std::os::fd::BorrowedFd<'_>) -> Option<u16> {
     terminal::window_size(fd).ok().map(|ws| ws.ws_col)
 }
 
-const SIGPIPE: i32 = signal::SIGPIPE;
-#[cfg(target_os = "breenix")]
-const SIG_DFL: usize = 0;
 #[cfg(target_os = "breenix")]
 const SIG_ERR: usize = usize::MAX;
-#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "linux"))]
-use os::abi::{SIG_DFL, SIG_ERR};
-const STDOUT_FILENO: i32 = 1;
+#[cfg(not(target_os = "breenix"))]
+use os::abi::SIG_ERR;
 
-extern "C" {
-    fn signal(number: i32, handler: usize) -> usize;
-    fn write(fd: i32, buffer: *const u8, count: usize) -> isize;
+/// Replace one signal's disposition and return the previous one. This is
+/// async-signal-safe, for use in handlers and between fork and exec.
+fn set_disposition(number: i32, next: Handler) -> io::Result<Handler> {
+    extern "C" {
+        fn signal(number: i32, handler: usize) -> usize;
+    }
+    // SAFETY: a Handler is the default, the ignore action, a function with
+    // static lifetime and the C handler ABI, or a value this process got
+    // from the system. A delivery therefore enters live code. Std cannot
+    // set a signal disposition.
+    let old = unsafe { signal(number, next.0 as usize) };
+    if old == SIG_ERR {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Handler(old as u64))
 }
 
 /// Use the default SIGPIPE action so an output pipeline can stop its producer.
 pub fn default_sigpipe() -> io::Result<()> {
-    // SAFETY: SIGPIPE and SIG_DFL are valid for the supported Unix ABIs,
-    // which pass the disposition and return value as pointer-sized values.
-    if unsafe { signal(SIGPIPE, SIG_DFL) } == SIG_ERR {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    set_disposition(signal::SIGPIPE, signal::SIG_DFL).map(|_| ())
 }
 
 /// Let a filter parent handle EPIPE while its children retain normal SIGPIPE.
 pub fn ignore_sigpipe() -> io::Result<()> {
-    // SAFETY: signal takes a process-wide disposition, with no borrowed data.
-    if unsafe { signal(SIGPIPE, signal::SIG_IGN as usize) } == SIG_ERR {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    set_disposition(signal::SIGPIPE, signal::SIG_IGN).map(|_| ())
+}
+
+/// Restore waitable child exits even if the invoking shell ignored SIGCHLD.
+pub fn default_sigchld() -> io::Result<()> {
+    set_disposition(signal::SIGCHLD, signal::SIG_DFL).map(|_| ())
 }
 
 /// Write to fd 1 and propagate descriptor errors to the command.
@@ -78,8 +86,13 @@ pub struct Stdout;
 
 impl Write for Stdout {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        extern "C" {
+            fn write(fd: i32, buffer: *const u8, count: usize) -> isize;
+        }
+        const STDOUT_FILENO: i32 = 1;
         stdout_ready()?;
-        // SAFETY: bytes is readable for count bytes for the duration of write.
+        // SAFETY: write(2) only reads bytes.len() bytes of the live slice.
+        // Std's own handle scans and buffers each line, and hides EBADF.
         let count = unsafe { write(STDOUT_FILENO, bytes.as_ptr(), bytes.len()) };
         if count < 0 {
             return Err(io::Error::last_os_error());
@@ -110,18 +123,26 @@ pub fn finish(name: impl AsRef<std::ffi::OsStr>, result: io::Result<()>) -> Exit
 extern "C" {
     fn getuid() -> u32;
     fn geteuid() -> u32;
+    fn getgid() -> u32;
     fn getegid() -> u32;
-    fn kill(pid: i32, signal: i32) -> i32;
 }
 
 /// The real and effective user IDs of the caller.
 pub fn user_ids() -> (u32, u32) {
-    // SAFETY: these calls take no arguments and return the caller's IDs.
+    // SAFETY: both calls only return an integer and cannot fail. Std does
+    // not report the caller's IDs.
     unsafe { (getuid(), geteuid()) }
 }
 
+pub fn real_gid() -> u32 {
+    // SAFETY: the call only returns an integer and cannot fail. Std does
+    // not report the caller's IDs.
+    unsafe { getgid() }
+}
+
 pub fn effective_gid() -> u32 {
-    // SAFETY: getegid takes no arguments and returns the caller's effective GID.
+    // SAFETY: the call only returns an integer and cannot fail. Std does
+    // not report the caller's IDs.
     unsafe { getegid() }
 }
 
@@ -131,59 +152,65 @@ pub fn kill_process_group(leader: u32) -> io::Result<()> {
         .ok()
         .filter(|&id| id > 1)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid process group ID"))?;
-    // SAFETY: a negative ID addresses the child's group and SIGKILL takes no pointer.
-    if unsafe { kill(-group, signal::SIGKILL) } == 0 {
-        Ok(())
-    } else {
-        let error = io::Error::last_os_error();
+    match signal::kill(-group, signal::SIGKILL) {
         // ESRCH means the group already exited.
-        if error.raw_os_error() == Some(os::ESRCH) {
-            Ok(())
-        } else {
-            Err(error)
-        }
+        Err(error) if error.raw_os_error() == Some(os::ESRCH) => Ok(()),
+        result => result,
     }
 }
 
-extern "C" {
-    fn fcntl(fd: i32, command: i32, ...) -> i32;
+/// The fcntl(2) commands that exchange one flag word.
+#[derive(Clone, Copy)]
+enum FlagWord {
+    GetDescriptor = os::F_GETFD as isize,
+    #[cfg(not(target_os = "breenix"))]
+    SetDescriptor = os::abi::F_SETFD as isize,
+    GetStatus = os::F_GETFL as isize,
+    SetStatus = os::F_SETFL as isize,
+}
+
+/// Read or replace a flag word of a descriptor, which may be closed.
+fn flag_word(fd: i32, command: FlagWord, value: i32) -> io::Result<i32> {
+    extern "C" {
+        fn fcntl(fd: i32, command: i32, ...) -> i32;
+    }
+    // Our own C library reads the argument as a 64-bit word.
+    #[cfg(target_os = "breenix")]
+    let value = value as u64;
+    // SAFETY: a FlagWord command takes an integer or ignores it, not a pointer,
+    // and fcntl(2) checks the number. Std has no descriptor flags.
+    let result = unsafe { fcntl(fd, command as i32, value) };
+    if result < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(result)
 }
 
 /// Make reads on a case's capture pipe nonblocking.
 pub fn nonblocking(fd: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
-    use os::{F_GETFL, F_SETFL};
     use std::os::fd::AsRawFd;
     const O_NONBLOCK: i32 = OpenFlags::NONBLOCK as i32;
     let fd = fd.as_raw_fd();
-    // SAFETY: the descriptor is borrowed and these commands use no pointer.
-    let flags = unsafe { fcntl(fd, F_GETFL) };
-    if flags < 0 || unsafe { fcntl(fd, F_SETFL, flags | O_NONBLOCK) } < 0 {
-        return Err(io::Error::last_os_error());
+    let flags = flag_word(fd, FlagWord::GetStatus, 0)?;
+    flag_word(fd, FlagWord::SetStatus, flags | O_NONBLOCK).map(|_| ())
+}
+
+/// Lock or unlock a numeric descriptor, which may be closed.
+fn lock_descriptor(fd: i32, operation: i32) -> io::Result<()> {
+    extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
     }
-    Ok(())
-}
-
-extern "C" {
-    fn flock(fd: i32, operation: i32) -> i32;
-}
-
-/// Acquire a nonblocking exclusive lock until the caller closes this file.
-pub fn lock_exclusive(fd: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
-    use os::{LOCK_EX, LOCK_NB};
-    use std::os::fd::AsRawFd;
-    // SAFETY: the descriptor is borrowed and flock takes no pointer.
-    if unsafe { flock(fd.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0 {
+    // SAFETY: flock(2) takes two integers and checks both. Std locks only a
+    // File it owns, and flock(1) gets a number from its caller.
+    if unsafe { flock(fd, operation) } == 0 {
         Ok(())
     } else {
         Err(io::Error::last_os_error())
     }
 }
 
-/// Restore waitable child exits even if the invoking shell ignored SIGCHLD.
-pub fn default_sigchld() -> io::Result<()> {
-    // SAFETY: SIG_DFL is a valid disposition for SIGCHLD.
-    if unsafe { signal(signal::SIGCHLD, SIG_DFL) } == SIG_ERR {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+/// Acquire a nonblocking exclusive lock until the caller closes this file.
+pub fn lock_exclusive(fd: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    lock_descriptor(fd.as_raw_fd(), os::LOCK_EX | os::LOCK_NB)
 }

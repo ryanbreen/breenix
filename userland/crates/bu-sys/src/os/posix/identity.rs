@@ -111,11 +111,17 @@ fn lookup<T: Default, U>(
     }
 }
 
+/// Copy one string field, where null means empty.
+///
+/// # Safety
+/// `value` must be null or point to a NUL-terminated string that stays live
+/// and unchanged during the call.
 unsafe fn field(value: *const c_char) -> OsString {
     if value.is_null() {
         return OsString::new();
     }
-    // SAFETY: callers supply a terminated field in the live lookup buffer.
+    // SAFETY: the caller vouches for a non-null pointer. Core reads a C string
+    // behind a pointer only through this call.
     OsString::from_vec(unsafe { CStr::from_ptr(value) }.to_bytes().to_vec())
 }
 
@@ -127,14 +133,17 @@ pub fn user_by_name(name: &[u8]) -> Option<Account> {
 }
 fn user(name: Option<CString>, uid: u32) -> Option<Account> {
     lookup(
-        // SAFETY: the result slot, entry, key, and exact byte capacity remain live.
+        // SAFETY: the call reads the terminated name and writes only to the
+        // entry, the result slot, and buf.len() bytes of buf, which are
+        // exclusive borrows. Std has no account lookup.
         |entry, buf, result| unsafe {
             match &name {
                 Some(n) => getpwnam_r(n.as_ptr(), entry, buf.as_mut_ptr(), buf.len(), result),
                 None => getpwuid_r(uid, entry, buf.as_mut_ptr(), buf.len(), result),
             }
         },
-        // SAFETY: copy the successful passwd fields before dropping buf.
+        // SAFETY: lookup calls this only after success, while buf, which holds
+        // the terminated strings, is still live. Std has no account lookup.
         |p| unsafe {
             Account {
                 name: field(p.name),
@@ -154,16 +163,21 @@ pub fn owner_name(uid: u32) -> Option<OsString> {
 }
 pub fn group_name(gid: u32) -> Option<OsString> {
     lookup(
-        // SAFETY: writable entry, scratch buffer, and result slot.
+        // SAFETY: the call writes only to the entry, the result slot, and
+        // buf.len() bytes of buf, which are exclusive borrows. Std has no
+        // account lookup.
         |entry, buf, result| unsafe { getgrgid_r(gid, entry, buf.as_mut_ptr(), buf.len(), result) },
-        // SAFETY: the group name remains live until lookup returns.
+        // SAFETY: lookup calls this only after success, while buf, which holds
+        // the terminated name, is still live. Std has no account lookup.
         |g| unsafe { field(g.name) },
     )
 }
 pub fn group_id(name: &[u8]) -> Option<u32> {
     let name = CString::new(name).ok()?;
     lookup(
-        // SAFETY: the terminated name and writable storage live through the call.
+        // SAFETY: the call reads the terminated name and writes only to the
+        // entry, the result slot, and buf.len() bytes of buf, which are
+        // exclusive borrows. Std has no account lookup.
         |entry, buf, result| unsafe {
             getgrnam_r(name.as_ptr(), entry, buf.as_mut_ptr(), buf.len(), result)
         },
@@ -177,7 +191,9 @@ impl Account {
         let mut ids = vec![0; 128];
         loop {
             let mut n = ids.len() as i32;
-            // SAFETY: getgrouplist(3) receives the live array's capacity in gid_t units.
+            // SAFETY: getgrouplist(3) reads the terminated name and writes at
+            // most n IDs, the length of ids, and then n itself. Std has no
+            // account lookup.
             let rc = unsafe { getgrouplist(name.as_ptr(), self.gid, ids.as_mut_ptr(), &mut n) };
             if rc >= 0 {
                 ids.truncate(n as usize);
@@ -194,13 +210,12 @@ impl Account {
 /// Limit automatic memberships only. Explicit lists must reach setgroups intact.
 #[cfg(target_os = "macos")]
 pub fn limit_credential_groups(mut groups: Vec<u32>) -> io::Result<Vec<u32>> {
-    extern "C" {
-        fn sysconf(key: i32) -> i64;
-    }
-    // SAFETY: sysconf(3) takes a scalar selector. setgroups(2) rejects
-    // more than NGROUPS_MAX entries even when getgrouplist returns more.
-    let limit = unsafe { sysconf(abi::SC_NGROUPS_MAX) };
-    groups.truncate(usize::try_from(limit).map_err(|_| io::Error::last_os_error())?);
+    // setgroups(2) rejects more than NGROUPS_MAX entries even when
+    // getgrouplist returns more. The key is NGROUPS_MAX in os/config.rs.
+    let limit = crate::configuration::system(3)?
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or(io::ErrorKind::Unsupported)?;
+    groups.truncate(limit);
     Ok(groups)
 }
 
@@ -243,7 +258,8 @@ pub mod session {
 
     pub fn terminal_name(fd: i32) -> Option<OsString> {
         let mut buf = [0; 4096];
-        // SAFETY: ttyname_r(3) checks fd and writes at most the supplied length.
+        // SAFETY: ttyname_r(3) checks fd and writes at most buf.len() bytes to
+        // that private buffer. Std does not name terminals.
         if unsafe { ttyname_r(fd, buf.as_mut_ptr(), buf.len()) } != 0 {
             return None;
         }
@@ -260,12 +276,14 @@ pub mod session {
     }
 
     pub fn groups() -> io::Result<Vec<u32>> {
-        // SAFETY: getgroups(2) accepts a null array for a length query.
+        // SAFETY: given a count of 0, getgroups(2) leaves the list alone and
+        // returns the number of groups. Std does not report them.
         let count = unsafe { getgroups(0, ptr::null_mut()) };
         checked(count)?;
         let mut list = vec![0; count as usize];
         if count > 0 {
-            // SAFETY: the allocation covers exactly count group identifiers.
+            // SAFETY: getgroups(2) writes at most count IDs, the length of
+            // the private list. Std does not report them.
             let used = unsafe { getgroups(count, list.as_mut_ptr()) };
             checked(used)?;
             list.truncate(used as usize);
@@ -278,7 +296,8 @@ fn short_account_buffers() {
     let mut user = Passwd::default();
     let mut group = Group::default();
     let mut byte = 0;
-    // SAFETY: both live records and slots have a one-byte scratch buffer.
+    // SAFETY: each call writes only to its record, its result slot, and one
+    // byte, which are separate locals. Std has no account lookup.
     unsafe {
         assert_eq!(
             getpwuid_r(

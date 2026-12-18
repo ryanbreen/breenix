@@ -1,5 +1,6 @@
 //! Build bounded argument vectors while reading stdin. The child's stdin
 //! belongs to it only when a separate argument file or tty was requested.
+#![forbid(unsafe_code)]
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use std::{

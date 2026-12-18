@@ -1,4 +1,5 @@
 //! procps-ng kill(1), signal(7).
+#![forbid(unsafe_code)]
 use bu_sys::{process::kill, signal::*};
 use std::{
     io::{self, Write},

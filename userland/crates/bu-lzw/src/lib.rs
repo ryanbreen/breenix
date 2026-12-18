@@ -1,6 +1,7 @@
 //! Unix compress (.Z) reader. Welch, IEEE Computer 17(6), 1984.
 //! The compress(1) width and block flags are observed on ncompress 5.0-3
 //! (uncompress/suite/inputs/bits9, bits12, bits16, and clear).
+#![forbid(unsafe_code)]
 use std::io::{self, Read, Write};
 
 fn invalid() -> io::Error {

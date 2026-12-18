@@ -25,6 +25,43 @@ impl Timespec {
     }
 }
 
+/// A signal disposition: the default, `SIG_IGN`, or a handler. Safe code
+/// cannot make one from a number, so it cannot install a stray address.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Handler(pub(crate) u64);
+impl Handler {
+    pub(crate) fn call(handler: extern "C" fn(i32)) -> Self {
+        Self(handler as *const () as u64)
+    }
+}
+
+/// The code a handler returns through, where the system asks for one.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Restorer(pub(crate) u64);
+
+/// Child CPU time in seconds and microseconds, peak RSS in KiB, and the
+/// other counters, in getrusage(2) order.
+#[derive(Default)]
+#[repr(C)]
+pub struct Usage<T = [i64; 2]> {
+    pub user: T,
+    pub system: T,
+    pub maxrss: i64,
+    pub ixrss: i64,
+    pub idrss: i64,
+    pub isrss: i64,
+    pub minflt: i64,
+    pub majflt: i64,
+    pub nswap: i64,
+    pub inblock: i64,
+    pub oublock: i64,
+    pub msgsnd: i64,
+    pub msgrcv: i64,
+    pub nsignals: i64,
+    pub nvcsw: i64,
+    pub nivcsw: i64,
+}
+
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub struct Status {
     pub st_dev: u64,

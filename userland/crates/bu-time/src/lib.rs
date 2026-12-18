@@ -1,5 +1,6 @@
 //! One UTF-8 locale, proleptic Gregorian dates and Unix seconds.
 //! Callers supply the reference instant. No process-wide TZ changes.
+#![forbid(unsafe_code)]
 mod format;
 mod parse;
 mod zone;

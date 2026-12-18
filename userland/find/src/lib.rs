@@ -1,5 +1,6 @@
 //! A find expression is compiled once, then evaluated in traversal order.
 //! Global traversal controls apply even inside a short-circuited expression.
+#![forbid(unsafe_code)]
 mod action;
 mod output;
 mod parse;

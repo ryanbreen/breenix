@@ -1,5 +1,6 @@
 //! Command semantics and suffixes: bzip2 1.0.8 manual, §§2.3–2.5.
 //! https://sourceware.org/bzip2/manual/manual.html
+#![forbid(unsafe_code)]
 mod verbose;
 
 use bu_bzip2::{decode, decode_small, encode, DecodeError, Meter};

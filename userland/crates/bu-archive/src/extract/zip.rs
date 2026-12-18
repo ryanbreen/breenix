@@ -84,19 +84,7 @@ impl Destination {
             {
                 return Err(bad("unsafe ZIP symbolic link"));
             }
-            let target = CString::new(target)?;
-            // SAFETY: both terminated strings and the parent fd remain live.
-            #[cfg(target_os = "breenix")]
-            syscall_result(unsafe {
-                raw::syscall3(
-                    nr::SYMLINKAT,
-                    target.as_ptr() as u64,
-                    parent.as_raw_fd() as u64,
-                    tmp.as_ptr() as u64,
-                )
-            })?;
-            #[cfg(not(target_os = "breenix"))]
-            check(unsafe { symlinkat(target.as_ptr(), parent.as_raw_fd(), tmp.as_ptr()) })?;
+            entry(&parent, &tmp).symlink(OsStr::from_bytes(&target))?;
         } else {
             let mut f = create_new(&parent, &tmp)?;
             if let Err(err) = decode(&mut f).and_then(|_| attr.apply(&f)) {
@@ -104,7 +92,8 @@ impl Destination {
                 return Err(err);
             }
         }
-        if let Err(err) = publish(parent.as_raw_fd(), &tmp, &leaf, self.replace) {
+        let published = entry(&parent, &tmp).publish(&entry(&parent, &leaf), self.replace);
+        if let Err(err) = published {
             unlink(&parent, &tmp, false)?;
             if err.kind() == io::ErrorKind::AlreadyExists && !self.replace {
                 return Err(bad("destination exists (use -o to replace)"));
@@ -119,43 +108,5 @@ impl Destination {
             attr.apply(&walk(self.root.try_clone()?, &name, false)?)?;
         }
         Ok(())
-    }
-}
-
-#[cfg(target_os = "breenix")]
-fn publish(fd: i32, tmp: &CStr, leaf: &CStr, replace: bool) -> Result<()> {
-    // renameat2(2): RENAME_NOREPLACE = 1 in the Breenix ABI.
-    // SAFETY: live parent fd and two terminated, single-component names.
-    syscall_result(unsafe {
-        raw::syscall5(
-            nr::RENAMEAT2,
-            fd as u64,
-            tmp.as_ptr() as u64,
-            fd as u64,
-            leaf.as_ptr() as u64,
-            u64::from(!replace),
-        )
-    })
-}
-
-#[cfg(not(target_os = "breenix"))]
-fn publish(fd: i32, tmp: &CStr, leaf: &CStr, replace: bool) -> Result<()> {
-    extern "C" {
-        fn renameat(
-            old: i32,
-            a: *const std::ffi::c_char,
-            new: i32,
-            b: *const std::ffi::c_char,
-        ) -> i32;
-    }
-    // POSIX linkat(2) creates a new name without following the source
-    // or replacing the leaf. Hosts need no nonportable rename flags.
-    // SAFETY: both names are terminated and relative to the same open fd.
-    unsafe {
-        if replace {
-            return check(renameat(fd, tmp.as_ptr(), fd, leaf.as_ptr()));
-        }
-        check(linkat(fd, tmp.as_ptr(), fd, leaf.as_ptr(), 0))?;
-        check(unlinkat(fd, tmp.as_ptr(), 0))
     }
 }

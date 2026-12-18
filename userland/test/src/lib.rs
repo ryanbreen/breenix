@@ -1,4 +1,5 @@
 //! Expression evaluator shared by test and its closing-bracket form.
+#![forbid(unsafe_code)]
 use bu_diag::{Diagnostics, SUCCESS, TROUBLE};
 use bu_opt::Info;
 use bu_quote::Style;

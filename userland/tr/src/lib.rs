@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use std::io::{self, Write};

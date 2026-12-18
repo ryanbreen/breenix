@@ -18,7 +18,8 @@ fn nofollow_updates_the_link_only() -> io::Result<()> {
     let link = root.join("link");
     symlink("file", &link)?;
     let before = SystemTime::now();
-    // SAFETY: the borrowed directory and literal are live. Null requests the current time.
+    // SAFETY: utimensat(2) only reads the static terminated name. A null
+    // pointer requests the current time. Std cannot set a link's times.
     let rc = unsafe {
         utimensat(
             dir.as_raw_fd(),

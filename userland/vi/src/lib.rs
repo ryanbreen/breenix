@@ -1,5 +1,6 @@
 //! POSIX.1-2024 vi and ex. view starts vi with the readonly option set.
 //! Vim reference manual visual.txt and undo.txt define the extensions.
+#![forbid(unsafe_code)]
 mod display;
 mod edit;
 mod motion;

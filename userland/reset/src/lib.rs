@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_sys::{
     set_terminal_attributes,
     terminal::{cc, iflag, lflag, oflag, Termios, TCSANOW},

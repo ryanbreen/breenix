@@ -1,5 +1,6 @@
 //! gzip zless(1) and zmore(1). The less preprocessor receives the name
 //! as a quoted positional parameter, never as part of a shell command.
+#![forbid(unsafe_code)]
 use std::{
     env,
     ffi::{OsStr, OsString},

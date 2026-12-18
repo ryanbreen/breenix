@@ -1,6 +1,7 @@
 //! Byte-oriented line editing for ed, ex and the visual editor.
 //! Commands and addresses follow POSIX.1-2024 ed/ex. GNU ed(1) and the
 //! Linux captures in the command suites specify the extra switches.
+#![forbid(unsafe_code)]
 mod address;
 mod buffer;
 mod commands;

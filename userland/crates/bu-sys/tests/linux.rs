@@ -148,14 +148,16 @@ fn notifications() -> io::Result<()> {
     extern "C" {
         fn raise(sig: i32) -> i32;
     }
-    // SAFETY: target only this thread with the notification just blocked.
+    // This thread just blocked the notification.
+    // SAFETY: raise(3) takes one integer. Std cannot send a signal.
     assert_eq!(unsafe { raise(SIGUSR1) }, 0);
     let wait = || launch::wait_signal(sigmask(SIGUSR1), Some(Duration::ZERO));
     assert_eq!(wait()?, Some(SIGUSR1));
     assert_eq!(wait()?, None);
     saved.restore()?;
     assert_eq!(SignalSet::current()?, saved);
-    // SAFETY: raise calls the installed handler on this thread.
+    // This runs the installed handler.
+    // SAFETY: raise(3) takes one integer. Std cannot send a signal.
     assert_eq!(unsafe { raise(SIGUSR1) }, 0);
     sigaction(SIGUSR1, Some(&old), None)?;
     assert!(FIRED.load(std::sync::atomic::Ordering::Relaxed));

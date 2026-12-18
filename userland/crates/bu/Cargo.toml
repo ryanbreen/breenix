@@ -11,9 +11,8 @@ publish.workspace = true
 name = "bu"
 path = "src/bin/bu.rs"
 
-[lints.rust]
-unsafe_code = "forbid"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
+[lints]
+workspace = true
 
 [dev-dependencies]
 bu-archive = { path = "../bu-archive" }

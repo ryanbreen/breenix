@@ -145,7 +145,8 @@ mod bsd {
         sigaction(SIGUSR1, None, Some(&mut readback))?;
         assert_eq!(readback.mask, action.mask);
         assert_eq!(readback.handler, action.handler);
-        // SAFETY: raise(3) targets this thread with a blocked, caught signal.
+        // This thread blocks and catches the signal.
+        // SAFETY: raise(3) takes one integer. Std cannot send a signal.
         assert_eq!(unsafe { raise(SIGUSR1) }, 0);
         assert_eq!(
             launch::wait_signal(sigmask(SIGUSR1), Some(Duration::ZERO))?,
@@ -156,7 +157,8 @@ mod bsd {
             None
         );
         assert_eq!(CAUGHT.load(Ordering::Relaxed), 0);
-        // SAFETY: deliver the second notification through sigsuspend.
+        // Deliver the second notification through sigsuspend.
+        // SAFETY: raise(3) takes one integer. Std cannot send a signal.
         assert_eq!(unsafe { raise(SIGUSR1) }, 0);
         assert_eq!(
             current.suspend_without(set).unwrap_err().kind(),

@@ -1,4 +1,5 @@
 //! A small ls-shaped probe for the parser. All fixture operands are directories.
+#![forbid(unsafe_code)]
 use bu_opt::{getopt_long, Arg::*, Spec};
 use std::io::Write;
 use std::process::ExitCode;

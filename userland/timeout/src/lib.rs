@@ -1,4 +1,5 @@
 //! timeout(1), signal(7). Only the supervisor blocks signals.
+#![forbid(unsafe_code)]
 use bu_run::*;
 use bu_sys::{launch, process::kill, signal::*};
 use std::{

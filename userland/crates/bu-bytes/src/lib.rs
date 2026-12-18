@@ -1,5 +1,6 @@
 //! Lossless UTF-8 locale text. A malformed byte occupies one position
 //! and is distinct from every Unicode scalar, including U+FFFD.
+#![forbid(unsafe_code)]
 use std::{
     env,
     ffi::{OsStr, OsString},

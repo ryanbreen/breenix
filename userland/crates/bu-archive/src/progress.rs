@@ -68,22 +68,16 @@ impl Progress {
 
     pub fn start(&mut self) -> Result<()> {
         if let Some(sig) = self.signal {
-            #[cfg(target_os = "breenix")]
-            {
-                use bu_sys::signal::{sigaction, Sigaction};
-                sigaction(sig, Some(&Sigaction::new(request)), None)
-                    .map_err(|_| bad("Cannot install totals signal handler"))?;
-            }
+            use bu_sys::signal::{sigaction, Sigaction};
+            let action = Sigaction::new(request);
+            // Resume a system call the request interrupts, as signal(3) does.
             #[cfg(not(target_os = "breenix"))]
-            {
-                extern "C" {
-                    fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
-                }
-                // SAFETY: static C handler, doing only a lock-free atomic store.
-                if unsafe { signal(sig, request) } == usize::MAX {
-                    return Err(io::Error::last_os_error());
-                }
-            }
+            let action = Sigaction {
+                flags: bu_sys::signal::SA_RESTART,
+                ..action
+            };
+            sigaction(sig, Some(&action), None)
+                .map_err(|_| bad("Cannot install totals signal handler"))?;
         }
         if self.interval != 0 && self.actions.is_empty() {
             self.actions.push(Action::Echo(None));

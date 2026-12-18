@@ -1,4 +1,5 @@
 //! flock(1), flock(2). Keep the open description alive while waiting.
+#![forbid(unsafe_code)]
 use bu_run::*;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use bu_sys::process::{LOCK_EX as EX, LOCK_NB as NB, LOCK_SH as SH, LOCK_UN as UN};

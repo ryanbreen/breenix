@@ -331,7 +331,7 @@ table! {
         SIGXFSZ: i32 = 25;
     }
     "signal(3)" => scratch_cleanup {
-        SIG_DFL: usize = 0;
+        SIG_DFL: u64 = 0;
         SIG_IGN: u64 = 1;
         SIG_ERR: usize = usize::MAX;
     }

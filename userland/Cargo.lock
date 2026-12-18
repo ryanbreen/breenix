@@ -405,6 +405,9 @@ dependencies = [
 [[package]]
 name = "bu-crc"
 version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
 
 [[package]]
 name = "bu-diag"
@@ -2091,14 +2094,6 @@ version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-opt",
- "bu-sys",
- "time-wait",
-]
-
-[[package]]
-name = "time-wait"
-version = "0.1.0"
-dependencies = [
  "bu-sys",
 ]
 

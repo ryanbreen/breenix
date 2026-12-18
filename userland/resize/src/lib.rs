@@ -1,4 +1,5 @@
 //! resize(1), XTerm Control Sequences (XTWINOPS, DECSC/DECRC, CUP, DSR).
+#![forbid(unsafe_code)]
 use bu_screen::{Event, Terminal};
 use bu_sys::terminal::{set_window_size, window_size, Winsize};
 use std::{

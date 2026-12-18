@@ -82,7 +82,13 @@ mod backend {
 #[cfg(not(target_os = "breenix"))]
 mod backend {
     use super::*;
-    use crate::os::{abi, posix::checked};
+    use crate::os::{
+        abi,
+        posix::{
+            checked,
+            jobs::{foreground_group, own_group},
+        },
+    };
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     use crate::terminal as tty;
     #[cfg(target_os = "linux")]
@@ -91,7 +97,7 @@ mod backend {
         BRKINT, DISABLED, ECHO, ECHOCTL, ECHOE, ECHOK, ECHONL, EXPAND_TABS, ICANON, ICRNL, ISIG,
         ONLCR, OPOST, VDISCARD, VLNEXT, VMIN, VSTART, VSTOP, VTIME,
     };
-    use std::os::fd::AsRawFd;
+    use std::{fs::File, io::Read, os::fd::AsRawFd};
 
     #[cfg(not(target_os = "macos"))]
     pub use abi::signals::signal_mask;
@@ -111,18 +117,10 @@ mod backend {
         Ok(())
     }
 
-    extern "C" {
-        fn getpgrp() -> i32;
-        fn tcgetpgrp(fd: i32) -> i32;
-        fn tcflush(fd: i32, selector: i32) -> i32;
-        fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
-    }
-
     /// Called from a signal handler or atexit. A numeric snapshot must
     /// still refer to our foreground terminal before we change its modes.
     pub fn restore_foreground(fd: i32, attrs: &Termios) {
-        // SAFETY: POSIX getpgrp(2) and tcgetpgrp(3) take scalar arguments.
-        if unsafe { tcgetpgrp(fd) == getpgrp() } {
+        if foreground_group(fd) == own_group() {
             let _ = tty::set_number(fd, abi::TCSANOW, attrs);
         }
     }
@@ -132,15 +130,17 @@ mod backend {
     }
 
     pub fn discard_input(fd: BorrowedFd<'_>) -> io::Result<()> {
-        // SAFETY: tcflush(3) borrows the descriptor and takes a scalar selector.
+        extern "C" {
+            fn tcflush(fd: i32, selector: i32) -> i32;
+        }
+        // SAFETY: tcflush(3) takes the number of a live descriptor and a
+        // selector. Std cannot discard terminal input.
         checked(unsafe { tcflush(fd.as_raw_fd(), abi::TCIFLUSH) })
     }
 
     /// A buffered stdin read could hide the next keystroke from poll.
     pub fn read_input(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<usize> {
-        // SAFETY: read(2) writes at most the writable slice length.
-        let n = unsafe { read(fd.as_raw_fd(), buf.as_mut_ptr(), buf.len()) };
-        usize::try_from(n).map_err(|_| io::Error::last_os_error())
+        File::from(fd.try_clone_to_owned()?).read(buf)
     }
 
     pub fn poll_input(fd: Option<BorrowedFd<'_>>, timeout: Duration) -> io::Result<bool> {

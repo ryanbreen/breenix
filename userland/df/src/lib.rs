@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_diag::Diagnostics;
 use bu_human::{BlockSize, Display, Scale};
 use bu_opt::{Arg, Spec};

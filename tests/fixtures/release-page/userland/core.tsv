@@ -4,4 +4,4 @@ gzip
 uname
 # Dispatcher and support packages
 crates/bu
-time/wait
+crates/bu-sys

@@ -174,6 +174,14 @@ trees against the recorded commit, and calls `--option-map` once per
 command and host. Recorded pass, fail, and unsupported outcomes remain unchanged.
 The cache and raw record hashes stay intact.
 
+## Unsafe code
+
+The page counts the `unsafe` keyword in the Rust sources and tests of each
+package in `core.tsv`, leaving out comments, strings, and characters. Only
+`crates/bu-sys` may have any. A use in another package, or a package without
+a source, is a gap in criterion 5. The folded table lists each package's
+count.
+
 ## Publication checks
 
 The page checks that NOTICE exists. A person checks the data file credits.

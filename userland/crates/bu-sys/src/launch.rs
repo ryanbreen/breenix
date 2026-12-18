@@ -26,7 +26,7 @@ pub fn ignore_hangup() -> io::Result<()> {
     )
 }
 
-pub use crate::pager::{on_exit, with_pager_signals};
+pub use crate::pager::{on_exit, share_descriptor, spawn_shielded, with_pager_signals};
 
 pub fn group_leader() -> io::Result<bool> {
     Ok(libbreenix::process::getpgrp().map_err(os_error)?.raw() == u64::from(std::process::id()))
@@ -39,18 +39,20 @@ pub fn session(ctty: bool) -> io::Result<()> {
             error::Error,
             syscall::{nr, raw},
         };
-        // SAFETY: TIOCSCTTY takes a scalar. Request takeover for setsid -c,
-        // leaving permission and ownership checks to the kernel.
+        // Request takeover for setsid -c, leaving permission and ownership
+        // checks to the kernel.
+        // SAFETY: TIOCSCTTY takes an integer, not a pointer. Std cannot set a
+        // controlling terminal.
         let result = unsafe { raw::syscall3(nr::IOCTL, 0, super::os::tty::request::TIOCSCTTY, 1) };
         Error::from_syscall(result as i64).map_err(os_error)?;
     }
     Ok(())
 }
 pub fn new_session(cmd: &mut Command, ctty: bool) {
-    // SAFETY: only scalar system calls between fork and exec.
-    unsafe {
-        cmd.pre_exec(move || session(ctty));
-    }
+    // SAFETY: the callback owns a bool and makes only the setsid and ioctl
+    // system calls, so it neither allocates nor takes a lock after the fork.
+    // Std can start a child's group but not its session.
+    unsafe { cmd.pre_exec(move || session(ctty)) };
 }
 #[cfg(target_os = "breenix")]
 pub fn inherit(fd: i32, close: bool) -> io::Result<()> {
@@ -62,12 +64,7 @@ pub fn inherit(fd: i32, close: bool) -> io::Result<()> {
         .map_err(os_error)
 }
 pub fn lock_number(number: i32, op: i32) -> io::Result<()> {
-    // SAFETY: flock(2) checks even an unopened descriptor. No Rust borrow is forged.
-    if unsafe { super::flock(number, op) } < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    crate::lock_descriptor(number, op)
 }
 /// Block before spawn so even an immediately exiting child is observable.
 pub fn monitor(cmd: &mut Command, mask: u64, foreground: bool) -> io::Result<impl FnOnce()> {
@@ -96,7 +93,9 @@ pub fn monitor(cmd: &mut Command, mask: u64, foreground: bool) -> io::Result<imp
             sigaction(signal, Some(&Sigaction::default()), None)?;
         }
     }
-    // SAFETY: only process, terminal, and signal syscalls before exec.
+    // SAFETY: the callback owns integers and makes only process, terminal,
+    // and signal-mask system calls, so it neither allocates nor takes a lock
+    // after the fork. Std has no safe hook between fork and exec.
     unsafe {
         cmd.pre_exec(move || {
             if let Some(fd) = tty {
@@ -123,7 +122,9 @@ pub fn wait_signal(mask: u64, remaining: Option<Duration>) -> io::Result<Option<
         tv_nsec: d.subsec_nanos().into(),
     });
     let ptr = ts.as_ref().map_or(0, |t| t as *const _ as u64);
-    // SAFETY: rt_sigtimedwait(2), live mask and optional timespec, no siginfo.
+    // SAFETY: rt_sigtimedwait(2) only reads the live mask, whose size is the
+    // last argument, and a live timespec or null. The null record is skipped.
+    // Std cannot wait for a signal.
     let r = unsafe { raw::syscall4(nr::SIGTIMEDWAIT, &mask as *const _ as u64, 0, ptr, 8) };
     match Error::from_syscall(r as i64).map_err(os_error) {
         Ok(n) => Ok(Some(n as i32)),
@@ -136,7 +137,9 @@ pub fn wait_signal(mask: u64, remaining: Option<Duration>) -> io::Result<Option<
 /// when stdin is a pipe. TIOCSCTTY does not request a takeover.
 #[cfg(target_os = "breenix")]
 pub fn controlling_stdout(cmd: &mut Command) {
-    // SAFETY: only an ioctl and scalar errno conversion after fork.
+    // SAFETY: the callback captures no state and makes one ioctl system call,
+    // so it neither allocates nor takes a lock after the fork. Std cannot set a
+    // child's terminal.
     unsafe {
         cmd.pre_exec(|| super::os::tty::set_controlling_terminal(Fd::STDOUT).map_err(os_error));
     }

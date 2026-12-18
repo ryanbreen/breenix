@@ -1,4 +1,5 @@
 //! watch(1). Keep command execution, visible cells and terminal state separate.
+#![forbid(unsafe_code)]
 mod display;
 mod options;
 #[cfg(test)]

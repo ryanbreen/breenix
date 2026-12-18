@@ -1,4 +1,5 @@
 //! Suite probe for sort, wc and the fixed character classes.
+#![forbid(unsafe_code)]
 use bu_locale::{collate, wcwidth, Class::*};
 fn main() {
     match std::env::args().nth(1).unwrap().as_str() {

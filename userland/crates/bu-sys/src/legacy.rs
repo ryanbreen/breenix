@@ -19,13 +19,9 @@ pub use os::posix::{
 pub mod signal;
 pub mod terminal;
 
-#[cfg(target_os = "breenix")]
-mod pattern;
 mod system;
 #[cfg(target_os = "linux")]
 pub use os::posix::{datetime, processor_count, set_clock_time, sync_storage};
-#[cfg(target_os = "breenix")]
-pub use pattern::BasicPattern;
 #[cfg(target_os = "breenix")]
 pub mod launch;
 #[cfg(target_os = "linux")]
@@ -36,11 +32,25 @@ use libbreenix::{error::Error, types::Fd};
 #[cfg(target_os = "breenix")]
 use std::os::fd::{AsRawFd, BorrowedFd};
 
+#[cfg(target_os = "breenix")]
 pub use system::*;
 
 #[cfg(target_os = "breenix")]
 pub fn check_access(path: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
     os::fs::access(path, mode).map_err(os_error)
+}
+/// lseek(2) reports ENXIO when no more data follows the requested offset.
+#[cfg(target_os = "breenix")]
+pub fn seek_extent(file: &std::fs::File, start: u64, hole: bool) -> io::Result<Option<u64>> {
+    use libbreenix::fs::{lseek, SEEK_DATA, SEEK_HOLE};
+    use std::os::fd::AsFd;
+    let offset = i64::try_from(start).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let whence = if hole { SEEK_HOLE } else { SEEK_DATA };
+    match lseek(descriptor(file.as_fd()), offset, whence) {
+        Ok(position) => Ok(Some(position)),
+        Err(Error::Os(libbreenix::Errno::ENXIO)) if !hole => Ok(None),
+        Err(error) => Err(os_error(error)),
+    }
 }
 #[cfg(target_os = "breenix")]
 pub fn random_bytes(buf: &mut [u8]) -> io::Result<usize> {
@@ -98,7 +108,9 @@ fn set_times_at(
     } else {
         0
     };
-    // SAFETY: the terminated path and both native timestamps outlive the call.
+    // SAFETY: utimensat(2) only reads the terminated path and two native
+    // timestamps, which outlive the call. Std sets times only through an
+    // open file, and without the NOW and OMIT markers.
     if unsafe { utimensat(dir, path.as_ptr(), times.as_ptr(), flags) } == -1 {
         return Err(io::Error::last_os_error());
     }
@@ -113,7 +125,8 @@ pub fn make_node(path: &std::path::Path, mode: u32, device: u64) -> io::Result<(
         fn mknod(path: *const std::ffi::c_char, mode: u32, device: u64) -> i32;
     }
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
-    // SAFETY: the terminated path lives through the call.
+    // SAFETY: mknod(2) only reads the terminated path, which outlives the
+    // call. Std cannot create special nodes.
     if unsafe { mknod(path.as_ptr(), mode, device) } == -1 {
         return Err(io::Error::last_os_error());
     }
@@ -188,27 +201,33 @@ pub fn prepare_case_child(command: &mut std::process::Command, caps: &[(Resource
 
     // Copy dynamic case limits in the parent, before fork.
     let caps = caps.to_vec();
-    // SAFETY: the callback uses the immutable copy, stack storage, setsid, and prlimit syscall
-    // wrappers and raw OS errors only, with no allocation or locks after fork.
-    unsafe {
-        command.pre_exec(move || {
-            // Drop the caller's terminal. The child still leads its own group for cleanup.
-            if setsid() < 0 {
+    let prepare = move || {
+        // Drop the caller's terminal. The child still leads its own group for cleanup.
+        // SAFETY: setsid(2) only returns an integer. Std cannot start a
+        // session.
+        if unsafe { setsid() } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        for &(resource, cap) in &caps {
+            let mut inherited = [0; 2];
+            // SAFETY: prlimit(2) writes two 64-bit words to the exclusive
+            // array, and null leaves the limit alone. Std has no limits.
+            if unsafe { prlimit(0, resource as i32, null(), &mut inherited) } != 0 {
                 return Err(io::Error::last_os_error());
             }
-            for &(resource, cap) in &caps {
-                let mut inherited = [0; 2];
-                if prlimit(0, resource as i32, null(), &mut inherited) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                let capped = inherited.map(|limit| limit.min(cap));
-                if prlimit(0, resource as i32, &capped, null_mut()) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
+            let capped = inherited.map(|limit| limit.min(cap));
+            // SAFETY: prlimit(2) only reads two live 64-bit words, and null
+            // discards the old limit. Std has no limits.
+            if unsafe { prlimit(0, resource as i32, &capped, null_mut()) } != 0 {
+                return Err(io::Error::last_os_error());
             }
-            Ok(())
-        });
-    }
+        }
+        Ok(())
+    };
+    // SAFETY: the callback owns a copy of the limits and only makes system
+    // calls on its stack, so it neither allocates nor takes a lock after the
+    // fork. Std has no safe hook between fork and exec.
+    unsafe { command.pre_exec(prepare) };
 }
 
 #[cfg(target_os = "breenix")]
@@ -254,7 +273,9 @@ pub fn wait_for_child<T>(mut scan: impl FnMut() -> io::Result<Option<T>>) -> io:
         #[cfg(target_os = "breenix")]
         let waited = {
             use libbreenix::syscall::{nr, raw};
-            // SAFETY: the kernel reads one live signal mask, with no output or timeout.
+            // SAFETY: rt_sigtimedwait(2) only reads the live mask, whose size
+            // is the last argument. The null record and timeout are skipped.
+            // Std cannot wait for a signal.
             let ret =
                 unsafe { raw::syscall4(nr::SIGTIMEDWAIT, &mask.0 as *const u64 as u64, 0, 0, 8) };
             Error::from_syscall(ret as i64).map_err(os_error)
@@ -275,8 +296,9 @@ pub fn wait_for_child<T>(mut scan: impl FnMut() -> io::Result<Option<T>>) -> io:
 #[cfg(target_os = "breenix")]
 pub fn child_directory(cmd: &mut std::process::Command, dir: std::fs::File) {
     use std::os::{fd::AsFd, unix::process::CommandExt};
-    // SAFETY: the closure owns the descriptor and only runs fchdir and
-    // converts a raw errno between fork and exec.
+    // SAFETY: the callback owns the open directory and makes one fchdir
+    // system call, so it neither allocates nor takes a lock after the fork.
+    // Std's current_dir takes a path, which a rename can redirect.
     unsafe {
         cmd.pre_exec(move || {
             libbreenix::process::fchdir(descriptor(dir.as_fd())).map_err(os_error)

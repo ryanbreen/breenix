@@ -1,5 +1,6 @@
 //! LS_COLORS on UTF-8 names. Control strings are bytes, including NUL.
 //! The caller classifies the entry (di, fi, ln, ex, ...) before rendering.
+#![forbid(unsafe_code)]
 use std::{collections::BTreeMap, iter::Peekable, slice::Iter};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

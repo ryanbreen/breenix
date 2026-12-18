@@ -4,7 +4,7 @@ use crate::os::abi as numbers;
 #[cfg(target_os = "linux")]
 pub use crate::os::abi::signals::{sigaction, sigprocmask};
 #[cfg(target_os = "linux")]
-pub use crate::os::abi::{ITIMER_REAL, SA_RESTART, SIG_BLOCK, SIG_IGN, SIG_SETMASK};
+pub use crate::os::abi::{ITIMER_REAL, SA_RESTART, SIG_BLOCK, SIG_SETMASK};
 #[cfg(target_os = "linux")]
 pub use crate::os::posix::usage::{getitimer, setitimer};
 #[cfg(target_os = "breenix")]
@@ -14,8 +14,12 @@ use crate::os_error;
 #[cfg(target_os = "breenix")]
 use native as numbers;
 #[cfg(target_os = "breenix")]
-pub use native::{ITIMER_REAL, SA_RESTART, SIG_BLOCK, SIG_IGN, SIG_SETMASK};
+pub use native::{ITIMER_REAL, SA_RESTART, SIG_BLOCK, SIG_SETMASK};
 use std::io;
+
+use crate::{Handler, Restorer};
+pub const SIG_DFL: Handler = Handler(numbers::SIG_DFL);
+pub const SIG_IGN: Handler = Handler(numbers::SIG_IGN);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Signal(i32);
@@ -65,7 +69,7 @@ pub use native::signame;
 #[cfg(target_os = "breenix")]
 pub use native::{
     sigmask, ITIMER_PROF, ITIMER_VIRTUAL, SA_NODEFER, SA_ONSTACK, SA_RESETHAND, SA_RESTORER,
-    SA_SIGINFO, SIG_DFL, SIG_UNBLOCK,
+    SA_SIGINFO, SIG_UNBLOCK,
 };
 
 /// Bit in the command mask. The POSIX backend converts it to a native set.
@@ -115,24 +119,23 @@ pub fn sigprocmask(how: i32, set: Option<&u64>, old: Option<&mut u64>) -> io::Re
 }
 pub fn kill(pid: i32, signal: i32) -> io::Result<()> {
     #[cfg(target_os = "linux")]
-    // SAFETY: kill(2) receives only scalar process and signal numbers.
-    return crate::os::posix::checked(unsafe { crate::kill(pid, signal) });
+    return crate::os::posix::kill(pid, signal);
     #[cfg(target_os = "breenix")]
     native::kill(pid, signal).map_err(os_error)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Sigaction {
-    pub handler: u64,
+    pub handler: Handler,
     pub flags: u64,
-    pub restorer: u64,
+    pub restorer: Restorer,
     pub mask: u64,
 }
 impl Sigaction {
     #[cfg(target_os = "linux")]
     pub fn new(handler: extern "C" fn(i32)) -> Self {
         Self {
-            handler: handler as *const () as u64,
+            handler: Handler::call(handler),
             ..Self::default()
         }
     }
@@ -150,18 +153,18 @@ impl Sigaction {
     #[cfg(target_os = "breenix")]
     fn from_native(a: native::Sigaction) -> Self {
         Self {
-            handler: a.handler,
+            handler: Handler(a.handler),
             flags: a.flags,
-            restorer: a.restorer,
+            restorer: Restorer(a.restorer),
             mask: a.mask,
         }
     }
     #[cfg(target_os = "breenix")]
     fn native(&self) -> native::Sigaction {
         native::Sigaction {
-            handler: self.handler,
+            handler: self.handler.0,
             flags: self.flags,
-            restorer: self.restorer,
+            restorer: self.restorer.0,
             mask: self.mask,
         }
     }

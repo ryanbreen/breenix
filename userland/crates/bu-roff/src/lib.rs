@@ -1,6 +1,7 @@
 //! Plain terminal layout for Breenix manual pages. Macro semantics from
 //! man(7), input syntax and escapes from groff(7) and groff_char(7).
 //! Requests outside this subset are inert (in particular .so and .sy).
+#![forbid(unsafe_code)]
 use bu_bytes::ByteSlice;
 
 // man(7) terminal paragraph indent, also measured by the section capture.
