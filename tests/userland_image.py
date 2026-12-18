@@ -3,6 +3,7 @@ from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -22,8 +23,12 @@ DESTINATIONS = dict.fromkeys("""
     nproc od paste patch printf pwd readlink realpath rev rm rmdir sed seq sha1sum
     sha256sum sha512sum shuf sleep sort split stat sync tac tail tee test touch tr
     tree true truncate tty uname unexpand uniq unlink wc which whoami xargs
+    awk bunzip2 bzcat bzip2 chrt dmesg ed fuser hostname hwclock ipcrm ipcs kill
+    lscpu lsof more nice pidof pmap ps pwdx renice stty tar taskset top vi watch
 """.split(), 'bin')
-DESTINATIONS.update(bracket='usr/libexec/breenix', bsshd='usr/sbin')
+DESTINATIONS.update(bracket='usr/libexec/breenix', bsshd='usr/sbin',
+                    setconsole='usr/sbin', setlogcons='usr/sbin')
+BU = Path('usr/libexec/breenix/bu')
 
 
 def expected():
@@ -42,6 +47,12 @@ def expected():
         if name in applets and next(row[1] for row in rules if fnmatchcase(name, row[1])) != name:
             raise SystemExit(f'missing explicit layout row for {name}')
         yield name, Path(DESTINATIONS.get(name, 'usr/bin')) / name
+    yield 'bu', BU / 'bu'
+
+
+def bu_names():
+    table = (ROOT / 'userland/crates/bu/src/table.rs').read_text()
+    return set(re.findall(r'^    \("([^"]+)", ', table, re.M))
 
 
 def recipe(work, arch):
@@ -90,6 +101,12 @@ def main():
                 failures.append(f'{arch} missing: {" ".join(sorted(missing))}')
             elif not extra:
                 print(arch, 'installed', len(paths))
+            # Guest commands are in the table as well as the portable ones.
+            links = {p.name for p in (root / BU).iterdir() if p.is_symlink() and os.readlink(p) == 'bu'}
+            if links != bu_names():
+                failures.append(f'{arch} bu links differ: {" ".join(sorted(links ^ bu_names()))}')
+            else:
+                print(arch, 'linked', len(links), 'names to bu')
     if failures:
         raise SystemExit('\n'.join(failures))
 

@@ -242,7 +242,15 @@ pub(super) fn select_suites(
 }
 
 pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<ExitCode> {
+    let (links, selectors) = match selectors {
+        [flag, dir, names @ ..] if flag == "--links" => (Some(dir.as_str()), names),
+        _ => (None, selectors),
+    };
+    if let Some(dir) = links {
+        validate_path(dir).map_err(|error| format!("--links: {error}"))?;
+    }
     let base = match selectors {
+        _ if links.is_some() => None,
         [flag] if flag == "--changed" => Some("origin/main"),
         [flag, opt, base]
             if flag == "--changed"
@@ -286,10 +294,10 @@ pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<E
         }
         select_suites(paths, &layout.roots, &layout.suites)?
     } else {
-        if let Some(program) = selectors
-            .iter()
-            .find(|program| !layout.suites.contains_key(*program))
-        {
+        if let Some(program) = selectors.iter().find(|program| {
+            // Only btest --links runs the dispatcher's own suite.
+            !layout.suites.contains_key(*program) && (links.is_none() || *program != "bu")
+        }) {
             return Err(format!("no local btest suite for package {program:?}").into());
         }
         selectors.to_vec()
@@ -347,6 +355,7 @@ pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<E
     run_btest(
         &remote,
         config.btest_path.as_deref().unwrap_or("btest"),
+        links,
         &programs,
         paths.as_ref(),
         &receipt,
@@ -357,6 +366,7 @@ pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<E
 pub(super) fn run_btest(
     remote: &BoxPaths<'_>,
     runner: &str,
+    links: Option<&str>,
     programs: &[String],
     paths: Option<&BTreeSet<String>>,
     receipt: &Path,
@@ -379,6 +389,9 @@ pub(super) fn run_btest(
         words.push(&approval);
     }
     words.extend([runner, "run"]);
+    if let Some(dir) = links {
+        words.extend(["--links", dir]);
+    }
     let stdin = if let Some(paths) = paths {
         words.extend(["--changed", "-"]);
         let mut input = tempfile::tempfile()?;

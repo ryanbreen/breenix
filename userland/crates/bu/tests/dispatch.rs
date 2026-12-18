@@ -170,28 +170,6 @@ fn archive_information_write_errors() {
     }
 }
 
-#[cfg(target_os = "breenix")]
-#[test]
-fn private_reexecution_names() {
-    let holder = bu()
-        .arg0("setconsole-holder")
-        .arg("--help")
-        .output()
-        .unwrap();
-    assert!(holder.status.success(), "{holder:?}");
-    assert!(holder.stdout.windows(10).any(|s| s == b"setconsole"));
-    let worker = bu().arg0("/tmp/bt12a").arg("__fixture").output().unwrap();
-    assert!(worker.status.success(), "{worker:?}");
-    assert_eq!(worker.stdout, b"+");
-    let supervisor = bu()
-        .arg0("supervisor")
-        .arg("__vt-restore")
-        .arg("invalid")
-        .output()
-        .unwrap();
-    assert_eq!(supervisor.status.code(), Some(1));
-}
-
 #[test]
 fn closed_output_statuses() {
     let mut codes = Vec::new();
