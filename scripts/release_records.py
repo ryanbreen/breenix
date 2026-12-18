@@ -20,9 +20,24 @@ class Inventory:
     full: frozenset
 
 
+# Keep the raw spelling inventory for validating each individual record.
+# Only the release page combines evidence across names in the same run.
 def inventories():
+    families = {}
+    local = {}
+    witnesses = {}
     result = {}
     for line in (ROOT / "tools/breplay/options.tsv").read_text().splitlines():
+        if line.startswith(("#alias\t", "#family\t")):
+            kind, command, family, names, *fields = line.split("\t")
+            if command in families:
+                raise ValueError(f"duplicate alias {command}")
+            families[command] = family
+            local[command] = frozenset(names.split())
+            if kind == "#alias":
+                if not names.startswith("@") or not fields:
+                    raise ValueError(f"invalid alias {command}")
+                witnesses[command] = fields[0]
         if line.startswith("#"):
             continue
         commands, daily, groups = line.split("\t")
@@ -38,24 +53,38 @@ def inventories():
             if not names <= full or command in result:
                 raise ValueError(f"invalid option inventory for {command}")
             result[command] = Inventory(names, full)
-    return result
+    for command, family in families.items():
+        row = result[command]
+        if command in witnesses:
+            # Flags absent from the family parser belong to this name alone.
+            local[command] |= row.full - result[family].full
+        if local[command] == {"*"}:
+            local[command] = row.full
+        if family in families or not row.full - local[command] <= result[family].full:
+            raise ValueError(f"incompatible family for {command}")
+        if command not in witnesses and not local[command] <= row.full:
+            raise ValueError(f"unknown local option for {command}")
+    return result, families, local, witnesses
 
 
-OPTIONS = inventories()
+OPTIONS, ALIASES, LOCAL, WITNESSES = inventories()
 
 
 def coverage(command, cases, by_case):
     """Only successful comparisons of eligible case arguments count."""
     inventory = OPTIONS[command]
+    local = LOCAL[command] - inventory.full if command in WITNESSES else set()
     if not isinstance(by_case, dict) or by_case.keys() != cases.keys():
         raise ValueError("option evidence does not match the cases")
     passed = set()
     for case, names in by_case.items():
-        if not isinstance(names, list) or names != sorted(set(names)) or not set(names) <= inventory.full:
+        if not isinstance(names, list) or names != sorted(set(names)) or not set(names) <= inventory.full | local:
             raise ValueError("invalid option names")
+        if local.intersection(names) and WITNESSES[command] != case:
+            raise ValueError("wrong witness for alias mode")
         if cases[case][0] == "pass":
             passed.update(names)
-    return {"by_case": by_case, "daily": sorted(passed & inventory.daily), "full": sorted(passed)}
+    return {"by_case": by_case, "daily": sorted(passed & (inventory.daily | local)), "full": sorted(passed)}
 
 
 def directory(commit, host, arch, form):
@@ -132,6 +161,20 @@ def check_binary(binary, arch):
         raise ValueError("the binary this run measured is not the bu built from its commit")
 
 
+def build_matcher():
+    # Build the native matcher from this checkout. It only parses manifests.
+    manifest = ROOT / "tools/breplay/Cargo.toml"
+    subprocess.run([sys.executable, ROOT / "scripts/host_safety.py", "check",
+                    "--manifest-path", manifest, "-p", "breplay"], check=True, cwd=ROOT)
+    target = subprocess.check_output(["rustc", "--print", "host-tuple"], text=True).strip()
+    build = subprocess.check_output([
+        "nice", "-n", "15", "cargo", "build", "--target", target, "--locked", "--offline", "-j", "8",
+        "--message-format=json-render-diagnostics", "--manifest-path", manifest], cwd=ROOT)
+    runner, = [item["executable"] for item in map(json.loads, build.splitlines())
+               if item.get("executable") and item["target"]["name"] == "breplay"]
+    return runner
+
+
 def save_guest(commit, suites, arch, binary):
     # A links run is checked against the whole guest build, so no source may differ.
     inputs = [] if binary else ["--", "userland", "tools/breplay"]
@@ -143,16 +186,7 @@ def save_guest(commit, suites, arch, binary):
     suites = {command: cases for command, cases in suites.items() if command in OPTIONS}
     if not suites:
         return
-    # Build the native matcher from this checkout. It only parses manifests.
-    manifest = ROOT / "tools/breplay/Cargo.toml"
-    subprocess.run([sys.executable, ROOT / "scripts/host_safety.py", "check",
-                    "--manifest-path", manifest, "-p", "breplay"], check=True, cwd=ROOT)
-    target = subprocess.check_output(["rustc", "--print", "host-tuple"], text=True).strip()
-    build = subprocess.check_output([
-        "nice", "-n", "15", "cargo", "build", "--target", target, "--locked", "--offline", "-j", "8",
-        "--message-format=json-render-diagnostics", "--manifest-path", manifest], cwd=ROOT)
-    runner, = [item["executable"] for item in map(json.loads, build.splitlines())
-               if item.get("executable") and item["target"]["name"] == "breplay"]
+    runner = build_matcher()
     form = {"form": "bu", "binary": binary} if binary else {"form": "individual"}
     for command, cases in suites.items():
         output = subprocess.check_output([runner, "--option-map", ROOT / "userland" / command / "suite"])

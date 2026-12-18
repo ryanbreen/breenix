@@ -1,4 +1,52 @@
 # commands	daily names	full groups (comma joins aliases, : required per spelling, ? optional per spelling, @ operand form)
+# Section 4.1 families, restricted to shared command implementations in core.tsv.
+# Each #alias row gives the command, family, local mode, witness case, and exact argv.
+# vdir's long case currently forces long output with -g. Only the bare operand proves the default.
+# A dash means no witness yet. The stdin-only lzcat cases cannot distinguish implicit -c.
+#alias	false	true	@exit-1	plain
+# Partial families list the alias-only names. A star retains the entire
+# interface locally when the two commands use different option languages.
+#family	arch	uname	*
+#family	chgrp	chown	@group --from
+#family	groups	id	*
+#family	logname	id	*
+#family	whoami	id	*
+#family	readlink	realpath	-f -n -s -v -e -m
+#family	tset	reset	@no-args @terminal
+#family	uudecode	uuencode	*
+#family	zcmp	zdiff	*
+#family	zmore	zless	*
+#alias	base32	basenc	@base32	pad	-w0
+#alias	base64	basenc	@base64	wrap	-w3
+#alias	awk	gawk	@awk	order	-v	x=\u00e9	-b	BEGIN{print length(x),x}
+#alias	bracket	test	@closing-bracket	true	a	=	a	]
+#alias	bunzip2	bzip2	@default-d	replace	a.tbz2	b.bz
+#alias	bzcat	bzip2	@default-dc	files	y	x
+#alias	dir	ls	@default-Cb	columns	-w40	f10	f2	two words
+#alias	egrep	grep	@default-E	mode	-n	a+b
+#alias	ex	vi	@ex	reload	doc
+#alias	fgrep	grep	@default-F	mode	-n	a+b
+#alias	gunzip	gzip	@default-d	members
+#alias	hd	hexdump	@default-C	alias
+#alias	lzcat	xz	@default-dc-lzma	-
+#alias	lzma	xz	@default-lzma	encode-0	-0	-c	-T0
+#alias	uncompress	gzip	@default-d	bits12	-c
+#alias	unix2dos	dos2unix	@crlf	expand	-q
+#alias	unlzma	xz	@default-d-lzma	-
+#alias	unxz	xz	@default-d	replace	b.xz
+#alias	vdir	ls	@default-l	long	f10
+#alias	view	vi	@default-R	readonly	doc
+#alias	xzcat	xz	@default-dc	list-file	--files=names
+#alias	zcat	gzip	@default-dc	magic	raw
+#alias	zegrep	zgrep	@default-E	alternation	-ao	(hi|bye)+
+#alias	zfgrep	zgrep	@default-F	literal	h.
+#alias	b2sum	cksum	@b2sum	binary	-b	data	empty
+#alias	md5sum	cksum	@md5sum	binary	-b	data	empty
+#alias	sha1sum	cksum	@sha1sum	binary	-b	data	empty
+#alias	sha224sum	cksum	@sha224sum	binary	-b	data	empty
+#alias	sha256sum	cksum	@sha256sum	binary	-b	data	empty
+#alias	sha384sum	cksum	@sha384sum	binary	-b	data	empty
+#alias	sha512sum	cksum	@sha512sum	binary	-b	data	empty
 ar	-v -r -c -s -t -x -d	-v -r -c -s -t -x -d -q -m -p -O -a -b,-i -D -U -u -f -P -N -o -S -T,--thin -l:,--record-libdeps: --output: --plugin: --target:
 arch,logname,whoami	@no-args	@no-args
 awk,gawk	-F -f -v -i --csv -M -P	-F:,--field-separator: -f:,--file: -v:,--assign: -i:,--include: --csv,-k -M,--bignum -P,--posix -b,--characters-as-bytes -e:,--source: -E:,--exec: -l:,--load: -m: -r,--re-interval -S,--sandbox -t,--lint-old -W: -O,--optimize -c,--traditional -N,--use-lc-numeric --non-decimal-data,-n --pretty-print?,-o? --lint?,-L? --profile?,-p? -d?,--dump-variables? -g,--gen-pot -D?,--debug? -I,--trace -s,--no-optimize
@@ -37,7 +85,8 @@ echo	-n -e -E	-n -e -E
 ed	-s -p	-E,--extended-regexp -G,--traditional -l,--loose-exit-status -p:,--prompt: -q,--quiet,--silent -r,--restricted -s,--script -v,--verbose --strip-trailing-cr --unsafe-names
 egrep,fgrep,grep	-r -n -i -E -F -P -v -c -l -L -o -w -x -A -B -C -q -s -z --include --exclude --exclude-dir --color	-E,--extended-regexp -F,--fixed-strings -G,--basic-regexp -P,--perl-regexp -e:,--regexp: -f:,--file: -i,--ignore-case,-y,--y --no-ignore-case -v,--invert-match -w,--word-regexp -x,--line-regexp -c,--count --color?,--colour? -L,--files-without-match -l,--files-with-matches -m:,--max-count: -o,--only-matching -q,--quiet,--silent -s,--no-messages -b,--byte-offset -H,--with-filename -h,--no-filename --label: -n,--line-number -T,--initial-tab -Z,--null -z,--null-data -A:,--after-context: -B:,--before-context: -C:,--context: --group-separator: --no-group-separator -a,--text --binary-files: -I,--I -D:,--devices: -d:,--directories: -r,--recursive -R,--dereference-recursive --include: --exclude: --exclude-dir: --exclude-from: --line-buffered -U,--binary
 env	-i -u -S -C	-i,--ignore-environment -0,--null -u:,--unset: -C:,--chdir: -a:,--argv0: -S:,--split-string: -v,--debug --env0-from: --block-signal? --default-signal? --ignore-signal? --list-signal-handling
-ex,vi,view	@file @editing @substitution @write-quit @visual	-c: -w:,--window: -t:,--tag: -R -s -v -r @file @editing @substitution @write-quit @visual
+ex	@file @editing @substitution @write-quit @visual	-c: -w:,--window: -t:,--tag: -R -s -v -r @file @editing @substitution @write-quit @visual
+vi,view	@file @editing @substitution @write-quit @visual	-c: -w:,--window: -t:,--tag: -R -r @file @editing @substitution @write-quit @visual
 expand	-t -i	-t:,--tabs: -i,--initial
 expr	match substr index length + - * / %	match,: substr index length + - * / % = != < <= > >= & |
 false,true	--help --version	--help --version
