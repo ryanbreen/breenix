@@ -1,3 +1,4 @@
+use crate::Operation;
 use bu_case::Case;
 use std::{
     ffi::OsString,
@@ -81,12 +82,16 @@ pub fn kill_process_group(pid: u32) -> io::Result<()> {
     if pid <= 1 {
         return Err(io::Error::other("invalid group"));
     }
-    check(unsafe { native::terminate_group(pid as i32) })
+    let result = unsafe { native::terminate_group(pid as i32) };
+    if result == -2 {
+        return Err(io::Error::last_os_error()).op("sysctl(KERN_PROC_PGRP) after kill EPERM");
+    }
+    check(result)
 }
 
 // sandbox-exec(1): parameter substitution keeps paths out of profile syntax.
 pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Result<Command> {
-    let mut cmd = Command::new("/usr/bin/sandbox-exec");
+    let mut cmd = crate::job::command(Path::new("/usr/bin/sandbox-exec"), case)?;
     let mut root = OsString::from("CASE=");
     root.push(dir);
     let mut exe = OsString::from("BIN=");
@@ -117,8 +122,8 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
             (allow file-write-data (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9][0-9][0-9]+$"))
         "##,
         );
-        for entry in std::fs::read_dir("/dev")? {
-            let name = entry?.file_name();
+        for entry in std::fs::read_dir("/dev").op("list PTY devices")? {
+            let name = entry.op("read PTY directory entry")?.file_name();
             if let Some(index) = name.to_str().and_then(|n| n.strip_prefix("ttys")) {
                 if index.len() >= 3 && index.bytes().all(|b| b.is_ascii_digit()) {
                     profile.push_str(&format!(
@@ -137,7 +142,7 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
         .arg(binary);
     // SAFETY: no arguments. This runs in the parent before fork.
     let limit = unsafe { native::process_limit() };
-    check(limit)?;
+    check(limit).op("sysctl(KERN_PROC_UID) for process limit")?;
     let memory = case.fuzz.as_ref().map_or(64 << 20, |f| f.memory);
     let controlling = case.script.as_ref().is_some_and(|s| !closed(s));
     // SAFETY: only session setup, resource limits, and an optional tty ioctl.

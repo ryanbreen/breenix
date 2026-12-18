@@ -7,6 +7,7 @@
 #include <sys/sysctl.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
+#include <sys/wait.h>
 #include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
@@ -30,18 +31,31 @@ static int cap(int resource, rlim_t value) {
     return setrlimit(resource, &pair);
 }
 
+static int processes(int selector, int id, struct kinfo_proc **list) {
+    int mib[] = {CTL_KERN, KERN_PROC, selector, id};
+    size_t bytes = 0;
+    if (sysctl(mib, 4, NULL, &bytes, NULL, 0) < 0) return -1;
+    if (!bytes) return 0;
+    *list = malloc(bytes);
+    if (!*list) return -1;
+    if (sysctl(mib, 4, *list, &bytes, NULL, 0) < 0) {
+        int saved = errno;
+        free(*list);
+        errno = saved;
+        return -1;
+    }
+    return (int)(bytes / sizeof(struct kinfo_proc));
+}
+
 // macOS setrlimit(2) counts the user's processes across sessions for
 // RLIMIT_NPROC. Allow 256 slots above the sysctl(3) KERN_PROC_UID sample
 // for the case and concurrent spawns in other sessions (DEV-464(2)(a)).
 int process_limit(void) {
-    int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_UID, (int)getuid()};
-    size_t bytes = 0;
-    if (sysctl(mib, 4, NULL, &bytes, NULL, 0) < 0) return -1;
-    struct kinfo_proc *list = malloc(bytes);
-    if (!list) return -1;
-    int rc = sysctl(mib, 4, list, &bytes, NULL, 0);
+    struct kinfo_proc *list = NULL;
+    int count = processes(KERN_PROC_UID, (int)getuid(), &list);
+    if (count < 0) return -1;
     free(list);
-    return rc < 0 ? -1 : (int)(bytes / sizeof(struct kinfo_proc)) + 256;
+    return count + 256;
 }
 
 int prepare_child(int controlling, int limit, unsigned long long memory) {
@@ -59,7 +73,28 @@ int make_nonblocking(int fd) {
 }
 
 int terminate_group(int pid) {
-    return kill(-pid, SIGKILL) == 0 || errno == ESRCH ? 0 : -1;
+    if (kill(-pid, SIGKILL) == 0 || errno == ESRCH) return 0;
+    if (errno != EPERM) return -1;
+    // Darwin kill(2) returns EPERM for a group containing only zombies
+    // (zombie_group_cleanup). Require sysctl(3) to confirm no live member.
+    struct kinfo_proc *list = NULL;
+    int count = processes(KERN_PROC_PGRP, pid, &list);
+    if (count < 0) return -2;
+    for (int i = 0; i < count; ++i) {
+        if (list[i].kp_proc.p_stat != SZOMB) {
+            free(list);
+            errno = EPERM;
+            return -1;
+        }
+    }
+    free(list);
+    return 0;
+}
+
+// waitid(2): leave a zombie in the group for zombie_group_cleanup.
+int observe_exit(int pid) {
+    siginfo_t info;
+    return waitid(P_PID, pid, &info, WEXITED | WNOWAIT);
 }
 
 // openpty(3), termios(4), and tty(4). Wire order and values come from

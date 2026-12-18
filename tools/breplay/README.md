@@ -68,15 +68,18 @@ signal or a live child that exits successfully on EOF. On macOS and FreeBSD the 
 Cases that launch a shell can read `/bin/sh`. For commands that search PATH
 for `sh`, a private link points there. Shell access alone does not grant the
 recorder's PTY permissions. On Linux, job-control scripts re-execute a copy
-of breplay on the private executable volume. The `df` child gets read access
-to its own `/proc/self/mounts` after fork. Only tar's `x-unsupported`
-case gets directory listing access under `/proc` and read access to
-`/proc/version`. A missing version file makes that fixture unavailable.
+of breplay on the private executable volume. After fork, `df` can read
+its own mount table, and the descriptor cases of `ls` can list their own
+`/proc/self/fd`. The `find` case `proc-status` and tar's `x-unsupported`
+can list directories under `/proc`. Only the latter can read `/proc/version`.
+A missing version file makes that fixture unavailable.
 
 Linux grants read and execute access to the staged helper for those cases.
 The `id`, `groups`, `whoami`, and `logname` suites can read the pinned image's
 `/etc/passwd` and `/etc/group`. The rules grant neither directory access nor
 write access. Cases requiring the guest account still report unsupported.
+The detached `logname` case needs no guest account. The two `renice` target
+fixtures require nice 0, which a runner at nice 15 needs privilege to set.
 
 The `script` suite sets `SHELL=/bin/sh` for cases that record a command.
 Those cases need a second PTY inside the supervisor's sandbox. Linux uses
@@ -130,8 +133,7 @@ counting as a pass.
 
 Exit 0 requires a nonempty suite accounted for by passes and refused file
 names. Exit 1 means a failure or another unsupported case, such as a guest
-fixture. On macOS and FreeBSD, watch's `key-suspend` is a runner failure
-until playback can supervise a stopped job (#4053). Exit 2 means a setup error.
+fixture. Exit 2 means a setup error.
 Missing goldens, timeouts, and comparison differences fail. The diagnostic
 excerpt is limited to 4,096 characters after comparison.
 
@@ -150,6 +152,13 @@ a small native adapter for POSIX limits and terminal attributes. It translates
 measured terminal state into btest's record format. The host restrictions
 guard against accidental out-of-tree file access in these tests. Use a
 separate isolation boundary for untrusted code.
+
+For stopped jobs on macOS and FreeBSD, a session leader hands the PTY
+to a new foreground group. It reports waitpid(2) stops and exits over
+a private socket. Playback records the stopped settings before sending
+SIGCONT to the group and checks the final settings against the same capture.
+On both hosts, a child stopped with SIGSTOP reported a stop with waitpid
+option 2 (WUNTRACED) and exited normally after SIGCONT.
 
 Run the dedicated integration probe with
 `nice -n 15 cargo test -j 8 --locked --manifest-path tools/breplay/Cargo.toml --test replay -- --test-threads 8`.

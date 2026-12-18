@@ -13,6 +13,8 @@ mod host;
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod host;
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+mod job;
 #[path = "../../../userland/btest/src/scratch.rs"]
 mod scratch;
 #[cfg(target_os = "linux")]
@@ -38,6 +40,15 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+trait Operation<T> {
+    fn op(self, name: &str) -> io::Result<T>;
+}
+impl<T> Operation<T> for io::Result<T> {
+    fn op(self, name: &str) -> io::Result<T> {
+        self.map_err(|e| io::Error::new(e.kind(), format!("{name}: {e}")))
+    }
+}
 
 enum Outcome {
     Pass,
@@ -224,6 +235,14 @@ fn unsupported(program: &str, case: &Case) -> Option<Reason> {
     if case.env.contains_key("BTEST_ROOT") {
         return Some(Reason::Privileged);
     }
+    // Both captures require a target at nice 0. Raising a child from
+    // the required launch niceness of 15 to 0 requires privilege.
+    if program == "renice"
+        && matches!(case.id.as_str(), "change" | "relative")
+        && case.env.contains_key("BTEST_PROCESS")
+    {
+        return Some(Reason::Privileged);
+    }
     for key in case.env.keys() {
         if key == "BTEST_PROCESS" && private_target(program, case) {
             continue;
@@ -232,7 +251,7 @@ fn unsupported(program: &str, case: &Case) -> Option<Reason> {
             return Some(Reason::MissingFacility);
         }
     }
-    if identity(program) && case.argv.is_empty()
+    if identity(program) && program != "logname" && case.argv.is_empty()
         || matches!(program, "whoami" | "groups" | "id" | "pgrep" | "killall")
             && case.argv.iter().any(|s| s == "btest")
     {
@@ -247,6 +266,27 @@ fn unsupported(program: &str, case: &Case) -> Option<Reason> {
         (!shell && !lookup).then_some(value)
     });
     let args = case.argv.iter().filter(|arg| {
+        // mktemp rejects an absolute template with --tmpdir before creation.
+        if program == "mktemp"
+            && case.id == "absolute"
+            && case.argv == ["--tmpdir=d", "/tmp/abcXXX"]
+        {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        if matches!(
+            (program, case.id.as_str(), arg.as_bytes()),
+            ("find", "selfstatus", b"/proc/self/status")
+                | ("find", "proc-status", b"/proc")
+                | ("stat", "procfs", b"/proc")
+                | (
+                    "ls",
+                    "proc-self-fd" | "fd-color" | "fd-classify" | "fd-recursive",
+                    b"/proc/self/fd"
+                )
+        ) {
+            return false;
+        }
         !(matches!(program, "env" | "xargs" | "which") && *arg == "/bin/sh"
             || program == "flock" && *arg == "/proc/self/exe")
     });
@@ -334,23 +374,25 @@ impl Target {
             b"9" => Some(9),
             _ => return Err("invalid process fixture".into()),
         };
-        let child = host::command(&binary.with_file_name("cat"), dir, case, "cat")?
+        let child = host::command(&binary.with_file_name("cat"), dir, case, "cat")
+            .op("prepare process fixture")?
             .current_dir(dir)
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()?;
+            .spawn()
+            .op("spawn process fixture")?;
         Ok(Some(Self { child, signal }))
     }
 
     fn finish(mut self) -> Result<()> {
-        if self.signal.is_none() && self.child.try_wait()?.is_some() {
+        if self.signal.is_none() && self.child.try_wait().op("poll process fixture")?.is_some() {
             return Err("process fixture exited before the probe completed".into());
         }
         // wait closes stdin. An unsignalled cat exits normally on EOF,
         // so a missed signal fails without a timeout or cleanup signal.
-        let status = self.child.wait()?;
+        let status = self.child.wait().op("reap process fixture")?;
         if self
             .signal
             .map_or(!status.success(), |s| status.signal() != Some(s))
@@ -383,19 +425,17 @@ fn run_case(
     if start >= deadline {
         return Err("case or suite timed out before setup".into());
     }
-    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-    if case.script.as_ref().is_some_and(|s| {
-        s.steps
-            .iter()
-            .any(|step| matches!(step, bu_case::Step::Stopped))
-    }) {
-        return Err("runner gap #4053: stopped foreground job supervision".into());
-    }
     let dir = budget.dir;
-    let goldens = variant.goldens(suite, case)?;
-    DirBuilder::new().mode(0o700).create(dir)?;
+    let goldens = variant
+        .goldens(suite, case)
+        .map_err(|e| format!("load goldens: {e}"))?;
+    DirBuilder::new()
+        .mode(0o700)
+        .create(dir)
+        .op("create case directory")?;
     if let Some(name) = &case.fixture {
-        let spec = fs::read_to_string(suite.join("fixtures").join(format!("{name}.json")))?;
+        let spec = fs::read_to_string(suite.join("fixtures").join(format!("{name}.json")))
+            .op("read fixture")?;
         let fixture = Fixture::parse(&spec)?;
         // Each host applies the process mask to symlinks. The single-threaded
         // runner stages fixtures in a private directory with explicit modes.
@@ -415,21 +455,26 @@ fn run_case(
     if program == "tar" && case.id == "mapped" {
         // The capture maps the fixture owner's IDs, which vary by host.
         use std::os::unix::fs::MetadataExt;
-        let member = fs::metadata(dir.join("member"))?;
+        let member = fs::metadata(dir.join("member")).op("stat tar member")?;
         for (map, id, dest) in [
             ("u", member.uid(), "archive:41"),
             ("g", member.gid(), "staff:42"),
         ] {
             let path = dir.join(map);
             let key = format!("+{id} ");
-            if !fs::read_to_string(&path)?
+            if !fs::read_to_string(&path)
+                .op("read tar ID map")?
                 .lines()
                 .any(|line| line.starts_with(&key))
             {
                 writeln!(
-                    fs::OpenOptions::new().append(true).open(path)?,
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(path)
+                        .op("open tar ID map")?,
                     "{key}{dest}"
-                )?;
+                )
+                .op("write tar ID map")?;
             }
         }
     }
@@ -438,7 +483,7 @@ fn run_case(
     }
     let input = suite.join("inputs").join(format!("{}.in", case.input_id()));
     let command_start = Instant::now();
-    let mut cmd = host::command(binary, dir, case, program)?;
+    let mut cmd = host::command(binary, dir, case, program).op("prepare case command")?;
     let io_start = Instant::now();
     cmd.current_dir(dir).env_clear();
     // Spill files belong under the case's write policy and scratch budget.
@@ -474,23 +519,24 @@ fn run_case(
     let mut bytes = None;
     if let Some(fuzz) = &case.fuzz {
         let path = dir.join(".btest-input");
-        let mut file = File::create_new(&path)?;
-        fs::remove_file(path)?;
-        file.write_all(&fuzz.input(&input)?)?;
-        file.rewind()?;
+        let mut file = File::create_new(&path).op("create scratch file")?;
+        fs::remove_file(path).op("unlink scratch file")?;
+        file.write_all(&fuzz.input(&input)?)
+            .op("write fuzz input")?;
+        file.rewind().op("rewind scratch file")?;
         cmd.stdin(file)
             .env("BTEST_STEP_LIMIT", fuzz.steps.to_string());
     } else if raw || case.script.is_some() {
-        if input.try_exists()? {
-            bytes = Some(fs::read(input)?);
+        if input.try_exists().op("stat case input")? {
+            bytes = Some(fs::read(input).op("read case input")?);
         }
-    } else if input.try_exists()? {
-        cmd.stdin(File::open(input)?);
+    } else if input.try_exists().op("stat case input")? {
+        cmd.stdin(File::open(input).op("open case input")?);
     } else {
         cmd.stdin(Stdio::null());
     }
     cmd.stdout(match case.stdout {
-        Stdout::Closed => unwritable_stdout()?,
+        Stdout::Closed => unwritable_stdout().op("prepare closed stdout")?,
         _ => Stdio::piped(),
     });
     // FreeBSD flock(2) needs a lockable descriptor. Preserve the
@@ -498,9 +544,9 @@ fn run_case(
     #[cfg(target_os = "freebsd")]
     let descriptor = if program == "flock" && case.id == "descriptor" {
         let path = dir.join(".stdout");
-        let file = File::create_new(&path)?;
-        fs::remove_file(path)?;
-        cmd.stdout(file.try_clone()?);
+        let file = File::create_new(&path).op("create scratch file")?;
+        fs::remove_file(path).op("unlink scratch file")?;
+        cmd.stdout(file.try_clone().op("duplicate flock stdout")?);
         Some(file)
     } else {
         None
@@ -531,7 +577,7 @@ fn run_case(
     }
     #[cfg(target_os = "linux")]
     let result = if let Some(script) = &case.script {
-        terminal::run(&mut cmd, script, deadline, bytes.as_deref())?
+        terminal::run(&mut cmd, script, deadline, bytes.as_deref()).op("run Linux PTY script")?
     } else {
         capture::run(cmd, case, bytes.as_deref(), deadline, budget)?
     };
@@ -545,10 +591,11 @@ fn run_case(
     #[cfg(target_os = "freebsd")]
     let out = if let Some(mut file) = descriptor {
         use std::io::Read;
-        file.rewind()?;
+        file.rewind().op("rewind scratch file")?;
         let mut bytes = Vec::new();
         file.take(bu_case::MAX_OUTPUT as u64 + 1)
-            .read_to_end(&mut bytes)?;
+            .read_to_end(&mut bytes)
+            .op("read flock stdout")?;
         if bytes.len() > bu_case::MAX_OUTPUT {
             return Err("stdout limit exceeded".into());
         }
@@ -566,12 +613,14 @@ fn run_case(
 fn stage(program: &str, binary: &Path, exe: &Path) -> Result<()> {
     // Copy without inheriting set-id bits. Check the bytes we will run.
     let mut input = File::open(binary).map_err(|e| format!("open {program} executable: {e}"))?;
-    let mut output = File::create_new(exe)?;
-    io::copy(&mut input, &mut output)?;
-    output.set_permissions(fs::Permissions::from_mode(0o555))?;
+    let mut output = File::create_new(exe).op("create staged executable")?;
+    io::copy(&mut input, &mut output).op("copy executable")?;
+    output
+        .set_permissions(fs::Permissions::from_mode(0o555))
+        .op("chmod staged executable")?;
     drop(output);
     #[cfg(cross_freebsd)]
-    host::verify(program, exe)?;
+    host::verify(program, exe).op("verify staged executable")?;
     #[cfg(any(target_os = "macos", all(target_os = "freebsd", not(cross_freebsd))))]
     if !std::process::Command::new("python3")
         .arg(concat!(
@@ -582,7 +631,8 @@ fn stage(program: &str, binary: &Path, exe: &Path) -> Result<()> {
         .arg(program)
         .arg(exe)
         .arg(binary)
-        .status()?
+        .status()
+        .op("run host safety guard")?
         .success()
     {
         return Err("native host safety check failed".into());
@@ -599,7 +649,7 @@ fn replay(
 ) -> Result<(Json, bool)> {
     let mut variants = variants::load(path, &suite)?;
     let bin = root.join("bin");
-    fs::create_dir(&bin)?;
+    fs::create_dir(&bin).op("create staging directory")?;
     let exe = bin.join(&suite.binary);
     stage(&suite.program, binary, &exe)?;
     let mut siblings = std::collections::BTreeSet::new();
@@ -615,7 +665,7 @@ fn replay(
         stage(name, &binary.with_file_name(name), &bin.join(name))?;
     }
     if sh {
-        symlink("/bin/sh", bin.join("sh"))?;
+        symlink("/bin/sh", bin.join("sh")).op("link shell")?;
     }
     for alias in aliases {
         if Path::new(&alias).file_name() != Some(alias.as_os_str())
@@ -624,7 +674,7 @@ fn replay(
             return Err("alias must be a file name".into());
         }
         if alias != suite.binary.as_str() {
-            fs::hard_link(&exe, bin.join(alias))?;
+            fs::hard_link(&exe, bin.join(alias)).op("link alias")?;
         }
     }
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -715,24 +765,35 @@ fn run() -> Result<bool> {
     let mut args = env::args_os().skip(1);
     const USAGE: &str = "Usage: breplay BINARY SUITE NEW_WORK_ROOT [ALIAS ...]";
     let binary = PathBuf::from(args.next().ok_or(USAGE)?);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     if binary == Path::new("__pty-job") {
-        terminal::job()?;
+        job::supervise()?;
         return Ok(true);
     }
-    let binary = binary.canonicalize()?;
+    #[cfg(target_os = "linux")]
+    if binary == Path::new("__pty-job") {
+        terminal::job().op("supervise Linux PTY job")?;
+        return Ok(true);
+    }
+    let binary = binary.canonicalize().op("resolve executable path")?;
     if !binary.is_file() {
         return Err("expected a prebuilt executable".into());
     }
-    let path = PathBuf::from(args.next().ok_or(USAGE)?).canonicalize()?;
+    let path = PathBuf::from(args.next().ok_or(USAGE)?)
+        .canonicalize()
+        .op("resolve suite path")?;
     let root = PathBuf::from(args.next().ok_or(USAGE)?);
-    let suite = Suite::parse(&fs::read_to_string(path.join("manifest.json"))?)?;
-    DirBuilder::new().mode(0o700).create(&root)?;
+    let suite = Suite::parse(&fs::read_to_string(path.join("manifest.json")).op("read manifest")?)?;
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .op("create work root")?;
     let result = root
         .canonicalize()
+        .op("resolve work root")
         .map_err(Into::into)
         .and_then(|dir| replay(&path, suite, &binary, &dir, args));
-    remove_scratch(&root)?;
+    remove_scratch(&root).op("remove work root")?;
     let (record, ok) = result?;
     println!("{record}");
     Ok(ok)

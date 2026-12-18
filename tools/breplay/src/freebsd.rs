@@ -100,7 +100,7 @@ pub fn command(binary: &Path, _dir: &Path, case: &Case, program: &str) -> io::Re
     if crate::shell(program, case) && !Path::new("/bin/sh").is_file() {
         return Err(io::ErrorKind::Unsupported.into());
     }
-    let mut cmd = Command::new(binary);
+    let mut cmd = crate::job::command(binary, case)?;
     launch::new_session(&mut cmd, false);
     if case.script.as_ref().is_some_and(|s| !playback::closed(s)) {
         launch::controlling_stdout(&mut cmd);

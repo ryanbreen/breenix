@@ -1,4 +1,4 @@
-use crate::{host, scratch::Scratch};
+use crate::{host, scratch::Scratch, Operation};
 use bu_case::{Case, Stdout, MAX_OUTPUT};
 use std::{
     fs::File,
@@ -9,13 +9,45 @@ use std::{
 };
 
 struct Group(Child, bool);
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn zombie_group_cleanup() -> io::Result<()> {
+    use std::{os::unix::process::CommandExt, process::Stdio};
+    unsafe extern "C" {
+        fn observe_exit(pid: i32) -> i32;
+    }
+    let mut group = Group(
+        Command::new("/bin/cat")
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .spawn()?,
+        false,
+    );
+    let mut member = Command::new("/usr/bin/true")
+        .process_group(group.0.id() as i32)
+        .spawn()?;
+    // SAFETY: waitid observes our child without releasing its PID.
+    assert_eq!(unsafe { observe_exit(member.id() as i32) }, 0);
+    assert!(group.0.wait()?.success());
+    let result = group.finish();
+    assert!(member.wait()?.success());
+    assert!(result?.success());
+    Ok(())
+}
 impl Group {
     fn finish(&mut self) -> io::Result<ExitStatus> {
-        let cleanup = host::kill_process_group(self.0.id());
-        if cleanup.is_err() && self.0.try_wait()?.is_none() {
-            self.0.kill()?;
+        let cleanup = host::kill_process_group(self.0.id()).op("kill process group");
+        if cleanup.is_err()
+            && self
+                .0
+                .try_wait()
+                .op("check child during cleanup")?
+                .is_none()
+        {
+            self.0.kill().op("kill child during cleanup")?;
         }
-        let status = self.0.wait()?;
+        let status = self.0.wait().op("reap case child")?;
         self.1 = true;
         cleanup.map(|_| status)
     }
@@ -96,35 +128,36 @@ pub fn run(
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     if let Some(script) = &case.script {
         if input.is_some() {
-            let (reader, writer) = io::pipe()?;
+            let (reader, writer) = io::pipe().op("create input pipe")?;
             cmd.stdin(reader);
             if !pending.is_empty() {
                 pipe = Some(File::from(OwnedFd::from(writer)));
             }
         }
-        let (tty, state) = host::Playback::start(script, &mut cmd, input.is_some())?;
+        let (tty, state) =
+            host::Playback::start(script, &mut cmd, input.is_some()).op("prepare PTY playback")?;
         master = Some(tty);
         playback = Some(state);
     }
     if case.env.contains_key("BTEST_TERMINAL") {
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-        let (tty, slave) = host::pair(true)?;
+        let (tty, slave) = host::pair(true).op("open raw PTY")?;
         #[cfg(target_os = "linux")]
-        let (tty, slave) = host::pair()?;
-        cmd.stdin(slave.try_clone()?).stdout(slave);
+        let (tty, slave) = host::pair().op("open raw PTY")?;
+        cmd.stdin(slave.try_clone().op("duplicate PTY slave")?)
+            .stdout(slave);
         master = Some(tty);
     }
     let pty = master.is_some();
-    let mut group = Group(
-        cmd.spawn()
-            .map_err(|e| io::Error::other(format!("spawn: {e}")))?,
-        false,
-    );
+    let mut group = Group(cmd.spawn().op("spawn case")?, false);
     drop(cmd);
+    // On early return, clean up the foreground job before its session leader.
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    let mut playback = playback;
     let mut stdout = master.or_else(|| group.0.stdout.take().map(|v| File::from(OwnedFd::from(v))));
     let mut stderr = group.0.stderr.take().map(|v| File::from(OwnedFd::from(v)));
     for stream in [&stdout, &stderr, &pipe].into_iter().flatten() {
-        host::nonblocking(stream.as_fd())?;
+        host::nonblocking(stream.as_fd()).op("set nonblocking capture fd")?;
     }
     let prefix = match case.stdout {
         Stdout::Prefix(n) => Some(n),
@@ -141,17 +174,27 @@ pub fn run(
         }
         if status.is_none() {
             budget.check().map_err(io::Error::other)?;
-            if group.0.try_wait()?.is_some() {
+            let exited = group.0.try_wait().op("poll case child")?.is_some();
+            #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+            if let Some(j) = playback.as_mut().and_then(|p| p.job.as_mut()) {
+                j.started(group.0.id())?;
+            }
+            if exited {
                 status = Some(group.finish()?);
             }
         }
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
         let previous = out.len();
-        let drained = drain(&mut stdout, &mut out, prefix, pty)?;
-        drain(&mut stderr, &mut err, None, false)?;
+        let drained = drain(&mut stdout, &mut out, prefix, pty).op("read stdout")?;
+        drain(&mut stderr, &mut err, None, false).op("read stderr")?;
         let done = status.is_some() && drained && stderr.is_none();
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
         if let Some(p) = &mut playback {
+            if done {
+                if let Some(job) = &mut p.job {
+                    status = Some(job.status(status.unwrap(), &err)?);
+                }
+            }
             if let Some(record) = p.advance(
                 &mut stdout,
                 status.is_none().then(|| group.0.id()),
@@ -175,7 +218,7 @@ pub fn run(
                 Ok(n) => pending = &pending[n..],
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
                 Err(e) if e.kind() == io::ErrorKind::BrokenPipe && pipe.is_some() => pending = &[],
-                Err(e) => return Err(e),
+                Err(e) => return Err(e).op("write case input"),
             }
             if pending.is_empty() {
                 pipe = None;
@@ -196,7 +239,7 @@ pub fn run(
         if unsafe { poll(fds.as_mut_ptr(), fds.len() as Count, ms as i32) } < 0 {
             let e = io::Error::last_os_error();
             if e.kind() != io::ErrorKind::Interrupted {
-                return Err(e);
+                return Err(e).op("poll capture descriptors");
             }
         }
     }
