@@ -34,10 +34,18 @@ fn files() -> io::Result<()> {
     );
     open(&root, OpenFlags::DIRECTORY)?;
     symlink("loop", root.join("loop"))?;
-    assert_eq!(
-        open(&link, OpenFlags::NOFOLLOW).unwrap_err().raw_os_error(),
-        File::open(root.join("loop")).unwrap_err().raw_os_error()
-    );
+    let nofollow = open(&link, OpenFlags::NOFOLLOW).unwrap_err().raw_os_error();
+    let cycle = File::open(root.join("loop")).unwrap_err().raw_os_error();
+    #[cfg(not(target_os = "freebsd"))]
+    assert_eq!(nofollow, cycle);
+    #[cfg(target_os = "freebsd")]
+    {
+        // FreeBSD open(2): O_NOFOLLOW on a final symlink fails with EMLINK,
+        // and a symlink loop fails with ELOOP. intro(2) numbers EMLINK 31.
+        const EMLINK: i32 = 31;
+        assert_eq!(nofollow, Some(EMLINK));
+        assert_eq!(cycle, Some(bu_sys::errno::ELOOP));
+    }
     open(&file, OpenFlags::NOFOLLOW)?;
     bu_sys::make_node(&fifo, bu_sys::S_IFIFO | 0o600, 0)?;
     assert!(fs::metadata(&fifo)?.file_type().is_fifo());
@@ -260,14 +268,24 @@ fn dispositions() -> io::Result<()> {
 
 #[cfg(target_os = "freebsd")]
 #[test]
-fn deferred_apis_refuse_native_calls() {
-    for error in [
-        bu_sys::terminal_attributes(io::stdin().as_fd()).unwrap_err(),
-        bu_sys::SignalSet::current().unwrap_err(),
-        bu_sys::wait_for_child::<()>(|| panic!("unexpected scan")).unwrap_err(),
-    ] {
-        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-    }
+fn deferred_apis_refuse_native_calls() -> io::Result<()> {
+    use bu_sys::{Signal, SignalSet};
+    // The child wait stays deferred.
+    let error = bu_sys::wait_for_child::<()>(|| panic!("unexpected scan")).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    // PU3-G0 made the terminal and signal-mask queries native.
+    let (_master, slave) = bu_sys::process::terminal_pair()?;
+    bu_sys::terminal_attributes(slave.as_fd())?;
+    let error = bu_sys::terminal_attributes(File::open("/")?.as_fd()).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(bu_sys::errno::ENOTTY));
+    let mut set = SignalSet::default();
+    set.insert(Signal::USR1);
+    let saved = set.block()?;
+    let blocked = SignalSet::current();
+    saved.restore()?;
+    assert!(blocked?.contains(Signal::USR1));
+    assert_eq!(SignalSet::current()?, saved);
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
