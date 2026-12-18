@@ -360,28 +360,54 @@ impl Path {
             to.state.advance(t)
         }
     }
-    // Normal matches share one distance tree for lengths >= 5.
-    // Repeat matches share the same selector for lengths >= 2.
-    // While the model is frozen, only the length price varies.
+    // Only the slot tree and length vary across a normal match run.
+    // Price the other distance bits once, even for the short lengths.
     fn runs(
         &self,
         model: &mut Model,
+        slots: &mut [[u32; 64]; 4],
         pos: usize,
         steps: &mut [Path],
         first: usize,
         token: Token,
     ) -> Result<()> {
-        let rep = matches!(token, Token::Rep(..));
+        if let Token::Match(d, last) = token {
+            let targets = &mut steps[first..=last];
+            if targets.iter().all(|to| to.cost <= self.cost) {
+                return Ok(());
+            }
+            let slot = Model::slot(d - 1);
+            let mut common = Price(self.cost);
+            model.match_prefix(&mut common, self.state.kind, pos)?;
+            model.distance_tail(&mut common, slot, d - 1)?;
+            for (n, to) in (first..).zip(targets) {
+                if to.cost <= common.0 {
+                    continue;
+                }
+                let group = (n - 2).min(3);
+                let cost = &mut slots[group][slot];
+                if *cost == 0 {
+                    let mut price = Price(0);
+                    model.slot_bits(&mut price, group, slot)?;
+                    *cost = price.0;
+                }
+                let mut price = Price(common.0 + *cost);
+                if to.cost > price.0 {
+                    model.length(&mut price, pos, false, n)?;
+                    self.relax(to, Token::Match(d, n), price.0);
+                }
+            }
+            return Ok(());
+        }
+        let Token::Rep(k, _) = token else {
+            unreachable!()
+        };
         let mut fixed = None;
         for (n, to) in steps[..=token.len()].iter_mut().enumerate().skip(first) {
             if to.cost <= self.cost {
                 continue;
             }
-            let t = match token {
-                Token::Rep(k, _) => Token::Rep(k, n),
-                Token::Match(d, _) => Token::Match(d, n),
-                _ => unreachable!(),
-            };
+            let t = Token::Rep(k, n);
             let mut price = Price(self.cost);
             if let Some(base) = fixed {
                 // A length can only increase this fixed cost.
@@ -389,13 +415,13 @@ impl Path {
                     continue;
                 }
                 price.0 = base;
-                model.length(&mut price, pos, rep, n)?;
+                model.length(&mut price, pos, true, n)?;
             } else {
                 // No literal context is read on a match.
                 model.token(&mut price, self.state, pos, 0, 0, t)?;
-                if n >= (if rep { 2 } else { 5 }) && n < token.len() {
+                if n >= 2 && n < token.len() {
                     let mut length = Price(0);
-                    model.length(&mut length, pos, rep, n)?;
+                    model.length(&mut length, pos, true, n)?;
                     fixed = Some(price.0 - length.0);
                 }
             }
@@ -481,6 +507,8 @@ impl Parser {
         self.paths[0].cost = 0;
         let mut end = horizon;
         let mut indexed = horizon;
+        // Slot prices expire when emission updates the probability model.
+        let mut slots = [[0; 64]; 4];
         for j in 0..horizon {
             let at = start + j;
             let pos = base + at;
@@ -501,6 +529,7 @@ impl Parser {
                 }
                 from.runs(
                     &mut self.model,
+                    &mut slots,
                     at,
                     steps,
                     if k == 0 { 1 } else { 2 },
@@ -509,7 +538,14 @@ impl Parser {
                 best = best.max(n)
             }
             if long.is_none() && pair <= at && pair <= self.finder.dict && best < 2 {
-                from.offer(&mut self.model, data, at, steps, Token::Match(pair, 2))?;
+                from.runs(
+                    &mut self.model,
+                    &mut slots,
+                    at,
+                    steps,
+                    2,
+                    Token::Match(pair, 2),
+                )?;
                 if self.finder.tree {
                     best = 2;
                 }
@@ -542,6 +578,7 @@ impl Parser {
                         }
                         from.runs(
                             &mut self.model,
+                            &mut slots,
                             at,
                             steps,
                             (best + 1).max(3),
@@ -927,7 +964,8 @@ fn match_run_prices_agree_with_individual_tokens() {
                 };
                 t.len() + 1
             ];
-            from.runs(&mut model, pos, &mut paths, first, t).unwrap();
+            from.runs(&mut model, &mut [[0; 64]; 4], pos, &mut paths, first, t)
+                .unwrap();
             for (n, path) in paths.iter().enumerate().skip(first) {
                 assert_eq!(path.token.len(), n);
                 let mut price = Bitwise(Price(from.cost));
