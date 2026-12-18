@@ -71,7 +71,8 @@ slices and ordered writes. Unsized blocks and step-metered runs decode
 serially. As in xz(1), decoding has no default hard limit. History
 grows with output up to the dictionary size plus one 64 KiB write. That
 margin keeps the bytes awaiting a write, and the copies that run past a
-match, out of reach of a distance. The decoder compares a running
+match, out of reach of a distance. A dictionary reset writes the pending
+bytes and reuses the history from its start. The decoder compares a running
 SHA-256 of block records with the index, avoiding a record array. Listing
 and encoding cap index storage at 8 MiB.
 

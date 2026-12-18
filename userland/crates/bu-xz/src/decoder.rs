@@ -359,7 +359,9 @@ impl<'a, W: Write> Window<'a, W> {
                 return Ok(());
             }
             if control == 1 || control >= 224 {
-                self.pos = 0;
+                // No distance reaches back past a reset, so reuse the ring.
+                self.flush()?;
+                (self.pos, self.at, self.done) = (0, 0, 0);
                 prop = None
             } else {
                 require(self.pos != 0)?
@@ -845,6 +847,49 @@ fn dictionary_reset_preserves_pending_output() {
     let mut out = vec![];
     decode(&packets[..], &mut out, opt, &mut Meter::default()).unwrap();
     assert_eq!(out, [0xff, 0x00, 0x80]);
+}
+
+// A reset puts the earlier bytes out of reach, so the next packets reuse
+// their space. The delta, the check, and the total run on.
+#[test]
+fn dictionary_resets_reuse_the_history() {
+    let data: Vec<u8> = (0..200_000u32).map(|i| (i % 1000 / 7) as u8).collect();
+    let opt = Options {
+        format: Format::Raw,
+        threads: 1,
+        ..Options::default()
+    };
+    let mut frame = vec![];
+    encode(data.as_slice(), &mut frame, opt).unwrap();
+    assert_eq!(frame.pop(), Some(0));
+    let mut lengths = vec![];
+    for count in [1, 40] {
+        let mut packets = frame.repeat(count);
+        packets.push(0);
+        let mut input = Input {
+            r: BufReader::new(packets.as_slice()),
+            meter: &mut Meter::default(),
+            pos: 0,
+            end: usize::MAX,
+        };
+        let mut out = vec![];
+        let mut window = Window::new(&mut out, 64 * MIB, usize::MAX, 1, vec![1]).unwrap();
+        window.chunks(&mut input).unwrap();
+        window.flush().unwrap();
+        lengths.push(window.history.len());
+        let (total, sum) = (window.total, window.check.bytes().unwrap());
+        let mut last = 0u8;
+        let expected: Vec<u8> = (data.repeat(count).iter())
+            .map(|b| {
+                last = last.wrapping_add(*b);
+                last
+            })
+            .collect();
+        assert!(out == expected);
+        assert_eq!(total, expected.len() as u64);
+        assert_eq!(sum, bu_crc::crc32(0, &expected).to_le_bytes());
+    }
+    assert_eq!(lengths[0], lengths[1]);
 }
 
 #[test]
