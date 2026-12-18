@@ -81,11 +81,11 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) {
         .unwrap_or_else(|e| bu_run::fail("setfont", e, 1));
     for opt in parsed.options {
         match opt.name {
-            "help" => return output(HELP),
+            "help" => return help(),
             "license" => return output(include_str!("../fonts/LICENSE-DejaVu")),
             "console" => device = opt.value,
             "reset" => reset = true,
-            "" if opt.value.is_none() => return output(HELP),
+            "" if opt.value.is_none() => return help(),
             "font-height" | "" => {
                 height = Some(
                     opt.value
@@ -161,6 +161,14 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) {
     }
 }
 
+fn help() {
+    bu_diag::stdout(|out| out.write_all(HELP.as_bytes())).unwrap_or_else(|e| fail(&e.to_string()))
+}
+
 fn output(text: &str) {
-    bu_diag::stdout(|out| out.write_all(text.as_bytes())).unwrap_or_else(|e| fail(&e.to_string()))
+    checked(
+        "setfont",
+        "stdout",
+        io::stdout().lock().write_all(text.as_bytes()),
+    )
 }
