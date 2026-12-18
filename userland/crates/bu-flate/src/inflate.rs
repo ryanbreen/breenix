@@ -60,8 +60,12 @@ impl<R: BufRead> Bits<'_, R> {
     }
 }
 
-// RFC 1951 §3.2.2. Each entry packs the symbol and its four-bit length.
+// RFC 1951 §§3.2.2 and 3.2.5. Above the four-bit code length, a match
+// stores a flag, three extra-bit count bits, and the base length minus 3.
+// Other codes, including reserved symbols 286 and 287, stay literal.
 // A length of 0 marks an invalid prefix.
+const MATCH: usize = 1 << 11;
+
 struct Tree {
     table: Vec<u16>,
     width: u8,
@@ -75,7 +79,14 @@ impl Tree {
             if len == 0 {
                 continue;
             }
-            let entry = (symbol as u16) << 4 | u16::from(len);
+            let value = match symbol {
+                257..=285 => {
+                    let i = symbol - 257;
+                    MATCH | (usize::from(EXTRA[i]) << 8) | (LENGTH[i] - 3)
+                }
+                _ => symbol,
+            };
+            let entry = (value as u16) << 4 | u16::from(len);
             for slot in table.iter_mut().skip(code as usize).step_by(1 << len) {
                 *slot = entry;
             }
@@ -141,6 +152,10 @@ fn dynamic(bits: &mut Bits<impl BufRead>, work: &mut Work) -> io::Result<(Tree, 
     ))
 }
 
+// Batch four windows per write, retaining just the most recent one.
+const BATCH: usize = 4 * WINDOW;
+const END: usize = WINDOW + BATCH;
+
 struct History<'a, W> {
     out: &'a mut W,
     buf: Vec<u8>,
@@ -153,16 +168,18 @@ impl<W: Write> History<'_, W> {
     #[inline]
     fn advance(&mut self, n: usize) -> io::Result<()> {
         self.pos += n;
-        if self.pos >= 2 * WINDOW {
-            self.out.write_all(&self.buf[WINDOW..2 * WINDOW])?;
-            self.buf.copy_within(WINDOW..self.pos, 0);
-            self.pos -= WINDOW;
+        if self.pos >= END {
+            let end = self.pos;
+            // Remove the batch from pending output before a fallible write.
+            self.pos -= BATCH;
+            self.out.write_all(&self.buf[WINDOW..END])?;
+            self.buf.copy_within(BATCH..end, 0);
             self.full = true;
         }
         Ok(())
     }
 
-    #[inline]
+    #[inline(always)]
     fn copy(&mut self, distance: usize, length: usize) -> io::Result<()> {
         if !self.full && distance > self.pos - WINDOW {
             return Err(corrupt());
@@ -170,9 +187,26 @@ impl<W: Write> History<'_, W> {
         let start = self.pos - distance;
         // A match is at most 258 bytes (§3.2.5). The spare tail lets a
         // short match use a fixed-width copy even across a flush boundary.
-        if length <= 16 && distance >= 16 {
-            self.buf.copy_within(start..start + 16, self.pos);
-        } else if length <= distance {
+        if length <= 16 && distance >= length {
+            // The unused suffix can overlap the destination. Read the
+            // entire source before writing, and advance only by length.
+            let bytes = *self.buf[start..].first_chunk::<16>().unwrap();
+            *self.buf[self.pos..].first_chunk_mut::<16>().unwrap() = bytes;
+        } else if length <= 32 && distance >= 16 {
+            for offset in [0, 16] {
+                let bytes = *self.buf[start + offset..].first_chunk::<16>().unwrap();
+                *self.buf[self.pos + offset..]
+                    .first_chunk_mut::<16>()
+                    .unwrap() = bytes;
+            }
+        } else {
+            self.copy_variable(start, distance, length);
+        }
+        self.advance(length)
+    }
+
+    fn copy_variable(&mut self, start: usize, distance: usize, length: usize) {
+        if length <= distance {
             self.buf.copy_within(start..start + length, self.pos);
         } else if distance == 1 {
             let byte = self.buf[start];
@@ -187,7 +221,6 @@ impl<W: Write> History<'_, W> {
                 copied += n;
             }
         }
-        self.advance(length)
     }
 }
 
@@ -246,9 +279,8 @@ fn step(
             history.buf[history.pos] = n as u8;
             history.advance(1)?;
         }
-        n @ 257..=285 => {
-            let i = n - 257;
-            let length = LENGTH[i] + bits.extra(EXTRA[i])?;
+        n @ MATCH.. => {
+            let length = 3 + (n & 255) + bits.extra((n >> 8) as u8 & 7)?;
             let d = bits.code(dist)?;
             let distance = *DIST.get(d).ok_or_else(corrupt)? + bits.extra(dist_extra(d))?;
             if distance > window {
@@ -278,10 +310,27 @@ pub(super) fn inflate(
     };
     let mut history = History {
         out: &mut out,
-        buf: vec![0; 2 * WINDOW + 258],
+        buf: vec![0; END + 258],
         pos: WINDOW,
         full: false,
     };
+    let result = blocks(&mut bits, &mut history, window, work);
+    // On a malformed stream, preserve the original 32 KiB output boundary.
+    let end = if result.is_ok() {
+        history.pos
+    } else {
+        history.pos / WINDOW * WINDOW
+    };
+    history.out.write_all(&history.buf[WINDOW..end])?;
+    result
+}
+
+fn blocks(
+    bits: &mut Bits<impl BufRead>,
+    history: &mut History<impl Write>,
+    window: usize,
+    work: &mut Work,
+) -> io::Result<()> {
     let mut fixed = None;
     loop {
         work.charge(1)?;
@@ -299,7 +348,7 @@ pub(super) fn inflate(
             bits.commit();
             while n > 0 {
                 let start = history.pos;
-                let take = n.min(2 * WINDOW - start);
+                let take = n.min(WINDOW - start % WINDOW);
                 bits.input
                     .read_exact(&mut history.buf[start..start + take])?;
                 history.advance(take)?;
@@ -315,7 +364,7 @@ pub(super) fn inflate(
                     fixed.as_ref().ok_or_else(corrupt)?
                 }
                 2 => {
-                    trees = dynamic(&mut bits, work)?;
+                    trees = dynamic(bits, work)?;
                     &trees
                 }
                 _ => return Err(corrupt()),
@@ -341,7 +390,7 @@ pub(super) fn inflate(
                             word.left += 8 * n;
                             span = &span[usize::from(n)..];
                         }
-                        if step(&mut word, literal, dist, &mut history, window, work)? {
+                        if step(&mut word, literal, dist, history, window, work)? {
                             done = true;
                             break;
                         }
@@ -356,14 +405,14 @@ pub(super) fn inflate(
                         break;
                     }
                 }
-                if step(&mut bits, literal, dist, &mut history, window, work)? {
+                if step(bits, literal, dist, history, window, work)? {
                     break;
                 }
             }
         }
         if last {
             bits.commit();
-            return history.out.write_all(&history.buf[WINDOW..history.pos]);
+            return Ok(());
         }
     }
 }
