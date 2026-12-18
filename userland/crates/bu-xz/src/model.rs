@@ -13,6 +13,8 @@ pub const DEFAULT_PROP: u8 = 93; // xz(1) defaults lc=3, lp=0, pb=2
 pub trait Bits {
     const UPDATE: bool = true;
     fn split(&mut self, prob: Option<u16>, emit: usize) -> Result<usize>;
+    // Keep the probability update with the range split in the bit loops.
+    #[inline(always)]
     fn bit(&mut self, p: &mut u16, v: usize) -> Result<usize> {
         let b = self.split(Some(*p), v & 1)?;
         if Self::UPDATE {

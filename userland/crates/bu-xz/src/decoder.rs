@@ -41,6 +41,7 @@ struct Range<'a, 'm, R> {
 impl<R: Read> Range<'_, '_, R> {
     // Normalize before consuming the next bit, so an incomplete final
     // normalization cannot suppress an already decoded symbol.
+    #[inline(always)]
     fn normalize(&mut self) -> Result<()> {
         if self.range < TOP {
             self.range <<= 8;
@@ -50,6 +51,7 @@ impl<R: Read> Range<'_, '_, R> {
     }
 }
 impl<R: Read> Bits for Range<'_, '_, R> {
+    #[inline(always)]
     fn split(&mut self, p: Option<u16>, _: usize) -> Result<usize> {
         self.normalize()?;
         let bound = p.map_or(self.range >> 1, |prob| (self.range >> 11) * prob as u32);
@@ -64,7 +66,9 @@ impl<R: Read> Bits for Range<'_, '_, R> {
         } else {
             self.range = bound
         }
-        require(self.code < self.range)?;
+        if self.code >= self.range {
+            return Err(error(BAD));
+        }
         Ok(bit as usize)
     }
 }
@@ -171,11 +175,7 @@ impl<'a, W: Write> Window<'a, W> {
     }
     fn push(&mut self, mut b: u8) -> Result<()> {
         if self.pos < self.size {
-            if self.history.len() == self.history.capacity() {
-                self.history
-                    .try_reserve_exact(self.history.len().max(4096).min(self.size - self.pos))
-                    .map_err(|_| error("Memory allocation failed"))?;
-            }
+            self.reserve_history(1)?;
             self.history.push(b)
         } else {
             self.history[self.pos % self.size] = b
@@ -246,6 +246,63 @@ impl<'a, W: Write> Window<'a, W> {
             require(n == token.len())?;
         }
     }
+    // Raw LZMA2 packets still seed subsequent matches. Bound each copy
+    // by the input buffer, the history ring, and the output flush point.
+    fn stored(&mut self, i: &mut Input<impl Read>, mut left: usize) -> Result<()> {
+        use io::BufRead;
+
+        i.meter.charge(left)?;
+        if !self.delta.is_empty() || i.meter.limit != u64::MAX {
+            for _ in 0..left {
+                self.push(i.byte()?)?;
+            }
+            return Ok(());
+        }
+        while left != 0 {
+            i.meter.charge(1)?;
+            let input = i.r.fill_buf()?;
+            if input.is_empty() {
+                return Err(error(EOF));
+            }
+            let start = self.pos % self.size;
+            let len = left
+                .min(input.len())
+                .min(self.size - start)
+                .min(self.buf.capacity() - self.buf.len());
+            let bytes = &input[..len];
+            if self.pos < self.size {
+                self.reserve_history(len)?;
+                self.history.extend_from_slice(bytes);
+            } else {
+                self.history[start..start + len].copy_from_slice(bytes);
+            }
+            self.buf.extend_from_slice(bytes);
+            self.pos += len;
+            self.total += len as u64;
+            i.r.consume(len);
+            i.meter.charge(len - 1)?;
+            i.pos += len;
+            left -= len;
+            if self.buf.len() == self.buf.capacity() {
+                self.flush()?;
+            }
+        }
+        Ok(())
+    }
+    fn reserve_history(&mut self, len: usize) -> Result<()> {
+        if self.history.capacity() - self.history.len() < len {
+            let extra = self
+                .history
+                .len()
+                .max(4096)
+                .max(len)
+                .min(self.size - self.pos);
+            self.history
+                .try_reserve_exact(extra)
+                .map_err(|_| error("Memory allocation failed"))?;
+        }
+        Ok(())
+    }
     // LZMA2 packet control and sizes, Wikipedia oldid 1375472761.
     fn chunks(&mut self, i: &mut Input<impl Read>) -> Result<()> {
         let mut model = None;
@@ -265,10 +322,7 @@ impl<'a, W: Write> Window<'a, W> {
             }
             if control <= 2 {
                 let n = i.size()?;
-                i.meter.charge(n)?;
-                for _ in 0..n {
-                    self.push(i.byte()?)?
-                }
+                self.stored(i, n)?;
                 model = None;
                 continue;
             }
@@ -680,5 +734,38 @@ pub fn read(mut r: impl Read, mut out: impl Write, opt: Options, meter: &mut Met
                 _ => return Err(error(BAD)),
             }
         }
+    }
+}
+#[test]
+fn stored_packet_wraps_and_releases_truncated_prefix() {
+    // A stored packet can wrap the dictionary several times. Check the
+    // history a subsequent compressed packet sees, including the seam.
+    let bytes: Vec<u8> = (0..65536).map(|i| (i % 251) as u8).collect();
+    let mut packet = vec![1, 255, 255];
+    packet.extend_from_slice(&bytes);
+    packet.push(0);
+    for n in [bytes.len(), 32769] {
+        let complete = n == bytes.len();
+        let end = 3 + n + usize::from(complete);
+        let mut input = Input {
+            r: BufReader::with_capacity(509, &packet[..end]),
+            meter: &mut Meter::default(),
+            pos: 0,
+            end: usize::MAX,
+        };
+        let mut out = vec![];
+        let mut window = Window::new(&mut out, 4103, 2 * MIB, 0, vec![]).unwrap();
+        let result = window.chunks(&mut input);
+        if complete {
+            result.unwrap();
+        } else {
+            assert_eq!(result.unwrap_err().to_string(), EOF);
+        }
+        for d in 1..=4103 {
+            assert_eq!(window.get(d).unwrap(), bytes[n - d]);
+        }
+        window.flush().unwrap();
+        assert_eq!(out, bytes[..n]);
+        assert_eq!(input.meter.steps, (4 + n + bytes.len()) as u64);
     }
 }
