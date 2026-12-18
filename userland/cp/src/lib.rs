@@ -626,7 +626,7 @@ fn execute(name: &str, version: &str, argv: impl Iterator<Item = std::ffi::OsStr
                     {
                         format!("cannot stat {}: {reason}", quote(src))
                     }
-                    _ if e.raw_os_error().is_some() => format!(
+                    _ if e.raw_os_error().is_some() || ownership(&e).is_some() => format!(
                         "cannot {} {} to {}: {reason}",
                         if moving { "move" } else { "copy" },
                         quote(src),
