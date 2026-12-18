@@ -199,7 +199,15 @@ impl Settings {
 
     pub(crate) fn open(&self, p: &Path) -> Result<File> {
         if self.atime == Atime::System {
-            #[cfg(any(target_os = "linux", target_os = "breenix"))]
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                return File::options()
+                    .read(true)
+                    .custom_flags(bu_sys::OpenFlags::NOATIME as i32)
+                    .open(p);
+            }
+            #[cfg(target_os = "breenix")]
             {
                 use std::os::unix::fs::OpenOptionsExt;
                 // open(2), O_NOATIME, also libbreenix::fs::O_NOATIME.
@@ -241,12 +249,7 @@ impl Settings {
         }
         let file = self.open(p)?;
         let m = file.metadata()?;
-        #[cfg(any(target_os = "breenix", target_os = "linux"))]
         let names = bu_sys::directory_names(&file);
-        #[cfg(not(any(target_os = "breenix", target_os = "linux")))]
-        let names = fs::read_dir(p)?
-            .map(|item| item.map(|e| e.file_name()))
-            .collect::<Result<_>>();
         if let Err(err) = self.restore(&file, &m) {
             report_restore(err)?;
         }

@@ -1,11 +1,13 @@
 // Breenix and the transitional Linux backend. Included at crate root.
 #[cfg(target_os = "linux")]
+pub use os::abi::seek_extent;
+#[cfg(target_os = "linux")]
 pub use os::abi::{prepare_case_child, set_terminal_attributes, terminal_attributes, Resource};
 #[cfg(target_os = "linux")]
 pub use os::posix::{
     change_directory, check_access, child_directory, directory_names, fstatfs, isatty, isatty_fd,
     make_node, process_gone, random_bytes, replace_umask, set_file_times, set_link_times_at,
-    statfs, wait_interval, Entry,
+    statfs, visit_directory, wait_interval, Entry,
 };
 #[cfg(target_os = "breenix")]
 pub mod identity;

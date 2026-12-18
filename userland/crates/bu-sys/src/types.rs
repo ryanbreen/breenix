@@ -96,6 +96,8 @@ pub struct FsStatus {
 
 pub struct OpenFlags;
 impl OpenFlags {
+    #[cfg(target_os = "linux")]
+    pub const NOATIME: u32 = os::abi::O_NOATIME;
     pub const DIRECTORY: u32 = os::fs::O_DIRECTORY;
     pub const NOFOLLOW: u32 = os::fs::O_NOFOLLOW;
     pub const NONBLOCK: u32 = os::fs::O_NONBLOCK;
@@ -107,6 +109,11 @@ impl Access {
     pub const EXECUTE: u32 = os::fs::X_OK;
 }
 
+pub const S_IFMT: u32 = os::fs::S_IFMT;
+pub const S_IFDIR: u32 = os::fs::S_IFDIR;
+pub const S_IFREG: u32 = os::fs::S_IFREG;
+pub const S_IFLNK: u32 = os::fs::S_IFLNK;
+pub const S_IFSOCK: u32 = os::fs::S_IFSOCK;
 pub const S_IFBLK: u32 = os::fs::S_IFBLK;
 pub const S_IFCHR: u32 = os::fs::S_IFCHR;
 pub const S_IFIFO: u32 = os::fs::S_IFIFO;

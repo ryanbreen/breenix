@@ -1,7 +1,9 @@
 //! GNU tar 1.35 §3.8, Checkpoints. Pass archive names to the shell
 //! through its environment to keep them separate from command text.
 use super::*;
-use bu_sys::signal::{sigaction, sigmask, sigprocmask, Sigaction, SignalSet, SIG_BLOCK};
+use bu_sys::signal::{sigaction, sigmask, Sigaction, SignalSet};
+#[cfg(target_os = "breenix")]
+use bu_sys::signal::{sigprocmask, SIG_BLOCK};
 use std::{ffi::OsStr, fs::File, process::Command, time::SystemTime};
 
 pub(super) enum Action {
@@ -23,27 +25,20 @@ extern "C" fn notify(sig: i32) {
 }
 
 fn wait(sig: i32) -> Result<()> {
-    let old = SignalSet::current()?;
     let mask = sigmask(sig);
-    sigprocmask(SIG_BLOCK, Some(&mask), None)?;
-    // sigsuspend must unblock the requested signal even when the caller
-    // started with it masked.
+    // Unblock the requested signal during sigsuspend, even if inherited blocked.
     let mut unblocked = SignalSet::default();
-    #[cfg(any(target_os = "linux", target_os = "breenix"))]
     if let Some(s) = bu_sys::Signal::from_number(sig) {
         unblocked.insert(s);
     }
-    #[cfg(not(any(target_os = "linux", target_os = "breenix")))]
-    for s in [
-        bu_sys::Signal::HUP,
-        bu_sys::Signal::INT,
-        bu_sys::Signal::QUIT,
-        bu_sys::Signal::USR1,
-    ] {
-        if s.number() == sig {
-            unblocked.insert(s);
-        }
-    }
+    #[cfg(target_os = "breenix")]
+    let old = {
+        let old = SignalSet::current()?;
+        sigprocmask(SIG_BLOCK, Some(&mask), None)?;
+        old
+    };
+    #[cfg(not(target_os = "breenix"))]
+    let old = unblocked.block()?;
     let result = loop {
         if RECEIVED.fetch_and(!mask, Ordering::Relaxed) & mask != 0 {
             break Ok(());

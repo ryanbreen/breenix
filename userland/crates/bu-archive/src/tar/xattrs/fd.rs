@@ -3,6 +3,24 @@
 use super::*;
 use std::os::fd::AsRawFd;
 
+#[cfg(all(test, not(target_os = "breenix")))]
+#[test]
+fn archive_attributes() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("tar-attrs-{}", std::process::id()));
+    let file = File::create_new(&path)?;
+    std::fs::remove_file(path)?;
+    let name = b"user.test";
+    set(&file, name, b"val\0ue")?;
+    let mut buf = [0; 1024];
+    let n = list(&file, &mut buf)?;
+    assert!(buf[..n].split(|&c| c == 0).any(|v| v == name));
+    let n = get(&file, name, &mut buf)?;
+    assert_eq!(&buf[..n], b"val\0ue");
+    remove(&file, name)?;
+    assert!(get(&file, name, &mut buf).is_err());
+    Ok(())
+}
+
 #[cfg(target_os = "breenix")]
 mod native {
     use super::*;
@@ -29,7 +47,11 @@ mod native {
     }
 }
 
-#[cfg(not(target_os = "breenix"))]
+#[cfg(target_os = "freebsd")]
+#[path = "freebsd.rs"]
+mod native;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod native {
     use super::*;
     use std::ffi::{c_char, CString};

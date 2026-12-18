@@ -53,17 +53,12 @@ impl Progress {
 
     fn signal_number(name: &[u8]) -> Result<i32> {
         use bu_sys::signal::*;
-        // signal(7) and Darwin signal(3) differ for the user signals.
-        #[cfg(target_os = "macos")]
-        let (usr1, usr2) = (30, 31);
-        #[cfg(not(target_os = "macos"))]
-        let (usr1, usr2) = (SIGUSR1, SIGUSR2);
         Ok(match name.strip_prefix(b"SIG").unwrap_or(name) {
             b"HUP" => SIGHUP,
             b"QUIT" => SIGQUIT,
             b"INT" => SIGINT,
-            b"USR1" => usr1,
-            b"USR2" => usr2,
+            b"USR1" => SIGUSR1,
+            b"USR2" => SIGUSR2,
             _ => {
                 io::stderr().write_all(&[b"tar: Unknown signal name: ", name, b"\n"].concat())?;
                 return Err(bad("Error is not recoverable: exiting now"));

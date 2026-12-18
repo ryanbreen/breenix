@@ -85,11 +85,43 @@ pub(crate) struct StatFs {
 pub(crate) type Mode = u32;
 pub(crate) type Device = u64;
 
+/// lseek(2) reports ENXIO when no more data follows the requested offset.
+pub fn seek_extent(file: &std::fs::File, start: u64, hole: bool) -> io::Result<Option<u64>> {
+    use std::os::fd::AsRawFd;
+    extern "C" {
+        fn lseek(fd: i32, offset: i64, whence: i32) -> i64;
+    }
+    let offset = i64::try_from(start).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let whence = if hole { SEEK_HOLE } else { SEEK_DATA };
+    // SAFETY: borrowed descriptor, bounded offset, and documented seek selector.
+    let position = unsafe { lseek(file.as_raw_fd(), offset, whence) };
+    if position >= 0 {
+        return Ok(Some(position as u64));
+    }
+    let error = io::Error::last_os_error();
+    if !hole && error.raw_os_error() == Some(ENXIO) {
+        Ok(None)
+    } else {
+        Err(error)
+    }
+}
+
 // uname(2), getpwuid(3), and getaddrinfo(3). ARM64 Linux 7.0.14.
 // system_names found field starts 0, 65, 130, 195, 260, and 325.
 // accounts found the home pointer at byte 32. resolver found the canonical
 // name at byte 32 and the address at byte 24.
 table! {
+    "open(2)" => archive_output {
+        O_WRONLY: u32 = 1;
+        O_CREAT: u32 = 0x40;
+        O_EXCL: u32 = 0x80;
+    }
+    "stat(2)" => archive_output { S_IFSOCK: u32 = 0o140000; }
+    "open(2)" => archive_reads { O_NOATIME: u32 = 0x40000; }
+    "lseek(2)" => archive_reads {
+        SEEK_DATA: i32 = 3;
+        SEEK_HOLE: i32 = 4;
+    }
     "statfs(2)" => mounted_volumes {
         PROC_MAGIC: i64 = 0x9fa0;
         TMPFS_MAGIC: i64 = 0x01021994;

@@ -22,36 +22,23 @@ struct Old {
 }
 
 fn inspect(dir: &File, name: &CStr) -> Result<Old> {
-    #[cfg(target_os = "breenix")]
-    {
-        let m = bu_sys::Entry {
-            parent: Some(dir),
-            name: path(name.to_bytes()),
-        }
-        .status()?;
-        Ok(Old {
-            kind: m.st_mode & TYPE,
-            time: (m.st_mtime, m.st_mtime_nsec),
-        })
-    }
-    #[cfg(not(target_os = "breenix"))]
-    {
-        let m = open(dir, name, INSPECT)?.metadata()?;
-        Ok(Old {
-            kind: m.mode() & TYPE,
-            time: (m.mtime(), m.mtime_nsec()),
-        })
-    }
+    let m = entry(dir, name).status()?;
+    Ok(Old {
+        kind: m.st_mode & TYPE,
+        time: (m.st_mtime, m.st_mtime_nsec),
+    })
 }
 
 fn overwrite(dir: &File, leaf: &CStr) -> Result<Option<File>> {
-    // openat(2), O_WRONLY | O_NOFOLLOW | O_NONBLOCK in the Darwin
-    // and Breenix ABIs. Never request truncation until after fstat.
-    #[cfg(target_os = "macos")]
-    let flags = 1 | 0x100 | 4;
-    #[cfg(not(target_os = "macos"))]
-    let flags = 1 | (bu_sys::OpenFlags::NOFOLLOW | bu_sys::OpenFlags::NONBLOCK) as i32;
-    let file = open(dir, leaf, flags)?;
+    // Defer truncation until fstat confirms the type and link count.
+    #[cfg(target_os = "breenix")]
+    let file = open(
+        dir,
+        leaf,
+        1 | (bu_sys::OpenFlags::NOFOLLOW | bu_sys::OpenFlags::NONBLOCK) as i32,
+    )?;
+    #[cfg(not(target_os = "breenix"))]
+    let file = entry(dir, leaf).open_write_nofollow()?;
     let m = file.metadata()?;
     // Another link can point outside the destination. Replace this name
     // exclusively instead of modifying the shared inode.
@@ -279,48 +266,12 @@ fn batch(dir: &File) -> Result<Vec<CString>> {
     Ok(names)
 }
 
-#[cfg(not(any(target_os = "breenix", target_os = "macos")))]
+#[cfg(not(target_os = "breenix"))]
 fn batch(dir: &File) -> Result<Vec<CString>> {
-    // Native test hosts expose open descriptors through the fd directory.
-    // Only enumerate through it. All mutations still use the pinned dirfd.
-    std::fs::read_dir(format!("/dev/fd/{}", dir.as_raw_fd()))?
-        .take(128)
-        .map(|entry| Ok(CString::new(entry?.file_name().as_bytes())?))
-        .collect()
-}
-
-#[cfg(target_os = "macos")]
-fn batch(dir: &File) -> Result<Vec<CString>> {
-    use std::ffi::{c_char, c_void};
-    use std::os::fd::IntoRawFd;
-    extern "C" {
-        fn fdopendir(fd: i32) -> *mut c_void;
-        #[cfg_attr(target_arch = "x86_64", link_name = "readdir$INODE64")]
-        fn readdir(stream: *mut c_void) -> *const c_char;
-        fn closedir(stream: *mut c_void) -> i32;
-    }
-    let cursor = directory(dir, c".", false)?;
-    // SAFETY: fdopendir(3) takes ownership only on success. The stream
-    // is private, and closedir releases both it and its descriptor.
-    let stream = unsafe { fdopendir(cursor.as_raw_fd()) };
-    if stream.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    let _ = cursor.into_raw_fd();
-    let mut names = vec![];
-    while names.len() < 128 {
-        // SAFETY: Darwin dir(5), 64-bit inode layout. The terminated name
-        // follows two u64s, two u16s, and d_type. Copy before advancing.
-        let entry = unsafe { readdir(stream) };
-        if entry.is_null() {
-            break;
-        }
-        let name = unsafe { CStr::from_ptr(entry.add(21)) };
-        if !matches!(name.to_bytes(), b"." | b"..") {
-            names.push(name.to_owned());
-        }
-    }
-    // SAFETY: this is the only close of the live stream.
-    check(unsafe { closedir(stream) })?;
+    let mut names = Vec::new();
+    bu_sys::visit_directory(directory(dir, c".", false)?, |name| {
+        names.push(CString::new(name.as_bytes())?);
+        Ok(names.len() < 128)
+    })?;
     Ok(names)
 }

@@ -155,6 +155,12 @@ pub mod device {
 // accounts found the home pointer at byte 48. resolver found the canonical
 // name at byte 24 and the address at byte 32, reversing the manual’s order.
 table! {
+    "open(2)" => archive_output {
+        O_WRONLY: u32 = 1;
+        O_CREAT: u32 = 0x200;
+        O_EXCL: u32 = 0x800;
+    }
+    "stat(2)" => archive_output { S_IFSOCK: u32 = 0o140000; }
     "getmntinfo(3), getfsstat(2)" => mounted_volumes { MNT_NOWAIT: i32 = 2; }
     "clock_gettime(3), clock_settime(3)" => realtime_bounds { CLOCK_REALTIME: i32 = 0; }
     // On macOS 27.0.1, adding 0x40000000 to O_DIRECTORY allowed a

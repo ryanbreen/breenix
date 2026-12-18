@@ -624,7 +624,7 @@ impl Engine {
             } else {
                 m.mode() & 0o777
             };
-            bu_sys::make_node(dst, (m.mode() & 0o170000) | permissions, m.rdev())?;
+            bu_sys::make_node(dst, (m.mode() & bu_sys::S_IFMT) | permissions, m.rdev())?;
         } else {
             if !m.is_file() && !stream(m) {
                 return Err(io::ErrorKind::Unsupported.into());
