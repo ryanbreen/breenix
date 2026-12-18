@@ -76,6 +76,44 @@ thread_local! {
 }
 
 #[test]
+fn ascii_runs_cross_word_boundaries_without_building_transitions() {
+    let warm = BUILDS.get();
+    for width in 2..=8 {
+        let re = super::Regex::new(&format!("[0-9]{{{width}}}"), Default::default()).unwrap();
+        for pad in 0..16 {
+            let mut text = vec![b'/'; pad];
+            text.extend(vec![b'1'; width - 1]);
+            text.extend(b"\xb0:\xff");
+            let start = text.len();
+            text.extend(vec![b'9'; width + 1]);
+            assert_eq!(re.find_bytes(&text), Ok(Some(start..start + width)));
+            assert_eq!(
+                re.find_at_bytes(&text, start + 1),
+                Ok(Some(start + 1..text.len()))
+            );
+            assert_eq!(re.is_match_bytes(&text[..start]), Ok(false));
+        }
+    }
+    assert_eq!(BUILDS.get(), warm);
+}
+
+#[test]
+fn literal_delimited_class_and_alternatives_match_the_dfa() {
+    for (pattern, text) in [
+        ("a:[a-z_]+!", &b"a:!a:abc\xffa:__d!a:z!"[..]),
+        ("(ab|abc|b)[!c]", &b"\xffab?abc!abcb!"[..]),
+    ] {
+        let re = super::Regex::new(pattern, Default::default()).unwrap();
+        for from in 0..=text.len() {
+            let expected = find(&re.0, text, from, (true, true));
+            let before = BUILDS.get();
+            assert_eq!(re.find_at_bytes(text, from), Ok(expected));
+            assert_eq!(BUILDS.get(), before, "{pattern}");
+        }
+    }
+}
+
+#[test]
 fn reuse_whole_record_transitions() {
     fn shared<T: Send + Sync>() {}
     shared::<super::Regex>();
@@ -346,6 +384,15 @@ fn required_prefix_keeps_context_and_folding() {
     assert_eq!(folded.find("k`xxxxxxK@"), Ok(Some(8..10)));
     let warm = BUILDS.get();
     assert_eq!(folded.find("K@"), Ok(Some(0..4)));
+    let inside = crate::Regex::new(
+        "aka",
+        crate::Options {
+            icase: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(inside.find("......aKa....."), Ok(Some(6..11)));
     assert_eq!(
         folded.find_bytes(b"\xff......\xe2\x84\xaa@"),
         Ok(Some(7..11))
