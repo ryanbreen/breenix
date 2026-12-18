@@ -12,7 +12,8 @@ fn usage_forms_require_actions() {
     let editor = option_map("vi");
     assert!(editor.contains(r#""edit":["@editing","@file","@substitution","@write-quit"]"#));
     assert!(editor.contains("@visual"));
-    assert!(!option_map("arch").contains("@no-args"));
+    let arch = option_map("arch");
+    assert!(arch.contains(r#""default":["@no-args"]"#) && arch.contains(r#""extra":[]"#));
     assert!(option_map("nohup").contains(r#""terminal":["@command"]"#));
     assert!(option_map("yes").contains(r#""multiple-strings":["@strings"]"#));
     assert!(!option_map("yes").contains(r#""default-y":["@strings"]"#));
@@ -68,10 +69,38 @@ fn echo_operands_do_not_count_as_switches() {
     assert!(map.contains(r#""group":["-E","-e","-n"]"#));
 }
 
+#[test]
+fn documented_stops_are_evidence() {
+    let timeout = option_map("timeout");
+    assert!(timeout.contains(r#""foreground":["-f"]"#), "{timeout}");
+    assert!(timeout.contains(r#""kill-after":["-f","-k"]"#), "{timeout}");
+    // The wrapped false exits 1, which does not show an option's effect.
+    assert!(timeout.contains(r#""status":[]"#), "{timeout}");
+    assert!(option_map("watch").contains(r#""error":["-b","-e","-t"]"#));
+}
+
+#[test]
+fn host_answers_count_only_for_a_host() {
+    let guest = option_map("hostname");
+    assert!(guest.contains(r#""addresses":[]"#), "{guest}");
+    assert_eq!(host_map("hostname", &["breenix"]), guest);
+    for host in ["linux", "macos", "freebsd"] {
+        let map = host_map("hostname", &[host]);
+        assert!(map.contains(r#""addresses":["-I"]"#), "{map}");
+        // The last query wins, so -A had no effect here.
+        assert!(map.contains(r#""names-addresses":[]"#), "{map}");
+    }
+}
+
 fn option_map(program: &str) -> String {
+    host_map(program, &[])
+}
+
+fn host_map(program: &str, host: &[&str]) -> String {
     let result = Command::new(env!("CARGO_BIN_EXE_breplay"))
         .arg("--option-map")
         .arg(format!("../../userland/{program}/suite"))
+        .args(host)
         .output()
         .unwrap();
     assert!(result.status.success());

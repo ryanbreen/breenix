@@ -303,6 +303,7 @@ impl Inventory {
         program: &str,
         cases: &[Case],
         passed: Option<&BTreeSet<&str>>,
+        answered: &BTreeSet<&str>,
     ) -> std::io::Result<Json> {
         let mut covered = BTreeSet::new();
         let mut by_case = BTreeMap::new();
@@ -311,7 +312,12 @@ impl Inventory {
             // Status 1 also represents an ordinary difference or false predicate.
             let status =
                 std::fs::read_to_string(suite.join("golden").join(format!("{}.status", case.id)))?;
+            // timeout(1) exits 124 at the limit and 137 after KILL. watch(1)
+            // exits 8 when -e stops it. Their usage errors exit 125 and 1.
             let exercised = status.trim() == "0"
+                || answered.contains(case.id.as_str())
+                || program == "timeout" && matches!(status.trim(), "124" | "137")
+                || program == "watch" && status.trim() == "8"
                 || program == "yes"
                     && status.trim() == "signal:13"
                     && matches!(case.stdout, Stdout::Prefix(_))

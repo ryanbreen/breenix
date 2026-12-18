@@ -155,13 +155,14 @@ case checks a diagnostic. `@nohup.out` stays uncovered until a case
 compares the file and its contents. An empty argument vector is
 required for `@no-args`.
 Nonzero exits can be evidence for false predicates, differences,
-unsuccessful searches, and false. Bare logname and reset require success.
+unsuccessful searches, and false. They also count for timeout at its limit
+(124) or after KILL (137), and for watch stopped by `-e` (8). Bare logname and reset require success.
 For yes, a captured prefix followed by SIGPIPE can demonstrate strings.
 
 Use `--rematch` on the page generator to rescore saved records after a
 matcher change. It builds the guarded native breplay, checks the suite
 trees against the recorded commit, and calls `--option-map` once per
-command. Recorded pass, fail, and unsupported outcomes remain unchanged.
+command and host. Recorded pass, fail, and unsupported outcomes remain unchanged.
 The cache and raw record hashes stay intact.
 
 ## Publication checks

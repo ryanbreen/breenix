@@ -21,6 +21,7 @@ pub(super) fn check(
         None => err,
     };
     let err = normalize_stderr(diagnostic, binary);
+    random(&mut goldens, out)?;
     if case.env.contains_key("BTEST_TIME") {
         goldens.out = times(&goldens.out, out)?;
         goldens.err = times(&goldens.err, &err)?;
@@ -36,6 +37,59 @@ pub(super) fn check(
         return Ok(Some(diff));
     }
     goldens.compare_tree(case, scratch)
+}
+
+/// Fill `{uname:X}` with the system field that uname(1) prints for `-X`.
+/// The golden fixes which fields appear, their order, and the separators.
+pub(super) fn system(
+    text: &mut Vec<u8>,
+    query: impl Fn(char) -> Result<Vec<u8>, String>,
+) -> Result<(), String> {
+    for field in ['s', 'n', 'r', 'v', 'm'] {
+        let key = format!("{{uname:{field}}}");
+        if text.windows(key.len()).any(|w| w == key.as_bytes()) {
+            replace(text, key.as_bytes(), &query(field)?);
+        }
+    }
+    Ok(())
+}
+
+fn replace(text: &mut Vec<u8>, key: &[u8], value: &[u8]) {
+    let mut at = 0;
+    while let Some(n) = text[at..].windows(key.len()).position(|w| w == key) {
+        at += n;
+        text.splice(at..at + key.len(), value.iter().copied());
+        at += value.len();
+    }
+}
+
+/// `{random:N}` in stdout accepts the N letters or digits that mktemp(1)
+/// chose. `{random}` in the tree then requires the file of that name.
+fn random(goldens: &mut Goldens, actual: &[u8]) -> Result<(), String> {
+    const OPEN: &[u8] = b"{random:";
+    let Some(at) = goldens.out.windows(OPEN.len()).position(|w| w == OPEN) else {
+        return Ok(());
+    };
+    let tail = &goldens.out[at + OPEN.len()..];
+    let digits = tail.iter().take_while(|b| b.is_ascii_digit()).count();
+    let count: usize = std::str::from_utf8(&tail[..digits])
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .filter(|&n| n > 0 && tail.get(digits) == Some(&b'}'))
+        .ok_or("invalid {random:N} in golden")?;
+    let name = actual
+        .get(at..)
+        .and_then(|s| s.get(..count))
+        .filter(|s| s.iter().all(u8::is_ascii_alphanumeric) && s.iter().any(|&b| b != b'X'))
+        .ok_or("expected a random name")?;
+    goldens
+        .out
+        .splice(at..at + OPEN.len() + digits + 1, name.iter().copied());
+    if let Some(tree) = &mut goldens.tree {
+        let hex: String = name.iter().map(|b| format!("{b:02x}")).collect();
+        replace(tree, b"{random}", hex.as_bytes());
+    }
+    Ok(())
 }
 
 /// Expand only explicitly requested numeric fields. Delimiters and

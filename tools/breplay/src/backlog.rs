@@ -257,3 +257,40 @@ fn mount_read_is_local_to_df() {
     fs::remove_file(exe).unwrap();
     fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn random_names_must_replace_the_template() {
+    use std::os::unix::process::ExitStatusExt;
+    let (path, suite) = suite("mktemp");
+    let mut case = suite
+        .cases
+        .into_iter()
+        .find(|c| c.id == "directory")
+        .unwrap();
+    case.tree.clear();
+    let check = |out: &[u8]| {
+        compare::check(
+            &case,
+            Path::new("mktemp"),
+            &path,
+            bu_case::Goldens::for_case(&path, &case).unwrap(),
+            std::process::ExitStatus::from_raw(0),
+            out,
+            b"",
+        )
+    };
+    assert_eq!(check(b"d/abcq7RsT9.log\n"), Ok(None));
+    assert!(check(b"d/abcXXXXXX.log\n").is_err());
+    assert!(check(b"d/abcq7/sT9.log\n").is_err());
+    assert!(check(b"d/abcq7RsT9\n").unwrap().is_some());
+    assert!(check(b"e/abcq7RsT9.log\n").unwrap().is_some());
+}
+
+#[test]
+fn shared_accounts_keep_their_priority() {
+    let (_, suite) = suite("renice");
+    for case in &suite.cases {
+        assert_eq!(shared_account("renice", case, 2), case.id == "user");
+        assert!(!shared_account("renice", case, 1));
+    }
+}

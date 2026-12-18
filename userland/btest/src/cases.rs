@@ -157,6 +157,11 @@ fn run_case(
     let scratch = budget.dir;
     let deadline = deadline.min(Instant::now() + case.timeout);
     let mut goldens = Goldens::for_case(suite, case)?;
+    compare::system(&mut goldens.out, |field| {
+        let fields = bu_sys::system_fields().map_err(|e| format!("uname: {e}"))?;
+        let index = "snrvm".find(field).ok_or("unknown uname field")?;
+        Ok(fields[index].as_encoded_bytes().to_vec())
+    })?;
     fs::create_dir(scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
     if let Some(fixture) = &case.fixture {
         let path = suite.join("fixtures").join(format!("{fixture}.json"));

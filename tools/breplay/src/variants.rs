@@ -3,7 +3,7 @@
 use crate::{host, Operation, Outcome, Reason, Result};
 use bu_case::{Case, Goldens, Suite, MAX_OUTPUT};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env,
     ffi::{OsStr, OsString},
     fs::{self, File},
@@ -22,6 +22,7 @@ pub struct Variant<'a> {
     refused: bool,
     pub unsupported: Option<Reason>,
     pub unprivileged: bool,
+    pub query: bool,
     pub account: Option<&'static str>,
 }
 
@@ -168,6 +169,12 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
             {
                 variant.unprivileged = true;
             }
+            // The host's own tools answer these in place of the guest golden.
+            (Some("query"), Some("inherited"), None)
+                if suite.program == "hostname" && case.env.contains_key("BTEST_ROOT") =>
+            {
+                variant.query = true;
+            }
             (Some("account"), Some("inherited"), None) if case.argv.is_empty() => {
                 variant.account = Some(match suite.program.as_str() {
                     "whoami" => "-un",
@@ -182,6 +189,84 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
         }
     }
     Ok(variants)
+}
+
+/// Cases where the host answers a query that the shared golden refuses. The
+/// last query wins, so only a lone option shows its own effect.
+pub fn answered<'a>(suite: &'a Suite, variants: &BTreeMap<&str, Variant<'_>>) -> BTreeSet<&'a str> {
+    suite
+        .cases
+        .iter()
+        .filter(|c| c.argv.len() == 1 && variants.get(c.id.as_str()).is_some_and(|v| v.query))
+        .map(|c| c.id.as_str())
+        .collect()
+}
+
+fn tool(path: &str, args: &[OsString]) -> Result<Vec<u8>> {
+    let result = Command::new(path).args(args).output().op("run host tool")?;
+    if !result.status.success() || !result.stderr.is_empty() {
+        return Err(format!("{path} {args:?}: {}", result.status).into());
+    }
+    Ok(result.stdout)
+}
+
+/// hostname(1) on macOS and FreeBSD has no -I. ifconfig(8) lists the same
+/// addresses under each interface. hostname -I omits the loopback interface
+/// and IPv6 link-local addresses, and puts a space after each address.
+#[cfg(not(target_os = "linux"))]
+fn interfaces() -> Result<Vec<u8>> {
+    let text = String::from_utf8(tool("/sbin/ifconfig", &["-a".into()])?)?;
+    let mut out = String::new();
+    let mut loopback = false;
+    for line in text.lines() {
+        if !line.starts_with(char::is_whitespace) {
+            loopback = line.contains("LOOPBACK");
+            continue;
+        }
+        let mut words = line.split_ascii_whitespace();
+        if loopback || !matches!(words.next(), Some("inet" | "inet6")) {
+            continue;
+        }
+        let word = words.next().ok_or("ifconfig: missing address")?;
+        let address: std::net::IpAddr = word.split('%').next().unwrap().parse()?;
+        if !matches!(address, std::net::IpAddr::V6(v6) if v6.is_unicast_link_local()) {
+            out.push_str(&format!("{address} "));
+        }
+    }
+    out.push('\n');
+    Ok(out.into_bytes())
+}
+
+fn host_name(argv: &[OsString]) -> Result<Vec<u8>> {
+    #[cfg(target_os = "linux")]
+    return tool("/usr/bin/hostname", argv);
+    #[cfg(not(target_os = "linux"))]
+    if argv
+        .last()
+        .is_some_and(|a| a == "-I" || a == "--all-ip-addresses")
+    {
+        return interfaces();
+    }
+    #[cfg(target_os = "macos")]
+    if argv.last().is_some_and(|a| a == "-f") {
+        // Here hostname(1) -f prints the node name. The option under test
+        // prints the resolver's name, which dscacheutil(1) reports.
+        let query = ["-q", "host", "-a", "name"].map(OsString::from);
+        let mut node = tool("/usr/bin/uname", &["-n".into()])?;
+        node.pop();
+        let mut args = Vec::from(query);
+        args.push(std::os::unix::ffi::OsStringExt::from_vec(node));
+        let text = tool("/usr/bin/dscacheutil", &args)?;
+        let name = text
+            .split(|&b| b == b'\n')
+            .find_map(|line| line.strip_prefix(b"name: "))
+            .ok_or("the resolver does not know this host")?;
+        return Ok([name, b"\n"].concat());
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        tool("/bin/hostname", argv)
+    }
 }
 
 /// btest's hostname fixture makes the same uname(2) check in the guest.
@@ -213,6 +298,20 @@ impl Variant<'_> {
         priority: fn() -> io::Result<(i32, i32)>,
     ) -> Result<Goldens> {
         let mut golden = Goldens::for_case(suite, case)?;
+        // The host's uname(1) is the oracle, independently of our uname(2).
+        crate::compare::system(&mut golden.out, |field| {
+            let mut out =
+                tool("/usr/bin/uname", &[format!("-{field}").into()]).map_err(|e| e.to_string())?;
+            match out.pop() {
+                Some(b'\n') => Ok(out),
+                _ => Err("uname printed no line".into()),
+            }
+        })?;
+        if self.query {
+            golden.out = host_name(&case.argv)?;
+            golden.err.clear();
+            golden.status = "0".into();
+        }
         if self.nice {
             // The 3 nested nice captures in #3996 start at priority 0.
             // getpriority(2) supplies the inherited baseline before launch.
