@@ -1,0 +1,68 @@
+# Userland command versions
+
+Each command in `userland/` has its own version. `COMMAND --version` prints the
+version in that command's `Cargo.toml`. The version goes up only when the
+command changes, so it tells you whether a box runs the bytes you expect.
+
+## Raise the versions
+
+`scripts/bump-versions.py [BASE] [TARGET]` compares two commits. `BASE` is the
+commit that a box last installed, and `TARGET` is `HEAD` by default. It raises
+the patch version by one for each command with a changed file in either place:
+
+- its own package, including its tests and suite
+- a package it is built from, at any depth, for any target
+
+Development dependencies do not count, because they are not in the program.
+`bu` counts as a command. The other `bu-*` crates and libbreenix keep their
+versions. A change to `userland/Cargo.toml`, such as a build profile, belongs to
+no package and raises nothing.
+
+```sh
+scripts/bump-versions.py 114a7447
+git add -u userland
+git add userland/VERSIONS-BASE
+git commit -m "Raise the versions of changed userland commands"
+```
+
+Run it just before an install, as one commit. Lanes that work side by side then
+never edit version lines.
+
+The output has one tab-separated row per command: the package, the old version,
+the new version, and the changed paths. The tool also updates
+`userland/Cargo.lock` offline and writes `userland/VERSIONS-BASE`. It does not
+commit.
+
+## Repeat runs
+
+`userland/VERSIONS-BASE` holds the two commits of the last run:
+
+```text
+base <commit the comparison started from>
+target <commit the versions now cover>
+```
+
+The next run starts at `target`. These runs change nothing:
+
+- the same `BASE` and `TARGET` again
+- a run after the commit that raised the versions, with no other change
+- a run for a second box whose last install is older than `target`, with no
+  other change
+
+Omit `BASE` after the first run. If you give a `BASE` that is newer than
+`target`, the tool uses it and prints a note, because the commands that changed
+between the two keep their versions.
+
+## Versions in code and in suites
+
+`CARGO_PKG_VERSION` names the crate that is being compiled. A command passes its
+own to any shared code that prints it:
+
+```rust
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
+    cksum::run_with_args("b2sum", env!("CARGO_PKG_VERSION"), argv)
+}
+```
+
+A suite golden writes `{version:NAME}` where the command prints its version.
+The runners replace it with the version in `userland/NAME/Cargo.toml`.
