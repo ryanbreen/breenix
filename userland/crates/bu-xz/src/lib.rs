@@ -26,6 +26,7 @@ pub(crate) const UNSUPPORTED: &str = "Unsupported options";
 pub(crate) fn error(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
+#[inline]
 pub(crate) fn require(ok: bool) -> io::Result<()> {
     if ok {
         Ok(())
@@ -173,6 +174,7 @@ impl Meter {
     pub fn new(limit: u64) -> Self {
         Self { steps: 0, limit }
     }
+    #[inline]
     fn charge(&mut self, n: usize) -> io::Result<()> {
         self.steps = self.steps.saturating_add(n as u64);
         if self.steps > self.limit {
@@ -183,8 +185,8 @@ impl Meter {
     }
 }
 pub fn decode(
-    input: impl Read,
-    output: impl Write,
+    mut input: impl Read,
+    mut output: impl Write,
     mut opt: Options,
     meter: &mut Meter,
 ) -> io::Result<()> {
@@ -195,7 +197,9 @@ pub fn decode(
     if opt.memory == 0 {
         opt.memory = usize::MAX;
     }
-    decoder::read(input, output, opt, meter)
+    // Keep the buffered decoder in this speed-optimized crate even for
+    // callers built for size. Only buffer refills and writes need dispatch.
+    decoder::read(&mut input, &mut output, opt, meter)
 }
 pub fn encode(input: impl Read, output: impl Write, opt: Options) -> io::Result<()> {
     encode_blocks(input, output, opt, &[])

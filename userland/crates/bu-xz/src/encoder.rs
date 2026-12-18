@@ -211,10 +211,11 @@ impl Finder {
             let key = u16::from_le_bytes([s[0], s[1]]) as usize;
             pair = std::mem::replace(&mut self.pairs[key], pos + 1);
             if s.len() >= self.width {
-                let mut word = key as u32;
-                for (k, &b) in s[2..self.width].iter().enumerate() {
-                    word |= u32::from(b) << (16 + 8 * k)
-                }
+                let word = match self.width {
+                    2 => key as u32,
+                    3 => key as u32 | (u32::from(s[2]) << 16),
+                    _ => u32::from_le_bytes(s[..4].try_into().unwrap()),
+                };
                 let h = self.hash(word);
                 prev = std::mem::replace(&mut self.heads[h], pos + 1);
             }
@@ -232,19 +233,26 @@ impl Finder {
     }
     // Insert the suffix as a new binary tree root. Partition the old
     // tree along the search path, keeping only in-window children.
-    fn index(&mut self, data: &[u8], at: usize, pos: usize) -> (usize, usize) {
+    fn index<const COLLECT: bool>(&mut self, data: &[u8], at: usize, pos: usize) -> (usize, usize) {
         let (pair, mut d) = self.insert(&data[at..], pos);
         if !self.tree {
             return (pair, d);
         }
         self.candidates.clear();
-        let limit = MAX_LEN.min(data.len() - at);
+        // Skipped positions must maintain the same tree, but no parser
+        // consumes their candidates or needs matches beyond the key.
+        let limit = if COLLECT { MAX_LEN } else { self.nice }.min(data.len() - at);
         let mut best = 2;
         if self.children.len() <= pos && self.children.len() < self.dict {
             self.children.push([0; 2]);
         }
-        let root = pos % self.dict;
-        let mut holes = [(root, 0, 0), (root, 1, 0)];
+        let root = if self.dict.is_power_of_two() {
+            pos & (self.dict - 1)
+        } else {
+            pos % self.dict
+        };
+        let links = self.children.as_flattened_mut();
+        let mut holes = [(2 * root, 0), (2 * root + 1, 0)];
         let len = self.nice.min(limit);
         for _ in 0..self.depth {
             if d > at || d >= self.dict {
@@ -255,18 +263,21 @@ impl Finder {
             } else {
                 root + self.dict - d
             };
-            let n = length(data, at, d, limit);
-            if n > best {
+            // Fetch both edges while the ordering of the suffixes is
+            // still unknown. The current node is older than both holes.
+            let edges = &links[2 * old..][..2];
+            let (left, right) = (edges[0], edges[1]);
+            let (n, greater) = compare(data, at, d, limit);
+            if COLLECT && n > best {
                 self.candidates.push((d, n));
                 best = n;
             }
             if n >= len {
                 // Replace an equal key, retaining both of its neighbours.
                 // Links are distances from the parent that owns the edge.
-                let children = self.children[old];
-                for ((parent, edge, back), child) in holes.into_iter().zip(children) {
+                for ((edge, back), child) in holes.into_iter().zip([left, right]) {
                     let distance = d - back + child as usize;
-                    self.children[parent][edge] = if child != 0 && distance < self.dict {
+                    links[edge] = if child != 0 && distance < self.dict {
                         distance as u32
                     } else {
                         0
@@ -274,18 +285,18 @@ impl Finder {
                 }
                 return (pair, d);
             }
-            let side = usize::from(data[at + n - d] > data[at + n]);
-            let (parent, edge, back) = holes[side];
-            self.children[parent][edge] = (d - back) as u32;
-            holes[side] = (old, 1 - side, d);
-            let next = self.children[old][1 - side];
+            let side = usize::from(greater);
+            let (edge, back) = holes[side];
+            links[edge] = (d - back) as u32;
+            holes[side] = (2 * old + (1 - side), d);
+            let next = if greater { left } else { right };
             if next == 0 {
                 break;
             }
             d += next as usize;
         }
-        for (p, edge, _) in holes {
-            self.children[p][edge] = 0
+        for (edge, _) in holes {
+            links[edge] = 0
         }
         (pair, d)
     }
@@ -387,23 +398,28 @@ fn length(data: &[u8], p: usize, d: usize, limit: usize) -> usize {
     if d > p {
         return 0;
     }
+    compare(data, p, d, limit).0
+}
+
+// Big-endian words sort like byte strings. The first unequal word
+// gives both the common prefix length and the side of the older key.
+#[inline(always)]
+fn compare(data: &[u8], p: usize, d: usize, limit: usize) -> (usize, bool) {
     let a = &data[p..p + limit];
     let b = &data[p - d..p - d + limit];
     let mut n = 0;
     while n + 8 <= limit {
-        let x = &a[n..n + 8];
-        let y = &b[n..n + 8];
-        let diff =
-            u64::from_le_bytes(x.try_into().unwrap()) ^ u64::from_le_bytes(y.try_into().unwrap());
-        if diff != 0 {
-            return n + diff.trailing_zeros() as usize / 8;
+        let x = u64::from_be_bytes(a[n..n + 8].try_into().unwrap());
+        let y = u64::from_be_bytes(b[n..n + 8].try_into().unwrap());
+        if x != y {
+            return (n + (x ^ y).leading_zeros() as usize / 8, y > x);
         }
         n += 8;
     }
     while n < limit && a[n] == b[n] {
         n += 1
     }
-    n
+    (n, n < limit && b[n] > a[n])
 }
 
 struct Parser {
@@ -440,7 +456,7 @@ impl Parser {
         for j in 0..horizon {
             let at = start + j;
             let pos = base + at;
-            let (pair, mut d) = self.finder.index(data, at, pos);
+            let (pair, mut d) = self.finder.index::<true>(data, at, pos);
             let steps = &mut self.paths[j..];
             let from = steps[0];
             let limit = MAX_LEN.min(data.len() - at);
@@ -524,7 +540,8 @@ impl Parser {
             from.offer(&mut self.model, data, at, steps, Token::Literal(data[at]))?;
         }
         for k in indexed..end {
-            self.finder.index(data, start + k, base + start + k);
+            self.finder
+                .index::<false>(data, start + k, base + start + k);
         }
         self.tokens.clear();
         let mut p = end;
@@ -680,7 +697,7 @@ fn chunks(input: impl Read, w: &mut impl Write, o: Options) -> Result<(usize, us
                 .children
                 .resize(finder.dict.min(src.base + src.at), [0; 2]);
             for at in (start..src.at).step_by(4) {
-                finder.index(&src.data, at, src.base + at);
+                finder.index::<false>(&src.data, at, src.base + at);
             }
         } else {
             while src.at < src.data.len() && rc.bytes.len() + rc.run < 60 * 1024 {
@@ -854,6 +871,28 @@ fn match_crossing_the_lookahead_is_kept() {
 }
 
 #[test]
+fn tree_orders_suffixes_at_word_and_tail_mismatches() {
+    // Replacing the middle key must preserve both neighbours, including
+    // when a later byte orders the opposite way from the first mismatch.
+    for prefix in [3, 7, 8, 15, 16, 21] {
+        let mut data = Vec::new();
+        let mut finder = Finder::new(Options::default());
+        finder.tree = true;
+        for b in [1u8, 3, 2, 2, 1, 3] {
+            let at = data.len();
+            data.extend(std::iter::repeat_n(42, prefix));
+            data.extend([b, 4 - b]);
+            for j in at..data.len() {
+                finder.index::<true>(&data, j, j);
+                if j == at && at >= 4 * (prefix + 2) {
+                    assert!(finder.candidates.contains(&(4 * (prefix + 2), prefix + 2)));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn tree_keeps_neighbours_of_a_replaced_suffix() {
     // The newer "aaaa" replaces the older root at the nice length.
     // "aaab" must remain reachable through the root's right subtree.
@@ -867,7 +906,7 @@ fn tree_keeps_neighbours_of_a_replaced_suffix() {
         ..Options::default()
     });
     for at in 0..=15 {
-        finder.index(data, at, at);
+        finder.index::<true>(data, at, at);
     }
     assert!(finder.candidates.contains(&(15, 4)));
 }
