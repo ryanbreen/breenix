@@ -14,7 +14,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -189,8 +189,46 @@ pub(super) fn image_changes(repo: &Path, base: &str, target: &str) -> Result<Vec
     Ok(paths)
 }
 
+/// What the recorded syncs last put at each path.
+pub(super) fn placed(record: &Record) -> Tree {
+    let mut tree = Tree::new();
+    for change in record.syncs.iter().flat_map(|sync| &sync.changes) {
+        match &change.new {
+            Some(node) => tree.insert(change.path.clone(), node.clone()),
+            None => tree.remove(&change.path),
+        };
+    }
+    tree
+}
+
+/// The wanted paths that the link at `path` needs: its target and the directories above it.
+fn behind(wanted: &Tree, path: &str) -> Vec<String> {
+    let Some(Node::Link { target }) = wanted.get(path) else {
+        return Vec::new();
+    };
+    let mut full = PathBuf::from(path);
+    full.pop();
+    for part in Path::new(target).components() {
+        match part {
+            Component::ParentDir => drop(full.pop()),
+            part => full.push(part),
+        }
+    }
+    full.ancestors()
+        .filter_map(Path::to_str)
+        .filter(|path| wanted.contains_key(*path))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The differences to install. Directories are created when missing and otherwise left alone.
-pub(super) fn select(wanted: &Tree, live: &Tree, only: &[String]) -> Result<Vec<Change>> {
+/// An old copy of a moved command goes only if it is still what a recorded sync put there.
+pub(super) fn select(
+    wanted: &Tree,
+    live: &Tree,
+    only: &[String],
+    placed: &Tree,
+) -> Result<Vec<Change>> {
     let name = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
     // The same names also label links in other directories, which may not exist on the box yet.
     let is = |path: &str, command: &str| {
@@ -202,15 +240,29 @@ pub(super) fn select(wanted: &Tree, live: &Tree, only: &[String]) -> Result<Vec<
             return Err(format!("the target commit installs no {command:?}").into());
         }
     }
+    let mut chosen = candidates(wanted);
+    chosen.retain(|path| only.iter().any(|command| is(path, command)));
+    let mut links: Vec<_> = chosen.iter().cloned().collect();
+    while let Some(link) = links.pop() {
+        for path in behind(wanted, &link) {
+            if chosen.insert(path.clone()) {
+                links.push(path);
+            }
+        }
+    }
     let mut changes = Vec::new();
     let moved = candidates(wanted)
         .into_iter()
         .filter(|path| !wanted.contains_key(path))
+        .filter(|path| {
+            live.get(path)
+                .is_some_and(|node| placed.get(path) == Some(node))
+        })
         .map(|path| (path, None));
     let installed = wanted.iter().map(|(path, node)| (path.clone(), Some(node)));
     for (path, new) in installed.chain(moved) {
         let old = live.get(&path);
-        if old == new || !only.is_empty() && !only.iter().any(|command| is(&path, command)) {
+        if old == new || !only.is_empty() && !chosen.contains(&path) {
             continue;
         }
         match (old, new) {
@@ -903,7 +955,8 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     on_box(&mut |live, image| {
         // The box was free for other work during the build.
         let record = ready(live, repo, &image, &commit)?;
-        let changes = select(&wanted, &live.inventory(&candidates(&wanted))?, &only)?;
+        let found = live.inventory(&candidates(&wanted))?;
+        let changes = select(&wanted, &found, &only, &placed(&record))?;
         for change in &changes {
             let label = match (&change.old, &change.new) {
                 (_, None) => "REMOVE",
@@ -911,6 +964,11 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
                 _ => "REPLACE",
             };
             eprintln!("{label} {}", change.path);
+        }
+        for path in found.keys().filter(|path| !wanted.contains_key(*path)) {
+            if only.is_empty() && !changes.iter().any(|change| change.path == *path) {
+                eprintln!("KEEP {path}, which no recorded sync installed");
+            }
         }
         if changes.is_empty() && (record.commit == commit || !only.is_empty()) {
             eprintln!("bdev: nothing differs");
