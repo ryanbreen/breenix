@@ -348,8 +348,7 @@ impl Parser {
     fn run(
         &mut self,
         j: usize,
-        first: usize,
-        last: usize,
+        (first, last): (usize, usize),
         from: u32,
         base: u32,
         rep: usize,
@@ -530,7 +529,7 @@ impl Parser {
                     best = best.max(n);
                     continue;
                 }
-                self.run(j, 2, n, k as u32, price, 1, p);
+                self.run(j, (2, n), k as u32, price, 1, p);
                 if SPLIT && n >= 2 {
                     self.resume::<SPLIT>(&here, j, dist, full, Link::new(k as u32, n));
                 }
@@ -545,7 +544,7 @@ impl Parser {
                 {
                     let slot = Model::slot(pair - 1);
                     let price = normal + self.prices.slots[0][slot] + self.prices.tail(pair - 1);
-                    self.run(j, 2, 2, pair as u32 + LITERAL, price, 0, p);
+                    self.run(j, (2, 2), pair as u32 + LITERAL, price, 0, p);
                     if self.finder.tree {
                         best = 2;
                     }
@@ -577,9 +576,9 @@ impl Parser {
                         break;
                     }
                     for k in first..5.min(n + 1) {
-                        self.run(j, k, k, from, groups[k - 2], 0, p);
+                        self.run(j, (k, k), from, groups[k - 2], 0, p);
                     }
-                    self.run(j, first.max(5), n, from, groups[3], 0, p);
+                    self.run(j, (first.max(5), n), from, groups[3], 0, p);
                     if SPLIT {
                         self.resume::<SPLIT>(&here, j, dist, last, Link::new(from, n));
                     }
