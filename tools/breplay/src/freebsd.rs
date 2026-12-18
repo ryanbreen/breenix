@@ -85,12 +85,12 @@ pub fn verify(program: &str, path: &Path) -> io::Result<()> {
 pub fn priority() -> io::Result<(i32, i32)> {
     Ok((process::getpriority(process::Scope::Process, 0)?, 20))
 }
-pub fn unprivileged() -> io::Result<()> {
+pub fn contained_root() -> io::Result<bool> {
     let (uid, euid) = bu_sys::user_ids();
     if uid == 0 || uid != euid {
         return Err(io::Error::other("requires an unprivileged account"));
     }
-    Ok(())
+    Ok(false)
 }
 pub fn invalid_name(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::InvalidFilename

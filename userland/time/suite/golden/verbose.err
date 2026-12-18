@@ -1,0 +1,23 @@
+	Command being timed: "sleep 0.05"
+	User time (seconds): {time}
+	System time (seconds): {time}
+	Percent of CPU this job got: {time}%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): {time}:{time}
+	Average shared text size (kbytes): {time}
+	Average unshared data size (kbytes): {time}
+	Average stack size (kbytes): {time}
+	Average total size (kbytes): {time}
+	Maximum resident set size (kbytes): {time}
+	Average resident set size (kbytes): {time}
+	Major (requiring I/O) page faults: {time}
+	Minor (reclaiming a frame) page faults: {time}
+	Voluntary context switches: {time}
+	Involuntary context switches: {time}
+	Swaps: {time}
+	File system inputs: {time}
+	File system outputs: {time}
+	Socket messages sent: {time}
+	Socket messages received: {time}
+	Signals delivered: {time}
+	Page size (bytes): {time}
+	Exit status: 0

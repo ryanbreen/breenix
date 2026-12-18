@@ -44,12 +44,25 @@ pub fn priority() -> io::Result<(i32, i32)> {
     ))
 }
 
-pub fn unprivileged() -> io::Result<()> {
-    let (real, effective) = bu_sys::user_ids();
-    if real == 0 || real != effective {
+/// chroot(2) needs CAP_SYS_CHROOT. Accept root only where the bounding set
+/// keeps the process from gaining more than the suite needs.
+pub fn contained_root() -> io::Result<bool> {
+    let ids = bu_sys::user_ids();
+    if ids == (0, 0) {
+        // proc_pid_status(5), CapBnd. The pinned image, run with just SETGID,
+        // SETUID, and SYS_CHROOT, read 00000000000400c0.
+        const NEEDED: u64 = 0x400c0;
+        let bound = std::fs::read_to_string("/proc/self/status")?
+            .lines()
+            .find_map(|l| u64::from_str_radix(l.strip_prefix("CapBnd:")?.trim(), 16).ok());
+        if bound == Some(NEEDED) {
+            return Ok(true);
+        }
+    }
+    if ids.0 == 0 || ids.0 != ids.1 {
         return Err(io::Error::other("requires an unprivileged account"));
     }
-    Ok(())
+    Ok(false)
 }
 
 pub fn pair() -> io::Result<(File, File)> {
@@ -161,6 +174,9 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
         for path in ["/etc/passwd", "/etc/group"] {
             allow(&rules, Path::new(path), READ_FILE)?;
         }
+    }
+    if program == "hostname" {
+        allow(&rules, Path::new("/etc/hosts"), READ_FILE)?;
     }
     if cmd.get_program() != binary {
         allow(&rules, Path::new(cmd.get_program()), READ_FILE | EXECUTE)?;

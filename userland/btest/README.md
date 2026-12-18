@@ -53,7 +53,8 @@ the package. `DIR` is an absolute path that the `btest` account can enter.
 The runner refuses a name that does not resolve to `DIR/bu`. The case
 executes the installed link, so it exercises the link, the name lookup, and
 the command. Suite data still comes from the synced workspace. Commands that
-a case starts itself come from `PATH`, which stays `/usr/bin:/bin`.
+a case starts itself come from `PATH`, which stays `/usr/bin:/bin`. For flock
+the staged command comes first, because its cases start a second flock.
 
 Such a run checks an installed file rather than the synced sources, so it
 neither reads nor writes the pass records that `btest install` trusts. In the
@@ -147,8 +148,9 @@ runs each case in its own directory under `/var/lib/btest/work`. The
 developer account stages read-only copies of the just-built binaries and
 suite inputs so `btest` needs no access to the developer's home. Each case
 starts in a separate process group with a cleared environment and
-`PATH=/usr/bin:/bin`, `HOME` set to the case directory, `TZ=UTC` and
-`LC_ALL=C.UTF-8`. Manifest environment entries override the defaults.
+`PATH=/usr/bin:/bin` (after the staging directory for flock), `HOME` set to
+the case directory, `TZ=UTC` and `LC_ALL=C.UTF-8`. Manifest environment
+entries override the defaults.
 
 Before exec the supervisor caps each child's soft and hard limits at 2 CPU
 seconds, 16 MiB per file, 16 processes for the case account, and 64 MiB of
@@ -200,7 +202,10 @@ following them and applies directory modes and mtimes after their children.
 Use `inputs/<id>.in` for optional stdin and
 `golden/<id>.{out,err,status}` for the expected result. In the `out` and
 `err` files, `{version:NAME}` stands for the version in `userland/NAME/Cargo.toml`.
-Use it wherever a command prints its version, so a version bump changes no golden. Stdout and stderr are bytes, with a leading
+Use it wherever a command prints its version, so a version bump changes no golden.
+In an `out` file, `{uname:X}` stands for the field that `uname -X` selects, where X is
+`s`, `n`, `r`, `v`, or `m`. `{random:6}` accepts six letters or digits that the command
+chose, and `{random}` in the case's `tree` file then names the same file. Stdout and stderr are bytes, with a leading
 program name before `:` normalized to `{prog}` in stderr. Status is an exit
 code or `signal:N`, followed by a newline. `stdout_prefix_bytes` closes the
 read end of the capture pipe after that many bytes, for producers such as

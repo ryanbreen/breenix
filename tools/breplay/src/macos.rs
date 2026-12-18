@@ -60,13 +60,13 @@ pub fn priority() -> io::Result<(i32, i32)> {
     // setpriority(PRIO_PROCESS, 0, 25) read back as 20.
     Ok((value, 20))
 }
-pub fn unprivileged() -> io::Result<()> {
+pub fn contained_root() -> io::Result<bool> {
     // SAFETY: no arguments.
     let (uid, euid) = unsafe { (native::getuid(), native::geteuid()) };
     if uid == 0 || euid != uid {
         return Err(io::Error::other("requires an unprivileged account"));
     }
-    Ok(())
+    Ok(false)
 }
 pub fn invalid_name(e: &io::Error) -> bool {
     // SAFETY: scalar errno.
@@ -113,6 +113,13 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
     );
     if crate::shell(program, case) {
         profile.push_str(r#"(allow file-read-data (literal "/bin/sh"))"#);
+    }
+    if program == "hostname" {
+        // getaddrinfo(3) asks the system resolver, mDNSResponder(8).
+        profile.push_str(
+            r#"(allow file-read-data (literal "/private/etc/hosts"))
+            (allow network-outbound (literal "/private/var/run/mDNSResponder"))"#,
+        );
     }
     if crate::recorder_shell(program, case) {
         // Opening /dev/ptmx gives the process an extension for its own slave.

@@ -131,7 +131,9 @@ fn helpers(program: &str, case: &Case) -> Vec<&'static str> {
     let candidates: &[&str] = match program {
         "env" => &["nice", "nohup"],
         "nice" | "setsid" => &["true", "false", "tty"],
-        "timeout" | "taskset" | "flock" | "time" | "xargs" => &["true", "false"],
+        "timeout" | "taskset" | "flock" | "xargs" => &["true", "false"],
+        "time" => &["true", "false", "sleep"],
+        "chroot" => &["id", "touch"],
         "stdbuf" => &["printenv"],
         _ => &[],
     };
@@ -152,6 +154,7 @@ fn helpers(program: &str, case: &Case) -> Vec<&'static str> {
         ("zless", _) => names.extend(["less", "gzip"]),
         ("zmore", _) => names.push("more"),
         ("man", "pager") => names.push("head"),
+        ("flock", "wait") => names.extend(["echo", "sleep"]),
         ("vi", "filter-lines") | ("ex", "filter") => names.push("tr"),
         ("watch", "change" | "diff") => names.push("touch"),
         ("watch", "key-interrupt" | "key-quit" | "key-suspend" | "key-terminate") => {
@@ -583,25 +586,27 @@ fn run_case(
     budget.check()?;
     let target = Target::start(binary, dir, case)?;
     let mut absolute = None;
-    if let Some(target) = target.as_ref().filter(|_| program == "renice") {
-        // Both fixtures address just one child. Translate the zero baseline
-        // before launch, keeping the relative operand and absolute semantics.
-        let pid = target.child.id();
+    if program == "renice" && goldens.status == "0" {
+        // The target is one child, or the 0 that setpriority(2) reads as the
+        // caller's own group or user. Translate the baseline of 0 before
+        // launch, keeping the relative operand and absolute semantics.
         let relative = case.argv[0] == "--relative";
-        let (token, delta) = if relative {
-            ("{peer_pid}", 2)
-        } else {
-            ("{pid}", 4)
+        let delta: i32 = case.argv[1].to_str().ok_or("invalid priority")?.parse()?;
+        let token = case.argv.last().and_then(|a| a.to_str()).unwrap();
+        let (id, kind) = match &target {
+            Some(target) => (target.child.id().to_string(), "process ID"),
+            None if case.argv[2] == "-g" => ("0".into(), "process group ID"),
+            None => ("0".into(), "user ID"),
         };
         let line = |id: &str, old, new| {
-            format!("{id} (process ID) old priority {old}, new priority {new}\n").into_bytes()
+            format!("{id} ({kind}) old priority {old}, new priority {new}\n").into_bytes()
         };
         if goldens.out != line(token, 0, delta) {
             return Err("unexpected renice capture".into());
         }
         let (old, maximum) = host::priority().op("getpriority")?;
         let new = (old + delta).min(maximum);
-        goldens.out = line(&pid.to_string(), old, new);
+        goldens.out = line(&id, old, new);
         if !relative {
             absolute = Some(new.to_string());
         }
@@ -698,7 +703,15 @@ fn stage(program: &str, binary: &Path, exe: &Path) -> Result<()> {
     Ok(())
 }
 
+// renice -u reaches the account's other processes that the caller can see.
+// As process 1 the runner has a PID namespace of its own (pid_namespaces(7)),
+// so only then are the suite's processes the whole account.
+fn shared_account(program: &str, case: &Case, runner: u32) -> bool {
+    program == "renice" && case.argv.iter().any(|a| a == "-u" || a == "--user") && runner != 1
+}
+
 fn replay(
+    rooted: bool,
     path: &Path,
     suite: Suite,
     package: Option<&str>,
@@ -706,7 +719,11 @@ fn replay(
     root: &Path,
     aliases: impl Iterator<Item = OsString>,
 ) -> Result<(Json, bool)> {
+    if rooted && suite.program != "chroot" {
+        return Err("only the chroot suite runs as root".into());
+    }
     let mut variants = variants::load(path, &suite)?;
+    let answered = variants::answered(&suite, &variants);
     let bin = root.join("bin");
     fs::create_dir(&bin).op("create staging directory")?;
     let exe = bin.join(&suite.binary);
@@ -765,7 +782,13 @@ fn replay(
             remaining: remaining.into(),
         };
         let variant = variants.remove(case.id.as_str()).unwrap_or_default();
-        let mut outcome = match unsupported(&suite.program, case, &variant) {
+        let reason = if shared_account(&suite.program, case, std::process::id()) {
+            Some(Reason::Privileged)
+        } else {
+            unsupported(&suite.program, case, &variant)
+                .filter(|reason| !(rooted && *reason == Reason::Privileged))
+        };
+        let mut outcome = match reason {
             Some(reason) => Outcome::Unsupported(reason),
             None => {
                 let unprivileged = variant.unprivileged;
@@ -826,7 +849,15 @@ fn replay(
     // A filesystem refusal accounts for a case without granting it a pass.
     let ok = passed + refused_names == suite.cases.len();
     let options = options::Inventory::load(&suite.program)
-        .map(|inventory| inventory.record(path, &suite.program, &suite.cases, Some(&passed_ids)))
+        .map(|inventory| {
+            inventory.record(
+                path,
+                &suite.program,
+                &suite.cases,
+                Some(&passed_ids),
+                &answered,
+            )
+        })
         .transpose()?
         .unwrap_or(Json::Null);
     Ok((
@@ -863,20 +894,27 @@ fn unwritable_stdout() -> io::Result<Stdio> {
 }
 
 fn run() -> Result<bool> {
-    host::unprivileged()?;
+    let rooted = host::contained_root()?;
     let mut args = env::args_os().skip(1);
     const USAGE: &str = "Usage: breplay [--package NAME] BINARY SUITE NEW_WORK_ROOT [ALIAS ...]";
     let first = args.next().ok_or(USAGE)?;
     if first == "--option-map" {
         let path = PathBuf::from(args.next().ok_or(USAGE)?);
+        let system = args.next();
         if args.next().is_some() {
-            return Err("expected one suite directory".into());
+            return Err("expected a suite directory and an optional host".into());
         }
         let suite = Suite::parse(&fs::read_to_string(path.join("manifest.json"))?)?;
         let inventory = options::Inventory::load(&suite.program).ok_or("no option inventory")?;
+        // Only a host run has host answers. The guest keeps the goldens.
+        let answered = if system.is_some_and(|s| s != "breenix") {
+            variants::answered(&suite, &variants::load(&path, &suite)?)
+        } else {
+            Default::default()
+        };
         println!(
             "{}",
-            inventory.record(&path, &suite.program, &suite.cases, None)?
+            inventory.record(&path, &suite.program, &suite.cases, None, &answered)?
         );
         return Ok(true);
     }
@@ -918,7 +956,17 @@ fn run() -> Result<bool> {
         .canonicalize()
         .op("resolve work root")
         .map_err(Into::into)
-        .and_then(|dir| replay(&path, suite, package.as_deref(), &binary, &dir, args));
+        .and_then(|dir| {
+            replay(
+                rooted,
+                &path,
+                suite,
+                package.as_deref(),
+                &binary,
+                &dir,
+                args,
+            )
+        });
     remove_scratch(&root).op("remove work root")?;
     let (record, ok) = result?;
     println!("{record}");

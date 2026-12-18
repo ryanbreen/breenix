@@ -12,7 +12,10 @@ pub use os::posix::{
 #[cfg(target_os = "breenix")]
 pub mod identity;
 #[cfg(target_os = "linux")]
-pub use os::posix::{group_name, identity, owner_name, resolve_host, set_hostname, system_fields};
+pub use os::posix::{
+    group_name, identity, interface_addresses, owner_name, resolve_host, set_hostname,
+    system_fields,
+};
 pub mod signal;
 pub mod terminal;
 

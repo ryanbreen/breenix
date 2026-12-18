@@ -4,3 +4,5 @@ missing	run	unprivileged
 identity	unsupported	privileged
 skip	run	unprivileged
 version	run	unprivileged
+groups	unsupported	privileged
+directory	unsupported	privileged

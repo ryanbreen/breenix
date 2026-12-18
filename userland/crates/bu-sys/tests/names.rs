@@ -89,3 +89,42 @@ fn resolver() {
     }
     assert!(bu_sys::resolve_host(b"x\0y").is_err());
 }
+
+#[test]
+fn interface_addresses() {
+    use std::{net::IpAddr, process::Command};
+    let mut expected = Vec::new();
+    #[cfg(target_os = "linux")]
+    {
+        // Debian's hostname(1) in the pinned image.
+        let output = Command::new("hostname").arg("-I").output().unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        expected.extend(
+            text.split_ascii_whitespace()
+                .map(|s| s.parse::<IpAddr>().unwrap()),
+        );
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let output = Command::new("/sbin/ifconfig").arg("-a").output().unwrap();
+        assert!(output.status.success());
+        let mut loopback = false;
+        for line in String::from_utf8(output.stdout).unwrap().lines() {
+            if !line.starts_with(char::is_whitespace) {
+                loopback = line.contains("LOOPBACK");
+                continue;
+            }
+            let mut words = line.split_ascii_whitespace();
+            if loopback || !matches!(words.next(), Some("inet" | "inet6")) {
+                continue;
+            }
+            let word = words.next().unwrap().split('%').next().unwrap();
+            let address: IpAddr = word.parse().unwrap();
+            if !matches!(address, IpAddr::V6(v6) if v6.is_unicast_link_local()) {
+                expected.push(address);
+            }
+        }
+    }
+    assert_eq!(bu_sys::interface_addresses().unwrap(), expected);
+}

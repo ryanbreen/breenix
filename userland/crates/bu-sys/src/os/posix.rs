@@ -83,7 +83,7 @@ use crate::configuration;
 pub mod identity;
 pub use identity::{group_name, owner_name};
 mod names;
-pub use names::{resolve_host, set_hostname, system_fields};
+pub use names::{interface_addresses, resolve_host, set_hostname, system_fields};
 pub(crate) mod credentials;
 #[cfg(all(test, target_os = "macos"))]
 mod mac_times;

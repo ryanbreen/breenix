@@ -149,6 +149,8 @@ table! {
         AI_CANONNAME: i32 = 2;
         NI_NUMERICHOST: i32 = 1;
     }
+    // /sys/class/net/lo/flags read 0x9 and eth0/flags 0x1003. Both were up (0x1).
+    "getifaddrs(3)" => interface_addresses { IFF_LOOPBACK: u32 = 0x8; }
     "msgctl(2), semctl(2), shmctl(2)" => errno_ipc {
         EIDRM: i32 = 43;
     }
