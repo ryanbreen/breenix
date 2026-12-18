@@ -212,11 +212,6 @@ impl Model {
         let slot = self.slot_bits(c, (n - 2).min(3), Self::slot(d))?;
         self.distance_tail(c, slot, d)
     }
-    pub(super) fn match_prefix(&mut self, c: &mut impl Bits, s: usize, pos: usize) -> Result<()> {
-        c.bit(&mut self.is_match[s][pos & self.pb_mask], 1)?;
-        c.bit(&mut self.rep[s][0], 0)?;
-        Ok(())
-    }
     pub(super) fn length(
         &mut self,
         c: &mut impl Bits,
