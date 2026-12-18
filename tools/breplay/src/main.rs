@@ -193,6 +193,10 @@ fn shell(program: &str, case: &Case) -> bool {
 }
 
 fn private_target(program: &str, case: &Case) -> bool {
+    if program == "renice" {
+        return case.argv == ["-n", "4", "-p", "{pid}"]
+            || case.argv == ["--relative", "2", "{peer_pid}"];
+    }
     if program != "kill" {
         return false;
     }
@@ -233,14 +237,6 @@ fn unsupported(program: &str, case: &Case) -> Option<Reason> {
         return Some(Reason::Console);
     }
     if case.env.contains_key("BTEST_ROOT") {
-        return Some(Reason::Privileged);
-    }
-    // Both captures require a target at nice 0. Raising a child from
-    // the required launch niceness of 15 to 0 requires privilege.
-    if program == "renice"
-        && matches!(case.id.as_str(), "change" | "relative")
-        && case.env.contains_key("BTEST_PROCESS")
-    {
         return Some(Reason::Privileged);
     }
     for key in case.env.keys() {
@@ -426,7 +422,7 @@ fn run_case(
         return Err("case or suite timed out before setup".into());
     }
     let dir = budget.dir;
-    let goldens = variant
+    let mut goldens = variant
         .goldens(suite, case)
         .map_err(|e| format!("load goldens: {e}"))?;
     DirBuilder::new()
@@ -553,8 +549,37 @@ fn run_case(
     };
     budget.check()?;
     let target = Target::start(binary, dir, case)?;
-    for arg in variant.args(case) {
-        if let Some(target) = target.as_ref().filter(|_| arg == "{pid}") {
+    let mut absolute = None;
+    if let Some(target) = target.as_ref().filter(|_| program == "renice") {
+        // Both fixtures address just one child. Translate the zero baseline
+        // before launch, keeping the relative operand and absolute semantics.
+        let pid = target.child.id();
+        let relative = case.argv[0] == "--relative";
+        let (token, delta) = if relative {
+            ("{peer_pid}", 2)
+        } else {
+            ("{pid}", 4)
+        };
+        let line = |id: &str, old, new| {
+            format!("{id} (process ID) old priority {old}, new priority {new}\n").into_bytes()
+        };
+        if goldens.out != line(token, 0, delta) {
+            return Err("unexpected renice capture".into());
+        }
+        let (old, maximum) = host::priority().op("getpriority")?;
+        let new = (old + delta).min(maximum);
+        goldens.out = line(&pid.to_string(), old, new);
+        if !relative {
+            absolute = Some(new.to_string());
+        }
+    }
+    for (index, arg) in variant.args(case).iter().enumerate() {
+        if let Some(value) = absolute.as_ref().filter(|_| index == 1) {
+            cmd.arg(value);
+        } else if let Some(target) = target
+            .as_ref()
+            .filter(|_| arg == "{pid}" || arg == "{peer_pid}")
+        {
             cmd.arg(target.child.id().to_string());
         } else if cfg!(any(target_os = "macos", target_os = "freebsd"))
             && program == "flock"

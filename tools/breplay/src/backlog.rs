@@ -84,6 +84,8 @@ fn available_host_fixtures() {
     for (program, id) in [
         ("mktemp", "absolute"),
         ("logname", "detached"),
+        ("renice", "change"),
+        ("renice", "relative"),
         #[cfg(target_os = "linux")]
         ("ls", "proc-self-fd"),
         #[cfg(target_os = "linux")]

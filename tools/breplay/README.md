@@ -49,7 +49,7 @@ and verification steps. Build the helpers alongside the command as needed.
 | tar | cat for command, child-ignore, and child-reset, ln for check-link, and gzip for filter |
 | vi, ex | tr |
 | watch | touch, cat |
-| kill | cat |
+| kill, renice | cat |
 | split | cat for the two filters that invoke it |
 | zcmp, zdiff | cmp or diff, respectively |
 | zgrep, zegrep, zfgrep | grep |
@@ -60,7 +60,7 @@ The split filters and zless preprocessor use the shell. The which suite
 looks up executable metadata without launching the named programs. It
 uses the command's default search path unless the fixture supplies PATH.
 
-The `kill` fixtures substitute the PID of a sandboxed `cat` reading from
+The `kill` and `renice` fixtures substitute the PID of a sandboxed `cat` reading from
 a private pipe. After the command exits, the runner requires the specified
 signal or a live child that exits successfully on EOF. On macOS and FreeBSD the nested
 `flock` command uses the staged binary in place of `/proc/self/exe`.
@@ -78,8 +78,10 @@ Linux grants read and execute access to the staged helper for those cases.
 The `id`, `groups`, `whoami`, and `logname` suites can read the pinned image's
 `/etc/passwd` and `/etc/group`. The rules grant neither directory access nor
 write access. Cases requiring the guest account still report unsupported.
-The detached `logname` case needs no guest account. The two `renice` target
-fixtures require nice 0, which a runner at nice 15 needs privilege to set.
+The detached `logname` case needs no guest account. For `renice`, the runner
+reads the inherited priority and translates the zero-based captures to the
+private child PID and host priority range. At nice 15, `change` requests
+absolute priority 19, and `relative` adds 2 to reach 17.
 
 The `script` suite sets `SHELL=/bin/sh` for cases that record a command.
 Those cases need a second PTY inside the supervisor's sandbox. Linux uses
