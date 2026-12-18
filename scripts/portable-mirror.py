@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Create or sync a local Breenix Wonderland mirror from committed HEAD.
+
+Run from the root of a trusted, full Breenix checkout with Python 3.11+,
+Git (including subtree), and Cargo. For example, run
+
+    nice -n 15 python3 scripts/portable-mirror.py target/breenix-wonderland
+
+Repeat with the same destination after upstream changes. The mirror's main
+branch contains the portable files. Its split parents retain the complete
+userland history, including guest packages and their original license terms.
+Apply contributions upstream before syncing. Publication is a separate step.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import tomllib
+
+
+STUB = "support/no-breenix"
+LICENSES = {"LICENSE-MIT", "LICENSE-APACHE", "NOTICE"}
+README = """# Breenix Wonderland
+
+Build the portable commands with `cargo build --release --locked --offline`.
+Run `target/release/bu --list` to see the command names. Use
+`target/release/bu --install DIR --symlink` to install links in a private directory.
+
+This repository mirrors Breenix's userland. Send patches upstream against
+the userland directory. The Breenix target needs the full operating system tree.
+"""
+
+CI = """name: Portable builds
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        runner: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: nice -n 15 cargo build --workspace --locked --offline -j 8
+"""
+
+
+def git(repo, *args):
+    return subprocess.check_output(["git", *args], cwd=repo).decode().strip()
+
+
+def fetch(repo, source, commit):
+    # Import objects by local path without configuring a remote or copying tags.
+    git(repo, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", str(source), commit)
+
+
+def sections(text):
+    """Split the workspace's table-oriented manifests, keeping Cargo values intact."""
+    return re.split(r"(?m)(?=^\[)", text)
+
+
+def workspace(manifest, members):
+    original = tomllib.loads(manifest)["workspace"]
+    resolver = json.dumps(original["resolver"])
+    paths = ",\n".join(f"    {json.dumps(path)}" for path in members)
+    result = f"""[workspace]
+resolver = {resolver}
+members = [
+{paths},
+]
+exclude = ["{STUB}"]
+
+[workspace.dependencies]
+libbreenix = {{ path = "{STUB}" }}
+
+"""
+    # Retain inherited package fields, lint settings, and host build profiles.
+    # Guest build profiles and their per-package overrides have no mirror target.
+    for section in sections(manifest):
+        if section.startswith(("[workspace.package]", "[workspace.lints.", "[profile.dev]",
+                               "[profile.release]", "[profile.release.package.")):
+            if not section.startswith("[profile.release.package.libbreenix]"):
+                result += re.sub(r"(?m)^#.*\n?", "", section).rstrip() + "\n\n"
+    return result.rstrip() + "\n"
+
+
+def dispatcher(root):
+    # Cargo resolves inactive target paths too. Only the dispatcher names
+    # guest commands directly. Leave the core's libbreenix edges in place.
+    directory = root / "crates/bu"
+    manifest = directory / "Cargo.toml"
+    guest = """[target.'cfg(target_os = "breenix")'.dependencies]"""
+    manifest.write_text("".join(part for part in sections(manifest.read_text())
+                                if not part.startswith(guest)))
+    generator = directory / "generate.py"
+    if generator.exists():
+        subprocess.run([sys.executable, generator], cwd=root, check=True)
+
+
+def support(root):
+    stub = root / STUB
+    (stub / "src").mkdir(parents=True)
+    (stub / "Cargo.toml").write_text("""[package]
+name = "libbreenix"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
+""")
+    (stub / "src/lib.rs").write_text("""#![no_std]
+#[cfg(target_os = "breenix")]
+compile_error!("Build for Breenix from the full Breenix tree.");
+""")
+
+
+def project(root, split, source, commit):
+    manifest = git(root, "show", f"{split}:Cargo.toml")
+    packages = set(tomllib.loads(manifest)["workspace"]["members"])
+    members = [line for line in git(root, "show", f"{split}:core.tsv").splitlines()
+               if line and not line.startswith("#")]
+    core = set(members)
+    if not core or len(core) != len(members) or not core <= packages:
+        raise ValueError("expected distinct workspace member paths in core.tsv")
+
+    # Start with an empty index so a retired package cannot survive a sync.
+    # Exclusions also cover nested non-core packages inside a core command.
+    names = set(git(root, "ls-tree", "--name-only", split).splitlines())
+    extra = names & (LICENSES | {"data", "closed_stdio.py"})
+    if extra & LICENSES and not LICENSES <= extra:
+        raise ValueError("incomplete license files")
+    excluded = [f":(exclude,literal){path}" for path in packages - core
+                if any(parent.as_posix() in core for parent in Path(path).parents)]
+    git(root, "restore", "--source", split, "--staged", "--worktree", "--",
+        "core.tsv", *members, *sorted(extra), *excluded)
+    (root / "Cargo.toml").write_text(workspace(manifest, members))
+    if "crates/bu" in core:
+        dispatcher(root)
+    support(root)
+    if LICENSES <= extra:
+        license_text = "Licensed under MIT OR Apache-2.0. See LICENSE-MIT, LICENSE-APACHE, and NOTICE."
+        (root / "LICENSE").write_text(license_text + "\n")
+    else:
+        license_text = "Preview only. The upstream license files are pending."
+        print(license_text, file=sys.stderr)
+    (root / "README.md").write_text(README + "\n" + license_text + "\n")
+    workflows = root / ".github/workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "build.yml").write_text(CI)
+    # Match the upstream compiler without installing kernel targets or tools.
+    if git(source, "ls-tree", commit, "rust-toolchain.toml"):
+        pin = tomllib.loads(git(source, "show", f"{commit}:rust-toolchain.toml"))
+        channel = json.dumps(pin["toolchain"]["channel"])
+        (root / "rust-toolchain.toml").write_text(
+            f'[toolchain]\nchannel = {channel}\nprofile = "minimal"\n')
+    (root / ".gitignore").write_text("/target/\n")
+    subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=root, check=True)
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--format-version=1", "--offline", "--locked"], cwd=root))
+    expected = {root / member / "Cargo.toml" for member in core | {STUB}}
+    for package in metadata["packages"]:
+        if package["source"] or Path(package["manifest_path"]) not in expected:
+            raise ValueError(f"dependency outside portable core: {package['name']}")
+    git(root, "add", "--force", ".")
+
+
+def previous(dest):
+    if not dest.exists() or not any(dest.iterdir()):
+        return None
+    if not (dest / ".git").is_dir() or git(dest, "branch", "--show-current") != "main":
+        raise ValueError("destination must be empty or a mirror on main")
+    if git(dest, "status", "--porcelain", "--untracked-files=normal"):
+        raise ValueError("mirror contains local changes or untracked files")
+    if not git(dest, "log", "-1", "--format=%s").startswith("Sync Breenix Wonderland from "):
+        raise ValueError("mirror has independent commits")
+    return git(dest, "rev-parse", "HEAD")
+
+
+def sync(source, dest):
+    old = previous(dest)
+    if git(source, "rev-parse", "--is-shallow-repository") != "false":
+        raise ValueError("full source history required")
+    commit = git(source, "rev-parse", "HEAD")
+    split = git(source, "subtree", "split", "--quiet", "--prefix=userland", commit)
+    if git(source, "rev-parse", f"{split}^{{tree}}") != git(source, "rev-parse", f"{commit}:userland"):
+        raise ValueError("split tree differs from userland")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=dest.parent) as tmp:
+        root = Path(tmp) / "mirror"
+        git(tmp, "init", "-q", "-b", "main", str(root))
+        if old:
+            fetch(root, dest, old)
+        fetch(root, source, split)
+        if old:
+            last = git(root, "rev-parse", f"{old}^@").splitlines()[-1]
+            git(root, "merge-base", "--is-ancestor", last, split)
+        project(root, split, source, commit)
+        tree = git(root, "write-tree")
+        if old and last == split and git(root, "rev-parse", f"{old}^{{tree}}") == tree:
+            return old
+
+        # Resolve the merge by construction. The previous main is the first
+        # parent on updates, and the unmodified split is the last parent.
+        parents = ["-p", old] if old else []
+        message = f"Sync Breenix Wonderland from {commit}"
+        head = git(root, "commit-tree", tree, *parents, "-p", split, "-m", message)
+        git(root, "update-ref", "refs/heads/main", head)
+        if previous(dest) != old:
+            raise ValueError("destination changed during sync")
+        if old:
+            fetch(dest, root, head)
+            git(dest, "merge", "--ff-only", "--no-overwrite-ignore", "--quiet", head)
+        else:
+            root.rename(dest)
+        return head
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("destination", type=Path, help="local mirror directory")
+    args = parser.parse_args()
+    os.environ["GIT_ALLOW_PROTOCOL"] = "file"
+    try:
+        print(sync(Path.cwd(), args.destination.resolve()))
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"portable-mirror: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
