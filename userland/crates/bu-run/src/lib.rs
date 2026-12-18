@@ -87,7 +87,7 @@ pub fn launch_error(name: &str, cmd: &Command, error: io::Error) -> ! {
     )
 }
 pub fn exec(name: &str, mut cmd: Command) -> ! {
-    let e = cmd.exec();
+    let e = bu_sys::preserve_sigpipe(&mut cmd).exec();
     launch_error(name, &cmd, e)
 }
 pub fn status(s: ExitStatus) -> i32 {

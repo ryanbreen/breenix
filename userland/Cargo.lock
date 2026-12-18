@@ -349,6 +349,7 @@ version = "0.1.0"
 dependencies = [
  "bu-diag",
  "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -492,6 +493,7 @@ dependencies = [
  "bu-machine",
  "bu-opt",
  "bu-sched",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1056,6 +1058,7 @@ dependencies = [
  "bu-diag",
  "bu-machine",
  "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1066,6 +1069,7 @@ dependencies = [
  "bu-machine",
  "bu-opt",
  "bu-proc",
+ "bu-sys",
  "bu-time",
 ]
 
@@ -1185,6 +1189,7 @@ dependencies = [
  "bu-diag",
  "bu-machine",
  "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1203,6 +1208,7 @@ version = "0.1.0"
 dependencies = [
  "bu-diag",
  "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1211,6 +1217,7 @@ version = "0.1.0"
 dependencies = [
  "bu-diag",
  "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1788,6 +1795,7 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-regex",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1829,6 +1837,7 @@ dependencies = [
  "bu-machine",
  "bu-opt",
  "bu-sched",
+ "bu-sys",
 ]
 
 [[package]]

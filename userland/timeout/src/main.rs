@@ -85,7 +85,7 @@ fn run() -> io::Result<i32> {
         })
         .fold(0u64, |m, n| m | (1u64 << (n - 1)));
     let restore = launch::monitor(&mut cmd, mask, foreground)?;
-    let mut child = match cmd.spawn() {
+    let mut child = match bu_sys::preserve_sigpipe(&mut cmd).spawn() {
         Ok(child) => child,
         Err(e) => {
             restore();
@@ -151,5 +151,6 @@ fn run() -> io::Result<i32> {
     }
 }
 fn main() {
+    bu_sys::restore_sigpipe();
     exit(run().unwrap_or_else(|e| fail("timeout", file_error(&e), 125)))
 }

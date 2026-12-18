@@ -12,7 +12,9 @@ pub fn execute(program: &str, argv: &[&OsStr]) -> Result<(), OsString> {
     let Some((cmd, args)) = argv.split_first() else {
         return Err("missing command".into());
     };
-    let e = Command::new(cmd).args(args).exec();
+    let e = bu_sys::preserve_sigpipe(&mut Command::new(cmd))
+        .args(args)
+        .exec();
     let _ = std::io::stderr().lock().write_all(
         &[
             program.as_bytes(),

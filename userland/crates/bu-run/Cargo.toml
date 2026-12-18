@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+bu-sys = { path = "../bu-sys" }
 bu-opt = { path = "../bu-opt" }
 bu-diag = { path = "../bu-diag" }
 

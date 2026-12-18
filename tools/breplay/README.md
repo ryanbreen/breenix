@@ -37,6 +37,7 @@ and verification steps. Build the helpers alongside the command as needed.
 
 | Suites | Additional sibling binaries |
 |---|---|
+| env | nice and nohup for SIGPIPE inheritance |
 | nice, setsid | true, false, or tty as named in the arguments |
 | timeout, taskset, flock, time, xargs | true or false as named in the arguments |
 | stdbuf | printenv |

@@ -203,5 +203,6 @@ fn run() -> io::Result<()> {
     exec("chroot", cmd)
 }
 fn main() {
+    bu_sys::restore_sigpipe();
     run().unwrap_or_else(|e| fail("chroot", file_error(&e), 125))
 }

@@ -191,7 +191,7 @@ impl Settings {
         if let Err(e) = self.signals.apply() {
             return DIAG.error(e, INTERNAL_ERROR);
         }
-        let error = Command::new(program)
+        let error = bu_sys::preserve_sigpipe(&mut Command::new(program))
             .arg0(arg0)
             .args(rest)
             .env_clear()
@@ -212,6 +212,7 @@ fn reason(error: io::Error) -> String {
 }
 
 fn main() -> ExitCode {
+    bu_sys::restore_sigpipe();
     let mut settings = Settings::default();
     let mut args: Vec<_> = env::args_os().skip(1).collect();
     let mut expansions = 0;

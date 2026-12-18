@@ -16,6 +16,7 @@ mod intel;
 use bu_opt::{Arg::*, Spec};
 use std::{ffi::OsString, io::Write};
 fn main() -> std::process::ExitCode {
+    bu_sys::restore_sigpipe();
     let mut out = bu_diag::Reports::default();
     let status = if let Err(e) = run(&mut out) {
         let _ = std::io::stderr()
