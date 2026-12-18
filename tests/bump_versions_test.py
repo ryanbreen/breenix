@@ -122,6 +122,27 @@ edition = "2021"
         self.commit()
         self.assertEqual([row[0] for row in self.rows(self.base)], ["alias", "bu", "one"])
 
+    def test_a_new_inherited_dependency_raises_the_commands_that_inherit_it(self):
+        root = self.root / "userland/Cargo.toml"
+        shared = '\n[workspace.dependencies]\nshared = { package = "bu-shared", path = "crates/bu-shared" }\n'
+        root.write_text(root.read_text().replace('"crates/bu"', '"crates/bu", "crates/bu-new"') + shared)
+        self.package("userland/crates/bu-new", "lib")
+        one = self.root / "userland/one/Cargo.toml"
+        one.write_text(one.read_text().replace(
+            'bu-shared = { path = "../crates/bu-shared" }', "shared.workspace = true"))
+        self.cargo("update", "--workspace", "--offline")
+        base = self.commit()
+        # A profile is not part of a package.
+        root.write_text(root.read_text() + "\n[profile.release]\nopt-level = 2\n")
+        self.commit()
+        self.assertEqual(self.rows(base), [])
+        root.write_text(root.read_text().replace(
+            'package = "bu-shared", path = "crates/bu-shared"', 'package = "bu-new", path = "crates/bu-new"'))
+        self.cargo("update", "--workspace", "--offline")
+        self.commit()
+        self.assertEqual(self.rows(base), [
+            [name, "0.1.0", "0.1.1", "userland/Cargo.toml"] for name in ("alias", "bu", "one")])
+
     def test_a_version_the_tool_did_not_raise_counts_as_a_change(self):
         for directory in ("crates/bu-shared", "two"):
             manifest = self.root / f"userland/{directory}/Cargo.toml"

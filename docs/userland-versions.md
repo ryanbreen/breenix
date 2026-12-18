@@ -15,8 +15,11 @@ the patch version by one for each command with a changed file in either place:
 
 Development dependencies do not count, because they are not in the program.
 `bu` counts as a command. The other `bu-*` crates and libbreenix keep their
-versions. A change to `userland/Cargo.toml`, such as a build profile, belongs to
-no package, so it does not raise a version.
+versions.
+
+A changed row in `[workspace.dependencies]` of `userland/Cargo.toml` counts as a
+change to each package that inherits it. Other changes to that file, such as a
+build profile, belong to no package, so they do not raise a version.
 
 ```sh
 scripts/bump-versions.py 114a7447

@@ -21,10 +21,12 @@ import re
 import shlex
 import subprocess
 import sys
+import tomllib
 
 
 ROOT = Path(__file__).resolve().parents[1]
 RECORD = "userland/VERSIONS-BASE"
+WORKSPACE = "userland/Cargo.toml"
 # A missing Git object or Rust toolchain is an error here, not a download.
 ENV = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "RUSTUP_AUTO_INSTALL": "0"}
 VERSION = re.compile(r'(?m)(^\[package\]\n(?:(?!\[).*\n)*?version = ")([^"\n]*)(")')
@@ -106,6 +108,24 @@ def changed_paths(start, target, manifests):
             if not (name in manifests and raised_before(start, target, name))]
 
 
+def inheritors(start, target, directories):
+    """Return the packages that inherit a dependency the workspace changed."""
+    old, new = (tomllib.loads(manifest_at(revision, WORKSPACE) or "")
+                .get("workspace", {}).get("dependencies", {}) for revision in (start, target))
+    changed = {name for name in old.keys() | new.keys() if old.get(name) != new.get(name)}
+    found = set()
+    for directory in directories:
+        if not directory.startswith("userland/"):
+            continue
+        manifest = tomllib.loads((ROOT / directory / "Cargo.toml").read_text())
+        for table in (manifest, *manifest.get("target", {}).values()):
+            for kind in ("dependencies", "build-dependencies"):
+                if any(name in changed and isinstance(entry, dict) and entry.get("workspace")
+                       for name, entry in table.get(kind, {}).items()):
+                    found.add(directory)
+    return found
+
+
 def require_target_manifests(target, directories):
     """The dependency graph comes from the checkout, so it must match target's."""
     for name in git("diff", "--name-only", "-z", target, "--", "*Cargo.toml").decode().split("\0")[:-1]:
@@ -162,16 +182,20 @@ def bump(base, target):
         return []
     found = packages()
     directories = {directory for _, directory, _, _ in found}
-    require_target_manifests(target, directories)
+    require_target_manifests(target, directories | {str(Path(WORKSPACE).parent)})
     # The tool raises only the versions of commands.
     manifests = {f"{directory}/Cargo.toml" for _, directory, _, command in found if command}
     changes = {}
     for path in changed_paths(start, target, manifests):
-        changes.setdefault(owner(path, directories), []).append(path)
+        parts = {owner(path, directories)}
+        if path == WORKSPACE:
+            parts = inheritors(start, target, directories)
+        for part in parts:
+            changes.setdefault(part, []).append(path)
 
     rows, edits = [], []
     for name, directory, closure, command in sorted(found):
-        paths = sorted(path for part in closure for path in changes.get(part, []))
+        paths = sorted({path for part in closure for path in changes.get(part, [])})
         if not command or not paths:
             continue
         manifest = f"{directory}/Cargo.toml"
