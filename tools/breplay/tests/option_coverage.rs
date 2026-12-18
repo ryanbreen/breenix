@@ -5,7 +5,8 @@ fn name_defaults_need_a_witness_without_an_override() {
     assert!(option_map("egrep").contains(r#""mode":["-n","@default-E"]"#));
     assert!(option_map("bracket").contains(r#""true":["=","@closing-bracket"]"#));
     let vdir = option_map("vdir");
-    assert!(vdir.contains(r#""empty":["@default-l"]"#), "{vdir}");
+    assert!(vdir.contains(r#""defaults":["@default-lb"]"#), "{vdir}");
+    assert!(vdir.contains(r#""empty":[]"#), "{vdir}");
     assert!(vdir.contains(r#""long":["-G","-g"]"#), "{vdir}");
 }
 
@@ -33,7 +34,9 @@ fn usage_forms_require_actions() {
     assert!(editor.contains("@visual"));
     let arch = option_map("arch");
     assert!(arch.contains(r#""default":["@no-args"]"#) && arch.contains(r#""extra":[]"#));
-    assert!(option_map("nohup").contains(r#""terminal":["@command"]"#));
+    let nohup = option_map("nohup");
+    assert!(nohup.contains(r#""append":["@command","@nohup.out"]"#));
+    assert!(nohup.contains(r#""terminal":["@command"]"#));
     assert!(option_map("yes").contains(r#""multiple-strings":["@strings"]"#));
     assert!(!option_map("yes").contains(r#""default-y":["@strings"]"#));
     assert!(option_map("sed").contains("@addresses"));
@@ -193,13 +196,23 @@ fn daily_operands_follow_options_and_their_values() {
 
 #[test]
 fn diagnostics_do_not_prove_no_argument_defaults() {
-    for name in ["logname", "reset"] {
-        assert!(!option_map(name).contains("@no-args"), "{name}");
+    for (name, refused, shown) in [
+        ("logname", "detached", "login"),
+        ("reset", "no-terminal", "bare"),
+    ] {
+        let map = option_map(name);
+        assert!(map.contains(&format!("\"{refused}\":[]")), "{map}");
+        assert!(
+            map.contains(&format!("\"{shown}\":[\"@no-args\"]")),
+            "{map}"
+        );
     }
 }
 
 #[test]
 fn automatic_detection_also_decodes_tlz() {
-    assert!(!option_map("unlzma").contains("@default-d-lzma"));
+    let unlzma = option_map("unlzma");
+    assert!(unlzma.contains(r#""replace":[]"#), "{unlzma}");
+    assert!(unlzma.contains(r#""defaults":["-c","-f","@default-d-lzma"]"#));
     assert!(option_map("lzcat").contains(r#""defaults":["-f","@default-dc-lzma"]"#));
 }

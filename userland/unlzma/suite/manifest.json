@@ -36,6 +36,7 @@
         "--memlimit-mt-decompress=1MiB"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "defaults", "argv": ["-fc", "a.lzma", "b.xz"], "source": "gnu", "fixture": "defaults", "tree": ["a.lzma", "b.xz"]}
   ]
 }
