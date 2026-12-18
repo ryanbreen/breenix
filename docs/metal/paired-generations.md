@@ -842,7 +842,7 @@ Review of PR #3273 (the same rule):
 - Verification compares each material inventory field and uses the inventory mtime for its digest because an
   unchanged cloned inode can legally retain its existing mtime.
 - The rollback evidence combines the manager's commit and init boot-ID serial lines with the matching SSH boot ID
-  and root source because Breenix's `/proc/version` has no kernel commit field.
+  and root source. On kernels that report `commit=` in `/proc/version`, that field identifies the kernel build.
 - The upload builds bsync from the tools commit and supplies it with a private OpenSSH configuration because
   the boot host's uploader must use the same strict host-key and identity checks as the other SSH commands.
 - The static installer uses Breenix's descriptor-relative syscalls for four calls whose C symbols are exported
