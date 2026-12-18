@@ -410,24 +410,28 @@ fn tokens(
     let mut bits = Word { ..*word };
     let mut matches = 0u64;
     let last = span.len() - SPARE;
+    macro_rules! lookup {
+        () => {
+            literal[bits.low as usize & ((1 << LITERAL_BITS) - 1)]
+        };
+    }
+    // Store both literal bytes and keep the ones that count.
+    macro_rules! put {
+        ($entry:expr) => {
+            *buf[pos..].first_chunk_mut().unwrap() = (($entry >> 14) as u16).to_le_bytes();
+            pos = pos.wrapping_add(($entry >> 12 & 3) as usize);
+        };
+    }
+    // Each pass ends by looking up the next entry in the bits it has left,
+    // at least 19. That load need not wait for the one in the refill.
+    bits.refill(span);
+    let mut ahead = lookup!();
     let stop = loop {
         if pos >= limit || bits.at > last {
             break Stop::Short;
         }
-        macro_rules! lookup {
-            () => {
-                literal[bits.low as usize & ((1 << LITERAL_BITS) - 1)]
-            };
-        }
-        // Store both literal bytes and keep the ones that count.
-        macro_rules! put {
-            ($entry:expr) => {
-                *buf[pos..].first_chunk_mut().unwrap() = (($entry >> 14) as u16).to_le_bytes();
-                pos = pos.wrapping_add(($entry >> 12 & 3) as usize);
-            };
-        }
         bits.refill(span);
-        let mut entry = lookup!();
+        let mut entry = ahead;
         // Three first lookups leave 23 bits. A length needs at most 20.
         if entry < SPECIAL {
             put!(entry);
@@ -440,6 +444,7 @@ fn tokens(
                 if entry < SPECIAL {
                     put!(entry);
                     bits.consume(entry);
+                    ahead = lookup!();
                     continue;
                 }
             }
@@ -453,6 +458,7 @@ fn tokens(
             if entry < SPECIAL {
                 put!(entry);
                 bits.consume(entry);
+                ahead = lookup!();
                 continue;
             }
             if entry < MATCH {
@@ -466,8 +472,9 @@ fn tokens(
         put!(entry);
         let length = 3 + (entry >> 22 & 255) as usize + bits.extra(entry);
         bits.consume(entry);
-        bits.refill(span);
+        // Two literal entries and the longest length leave at least 14 bits.
         let mut entry = distances[bits.low as usize & ((1 << DISTANCE_BITS) - 1)];
+        bits.refill(span);
         if entry >= SPECIAL {
             if entry < END {
                 let second =
@@ -480,6 +487,7 @@ fn tokens(
         }
         let distance = 1 + (entry >> 12) as usize + bits.extra(entry);
         bits.consume(entry);
+        ahead = lookup!();
         if distance > pos.wrapping_sub(oldest) || distance > window {
             break Stop::Corrupt(if distance > window { 0 } else { length });
         }
