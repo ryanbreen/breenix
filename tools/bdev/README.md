@@ -110,4 +110,63 @@ elapsed time when reported by `time`. For packages with E25 output pins,
 it includes and checks the on-box artifact SHA-256. The pinned bobj
 artifact is `libbobj.rlib`.
 
+## Update a running box's userland
+
+`sync-userland` brings a box's installed userland to a commit on `origin/main`
+without a restart. Use it when only userland changed. It does not run suites.
+
+```sh
+bdev --host arm64-dev sync-userland --dry-run
+bdev --host arm64-dev sync-userland
+bdev --host arm64-dev sync-userland --only id
+bdev --host arm64-dev sync-userland --rollback
+bdev --host arm64-dev sync-userland --status
+```
+
+`--commit REF` picks another commit; the default is the local `origin/main`.
+Serialize these runs with other users of the box, as for `sync`.
+
+1. It reads the commit the box's image was built from. For the development VM
+   that is `vm/source-commit` beside its `ssh_config`. Elsewhere it is the
+   `commit` in the box's `/usr/lib/breenix/userland.json`.
+2. It refuses, and names the paths, when that commit and the target differ in
+   `kernel/` or another input of the boot image (`IMAGE_INPUTS` in
+   `src/userland.rs`). Those changes need `scripts/devvm.sh upgrade` or a flash.
+3. It checks the target out in
+   `~/Library/Caches/breenix-devbox/userland/source` and builds the userspace
+   and the ext2 image there with the scripts the image build uses, with Cargo
+   offline. It stops if the build changed a tracked file, such as a lock file.
+4. It compares `/bin`, `/sbin`, and `/usr` in that image with the box, and prints
+   `ADD`, `REPLACE`, or `REMOVE` for each difference. `--dry-run` ends here.
+5. It syncs the source tree as `sync --delete` does. Then it stages each new file
+   beside its destination, checks its SHA-256, and renames the staged files into
+   place. Running programs keep the file they started from.
+
+`--only COMMAND` installs the named commands from `/bin`, `/sbin`, `/usr/bin`, and
+`/usr/sbin` alone, and can be repeated. The box's recorded commit then stays the same.
+
+The first sync after an image build replaces most binaries. rustc puts the
+source path into its crate hashes, so the same source built in another checkout has
+different bytes. Later syncs build in the same place.
+
+The record is `/var/lib/btest/userland-sync.json`. It is separate from btest's
+`installed.json`, whose readers expect one history per package. It holds the
+image's commit, the userland's commit, and each sync's changes with the name, path,
+old and new SHA-256, mode, and owner. Replaced files stay in
+`/var/lib/btest/sync-prev` for the last three syncs. Another system image starts a
+new record.
+
+`--rollback` undoes the last sync, and also one that stopped partway. It refuses,
+before any change, if a path was modified on the box since that sync. `btest rollback` likewise
+refuses a package whose file a sync has replaced.
+
+A sync does not remove a command that the target commit no longer has, unless the
+command moved to another of those four directories. It does not touch `/etc`, `/lib`,
+or the image's own records in `/usr/lib/breenix`. New services and configuration
+therefore arrive with the next image.
+
+An x86 box also needs `"cache"` in its configuration, and `BREENIX_E6_DEVBOX`,
+`BREENIX_MAC_RUSTC`, and `BREENIX_MAC_CARGO` set as for
+[its image build](../../scripts/devbox/README.md#build-the-x86-development-image).
+
 Run the Mac checks with `cargo test --locked --manifest-path tools/bdev/Cargo.toml`.

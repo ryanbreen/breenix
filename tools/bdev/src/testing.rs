@@ -50,7 +50,17 @@ pub(super) fn host_config(alias: &str) -> Result<PathBuf> {
     Ok(home()?.join(format!(".config/breenix-devbox/{alias}.json")))
 }
 
-fn lock_workspace(cache: &Path) -> Result<fs::File> {
+/// The commit record of the development VM that this configuration reaches.
+/// scripts/devvm.py keeps it beside the SSH configuration it writes.
+pub(super) fn vm_image_record(config_path: &Path) -> Result<Option<PathBuf>> {
+    let config = Config::load(config_path)?;
+    Ok(config
+        .ssh_config
+        .map(|path| path.with_file_name("vm").join("source-commit"))
+        .filter(|path| path.is_file()))
+}
+
+pub(super) fn lock_workspace(cache: &Path) -> Result<fs::File> {
     fs::create_dir_all(cache)?;
     let lock = OpenOptions::new()
         .create(true)
