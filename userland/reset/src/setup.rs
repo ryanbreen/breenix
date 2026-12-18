@@ -183,7 +183,11 @@ pub fn tset_with_args(version: &str, argv: impl Iterator<Item = std::ffi::OsStri
         }
     }
     if !has("no-init") {
-        let sent = if cfg!(target_os = "breenix") {
+        let sent = if !cfg!(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "freebsd"
+        )) {
             tty.write_all(entry.init)
         } else {
             // tset(1) sends the initialization strings to standard error.

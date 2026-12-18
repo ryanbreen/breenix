@@ -165,7 +165,11 @@ impl Install {
 }
 
 /// Breenix keeps its first wording for a refused owner or group.
-const NAMES_OWNERSHIP: bool = !cfg!(target_os = "breenix");
+const NAMES_OWNERSHIP: bool = cfg!(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "freebsd"
+));
 
 fn ownership(e: &io::Error) -> Option<&io::Error> {
     e.get_ref()?.downcast_ref::<OwnershipError>().map(|e| &e.0)
