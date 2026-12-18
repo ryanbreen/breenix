@@ -1,17 +1,57 @@
 use super::*;
 
-// Keep only the unused high bits of the last consumed byte. Looking ahead
-// in fill_buf leaves the trailer and the next member in the reader.
+// Borrow whole bytes from fill_buf until we know how many the block used.
+// A trailer, a stored block, or another member may follow the last code.
 struct Bits<'a, R> {
     input: &'a mut R,
-    low: u32,
+    low: u64,
     left: u8,
+    ahead: u8,
 }
 impl<R: BufRead> Bits<'_, R> {
+    fn commit(&mut self) {
+        if self.ahead != 0 {
+            self.input.consume(usize::from(self.ahead - self.left / 8));
+            self.ahead = 0;
+            self.left %= 8;
+            self.low &= (1 << self.left) - 1;
+        }
+    }
+
+    fn refill(&mut self) -> io::Result<()> {
+        self.commit();
+        let buf = self.input.fill_buf()?;
+        if let Some(word) = buf.first_chunk::<8>() {
+            // Seven bytes leave room for the previous partial byte.
+            self.low |= (u64::from_le_bytes(*word) & 0x00ff_ffff_ffff_ffff) << self.left;
+            self.left += 56;
+            self.ahead = 7;
+        } else {
+            for &byte in buf {
+                self.low |= u64::from(byte) << self.left;
+                self.left += 8;
+                self.ahead += 1;
+            }
+        }
+        Ok(())
+    }
+
+    // A field, or the code itself, needs bits past this short buffer.
+    fn extend(&mut self) -> io::Result<()> {
+        self.input.consume(self.ahead.into());
+        self.ahead = 0;
+        self.low |= u64::from(read::<1>(self.input)?[0]) << self.left;
+        self.left += 8;
+        Ok(())
+    }
+
+    #[inline(always)]
     fn take(&mut self, n: u8) -> io::Result<usize> {
-        while self.left < n {
-            self.low |= u32::from(read::<1>(self.input)?[0]) << self.left;
-            self.left += 8;
+        if self.left < n {
+            self.refill()?;
+            while self.left < n {
+                self.extend()?;
+            }
         }
         let value = self.low & ((1 << n) - 1);
         self.low >>= n;
@@ -20,55 +60,48 @@ impl<R: BufRead> Bits<'_, R> {
     }
 }
 
-// Linear lookup tables, at most 2^15 entries per alphabet (RFC 1951
-// §3.2.2). A length of 0 marks an invalid prefix.
+// RFC 1951 §3.2.2. Each entry packs the symbol and its four-bit length.
+// A length of 0 marks an invalid prefix.
 struct Tree {
-    table: Vec<(u16, u8)>,
+    table: Vec<u16>,
     width: u8,
 }
 impl Tree {
     fn new(lengths: &[u8], complete: bool) -> io::Result<Self> {
         let codes = canonical(lengths, complete)?;
         let width = lengths.iter().copied().max().unwrap_or(0);
-        let mut table = vec![(0, 0); 1 << width];
+        let mut table = vec![0; 1 << width];
         for (symbol, (&len, code)) in lengths.iter().zip(codes).enumerate() {
             if len == 0 {
                 continue;
             }
+            let entry = (symbol as u16) << 4 | u16::from(len);
             for slot in table.iter_mut().skip(code as usize).step_by(1 << len) {
-                *slot = (symbol as u16, len);
+                *slot = entry;
             }
         }
         Ok(Self { table, width })
     }
+
+    #[inline(always)]
     fn symbol(&self, bits: &mut Bits<impl BufRead>) -> io::Result<usize> {
+        if bits.left < self.width {
+            bits.refill()?;
+        }
         loop {
-            let mut peek = bits.low;
-            let mut have = bits.left;
-            if have < self.width {
-                let buf = bits.input.fill_buf()?;
-                for &b in buf.iter().take(2) {
-                    peek |= u32::from(b) << have;
-                    have += 8;
-                }
-            }
-            let (symbol, len) = self.table[(peek as usize) & (self.table.len() - 1)];
-            if len > 0 && len <= have {
-                if len > bits.left {
-                    let count = (len - bits.left).div_ceil(8);
-                    bits.input.consume(count as usize);
-                    bits.left += 8 * count;
-                }
+            let entry = self.table[(bits.low as usize) & (self.table.len() - 1)];
+            let len = (entry & 15) as u8;
+            if len != 0 && len <= bits.left {
+                bits.low >>= len;
                 bits.left -= len;
-                bits.low = (peek >> len) & ((1 << bits.left) - 1);
-                return Ok(symbol as usize);
+                return Ok((entry >> 4) as usize);
             }
-            if have >= self.width {
+            if bits.left >= self.width {
                 return Err(corrupt());
             }
-            // A short read across a buffer boundary, or a truncated code.
-            bits.low |= u32::from(read::<1>(bits.input)?[0]) << bits.left;
-            bits.left += 8;
+            // Only extend if the actual code needs it. A short end code
+            // can be valid even when fewer than width bits remain.
+            bits.extend()?;
         }
     }
 }
@@ -159,6 +192,7 @@ pub(super) fn inflate(
         input,
         low: 0,
         left: 0,
+        ahead: 0,
     };
     let mut history = History {
         out,
@@ -172,6 +206,7 @@ pub(super) fn inflate(
         let last = bits.take(1)? != 0;
         let kind = bits.take(2)?;
         if kind == 0 {
+            bits.commit();
             bits.low = 0;
             bits.left = 0;
             let mut n = bits.take(16)?;
@@ -179,6 +214,7 @@ pub(super) fn inflate(
                 return Err(corrupt());
             }
             work.charge(n as u64)?;
+            bits.commit();
             while n > 0 {
                 let start = history.pos;
                 let take = n.min(WINDOW - start);
@@ -227,6 +263,7 @@ pub(super) fn inflate(
             }
         }
         if last {
+            bits.commit();
             return history.out.write_all(&history.buf[..history.pos]);
         }
     }

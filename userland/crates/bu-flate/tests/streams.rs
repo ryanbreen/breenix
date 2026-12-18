@@ -2,6 +2,28 @@ use bu_flate::{decode, encode, Format, Work};
 use std::io::{BufReader, Cursor};
 
 #[test]
+fn raw_lookahead_preserves_stored_blocks_and_following_bytes() {
+    // RFC 1951 §3.2. A fixed 'A', a stored block starting two bits into
+    // the third byte, and a final fixed 'B' followed by unrelated bytes.
+    let stream = [
+        0x72, 0x04, 0x00, 3, 0, 0xfc, 0xff, 0, 0xff, 1, 0x73, 0x02, 0,
+    ];
+    let tail = b"next record";
+    let data = [stream.as_slice(), tail].concat();
+    for capacity in 1..=data.len() {
+        let mut input = BufReader::with_capacity(capacity, data.as_slice());
+        let mut output = Vec::new();
+        let mut work = Work::limited(11);
+        decode(&mut input, &mut output, Format::Raw, &mut work).unwrap();
+        assert_eq!(output, b"A\0\xff\x01B");
+        assert_eq!(work.steps, 11);
+        let mut rest = Vec::new();
+        std::io::Read::read_to_end(&mut input, &mut rest).unwrap();
+        assert_eq!(rest, tail);
+    }
+}
+
+#[test]
 fn only_a_complete_magic_starts_another_gzip_member() {
     let member = include_bytes!("../../../zcat/suite/inputs/stdin.in");
     let decode_tail = |tail: &[u8]| {
