@@ -33,9 +33,9 @@ const IMAGE_RECORDS: &str = "/usr/lib/breenix";
 const COMMANDS: [&str; 4] = ["/bin", "/sbin", "/usr/bin", "/usr/sbin"];
 
 /// What the boot image holds besides the userland: the kernel, the files it compiles
-/// from outside kernel/, its linker and assembler, the R240's boot manager, and the
-/// toolchain runtime in /lib. A test compares the list with the kernel's sources.
-pub(super) const IMAGE_INPUTS: [&str; 24] = [
+/// from outside kernel/, its linker and assembler, the x86 boot configuration, the
+/// R240's boot manager, and the toolchain runtime in /lib. A test compares the list with the kernel's sources.
+pub(super) const IMAGE_INPUTS: [&str; 29] = [
     "kernel",
     "libs/arm64-boot-contract",
     "libs/breengel-abi",
@@ -60,6 +60,11 @@ pub(super) const IMAGE_INPUTS: [&str; 24] = [
     "toolchain/rust-host/e6",
     "docs/gui/provenance/kepler-toolchain.sha256.json",
     "scripts/metal/efi-stub",
+    "build.rs",
+    "docs/boot-path.json",
+    "docs/metal/boot-path.json",
+    "tools/breenix-runs/Sources/BreenixRuns/Resources/boot-stages-aarch64.json",
+    "tools/breenix-runs/Sources/BreenixRuns/Resources/boot-stages-x86_64.json",
 ];
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -163,21 +168,22 @@ pub(super) fn image_changes(repo: &Path, base: &str, target: &str) -> Result<Vec
             || file != Some("Cargo.lock")
                 && (file != Some("Cargo.toml") || library(base, path) != library(target, path))
     });
-    // The root manifest changes with each test added, but only its profiles and
-    // patches reach the kernel without a change under kernel/.
-    let profiles = |commit: &str| {
+    // The root manifest changes with each test added. These sections reach the boot
+    // image without a change under kernel/.
+    let sections = ["[profile", "[patch", "[features", "[build-dependencies"];
+    let boot_sections = |commit: &str| {
         settings(commit, "Cargo.toml").map(|mut lines| {
             let mut wanted = false;
             lines.retain(|line| {
                 if line.starts_with('[') {
-                    wanted = line.starts_with("[profile") || line.starts_with("[patch");
+                    wanted = sections.iter().any(|section| line.starts_with(section));
                 }
                 wanted
             });
             lines
         })
     };
-    if profiles(base) != profiles(target) {
+    if boot_sections(base) != boot_sections(target) {
         paths.push("Cargo.toml".into());
     }
     Ok(paths)

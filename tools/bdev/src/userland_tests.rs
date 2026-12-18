@@ -65,9 +65,14 @@ fn a_kernel_input_is_named_and_a_userland_change_is_not() {
             ("kernel/src/main.rs", "new"),
             ("libs/libbreenix/src/kd.rs", "new"),
             ("libs/gpu-abi/Cargo.toml", "[features]\nalloc = [\"x\"]\n"),
+            // The boot image's framebuffer size, and the serial lines the kernel keeps whole.
+            ("build.rs", "1600"),
+            ("docs/boot-path.json", "{}"),
         ],
     );
     let expected = [
+        "build.rs",
+        "docs/boot-path.json",
         "kernel/src/main.rs",
         "libs/gpu-abi/Cargo.toml",
         "libs/libbreenix/src/kd.rs",
@@ -116,11 +121,25 @@ fn image_inputs_cover_what_the_kernel_reads_outside_its_directory() {
                 found.insert(path);
             }
         }
+        // The build script names the files it compiles in from the repository's root.
+        if ["kernel/build.rs", "kernel/stage_markers.rs"].contains(&name) {
+            for quoted in text.split('"').filter(|part| part.contains('/')) {
+                for arch in ["aarch64", "x86_64"] {
+                    let path = PathBuf::from(quoted.replace("{arch}", arch));
+                    if path.is_relative() && repo.join(&path).is_file() {
+                        found.insert(path);
+                    }
+                }
+            }
+        }
     }
-    assert!(
-        found.contains(Path::new("libs/libbreenix/src/kd.rs")),
-        "{found:?}"
-    );
+    for known in [
+        "libs/libbreenix/src/kd.rs",
+        "docs/metal/boot-path.json",
+        "tools/breenix-runs/Sources/BreenixRuns/Resources/boot-stages-aarch64.json",
+    ] {
+        assert!(found.contains(Path::new(known)), "{known}: {found:?}");
+    }
     let missing: Vec<_> = found
         .iter()
         .filter(|path| !IMAGE_INPUTS.iter().any(|input| path.starts_with(input)))
