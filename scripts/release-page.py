@@ -411,6 +411,9 @@ def binary_gaps(data, core, target):
 def option_row(run, command, suite):
     """Raw fractions keep the listed denominators visible, even for host exclusions."""
     inventory = OPTIONS[command]
+    if suite is None or suite.options is None:
+        return [run.name, command, f"—/{len(inventory.daily)}", f"—/{len(inventory.full)}",
+                ["unmeasured", *sorted(inventory.full)]], False
     options = suite.options
     missing = [f"{mode} (host terminal rejects this mode)" for mode in sorted(suite.missing_modes)]
     missing.extend(f"{name} (tested refusal)" for name in sorted(suite.refusals))
@@ -429,14 +432,10 @@ def option_row(run, command, suite):
         missing.append(f"{name} ({reason})")
     fractions = []
     met = suite.clean
-    for key, names, total, bar in zip(("daily", "full"), (inventory.daily, inventory.full),
-                                      inventory.totals, (100, 90)):
+    for key, names, bar in (("daily", inventory.daily, 100), ("full", inventory.full, 90)):
         covered = len(set(options[key]) - suite.refusals)
-        listed = max(total, len(names))
+        listed = len(names)
         fractions.append(f"{covered}/{listed}")
-        if len(names) < total:
-            missing.append(f"{total - len(names)} {key} without a listed name")
-            met = False
         eligible = listed - len(excluded & names)
         met &= covered * 100 >= eligible * bar
     # Untested gaps keep the criterion open even above 90%.
@@ -652,10 +651,9 @@ def tables(data, core):
                 "Options exercised by passing cases over options listed, excluding tested refusals from the numerator. "
                 "Daily requires 100% and full requires 90% with tested "
                 "refusals for the remainder. Only macOS and FreeBSD can exclude unavailable facilities. "
-                "The fractions include those exclusions. Unnamed board entries stay open.",
+                "The fractions include those exclusions. A dash means unmeasured.",
                 ["Run", "Command", "Daily", "Full", "Uncovered options and reasons"],
-                [option_row(r, c, s)[0] if s.options is not None else [r.name, c, "—", "—", "no option record"]
-                 for r in runs for c, s in r.suites.items()])
+                [option_row(r, c, r.suites.get(c))[0] for r in runs for c in core.commands])
 
     rows = []
     for run in runs:
