@@ -2,6 +2,41 @@ use bu_flate::{decode, encode, Format, Work};
 use std::io::{BufReader, Cursor};
 
 #[test]
+fn truncated_member_emits_only_completed_windows() {
+    let stream = include_bytes!("../../../gunzip/suite/inputs/dynamic.in");
+    let plain = include_bytes!("../../../gunzip/suite/golden/dynamic.out");
+    // Remove the gzip trailer and the last byte of the final block.
+    let mut input = &stream[..stream.len() - 9];
+    let mut out = Vec::new();
+    let error = decode(&mut input, &mut out, Format::Gzip, &mut Work::default()).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+    assert_eq!(out, &plain[..65536]);
+}
+
+#[test]
+fn buffered_tokens_stop_at_the_same_work_limit_as_single_bytes() {
+    let stream = include_bytes!("../../../gunzip/suite/inputs/dynamic.in");
+    let plain = include_bytes!("../../../gunzip/suite/golden/dynamic.out");
+    let run = |capacity, limit| {
+        let mut input = BufReader::with_capacity(capacity, stream.as_slice());
+        let mut out = Vec::new();
+        let mut work = Work::limited(limit);
+        let result = decode(&mut input, &mut out, Format::Gzip, &mut work);
+        (work.steps, out, result.err().map(|e| e.to_string()))
+    };
+    let (steps, output, error) = run(1, u64::MAX);
+    assert_eq!(error, None);
+    assert_eq!(output, plain.as_slice());
+    for limit in [32768, 65536, steps - 1, steps] {
+        let expected = run(1, limit);
+        assert_eq!(expected.2.is_none(), limit == steps);
+        for capacity in [8, 23, stream.len()] {
+            assert_eq!(run(capacity, limit), expected);
+        }
+    }
+}
+
+#[test]
 fn matches_cross_windows_and_short_input_buffers() {
     // Exercise overlapping copies and short matches across a history flush.
     let mut plain = Vec::new();

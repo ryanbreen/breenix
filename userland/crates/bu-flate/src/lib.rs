@@ -28,6 +28,7 @@ impl Work {
             steps: 0,
         }
     }
+    #[inline(always)]
     pub fn charge(&mut self, n: u64) -> io::Result<()> {
         self.steps = self.steps.saturating_add(n);
         if self.limit.is_some_and(|x| self.steps > x) {
