@@ -17,6 +17,31 @@ const SEARCH: [(usize, usize, usize); 10] = [
     (1024, 258, 257),
 ];
 
+// Invert the RFC 1951 length table once. Distances have two codes per
+// power of two after the four singletons, selected by the next highest bit.
+const LENGTH_CODE: [u8; 259] = {
+    let mut codes = [0; 259];
+    let mut i = 1;
+    while i < LENGTH.len() {
+        let mut n = LENGTH[i];
+        while n < 259 {
+            codes[n] = i as u8;
+            n += 1;
+        }
+        i += 1;
+    }
+    codes
+};
+
+fn distance_code(distance: usize) -> usize {
+    let d = distance - 1;
+    if d < 4 {
+        return d;
+    }
+    let high = d.ilog2() as usize;
+    2 * high + ((d >> (high - 1)) & 1)
+}
+
 #[derive(Clone, Copy)]
 enum Token {
     Byte(u8),
@@ -47,6 +72,7 @@ impl Block {
             if max < 3 {
                 return (0, 0);
             }
+            let target = &data[pos..pos + max];
             let mut len = 2;
             let mut dist = 0;
             let mut candidate = prev[pos] as usize;
@@ -54,16 +80,20 @@ impl Block {
                 if candidate >= pos || pos - candidate > WINDOW {
                     break;
                 }
-                if data[pos + len] == data[candidate + len]
-                    && data[pos..pos + 3] == data[candidate..candidate + 3]
-                {
-                    let mut n = 3;
-                    while n + 8 <= max
-                        && data[pos + n..pos + n + 8] == data[candidate + n..candidate + n + 8]
-                    {
+                if target[len] == data[candidate + len] {
+                    let source = &data[candidate..candidate + max];
+                    let mut n = 0;
+                    while n + 8 <= max {
+                        let a = u64::from_le_bytes(target[n..n + 8].try_into().unwrap());
+                        let b = u64::from_le_bytes(source[n..n + 8].try_into().unwrap());
+                        let diff = a ^ b;
+                        if diff != 0 {
+                            n += (diff.trailing_zeros() / 8) as usize;
+                            break;
+                        }
                         n += 8;
                     }
-                    while n < max && data[pos + n] == data[candidate + n] {
+                    while n < max && target[n] == source[n] {
                         n += 1;
                     }
                     if n > len {
@@ -106,8 +136,8 @@ impl Block {
                 b.literals[value as usize] += 1;
                 pos += 1;
             } else {
-                let li = LENGTH.partition_point(|&x| x <= len) - 1;
-                let di = DIST.partition_point(|&x| x <= dist) - 1;
+                let li = LENGTH_CODE[len] as usize;
+                let di = distance_code(dist);
                 b.literals[257 + li] += 1;
                 b.distances[di] += 1;
                 b.tokens.push(Token::Match {
@@ -150,6 +180,7 @@ impl Block {
             }
         }
         w.put(lit[256], l[256]);
+        w.drain_bytes();
         Ok(())
     }
 }
@@ -200,13 +231,23 @@ fn lengths(freq: &[u32], limit: u8) -> Vec<u8> {
 #[derive(Default)]
 struct Bits {
     bytes: Vec<u8>,
-    pending: u32,
+    pending: u64,
     count: u8,
 }
 impl Bits {
+    // At most 31 pending bits and 16 new bits fit in one word.
+    #[inline]
     fn put(&mut self, value: u16, len: u8) {
-        self.pending |= u32::from(value) << self.count;
+        self.pending |= u64::from(value) << self.count;
         self.count += len;
+        if self.count >= 32 {
+            self.bytes
+                .extend_from_slice(&(self.pending as u32).to_le_bytes());
+            self.pending >>= 32;
+            self.count -= 32;
+        }
+    }
+    fn drain_bytes(&mut self) {
         while self.count >= 8 {
             self.bytes.push(self.pending as u8);
             self.pending >>= 8;
@@ -214,7 +255,9 @@ impl Bits {
         }
     }
     fn align(&mut self) {
-        self.put(0, (8 - self.count) % 8)
+        self.drain_bytes();
+        self.put(0, (8 - self.count) % 8);
+        self.drain_bytes();
     }
     fn size(&self) -> usize {
         self.bytes.len() * 8 + self.count as usize
@@ -316,6 +359,7 @@ pub(super) fn deflate(
             let dist = lengths(&block.distances, 15);
             let mut header = Bits::default();
             dynamic_header(&mut header, &lit, &dist)?;
+            header.drain_bytes();
             let dynamic = header.size() + block.cost(&lit, &dist);
             if fixed.min(dynamic) < (bytes.len() + 4) * 8 {
                 stored = false;
