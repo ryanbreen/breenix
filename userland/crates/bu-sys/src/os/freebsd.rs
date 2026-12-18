@@ -78,6 +78,16 @@ pub mod device {
 // uname(3), getpwent(3), and getaddrinfo(3). Cross-check candidates only.
 // system_names, accounts, and resolver need a native run.
 table! {
+    "open(2)" => archive_output {
+        O_WRONLY: u32 = 1;
+        O_CREAT: u32 = 0x200;
+        O_EXCL: u32 = 0x800;
+    }
+    "stat(2)" => archive_output { S_IFSOCK: u32 = 0o140000; }
+    "signal(3)" => archive_signals {
+        SIGUSR1: i32 = 30;
+        SIGUSR2: i32 = 31;
+    }
     "getmntinfo(3), getfsstat(2)" => mounted_volumes { MNT_NOWAIT: i32 = 2; }
     "clock_gettime(2), clock_settime(2)" => realtime_bounds { CLOCK_REALTIME: i32 = 0; }
     "open(2), unlinkat(2)" => pinned_entries {

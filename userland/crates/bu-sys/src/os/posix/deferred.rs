@@ -79,12 +79,12 @@ pub mod signal {
     #[cfg(target_os = "macos")]
     pub use crate::os::abi::{
         ITIMER_REAL, SA_RESTART, SIGABRT, SIGBUS, SIGCONT, SIGEMT, SIGFPE, SIGILL, SIGINFO, SIGIO,
-        SIGPROF, SIGSEGV, SIGSTOP, SIGSYS, SIGTRAP, SIGTSTP, SIGTTIN, SIGTTOU, SIGURG, SIGUSR1,
-        SIGUSR2, SIGVTALRM, SIGWINCH, SIG_BLOCK, SIG_SETMASK, SIG_UNBLOCK,
+        SIGPROF, SIGSEGV, SIGSTOP, SIGSYS, SIGTRAP, SIGTSTP, SIGTTIN, SIGTTOU, SIGURG, SIGVTALRM,
+        SIGWINCH, SIG_BLOCK, SIG_SETMASK, SIG_UNBLOCK,
     };
     pub use crate::os::abi::{
-        SIGALRM, SIGCHLD, SIGHUP, SIGINT, SIGKILL, SIGPIPE, SIGQUIT, SIGTERM, SIGXCPU, SIGXFSZ,
-        SIG_IGN,
+        SIGALRM, SIGCHLD, SIGHUP, SIGINT, SIGKILL, SIGPIPE, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2,
+        SIGXCPU, SIGXFSZ, SIG_IGN,
     };
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub struct Signal(i32);
@@ -124,7 +124,6 @@ pub mod signal {
         ABRT = SIGABRT,
         #[cfg(target_os = "macos")]
         IO = SIGIO,
-        #[cfg(target_os = "macos")]
         USR2 = SIGUSR2,
         #[cfg(target_os = "macos")]
         CONT = SIGCONT,
@@ -138,7 +137,6 @@ pub mod signal {
         TTIN = SIGTTIN,
         #[cfg(target_os = "macos")]
         TTOU = SIGTTOU,
-        #[cfg(target_os = "macos")]
         USR1 = SIGUSR1,
         #[cfg(target_os = "macos")]
         WINCH = SIGWINCH,

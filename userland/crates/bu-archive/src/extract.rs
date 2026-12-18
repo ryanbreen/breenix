@@ -22,32 +22,21 @@ use std::{
     rc::Rc,
 };
 
-// POSIX openat(2), mkdirat(2), linkat(2), symlinkat(2), and mknodat(2).
-// Flag values from Breenix open_directory and the Darwin fcntl ABI.
-#[cfg(target_os = "macos")]
-const FOLLOW_DIRECTORY: i32 = 0x100000;
-#[cfg(not(target_os = "macos"))]
 const FOLLOW_DIRECTORY: i32 = bu_sys::OpenFlags::DIRECTORY as i32;
-#[cfg(target_os = "macos")]
-const DIRECTORY: i32 = FOLLOW_DIRECTORY | 0x100;
-#[cfg(not(target_os = "macos"))]
 const DIRECTORY: i32 = FOLLOW_DIRECTORY | bu_sys::OpenFlags::NOFOLLOW as i32;
-#[cfg(target_os = "macos")]
-const NEW: i32 = 1 | 0x200 | 0x800 | 0x100;
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "breenix")]
 const NEW: i32 = 1 | 0x40 | 0x80 | bu_sys::OpenFlags::NOFOLLOW as i32;
-// Metadata-only opens. Darwin O_EVTONLY | O_SYMLINK and Breenix
-// O_PATH | O_NOFOLLOW inspect the leaf without reading its contents.
-#[cfg(target_os = "macos")]
-const INSPECT: i32 = 0x8000 | 0x200000;
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "breenix")]
 const INSPECT: i32 = 0x200000 | bu_sys::OpenFlags::NOFOLLOW as i32;
 
+// POSIX openat, mkdirat, linkat, symlinkat, and mknodat.
+// mkdirat(2) and mknodat(2) take mode_t, as in bu_sys::make_node.
 extern "C" {
+    #[cfg(target_os = "breenix")]
     fn fchownat(fd: i32, path: *const std::ffi::c_char, uid: u32, gid: u32, flags: i32) -> i32;
     fn openat(fd: i32, path: *const std::ffi::c_char, flags: i32, ...) -> i32;
     #[cfg(not(target_os = "breenix"))]
-    fn mkdirat(fd: i32, name: *const std::ffi::c_char, mode: u32) -> i32;
+    fn mkdirat(fd: i32, name: *const std::ffi::c_char, mode: bu_sys::Mode) -> i32;
     fn unlinkat(fd: i32, name: *const std::ffi::c_char, flags: i32) -> i32;
     fn linkat(
         from: i32,
@@ -59,7 +48,9 @@ extern "C" {
     #[cfg(not(target_os = "breenix"))]
     fn symlinkat(target: *const std::ffi::c_char, dir: i32, name: *const std::ffi::c_char) -> i32;
     fn fchown(fd: i32, uid: u32, gid: u32) -> i32;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "freebsd")]
+    fn mknodat(fd: i32, name: *const std::ffi::c_char, mode: bu_sys::Mode, dev: u64) -> i32;
+    #[cfg(any(target_os = "linux", target_os = "breenix"))]
     fn mknodat(fd: i32, name: *const std::ffi::c_char, mode: u32, dev: u64) -> i32;
     #[cfg(target_os = "macos")]
     fn mkfifoat(fd: i32, name: *const std::ffi::c_char, mode: u16) -> i32;
@@ -86,6 +77,20 @@ fn open(parent: &File, name: &CStr, flags: i32) -> Result<File> {
     check(fd)?;
     Ok(unsafe { File::from_raw_fd(fd) })
 }
+fn entry<'a>(parent: &'a File, name: &'a CStr) -> bu_sys::Entry<'a> {
+    bu_sys::Entry {
+        parent: Some(parent),
+        name: path(name.to_bytes()),
+    }
+}
+
+fn create_new(parent: &File, leaf: &CStr) -> Result<File> {
+    #[cfg(target_os = "breenix")]
+    return open(parent, leaf, NEW);
+    #[cfg(not(target_os = "breenix"))]
+    entry(parent, leaf).create_new(0o600)
+}
+
 fn directory(parent: &File, name: &CStr, create: bool) -> Result<File> {
     directory_with_flags(parent, name, create, DIRECTORY)
 }
@@ -120,15 +125,11 @@ fn unlink(parent: &File, name: &CStr, tar: bool) -> Result<()> {
                     io::ErrorKind::IsADirectory | io::ErrorKind::PermissionDenied
                 ) =>
         {
-            // unlinkat(2), AT_REMOVEDIR in the Darwin and Breenix ABIs.
             // Remove the leaf only if it is an empty directory.
-            let remove_dir = if cfg!(target_os = "macos") {
-                0x80
-            } else {
-                0x200
-            };
-            // SAFETY: name remains a single terminated component under the live parent.
-            check(unsafe { unlinkat(parent.as_raw_fd(), name.as_ptr(), remove_dir) })
+            #[cfg(target_os = "breenix")]
+            return check(unsafe { unlinkat(parent.as_raw_fd(), name.as_ptr(), 0x200) });
+            #[cfg(not(target_os = "breenix"))]
+            entry(parent, name).remove(true)
         }
         r => r,
     }
@@ -163,17 +164,14 @@ struct Attr {
     time: Option<(i64, i64)>,
 }
 impl Attr {
-    // utimensat(2) and fchownat(2), AT_SYMLINK_NOFOLLOW in the
-    // Darwin and Breenix ABIs. Use no-follow metadata updates on devices and FIFOs.
+    // Do not follow the final link when restoring ownership or timestamps.
     fn apply_at(&self, dir: &File, name: &CStr) -> Result<()> {
-        let flags = if cfg!(target_os = "macos") {
-            0x20
-        } else {
-            0x100
-        };
-        // SAFETY: terminated name, live dirfd, and two live ABI timestamps.
         if let Some((uid, gid)) = self.owner {
-            check(unsafe { fchownat(dir.as_raw_fd(), name.as_ptr(), uid, gid, flags) })?;
+            #[cfg(target_os = "breenix")]
+            // SAFETY: live dirfd, terminated name, and AT_SYMLINK_NOFOLLOW.
+            check(unsafe { fchownat(dir.as_raw_fd(), name.as_ptr(), uid, gid, 0x100) })?;
+            #[cfg(not(target_os = "breenix"))]
+            entry(dir, name).set_owner_nofollow(uid, gid)?;
         }
         if let Some((tv_sec, tv_nsec)) = self.time {
             bu_sys::set_link_times_at(dir.as_fd(), name, bu_sys::Timespec { tv_sec, tv_nsec })?;
@@ -400,20 +398,28 @@ impl Root {
     pub fn add(&mut self, o: &Options, e: &Entry, r: &mut impl Read) -> Result<()> {
         let (parent, leaf) = self.parent(&e.name, self.parents)?;
         if !o.tar && !o.unconditional && e.kind() != DIR {
-            match open(&parent, &leaf, INSPECT) {
-                Ok(old) if old.metadata()?.mtime() >= e.mtime.0 => {
-                    io::stderr().write_all(
-                        &[
-                            b"cpio: ",
-                            &e.name[..],
-                            b" not created: newer or same age version exists\n",
-                        ]
-                        .concat(),
-                    )?;
-                    return Ok(());
-                }
-                Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
-                _ => {}
+            #[cfg(target_os = "breenix")]
+            let existing = open(&parent, &leaf, INSPECT);
+            #[cfg(not(target_os = "breenix"))]
+            let existing = entry(&parent, &leaf).status();
+            let newer = match existing {
+                #[cfg(target_os = "breenix")]
+                Ok(old) => old.metadata()?.mtime() >= e.mtime.0,
+                #[cfg(not(target_os = "breenix"))]
+                Ok(old) => old.st_mtime >= e.mtime.0,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+                Err(err) => return Err(err),
+            };
+            if newer {
+                io::stderr().write_all(
+                    &[
+                        b"cpio: ",
+                        &e.name[..],
+                        b" not created: newer or same age version exists\n",
+                    ]
+                    .concat(),
+                )?;
+                return Ok(());
             }
         }
         let mut mode = e.mode & 0o7777;
@@ -523,7 +529,7 @@ impl Root {
             let clear_old = existing.is_some() && e.has_xattrs;
             let mut file = match existing {
                 Some(file) => file,
-                None => open(&parent, &leaf, NEW)?,
+                None => create_new(&parent, &leaf)?,
             };
             if let Some(map) = &e.spans {
                 use io::{Seek, SeekFrom};
@@ -554,7 +560,12 @@ impl Root {
             // is passed to the kernel, relative to the verified parent.
             #[cfg(not(target_os = "macos"))]
             let created = check(unsafe {
-                mknodat(parent.as_raw_fd(), leaf.as_ptr(), e.kind() | mode, e.rdev)
+                mknodat(
+                    parent.as_raw_fd(),
+                    leaf.as_ptr(),
+                    (e.kind() | mode) as _,
+                    e.rdev,
+                )
             });
             #[cfg(target_os = "macos")]
             let created = if e.kind() == FIFO {

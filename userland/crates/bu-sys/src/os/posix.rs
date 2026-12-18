@@ -28,7 +28,7 @@ pub(crate) mod jobs;
 pub(crate) mod usage;
 #[cfg(not(target_os = "linux"))]
 pub use abi::device;
-pub use directory::{directory_names, Entry};
+pub use directory::{directory_names, visit_directory, Entry};
 pub use filesystem::{fstatfs, statfs};
 #[cfg(not(target_os = "linux"))]
 pub use filesystem::{mount_target, mounts};

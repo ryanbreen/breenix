@@ -77,16 +77,10 @@ pub(super) fn children(dir: &File, budget: &mut usize) -> Result<Vec<CString>> {
         }
     }
     #[cfg(not(target_os = "breenix"))]
-    {
-        let base = if cfg!(target_os = "macos") {
-            "/dev/fd"
-        } else {
-            "/proc/self/fd"
-        };
-        for entry in std::fs::read_dir(format!("{base}/{}", dir.as_raw_fd()))? {
-            push(entry?.file_name().as_bytes())?;
-        }
-    }
+    bu_sys::visit_directory(directory(dir, c".", false)?, |name| {
+        push(name.as_bytes())?;
+        Ok(true)
+    })?;
     Ok(names)
 }
 
@@ -142,7 +136,11 @@ impl Root {
                 }
                 temp.extend_from_slice(format!(".tar-rename-{}", std::process::id()).as_bytes());
                 let (parent, leaf) = self.parent(&temp, false)?;
-                match open(&parent, &leaf, INSPECT) {
+                #[cfg(target_os = "breenix")]
+                let existing = open(&parent, &leaf, INSPECT);
+                #[cfg(not(target_os = "breenix"))]
+                let existing = entry(&parent, &leaf).status();
+                match existing {
                     Err(err) if err.kind() == io::ErrorKind::NotFound => (),
                     _ => return Err(bad("dumpdir temporary name already exists")),
                 }
@@ -194,7 +192,10 @@ impl Root {
                     let is_dir = match open(&dir, &child, DIRECTORY) {
                         Ok(_) => true,
                         Err(err) if err.kind() == io::ErrorKind::NotADirectory => false,
+                        #[cfg(target_os = "breenix")]
                         Err(_) => open(&dir, &child, INSPECT)?.metadata()?.is_dir(),
+                        #[cfg(not(target_os = "breenix"))]
+                        Err(_) => entry(&dir, &child).status()?.is_dir(),
                     };
                     (*code == b'D') != is_dir
                 }

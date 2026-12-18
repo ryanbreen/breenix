@@ -24,6 +24,7 @@ extern "C" {
     )]
     fn fstatat(dir: i32, path: *const c_char, out: *mut abi::Stat, flags: i32) -> i32;
     fn faccessat(dir: i32, path: *const c_char, mode: i32, flags: i32) -> i32;
+    fn fchownat(dir: i32, path: *const c_char, uid: u32, gid: u32, flags: i32) -> i32;
     fn unlinkat(dir: i32, path: *const c_char, flags: i32) -> i32;
     #[cfg_attr(
         all(target_os = "macos", target_arch = "x86_64"),
@@ -109,6 +110,32 @@ impl Entry<'_> {
         })
     }
 
+    /// Exclusive creation relative to the pinned parent, including for dangling links.
+    pub fn create_new(&self, mode: u32) -> io::Result<File> {
+        self.output(abi::O_CREAT | abi::O_EXCL, mode)
+    }
+
+    /// Inspect the opened file before truncating. A substituted FIFO must not block.
+    pub fn open_write_nofollow(&self) -> io::Result<File> {
+        self.output(abi::O_NONBLOCK, 0)
+    }
+
+    fn output(&self, extra: u32, mode: u32) -> io::Result<File> {
+        let (dir, name) = self.parts()?;
+        let flags = abi::O_WRONLY | abi::O_NOFOLLOW | abi::O_CLOEXEC | extra;
+        // SAFETY: openat(2) takes the creation mode as a promoted integer.
+        let fd = unsafe { openat(dir, name.as_ptr(), flags as i32, mode & 0o7777) };
+        checked(fd)?;
+        // SAFETY: the successful open transfers a new descriptor.
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+
+    pub fn set_owner_nofollow(&self, uid: u32, gid: u32) -> io::Result<()> {
+        let (dir, name) = self.parts()?;
+        // SAFETY: POSIX fchownat borrows the live parent and terminated name.
+        checked(unsafe { fchownat(dir, name.as_ptr(), uid, gid, abi::AT_SYMLINK_NOFOLLOW) })
+    }
+
     pub fn open_directory(&self) -> io::Result<File> {
         self.open_dir(abi::O_NOFOLLOW)
     }
@@ -167,7 +194,20 @@ impl Drop for Stream {
 
 /// Consume the remaining names at the shared file offset, excluding . and ..
 pub fn directory_names(dir: &File) -> io::Result<Vec<OsString>> {
-    let copy = dir.try_clone()?;
+    let mut names = Vec::new();
+    visit_directory(dir.try_clone()?, |name| {
+        names.push(name.to_owned());
+        Ok(true)
+    })?;
+    Ok(names)
+}
+
+/// Consume a directory stream, stopping when the visitor returns false.
+/// Use an independent open if the caller needs another pass after stopping.
+pub fn visit_directory(
+    copy: File,
+    mut visit: impl FnMut(&OsStr) -> io::Result<bool>,
+) -> io::Result<()> {
     // SAFETY: on failure copy retains ownership. On success the stream owns it.
     let raw = unsafe { fdopendir(copy.as_raw_fd()) };
     if raw.is_null() {
@@ -175,7 +215,6 @@ pub fn directory_names(dir: &File) -> io::Result<Vec<OsString>> {
     }
     let _ = copy.into_raw_fd();
     let stream = Stream(raw);
-    let mut names = Vec::new();
     loop {
         // SAFETY: the stream is live and private to this loop. Capture errno
         // immediately so an enumeration error cannot look like end of stream.
@@ -186,15 +225,15 @@ pub fn directory_names(dir: &File) -> io::Result<Vec<OsString>> {
         if record.is_null() {
             let error = io::Error::last_os_error();
             return if error.raw_os_error() == Some(0) {
-                Ok(names)
+                Ok(())
             } else {
                 Err(error)
             };
         }
         // SAFETY: d_name is terminated and remains valid until the next read.
         let name = unsafe { CStr::from_ptr(record.add(abi::NAME_OFFSET)) }.to_bytes();
-        if name != b"." && name != b".." {
-            names.push(OsStr::from_bytes(name).to_owned());
+        if name != b"." && name != b".." && !visit(OsStr::from_bytes(name))? {
+            return Ok(());
         }
     }
 }

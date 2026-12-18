@@ -7,10 +7,33 @@ use super::*;
 const END: &[u8] = b"TRAILER!!!";
 const MAGIC: u16 = 0o70707;
 
-// Breenix device encoding, shared with mknod.
+#[cfg(all(test, not(target_os = "breenix")))]
+#[test]
+fn archive_device() {
+    use std::os::unix::fs::MetadataExt;
+    let raw = std::fs::metadata("/dev/null").unwrap().rdev();
+    #[cfg(target_os = "linux")]
+    let expected = (1, 3); // null(4)
+    #[cfg(not(target_os = "linux"))]
+    let expected = (bu_sys::device::major(raw), bu_sys::device::minor(raw));
+    assert_eq!(parts(raw), expected);
+    assert_eq!(dev(expected.0, expected.1), raw);
+}
+
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+pub use bu_sys::device::encode as dev;
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+pub fn parts(dev: u64) -> (u64, u64) {
+    (bu_sys::device::major(dev), bu_sys::device::minor(dev))
+}
+
+// Breenix device encoding, shared with mknod. On Linux, archive_device
+// compares the native stat(2) value with null(4).
+#[cfg(any(target_os = "breenix", target_os = "linux"))]
 pub fn dev(major: u64, minor: u64) -> u64 {
     major << 8 | minor & 255 | (minor & !255) << 12
 }
+#[cfg(any(target_os = "breenix", target_os = "linux"))]
 pub fn parts(dev: u64) -> (u64, u64) {
     ((dev >> 8) & 4095, dev & 255 | ((dev >> 12) & !255))
 }
@@ -58,7 +81,16 @@ pub fn next(r: &mut impl Read, format: &mut Option<Format>) -> Result<Option<Ent
         for (v, field) in a.iter_mut().zip(h[6..].chunks_exact(8)) {
             *v = digits(field, 16)?
         }
-        e.id = (dev(a[7], a[8]), a[0]);
+        #[cfg(target_os = "breenix")]
+        {
+            e.id = (dev(a[7], a[8]), a[0]);
+        }
+        #[cfg(not(target_os = "breenix"))]
+        {
+            // The two newc device fields identify hard links within the
+            // archive. Neither field is limited to the reader's dev_t.
+            e.id = ((a[7] << 32) | a[8], a[0]);
+        }
         e.mode = number(a[1])?;
         e.uid = number(a[2])?;
         e.gid = number(a[3])?;

@@ -11,13 +11,16 @@ pub(super) enum Version {
     One,
 }
 
-#[cfg(any(target_os = "breenix", target_os = "linux"))]
+#[cfg(target_os = "linux")]
+use bu_sys::seek_extent as extent;
+
+#[cfg(target_os = "breenix")]
 fn extent(file: &File, start: u64, hole: bool) -> Result<Option<u64>> {
     use std::os::fd::AsRawFd;
     unsafe extern "C" {
         fn lseek(fd: i32, off: i64, whence: i32) -> i64;
     }
-    // libbreenix::fs, SEEK_DATA and SEEK_HOLE on both supported ABIs.
+    // libbreenix::fs, SEEK_DATA and SEEK_HOLE.
     let whence = if hole { 4 } else { 3 };
     // SAFETY: borrowed open descriptor, checked offset, and scalar whence.
     let pos = unsafe { lseek(file.as_raw_fd(), number(start)?, whence) };

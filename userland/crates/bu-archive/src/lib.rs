@@ -22,15 +22,11 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::ExitCode;
 
-// POSIX sys/stat.h file kinds, using the Breenix stat ABI.
-const TYPE: u32 = 0o170000;
-const FILE: u32 = 0o100000;
-const DIR: u32 = 0o040000;
-const SYM: u32 = 0o120000;
-const CHAR: u32 = 0o020000;
-const BLOCK: u32 = 0o060000;
-const FIFO: u32 = 0o010000;
-const SOCKET: u32 = 0o140000;
+// cpio(5) kinds and the native stat(2) bits agree on the supported targets.
+use bu_sys::{
+    S_IFBLK as BLOCK, S_IFCHR as CHAR, S_IFDIR as DIR, S_IFIFO as FIFO, S_IFLNK as SYM,
+    S_IFMT as TYPE, S_IFREG as FILE, S_IFSOCK as SOCKET,
+};
 // Local limits, independent of untrusted sizes. Payloads stream separately.
 const PATH_LIMIT: usize = 4096;
 const EXT_LIMIT: usize = 1024 * 1024;

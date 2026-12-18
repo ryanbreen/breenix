@@ -98,7 +98,7 @@ impl Destination {
             #[cfg(not(target_os = "breenix"))]
             check(unsafe { symlinkat(target.as_ptr(), parent.as_raw_fd(), tmp.as_ptr()) })?;
         } else {
-            let mut f = open(&parent, &tmp, NEW)?;
+            let mut f = create_new(&parent, &tmp)?;
             if let Err(err) = decode(&mut f).and_then(|_| attr.apply(&f)) {
                 unlink(&parent, &tmp, false)?;
                 return Err(err);
