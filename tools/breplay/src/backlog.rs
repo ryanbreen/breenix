@@ -176,7 +176,8 @@ fn priority_from_the_launcher() {
         };
         assert_eq!(at(|| Ok((15, 19))), linux.as_bytes());
         assert_eq!(at(|| Ok((15, 20))), macos.as_bytes());
-        let expected = if cfg!(target_os = "macos") {
+        // FreeBSD's getpriority(2) range also ends at 20.
+        let expected = if cfg!(any(target_os = "macos", target_os = "freebsd")) {
             macos
         } else {
             linux
