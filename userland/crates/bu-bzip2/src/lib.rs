@@ -3,6 +3,7 @@
 //! https://raw.githubusercontent.com/dsnet/compress/master/doc/bzip2-format.pdf
 mod decode;
 mod encode;
+mod mtf;
 mod sort;
 
 pub use decode::{decode, decode_observed, decode_small, DecodeError, Meter};

@@ -78,9 +78,29 @@ impl Search {
         let mut fragments = Vec::new();
         let mut prefixes = Some(crate::literals::Trie::new(o.fold));
         for raw in &o.patterns {
-            if o.mode == 'F'
-                || (o.mode != 'P' && !raw.iter().any(|b| br"\.^$[](){}*+?|".contains(b)))
+            let plain = !raw.iter().any(|b| br"\.^$[](){}*+?|".contains(b));
+            if o.mode != 'P'
+                && plain
+                && raw.is_ascii()
+                && (1..=32).contains(&raw.len())
+                && o.patterns.len() == 1
             {
+                // Use the engine's byte scan for one short ASCII key.
+                // Sets and raw fragments still use the literal trie.
+                arms.push(
+                    bu_regex::Regex::new_bytes(
+                        raw,
+                        bu_regex::Options {
+                            icase: o.fold,
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(diagnostic)?,
+                );
+                prefixes = None;
+                continue;
+            }
+            if o.mode == 'F' || (o.mode != 'P' && plain) {
                 literals.insert(raw);
                 continue;
             }
@@ -189,6 +209,13 @@ impl Search {
             word: o.word && !o.exact,
             exact: o.exact,
         })
+    }
+
+    pub fn lines(&self, o: &Options) -> Option<&bu_regex::Union> {
+        match &self.regex[..] {
+            [Pattern::Posix(re)] if o.patterns.len() == 1 && re.can_scan_lines() => Some(re),
+            _ => None,
+        }
     }
 
     // An empty vector inside Some can represent a

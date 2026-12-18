@@ -1,10 +1,12 @@
 //! Regular expressions for Breenix's UTF-8 locale. Pass one record at a
 //! time. NUL is an ordinary scalar, including in the pattern. All spans
 //! are byte offsets in the original string, even after case folding.
+mod ascii;
 mod candidates;
 mod capture;
 mod compile;
 mod dfa;
+mod prefix;
 mod separator;
 mod union;
 pub use separator::Separator;
@@ -13,7 +15,7 @@ pub use union::Union;
 use bu_bytes::{ByteSlice, Unit};
 use bu_locale::Class;
 use compile::{Assert, Inst, Item, Prog};
-use std::ops::Range;
+use std::{ops::Range, sync::Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WordEdges {
@@ -96,7 +98,13 @@ impl std::error::Error for Error {}
 /// Group zero spans the match. An absent group differs from an empty one.
 pub type Captures = Vec<Option<Range<usize>>>;
 
-pub struct Regex(Prog);
+pub struct Regex(Prog, Box<Search>);
+
+struct Search {
+    cache: Mutex<dfa::Cache>,
+    prefix: Option<prefix::Prefix>,
+    ascii: Option<ascii::Scan>,
+}
 
 #[test]
 fn separator_retains_only_live_prefixes() {
@@ -117,7 +125,34 @@ impl Regex {
         Self::new_bytes(pattern.as_bytes(), options)
     }
     pub fn new_bytes(pattern: &[u8], options: Options) -> Result<Self, Error> {
-        compile::parse(pattern, options, false).map(Self)
+        compile::parse(pattern, options, false).map(Self::from_prog)
+    }
+
+    fn from_prog(p: Prog) -> Self {
+        let prefix = prefix::Prefix::new(&p);
+        let ascii = ascii::Scan::new(&p);
+        Self(
+            p,
+            Box::new(Search {
+                cache: Mutex::default(),
+                prefix,
+                ascii,
+            }),
+        )
+    }
+
+    // Record edges affect anchor transitions. Only whole records share
+    // this cache. Concurrent searches can still run independently.
+    fn scan_record(
+        &self,
+        text: &[u8],
+        from: usize,
+        nonempty: bool,
+    ) -> (Option<Range<usize>>, usize) {
+        match self.1.cache.try_lock() {
+            Ok(mut cache) => dfa::cached(&self.0, text, from, nonempty, (true, true), &mut cache),
+            Err(_) => dfa::scan(&self.0, text, from, nonempty, (true, true)),
+        }
     }
 
     pub fn group_count(&self) -> usize {
@@ -128,6 +163,14 @@ impl Regex {
         self.is_match_bytes(text.as_bytes())
     }
     pub fn is_match_bytes(&self, text: &[u8]) -> Result<bool, Error> {
+        if let Some(scan) = &self.1.ascii {
+            return Ok(scan.find(text).is_some());
+        }
+        if let Some(prefix) = &self.1.prefix {
+            if prefix.complete {
+                return Ok(prefix.find(text, self.0.icase).is_some());
+            }
+        }
         Ok(self.find_bytes(text)?.is_some())
     }
 
@@ -161,7 +204,7 @@ impl Regex {
         if self.0.backrefs || self.0.minimal != 0 {
             return capture::separator(&self.0, text, from);
         }
-        Ok(dfa::scan(&self.0, text, from, true, (true, true)))
+        Ok(self.scan_record(text, from, true))
     }
 
     /// Skip earlier starts without creating a new anchor or word boundary.
@@ -187,10 +230,29 @@ impl Regex {
         from: usize,
         edges: (bool, bool),
     ) -> Result<Option<Range<usize>>, Error> {
-        if !text.is_boundary(from) {
+        if from != 0 && !text.is_boundary(from) {
             return Err(Error::Offset);
         }
         if !self.0.backrefs && self.0.minimal == 0 {
+            if let Some(scan) = &self.1.ascii {
+                return Ok(scan
+                    .find(&text[from..])
+                    .map(|m| from + m.start..from + m.end));
+            }
+            // Keep the original text for assertions.
+            let mut from = from;
+            if let Some(prefix) = &self.1.prefix {
+                let Some(hit) = prefix.find(&text[from..], self.0.icase) else {
+                    return Ok(None);
+                };
+                if prefix.complete {
+                    return Ok(Some(from + hit.start..from + hit.end));
+                }
+                from += hit.start;
+            }
+            if edges == (true, true) {
+                return Ok(self.scan_record(text, from, false).0);
+            }
             return Ok(dfa::find(&self.0, text, from, edges));
         }
         Ok(capture::search(&self.0, text, from, false, edges)?.and_then(|mut v| v[0].take()))

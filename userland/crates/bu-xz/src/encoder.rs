@@ -42,6 +42,7 @@ impl Range {
     }
 }
 impl Bits for Range {
+    #[inline(always)]
     fn split(&mut self, p: Option<u16>, bit: usize) -> Result<usize> {
         let bound = p.map_or(self.range >> 1, |prob| (self.range >> 11) * prob as u32);
         if bit == 1 {
@@ -62,19 +63,29 @@ impl Bits for Range {
 
 // Linear interpolation between powers of two approximates -log2(p).
 // Prices use 64 units per bit. Trial symbols leave the model untouched.
+const PRICES: [u32; TOTAL as usize] = {
+    let mut table = [0; TOTAL as usize];
+    let mut mass = 1u32;
+    while mass < TOTAL {
+        let log = mass.ilog2();
+        table[mass as usize] = (12 - log) * 64 - ((mass << 6) >> log);
+        mass += 1;
+    }
+    table
+};
 struct Price(u32);
 impl Bits for Price {
     const UPDATE: bool = false;
+    #[inline(always)]
     fn split(&mut self, p: Option<u16>, bit: usize) -> Result<usize> {
         let prob = u32::from(p.unwrap_or((TOTAL / 2) as u16));
         let mass = if bit == 0 { prob } else { TOTAL - prob };
-        let log = mass.ilog2();
-        self.0 += (12 - log) * 64 - ((mass << 6) >> log);
+        self.0 += PRICES[mass as usize];
         Ok(bit)
     }
 }
 
-// A direct pair lookup and a chain of prior triples. Links are relative,
+// Direct short matches and a chain or tree of suffixes. Links are relative,
 // so the window can slide without revisiting any entry in the hash table.
 struct Finder {
     pairs: Vec<usize>,
@@ -85,8 +96,9 @@ struct Finder {
     nice: usize,
     width: usize,
     tree: bool,
+    automatic_tree: bool,
     children: Vec<[u32; 2]>,
-    candidates: Vec<usize>,
+    candidates: Vec<(usize, usize)>,
     horizon: usize,
 }
 impl Finder {
@@ -126,6 +138,7 @@ impl Finder {
         };
         Self {
             tree,
+            automatic_tree: o.search.finder.is_none() && k >= 4,
             width,
             children: vec![],
             candidates: vec![],
@@ -142,6 +155,55 @@ impl Finder {
             nice,
         }
     }
+    fn hash(&self, word: u32) -> usize {
+        // Multiplicative hash, using the golden ratio fraction.
+        (word.wrapping_mul(0x9e3779b9) >> (32 - self.heads.len().ilog2())) as usize
+    }
+    // Look for structure before paying for a trial parse of a full stored
+    // packet. A uniform byte distribution alone misses duplicated noise.
+    // Check both literal contexts and four-byte repetitions, including
+    // matches against previously stored packets in the dictionary.
+    fn incompressible(&self, data: &[u8], start: usize, base: usize) -> bool {
+        let bytes = &data[start..];
+        if !self.tree || !self.automatic_tree || bytes.len() < 65536 {
+            return false;
+        }
+        let bytes = &bytes[..65536];
+        let mut counts = [0u32; 2048];
+        let mut recent = [0u32; 4096];
+        let mut hits = 0;
+        let mut prev = 0;
+        for (j, &b) in bytes.iter().enumerate() {
+            counts[(prev << 8) | b as usize] += 1;
+            prev = b as usize >> 5;
+            if j < 3 {
+                continue;
+            }
+            let word = u32::from_le_bytes(bytes[j - 3..=j].try_into().unwrap());
+            let h = word.wrapping_mul(0x9e3779b9) >> 20;
+            if std::mem::replace(&mut recent[h as usize], word) == word {
+                hits += 1;
+            }
+            if j % 5 == 3 {
+                let h = self.hash(word & 0xffffff);
+                let at = start + j - 3;
+                let d = base + at + 1 - self.heads[h];
+                if d <= at && d <= self.dict && data[at - d..at - d + 4] == bytes[j - 3..=j] {
+                    hits += 1;
+                }
+            }
+            if hits >= 16 {
+                return false;
+            }
+        }
+        // 65536 samples in 2048 bins have mean 32. For independent
+        // uniform bytes the expected sum of squared deviations is ~65536.
+        counts
+            .iter()
+            .map(|&n| n.abs_diff(32).pow(2) as u64)
+            .sum::<u64>()
+            < 90000
+    }
     fn insert(&mut self, s: &[u8], pos: usize) -> (usize, usize) {
         let mut pair = 0;
         let mut prev = 0;
@@ -153,9 +215,8 @@ impl Finder {
                 for (k, &b) in s[2..self.width].iter().enumerate() {
                     word |= u32::from(b) << (16 + 8 * k)
                 }
-                // Multiplicative hash, using the golden ratio fraction.
-                let h = word.wrapping_mul(0x9e3779b9) >> (32 - self.heads.len().ilog2());
-                prev = std::mem::replace(&mut self.heads[h as usize], pos + 1);
+                let h = self.hash(word);
+                prev = std::mem::replace(&mut self.heads[h], pos + 1);
             }
         }
         let link = (pos + 1 - prev).min(self.dict + 1) as u32;
@@ -177,33 +238,56 @@ impl Finder {
             return (pair, d);
         }
         self.candidates.clear();
-        if self.children.len() < self.dict {
+        let limit = MAX_LEN.min(data.len() - at);
+        let mut best = 2;
+        if self.children.len() <= pos && self.children.len() < self.dict {
             self.children.push([0; 2]);
         }
-        self.children[pos % self.dict] = [0; 2];
-        let mut holes = [(pos, 0), (pos, 1)];
-        let len = self.nice.min(data.len() - at);
+        let root = pos % self.dict;
+        let mut holes = [(root, 0, 0), (root, 1, 0)];
+        let len = self.nice.min(limit);
         for _ in 0..self.depth {
             if d > at || d >= self.dict {
                 break;
             }
-            self.candidates.push(d);
-            let old = pos - d;
-            let order = data[at - d..at - d + len].cmp(&data[at..at + len]);
-            let side = usize::from(order.is_gt());
-            let (parent, edge) = holes[side];
-            self.children[parent % self.dict][edge] = (parent - old) as u32;
-            holes[side] = (old, 1 - side);
-            let next = self.children[old % self.dict][1 - side];
-            if next == 0 || order.is_eq() {
+            let old = if d <= root {
+                root - d
+            } else {
+                root + self.dict - d
+            };
+            let n = length(data, at, d, limit);
+            if n > best {
+                self.candidates.push((d, n));
+                best = n;
+            }
+            if n >= len {
+                // Replace an equal key, retaining both of its neighbours.
+                // Links are distances from the parent that owns the edge.
+                let children = self.children[old];
+                for ((parent, edge, back), child) in holes.into_iter().zip(children) {
+                    let distance = d - back + child as usize;
+                    self.children[parent][edge] = if child != 0 && distance < self.dict {
+                        distance as u32
+                    } else {
+                        0
+                    };
+                }
+                return (pair, d);
+            }
+            let side = usize::from(data[at + n - d] > data[at + n]);
+            let (parent, edge, back) = holes[side];
+            self.children[parent][edge] = (d - back) as u32;
+            holes[side] = (old, 1 - side, d);
+            let next = self.children[old][1 - side];
+            if next == 0 {
                 break;
             }
             d += next as usize;
         }
-        for (p, edge) in holes {
-            self.children[p % self.dict][edge] = 0
+        for (p, edge, _) in holes {
+            self.children[p][edge] = 0
         }
-        (pair, self.candidates.first().copied().unwrap_or(usize::MAX))
+        (pair, d)
     }
 }
 
@@ -228,13 +312,55 @@ impl Path {
         }
         let mut price = Price(self.cost);
         symbol(model, &mut price, self.state, data, pos, t)?;
-        if price.0 < to.cost {
+        self.relax(to, t, price.0);
+        Ok(())
+    }
+    fn relax(&self, to: &mut Path, t: Token, cost: u32) {
+        if cost < to.cost {
             *to = Path {
-                cost: price.0,
+                cost,
                 state: self.state,
                 token: t,
             };
             to.state.advance(t)
+        }
+    }
+    // Normal matches share one distance tree for lengths >= 5.
+    // Repeat matches share the same selector for lengths >= 2.
+    // While the model is frozen, only the length price varies.
+    fn runs(
+        &self,
+        model: &mut Model,
+        pos: usize,
+        steps: &mut [Path],
+        first: usize,
+        token: Token,
+    ) -> Result<()> {
+        let rep = matches!(token, Token::Rep(..));
+        let mut fixed = None;
+        for (n, to) in steps[..=token.len()].iter_mut().enumerate().skip(first) {
+            if to.cost <= self.cost {
+                continue;
+            }
+            let t = match token {
+                Token::Rep(k, _) => Token::Rep(k, n),
+                Token::Match(d, _) => Token::Match(d, n),
+                _ => unreachable!(),
+            };
+            let mut price = Price(self.cost);
+            if let Some(base) = fixed {
+                price.0 = base;
+                model.length(&mut price, pos, rep, n)?;
+            } else {
+                // No literal context is read on a match.
+                model.token(&mut price, self.state, pos, 0, 0, t)?;
+                if n >= (if rep { 2 } else { 5 }) && n < token.len() {
+                    let mut length = Price(0);
+                    model.length(&mut length, pos, rep, n)?;
+                    fixed = Some(price.0 - length.0);
+                }
+            }
+            self.relax(to, t, price.0);
         }
         Ok(())
     }
@@ -256,12 +382,25 @@ fn symbol(
     model.token(bits, state, pos, prev, predict, t)?;
     Ok(())
 }
+#[inline(always)]
 fn length(data: &[u8], p: usize, d: usize, limit: usize) -> usize {
     if d > p {
         return 0;
     }
+    let a = &data[p..p + limit];
+    let b = &data[p - d..p - d + limit];
     let mut n = 0;
-    while n < limit && data[p + n] == data[p + n - d] {
+    while n + 8 <= limit {
+        let x = &a[n..n + 8];
+        let y = &b[n..n + 8];
+        let diff =
+            u64::from_le_bytes(x.try_into().unwrap()) ^ u64::from_le_bytes(y.try_into().unwrap());
+        if diff != 0 {
+            return n + diff.trailing_zeros() as usize / 8;
+        }
+        n += 8;
+    }
+    while n < limit && a[n] == b[n] {
         n += 1
     }
     n
@@ -297,6 +436,7 @@ impl Parser {
         self.paths.resize(horizon + MAX_LEN, blank);
         self.paths[0].cost = 0;
         let mut end = horizon;
+        let mut indexed = horizon;
         for j in 0..horizon {
             let at = start + j;
             let pos = base + at;
@@ -307,41 +447,65 @@ impl Parser {
             let mut best = 1;
             let mut long = None;
             for (k, &dist) in from.state.reps.iter().enumerate() {
+                if dist > at || data[at] != data[at - dist] {
+                    continue;
+                }
                 let n = length(data, at, dist, limit);
                 if n >= self.finder.nice {
                     long = Some(Token::Rep(k, n));
                     break;
                 }
-                for len in (if k == 0 { 1 } else { 2 })..=n {
-                    from.offer(&mut self.model, data, at, steps, Token::Rep(k, len))?;
-                }
+                from.runs(
+                    &mut self.model,
+                    at,
+                    steps,
+                    if k == 0 { 1 } else { 2 },
+                    Token::Rep(k, n),
+                )?;
                 best = best.max(n)
             }
             if long.is_none() && pair <= at && pair <= self.finder.dict && best < 2 {
                 from.offer(&mut self.model, data, at, steps, Token::Match(pair, 2))?;
+                if self.finder.tree {
+                    best = 2;
+                }
             }
             if long.is_none() {
                 for index in 0..self.finder.depth {
-                    if d > at || d > self.finder.dict || best >= limit {
+                    if best >= limit {
                         break;
                     }
-                    if data[at + best] == data[at + best - d] {
-                        let n = length(data, at, d, limit);
+                    let n = if self.finder.tree {
+                        let Some(&(dist, n)) = self.finder.candidates.get(index) else {
+                            break;
+                        };
+                        d = dist;
+                        n
+                    } else {
+                        if d > at || d > self.finder.dict {
+                            break;
+                        }
+                        if data[at + best] == data[at + best - d] {
+                            length(data, at, d, limit)
+                        } else {
+                            0
+                        }
+                    };
+                    if n > best {
                         if n >= self.finder.nice {
                             long = Some(Token::Match(d, n));
                             break;
                         }
-                        for len in (best + 1).max(3)..=n {
-                            from.offer(&mut self.model, data, at, steps, Token::Match(d, len))?;
-                        }
+                        from.runs(
+                            &mut self.model,
+                            at,
+                            steps,
+                            (best + 1).max(3),
+                            Token::Match(d, n),
+                        )?;
                         best = best.max(n)
                     }
-                    if self.finder.tree {
-                        let Some(&next) = self.finder.candidates.get(index + 1) else {
-                            break;
-                        };
-                        d = next;
-                    } else {
+                    if !self.finder.tree {
                         d += self.finder.links[(pos - d) % self.finder.dict] as usize;
                     }
                 }
@@ -349,12 +513,18 @@ impl Parser {
             if let Some(t) = long {
                 end = j + t.len();
                 from.offer(&mut self.model, data, at, steps, t)?;
-                for k in 1..t.len() {
-                    self.finder.index(data, at + k, pos + k);
-                }
+                indexed = j + 1;
                 break;
             }
+            // Let the last tree matches reach past the search horizon.
+            // Index the extra bytes once, after choosing the endpoint.
+            if self.finder.tree && self.finder.automatic_tree {
+                end = end.max(j + best);
+            }
             from.offer(&mut self.model, data, at, steps, Token::Literal(data[at]))?;
+        }
+        for k in indexed..end {
+            self.finder.index(data, start + k, base + start + k);
         }
         self.tokens.clear();
         let mut p = end;
@@ -453,6 +623,9 @@ fn legacy(input: impl Read, w: &mut impl Write, o: Options) -> Result<()> {
     let mut parser = Parser::new(o)?;
     let mut rc = Range::new();
     while source.fill()? {
+        if source.base == 0 && source.at == 0 && parser.finder.automatic_tree {
+            parser.finder.tree = source.data.len() > 65536;
+        }
         source.at = parser.parse(&mut rc, &source.data, source.at, source.base)?;
         if rc.bytes.len() >= 65536 {
             w.write_all(&rc.bytes)?;
@@ -493,14 +666,31 @@ fn chunks(input: impl Read, w: &mut impl Write, o: Options) -> Result<(usize, us
         }
         let first = packed == 0;
         let start = src.at;
-        let mut rc = Range::new();
-        while src.at < src.data.len() && rc.bytes.len() + rc.run < 60 * 1024 {
-            src.at = parser.parse(&mut rc, &src.data, src.at, src.base)?;
+        if first && parser.finder.automatic_tree {
+            parser.finder.tree = src.data.len() > 65536;
         }
-        rc.finish();
+        let mut rc = Range::new();
+        let store = parser.finder.incompressible(&src.data, start, src.base);
+        if store {
+            // Sample one suffix in four. Keep absolute positions so
+            // the existing tree links still refer to the right bytes.
+            let finder = &mut parser.finder;
+            src.at += 65536;
+            finder
+                .children
+                .resize(finder.dict.min(src.base + src.at), [0; 2]);
+            for at in (start..src.at).step_by(4) {
+                finder.index(&src.data, at, src.base + at);
+            }
+        } else {
+            while src.at < src.data.len() && rc.bytes.len() + rc.run < 60 * 1024 {
+                src.at = parser.parse(&mut rc, &src.data, src.at, src.base)?;
+            }
+            rc.finish();
+        }
         let raw = &src.data[start..src.at];
         let size = raw.len() - 1;
-        if rc.bytes.len() >= raw.len() && raw.len() <= 65536 {
+        if store || (rc.bytes.len() >= raw.len() && raw.len() <= 65536) {
             w.write_all(&[if first { 1 } else { 2 }])?;
             w.write_all(&(size as u16).to_be_bytes())?;
             w.write_all(raw)?;
@@ -651,4 +841,33 @@ pub fn write(input: impl Read, mut w: impl Write, o: Options, blocks: &[usize]) 
         }
     }
     end(&mut w, o.check, count, &records)
+}
+#[test]
+fn match_crossing_the_lookahead_is_kept() {
+    let mut data: Vec<u8> = (0..250).collect();
+    data.extend_from_within(..32);
+    let mut parser = Parser::new(Options::default()).unwrap();
+    parser.finder.tree = true;
+    let end = parser.parse(&mut Range::new(), &data, 0, 0).unwrap();
+    assert_eq!(end, data.len());
+    assert!(matches!(parser.tokens.first(), Some(Token::Match(250, 32))));
+}
+
+#[test]
+fn tree_keeps_neighbours_of_a_replaced_suffix() {
+    // The newer "aaaa" replaces the older root at the nice length.
+    // "aaab" must remain reachable through the root's right subtree.
+    let data = b"aaabXaaaaYaaaaZaaab";
+    let mut finder = Finder::new(Options {
+        search: Search {
+            finder: Some(FinderKind::Bt2),
+            nice: 4,
+            ..Search::default()
+        },
+        ..Options::default()
+    });
+    for at in 0..=15 {
+        finder.index(data, at, at);
+    }
+    assert!(finder.candidates.contains(&(15, 4)));
 }

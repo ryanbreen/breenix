@@ -35,18 +35,30 @@ from a compressed stream.
 
 ## Encoding choices
 
-A pair table and hash chains find candidates in the sliding window.
-Explicit binary tree finders partition older suffixes around each new
-root. Positions slide by multiples of 16 to retain the four context bits.
+A pair table and a hash chain or binary tree find candidates in the
+sliding window. Presets 4 through 9 use a tree keyed by triples when the
+first input buffer exceeds the 64 KiB stored packet limit. Short inputs
+and lower presets use a chain with one link per position. Explicit finder
+settings override that choice. Tree insertion partitions older suffixes
+around the new root and records improving match lengths during the walk.
+Positions slide by multiples of 16 to retain the four context bits.
 Delta filters each have their own history. The encoder computes XZ checks
 before filtering, and the decoder checks after reversing the chain.
 The parser prices alternative literals, distances, and repeat matches
 using the current probabilities without updating them. It keeps the
 cheapest path to each position in a bounded lookahead, stops at a long
-match, and updates the model as it emits the chosen path. Search depths
+match, and updates the model as it emits the chosen path. With automatic
+tree selection it lets matches starting inside the lookahead finish
+beyond it. Lengths sharing the same distance or repeat selector reuse
+that part of the price while the model is frozen. Search depths
 and cutoffs are local tuning parameters. The arithmetic encoder defers
 carries until the next byte is stable. Legacy output uses an unknown
 size and an end marker. LZMA2 can store an incompressible packet verbatim.
+For full 64 KiB packets the automatic tree path checks literal-context
+frequencies, repeated words, and sampled dictionary matches. When these
+suggest little compression, it stores the packet without a trial encode
+and indexes one suffix in four for later matches. This heuristic can
+miss savings on data that appears random.
 
 For automatic threading, the worker count is bounded by available parallelism
 and the budget divided by the preset cost plus three block buffers. A

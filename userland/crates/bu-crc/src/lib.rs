@@ -6,14 +6,14 @@
 // of one byte followed by n NUL bytes. The two reflected widths share
 // the recurrence. CRC-32/BZIP2 uses the opposite bit order.
 macro_rules! reflected {
-    ($name:ident, $word:ty, $poly:expr) => {
-        static $name: [[$word; 256]; 8] = {
-            let mut rows = [[0; 256]; 8];
+    ($name:ident, $word:ty, $poly:expr, $rows:expr) => {
+        static $name: [[$word; 256]; $rows] = {
+            let mut rows = [[0; 256]; $rows];
             let mut byte = 0;
             while byte < 256 {
                 let mut x = byte as $word;
                 let mut row = 0;
-                while row < 8 {
+                while row < $rows {
                     let mut bit = 0;
                     while bit < 8 {
                         x = (x >> 1) ^ if x & 1 != 0 { $poly } else { 0 };
@@ -31,8 +31,8 @@ macro_rules! reflected {
 
 // RFC 1952 §8 and The .xz File Format 1.2.1 §6. These CRCs
 // complement the state on entry and exit (Cook's CRC catalogue).
-reflected!(IEEE, u32, 0xedb88320);
-reflected!(XZ, u64, 0xc96c5795d7870f42);
+reflected!(IEEE, u32, 0xedb88320, 32);
+reflected!(XZ, u64, 0xc96c5795d7870f42, 8);
 
 // Tsai, BZIP2 Format Specification §2.2.3.1. Reflect both sides of
 // the table lookup to obtain the forward polynomial 0x04c11db7.
@@ -67,7 +67,25 @@ macro_rules! slice {
 /// Reflected IEEE CRC-32 for gzip, zip, and xz.
 pub fn crc32(previous: u32, bytes: &[u8]) -> u32 {
     let mut state = !previous;
-    let mut chunks = bytes.chunks_exact(8);
+    // CRC is linear. Advance each of four independent words by the
+    // 32 bytes to its successor. Fold the last group in stream order.
+    let mut groups = bytes.chunks_exact(32);
+    if let Some(last) = groups.next_back() {
+        let mut lanes = [state, 0, 0, 0];
+        let stride = &IEEE[24..];
+        for group in groups.by_ref() {
+            for (lane, chunk) in lanes.iter_mut().zip(group.chunks_exact(8)) {
+                let word = u64::from_le_bytes(chunk.try_into().unwrap()) ^ u64::from(*lane);
+                *lane = slice!(stride, word.to_le_bytes());
+            }
+        }
+        state = 0;
+        for (lane, chunk) in lanes.into_iter().zip(last.chunks_exact(8)) {
+            let word = u64::from_le_bytes(chunk.try_into().unwrap()) ^ u64::from(state ^ lane);
+            state = slice!(IEEE, word.to_le_bytes());
+        }
+    }
+    let mut chunks = groups.remainder().chunks_exact(8);
     for chunk in &mut chunks {
         let word = u64::from_le_bytes(chunk.try_into().unwrap()) ^ u64::from(state);
         state = slice!(IEEE, word.to_le_bytes());
