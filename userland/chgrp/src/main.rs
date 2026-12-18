@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    chown::run("chgrp")
+    chgrp::main(std::env::args_os())
 }

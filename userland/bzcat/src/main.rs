@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    bzip2::run("bzcat")
+    bzcat::main(std::env::args_os())
 }

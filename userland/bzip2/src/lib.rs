@@ -402,7 +402,7 @@ impl Options {
         Status::FileError
     }
 
-    fn process(&mut self) -> u8 {
+    fn process(&mut self, argv: impl Iterator<Item = std::ffi::OsString>) -> u8 {
         // Manual §2.3. Split on C whitespace, without shell expansion or UTF-8 conversion.
         let mut args = Vec::new();
         for key in ["BZIP2", "BZIP"] {
@@ -416,7 +416,7 @@ impl Options {
                 );
             }
         }
-        args.extend(env::args_os().skip(1));
+        args.extend(argv.skip(1));
         let mut files = Vec::new();
         let mut short = Vec::new();
         let mut long = Vec::new();
@@ -560,6 +560,13 @@ fn preserve(path: &Path, out: &File, meta: &Metadata) -> io::Result<()> {
 }
 
 pub fn run(name: &'static str) -> ExitCode {
+    run_with_args(name, std::env::args_os())
+}
+
+pub fn run_with_args(
+    name: &'static str,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> ExitCode {
     let limit = env::var_os("BTEST_STEP_LIMIT")
         .as_deref()
         .and_then(OsStr::to_str)
@@ -581,7 +588,7 @@ pub fn run(name: &'static str) -> ExitCode {
         level: 9,
         meter: limit.map(Meter::limited).unwrap_or_default(),
     };
-    let status = opts.process();
+    let status = opts.process(argv);
     if opts.mode == Mode::Test && !opts.quiet && status == 2 {
         eprintln!("\n{RECOVERY}");
     }

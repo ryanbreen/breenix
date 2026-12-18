@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    uname::run("arch")
+    arch::main(std::env::args_os())
 }

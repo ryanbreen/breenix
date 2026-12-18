@@ -231,8 +231,12 @@ pub fn decode_base64(field: &[u8]) -> Option<Vec<u8>> {
 }
 
 pub fn run(name: &str) -> ExitCode {
+    run_with_args(name, std::env::args_os())
+}
+
+pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let diag = Diagnostics(name);
-    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let args = argv.skip(1).collect::<Vec<_>>();
     let parsed = match bu_opt::getopt_long(
         if name == "basenc" {
             OPTIONS
