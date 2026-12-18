@@ -80,6 +80,16 @@ fn documented_stops_are_evidence() {
 }
 
 #[test]
+fn only_the_query_that_answered_counts() {
+    for host in [&[][..], &["linux"], &["macos"], &["freebsd"]] {
+        let map = host_map("hostname", host);
+        // -Is prints the short name, and -V returns before any lookup.
+        assert!(map.contains(r#""addresses-short":["-s"]"#), "{map}");
+        assert!(map.contains(r#""names-version":[]"#), "{map}");
+    }
+}
+
+#[test]
 fn host_answers_count_only_for_a_host() {
     let guest = option_map("hostname");
     assert!(guest.contains(r#""addresses":[]"#), "{guest}");

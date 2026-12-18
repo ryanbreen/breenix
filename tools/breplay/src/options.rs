@@ -19,6 +19,15 @@ struct DefaultMode {
     argv: Vec<&'static str>,
 }
 
+/// hostname(1) answers one query. A later query replaces an earlier one.
+fn credit(program: &str, found: &mut BTreeSet<&'static str>, name: &'static str) {
+    const QUERIES: [&str; 7] = ["-s", "-f", "-d", "-a", "-i", "-I", "-A"];
+    if program == "hostname" && QUERIES.contains(&name) {
+        found.retain(|n| !QUERIES.contains(n));
+    }
+    found.insert(name);
+}
+
 pub struct Inventory {
     mode: Option<DefaultMode>,
     daily: BTreeSet<&'static str>,
@@ -150,6 +159,15 @@ impl Inventory {
         if matches!(program, "true" | "false") && (posix || case.argv.len() != 1) {
             return found;
         }
+        // These print their own text and return before any query.
+        if program == "hostname"
+            && case
+                .argv
+                .iter()
+                .any(|a| matches!(a.to_str(), Some("-V" | "--version" | "-h" | "--help")))
+        {
+            return found;
+        }
         let echo = program == "echo";
         if echo && posix && case.argv.first().is_none_or(|s| s != "-n") {
             return found;
@@ -214,7 +232,7 @@ impl Inventory {
                 word
             };
             if let Some(option) = self.spellings.get(key) {
-                found.insert(option.name);
+                credit(program, &mut found, option.name);
                 if option.required && !numeric_signal && !word.contains(&b'=') {
                     args.next();
                 }
@@ -241,7 +259,7 @@ impl Inventory {
                 let Some(option) = self.spellings.get([b'-', flag].as_slice()) else {
                     break;
                 };
-                found.insert(option.name);
+                credit(program, &mut found, option.name);
                 if option.required || option.optional {
                     if option.required && index + 1 == word.len() {
                         args.next();
