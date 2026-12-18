@@ -195,13 +195,19 @@ fn exec_error(cmd: &OsStr, e: io::Error) -> (OsString, u8) {
 }
 
 fn main() -> ExitCode {
+    bu_sys::restore_sigpipe();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let (error, status) = match run(&args, bu_machine::process::ioprio, &mut io::stdout().lock()) {
         Ok(words) => {
             let Some((cmd, rest)) = words.split_first() else {
                 return ExitCode::SUCCESS;
             };
-            exec_error(cmd, Command::new(cmd).args(rest).exec())
+            exec_error(
+                cmd,
+                bu_sys::preserve_sigpipe(&mut Command::new(cmd))
+                    .args(rest)
+                    .exec(),
+            )
         }
         Err(error) => (error, bu_diag::FAILURE),
     };

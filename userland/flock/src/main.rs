@@ -153,10 +153,12 @@ fn run() -> io::Result<i32> {
         exec("flock", cmd)
     }
     Ok(status(
-        cmd.status()
+        bu_sys::preserve_sigpipe(&mut cmd)
+            .status()
             .unwrap_or_else(|e| launch_error("flock", &cmd, e)),
     ))
 }
 fn main() {
+    bu_sys::restore_sigpipe();
     exit(run().unwrap_or_else(|e| fail("flock", file_error(&e), 71)))
 }

@@ -23,7 +23,7 @@ mod stdio;
 pub use scratch::ScratchFile;
 use std::io::{self, Write};
 use std::process::ExitCode;
-pub use stdio::{stderr, stdin, stdout_ready};
+pub use stdio::{preserve_sigpipe, restore_sigpipe, stderr, stdin, stdout_ready};
 
 /// Make a pipe reader available as a file operand in the next child.
 /// Keep the reader alive through spawn, then drop it before feeding the pipe.

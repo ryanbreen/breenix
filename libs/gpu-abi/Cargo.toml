@@ -12,3 +12,6 @@ path = "src/lib.rs"
 
 [features]
 alloc = []
+
+# Keep stable Cargo from loading the kernel workspace through this path dependency.
+[workspace]

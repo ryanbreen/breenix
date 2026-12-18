@@ -9,3 +9,6 @@ license = "PolyForm-Noncommercial-1.0.0"
 path = "src/lib.rs"
 
 [dependencies]
+
+# Keep stable Cargo from loading the kernel workspace through this path dependency.
+[workspace]

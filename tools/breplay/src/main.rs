@@ -101,6 +101,7 @@ fn helpers(program: &str, case: &Case) -> Vec<&'static str> {
         names.push("echo");
     }
     let candidates: &[&str] = match program {
+        "env" => &["nice", "nohup"],
         "nice" | "setsid" => &["true", "false", "tty"],
         "timeout" | "taskset" | "flock" | "time" | "xargs" => &["true", "false"],
         "stdbuf" => &["printenv"],

@@ -21,6 +21,7 @@ Device strings come from the hardware.
 ";
 
 fn main() -> ExitCode {
+    bu_sys::restore_sigpipe();
     let diag = bu_diag::Diagnostics("lsusb");
     let args: Vec<_> = env::args_os().skip(1).collect();
     let flags = match bu_opt::parse_native(

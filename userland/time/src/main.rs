@@ -165,7 +165,9 @@ fn run(parsed: bu_opt::Parsed<'_>) -> io::Result<u8> {
         Box::new(io::stderr())
     };
     let start = Instant::now();
-    let child = match time_wait::spawn(Command::new(program).args(&args[1..])) {
+    let child = match time_wait::spawn(
+        bu_sys::preserve_sigpipe(&mut Command::new(program)).args(&args[1..]),
+    ) {
         Ok(c) => c,
         Err(e) => {
             io::stderr().write_all(
@@ -219,6 +221,7 @@ use std::{
     process::ExitCode,
 };
 fn main() -> ExitCode {
+    bu_sys::restore_sigpipe();
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     let specs = &[
         Spec::new("verbose", Some('v'), Arg::Flag),

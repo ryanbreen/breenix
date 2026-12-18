@@ -61,6 +61,7 @@ fn redirect() -> io::Result<Option<OwnedFd>> {
     Ok(None)
 }
 fn main() {
+    bu_sys::restore_sigpipe();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let p = options(
         "nohup",
@@ -70,7 +71,7 @@ fn main() {
     );
     let mut cmd = command("nohup", &p.operands);
     let saved = redirect().unwrap_or_else(|e| fail("nohup", file_error(&e), 125));
-    let error = cmd.exec();
+    let error = bu_sys::preserve_sigpipe(&mut cmd).exec();
     if let Some(saved) = saved {
         let _ = bu_sys::launch::redirect(&saved, 2);
     }
