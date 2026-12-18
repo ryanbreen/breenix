@@ -1,1 +1,1 @@
-{prog}: cannot change ownership of 'new': Operation not permitted
+{prog}: cannot copy 'src/f' to 'new': Operation not permitted
