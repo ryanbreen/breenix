@@ -23,7 +23,7 @@ import re
 import subprocess
 import sys
 
-from release_records import (ALIASES, CASE_FIELDS, COMMIT, LOCAL, OPTIONS, REASONS,
+from release_records import (ALIASES, CASE_FIELDS, COMMIT, LOCAL, OPTIONS, REASONS, WITNESSES,
                              build_matcher, coverage, directory)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +31,8 @@ sys.path.insert(0, str(ROOT / "tools/speedbench"))
 from bench import ROWS
 
 UNEXPLAINED = "no recorded reason"
+# The daily options that need root or change other processes.
+PRIVILEGED = {"chroot": {"--groups", "--skip-chdir", "--userspec"}, "renice": {"-u"}}
 SYSTEMS = {"macos": "macOS", "linux": "Linux", "freebsd": "FreeBSD", "breenix": "Breenix"}
 ARCHES = {"aarch64": "ARM64", "x86_64": "x86-64"}
 FORMS = {"bu": "bu links", "individual": "individual binaries"}
@@ -222,6 +224,20 @@ def tally(cases):
     return tuple(map(states.count, ("pass", "fail", "unsupported")))
 
 
+def without_old_defaults(command, options):
+    """Drop a default that options.tsv has since renamed or given another witness, so it earns no credit."""
+    if command not in WITNESSES:
+        return options
+    old = {name for case, names in options["by_case"].items() for name in names
+           if name.startswith("@") and name not in OPTIONS[command].full
+           and (name not in LOCAL[command] or case != WITNESSES[command])}
+
+    def keep(names):
+        return [name for name in names if name not in old]
+    return {**options, "by_case": {case: keep(names) for case, names in options["by_case"].items()},
+            "daily": keep(options["daily"]), "full": keep(options["full"])}
+
+
 def read_json_suite(data, run, cached):
     record = json.loads(data)
     if cached or record.get("options") is not None:
@@ -239,8 +255,10 @@ def read_json_suite(data, run, cached):
     problem = None if stored == tally(cases) else DISAGREE
     command = record["program"]
     options = record.get("options")
-    if options is not None and options != coverage(command, cases, options["by_case"]):
-        raise ValueError("option coverage disagrees with passing cases")
+    if options is not None:
+        options = without_old_defaults(command, options)
+        if options != coverage(command, cases, options["by_case"]):
+            raise ValueError("option coverage disagrees with passing cases")
     return command, Suite(tally(cases), cases, digest(data), problem, options)
 
 
@@ -440,7 +458,7 @@ def binary_gaps(data, core, target):
     return len(clean), gaps
 
 
-def option_row(run, command, suite):
+def option_row(run, command, suite, runs=()):
     """Count common options once per family and name defaults only locally."""
     daily, full = OPTIONS[command].daily, OPTIONS[command].full
     label = command
@@ -473,7 +491,32 @@ def option_row(run, command, suite):
             reason = ", ".join(sorted({r if r in REASONS else UNEXPLAINED for _, r in results}))
         missing.append(f"{name} ({reason})")
     fractions = [f"{len(names & covered)}/{len(names)}" for names in (daily, full)]
-    return [run.name, label, *fractions, missing or "—"], suite.clean and daily <= covered
+    # A privileged option is judged where it can run.
+    exempt = privileged(run, command, suite, daily - covered, runs)
+    if exempt:
+        fractions[0] += f" + {len(exempt)} privileged"
+    return [run.name, label, *fractions, missing or "—"], suite.clean and daily <= covered | exempt.keys()
+
+
+def privileged(run, command, suite, names, runs):
+    """Daily options that macOS cannot run unprivileged, with the runs that pass them.
+
+    No test runs as root there. Each such option needs a passing case in
+    every other run at this commit, and in at least one.
+    """
+    if run.target[0] != "macos":
+        return {}
+    others = [r for r in runs if r.target[0] != "macos" and r.commit == run.commit]
+    found = {}
+    for name in names & PRIVILEGED.get(command, set()):
+        results = [suite.cases[c] for c, listed in suite.options["by_case"].items() if name in listed]
+        if not results or any(result != ("unsupported", "privileged") for result in results):
+            continue
+        passing = [r for r in others if (s := r.suites.get(command)) and s.clean
+                   and s.options is not None and name in s.options["full"]]
+        if others and len(passing) == len(others):
+            found[name] = passing
+    return found
 
 
 def option_criteria(data, core):
@@ -485,7 +528,7 @@ def option_criteria(data, core):
             gaps.append(f"{target_name(target)}: no run at the release commit")
             continue
         missing = min(len(core.commands) - sum(
-            option_row(run, c, s)[1] for c, s in run.suites.items() if s.options is not None)
+            option_row(run, c, s, data["runs"])[1] for c, s in run.suites.items() if s.options is not None)
             for run in runs)
         if missing:
             gaps.append(f"{target_name(target)}: {plural(missing, 'command')} without sufficient coverage")
@@ -700,11 +743,25 @@ def tables(data, core):
 
     yield Table("Option coverage by host",
                 "Options exercised by passing cases over options listed, excluding tested refusals from the numerator. "
-                "Daily requires 100% on each host. Full is informational. Family rows include shared "
+                "Daily requires 100% on each host. A privileged option on macOS counts as tested when it "
+                "passes in every run on the other hosts. Full is informational. Family rows include shared "
                 "options from aliases in this run. Alias rows show name-specific requirements. "
                 "A dash means unmeasured.",
                 ["Run", "Command", "Daily", "Full", "Uncovered options and reasons"],
-                [option_row(r, c, r.suites.get(c))[0] for r in runs for c in core.commands])
+                [option_row(r, c, r.suites.get(c), runs)[0] for r in runs for c in core.commands])
+
+    rows = []
+    for run in runs:
+        for command, suite in run.suites.items():
+            if suite.options is None:
+                continue
+            daily = OPTIONS[command].daily - set(suite.options["full"])
+            found = privileged(run, command, suite, daily, runs)
+            rows += [[run.name, command, name, [r.name for r in found[name]]] for name in sorted(found)]
+    yield Table("Privileged options on macOS",
+                "These daily options need root or change other processes, so macOS does not run them. "
+                "The daily gate counts each as tested because it passes in every run on the other hosts.",
+                ["Run", "Command", "Option", "Passes on"], rows, summary=True)
 
     rows = []
     for run in runs:

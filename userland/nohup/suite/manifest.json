@@ -32,6 +32,7 @@
       "env": {
         "BTEST_TERMINAL": "1"
       }
-    }
+    },
+    {"id": "append", "argv": ["echo", "saved"], "source": "manual", "fixture": "append", "env": {"BTEST_TERMINAL": "1"}, "tree": ["nohup.out"]}
   ]
 }
