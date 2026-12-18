@@ -26,7 +26,7 @@ pub fn ignore_hangup() -> io::Result<()> {
     )
 }
 
-pub use crate::pager::{on_exit, share_descriptor, spawn_shielded, with_pager_signals};
+pub use crate::pager::{share_descriptor, spawn_shielded, with_pager_signals};
 
 pub fn group_leader() -> io::Result<bool> {
     Ok(libbreenix::process::getpgrp().map_err(os_error)?.raw() == u64::from(std::process::id()))

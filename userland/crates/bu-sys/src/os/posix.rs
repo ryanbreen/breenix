@@ -43,16 +43,11 @@ pub use notifications::wait_for_child;
 #[cfg(target_os = "freebsd")]
 pub fn wait_for_child<T>(mut scan: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
     use signal::{sigaction, sigmask, Sigaction, Signal, SignalSet, SIGCHLD};
-    extern "C" fn child_exited(_: i32) {}
     let mut mask = SignalSet::default();
     mask.insert(Signal::CHLD);
     let old = mask.block()?;
     let mut prior = Sigaction::default();
-    if let Err(e) = sigaction(
-        SIGCHLD,
-        Some(&Sigaction::new(child_exited)),
-        Some(&mut prior),
-    ) {
+    if let Err(e) = sigaction(SIGCHLD, Some(&Sigaction::counted()), Some(&mut prior)) {
         old.restore()?;
         return Err(e);
     }
@@ -400,7 +395,7 @@ pub mod launch {
         use crate::signal::{sigaction, Sigaction, SIGHUP};
         sigaction(SIGHUP, Some(&Sigaction::ignore()), None)
     }
-    pub use crate::pager::{on_exit, share_descriptor, spawn_shielded, with_pager_signals};
+    pub use crate::pager::{share_descriptor, spawn_shielded, with_pager_signals};
     pub fn group_leader() -> io::Result<bool> {
         Ok(super::jobs::own_group() as u32 == std::process::id())
     }

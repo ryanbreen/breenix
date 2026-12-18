@@ -21,10 +21,9 @@ const EX: i32 = 2;
 const NB: i32 = 4;
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const UN: i32 = 8;
-extern "C" fn alarm_handler(_: i32) {}
 fn timed(fd: i32, op: i32, d: Duration) -> io::Result<()> {
     let error = |_| io::Error::other("cannot configure lock timer");
-    sigaction(SIGALRM, Some(&Sigaction::new(alarm_handler)), None).map_err(error)?;
+    sigaction(SIGALRM, Some(&Sigaction::counted()), None).map_err(error)?;
     let timer = Itimerval {
         it_value: Timeval {
             tv_sec: d

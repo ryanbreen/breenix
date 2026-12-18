@@ -141,9 +141,10 @@ pub mod signal {
         pub mask: u64,
     }
     impl Sigaction {
-        pub fn new(handler: extern "C" fn(i32)) -> Self {
+        /// Count deliveries for `handlers::caught`, and interrupt a wait.
+        pub fn counted() -> Self {
             Self {
-                handler: Handler::call(handler),
+                handler: Handler::call(crate::handlers::count),
                 ..Self::default()
             }
         }

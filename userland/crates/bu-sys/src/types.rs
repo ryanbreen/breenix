@@ -28,8 +28,16 @@ impl Timespec {
 /// A signal disposition: the default, `SIG_IGN`, or a handler. Safe code
 /// cannot make one from a number, so it cannot install a stray address.
 ///
-/// A handler interrupts arbitrary code, so write it with async-signal-safe
-/// calls and atomics only. The type does not check this.
+/// A handler interrupts arbitrary code, and safe Rust cannot check that it
+/// makes only async-signal-safe calls. So they are all in this crate, and
+/// safe code cannot install one of its own:
+///
+/// ```compile_fail,E0599
+/// extern "C" fn allocate(_: i32) {
+///     drop(vec![0; 64]);
+/// }
+/// bu_sys::signal::Sigaction::new(allocate);
+/// ```
 ///
 /// It remembers whether the code takes three arguments, so `Sigaction::flags`
 /// never holds `SA_SIGINFO`.

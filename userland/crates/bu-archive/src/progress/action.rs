@@ -1,9 +1,9 @@
 //! GNU tar 1.35 §3.8, Checkpoints. Pass archive names to the shell
 //! through its environment to keep them separate from command text.
 use super::*;
-use bu_sys::signal::{sigaction, sigmask, Sigaction, SignalSet};
+use bu_sys::signal::{sigaction, Sigaction, SignalSet};
 #[cfg(target_os = "breenix")]
-use bu_sys::signal::{sigprocmask, SIG_BLOCK};
+use bu_sys::signal::{sigmask, sigprocmask, SIG_BLOCK};
 use std::{ffi::OsStr, fs::File, process::Command, time::SystemTime};
 
 pub(super) enum Action {
@@ -17,15 +17,7 @@ pub(super) enum Action {
     Totals,
 }
 
-static RECEIVED: AtomicU64 = AtomicU64::new(0);
-
-extern "C" fn notify(sig: i32) {
-    RECEIVED.fetch_or(sigmask(sig), Ordering::Relaxed);
-    request(sig);
-}
-
-fn wait(sig: i32) -> Result<()> {
-    let mask = sigmask(sig);
+fn wait(sig: i32, waited: &Cell<u32>) -> Result<()> {
     // Unblock the requested signal during sigsuspend, even if inherited blocked.
     let mut unblocked = SignalSet::default();
     if let Some(s) = bu_sys::Signal::from_number(sig) {
@@ -34,13 +26,14 @@ fn wait(sig: i32) -> Result<()> {
     #[cfg(target_os = "breenix")]
     let old = {
         let old = SignalSet::current()?;
-        sigprocmask(SIG_BLOCK, Some(&mask), None)?;
+        sigprocmask(SIG_BLOCK, Some(&sigmask(sig)), None)?;
         old
     };
     #[cfg(not(target_os = "breenix"))]
     let old = unblocked.block()?;
     let result = loop {
-        if RECEIVED.fetch_and(!mask, Ordering::Relaxed) & mask != 0 {
+        let count = caught(sig);
+        if waited.replace(count) != count {
             break Ok(());
         }
         if let Err(e) = old.suspend_without(unblocked) {
@@ -95,7 +88,7 @@ impl Progress {
     pub(super) fn start_actions(&self) -> Result<()> {
         for action in &self.actions {
             if let Action::Wait(sig) = action {
-                sigaction(*sig, Some(&Sigaction::new(notify)), None)?;
+                sigaction(*sig, Some(&Sigaction::counted()), None)?;
             }
         }
         Ok(())
@@ -251,7 +244,7 @@ impl Options {
                 Action::Pause(seconds) => {
                     std::thread::sleep(std::time::Duration::from_secs(*seconds))
                 }
-                Action::Wait(sig) => wait(*sig)?,
+                Action::Wait(sig) => wait(*sig, &p.waited[*sig as usize])?,
                 Action::Totals => p.print_total(writing)?,
             }
         }

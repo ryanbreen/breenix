@@ -38,7 +38,7 @@ mod backend {
         Ok(u64::MAX)
     }
 
-    pub fn restore_foreground(number: i32, attrs: &Termios) {
+    pub(crate) fn restore_foreground(number: i32, attrs: &Termios) {
         let fd = Fd::from_raw(number as u64);
         let Ok(group) = process::getpgrp() else {
             return;
@@ -48,7 +48,7 @@ mod backend {
         }
     }
 
-    pub fn reraise(sig: i32) {
+    pub(crate) fn reraise(sig: i32) {
         if let Ok(pid) = process::getpid() {
             let _ = crate::signal::kill(pid.raw() as i32, sig);
         }
@@ -119,13 +119,13 @@ mod backend {
 
     /// Called from a signal handler or atexit. A numeric snapshot must
     /// still refer to our foreground terminal before we change its modes.
-    pub fn restore_foreground(fd: i32, attrs: &Termios) {
+    pub(crate) fn restore_foreground(fd: i32, attrs: &Termios) {
         if foreground_group(fd) == own_group() {
             let _ = tty::set_number(fd, abi::TCSANOW, attrs);
         }
     }
 
-    pub fn reraise(sig: i32) {
+    pub(crate) fn reraise(sig: i32) {
         let _ = crate::signal::kill(std::process::id() as i32, sig);
     }
 

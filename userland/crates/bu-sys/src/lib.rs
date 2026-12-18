@@ -4,6 +4,7 @@ pub mod configuration;
 pub mod cpu;
 pub mod errno;
 mod file_status;
+pub mod handlers;
 #[cfg(any(target_os = "breenix", target_os = "linux"))]
 pub use file_status::mounts;
 pub use file_status::Mount;

@@ -117,8 +117,7 @@ pub fn monitor(cmd: &mut Command, mask: u64, foreground: bool) -> io::Result<imp
         let action = Sigaction::default();
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
         let action = if n == crate::signal::SIGCHLD {
-            extern "C" fn child_exited(_: i32) {}
-            Sigaction::new(child_exited)
+            Sigaction::counted()
         } else {
             action
         };

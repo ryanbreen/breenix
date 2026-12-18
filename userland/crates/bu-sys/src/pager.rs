@@ -57,17 +57,3 @@ pub fn share_descriptor(command: &mut Command, fd: BorrowedFd<'_>) {
     // Std passes only standard descriptors to a child.
     unsafe { command.pre_exec(move || crate::launch::inherit(fd, false)) };
 }
-
-/// Run `cleanup` when the process exits normally.
-pub fn on_exit(cleanup: extern "C" fn()) -> io::Result<()> {
-    extern "C" {
-        fn atexit(f: extern "C" fn()) -> i32;
-    }
-    // SAFETY: atexit(3) keeps the pointer to a function with static lifetime
-    // and the required ABI. Std has no exit hook.
-    if unsafe { atexit(cleanup) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::other("atexit"))
-    }
-}
