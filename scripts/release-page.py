@@ -432,6 +432,8 @@ def suite_cell(run, command):
         text += f" incomplete ({suite.problem})"
     elif suite.counts[1]:
         text += " failed"
+    elif not suite.counts[0]:
+        text += " unsupported only"
     return text
 
 
@@ -446,13 +448,16 @@ def tables(data, core):
     for run in runs:
         suites = run.suites.values()
         full = sum(s.clean and not s.counts[2] for s in suites)
-        partial = sum(s.clean and s.counts[2] > 0 for s in suites)
+        partial = sum(s.clean and s.counts[0] > 0 and s.counts[2] > 0 for s in suites)
+        # Each case was unsupported.
+        idle = sum(s.clean and not s.counts[0] for s in suites)
         failed = sum(not s.clean for s in suites)
-        rows.append([run.name, str(full), str(partial), str(failed), str(len(core.commands) - len(suites)),
+        rows.append([run.name, str(full), str(partial), str(idle), str(failed),
+                     str(len(core.commands) - len(suites)),
                      *(f"{n:,}" for n in run.totals())])
     yield Table("Suites by host", "An incomplete suite counts as failed.",
-                ["Run", "Suites passed in full", "Passed with unsupported cases", "Suites failed", "No record",
-                 "Cases passed", "Cases failed", "Cases unsupported"], rows, summary=True)
+                ["Run", "Suites passed in full", "Passed with unsupported cases", "Unsupported cases only",
+                 "Suites failed", "No record", "Cases passed", "Cases failed", "Cases unsupported"], rows, summary=True)
 
     yield Table("Provenance", "", ["Run", "Commit", "Replay tool", "Toolchain", "Host version", "Container image", "Records"],
                 [[r.name, r.commit, r.runner, r.toolchain, r.version or "—", r.image or "—",

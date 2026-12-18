@@ -51,10 +51,10 @@ class ReleasePageTest(unittest.TestCase):
         run, page, summary = self.generate()
         self.assertEqual(run.returncode, 0, run.stderr)
 
-        # Full, with unsupported, failed, no record, then the case counts.
-        self.assertIn("| macOS ARM64, bu links | 1 | 1 | 1 | 0 | 5 | 1 | 2 |", summary)
-        self.assertIn("| Linux ARM64, bu links | 1 | 1 | 0 | 1 | 5 | 0 | 1 |", summary)
-        self.assertIn("| FreeBSD x86-64, bu links | 3 | 0 | 0 | 0 | 8 | 0 | 0 |", summary)
+        # Full, with unsupported, only unsupported, failed, no record, then the case counts.
+        self.assertIn("| macOS ARM64, bu links | 1 | 1 | 0 | 1 | 0 | 5 | 1 | 2 |", summary)
+        self.assertIn("| Linux ARM64, bu links | 1 | 1 | 0 | 0 | 1 | 5 | 0 | 1 |", summary)
+        self.assertIn("| FreeBSD x86-64, bu links | 3 | 0 | 0 | 0 | 0 | 8 | 0 | 0 |", summary)
         self.assertIn("| macOS ARM64, bu links | gzip | damaged-1 | failed |", summary)
         # Reasons in their fixed order. Totals alone carry no reason.
         self.assertIn("| macOS ARM64, bu links | 1 | 0 | 0 | 0 | 1 | 0 | 25.0% |", summary)
@@ -121,7 +121,7 @@ class ReleasePageTest(unittest.TestCase):
         # These totals claim a pass that no case result supports.
         self.edit("macos/uname.json", lambda r: r.update(passed=2))
         _, page, summary = self.generate()
-        self.assertIn("| macOS ARM64, bu links | 0 | 0 | 3 | 0 |", summary)
+        self.assertIn("| macOS ARM64, bu links | 0 | 0 | 0 | 3 | 0 |", summary)
         self.assertIn("| macOS ARM64, bu links | echo | — | 1 case missing, 0 undeclared |", summary)
         self.assertIn("counts disagree with the cases", page)
 
@@ -157,6 +157,13 @@ class ReleasePageTest(unittest.TestCase):
                 run, page, _ = self.generate()
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(key, run.stderr)
+
+    def test_unsupported_only_suite_is_not_a_pass(self):
+        path = self.base / "freebsd.tsv"
+        path.write_text(re.sub(r"(uname\t\w+)\tpass\t-", r"\1\tunsupported\tprivileged", path.read_text()))
+        _, page, summary = self.generate()
+        self.assertIn("| FreeBSD x86-64, bu links | 2 | 0 | 1 | 0 | 0 | 6 | 0 | 2 |", summary)
+        self.assertIn("<td>0/0/2 unsupported only</td>", page)
 
 
 if __name__ == "__main__":
