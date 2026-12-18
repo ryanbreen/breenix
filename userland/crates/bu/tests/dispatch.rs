@@ -156,6 +156,44 @@ fn private_reexecution_names() {
     assert_eq!(supervisor.status.code(), Some(1));
 }
 
+#[test]
+fn closed_output_statuses() {
+    let mut codes = Vec::new();
+    for name in ["vi", "view"] {
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        let out = bu().args([name, "a", "b"]).stdout(writer).output().unwrap();
+        codes.push((name, out.status.code()));
+    }
+    for args in [
+        &["kill"][..],
+        &["cpio", "-o"],
+        &["xargs", "--show-limits", "-r"],
+        &["tar", "tf", "/dev/null"],
+        &["reset"],
+    ] {
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        let mut cmd = bu();
+        // Detach reset from any controlling terminal.
+        bu_sys::launch::new_session(&mut cmd, false);
+        let out = cmd.args(args).stderr(writer).output().unwrap();
+        codes.push((args[0], out.status.code()));
+    }
+    assert_eq!(
+        codes,
+        [
+            ("vi", Some(1)),
+            ("view", Some(1)),
+            ("kill", Some(1)),
+            ("cpio", Some(0)),
+            ("xargs", Some(0)),
+            ("tar", Some(2)),
+            ("reset", Some(1)),
+        ]
+    );
+}
+
 #[cfg(any(target_os = "linux", target_os = "breenix"))]
 #[test]
 fn nested_flock_keeps_its_name() {

@@ -116,8 +116,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::Exi
         return bu_diag::Diagnostics("reset").finish(bu_io::stdout(|out| out.write_all(RIS)), 0);
     }
     if let Err(error) = restore() {
-        eprintln!("reset: {error}");
-        return std::process::ExitCode::FAILURE;
+        return bu_diag::Diagnostics("reset").error(error, 1);
     }
     std::process::ExitCode::SUCCESS
 }
