@@ -99,8 +99,11 @@ private child PID and host priority range. At nice 15, `change` requests
 absolute priority 19, and `relative` adds 2 to reach 17. The `group` case
 names group 0, which setpriority(2) reads as the caller's own group. Its
 `user` case names user 0, the caller's own account, and so also changes the
-account's other processes in the same PID namespace. It runs only when the
-runner is process 1 of a container, not on a shared account.
+account's other processes in the same PID namespace. On Linux it runs only
+when the runner is process 1 of a container. On FreeBSD it runs only when
+ps(1) lists no process of the account except the runner and its ancestors.
+It stays unsupported on macOS and on a shared account. The old priority in
+its output is the account's lowest nice value, from getpriority(2).
 
 The `script` suite sets `SHELL=/bin/sh` for cases that record a command.
 Those cases need a second PTY inside the supervisor's sandbox. Linux uses
@@ -149,6 +152,8 @@ fails if the host name changed. It reads the name and does not set it.
 A `query` row compares with hostname(1) on the host, run with the same
 arguments. On macOS and FreeBSD `-I` is checked against ifconfig(8), because
 hostname(1) lacks it there. On macOS `-f` is checked against dscacheutil(1).
+On FreeBSD `-f` and `-d` are checked against getent(1), because hostname(1)
+there prints and trims the node name.
 Apple's `-f` prints the node name, and Debian's prints the resolver's name.
 The macOS profile lets this suite read `/etc/hosts` and reach the system
 resolver. On Linux it can read `/etc/hosts`.
@@ -165,7 +170,9 @@ Use `stdout` for host data such as signal lists from `kill -l`, system
 information from `uname`, and filesystem types from `stat -f` and `df`.
 The OS field accepts `linux`, `macos`, or `freebsd`. The shared goldens
 remain required. A stdout declaration keeps stderr, status, and output
-trees shared. A `stderr` row shares everything but stderr. Use it where
+trees shared. When the case sets `stdout_prefix_bytes`, the runner reads as
+many bytes as the host's file holds, so that file must reach as far into the
+output as the shared golden does. A `stderr` row shares everything but stderr. Use it where
 Breenix keeps its own words and the hosts follow the reference tool.
 For scripted stty cases, use the host name in the `stty` row and the
 corresponding `macos-stty-save` or `freebsd-stty-save` field for restore.
