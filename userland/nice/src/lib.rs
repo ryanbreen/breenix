@@ -76,8 +76,9 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
         }
         return match getpriority(Process, 0) {
             Ok(n) => {
-                println!("{n}");
-                ExitCode::SUCCESS
+                let mut out = bu_diag::Reports::default();
+                out.line(format_args!("{n}"));
+                out.finish(&bu_diag::Diagnostics("nice"), ExitCode::SUCCESS)
             }
             Err(e) => {
                 eprintln!("nice: {e}");
