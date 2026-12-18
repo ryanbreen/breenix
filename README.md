@@ -259,5 +259,7 @@ instructions for target rules, debugging, and test evidence.
 ## License
 
 Breenix is available under the PolyForm Noncommercial License 1.0.0.
+The portable userland core, Breenix Wonderland, is available under MIT OR
+Apache-2.0, as [its notice](userland/NOTICE) describes.
 Third-party components have their own terms.
 [License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES)

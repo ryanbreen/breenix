@@ -163,8 +163,8 @@ fn informational_options_exit_before_opening_operands() {
     let dir = Scratch::new("info");
     for (arg, needle) in [
         ("-h", "--rsyncable"),
-        ("--version", "Breenix"),
-        ("-L", "PolyForm"),
+        ("--version", "gzip (Breenix Wonderland) "),
+        ("-L", "SPDX-License-Identifier: MIT OR Apache-2.0\n"),
     ] {
         let output = dir.run(&[arg, "missing"]);
         assert!(output.status.success(), "{output:?}");

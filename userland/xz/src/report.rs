@@ -278,7 +278,7 @@ pub(super) fn info(name: &str, c: &Command) -> ExitCode {
                 out.line(format_args!("XZ_VERSION={n}\nLIBLZMA_VERSION={n}"))
             } else {
                 out.line(format_args!(
-                    "{name} (Breenix) {}\nbu-xz {}",
+                    "{name} (Breenix Wonderland) {}\nbu-xz {}",
                     env!("CARGO_PKG_VERSION"),
                     env!("CARGO_PKG_VERSION")
                 ))

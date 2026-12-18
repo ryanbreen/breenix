@@ -16,6 +16,13 @@ pub const INTERNAL_ERROR: u8 = 125;
 pub const CANNOT_EXECUTE: u8 = 126;
 pub const NOT_FOUND: u8 = 127;
 
+/// Shown by the options that print license terms.
+pub const LICENSE: &str = "\
+Licensed under the MIT License or the Apache License, Version 2.0, at your option.
+SPDX-License-Identifier: MIT OR Apache-2.0
+See https://spdx.org/licenses/MIT.html and https://spdx.org/licenses/Apache-2.0.html
+";
+
 /// File command diagnostics use short errno descriptions. Breenix libc's
 /// sentences and std's numeric suffix are intended for a different audience.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
@@ -237,7 +244,7 @@ impl Diagnostics<'_> {
     }
     pub fn report_version(&self, version: &str, status: u8) -> ExitCode {
         let mut out = Reports::default();
-        out.line(format_args!("{} (Breenix userland) {version}", self.0));
+        out.line(format_args!("{} (Breenix Wonderland) {version}", self.0));
         out.finish(self, status.into())
     }
     pub fn help(&self, text: &str, status: u8) -> ExitCode {
@@ -245,7 +252,7 @@ impl Diagnostics<'_> {
     }
     pub fn version(&self, version: &str, status: u8) -> ExitCode {
         self.finish(
-            bu_io::stdout(|out| writeln!(out, "{} (Breenix userland) {version}", self.0)),
+            bu_io::stdout(|out| writeln!(out, "{} (Breenix Wonderland) {version}", self.0)),
             status,
         )
     }

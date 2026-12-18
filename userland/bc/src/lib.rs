@@ -432,7 +432,7 @@ BC_DIM_MAX      = {DIM_MAX}\n\
 BC_SCALE_MAX    = 2147483647\n\
 BC_STRING_MAX   = 2147483647\n"
                 )),
-                "warranty" => self.text("Breenix bc is supplied without warranty.\n"),
+                "warranty" => self.text("Breenix Wonderland bc is supplied without warranty.\n"),
                 _ => unreachable!(),
             },
             Stmt::Print(items) => {
@@ -657,7 +657,7 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitCode> {
     if interactive && !quiet {
         let _ = writeln!(
             io::stdout(),
-            "bc (Breenix userland) {}",
+            "bc (Breenix Wonderland) {}",
             env!("CARGO_PKG_VERSION")
         );
     }

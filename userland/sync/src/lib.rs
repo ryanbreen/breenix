@@ -2,13 +2,23 @@ use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use std::process::ExitCode;
 
-const HELP: &str = "Usage: sync [OPTION]... [FILE]...
+// Only the guest's help names its system.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+const ALL_MOUNTS: &str = "all mounts";
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+const ALL_MOUNTS: &str = "all mounts on Breenix";
+
+fn help() -> String {
+    format!(
+        "Usage: sync [OPTION]... [FILE]...
 Flush pending writes for each FILE, or all storage with no FILE.
   -d, --data          Flush file data and essential metadata
-  -f, --file-system   Flush filesystems (all mounts on Breenix)
+  -f, --file-system   Flush filesystems ({ALL_MOUNTS})
       --help       Show usage
       --version    Show the release
-";
+"
+    )
+}
 
 const OPTIONS: &[Spec] = &[
     Spec::new("data", Some('d'), Arg::Flag),
@@ -29,7 +39,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     };
     for option in &parsed.options {
         match option.name {
-            "help" => return diag.report_help(HELP, 0),
+            "help" => return diag.report_help(&help(), 0),
             "version" => return diag.report_version(env!("CARGO_PKG_VERSION"), 0),
             _ => {}
         }

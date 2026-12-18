@@ -352,7 +352,7 @@ impl Options {
                     b"version" => {
                         let name = if tar { "tar" } else { "cpio" };
                         out.line(format_args!(
-                            "{name} (Breenix) {}",
+                            "{name} (Breenix Wonderland) {}",
                             env!("CARGO_PKG_VERSION")
                         ));
                         return Ok(None);

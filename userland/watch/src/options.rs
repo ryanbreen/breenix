@@ -121,7 +121,7 @@ pub fn parse(args: &[OsString]) -> Result<Option<(Options, Vec<&OsStr>)>, OsStri
             }
             "version" => {
                 info(format_args!(
-                    "watch (Breenix) {}",
+                    "watch (Breenix Wonderland) {}",
                     env!("CARGO_PKG_VERSION")
                 ))?;
                 return Ok(None);

@@ -378,12 +378,12 @@ fn parse_options(program: &OsStr, mut args: &[OsString]) -> Result<Option<Config
                 "help" => return output(help(name)),
                 "version" => {
                     return output(format!(
-                        "{name} (Breenix userland) {}\n",
+                        "{name} (Breenix Wonderland) {}\n",
                         env!("CARGO_PKG_VERSION")
                     ))
                 }
                 "copyright" => {
-                    return output("Breenix userland, PolyForm Noncommercial License 1.0.0\n")
+                    return output(format!("Breenix Wonderland gawk\n{}", bu_diag::LICENSE))
                 }
                 "assign" | "field-separator" => assignments.push((opt.name, bytes.to_vec())),
                 "file" | "exec" | "include" => {
