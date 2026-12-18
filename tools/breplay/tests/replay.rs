@@ -1,9 +1,10 @@
 //! The integration test executable doubles as the prebuilt command.
 use bu_case::json::Json;
+use bu_sys::signal::{self, Signal, SignalSet};
 use std::{
     env, fs,
     io::{self, Read, Write},
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, process::CommandExt},
     path::Path,
     process::{self, Command},
 };
@@ -101,6 +102,11 @@ fn probe() {
         b"block" => loop {
             std::thread::park()
         },
+        // Return normally when the signal is ignored or stays pending.
+        b"raise" => {
+            let number = args[2].to_str().unwrap().parse().unwrap();
+            signal::kill(process::id() as i32, number).unwrap();
+        }
         b"descendant" => {
             let mut child = Command::new(&args[0]).arg("block").spawn().unwrap();
             // Leaving both pipe writers open must not hold up the supervisor.
@@ -209,6 +215,39 @@ fn main() {
         [1, 0, 0],
     );
     println!("ok device opens in a detached session");
+    // nohup ignores HUP, and a shell without job control ignores INT and
+    // QUIT for a background command. Block TERM to cover the mask as well.
+    let mut cases = Vec::new();
+    for n in [1, 2, 3, 15] {
+        golden(&format!("raise-{n}"), b"", b"", &format!("signal:{n}\n"));
+        cases.push(format!(
+            r#"{{"id":"raise-{n}","source":"manual","argv":["raise","{n}"]}}"#
+        ));
+    }
+    fs::write(
+        dir.join("manifest.json"),
+        format!(
+            r#"{{"format":1,"program":"probe","binary":"probe","cases":[{}]}}"#,
+            cases.join(",")
+        ),
+    )
+    .unwrap();
+    let mut detached = Command::new(env!("CARGO_BIN_EXE_breplay"));
+    detached.args([env::current_exe().unwrap().as_path(), &dir, &root]);
+    // SAFETY: only signal system calls between fork and exec.
+    unsafe {
+        detached.pre_exec(|| {
+            for n in [signal::SIGHUP, signal::SIGINT, signal::SIGQUIT] {
+                signal::sigaction(n, Some(&signal::Sigaction::ignore()), None)?;
+            }
+            let mut blocked = SignalSet::default();
+            blocked.insert(Signal::TERM);
+            blocked.block().map(|_| ())
+        });
+    }
+    let result = detached.output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    println!("ok cases do not inherit the launcher's ignored or blocked signals");
     // Probe the same volume independently. A representable byte name must
     // reach the command and compare against its golden on both invocations.
     let name = dir.join(std::ffi::OsStr::from_bytes(b"a\xff"));

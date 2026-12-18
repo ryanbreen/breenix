@@ -24,6 +24,7 @@ mod terminal;
 mod variants;
 
 use bu_case::{json::Json, Case, Fixture, Stdout, Suite};
+use bu_sys::signal;
 use scratch::{remove_scratch, Scratch, SCRATCH_LIMIT};
 use std::{
     env,
@@ -33,10 +34,10 @@ use std::{
     os::unix::{
         ffi::OsStrExt,
         fs::{symlink, DirBuilderExt, PermissionsExt},
-        process::ExitStatusExt,
+        process::{CommandExt, ExitStatusExt},
     },
     path::{Path, PathBuf},
-    process::{Child, ExitCode, Stdio},
+    process::{Child, Command, ExitCode, Stdio},
     time::{Duration, Instant},
 };
 
@@ -359,6 +360,31 @@ fn recorder_shell_fixture() {
     assert!(unsupported("script", case, &Default::default()).is_some());
 }
 
+// POSIX exec keeps ignored signals ignored and the signal mask in place.
+// Under nohup or a background shell, a case would inherit both and survive
+// the signal it expects. The captures started with default actions.
+fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Result<Command> {
+    let mut cmd = host::command(binary, dir, case, program)?;
+    let signals = bu_sys::screen::signal_mask().op("list signals")?;
+    // FreeBSD signal(3) assigns 32 to SIGTHR, which sigaction rejects.
+    #[cfg(target_os = "freebsd")]
+    let signals = signals & !signal::sigmask(32);
+    // SAFETY: only signal system calls and stack storage before exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            for n in 1..=64 {
+                if signals & signal::sigmask(n) != 0
+                    && !matches!(n, signal::SIGKILL | signal::SIGSTOP)
+                {
+                    signal::sigaction(n, Some(&signal::Sigaction::default_action()), None)?;
+                }
+            }
+            signal::SignalSet::default().restore()
+        });
+    }
+    Ok(cmd)
+}
+
 // A private cat blocks on our pipe in its own restricted session. Its PID
 // stays reserved until we reap it, even if the command sends SIGKILL.
 struct Target {
@@ -376,7 +402,7 @@ impl Target {
             b"9" => Some(9),
             _ => return Err("invalid process fixture".into()),
         };
-        let child = host::command(&binary.with_file_name("cat"), dir, case, "cat")
+        let child = command(&binary.with_file_name("cat"), dir, case, "cat")
             .op("prepare process fixture")?
             .current_dir(dir)
             .env_clear()
@@ -485,7 +511,7 @@ fn run_case(
     }
     let input = suite.join("inputs").join(format!("{}.in", case.input_id()));
     let command_start = Instant::now();
-    let mut cmd = host::command(binary, dir, case, program).op("prepare case command")?;
+    let mut cmd = command(binary, dir, case, program).op("prepare case command")?;
     let io_start = Instant::now();
     cmd.current_dir(dir).env_clear();
     // Spill files belong under the case's write policy and scratch budget.
