@@ -577,7 +577,7 @@ impl Live<'_> {
         for parent in parents {
             claim.push_str(&format!("together {state} {}\n", quote(&self.at(parent))));
         }
-        // This fails if the name is taken, so all that is ever inside is this sync's.
+        // mkdir refuses a name that is taken, so the directory starts empty and is this sync's.
         let directory = quote(&self.at(&sync.directory()));
         claim.push_str(&format!("mkdir -m 700 {directory}\n"));
         self.script(&claim)?;

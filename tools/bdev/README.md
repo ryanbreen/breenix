@@ -139,9 +139,12 @@ Serialize these runs with other users of the box, as for `sync`.
    offline. It stops if the build changed a tracked file, such as a lock file.
 4. It compares `/bin`, `/sbin`, and `/usr` in that image with the box, and prints
    `ADD`, `REPLACE`, or `REMOVE` for each difference. `--dry-run` ends here.
-5. It syncs the source tree as `sync --delete` does. Then it stages each new file
-   beside its destination, checks its SHA-256, and renames the staged files into
-   place. Running programs keep the file they started from.
+5. It syncs the source tree as `sync --delete` does. Then it creates the sync's own
+   directory, `/var/lib/btest/userland-sync-<time>`, readable by root alone. It sends
+   each new file there, checks its SHA-256, and makes a hard link there to each file it
+   will replace. Last, it renames the new files into place. Each rename first checks that
+   the path still holds the file that the sync found there. Running programs keep the file
+   they started from.
 
 `--only COMMAND` installs the named commands from `/bin`, `/sbin`, `/usr/bin`, and
 `/usr/sbin` alone, and can be repeated. If the command is a link, the file it runs is
@@ -154,16 +157,19 @@ different bytes. Later syncs build in the same place.
 The record is `/var/lib/btest/userland-sync.json`. It is separate from btest's
 `installed.json`, whose readers expect one history per package. It holds the
 image's commit, the userland's commit, and each sync's changes with the name, path,
-old and new SHA-256, mode, and owner. Replaced files stay in
-`/var/lib/btest/sync-prev` for the last three syncs. Another system image starts a
-new record. In a name that is not UTF-8, the record writes each stray byte as the
+and the old and new file's device, inode, SHA-256, mode, and owner. The directories of the
+last three syncs, with the files they replaced, stay on the box. Another system image starts
+a new record. In a name that is not UTF-8, the record writes each stray byte as the
 character U+E000 plus that byte.
 `--status` prints both commits and the last complete sync. A sync that stopped partway
 is under `interrupted`.
 
-`--rollback` undoes the last sync, and also one that stopped partway. It refuses,
-before any change, if a path was modified on the box since that sync. `btest rollback` likewise
-refuses a package whose file a sync has replaced.
+`--rollback` undoes the last sync, and also one that stopped partway. It renames the
+replaced files themselves back, so each is again the same inode, with the hard links it had.
+It changes only the paths in the record, and then removes the sync's directory. It refuses,
+before any change, if a path was modified on the box since that sync. That includes a
+replaced file modified through another hard link. `btest rollback` likewise refuses a
+package whose file a sync has replaced.
 
 A sync does not remove a command that the target commit no longer has. If the command
 moved to another of those four directories, the old copy goes only when it is still what
