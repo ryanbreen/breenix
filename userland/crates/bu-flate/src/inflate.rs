@@ -1,320 +1,587 @@
+//! RFC 1951 decoding. Nearly every token goes through `tokens`, which
+//! needs spare bytes in the input span and spare room in the output.
+//! `careful` decodes the rest one bit at a time, so it never reads past
+//! the last code. A trailer, a stored block, or another member may follow.
 use super::*;
 
-// Borrow whole bytes from fill_buf until we know how many the block used.
-// A trailer, a stored block, or another member may follow the last code.
 struct Bits<'a, R> {
     input: &'a mut R,
     low: u64,
-    left: u8,
-    ahead: u8,
+    left: u32,
 }
 impl<R: BufRead> Bits<'_, R> {
-    fn commit(&mut self) {
-        if self.ahead != 0 {
-            self.input.consume(usize::from(self.ahead - self.left / 8));
-            self.ahead = 0;
-            self.left %= 8;
-            self.low &= (1 << self.left) - 1;
-        }
-    }
-
-    fn refill(&mut self) -> io::Result<()> {
-        self.commit();
-        let buf = self.input.fill_buf()?;
-        if let Some(word) = buf.first_chunk::<8>() {
-            // Seven bytes leave room for the previous partial byte.
-            self.low |= (u64::from_le_bytes(*word) & 0x00ff_ffff_ffff_ffff) << self.left;
-            self.left += 56;
-            self.ahead = 7;
-        } else {
-            for &byte in buf {
-                self.low |= u64::from(byte) << self.left;
-                self.left += 8;
-                self.ahead += 1;
-            }
-        }
-        Ok(())
-    }
-
-    // A field, or the code itself, needs bits past this short buffer.
-    fn extend(&mut self) -> io::Result<()> {
-        self.input.consume(self.ahead.into());
-        self.ahead = 0;
-        self.low |= u64::from(read::<1>(self.input)?[0]) << self.left;
-        self.left += 8;
-        Ok(())
-    }
-
-    #[inline(always)]
+    #[inline]
     fn take(&mut self, n: u8) -> io::Result<usize> {
-        if self.left < n {
-            self.refill()?;
-            while self.left < n {
-                self.extend()?;
-            }
+        let n = u32::from(n);
+        while self.left < n {
+            self.low |= u64::from(read::<1>(self.input)?[0]) << self.left;
+            self.left += 8;
         }
         let value = self.low & ((1 << n) - 1);
         self.low >>= n;
         self.left -= n;
         Ok(value as usize)
     }
-}
 
-// RFC 1951 §§3.2.2 and 3.2.5. Above the four-bit code length, a match
-// stores a flag, three extra-bit count bits, and the base length minus 3.
-// Other codes, including reserved symbols 286 and 287, stay literal.
-// A length of 0 marks an invalid prefix.
-const MATCH: usize = 1 << 11;
-
-struct Tree {
-    table: Vec<u16>,
-    width: u8,
-}
-#[derive(Clone, Copy)]
-enum Alphabet {
-    Lengths,
-    Literals,
-    Distances,
-}
-impl Tree {
-    fn new(lengths: &[u8], alphabet: Alphabet) -> io::Result<Self> {
-        let codes = canonical(lengths, matches!(alphabet, Alphabet::Lengths))?;
-        let width = lengths.iter().copied().max().unwrap_or(0);
-        let mut table = vec![0; 1 << width];
-        for (symbol, (&len, code)) in lengths.iter().zip(codes).enumerate() {
-            if len == 0 {
-                continue;
+    // Extend a canonical code until it falls within the codes of its
+    // length (§3.2.2). Codes of one length are consecutive integers.
+    fn symbol(&mut self, code: &Code) -> io::Result<usize> {
+        let (mut value, mut first, mut index) = (0, 0, 0);
+        for &count in &code.counts[1..=code.longest as usize] {
+            let count = usize::from(count);
+            value |= self.take(1)?;
+            if value < first + count {
+                return Ok(code.symbols[index + value - first].into());
             }
-            let value = match (alphabet, symbol) {
-                // Distance minus one is a two-bit prefix followed by
-                // the extra bits. Reserve MATCH for invalid codes 30 and 31.
-                (Alphabet::Distances, 0..=29) => {
-                    let extra = usize::from(dist_extra(symbol));
-                    (((DIST[symbol] - 1) >> extra) << 4) | extra
-                }
-                (Alphabet::Distances, _) => MATCH,
-                (Alphabet::Literals, 257..=285) => {
-                    let i = symbol - 257;
-                    MATCH | (usize::from(EXTRA[i]) << 8) | (LENGTH[i] - 3)
-                }
-                _ => symbol,
-            };
-            let entry = (value as u16) << 4 | u16::from(len);
-            for slot in table.iter_mut().skip(code as usize).step_by(1 << len) {
-                *slot = entry;
+            index += count;
+            first = (first + count) << 1;
+            value <<= 1;
+        }
+        Err(corrupt())
+    }
+}
+
+// The symbols in code order, with the number of codes of each length.
+struct Code {
+    counts: [u16; 16],
+    symbols: [u16; 288],
+    longest: u32,
+}
+
+impl Code {
+    // §3.2.2. Reject oversubscribed and incomplete codes, except a single
+    // one-bit code or an unused distance alphabet (§3.2.7).
+    fn new(lengths: &[u8], complete: bool) -> io::Result<Self> {
+        let mut counts = [0; 16];
+        for &len in lengths {
+            counts[usize::from(len)] += 1;
+        }
+        counts[0] = 0;
+        let mut index = [0; 17];
+        let (mut used, mut longest) = (0, 0);
+        for len in 1..=15 {
+            index[len + 1] = index[len] + counts[len];
+            used += usize::from(counts[len]) << (15 - len);
+            if counts[len] != 0 {
+                longest = len as u32;
             }
         }
-        Ok(Self { table, width })
-    }
-
-    #[inline(always)]
-    fn symbol(&self, bits: &mut Bits<impl BufRead>) -> io::Result<usize> {
-        if bits.left < self.width {
-            bits.refill()?;
-        }
-        loop {
-            let entry = self.table[(bits.low as usize) & (self.table.len() - 1)];
-            let len = (entry & 15) as u8;
-            if len != 0 && len <= bits.left {
-                bits.low >>= len;
-                bits.left -= len;
-                return Ok((entry >> 4) as usize);
-            }
-            if bits.left >= self.width {
-                return Err(corrupt());
-            }
-            // Only extend if the actual code needs it. A short end code
-            // can be valid even when fewer than width bits remain.
-            bits.extend()?;
-        }
-    }
-}
-
-fn dynamic(bits: &mut Bits<impl BufRead>, work: &mut Work) -> io::Result<(Tree, Tree)> {
-    let nl = 257 + bits.take(5)?;
-    let nd = 1 + bits.take(5)?;
-    let nc = 4 + bits.take(4)?;
-    if nl > 286 {
-        return Err(corrupt());
-    }
-    let mut lengths = [0; 19];
-    for &index in &ORDER[..nc] {
-        lengths[index] = bits.take(3)? as u8;
-    }
-    let tree = Tree::new(&lengths, Alphabet::Lengths)?;
-    let mut alphabet = Vec::with_capacity(nl + nd);
-    while alphabet.len() < nl + nd {
-        work.charge(1)?;
-        let (value, count) = match tree.symbol(bits)? {
-            16 => (*alphabet.last().ok_or_else(corrupt)?, 3 + bits.take(2)?),
-            17 => (0, 3 + bits.take(3)?),
-            18 => (0, 11 + bits.take(7)?),
-            n => (n as u8, 1),
-        };
-        if alphabet.len() + count > nl + nd {
+        if used != 32768 && (complete || !(used == 0 || (used == 16384 && counts[1] == 1))) {
             return Err(corrupt());
         }
-        alphabet.resize(alphabet.len() + count, value);
+        let mut symbols = [0; 288];
+        for (symbol, &len) in lengths.iter().enumerate() {
+            if len != 0 {
+                let at = &mut index[usize::from(len)];
+                symbols[usize::from(*at)] = symbol as u16;
+                *at += 1;
+            }
+        }
+        Ok(Self {
+            counts,
+            symbols,
+            longest,
+        })
     }
-    if alphabet[256] == 0 {
-        return Err(corrupt());
+}
+
+// Table entries pack everything one lookup can resolve.
+//
+//   bits  0..6   bits to consume, including a match length's extra bits
+//   bits  6..12  bits before those extra bits
+//   bits 12..14  number of literals
+//   bits 14..22  first literal
+//   bits 22..30  second literal, or the base match length minus 3
+//   bit  30      neither a literal nor a match
+//   bit  31      ends in a match length
+//
+// A distance keeps its base minus 1 from bit 12, below the same flags.
+// A special entry holds END, INVALID, or the offset of a second table.
+const MATCH: u32 = 1 << 31;
+const SPECIAL: u32 = 1 << 30;
+const END: u32 = SPECIAL | 1 << 28;
+const INVALID: u32 = SPECIAL | 1 << 29;
+const FIRST: u32 = 255 << 14;
+
+// First lookups resolve this many bits. Longer codes need a second one.
+const LITERAL_BITS: u32 = 11;
+const DISTANCE_BITS: u32 = 9;
+// A complete code has at least two symbols below each long prefix, so
+// there are at most 144 second tables of 16 entries and 16 of 64.
+const LITERALS: usize = (1 << LITERAL_BITS) + 144 * 16;
+const DISTANCES: usize = (1 << DISTANCE_BITS) + 16 * 64;
+
+struct Table<const N: usize> {
+    entries: Box<[u32; N]>,
+    code: Code,
+    // Index bits of each second table.
+    second: u32,
+}
+
+impl<const N: usize> Table<N> {
+    fn new() -> Self {
+        Self {
+            entries: vec![INVALID; N].into_boxed_slice().try_into().unwrap(),
+            code: Code {
+                counts: [0; 16],
+                symbols: [0; 288],
+                longest: 0,
+            },
+            second: 0,
+        }
     }
-    Ok((
-        Tree::new(&alphabet[..nl], Alphabet::Literals)?,
-        Tree::new(&alphabet[nl..], Alphabet::Distances)?,
-    ))
+
+    // Place each code at its reversed value, since the stream holds the
+    // first bit of a code lowest.
+    fn fill(&mut self, width: u32, value: impl Fn(usize, u32) -> u32) {
+        let entries = &mut self.entries[..];
+        let Code {
+            counts,
+            symbols,
+            longest,
+        } = &self.code;
+        let longest = *longest;
+        self.second = longest.saturating_sub(width);
+        entries[0] = INVALID;
+        let (mut code, mut index) = (0u32, 0);
+        for len in 1..=width {
+            // The shorter codes repeat with either value of the next bit.
+            let half = 1 << (len - 1);
+            entries.copy_within(..half, half);
+            code <<= 1;
+            for _ in 0..counts[len as usize] {
+                let at = code.reverse_bits() >> (32 - len);
+                entries[at as usize] = value(symbols[index].into(), len);
+                code += 1;
+                index += 1;
+            }
+        }
+        let mut next = 1usize << width;
+        let mut prefix = usize::MAX;
+        for len in width + 1..=longest {
+            code <<= 1;
+            for _ in 0..counts[len as usize] {
+                let at = (code.reverse_bits() >> (32 - len)) as usize;
+                code += 1;
+                if prefix != at & ((1 << width) - 1) {
+                    prefix = at & ((1 << width) - 1);
+                    entries[prefix] = SPECIAL | next as u32;
+                    next += 1 << self.second;
+                }
+                let start = entries[prefix] as usize & 0xffff;
+                let entry = value(symbols[index].into(), len);
+                index += 1;
+                for slot in entries[start..start + (1 << self.second)]
+                    .iter_mut()
+                    .skip(at >> width)
+                    .step_by(1 << (len - width))
+                {
+                    *slot = entry;
+                }
+            }
+        }
+    }
+}
+
+impl Table<LITERALS> {
+    fn literals(&mut self, lengths: &[u8]) -> io::Result<()> {
+        self.code = Code::new(lengths, false)?;
+        self.fill(LITERAL_BITS, |symbol, len| match symbol {
+            0..=255 => len | len << 6 | 1 << 12 | (symbol as u32 * 0x101) << 14,
+            256 => END | len,
+            257..=285 => {
+                let i = symbol - 257;
+                let extra = u32::from(EXTRA[i]);
+                MATCH | (len + extra) | len << 6 | (LENGTH[i] as u32 - 3) << 22
+            }
+            _ => INVALID,
+        });
+        // Join a literal with the literal or match length after it when the
+        // first lookup holds both codes. The second one has a lower index,
+        // so going down always reads entries that are still single.
+        for i in (0..1 << LITERAL_BITS).rev() {
+            let entry = self.entries[i];
+            if entry < SPECIAL {
+                let len = entry & 63;
+                let after = self.entries[i >> len];
+                if after & SPECIAL == 0 && len + (after >> 6 & 63) <= LITERAL_BITS {
+                    self.entries[i] =
+                        (after & !FIRST | entry & FIRST) + (len | len << 6 | 1 << 12);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Table<DISTANCES> {
+    fn distances(&mut self, lengths: &[u8]) -> io::Result<()> {
+        self.code = Code::new(lengths, false)?;
+        self.fill(DISTANCE_BITS, |symbol, len| {
+            if symbol < 30 {
+                let extra = u32::from(dist_extra(symbol));
+                (len + extra) | len << 6 | (DIST[symbol] as u32 - 1) << 12
+            } else {
+                INVALID
+            }
+        });
+        Ok(())
+    }
+}
+
+struct Trees {
+    literal: Table<LITERALS>,
+    distance: Table<DISTANCES>,
+}
+
+impl Trees {
+    fn new() -> Self {
+        Self {
+            literal: Table::new(),
+            distance: Table::new(),
+        }
+    }
+
+    fn read(&mut self, bits: &mut Bits<impl BufRead>, work: &mut Work) -> io::Result<()> {
+        let nl = 257 + bits.take(5)?;
+        let nd = 1 + bits.take(5)?;
+        let nc = 4 + bits.take(4)?;
+        if nl > 286 {
+            return Err(corrupt());
+        }
+        let mut lengths = [0; 19];
+        for &index in &ORDER[..nc] {
+            lengths[index] = bits.take(3)? as u8;
+        }
+        let code = Code::new(&lengths, true)?;
+        let mut lengths = [0; 286 + 32];
+        let mut at = 0;
+        while at < nl + nd {
+            work.charge(1)?;
+            let (value, count) = match bits.symbol(&code)? {
+                16 if at == 0 => return Err(corrupt()),
+                16 => (lengths[at - 1], 3 + bits.take(2)?),
+                17 => (0, 3 + bits.take(3)?),
+                18 => (0, 11 + bits.take(7)?),
+                n => (n as u8, 1),
+            };
+            if at + count > nl + nd {
+                return Err(corrupt());
+            }
+            lengths[at..at + count].fill(value);
+            at += count;
+        }
+        if lengths[256] == 0 {
+            return Err(corrupt());
+        }
+        self.literal.literals(&lengths[..nl])?;
+        self.distance.distances(&lengths[nl..nl + nd])
+    }
 }
 
 // Batch four windows per write, retaining just the most recent one.
 const BATCH: usize = 4 * WINDOW;
-const END: usize = WINDOW + BATCH;
+const FULL: usize = WINDOW + BATCH;
+// One pass of the token loop starts below FULL. It can append six literals
+// and a match of 258 bytes, whose last chunk can spill 31 bytes further.
+const ROOM: usize = FULL + 6 + 258 + CHUNK;
+const CHUNK: usize = 32;
 
 struct History<'a, W> {
     out: &'a mut W,
-    buf: Vec<u8>,
+    buf: Box<[u8; ROOM]>,
     pos: usize,
     full: bool,
 }
 impl<W: Write> History<'_, W> {
     // Keep the preceding window contiguous with the output in progress.
     // Only the logical bytes up to pos can be referenced or flushed.
-    #[inline]
     fn advance(&mut self, n: usize) -> io::Result<()> {
         self.pos += n;
-        if self.pos >= END {
-            self.flush_batch()?;
+        if self.pos >= FULL {
+            let end = self.pos;
+            // Remove the batch from pending output before a fallible write.
+            self.pos -= BATCH;
+            self.out.write_all(&self.buf[WINDOW..FULL])?;
+            self.buf.copy_within(BATCH..end, 0);
+            self.full = true;
         }
         Ok(())
-    }
-
-    #[cold]
-    fn flush_batch(&mut self) -> io::Result<()> {
-        let end = self.pos;
-        // Remove the batch from pending output before a fallible write.
-        self.pos -= BATCH;
-        self.out.write_all(&self.buf[WINDOW..END])?;
-        self.buf.copy_within(BATCH..end, 0);
-        self.full = true;
-        Ok(())
-    }
-
-    #[inline(always)]
-    fn copy(&mut self, distance: usize, length: usize) -> io::Result<()> {
-        if !self.full && distance > self.pos - WINDOW {
-            return Err(corrupt());
-        }
-        let start = self.pos - distance;
-        // A match is at most 258 bytes (§3.2.5). The spare tail lets a
-        // short match use a fixed-width copy even across a flush boundary.
-        if length <= 16 && distance >= length {
-            // The unused suffix can overlap the destination. Read the
-            // entire source before writing, and advance only by length.
-            let bytes = *self.buf[start..].first_chunk::<16>().unwrap();
-            *self.buf[self.pos..].first_chunk_mut::<16>().unwrap() = bytes;
-        } else if length <= 32 && distance >= 16 {
-            for offset in [0, 16] {
-                let bytes = *self.buf[start + offset..].first_chunk::<16>().unwrap();
-                *self.buf[self.pos + offset..]
-                    .first_chunk_mut::<16>()
-                    .unwrap() = bytes;
-            }
-        } else {
-            self.copy_variable(start, distance, length);
-        }
-        self.advance(length)
-    }
-
-    fn copy_variable(&mut self, start: usize, distance: usize, length: usize) {
-        if length <= distance {
-            self.buf.copy_within(start..start + length, self.pos);
-        } else if distance == 1 {
-            let byte = self.buf[start];
-            self.buf[self.pos..self.pos + length].fill(byte);
-        } else {
-            // Overlap repeats the bytes just produced. Double the available
-            // prefix each time, keeping each individual copy disjoint.
-            let mut copied = 0;
-            while copied < length {
-                let n = (length - copied).min(distance + copied);
-                self.buf.copy_within(start..start + n, self.pos + copied);
-                copied += n;
-            }
-        }
-    }
-}
-
-trait Codes {
-    fn code(&mut self, tree: &Tree) -> io::Result<usize>;
-    fn extra(&mut self, count: u8) -> io::Result<usize>;
-}
-
-impl<R: BufRead> Codes for Bits<'_, R> {
-    fn code(&mut self, tree: &Tree) -> io::Result<usize> {
-        tree.symbol(self)
-    }
-    fn extra(&mut self, count: u8) -> io::Result<usize> {
-        self.take(count)
-    }
-}
-
-// A complete token fits in the low bits, so no field needs a refill.
-struct Word {
-    low: u64,
-    left: u8,
-}
-
-impl Codes for Word {
-    fn code(&mut self, tree: &Tree) -> io::Result<usize> {
-        let entry = tree.table[self.low as usize & (tree.table.len() - 1)];
-        let len = (entry & 15) as u8;
-        if len == 0 {
-            return Err(corrupt());
-        }
-        self.low >>= len;
-        self.left -= len;
-        Ok((entry >> 4) as usize)
-    }
-    fn extra(&mut self, count: u8) -> io::Result<usize> {
-        let value = self.low & ((1 << count) - 1);
-        self.low >>= count;
-        self.left -= count;
-        Ok(value as usize)
     }
 }
 
 #[inline(always)]
-fn step(
-    bits: &mut impl Codes,
-    literal: &Tree,
-    dist: &Tree,
+fn chunk<const N: usize>(buf: &mut [u8; ROOM], from: usize, to: usize) {
+    let bytes = *buf[from..].first_chunk::<N>().unwrap();
+    *buf[to..].first_chunk_mut::<N>().unwrap() = bytes;
+}
+
+// The caller has checked that distance is at most pos. A match is at most
+// 258 bytes (§3.2.5), and bytes written past its end are overwritten later.
+#[inline(always)]
+fn copy(buf: &mut [u8; ROOM], pos: usize, distance: usize, length: usize) {
+    let start = pos.wrapping_sub(distance);
+    // Reading the chunk before writing it makes a short match correct at
+    // any distance that covers its length.
+    chunk::<CHUNK>(buf, start, pos);
+    if length > distance.min(CHUNK) {
+        copy_long(buf, pos, distance, length);
+    }
+}
+
+fn copy_long(buf: &mut [u8; ROOM], pos: usize, distance: usize, length: usize) {
+    let end = pos + length;
+    if distance == 1 {
+        let byte = buf[pos - 1];
+        buf[pos..end].fill(byte);
+        return;
+    }
+    // Overlap repeats the bytes just produced. Double the span between
+    // source and destination until a whole chunk fits in it.
+    let (mut at, mut gap) = (pos, distance);
+    while gap < CHUNK {
+        // The bytes past the gap are garbage until the next copy.
+        chunk::<CHUNK>(buf, pos - distance, at);
+        at += gap;
+        gap *= 2;
+    }
+    while at < end {
+        chunk::<CHUNK>(buf, at - gap, at);
+        at += CHUNK;
+    }
+}
+
+// The bit buffer while tokens runs. Only the low six bits of left count,
+// so consuming an entry can subtract all of it.
+struct Word {
+    low: u64,
+    left: u32,
+    at: usize,
+}
+impl Word {
+    // Top up to at least 56 bits without a branch. The bits above left are
+    // either zero or already equal to the ones the next word puts there.
+    #[inline(always)]
+    fn refill(&mut self, span: &[u8]) {
+        let next = u64::from_le_bytes(*span[self.at..].first_chunk().unwrap());
+        self.low |= next.wrapping_shl(self.left);
+        self.at = self.at.wrapping_add(((!self.left & 63) >> 3) as usize);
+        self.left |= 56;
+    }
+
+    #[inline(always)]
+    fn consume(&mut self, entry: u32) {
+        self.low = self.low.wrapping_shr(entry);
+        self.left = self.left.wrapping_sub(entry);
+    }
+
+    // The extra bits that follow an entry's code.
+    #[inline(always)]
+    fn extra(&self, entry: u32) -> usize {
+        ((self.low & !u64::MAX.wrapping_shl(entry)) >> (entry >> 6 & 63)) as usize
+    }
+}
+
+enum Stop {
+    Short,
+    End,
+    Corrupt,
+}
+
+// Two refills of up to seven bytes each, then a whole word.
+const SPARE: usize = 24;
+
+/// Decode until the block ends or input or output runs short. Returns the
+/// new output position and the number of matches.
+#[inline(never)]
+fn tokens(
+    trees: &Trees,
+    span: &[u8],
+    word: &mut Word,
+    buf: &mut [u8; ROOM],
+    mut pos: usize,
+    limit: usize,
+    reach: (usize, usize),
+) -> (Stop, usize, u64) {
+    let literal = &*trees.literal.entries;
+    let distances = &*trees.distance.entries;
+    let (oldest, window) = reach;
+    let limit = limit.min(FULL);
+    let mut bits = Word { ..*word };
+    let mut matches = 0u64;
+    let last = span.len() - SPARE;
+    let stop = loop {
+        if pos >= limit || bits.at > last {
+            break Stop::Short;
+        }
+        macro_rules! lookup {
+            () => {
+                literal[bits.low as usize & ((1 << LITERAL_BITS) - 1)]
+            };
+        }
+        // Store both literal bytes and keep the ones that count.
+        macro_rules! put {
+            ($entry:expr) => {
+                *buf[pos..].first_chunk_mut().unwrap() = (($entry >> 14) as u16).to_le_bytes();
+                pos = pos.wrapping_add(($entry >> 12 & 3) as usize);
+            };
+        }
+        bits.refill(span);
+        let mut entry = lookup!();
+        // Three first lookups leave 23 bits. A length needs at most 20.
+        if entry < SPECIAL {
+            put!(entry);
+            bits.consume(entry);
+            entry = lookup!();
+            if entry < SPECIAL {
+                put!(entry);
+                bits.consume(entry);
+                entry = lookup!();
+                if entry < SPECIAL {
+                    put!(entry);
+                    bits.consume(entry);
+                    continue;
+                }
+            }
+        }
+        if entry < MATCH {
+            if entry < END {
+                let second = (bits.low >> LITERAL_BITS) as usize & ((1 << trees.literal.second) - 1);
+                entry = literal[(entry & 0xffff) as usize + second];
+            }
+            if entry < SPECIAL {
+                put!(entry);
+                bits.consume(entry);
+                continue;
+            }
+            if entry < MATCH {
+                if entry >= INVALID {
+                    break Stop::Corrupt;
+                }
+                bits.consume(entry);
+                break Stop::End;
+            }
+        }
+        put!(entry);
+        let length = 3 + (entry >> 22 & 255) as usize + bits.extra(entry);
+        bits.consume(entry);
+        bits.refill(span);
+        let mut entry = distances[bits.low as usize & ((1 << DISTANCE_BITS) - 1)];
+        if entry >= SPECIAL {
+            if entry < END {
+                let second =
+                    (bits.low >> DISTANCE_BITS) as usize & ((1 << trees.distance.second) - 1);
+                entry = distances[(entry & 0xffff) as usize + second];
+            }
+            if entry >= SPECIAL {
+                break Stop::Corrupt;
+            }
+        }
+        let distance = 1 + (entry >> 12) as usize + bits.extra(entry);
+        bits.consume(entry);
+        if distance > pos.wrapping_sub(oldest) || distance > window {
+            break Stop::Corrupt;
+        }
+        copy(buf, pos, distance, length);
+        pos = pos.wrapping_add(length);
+        matches = matches.wrapping_add(1);
+    };
+    *word = bits;
+    (stop, pos, matches)
+}
+
+// Decode one token with the exact number of input bits. Returns true at
+// the end of the block.
+#[cold]
+fn careful(
+    bits: &mut Bits<impl BufRead>,
+    trees: &Trees,
     history: &mut History<impl Write>,
     window: usize,
     work: &mut Work,
 ) -> io::Result<bool> {
     work.charge(1)?;
-    match bits.code(literal)? {
+    match bits.symbol(&trees.literal.code)? {
         256 => return Ok(true),
         n @ 0..=255 => {
             history.buf[history.pos] = n as u8;
             history.advance(1)?;
         }
-        n @ MATCH.. => {
-            let length = 3 + (n & 255) + bits.extra((n >> 8) as u8 & 7)?;
-            let d = bits.code(dist)?;
-            if d == MATCH {
+        n @ 257..=285 => {
+            let length = LENGTH[n - 257] + bits.take(EXTRA[n - 257])?;
+            let d = bits.symbol(&trees.distance.code)?;
+            if d > 29 {
                 return Err(corrupt());
             }
-            let extra = (d & 15) as u8;
-            let distance = 1 + (((d >> 4) << extra) | bits.extra(extra)?);
-            if distance > window {
+            let distance = DIST[d] + bits.take(dist_extra(d))?;
+            if distance > window.min(history.pos - history.oldest()) {
                 return Err(corrupt());
             }
             work.charge(length as u64)?;
-            history.copy(distance, length)?;
+            copy(&mut history.buf, history.pos, distance, length);
+            history.advance(length)?;
         }
         _ => return Err(corrupt()),
     }
     Ok(false)
+}
+
+impl<W> History<'_, W> {
+    fn oldest(&self) -> usize {
+        if self.full {
+            0
+        } else {
+            WINDOW
+        }
+    }
+}
+
+fn compressed(
+    bits: &mut Bits<impl BufRead>,
+    trees: &Trees,
+    history: &mut History<impl Write>,
+    window: usize,
+    work: &mut Work,
+) -> io::Result<()> {
+    loop {
+        let span = bits.input.fill_buf()?;
+        // Every output byte costs at most two steps. Leave the last pass
+        // before a work limit to the exact path.
+        let budget = match work.limit {
+            Some(limit) => (limit.saturating_sub(work.steps) / 2).saturating_sub(300),
+            None => u64::MAX,
+        };
+        if span.len() >= SPARE && budget > 0 {
+            let mut word = Word {
+                low: bits.low,
+                left: bits.left,
+                at: 0,
+            };
+            let start = history.pos;
+            let limit = start.saturating_add(usize::try_from(budget).unwrap_or(usize::MAX));
+            let reach = (history.oldest(), window);
+            let (stop, pos, matches) =
+                tokens(trees, span, &mut word, &mut history.buf, start, limit, reach);
+            // Return the whole bytes after the last token.
+            let left = word.left & 63;
+            bits.input.consume(word.at - (left / 8) as usize);
+            bits.left = left % 8;
+            bits.low = word.low & ((1 << bits.left) - 1);
+            work.charge((pos - start) as u64 + matches)?;
+            history.advance(pos - start)?;
+            match stop {
+                Stop::Short => (),
+                Stop::End => return work.charge(1),
+                Stop::Corrupt => {
+                    work.charge(1)?;
+                    return Err(corrupt());
+                }
+            }
+        }
+        if careful(bits, trees, history, window, work)? {
+            return Ok(());
+        }
+    }
 }
 
 // Keep token decoding in this crate's speed-optimized profile. Dynamic
@@ -329,11 +596,10 @@ pub(super) fn inflate(
         input: &mut input,
         low: 0,
         left: 0,
-        ahead: 0,
     };
     let mut history = History {
         out: &mut out,
-        buf: vec![0; END + 258],
+        buf: vec![0; ROOM].into_boxed_slice().try_into().unwrap(),
         pos: WINDOW,
         full: false,
     };
@@ -354,13 +620,12 @@ fn blocks(
     window: usize,
     work: &mut Work,
 ) -> io::Result<()> {
-    let mut fixed = None;
+    let (mut fixed, mut dynamic) = (None, None);
     loop {
         work.charge(1)?;
         let last = bits.take(1)? != 0;
         let kind = bits.take(2)?;
         if kind == 0 {
-            bits.commit();
             bits.low = 0;
             bits.left = 0;
             let mut n = bits.take(16)?;
@@ -368,7 +633,6 @@ fn blocks(
                 return Err(corrupt());
             }
             work.charge(n as u64)?;
-            bits.commit();
             while n > 0 {
                 let start = history.pos;
                 let take = n.min(WINDOW - start % WINDOW);
@@ -377,67 +641,24 @@ fn blocks(
                 history.advance(take)?;
                 n -= take;
             }
+        } else if kind == 3 {
+            return Err(corrupt());
         } else {
-            let trees;
-            let (literal, dist) = match kind {
-                1 => {
-                    if fixed.is_none() {
-                        fixed = Some((
-                            Tree::new(&FIXED, Alphabet::Literals)?,
-                            Tree::new(&[5; 32], Alphabet::Distances)?,
-                        ));
-                    }
-                    fixed.as_ref().ok_or_else(corrupt)?
+            let trees = if kind == 1 {
+                if fixed.is_none() {
+                    let trees = fixed.insert(Trees::new());
+                    trees.literal.literals(&FIXED)?;
+                    trees.distance.distances(&[5; 32])?;
                 }
-                2 => {
-                    trees = dynamic(bits, work)?;
-                    &trees
-                }
-                _ => return Err(corrupt()),
+                fixed.as_ref().ok_or_else(corrupt)?
+            } else {
+                let trees = dynamic.get_or_insert_with(Trees::new);
+                trees.read(bits, work)?;
+                trees
             };
-            loop {
-                // Borrow a contiguous span only when the next lookup would
-                // refill anyway. A short final code may need no more input.
-                if bits.left < literal.width {
-                    bits.commit();
-                    let mut span = bits.input.fill_buf()?;
-                    let available = span.len();
-                    let mut word = Word {
-                        low: bits.low,
-                        left: bits.left,
-                    };
-                    let mut done = false;
-                    while let Some(next) = span.first_chunk::<8>() {
-                        // A whole match takes at most 15 + 5 + 15 + 13 bits.
-                        // Reload whole bytes without dropping a partial byte.
-                        if word.left < 48 {
-                            word.low |= u64::from_le_bytes(*next) << word.left;
-                            let n = (63 - word.left) / 8;
-                            word.left += 8 * n;
-                            span = &span[usize::from(n)..];
-                        }
-                        if step(&mut word, literal, dist, history, window, work)? {
-                            done = true;
-                            break;
-                        }
-                    }
-                    // Return any whole bytes after the last token, including
-                    // a possible trailer or the next block's stored payload.
-                    let used = available - span.len() - usize::from(word.left / 8);
-                    bits.input.consume(used);
-                    bits.left = word.left % 8;
-                    bits.low = word.low & ((1 << bits.left) - 1);
-                    if done {
-                        break;
-                    }
-                }
-                if step(bits, literal, dist, history, window, work)? {
-                    break;
-                }
-            }
+            compressed(bits, trees, history, window, work)?;
         }
         if last {
-            bits.commit();
             return Ok(());
         }
     }
