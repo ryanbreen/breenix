@@ -12,7 +12,7 @@ fn capture() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .is_some_and(|arg| arg == "__pty-job")
     {
-        return Ok(terminal::job()?);
+        return Ok(terminal::job(std::env::args_os().skip(2))?);
     }
     let mut args = std::env::args_os().skip(1);
     let timeout = args

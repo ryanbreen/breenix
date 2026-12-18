@@ -115,6 +115,7 @@ name = "btest"
 version = "0.1.0"
 dependencies = [
  "bu-case",
+ "bu-diag",
  "bu-keyboard",
  "bu-locale",
  "bu-machine",
@@ -130,6 +131,7 @@ dependencies = [
 name = "bu"
 version = "0.1.0"
 dependencies = [
+ "adjtimex",
  "ar",
  "arch",
  "awk",
@@ -139,6 +141,7 @@ dependencies = [
  "basename",
  "bc",
  "bracket",
+ "btest",
  "bu-archive",
  "bu-pager",
  "bunzip2",
@@ -148,6 +151,7 @@ dependencies = [
  "chgrp",
  "chmod",
  "chroot",
+ "chrt",
  "cmp",
  "column",
  "comm",
@@ -157,12 +161,15 @@ dependencies = [
  "date",
  "dc",
  "dd",
+ "deallocvt",
  "df",
  "diff",
  "dir",
  "dircolors",
  "dirname",
+ "dmesg",
  "du",
+ "dumpkeys",
  "echo",
  "ed",
  "egrep",
@@ -171,10 +178,14 @@ dependencies = [
  "expand",
  "expr",
  "false",
+ "fbset",
+ "fgconsole",
  "fgrep",
  "find",
  "flock",
  "fold",
+ "free",
+ "fuser",
  "gawk",
  "getconf",
  "getopt",
@@ -185,14 +196,25 @@ dependencies = [
  "hd",
  "head",
  "hostname",
+ "hwclock",
  "install",
+ "ionice",
+ "ipcrm",
+ "ipcs",
  "join",
+ "kbd_mode",
  "kill",
+ "killall",
  "less",
  "link",
  "ln",
+ "loadkeys",
  "logname",
  "ls",
+ "lscpu",
+ "lsof",
+ "lspci",
+ "lsusb",
  "lzcat",
  "lzma",
  "man",
@@ -207,11 +229,19 @@ dependencies = [
  "nohup",
  "nproc",
  "od",
+ "openvt",
  "paste",
  "patch",
+ "pidof",
+ "pidwait",
+ "pkill",
+ "pmap",
  "printenv",
  "printf",
+ "ps",
+ "pstree",
  "pwd",
+ "pwdx",
  "readlink",
  "renice",
  "resize",
@@ -222,15 +252,25 @@ dependencies = [
  "scriptreplay",
  "sed",
  "seq",
+ "setconsole",
+ "setfont",
+ "setkeycodes",
+ "setlogcons",
  "setsid",
  "sha1sum",
  "sha224sum",
  "sha256sum",
  "sha384sum",
  "sha512sum",
+ "showkey",
  "shuf",
+ "stdbuf",
  "stty",
+ "sysctl",
+ "taskset",
+ "uptime",
  "vi",
+ "vmstat",
  "xz",
 ]
 
@@ -363,6 +403,7 @@ dependencies = [
 name = "bu-keyboard"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "libbreenix",
 ]
 
@@ -924,6 +965,7 @@ dependencies = [
 name = "fbset"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-run",
  "libbreenix",
 ]
@@ -981,6 +1023,7 @@ dependencies = [
 name = "free"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-proc",
  "bu-sys",
@@ -990,6 +1033,7 @@ dependencies = [
 name = "fuser"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-holds",
  "bu-proc",
  "bu-sys",
@@ -1305,6 +1349,7 @@ dependencies = [
 name = "lsof"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-holds",
  "bu-machine",
  "bu-proc",
@@ -1499,6 +1544,7 @@ dependencies = [
 name = "pgrep"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-machine",
  "bu-opt",
  "bu-proc",
@@ -1511,6 +1557,7 @@ dependencies = [
 name = "pidof"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-proc",
  "bu-sys",
 ]
@@ -1533,6 +1580,7 @@ dependencies = [
 name = "pmap"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-proc",
  "bu-sys",
 ]
@@ -1563,6 +1611,7 @@ dependencies = [
 name = "ps"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-proc",
  "bu-sys",
  "bu-time",
@@ -1572,6 +1621,7 @@ dependencies = [
 name = "pstree"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-proc",
  "bu-sys",
 ]
@@ -1590,6 +1640,7 @@ dependencies = [
 name = "pwdx"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-proc",
  "bu-sys",
 ]
@@ -1730,6 +1781,7 @@ dependencies = [
 name = "setfont"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-run",
  "bu-vt",
@@ -2174,6 +2226,7 @@ dependencies = [
 name = "uptime"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-proc",
  "bu-sys",
@@ -2227,6 +2280,7 @@ dependencies = [
 name = "vmstat"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-proc",
  "bu-sys",

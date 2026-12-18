@@ -229,6 +229,17 @@ impl Diagnostics<'_> {
             Err(e) => self.error(e, FAILURE),
         }
     }
+    /// Report failed information writes with the same diagnostic as other reports.
+    pub fn report_help(&self, text: &str, status: u8) -> ExitCode {
+        let mut out = Reports::default();
+        out.bytes(&[text.as_bytes()]);
+        out.finish(self, status.into())
+    }
+    pub fn report_version(&self, version: &str, status: u8) -> ExitCode {
+        let mut out = Reports::default();
+        out.line(format_args!("{} (Breenix userland) {version}", self.0));
+        out.finish(self, status.into())
+    }
     pub fn help(&self, text: &str, status: u8) -> ExitCode {
         self.finish(bu_io::stdout(|out| out.write_all(text.as_bytes())), status)
     }

@@ -100,6 +100,19 @@ const ENTRIES: &[(&str, Entry)] = &[
     ("sha384sum", sha384sum::main),
     ("sha512sum", sha512sum::main),
     ("shuf", shuf::main),
+    ("free", free::main),
+    ("fuser", fuser::main),
+    ("lspci", lspci::main),
+    ("lsusb", lsusb::main),
+    ("pidof", pidof::main),
+    ("pmap", pmap::main),
+    ("ps", ps::main),
+    ("pstree", pstree::main),
+    ("pwdx", pwdx::main),
+    ("stdbuf", stdbuf::main),
+    ("sysctl", sysctl::main),
+    ("uptime", uptime::main),
+    ("vmstat", vmstat::main),
     ("prototype-awk", gawk::run_with_args),
     ("prototype-less", |args| {
         bu_pager::run_with_args(bu_pager::Mode::Less, args)
@@ -111,9 +124,46 @@ const ENTRIES: &[(&str, Entry)] = &[
     ("xz", |args| xz::run_with_args("xz", args)),
 ];
 
+// These link libbreenix, so macOS and FreeBSD hosts neither build nor run them here.
+#[cfg(any(target_os = "breenix", target_os = "linux"))]
+const BREENIX_ENTRIES: &[(&str, Entry)] = &[
+    ("adjtimex", adjtimex::main),
+    ("btest", btest::main),
+    ("chrt", chrt::main),
+    ("deallocvt", deallocvt::main),
+    ("dmesg", dmesg::main),
+    ("dumpkeys", dumpkeys::main),
+    ("fbset", fbset::main),
+    ("fgconsole", fgconsole::main),
+    ("hwclock", hwclock::main),
+    ("ionice", ionice::main),
+    ("ipcrm", ipcrm::main),
+    ("ipcs", ipcs::main),
+    ("kbd_mode", kbd_mode::main),
+    ("killall", killall::main),
+    ("loadkeys", loadkeys::main),
+    ("lscpu", lscpu::main),
+    ("lsof", lsof::main),
+    ("openvt", openvt::main),
+    ("pidwait", pidwait::main),
+    ("pkill", pkill::main),
+    ("setconsole", setconsole::main),
+    ("setfont", setfont::main),
+    ("setkeycodes", setkeycodes::main),
+    ("setlogcons", setlogcons::main),
+    ("showkey", showkey::main),
+    ("taskset", taskset::main),
+];
+#[cfg(not(any(target_os = "breenix", target_os = "linux")))]
+const BREENIX_ENTRIES: &[(&str, Entry)] = &[];
+
+fn entries() -> impl Iterator<Item = &'static (&'static str, Entry)> {
+    ENTRIES.iter().chain(BREENIX_ENTRIES)
+}
+
 fn main() -> ExitCode {
     if let Ok(name) = std::env::var("BU_ENTRY_CHILD") {
-        let (_, entry) = ENTRIES.iter().find(|(key, _)| *key == name).unwrap();
+        let (_, entry) = entries().find(|(key, _)| *key == name).unwrap();
         let command = name.strip_prefix("prototype-").unwrap_or(&name);
         let option = std::env::var_os("BU_ENTRY_OPTION").unwrap();
         let mut argv = vec![OsString::from(command), option];
@@ -125,7 +175,7 @@ fn main() -> ExitCode {
     }
 
     let exe = std::env::current_exe().unwrap();
-    for &(name, _) in ENTRIES {
+    for &(name, _) in entries() {
         let invoke = |option: &str| {
             let output = Command::new(&exe)
                 .arg("--decoy")
@@ -147,6 +197,6 @@ fn main() -> ExitCode {
         };
         assert_ne!(invoke(first), invoke(second), "{name} ignored argv");
     }
-    println!("{} entry points passed", ENTRIES.len());
+    println!("{} entry points passed", entries().count());
     ExitCode::SUCCESS
 }

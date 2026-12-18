@@ -46,12 +46,16 @@ fn error(name: &str, prefix: &[u8], value: &OsStr, suffix: &[u8]) -> ExitCode {
 }
 
 pub fn run(name: &str) -> ExitCode {
+    run_with_args(name, std::env::args_os())
+}
+
+pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let diag = Diagnostics(name);
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 1);
     }
     let query = name == "fgconsole";
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let args: Vec<_> = argv.skip(1).collect();
     let options = if query { OPTIONS } else { &OPTIONS[1..] };
     let parsed = match bu_opt::getopt_native(options, &args) {
         Ok(parsed) => parsed,
@@ -63,8 +67,10 @@ pub fn run(name: &str) -> ExitCode {
         match option.name {
             "console" => device = option.value,
             "next-available" => next = true,
-            "help" => return diag.help(&[if query { QUERY } else { SWITCH }, COMMON].concat(), 0),
-            "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
+            "help" => {
+                return diag.report_help(&[if query { QUERY } else { SWITCH }, COMMON].concat(), 0)
+            }
+            "version" => return diag.report_version(env!("CARGO_PKG_VERSION"), 0),
             _ => unreachable!(),
         }
     }

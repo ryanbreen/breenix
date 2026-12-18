@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    chvt::run("fgconsole")
+    fgconsole::main(std::env::args_os())
 }

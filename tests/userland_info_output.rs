@@ -2,6 +2,7 @@
 //! ignored across exec. Pass the directory of standalone release binaries.
 use std::{
     fs::File,
+    os::unix::process::ExitStatusExt,
     path::PathBuf,
     process::{Command, Stdio},
 };
@@ -33,6 +34,61 @@ fn main() {
     ]
     .into_iter()
     .flat_map(|name| ["--help", "--version"].map(|flag| (name, vec![flag], 1)));
+    let tools = [
+        "free", "fuser", "lspci", "lsusb", "pidof", "pmap", "ps", "pstree", "pwdx", "sysctl",
+        "uptime", "vmstat",
+    ];
+    // These link libbreenix, whose raw system calls use Breenix's numbers. Run them on Linux only.
+    let breenix = [
+        "chrt",
+        "deallocvt",
+        "dmesg",
+        "dumpkeys",
+        "fgconsole",
+        "hwclock",
+        "ionice",
+        "ipcrm",
+        "ipcs",
+        "kbd_mode",
+        "killall",
+        "loadkeys",
+        "lscpu",
+        "lsof",
+        "openvt",
+        "pidwait",
+        "pkill",
+        "setconsole",
+        "setkeycodes",
+        "setlogcons",
+        "showkey",
+        "taskset",
+    ];
+    let help_only = ["adjtimex", "btest", "fbset", "setfont"];
+    let linux = cfg!(target_os = "linux");
+    let tools = tools
+        .into_iter()
+        .chain(breenix.into_iter().filter(|_| linux))
+        .flat_map(|name| ["--help", "--version"].map(|flag| (name, vec![flag], 1)))
+        .chain(
+            help_only
+                .into_iter()
+                .filter(|_| linux)
+                .map(|name| (name, vec!["--help"], 1)),
+        );
+    // These select the default SIGPIPE action, so a closed pipe ends them with the signal.
+    let signalled = [
+        "dmesg",
+        "fgconsole",
+        "free",
+        "fuser",
+        "lsof",
+        "pmap",
+        "ps",
+        "pstree",
+        "pwdx",
+        "uptime",
+        "vmstat",
+    ];
     File::create_new(&lock).unwrap();
     // A failed timing report must still let the locked command run.
     let ordinary = [
@@ -43,10 +99,14 @@ fn main() {
             37,
         ),
     ];
-    for (name, args, expected) in ordinary.into_iter().chain(info) {
+    for (name, args, expected) in ordinary.into_iter().chain(info).chain(tools) {
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
         let mut sinks = vec![("closed pipe", Stdio::from(writer))];
+        // std reports success for a read-only stdout, and flock writes its timing through std.
+        if name != "flock" || expected == 1 {
+            sinks.push(("read-only", File::open("/dev/null").unwrap().into()));
+        }
         if cfg!(target_os = "linux") {
             sinks.push((
                 "full device",
@@ -64,6 +124,13 @@ fn main() {
                 .output()
                 .unwrap();
             count += 1;
+            if sink == "closed pipe" && signalled.contains(&name) {
+                if output.status.signal() != Some(13) {
+                    eprintln!("{name} {args:?} ({sink}) {output:?}");
+                    failures += 1;
+                }
+                continue;
+            }
             if output.status.code() != Some(expected)
                 || !output.stderr.starts_with(format!("{name}: ").as_bytes())
                 || !output.stderr.windows(11).any(|s| s == b"write error")

@@ -63,11 +63,13 @@ pub(super) fn run(
                 break;
             }
             b"--help" | b"-h" => {
-                writeln!(out,"Usage: fuser [-vks] [-m | -n file|tcp|udp] NAME...\nFor TCP or UDP use PORT[,PEER[,PORT]] or PORT/tcp and PORT/udp.\n-v include user, access and command   -m match the filesystem\n-k send SIGKILL to matching processes   -s suppress output")?;
+                bu_diag::stdout(|out| {
+                    writeln!(out,"Usage: fuser [-vks] [-m | -n file|tcp|udp] NAME...\nFor TCP or UDP use PORT[,PEER[,PORT]] or PORT/tcp and PORT/udp.\n-v include user, access and command   -m match the filesystem\n-k send SIGKILL to matching processes   -s suppress output")
+                })?;
                 return Ok(0);
             }
             b"--version" | b"-V" => {
-                writeln!(out, "fuser {}", env!("CARGO_PKG_VERSION"))?;
+                bu_diag::stdout(|out| writeln!(out, "fuser {}", env!("CARGO_PKG_VERSION")))?;
                 return Ok(0);
             }
             b"--verbose" => b"v",

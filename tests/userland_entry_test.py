@@ -13,7 +13,11 @@ class UserlandEntryTest(unittest.TestCase):
         # Help and version can return before a second argv read for operands.
         bu = WORKSPACE / "crates/bu"
         manifest = tomllib.loads((bu / "Cargo.toml").read_text())
-        for command, dependency in manifest["dev-dependencies"].items():
+        # Commands that link libbreenix are listed for Breenix and Linux only.
+        dependencies = dict(manifest["dev-dependencies"])
+        for target in manifest["target"].values():
+            dependencies.update(target["dev-dependencies"])
+        for command, dependency in dependencies.items():
             src = (bu / dependency["path"] / "src").resolve()
             self.assertTrue((src / "lib.rs").is_file(), command)
             for source in src.rglob("*.rs"):
