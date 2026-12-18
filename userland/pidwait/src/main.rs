@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    pgrep::run("pidwait")
+    pidwait::main(std::env::args_os())
 }

@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    pgrep::run("pkill")
+    pkill::main(std::env::args_os())
 }

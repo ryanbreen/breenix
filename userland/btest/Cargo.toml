@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+bu-diag = { path = "../crates/bu-diag" }
 bu-keyboard = { path = "../crates/bu-keyboard" }
 bu-locale = { path = "../crates/bu-locale" }
 libvt = { path = "../../libs/libvt" }

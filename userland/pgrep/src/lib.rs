@@ -131,8 +131,13 @@ const COMMON: [Spec; 2] = [
 ];
 
 pub fn run(name: &str) -> ExitCode {
+    run_with_args(name, std::env::args_os())
+}
+
+pub fn run_with_args(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let diag = bu_diag::Diagnostics(name);
     let all = name == "killall";
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let args: Vec<OsString> = argv.skip(1).collect();
     let (parsed, mut sig) = match parse_args(name, &args) {
         Ok(v) => v,
         Err(e) => {
@@ -143,16 +148,17 @@ pub fn run(name: &str) -> ExitCode {
     for opt in &parsed.options {
         match opt.name {
             "help" => {
-                if all {
-                    println!("{}", killall::HELP)
+                return if all {
+                    diag.report_help(&format!("{}\n", killall::HELP), 0)
                 } else {
-                    println!("Usage: {name} [OPTIONS] [ERE]\n{}", select::HELP)
-                }
-                return ExitCode::SUCCESS;
+                    diag.report_help(
+                        &format!("Usage: {name} [OPTIONS] [ERE]\n{}\n", select::HELP),
+                        0,
+                    )
+                };
             }
             "version" => {
-                println!("{name} {}", env!("CARGO_PKG_VERSION"));
-                return ExitCode::SUCCESS;
+                return diag.report_help(&format!("{name} {}\n", env!("CARGO_PKG_VERSION")), 0);
             }
             "signal" => {
                 let Some(n) = signal(opt.value.unwrap().as_bytes()) else {

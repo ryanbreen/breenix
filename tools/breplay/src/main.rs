@@ -797,7 +797,7 @@ fn run() -> Result<bool> {
     }
     #[cfg(target_os = "linux")]
     if binary == Path::new("__pty-job") {
-        terminal::job().op("supervise Linux PTY job")?;
+        terminal::job(args).op("supervise Linux PTY job")?;
         return Ok(true);
     }
     let binary = binary.canonicalize().op("resolve executable path")?;

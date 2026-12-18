@@ -1,24 +1,3 @@
-//! setlogcons(8). Only the screen destination changes (contract §1.3).
-use bu_vt as vt;
-
-fn main() {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let p = vt::options(
-        "setlogcons",
-        &args,
-        [vt::DEVICE],
-        "[-C DEV] [N]
-Send kernel messages to terminal N. Omit N or use 0 to follow the display.
-  -C, --console=DEV  Issue the request through DEV",
-    );
-    let n = match p.operands.as_slice() {
-        [] => 0,
-        [word] => vt::number("setlogcons", word, true),
-        _ => {
-            eprintln!("setlogcons: expected at most one terminal number");
-            std::process::exit(1)
-        }
-    };
-    let fd = vt::control("setlogcons", p.options.last().and_then(|o| o.value));
-    vt::checked("setlogcons", format!("tty{n}"), vt::set_log(&fd, n));
+fn main() -> std::process::ExitCode {
+    setlogcons::main(std::env::args_os())
 }
