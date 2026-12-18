@@ -421,6 +421,11 @@ fn a_sync_installs_changed_bytes_records_them_and_rolls_back() {
         assert_eq!(fs::read_to_string(&taken).unwrap(), "theirs");
         assert!(!live.record(&image("base")).unwrap().1);
         fs::remove_file(taken).unwrap();
+        // An earlier backup that no longer holds the bytes it is named for.
+        let kept = fixture.path("box/var/lib/btest/sync-prev");
+        fs::create_dir_all(&kept).unwrap();
+        let digest = format!("{:x}", Sha256::digest("old cat"));
+        fs::write(kept.join(digest), "bad").unwrap();
         live.install(
             record,
             sync("next", "base", &[], changes),
@@ -487,6 +492,9 @@ fn a_sync_installs_changed_bytes_records_them_and_rolls_back() {
 
         assert_eq!(live.rollback(&image("base")).unwrap().0.commit, "base");
         assert_eq!(fixture.contents(), original);
+        // Applets are one file under many names again.
+        let inode = |path: &str| fixture.path(path).metadata().unwrap().ino();
+        assert_eq!(inode("box/bin/ash"), inode("box/bin/sh"));
         assert_eq!(fixture.record()["syncs"].as_array().unwrap().len(), 0);
     });
 }

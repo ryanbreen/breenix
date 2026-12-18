@@ -272,7 +272,8 @@ look() {
         printf 'other\t%s\t\n' "$1"
     fi
 }
-keep() { [ -f "$2" ] || bput "$2" "$3" "$4" 600 < "$1"; }
+# bput checks the live bytes against the record and replaces an earlier copy whole.
+keep() { bput "$2" "$3" "$4" 600 < "$1"; }
 restore() {
     [ -f "$1" ] || fail "the previous bytes are no longer kept: $1"
     bput "$2" "$3" "$4" "$5" < "$1"
@@ -431,13 +432,24 @@ impl Live<'_> {
         }
         let previous = self.state(PREVIOUS);
         let mut prepare = format!("mkdir -p -m 700 {}\n", quote(&previous));
+        let mut kept = BTreeSet::new();
         for change in &changes {
             match &change.new {
                 Some(Node::Dir { mode, uid, gid }) => prepare.push_str(&format!(
                     "mkdir {0}\nchown {uid}:{gid} {0}\nchmod {mode} {0}\n",
                     quote(&self.at(&change.path))
                 )),
-                _ => prepare.push_str(&self.keep(change, &previous)),
+                // Applets share one copy.
+                _ => match &change.old {
+                    Some(Node::File { sha256, size, .. }) if kept.insert(sha256) => {
+                        prepare.push_str(&format!(
+                            "keep {} {} {size} {sha256}\n",
+                            quote(&self.at(&change.path)),
+                            quote(&format!("{previous}/{sha256}"))
+                        ));
+                    }
+                    _ => {}
+                },
             }
         }
         if sync.only.is_empty() {
@@ -512,17 +524,6 @@ impl Live<'_> {
         Ok(record)
     }
 
-    fn keep(&self, change: &Change, previous: &str) -> String {
-        match &change.old {
-            Some(Node::File { sha256, size, .. }) => format!(
-                "keep {} {} {size} {sha256}\n",
-                quote(&self.at(&change.path)),
-                quote(&format!("{previous}/{sha256}"))
-            ),
-            _ => String::new(),
-        }
-    }
-
     /// Undo the last sync. It can be repeated after an interruption.
     pub fn rollback(&self, image: &Image) -> Result<(Record, Sync)> {
         let (mut record, _) = self.record(image)?;
@@ -544,6 +545,7 @@ impl Live<'_> {
             )
             .into());
         }
+        let mut first: BTreeMap<String, String> = BTreeMap::new();
         let (mut prepare, mut commit, mut directories) =
             (String::new(), String::new(), String::new());
         for (index, change) in sync.changes.iter().enumerate() {
@@ -568,13 +570,20 @@ impl Live<'_> {
                     _,
                 ) => {
                     let bits = u32::from_str_radix(mode, 8)?;
-                    prepare.push_str(&format!(
-                        "restore {} {} {size} {sha256} {:o}\n",
-                        quote(&self.state(&format!("{PREVIOUS}/{sha256}"))),
-                        quote(&stage),
-                        bits & 0o777
-                    ));
-                    prepare.push_str(&metadata(&stage, bits, *uid, *gid));
+                    // Restore applets as install places them: one file under many names.
+                    let identity = format!("{sha256} {mode} {uid} {gid}");
+                    if let Some(source) = first.get(&identity) {
+                        prepare.push_str(&format!("ln -f {} {}\n", quote(source), quote(&stage)));
+                    } else {
+                        prepare.push_str(&format!(
+                            "restore {} {} {size} {sha256} {:o}\n",
+                            quote(&self.state(&format!("{PREVIOUS}/{sha256}"))),
+                            quote(&stage),
+                            bits & 0o777
+                        ));
+                        prepare.push_str(&metadata(&stage, bits, *uid, *gid));
+                        first.insert(identity, stage.clone());
+                    }
                 }
                 (Some(Node::Link { target }), _) => prepare.push_str(&symlink(target, &stage)),
                 // Keep a directory that something else has since used.
