@@ -16,7 +16,7 @@ the patch version by one for each command with a changed file in either place:
 Development dependencies do not count, because they are not in the program.
 `bu` counts as a command. The other `bu-*` crates and libbreenix keep their
 versions. A change to `userland/Cargo.toml`, such as a build profile, belongs to
-no package and raises nothing.
+no package, so it does not raise a version.
 
 ```sh
 scripts/bump-versions.py 114a7447
@@ -26,7 +26,7 @@ git commit -m "Raise the versions of changed userland commands"
 ```
 
 Run it just before an install, as one commit. Lanes that work side by side then
-never edit version lines.
+leave the version lines alone.
 
 The output has one tab-separated row per command: the package, the old version,
 the new version, and the changed paths. The tool also updates
@@ -42,7 +42,7 @@ base <commit the comparison started from>
 target <commit the versions now cover>
 ```
 
-The next run starts at `target`. These runs change nothing:
+The next run starts at `target`. These runs leave the versions as they are:
 
 - the same `BASE` and `TARGET` again
 - a run after the commit that raised the versions, with no other change

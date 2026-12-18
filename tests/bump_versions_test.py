@@ -151,7 +151,7 @@ edition = "2021"
         self.assertEqual(self.versions()["one"], "0.1.1")
 
     def test_a_long_manifest_without_its_own_version_is_read_quickly(self):
-        # Kernel and tool manifests can inherit the version, or have none.
+        # Kernel and tool manifests can inherit the version, or omit it.
         lines = "".join(f'key{n} = "value"\n' for n in range(60))
         for text in (lines, lines + "\n"):
             self.write("tools/other/Cargo.toml", "[package]\nversion.workspace = true\n" + text)
