@@ -7,11 +7,11 @@
 # Partial families list the alias-only names. A star retains the entire
 # interface locally when the two commands use different option languages.
 #family	arch	uname	*
-#family	chgrp	chown	@group
+#family	chgrp	chown	@group --from
 #family	groups	id	*
 #family	logname	id	*
 #family	whoami	id	*
-#family	readlink	realpath	-f -n -s -v
+#family	readlink	realpath	-f -n -s -v -e -m
 #family	tset	reset	@no-args @terminal
 #family	uudecode	uuencode	*
 #family	zcmp	zdiff	*

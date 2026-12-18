@@ -44,7 +44,10 @@ class ReleasePageTest(unittest.TestCase):
         self.assertEqual(cells[2:4], ["0/1", "2/3"])
         self.assertEqual(measured("vi", [])[0][3], "0/10")
         measured("chown", ["--from"])
-        self.assertEqual(measured("chgrp", ["@group"])[0][2], "1/1")
+        self.assertEqual(measured("chgrp", ["@group"])[0][2], "1/2")
+        measured("readlink", ["-e", "-m"])
+        self.assertEqual(measured("realpath", [])[0][2], "0/5")
+        self.assertEqual(measured("readlink", [])[0][2], "0/4")
         self.assertEqual(measured("chown", [])[0][2], "0/5")
 
     def setUp(self):
