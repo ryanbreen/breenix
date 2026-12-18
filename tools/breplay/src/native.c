@@ -72,23 +72,36 @@ int make_nonblocking(int fd) {
     return flags < 0 ? -1 : fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
 
+// sysctl(3): 1 if no member can run again, 0 if one can, and -1 on error.
+// ps(1) describes P_WEXIT as "working on exiting". Such a process runs no
+// more of its program and cannot fork, but it is not a zombie yet.
+int group_exited(int pid) {
+    struct kinfo_proc *list = NULL;
+    int count = processes(KERN_PROC_PGRP, pid, &list);
+    if (count < 0) return -1;
+    int exited = 1;
+    for (int i = 0; i < count; ++i) {
+        const struct extern_proc *p = &list[i].kp_proc;
+        if (p->p_stat != SZOMB && !(p->p_flag & P_WEXIT)) exited = 0;
+    }
+    free(list);
+    return exited;
+}
+
+// Darwin kill(2) returns EPERM when a group has no member left to signal:
+// each is a zombie or exiting (zombie_group_cleanup, exiting_group_cleanup),
+// or the last was reaped and the group is not released yet. In a probe for
+// #4054 the two timed empty groups lasted 2 and 7 ms under fork load.
+// A live member would have received the signal, so EPERM with one present
+// is still an error.
 int terminate_group(int pid) {
     if (kill(-pid, SIGKILL) == 0 || errno == ESRCH) return 0;
     if (errno != EPERM) return -1;
-    // Darwin kill(2) returns EPERM for a group containing only zombies
-    // (zombie_group_cleanup). Require sysctl(3) to confirm no live member.
-    struct kinfo_proc *list = NULL;
-    int count = processes(KERN_PROC_PGRP, pid, &list);
-    if (count < 0) return -2;
-    for (int i = 0; i < count; ++i) {
-        if (list[i].kp_proc.p_stat != SZOMB) {
-            free(list);
-            errno = EPERM;
-            return -1;
-        }
-    }
-    free(list);
-    return 0;
+    int exited = group_exited(pid);
+    if (exited < 0) return -2;
+    if (exited) return 0;
+    errno = EPERM;
+    return -1;
 }
 
 // waitid(2): leave a zombie in the group for zombie_group_cleanup.
