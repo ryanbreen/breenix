@@ -27,7 +27,8 @@ BREENIX = ROOT / "target/breenix"
 USERLAND = BREENIX / "userland"
 RECORDS = ROOT / "target/replay"
 URL = "https://github.com/ryanbreen/breenix"
-NEEDED = ["/userland/", "/libs/", "/tools/breplay/", "/tools/bcapture/linux.Dockerfile",
+# Cargo looks up each .gitignore above a package, including those not checked out.
+NEEDED = [".gitignore", "/userland/", "/libs/", "/tools/breplay/", "/tools/bcapture/linux.Dockerfile",
           "/scripts/host_safety.py", "/scripts/host_safety.sh"]
 
 

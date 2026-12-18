@@ -136,7 +136,8 @@ def project(root, split, source, commit):
     else:
         license_text = "Preview only. The upstream license files are pending."
         print(license_text, file=sys.stderr)
-    (root / "README.md").write_text((FILES / "README.md").read_text() + license_text + "\n")
+    readme = (FILES / "README.md").read_text()
+    (root / "README.md").write_text(f"{readme}\n{license_text}\n")
     workflows = root / ".github/workflows"
     workflows.mkdir(parents=True)
     shutil.copy(FILES / "ci.yml", workflows)
