@@ -4,7 +4,26 @@ use std::{env, fs, process::Command};
 fn name_defaults_need_a_witness_without_an_override() {
     assert!(option_map("egrep").contains(r#""mode":["-n","@default-E"]"#));
     assert!(option_map("bracket").contains(r#""true":["=","@closing-bracket"]"#));
-    assert!(!option_map("vdir").contains("@default-l"));
+    let vdir = option_map("vdir");
+    assert!(vdir.contains(r#""empty":["@default-l"]"#), "{vdir}");
+    assert!(vdir.contains(r#""long":["-G","-g"]"#), "{vdir}");
+}
+
+#[test]
+fn a_failure_credits_only_its_reviewed_option() {
+    for (program, evidence) in [
+        ("getopt", r#""name":["-n"]"#),
+        ("getopt", r#""quiet":[]"#),
+        ("install", r#""group-denied":["-g"]"#),
+        ("install", r#""owner":[]"#),
+        ("install", r#""owner-denied":["-o"]"#),
+        ("readlink", r#""missing":[]"#),
+        ("realpath", r#""existing":["-e"]"#),
+        ("readlink", r#""silent":["-s"]"#),
+    ] {
+        let map = option_map(program);
+        assert!(map.contains(evidence), "{program} {map}");
+    }
 }
 
 #[test]

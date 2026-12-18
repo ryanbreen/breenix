@@ -117,6 +117,12 @@ Run `python3 userland/tar/metadata.py PATH_TO_BUILT_TAR` to compare the
 layouts, validate the variable process ID and checksum fields, and check
 source retention on filter failure.
 
+The `sparse` case covers `-S` by itself. Its input is the GNU header of
+`restore-gap-gnu` with the size and first extent set to 4096 bytes and the
+checksum recomputed, then 4096 bytes of D and 1,024 NUL bytes. At record 32,
+inside the 36 blocks of `pad`, the checkpoint extracts that archive. The
+64 KiB `member` then has a hole, and the outer tar stores one extent.
+
 For `interleave`, capture `sample` using `-cf - --format=pax` and
 `--pax-option=uid=11,gid=22,uname:=project` or `--pax-option=uid=11,gid=22`
 before `member`. Place the two global headers and their records on

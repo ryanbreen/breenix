@@ -802,6 +802,7 @@
     {"id": "raw-link", "argv": ["-c", "-f", "a", "-h", "--remove-files", "s"], "source": "gnu", "fixture": "followed", "tree": ["s", "x"]},
     {"id": "check-link", "argv": ["-clf", "a", "-b1", "--checkpoint=32", "--checkpoint-action=exec=ln x y", "pad", "x"], "source": "gnu", "fixture": "link-probe"},
     {"id": "fmt-action", "argv": ["-t", "--checkpoint=1", "--checkpoint-action=echo=\"%u:%{READ,WRITE}T\""], "source": "gnu"},
-    {"id": "checked-links", "argv": ["-cf", "-", "--check-links", "--dereference", "--mtime=@946684800", "--numeric-owner", "--owner=0", "--group=0", "member"], "source": "gnu", "fixture": "archive-member"}
+    {"id": "checked-links", "argv": ["-cf", "-", "--check-links", "--dereference", "--mtime=@946684800", "--numeric-owner", "--owner=0", "--group=0", "member"], "source": "gnu", "fixture": "archive-member"},
+    {"id": "sparse", "argv": ["-cSf", "-", "-b1", "--checkpoint=32", "--checkpoint-action=exec=tar -xf -", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "pad", "member"], "source": "gnu", "fixture": "sparse-pad"}
   ]
 }

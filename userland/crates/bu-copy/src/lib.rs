@@ -185,6 +185,17 @@ fn directory_conflict(src: &Path, dst: &Path, source_directory: bool) -> io::Err
         ),
     )
 }
+
+/// Install created the file, but could not give it the requested owner or group.
+#[derive(Debug)]
+pub struct OwnershipError(pub io::Error);
+impl std::fmt::Display for OwnershipError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::error::Error for OwnershipError {}
+
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.to_owned())
 }
@@ -701,11 +712,11 @@ impl Engine {
                 unix::chown(dst, owner, group)
             };
             if let Err(e) = change {
+                if matches!(self.options.operation, Operation::Install { .. }) {
+                    return Err(io::Error::new(e.kind(), OwnershipError(e)));
+                }
                 // Only implicit preservation can tolerate unprivileged EPERM.
-                if e.raw_os_error() != Some(bu_sys::errno::EPERM)
-                    || matches!(self.options.operation, Operation::Install { .. })
-                    || bu_sys::user_ids().1 == 0
-                {
+                if e.raw_os_error() != Some(bu_sys::errno::EPERM) || bu_sys::user_ids().1 == 0 {
                     return Err(e);
                 }
                 mode = mode.map(|bits| bits & !0o6000);

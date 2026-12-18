@@ -1,0 +1,6 @@
+owner-denied	stderr	linux
+owner-denied	stderr	macos
+owner-denied	stderr	freebsd
+group-denied	stderr	linux
+group-denied	stderr	macos
+group-denied	stderr	freebsd

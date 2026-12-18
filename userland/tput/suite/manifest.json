@@ -20,6 +20,7 @@
     {"id": "radix-parameters", "argv": ["-T", "xterm", "cup", "0x5", "010"], "source": "gnu"},
     {"id": "vt-clear", "argv": ["-T", "vt100", "clear"], "source": "gnu"},
     {"id": "raw-capability", "argv": ["-T", "xterm", {"hex": "61ff62e9"}], "source": "gnu", "env": {}},
-    {"id": "screen-attributes", "argv": ["-T", "screen", "sgr0"], "source": "gnu", "env": {}}
+    {"id": "screen-attributes", "argv": ["-T", "screen", "sgr0"], "source": "gnu", "env": {}},
+    {"id": "bold", "argv": ["bold"], "env": {"TERM": "xterm-256color"}, "source": "gnu"}
   ]
 }

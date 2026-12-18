@@ -51,6 +51,7 @@
       ],
       "source": "manual"
     },
-    {"id": "raw-bytes", "argv": [{"hex": "642f61ff62e9"}], "source": "gnu"}
+    {"id": "raw-bytes", "argv": [{"hex": "642f61ff62e9"}], "source": "gnu"},
+    {"id": "short-suffix", "argv": ["-s", ".c", "d/a.c", "b.c"], "source": "gnu"}
   ]
 }

@@ -267,15 +267,18 @@ fn main() {
         golden(id, b"shared", b"shared diagnostic\n", "0\n");
     }
     golden("diagnostic", b"shared", b"different diagnostic\n", "0\n");
+    golden("host-diagnostic", b"\xff", b"different diagnostic\n", "0\n");
     fs::write(variants.join("local.out"), [0xff]).unwrap();
     fs::write(variants.join("diagnostic.out"), [0xff]).unwrap();
+    fs::write(variants.join("host-diagnostic.err"), "shared diagnostic\n").unwrap();
     let other = if host == "macos" { "linux" } else { "macos" };
     fs::write(
         dir.join("hosts.tsv"),
         format!(
             "local\tstdout\t{host}\nlocal\tcreate\t1\n\
          native\tstdout\t{other}\nnative\tcreate\t1\nnative\trefused-name\t{host}\n\
-         conflict\tcreate\t1\ndiagnostic\tstdout\t{host}\nmissing-host\tstdout\t{host}\n"
+         conflict\tcreate\t1\ndiagnostic\tstdout\t{host}\nmissing-host\tstdout\t{host}\n\
+         host-diagnostic\tstderr\t{host}\n"
         ),
     )
     .unwrap();
@@ -284,9 +287,10 @@ fn main() {
         {"id":"native","source":"manual","argv":["create",{"hex":"61ff"},"shared"]},
         {"id":"conflict","source":"manual","fixture":"taken","argv":["create","taken","shared"]},
         {"id":"diagnostic","source":"manual","argv":["create","log",{"hex":"ff"}]},
+        {"id":"host-diagnostic","source":"manual","argv":["create","log",{"hex":"ff"}]},
         {"id":"missing-host","source":"manual","argv":["create","log","shared"]}"#,
         1,
-        if accepts_bytes { [2, 3, 0] } else { [1, 3, 1] },
+        if accepts_bytes { [3, 3, 0] } else { [2, 3, 1] },
     );
     assert!(
         out.contains("expected.err") && out.contains("missing-host.out"),
@@ -295,7 +299,7 @@ fn main() {
     assert_eq!(out.contains("host lacks the facility"), !accepts_bytes);
     assert!(out.contains(r#"create \"taken\""#), "{out}");
     fs::remove_file(dir.join("hosts.tsv")).unwrap();
-    println!("ok host stdout, shared diagnostics, and required output names");
+    println!("ok host stdout and stderr, shared diagnostics, and required output names");
     fs::write(
         dir.join("fixtures/bytes.json"),
         r#"{"entries":[{"kind":"file","path":{"hex":"61ff"},"hex":"ff"}]}"#,

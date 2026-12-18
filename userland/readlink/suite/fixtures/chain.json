@@ -1,0 +1,1 @@
+{"entries": [{"path": "d", "kind": "directory"}, {"path": "device", "kind": "symlink", "target": "/dev/../dev/null"}, {"path": "chain", "kind": "symlink", "target": "d/../device"}]}

@@ -108,6 +108,8 @@
     {"id": "input-ff", "argv": ["a", "new"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"},
     {"id": "argument-latin", "argv": [{"hex": "2d2d626164e9"}], "source": "gnu", "env": {"LC_ALL": "C"}},
     {"id": "input-latin", "argv": ["a", "new"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"},
-    {"id": "conflict-0", "argv": ["dir", "out"], "source": "gnu", "fixture": "conflicts", "env": {"LC_ALL": "C"}}
+    {"id": "conflict-0", "argv": ["dir", "out"], "source": "gnu", "fixture": "conflicts", "env": {"LC_ALL": "C"}},
+    {"id": "owner-denied", "argv": ["-o", "0", "src/f", "new"], "fixture": "tree", "source": "manual", "env": {"LC_ALL": "C"}},
+    {"id": "group-denied", "argv": ["-d", "-g", "1", "new"], "fixture": "tree", "source": "manual", "env": {"LC_ALL": "C"}}
   ]
 }
