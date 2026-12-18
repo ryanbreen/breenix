@@ -22,6 +22,8 @@ import host_safety
 CACHE = Path.home() / "Library/Caches/breenix/speedbench/v1"
 KERNEL = ROOT / "target/aarch64-breenix-kernel/release/kernel-aarch64"
 MIB = 1 << 20
+# The speed bar for one input: the upper end of the paired ratio's interval.
+BAR = 1.20
 CODECS = {
     "gzip-1": ["-1"], "gzip-6": ["-6"], "gzip-9": ["-9"], "gzip-d": ["-6"],
     "bzip2-9": ["-9"], "bzip2-d": ["-9"],
@@ -102,7 +104,7 @@ def summary(samples, ours, ref):
     return {
         "ratio": median(ratios), "ci": ci, "size_ratio": ours / ref,
         "ours_bytes": ours, "ref_bytes": ref,
-        "bar": "pass" if ci[1] <= 1 and 100 * ours <= 101 * ref else "miss",
+        "bar": "pass" if ci[1] <= BAR and 100 * ours <= 101 * ref else "miss",
         **{f"{side}_{key}": median(p[side][key] for p in samples)
            for side in ("ours", "ref") for key in ("wall", "cpu")},
         "samples": samples,

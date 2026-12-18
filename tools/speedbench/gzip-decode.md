@@ -1,5 +1,39 @@
 # Where gzip decode spends time on ARM64
 
+The first section describes the present decoder. The sections after it are
+the profile of the decoder it replaced, at `dfd886f7f6da`.
+
+## The token loop
+
+[`inflate.rs`](../../userland/crates/bu-flate/src/inflate.rs) decodes
+tokens in one function, `tokens`. It runs while the input span
+has 24 spare bytes and the output buffer has room for a whole pass, so the
+passes need no further input calls or flushes. A second, bit-at-a-time
+decoder handles the ends of spans and the last tokens before a work limit.
+It stops at the final code. Both are safe code.
+
+The table gives each part's effect on macOS as a ratio of processor cycles,
+from 15 interleaved pairs of in-process decodes with a 95% bootstrap
+interval. Above 1, the decoder is slower without the part. Both sides
+decoded the macOS reference's level 6 streams in memory.
+
+| Part | Alternative | Text | Kernel |
+|---|---|---:|---:|
+| Copy matches in 32-byte chunks | 16-byte chunks | 1.077 [1.065, 1.089] | 1.028 [1.018, 1.031] |
+| Join a literal with the literal or length after it in one 11-bit lookup | One symbol per entry | 1.060 [1.046, 1.066] | 0.990 [0.986, 0.998] |
+| Up to three lookups per refill | One | 1.036 [1.027, 1.043] | 1.037 [1.023, 1.049] |
+| Look up the next entry before refilling | After | 1.063 [1.047, 1.070] | 1.046 [1.038, 1.050] |
+| Look up the distance before refilling | After | 1.077 [1.069, 1.083] | 1.074 [1.067, 1.079] |
+
+The last two rows invert the ratios measured when each part was added.
+The third was measured before them. Two alternatives lost. Consuming the
+first entry without a branch took 1.061 [1.056, 1.074] of the cycles on
+text and did not separate on the kernel. A 12-bit first table took
+0.984 [0.975, 0.991] on text and 1.008 [1.006, 1.011] on the kernel, at
+twice the size.
+
+## The earlier profile
+
 The two macOS misses in #4043 warrant a look at the reference times.
 On the text input, our decoder took about 21 ms on either platform.
 The local reference took 17 ms on macOS and 53 ms in the Linux container.
@@ -87,4 +121,4 @@ on both platforms with disjoint intervals. The kernel intervals overlapped
 at full precision. The first macOS text trial also illustrates why the
 distinction between the two measurements matters. Our wall median fell
 from 21.14 to 20.68 ms while the reference fell from 17.25 to 15.53 ms.
-Neither experiment earned a change to the decoder.
+Neither experiment earned a change to that decoder.
