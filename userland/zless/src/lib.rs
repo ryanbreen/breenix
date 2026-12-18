@@ -8,7 +8,7 @@ use std::{
     process::{Command, ExitCode, Stdio},
 };
 
-fn page(name: &str, argv: impl Iterator<Item = OsString>) -> io::Result<u8> {
+fn page(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> io::Result<u8> {
     let more = name == "zmore";
     let mut args = argv.skip(1).peekable();
     if let Some(arg) = args.peek() {
@@ -25,7 +25,7 @@ fn page(name: &str, argv: impl Iterator<Item = OsString>) -> io::Result<u8> {
             return Ok(0);
         }
         if arg == "--version" {
-            bu_diag::stdout(|out| writeln!(out, "{name} (Breenix Wonderland) {}", env!("CARGO_PKG_VERSION")))?;
+            bu_diag::stdout(|out| writeln!(out, "{name} (Breenix Wonderland) {version}"))?;
             return Ok(0);
         }
         if more && arg == "--" {
@@ -97,12 +97,12 @@ fn page(name: &str, argv: impl Iterator<Item = OsString>) -> io::Result<u8> {
     })
 }
 
-pub fn run(name: &str) -> ExitCode {
-    run_with_args(name, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args("zless", env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
-    match page(name, argv) {
+pub fn run_with_args(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+    match page(name, version, argv) {
         Ok(code) => code.into(),
         Err(e) => bu_diag::Diagnostics(name).error(e, bu_diag::FAILURE),
     }

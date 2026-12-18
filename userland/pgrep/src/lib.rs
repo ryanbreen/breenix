@@ -130,11 +130,11 @@ const COMMON: [Spec; 2] = [
     Spec::new("version", Some('V'), Flag),
 ];
 
-pub fn run(name: &str) -> ExitCode {
-    run_with_args(name, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args("pgrep", env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+pub fn run_with_args(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let diag = bu_diag::Diagnostics(name);
     let all = name == "killall";
     let args: Vec<OsString> = argv.skip(1).collect();
@@ -158,7 +158,7 @@ pub fn run_with_args(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCo
                 };
             }
             "version" => {
-                return diag.report_help(&format!("{name} {}\n", env!("CARGO_PKG_VERSION")), 0);
+                return diag.report_help(&format!("{name} {version}\n"), 0);
             }
             "signal" => {
                 let Some(n) = signal(opt.value.unwrap().as_bytes()) else {

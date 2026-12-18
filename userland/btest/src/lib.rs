@@ -565,7 +565,13 @@ fn run_suite(
             .chain((!case.tree.is_empty()).then_some("tree"))
         {
             let path = PathBuf::from("golden").join(format!("{}.{ext}", case.id));
-            copy(&dir.join(&path), &staged_suite.join(&path), 0o444)?;
+            let dest = staged_suite.join(&path);
+            copy(&dir.join(&path), &dest, 0o644)?;
+            if matches!(ext, "out" | "err") {
+                stage_versions(dir, &dest)?;
+            }
+            fs::set_permissions(&dest, Permissions::from_mode(0o444))
+                .map_err(|e| format!("stage {}: {e}", dest.display()))?;
         }
         if let Some(fixture) = case.fixture.as_ref().filter(|f| staged_fixtures.insert(*f)) {
             let path = PathBuf::from("fixtures").join(format!("{fixture}.json"));
@@ -656,6 +662,18 @@ fn stage_dir(path: &Path) -> Result<(), String> {
     fs::create_dir(path)
         .and_then(|()| fs::set_permissions(path, Permissions::from_mode(0o755)))
         .map_err(|e| format!("stage {}: {e}", path.display()))
+}
+
+/// The btest account cannot read the workspace's manifests, so the staged
+/// goldens already hold the versions they name.
+fn stage_versions(suite: &Path, golden: &Path) -> Result<(), String> {
+    let context = |e| format!("stage {}: {e}", golden.display());
+    let text = fs::read(golden).map_err(context)?;
+    let expanded = bu_case::expand_versions(suite, text.clone())?;
+    if expanded != text {
+        fs::write(golden, expanded).map_err(context)?;
+    }
+    Ok(())
 }
 
 fn copy(source: &Path, dest: &Path, mode: u32) -> Result<(), String> {

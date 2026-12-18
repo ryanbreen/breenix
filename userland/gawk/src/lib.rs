@@ -348,7 +348,7 @@ impl Vm {
         let mut info = BTreeMap::from([
             ("FS".into(), Str("FS".into())),
             ("pid".into(), Num(std::process::id() as f64)),
-            ("version".into(), Str(env!("CARGO_PKG_VERSION").into())),
+            ("version".into(), Str(vm.cfg.version.into())),
         ]);
         if vm.cfg.csv {
             info.insert("CSV".into(), Num(1.));
@@ -621,16 +621,19 @@ impl Evaluator<'_> {
         }
     }
 }
-pub fn run() -> ExitCode {
-    run_with_args(std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args(env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+pub fn run_with_args(
+    version: &'static str,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         eprintln!("{e}");
         return 2.into();
     }
-    let cfg = match cli::parse(argv) {
+    let cfg = match cli::parse(version, argv) {
         Ok(Some(c)) => c,
         Ok(None) => return ExitCode::SUCCESS,
         Err((status, e)) => {

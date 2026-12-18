@@ -216,15 +216,19 @@ fn help(name: &str) -> String {
     )
 }
 
-pub fn run(name: &str) -> ExitCode {
-    run_with_args(name, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args("cp", env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
-    let status = execute(name, argv);
+pub fn run_with_args(
+    name: &str,
+    version: &str,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> ExitCode {
+    let status = execute(name, version, argv);
     REPORTS.take().finish(&Diagnostics(name), status)
 }
-fn execute(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+fn execute(name: &str, version: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let d = Diagnostics(name);
     if let Err(e) = bu_sys::default_sigpipe() {
         return d.error(e, 1);
@@ -279,7 +283,7 @@ fn execute(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCo
         let s = val.unwrap_or("");
         match o.name {
             "help" => return d.help(&help(name), 0),
-            "version" => return d.version(env!("CARGO_PKG_VERSION"), 0),
+            "version" => return d.version(version, 0),
             "archive" => {
                 opts.recursive = true;
                 follow = Some(Follow::Physical);

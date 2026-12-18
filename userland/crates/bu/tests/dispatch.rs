@@ -33,6 +33,15 @@ fn subcommand_becomes_argv_zero_and_keeps_bytes() {
 }
 
 #[test]
+fn version_option_names_bu_itself() {
+    let out = bu().arg("--version").output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let want = concat!("bu (Breenix Wonderland) ", env!("CARGO_PKG_VERSION"), "\n");
+    assert_eq!(out.stdout, want.as_bytes());
+    assert!(out.stderr.is_empty());
+}
+
+#[test]
 fn unknown_name_is_reported_verbatim() {
     let out = bu().arg(OsStr::from_bytes(b"bad\xff")).output().unwrap();
     assert_eq!(out.status.code(), Some(127));

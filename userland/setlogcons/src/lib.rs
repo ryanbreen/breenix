@@ -5,6 +5,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::Exi
     let args: Vec<_> = argv.skip(1).collect();
     let p = vt::options(
         "setlogcons",
+        env!("CARGO_PKG_VERSION"),
         &args,
         [vt::DEVICE],
         "[-C DEV] [N]

@@ -34,7 +34,7 @@ fn core_manifests_declare_the_license() {
 }
 
 #[test]
-fn core_text_names_the_product() {
+fn core_text_names_the_product_and_each_command_version() {
     let dir = env::temp_dir().join(format!("bu-product-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let text = |name: &str, option: &str| {
@@ -48,6 +48,7 @@ fn core_text_names_the_product() {
     };
     let mut wrong = Vec::new();
     let mut unnamed = Vec::new();
+    let mut versions = Vec::new();
     for name in core().filter(|s| !s.contains('/')) {
         let option = match name {
             "clear" | "reset" => "-V",
@@ -57,6 +58,18 @@ fn core_text_names_the_product() {
         let version = text(name, option);
         if !version.contains("(Breenix Wonderland) ") {
             unnamed.push(name);
+        }
+        // Commands that share an implementation still have their own release.
+        // test and unzip have no --version.
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let manifest = fs::read_to_string(manifest.join(name).join("Cargo.toml")).unwrap();
+        let release = manifest
+            .lines()
+            .find_map(|s| s.strip_prefix("version = \"")?.strip_suffix('"'))
+            .unwrap();
+        let prints = |line: &str| line.split(' ').next_back() == Some(release);
+        if !matches!(name, "test" | "unzip") && !version.lines().any(prints) {
+            versions.push(format!("{name}: expected {release}: {version}"));
         }
         // Other hosts must not read about the Breenix system.
         for text in [version, text(name, "--help")] {
@@ -72,4 +85,5 @@ fn core_text_names_the_product() {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
     assert_eq!(unnamed, UNNAMED);
+    assert!(versions.is_empty(), "{versions:#?}");
 }

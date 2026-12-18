@@ -30,6 +30,8 @@ const UNKNOWN: &str = "Unknown command";
 
 #[derive(Default)]
 pub struct Options {
+    /// The command's release, for the ex version command.
+    pub version: &'static str,
     pub ex: bool,
     /// GNU ed toggles the last change and shares one cut/yank buffer.
     /// The engine normally retains multiple changes and a separate yank.

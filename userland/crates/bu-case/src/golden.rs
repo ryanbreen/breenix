@@ -37,8 +37,8 @@ impl Goldens {
             let path = suite.join("golden").join(format!("{case}.{extension}"));
             read_output(&path).map_err(|e| format!("{}: {e}", path.display()))
         };
-        let out = read("out")?;
-        let err = read("err")?;
+        let out = expand_versions(suite, read("out")?)?;
+        let err = expand_versions(suite, read("err")?)?;
         let raw_status = read("status")?;
         let status = std::str::from_utf8(&raw_status)
             .ok()
@@ -54,6 +54,41 @@ impl Goldens {
             status: status.into(),
         })
     }
+}
+
+/// Replace each `{version:PACKAGE}` with the version in that package's manifest.
+/// Packages sit beside the one that holds the suite, two levels up.
+pub fn expand_versions(suite: &Path, text: Vec<u8>) -> Result<Vec<u8>, String> {
+    const OPEN: &[u8] = b"{version:";
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text.as_slice();
+    while let Some(at) = rest.windows(OPEN.len()).position(|w| w == OPEN) {
+        out.extend_from_slice(&rest[..at]);
+        let tail = &rest[at + OPEN.len()..];
+        let name = tail
+            .split(|&b| b == b'}')
+            .next()
+            .filter(|name| name.len() < tail.len())
+            .and_then(|name| std::str::from_utf8(name).ok())
+            .filter(|name| crate::package_name(name))
+            .ok_or("golden names an invalid package in {version:}")?;
+        out.extend_from_slice(package_version(suite, name)?.as_bytes());
+        rest = &tail[name.len() + 1..];
+    }
+    out.extend_from_slice(rest);
+    Ok(out)
+}
+
+fn package_version(suite: &Path, name: &str) -> Result<String, String> {
+    let path = suite.join("../..").join(name).join("Cargo.toml");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    text.lines()
+        .skip_while(|line| line.trim() != "[package]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .find_map(|line| line.strip_prefix("version = \"")?.strip_suffix('"'))
+        .map(Into::into)
+        .ok_or_else(|| format!("{}: no package version", path.display()))
 }
 
 fn valid_status(status: &str) -> bool {

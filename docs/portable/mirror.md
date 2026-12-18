@@ -70,7 +70,8 @@ nice -n 15 cargo build -j 8 --release --locked --offline --target "$target" --ma
 ```
 
 Copy breplay, `bu`, and `userland/cksum/suite` to one directory on the x86-64
-host. Build the image there, and run the suite from that directory:
+host. A suite whose goldens contain `{version:NAME}` also needs
+`userland/NAME/Cargo.toml`. Build the image there, and run the suite from that directory:
 
 ```sh
 image=$(docker build -q - < linux.Dockerfile)

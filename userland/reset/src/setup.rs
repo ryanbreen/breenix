@@ -41,7 +41,7 @@ fn key(s: &[u8]) -> Option<u8> {
         _ => None,
     }
 }
-pub fn tset_with_args(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+pub fn tset_with_args(version: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let diag = Diagnostics("tset");
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 1);
@@ -56,7 +56,7 @@ pub fn tset_with_args(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCod
         return diag.report_help(HELP, 0);
     }
     if has("version") {
-        return diag.report_version(env!("CARGO_PKG_VERSION"), 0);
+        return diag.report_version(version, 0);
     }
     let mut query = has("query");
     let mut explicit = None;

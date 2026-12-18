@@ -129,11 +129,11 @@ fn info(name: &str, text: std::fmt::Arguments<'_>) -> ExitCode {
     }
 }
 
-pub fn run(name: &str) -> ExitCode {
-    run_with_args(name, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args("zdiff", env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+pub fn run_with_args(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let cmp = name == "zcmp";
     let program = if cmp { "cmp" } else { "diff" };
     let mut args = argv.skip(1);
@@ -145,10 +145,7 @@ pub fn run_with_args(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCo
                 return info(name, format_args!("Usage: {name} [OPTION]... FILE [FILE]\nCompare expanded input with {program}. With one name, compare the compressed copy\nand its plain file. Use -- to end option processing."));
             }
             b"--version" | b"-v" => {
-                return info(
-                    name,
-                    format_args!("{name} (Breenix Wonderland) {}", env!("CARGO_PKG_VERSION")),
-                );
+                return info(name, format_args!("{name} (Breenix Wonderland) {version}"));
             }
             b"--" => {
                 files.extend(args);

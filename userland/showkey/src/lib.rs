@@ -34,6 +34,7 @@ impl Decoder {
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     command(
         "showkey",
+        env!("CARGO_PKG_VERSION"),
         argv,
         "Usage: showkey [-k|-s|-a]
 Show keycode presses and releases (-k), hexadecimal scan bytes (-s),

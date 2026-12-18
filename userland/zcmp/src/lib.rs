@@ -1,3 +1,3 @@
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
-    zdiff::run_with_args("zcmp", argv)
+    zdiff::run_with_args("zcmp", env!("CARGO_PKG_VERSION"), argv)
 }

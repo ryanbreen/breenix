@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    uname::run("uname")
+    uname::main(std::env::args_os())
 }

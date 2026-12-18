@@ -251,11 +251,15 @@ impl Change<'_> {
     }
 }
 
-pub fn run(name: &str) -> ExitCode {
-    run_with_args(name, std::env::args_os())
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    run_with_args("chown", env!("CARGO_PKG_VERSION"), argv)
 }
 
-pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+pub fn run_with_args(
+    name: &str,
+    version: &str,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> ExitCode {
     let d = Diagnostics(name);
     if let Err(e) = bu_sys::default_sigpipe() {
         return d.error(e, 1);
@@ -321,7 +325,7 @@ pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>)
                 };
                 return d.help(&format!("Usage: {name} [OPTION]... {spec} FILE...\n  --reference=FILE  Use this file instead of {spec}\n  -R, --recursive  Visit directory contents\n  -H -L -P  Follow argument links, all links or no links when walking\n  -h, --no-dereference  Leave link targets alone\n  --dereference  Act on link targets\n  --[no-]preserve-root  Protect or allow recursive changes to /\n  -v, --verbose  Report each change or retention\n  -c, --changes  Report changes only\n  -f, --quiet, --silent  Suppress file errors\n{extra}  --help  Show usage\n  --version  Show release\n"),0);
             }
-            "version" => return d.version(env!("CARGO_PKG_VERSION"), 0),
+            "version" => return d.version(version, 0),
             "recursive" => recursive = true,
             "verbose" => {
                 verbose = true;

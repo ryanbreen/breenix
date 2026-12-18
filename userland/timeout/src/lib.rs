@@ -44,6 +44,7 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<i32> {
     const HELP:&str="[-fpv] [-s SIGNAL] [-k GRACE] TIME COMMAND [ARG]...\nSend TERM or SIGNAL after TIME (s, m, h, d), then KILL after GRACE. Zero disables a timer. -f targets only COMMAND, -p keeps its status, -v reports signals.";
     let p = options(
         "timeout",
+        env!("CARGO_PKG_VERSION"),
         &args,
         [
             Spec::new("foreground", Some('f'), Flag),

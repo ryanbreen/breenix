@@ -265,22 +265,21 @@ impl Totals {
     }
 }
 
-pub(super) fn info(name: &str, c: &Command) -> ExitCode {
+pub(super) fn info(name: &str, version: &str, c: &Command) -> ExitCode {
     let mut out = bu_diag::Reports::default();
     match c.info {
         b'V' => {
             if c.robot {
                 // xz(1), Robot mode, Version. Use our release number.
-                let major = env!("CARGO_PKG_VERSION_MAJOR").parse::<u64>().unwrap();
-                let minor = env!("CARGO_PKG_VERSION_MINOR").parse::<u64>().unwrap();
-                let patch = env!("CARGO_PKG_VERSION_PATCH").parse::<u64>().unwrap();
-                let n = ((major * 1000 + minor) * 1000 + patch) * 10 + 2;
+                let n = version
+                    .split('.')
+                    .fold(0, |n, part| n * 1000 + part.parse::<u64>().unwrap())
+                    * 10
+                    + 2;
                 out.line(format_args!("XZ_VERSION={n}\nLIBLZMA_VERSION={n}"))
             } else {
                 out.line(format_args!(
-                    "{name} (Breenix Wonderland) {}\nbu-xz {}",
-                    env!("CARGO_PKG_VERSION"),
-                    env!("CARGO_PKG_VERSION")
+                    "{name} (Breenix Wonderland) {version}\nbu-xz {version}"
                 ))
             }
         }

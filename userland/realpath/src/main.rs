@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    realpath::run("realpath")
+    realpath::main(std::env::args_os())
 }

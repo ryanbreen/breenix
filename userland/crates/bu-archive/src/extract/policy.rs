@@ -145,7 +145,7 @@ impl Policy {
             .env("TAR_FORMAT", e.tar_format)
             .env("TAR_BLOCKING_FACTOR", (o.blocking.size / 512).to_string())
             .env("TAR_VOLUME", "1")
-            .env("TAR_VERSION", env!("CARGO_PKG_VERSION"));
+            .env("TAR_VERSION", o.version);
         for (key, bytes) in [("TAR_UNAME", &e.user), ("TAR_GNAME", &e.group)] {
             if bytes.is_empty() {
                 cmd.env_remove(key);

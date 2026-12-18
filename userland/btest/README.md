@@ -198,7 +198,9 @@ including dangling targets. The materializer creates links without
 following them and applies directory modes and mtimes after their children.
 
 Use `inputs/<id>.in` for optional stdin and
-`golden/<id>.{out,err,status}` for the expected result. Stdout and stderr are bytes, with a leading
+`golden/<id>.{out,err,status}` for the expected result. In the `out` and
+`err` files, `{version:NAME}` stands for the version in `userland/NAME/Cargo.toml`.
+Use it wherever a command prints its version, so a version bump changes no golden. Stdout and stderr are bytes, with a leading
 program name before `:` normalized to `{prog}` in stderr. Status is an exit
 code or `signal:N`, followed by a newline. `stdout_prefix_bytes` closes the
 read end of the capture pipe after that many bytes, for producers such as
