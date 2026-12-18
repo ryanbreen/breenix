@@ -828,7 +828,10 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     };
     let (commit, only, dry_run) = match action {
         Action::Status => {
-            return on_box(&mut |live, image| report(&live.record(&image)?.0, None));
+            return on_box(&mut |live, image| {
+                let (record, _) = live.record(&image)?;
+                report(&record, record.syncs.last())
+            });
         }
         Action::Rollback => {
             return on_box(&mut |live, image| {

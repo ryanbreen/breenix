@@ -155,6 +155,7 @@ image's commit, the userland's commit, and each sync's changes with the name, pa
 old and new SHA-256, mode, and owner. Replaced files stay in
 `/var/lib/btest/sync-prev` for the last three syncs. Another system image starts a
 new record.
+`--status` prints both commits and the last sync.
 
 `--rollback` undoes the last sync, and also one that stopped partway. It refuses,
 before any change, if a path was modified on the box since that sync. `btest rollback` likewise
