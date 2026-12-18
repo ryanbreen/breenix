@@ -81,12 +81,23 @@ def docker(image, breplay, bu):
 def check(name, result):
     """Return the record, or None for a suite that did not account for its cases."""
     try:
+        expected = []
+        for case in json.loads((ROOT / name / "suite/manifest.json").read_bytes())["cases"]:
+            # breplay numbers the cases that a fuzz row expands to.
+            count = case["fuzz"]["count"] if "fuzz" in case else None
+            expected += [case["id"]] if count is None else [f"{case['id']}-{i}" for i in range(count)]
         record = json.loads(result.stdout)
         cases = [case["status"] for case in record["cases"]]
-        if cases and all(record[key] == cases.count(status) for key, status in
-                         (("passed", "pass"), ("failed", "fail"), ("unsupported", "unsupported"))):
+        counts = [cases.count(status) for status in ("pass", "fail", "unsupported")]
+        # Exit 1 reports a failed or unsupported case. A refused file name is
+        # unsupported with exit 0. Any other exit is a setup or process error.
+        if (expected and [case["id"] for case in record["cases"]] == expected
+                and sum(counts) == len(cases)
+                and counts == [record[key] for key in ("passed", "failed", "unsupported")]
+                and (result.returncode == 0 and not counts[1]
+                     or result.returncode == 1 and counts[0] < len(cases))):
             return record
-    except (ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError):
         pass
     print(f"{name}: no complete record (breplay exit {result.returncode})")
     return None

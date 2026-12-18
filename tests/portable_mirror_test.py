@@ -209,14 +209,25 @@ edition.workspace = true
         self.assertEqual(git(self.dest, "rev-parse", "v0.1.0^{commit}"), head)
 
     def test_replay_counts_an_incomplete_suite_as_failed(self):
+        self.write("tool/suite/manifest.json", '{"cases": [{"id": "a"}, {"id": "b", "fuzz": {"count": 2}}]}')
+        self.enterContext(patch.object(replay, "ROOT", self.root))
         cases = [{"id": "a", "status": "pass", "detail": None},
-                 {"id": "b", "status": "unsupported", "detail": "console"}]
-        whole = {"passed": 1, "failed": 0, "unsupported": 1, "cases": cases}
-        for record, complete in ((whole, True), (whole | {"cases": cases[:1]}, False),
-                                 (dict.fromkeys(whole, 0) | {"cases": []}, False), (None, False)):
-            stdout = json.dumps(record).encode() if record else b""
-            result = replay.check("tool", SimpleNamespace(stdout=stdout, returncode=1))
-            self.assertEqual(result is not None, complete, record)
+                 {"id": "b-0", "status": "pass", "detail": None},
+                 {"id": "b-1", "status": "unsupported", "detail": "console"}]
+        whole = {"passed": 2, "failed": 0, "unsupported": 1, "cases": cases}
+        passed = whole | {"passed": 3, "unsupported": 0, "cases": [case | {"status": "pass"} for case in cases]}
+        # breplay exits 1 for an unsupported case, and 2 when it could not run the suite.
+        for record, code, complete in (
+                (whole, 1, True), (passed, 0, True), (passed, 1, False), (whole, 2, False),
+                (whole | {"cases": cases[:2]}, 1, False),
+                (whole | {"cases": cases[:2], "unsupported": 0}, 0, False),
+                (whole | {"cases": cases + cases[:1], "passed": 3}, 1, False),
+                (whole | {"cases": [*cases[:2], cases[2] | {"status": "skip"}], "unsupported": 0}, 1, False),
+                (dict.fromkeys(whole, 0) | {"cases": []}, 1, False), (None, 1, False)):
+            with self.subTest(record=record, code=code):
+                stdout = json.dumps(record).encode() if record else b""
+                result = replay.check("tool", SimpleNamespace(stdout=stdout, returncode=code))
+                self.assertEqual(result is not None, complete)
 
     def test_sync_merges_split_and_recomputes_membership(self):
         old = self.sync()
