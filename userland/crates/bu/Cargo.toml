@@ -21,3 +21,69 @@ xz = { path = "../../xz" }
 # Cargo discovers src/bin/bu.rs. Only the individual commands go in guest images.
 [lints]
 workspace = true
+
+[dev-dependencies]
+ar = { path = "../../ar" }
+arch = { path = "../../arch" }
+awk = { path = "../../awk" }
+b2sum = { path = "../../b2sum" }
+base32 = { path = "../../base32" }
+base64 = { path = "../../base64" }
+basename = { path = "../../basename" }
+bc = { path = "../../bc" }
+bracket = { path = "../../bracket" }
+bunzip2 = { path = "../../bunzip2" }
+bzcat = { path = "../../bzcat" }
+cal = { path = "../../cal" }
+cat = { path = "../../cat" }
+chgrp = { path = "../../chgrp" }
+chmod = { path = "../../chmod" }
+chroot = { path = "../../chroot" }
+cmp = { path = "../../cmp" }
+column = { path = "../../column" }
+comm = { path = "../../comm" }
+cpio = { path = "../../cpio" }
+cut = { path = "../../cut" }
+date = { path = "../../date" }
+dc = { path = "../../dc" }
+dd = { path = "../../dd" }
+df = { path = "../../df" }
+diff = { path = "../../diff" }
+dir = { path = "../../dir" }
+dircolors = { path = "../../dircolors" }
+dirname = { path = "../../dirname" }
+du = { path = "../../du" }
+echo = { path = "../../echo" }
+ed = { path = "../../ed" }
+egrep = { path = "../../egrep" }
+env = { path = "../../env" }
+ex = { path = "../../ex" }
+expand = { path = "../../expand" }
+expr = { path = "../../expr" }
+false = { path = "../../false" }
+fgrep = { path = "../../fgrep" }
+flock = { path = "../../flock" }
+fold = { path = "../../fold" }
+getconf = { path = "../../getconf" }
+getopt = { path = "../../getopt" }
+groups = { path = "../../groups" }
+gunzip = { path = "../../gunzip" }
+hd = { path = "../../hd" }
+head = { path = "../../head" }
+hostname = { path = "../../hostname" }
+install = { path = "../../install" }
+join = { path = "../../join" }
+kill = { path = "../../kill" }
+less = { path = "../../less" }
+link = { path = "../../link" }
+ln = { path = "../../ln" }
+logname = { path = "../../logname" }
+lzcat = { path = "../../lzcat" }
+lzma = { path = "../../lzma" }
+man = { path = "../../man" }
+md5sum = { path = "../../md5sum" }
+mkdir = { path = "../../mkdir" }
+
+[[test]]
+name = "entry"
+harness = false

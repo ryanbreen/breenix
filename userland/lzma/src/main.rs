@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    xz::run("lzma")
+    lzma::main(std::env::args_os())
 }

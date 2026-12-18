@@ -257,8 +257,12 @@ fn dump(
 }
 
 pub fn run(name: &str) -> ExitCode {
+    run_with_args(name, std::env::args_os())
+}
+
+pub fn run_with_args(name: &str, argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let d = Diagnostics(name);
-    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let args = argv.skip(1).collect::<Vec<_>>();
     let p = match bu_opt::getopt_long(OPT, &args) {
         Ok(p) => p,
         Err(e) => return d.usage(e, 1),
