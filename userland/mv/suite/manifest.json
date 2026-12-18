@@ -88,6 +88,8 @@
     {"id": "argument-latin", "argv": [{"hex": "2d2d626164e9"}], "source": "gnu", "env": {"LC_ALL": "C"}},
     {"id": "input-latin", "argv": ["-i", "a", "b"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"},
     {"id": "conflict-0", "argv": ["-T", "dir", "a"], "source": "gnu", "fixture": "conflicts", "env": {"LC_ALL": "C"}},
-    {"id": "conflict-1", "argv": ["-T", "a", "dir"], "source": "gnu", "fixture": "conflicts", "env": {"LC_ALL": "C"}}
+    {"id": "conflict-1", "argv": ["-T", "a", "dir"], "source": "gnu", "fixture": "conflicts", "env": {"LC_ALL": "C"}},
+    {"id": "accept", "argv": ["-iv", "src/f", "old"], "fixture": "tree", "source": "gnu", "env": {"LC_ALL": "C"}, "tree": ["src", "old"]},
+    {"id": "target", "argv": ["-vt", "out", "src/f", "old"], "fixture": "tree", "source": "gnu", "env": {"LC_ALL": "C"}, "tree": ["src", "out", "old"]}
   ]
 }

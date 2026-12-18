@@ -892,6 +892,7 @@
       ],
       "source": "gnu",
       "fixture": "starts"
-    }
+    },
+    {"id": "listing", "argv": ["root/sub/A.txt", "-ls"], "source": "gnu", "fixture": "tree", "steps": [{"resize": true, "rows": 24, "cols": 132}, {"wait": " -rw-r-----   1 ", "row": 1, "any_col": true}, {"wait": "        3 Feb 13  2009 root/sub/A.txt", "row": 1, "any_col": true}, {"exit": true, "terminal_only": true}]}
   ]
 }

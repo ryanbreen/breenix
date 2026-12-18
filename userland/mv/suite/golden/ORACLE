@@ -12,3 +12,5 @@ argument-latin	Homebrew gmv	mv (GNU coreutils) 9.12
 input-latin	Homebrew gmv	mv (GNU coreutils) 9.12
 conflict-0	Homebrew gmv	mv (GNU coreutils) 9.12
 conflict-1	Homebrew gmv	mv (GNU coreutils) 9.12
+accept	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3
+target	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3

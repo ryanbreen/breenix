@@ -14,3 +14,4 @@ nul-word	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4a
 backslash	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e xargs	xargs (GNU findutils) 4.9.0
 long-word	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e xargs	xargs (GNU findutils) 4.9.0
 missing-input	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e xargs	xargs (GNU findutils) 4.9.0
+together	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 xargs	findutils 4.10.0-3

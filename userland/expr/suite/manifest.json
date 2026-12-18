@@ -143,6 +143,7 @@
         ")"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "difference", "argv": ["7", "-", "10"], "source": "gnu"}
   ]
 }

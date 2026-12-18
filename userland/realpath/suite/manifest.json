@@ -42,6 +42,7 @@
       "source": "gnu",
       "fixture": "sample"
     },
-    {"id": "raw-bytes", "argv": ["-m", "--relative-to=.", {"hex": "642f61ff62e9"}], "source": "gnu"}
+    {"id": "raw-bytes", "argv": ["-m", "--relative-to=.", {"hex": "642f61ff62e9"}], "source": "gnu"},
+    {"id": "resolved", "argv": ["-e", "--relative-to=d", "link"], "source": "gnu", "fixture": "sample"}
   ]
 }

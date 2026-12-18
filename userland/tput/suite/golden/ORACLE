@@ -16,3 +16,4 @@ radix-parameters	Homebrew tput	ncurses 6.6.20251230
 vt-clear	Homebrew tput	ncurses 6.6.20251230
 raw-capability	Homebrew tput	ncurses 6.6.20251230
 screen-attributes	Homebrew tput	ncurses 6.6.20251230
+bold	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tput	ncurses-bin 6.5+20250216-2

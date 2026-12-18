@@ -40,6 +40,8 @@
       "fixture": "sample"
     },
     {"id": "raw-bytes", "argv": [{"hex": "642f61ff62e9"}], "source": "gnu"},
-    {"id": "native-name", "argv": ["link"], "source": "gnu", "env": {}, "fixture": "native-name"}
+    {"id": "native-name", "argv": ["link"], "source": "gnu", "env": {}, "fixture": "native-name"},
+    {"id": "canonical", "argv": ["-f", "chain"], "source": "gnu", "fixture": "chain"},
+    {"id": "silent", "argv": ["-vs", "file"], "source": "gnu", "fixture": "sample"}
   ]
 }
