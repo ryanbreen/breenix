@@ -23,7 +23,7 @@ import re
 import subprocess
 import sys
 
-from release_records import (ALIASES, CASE_FIELDS, COMMIT, LOCAL, OPTIONS, REASONS,
+from release_records import (ALIASES, CASE_FIELDS, COMMIT, LOCAL, OPTIONS, REASONS, WITNESSES,
                              build_matcher, coverage, directory)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -194,6 +194,20 @@ def tally(cases):
     return tuple(map(states.count, ("pass", "fail", "unsupported")))
 
 
+def without_old_defaults(command, options):
+    """Drop a default that options.tsv has since renamed or given another witness, so it earns no credit."""
+    if command not in WITNESSES:
+        return options
+    old = {name for case, names in options["by_case"].items() for name in names
+           if name.startswith("@") and name not in OPTIONS[command].full
+           and (name not in LOCAL[command] or case != WITNESSES[command])}
+
+    def keep(names):
+        return [name for name in names if name not in old]
+    return {**options, "by_case": {case: keep(names) for case, names in options["by_case"].items()},
+            "daily": keep(options["daily"]), "full": keep(options["full"])}
+
+
 def read_json_suite(data, run, cached):
     record = json.loads(data)
     if cached or record.get("options") is not None:
@@ -211,8 +225,10 @@ def read_json_suite(data, run, cached):
     problem = None if stored == tally(cases) else DISAGREE
     command = record["program"]
     options = record.get("options")
-    if options is not None and options != coverage(command, cases, options["by_case"]):
-        raise ValueError("option coverage disagrees with passing cases")
+    if options is not None:
+        options = without_old_defaults(command, options)
+        if options != coverage(command, cases, options["by_case"]):
+            raise ValueError("option coverage disagrees with passing cases")
     return command, Suite(tally(cases), cases, digest(data), problem, options)
 
 

@@ -142,7 +142,9 @@ run. The alias row scores its own mode or distinct options. The witness columns 
 a reviewed case and its exact arguments, one field per argument. A dash
 in the case field means the name still needs a witness. An explicit
 override is not evidence of a default. For example, vdir’s `-g` selects
-long format even when invoked as ls. The lzcat witness decodes an LZMA file
+long format even when invoked as ls. The page still shows a record made
+before a default was renamed or given another witness, but gives that
+evidence no credit. The lzcat witness decodes an LZMA file
 and, with `-f`, copies an xz file unchanged, which automatic detection
 would decode. The unlzma witness does the same. The vdir witness lists two
 empty directories, where the totals show `-l` and an escaped heading shows `-b`.
