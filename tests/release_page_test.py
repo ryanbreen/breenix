@@ -242,6 +242,21 @@ class ReleasePageTest(unittest.TestCase):
         # The older results stay on the page.
         self.assertIn("| Linux ARM64, bu links | 3 | 0 | 0 | 0 | 0 | 8 | 0 | 0 |", summary)
 
+    def test_missing_version_and_checksums_open_evidence(self):
+        self.complete()
+
+        def strip(manifest):
+            for run in manifest["runs"]:
+                if run["host"] == "breenix":
+                    del run["version"]
+            manifest["artifacts"] = [a for a in manifest["artifacts"] if a["host"] != "breenix"]
+        self.edit("release.json", strip)
+        _, _, summary = self.generate()
+        state, rest = self.state(summary, "6. Evidence")
+        self.assertEqual(state, "open")
+        self.assertIn("Breenix ARM64, bu links: no host version, no artifact checksums", rest)
+        self.assertNotIn("Linux", rest)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -38,7 +38,8 @@ Paths are relative to the manifest. Commits are full hashes.
 ```
 
 `mirror`, `version`, `image`, and `published` are optional. The page lists what is
-absent. `host` is `macos`, `linux`, `freebsd`, or `breenix`. `form` is `bu`
+absent. Evidence needs a version for each host but Linux, and a checksum for
+each binary a run used. `host` is `macos`, `linux`, `freebsd`, or `breenix`. `form` is `bu`
 for suites run through its links, or `individual`.
 
 `records` takes one of these:

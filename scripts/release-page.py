@@ -411,11 +411,14 @@ def criteria(data, core):
         gaps.append("Evidence from other commits: " + ", ".join(c[:12] for c in sorted(commits - {data["commit"]})))
     if data["mirror"] is None:
         gaps.append("The public repository's commit")
+    files = {a["target"]: set(a["files"]) for a in data["artifacts"]}
     for run in runs:
+        used = {"bu"} if run.form == "bu" else set(core.commands)
         absent = [label for label, value in (
             ("case results", run.raw), ("links to the records", run.link),
-            ("host version", run.version or run.target[0] in ("linux", "breenix")),
-            ("container image", run.image or run.target[0] != "linux")) if not value]
+            ("host version", run.version or run.target[0] == "linux"),
+            ("container image", run.image or run.target[0] != "linux"),
+            ("artifact checksums", used <= files.get(run.target, set()))) if not value]
         if absent:
             gaps.append(f"{run.name}: no {', no '.join(absent)}")
     if not runs:
