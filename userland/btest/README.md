@@ -53,7 +53,8 @@ the package. `DIR` is an absolute path that the `btest` account can enter.
 The runner refuses a name that does not resolve to `DIR/bu`. The case
 executes the installed link, so it exercises the link, the name lookup, and
 the command. Suite data still comes from the synced workspace. Commands that
-a case starts itself come from `PATH`, which stays `/usr/bin:/bin`.
+a case starts itself come from `PATH`, which stays `/usr/bin:/bin`. For flock
+the staged command comes first, because its cases start a second flock.
 
 Such a run checks an installed file rather than the synced sources, so it
 neither reads nor writes the pass records that `btest install` trusts. In the
@@ -147,8 +148,9 @@ runs each case in its own directory under `/var/lib/btest/work`. The
 developer account stages read-only copies of the just-built binaries and
 suite inputs so `btest` needs no access to the developer's home. Each case
 starts in a separate process group with a cleared environment and
-`PATH=/usr/bin:/bin`, `HOME` set to the case directory, `TZ=UTC` and
-`LC_ALL=C.UTF-8`. Manifest environment entries override the defaults.
+`PATH=/usr/bin:/bin` (after the staging directory for flock), `HOME` set to
+the case directory, `TZ=UTC` and `LC_ALL=C.UTF-8`. Manifest environment
+entries override the defaults.
 
 Before exec the supervisor caps each child's soft and hard limits at 2 CPU
 seconds, 16 MiB per file, 16 processes for the case account, and 64 MiB of
