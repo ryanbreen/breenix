@@ -48,7 +48,10 @@ The commit, host, architecture, and form in the cached JSON must agree with
 the manifest. To use an explicit path, set `records` to one of the following.
 
 - A directory of `*.json` files, each the output of one
-  [breplay](../../tools/breplay/README.md) run.
+  [breplay](../../tools/breplay/README.md) run. That output names no commit,
+  so the page credits the files to the run's `commit`. Do not put results
+  from two commits in one directory. Saved records name their commit, and
+  the page refuses one from another commit.
 - A tab-separated case table with the columns of the
   [FreeBSD record](freebsd-15.2/runtime.tsv): command, case, status, reason,
   and origin.

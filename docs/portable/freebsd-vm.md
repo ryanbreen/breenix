@@ -147,11 +147,17 @@ final terminal settings with the shared capture (#4053).
 
 ### Release run observations
 
-On 2026-12-18 the 161 suites ran once with option recording, and the nine
-that a fix or a staging error touched ran again. Of 2,571 cases, 2,554
+On 2026-12-18 the 161 suites ran once with option recording, at commit
+1265b708a8dd: 2,540 cases passed, 13 failed, and 18 were unsupported. The
+nine suites that a fix or a staging error touched ran again at 1c9c40ddfeee:
+54 passed, 0 failed, and 8 were unsupported.
+
+Taking the later result of each suite gives 2,571 cases, of which 2,554
 passed, 0 failed, and 17 were unsupported: 8 privileged, and 9 that need
-procfs, per-descriptor nodes, or O_NOATIME. Passing cases covered 646 of the
-649 daily options. The other three are chroot's.
+procfs, per-descriptor nodes, or O_NOATIME. Those passing cases covered 646
+of the 649 daily options. The other three are chroot's. These totals span
+two commits. No commit has a full run without failures, so they are
+observations and earn no credit on the release page.
 
 * The root file system's device is `/dev/gpt/rootfs`. Its 15 characters
   widen the first column of `df -T .` and `df -hi .` by one, so the `types`
