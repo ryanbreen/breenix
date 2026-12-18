@@ -4,9 +4,28 @@ use super::{Inst, Prog, Unit};
 use bu_bytes::ByteSlice;
 use std::ops::Range;
 
+#[test]
+fn exact_search_checks_short_tails_and_overlapping_candidates() {
+    for len in 1..=32 {
+        let mut key = vec![b'a'; len];
+        key[len - 1] = b'b';
+        let literal = Prefix::literal(key.clone());
+        for pad in 0..32 {
+            let mut text = vec![b'a'; pad];
+            text.extend_from_slice(&key);
+            assert_eq!(literal.find(&text, false), Some(pad..text.len()));
+            text.pop();
+            assert_eq!(literal.find(&text, false), None);
+            text.push(0xff);
+            assert_eq!(literal.find(&text, false), None);
+        }
+    }
+}
+
 pub(super) struct Prefix {
     bytes: Vec<u8>,
     first: u64,
+    second: u64,
     end: u64,
     pub(super) complete: bool,
 }
@@ -14,10 +33,12 @@ pub(super) struct Prefix {
 impl Prefix {
     pub(super) fn literal(bytes: Vec<u8>) -> Self {
         let first = splat(bytes[0]);
+        let second = splat(bytes[1.min(bytes.len() - 1)]);
         let end = splat(bytes[bytes.len() - 1]);
         Self {
             bytes,
             first,
+            second,
             end,
             complete: true,
         }
@@ -49,19 +70,17 @@ impl Prefix {
 
     pub(super) fn find(&self, text: &[u8], fold: bool) -> Option<Range<usize>> {
         let key = &self.bytes;
+        if !fold {
+            return self.exact(text);
+        }
         let last = key.len() - 1;
         let count = text.len().checked_sub(last)?;
         let verify = |pos: usize| {
             let first = text[pos];
-            if first != key[0]
-                && (!fold || first.is_ascii() && !first.eq_ignore_ascii_case(&key[0]))
-            {
+            if first.is_ascii() && !first.eq_ignore_ascii_case(&key[0]) {
                 return None;
             }
             let part = &text[pos..pos + key.len()];
-            if !fold {
-                return (part == key).then_some(pos..pos + key.len());
-            }
             if part.is_ascii() {
                 return part
                     .eq_ignore_ascii_case(key)
@@ -88,22 +107,50 @@ impl Prefix {
             count,
             |i| {
                 let word = chunk(text, i);
-                if fold {
-                    // If the two windows cover the intervening bytes
-                    // and both are ASCII, folding preserves the width.
-                    if last <= 8 {
-                        let tail = chunk(text, i + last);
-                        if (word | tail) & splat(0x80) == 0 {
-                            return zeros(((word ^ first) | (tail ^ end)) & !splat(0x20));
-                        }
+                // If the two windows cover the intervening bytes
+                // and both are ASCII, folding preserves the width.
+                if last <= 8 {
+                    let tail = chunk(text, i + last);
+                    if (word | tail) & splat(0x80) == 0 {
+                        return zeros(((word ^ first) | (tail ^ end)) & !splat(0x20));
                     }
-                    zeros((word ^ first) & !splat(0x20)) | (word & splat(0x80))
-                } else {
-                    zeros((word ^ first) | (chunk(text, i + last) ^ end))
                 }
+                zeros((word ^ first) & !splat(0x20)) | (word & splat(0x80))
             },
             verify,
         )
+    }
+
+    fn exact(&self, text: &[u8]) -> Option<Range<usize>> {
+        let len = self.bytes.len();
+        let last = text.len().checked_sub(len)?;
+        if len == 1 {
+            return scan(
+                text.len(),
+                |i| zeros(chunk(text, i) ^ self.first),
+                |i| (text[i] == self.first as u8).then_some(i..i + 1),
+            );
+        }
+        let mut i = 0;
+        // Adjacent probes cover eight starts with only nine bytes,
+        // even when fewer than eight full literals would fit.
+        while let Some(block) = text[i..].first_chunk::<9>() {
+            let mut hits = zeros((chunk(block, 0) ^ self.first) | (chunk(block, 1) ^ self.second));
+            while hits != 0 {
+                let pos = i + hits.trailing_zeros() as usize / 8;
+                if text[pos..].starts_with(&self.bytes) {
+                    return Some(pos..pos + len);
+                }
+                hits &= hits - 1;
+            }
+            i += 8;
+            if i > last {
+                return None;
+            }
+        }
+        (i..=last)
+            .find(|&pos| text[pos] == self.first as u8 && text[pos..].starts_with(&self.bytes))
+            .map(|pos| pos..pos + len)
     }
 }
 

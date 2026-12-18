@@ -78,7 +78,9 @@ impl Run {
 
     pub(super) fn find(&self, text: &[u8]) -> Option<Range<usize>> {
         let mut i = 0;
-        let mut run = 0;
+        if text.len() < self.width {
+            return None;
+        }
         let high = u64::from_le_bytes([0x80; 8]);
         let lower = u64::from_le_bytes([128 - self.lo; 8]);
         let upper = u64::from_le_bytes([127 - self.hi; 8]);
@@ -88,24 +90,28 @@ impl Run {
             // high bits indicate >= lo and > hi, respectively.
             let low = word & !high;
             let hits = (low + lower) & !(low + upper) & !word & high;
-            if hits == 0 {
-                run = 0;
-                i += 8;
-                continue;
+            let mut next = i + 8;
+            if hits != 0 {
+                let pairs = hits & (hits >> 8);
+                let starts = if self.width <= 4 {
+                    pairs & (pairs >> (8 * (self.width - 2)))
+                } else {
+                    let fours = pairs & (pairs >> 16);
+                    fours & (fours >> (8 * (self.width - 4)))
+                };
+                if starts != 0 {
+                    let start = i + starts.trailing_zeros() as usize / 8;
+                    return Some(start..start + self.width);
+                }
+                // A run can cross into the next word only at a suffix of hits.
+                next -= (!hits & high).leading_zeros() as usize / 8;
             }
-            // Shift prior lanes in from the left across chunk boundaries.
-            let mut ends = hits;
-            for distance in 1..self.width {
-                ends &= (hits << (8 * distance)) | (run >> (64 - 8 * distance));
+            if next > text.len() - self.width || i == text.len() - 8 {
+                return None;
             }
-            if ends != 0 {
-                let end = i + ends.trailing_zeros() as usize / 8 + 1;
-                return Some(end - self.width..end);
-            }
-            run = hits;
-            i += 8;
+            i = next.min(text.len() - 8);
         }
-        let mut count = (!run & high).leading_zeros() as usize / 8;
+        let mut count = 0;
         for &byte in &text[i..] {
             i += 1;
             count = if (self.lo..=self.hi).contains(&byte) {
