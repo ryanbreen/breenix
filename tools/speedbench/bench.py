@@ -22,7 +22,7 @@ import host_safety
 CACHE = Path.home() / "Library/Caches/breenix/speedbench/v1"
 KERNEL = ROOT / "target/aarch64-breenix-kernel/release/kernel-aarch64"
 MIB = 1 << 20
-# The speed bar for every input: the upper end of the paired ratio's interval.
+# The speed bar for one input: the upper end of the paired ratio's interval.
 BAR = 1.20
 CODECS = {
     "gzip-1": ["-1"], "gzip-6": ["-6"], "gzip-9": ["-9"], "gzip-d": ["-6"],

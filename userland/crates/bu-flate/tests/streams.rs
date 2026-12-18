@@ -73,7 +73,7 @@ fn code(bits: &mut Vec<bool>, lengths: &[u8], symbol: usize) {
 #[test]
 fn fifteen_bit_codes_in_both_alphabets() {
     // One code of each length from 1 to 14 and two of 15, so the literals,
-    // match lengths, distances, and end code all have long codes.
+    // match lengths, distances, and end code include long codes.
     let literals = [
         97, 285, 98, 257, 99, 265, 100, 284, 101, 102, 280, 103, 268, 104, 256, 105,
     ];
@@ -89,7 +89,7 @@ fn fifteen_bit_codes_in_both_alphabets() {
     let field =
         |bits: &mut Vec<bool>, value: usize, n| bits.extend((0..n).map(|i| value >> i & 1 != 0));
 
-    // A final dynamic block. All sixteen code lengths get four-bit codes.
+    // A final dynamic block. The sixteen code lengths get four-bit codes.
     let mut bits = Vec::new();
     for (value, n) in [(1, 1), (2, 2), (29, 5), (29, 5), (15, 4)] {
         field(&mut bits, value, n);

@@ -1,6 +1,6 @@
-//! RFC 1951 decoding. Nearly every token goes through `tokens`, which
+//! RFC 1951 decoding. Most tokens go through `tokens`, which
 //! needs spare bytes in the input span and spare room in the output.
-//! `careful` decodes the rest one bit at a time, so it never reads past
+//! `careful` decodes the rest one bit at a time, so it does not read past
 //! the last code. A trailer, a stored block, or another member may follow.
 use super::*;
 
@@ -198,7 +198,7 @@ impl Table<LITERALS> {
         });
         // Join a literal with the literal or match length after it when the
         // first lookup holds both codes. The second one has a lower index,
-        // so going down always reads entries that are still single.
+        // so going down reads entries that are still single.
         for i in (0..1 << LITERAL_BITS).rev() {
             let entry = self.entries[i];
             if entry < SPECIAL {
@@ -351,7 +351,7 @@ fn copy_long(buf: &mut [u8; ROOM], pos: usize, distance: usize, length: usize) {
 }
 
 // The bit buffer while tokens runs. Only the low six bits of left count,
-// so consuming an entry can subtract all of it.
+// so consuming an entry can subtract the whole entry.
 struct Word {
     low: u64,
     left: u32,
@@ -359,7 +359,7 @@ struct Word {
 }
 impl Word {
     // Top up to at least 56 bits without a branch. The bits above left are
-    // either zero or already equal to the ones the next word puts there.
+    // either clear or already equal to the ones the next word puts there.
     #[inline(always)]
     fn refill(&mut self, span: &[u8]) {
         let next = u64::from_le_bytes(*span[self.at..].first_chunk().unwrap());
@@ -557,7 +557,7 @@ fn compressed(
 ) -> io::Result<()> {
     loop {
         let span = bits.input.fill_buf()?;
-        // Every output byte costs at most two steps. Leave the last pass
+        // An output byte costs at most two steps. Leave the last pass
         // before a work limit to the exact path.
         let budget = match work.limit {
             Some(limit) => (limit.saturating_sub(work.steps) / 2).saturating_sub(300),

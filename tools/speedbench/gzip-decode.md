@@ -6,11 +6,11 @@ the profile of the decoder it replaced, at `dfd886f7f6da`.
 ## The token loop
 
 [`inflate.rs`](../../userland/crates/bu-flate/src/inflate.rs) decodes
-nearly every token in one function, `tokens`. It runs while the input span
+tokens in one function, `tokens`. It runs while the input span
 has 24 spare bytes and the output buffer has room for a whole pass, so the
 passes need no further input calls or flushes. A second, bit-at-a-time
 decoder handles the ends of spans and the last tokens before a work limit.
-It never reads past the final code. All of it is safe code.
+It stops at the final code. Both are safe code.
 
 The table gives each part's effect on macOS as a ratio of processor cycles,
 from 15 interleaved pairs of in-process decodes with a 95% bootstrap
