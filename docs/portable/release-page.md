@@ -150,8 +150,10 @@ The page lists gaps, host limitations, and tested refusals. Neither a
 refusal nor an unsupported case adds to the numerator.
 
 Names beginning with `@` describe usage. The matcher checks positional
-sed scripts, complete editor input sequences, and terminal redirection
-for nohup. An empty argument vector is required for `@no-args`.
+sed scripts and complete editor input sequences. The nohup terminal
+case checks a diagnostic. `@nohup.out` stays uncovered until a case
+compares the file and its contents. An empty argument vector is
+required for `@no-args`.
 Nonzero exits can be evidence for false predicates, differences,
 unsuccessful searches, and false. Bare logname and reset require success.
 For yes, a captured prefix followed by SIGPIPE can demonstrate strings.

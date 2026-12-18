@@ -129,9 +129,8 @@ impl Inventory {
                 "@user" => plain && !case.argv.is_empty(),
                 "@input" => plain,
                 "@strings" => plain && !case.argv.is_empty(),
-                "@nohup.out" => {
-                    plain && !case.argv.is_empty() && case.env.contains_key("BTEST_TERMINAL")
-                }
+                // @nohup.out needs a witness comparing the redirected file's
+                // contents. The terminal diagnostic alone cannot prove a write.
                 "@script" => program == "dc" && plain,
                 "@format" => program == "printf" && plain && !case.argv.is_empty(),
                 "@command" | "@duration" => plain && !case.argv.is_empty(),

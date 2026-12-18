@@ -13,7 +13,7 @@ fn usage_forms_require_actions() {
     assert!(editor.contains(r#""edit":["@editing","@file","@substitution","@write-quit"]"#));
     assert!(editor.contains("@visual"));
     assert!(!option_map("arch").contains("@no-args"));
-    assert!(option_map("nohup").contains(r#""terminal":["@command","@nohup.out"]"#));
+    assert!(option_map("nohup").contains(r#""terminal":["@command"]"#));
     assert!(option_map("yes").contains(r#""multiple-strings":["@strings"]"#));
     assert!(!option_map("yes").contains(r#""default-y":["@strings"]"#));
     assert!(option_map("sed").contains("@addresses"));
