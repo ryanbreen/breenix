@@ -61,8 +61,8 @@ impl<W: Write> Bits<W> {
         self.push(32, crc.into())?;
         self.push(1, 0)?; // §2.2.3.1: never randomise.
         self.push(24, origin as u64)?;
-        let mut stack = self.alphabet(block)?;
-        let symbols = transform(&last, &mut stack);
+        let stack = self.alphabet(block)?;
+        let symbols = transform(&last, &stack);
         let alphabet = stack.len() + 2;
         let (lengths, selectors) = cluster(&symbols, alphabet);
 
@@ -126,11 +126,12 @@ impl<W: Write> Bits<W> {
 
 // §§2.2.1.3–5. The low bits of (zeros + 1), below its leading one,
 // are RUNA and RUNB in transmission order.
-fn transform(last: &[u8], stack: &mut [u8]) -> Vec<u16> {
+fn transform(last: &[u8], stack: &[u8]) -> Vec<u16> {
+    let mut dictionary = super::mtf::Dictionary::new(stack);
     let mut result = Vec::with_capacity(last.len() + 1);
     let mut zeros = 1;
     for &byte in last {
-        if byte == stack[0] {
+        if byte == dictionary.front() {
             zeros += 1;
             continue;
         }
@@ -139,8 +140,7 @@ fn transform(last: &[u8], stack: &mut [u8]) -> Vec<u16> {
             zeros >>= 1;
         }
         zeros = 1;
-        let rank = stack.iter().position(|&v| v == byte).unwrap();
-        promote(stack, rank);
+        let rank = dictionary.encode(byte);
         result.push(rank as u16 + 1);
     }
     while zeros > 1 {
@@ -206,11 +206,26 @@ fn cluster(symbols: &[u16], alphabet: usize) -> (Vec<Lengths>, Vec<u8>) {
     for _ in 0..6 {
         let mut freq = [[0u32; SYMBOLS]; TABLES];
         let mut changed = false;
+        // One 10-bit field per table. Even a full group of the longest
+        // codes sums to 50 * 20 = 1000, so fields cannot carry into one
+        // another. The initial estimates (0 or 12) fit the same bound.
+        const WIDTH: usize = 10;
+        const MASK: u64 = (1 << WIDTH) - 1;
+        const {
+            assert!(GROUP * MAX_BITS <= MASK as usize && TABLES * WIDTH <= 64);
+        }
+        let mut costs = [0u64; SYMBOLS];
+        for (i, table) in lengths.iter().enumerate() {
+            for (cost, &len) in costs.iter_mut().zip(table) {
+                *cost |= u64::from(len) << (i * WIDTH);
+            }
+        }
         for (chunk, sel) in symbols.chunks(GROUP).zip(&mut selectors) {
-            let mut best = usize::MAX;
+            let sum: u64 = chunk.iter().map(|&s| costs[s as usize]).sum();
+            let mut best = sum & MASK;
             let mut choice = 0;
-            for (i, lens) in lengths.iter().enumerate() {
-                let cost = chunk.iter().map(|&s| lens[s as usize] as usize).sum();
+            for i in 1..count {
+                let cost = (sum >> (i * WIDTH)) & MASK;
                 if cost < best {
                     best = cost;
                     choice = i;
