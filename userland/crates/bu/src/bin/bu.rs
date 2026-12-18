@@ -96,6 +96,7 @@ fn list() -> io::Result<()> {
 
 fn install(dir: &OsStr, hard: bool) -> io::Result<()> {
     let exe = std::env::current_exe()?;
+    let exe = if hard { exe.canonicalize()? } else { exe };
     let dir = Path::new(dir);
     fs::create_dir_all(dir)?;
     for (name, ..) in COMMANDS {

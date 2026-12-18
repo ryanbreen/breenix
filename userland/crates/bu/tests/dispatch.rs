@@ -58,8 +58,10 @@ fn installed_names_match_list_and_preserve_existing_files() {
         let dir = std::env::temp_dir().join(format!("bu-{}-{mode}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         // A hard link needs the executable on the same filesystem.
-        let exe = dir.join("bu");
-        fs::copy(env!("CARGO_BIN_EXE_bu"), &exe).unwrap();
+        let exe = dir.join("bin/bu");
+        fs::create_dir(dir.join("bin")).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_bu"), dir.join("bin/real")).unwrap();
+        std::os::unix::fs::symlink("real", &exe).unwrap();
         let install = || {
             Command::new(&exe)
                 .arg("--install")
