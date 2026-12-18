@@ -182,6 +182,13 @@ class ReleasePageTest(unittest.TestCase):
         self.assertIn("<td>uname</td><td>no recorded reason</td><td>list</td>", page)
         self.assertNotIn("reason missing", page)
 
+    def test_negative_count_is_refused(self):
+        (self.base / "linux.tsv").write_text(
+            "command\tpassed\tfailed\tunsupported\necho\t1\t1\t0\ngzip\t5\t-1\t0\nuname\t2\t0\t0\n")
+        run, _, _ = self.generate()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("expected a count", run.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

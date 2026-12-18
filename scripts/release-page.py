@@ -180,7 +180,7 @@ def read_table(path):
         for command, *values in rows:
             if command in suites:
                 raise ValueError("duplicate suite in a count table")
-            suites[command] = Suite(tuple(map(int, values)), None)
+            suites[command] = Suite(tuple(count(int(v)) for v in values), None)
         return suites, None
     origins = {row[4] for row in rows}
     if len(origins) != 1:
