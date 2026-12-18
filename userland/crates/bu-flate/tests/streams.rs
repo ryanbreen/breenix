@@ -2,6 +2,30 @@ use bu_flate::{decode, encode, Format, Work};
 use std::io::{BufReader, Cursor};
 
 #[test]
+fn matches_cross_windows_and_short_input_buffers() {
+    // Exercise overlapping copies and short matches across a history flush.
+    let mut plain = Vec::new();
+    for n in 1..=32 {
+        plain.extend((0..4097).map(|i| (i % n + 128) as u8));
+    }
+    let mut stream = Vec::new();
+    encode(&mut &plain[..], &mut stream, Format::Raw, 1, None, 0).unwrap();
+    stream.extend_from_slice(b"next record");
+    let mut expected_steps = None;
+    for capacity in [1, 7, 8, 9, 17, 65536] {
+        let mut input = BufReader::with_capacity(capacity, stream.as_slice());
+        let mut work = Work::default();
+        let mut out = Vec::new();
+        decode(&mut input, &mut out, Format::Raw, &mut work).unwrap();
+        assert_eq!(out, plain);
+        assert_eq!(*expected_steps.get_or_insert(work.steps), work.steps);
+        out.clear();
+        std::io::Read::read_to_end(&mut input, &mut out).unwrap();
+        assert_eq!(out, b"next record");
+    }
+}
+
+#[test]
 fn raw_lookahead_preserves_stored_blocks_and_following_bytes() {
     // RFC 1951 §3.2. A fixed 'A', a stored block starting two bits into
     // the third byte, and a final fixed 'B' followed by unrelated bytes.
