@@ -15,6 +15,7 @@ use std::{
 #[derive(Default)]
 pub struct Variant<'a> {
     stdout: bool,
+    stderr: bool,
     nice: bool,
     stty: bool,
     argv: Option<Vec<OsString>>,
@@ -79,6 +80,9 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
         match (fields.next(), fields.next(), fields.next()) {
             (Some("stdout"), Some(os @ ("linux" | "macos" | "freebsd")), None) => {
                 variant.stdout |= os == env::consts::OS;
+            }
+            (Some("stderr"), Some(os @ ("linux" | "macos" | "freebsd")), None) => {
+                variant.stderr |= os == env::consts::OS;
             }
             (Some("nice"), Some("inherited"), None)
                 if suite.program == "nice" && case.argv.last().is_some_and(|a| a == "nice") =>
@@ -177,8 +181,8 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
             }
             _ => return Err(format!("hosts.tsv: invalid declaration {line:?}").into()),
         }
-        if variant.stdout && (variant.stty || variant.nice) {
-            return Err(format!("{id}: conflicting stdout variants").into());
+        if variant.stdout && (variant.stty || variant.nice) || variant.stderr && variant.stty {
+            return Err(format!("{id}: conflicting output variants").into());
         }
     }
     Ok(variants)
@@ -248,17 +252,23 @@ impl Variant<'_> {
             golden.err = native.err;
             golden.status = native.status;
         }
-        if self.stdout {
+        for (declared, extension, expected) in [
+            (self.stdout, "out", &mut golden.out),
+            (self.stderr, "err", &mut golden.err),
+        ] {
+            if !declared {
+                continue;
+            }
             let path = suite
                 .join("hosts")
                 .join(env::consts::OS)
-                .join(format!("{}.out", case.id));
+                .join(format!("{}.{extension}", case.id));
             let file = File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            golden.out.clear();
+            expected.clear();
             file.take(MAX_OUTPUT as u64 + 1)
-                .read_to_end(&mut golden.out)
+                .read_to_end(expected)
                 .op("read host golden")?;
-            if golden.out.len() > MAX_OUTPUT {
+            if expected.len() > MAX_OUTPUT {
                 return Err("host golden exceeds 1 MiB".into());
             }
         }
