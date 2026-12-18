@@ -126,10 +126,12 @@ bdev --host arm64-dev sync-userland --status
 `--commit REF` picks another commit; the default is the local `origin/main`.
 Serialize these runs with other users of the box, as for `sync`.
 
-1. It reads the commit the running image was built from: `vm/source-commit` beside
-   the development VM's `ssh_config`. It refuses any other box. The `commit` in a
-   box's `/usr/lib/breenix/userland.json` is not its kernel's after a kernel-only
-   flash, and the kernel does not report its own.
+1. It reads `vm/source-commit` beside the development VM's `ssh_config`. When
+   that record is absent, it reads the running kernel's `commit=` field from
+   `/proc/version`. A missing, unknown, or malformed commit stops the sync.
+   For a `-dirty` build, the comparison covers the named commit and cannot
+   account for local edits. A kernel-only flash can leave an older commit in
+   `/usr/lib/breenix/userland.json`, so that file cannot identify the kernel.
 2. It refuses, and names the paths, when that commit and the target differ in
    `kernel/` or another input of the boot image (`IMAGE_INPUTS` in
    `src/userland.rs`). Those changes need `scripts/devvm.sh upgrade` or a flash.

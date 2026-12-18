@@ -334,6 +334,71 @@ fn assemble_x86(kernel_dir: &Path, out_dir: &Path, use_bas: bool) {
     }
 }
 
+fn source_commit() -> Option<(String, bool)> {
+    let git = |args: &[&str]| {
+        let output = Command::new("git").args(args).output().ok()?;
+        output.status.success().then_some(output.stdout)
+    };
+    // A commit can move the branch without touching src. Ask Git for the
+    // paths so this also works in a linked worktree and at a detached HEAD.
+    let watch = |name: &str| {
+        if let Some(path) = git(&["rev-parse", "--git-path", name]) {
+            println!(
+                "cargo:rerun-if-changed={}",
+                String::from_utf8_lossy(&path).trim_end()
+            );
+        }
+    };
+    watch("HEAD");
+    watch("index");
+    if let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"]) {
+        watch(String::from_utf8_lossy(&branch).trim_end());
+    }
+    let head = String::from_utf8(git(&["rev-parse", "HEAD"])?).ok()?;
+    let head = head.trim();
+    if head.len() != 40 || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let status = git(&[
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=normal",
+    ])?;
+    Some((head.to_owned(), !status.is_empty()))
+}
+
+fn versions(source: Option<(String, bool)>, release: &str, package: &str) -> (String, String) {
+    let commit = match source {
+        Some((head, true)) => format!("{head}-dirty"),
+        Some((head, false)) => head,
+        None => "unknown".into(),
+    };
+    (
+        format!("Breenix 0.1 {commit}"),
+        format!("Breenix version {release} ({package}) (rustc nightly) #1 commit={commit}"),
+    )
+}
+
+// Run on the host with rustc --edition 2021 --test kernel/build.rs.
+#[test]
+fn kernel_version_fields() {
+    let head = "0123456789abcdef0123456789abcdef01234567";
+    for (source, expected) in [
+        (Some((head.to_owned(), false)), head.to_owned()),
+        (Some((head.to_owned(), true)), format!("{head}-dirty")),
+        (None, "unknown".to_owned()),
+    ] {
+        let (uname, line) = versions(source, "0.1.0", "kernel");
+        assert_eq!(uname, format!("Breenix 0.1 {expected}"));
+        assert!(uname.len() <= 64);
+        assert_eq!(
+            line,
+            format!("Breenix version 0.1.0 (kernel) (rustc nightly) #1 commit={expected}")
+        );
+    }
+}
+
 fn main() {
     let mut args = env::args_os().skip(1);
     if args.next().as_deref() == Some(OsStr::new("--link")) {
@@ -361,6 +426,13 @@ fn main() {
         (ts.subsec_nanos() >> 16) & 0xFFFF
     );
     println!("cargo:rustc-env=BREENIX_BUILD_ID={}", build_id);
+    let (uname, line) = versions(
+        source_commit(),
+        &env::var("CARGO_PKG_VERSION").unwrap(),
+        &env::var("CARGO_PKG_NAME").unwrap(),
+    );
+    println!("cargo:rustc-env=BREENIX_KERNEL_VERSION={uname}");
+    println!("cargo:rustc-env=BREENIX_PROC_VERSION={line}");
     // Rerun whenever ANY kernel source file changes, so BUILD_ID always
     // reflects the actual build and never lies about staleness.
     //
