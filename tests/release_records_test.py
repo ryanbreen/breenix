@@ -202,3 +202,12 @@ class RecordsTest(unittest.TestCase):
             "gunzip": "-z", "gzip": "-H", "rev": "-0", "unzip": "-x", "install": "-s",
         }.items():
             self.assertNotIn(rejected, OPTIONS[command].full)
+
+    def test_daily_behavior_requires_more_than_an_operand(self):
+        from scripts.release_records import OPTIONS
+
+        for editor in ("vi", "view", "ex"):
+            self.assertTrue({"@editing", "@substitution", "@write-quit", "@visual"}
+                            <= OPTIONS[editor].daily)
+        self.assertIn("@nohup.out", OPTIONS["nohup"].daily)
+        self.assertTrue({"@addresses", "@script-commands"} <= OPTIONS["sed"].daily)

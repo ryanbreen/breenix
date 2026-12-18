@@ -85,3 +85,20 @@ fn compression_levels_are_distinct() {
     assert!(map.contains(r#""keep":["-9","-d","-k"]"#), "{map}");
     assert!(!map.contains(r#""-1""#));
 }
+
+#[test]
+fn daily_operands_follow_options_and_their_values() {
+    for (program, evidence) in [
+        ("date", r#""epoch":["-d","-u","@format"]"#),
+        ("flock", r#""descriptor":["-u","@fd"]"#),
+        ("chmod", r#""classes":["-v","@symbolic"]"#),
+        ("chmod", r#""numeric":["-v","@octal"]"#),
+        ("chown", r#""filter":["--from","@user:group"]"#),
+        ("sed", r#""range":["-n","-s","@script"]"#),
+    ] {
+        let map = option_map(program);
+        assert!(map.contains(evidence), "{program} {map}");
+    }
+    assert!(option_map("date").contains(r#""iso":["-I","-d"]"#));
+    assert!(option_map("sed").contains(r#""scripts":["-e","-f","-n"]"#));
+}

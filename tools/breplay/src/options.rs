@@ -70,8 +70,10 @@ impl Inventory {
                 "@source-dest" => plain && case.argv.len() == 2,
                 "@file" | "@terminal" => plain && case.argv.len() == 1,
                 "@user" => plain && !case.argv.is_empty(),
-                "@input" | "@strings" | "@script" => plain,
-                "@command" | "@duration" | "@format" => plain && !case.argv.is_empty(),
+                "@input" | "@strings" => plain,
+                "@script" => program == "dc" && plain,
+                "@format" => program == "printf" && plain && !case.argv.is_empty(),
+                "@command" | "@duration" => plain && !case.argv.is_empty(),
                 "@+line" => {
                     first.starts_with(b"+")
                         && first.len() > 1
@@ -106,8 +108,10 @@ impl Inventory {
                     | "chroot"
                     | "getopt"
             );
+        let mut operand = None;
         let mut args = case.argv.iter().map(|s| s.as_bytes());
-        while let Some(word) = args.next() {
+        while let Some(original) = args.next() {
+            let word = original;
             // ar accepts its operation and modifiers with or without a dash.
             let operation;
             let word = if program == "ar"
@@ -120,6 +124,9 @@ impl Inventory {
                 word
             };
             if word == b"--" {
+                if operand.is_none() {
+                    operand = args.next().map(|arg| (arg, args.len()));
+                }
                 break;
             }
             if program == "find" && matches!(word, b"-exec" | b"-execdir" | b"-ok" | b"-okdir") {
@@ -151,7 +158,8 @@ impl Inventory {
                 continue;
             }
             if !word.starts_with(b"-") || word == b"-" {
-                if stop_at_operand {
+                operand.get_or_insert((original, args.len()));
+                if stop_at_operand || program == "sed" {
                     break;
                 }
                 continue;
@@ -176,6 +184,38 @@ impl Inventory {
                         args.next();
                     }
                     break;
+                }
+            }
+        }
+        // Values consumed by switches are never operands. A reference file
+        // replaces the mode, owner, or group, leaving only target paths.
+        if let Some((word, remaining)) = operand {
+            let explicit = remaining > 0 && !found.contains("--reference");
+            for &form in &self.forms {
+                let matched = match form {
+                    "@format" if program == "date" => word.starts_with(b"+"),
+                    "@script" if program == "sed" => !found.contains("-e") && !found.contains("-f"),
+                    "@fd" => {
+                        remaining == 0 && !word.is_empty() && word.iter().all(u8::is_ascii_digit)
+                    }
+                    "@octal" => {
+                        explicit
+                            && !word.is_empty()
+                            && word.iter().all(|b| matches!(b, b'0'..=b'7'))
+                    }
+                    "@symbolic" => explicit && word.iter().any(|b| matches!(b, b'+' | b'-' | b'=')),
+                    "@group" => explicit,
+                    "@user:group" => {
+                        explicit
+                            && word
+                                .iter()
+                                .position(|&b| b == b':')
+                                .is_some_and(|i| i > 0 && i + 1 < word.len())
+                    }
+                    _ => false,
+                };
+                if matched {
+                    found.insert(form);
                 }
             }
         }

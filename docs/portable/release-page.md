@@ -130,7 +130,15 @@ spelling that takes a required value with `:` and each that accepts an
 attached optional value with `?`. For example, `-p:,--tmpdir?` is one
 mktemp group. A standalone colon is expr's match operator.
 
-Names beginning with `@` describe operand forms. For example,
+Names beginning with `@` describe usage. The matcher skips option values
+before checking a date format, a lone flock descriptor, a chmod mode,
+an ownership operand, or a positional sed script. A script alone cannot
+prove addresses or commands such as `s///g`, `p`, `d`, `y`, `a`, `i`, `c`,
+`e`, `F`, and `z`. Those behaviors, editor actions (editing, substitution,
+writing and quitting, and visual selection), and creation of `nohup.out`
+remain named gaps because argv cannot establish them.
+
+Some forms require a plain invocation. For example,
 `whoami @no-args` requires an empty argument vector after the program
 name, and more's `@+line` requires a leading plus and digits. A dash in
 the page numerator means the command lacks option evidence. An option
