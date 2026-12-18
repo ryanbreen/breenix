@@ -45,3 +45,10 @@ zero-check	Breenix xz aarch64-unknown-linux-musl	decoded by sha256:a7c679d587dd8
 filters	Breenix xz aarch64-unknown-linux-musl	decoded by sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 xz	xz-utils 5.8.1-1+deb13u2
 crc32-chain	Breenix xz aarch64-unknown-linux-musl	decoded by sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 xz	xz-utils 5.8.1-1+deb13u2
 env-args	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 xz	xz-utils 5.8.1-1+deb13u2
+level-1	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 xz	xz-utils 5.8.1-1+deb13u2
+level-2	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 xz	xz-utils 5.8.1-1+deb13u2
+level-3	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 xz	xz-utils 5.8.1-1+deb13u2
+level-4	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 xz	xz-utils 5.8.1-1+deb13u2
+level-7	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 xz	xz-utils 5.8.1-1+deb13u2
+level-8	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 xz	xz-utils 5.8.1-1+deb13u2
+level-5	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 xz	xz-utils 5.8.1-1+deb13u2

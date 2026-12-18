@@ -702,12 +702,18 @@ fn probe(r: impl Read, opt: Options) -> Result<(Vec<u8>, Option<Format>)> {
     }
     let xz = prefix.starts_with(MAGIC) && matches!(opt.format, Format::Auto | Format::Xz);
     let lz = prefix.starts_with(b"LZIP") && matches!(opt.format, Format::Auto | Format::Lzip);
-    let alone = opt.format == Format::Lzma
-        || (opt.format == Format::Auto && prefix.len() == 13 && prefix[0] < 225 && {
+    // ZIP entries can declare any dictionary size. Only -dcf, which copies
+    // what it does not recognize, tests the header of a named format.
+    let named = opt.format == Format::Lzma;
+    let alone = named && !opt.passthrough
+        || ((named || opt.format == Format::Auto) && prefix.len() == 13 && prefix[0] < 225 && {
             let d = le(&prefix[1..]);
-            d == u32::MAX
-                || d.is_power_of_two()
-                || (d.is_multiple_of(3) && (d / 3).is_power_of_two())
+            let size = u64::from(le(&prefix[9..])) << 32 | u64::from(le(&prefix[5..]));
+            // Observed on xz 5.8.1: a known size above 2^38 is not LZMA.
+            (size == u64::MAX || size <= 1 << 38)
+                && (d == u32::MAX
+                    || d.is_power_of_two()
+                    || (d.is_multiple_of(3) && (d / 3).is_power_of_two()))
         });
     let format = if xz {
         Some(Format::Xz)
