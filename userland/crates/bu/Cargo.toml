@@ -19,8 +19,9 @@ vi = { path = "../../vi" }
 xz = { path = "../../xz" }
 
 # Cargo discovers src/bin/bu.rs. Only the individual commands go in guest images.
-[lints]
-workspace = true
+[lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
 
 [dev-dependencies]
 ar = { path = "../../ar" }
