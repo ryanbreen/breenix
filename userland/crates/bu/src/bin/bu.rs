@@ -32,7 +32,7 @@ fn main() -> ExitCode {
 
     // These private re-execs need the original argv[0]. btest copies itself
     // to supervisor and bt<PID><role> so process fixtures retain their comm.
-    #[cfg(any(target_os = "linux", target_os = "breenix"))]
+    #[cfg(target_os = "breenix")]
     match name.as_bytes() {
         b"setconsole-holder" => name = OsStr::new("setconsole"),
         b"supervisor" | b"-supervisor" => name = OsStr::new("btest"),

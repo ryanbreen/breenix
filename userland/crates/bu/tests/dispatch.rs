@@ -48,12 +48,15 @@ fn installed_names_match_list_and_preserve_existing_files() {
         .unwrap()
         .lines()
         .collect::<Vec<_>>();
-    for command in include_str!("../../../core.tsv")
+    let commands = include_str!("../../../core.tsv")
         .lines()
-        .filter(|s| !s.starts_with('#'))
-    {
-        assert!(names.contains(&command), "missing {command}");
+        .filter(|s| !s.starts_with('#') && !s.contains('/'))
+        .collect::<Vec<_>>();
+    for command in &commands {
+        assert!(names.contains(command), "missing {command}");
     }
+    #[cfg(not(target_os = "breenix"))]
+    assert_eq!(names, ["["].into_iter().chain(commands).collect::<Vec<_>>());
     for mode in ["--symlink", "--hardlink"] {
         let dir = std::env::temp_dir().join(format!("bu-{}-{mode}", std::process::id()));
         fs::create_dir(&dir).unwrap();
@@ -96,6 +99,39 @@ fn installed_names_match_list_and_preserve_existing_files() {
     }
 }
 
+#[test]
+fn install_through_relative_symlink_to_sibling_directory() {
+    use std::os::unix::fs::{symlink, MetadataExt};
+
+    let root = std::env::temp_dir().join(format!("bu-relative-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(root.join("bin")).unwrap();
+    fs::create_dir(root.join("lib")).unwrap();
+    let real = root.join("lib/bu");
+    fs::copy(env!("CARGO_BIN_EXE_bu"), &real).unwrap();
+    symlink("../lib/bu", root.join("bin/bu")).unwrap();
+    for mode in ["--hardlink", "--symlink"] {
+        let dir = root.join(mode);
+        let install = Command::new(root.join("bin/bu"))
+            .arg("--install")
+            .arg(&dir)
+            .arg(mode)
+            .output()
+            .unwrap();
+        assert!(install.status.success(), "{install:?}");
+        let clear = dir.join("clear");
+        assert_eq!(clear.is_symlink(), mode == "--symlink");
+        assert_eq!(
+            clear.metadata().unwrap().ino(),
+            real.metadata().unwrap().ino()
+        );
+        let out = Command::new(clear).arg("-x").output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"\x1b[H\x1b[2J");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn closed_pipe(name: &str, option: &str, ignored: bool) -> Output {
     let (reader, writer) = io::pipe().unwrap();
     drop(reader);
@@ -134,7 +170,7 @@ fn archive_information_write_errors() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(target_os = "breenix")]
 #[test]
 fn private_reexecution_names() {
     let holder = bu()

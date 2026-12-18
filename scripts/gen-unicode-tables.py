@@ -14,7 +14,7 @@ No libc implementation is an input.
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / 'vendor/unicode'
+DATA = ROOT / 'userland/data/unicode'
 
 
 def properties(name):

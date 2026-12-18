@@ -144,19 +144,6 @@ const ENTRIES: &[(&str, Entry)] = &[
     ("zegrep", zegrep::main),
     ("zfgrep", zfgrep::main),
     ("zmore", zmore::main),
-    ("free", free::main),
-    ("fuser", fuser::main),
-    ("lspci", lspci::main),
-    ("lsusb", lsusb::main),
-    ("pidof", pidof::main),
-    ("pmap", pmap::main),
-    ("ps", ps::main),
-    ("pstree", pstree::main),
-    ("pwdx", pwdx::main),
-    ("stdbuf", stdbuf::main),
-    ("sysctl", sysctl::main),
-    ("uptime", uptime::main),
-    ("vmstat", vmstat::main),
     ("prototype-awk", gawk::run_with_args),
     ("prototype-less", |args| {
         bu_pager::run_with_args(bu_pager::Mode::Less, args)
@@ -170,8 +157,8 @@ const ENTRIES: &[(&str, Entry)] = &[
     ("xz", |args| xz::run_with_args("xz", args)),
 ];
 
-// These link libbreenix, so macOS and FreeBSD hosts neither build nor run them here.
-#[cfg(any(target_os = "breenix", target_os = "linux"))]
+// These commands are linked into bu only on Breenix.
+#[cfg(target_os = "breenix")]
 const BREENIX_ENTRIES: &[(&str, Entry)] = &[
     ("adjtimex", adjtimex::main),
     ("btest", btest::main),
@@ -181,6 +168,8 @@ const BREENIX_ENTRIES: &[(&str, Entry)] = &[
     ("dumpkeys", dumpkeys::main),
     ("fbset", fbset::main),
     ("fgconsole", fgconsole::main),
+    ("free", free::main),
+    ("fuser", fuser::main),
     ("hwclock", hwclock::main),
     ("ionice", ionice::main),
     ("ipcrm", ipcrm::main),
@@ -190,17 +179,28 @@ const BREENIX_ENTRIES: &[(&str, Entry)] = &[
     ("loadkeys", loadkeys::main),
     ("lscpu", lscpu::main),
     ("lsof", lsof::main),
+    ("lspci", lspci::main),
+    ("lsusb", lsusb::main),
     ("openvt", openvt::main),
+    ("pidof", pidof::main),
     ("pidwait", pidwait::main),
     ("pkill", pkill::main),
+    ("pmap", pmap::main),
+    ("ps", ps::main),
+    ("pstree", pstree::main),
+    ("pwdx", pwdx::main),
     ("setconsole", setconsole::main),
     ("setfont", setfont::main),
     ("setkeycodes", setkeycodes::main),
     ("setlogcons", setlogcons::main),
     ("showkey", showkey::main),
+    ("stdbuf", stdbuf::main),
+    ("sysctl", sysctl::main),
     ("taskset", taskset::main),
+    ("uptime", uptime::main),
+    ("vmstat", vmstat::main),
 ];
-#[cfg(not(any(target_os = "breenix", target_os = "linux")))]
+#[cfg(not(target_os = "breenix"))]
 const BREENIX_ENTRIES: &[(&str, Entry)] = &[];
 
 fn entries() -> impl Iterator<Item = &'static (&'static str, Entry)> {
