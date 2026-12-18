@@ -257,6 +257,42 @@ class ReleasePageTest(unittest.TestCase):
             for root in roots:
                 self.assertIn("\n#![forbid(unsafe_code)]\n", "\n" + root.read_text(), root.relative_to(ROOT))
 
+    def test_unsafe_code_states_its_safety(self):
+        # Clippy sees one target at a time, and no check runs it. This reads the source for all of them.
+        import runpy
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.pop, 0)
+        page = runpy.run_path(str(ROOT / "scripts/release-page.py"))
+
+        def undocumented(source):
+            """Lines whose unsafe keyword has no SAFETY comment, or no Safety section for a function."""
+            lines, uses = source.splitlines(), []
+            page["unsafe_uses"](source, uses)
+            found = []
+            for at in uses:
+                number = source.count("\n", 0, at)
+                marker = "# Safety" if re.match(r"unsafe\s+(extern\s+\"C\"\s+)?fn\b", source[at:]) else "SAFETY:"
+                above = number - 1
+                # Climb to the start of the statement, but not into the one before it.
+                while above >= 0 and re.search(r"[^;{}\s]\s*$", lines[above]) \
+                        and not lines[above].lstrip().startswith("//") and "unsafe" not in lines[above]:
+                    above -= 1
+                comment = []
+                while above >= 0 and lines[above].lstrip().startswith("//"):
+                    comment.append(lines[above])
+                    above -= 1
+                if marker not in "\n".join(comment):
+                    found.append(number + 1)
+            return found
+
+        bare = "pub fn f(p: &u8) -> u8 {\n    unsafe { *(p as *const u8) }\n}\n"
+        self.assertEqual(undocumented(bare), [2])
+        self.assertEqual(undocumented(bare.replace("    unsafe", "    // SAFETY: p is live.\n    unsafe")), [])
+        self.assertEqual(undocumented("/// Read it.\npub unsafe fn f() {}\n"), [2])
+        self.assertEqual(undocumented("/// # Safety\n/// Call it once.\npub unsafe fn f() {}\n"), [])
+        for source in sorted((ROOT / "userland" / page["UNSAFE_PACKAGE"]).rglob("*.rs")):
+            self.assertEqual(undocumented(source.read_text()), [], source.relative_to(ROOT))
+
     def test_truncated_record_fails_its_suite(self):
         # The totals agree with the remaining cases, so only the manifest shows the gap.
         def truncate(record):

@@ -84,12 +84,14 @@ def count(value):
     return value
 
 
-def unsafe_uses(source):
+def unsafe_uses(source, offsets=None):
     """Uses of Rust's unsafe keyword, leaving out comments, strings, and characters."""
     found, at = 0, 0
     while token := RUST.search(source, at):
         at = token.end()
         found += token["unsafe"] is not None
+        if token["unsafe"] and offsets is not None:
+            offsets.append(token.start())
         # Block comments nest.
         depth = int(token[0] == "/*")
         while depth:
