@@ -1,16 +1,24 @@
 """Run the mirror CLI against small, local Git histories and real Cargo."""
 
+import importlib.util
+import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import tomllib
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/portable-mirror.py"
+spec = importlib.util.spec_from_file_location("replay", SCRIPT.with_suffix("") / "replay.py")
+replay = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(replay)
 
 
 def git(repo, *args):
@@ -64,6 +72,11 @@ doctest = false
         self.write("LICENSE-MIT", "MIT text")
         self.write("LICENSE-APACHE", "Apache text")
         self.write("NOTICE", "notices")
+        # The tool writes mirror files from its own commit, so the fixture carries it.
+        self.script = self.source / "scripts/portable-mirror.py"
+        shutil.copytree(SCRIPT.with_suffix(""), self.script.with_suffix(""),
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy(SCRIPT, self.script)
         self.commit("initial packages")
 
     def write(self, path, data):
@@ -80,8 +93,8 @@ doctest = false
         git(self.source, "commit", "-qm", message)
         return git(self.source, "rev-parse", "HEAD")
 
-    def sync(self, success=True):
-        run = subprocess.run([sys.executable, SCRIPT, self.dest], cwd=self.source,
+    def sync(self, *options, success=True):
+        run = subprocess.run([sys.executable, self.script, *options, self.dest], cwd=self.source,
                              capture_output=True, text=True)
         self.assertEqual(run.returncode == 0, success, run.stderr)
         return git(self.dest, "rev-parse", "HEAD")
@@ -129,7 +142,12 @@ edition.workspace = true
             self.assertFalse((self.dest / path).exists(), path)
         for path in ("data/unicode/LICENSE.txt", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"):
             self.assertEqual((self.dest / path).read_bytes(), (self.root / path).read_bytes())
-        self.assertIn("Breenix Wonderland", (self.dest / "README.md").read_text())
+        readme = (self.dest / "README.md").read_text()
+        for text in ("# Breenix Wonderland", "-p bu", "-p sort", "git am --directory=userland",
+                     "MIT OR Apache-2.0"):
+            self.assertIn(text, readme)
+        self.assertTrue(os.access(self.dest / "support/replay.py", os.X_OK))
+        self.assertEqual((self.dest / "support/BREENIX-COMMIT").read_text().strip(), source)
         manifest = tomllib.loads((self.dest / "Cargo.toml").read_text())
         self.assertEqual(set(manifest["workspace"]["members"]), {"tool", "tool/helper", "crates/bu"})
         self.assertEqual(manifest["profile"]["release"]["panic"], "abort")
@@ -145,6 +163,86 @@ edition.workspace = true
         for repo in (self.dest, self.source):
             self.assertEqual(git(repo, "remote"), "")
 
+    def test_workflows_pin_actions_and_hold_no_secrets(self):
+        self.sync()
+        workflows = list((self.dest / ".github/workflows").iterdir())
+        self.assertEqual([file.name for file in workflows], ["ci.yml"])
+        text = workflows[0].read_text()
+        uses = [line for line in text.splitlines() if "uses:" in line]
+        self.assertTrue(uses)
+        for line in uses:
+            self.assertRegex(line, r"uses: [\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
+        self.assertNotRegex(text, r"(?i)secrets|pull_request_target|\w+: write")
+        self.assertEqual(re.findall(r"runner: (\S+)", text),
+                         ["macos-26", "ubuntu-24.04", "ubuntu-24.04-arm"])
+        self.assertIn("cargo build --workspace", text)
+        self.assertIn("support/replay.py", text)
+        # Breenix has no hosted CI. The workflow exists only in the mirror.
+        tracked = git(SCRIPT.parent, "ls-files", "portable-mirror").splitlines()
+        self.assertEqual([path for path in tracked if path.endswith((".yml", ".yaml"))], [])
+
+    def test_uncommitted_mirror_files_are_refused(self):
+        old = self.sync()
+        files = self.script.with_suffix("")
+        for file in (self.script, files / "README.md", files / "replay.py"):
+            committed = file.read_bytes()
+            file.write_bytes(committed + b"\n# LOCAL-ONLY\n")
+            with self.subTest(file=file.name):
+                self.assertEqual(self.sync("--tag", success=False), old)
+            file.write_bytes(committed)
+        self.assertEqual(self.sync(), old)
+
+    def test_release_tag_comes_from_core_release(self):
+        self.sync("--tag", success=False)
+        self.write("CORE-RELEASE", "# the release\n0.1.0\n")
+        commit = self.commit("name the release")
+        head = self.sync("--tag")
+        self.assertEqual(git(self.dest, "rev-parse", "v0.1.0^{commit}"), head)
+        self.assertEqual(git(self.dest, "cat-file", "-t", "v0.1.0"), "tag")
+        self.assertIn(commit, git(self.dest, "tag", "-l", "--format=%(contents)", "v0.1.0"))
+        self.assertEqual(self.sync("--tag"), head)
+        # A release keeps its tag. The next one needs a new version.
+        self.write("tool/src/lib.rs", "pub fn later() {}")
+        self.commit("change after the release")
+        later = self.sync("--tag", success=False)
+        self.assertNotEqual(later, head)
+        self.assertEqual(git(self.dest, "rev-parse", "v0.1.0^{commit}"), head)
+
+    def test_replay_counts_an_incomplete_suite_as_failed(self):
+        self.write("tool/suite/manifest.json", '{"cases": [{"id": "a"}, {"id": "b", "fuzz": {"count": 2}}]}')
+        self.enterContext(patch.object(replay, "ROOT", self.root))
+        cases = [{"id": "a", "status": "pass", "detail": None},
+                 {"id": "b-0", "status": "pass", "detail": None},
+                 {"id": "b-1", "status": "unsupported", "detail": "console"}]
+        whole = {"passed": 2, "failed": 0, "unsupported": 1, "cases": cases}
+        passed = whole | {"passed": 3, "unsupported": 0, "cases": [case | {"status": "pass"} for case in cases]}
+        # breplay exits 1 for an unsupported case, and 2 when it could not run the suite.
+        for record, code, complete in (
+                (whole, 1, True), (passed, 0, True), (passed, 1, False), (whole, 2, False),
+                (whole | {"cases": cases[:2]}, 1, False),
+                (whole | {"cases": cases[:2], "unsupported": 0}, 0, False),
+                (whole | {"cases": cases + cases[:1], "passed": 3}, 1, False),
+                (whole | {"cases": [*cases[:2], cases[2] | {"status": "skip"}], "unsupported": 0}, 1, False),
+                (dict.fromkeys(whole, 0) | {"cases": []}, 1, False), (None, 1, False)):
+            with self.subTest(record=record, code=code):
+                stdout = json.dumps(record).encode() if record else b""
+                result = replay.check("tool", SimpleNamespace(stdout=stdout, returncode=code))
+                self.assertEqual(result is not None, complete)
+
+    def test_replay_finds_its_builds_with_a_custom_target_directory(self):
+        self.write("one/Cargo.toml", '[package]\nname = "one"\nversion = "0.1.0"\n[workspace]\n')
+        self.write("one/src/main.rs", "fn main() {}\n")
+        subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=self.root / "one", check=True)
+        self.enterContext(patch.dict(os.environ, CARGO_TARGET_DIR=str(self.source / "elsewhere")))
+        self.enterContext(patch.object(replay, "ROOT", self.root))
+        self.assertTrue(replay.build(self.root / "one/Cargo.toml", "one", None).is_file())
+        # A marker alone does not stand for a runner that is missing.
+        self.write("support/BREENIX-COMMIT", "commit\n")
+        self.write("target/breenix/ready-native", "commit")
+        with (patch.object(replay, "BREENIX", self.root / "target/breenix"),
+              patch.object(replay, "run", side_effect=InterruptedError), self.assertRaises(InterruptedError)):
+            replay.runner(None)
+
     def test_sync_merges_split_and_recomputes_membership(self):
         old = self.sync()
         self.write("guest/src/lib.rs", "pub fn promoted() {}")
@@ -159,6 +257,11 @@ edition.workspace = true
         self.assertNotIn("tool", (self.dest / "Cargo.lock").read_text())
         self.assertEqual((self.dest / "guest/src/lib.rs").read_text(), "pub fn promoted() {}")
         self.assertEqual(self.sync(), new)
+        # The runner pin ignores a commit that changes neither it nor userland.
+        (self.source / "unrelated").touch()
+        self.commit("outside userland")
+        self.assertEqual(self.sync(), new)
+        git(self.source, "reset", "-q", "--soft", "HEAD^")
         self.assertEqual(git(self.dest, "status", "--porcelain"), "")
         git(self.source, "commit", "--amend", "-qm", "rewrite promotion")
         self.assertEqual(self.sync(success=False), new)
