@@ -16,7 +16,7 @@ pub fn image(path: &Path, write: bool) -> io::Result<File> {
     }
     Ok(file)
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Signature {
     pub kind: &'static str,
     pub offset: u64,
@@ -140,7 +140,17 @@ pub fn probe(f: &mut (impl Read + Seek)) -> io::Result<Vec<Signature>> {
         return Ok(out);
     }
     if let Some(s) = fat(&b) {
-        out.push(s)
+        out.push(s.clone());
+        for (offset, bytes) in [(0, &b[..1]), (510, &b[510..512])] {
+            let present = if offset == 0 {
+                matches!(b[0], 0xe9 | 0xeb)
+            } else {
+                bytes == [85, 170]
+            };
+            if present && offset != s.offset {
+                out.push(Signature {offset, bytes: bytes.to_vec(), ..s.clone()});
+            }
+        }
     }
     if b.len() >= 2048 {
         let sb = &b[1024..];

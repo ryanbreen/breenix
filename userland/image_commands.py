@@ -32,3 +32,34 @@ class Images(unittest.TestCase):
             self.disk.write_bytes(b)
             self.command("wipefs", "-a", "disk")
             self.assertTrue(self.disk.read_bytes() == b)
+
+    def fat(self, version):
+        b = bytearray(65536)
+        b[0] = 235
+        b[12:17] = bytes([2, 2, 1, 0, 1])
+        b[19] = 128
+        pos = 82 if version == 32 else 54
+        if version == 32:
+            b[36] = 1
+            b[44] = 2
+        else:
+            b[17] = 16
+            b[22] = 1
+        b[pos - 16] = 41
+        b[pos - 11:pos] = b"BOOT       "
+        b[pos:pos + 8] = f"FAT{version}   ".encode()
+        b[510:512] = b"\x55\xaa"
+        b[1024:1036] = b"MYDISK     \x08"
+        self.disk.write_bytes(b)
+        return pos
+
+    def test_fat_erase(self):
+        for version in (12, 16, 32):
+            pos = self.fat(version)
+            preview = self.command("wipefs", "-an", "disk")
+            self.assertEqual(preview.count(b"(vfat)"), 3)
+            expected = bytearray(self.disk.read_bytes())
+            expected[pos:pos + 8] = bytes(8)
+            expected[0] = expected[510] = expected[511] = 0
+            self.assertEqual(self.command("wipefs", "-a", "disk"), preview)
+            self.assertTrue(self.disk.read_bytes() == expected)
