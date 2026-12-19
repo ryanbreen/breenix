@@ -145,12 +145,19 @@ pub fn parse(
     let mut first = None;
     let mut size = 0;
     let mut continued = false;
+    let mut first_line = true;
     let mut done = false;
     loop {
         let Some(bytes) = line(input, ignore_dot, &mut continued, 65537)? else {
             done = true;
             break;
         };
+        if std::mem::take(&mut first_line) && bytes.starts_with(b"From ") {
+            if continued {
+                return Err(invalid());
+            }
+            continue;
+        }
         if bytes.is_empty() {
             break;
         }
