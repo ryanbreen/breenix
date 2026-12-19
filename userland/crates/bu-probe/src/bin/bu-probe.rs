@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 fn main() {
     let mut b = vec![0; 81920];
     b[65536..65544].copy_from_slice(b"BREENFSS");

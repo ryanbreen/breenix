@@ -1,4 +1,5 @@
 //! tload(1). Keep samples in load units so resizing can rescale the history.
+#![forbid(unsafe_code)]
 #[cfg(not(target_os = "breenix"))]
 use bu_sys::load_averages;
 use std::{

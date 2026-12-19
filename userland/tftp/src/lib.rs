@@ -1,4 +1,5 @@
 //! TFTP command mode and interactive transfers.
+#![forbid(unsafe_code)]
 use std::{
     ffi::{OsStr, OsString},
     fs::File,

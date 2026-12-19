@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 fn main() {
     let m = bu_mount::parse(
         b"4 2 8:1 / /test\\040point rw shared:1 - minix disk rw\n",
