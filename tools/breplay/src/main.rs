@@ -474,6 +474,9 @@ fn run_case(
     let mut goldens = variant
         .goldens(suite, case)
         .map_err(|e| format!("load goldens: {e}"))?;
+    if matches!(program, "ping" | "traceroute") && case.id == "gateway" {
+        compare::gateway(&mut goldens.out, std::net::Ipv4Addr::LOCALHOST);
+    }
     DirBuilder::new()
         .mode(0o700)
         .create(dir)

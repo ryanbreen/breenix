@@ -173,6 +173,7 @@ bin lastb bin 0755 0
 bin lastlog bin 0755 0
 bin mesg bin 0755 0
 bin nologin bin 0755 0
+bin ping usr/bin 0755 0
 bin pinky bin 0755 0
 bin users bin 0755 0
 bin utmpdump bin 0755 0
@@ -338,6 +339,7 @@ bin du bin 0755 0
 bin ls bin 0755 0
 bin stat bin 0755 0
 bin touch bin 0755 0
+bin traceroute usr/bin 0755 0
 bin tree bin 0755 0
 bin vdir usr/bin 0755 0
 bin which bin 0755 0
@@ -429,7 +431,7 @@ links usr/libexec/breenix/bu bu pmap printenv printf ps psh pstree pwd pwdx read
 links usr/libexec/breenix/bu bu renice reset resize rev rm rmdir script scriptreplay sed seq setconsole
 links usr/libexec/breenix/bu bu setfont setkeycodes setlogcons setsid sha1sum sha224sum sha256sum
 links usr/libexec/breenix/bu bu sha384sum sha512sum showkey shuf sleep sort split stat stdbuf
-links usr/libexec/breenix/bu bu dig dnsdomainname ftp host nc nslookup rdate sendmail ss telnet tftp
+links usr/libexec/breenix/bu bu dig dnsdomainname ftp host nc nslookup ping rdate sendmail ss telnet tftp traceroute
 links usr/libexec/breenix/bu bu init shutdown reboot halt poweroff killall5 watchdog
 links usr/libexec/breenix/bu bu crond crontab klogd logger run-parts start-stop-daemon syslogd
 links usr/libexec/breenix/bu bu arp ifconfig ifdown ifup ip netstat route

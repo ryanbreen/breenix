@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "program": "ping",
+  "binary": "ping",
+  "cases": [
+    {
+      "id": "small",
+      "argv": [
+        "-4",
+        "-q",
+        "-c2",
+        "-i1",
+        "-W1",
+        "-s7",
+        {
+          "hex": "3132372e302e302e31"
+        }
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_TIME": "1",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "gateway",
+      "argv": [
+        "-c",
+        "1",
+        "-s",
+        "24",
+        "-W",
+        "2",
+        {
+          "hex": "3132372e302e302e31"
+        }
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_TIME": "1",
+        "LOOPBACK_PEER": "1"
+      }
+    }
+  ]
+}
