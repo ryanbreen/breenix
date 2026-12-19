@@ -25,7 +25,7 @@ enum FileKey {
     Device(u64),
     DevfsDirectory,
     DevptsDirectory,
-    ProcfsDirectory(String),
+    ProcfsDirectory(String, u64),
 }
 
 impl FileKey {
@@ -46,11 +46,11 @@ impl FileKey {
             FdKind::Device(device) => Self::Device(device.inode()),
             FdKind::DevfsDirectory { .. } => Self::DevfsDirectory,
             FdKind::DevptsDirectory { .. } => Self::DevptsDirectory,
-            FdKind::ProcfsDirectory { path, .. } => {
+            FdKind::ProcfsDirectory { path, inode, .. } => {
                 let mut key = String::new();
                 key.try_reserve_exact(path.len()).map_err(|_| errno::ENOLCK)?;
                 key.push_str(path);
-                Self::ProcfsDirectory(key)
+                Self::ProcfsDirectory(key, *inode)
             }
             // Objects made for one description (such as sockets or a
             // procfs read snapshot) have no competing path-based opens.
@@ -110,12 +110,13 @@ impl FileLocks {
         owner: &Weak<OpenFileDescription>,
         mode: Mode,
         nonblocking: bool,
+        pid: u64,
     ) -> Result<(), i32> {
         loop {
             // Pin the owner only while changing the table. A sleeping caller
             // must not keep a description open after the last descriptor closes.
             let description = owner.upgrade().ok_or(errno::EBADF)?;
-            let attempt = self.with_table(|table| table.try_lock(owner, mode, nonblocking));
+            let attempt = self.with_table(|table| table.try_lock(owner, mode, nonblocking, pid));
             drop(description);
             match attempt? {
                 Attempt::Acquired => return Ok(()),
@@ -191,6 +192,41 @@ impl Drop for FileLocks {
     }
 }
 
+/// Snapshot weak references first. Dropping the last FileLocks Arc takes
+/// FILES, so neither upgrading nor formatting belongs under that lock.
+pub(super) fn snapshot() -> Result<Vec<(u64, u64, bool, u64)>, i32> {
+    let mut files = Vec::new();
+    {
+        let registry = FILES.lock();
+        files.try_reserve(registry.len()).map_err(|_| errno::ENOMEM)?;
+        for (key, locks) in registry.iter() {
+            // Same synthetic devices and mount numbering as sys_fstat.
+            let (dev, ino) = match key {
+                FileKey::Inode { mount, inode, .. } => (*mount as u64 + 1, *inode),
+                FileKey::Pipe(ino) => (0xffff0001, *ino),
+                FileKey::Device(ino) => (0xffff0002, *ino),
+                FileKey::DevfsDirectory => (0xffff0002, 1),
+                FileKey::DevptsDirectory => (0xffff0003, 1),
+                FileKey::ProcfsDirectory(_, ino) => (0xffff0004, *ino),
+            };
+            files.push((dev, ino, locks.clone()));
+        }
+    }
+    let mut rows = Vec::new();
+    for (dev, ino, weak) in files {
+        if let Some(file) = weak.upgrade() {
+            file.with_table(|table| {
+                for (mode, pid) in table.holders() {
+                    rows.try_reserve(1).map_err(|_| errno::ENOMEM)?;
+                    rows.push((dev, ino, mode == Mode::Exclusive, pid));
+                }
+                Ok::<_, i32>(())
+            })?;
+        }
+    }
+    Ok(rows)
+}
+
 /// Run wakes from close paths that cannot take scheduler locks.
 pub(crate) fn wake_deferred() {
     let mut next = DEFERRED.lock().take();
@@ -216,7 +252,7 @@ fn flock(fd: i32, operation: i32) -> Result<(), i32> {
         _ => return Err(errno::EINVAL),
     };
     let tid = crate::task::scheduler::current_thread_id().ok_or(errno::EBADF)?;
-    let (description, key) = {
+    let (description, key, pid) = {
         let manager = crate::process::manager();
         let (_, process) = manager.as_ref()
             .and_then(|manager| manager.find_process_by_thread(tid))
@@ -228,7 +264,7 @@ fn flock(fd: i32, operation: i32) -> Result<(), i32> {
         } else {
             None
         };
-        (description, key)
+        (description, key, process.thread_group_id.unwrap_or(process.id.as_u64()))
     };
     let Some(mode) = mode else {
         if let Some(file) = description.flock.get() {
@@ -239,5 +275,5 @@ fn flock(fd: i32, operation: i32) -> Result<(), i32> {
     let file = description.flock.try_call_once(|| FileLocks::for_key(key))?.clone();
     let owner = Arc::downgrade(&description);
     drop(description);
-    file.lock(&owner, mode, operation & LOCK_NB != 0)
+    file.lock(&owner, mode, operation & LOCK_NB != 0, pid)
 }

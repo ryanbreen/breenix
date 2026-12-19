@@ -36,6 +36,11 @@ const PRELOADS: [u32; 2] = [61_035, 61_036];
 /// Exact-width PCI config and BAR0 accesses, also implemented by the host model.
 pub trait Bus {
     fn config_read16(&mut self, offset: u16) -> u16;
+    fn reload(&mut self) {
+        self.mmio_write8(RELOAD, 0x80);
+        self.mmio_write8(RELOAD, 0x86);
+        self.mmio_write16(RELOAD, KICK);
+    }
     fn config_write16(&mut self, offset: u16, value: u16);
     fn config_read8(&mut self, offset: u16) -> u8;
     fn config_write8(&mut self, offset: u16, value: u8);
@@ -126,8 +131,7 @@ impl<B: Bus> Transport for Watchdog<B> {
     }
 
     fn reset(&mut self) -> Result<(), &'static str> {
-        self.unlock();
-        self.bus.mmio_write16(RELOAD, KICK);
+        self.bus.reload();
         Ok(())
     }
 }
@@ -192,6 +196,14 @@ mod hardware {
     }
 
     impl Bus for MmioBus {
+        fn reload(&mut self) {
+            let (seconds, ns) = crate::time::get_monotonic_time_ns();
+            let now = seconds.saturating_mul(1000).saturating_add(ns / 1_000_000);
+            crate::fs::devfs::watchdog::feed(super::Deadline {
+                bus: MmioBus { config: self.config, bar0: self.bar0 },
+                health: now.saturating_add(120_000),
+            });
+        }
         fn config_read16(&mut self, offset: u16) -> u16 {
             u16::from_le(ordered_read16(self.config + usize::from(offset)))
         }
@@ -221,6 +233,39 @@ mod hardware {
 
 #[cfg(all(target_arch = "aarch64", not(test)))]
 pub use hardware::MmioBus;
+
+// Intel 300641-004US §§16.4.18–19. Use the same prescale and clock
+// as PRELOADS. Split across both stages, rounding up.
+#[cfg(any(target_arch = "aarch64", test))]
+pub(crate) fn preloads(health: u64, user: Option<u64>, now: u64) -> Option<[u32; 2]> {
+    let end = user.map_or(health, |deadline| deadline.min(health));
+    if end <= now { return None; }
+    let ticks = ((end - now).min(120_000) * 1_000_000).div_ceil(30 << 15).max(2) as u32;
+    Some([ticks / 2, ticks - ticks / 2])
+}
+
+/// Shared reload registers. The earlier of the two watchdog deadlines
+/// wins. A user ping cannot extend the kernel's last healthy round.
+#[cfg(all(target_arch = "aarch64", not(test)))]
+pub(crate) struct Deadline {
+    bus: MmioBus,
+    health: u64,
+}
+
+#[cfg(all(target_arch = "aarch64", not(test)))]
+impl Deadline {
+    pub(crate) fn reload(&mut self, user: Option<u64>, now: u64) {
+        let Some([first, second]) = preloads(self.health, user, now) else { return; };
+        for (register, count) in [(PRELOAD1, first), (PRELOAD2, second)] {
+            self.bus.mmio_write8(RELOAD, 0x80);
+            self.bus.mmio_write8(RELOAD, 0x86);
+            self.bus.mmio_write32(register, count);
+        }
+        self.bus.mmio_write8(RELOAD, 0x80);
+        self.bus.mmio_write8(RELOAD, 0x86);
+        self.bus.mmio_write16(RELOAD, KICK);
+    }
+}
 #[cfg(all(target_arch = "aarch64", not(test)))]
 use crate::drivers::pci;
 #[cfg(all(target_arch = "aarch64", not(test)))]

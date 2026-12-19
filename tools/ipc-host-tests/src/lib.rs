@@ -334,6 +334,9 @@ pub mod syscall {
         Err(u64),
     }
     pub mod fs {
+        // open(2), as in syscall::open_directory. The descriptor constructor
+        // retains this flag in the shared open file description.
+        pub const O_NOATIME: u32 = 0x40000;
         #[derive(Default)]
         pub struct Stat {
             pub st_size: i64,

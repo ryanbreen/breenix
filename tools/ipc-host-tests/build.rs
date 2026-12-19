@@ -23,7 +23,7 @@ fn main() {
     let text = std::fs::read_to_string(source).unwrap();
     let registry = item_range(&text, "static FILES:", "static DEFERRED:");
     let constructor = item_range(&text, "pub(crate) struct FileLocks", "    fn with_table");
-    let destructor = item_range(&text, "impl Drop for FileLocks", "/// Run wakes");
+    let destructor = item_range(&text, "impl Drop for FileLocks", "/// Snapshot weak references");
     std::fs::write(
         output.join("flock_registry.rs"),
         format!("{registry}{constructor}}}\n{destructor}"),

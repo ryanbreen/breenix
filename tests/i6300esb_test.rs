@@ -3,9 +3,17 @@
 #[path = "../kernel/src/drivers/i6300esb.rs"]
 mod i6300esb;
 #[path = "../kernel/src/drivers/watchdog_round.rs"]
-mod watchdog_round;
+pub mod watchdog_round;
 
 use i6300esb::{Bus, Watchdog};
+
+#[test]
+fn reload_never_extends_either_deadline() {
+    assert_eq!(i6300esb::preloads(120_000, None, 0), Some([61035, 61036]));
+    assert_eq!(i6300esb::preloads(120_000, Some(4000), 3000), Some([509, 509]));
+    assert_eq!(i6300esb::preloads(4000, Some(8000), 3000), Some([509, 509]));
+    assert_eq!(i6300esb::preloads(4000, Some(8000), 4000), None);
+}
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Debug, PartialEq)]

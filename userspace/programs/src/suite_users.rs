@@ -22,6 +22,8 @@ use std::fs;
 use std::path::Path;
 use std::os::unix::fs::MetadataExt;
 
+mod suite_proc_devices;
+
 static SUITE: Suite = suite(
     "users",
     "Users & permissions",
@@ -79,6 +81,12 @@ static SUITE: Suite = suite(
             case("renice-other-eperm", "A user cannot change another user's priority (EPERM)", renice_other),
         ]),
         category("proc-dev", "/proc, device nodes and privileged ports by owner and mode", &[
+            case("locks", "Both advisory lock classes identify the held file and range", suite_proc_devices::locks),
+            case("slabinfo", "Slab cache statistics use the version 2.1 layout", suite_proc_devices::slabinfo),
+            case("tpgid", "Process stat agrees with the controlling terminal foreground group", suite_proc_devices::tpgid),
+            case("fd-links", "Descriptor links reopen the redirected standard input", suite_proc_devices::descriptors),
+            case("random", "Random devices return bytes within their documented read limits", suite_proc_devices::random),
+            case("watchdog", "Exclusive watchdog open, timeout, keepalive, and magic close", suite_proc_devices::watchdog),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
             case("proc-exe-other-eacces", "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own", proc_exe_other),
@@ -158,6 +166,7 @@ static SUITE: Suite = suite(
     category("ssh", "SSH sessions as the account: the boot host's OpenSSH with the operator's key, and loopback bssh", &[
         case("openssh-operator", "The boot host's OpenSSH, pinning this boot's host key strictly, logs in as the operator account with the operator's key", openssh_operator),
         case("openssh-root-refused", "The boot host's OpenSSH is refused root with the operator's key, and the same key logs in as the operator account", openssh_root_refused),
+        case("vi-hangup", "An SSH session terminates vi by SIGHUP after init ignored it", ssh_vi_hangup),
         case("ssh-identity", "An SSH command runs as the account with its IDs, groups, environment and home", ssh_identity),
         case("ssh-root-refused", "bsshd refuses root's key, and the same key logs in as an ordinary account", ssh_root_refused),
         case("ssh-groups", "An SSH session holds the account's supplementary groups", ssh_groups),

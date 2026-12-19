@@ -1,0 +1,162 @@
+//! watchdog(4) and The Linux Watchdog driver API, Magic Close and ioctls.
+//! Serialize updates with the hardware feeder. User memory is touched
+//! outside the lock. File is shared by dup, fork, and descriptor passing.
+use super::watchdog_state::Timer;
+use crate::irq_safe_mutex::IrqSafeMutex;
+use crate::syscall::{errno, userptr};
+use core::sync::atomic::{AtomicBool, Ordering};
+
+// Watchdog API ioctl ABI, group 'W', int payload, requests 5 through 7.
+// ioctl(2) encoding on both supported targets, read or read/write.
+const WDIOC_KEEPALIVE: u64 = 0x8004_5705;
+const WDIOC_SETTIMEOUT: u64 = 0xc004_5706;
+const WDIOC_GETTIMEOUT: u64 = 0x8004_5707;
+
+struct State {
+    timer: Timer,
+    #[cfg(target_arch = "aarch64")]
+    hardware: Option<crate::drivers::i6300esb::Deadline>,
+}
+
+static STATE: IrqSafeMutex<State> = IrqSafeMutex::new(State {
+    timer: Timer::new(),
+    #[cfg(target_arch = "aarch64")]
+    hardware: None,
+});
+
+fn now_ms() -> u64 {
+    let (seconds, ns) = crate::time::get_monotonic_time_ns();
+    seconds.saturating_mul(1000).saturating_add(ns / 1_000_000)
+}
+
+impl State {
+    fn reload(&mut self) {
+        #[cfg(target_arch = "aarch64")]
+        if let Some(device) = &mut self.hardware {
+            device.reload(self.timer.deadline, now_ms());
+        }
+    }
+}
+
+/// Only a successful kernel health round can extend the kernel deadline.
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn feed(device: crate::drivers::i6300esb::Deadline) {
+    let mut state = STATE.lock();
+    state.hardware = Some(device);
+    state.reload();
+}
+
+fn software() {
+    loop {
+        let expired = {
+            let state = STATE.lock();
+            #[cfg(target_arch = "aarch64")]
+            if state.hardware.is_some() { return; }
+            state.timer.expired(now_ms())
+        };
+        if expired {
+            #[cfg(target_arch = "x86_64")]
+            crate::arch_impl::x86_64::platform::reset();
+            #[cfg(target_arch = "aarch64")]
+            crate::arch_impl::aarch64::psci::system_reset();
+        }
+        if crate::drivers::watchdog_round::wait(100).is_err() { return; }
+    }
+}
+
+#[derive(Debug)]
+pub struct File {
+    installed: AtomicBool,
+}
+
+impl File {
+    pub fn new() -> Self { Self { installed: AtomicBool::new(false) } }
+
+    // Start the worker outside PM. A failed spawn leaves the device unarmed.
+    pub fn prepare() -> Result<(), u64> {
+        #[cfg(target_arch = "aarch64")]
+        if STATE.lock().hardware.is_some() { return Ok(()); }
+        #[cfg(target_arch = "x86_64")]
+        if !crate::arch_impl::x86_64::platform::reset_available() {
+            return Err(errno::ENODEV as u64);
+        }
+        static WORKER: spin::Once<()> = spin::Once::new();
+        WORKER.try_call_once(|| {
+            crate::task::kthread::kthread_run(software, "dev-watchdog")
+                .map(|_| ()).map_err(|_| errno::ENOMEM as u64)
+        }).map(|_| ())
+    }
+
+    pub fn install(&self, publish: impl FnOnce() -> Result<i32, i32>) -> Result<i32, i32> {
+        let mut state = STATE.lock();
+        let previous = state.timer;
+        if !state.timer.open(now_ms()) { return Err(errno::EBUSY); }
+        match publish() {
+            Ok(fd) => {
+                self.installed.store(true, Ordering::Release);
+                state.reload();
+                Ok(fd)
+            }
+            Err(e) => { state.timer = previous; Err(e) }
+        }
+    }
+
+    pub fn ioctl(&self, request: u64, arg: u64) -> Result<u64, u64> {
+        let input = match request {
+            WDIOC_SETTIMEOUT => Some(userptr::copy_from_user(arg as *const i32)?),
+            WDIOC_KEEPALIVE | WDIOC_GETTIMEOUT => None,
+            _ => return Err(errno::ENOTTY as u64),
+        };
+        let seconds = {
+            let mut state = STATE.lock();
+            let now = now_ms();
+            if state.timer.expired(now) { return Err(errno::EIO as u64); }
+            if request == WDIOC_KEEPALIVE {
+                state.timer.keepalive(now);
+                state.reload();
+                return Ok(0);
+            }
+            if let Some(value) = input {
+                if !state.timer.set(value, now) { return Err(errno::EINVAL as u64); }
+                state.reload();
+            }
+            state.timer.timeout()
+        };
+        userptr::copy_to_user(arg as *mut i32, &seconds)?;
+        Ok(0)
+    }
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        if self.installed.load(Ordering::Acquire) {
+            let mut state = STATE.lock();
+            if !state.timer.expired(now_ms()) {
+                state.timer.close();
+                state.reload();
+            }
+        }
+    }
+}
+
+impl crate::ipc::object::IpcFile for File {
+    fn as_any(&self) -> &dyn core::any::Any { self }
+
+    fn fill_stat(&self, st: &mut crate::syscall::fs::Stat) {
+        let dev = super::DeviceType::Watchdog;
+        if let Some(node) = super::lookup_by_inode(dev.inode()) {
+            crate::syscall::fs::fill_device_stat(st, dev.inode(), node.rdev(), dev.attrs());
+        }
+    }
+
+    fn poll_events(&self) -> i16 { crate::ipc::poll::events::POLLOUT }
+
+    fn write(&self, bytes: &[u8], _: bool) -> Result<u64, u64> {
+        let mut state = STATE.lock();
+        let now = now_ms();
+        if state.timer.expired(now) { return Err(errno::EIO as u64); }
+        state.timer.write(bytes, now);
+        state.reload();
+        Ok(bytes.len() as u64)
+    }
+}

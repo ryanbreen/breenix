@@ -153,6 +153,13 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
             // Device files have different poll behavior based on type
             use crate::fs::devfs::DeviceType;
             match device_type {
+                DeviceType::Random | DeviceType::Urandom => {
+                    if *device_type == DeviceType::Urandom || crate::random::is_ready() {
+                        revents |= events & events::POLLIN;
+                    }
+                    revents |= events & events::POLLOUT;
+                }
+                DeviceType::Watchdog => revents |= events & events::POLLOUT,
                 DeviceType::Kmsg => {
                     if fd_entry.readable() && crate::fs::devfs::kmsg::ready(&fd_entry.open_description().stream_cursor) {
                         revents |= events & events::POLLIN;
