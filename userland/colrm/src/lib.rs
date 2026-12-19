@@ -93,9 +93,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
                             };
                             let next = pos + width;
                             let cut = next.min(last).saturating_sub(pos.max(first - 1));
-                            if tab && next >= first {
-                                bu_io::pad(out, b' ', width - cut)?;
-                            } else if cut == 0 && (width != 0 || !(first..=last).contains(&pos)) {
+                            if cut == 0 && (width != 0 || !(first..=last).contains(&pos)) {
                                 out.write_all(bytes)?;
                             } else if cut < width {
                                 bu_io::pad(out, b' ', width - cut)?;
