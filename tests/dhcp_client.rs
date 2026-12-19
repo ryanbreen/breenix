@@ -187,7 +187,13 @@ fn options(p: &Peer, kind: u8) -> Vec<u8> {
     o.extend([6, 8, 192, 0, 2, 53, 192, 0, 2, 54, 42, 8, 192, 0, 2, 123, 192, 0, 2, 124, 255]);
     o
 }
+/// Run once by the next message sent, as a request made during the exchange.
+static DURING_SEND: Mutex<Option<fn()>> = Mutex::new(None);
 fn send(src: [u8; 4], dst: [u8; 4], data: &[u8]) -> Result<(), &'static str> {
+    let during = DURING_SEND.lock().unwrap().take();
+    if let Some(during) = during {
+        during();
+    }
     let (_, msg) = udp::UdpHeader::parse(data).unwrap();
     let mut p = PEER.lock().unwrap();
     if p.no_buffers {
@@ -379,6 +385,52 @@ fn a_renew_request_goes_out_ahead_of_t1_and_a_silent_server_keeps_the_schedule()
     assert_eq!(status("last_result"), "no-carrier");
 }
 
+const BY_HAND: [u8; 4] = [198, 51, 100, 7];
+
+/// What net/control.rs does for SIOCSIFADDR on eth0.
+fn set_by_hand(ip: [u8; 4]) {
+    {
+        let mut table = INTERFACES.lock().unwrap();
+        assert_eq!(table.set_address(&interface::name("eth0"), ip), Ok(true));
+        dhcp::hold_static();
+    }
+    dhcp::forget_lease();
+}
+
+#[test]
+fn setting_the_leased_address_by_hand_keeps_it_and_its_routes() {
+    let _guard = setup();
+    set_by_hand(ADDRESS);
+    assert_eq!((config().ip_addr, status("state")), (ADDRESS, "static".into()));
+    assert!(config().route(SERVER).is_some_and(interface::Hop::on_link));
+    // Linux leaves the routes alone when the address does not change.
+    assert!(config().route([203, 0, 113, 1]).is_some());
+    CLOCK.fetch_add(3_600_000_000_000, Ordering::Relaxed);
+    dhcp::maintain(MAC, true);
+    assert_eq!(config().ip_addr, ADDRESS, "the lease's expiry took it");
+}
+
+#[test]
+fn an_address_set_by_hand_cancels_only_the_requests_made_before_it() {
+    let _guard = setup();
+    dhcp::request(dhcp::Request::Renew);
+    set_by_hand(BY_HAND);
+    dhcp::maintain(MAC, true);
+    assert_eq!((config().ip_addr, status("state")), (BY_HAND, "static".into()));
+    assert_eq!(status("pending_request"), "none");
+
+    // Set again while a renew is under way, and a new renew asked for after.
+    dhcp::request(dhcp::Request::Renew);
+    *DURING_SEND.lock().unwrap() = Some(|| {
+        set_by_hand(BY_HAND);
+        dhcp::request(dhcp::Request::Renew);
+    });
+    dhcp::maintain(MAC, true);
+    assert_eq!((config().ip_addr, status("pending_request")), (BY_HAND, "renew".into()));
+    dhcp::maintain(MAC, true);
+    assert_eq!((config().ip_addr, status("state")), (ADDRESS, "BOUND".into()));
+}
+
 #[test]
 fn cycling_the_interface_between_polls_keeps_the_default_route() {
     let _guard = setup();
@@ -394,10 +446,8 @@ fn cycling_the_interface_between_polls_keeps_the_default_route() {
 #[test]
 fn an_address_set_by_hand_stops_the_client_and_is_not_overwritten() {
     let _guard = setup();
-    let by_hand = [198, 51, 100, 7];
-    INTERFACES.lock().unwrap().set_address(&interface::name("eth0"), by_hand).unwrap();
-    dhcp::hold_static();
-    dhcp::forget_lease();
+    let by_hand = BY_HAND;
+    set_by_hand(by_hand);
     // An exchange that was under way completes without configuring eth0.
     assert!(dhcp::acquire(MAC).is_none());
     assert_eq!(config().ip_addr, by_hand);

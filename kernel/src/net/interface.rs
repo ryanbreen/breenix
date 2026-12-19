@@ -470,7 +470,13 @@ impl Table {
         if link == Link::Loopback && own && ip != LOCALHOST {
             return Err(EINVAL);
         }
-        if at.is_some_and(|at| self.addresses()[at].ip == ip) {
+        if let Some(address) = at.map(|at| self.addresses()[at]).filter(|old| old.ip == ip) {
+            // What the lease brought is the administrator's now. Its default
+            // route gives up the slot kept for a lease.
+            if address.leased {
+                self.room_for_route(None)?;
+                self.take_over_lease();
+            }
             return Ok(takes_over);
         }
         // `eth0`'s own slot stays free for a lease.
@@ -715,6 +721,11 @@ impl Table {
     /// Configure `eth0` without DHCP, replacing what it had.
     pub fn set_static(&mut self, ip: [u8; 4], mask: [u8; 4], gateway: [u8; 4]) {
         self.set_lease(Lease { ip, mask, gateway, expires_at: u64::MAX }, true);
+        self.take_over_lease();
+    }
+
+    /// Keep the lease's address and routes, and forget they were leased.
+    fn take_over_lease(&mut self) {
         self.lease = None;
         for address in &mut self.addresses.items[..self.addresses.len] {
             address.leased = false;

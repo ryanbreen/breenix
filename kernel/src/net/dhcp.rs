@@ -72,24 +72,28 @@ static PROBING: AtomicBool = AtomicBool::new(false);
 static PROBE_IP: AtomicU32 = AtomicU32::new(0);
 static CONFLICT: AtomicBool = AtomicBool::new(false);
 
-// Why the client is stopped: 0 = it runs, then the two below.
-static HELD: AtomicU8 = AtomicU8::new(0);
+/// Why the client is stopped (`HELD`), and the request the worker has not
+/// finished (`REQUESTED`). They share a word so that an address set by hand
+/// cancels the requests made before it, the one being worked on included.
+static CONTROL: AtomicU8 = AtomicU8::new(0);
+// 0 = the client runs, then the two below.
+const HELD: u8 = 0b0011;
 /// The lease was released; a renew request starts the client again.
 const HELD_RELEASED: u8 = 1;
 /// The administrator set or removed the address; so does a renew request here.
 const HELD_STATIC: u8 = 2;
+// 0 = no request, then `Request`.
+const REQUESTED: u8 = 0b1100;
 
 /// What an administrator can ask of the client (`netdevice`'s private ioctls).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Request {
-    Release = 1,
-    Renew = 2,
+    Release = 1 << 2,
+    Renew = 2 << 2,
 }
 
-/// The request the worker has not finished; 0 when there isn't one.
-static REQUEST: AtomicU8 = AtomicU8::new(0);
-/// How the last one ended, as an `Outcome`.
+/// How the last request ended, as an `Outcome`.
 static LAST_OUTCOME: AtomicU8 = AtomicU8::new(0);
 
 /// How one turn of the client ended.
@@ -113,17 +117,20 @@ const OUTCOMES: [&str; 8] = [
 
 /// Queue `request` for the network worker, which runs the client.
 pub fn request(request: Request) {
-    REQUEST.store(request as u8, Ordering::Release);
+    let _ = CONTROL.fetch_update(Ordering::AcqRel, Ordering::Acquire, |control| {
+        Some(control & HELD | request as u8)
+    });
 }
 
 /// True while the client may not configure the interface.
 pub(crate) fn held() -> bool {
-    HELD.load(Ordering::Acquire) != 0
+    CONTROL.load(Ordering::Acquire) & HELD != 0
 }
 
-/// Stop the client: the administrator has set the interface's address.
+/// Stop the client: the administrator has set the interface's address. A
+/// request made before this no longer stands.
 pub(crate) fn hold_static() {
-    HELD.store(HELD_STATIC, Ordering::Release);
+    CONTROL.store(HELD_STATIC, Ordering::Release);
 }
 
 /// Forget the lease after `hold_static`, without telling the server: its
@@ -188,7 +195,7 @@ pub fn require_configuration() {
 }
 
 pub fn configuration_required() -> bool {
-    REQUIRED.load(Ordering::Acquire) && HELD.load(Ordering::Acquire) != HELD_STATIC
+    REQUIRED.load(Ordering::Acquire) && CONTROL.load(Ordering::Acquire) & HELD != HELD_STATIC
 }
 
 /// Obtain a lease for the interface whose hardware address is `mac`.
@@ -366,14 +373,32 @@ fn send_message(message: &[u8], src: [u8; 4], dst: [u8; 4]) -> Option<()> {
 /// lease; return requests the cached address in INIT-REBOOT. T1 renews unicast,
 /// T2 rebinds broadcast. Only NAK or expiry invalidates a held address.
 pub fn maintain(mac: [u8; 6], carrier: bool) {
-    let request = REQUEST.load(Ordering::Acquire);
     // An interface taken down is handled as one whose cable is out.
-    let outcome = take_turn(mac, carrier && super::ethernet_up(), request);
-    if request != 0 {
-        LAST_OUTCOME.store(outcome as u8, Ordering::Release);
-        // A different request made meanwhile keeps its turn.
-        let _ = REQUEST.compare_exchange(request, 0, Ordering::AcqRel, Ordering::Relaxed);
+    let carrier = carrier && super::ethernet_up();
+    let control = CONTROL.load(Ordering::Acquire);
+    let request = control & REQUESTED;
+    if request == 0 {
+        take_turn(mac, carrier, 0);
+        return;
     }
+    let held = if request == Request::Release as u8 {
+        HELD_RELEASED
+    } else if carrier {
+        0
+    } else {
+        control & HELD
+    };
+    let change = |from, to| {
+        CONTROL.compare_exchange(from, to, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+    };
+    // Take the request up only if nothing has replaced it since it was read.
+    if !change(control, held | request) {
+        return;
+    }
+    let outcome = take_turn(mac, carrier, request);
+    LAST_OUTCOME.store(outcome as u8, Ordering::Release);
+    // What was asked or set meanwhile stands.
+    change(held | request, held);
 }
 
 fn take_turn(mac: [u8; 6], carrier: bool, request: u8) -> Outcome {
@@ -399,7 +424,7 @@ fn take_turn(mac: [u8; 6], carrier: bool, request: u8) -> Outcome {
                 if carrier { "up" } else { "down" }
             );
         }
-        if carrier {
+        if carrier && request != Request::Release as u8 {
             // The lease is still ours to use, so use it while it is checked.
             current = current.and_then(|lease| set_lease(Some(lease), true));
             REBOOT_REQUESTS.store(0, Ordering::Release);
@@ -421,7 +446,6 @@ fn take_turn(mac: [u8; 6], carrier: bool, request: u8) -> Outcome {
         if !carrier {
             return Outcome::NoCarrier;
         }
-        HELD.store(0, Ordering::Release);
         NEXT_ATTEMPT.store(0, Ordering::Release);
     }
     if held() || !carrier || now() < NEXT_ATTEMPT.load(Ordering::Acquire) {
@@ -580,11 +604,10 @@ fn take_turn(mac: [u8; 6], carrier: bool, request: u8) -> Outcome {
     Outcome::Unanswered
 }
 
-/// Give the lease back and stop the client until a renew request. The server
+/// Give the lease back; `maintain` has stopped the client. The server
 /// does not answer a DHCPRELEASE (RFC 2131 4.4.6), so one that is lost only
 /// leaves the address reserved until the lease would have expired.
 fn release(mac: [u8; 6], carrier: bool, lease: Option<Lease>) {
-    HELD.store(HELD_RELEASED, Ordering::Release);
     let Some(lease) = lease else {
         return;
     };
@@ -622,7 +645,8 @@ pub fn proc_dhcp() -> Result<alloc::string::String, i32> {
     // Eleven short lines, the longest an address or a 20-digit time.
     text.try_reserve_exact(512).map_err(|_| 12)?;
     let lease = lease();
-    let state = match (HELD.load(Ordering::Acquire), &lease) {
+    let control = CONTROL.load(Ordering::Acquire);
+    let state = match (control & HELD, &lease) {
         _ if !REQUIRED.load(Ordering::Acquire) => "static",
         (HELD_STATIC, _) => "static",
         (HELD_RELEASED, _) => "released",
@@ -659,9 +683,9 @@ pub fn proc_dhcp() -> Result<alloc::string::String, i32> {
             };
         }
     }
-    let pending = match REQUEST.load(Ordering::Acquire) {
+    let pending = match control & REQUESTED {
         0 => "none",
-        1 => "release",
+        request if request == Request::Release as u8 => "release",
         _ => "renew",
     };
     let last = OUTCOMES[usize::from(LAST_OUTCOME.load(Ordering::Acquire))];
