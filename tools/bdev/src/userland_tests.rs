@@ -6,6 +6,51 @@ use std::fs;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+struct CatImage {
+    tree: Tree,
+    cat: Vec<u8>,
+}
+
+static CAT_IMAGES: std::sync::LazyLock<[CatImage; 2]> = std::sync::LazyLock::new(|| {
+    let scratch = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new("bash")
+        .env("PATH", search_path())
+        .arg("tests/build-cat-images.sh")
+        .arg(scratch.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    ["image", "sync-cache"].map(|lane| {
+        let root = scratch.path().join(lane);
+        let out = root.join("out");
+        CatImage {
+            tree: image_tree(&root.join("disk.img"), &out, &search_path()).unwrap(),
+            cat: fs::read(out.join("bin/cat")).unwrap(),
+        }
+    })
+});
+
+#[test]
+fn same_commit_cat_bytes_match() {
+    let [image, sync] = &*CAT_IMAGES;
+    assert!(!image.cat.is_empty());
+    assert!(
+        image.cat == sync.cat,
+        "/bin/cat differs: {:?} vs {:?}",
+        image.tree["/bin/cat"].node,
+        sync.tree["/bin/cat"].node
+    );
+}
+
+#[test]
+fn same_commit_sync_plan_is_empty() {
+    let [image, sync] = &*CAT_IMAGES;
+    assert_eq!(
+        select(&sync.tree, &image.tree, &[], &Tree::new()).unwrap(),
+        []
+    );
+}
+
 fn commit(repo: &Path, files: &[(&str, &str)]) -> String {
     for (path, text) in files {
         let path = repo.join(path);

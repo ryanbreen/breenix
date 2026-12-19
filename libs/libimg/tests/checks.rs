@@ -1223,9 +1223,12 @@ pub const CHECKS: &[(&str, fn() -> Check)] = &[
 ];
 
 fn fixture_root() -> std::path::PathBuf {
-    if std::env::consts::OS == "breenix" {
+    #[cfg(target_os = "breenix")]
+    {
         std::path::PathBuf::from("/usr/libexec/breenix/share/breengel")
-    } else {
+    }
+    #[cfg(not(target_os = "breenix"))]
+    {
         std::path::PathBuf::from(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../testdata/breengel"
