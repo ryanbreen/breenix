@@ -9,20 +9,26 @@ use std::{
 };
 struct Tty(bu_sys::Termios);
 impl Tty {
-    fn mode(&self, connected: bool) -> io::Result<()> {
+    fn mode(&self, connected: bool, character: bool) -> io::Result<()> {
         let mut t = self.0;
         if connected {
             t.c_iflag &= !iflag::IXON;
             t.c_oflag &= !oflag::ONLCR;
             t.c_lflag &= !lflag::ECHO;
             t.c_cc[cc::VEOL] = 29;
+            if character {
+                t.c_lflag &= !(lflag::ICANON | lflag::ISIG | lflag::IEXTEN);
+                t.c_iflag &= !iflag::ICRNL;
+                t.c_cc[cc::VMIN] = 1;
+                t.c_cc[cc::VTIME] = 0;
+            }
         }
         bu_sys::set_terminal_attributes(io::stdin().as_fd(), TCSANOW, &t)
     }
 }
 impl Drop for Tty {
     fn drop(&mut self) {
-        let _ = self.mode(false);
+        let _ = self.mode(false, false);
     }
 }
 fn run(args: &[OsString]) -> io::Result<()> {
@@ -55,7 +61,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
     let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     let tty = bu_sys::terminal_attributes(input.as_fd()).ok().map(Tty);
     if let Some(t) = &tty {
-        t.mode(true)?;
+        t.mode(true, session.character_mode())?;
         session.size = bu_sys::terminal::window_size(input.as_fd())
             .ok()
             .map(|s| (s.ws_col, s.ws_row));
@@ -68,7 +74,13 @@ fn run(args: &[OsString]) -> io::Result<()> {
             if n == 0 {
                 return Err(io::Error::other("Connection closed by foreign host."));
             }
+            let before = session.character_mode();
             let (text, reply) = session.receive(&buf[..n]);
+            if before != session.character_mode() {
+                if let Some(t) = &tty {
+                    t.mode(true, session.character_mode())?;
+                }
+            }
             socket.write_all(&reply)?;
             out.write_all(&text)?;
             out.flush()?;
@@ -82,7 +94,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
             if let Some(i) = data.iter().position(|&c| c == 29) {
                 socket.write_all(&session.send(&data[..i]))?;
                 if let Some(t) = &tty {
-                    t.mode(false)?
+                    t.mode(false, false)?
                 }
                 out.write_all(b"\ntelnet> ")?;
                 out.flush()?;
@@ -110,7 +122,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
                     _ => writeln!(out, "Commands: close, quit, status, and send escape")?,
                 }
                 if let Some(t) = &tty {
-                    t.mode(true)?
+                    t.mode(true, session.character_mode())?
                 }
                 continue;
             }

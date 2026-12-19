@@ -40,6 +40,9 @@ impl Session {
     pub fn echo(&self) -> bool {
         self.remote[1]
     }
+    pub fn character_mode(&self) -> bool {
+        self.echo() && self.remote[3]
+    }
     fn option(&mut self, cmd: u8, code: u8, answer: &mut Vec<u8>) {
         let local = cmd == DO || cmd == DONT;
         let yes = cmd == WILL || cmd == DO;
@@ -119,7 +122,14 @@ impl Session {
         let mut out = Vec::new();
         for &b in bytes {
             if !self.local[0] && matches!(b, 10 | 13) {
-                out.extend([13, 10])
+                out.extend([
+                    13,
+                    if b == 13 && self.character_mode() {
+                        0
+                    } else {
+                        10
+                    },
+                ])
             } else {
                 quote(&mut out, b)
             }
