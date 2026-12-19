@@ -63,7 +63,7 @@ impl Exports {
 
     fn resolve(&self, root: &File, path: &Path, write: bool) -> io::Result<File> {
         // Each component is a single openat relative to the pinned directory.
-        // Never inspect a pathname and then re-open it through a mutable tree.
+        // Inspect the resulting descriptor to avoid resolving a mutable path twice.
         let mut parent = root.try_clone()?;
         let mut components = path.components().peekable();
         while let Some(component) = components.next() {

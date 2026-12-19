@@ -91,8 +91,8 @@ impl Server {
                     && matches!(code, TYPE | SPEED | ENV)
                 {
                     self.awaiting |= 1 << code;
-                    // SEND only the terminal setting. Never import credentials,
-                    // executable paths, or arbitrary environment variables.
+                    // Ask for TERM alone to keep credentials, executable
+                    // paths, and unrelated variables out of the exchange.
                     let send: &[u8] = if code == ENV { b"\x01\x03TERM" } else { &[1] };
                     suboption(out, code, send);
                 }

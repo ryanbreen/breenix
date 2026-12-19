@@ -1,5 +1,5 @@
-//! A privileged parent records the session. Only the child handles file
-//! commands, with all three IDs and supplementary groups set by C3.
+//! A privileged parent records the session. The child handles file commands
+//! after C3 sets supplementary groups, group IDs, and user IDs.
 use super::{transfer, Options};
 use bu_sys::{
     shell::{self, Fork},
@@ -84,7 +84,7 @@ fn authenticate(
         .to_owned();
     let status = if anonymous {
         // Anonymous access requires an explicitly provisioned service account.
-        // Its locked password is never accepted for an ordinary login.
+        // Its password can remain locked for ordinary logins.
         let s = found.map_err(|_| shown.clone())?;
         let a = &s.entry.account;
         if s.expired

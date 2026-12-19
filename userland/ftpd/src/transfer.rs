@@ -14,7 +14,7 @@ use std::{
 const BLOCK: Duration = Duration::from_secs(60);
 const FEAT: &[u8] = b"211-Features\r\n EPRT\r\n EPSV\r\n MDTM\r\n MLST Type*;Size*;Modify*;\r\n REST STREAM\r\n SIZE\r\n211 End\r\n";
 
-/// Reject the entire connection on overflow. A suffix is never a second command.
+/// Close on overflow so the parser cannot interpret a suffix as another command.
 pub(super) fn line(input: &mut BufReader<TcpStream>, bytes: &mut Vec<u8>) -> io::Result<bool> {
     bytes.clear();
     if input.take(4097).read_until(b'\n', bytes)? == 0 {
@@ -59,8 +59,7 @@ fn decimal<T: std::str::FromStr>(s: &[u8]) -> Option<T> {
     }
     std::str::from_utf8(s).ok()?.parse().ok()
 }
-/// Data channels are always to the control peer. Never connect to a
-/// privileged service, even on that peer.
+/// Restrict active transfers to unprivileged ports on the control peer.
 fn active(remote: IpAddr, extended: bool, arg: &[u8]) -> Option<SocketAddr> {
     let addr = if extended {
         let d = *arg.first()?;
