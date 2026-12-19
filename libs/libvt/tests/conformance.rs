@@ -294,3 +294,27 @@ fn malformed_octets_each_occupy_one_cell() {
     assert_eq!(vt.cell(0, 0).raw_byte, Some(0xe2));
     assert_eq!(vt.cell(1, 0).raw_byte, Some(0x82));
 }
+#[test]
+fn ris_keeps_queued_replies() {
+    let input = b"\x1b[5n\x1bc";
+    for size in [1, 4, input.len()] {
+        let mut vt = TermEmu::new_wide(12, 4);
+        for chunk in input.chunks(size) { vt.feed(chunk); }
+        assert_eq!(vt.replies.into_iter().collect::<Vec<_>>(), b"\x1b[0n", "chunk size {size}");
+    }
+}
+#[test]
+fn ris_recovers_from_an_interrupted_sequence() {
+    let long_csi = [b"\x1b[".as_slice(), &[b'0'; 256]].concat();
+    for partial in [b"\x1b[31".as_slice(), &long_csi, b"\x1b]2;title", b"\x1b]2;title\x1b"] {
+        let input = [b"\x1b[?25lX", partial, b"\x1bc"].concat();
+        for size in [1, input.len()] {
+            let mut vt = TermEmu::new_wide(12, 4);
+            for chunk in input.chunks(size) { vt.feed(chunk); }
+            assert!(vt.cursor_visible(), "{partial:?} chunk size {size}");
+            assert_eq!((vt.cursor(), vt.cell(0, 0).ch), ((0, 0), ' '), "{partial:?} chunk size {size}");
+            vt.feed(b"ok");
+            assert_eq!((vt.cell(0, 0).ch, vt.cell(1, 0).ch), ('o', 'k'), "{partial:?} chunk size {size}");
+        }
+    }
+}
