@@ -214,6 +214,9 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
         }
     }
     let proc_entry = match (program, case.id.as_str()) {
+        // The UDP leaf is regenerated. Grant file reads beneath this
+        // child's network view, without directory enumeration.
+        ("ss", "bound") => Some((c"/proc/self/net", READ_FILE)),
         ("df", _) => Some((c"/proc/self/mounts", READ_FILE)),
         ("ls", "proc-self-fd" | "fd-color" | "fd-classify" | "fd-recursive") => {
             Some((c"/proc/self/fd", READ_DIR))

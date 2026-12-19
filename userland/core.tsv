@@ -36,11 +36,14 @@ dd
 df
 diff
 diff3
+dig
 dir
 dircolors
 dirname
+dnsdomainname
 dos2unix
 du
+e2fsck
 echo
 ed
 egrep
@@ -50,6 +53,7 @@ expand
 expr
 factor
 false
+fdisk
 fgrep
 fincore
 find
@@ -70,6 +74,7 @@ hd
 head
 hexdump
 hexedit
+host
 hostid
 hostname
 id
@@ -93,9 +98,14 @@ mcookie
 md5sum
 mesg
 mkdir
+mkdosfs
+mke2fs
 mkfifo
 mkfs
+mkfs-ext2
+mkfs-fat
 mkfs-minix
+mkfs-vfat
 mknod
 mkpasswd
 mktemp
@@ -103,11 +113,13 @@ more
 mountpoint
 mv
 namei
+nc
 nice
 nl
 nohup
 nologin
 nproc
+nslookup
 numfmt
 od
 paste
@@ -121,6 +133,7 @@ psh
 ptx
 pv
 pwd
+rdate
 readlink
 realpath
 rename
@@ -137,6 +150,7 @@ sdiff
 sed
 seq
 setsid
+sfdisk
 sha1sum
 sha224sum
 sha256sum
@@ -157,7 +171,9 @@ tac
 tail
 tar
 tee
+telnet
 test
+tftp
 time
 timeout
 tload
@@ -230,6 +246,9 @@ crates/bu-cron
 crates/bu-crypt
 crates/bu-diag
 crates/bu-diff
+crates/bu-dns
+crates/bu-ext2
+crates/bu-fat
 crates/bu-flate
 crates/bu-fmt
 crates/bu-hash
@@ -244,6 +263,7 @@ crates/bu-mount
 crates/bu-num
 crates/bu-opt
 crates/bu-pager
+crates/bu-part
 crates/bu-pcre
 crates/bu-probe
 crates/bu-quote
@@ -253,6 +273,8 @@ crates/bu-run
 crates/bu-screen
 crates/bu-sys
 crates/bu-syslog
+crates/bu-telnet
+crates/bu-tftp
 crates/bu-time
 crates/bu-utmp
 crates/bu-uuid

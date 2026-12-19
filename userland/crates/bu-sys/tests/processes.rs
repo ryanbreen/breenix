@@ -457,6 +457,88 @@ fn shell_descriptors() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn shell_opens() -> io::Result<()> {
+    use bu_sys::{
+        shell::{self, O_APPEND, O_CREAT, O_EXCL, O_RDONLY, O_TRUNC, O_WRONLY},
+        signal::{kill, sigaction, Sigaction, SIGUSR1},
+    };
+    use std::io::Write;
+    // The test replaces a signal action and forks.
+    if std::env::var_os("PROCESS_STAGE").is_none() {
+        assert!(child("shell_opens", "own")?.status()?.success());
+        return Ok(());
+    }
+    let directory = std::env::temp_dir().join(format!("bu-sys-opens-{}", std::process::id()));
+    std::fs::create_dir(&directory)?;
+    let path = |name: &str| {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::CString::new(directory.join(name).as_os_str().as_bytes()).unwrap()
+    };
+    let put = |flags, text: &[u8]| File::from(shell::open(&path("file"), flags)?).write_all(text);
+    put(O_WRONLY | O_CREAT | O_EXCL, b"one")?;
+    let again = put(O_WRONLY | O_CREAT | O_EXCL, b"").unwrap_err();
+    assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+    put(O_WRONLY | O_APPEND, b" two")?;
+    assert_eq!(std::fs::read(directory.join("file"))?, b"one two");
+    put(O_WRONLY | O_TRUNC, b"3")?;
+    assert_eq!(std::fs::read(directory.join("file"))?, b"3");
+
+    // A FIFO without a writer holds the open until the signal.
+    assert!(Command::new("mkfifo")
+        .arg(directory.join("fifo"))
+        .status()?
+        .success());
+    sigaction(SIGUSR1, Some(&Sigaction::counted()), None)?;
+    let shell::Fork::Parent(pid) = shell::fork()? else {
+        let error = shell::open(&path("fifo"), O_RDONLY).unwrap_err();
+        std::process::exit((error.kind() != io::ErrorKind::Interrupted).into());
+    };
+    let status = loop {
+        kill(pid, SIGUSR1)?;
+        if let Some((_, status)) = shell::wait(pid, false, false)? {
+            break status;
+        }
+        std::thread::yield_now();
+    };
+    std::fs::remove_dir_all(&directory)?;
+    assert!(status.success());
+    Ok(())
+}
+
+#[test]
+fn shell_groups() -> io::Result<()> {
+    use bu_sys::{
+        shell,
+        signal::{kill, SIGCONT, SIGKILL, SIGSTOP},
+    };
+    use std::os::unix::process::ExitStatusExt;
+    if std::env::var_os("PROCESS_STAGE").is_none() {
+        assert!(child("shell_groups", "own")?.status()?.success());
+        return Ok(());
+    }
+    let shell::Fork::Parent(pid) = shell::fork()? else {
+        loop {
+            std::thread::park();
+        }
+    };
+    shell::set_group(pid, 0)?;
+    assert_ne!(shell::own_group(), pid);
+    let next = || shell::wait(pid, true, true).map(|found| found.unwrap().1);
+    // A group that was not made would not get these.
+    kill(-pid, SIGSTOP)?;
+    assert_eq!(next()?.stopped_signal(), Some(SIGSTOP));
+    kill(-pid, SIGCONT)?;
+    let status = next()?;
+    assert_eq!(
+        (status.code(), status.signal(), status.stopped_signal()),
+        (None, None, None)
+    );
+    kill(-pid, SIGKILL)?;
+    assert_eq!(next()?.signal(), Some(SIGKILL));
+    Ok(())
+}
+
 // Bash names each limit by a letter, so it checks our numbers.
 #[test]
 fn shell_limits() -> io::Result<()> {

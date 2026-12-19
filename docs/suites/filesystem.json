@@ -140,6 +140,11 @@
       "cases": [
         { "id": "root-is-breenfs", "title": "The test root is mounted as breenfs" },
         { "id": "mtime-ns", "title": "Writes to two files in the same second have ordered nanosecond mtimes" },
+        { "id": "keep-size", "title": "Preallocation keeps EOF, contents, and file offset" },
+        { "id": "punch-hole", "title": "A punched range frees whole blocks and zeroes its edges" },
+        { "id": "zero-range", "title": "Zeroing allocates holes and obeys KEEP_SIZE" },
+        { "id": "rmdir-loop", "title": "Empty directories and their parents can be removed repeatedly" },
+        { "id": "vt-lock", "title": "Only root can lock and unlock foreground switching" },
         { "id": "seek-holes", "title": "Sparse seeks find data and holes and preserve the cursor on failure" },
         { "id": "xattr-root", "title": "Root can manage extended attributes through paths, links, and descriptors" },
         { "id": "xattr-user", "title": "Non-root extended attributes enforce namespaces and file permissions" },

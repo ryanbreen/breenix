@@ -24,6 +24,95 @@ fn fixture(tag: &str, test: impl FnOnce(&str, Fd) -> CaseResult) -> CaseResult {
     test(path, fd.fd())
 }
 
+pub(super) fn keep_size() -> CaseResult {
+    fixture("keep", |_, fd| {
+        check(write(fd, b"abc")? == 3, "seed")?;
+        fallocate(fd, FALLOC_FL_KEEP_SIZE, 1, 8191)?;
+        let stat = fstat(fd)?;
+        check(stat.st_size == 3 && stat.st_blocks == 16, "reserved sectors beyond EOF")?;
+        check(lseek(fd, 0, SEEK_CUR)? == 3, "offset changed")?;
+        lseek(fd, 0, SEEK_SET)?;
+        let mut buf = [0; 4];
+        check(read(fd, &mut buf)? == 3 && &buf[..3] == b"abc", "contents or EOF")?;
+        for flag in [FALLOC_FL_COLLAPSE_RANGE, FALLOC_FL_INSERT_RANGE] {
+            refused(fallocate(fd, flag, 0, 4096), Errno::EOPNOTSUPP, "unsupported mode")?;
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn punch_hole() -> CaseResult {
+    fixture("punch", |_, fd| {
+        check(write(fd, &[9; 12288])? == 12288, "seed")?;
+        refused(fallocate(fd, FALLOC_FL_PUNCH_HOLE, 0, 4096), Errno::EINVAL, "missing KEEP_SIZE")?;
+        fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 4095, 4098)?;
+        let stat = fstat(fd)?;
+        check(stat.st_size == 12288 && stat.st_blocks == 16, "punch accounting")?;
+        check(lseek(fd, 0, SEEK_HOLE)? == 4096, "missing hole")?;
+        lseek(fd, 4094, SEEK_SET)?;
+        let mut buf = [1; 4100];
+        check(read(fd, &mut buf)? == 4100 && buf[0] == 9 && buf[1..4099] == [0; 4098]
+            && buf[4099] == 9, "punch edges")
+    })
+}
+
+pub(super) fn zero_range() -> CaseResult {
+    fixture("zero", |_, fd| {
+        check(write(fd, b"abcd")? == 4, "seed")?;
+        fallocate(fd, FALLOC_FL_ZERO_RANGE | FALLOC_FL_KEEP_SIZE, 1, 2)?;
+        check(fstat(fd)?.st_size == 4, "KEEP_SIZE")?;
+        fallocate(fd, FALLOC_FL_ZERO_RANGE, 4096, 4096)?;
+        let stat = fstat(fd)?;
+        check(stat.st_size == 8192 && stat.st_blocks == 16, "zero accounting")?;
+        lseek(fd, 0, SEEK_SET)?;
+        let mut buf = [1; 8192];
+        check(read(fd, &mut buf)? == 8192 && &buf[..4] == b"a\0\0d" && buf[4..] == [0; 8188], "zero contents")
+    })
+}
+
+pub(super) fn rmdir_loop() -> CaseResult {
+    let root = format!("/tmp/rmdir-{}", std::process::id());
+    mkdir(&root, 0o700)?;
+    let dir = format!("{root}/dir");
+    let sub = format!("{dir}/sub");
+    let empty = format!("{root}/empty");
+    for _ in 0..32 {
+        mkdir(&dir, 0o700)?;
+        mkdir(&sub, 0o700)?;
+        rmdir(&sub)?;
+        rmdir(&dir)?;
+        mkdir(&empty, 0o700)?;
+        rmdir(&empty)?;
+    }
+    rmdir(&root)?;
+    Ok(())
+}
+
+pub(super) fn vt_lock() -> CaseResult {
+    // docs/console/contract.md 4.1 and POSIX O_NOCTTY.
+    const LOCK: u64 = 0x560b;
+    const UNLOCK: u64 = 0x560c;
+    const ACTIVATE: u64 = 0x5606;
+    const GETSTATE: u64 = 0x5603;
+    let tty = OwnedFd::new(open("/dev/tty0", O_RDWR | 0o400)?);
+    let ioctl = |op, arg| Error::from_syscall(unsafe { raw::syscall3(nr::IOCTL, tty.fd().raw(), op, arg) } as i64);
+    let mut state = [0u16; 3];
+    ioctl(GETSTATE, state.as_mut_ptr() as u64)?;
+    let active = u64::from(state[0]);
+    as_user(|| {
+        refused(ioctl(LOCK, 0), Errno::EPERM, "non-root lock")?;
+        refused(ioctl(UNLOCK, 0), Errno::EPERM, "non-root unlock")
+    })?;
+    ioctl(LOCK, 0)?;
+    let other = if active == 1 { 2 } else { 1 };
+    let blocked = ioctl(ACTIVATE, other);
+    ioctl(UNLOCK, 0)?;
+    refused(blocked, Errno::EBUSY, "switch while locked")?;
+    ioctl(ACTIVATE, other)?;
+    ioctl(ACTIVATE, active)?;
+    Ok(())
+}
+
 pub(super) fn seek() -> CaseResult {
     fixture("seek", |_, fd| sparse(fd))
 }

@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "program": "host",
+  "binary": "host",
+  "cases": [
+    {
+      "id": "mail",
+      "argv": [
+        "-t",
+        "MX",
+        "-p",
+        "49353",
+        ".",
+        {
+          "hex": "3132372e302e302e31"
+        }
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    }
+  ]
+}

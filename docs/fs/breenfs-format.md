@@ -273,10 +273,13 @@ quarter full are only warnings.
 - **F5** A non-directory's nlink equals the entries naming it, and is 0 only with an ORPHAN item. A directory's nlink
   is 2 plus its subdirectories; each directory but inode 2 is named by exactly one entry, in its `parent`.
 - **F6** Every directory's parent chain reaches inode 2. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 3, not a measured result. -->
-- **F7** A regular file's extents are aligned, disjoint and start below `size` rounded up to 4 KiB, with
-  `extent_offset + num_blocks ≤ phys_len` and flags 0; `nblocks` is their sum. In full mode, bytes past `size` are
-  zero. A file with a TRIM item, whose `size` the item records, may also hold extents at or past that size rounded up to
-  4 KiB; they await trim batches, count in `nblocks` and keep the bytes they had. While any TRIM item exists, M sets ro_compat bit 0. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 3, not a measured result. -->
+- **F7** A regular file's extents are 4 KiB aligned and disjoint, with
+  `extent_offset + num_blocks ≤ phys_len` and flags 0. `nblocks` sums all mapped blocks, including
+  reservations made with `KEEP_SIZE` beyond EOF. Full mode verifies that every mapped byte past
+  `size` is zero, including the partial EOF block and whole reserved blocks. The sole exception
+  is a pending TRIM item recording the inode's size. Extents starting at or beyond that size
+  rounded up to 4 KiB await removal, still count in `nblocks`, and retain their old bytes.
+  While any TRIM item exists, M sets ro_compat bit 0. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 3, not a measured result. -->
 - **F8** A symlink has one INLINE item of length `size` and no extents. Directories, devices, FIFOs and sockets have
   neither; only directories have nonzero size (their entry count).
 - **F9** Xattr names are unique, at offset SipHash(name), within limits.

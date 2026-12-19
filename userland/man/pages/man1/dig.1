@@ -1,0 +1,8 @@
+.TH DIG 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+dig \- inspect DNS answers
+.SH SYNOPSIS
+.B dig
+[@SERVER] [NAME] [TYPE] [\-p PORT] [\-x ADDRESS] [+short] [+trace]
+.SH DESCRIPTION
+Select the resolver with @SERVER and its port with \-p. Request an address by default, specify MX for mail routes, or request a pointer with \-x. Use +short for answer data, +trace to follow delegations (up to 32 steps), and +tcp for stream transport.

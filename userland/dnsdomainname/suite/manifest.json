@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "program": "dnsdomainname",
+  "binary": "dnsdomainname",
+  "cases": [
+    {
+      "id": "refuse",
+      "argv": [
+        "invalid-name"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "short",
+      "argv": [
+        "-s"
+      ],
+      "source": "manual"
+    }
+  ],
+  "provenance": "The capture tool excludes usage text. The short form compares with the first label of uname -n."
+}

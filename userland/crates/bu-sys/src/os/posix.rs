@@ -411,7 +411,7 @@ pub mod launch {
     }
     pub use crate::pager::{share_descriptor, spawn_shielded, with_pager_signals};
     pub fn group_leader() -> io::Result<bool> {
-        Ok(super::jobs::own_group() as u32 == std::process::id())
+        Ok(crate::shell::own_group() as u32 == std::process::id())
     }
     #[cfg(not(target_os = "linux"))]
     pub fn session(ctty: bool) -> io::Result<()> {

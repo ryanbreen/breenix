@@ -1,0 +1,11 @@
+trap "echo 'a b'" EXIT INT
+trap '' TERM
+trap -- 'echo dash' HUP
+trap; echo $?
+trap -p INT TERM QUIT; echo $?
+(trap); (trap 'echo q' QUIT; trap)
+x=$(trap); echo "$x"
+trap - INT; trap 'echo z' 1 2 15; trap
+trap 1 2 15; trap
+trap 'y' NOPE QUIT; echo $?; trap 'x' 99; echo $?; trap -p NOPE; echo $?
+trap '' 0; trap; trap - EXIT; trap

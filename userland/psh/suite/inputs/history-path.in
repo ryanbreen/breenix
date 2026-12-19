@@ -1,0 +1,7 @@
+echo one
+cd d
+echo two
+cd ..
+cat history
+echo d/*
+exit

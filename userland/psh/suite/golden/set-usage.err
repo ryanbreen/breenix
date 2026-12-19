@@ -1,2 +1,2 @@
 {prog}: line 1: set: -Z: invalid option
-set: usage: set [-abCefhnuvx] [-o option-name] [--] [arg ...]
+set: usage: set [-abCefhmnuvx] [-o option-name] [--] [arg ...]

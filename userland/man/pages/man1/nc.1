@@ -1,0 +1,8 @@
+.TH NC 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+nc \- transfer bytes over a socket
+.SH SYNOPSIS
+.B nc
+[\-luvk] [\-w SECONDS] [\-p PORT] [HOST] [PORT]
+.SH DESCRIPTION
+Copy standard input to a single peer and write received bytes to standard output. Use TCP by default or UDP with \-u. Listen with \-l and handle successive connections with \-k. Select the listening or source port with \-p. Use \-v for connection details and \-w for the connection and idle timeout.

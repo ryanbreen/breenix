@@ -587,6 +587,7 @@ mod shootdown {
     /// claim-lint:ok: the protocol is `NMI_IN_FLIGHT`'s swap in `post_and_wait`
     /// and the loop below, in this file (#1715).
     pub extern "x86-interrupt" fn shootdown_nmi_handler(frame: InterruptStackFrame) {
+        crate::syscall::reboot::park_if_halting();
         let apic_id = apic::active().then(apic::id);
         let Some(cpu) = apic_id.and_then(smp::cpu_of_apic_id) else {
             UNCLAIMED_NMIS.fetch_add(1, Ordering::Relaxed);

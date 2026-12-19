@@ -52,6 +52,13 @@
 #alias	sha512sum	cksum	@sha512sum	binary	-b	data	empty
 # Each #witness row gives a command, an option, and a reviewed case with its exact argv.
 # The case exits nonzero because the option took effect. Only that option is credited.
+#witness	e2fsck	-y	repair	-fy	disk
+#witness	e2fsck	-p	preen	-fp	disk
+fdisk	-l	-l,--list -b:,--sector-size: -B,--protect-boot -c?,--compatibility? -L?,--color? -x,--list-details --lock? -n,--noauto-pt --nocheck-collisions -o:,--output: --bytes -s,--getsz -t:,--type: -u?,--units? -C:,--cylinders: -H:,--heads: -S:,--sectors: -w:,--wipe: -W:,--wipe-partitions: -V,--version
+sfdisk	-d -l	-d,--dump -l,--list -J,--json -q,--quiet -a,--append -A,--activate -b,--backup --bytes -f,--force -F,--list-free -g,--show-geometry -n,--no-act -N:,--partno: -o:,--output: -s,--show-size -T,--list-types -u:,--unit: -V,--verify -X:,--label: --delete
+mkfs-fat,mkfs.fat,mkfs-vfat,mkfs.vfat,mkdosfs	-F -n -s	-F: -n: -s: -a -A -b: -c -C -D: -f: -g: -h: -i: -I -l: -m: -M: --mbr? --codepage: -r: -R: -S: -v --offset: --variant: --invariant
+mke2fs,mkfs-ext2,mkfs.ext2	-t -L -m -b -N	-t: -L: -m: -b: -N: -c -C: -d: -D -e: -E: -F -g: -G: -i: -I: -j -J: -l: -M: -n -o: -O: -q -r: -S -T: -U: -v -V -z:
+e2fsck	-f -y -n -p	-f -y -n -p -a -b: -B: -c -C: -d -D -E: -F -j: -k -l: -L: -r -t -v -V -z:
 #witness	fsck-minix	-a	auto	-a	disk
 #witness	fsck-minix	-r	repair	-r	disk
 #witness	getopt	-n	name	-n	demo	-o	a	--	-z
@@ -220,6 +227,15 @@ groupmod	-n -g	-g:,--gid: -n:,--new-name: -o,--non-unique -p:,--password: -R:,--
 pwck	-r -s	-r,--read-only -s,--sort -R:,--root: -q,--quiet
 grpck	-r -s	-r,--read-only -s,--sort -R:,--root: -S,--silence-warnings
 chage	-l -M -E -d	-l,--list -M:,--maxdays: -E:,--expiredate: -d:,--lastday: -i,--iso8601 -m:,--mindays: -I:,--inactive: -W:,--warndays: -R:,--root: -P:,--prefix:
+dig	+short +trace -x	+short +trace -x: -4 -6 -b: -c: -f: -k: -m -p: -q: -t: -v -y: +aaflag +additional +adflag +all +answer +authority +besteffort +bufsize: +cdflag +class +cmd +comments +cookie +crypto +defname +dnssec +domain: +edns +ednsflags +ednsnegotiation +ednsopt: +expire +fail +header-only +identify +ignore +keepalive +multiline +ndots: +nsid +nssearch +opcode: +qr +question +recurse +retry: +search +showsearch +stats +subnet: +tcp +timeout: +tries: +ttlid +vc
+dnsdomainname	-f -s -d -I	-s,--short -f,--fqdn,--long -d,--domain -a,--alias -i,--ip-address -I,--all-ip-addresses -A,--all-fqdns -b,--boot -F:,--file: -v,--verbose
+host	+short +trace -x	+short +trace -x: -a -A -C -d -l -n -r -s -T -U -w -v -c: -N: -p: -R: -t: -W: -m: -4 -6 -V
+nc	-l -p -z -v -w -u -k	-l -p: -z -v -w: -u -k -4 -6 -b -C -D -d -I: -i: -N -n -O: -q: -s: -T: -t -U -V: -X:
+nslookup	-type	-type:,-querytype:
+rdate	-p -s	-p -s
+ss	-tulpn -s -a @state	-tulpn -s,--summary -a,--all @state -t,--tcp -u,--udp -l,--listening -p,--processes -n,--numeric -H,--no-header -4,--ipv4 -6,--ipv6 -h,--help -V,--version -N:,--net: -O,--oneline -r,--resolve -o,--options -e,--extended -m,--memory -i,--info --inet-sockopt -K,--kill -w,--raw -x,--unix -S,--sctp --vsock --tipc --xdp -d,--dccp -0,--packet -f:,--family: -A:,--query: -D:,--diag: -F:,--filter: -E,--events -Z,--context -z,--contexts --cgroup --bpf
+telnet	@host-port @escape	@host-port @escape -4 -6 -8,--binary -L,--binary-output -e:,--escape: -E,--no-escape -a,--login -c,--no-rc -d,--debug -l:,--user: -n:,--trace: -r,--rlogin -x,--encrypt
+tftp	-m	-m:
 passwd	-l -u -d -e -S	-l,--lock -u,--unlock -d,--delete -e,--expire -S,--status -a,--all -i:,--inactive: -k,--keep-tokens -n:,--mindays: -q,--quiet -r:,--repository: -R:,--root: -P:,--prefix: -w:,--warndays: -x:,--maxdays:
 chpasswd	-e -c	-e,--encrypted -c:,--crypt-method: -m,--md5 -R:,--root: -P:,--prefix: -s:,--sha-rounds:
 chsh	-s -l	-s:,--shell: -l,--list-shells -h,--help -V,--version

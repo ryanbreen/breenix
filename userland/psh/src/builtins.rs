@@ -4,16 +4,19 @@ use crate::{
     directory, exec,
     exec::{Found, Lookup},
     input::{Host, Input},
-    options,
+    jobs, options,
     parser::{is_keyword, is_name},
     quote,
     script::Script,
     shell::{read_until, write_all, Flow, Shell, Unwind},
-    umask,
+    traps, umask,
 };
 use bu_diag::{file_error, NOT_FOUND, TROUBLE};
 use bu_fmt::escape;
-use bu_sys::shell::{self as sys, Limit};
+use bu_sys::{
+    shell::{self as sys, Limit},
+    signal::{Signal, SignalSet, SIGPIPE},
+};
 use std::{
     ffi::{OsStr, OsString},
     io,
@@ -44,7 +47,7 @@ const fn regular(name: &'static str, run: fn(&mut Shell, &[Bytes]) -> Flow<i32>)
     }
 }
 
-static BUILTINS: [Builtin; 36] = [
+static BUILTINS: [Builtin; 37] = [
     special(".", dot),
     special(":", |_, _| Ok(0)),
     regular("[", |shell, args| {
@@ -53,6 +56,7 @@ static BUILTINS: [Builtin; 36] = [
         })
     }),
     regular("alias", alias),
+    regular("bg", jobs::bg),
     special("break", |shell, args| {
         leave_loop(shell, args, Unwind::Break)
     }),
@@ -67,8 +71,11 @@ static BUILTINS: [Builtin; 36] = [
     special("exit", exit),
     special("export", |shell, args| attribute(shell, args, false)),
     regular("false", |_, _| Ok(1)),
+    regular("fg", jobs::fg),
     regular("getopts", getopts),
     regular("hash", hash),
+    regular("jobs", jobs::jobs),
+    regular("kill", jobs::kill),
     regular("printf", |shell, args| utility(shell, args, printf::main)),
     regular("pwd", directory::pwd),
     regular("read", read),
@@ -81,23 +88,14 @@ static BUILTINS: [Builtin; 36] = [
         utility(shell, args, test_expr::main)
     }),
     special("times", times),
-    special("trap", |shell, _| {
-        // Going on would lose the cleanup that the script relies on.
-        shell.error(b"trap: traps are not supported yet");
-        Err(failed(shell, TROUBLE))
-    }),
+    special("trap", traps::trap),
     regular("true", |_, _| Ok(0)),
     regular("type", type_),
     regular("ulimit", ulimit),
     regular("umask", umask::run),
     regular("unalias", unalias),
     special("unset", unset),
-    regular("wait", wait),
-    // Job control and command history come later, and no program in PATH
-    // could stand in for them.
-    regular("bg", refuse),
-    regular("fg", refuse),
-    regular("jobs", refuse),
+    regular("wait", jobs::wait),
 ];
 
 pub fn find(name: &[u8]) -> Option<&'static Builtin> {
@@ -105,7 +103,7 @@ pub fn find(name: &[u8]) -> Option<&'static Builtin> {
 }
 
 /// End a script with a status, after the message is written.
-fn failed(shell: &mut Shell, status: u8) -> Unwind {
+pub fn failed(shell: &mut Shell, status: u8) -> Unwind {
     shell.status = status.into();
     Unwind::Abort
 }
@@ -120,13 +118,12 @@ fn all_valid(shell: &mut Shell, valid: bool) -> Flow<i32> {
     }
 }
 
-fn refuse(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
-    shell.error_about(&args[0], "job control is not supported yet");
-    Ok(1)
-}
-
 pub fn write_out(shell: &Shell, name: &[u8], text: &[u8]) -> Flow<i32> {
     if let Err(error) = write_all(1, text) {
+        if shell.traps.ending() == Some(SIGPIPE) {
+            // The signal ends the shell, which is silent then.
+            return Ok(1);
+        }
         let reason = format!("write error: {}", file_error(&error));
         shell.error_about(name, &reason);
         return Ok(1);
@@ -175,16 +172,23 @@ fn utility(
     args: &[Bytes],
     run: impl FnOnce(std::vec::IntoIter<OsString>) -> ExitCode,
 ) -> Flow<i32> {
-    let _ = &shell;
     let argv: Vec<_> = args.iter().cloned().map(OsString::from_vec).collect();
+    // The command chooses the default action of SIGPIPE for itself, which must
+    // not end a shell that has another one.
+    let mut pipe = SignalSet::default();
+    if shell.traps.changed(SIGPIPE) {
+        pipe.insert(Signal::PIPE);
+    }
+    let old = pipe.block();
     let code = run(argv.into_iter());
-    // The command chose the default action of SIGPIPE for itself.
     bu_sys::restore_sigpipe();
+    shell.traps.reset(SIGPIPE);
+    let _ = old.and_then(SignalSet::restore);
     let status = (0..=u8::MAX).find(|&n| code == ExitCode::from(n));
     Ok(status.unwrap_or(1).into())
 }
 
-fn number(text: &[u8]) -> Option<i64> {
+pub fn number(text: &[u8]) -> Option<i64> {
     let text = std::str::from_utf8(text).ok()?.trim();
     text.strip_prefix('+').unwrap_or(text).parse().ok()
 }
@@ -199,7 +203,7 @@ fn numeric(shell: &Shell, args: &[Bytes]) -> Option<i64> {
 }
 
 /// Drop the `--` that a special built-in may have.
-fn operands(args: &[Bytes]) -> Vec<Bytes> {
+pub fn operands(args: &[Bytes]) -> Vec<Bytes> {
     let mut args = args.to_vec();
     if args.get(1).is_some_and(|a| a == b"--") {
         args.remove(1);
@@ -239,6 +243,11 @@ fn exit(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
             Some(n) => (n & 0xff) as i32,
             None => TROUBLE.into(),
         };
+    } else if let Some((status, _)) = shell.trapped {
+        shell.status = status;
+    }
+    if !shell.may_leave() {
+        return Ok(1);
     }
     Err(Unwind::Exit)
 }
@@ -254,6 +263,11 @@ fn return_(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
             Some(n) => (n & 0xff) as i32,
             None => TROUBLE.into(),
         };
+    } else if let Some((status, returns)) = shell.trapped {
+        // In a function that the action calls, this does not end the action.
+        if shell.returns == returns {
+            shell.status = status;
+        }
     }
     Err(Unwind::Return)
 }
@@ -353,7 +367,13 @@ fn exec_command(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
         shell.error_about(&name, "not found");
         shell.status = NOT_FOUND.into();
     } else {
+        // A program that takes the shell's place also gets its group.
+        let control = shell.control;
+        shell.stop_control();
         shell.execute(&args[1..], found)?;
+        if control {
+            shell.start_control();
+        }
     }
     Err(Unwind::Abort)
 }
@@ -845,8 +865,12 @@ fn read(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     }
     let (mut line, mut escaped) = (Vec::new(), Vec::new());
     let ended = loop {
-        let (mut text, ended) = match read_until(0, delimiter) {
+        let stops = || shell.traps.interrupting().is_some();
+        let (mut text, ended) = match read_until(0, delimiter, stops) {
             Ok(found) => found,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                return Ok(128 + shell.traps.interrupting().unwrap_or(0));
+            }
             Err(error) => {
                 shell.error_about(b"read: read error: 0", &file_error(&error));
                 return Ok(1);
@@ -895,39 +919,6 @@ fn read(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
         }
     }
     Ok((!ended).into())
-}
-
-fn wait(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
-    let args = operands(args);
-    if args.len() == 1 {
-        for job in std::mem::take(&mut shell.jobs) {
-            if job.status.is_none() {
-                shell.wait_job(job.pid);
-            }
-        }
-        return Ok(0);
-    }
-    let mut status = 0;
-    for word in &args[1..] {
-        let pid = number(word).and_then(|n| i32::try_from(n).ok());
-        let Some(pid) = pid.filter(|&pid| pid > 0) else {
-            let subject = [b"wait: `", &word[..], b"'"].concat();
-            shell.error_about(&subject, "not a pid or valid job spec");
-            status = 1;
-            continue;
-        };
-        let Some(index) = shell.jobs.iter().position(|job| job.pid == pid) else {
-            shell.error(format!("wait: pid {pid} is not a child of this shell").as_bytes());
-            status = NOT_FOUND.into();
-            continue;
-        };
-        let job = shell.jobs.remove(index);
-        status = match job.status {
-            Some(status) => status,
-            None => shell.wait_job(pid),
-        };
-    }
-    Ok(status)
 }
 
 struct Resource {

@@ -209,13 +209,16 @@ dependencies = [
  "df",
  "diff",
  "diff3",
+ "dig",
  "dir",
  "dircolors",
  "dirname",
  "dmesg",
+ "dnsdomainname",
  "dos2unix",
  "du",
  "dumpkeys",
+ "e2fsck",
  "echo",
  "ed",
  "egrep",
@@ -226,6 +229,7 @@ dependencies = [
  "factor",
  "false",
  "fbset",
+ "fdisk",
  "fgconsole",
  "fgrep",
  "fincore",
@@ -254,6 +258,7 @@ dependencies = [
  "head",
  "hexdump",
  "hexedit",
+ "host",
  "hostid",
  "hostname",
  "hwclock",
@@ -294,9 +299,14 @@ dependencies = [
  "md5sum",
  "mesg",
  "mkdir",
+ "mkdosfs",
+ "mke2fs",
  "mkfifo",
  "mkfs",
+ "mkfs-ext2",
+ "mkfs-fat",
  "mkfs-minix",
+ "mkfs-vfat",
  "mknod",
  "mkpasswd",
  "mktemp",
@@ -305,12 +315,14 @@ dependencies = [
  "mpstat",
  "mv",
  "namei",
+ "nc",
  "newgrp",
  "nice",
  "nl",
  "nohup",
  "nologin",
  "nproc",
+ "nslookup",
  "numfmt",
  "od",
  "openvt",
@@ -335,6 +347,7 @@ dependencies = [
  "pwck",
  "pwd",
  "pwdx",
+ "rdate",
  "readlink",
  "realpath",
  "rename",
@@ -356,6 +369,7 @@ dependencies = [
  "setkeycodes",
  "setlogcons",
  "setsid",
+ "sfdisk",
  "sg",
  "sha1sum",
  "sha224sum",
@@ -370,6 +384,7 @@ dependencies = [
  "snice",
  "sort",
  "split",
+ "ss",
  "start-stop-daemon",
  "stat",
  "stdbuf",
@@ -384,7 +399,9 @@ dependencies = [
  "tar",
  "taskset",
  "tee",
+ "telnet",
  "test",
+ "tftp",
  "time",
  "timeout",
  "tload",
@@ -558,6 +575,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-dns"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-time",
+]
+
+[[package]]
+name = "bu-ext2"
+version = "0.1.0"
+dependencies = [
+ "bu-uuid",
+]
+
+[[package]]
+name = "bu-fat"
+version = "0.1.0"
+
+[[package]]
 name = "bu-flate"
 version = "0.1.0"
 dependencies = [
@@ -592,6 +628,10 @@ dependencies = [
 [[package]]
 name = "bu-inet"
 version = "0.1.0"
+dependencies = [
+ "bu-sys",
+ "libbreenix",
+]
 
 [[package]]
 name = "bu-io"
@@ -615,6 +655,7 @@ version = "0.1.0"
 dependencies = [
  "bu-bytes",
  "bu-diag",
+ "bu-locale",
  "bu-regex",
  "bu-screen",
  "bu-sys",
@@ -669,6 +710,15 @@ dependencies = [
  "bu-screen",
  "bu-sys",
  "lesskey",
+]
+
+[[package]]
+name = "bu-part"
+version = "0.1.0"
+dependencies = [
+ "bu-crc",
+ "bu-sys",
+ "bu-uuid",
 ]
 
 [[package]]
@@ -763,6 +813,17 @@ name = "bu-syslog"
 version = "0.1.0"
 dependencies = [
  "bu-time",
+]
+
+[[package]]
+name = "bu-telnet"
+version = "0.1.0"
+
+[[package]]
+name = "bu-tftp"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
 ]
 
 [[package]]
@@ -1160,6 +1221,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dig"
+version = "0.1.0"
+dependencies = [
+ "bu-dns",
+ "libbreenix",
+]
+
+[[package]]
 name = "dir"
 version = "0.1.4"
 dependencies = [
@@ -1200,6 +1269,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dnsdomainname"
+version = "0.1.0"
+dependencies = [
+ "hostname",
+ "libbreenix",
+]
+
+[[package]]
 name = "dos2unix"
 version = "0.1.4"
 dependencies = [
@@ -1228,6 +1305,17 @@ name = "dumpkeys"
 version = "0.1.4"
 dependencies = [
  "bu-keyboard",
+]
+
+[[package]]
+name = "e2fsck"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-ext2",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1329,6 +1417,18 @@ dependencies = [
  "bu-diag",
  "bu-run",
  "libbreenix",
+]
+
+[[package]]
+name = "fdisk"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-part",
+ "bu-probe",
+ "bu-sys",
+ "sfdisk",
 ]
 
 [[package]]
@@ -1605,6 +1705,14 @@ version = "0.1.0"
 dependencies = [
  "bu-screen",
  "bu-sys",
+]
+
+[[package]]
+name = "host"
+version = "0.1.0"
+dependencies = [
+ "bu-dns",
+ "libbreenix",
 ]
 
 [[package]]
@@ -2002,6 +2110,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "mkdosfs"
+version = "0.1.0"
+dependencies = [
+ "mkfs-fat",
+]
+
+[[package]]
+name = "mke2fs"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-ext2",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+ "bu-uuid",
+]
+
+[[package]]
 name = "mkfifo"
 version = "0.1.4"
 dependencies = [
@@ -2019,6 +2146,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mkfs-ext2"
+version = "0.1.0"
+dependencies = [
+ "mke2fs",
+]
+
+[[package]]
+name = "mkfs-fat"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fat",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+]
+
+[[package]]
 name = "mkfs-minix"
 version = "0.1.0"
 dependencies = [
@@ -2027,6 +2172,13 @@ dependencies = [
  "bu-opt",
  "bu-probe",
  "bu-sys",
+]
+
+[[package]]
+name = "mkfs-vfat"
+version = "0.1.0"
+dependencies = [
+ "mkfs-fat",
 ]
 
 [[package]]
@@ -2103,6 +2255,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nc"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
 name = "newgrp"
 version = "0.1.0"
 dependencies = [
@@ -2149,6 +2310,14 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "nslookup"
+version = "0.1.0"
+dependencies = [
+ "bu-dns",
+ "libbreenix",
 ]
 
 [[package]]
@@ -2333,7 +2502,9 @@ dependencies = [
  "bu-bytes",
  "bu-diag",
  "bu-fmt",
+ "bu-lines",
  "bu-locale",
+ "bu-screen",
  "bu-sys",
  "printf",
  "test",
@@ -2394,6 +2565,16 @@ dependencies = [
  "bu-diag",
  "bu-proc",
  "bu-sys",
+]
+
+[[package]]
+name = "rdate"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-sys",
+ "bu-time",
+ "libbreenix",
 ]
 
 [[package]]
@@ -2600,6 +2781,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sfdisk"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-part",
+ "bu-probe",
+ "bu-sys",
+ "bu-uuid",
+]
+
+[[package]]
 name = "sg"
 version = "0.1.0"
 dependencies = [
@@ -2721,6 +2914,15 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "ss"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-proc",
+ "libbreenix",
 ]
 
 [[package]]
@@ -2865,6 +3067,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "telnet"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-sys",
+ "bu-telnet",
+ "libbreenix",
+]
+
+[[package]]
 name = "test"
 version = "0.1.4"
 dependencies = [
@@ -2872,6 +3084,15 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "tftp"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-tftp",
+ "libbreenix",
 ]
 
 [[package]]
