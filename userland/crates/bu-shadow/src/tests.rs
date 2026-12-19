@@ -1,0 +1,53 @@
+use super::*;
+use std::os::unix::{ffi::OsStringExt, fs::PermissionsExt};
+
+struct Fixture(PathBuf);
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap()
+    }
+}
+impl Fixture {
+    fn new(label: &str) -> Self {
+        let root = std::env::current_dir()
+            .unwrap()
+            .join(format!("test-{label}-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let f = Self(root);
+        for dir in ["etc", "home", "bin"] {
+            let p = f.0.join(dir);
+            fs::create_dir(&p).unwrap();
+            fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        f.put("passwd", "a:x:1000:1000::/home/a:/bin/bsh\n");
+        f.put("group", "a:x:1000:\n");
+        f.put("shadow", "a:!:1:0:99999:7:::\n");
+        f.put("shells", "/bin/bsh\n");
+        fs::write(f.0.join("bin/bsh"), b"").unwrap();
+        f
+    }
+    fn put(&self, n: &str, s: &str) {
+        let p = self.0.join("etc").join(n);
+        fs::write(&p, s).unwrap();
+        fs::set_permissions(
+            p,
+            fs::Permissions::from_mode(if n == "shadow" { 0o600 } else { 0o644 }),
+        )
+        .unwrap();
+    }
+    fn cmd(&self, t: &str, argv: &[&[u8]]) -> Result<()> {
+        let v: Vec<_> = argv
+            .iter()
+            .map(|x| OsString::from_vec(x.to_vec()))
+            .collect();
+        let args = Args(bu_opt::getopt_native(options::options(t).1, &v).unwrap());
+        run(t, &args, &self.0, argv.last().unwrap(), false)
+    }
+}
+#[test]
+fn byte_comment() {
+    let f = Fixture::new("comment");
+    f.cmd("useradd", &[b"-c", b"Jos\xe9", b"jose"]).unwrap();
+    assert!(fs::read(f.0.join("etc/passwd")).unwrap().contains(&0xe9));
+    ac::session::validate(&f.0, "a").unwrap();
+}

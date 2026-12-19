@@ -214,7 +214,36 @@ pub struct Database {
     pub group: String,
     pub shadow: String,
 }
+/// Login-only view. Convert display text only, never paths or identity
+/// fields. Keep malformed names in the duplicate check. Writers use read().
+pub fn login_passwd(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        if let Ok(text) = std::str::from_utf8(line) {
+            out.push_str(text);
+            continue;
+        }
+        let fields: Vec<_> = line.splitn(7, |b| *b == b':').collect();
+        if fields.len() == 7 && fields.iter().enumerate()
+            .all(|(i, field)| i == 4 || std::str::from_utf8(field).is_ok())
+        {
+            out.push_str(&String::from_utf8_lossy(line));
+        } else {
+            out.push_str(std::str::from_utf8(fields[0]).unwrap_or(""));
+            out.push_str(":\n");
+        }
+    }
+    out
+}
+
 impl Database {
+    pub fn read_for_login(root: &Path) -> Result<Self> {
+        Ok(Self {
+            passwd: login_passwd(&read_bytes(root, "passwd", 0o644)?),
+            group: read_file(root, "group", 0o644)?,
+            shadow: read_file(root, "shadow", 0o600)?,
+        })
+    }
     pub fn read(root: &Path) -> Result<Self> {
         Ok(Self {
             passwd: read_file(root, "passwd", 0o644)?,
@@ -332,6 +361,10 @@ fn free_id(ids: impl Iterator<Item = u32>) -> Result<u32> {
         .ok_or_else(|| "no free IDs".into())
 }
 fn read_file(root: &Path, name: &str, mode: u32) -> Result<String> {
+    String::from_utf8(read_bytes(root, name, mode)?).map_err(|e| e.to_string())
+}
+
+fn read_bytes(root: &Path, name: &str, mode: u32) -> Result<Vec<u8>> {
     let path = root.join("etc").join(name);
     let m = checked(&path, false, mode)?;
     if m.len() > MAX_DATABASE {
@@ -342,8 +375,8 @@ fn read_file(root: &Path, name: &str, mode: u32) -> Result<String> {
     if (m.dev(), m.ino()) != (opened.dev(), opened.ino()) {
         return Err("account database changed during open".into());
     }
-    let mut out = String::new();
-    io(file.take(MAX_DATABASE + 1).read_to_string(&mut out))?;
+    let mut out = Vec::new();
+    io(file.take(MAX_DATABASE + 1).read_to_end(&mut out))?;
     if out.len() as u64 > MAX_DATABASE {
         return Err("account database too large".into());
     }

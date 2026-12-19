@@ -171,3 +171,6 @@ pub fn main(tool: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

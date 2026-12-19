@@ -130,7 +130,7 @@ impl Entry {
 /// why, for the authentication log; programs show the user only a generic
 /// message.
 pub fn validate(root: &Path, name: &str) -> Result<Entry> {
-    let db = Database::read(root)?;
+    let db = Database::read_for_login(root)?;
     let account = db.account(name).ok_or("unknown or malformed account")?;
     let shadow = db.shadow(name).ok_or("no usable shadow entry")?;
     let today = today();
@@ -151,7 +151,7 @@ pub fn validate(root: &Path, name: &str) -> Result<Entry> {
 
 /// Look up an account (for a caller's name) without session checks.
 pub fn account_by_uid(root: &Path, uid: u32) -> Option<Account> {
-    let db = Database::read(root).ok()?;
+    let db = Database::read_for_login(root).ok()?;
     db.passwd
         .lines()
         .filter_map(|l| parse::Passwd::parse(l.as_bytes()))
