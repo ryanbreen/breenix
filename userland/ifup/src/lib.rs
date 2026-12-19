@@ -33,6 +33,7 @@ Use --state-dir=DIR for state, --force to ignore current state, and
 
 #[derive(Default)]
 struct Stanza<'a> {
+    logical: &'a [u8],
     method: &'a [u8],
     address: Option<&'a [u8]>,
     mask: Option<Ip>,
@@ -84,6 +85,7 @@ fn parse(data: &[u8], implicit: bool) -> Result<Config<'_>> {
                     .insert(
                         d,
                         Stanza {
+                            logical: d,
                             method,
                             ..Stanza::default()
                         },
@@ -132,6 +134,7 @@ fn parse(data: &[u8], implicit: bool) -> Result<Config<'_>> {
     }
     if implicit {
         config.by_name.entry(b"lo").or_insert(Stanza {
+            logical: b"lo",
             method: b"loopback",
             ..Stanza::default()
         });
@@ -165,7 +168,31 @@ impl Plan<'_> {
         }
         Ok(())
     }
-    fn scripts(&self, n: &Net, before: bool, dev: &[u8]) -> Result<()> {
+    fn environment(&self, p: &mut Command, s: &Stanza, dev: &[u8], before: bool) {
+        let phase = match (self.up, before) {
+            (true, true) => "pre-up",
+            (true, false) => "post-up",
+            (false, true) => "pre-down",
+            (false, false) => "post-down",
+        };
+        p.env("IFACE", OsStr::from_bytes(dev))
+            .env("LOGICAL", OsStr::from_bytes(s.logical))
+            .env("ADDRFAM", if dev == b"--all" { "meta" } else { "inet" })
+            .env("METHOD", OsStr::from_bytes(s.method))
+            .env("MODE", if self.up { "start" } else { "stop" })
+            .env("PHASE", phase)
+            .env("VERBOSITY", if self.verbose { "1" } else { "0" });
+        for &(key, value) in &s.options {
+            let mut var = b"IF_".to_vec();
+            var.extend(key.iter().filter_map(|b| match b {
+                b'-' | b'_' => Some(b'_'),
+                b if b.is_ascii_alphanumeric() => Some(b.to_ascii_uppercase()),
+                _ => None,
+            }));
+            p.env(OsStr::from_bytes(&var), OsStr::from_bytes(value));
+        }
+    }
+    fn scripts(&self, n: &Net, before: bool, dev: &[u8], s: &Stanza) -> Result<()> {
         let phase = match (self.up, before) {
             (true, true) => "pre-up",
             (true, false) => "up",
@@ -184,9 +211,7 @@ impl Plan<'_> {
             if self.verbose {
                 p.arg("--verbose");
             }
-            p.env("IFACE", OsStr::from_bytes(dev))
-                .env("PHASE", phase)
-                .env("MODE", if self.up { "start" } else { "stop" });
+            self.environment(&mut p, s, dev, before);
             if !p.arg(path).status()?.success() && self.up {
                 return Err(io::Error::other("interface scripts failed"));
             }
@@ -205,17 +230,12 @@ impl Plan<'_> {
                 continue;
             }
             self.trace(body)?;
-            if !self.dry
-                && !n.fixture()
-                && !Command::new("/bin/sh")
-                    .arg("-c")
-                    .arg(OsStr::from_bytes(body))
-                    .env("IFACE", OsStr::from_bytes(dev))
-                    .status()?
-                    .success()
-                && self.up
-            {
-                return Err(io::Error::other("interface hook failed"));
+            if !self.dry && !n.fixture() {
+                let mut p = Command::new("/bin/sh");
+                self.environment(&mut p, s, dev, before);
+                if !p.arg("-c").arg(OsStr::from_bytes(body)).status()?.success() && self.up {
+                    return Err(io::Error::other("interface hook failed"));
+                }
             }
         }
         Ok(())
@@ -261,7 +281,7 @@ impl Plan<'_> {
         if self.up {
             self.hooks(n, s, dev, true)?
         }
-        self.step(self.scripts(n, true, dev))?;
+        self.step(self.scripts(n, true, dev, s))?;
         if !self.up {
             self.step(self.hooks(n, s, dev, true))?
         }
@@ -331,7 +351,7 @@ impl Plan<'_> {
             }
         }
         self.step(self.hooks(n, s, dev, false))?;
-        self.step(self.scripts(n, false, dev))?;
+        self.step(self.scripts(n, false, dev, s))?;
         if !self.up {
             self.trace(b"")?
         }
@@ -417,7 +437,16 @@ fn run(n: &mut Net, a: Args, up: bool, cmd: &str) -> Result<()> {
                 .map(|&(d, _)| d)
                 .collect()
         }
-        plan.scripts(n, true, b"--all")?
+        plan.scripts(
+            n,
+            true,
+            b"--all",
+            &Stanza {
+                logical: b"--all",
+                method: b"none",
+                ..Stanza::default()
+            },
+        )?
     }
     let mut failed = false;
     for arg in wanted {
@@ -488,10 +517,35 @@ fn run(n: &mut Net, a: Args, up: bool, cmd: &str) -> Result<()> {
         }
     }
     if all {
-        plan.scripts(n, false, b"--all")?
+        plan.scripts(
+            n,
+            false,
+            b"--all",
+            &Stanza {
+                logical: b"--all",
+                method: b"none",
+                ..Stanza::default()
+            },
+        )?
     }
     if failed {
         return Err(io::Error::other("one or more interfaces failed"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn inline_hook_receives_stanza_and_phase() {
+    let config=parse(b"iface office inet static\n address example-address\n dns-search example\n up test \"$IFACE/$LOGICAL/$ADDRFAM/$METHOD/$MODE/$PHASE/$VERBOSITY/$IF_ADDRESS/$IF_DNS_SEARCH\" = test0/office/inet/static/start/post-up/0/example-address/example\n",false).unwrap();
+    let plan = Plan {
+        up: true,
+        dry: false,
+        verbose: false,
+        cmd: "ifup",
+    };
+    let n = Net::open().unwrap();
+    assert!(!n.fixture());
+    plan.hooks(&n, &config.by_name[b"office".as_slice()], b"test0", false)
+        .unwrap();
 }
