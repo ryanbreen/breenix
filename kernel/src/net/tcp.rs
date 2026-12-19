@@ -2002,7 +2002,8 @@ impl TcpConnection {
         }
         self.sack_permitted = header.sack_permitted;
         self.take_peer_window(header);
-        self.mss = self.recv_mss.min(header.mss_option.unwrap_or(DEFAULT_PEER_MSS)).max(1);
+        // Still `recv_mss`, unless `limit_mss` has lowered it since our SYN.
+        self.mss = self.mss.min(header.mss_option.unwrap_or(DEFAULT_PEER_MSS)).max(1);
         // The SMSS is known: the congestion window starts at the initial
         // window for it (RFC 5681 3.1).
         self.cc.start(u32::from(self.mss));

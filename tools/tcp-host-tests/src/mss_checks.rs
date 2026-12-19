@@ -32,3 +32,13 @@ fn a_smaller_mtu_cuts_outstanding_and_later_segments() {
     tcp::limit_mss(1500);
     assert_eq!(busy.info().smss, 536);
 }
+
+/// The SYN-ACK offers the MSS of the old MTU; the smaller cap still holds.
+#[test]
+fn an_mtu_lowered_during_the_handshake_holds_after_it() {
+    let _serial = harness::lock(1_000_000);
+    let flow = Flow::connect_while(40954, || tcp::limit_mss(576));
+    assert_eq!(flow.info().smss, 536);
+    flow.write(SMSS as usize);
+    assert!(data(&flow.sent()).iter().all(|&(_, len)| len <= 536));
+}

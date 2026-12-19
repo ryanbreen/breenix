@@ -41,10 +41,14 @@ pub const HOST_IP: [u8; 4] = [10, 0, 2, 15];
 /// A second address, on a network of its own.
 pub const ALIAS_IP: [u8; 4] = [198, 51, 100, 7];
 
+/// `eth0`'s MTU, for a check to lower.
+pub static MTU: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1500);
+
 pub fn config() -> interface::NetConfig {
     let mut table = interface::Table::new();
     table.set_static(HOST_IP, [255, 255, 255, 0], [10, 0, 2, 2]);
     table.set_address(&interface::name("eth0:1"), ALIAS_IP).unwrap();
+    table.set_mtu(&interface::name("eth0"), MTU.load(core::sync::atomic::Ordering::Relaxed)).unwrap();
     table.config(|| 0)
 }
 
