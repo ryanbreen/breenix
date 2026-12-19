@@ -4,12 +4,48 @@ use super::SyscallResult;
 #[path = "power_token_validation.rs"]
 mod power_token_validation;
 use crate::process::privilege::{self, Operation};
+use core::sync::atomic::{AtomicBool, Ordering};
+use power_token_validation::{transition, Action};
+
+static HALTING: AtomicBool = AtomicBool::new(false);
+
+/// No locks or device accesses after a peer starts parking.
+pub(crate) fn park_if_halting() {
+    if HALTING.load(Ordering::Acquire) {
+        // SAFETY: shutdown is complete and this CPU will never return.
+        unsafe { crate::arch_disable_interrupts() };
+        crate::hlt_loop();
+    }
+}
+
+fn halt() -> ! {
+    #[cfg(target_arch = "x86_64")]
+    use crate::arch_impl::PerCpuOps;
+    #[cfg(target_arch = "x86_64")]
+    use crate::arch_impl::x86_64::{apic, smp, X86PerCpu as Local};
+    #[cfg(target_arch = "aarch64")]
+    use crate::arch_impl::aarch64::{constants, gic, smp, Aarch64PerCpu as Local};
+    crate::arch_without_interrupts(|| {
+        let me = Local::cpu_id() as usize;
+        HALTING.store(true, Ordering::Release);
+        for cpu in 0..crate::task::scheduler::MAX_CPUS {
+            if cpu == me || !smp::is_cpu_online(cpu) { continue; }
+            #[cfg(target_arch = "x86_64")]
+            if let Some(id) = smp::cpu_apic_id(cpu) {
+                let _ = apic::send_ipi(id, apic::Ipi::Nmi);
+            }
+            #[cfg(target_arch = "aarch64")]
+            gic::send_sgi(constants::SGI_WAKE as u8, cpu as u8);
+        }
+        crate::hlt_loop()
+    })
+}
 
 pub fn sys_reboot(magic: u64, magic2: u64, command: u64) -> SyscallResult {
     if let Err(errno) = privilege::require(Operation::Reboot) {
         return SyscallResult::Err(errno);
     }
-    if magic != 0xfee1dead || magic2 != 672274793 || !matches!(command, 0x01234567 | 0x4321fedc) {
+    if magic != 0xfee1dead || magic2 != 672274793 {
         return SyscallResult::Err(super::errno::EINVAL as u64);
     }
     // The service supervisor owns shutdown ordering; root's CLI asks it over
@@ -18,7 +54,7 @@ pub fn sys_reboot(magic: u64, magic2: u64, command: u64) -> SyscallResult {
         SyscallResult::Ok(pid) => crate::process::ProcessId::new(pid),
         SyscallResult::Err(errno) => return SyscallResult::Err(errno),
     };
-    {
+    let action = {
         let manager = crate::process::manager();
         let Some(manager) = manager.as_ref() else {
             return SyscallResult::Err(super::errno::EPERM as u64);
@@ -26,25 +62,33 @@ pub fn sys_reboot(magic: u64, magic2: u64, command: u64) -> SyscallResult {
         let Some(init) = manager.designated_init() else {
             return SyscallResult::Err(super::errno::EPERM as u64);
         };
-        if caller != init {
-            return SyscallResult::Err(super::errno::EPERM as u64);
+        let others = manager.iter_processes().any(|(pid, process)| pid != init && !process.is_terminated());
+        match transition(command, caller == init, others) {
+            Ok(action) => action,
+            Err(errno) => return SyscallResult::Err(errno),
         }
-        if manager.iter_processes().any(|(pid, process)| pid != init && !process.is_terminated()) {
-            return SyscallResult::Err(super::errno::EBUSY as u64);
-        }
-    }
+    };
     #[cfg(target_arch = "x86_64")]
-    if command == 0x01234567 && !crate::arch_impl::x86_64::platform::reset_available() {
+    if action == Action::Restart && !crate::arch_impl::x86_64::platform::reset_available() {
         return SyscallResult::Err(super::errno::ENODEV as u64);
     }
-    let token = match power_token() {
+    // Halt never delegates a power transition or emits a host receipt.
+    let token = match if action == Action::Halt { Ok(None) } else { power_token() } {
         Ok(token) => token,
         Err(errno) => return SyscallResult::Err(errno),
     };
     if crate::fs::vfs::shutdown().is_err() {
         return SyscallResult::Err(super::errno::EIO as u64);
     }
-    let action = if command == 0x01234567 { "reboot" } else { "poweroff" };
+    if action == Action::Halt {
+        crate::serial_println!("System halted.");
+        #[cfg(target_arch = "x86_64")]
+        crate::serial::flush_log();
+        #[cfg(target_arch = "aarch64")]
+        crate::serial::drain_output();
+        halt();
+    }
+    let action = if action == Action::Restart { "reboot" } else { "poweroff" };
     if let Some(token) = token {
         crate::serial_println!("[shutdown] requested {} token={}", action, core::str::from_utf8(&token).unwrap());
     } else {

@@ -1,4 +1,20 @@
-//! Pure validation for the protected power token and shutdown nonce.
+//! Pure validation for reboot(2), the protected power token, and the shutdown nonce.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Action { Restart, PowerOff, Halt }
+
+pub fn transition(command: u64, init: bool, others: bool) -> Result<Action, u64> {
+    // reboot(2) RB_AUTOBOOT, RB_POWER_OFF, and RB_HALT_SYSTEM.
+    let action = match command {
+        0x01234567 => Action::Restart,
+        0x4321fedc => Action::PowerOff,
+        0xcdef0123 => Action::Halt,
+        _ => return Err(22), // POSIX EINVAL
+    };
+    if !init { return Err(1); } // POSIX EPERM
+    if others { return Err(16); } // POSIX EBUSY
+    Ok(action)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Invalid { Absent, Metadata, Content }
 

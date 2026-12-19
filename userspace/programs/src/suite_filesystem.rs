@@ -71,6 +71,11 @@ static SUITE: Suite = suite("filesystem", "Copy-on-write filesystem", &[
     category("test-root", "Every suite runs with the test root on the copy-on-write filesystem", &[
         case("root-is-breenfs", "The test root is mounted as breenfs", root_is_breenfs),
         case("mtime-ns", "Writes to two files in the same second have ordered nanosecond mtimes", mtime_ns),
+        case("keep-size", "Preallocation keeps EOF, contents, and file offset", archive_metadata::keep_size),
+        case("punch-hole", "A punched range frees whole blocks and zeroes its edges", archive_metadata::punch_hole),
+        case("zero-range", "Zeroing allocates holes and obeys KEEP_SIZE", archive_metadata::zero_range),
+        case("rmdir-loop", "Empty directories and their parents can be removed repeatedly", archive_metadata::rmdir_loop),
+        case("vt-lock", "Only root can lock and unlock foreground switching", archive_metadata::vt_lock),
         case("seek-holes", "Sparse seeks find data and holes and preserve the cursor on failure", archive_metadata::seek),
         case("xattr-root", "Root can manage extended attributes through paths, links, and descriptors", archive_metadata::root),
         case("xattr-user", "Non-root extended attributes enforce namespaces and file permissions", archive_metadata::user),

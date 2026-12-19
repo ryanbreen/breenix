@@ -2519,6 +2519,92 @@ fn d8_first_page_write_joins_the_open_birth_without_draining_it() {
 }
 
 #[test]
+fn ks2_rmdir_distinguishes_walks_from_held_directories() {
+    let (_, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_320);
+    enable_deferred_metadata(&fs);
+    let dir = fs.create(ROOT_DIR, b"dir",
+        NewNode::Directory { attrs: InodeAttrs::new(0o755, 0, 0) }).unwrap();
+    publish_open(&fs);
+    let walk = fs.lookup_open(&fs.open(ROOT_DIR).unwrap(), b"dir").unwrap();
+    let held = fs.hold_directory(walk.clone()).unwrap();
+    let remove = || fs.remove_entry(ROOT_DIR, b"dir", true, |_, _, _| Ok(()));
+    assert_eq!(remove(), Err(Errno(EBUSY)));
+    drop(held);
+    remove().unwrap();
+    assert_eq!(walk.ino, dir);
+    assert_eq!(fs.lookup(ROOT_DIR, b"dir"), Err(Errno(ENOENT)));
+    assert!(matches!(fs.hold_directory(walk), Err(Errno(ENOENT))));
+    publish_open(&fs);
+}
+
+#[test]
+fn ks2_punch_retires_a_shared_store_before_it_can_reallocate_the_hole() {
+    use crate::memory::file_map::bind_host;
+    let (_, fs) = mount(image(16384, 4096, &[(b"mapped", 1, 9)]), true, 2_415_156_323);
+    enable_deferred_metadata(&fs);
+    let node = open(&fs, b"mapped");
+    let mapping = bind_host(node.clone(), 4096, true, true, true);
+    mapping.store(0, 8).unwrap();
+    fs.fallocate(&node, 3, 0, 4096, false).unwrap();
+    assert_eq!(mapping.load(0), Ok(0));
+    fs.fsync(&node, false).unwrap();
+    assert_eq!(fs.getattr(node.ino).unwrap().blocks, 0);
+    mapping.store(1, 5).unwrap();
+    fs.fsync(&node, false).unwrap();
+    assert_eq!(fs.getattr(node.ino).unwrap().blocks, 8);
+    assert_eq!(read_at(&fs, &node, 0, 2), [0, 5]);
+}
+
+#[test]
+fn ks2_keep_size_reserves_a_tail_through_deferred_birth_and_fsync() {
+    use crate::syscall::errno::{EINVAL, EOPNOTSUPP};
+    let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_324);
+    enable_deferred_metadata(&fs);
+    let ino = fs.create(ROOT_DIR, b"tail", regular()).unwrap();
+    let node = open(&fs, b"tail");
+    write_at(&fs, &node, 0, b"abc").unwrap();
+    // fallocate(2) requires KEEP_SIZE with PUNCH_HOLE. Neither range
+    // relocation operation is supported by BreenFS.
+    for (flag, error) in [(2, EINVAL), (8, EOPNOTSUPP), (32, EOPNOTSUPP)] {
+        assert_eq!(fs.fallocate(&node, flag, 0, 4096, false), Err(Errno(error)));
+    }
+    fs.fallocate(&node, 1, 1, 8191, false).unwrap();
+    assert_eq!(fs.getattr(ino).unwrap().blocks, 16);
+    fs.fsync(&node, false).unwrap();
+    let (_, cold) = mount(disk.image(), false, 2_415_156_325);
+    let stat = cold.getattr(ino).unwrap();
+    assert_eq!((stat.size, stat.blocks), (3, 16));
+    assert_eq!(read_at(&cold, &open(&cold, b"tail"), 0, 4), b"abc");
+}
+
+#[test]
+fn ks2_fallocate_survives_checkpoint_and_preserves_edges() {
+    let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_321);
+    let ino = fs.create(ROOT_DIR, b"ranges", regular()).unwrap();
+    let node = fs.open(ino).unwrap();
+    write_at(&fs, &node, 0, &[7; 12288]).unwrap();
+    // fallocate(2) KEEP_SIZE, PUNCH_HOLE | KEEP_SIZE, and ZERO_RANGE.
+    fs.fallocate(&node, 1, 8192, 8192, false).unwrap();
+    assert_eq!(fs.getattr(ino).unwrap().size, 12288);
+    assert_eq!(fs.getattr(ino).unwrap().blocks, 32);
+    assert_eq!(read_at(&fs, &node, 8192, 1), [7]);
+    fs.fallocate(&node, 3, 4095, 4098, false).unwrap();
+    assert_eq!(read_at(&fs, &node, 4094, 4100), [&[7][..], &[0; 4098], &[7]].concat());
+    assert_eq!(fs.seek_region(&node, 0, false), Ok(4096));
+    assert_eq!(fs.getattr(ino).unwrap().blocks, 24);
+    fs.fallocate(&node, 0x11, 0, 2, false).unwrap();
+    fs.fallocate(&node, 0x10, 16383, 2, false).unwrap();
+    fs.sync().unwrap();
+    let (_, cold) = mount(disk.image(), false, 2_415_156_322);
+    let node = open(&cold, b"ranges");
+    assert_eq!(cold.getattr(ino).unwrap().size, 16385);
+    assert_eq!(cold.getattr(ino).unwrap().blocks, 32);
+    assert_eq!(read_at(&cold, &node, 0, 3), [0, 0, 7]);
+    assert_eq!(read_at(&cold, &node, 8192, 2), [0, 7]);
+    assert_eq!(read_at(&cold, &node, 12288, 4097), [0; 4097]);
+}
+
+#[test]
 fn d8_rmdir_sees_a_child_admitted_before_its_emptiness_check() {
     let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_300);
     let dir = fs.create(ROOT_DIR, b"dir",

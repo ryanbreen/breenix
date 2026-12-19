@@ -9,6 +9,25 @@ use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{any::Any, sync::atomic::{AtomicBool, AtomicU64, Ordering}};
 use spin::Mutex;
 
+/// fallocate(2) mode bits shared with libbreenix.
+pub mod falloc {
+    pub const KEEP_SIZE: u32 = 0x01;
+    pub const PUNCH_HOLE: u32 = 0x02;
+    pub const ZERO_RANGE: u32 = 0x10;
+
+    pub fn validate(mode: u32) -> Result<(), super::Errno> {
+        use crate::syscall::errno::{EINVAL, EOPNOTSUPP};
+        // COLLAPSE_RANGE, INSERT_RANGE, and unknown flags are unsupported.
+        if mode & !(KEEP_SIZE | PUNCH_HOLE | ZERO_RANGE) != 0 {
+            return Err(super::Errno(EOPNOTSUPP));
+        }
+        if mode & PUNCH_HOLE != 0 && mode != (KEEP_SIZE | PUNCH_HOLE) {
+            return Err(super::Errno(EINVAL));
+        }
+        Ok(())
+    }
+}
+
 pub use crate::fs::attrs::MountFlags;
 pub mod attributes;
 pub mod xattr;
@@ -165,7 +184,9 @@ impl VNode {
 
     /// Borrow the backend's retained inode handle without changing its lifetime.
     pub fn pin<T: Any>(&self) -> Option<&T> {
-        self.backend_pin.downcast_ref()
+        // A held directory can pin its canonical lookup node.
+        let pin = self.backend_pin.downcast_ref::<VNode>().map_or(self, |node| node);
+        pin.backend_pin.downcast_ref()
     }
 
     /// A filled window naming this node joined the readahead worker's
@@ -619,6 +640,15 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     }
     fn write(&self, _node: &VNode, _req: WriteReq, _buf: &[u8]) -> Result<WriteResult, WriteError> {
         Err(Errno(EOPNOTSUPP).into())
+    }
+    /// Promote a lookup to a working directory or directory descriptor.
+    fn hold_directory(&self, node: Arc<VNode>) -> Result<Arc<VNode>, Errno> {
+        Ok(node)
+    }
+    /// fallocate(2). Backends implementing only plain allocation reject flags.
+    fn fallocate(&self, node: &VNode, mode: u32, offset: u64, len: u64, clear_setid: bool) -> Result<(), Errno> {
+        if mode != 0 { return Err(Errno(EOPNOTSUPP)); }
+        self.preallocate(node, offset, len, clear_setid)
     }
     /// Reserve storage for this byte range without changing its existing contents.
     fn preallocate(
