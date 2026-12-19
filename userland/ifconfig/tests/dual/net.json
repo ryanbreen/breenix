@@ -1,0 +1,27 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "proc"
+    },
+    {
+      "kind": "directory",
+      "path": "proc/net"
+    },
+    {
+      "kind": "file",
+      "path": "proc/net/dev",
+      "text": "Inter-|\n face |\n lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
+    },
+    {
+      "kind": "file",
+      "path": "ioctl",
+      "text": "lo 1 49 772 65536 00:00:00:00:00:00 7f000001 ff000000 1000\n"
+    },
+    {
+      "path": "proc/net/if_inet6",
+      "kind": "file",
+      "text": "00000000000000000000000000000001 01 80 10 80 lo\n"
+    }
+  ]
+}

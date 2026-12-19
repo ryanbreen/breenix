@@ -20,6 +20,7 @@ grep egrep fgrep
 gzip gunzip uncompress zcat
 hexdump hd
 id groups logname whoami
+ifup ifdown
 last lastb
 newgrp sg
 vipw vigr

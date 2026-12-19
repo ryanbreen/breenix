@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "path": "ioctl",
+      "kind": "file",
+      "text": "test0 3 42 1 1400 02:00:00:00:00:03 - - 1000\n"
+    },
+    {
+      "path": "proc",
+      "kind": "directory"
+    },
+    {
+      "path": "proc/net",
+      "kind": "directory"
+    },
+    {
+      "path": "proc/net/dev",
+      "kind": "file",
+      "text": "Inter-|\n face |\n test0: 7 1 0 0 0 0 0 0 17 3 0 0 0 0 0 0\n"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+.TH IFCONFIG 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+ifconfig \- inspect or configure an interface
+.SH SYNOPSIS
+.B ifconfig [\-a] [IFACE [ADDRESS [netmask MASK]] [mtu N] [up|down]]
+.SH DESCRIPTION
+List active devices, include inactive devices with \-a, or name one device
+to show its flags, addresses, MTU, and counters. Supply an IPv4 address and
+a contiguous netmask, or a prefix in CIDR notation. An address activates
+the device unless down is explicit. The up and down forms keep the other flags.
+.SH LIMITS
+Input files are limited to 1 MiB each and network tables to 4096 rows.
+.SH SEE ALSO
+ip(8), proc_pid_net(5)

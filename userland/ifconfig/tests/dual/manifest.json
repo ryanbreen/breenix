@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "program": "ifconfig",
+  "binary": "ifconfig",
+  "cases": [
+    {
+      "id": "device",
+      "argv": [
+        "lo"
+      ],
+      "source": "gnu",
+      "fixture": "net",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    }
+  ]
+}

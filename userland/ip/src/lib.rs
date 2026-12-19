@@ -1,0 +1,376 @@
+//! ip(8) and the address, link, route, and neighbour manuals.
+use bu_netcfg::*;
+use std::io::{self, IsTerminal, Write};
+const HELP: &str = "Usage: ip [-4] [-br] [-j] [-c[=WHEN]] OBJECT [COMMAND]
+  addr [show] [dev IFACE] [up]      List interface addresses
+  link [show] [dev IFACE]           List links
+  link set [dev] IFACE up|down      Change link state
+  route [show] [dev IFACE]          List IPv4 routes
+  route add PREFIX [via IP] [dev IFACE] [metric N]
+  neigh [show] [dev IFACE]          List IPv4 neighbours
+Select IPv4 with -4, brief rows with -br, JSON with -j, or colour with -c.
+WHEN may be always, auto, or never. JSON disables colour.";
+pub fn main(args: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
+    entry("ip", HELP, args, run)
+}
+#[derive(Default)]
+struct View<'a> {
+    brief: bool,
+    json: bool,
+    color: bool,
+    v4: bool,
+    up: bool,
+    dev: Option<&'a [u8]>,
+    comma: bool,
+}
+fn run(n: &mut Net, mut a: Args, w: &mut dyn Write) -> Result<()> {
+    let mut v = View::default();
+    while let Some((&arg, rest)) = a.split_first() {
+        match arg {
+            b"-4" => v.v4 = true,
+            b"-br" | b"-brief" => v.brief = true,
+            b"-j" | b"-json" => v.json = true,
+            b"-c" | b"-color" | b"-c=always" | b"-color=always" => v.color = true,
+            b"-c=never" | b"-color=never" => v.color = false,
+            b"-c=auto" | b"-color=auto" => v.color = io::stdout().is_terminal(),
+            _ => break,
+        }
+        a = rest;
+    }
+    let (&obj, mut a) = a.split_first().ok_or_else(invalid)?;
+    let link = matches!(obj, b"l" | b"link");
+    let addr = matches!(obj, b"a" | b"addr" | b"address");
+    let route = matches!(obj, b"r" | b"route");
+    if !link && !addr && !route && !matches!(obj, b"n" | b"neigh" | b"neighbor" | b"neighbour") {
+        return Err(invalid());
+    }
+    if route && matches!(a.first().copied(), Some(b"add" | b"del")) {
+        return route_change(n, a[0] == b"add", true, &a[1..]);
+    }
+    if link && a.first().copied() == Some(b"set") {
+        a = &a[1..];
+        if a.first().copied() == Some(b"dev") {
+            a = &a[1..]
+        }
+        return match a {
+            [d, b"up"] => n.up(d, true),
+            [d, b"down"] => n.up(d, false),
+            [d, b"mtu", m] => n.mtu(d, num(m)?),
+            _ => Err(invalid()),
+        };
+    }
+    if matches!(a.first().copied(), Some(b"show" | b"list" | b"ls")) {
+        a = &a[1..]
+    }
+    let mut it = a.iter().copied();
+    while let Some(s) = it.next() {
+        match s {
+            b"up" if link || addr => v.up = true,
+            b"dev" if v.dev.is_none() => v.dev = Some(name(it.next().ok_or_else(invalid)?)?),
+            _ if v.dev.is_none() && (link || addr) => v.dev = Some(name(s)?),
+            _ => return Err(invalid()),
+        }
+    }
+    if v.json {
+        write!(w, "[")?
+    }
+    if link || addr {
+        v.links(n, addr, w)?
+    } else if route {
+        v.routes(n, w)?
+    } else {
+        v.neighbors(n, w)?
+    }
+    if v.json {
+        writeln!(w, "]")?
+    }
+    Ok(())
+}
+// Escape JSON syntax without decoding or replacing interface bytes.
+fn quoted(w: &mut dyn Write, s: &[u8]) -> Result<()> {
+    write!(w, "\"")?;
+    for &b in s {
+        match b {
+            b'"' | b'\\' => w.write_all(&[b'\\', b])?,
+            0..=31 => write!(w, "\\u{b:04x}")?,
+            _ => w.write_all(&[b])?,
+        }
+    }
+    write!(w, "\"")
+}
+impl View<'_> {
+    fn begin(&mut self, w: &mut dyn Write) -> Result<()> {
+        if self.comma {
+            write!(w, ",")?
+        }
+        self.comma = true;
+        write!(w, "{{")
+    }
+    fn paint(&self, w: &mut dyn Write, code: u8, s: &[u8]) -> Result<()> {
+        if self.color {
+            write!(w, "\x1b[{code}m")?
+        }
+        w.write_all(s)?;
+        if self.color {
+            write!(w, "\x1b[0m")?
+        }
+        Ok(())
+    }
+    fn links(&mut self, n: &Net, addr: bool, w: &mut dyn Write) -> Result<()> {
+        let mut found = false;
+        for row in lines(&n.table("dev")?).skip(2) {
+            let d = Device::parse(row)?.dev;
+            if self.dev.is_some_and(|x| x != d) {
+                continue;
+            }
+            found = true;
+            let l = n.link(d)?;
+            if self.up && l.flags & 1 == 0 {
+                continue;
+            }
+            let loopback = l.flags & 8 != 0;
+            let state = if l.flags & 1 == 0 {
+                "DOWN"
+            } else if loopback {
+                "UNKNOWN"
+            } else if l.flags & 64 != 0 {
+                "UP"
+            } else {
+                "DOWN"
+            };
+            let kind = if loopback { "loopback" } else { "ether" };
+            let qdisc = if loopback || l.queue == 0 {
+                "noqueue"
+            } else {
+                "fq_codel"
+            };
+            let flags = flag_names(l.flags, true);
+            let mut addresses = vec![];
+            if addr {
+                if let Some(c) = l.address {
+                    addresses.push((
+                        c.address(),
+                        c.prefix_len() as u32,
+                        if loopback { "host" } else { "global" },
+                    ))
+                }
+                if !self.v4 {
+                    for (ip, len, scope) in n.v6(d)? {
+                        addresses.push((
+                            ip.into(),
+                            len,
+                            match scope {
+                                16 => "host",
+                                32 => "link",
+                                _ => "global",
+                            },
+                        ))
+                    }
+                }
+                if self.v4 && addresses.is_empty() {
+                    continue;
+                }
+            }
+            let brd = if loopback {
+                "00:00:00:00:00:00"
+            } else {
+                "ff:ff:ff:ff:ff:ff"
+            };
+            if self.json {
+                self.begin(w)?;
+                if !self.brief {
+                    write!(w, "\"ifindex\":{},", l.index)?
+                }
+                write!(w, "\"ifname\":")?;
+                quoted(w, d)?;
+                if !self.brief {
+                    write!(w, ",\"flags\":[")?;
+                    for (i, s) in flags.iter().enumerate() {
+                        if i > 0 {
+                            write!(w, ",")?
+                        }
+                        quoted(w, s.as_bytes())?
+                    }
+                    write!(w, "],\"mtu\":{},\"qdisc\":\"{qdisc}\"", l.mtu)?;
+                }
+                write!(w, ",\"operstate\":\"{state}\"")?;
+                if !self.brief {
+                    write!(w, ",\"group\":\"default\",\"txqlen\":{}", l.queue)?
+                }
+                if !addr || !self.v4 && !self.brief {
+                    write!(w, ",\"link_type\":\"{kind}\",\"address\":")?;
+                    quoted(w, &l.mac)?;
+                    write!(w, ",\"broadcast\":\"{brd}\"")?;
+                }
+                if addr {
+                    write!(w, ",\"addr_info\":[")?
+                }
+            } else if self.brief {
+                padded(w, d, 17)?;
+                write!(w, "{state:<15}")?;
+                if !addr {
+                    w.write_all(&l.mac)?;
+                    write!(w, " <{}>", flags.join(","))?
+                }
+            } else {
+                write!(w, "{}: ", l.index)?;
+                self.paint(w, 36, &[d, b": "].concat())?;
+                write!(
+                    w,
+                    "<{}> mtu {} qdisc {qdisc} state ",
+                    flags.join(","),
+                    l.mtu
+                )?;
+                if state == "UNKNOWN" {
+                    write!(w, "{state}")?
+                } else {
+                    self.paint(w, if state == "UP" { 32 } else { 31 }, state.as_bytes())?
+                }
+                writeln!(w, " group default qlen {}", l.queue)?;
+                if !addr || !self.v4 {
+                    write!(w, "    link/{kind} ")?;
+                    self.paint(w, 33, &l.mac)?;
+                    writeln!(w, " brd {brd}")?
+                }
+            }
+            for (i, (ip, len, scope)) in addresses.iter().enumerate() {
+                let family = if ip.is_ipv4() { "inet" } else { "inet6" };
+                let broadcast = l
+                    .address
+                    .filter(|_| ip.is_ipv4() && l.flags & 2 != 0)
+                    .and_then(|c| c.broadcast());
+                if self.json {
+                    if i > 0 {
+                        write!(w, ",")?
+                    }
+                    write!(
+                        w,
+                        "{{\"family\":\"{family}\",\"local\":\"{ip}\",\"prefixlen\":{len}"
+                    )?;
+                    if !self.brief {
+                        if let Some(b) = broadcast {
+                            write!(w, ",\"broadcast\":\"{b}\"")?
+                        }
+                        write!(w, ",\"scope\":\"{scope}\"")?;
+                        if ip.is_ipv4() {
+                            write!(w, ",\"label\":")?;
+                            quoted(w, d)?
+                        }
+                        write!(
+                            w,
+                            ",\"valid_life_time\":4294967295,\"preferred_life_time\":4294967295"
+                        )?
+                    }
+                    write!(w, "}}")?;
+                } else {
+                    if !self.brief {
+                        write!(w, "    {family} ")?
+                    }
+                    self.paint(
+                        w,
+                        if ip.is_ipv4() { 35 } else { 34 },
+                        ip.to_string().as_bytes(),
+                    )?;
+                    write!(w, "/{len} ")?;
+                    if !self.brief {
+                        if let Some(b) = broadcast {
+                            write!(w, "brd {b} ")?
+                        }
+                        write!(w, "scope {scope}")?;
+                        if ip.is_ipv4() {
+                            write!(w, " ")?;
+                            w.write_all(d)?
+                        }
+                        writeln!(w, "\n       valid_lft forever preferred_lft forever")?
+                    }
+                }
+            }
+            if self.json {
+                if addr {
+                    write!(w, "]")?
+                }
+                write!(w, "}}")?
+            } else if self.brief {
+                writeln!(w)?
+            }
+        }
+        if self.dev.is_some() && !found {
+            return Err(io::Error::from_raw_os_error(19));
+        }
+        Ok(())
+    }
+    fn routes(&mut self, n: &Net, w: &mut dyn Write) -> Result<()> {
+        for line in lines(&n.table("route")?).skip(1) {
+            let r = Route::parse(line)?;
+            if self.dev.is_some_and(|d| d != r.dev) {
+                continue;
+            }
+            let dst = match r.dest.prefix_len() {
+                0 => "default".into(),
+                32 => r.dest.address().to_string(),
+                len => format!("{}/{len}", r.dest.address()),
+            };
+            if self.json {
+                self.begin(w)?;
+                write!(w, "\"dst\":\"{dst}\"")?;
+                if !r.gateway.is_unspecified() {
+                    write!(w, ",\"gateway\":\"{}\"", r.gateway)?
+                }
+                write!(w, ",\"dev\":")?;
+                quoted(w, r.dev)?;
+                if r.metric != 0 {
+                    write!(w, ",\"metric\":{}", r.metric)?
+                }
+                write!(w, ",\"flags\":[]}}")?;
+            } else {
+                self.paint(w, 35, dst.as_bytes())?;
+                if !r.gateway.is_unspecified() {
+                    write!(w, " via ")?;
+                    self.paint(w, 35, r.gateway.to_string().as_bytes())?
+                }
+                write!(w, " dev ")?;
+                self.paint(w, 36, r.dev)?;
+                if r.metric != 0 {
+                    write!(w, " metric {}", r.metric)?
+                }
+                writeln!(w, " ")?;
+            }
+        }
+        Ok(())
+    }
+    fn neighbors(&mut self, n: &Net, w: &mut dyn Write) -> Result<()> {
+        for line in lines(&n.table("arp")?).skip(1) {
+            let r = Neighbor::parse(line)?;
+            if self.dev.is_some_and(|d| d != r.dev) {
+                continue;
+            }
+            let state = if r.flags & 4 != 0 {
+                "PERMANENT"
+            } else if r.flags & 2 != 0 {
+                "REACHABLE"
+            } else {
+                "INCOMPLETE"
+            };
+            if self.json {
+                self.begin(w)?;
+                write!(w, "\"dst\":\"{}\",\"dev\":", r.ip)?;
+                quoted(w, r.dev)?;
+                if r.flags & 2 != 0 {
+                    write!(w, ",\"lladdr\":")?;
+                    quoted(w, r.mac)?
+                }
+                write!(w, ",\"state\":[\"{state}\"]}}")?
+            } else {
+                self.paint(w, 35, r.ip.to_string().as_bytes())?;
+                write!(w, " dev ")?;
+                self.paint(w, 36, r.dev)?;
+                if r.flags & 2 != 0 {
+                    write!(w, " lladdr ")?;
+                    self.paint(w, 33, r.mac)?
+                }
+                writeln!(w, " {state} ")?
+            }
+        }
+        Ok(())
+    }
+}

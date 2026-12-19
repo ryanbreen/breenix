@@ -1,0 +1,15 @@
+.TH ARP 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+arp \- display or delete IPv4 neighbour mappings
+.SH SYNOPSIS
+.B arp [\-an] [\-i IFACE] [ADDRESS]
+.br
+.B arp \-d ADDRESS [\-i IFACE]
+.SH DESCRIPTION
+Read the ARP cache. Use \-a for a line per mapping, \-n to skip local
+name lookup, and \-i to select a device. Use \-d with a numeric IPv4 address
+to remove a mapping. Deletion requires network administration privileges.
+.SH LIMITS
+Input files are limited to 1 MiB each and network tables to 4096 rows.
+.SH SEE ALSO
+ip(8), proc_pid_net(5)
