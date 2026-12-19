@@ -84,3 +84,12 @@ class Images(unittest.TestCase):
         self.disk.write_bytes(b)
         self.assertIn(b'SEC_TYPE="ext2"', self.command("blkid", "disk"))
 
+    def test_encoding(self):
+        b = bytearray(2048)
+        b[1080:1082] = b"\x53\xef"
+        label = b'a"b\\c$d\xc3\xa9'
+        b[1144:1144 + len(label)] = label
+        self.disk.write_bytes(b)
+        self.assertIn(rb'LABEL="a\"b\\c$dM-CM-)"', self.command("blkid", "disk"))
+        self.assertIn(rb'LABEL=a\"b\\c\$dM-CM-)', self.command("blkid", "-o", "export", "disk"))
+        self.assertEqual(self.command("blkid", "-s", "LABEL", "-o", "value", "disk"), label + b"\n")

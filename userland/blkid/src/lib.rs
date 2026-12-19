@@ -98,7 +98,13 @@ fn tags(s: &bu_probe::Signature, low: bool) -> Vec<(&'static str, Vec<u8>)> {
 }
 fn encode(out: &mut impl Write, bytes: &[u8], export: bool) -> io::Result<()> {
     for &b in bytes {
-        if export && b" \\\"'$\x60<>".contains(&b) {
+        let b = if b >= 128 {
+            out.write_all(b"M-")?;
+            b & 127
+        } else {
+            b
+        };
+        if matches!(b, b'"' | b'\\') || export && b" \\\"'$\x60<>".contains(&b) {
             out.write_all(b"\\")?
         }
         if b < 32 || b == 127 {
