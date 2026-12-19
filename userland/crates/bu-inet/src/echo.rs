@@ -131,7 +131,7 @@ pub struct Probe {
 }
 
 impl Probe {
-    /// Port zero selects echo. UDP probes use a distinct socket for each
+    /// Port 0 selects echo. UDP probes use a distinct socket for each
     /// destination port. The receive buffer fits one maximum IPv4 packet.
     pub fn new(target: SocketAddrV4, size: usize) -> io::Result<Self> {
         if size > 65507 {

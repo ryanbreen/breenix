@@ -7,7 +7,7 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-/// Use the guest's active IPv4 default route. Never fall back to loopback.
+/// Require a non-loopback gateway from the guest's active IPv4 default route.
 pub fn gateway() -> io::Result<std::net::Ipv4Addr> {
     let mut routes = String::new();
     fs::File::open("/proc/net/route")?
