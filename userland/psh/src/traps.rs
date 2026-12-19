@@ -70,6 +70,8 @@ pub struct Traps {
     set: SignalSet,
     /// Whether the action for EXIT has started.
     exiting: bool,
+    /// Whether a signal that ends the shell waits, as with an action for EXIT.
+    held: bool,
 }
 
 /// The name of a condition without its prefix.
@@ -116,6 +118,7 @@ impl Default for Traps {
             numbers: Vec::new(),
             set: SignalSet::default(),
             exiting: false,
+            held: false,
         }
     }
 }
@@ -162,7 +165,9 @@ impl Traps {
             _ if self.states[number as usize].muted || self.starts_ignored(number) => {
                 Action::Ignore
             }
-            _ if FATAL.contains(&number) && self.actions.contains_key(&EXIT) => Action::Catch,
+            _ if FATAL.contains(&number) && (self.held || self.actions.contains_key(&EXIT)) => {
+                Action::Catch
+            }
             _ => Action::Default,
         }
     }
@@ -215,6 +220,21 @@ impl Traps {
             self.apply_to([SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU]);
         }
         old
+    }
+
+    /// Let the signals that end the shell wait for `let_go`.
+    pub fn hold(&mut self) {
+        self.held = true;
+        self.apply_to(FATAL);
+    }
+
+    /// The opposite of `hold`. Returns a signal that came and ends the shell.
+    pub fn let_go(&mut self) -> Option<i32> {
+        let came: Vec<_> = self.pending().collect();
+        self.held = false;
+        self.apply_to(FATAL);
+        let ends = |&number: &i32| self.states[number as usize].now == Some(Action::Default);
+        came.into_iter().find(ends)
     }
 
     /// Let the end of a child interrupt a wait from now on.

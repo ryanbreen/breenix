@@ -11,6 +11,7 @@ use crate::{
     traps::Traps,
 };
 use bu_sys::{
+    screen::poll_input,
     shell::{self as sys, Limit},
     signal::SIGINT,
 };
@@ -18,7 +19,9 @@ use std::{
     collections::{BTreeMap, HashMap},
     ffi::CString,
     io::{self, Write},
+    os::fd::AsFd,
     rc::Rc,
+    time::Instant,
 };
 
 /// A transfer of control out of the current command. `Shell::status` holds
@@ -571,7 +574,7 @@ impl Shell {
                 let prompt = self.prompt(first);
                 self.error_text(&prompt);
             }
-            let line = read_until(0, b'\n', || notify || self.traps.interrupting().is_some());
+            let line = read_until(b'\n', || notify || self.traps.interrupting().is_some());
             match line {
                 Ok((line, _)) => return Ok((!line.is_empty()).then_some(line)),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -628,31 +631,64 @@ impl Host for Shell {
     }
 }
 
+/// Why a read ended.
+#[derive(Clone, Copy, PartialEq)]
+pub enum End {
+    Delimiter,
+    File,
+    /// There is no room for more.
+    Full,
+    Time,
+}
+
 /// Read through a delimiter and report whether it was there. A command that
 /// shares the descriptor gets the bytes after it. A signal ends the read if
 /// `stops` says so.
-pub fn read_until(fd: i32, delimiter: u8, stops: impl Fn() -> bool) -> io::Result<(Bytes, bool)> {
+pub fn read_until(delimiter: u8, stops: impl Fn() -> bool) -> io::Result<(Bytes, bool)> {
+    let (line, end) = read_part(delimiter, usize::MAX, None, stops)?;
+    Ok((line, end == End::Delimiter))
+}
+
+/// `read_until` with a limit in bytes and one in time.
+pub fn read_part(
+    delimiter: u8,
+    most: usize,
+    deadline: Option<Instant>,
+    stops: impl Fn() -> bool,
+) -> io::Result<(Bytes, End)> {
     let mut line = Vec::new();
-    let seekable = sys::seek_back(fd, 0).is_ok();
-    loop {
+    let seekable = sys::seek_back(0, 0).is_ok();
+    while line.len() < most {
+        if let Some(deadline) = deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match poll_input(Some(io::stdin().as_fd()), left) {
+                Ok(true) => {}
+                Ok(false) if left.is_zero() => return Ok((line, End::Time)),
+                Ok(false) => continue,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted && !stops() => continue,
+                Err(error) => return Err(error),
+            }
+        }
         let mut buffer = [0; 512];
         let want = if seekable { buffer.len() } else { 1 };
-        let count = match sys::read(fd, &mut buffer[..want]) {
+        let want = want.min(most - line.len());
+        let count = match sys::read(0, &mut buffer[..want]) {
             Ok(count) => count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted && !stops() => continue,
             Err(error) => return Err(error),
         };
         if count == 0 {
-            return Ok((line, false));
+            return Ok((line, End::File));
         }
         let end = buffer[..count].iter().position(|&b| b == delimiter);
         if let Some(end) = end {
             line.extend(&buffer[..=end]);
             if end + 1 < count {
-                sys::seek_back(fd, count - end - 1)?;
+                sys::seek_back(0, count - end - 1)?;
             }
-            return Ok((line, true));
+            return Ok((line, End::Delimiter));
         }
         line.extend(&buffer[..count]);
     }
+    Ok((line, End::Full))
 }

@@ -54,12 +54,15 @@ pub struct Editing {
 struct Raw(Termios);
 
 impl Raw {
-    fn new(normal: Termios) -> io::Result<Self> {
+    /// Turn some of the local modes off.
+    fn new(normal: Termios, off: u32) -> io::Result<Self> {
         let mut modes = normal;
-        modes.c_lflag &= !(lflag::ICANON | lflag::ECHO | lflag::IEXTEN);
+        modes.c_lflag &= !off;
         // A carriage return still becomes a newline. Typed ahead, it can be
         // for a command that reads lines.
-        (modes.c_cc[cc::VMIN], modes.c_cc[cc::VTIME]) = (1, 0);
+        if off & lflag::ICANON != 0 {
+            (modes.c_cc[cc::VMIN], modes.c_cc[cc::VTIME]) = (1, 0);
+        }
         set_terminal_attributes(io::stdin().as_fd(), TCSADRAIN, &modes)?;
         Ok(Self(normal))
     }
@@ -88,6 +91,20 @@ fn size() -> (usize, usize) {
 }
 
 impl Shell {
+    /// Run something with some of the terminal's local modes off. A signal
+    /// that ends the shell waits until the old modes are back.
+    pub fn with_modes<T>(&mut self, off: u32, run: impl FnOnce(&Self) -> T) -> T {
+        self.traps.hold();
+        let normal = terminal_attributes(io::stdin().as_fd());
+        let raw = normal.and_then(|normal| Raw::new(normal, off));
+        let result = run(self);
+        drop(raw);
+        if let Some(number) = self.traps.let_go() {
+            self.die(number);
+        }
+        result
+    }
+
     /// Whether this shell edits its command lines.
     pub fn edits(&self) -> bool {
         let terminal = self.value(b"TERM").unwrap_or_default();
@@ -118,7 +135,7 @@ impl Shell {
                 self.notify();
             }
             let prompt = self.prompt(first);
-            let raw = Raw::new(normal)?;
+            let raw = Raw::new(normal, lflag::ICANON | lflag::ECHO | lflag::IEXTEN)?;
             let mut out = Vec::new();
             let mut display = Display::new(&prompt, size(), &mut out);
             // A prompt or a trap can use the history, but not a key.

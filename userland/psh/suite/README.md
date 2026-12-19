@@ -93,6 +93,8 @@ leave out or avoid.
   `syntax error near`, and writes one more line when the input ends.
 - `local` without a name has no output. The reference lists the names with
   `declare`, which psh does not have.
+- `read` has the options `-d`, `-n`, `-p`, `-r`, `-s`, `-t`, and `-u`. The
+  reference also has `-a`, `-e`, `-i`, and `-N`.
 - `unset` of a name that is local leaves it unset until the function ends,
   also for the commands that it runs.
 - A login shell (`-l`, or a name that begins with a hyphen) runs

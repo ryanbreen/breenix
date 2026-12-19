@@ -8,23 +8,30 @@ use crate::{
     input::{Host, Input},
     jobs, options,
     parser::{is_keyword, is_name},
+    pattern::Charset,
     quote,
     script::Script,
-    shell::{read_until, write_all, Flow, Opt, Shell, Unwind},
+    shell::{read_part, write_all, End, Flow, Opt, Shell, Unwind},
     traps, umask,
 };
 use bu_diag::{file_error, NOT_FOUND, TROUBLE};
 use bu_fmt::escape;
 use bu_sys::{
+    screen::poll_input,
     shell::{self as sys, Limit},
-    signal::{Signal, SignalSet, SIGPIPE},
+    signal::{Signal, SignalSet, SIGALRM, SIGPIPE},
+    terminal::lflag,
 };
 use std::{
     ffi::{OsStr, OsString},
     io,
-    os::unix::ffi::{OsStrExt, OsStringExt},
+    os::{
+        fd::AsFd,
+        unix::ffi::{OsStrExt, OsStringExt},
+    },
     path::Path,
     process::ExitCode,
+    time::{Duration, Instant},
 };
 
 pub struct Builtin {
@@ -889,9 +896,93 @@ fn getopts(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     Ok(if set { status } else { TROUBLE.into() })
 }
 
+/// What `read` was asked for.
+struct Reading {
+    raw: bool,
+    delimiter: u8,
+    /// The most characters to read.
+    count: Option<usize>,
+    /// When to give up.
+    deadline: Option<Instant>,
+}
+
+impl Reading {
+    /// How many more characters there is room for. One that has only begun
+    /// still needs a byte.
+    fn missing(&self, charset: Charset, line: &[u8]) -> usize {
+        let Some(count) = self.count else {
+            return usize::MAX;
+        };
+        let last = line.utf8_chunks().last().map_or(&[][..], |c| c.invalid());
+        let begun = std::str::from_utf8(last).is_err_and(|e| e.error_len().is_none());
+        let begun = if begun && charset == Charset::Utf8 {
+            last.len()
+        } else {
+            0
+        };
+        count.saturating_sub(charset.units(&line[..line.len() - begun]).count())
+    }
+
+    /// The text, which of its bytes a backslash protects, and why it ends.
+    fn line(&self, shell: &Shell) -> io::Result<(Bytes, Vec<bool>, End)> {
+        let charset = shell.charset();
+        let stops = || shell.traps.interrupting().is_some();
+        let (mut line, mut escaped) = (Vec::new(), Vec::new());
+        let mut backslash = false;
+        loop {
+            let most = self.missing(charset, &line);
+            if most == 0 {
+                return Ok((line, escaped, End::Full));
+            }
+            let (mut text, end) = read_part(self.delimiter, most, self.deadline, stops)?;
+            if end == End::Delimiter {
+                text.pop();
+            }
+            for b in text {
+                if std::mem::take(&mut backslash) {
+                    // A newline after a backslash is not part of the line.
+                    if b != b'\n' {
+                        line.push(b);
+                        escaped.push(true);
+                    }
+                } else if !self.raw && b == b'\\' {
+                    backslash = true;
+                } else {
+                    line.push(b);
+                    escaped.push(false);
+                }
+            }
+            let continued = end == End::Delimiter && std::mem::take(&mut backslash);
+            if end != End::Full && !continued {
+                return Ok((line, escaped, end));
+            }
+            if continued && shell.interactive && bu_sys::isatty_fd(0) {
+                let prompt = shell.value(b"PS2").unwrap_or_default();
+                shell.error_text(&prompt);
+            }
+        }
+    }
+}
+
+/// A time in seconds, with or without a fraction.
+fn seconds(text: &[u8]) -> Option<Duration> {
+    let text = std::str::from_utf8(text).ok()?;
+    let digits = text.strip_prefix('+').unwrap_or(text);
+    let known = digits.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    let time = digits.parse().ok().filter(|_| known)?;
+    Duration::try_from_secs_f64(time).ok()
+}
+
 fn read(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
-    const SYNOPSIS: &str = "[-r] [-d delim] [name ...]";
-    let (mut raw, mut delimiter) = (false, b'\n');
+    const SYNOPSIS: &str =
+        "[-rs] [-d delim] [-n count] [-p prompt] [-t seconds] [-u fd] [name ...]";
+    let mut reading = Reading {
+        raw: false,
+        delimiter: b'\n',
+        count: None,
+        deadline: None,
+    };
+    let (mut silent, mut prompt, mut time, mut from) = (false, None, None, None);
     let mut names = &args[1..];
     while let Some(group) = names.first().and_then(|w| w.strip_prefix(b"-")) {
         if group.is_empty() {
@@ -905,20 +996,51 @@ fn read(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
         while let Some((&letter, rest)) = group.split_first() {
             group = rest;
             match letter {
-                b'r' => raw = true,
-                b'd' => {
-                    let value = if rest.is_empty() {
-                        let Some((value, after)) = names.split_first() else {
-                            shell.error(b"read: -d: option requires an argument");
-                            return Ok(usage(shell, "read", SYNOPSIS));
-                        };
+                b'r' => reading.raw = true,
+                b's' => silent = true,
+                b'd' | b'n' | b'p' | b't' | b'u' => {
+                    let value = if !rest.is_empty() {
+                        std::mem::take(&mut group)
+                    } else if let Some((value, after)) = names.split_first() {
                         names = after;
                         &value[..]
                     } else {
-                        rest
+                        let reason = b": option requires an argument";
+                        shell.error(&[b"read: -", &[letter][..], reason].concat());
+                        return Ok(usage(shell, "read", SYNOPSIS));
                     };
-                    delimiter = value.first().copied().unwrap_or(0);
-                    break;
+                    let number = std::str::from_utf8(value).ok();
+                    let valid = match letter {
+                        b'd' => {
+                            reading.delimiter = value.first().copied().unwrap_or(0);
+                            true
+                        }
+                        b'n' => {
+                            reading.count = number.and_then(|n| n.parse().ok());
+                            reading.count.is_some()
+                        }
+                        b'p' => {
+                            prompt = Some(value);
+                            true
+                        }
+                        b't' => {
+                            time = seconds(value);
+                            time.is_some()
+                        }
+                        _ => {
+                            from = number.filter(|n| n.parse::<u16>().is_ok());
+                            from.is_some()
+                        }
+                    };
+                    if !valid {
+                        let reason = match letter {
+                            b'n' => "invalid number",
+                            b't' => "invalid timeout specification",
+                            _ => "invalid file descriptor specification",
+                        };
+                        shell.error_about(&[b"read: ", value].concat(), reason);
+                        return Ok(1);
+                    }
                 }
                 _ => {
                     let reason = [b"read: -", &[letter][..], b": invalid option"].concat();
@@ -936,44 +1058,44 @@ fn read(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
             return Ok(1);
         }
     }
-    let (mut line, mut escaped) = (Vec::new(), Vec::new());
-    let ended = loop {
-        let stops = || shell.traps.interrupting().is_some();
-        let (mut text, ended) = match read_until(0, delimiter, stops) {
-            Ok(found) => found,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                return Ok(128 + shell.traps.interrupting().unwrap_or(0));
-            }
-            Err(error) => {
-                shell.error_about(b"read: read error: 0", &file_error(&error));
-                return Ok(1);
-            }
-        };
-        if ended {
-            text.pop();
+    // The end of the command puts the descriptor back.
+    if from.is_some_and(|from| !shell.duplicate(0, from.as_bytes())) {
+        return Ok(1);
+    }
+    if time == Some(Duration::ZERO) {
+        // Only say whether there is something to read.
+        let ready = poll_input(Some(io::stdin().as_fd()), Duration::ZERO);
+        return Ok((!ready.unwrap_or(false)).into());
+    }
+    let terminal = bu_sys::isatty_fd(0);
+    // A time that the clock cannot hold is as good as no limit.
+    reading.deadline = time.and_then(|time| Instant::now().checked_add(time));
+    let mut off = 0;
+    if reading.count.is_some() {
+        off |= lflag::ICANON;
+    }
+    if silent {
+        off |= lflag::ECHO;
+    }
+    let run = |shell: &Shell| {
+        if let Some(prompt) = prompt.filter(|_| terminal) {
+            shell.error_text(prompt);
         }
-        let mut bytes = text.into_iter();
-        let mut continued = false;
-        while let Some(b) = bytes.next() {
-            if raw || b != b'\\' {
-                line.push(b);
-                escaped.push(false);
-            } else if let Some(next) = bytes.next() {
-                // A newline after a backslash is not part of the line.
-                if next != b'\n' {
-                    line.push(next);
-                    escaped.push(true);
-                }
-            } else {
-                continued = ended;
-            }
+        reading.line(shell)
+    };
+    let result = if terminal && off != 0 {
+        shell.with_modes(off, run)
+    } else {
+        run(shell)
+    };
+    let (mut line, mut escaped, end) = match result {
+        Ok(found) => found,
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+            return Ok(128 + shell.traps.interrupting().unwrap_or(0));
         }
-        if !continued {
-            break ended;
-        }
-        if shell.interactive && bu_sys::isatty_fd(0) {
-            let prompt = shell.value(b"PS2").unwrap_or_default();
-            shell.error_text(&prompt);
+        Err(error) => {
+            shell.error_about(b"read: read error: 0", &file_error(&error));
+            return Ok(1);
         }
     };
     // Shell variables cannot hold a NUL.
@@ -991,7 +1113,11 @@ fn read(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
             return Ok(TROUBLE.into());
         }
     }
-    Ok((!ended).into())
+    Ok(match end {
+        End::Delimiter | End::Full => 0,
+        End::File => 1,
+        End::Time => 128 + SIGALRM,
+    })
 }
 
 struct Resource {

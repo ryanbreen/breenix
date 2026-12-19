@@ -129,10 +129,25 @@ to go on.
 .PP
 Regular:
 .BR [ ", " alias ", " bg ", " cd ", " command ", " echo ", " false ", " fc ,
-.BR fg ", " getopts ", " hash ", " jobs ", " kill ", " printf ", " pwd ", " read ,
-.BR test ", " true ", " type ", " ulimit ", " umask ", " unalias ,
+.BR fg ", " getopts ", " hash ", " jobs ", " kill ", " local ", " printf ", " pwd ,
+.BR read ", " test ", " true ", " type ", " ulimit ", " umask ", " unalias ,
 and
 .BR wait .
+.PP
+In a function,
+.B local NAME=VALUE
+keeps a variable to the function, and
+.B local \-
+keeps the settings of
+.B set
+to it.
+.PP
+.B read
+takes a backslash as it is with \-r, and ends at another character than a newline
+with \-d CHARACTER. With \-n COUNT it reads at most that many characters, and with
+\-t SECONDS it gives up after that time, with a status above 128. \-t 0 only says
+whether there is input. \-u NUMBER reads another descriptor. On a terminal,
+\-p TEXT shows a prompt, and \-s does not show what is typed.
 .SH CONDITIONS
 .B [[ CONDITION ]]
 gives 0 when the condition is true, 1 when it is false, and 2 for an error.
