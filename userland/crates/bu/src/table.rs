@@ -264,6 +264,8 @@ const COMMANDS: &[Command] = &[
     ("nologin", "nologin", Pipe::Ignore, nologin::main),
     ("nproc", "nproc", Pipe::Default, nproc::main),
     ("nslookup", "nslookup", Pipe::Ignore, nslookup::main),
+    #[cfg(target_os = "breenix")]
+    ("ntpd", "ntpd", Pipe::Ignore, ntpd::main),
     ("numfmt", "numfmt", Pipe::Default, numfmt::main),
     ("od", "od", Pipe::Ignore, od::main),
     #[cfg(target_os = "breenix")]
@@ -450,6 +452,7 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("watchdog", "watchdog", Pipe::Ignore, watchdog::main),
     ("wc", "wc", Pipe::Default, wc::main),
+    ("wget", "wget", Pipe::Ignore, wget::main),
     ("whereis", "whereis", Pipe::Default, whereis::main),
     ("which", "which", Pipe::Default, which::main),
     ("who", "who", Pipe::Ignore, who::main),

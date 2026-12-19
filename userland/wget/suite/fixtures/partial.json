@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "path": "part",
+      "kind": "file",
+      "text": "abc"
+    },
+    {
+      "path": "urls",
+      "kind": "file",
+      "hex": "687474703a2f2f3132372e302e302e313a34393430332f706172740a"
+    }
+  ]
+}
