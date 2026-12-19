@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "program": "lsipc",
+  "binary": "lsipc",
+  "cases": [
+    {
+      "id": "memory",
+      "argv": [
+        "-m"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "queues",
+      "argv": [
+        "-q"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "semaphores",
+      "argv": [
+        "-s"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

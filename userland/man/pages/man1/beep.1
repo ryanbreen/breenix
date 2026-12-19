@@ -1,0 +1,15 @@
+.TH BEEP 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+beep \- ring the terminal bell
+.SH SYNOPSIS
+.B beep [\-f HZ] [\-l MS] [\-r COUNT] [\-d MS | \-D MS]
+.SH DESCRIPTION
+Request a tone with \-f and a duration in milliseconds with \-l.
+On a console without speaker control the command emits BEL on standard
+output. The terminal determines the audible pitch and duration.
+.PP
+Use \-r for the repetition count. Each bell occupies the requested time
+slot. Use \-d for the gap between slots, or \-D to include a final gap.
+Defaults are 440 Hz, 200 milliseconds, one repetition, and a 100 millisecond gap.
+.SH SEE ALSO
+console_ioctl(2)

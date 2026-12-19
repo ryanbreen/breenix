@@ -1,0 +1,18 @@
+.TH SKILL 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+skill \- signal selected processes
+.SH SYNOPSIS
+.B skill [\-SIGNAL] [\-n] [\-i] [\-v] EXPRESSION ...
+.SH DESCRIPTION
+Send TERM by default. Give a signal name or number with a leading dash.
+For example, \-9 means KILL.
+.PP
+Select by effective user with \-u USER, terminal with \-t TTY, process
+number with \-p PID, or command name with \-c NAME.
+Repeated selectors of the same kind allow alternatives.
+A process must match every kind supplied.
+.PP
+Use \-n to list matches without making changes, \-v for details,
+and \-i to confirm each change.
+.SH SEE ALSO
+kill(1), ps(1), renice(1)

@@ -1,0 +1,15 @@
+.TH HEXEDIT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+hexedit \- edit bytes in a regular file
+.SH SYNOPSIS
+.B hexedit FILE
+.SH DESCRIPTION
+Use the arrows to move and Tab to switch between hexadecimal and text.
+Type hexadecimal digits in pairs to change a byte.
+Use / to search forward. In the search prompt, Tab changes the input format.
+.PP
+F2 writes modified bytes to the open file. Ctrl-X prompts before leaving
+with pending edits. Ctrl-C discards unsaved edits.
+The file must fit in memory.
+.SH SEE ALSO
+hexdump(1), xxd(1)

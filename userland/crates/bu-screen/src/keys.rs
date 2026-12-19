@@ -53,6 +53,7 @@ const KEYS: &[(&[u8], Key)] = &[
     (b"\x1bOF", Key::End),
     (b"\x1bOP", Key::Function(1)),
     (b"\x1bOQ", Key::Function(2)),
+    (b"\x1b[[B", Key::Function(2)),
     (b"\x1bOR", Key::Function(3)),
     (b"\x1bOS", Key::Function(4)),
     (b"\x1b[1~", Key::Home),
