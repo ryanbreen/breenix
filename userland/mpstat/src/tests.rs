@@ -1,5 +1,22 @@
 use super::*;
 #[test]
+fn terminal_report_keeps_each_cpu_on_one_line() {
+    let mut output = Vec::new();
+    let mut data = Sample::new();
+    data.insert(None, [0; 10]);
+    data.insert(Some(0), [0; 10]);
+    Cpus {
+        all: true,
+        ..Default::default()
+    }
+    .report(&mut output, "08:01:23", "08:01:24", &Sample::new(), &data)
+    .unwrap();
+    let text = std::str::from_utf8(&output).unwrap();
+    assert!(text.lines().all(|line| line.len() <= 80), "{text}");
+    assert!(text.lines().nth(1).unwrap().ends_with("%idle"));
+    assert!(text.lines().nth(3).unwrap().ends_with("100.00"));
+}
+#[test]
 fn interrupts_follow_cpu_labels() {
     let records = interrupts(b" CPU0 CPU2\n 32: 7 12 GIC timer\n").unwrap();
     assert_eq!(records[&2][b"32".as_slice()], 12);
