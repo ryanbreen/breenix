@@ -867,6 +867,15 @@ impl Supervisor {
             if !self.needs_hold(index) {
                 continue;
             }
+            if self.level == b'S' && login_terminal(&entry.def) == Some(None) {
+                // Reload stops the compositor asynchronously. Give tty1 to
+                // the console login only after the compositor has exited.
+                if self.entries.iter().any(|e| e.def.name == "bwm" && e.state.is_live()) {
+                    continue;
+                }
+                crate::console_text_mode();
+                crate::detach_console();
+            }
             self.start(index, now);
         }
     }
