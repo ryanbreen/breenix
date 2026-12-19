@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "program": "gzexe",
+  "binary": "gzexe",
+  "cases": [
+    {
+      "id": "backup",
+      "argv": [
+        "run"
+      ],
+      "source": "gnu",
+      "fixture": "backup",
+      "tree": [
+        "run~"
+      ]
+    },
+    {
+      "id": "plain",
+      "argv": [
+        "-d",
+        "run"
+      ],
+      "source": "gnu",
+      "fixture": "plain",
+      "tree": [
+        "run"
+      ]
+    }
+  ]
+}

@@ -120,6 +120,7 @@ ln	-s -f -r -n -T -t -v	-s,--symbolic -f,--force -i,--interactive -r,--relative 
 lzcat,lzma,unlzma,unxz,xz,xzcat	-d -k -c -T -0 -e -l -F -1 -2 -3 -4 -5 -6 -7 -8 -9	-d,--decompress,--uncompress -k,--keep -c,--stdout,--to-stdout -T:,--threads: -0,--fast -1 -2 -3 -4 -5 -6 -7 -8 -9,--best -e,--extreme -l,--list -F:,--format: -C:,--check: -S:,--suffix: -M:,--memlimit:,--memory: -z,--compress -f,--force -t,--test -q,--quiet -v,--verbose -Q,--no-warn --single-stream --ignore-check --no-sparse --no-adjust --robot --info-memory --files? --files0? --lzma1? --lzma2? --delta? --memlimit-compress: --memlimit-decompress: --memlimit-mt-decompress: --block-size: --block-list: --flush-timeout: --x86 --powerpc --ia64 --arm --armthumb --sparc --arm64 --riscv
 man	-k -f -a	-a,--all -f,--whatis -k,--apropos -t,--troff -H?,--html? -X?,--gxditview? -Z,--ditroff
 md5sum,sha1sum,sha224sum,sha256sum,sha384sum,sha512sum	-c --tag	-c,--check --tag -z,--zero --ignore-missing --quiet --status --strict -w,--warn -b,--binary -t,--text
+mesg	@terminal	@terminal
 mkdir	-p -m -v	-p,--parents -m:,--mode: -v,--verbose -Z,--context?
 mkfifo,mknod	-m	-m:,--mode: -Z,--context?
 mktemp	-d -t -p --suffix	-d,--directory -u,--dry-run -q,--quiet --suffix: -p:,--tmpdir? -t
@@ -128,10 +129,12 @@ mv	-i -f -v -n -u -t -T --backup	--backup?,-b -S:,--suffix: -t:,--target-directo
 nice	-n @-NUM	-n:,--adjustment: @-NUM
 nl	-b -n -w -s	-b:,--body-numbering: -d:,--section-delimiter: -f:,--footer-numbering: -h:,--header-numbering: -i:,--line-increment: -l:,--join-blank-lines: -n:,--number-format: -p,--no-renumber -s:,--number-separator: -v:,--starting-line-number: -w:,--number-width:
 nohup	@command @nohup.out	@command @nohup.out
+nologin	@no-args	@no-args
 nproc	--all	--all --ignore:
 od	-A -t -c -x -j -N -w @+OFFSET	--traditional -A:,--address-radix: -t:,--format: -j:,--skip-bytes: -N:,--read-bytes: -w?,--width? -v,--output-duplicates --endian: --strings?,-S:,--S: -a -b -c -d -D -f -F,-e -x,-h -H,-X -s -i -l,-L,-I -B,-o -O @+OFFSET
 paste	-d -s -z	-d:,--delimiters: -s,--serial -z,--zero-terminated
 patch	-p -R -N -i --dry-run -b -E --merge	--merge? --posix -Y:,--basename-prefix: -p:,--strip: -R,--reverse -N,--forward -E,--remove-empty-files -b,--backup -B:,--prefix: -V:,--version-control: -z:,--suffix: -o:,--output: -r:,--reject-file: -i:,--input: -d:,--directory: -F:,--fuzz: --dry-run -t,--batch -f,--force -l,--ignore-whitespace -u,--unified -c,--context -e,--ed -n,--normal -s,--silent,--quiet --backup-if-mismatch --no-backup-if-mismatch --binary
+pinky	-l -s	-l -s -b -h -p -f -w -i -q
 printenv	-0	-0,--null
 printf	@format	@format
 psh	-c -s	-c -i -s -a -b -C -e -f -h -m -n -u -v -x @ignoreeof @nolog @pipefail @vi
@@ -175,11 +178,14 @@ unexpand	-t -a --first-only @-NUM	-t:,--tabs: -a,--all --first-only @-NUM
 uniq	-c -d -u -i -D -f -s -w @-NUM @+NUM	-c,--count -d,--repeated -D,--duplicates?,--all-repeated? --group? -f:,--skip-fields: -s:,--skip-chars: -w:,--check-chars: -i,--ignore-case -u,--unique -z,--zero-terminated @-NUM @+NUM
 unlink	@file	@file
 unzip	-l -d -o -q -j -p	-l -d: -o -q -j -p
+users	@input	@input
+utmpdump	-r	-r,--reverse -o:,--output: -f,--follow -V,--version
 uudecode	@no-args	-o:,--output-file: -c,--ignore-chmod @no-args
 uuencode	-m	-m,--base64 -e,--encode-file-name
 watch	-n -d -g -e -c -t	-n:,--interval: -p,--precise -d?,--differences? -g,--chgexit -q:,--equexit: -b,--beep -e,--errexit -c,--color -C,--no-color -t,--no-title -w,--no-wrap -r,--no-rerun -x,--exec
 wc	-l -w -c -m -L --files0-from	-l,--lines -w,--words -m,--chars -c,--bytes -L,--max-line-length --files0-from: --total: --debug
 which	-a --skip-dot --show-tilde	-a,--all --skip-dot --show-dot --skip-tilde --show-tilde --tty-only -i,--read-alias --skip-alias --read-functions --skip-functions
+who	-a -b -H -m -q -u	-a,--all -b,--boot -d,--dead -H,--heading -l,--login --lookup -m -p,--process -q,--count -r,--runlevel -s,--short -t,--time -T,-w,--mesg,--message,--writable -u,--users
 xargs	-0 -n -P -I -r -d -a -t	-0,--null -d:,--delimiter: -a:,--arg-file: -e?,--eof?,-E:,--E: -I:,--I:,-i?,--replace? -l?,--max-lines?,-L:,--L: -n:,--max-args: -s:,--max-chars: -x,--exit -P:,--max-procs: --process-slot-var: -r,--no-run-if-empty -t,--verbose -p,--interactive -o,--open-tty --show-limits
 xxd	-r -p -l -s -c -i	-r,--revert -p,--plain,-P,--postscript -i,--include -c:,--cols: -l:,--len: -s:,--seek: -g:,--groupsize: -o:,--offset: -n:,--name: -C,--capitalize -u,--upper -b,--bits -e,--little
 yes	@strings	@strings

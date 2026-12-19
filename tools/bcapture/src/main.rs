@@ -260,6 +260,17 @@ impl Oracle {
                         src.display()
                     ));
                 };
+                // lastlog -R requires chroot. Keep the capability set empty
+                // and supply the two databases at the container's root.
+                if path == "/opt/records/lastlog" && scratch.join("var/log/lastlog").exists() {
+                    for db in ["etc/passwd", "var/log/lastlog"] {
+                        let file = scratch.join(db).canonicalize()?;
+                        if !file.starts_with(scratch.canonicalize()?) || !file.is_file() {
+                            return Err("invalid lastlog database fixture".into());
+                        }
+                        mount(&file, &format!("/{db}"));
+                    }
+                }
                 let tree = case.is_some_and(|c| !c.tree.is_empty());
                 if tree {
                     let (driver, manifest) = support

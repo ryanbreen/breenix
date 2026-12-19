@@ -1,0 +1,4 @@
+{prog}: leading '-' in a component of file name 'dir/-file'
+{prog}: non-portable character ‘ ’ in file name 'bad name'
+{prog}: limit 14 exceeded by length 15 of file name component ‘123456789012345’
+{prog}: empty file name

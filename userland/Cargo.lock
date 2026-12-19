@@ -160,6 +160,8 @@ dependencies = [
  "cksum",
  "clear",
  "cmp",
+ "col",
+ "colrm",
  "column",
  "comm",
  "cp",
@@ -185,6 +187,7 @@ dependencies = [
  "ex",
  "expand",
  "expr",
+ "factor",
  "false",
  "fbset",
  "fgconsole",
@@ -200,10 +203,12 @@ dependencies = [
  "grep",
  "groups",
  "gunzip",
+ "gzexe",
  "gzip",
  "hd",
  "head",
  "hexdump",
+ "hostid",
  "hostname",
  "hwclock",
  "id",
@@ -215,11 +220,15 @@ dependencies = [
  "kbd_mode",
  "kill",
  "killall",
+ "last",
+ "lastb",
+ "lastlog",
  "less",
  "link",
  "ln",
  "loadkeys",
  "logname",
+ "look",
  "ls",
  "lscpu",
  "lsof",
@@ -228,7 +237,9 @@ dependencies = [
  "lzcat",
  "lzma",
  "man",
+ "mcookie",
  "md5sum",
+ "mesg",
  "mkdir",
  "mkfifo",
  "mknod",
@@ -238,14 +249,17 @@ dependencies = [
  "nice",
  "nl",
  "nohup",
+ "nologin",
  "nproc",
  "od",
  "openvt",
  "paste",
  "patch",
+ "pathchk",
  "pgrep",
  "pidof",
  "pidwait",
+ "pinky",
  "pkill",
  "pmap",
  "printenv",
@@ -286,6 +300,7 @@ dependencies = [
  "stdbuf",
  "strings",
  "stty",
+ "sum",
  "sync",
  "sysctl",
  "tac",
@@ -303,7 +318,9 @@ dependencies = [
  "true",
  "truncate",
  "tset",
+ "tsort",
  "tty",
+ "ul",
  "uname",
  "uncompress",
  "unexpand",
@@ -314,15 +331,19 @@ dependencies = [
  "unxz",
  "unzip",
  "uptime",
+ "users",
+ "utmpdump",
  "uudecode",
  "uuencode",
  "vdir",
  "vi",
  "view",
  "vmstat",
+ "w",
  "watch",
  "wc",
  "which",
+ "who",
  "whoami",
  "xargs",
  "xxd",
@@ -334,9 +355,11 @@ dependencies = [
  "zdiff",
  "zegrep",
  "zfgrep",
+ "zforce",
  "zgrep",
  "zless",
  "zmore",
+ "znew",
 ]
 
 [[package]]
@@ -599,6 +622,16 @@ name = "bu-time"
 version = "0.1.0"
 
 [[package]]
+name = "bu-utmp"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "bu-vt"
 version = "0.1.0"
 dependencies = [
@@ -748,6 +781,30 @@ dependencies = [
  "bu-human",
  "bu-io",
  "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "col"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-screen",
+ "bu-sys",
+]
+
+[[package]]
+name = "colrm"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-screen",
  "bu-sys",
 ]
 
@@ -1021,6 +1078,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "factor"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-num",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
 name = "false"
 version = "0.1.4"
 dependencies = [
@@ -1178,6 +1247,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gzexe"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-flate",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "gzip"
 version = "0.1.4"
 dependencies = [
@@ -1215,6 +1294,17 @@ dependencies = [
  "bu-fmt",
  "bu-io",
  "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "hostid"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
  "bu-sys",
 ]
 
@@ -1327,6 +1417,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "last"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-utmp",
+]
+
+[[package]]
+name = "lastb"
+version = "0.1.0"
+dependencies = [
+ "last",
+]
+
+[[package]]
+name = "lastlog"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-utmp",
+]
+
+[[package]]
 name = "less"
 version = "0.1.4"
 dependencies = [
@@ -1383,6 +1497,17 @@ name = "logname"
 version = "0.1.4"
 dependencies = [
  "id",
+]
+
+[[package]]
+name = "look"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1468,10 +1593,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcookie"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-hash",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "md5sum"
 version = "0.1.4"
 dependencies = [
  "cksum",
+]
+
+[[package]]
+name = "mesg"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
 ]
 
 [[package]]
@@ -1554,6 +1698,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nologin"
+version = "0.1.0"
+
+[[package]]
 name = "nproc"
 version = "0.1.4"
 dependencies = [
@@ -1609,6 +1757,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pathchk"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
 name = "pgrep"
 version = "0.1.4"
 dependencies = [
@@ -1635,6 +1794,15 @@ name = "pidwait"
 version = "0.1.4"
 dependencies = [
  "pgrep",
+]
+
+[[package]]
+name = "pinky"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-utmp",
 ]
 
 [[package]]
@@ -2022,6 +2190,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sum"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "sync"
 version = "0.1.4"
 dependencies = [
@@ -2207,6 +2385,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsort"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
 name = "tty"
 version = "0.1.4"
 dependencies = [
@@ -2214,6 +2403,18 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "ul"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-screen",
  "bu-sys",
 ]
 
@@ -2308,6 +2509,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "users"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-utmp",
+]
+
+[[package]]
+name = "utmpdump"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-time",
+ "bu-utmp",
+]
+
+[[package]]
 name = "uudecode"
 version = "0.1.4"
 dependencies = [
@@ -2362,6 +2580,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "w"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-proc",
+ "bu-utmp",
+]
+
+[[package]]
 name = "watch"
 version = "0.1.4"
 dependencies = [
@@ -2393,6 +2620,15 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "who"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-utmp",
 ]
 
 [[package]]
@@ -2485,6 +2721,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "zforce"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "zgrep"
 version = "0.1.4"
 dependencies = [
@@ -2508,4 +2754,15 @@ name = "zmore"
 version = "0.1.4"
 dependencies = [
  "zless",
+]
+
+[[package]]
+name = "znew"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-flate",
+ "bu-lzw",
+ "bu-opt",
+ "bu-sys",
 ]

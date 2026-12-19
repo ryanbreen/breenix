@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "program": "nologin",
+  "binary": "nologin",
+  "cases": [
+    {
+      "id": "deny",
+      "argv": [
+        "-c",
+        "true"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

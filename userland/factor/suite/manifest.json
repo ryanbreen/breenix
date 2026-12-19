@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "program": "factor",
+  "binary": "factor",
+  "cases": [
+    {
+      "id": "big",
+      "argv": [
+        "--exponents",
+        "+0012",
+        "18446744073709551616",
+        "0",
+        "1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "stream",
+      "argv": [],
+      "source": "gnu"
+    }
+  ]
+}

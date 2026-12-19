@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "program": "tsort",
+  "binary": "tsort",
+  "cases": [
+    {
+      "id": "order",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "cycle",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "odd",
+      "argv": [
+        "-"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

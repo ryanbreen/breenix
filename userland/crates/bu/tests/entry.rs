@@ -6,6 +6,12 @@ use std::process::{Command, ExitCode};
 type Entry = fn(std::vec::IntoIter<OsString>) -> ExitCode;
 
 const ENTRIES: &[(&str, Entry)] = &[
+    ("mesg", mesg::main),
+    ("nologin", nologin::main),
+    ("pinky", pinky::main),
+    ("users", users::main),
+    ("utmpdump", utmpdump::main),
+    ("who", who::main),
     ("ar", ar::main),
     ("arch", arch::main),
     ("awk", awk::main),

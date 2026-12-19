@@ -1,0 +1,21 @@
+.TH LOOK 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+look \- find dictionary entries by prefix
+.SH SYNOPSIS
+.B look [OPTION]... STRING [FILE]
+.SH DESCRIPTION
+Print matching lines from a sorted file. Without FILE use WORDLIST or
+/usr/share/dict/words, enabling dictionary order and case folding.
+Exit with status 1 for no match or 2 for a file error.
+.TP
+.B \-d, \-\-alphanum
+Compare letters, numbers, and blanks.
+.TP
+.B \-f, \-\-ignore\-case
+Ignore letter case.
+.TP
+.B \-a, \-\-alternative
+Select /usr/share/dict/web2.
+.TP
+.B \-t, \-\-terminate CHAR
+End the key just after the first CHAR.

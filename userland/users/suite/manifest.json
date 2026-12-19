@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "program": "users",
+  "binary": "users",
+  "cases": [
+    {
+      "id": "sorted",
+      "argv": [
+        "records"
+      ],
+      "source": "gnu",
+      "fixture": "records"
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        {
+          "hex": "66ff"
+        }
+      ],
+      "source": "gnu",
+      "fixture": "bytes"
+    },
+    {
+      "id": "login-bytes",
+      "argv": [
+        "raw"
+      ],
+      "source": "gnu",
+      "fixture": "raw"
+    }
+  ]
+}

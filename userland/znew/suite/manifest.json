@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "program": "znew",
+  "binary": "znew",
+  "cases": [
+    {
+      "id": "keep",
+      "argv": [
+        "-K",
+        "x.Z"
+      ],
+      "source": "gnu",
+      "fixture": "keep",
+      "tree": [
+        "x.Z",
+        "x.gz"
+      ]
+    },
+    {
+      "id": "replace",
+      "argv": [
+        "-ft",
+        "x.Z"
+      ],
+      "source": "gnu",
+      "fixture": "replace",
+      "tree": [
+        "x.Z"
+      ]
+    },
+    {
+      "id": "retain",
+      "argv": [
+        "-K",
+        "longername.Z"
+      ],
+      "source": "gnu",
+      "fixture": "retain",
+      "tree": [
+        "longername.Z",
+        "longername.gz"
+      ]
+    }
+  ]
+}

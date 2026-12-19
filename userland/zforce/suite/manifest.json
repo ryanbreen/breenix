@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "program": "zforce",
+  "binary": "zforce",
+  "cases": [
+    {
+      "id": "rename",
+      "argv": [
+        "data",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "rename",
+      "tree": [
+        "data",
+        "data.gz",
+        "plain"
+      ]
+    },
+    {
+      "id": "suffix",
+      "argv": [
+        "data.tgz"
+      ],
+      "source": "gnu",
+      "fixture": "suffix",
+      "tree": [
+        "data.tgz"
+      ]
+    }
+  ]
+}

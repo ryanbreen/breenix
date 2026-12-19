@@ -1,0 +1,5 @@
+alpha    tty92        Mon Jan  1 01:30:00 2024   gone - no logout
+zeta     tty91        Mon Jan  1 01:00:00 2024 - Mon Jan  1 02:01:00 2024  (01:01)     remote
+reboot   system boot  Mon Jan  1 00:00:00 2024   still running                         kernel
+
+records begins Mon Jan  1 00:00:00 2024
