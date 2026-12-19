@@ -55,6 +55,15 @@
       ],
       "source": "gnu",
       "fixture": "records"
+    },
+    {
+      "id": "levels",
+      "argv": [
+        "-r",
+        "mix"
+      ],
+      "source": "gnu",
+      "fixture": "mix"
     }
   ]
 }

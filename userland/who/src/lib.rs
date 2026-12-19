@@ -138,6 +138,7 @@ fn run(p: Parsed<'_>) -> io::Result<()> {
         let label = match r.kind {
             db::BOOT => b"system boot".to_vec(),
             db::NEW_TIME => b"clock change".to_vec(),
+            db::RUN_LEVEL if r.pid as u8 == 0 => b"run-level".to_vec(),
             db::RUN_LEVEL => [b"run-level ".as_slice(), &[r.pid as u8]].concat(),
             _ => r.line.clone(),
         };
@@ -176,7 +177,8 @@ fn run(p: Parsed<'_>) -> io::Result<()> {
             }
         } else if r.kind == db::RUN_LEVEL && r.pid > 255 {
             line.extend_from_slice(b"                   last=");
-            line.push((r.pid >> 8) as u8);
+            let previous = (r.pid >> 8) as u8;
+            line.push(if previous == b'N' { b'S' } else { previous });
         }
         stdout.write_all(line.trim_ascii_end())?;
         writeln!(stdout)?;
