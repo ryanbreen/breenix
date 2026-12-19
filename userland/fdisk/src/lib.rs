@@ -116,12 +116,15 @@ impl Console {
             writeln!(out, "Selected partition {last}")?;
             return Ok(last - 1);
         }
-        let id = self.prompt(out, &format!("Partition number (default {last}): "))?;
-        let n = number(&id, last)?;
-        if !ids.contains(&n) {
-            return Err(invalid());
+        loop {
+            let id = self.prompt(out, &format!("Partition number (default {last}): "))?;
+            if let Ok(n) = number(&id, last) {
+                if ids.contains(&n) {
+                    return Ok(n - 1);
+                }
+            }
+            writeln!(out, "Invalid partition number.")?;
         }
-        Ok(n - 1)
     }
     fn create(&self, t: &mut Table, out: &mut impl Write) -> Result<()> {
         let free = t
@@ -130,19 +133,40 @@ impl Console {
             .position(Option::is_none)
             .ok_or_else(invalid)?;
         if !t.gpt {
-            let kind = self.prompt(out, "Select (default p): ")?;
-            if !matches!(kind.as_str(), "" | "p") {
-                return Err(Error::other("only primary MBR partitions are supported"));
+            loop {
+                let kind = self.prompt(out, "Select (default p): ")?;
+                if !matches!(kind.as_str(), "" | "p") {
+                    writeln!(out, "Only primary MBR partitions are supported.")?;
+                    continue;
+                }
+                break;
             }
         }
-        let s = self.prompt(out, &format!("Partition number (default {}): ", free + 1))?;
-        let i = number(&s, free + 1)?.checked_sub(1).ok_or_else(invalid)?;
-        if t.slots.get(i).is_none_or(Option::is_some) {
-            return Err(invalid());
-        }
+        let i = if t.slots.iter().filter(|p| p.is_none()).count() == 1 {
+            free
+        } else {
+            loop {
+                let s = self.prompt(out, &format!("Partition number (default {}): ", free + 1))?;
+                if let Some(i) = number(&s, free + 1).ok().and_then(|v| v.checked_sub(1)) {
+                    if t.slots.get(i).is_some_and(Option::is_none) {
+                        break i;
+                    }
+                }
+                writeln!(out, "Invalid partition number.")?;
+            }
+        };
         let (first, end) = sfdisk::space(t)?;
-        let s = self.prompt(out, &format!("First sector (default {first}): "))?;
-        let start = number(&s, first)?;
+        let start = loop {
+            let s = self.prompt(out, &format!("First sector (default {first}): "))?;
+            if let Ok(v) = number(&s, first) {
+                if (t.first..=t.last).contains(&v)
+                    && t.parts().all(|(_, p)| v < p.start || v >= p.start + p.size)
+                {
+                    break v;
+                }
+            }
+            writeln!(out, "Invalid first sector.")?;
+        };
         let last = if start == first {
             end
         } else {
@@ -152,21 +176,31 @@ impl Console {
                 .min()
                 .unwrap_or(t.last)
         };
-        let s = self.prompt(
-            out,
-            &format!("Last sector, +/-sectors or +/-size{{K,M,G,T}} (default {last}): "),
-        )?;
-        let size = if s.starts_with('+') {
-            sfdisk::sectors(&s)?
-        } else {
-            let end = if let Some(v) = s.strip_prefix('-') {
-                last.checked_sub(sfdisk::sectors(v)?).ok_or_else(invalid)?
-            } else {
-                number(&s, last)?
-            };
-            end.checked_sub(start)
-                .and_then(|v| v.checked_add(1))
-                .ok_or_else(invalid)?
+        let size = loop {
+            let s = self.prompt(
+                out,
+                &format!("Last sector, +/-sectors or +/-size{{K,M,G,T}} (default {last}): "),
+            )?;
+            let size = (|| -> Result<usize> {
+                Ok(if s.starts_with('+') {
+                    sfdisk::sectors(&s)?
+                } else {
+                    let end = if let Some(v) = s.strip_prefix('-') {
+                        last.checked_sub(sfdisk::sectors(v)?).ok_or_else(invalid)?
+                    } else {
+                        number(&s, last)?
+                    };
+                    end.checked_sub(start)
+                        .and_then(|v| v.checked_add(1))
+                        .ok_or_else(invalid)?
+                })
+            })();
+            if let Ok(n) = size {
+                if n > 0 && n <= last - start + 1 {
+                    break n;
+                }
+            }
+            writeln!(out, "Invalid last sector.")?;
         };
         t.slots[i] = Some(Partition {
             start,
@@ -220,18 +254,28 @@ fn edit(f: &mut std::fs::File, path: &[u8], mut t: Table, out: &mut impl Write) 
                 "p" => sfdisk::list(out, path, f.metadata()?.len() as usize, Some(&t))?,
                 "t" => {
                     let i = tty.select(&t, out)?;
-                    let code = tty.prompt(out, "Partition type or alias: ")?;
-                    let code = if t.gpt {
-                        match code.as_str() {
-                            "1" => "U",
-                            "19" => "S",
-                            "20" => "L",
-                            v => v,
+                    let kind = loop {
+                        let code = tty.prompt(out, "Partition type or alias: ")?;
+                        let code = if t.gpt {
+                            match code.as_str() {
+                                "1" => "U",
+                                "4" => "21686148-6449-6E6F-744E-656564454649",
+                                "11" => "E",
+                                "23" => "4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709",
+                                "42" => "933AC7E1-2EB4-4F13-B844-0E14E2AEF915",
+                                "44" => "V",
+                                "19" => "S",
+                                "20" => "L",
+                                v => v,
+                            }
+                        } else {
+                            &code
+                        };
+                        if let Ok(kind) = sfdisk::kind(t.gpt, code) {
+                            break kind;
                         }
-                    } else {
-                        &code
+                        writeln!(out, "Invalid partition type.")?;
                     };
-                    let kind = sfdisk::kind(t.gpt, code)?;
                     let old = std::mem::replace(&mut t.slots[i].as_mut().unwrap().kind, kind);
                     if let Err(e) = t.validate() {
                         t.slots[i].as_mut().unwrap().kind = old;
@@ -245,7 +289,7 @@ fn edit(f: &mut std::fs::File, path: &[u8], mut t: Table, out: &mut impl Write) 
             Ok(())
         })();
         if let Err(e) = result {
-            if tty.0.is_none() || e.kind() == io::ErrorKind::UnexpectedEof {
+            if e.kind() != io::ErrorKind::Other {
                 return Err(e);
             }
             writeln!(out, "{e}")?;
