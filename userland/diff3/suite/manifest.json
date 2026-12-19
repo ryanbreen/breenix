@@ -1,0 +1,84 @@
+{
+  "format": 1,
+  "program": "diff3",
+  "binary": "diff3",
+  "cases": [
+    {
+      "id": "report",
+      "argv": [
+        "mine",
+        "base",
+        "theirs"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "merge",
+      "argv": [
+        "-m",
+        "mine",
+        "base",
+        "theirs"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "ed",
+      "argv": [
+        "-e",
+        "mine",
+        "base",
+        "theirs"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "all",
+      "argv": [
+        "-A",
+        "mine",
+        "base",
+        "theirs"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "apply",
+      "argv": [
+        "--merge",
+        "-e",
+        "mine",
+        "base",
+        "theirs"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "dots",
+      "argv": [
+        "-e",
+        "a",
+        "b",
+        "c"
+      ],
+      "source": "gnu",
+      "fixture": "extra"
+    },
+    {
+      "id": "mixed",
+      "argv": [
+        "-m",
+        "x",
+        "y",
+        "z"
+      ],
+      "source": "gnu",
+      "fixture": "extra"
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "format": 1,
+  "program": "locate",
+  "binary": "locate",
+  "cases": [
+    {
+      "id": "limit",
+      "argv": [
+        "-d",
+        "db",
+        "-il1",
+        "alpha"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "regex",
+      "argv": [
+        "-d",
+        "db",
+        "-cr",
+        "/a.*2$"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "exists",
+      "argv": [
+        "-d",
+        "db",
+        "-e",
+        "src"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "none",
+      "argv": [
+        "-d",
+        "db",
+        "-c",
+        "absent"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "plus",
+      "argv": [
+        "-d",
+        "db",
+        "-r",
+        "alpha[0-9]+$"
+      ],
+      "source": "gnu",
+      "fixture": "extra"
+    },
+    {
+      "id": "byte",
+      "argv": [
+        "-d",
+        "db",
+        {
+          "hex": "ff"
+        }
+      ],
+      "source": "gnu",
+      "fixture": "extra"
+    }
+  ]
+}

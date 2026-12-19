@@ -1,0 +1,41 @@
+.TH DIFF3 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+diff3 \- compare three versions of a file
+.SH SYNOPSIS
+.B diff3
+[OPTION]... MINE BASE THEIRS
+.SH DESCRIPTION
+MINE and THEIRS are edits of BASE. By default each report lists
+the affected lines in all three files. A number after the separator
+identifies the file that differs from the other two.
+Merge mode marks unresolved changes by default. Other selection
+modes produce an ed script unless combined with merge mode.
+Exit status is 1 for marked conflicts and 2 for trouble.
+.SH OPTIONS
+.TP
+.B \-m, \-\-merge
+Write merged text instead of a script.
+.TP
+.B \-e, \-\-ed
+Apply their changes, preferring them on conflict.
+.TP
+.B \-A, \-\-show\-all
+Include the base text in marked conflicts.
+.TP
+.B \-E, \-\-show\-overlap
+Mark conflicts with just the two alternatives.
+.TP
+.B \-3, \-\-easy\-only
+Apply only nonoverlapping changes.
+.TP
+.B \-x, \-\-overlap\-only
+Apply only conflicting changes.
+.TP
+.B \-L, \-\-label NAME
+Set a marker label in operand order.
+.TP
+.B \-T, \-\-initial\-tab
+Indent report lines with a tab.
+.TP
+.B \-a, \-\-text
+Compare binary input as lines.

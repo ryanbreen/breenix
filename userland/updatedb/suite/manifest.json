@@ -1,0 +1,44 @@
+{
+  "format": 1,
+  "program": "updatedb",
+  "binary": "updatedb",
+  "cases": [
+    {
+      "id": "prune",
+      "argv": [
+        "--localpaths=src other",
+        "--prunepaths=src/skip",
+        "--output=db"
+      ],
+      "source": "gnu",
+      "tree": [
+        "db"
+      ],
+      "fixture": "sample"
+    },
+    {
+      "id": "absolute",
+      "argv": [
+        "--localpaths=/dev/zero /dev/null /dev/tty",
+        "--prunepaths=/dev/tty",
+        "--output=db"
+      ],
+      "source": "gnu",
+      "tree": [
+        "db"
+      ]
+    },
+    {
+      "id": "pruned",
+      "argv": [
+        "--localpaths=/dev /dev/null",
+        "--prunepaths=/dev",
+        "--output=db"
+      ],
+      "source": "gnu",
+      "tree": [
+        "db"
+      ]
+    }
+  ]
+}

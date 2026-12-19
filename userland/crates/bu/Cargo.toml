@@ -179,6 +179,15 @@ ptx = { path = "../../ptx" }
 rename = { path = "../../rename" }
 shred = { path = "../../shred" }
 uuidgen = { path = "../../uuidgen" }
+diff3 = { path = "../../diff3" }
+fincore = { path = "../../fincore" }
+ipcalc = { path = "../../ipcalc" }
+locate = { path = "../../locate" }
+pv = { path = "../../pv" }
+sdiff = { path = "../../sdiff" }
+ts = { path = "../../ts" }
+updatedb = { path = "../../updatedb" }
+uuidparse = { path = "../../uuidparse" }
 whereis = { path = "../../whereis" }
 tsort = { path = "../../tsort" }
 tty = { path = "../../tty" }

@@ -1,0 +1,23 @@
+.TH FINCORE 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+fincore \- report how many pages of each file are in memory
+.SH SYNOPSIS
+.B fincore
+[OPTION]... FILE...
+.SH DESCRIPTION
+Query file mappings with mincore. RES includes the entire final
+resident page, even if the file ends partway through it. SIZE is the
+logical file size. Residency can change while the command is running.
+.SH OPTIONS
+.TP
+.B \-b, \-\-bytes
+Print exact byte counts.
+.TP
+.B \-n, \-\-noheadings
+Leave out column names.
+.TP
+.B \-o, \-\-output LIST
+Select RES, PAGES, SIZE, or FILE in comma-separated order.
+.TP
+.B \-r, \-\-raw
+Separate values with one space.

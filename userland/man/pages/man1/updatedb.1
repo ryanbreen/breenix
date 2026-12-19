@@ -1,0 +1,21 @@
+.TH UPDATEDB 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+updatedb \- build a LOCATE02 pathname index
+.SH SYNOPSIS
+.B updatedb
+[OPTION]...
+.SH DESCRIPTION
+The default root is /. Relative scan roots are resolved from /.
+The default output is /var/cache/locate/locatedb. Quote lists with
+multiple paths. PRUNEPATHS sets the default exclusion list.
+The index exposes names to its readers. Select roots accordingly.
+.SH OPTIONS
+.TP
+.B \-\-localpaths PATHS
+Scan these space-separated roots.
+.TP
+.B \-\-prunepaths PATHS
+Exclude matching directories and their descendants.
+.TP
+.B \-\-output FILE
+Replace FILE with the completed database.

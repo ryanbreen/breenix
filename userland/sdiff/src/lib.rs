@@ -1,0 +1,232 @@
+#![forbid(unsafe_code)]
+use bu_opt::{Arg, Parsed, Spec};
+use std::{
+    ffi::OsString,
+    io::{self, Write},
+    process::ExitCode,
+};
+
+const HELP: &str = "Usage: sdiff [OPTION]... LEFT RIGHT
+Display two files in parallel and optionally merge their changes.
+  -w, --width N             Set the combined display width, normally 130 columns.
+  -l, --left-column         Show matching text on the left only.
+  -s, --suppress-common-linesHide unchanged lines.
+  -o, --output FILE         Prompt for changes and write the result to FILE.
+  -i, --ignore-case         Disregard differences in letter case.
+  -b, --ignore-space-change Treat runs of whitespace alike.
+  -W, --ignore-all-space    Ignore whitespace in comparisons.
+  -Z, --ignore-trailing-spaceIgnore whitespace at line ends.
+  -d, --minimal             Seek a shortest edit script.
+  -H, --speed-large-files   Favor speed on large inputs.
+  -a, --text                Compare binary data as lines.
+  --help                    Show this summary.
+  --version                 Print the release.
+";
+
+const OPTIONS: &[Spec] = &[
+    Spec::new("width", Some('w'), Arg::Required),
+    Spec::new("left-column", Some('l'), Arg::Flag),
+    Spec::new("suppress-common-lines", Some('s'), Arg::Flag),
+    Spec::new("output", Some('o'), Arg::Required),
+    Spec::new("ignore-case", Some('i'), Arg::Flag),
+    Spec::new("ignore-space-change", Some('b'), Arg::Flag),
+    Spec::new("ignore-all-space", Some('W'), Arg::Flag),
+    Spec::new("ignore-trailing-space", Some('Z'), Arg::Flag),
+    Spec::new("minimal", Some('d'), Arg::Flag),
+    Spec::new("speed-large-files", Some('H'), Arg::Flag),
+    Spec::new("text", Some('a'), Arg::Flag),
+    Spec::new("help", None, Arg::Flag),
+    Spec::new("version", Some('v'), Arg::Flag),
+];
+
+pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let diag = bu_diag::Diagnostics("sdiff");
+    if let Err(e) = bu_sys::default_sigpipe() {
+        return diag.error(e, 2);
+    }
+    let args: Vec<_> = argv.skip(1).collect();
+    let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
+        Ok(p) => p,
+        Err(e) => return diag.usage_os(&e, 2),
+    };
+    for o in &parsed.options {
+        match o.name {
+            "help" => return diag.help(HELP, 0),
+            "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
+            _ => {}
+        }
+    }
+    match run(parsed) {
+        Ok(status) => ExitCode::from(status),
+        Err(e) => diag.error(e, 2),
+    }
+}
+
+use std::{
+    ffi::OsStr,
+    fs::{self, File},
+    io::{BufRead, Read},
+    os::unix::fs::MetadataExt,
+    process::Command,
+};
+
+fn edit(choice: &[u8], left: &[u8], right: &[u8]) -> io::Result<Vec<u8>> {
+    let path = std::env::temp_dir().join(format!("sdiff.{}", std::process::id()));
+    let (guard, mut f) = bu_sys::ScratchFile::create(path)?;
+    if matches!(choice, b"l" | b"1" | b"b") {
+        f.write_all(left)?
+    }
+    if matches!(choice, b"r" | b"2" | b"b") {
+        f.write_all(right)?
+    }
+    if choice == b"d" {
+        f.write_all(b"---\n")?;
+        f.write_all(left)?;
+        f.write_all(b"+++\n")?;
+        f.write_all(right)?
+    }
+    drop(f);
+    let editor = std::env::var_os("EDITOR").unwrap_or_else(|| "ed".into());
+    if !Command::new(editor).arg(guard.path()).status()?.success() {
+        return Err(io::Error::other("editor failed"));
+    }
+    fs::read(guard.path())
+}
+
+fn choose(
+    out: &mut impl Write,
+    dest: &mut File,
+    hide: &mut bool,
+    left: &[u8],
+    right: &[u8],
+) -> io::Result<bool> {
+    loop {
+        out.write_all(b"%")?;
+        out.flush()?;
+        let mut line = Vec::new();
+        if bu_sys::stdin()?.read_until(b'\n', &mut line)? == 0 {
+            return Ok(false);
+        }
+        let word = line.trim_ascii();
+        match word {
+            b"q" => return Ok(false),
+            b"s" | b"v" => {
+                *hide = word == b"s";
+                continue;
+            }
+            b"l" | b"1" => dest.write_all(left)?,
+            b"r" | b"2" => dest.write_all(right)?,
+            [b'e', rest @ ..]
+                if matches!(
+                    rest.trim_ascii(),
+                    b"" | b"l" | b"r" | b"1" | b"2" | b"b" | b"d"
+                ) =>
+            {
+                dest.write_all(&edit(rest.trim_ascii(), left, right)?)?
+            }
+            _ => {
+                writeln!(
+                    out,
+                    "l or r selects a side, e edits, s or v changes context, and q quits."
+                )?;
+                continue;
+            }
+        }
+        return Ok(true);
+    }
+}
+
+fn run(p: Parsed) -> io::Result<u8> {
+    let mut opts = bu_diff::Options::default();
+    let mut width = 130;
+    let (mut left, mut hide, mut text) = (false, false, false);
+    let mut dest = None;
+    for o in p.options {
+        match o.name {
+            "width" => {
+                width = o
+                    .value
+                    .and_then(OsStr::to_str)
+                    .and_then(|s| s.parse().ok())
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| io::Error::other("invalid width"))?
+            }
+            "output" => dest = o.value,
+            "left-column" => left = true,
+            "suppress-common-lines" => hide = true,
+            "ignore-case" => opts.ignore_case = true,
+            "ignore-space-change" => opts.space = bu_diff::Space::Changes,
+            "ignore-all-space" => opts.space = bu_diff::Space::All,
+            "ignore-trailing-space" => opts.trim_end = true,
+            "minimal" => opts.minimal = true,
+            "speed-large-files" => opts.speed_large_files = true,
+            "text" => text = true,
+            _ => unreachable!(),
+        }
+    }
+    let [a, b] = p.operands.as_slice() else {
+        return Err(io::Error::other("expected two files"));
+    };
+    let read = |path: &OsStr| -> io::Result<Vec<u8>> {
+        if path == "-" {
+            let mut v = Vec::new();
+            bu_sys::stdin()?.read_to_end(&mut v)?;
+            Ok(v)
+        } else {
+            fs::read(path)
+        }
+    };
+    let a_data = read(a)?;
+    let b_data = read(b)?;
+    let mut out = io::stdout().lock();
+    if !text && (a_data.contains(&0) || b_data.contains(&0)) {
+        if a_data == b_data {
+            return Ok(0);
+        }
+        use std::os::unix::ffi::OsStrExt;
+        out.write_all(b"Binary files ")?;
+        out.write_all(a.as_bytes())?;
+        out.write_all(b" and ")?;
+        out.write_all(b.as_bytes())?;
+        writeln!(out, " differ")?;
+        return Ok(1);
+    }
+    let diff = bu_diff::compare(&a_data, &b_data, &opts);
+    let code = u8::from(diff.different());
+    let Some(path) = dest else {
+        out.write_all(&diff.columns(width, left, hide, false))?;
+        return Ok(code);
+    };
+    if let Ok(target) = fs::metadata(path) {
+        for src in [a, b] {
+            if fs::metadata(src).is_ok_and(|m| (m.dev(), m.ino()) == (target.dev(), target.ino())) {
+                return Err(io::Error::other("output is an input file"));
+            }
+        }
+    }
+    let mut dest = File::create(path)?;
+    let (l, r) = (diff.lines(true), diff.lines(false));
+    let mut prior = 0;
+    for (x, y) in diff
+        .edits()
+        .chain(std::iter::once((l.len()..l.len(), r.len()..r.len())))
+    {
+        let same = l[prior..x.start].concat();
+        dest.write_all(&same)?;
+        if !hide {
+            out.write_all(
+                &bu_diff::compare(&same, &same, &opts).columns(width, left, false, false),
+            )?
+        }
+        if x.is_empty() && y.is_empty() {
+            break;
+        }
+        prior = x.end;
+        let (lhs, rhs) = (l[x].concat(), r[y].concat());
+        out.write_all(&bu_diff::compare(&lhs, &rhs, &opts).columns(width, false, false, false))?;
+        if !choose(&mut out, &mut dest, &mut hide, &lhs, &rhs)? {
+            return Ok(2);
+        }
+    }
+    Ok(code)
+}
