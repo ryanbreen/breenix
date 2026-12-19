@@ -1,0 +1,41 @@
+.TH UMOUNT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+umount \- detach mounted filesystems
+.SH SYNOPSIS
+.B umount [-flRqv] TARGET... | -a [-t TYPES]
+.SH DESCRIPTION
+.TP
+.B \-l, \-\-lazy
+Detach now and release held resources later
+.TP
+.B \-f, \-\-force
+Ask the kernel to force removal
+.TP
+.B \-R, \-\-recursive
+Remove children before their parent
+.TP
+.B \-a, \-\-all
+Process the mount table in reverse
+.TP
+.B \-t, \-\-types LIST
+Filter by comma-separated types, with no for exclusions
+.TP
+.B \-q, \-\-quiet
+Omit missing mount diagnostics
+.TP
+.B \-v, \-\-verbose
+Report successful detachments
+.TP
+.B \-c, \-\-no\-canonicalize
+Use literal target paths
+.TP
+.B \-\-fake
+Resolve targets without detaching
+.TP
+.B \-h, \-\-help
+Show this guide
+.TP
+.B \-V, \-\-version
+Show the version
+.SH LIMITS
+Mount and filesystem tables are limited to 1 MiB and 16384 entries.

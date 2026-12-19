@@ -1,0 +1,35 @@
+.TH BLKID 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+blkid \- identify filesystem signatures
+.SH SYNOPSIS
+.B blkid [-p] [-s TAG] [-o FORMAT] IMAGE...
+.SH DESCRIPTION
+.TP
+.B \-p, \-\-probe
+Include low-level metadata and detect ambiguity
+.TP
+.B \-s, \-\-match\-tag TAG
+Select a field, repeat to select several
+.TP
+.B \-o, \-\-output FORMAT
+Choose full, value, export, or device
+.TP
+.B \-t, \-\-match\-token K=V
+Require a matching tag
+.TP
+.B \-n, \-\-match\-types LIST
+Filter filesystem types
+.TP
+.B \-l, \-\-list\-one
+Stop after one match
+.TP
+.B \-d, \-\-no\-encoding
+Keep raw tag bytes
+.TP
+.B \-h, \-\-help
+Show this guide
+.TP
+.B \-V, \-\-version
+Show the version
+.SH LIMITS
+Only regular files are probed. Reads cover the first 80 KiB, the fixed FAT root or first FAT32 root cluster, and selected backup headers.

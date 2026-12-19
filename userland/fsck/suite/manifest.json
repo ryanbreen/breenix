@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "program": "fsck",
+  "binary": "fsck",
+  "cases": [
+    {
+      "id": "table",
+      "argv": [
+        "-ATN",
+        "-t",
+        "minix"
+      ],
+      "source": "gnu",
+      "fixture": "table",
+      "env": {
+        "FSTAB_FILE": "table"
+      }
+    },
+    {
+      "id": "read",
+      "argv": [
+        "-ATN",
+        "-n"
+      ],
+      "source": "gnu",
+      "fixture": "table",
+      "env": {
+        "FSTAB_FILE": "table"
+      }
+    },
+    {
+      "id": "yes",
+      "argv": [
+        "-ATN",
+        "-y"
+      ],
+      "source": "gnu",
+      "fixture": "table",
+      "env": {
+        "FSTAB_FILE": "table"
+      }
+    },
+    {
+      "id": "probe",
+      "argv": [
+        "-AT",
+        "-f"
+      ],
+      "source": "gnu",
+      "fixture": "table",
+      "env": {
+        "FSTAB_FILE": "table"
+      }
+    }
+  ],
+  "provenance": "bcapture --linux. Use the local release identity and display fixture paths relative to the scratch directory."
+}

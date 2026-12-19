@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "program": "umount",
+  "binary": "umount",
+  "cases": [
+    {
+      "id": "lazy",
+      "argv": [
+        "-l",
+        "mnt"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "force",
+      "argv": [
+        "-f",
+        "mnt"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "selected",
+      "argv": [
+        "-R",
+        "-t",
+        "ufs",
+        "mnt"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "excluded",
+      "argv": [
+        "-t",
+        "noufs",
+        "mnt"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    }
+  ],
+  "provenance": "The guest supervisor mounts a private memory filesystem, checks its device or detachment, and removes it. Ordinary subdirectory results come from bcapture --linux."
+}

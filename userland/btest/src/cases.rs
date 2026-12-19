@@ -12,6 +12,8 @@ use std::{ffi::OsString, io::Write, os::fd::OwnedFd, os::unix::ffi::OsStringExt}
 
 #[path = "compare.rs"]
 mod compare;
+#[path = "mount_fixture.rs"]
+mod mount_fixture;
 #[path = "scratch.rs"]
 mod scratch;
 use scratch::{remove_scratch, Scratch, SCRATCH_LIMIT};
@@ -285,6 +287,16 @@ fn run_case(
     let mut log = crate::kmsg::Log::prepare(case).map_err(|e| format!("log fixture: {e}"))?;
     let mut keyboard = crate::keyboard::Fixture::prepare(case, binary, &mut command)
         .map_err(|e| format!("keyboard setup: {e}"))?;
+    let mount = if (binary.ends_with("mountpoint") || binary.ends_with("umount"))
+        && case.env.contains_key("BTEST_ROOT")
+    {
+        Some(
+            mount_fixture::ScratchMount::start(scratch, binary, &case.id, &mut goldens.out)
+                .map_err(|e| format!("mount fixture: {e}"))?,
+        )
+    } else {
+        None
+    };
     let result = if let Some(console) = routing {
         console.run(|| {
             execute(
@@ -331,6 +343,9 @@ fn run_case(
             budget,
         )
     };
+    if let Some(mount) = mount {
+        mount.verify().map_err(|e| format!("mount state: {e}"))?;
+    }
     if let Some(mut fixture) = keyboard {
         let check = result.as_ref().ok().map(|_| fixture.check()).transpose();
         fixture

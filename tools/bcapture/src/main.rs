@@ -116,6 +116,8 @@ impl Oracle {
             "awk" => "gawk",
             "bracket" => "[",
             "psh" => "bash",
+            "mkfs-minix" => "mkfs.minix",
+            "fsck-minix" => "fsck.minix",
             _ => binary,
         };
         // Resolve the actual file (including administrative tools) and its
@@ -186,7 +188,11 @@ impl Oracle {
         support: Option<&Support>,
     ) -> Result<Command> {
         let mut env = vec![
-            "PATH=/usr/bin:/bin".to_owned(),
+            match self.path() {
+                "/usr/sbin/mkfs" | "/usr/sbin/fsck" => "PATH=/usr/sbin:/usr/bin:/bin",
+                _ => "PATH=/usr/bin:/bin",
+            }
+            .to_owned(),
             "HOME=.".into(),
             "TZ=UTC".into(),
         ];

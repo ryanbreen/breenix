@@ -100,6 +100,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "blkid"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+]
+
+[[package]]
 name = "bracket"
 version = "0.1.4"
 dependencies = [
@@ -149,6 +160,7 @@ dependencies = [
  "basenc",
  "bc",
  "beep",
+ "blkid",
  "bracket",
  "btest",
  "bu-archive",
@@ -211,6 +223,8 @@ dependencies = [
  "fmt",
  "fold",
  "free",
+ "fsck",
+ "fsck-minix",
  "fuser",
  "gawk",
  "getconf",
@@ -269,10 +283,13 @@ dependencies = [
  "mesg",
  "mkdir",
  "mkfifo",
+ "mkfs",
+ "mkfs-minix",
  "mknod",
  "mkpasswd",
  "mktemp",
  "more",
+ "mountpoint",
  "mpstat",
  "mv",
  "namei",
@@ -367,6 +384,7 @@ dependencies = [
  "tsort",
  "tty",
  "ul",
+ "umount",
  "uname",
  "uncompress",
  "unexpand",
@@ -399,6 +417,7 @@ dependencies = [
  "which",
  "who",
  "whoami",
+ "wipefs",
  "write",
  "xargs",
  "xxd",
@@ -601,6 +620,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-minix"
+version = "0.1.0"
+
+[[package]]
+name = "bu-mount"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
+
+[[package]]
 name = "bu-num"
 version = "0.1.0"
 
@@ -629,6 +659,13 @@ name = "bu-pcre"
 version = "0.1.0"
 dependencies = [
  "bu-bytes",
+]
+
+[[package]]
+name = "bu-probe"
+version = "0.1.0"
+dependencies = [
+ "bu-uuid",
 ]
 
 [[package]]
@@ -1335,6 +1372,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "fsck"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+ "fsck-minix",
+]
+
+[[package]]
+name = "fsck-minix"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-minix",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+]
+
+[[package]]
 name = "fuser"
 version = "0.1.4"
 dependencies = [
@@ -1903,6 +1963,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "mkfs"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-probe",
+ "bu-sys",
+ "mkfs-minix",
+]
+
+[[package]]
+name = "mkfs-minix"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-minix",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+]
+
+[[package]]
 name = "mknod"
 version = "0.1.4"
 dependencies = [
@@ -1937,6 +2018,16 @@ name = "more"
 version = "0.1.4"
 dependencies = [
  "bu-pager",
+]
+
+[[package]]
+name = "mountpoint"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -2873,6 +2964,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "umount"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "uname"
 version = "0.1.4"
 dependencies = [
@@ -3166,6 +3267,17 @@ name = "whoami"
 version = "0.1.4"
 dependencies = [
  "id",
+]
+
+[[package]]
+name = "wipefs"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
 ]
 
 [[package]]
