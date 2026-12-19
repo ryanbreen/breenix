@@ -128,7 +128,8 @@ The status of the last command, or of
 .BR exit .
 A syntax error or a wrong option gives 2. A command that was not found
 gives 127, and one that cannot run gives 126. A command that a signal
-ended gives 128 plus the number of the signal.
+ended gives 128 plus the number of the signal. 128 itself means that psh
+could not read its commands.
 .SH EXAMPLE
 Count the lines that three files have together.
 .EX
