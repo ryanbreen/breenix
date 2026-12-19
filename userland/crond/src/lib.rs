@@ -66,6 +66,37 @@ fn log(message: &[u8]) {
         let _ = writeln!(io::stderr());
     }
 }
+fn send_output(output: io::PipeReader, recipient: &OsStr) -> io::Result<()> {
+    use io::{BufRead, BufReader};
+    let mut reader = BufReader::new(output);
+    if reader.fill_buf()?.is_empty() {
+        return Ok(());
+    }
+    let delivery = (|| {
+        let mut sender = Command::new("/usr/sbin/sendmail")
+            .env_clear()
+            .arg("--")
+            .arg(recipient)
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let mut msg = sender.stdin.take().unwrap();
+        let written = msg
+            .write_all(b"Subject: Cron job output\n\n")
+            .and_then(|_| io::copy(&mut reader, &mut msg));
+        drop(msg);
+        let status = sender.wait()?;
+        written?;
+        if !status.success() {
+            return Err(bad("mail delivery failed"));
+        }
+        Ok(())
+    })();
+    // A missing or short-reading mailer must not break the job's pipe.
+    if delivery.is_err() {
+        io::copy(&mut reader, &mut io::sink())?;
+    }
+    delivery
+}
 fn execute(job: Job, level: u8, scratch: bool) -> io::Result<bool> {
     let user = bu_sys::identity::session::account_by_uid(Path::new("/"), bu_sys::user_ids().0);
     let var = |name: &[u8]| job.env.get(name).map(|x| OsStr::from_bytes(x));
@@ -94,17 +125,22 @@ fn execute(job: Job, level: u8, scratch: bool) -> io::Result<bool> {
     if let Some(mail) = var(b"MAILTO") {
         recipient = mail.to_owned()
     }
-    let mail = !scratch && !recipient.is_empty();
-    if mail {
-        c.stdout(Stdio::piped()).stderr(Stdio::piped());
-    } else if !scratch {
-        c.stdout(Stdio::null()).stderr(Stdio::null());
-    }
+    let output = if !scratch && !recipient.is_empty() {
+        let (read, write) = io::pipe()?;
+        c.stdout(write.try_clone()?).stderr(write);
+        Some(read)
+    } else {
+        if !scratch {
+            c.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+        None
+    };
     let mut child = c
         .arg("-c")
         .arg(OsStr::from_bytes(&job.command))
         .stdin(Stdio::piped())
         .spawn()?;
+    drop(c); // Release both parent copies of the output writer before reading.
     let id = child.id();
     let label = if level & 8 != 0 {
         format!("[{id}] ")
@@ -115,45 +151,31 @@ fn execute(job: Job, level: u8, scratch: bool) -> io::Result<bool> {
         log(&[label.as_bytes(), b"START ", &job.command].concat())
     }
     let mut pipe = child.stdin.take().unwrap();
-    let output = std::thread::scope(|s| {
+    let (status, delivery) = std::thread::scope(|s| {
         let writer = s.spawn(|| {
             let result = pipe.write_all(&job.input);
             drop(pipe);
             result
         });
-        let result = child.wait_with_output();
+        let delivery = output.map(|r| send_output(r, &recipient)).transpose();
+        let result = child.wait();
         if let Err(e) = writer.join().unwrap() {
             if e.kind() != io::ErrorKind::BrokenPipe {
                 return Err(e);
             }
         }
-        result
+        result.map(|status| (status, delivery))
     })?;
-    let success = output.status.success();
+    let success = status.success();
     if level & 2 != 0 || (!success && level & 4 != 0) {
         log(&[
             label.as_bytes(),
-            format!("END {} ", output.status).as_bytes(),
+            format!("END {} ", status).as_bytes(),
             &job.command,
         ]
         .concat())
     }
-    if mail && (!output.stdout.is_empty() || !output.stderr.is_empty()) {
-        let mut sender = Command::new("/usr/sbin/sendmail")
-            .env_clear()
-            .arg("--")
-            .arg(recipient)
-            .stdin(Stdio::piped())
-            .spawn()?;
-        let mut msg = sender.stdin.take().unwrap();
-        msg.write_all(b"Subject: Cron job output\n\n")?;
-        msg.write_all(&output.stdout)?;
-        msg.write_all(&output.stderr)?;
-        drop(msg);
-        if !sender.wait()?.success() {
-            return Err(bad("mail delivery failed"));
-        }
-    }
+    delivery?;
     Ok(success)
 }
 fn jobs(data: &[u8], times: &[i64], level: u8, scratch: bool, wait: bool) -> io::Result<u8> {
