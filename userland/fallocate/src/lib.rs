@@ -71,12 +71,21 @@ fn size(bytes: &[u8]) -> Option<u64> {
     (value <= i64::MAX as u128).then_some(value as u64)
 }
 
+#[cfg(any(target_os = "breenix", target_os = "linux"))]
+use bu_sys::seek_extent;
+
+#[cfg(not(any(target_os = "breenix", target_os = "linux")))]
+fn seek_extent(_: &File, _: u64, _: bool) -> io::Result<Option<u64>> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 // Only complete filesystem blocks wholly inside the selected range can be freed.
 fn dig(
     input: &mut (impl Read + Seek),
     start: u64,
     end: u64,
     block: u64,
+    mut extent: impl FnMut(u64, bool) -> io::Result<Option<u64>>,
     mut punch: impl FnMut(u64, u64) -> io::Result<()>,
 ) -> io::Result<()> {
     if !(1..=1 << 20).contains(&block) {
@@ -87,21 +96,48 @@ fn dig(
     if pos >= end {
         return Ok(());
     }
-    input.seek(SeekFrom::Start(pos))?;
     let mut data = vec![0; block as usize];
-    let mut run = pos;
     while pos < end {
-        input.read_exact(&mut data)?;
-        if data.iter().any(|&b| b != 0) {
-            if pos > run {
-                punch(run, pos - run)?;
+        let limit = match extent(pos, false) {
+            Ok(None) => break,
+            Ok(Some(start)) => {
+                if start >= end {
+                    break;
+                }
+                let hole = extent(start, true)?.ok_or_else(|| io::Error::other("missing hole"))?;
+                if start < pos || hole <= start {
+                    return Err(io::Error::other("invalid file extent"));
+                }
+                pos = start / block * block;
+                end.min(hole.div_ceil(block) * block)
             }
-            run = pos + block;
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+                ) =>
+            {
+                end
+            }
+            Err(e) => return Err(e),
+        };
+        // Both extent queries move the descriptor. Read whole blocks even
+        // when a filesystem reports a boundary inside one.
+        input.seek(SeekFrom::Start(pos))?;
+        let mut run = pos;
+        while pos < limit {
+            input.read_exact(&mut data)?;
+            if data.iter().any(|&b| b != 0) {
+                if pos > run {
+                    punch(run, pos - run)?;
+                }
+                run = pos + block;
+            }
+            pos += block;
         }
-        pos += block;
-    }
-    if pos > run {
-        punch(run, pos - run)?;
+        if pos > run {
+            punch(run, pos - run)?;
+        }
     }
     Ok(())
 }
@@ -177,6 +213,7 @@ fn run(parsed: Parsed) -> io::Result<ExitCode> {
             offset,
             end.min(meta.len()),
             meta.blksize(),
+            |at, hole| seek_extent(&file, at, hole),
             apply,
         )
     } else {
