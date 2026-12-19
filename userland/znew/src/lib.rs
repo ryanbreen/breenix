@@ -1,5 +1,6 @@
 //! znew(1) — convert compress files to gzip.
 #![forbid(unsafe_code)]
+mod stream;
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use std::process::ExitCode;
@@ -60,7 +61,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     }
     ExitCode::from(u8::from(failed))
 }
-use bu_flate::{Format, Work};
+use bu_flate::Format;
 use std::{
     fs::{self, File},
     io::{self, BufReader, Write},
@@ -78,14 +79,6 @@ struct Options {
     verbose: bool,
 }
 
-fn gunzip(mut data: &[u8]) -> io::Result<Vec<u8>> {
-    let mut plain = Vec::new();
-    let result = bu_flate::decode(&mut data, &mut plain, Format::Gzip, &mut Work::default())?;
-    if result.trailing {
-        return Err(io::Error::other("trailing data"));
-    }
-    Ok(plain)
-}
 impl Options {
     fn convert(&self, path: &Path) -> io::Result<()> {
         let mut source = path.to_owned();
@@ -100,39 +93,26 @@ impl Options {
         if !self.force && dst.try_exists()? {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        let input = fs::read(&source)?;
-        let plain = if input.starts_with(&[31, 157]) {
-            let mut data = Vec::new();
-            bu_lzw::decode(&mut input.as_slice(), &mut data, |_| Ok(()))?;
-            data
-        } else {
-            gunzip(&input)?
-        };
+        let input = File::open(&source)?;
         let (tmp, mut file) = bu_sys::ScratchFile::create(
             source.with_file_name(format!(".znew-{}", std::process::id())),
         )?;
         let name = source.file_stem().unwrap_or_default().as_bytes();
-        bu_flate::encode(
-            &mut plain.as_slice(),
-            &mut file,
-            Format::Gzip,
-            self.level,
-            Some(name),
-            meta.mtime().try_into().unwrap_or(0),
-        )?;
+        stream::plain(&input, |plain| {
+            bu_flate::encode(
+                plain,
+                &mut file,
+                Format::Gzip,
+                self.level,
+                Some(name),
+                meta.mtime().try_into().unwrap_or(0),
+            )
+        })?;
         file.flush()?;
         let size = file.metadata()?.len();
         if self.test {
-            let mut recovered = Vec::new();
-            bu_flate::decode(
-                &mut BufReader::new(File::open(tmp.path())?),
-                &mut recovered,
-                Format::Gzip,
-                &mut Work::default(),
-            )?;
-            if recovered != plain {
-                return Err(io::Error::other("verification failed"));
-            }
+            let mut written = BufReader::new(File::open(tmp.path())?);
+            stream::plain(&input, |plain| stream::verify(&mut written, plain))?;
         }
         if self.verbose {
             let saved = 100.0 * (1.0 - size as f64 / meta.len().max(1) as f64);
