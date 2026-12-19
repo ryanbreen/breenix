@@ -48,5 +48,19 @@ fn follows_glue() {
         .unwrap();
     worker.join().unwrap();
     assert!(out.status.success());
-    assert_eq!(out.stdout, b".\n9 .\n");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let mut lines = text.split_terminator('\n');
+    for record in ["NS .", "MX 9 ."] {
+        let prefix = format!("{record} from server {} in ", Ipv4Addr::LOCALHOST);
+        let elapsed = lines
+            .next()
+            .unwrap()
+            .strip_prefix(&prefix)
+            .unwrap()
+            .strip_suffix(" ms.")
+            .unwrap();
+        elapsed.parse::<u128>().unwrap();
+    }
+    assert!(lines.next().is_none());
+    assert!(text.ends_with('\n'));
 }

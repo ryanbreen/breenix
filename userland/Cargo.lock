@@ -562,6 +562,7 @@ name = "bu-dns"
 version = "0.1.0"
 dependencies = [
  "bu-inet",
+ "bu-time",
 ]
 
 [[package]]

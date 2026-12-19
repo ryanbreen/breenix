@@ -221,6 +221,9 @@ pub struct Record {
 }
 #[derive(Debug)]
 pub struct Message {
+    pub id: u16,
+    pub counts: [u16; 3],
+    pub elapsed: Duration,
     pub flags: u16,
     pub records: Vec<Record>,
     pub size: usize,
@@ -231,7 +234,7 @@ pub fn decode(b: &[u8], id: u16, name: &[u8], ty: u16) -> Result<Message> {
         return Err(malformed());
     }
     let flags = r.word()?;
-    if flags & 0xfa00 != 0x8000 || r.word()? != 1 {
+    if flags & 0xf800 != 0x8000 || r.word()? != 1 {
         return Err(malformed());
     }
     let counts = [r.word()?, r.word()?, r.word()?];
@@ -245,6 +248,9 @@ pub fn decode(b: &[u8], id: u16, name: &[u8], ty: u16) -> Result<Message> {
         }
     }
     Ok(Message {
+        id,
+        counts,
+        elapsed: Duration::ZERO,
         flags,
         records,
         size: b.len(),
@@ -268,14 +274,21 @@ impl Client {
         for _ in 0..3 {
             for &server in servers {
                 self.server = server;
+                let start = std::time::Instant::now();
                 match self.ask(name, ty, rd) {
-                    Ok(m) => return Ok(m),
+                    Ok(mut m) => {
+                        m.elapsed = start.elapsed();
+                        return Ok(m);
+                    }
                     Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(e),
                     Err(e) => last = e,
                 }
             }
         }
-        Err(last)
+        if servers.is_empty() {
+            return Err(last);
+        }
+        Err(io::Error::new(io::ErrorKind::TimedOut, last))
     }
     pub fn ask(&self, name: &[u8], ty: u16, rd: bool) -> Result<Message> {
         use std::hash::{BuildHasher, RandomState};

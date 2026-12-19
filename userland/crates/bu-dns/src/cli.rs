@@ -153,8 +153,25 @@ impl Options {
         if !self.short && long && !self.trace {
             writeln!(
                 out,
-                "\n;; ->>HEADER<<- opcode: QUERY, status: {status}\n;; QUESTION SECTION:"
+                "\n;; ->>HEADER<<- opcode: QUERY, status: {status}, id: {}",
+                m.id
             )?;
+            write!(out, ";; flags:")?;
+            for (mask, flag) in [
+                (0x8000, "qr"),
+                (0x400, "aa"),
+                (0x200, "tc"),
+                (0x100, "rd"),
+                (0x80, "ra"),
+                (0x20, "ad"),
+                (0x10, "cd"),
+            ] {
+                if m.flags & mask != 0 {
+                    write!(out, " {flag}")?;
+                }
+            }
+            let [answer, authority, additional] = m.counts;
+            writeln!(out,"; QUERY: 1, ANSWER: {answer}, AUTHORITY: {authority}, ADDITIONAL: {additional}\n\n;; QUESTION SECTION:")?;
             out.write_all(b";")?;
             out.write_all(bare(name))?;
             writeln!(out, ".\t\tIN\t{}", typename(ty))?;
@@ -219,7 +236,18 @@ impl Options {
                     )?
                 }
             }
+            if self.trace && self.short {
+                write!(out, "{} ", typename(rr.ty))?;
+            }
             out.write_all(&rr.data)?;
+            if self.trace && self.short {
+                write!(
+                    out,
+                    " from server {} in {} ms.",
+                    server.ip(),
+                    m.elapsed.as_millis()
+                )?;
+            }
             out.write_all(b"\n")?;
         }
         if !self.short {
@@ -232,9 +260,17 @@ impl Options {
                     server.port()
                 )?
             } else if long {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(io::Error::other)?;
+                let instant = bu_time::Timestamp::new(now.as_secs() as i64, now.subsec_nanos())
+                    .map_err(|_| io::Error::other("invalid time"))?;
+                let when = bu_time::Zone::utc()
+                    .format(instant, "%a %b %d %T UTC %Y")
+                    .map_err(|_| io::Error::other("invalid time"))?;
                 writeln!(
                     out,
-                    "\n;; SERVER: {}#{}\n;; MSG SIZE  rcvd: {}",
+                    "\n;; Query time: {} msec\n;; SERVER: {}#{}\n;; WHEN: {when}\n;; MSG SIZE  rcvd: {}",m.elapsed.as_millis(),
                     server.ip(),
                     server.port(),
                     m.size
@@ -377,7 +413,11 @@ pub fn lookup(tool: Tool, argv: impl Iterator<Item = OsString>) -> ExitCode {
         Ok(code) => code,
         Err(e) => {
             eprintln!("{e}");
-            ExitCode::FAILURE
+            if tool == Dig && e.kind() == io::ErrorKind::TimedOut {
+                ExitCode::from(9)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }
