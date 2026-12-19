@@ -1,0 +1,477 @@
+//! Command lines in vi mode and the command history, POSIX.1-2024 XCU sh.
+use crate::{
+    ast::{Bytes, Name, Op, Part},
+    input::Input,
+    parser::Parser,
+    pattern::{self, Charset, Pattern},
+    quote,
+    shell::{write_all, Opt, Shell},
+};
+use bu_diag::file_error;
+use bu_lines::{
+    command_line::{CommandLine, Host, Specials, Step},
+    display::Display,
+};
+use bu_sys::{
+    screen::{poll_input, DISABLED},
+    set_terminal_attributes, shell as sys,
+    signal::SIGINT,
+    terminal::{cc, lflag, window_size, TCSADRAIN},
+    terminal_attributes, Termios,
+};
+use std::{
+    ffi::OsStr,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
+    os::{
+        fd::AsFd,
+        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    },
+    path::PathBuf,
+    time::Duration,
+};
+
+/// How many commands the history keeps unless `HISTSIZE` says.
+const HISTORY: usize = 500;
+/// The shell reads this much of the end of the history file. A command that
+/// comes back from the vi editor is no longer either.
+const MOST_TEXT: u64 = 1 << 20;
+/// How long the rest of a key can take after Escape.
+const ESCAPE: Duration = Duration::from_millis(50);
+
+/// The history, and the editor that uses it.
+#[derive(Default)]
+pub struct Editing {
+    line: CommandLine,
+    /// The lines of the command that is being read.
+    entry: Bytes,
+    file: Option<PathBuf>,
+    open: bool,
+}
+
+/// The terminal while the editor has it. The old modes come back with the
+/// end of this value.
+struct Raw(Termios);
+
+impl Raw {
+    fn new(normal: Termios) -> io::Result<Self> {
+        let mut modes = normal;
+        modes.c_lflag &= !(lflag::ICANON | lflag::ECHO | lflag::IEXTEN);
+        // A carriage return still becomes a newline. Typed ahead, it can be
+        // for a command that reads lines.
+        (modes.c_cc[cc::VMIN], modes.c_cc[cc::VTIME]) = (1, 0);
+        set_terminal_attributes(io::stdin().as_fd(), TCSADRAIN, &modes)?;
+        Ok(Self(normal))
+    }
+}
+
+impl Drop for Raw {
+    fn drop(&mut self) {
+        // If the terminal is gone, the next read says so.
+        let _ = set_terminal_attributes(io::stdin().as_fd(), TCSADRAIN, &self.0);
+    }
+}
+
+/// Why the editor stopped.
+enum End {
+    Line,
+    Input,
+    Signal,
+    /// Other text came after the line, so the prompt is needed again.
+    Moved,
+    Visual(Bytes),
+}
+
+fn size() -> (usize, usize) {
+    let size = window_size(io::stdin().as_fd()).unwrap_or_default();
+    (size.ws_row.into(), size.ws_col.into())
+}
+
+impl Shell {
+    /// Whether this shell edits its command lines.
+    pub fn edits(&self) -> bool {
+        let terminal = self.value(b"TERM").unwrap_or_default();
+        self.option(Opt::Vi)
+            && bu_sys::isatty_fd(0)
+            && bu_sys::isatty_fd(2)
+            && !matches!(&terminal[..], b"" | b"dumb")
+    }
+
+    /// Read a line with the editor.
+    pub fn edit_line(&mut self, first: bool) -> io::Result<Option<Bytes>> {
+        self.open_history();
+        let mut editor = std::mem::take(&mut self.editing.line);
+        let line = self.edit(&mut editor, first);
+        self.editing.line = editor;
+        line
+    }
+
+    fn edit(&mut self, editor: &mut CommandLine, first: bool) -> io::Result<Option<Bytes>> {
+        let normal = terminal_attributes(io::stdin().as_fd())?;
+        let special = |index: usize| Some(normal.c_cc[index]).filter(|&b| b != DISABLED);
+        let specials = Specials {
+            erase: special(cc::VERASE),
+            kill: special(cc::VKILL),
+            eof: special(cc::VEOF),
+        };
+        let bytewise = self.charset() == Charset::Bytes;
+        editor.start(specials, bytewise);
+        let notify = first && self.option(Opt::Notify);
+        if notify {
+            self.traps.watch_children();
+        }
+        loop {
+            if first {
+                self.notify();
+            }
+            let prompt = self.prompt(first);
+            let raw = Raw::new(normal)?;
+            let mut out = Vec::new();
+            let mut display = Display::new(&prompt, size(), &mut out);
+            let end = self.edit_until(editor, &mut display, &prompt, notify, &mut out)?;
+            // Keys that came at once can have outrun the drawing.
+            if !matches!(end, End::Moved) {
+                display.draw(editor.line(), editor.line().len(), bytewise, &mut out);
+            }
+            match end {
+                // The shell writes the newline itself after these two.
+                End::Signal if self.traps.interrupting() == Some(SIGINT) => {
+                    display.leave(&mut out);
+                }
+                End::Input => display.leave(&mut out),
+                End::Moved => {}
+                _ => display.finish(&mut out),
+            }
+            self.error_text(&out);
+            drop(raw);
+            match end {
+                End::Line => return Ok(Some([editor.line(), b"\n"].concat())),
+                End::Input => return Ok(None),
+                End::Moved => {}
+                End::Signal => self.attend()?,
+                End::Visual(text) => {
+                    if let Some(text) = self.edit_file(&text)? {
+                        return Ok(Some([&text[..], b"\n"].concat()));
+                    }
+                }
+            }
+        }
+    }
+
+    fn edit_until(
+        &mut self,
+        editor: &mut CommandLine,
+        display: &mut Display,
+        prompt: &[u8],
+        notify: bool,
+        out: &mut Bytes,
+    ) -> io::Result<End> {
+        let bytewise = self.charset() == Charset::Bytes;
+        let stdin = io::stdin();
+        loop {
+            loop {
+                match editor.step(&mut Helper(self)) {
+                    Step::More => break,
+                    Step::Execute => return Ok(End::Line),
+                    Step::End => return Ok(End::Input),
+                    Step::Redraw => self.redraw(display, prompt, out),
+                    Step::List(names) => {
+                        let (line, cursor) = editor.view();
+                        display.draw(&line, cursor, bytewise, out);
+                        display.finish(out);
+                        out.extend(columns(&names, display.size().1));
+                        return Ok(End::Moved);
+                    }
+                    Step::Visual(text) => return Ok(End::Visual(text)),
+                }
+            }
+            if editor.take_bell() {
+                out.push(7);
+            }
+            let ready = |timeout| match poll_input(Some(stdin.as_fd()), timeout) {
+                // The shell looks for signals before it reads.
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
+                result => result,
+            };
+            // Text that arrives at once is drawn at once.
+            if !ready(Duration::ZERO)? {
+                if size() != display.size() && size() != (0, 0) {
+                    self.redraw(display, prompt, out);
+                }
+                let (line, cursor) = editor.view();
+                display.draw(&line, cursor, bytewise, out);
+                write_all(2, &std::mem::take(out))?;
+                if editor.waits() && !ready(ESCAPE)? {
+                    editor.expire();
+                    continue;
+                }
+            }
+            if self.traps.interrupting().is_some() {
+                return Ok(End::Signal);
+            }
+            let mut byte = [0];
+            match sys::read(0, &mut byte) {
+                Ok(0) => return Ok(End::Input),
+                Ok(_) => editor.push(byte[0]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    let news = if notify { self.news() } else { Bytes::new() };
+                    if !news.is_empty() {
+                        display.finish(out);
+                        out.extend(news);
+                        return Ok(End::Moved);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Draw the last line of the prompt and the edit line again.
+    fn redraw(&self, display: &mut Display, prompt: &[u8], out: &mut Bytes) {
+        let last = prompt.iter().rposition(|&b| b == b'\n');
+        let last = &prompt[last.map_or(0, |i| i + 1)..];
+        display.clear(out);
+        *display = Display::new(last, size(), out);
+    }
+
+    /// Edit commands with vi(1). Without a result, that failed.
+    fn edit_file(&mut self, text: &[u8]) -> io::Result<Option<Bytes>> {
+        let path = match write_temporary(self.value(b"TMPDIR"), text) {
+            Ok(path) => path,
+            Err(error) => {
+                self.error_about(b"vi", &file_error(&error));
+                return Ok(None);
+            }
+        };
+        // The backslash keeps an alias from taking part.
+        let command = [
+            b"\\command vi ",
+            &quote::word(path.as_os_str().as_bytes())[..],
+        ]
+        .concat();
+        let (status, line) = (self.status, self.line);
+        let result = self.run(&mut Input::text(command, 1), "");
+        let edited = std::mem::replace(&mut self.status, status) == 0;
+        self.line = line;
+        let text = read_text(&path);
+        // Another process can have removed it.
+        let _ = fs::remove_file(&path);
+        if let Err(unwind) = result {
+            self.unwind = Some(unwind);
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if !edited {
+            return Ok(None);
+        }
+        match text {
+            Ok(mut text) => {
+                text.truncate(text.trim_ascii_end().len());
+                self.error_text(&[&text[..], b"\n"].concat());
+                Ok(Some(text))
+            }
+            Err(error) => {
+                self.error_about(b"vi", &file_error(&error));
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Write commands to a file that only this user can read.
+fn write_temporary(directory: Option<Bytes>, text: &[u8]) -> io::Result<PathBuf> {
+    let directory = directory.filter(|name| !name.is_empty());
+    let directory = directory.unwrap_or_else(|| b"/tmp".to_vec());
+    for n in 0.. {
+        let name = format!("psh-{}-{n}", std::process::id());
+        let path = PathBuf::from(OsStr::from_bytes(&directory)).join(name);
+        let new = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path);
+        match new {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+            Ok(mut file) => {
+                file.write_all(&[text, b"\n"].concat())?;
+                return Ok(path);
+            }
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+fn read_text(path: &PathBuf) -> io::Result<Bytes> {
+    let mut text = Vec::new();
+    File::open(path)?
+        .take(MOST_TEXT + 1)
+        .read_to_end(&mut text)?;
+    if text.len() as u64 > MOST_TEXT {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(text)
+}
+
+/// Names in columns, sorted down each one.
+fn columns(names: &[Bytes], width: usize) -> Bytes {
+    let shown: Vec<_> = names.iter().map(|name| quote::word(name)).collect();
+    let widths = shown.iter().map(|name| bu_screen::columns(name));
+    let each = widths.max().unwrap_or(0) + 2;
+    let rows = shown.len().div_ceil((width / each).max(1));
+    let mut out = Vec::new();
+    for row in 0..rows {
+        for (i, name) in shown.iter().enumerate().skip(row).step_by(rows) {
+            out.extend(name);
+            if i + rows < shown.len() {
+                let blanks = each - bu_screen::columns(name);
+                out.extend(std::iter::repeat_n(b' ', blanks));
+            }
+        }
+        out.push(b'\n');
+    }
+    out
+}
+
+// The history.
+
+impl Shell {
+    /// Note a line of the command that is being read.
+    pub fn note_line(&mut self, first: bool, line: &[u8]) {
+        if first {
+            self.editing.entry.clear();
+        }
+        self.editing.entry.extend(line);
+    }
+
+    /// Put the command that was read in the history. `set -o nolog` keeps
+    /// function definitions out.
+    pub fn record(&mut self, function: bool) {
+        let entry = std::mem::take(&mut self.editing.entry);
+        let text = entry.strip_suffix(b"\n").unwrap_or(&entry);
+        if text.is_empty() || function && self.option(Opt::NoLog) {
+            return;
+        }
+        self.open_history();
+        let limit = self.history_limit();
+        self.editing.line.remember(text, limit);
+        if let Some(path) = &self.editing.file {
+            let file = OpenOptions::new()
+                .append(true)
+                .create(true)
+                .mode(0o600)
+                .open(path);
+            // Without a file that it can use, the history is in memory.
+            if file
+                .and_then(|mut file| file.write_all(&[text, b"\n"].concat()))
+                .is_err()
+            {
+                self.editing.file = None;
+            }
+        }
+    }
+
+    fn history_limit(&self) -> usize {
+        let size = self.value(b"HISTSIZE").unwrap_or_default();
+        let size = std::str::from_utf8(&size).ok();
+        size.and_then(|size| size.parse().ok()).unwrap_or(HISTORY)
+    }
+
+    /// Read the history file before the first command that needs it.
+    fn open_history(&mut self) {
+        if std::mem::replace(&mut self.editing.open, true) || raised() {
+            return;
+        }
+        let name = match (self.value(b"HISTFILE"), self.value(b"HOME")) {
+            (Some(name), _) => name,
+            (None, Some(home)) if !home.is_empty() => [&home[..], b"/.sh_history"].concat(),
+            _ => return,
+        };
+        let path = PathBuf::from(OsStr::from_bytes(&name));
+        let text = match fs::metadata(&path) {
+            Ok(found) if found.is_file() => end_of_file(&path),
+            Ok(_) => return,
+            Err(_) => Ok(Vec::new()),
+        };
+        let limit = self.history_limit();
+        for command in text.unwrap_or_default().split(|&b| b == b'\n') {
+            if !command.is_empty() {
+                self.editing.line.remember(command, limit);
+            }
+        }
+        self.editing.file = (!name.is_empty()).then_some(path);
+    }
+}
+
+/// Whether the user of the shell is not the one that started it.
+pub fn raised() -> bool {
+    let (real, effective) = bu_sys::user_ids();
+    real != effective || bu_sys::real_gid() != bu_sys::effective_gid()
+}
+
+/// The last whole lines of a file.
+fn end_of_file(path: &PathBuf) -> io::Result<Bytes> {
+    let mut file = File::open(path)?;
+    let start = file.metadata()?.len().saturating_sub(MOST_TEXT);
+    file.seek(SeekFrom::Start(start))?;
+    let mut text = Vec::new();
+    file.take(MOST_TEXT).read_to_end(&mut text)?;
+    if start > 0 {
+        let whole = text.iter().position(|&b| b == b'\n');
+        text.drain(..whole.map_or(text.len(), |i| i + 1));
+    }
+    Ok(text)
+}
+
+/// The shell's part in the editor's commands.
+struct Helper<'a>(&'a mut Shell);
+
+impl Helper<'_> {
+    /// Whether a word expands without running a command or writing an error.
+    fn is_quiet(&self, parts: &[Part]) -> bool {
+        parts.iter().all(|part| match part {
+            Part::Lit(_) | Part::Quoted(_) | Part::Tilde(_) => true,
+            Part::Double(parts) => self.is_quiet(parts),
+            Part::Param(param) => match (&param.name, &param.op) {
+                (Name::Var(name), Op::Value) => self.0.value(name).is_some(),
+                _ => false,
+            },
+            Part::Command(_) | Part::Arith(_) => false,
+        })
+    }
+}
+
+impl Host for Helper<'_> {
+    fn matches(&mut self, pattern: &[u8], command: &[u8]) -> bool {
+        // `^` ties the pattern to the start, and it is free everywhere else.
+        let anchored = pattern.strip_prefix(b"^");
+        let start: &[u8] = if anchored.is_some() { b"" } else { b"*" };
+        let pattern = [start, anchored.unwrap_or(pattern), b"*"].concat();
+        Pattern::plain(&pattern, self.0.charset()).matches(command)
+    }
+
+    fn paths(&mut self, word: &[u8]) -> Vec<(Bytes, bool)> {
+        let mut input = Input::fragment(word.to_vec(), self.0.line);
+        let Some(word) = Parser::new(&mut input, self.0).whole_word() else {
+            return Vec::new();
+        };
+        if !self.is_quiet(&word.0) {
+            return Vec::new();
+        }
+        let Ok(text) = self.0.expand_path(&word) else {
+            return Vec::new();
+        };
+        let found = pattern::glob(&text, self.0.charset());
+        let directory = |path: &Bytes| fs::metadata(OsStr::from_bytes(path)).map(|m| m.is_dir());
+        let mark = |path: Bytes| (directory(&path).unwrap_or(false), path);
+        let marked = found.into_iter().map(mark);
+        marked.map(|(directory, path)| (path, directory)).collect()
+    }
+
+    fn quote(&self, path: &[u8]) -> Bytes {
+        quote::word(path)
+    }
+
+    fn alias(&mut self, name: &[u8]) -> Option<Bytes> {
+        self.0.aliases.get(name).cloned()
+    }
+}

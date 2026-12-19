@@ -257,6 +257,21 @@ impl Pattern {
         }
     }
 
+    /// A pattern in which only a backslash quotes.
+    pub fn plain(text: &[u8], charset: Charset) -> Self {
+        let mut chars: Vec<Char> = Vec::new();
+        let mut quoted = false;
+        for unit in charset.units(text) {
+            if !quoted && unit.scalar() == Some('\\') {
+                quoted = true;
+            } else {
+                chars.push((unit, quoted));
+                quoted = false;
+            }
+        }
+        Self::from_chars(&chars, charset)
+    }
+
     pub fn matches(&self, text: &[u8]) -> bool {
         if let Some(own) = self.literal() {
             return own == text;

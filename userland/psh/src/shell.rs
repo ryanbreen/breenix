@@ -1,6 +1,7 @@
 //! The shell execution environment, POSIX.1-2024 XCU 2.13.
 use crate::{
     ast::{Bytes, Command},
+    edit::Editing,
     input::Host,
     jobs::{Jobs, Terminal},
     parser::is_name,
@@ -121,6 +122,7 @@ pub struct Shell {
     pub trapped: Option<(i32, usize)>,
     /// What a signal asked for while the shell read a line.
     pub unwind: Option<Unwind>,
+    pub editing: Editing,
     /// The status of the last command substitution in this command.
     pub substituted: Option<i32>,
     /// Remembered command paths and their use counts.
@@ -185,6 +187,7 @@ impl Shell {
             traps: Traps::default(),
             trapped: None,
             unwind: None,
+            editing: Editing::default(),
             substituted: None,
             hashed: BTreeMap::new(),
             saved: Vec::new(),
@@ -492,14 +495,17 @@ impl Shell {
             None => Ok(()),
         }
     }
-}
 
-impl Host for Shell {
-    fn alias(&self, name: &[u8]) -> Option<Bytes> {
-        self.aliases.get(name).cloned()
+    /// The expanded prompt. One that cannot be expanded must not end the
+    /// session.
+    pub fn prompt(&mut self, first: bool) -> Bytes {
+        let prompt = self.value(if first { b"PS1" } else { b"PS2" });
+        self.expand_prompt(prompt.unwrap_or_default())
+            .unwrap_or_default()
     }
 
-    fn read_line(&mut self, first: bool) -> io::Result<Option<Bytes>> {
+    /// Read a line that the terminal edits, if there is one.
+    fn read_plain(&mut self, first: bool) -> io::Result<Option<Bytes>> {
         let notify = self.interactive && first && self.option(Opt::Notify);
         if notify {
             self.traps.watch_children();
@@ -510,10 +516,8 @@ impl Host for Shell {
                 if first {
                     self.notify();
                 }
-                let prompt = self.value(if first { b"PS1" } else { b"PS2" });
-                // A prompt that cannot be expanded must not end the session.
-                let prompt = self.expand_prompt(prompt.unwrap_or_default());
-                self.error_text(&prompt.unwrap_or_default());
+                let prompt = self.prompt(first);
+                self.error_text(&prompt);
             }
             let line = read_until(0, b'\n', || notify || self.traps.interrupting().is_some());
             match line {
@@ -522,8 +526,31 @@ impl Host for Shell {
                 Err(error) => return Err(error),
             }
             self.attend()?;
-            prompts = notify && self.notify();
+            let news = if notify { self.news() } else { Bytes::new() };
+            prompts = !news.is_empty();
+            if prompts {
+                self.error_text(&[b"\n", &news[..]].concat());
+            }
         }
+    }
+}
+
+impl Host for Shell {
+    fn alias(&self, name: &[u8]) -> Option<Bytes> {
+        self.aliases.get(name).cloned()
+    }
+
+    fn read_line(&mut self, first: bool) -> io::Result<Option<Bytes>> {
+        if !self.interactive {
+            return self.read_plain(first);
+        }
+        let line = if self.edits() {
+            self.edit_line(first)?
+        } else {
+            self.read_plain(first)?
+        };
+        self.note_line(first, line.as_deref().unwrap_or_default());
+        Ok(line)
     }
 
     fn read_script(&mut self) -> io::Result<Option<Bytes>> {

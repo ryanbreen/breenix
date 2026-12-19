@@ -167,7 +167,7 @@ impl Job {
         self.changed = false;
         Ok(())
     }
-    /// Expect news of a stopped process, or of all of them, after a signal
+    /// Expect news of a stopped process, or of each one, after a signal
     /// that ends the stop.
     fn resumed(&mut self, pid: Option<i32>) {
         for process in &mut self.processes {
@@ -317,7 +317,7 @@ impl Terminal {
     }
     fn give_to(&self, group: i32) {
         if let Some(file) = &self.file {
-            // The terminal can be gone, and the job runs all the same.
+            // The terminal can be gone, and the job still runs.
             let _ = sys::give_terminal(file.as_raw_fd(), group);
         }
     }
@@ -359,7 +359,7 @@ impl Shell {
                 return false;
             }
             // Wait in the background until the user brings the shell forward.
-            // A group that nothing can resume does not stop.
+            // An orphaned group does not stop.
             let mut tries = 0;
             while !self.terminal.has_group(sys::own_group()) {
                 tries += 1;
@@ -532,7 +532,7 @@ impl Shell {
             if wakes(&self.traps).is_some() {
                 break Ok(None);
             }
-            // It always returns the error of an interrupted call.
+            // Its one result is the error of an interrupted call.
             let _ = old.suspend_without(handled);
         };
         old.restore()?;
@@ -665,6 +665,13 @@ impl Shell {
 
     /// Tell the user which jobs have changed.
     pub fn notify(&mut self) -> bool {
+        let text = self.news();
+        self.error_text(&text);
+        !text.is_empty()
+    }
+
+    /// The lines for jobs that stopped or ended since the last call.
+    pub fn news(&mut self) -> Bytes {
         self.poll_jobs();
         let mut text = Vec::new();
         for job in self.jobs.list.iter().filter(|job| job.changed) {
@@ -676,8 +683,7 @@ impl Shell {
         for job in &mut self.jobs.list {
             job.changed = false;
         }
-        self.error_text(&text);
-        !text.is_empty()
+        text
     }
 
     fn drop_ended(&mut self, which: impl Fn(&Job) -> bool) {
@@ -714,7 +720,7 @@ impl Shell {
         }
     }
 
-    /// Find a job for a built-in, or write why there is none.
+    /// Find a job for a built-in, or write why it is missing.
     fn find_job(&self, command: &str, id: &[u8]) -> Option<usize> {
         let found = if self.jobs.inherited && ["bg", "fg", "wait"].contains(&command) {
             Err(Missing::Job)
@@ -768,7 +774,7 @@ pub fn jobs(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     Ok(status)
 }
 
-/// The operands of `bg` and `fg`, or the status if there can be none.
+/// The operands of `bg` and `fg`, or the status without job control.
 fn controlled(shell: &mut Shell, args: &[Bytes], synopsis: &str) -> Result<Vec<Bytes>, i32> {
     let (_, ids) = letters(shell, args, b"", synopsis)?;
     if !shell.control {
@@ -1033,7 +1039,7 @@ pub fn kill(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     Ok(status)
 }
 
-/// `kill -l`: all the names, or what a number or a name stands for.
+/// `kill -l`: the list of names, or what a number or a name stands for.
 fn list_signals(shell: &mut Shell, words: &[Bytes]) -> Flow<i32> {
     let mut text = String::new();
     let mut status = 0;

@@ -121,7 +121,7 @@ fn all_valid(shell: &mut Shell, valid: bool) -> Flow<i32> {
 pub fn write_out(shell: &Shell, name: &[u8], text: &[u8]) -> Flow<i32> {
     if let Err(error) = write_all(1, text) {
         if shell.traps.ending() == Some(SIGPIPE) {
-            // The signal ends the shell, which says nothing then.
+            // The signal ends the shell, which is silent then.
             return Ok(1);
         }
         let reason = format!("write error: {}", file_error(&error));

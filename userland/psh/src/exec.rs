@@ -70,6 +70,9 @@ impl Shell {
                 self.status = READ_ERROR;
                 return Err(Unwind::Abort);
             }
+            if self.interactive && input.is_stdin() {
+                self.record(matches!(&command, Ok(Some(list)) if list.defines()));
+            }
             match command {
                 Ok(None) => break,
                 Ok(Some(list)) => {

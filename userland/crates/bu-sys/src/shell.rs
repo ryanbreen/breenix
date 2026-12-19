@@ -207,8 +207,8 @@ pub fn open(path: &CStr, flags: u32) -> io::Result<OwnedFd> {
     // SAFETY: open(2) only reads the terminated path, and takes the mode as an
     // integer. Std retries an interrupted call.
     let fd = check(unsafe { open(path.as_ptr(), flags, MODE) })?;
-    // SAFETY: the call above returned this new descriptor, which nothing else
-    // owns. Std has no safe way to own a number.
+    // SAFETY: the call above returned this new descriptor, so this is its
+    // only owner. Std has no safe way to own a number.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
@@ -247,8 +247,8 @@ pub const FIRST_COPY: i32 = 10;
 /// Duplicate a descriptor for the shell itself, out of the way of scripts.
 pub fn duplicate_owned(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
     let copy = duplicate(fd.as_raw_fd(), FIRST_COPY)?;
-    // SAFETY: the call above returned this new descriptor, which nothing else
-    // owns. Std cannot choose the new number.
+    // SAFETY: the call above returned this new descriptor, so this is its
+    // only owner. Std cannot choose the new number.
     Ok(unsafe { OwnedFd::from_raw_fd(copy) })
 }
 

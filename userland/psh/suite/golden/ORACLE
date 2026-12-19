@@ -113,6 +113,13 @@ closed-input	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76
 descriptor-limit	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 path-parts	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 command-exec	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+trap-exit	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+trap-actions	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+trap-list	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+trap-wait	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+trap-errexit	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+wait-status	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+kill-utility	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 getopts-groups	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 loop-conditions	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 here-umask	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10

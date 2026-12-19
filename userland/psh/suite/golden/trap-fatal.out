@@ -1,0 +1,4 @@
+alive
+trap -- 'echo bye $?' EXIT
+trap -- '' HUP
+bye 0

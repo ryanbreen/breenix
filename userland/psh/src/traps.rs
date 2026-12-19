@@ -185,8 +185,8 @@ impl Traps {
         if state.now != Some(Action::Catch) {
             state.seen = caught(number);
         }
-        // The system refuses to change KILL and STOP, which then do what they
-        // always do.
+        // The system refuses to change KILL and STOP, which keep their
+        // default.
         if sigaction(number, Some(&action), None).is_err() {
             return;
         }
@@ -246,7 +246,7 @@ impl Traps {
         );
     }
 
-    /// Set the action of a condition, or go back to the default with `None`.
+    /// Set the action of a condition, or go back to the default without one.
     fn set(&mut self, number: i32, action: Option<&[u8]>) {
         self.inherited = None;
         if number != EXIT && self.locked && self.starts_ignored(number) {
@@ -422,8 +422,8 @@ pub fn trap(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     if words.is_empty() {
         let mut list = shell.traps.listed();
         let mut text = Vec::new();
-        // With -p, also what is in its default state. KILL and STOP always
-        // are, and no shell can set them back.
+        // With -p, also what is in its default state. KILL and STOP
+        // cannot leave it, so they are not listed.
         for number in std::iter::once(EXIT).chain(named()) {
             let action = list.remove(&number);
             if action.is_some() || !letters.is_empty() && ![SIGKILL, SIGSTOP].contains(&number) {

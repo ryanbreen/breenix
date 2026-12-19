@@ -148,6 +148,10 @@ impl Decoder {
         self.pending.extend_from_slice(bytes);
         self.since.get_or_insert_with(Instant::now);
     }
+    /// Whether bytes wait for the rest of a key.
+    pub fn is_waiting(&self) -> bool {
+        !self.pending.is_empty()
+    }
     /// Expiration disambiguates a literal Escape. Paste waits for its end marker.
     pub fn take(&mut self, expired: bool) -> Option<Key> {
         let first = *self.pending.first()?;

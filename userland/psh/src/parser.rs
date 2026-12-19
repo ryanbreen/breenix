@@ -784,6 +784,13 @@ impl<'a> Parser<'a> {
         Ok(Word(vec![Part::Double(self.word(Mode::Here)?)]))
     }
 
+    /// Read input that is a single word.
+    pub fn whole_word(&mut self) -> Option<Word> {
+        let mut parts = self.word(Mode::Word).ok()?;
+        mark_tildes(&mut parts, false);
+        self.at(0).is_none().then_some(Word(parts))
+    }
+
     /// Read text to the end its mode gives, which stays for `Word` and is
     /// consumed for the others.
     fn word(&mut self, mode: Mode) -> Parsed<Vec<Part>> {

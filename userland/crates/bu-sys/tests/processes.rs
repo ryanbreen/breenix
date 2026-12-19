@@ -485,7 +485,10 @@ fn shell_opens() -> io::Result<()> {
     assert_eq!(std::fs::read(directory.join("file"))?, b"3");
 
     // A FIFO without a writer holds the open until the signal.
-    assert!(Command::new("mkfifo").arg(directory.join("fifo")).status()?.success());
+    assert!(Command::new("mkfifo")
+        .arg(directory.join("fifo"))
+        .status()?
+        .success());
     sigaction(SIGUSR1, Some(&Sigaction::counted()), None)?;
     let shell::Fork::Parent(pid) = shell::fork()? else {
         let error = shell::open(&path("fifo"), O_RDONLY).unwrap_err();

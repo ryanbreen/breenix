@@ -208,6 +208,11 @@ impl Shell {
         Ok(self.expand_one(&word.0, 0)?.bytes)
     }
 
+    /// Expand a word that can be a pathname pattern.
+    pub fn expand_path(&mut self, word: &Word) -> Flow<Text> {
+        self.expand_one(&word.0, 0)
+    }
+
     pub fn expand_pattern(&mut self, word: &Word) -> Flow<Pattern> {
         let text = self.expand_one(&word.0, 0)?;
         Ok(Pattern::new(&text, self.charset()))

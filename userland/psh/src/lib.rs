@@ -14,6 +14,7 @@ mod arith;
 mod ast;
 mod builtins;
 mod directory;
+mod edit;
 mod exec;
 mod expand;
 mod input;
@@ -226,8 +227,7 @@ fn open_script(shell: &mut Shell) -> Result<Script, (String, u8)> {
 /// An interactive shell runs the file that `ENV` names, unless its privilege
 /// was raised.
 fn read_env(shell: &mut Shell) {
-    let (real, effective) = bu_sys::user_ids();
-    if real != effective || bu_sys::real_gid() != bu_sys::effective_gid() {
+    if edit::raised() {
         return;
     }
     let Some(name) = shell.value(b"ENV").filter(|name| !name.is_empty()) else {

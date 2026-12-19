@@ -1,0 +1,30 @@
+trap -- 'echo '\''a b'\''' EXIT
+trap -- 'echo dash' HUP
+trap -- 'echo '\''a b'\''' INT
+trap -- '' TERM
+0
+trap -- 'echo '\''a b'\''' INT
+trap -- '' TERM
+trap -- - QUIT
+0
+trap -- 'echo '\''a b'\''' EXIT
+trap -- 'echo dash' HUP
+trap -- 'echo '\''a b'\''' INT
+trap -- '' TERM
+trap -- 'echo q' QUIT
+trap -- '' TERM
+trap -- 'echo '\''a b'\''' EXIT
+trap -- 'echo dash' HUP
+trap -- 'echo '\''a b'\''' INT
+trap -- '' TERM
+trap -- 'echo '\''a b'\''' EXIT
+trap -- 'echo z' HUP
+trap -- 'echo z' INT
+trap -- 'echo z' TERM
+trap -- 'echo '\''a b'\''' EXIT
+1
+1
+1
+trap -- '' EXIT
+trap -- 'y' QUIT
+trap -- 'y' QUIT

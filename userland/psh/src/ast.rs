@@ -55,6 +55,17 @@ pub enum Op {
 #[derive(Debug, Default)]
 pub struct List(pub Vec<Item>);
 
+impl List {
+    /// Whether it is a function definition.
+    pub fn defines(&self) -> bool {
+        let first = self
+            .0
+            .first()
+            .and_then(|item| item.and_or.first.commands.first());
+        first.is_some_and(|command| matches!(command.kind, Kind::Function { .. }))
+    }
+}
+
 #[derive(Debug)]
 pub struct Item {
     pub and_or: AndOr,

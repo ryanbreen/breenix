@@ -5,15 +5,16 @@ utilities it names. The `gnu` rows come from `bcapture --linux`, which runs
 `bash --posix` (the package version is in `golden/ORACLE`) as a black box.
 Most cases read their script from `inputs/ID.in` on standard input.
 
-The `manual` rows are help, the version, psh's own wording for options it
-refuses, prompts, and the cases whose reference status is 126 or 127.
-bcapture does not record those two, because the container can also cause
-them. The messages and statuses of `script-missing`, `script-directory`,
+The `manual` rows are help, the version, psh's own usage lines, job lines,
+terminal sessions, and the cases whose reference status is 126, 127, or a
+signal. bcapture does not record those, because the container can also
+cause them. The messages and statuses of `script-missing`, `script-directory`,
 and `fatal-exec` are the reference's own.
 
 `terminal` writes a word to the terminal from its prompt. Standard error is
 a separate stream in these records, so the screen would not otherwise show
-that the shell is ready for the next key.
+that the shell is ready for the next key. The other terminal cases begin with
+`exec 2>/dev/tty`, which puts the prompts and the vi-mode line on the screen.
 
 psh differs from the reference on purpose in these places, which the cases
 leave out or avoid.
@@ -38,4 +39,24 @@ leave out or avoid.
   The reference ends the loop there.
 - A here-document's delimiter can use `$'...'`, as 2.7.4 allows.
 - Bytes that are not UTF-8 appear as they are in messages and traces.
+- Job lines have the format of POSIX `jobs`, such as `Stopped (SIGSTOP)` and
+  `Done(3)`. The `&` of a background job is not part of its text.
+- A foreground job that stops ends the rest of its command line in an
+  interactive shell. Its status is 128 plus the signal, also for a pipeline.
+- In a function that a trap's action calls, `exit` without an operand uses the
+  status from before the trap, as 2.15 says, and `return` uses the function's.
+- An action that runs because of a command after `!` sees the status from
+  before the inversion.
+- A signal that was ignored when a script started stays ignored, and `trap`
+  does not list it.
+- SIGQUIT keeps its default action in a script.
+- `kill` accepts signal names in either case, and with a `SIG` prefix. It has
+  no names for real-time signals.
+- The message for a command that a signal ended has no process ID or text.
+- `jobs` forgets a job after it reports its end, and `wait` with the ID of
+  such a job gives 127.
+- vi mode writes a control character as `^X`, also a tab, and a malformed byte
+  in octal. Control-W removes one word and the blanks after it.
+- The history file has one line for each line of a command. A command of
+  several lines is several entries when a later shell reads them.
 - Arrays, `+=`, and the other extensions of the reference are absent.
