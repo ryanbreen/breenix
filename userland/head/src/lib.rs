@@ -3,6 +3,7 @@ use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use std::process::ExitCode;
 const HELP: &str = "Usage: head [OPTION]... [FILE]...
+  -NUM first counts lines. Append b, k, m, or c for blocks, KiB, MiB, or bytes.
   -n --lines=N  Count records   -c --bytes=N  Count bytes
   -q --quiet --silent  Hide headings   -v --verbose  Always show headings
   -z --zero-terminated  Separate records with NUL
@@ -26,18 +27,34 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 1);
     }
-    let args: Vec<_> = argv.skip(1).collect();
-    let mut args = args;
-    if let Some(word) = args.first().and_then(|w| w.to_str()) {
-        if let Some(body) = word.strip_prefix('-') {
-            let n = body.bytes().take_while(u8::is_ascii_digit).count();
-            let (digits, flags) = body.split_at(n);
-            if n > 0 && flags.chars().all(|f| "clqv".contains(f)) {
-                let unit = if flags.contains('c') { 'c' } else { 'n' };
-                let extra = flags.replace(['c', 'l'], "");
-                let sign = if word.starts_with('+') { "+" } else { "" };
-                args[0] = format!("-{extra}{unit}{sign}{digits}").into();
+    let mut args: Vec<_> = argv.skip(1).collect();
+    // Only argv[1] admits this syntax. Keep later options in command order.
+    if let Some(body) = args
+        .first()
+        .and_then(|w| w.to_str())
+        .and_then(|s| s.strip_prefix('-'))
+    {
+        let (digits, flags) = body.split_at(body.bytes().take_while(u8::is_ascii_digit).count());
+        if !digits.is_empty() && flags.bytes().all(|c| b"bkmlcqv".contains(&c)) {
+            let mut unit = 'n';
+            let mut scale = "";
+            let mut headers = String::new();
+            for flag in flags.chars() {
+                match flag {
+                    'q' | 'v' => headers.push(flag),
+                    'l' => unit = 'n',
+                    'c' => unit = 'c',
+                    other => {
+                        unit = 'c';
+                        scale = match other {
+                            'b' => "b",
+                            'k' => "K",
+                            _ => "M",
+                        };
+                    }
+                }
             }
+            args[0] = format!("-{headers}{unit}{digits}{scale}").into();
         }
     }
     let parsed = match bu_opt::getopt_long(OPTIONS, &args) {

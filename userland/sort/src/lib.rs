@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 const HELP: &str = r#"Usage: sort [OPTION]... [FILE]...
+  +F[.C] [-F[.C]] selects a zero-based key with an exclusive end.
 Order records from files or stdin. Use -z for NUL records and -t SEP for fields.
   -k F[.C][OPTS][,F[.C][OPTS]] compare a key (fields and bytes start at 1)
   -b skip blanks   -d dictionary   -f fold case   -i printable only   -r reverse
@@ -53,12 +54,78 @@ const OPTIONS: &[Spec] = &[
     Spec::new("version", None, Arg::Flag),
 ];
 
+// Convert the GNU manual's zero-based, half-open positions to -k.
+fn position(s: &str, start: bool) -> Option<String> {
+    let s = s.strip_prefix(if start { '+' } else { '-' })?;
+    let flags = s.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if !flags.bytes().all(|b| b"bdfighMnRrV".contains(&b)) {
+        return None;
+    }
+    let number = &s[..s.len() - flags.len()];
+    let (field, column) = number.split_once('.').unwrap_or((number, "0"));
+    let field = field.parse::<usize>().ok()?;
+    let column = column.parse::<usize>().ok()?;
+    if !start && column == 0 {
+        return Some(format!("{field}{flags}"));
+    }
+    Some(format!(
+        "{}.{}{flags}",
+        field.checked_add(1)?,
+        column.checked_add(usize::from(start))?
+    ))
+}
+
+fn traditional_keys(args: &mut Vec<std::ffi::OsString>) {
+    let posix = std::env::var_os("POSIXLY_CORRECT").is_some();
+    let traditional = matches!(
+        std::env::var("_POSIX2_VERSION").as_deref(),
+        Ok("199209" | "200809")
+    );
+    let mut i = 0;
+    while i < args.len() {
+        let word = &args[i];
+        if word == "--" {
+            break;
+        }
+        if let Some(mut key) = word.to_str().and_then(|s| position(s, true)) {
+            let end = args
+                .get(i + 1)
+                .and_then(|w| w.to_str())
+                .and_then(|s| position(s, false));
+            if traditional || (!posix && end.is_some()) {
+                if let Some(end) = end {
+                    key.push(',');
+                    key.push_str(&end);
+                    args.remove(i + 1);
+                }
+                args[i] = format!("-k{key}").into();
+                i += 1;
+                continue;
+            }
+        }
+        // Do not interpret a separator, output path, or other required value as a key.
+        let takes_next = match word.as_encoded_bytes() {
+            [b'-', b'-', long @ ..] => {
+                !long.contains(&b'=')
+                    && matches!(bu_opt::long_option(OPTIONS, long), Ok((_, Arg::Required)))
+            }
+            [b'-', short @ ..] if !short.is_empty() => {
+                short.iter().position(|b| b"koStT".contains(b)) == Some(short.len() - 1)
+            }
+            _ if posix => break,
+            _ => false,
+        };
+        i += 1 + usize::from(takes_next);
+    }
+}
+
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let diag = Diagnostics("sort");
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 2);
     }
-    let args: Vec<_> = argv.skip(1).collect();
+    let mut args: Vec<_> = argv.skip(1).collect();
+    traditional_keys(&mut args);
 
     let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
         Ok(p) => p,

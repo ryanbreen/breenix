@@ -15,3 +15,7 @@ bad-sleep	Homebrew gtail	tail (GNU coreutils) 9.12
 directory-first	Homebrew gtail	tail (GNU coreutils) 9.12
 last-block	Homebrew gtail	tail (GNU coreutils) 9.12
 last-partial	Homebrew gtail	tail (GNU coreutils) 9.12
+numeric-last	Homebrew gtail	tail (GNU coreutils) 9.12
+numeric-start	Homebrew gtail	tail (GNU coreutils) 9.12
+numeric-blocks	Homebrew gtail	tail (GNU coreutils) 9.12
+traditional-number	Homebrew gtail	tail (GNU coreutils) 9.12

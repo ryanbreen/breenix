@@ -12,3 +12,5 @@ groups-2	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4a
 groups-3	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e uniq	uniq (GNU coreutils) 9.1
 groups-4	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e uniq	uniq (GNU coreutils) 9.1
 raw-option-value	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e uniq	uniq (GNU coreutils) 9.1
+numeric-chars	Homebrew guniq	uniq (GNU coreutils) 9.12
+traditional-number	Homebrew guniq	uniq (GNU coreutils) 9.12

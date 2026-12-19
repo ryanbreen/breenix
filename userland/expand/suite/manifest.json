@@ -3,6 +3,7 @@
   "program": "expand",
   "binary": "expand",
   "cases": [
+    {"id": "numeric-stops", "argv": ["-3,6"], "source": "gnu"},
     {
       "id": "initial",
       "argv": [

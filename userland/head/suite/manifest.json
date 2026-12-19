@@ -3,6 +3,10 @@
   "program": "head",
   "binary": "head",
   "cases": [
+    {"id": "traditional-number", "source": "gnu", "argv": ["-1m"]},
+    {"id": "first", "argv": ["-1"], "source": "gnu"},
+    {"id": "blocks", "argv": ["-1bq"], "source": "gnu"},
+    {"id": "override", "argv": ["-1kv", "-n1"], "source": "gnu"},
     {
       "id": "minus",
       "argv": [

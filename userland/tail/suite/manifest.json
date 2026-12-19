@@ -3,6 +3,10 @@
   "program": "tail",
   "binary": "tail",
   "cases": [
+    {"id": "traditional-number", "source": "gnu", "argv": ["-1f", "missing"]},
+    {"id": "numeric-last", "argv": ["-1"], "source": "gnu"},
+    {"id": "numeric-start", "argv": ["+3"], "source": "gnu", "env": {"_POSIX2_VERSION": "199209"}},
+    {"id": "numeric-blocks", "argv": ["+1b"], "source": "gnu", "env": {"_POSIX2_VERSION": "199209"}},
     {
       "id": "start",
       "argv": [

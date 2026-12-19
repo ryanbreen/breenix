@@ -8,3 +8,7 @@ raw-input	Homebrew ghead	head (GNU coreutils) 9.12
 old-count	Homebrew ghead	head (GNU coreutils) 9.12
 zero-size	Homebrew ghead	head (GNU coreutils) 9.12
 directory-first	Homebrew ghead	head (GNU coreutils) 9.12
+first	Homebrew ghead	head (GNU coreutils) 9.12
+blocks	Homebrew ghead	head (GNU coreutils) 9.12
+override	Homebrew ghead	head (GNU coreutils) 9.12
+traditional-number	Homebrew ghead	head (GNU coreutils) 9.12

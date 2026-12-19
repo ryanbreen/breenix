@@ -3,6 +3,8 @@
   "program": "sort",
   "binary": "sort",
   "cases": [
+    {"id": "numeric-position", "argv": ["+1"], "source": "gnu", "env": {"_POSIX2_VERSION": "199209"}},
+    {"id": "numeric-positions", "argv": ["+1", "-2"], "source": "gnu"},
     {
       "id": "carry",
       "argv": ["--batch-size=2", "-S1b", "-T.", "-uk2,2n"],

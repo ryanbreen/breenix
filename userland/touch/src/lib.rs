@@ -77,12 +77,32 @@ fn update(
     bu_sys::datetime::set_fd_times(file.as_raw_fd(), a, m).map_err(|e| ("setting times of", e))
 }
 
+fn legacy_stamp(word: &OsStr) -> Option<(&str, String)> {
+    let text = word.to_str()?;
+    if !matches!(text.len(), 8 | 10) || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let tz = std::env::var_os("TZ");
+    let zone = Zone::load(match tz.as_deref() {
+        Some(v) => Some(v.to_str()?),
+        None => None,
+    })
+    .ok()?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    let base = Timestamp::new(now.as_secs() as i64, 0).ok()?;
+    let time = zone.parse_numeric(text, base, false).ok()?;
+    let year = zone.format(time, "%Y").ok()?.parse::<i32>().ok()?;
+    (1969..=1999)
+        .contains(&year)
+        .then(|| (text, format!("{year}{}.00", &text[..8])))
+}
+
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         return DIAG.error(e, 1);
     }
     let args: Vec<_> = argv.skip(1).collect();
-    let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
+    let mut parsed = match bu_opt::getopt_native(OPTIONS, &args) {
         Ok(p) => p,
         Err(e) => return DIAG.usage_os(&e, 1),
     };
@@ -133,6 +153,25 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     }
     if parsed.operands.is_empty() {
         return DIAG.usage("missing file operand", 1);
+    }
+    // The pre-2001 syntax is ambiguous with a numeric filename. A date
+    // outside the documented year range remains a file operand.
+    let old;
+    if numeric.is_none()
+        && date.is_none()
+        && reference.is_none()
+        && parsed.operands.len() >= 2
+        && std::env::var("_POSIX2_VERSION").as_deref() == Ok("199209")
+    {
+        if let Some((original, stamp)) = legacy_stamp(parsed.operands[0]) {
+            DIAG.error(
+                format!("warning: 'touch {original}' is obsolete; use 'touch -t {stamp}'"),
+                0,
+            );
+            old = stamp;
+            numeric = Some(OsStr::new(&old));
+            parsed.operands.remove(0);
+        }
     }
     let mut times = [NOW; 2];
     if let Some(name) = reference {

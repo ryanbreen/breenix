@@ -42,3 +42,5 @@ directory	Homebrew gsort	sort (GNU coreutils) 9.12
 raw-option-value	Homebrew gsort	sort (GNU coreutils) 9.12
 latin-argument	Homebrew gsort	sort (GNU coreutils) 9.12
 reverse	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 sort	coreutils 9.7-3
+numeric-position	Homebrew gsort	sort (GNU coreutils) 9.12
+numeric-positions	Homebrew gsort	sort (GNU coreutils) 9.12

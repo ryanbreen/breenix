@@ -1,0 +1,1 @@
+{prog}: warning: 'touch 0102030499' is obsolete; use 'touch -t 199901020304.00'

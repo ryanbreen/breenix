@@ -3,6 +3,7 @@ use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use std::process::ExitCode;
 const HELP: &str = "Usage: tail [OPTION]... [FILE]...
+  -NUM or +NUM alone counts from the end or start. Append b, c, or l, then optional f.
   -n --lines=N  Count records   -c --bytes=N  Count bytes
   -q --quiet --silent  Hide headings   -v --verbose  Always show headings
   -z --zero-terminated  Separate records with NUL
@@ -32,24 +33,44 @@ const OPTIONS: &[Spec] = &[
     Spec::new("help", None, Arg::Flag),
     Spec::new("version", None, Arg::Flag),
 ];
+// The 2001 standard reserves +NUM for a filename. Before 2001 even
+// "-c file" selected the default byte count rather than consuming file.
+fn traditional(word: &str, version: &str) -> Option<String> {
+    let body = word.strip_prefix(['-', '+'])?;
+    let plus = word.starts_with('+');
+    if plus && version == "200112" {
+        return None;
+    }
+    let (digits, flags) = body.split_at(body.bytes().take_while(u8::is_ascii_digit).count());
+    let unit = flags.strip_suffix('f').unwrap_or(flags);
+    if !matches!(unit, "" | "b" | "c" | "l") {
+        return None;
+    }
+    if digits.is_empty() && !plus && version != "199209" && matches!(body, "" | "c" | "f") {
+        return None;
+    }
+    let count = if digits.is_empty() { "10" } else { digits };
+    let sign = if plus { "+" } else { "" };
+    let follow = if flags.ends_with('f') { "f" } else { "" };
+    let (opt, scale) = match unit {
+        "b" => ("c", "b"),
+        "c" => ("c", ""),
+        _ => ("n", ""),
+    };
+    Some(format!("-{follow}{opt}{sign}{count}{scale}"))
+}
+
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let name = "tail";
     let diag = Diagnostics(name);
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 1);
     }
-    let args: Vec<_> = argv.skip(1).collect();
-    let mut args = args;
-    if let Some(word) = args.first().and_then(|w| w.to_str()) {
-        if let Some(body) = word.strip_prefix('-').or_else(|| word.strip_prefix('+')) {
-            let n = body.bytes().take_while(u8::is_ascii_digit).count();
-            let (digits, flags) = body.split_at(n);
-            if n > 0 && flags.chars().all(|f| "clfqv".contains(f)) {
-                let unit = if flags.contains('c') { 'c' } else { 'n' };
-                let extra = flags.replace(['c', 'l'], "");
-                let sign = if word.starts_with('+') { "+" } else { "" };
-                args[0] = format!("-{extra}{unit}{sign}{digits}").into();
-            }
+    let mut args: Vec<_> = argv.skip(1).collect();
+    let version = std::env::var("_POSIX2_VERSION").unwrap_or_default();
+    if let [word] | [word, _] = args.as_mut_slice() {
+        if let Some(option) = word.to_str().and_then(|s| traditional(s, &version)) {
+            *word = option.into();
         }
     }
     let parsed = match bu_opt::getopt_long(OPTIONS, &args) {

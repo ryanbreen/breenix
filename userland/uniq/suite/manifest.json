@@ -3,6 +3,8 @@
   "program": "uniq",
   "binary": "uniq",
   "cases": [
+    {"id": "traditional-number", "source": "gnu", "argv": ["-1"]},
+    {"id": "numeric-chars", "argv": ["+1"], "source": "gnu", "env": {"_POSIX2_VERSION": "199209"}},
     {
       "id": "counts",
       "argv": [

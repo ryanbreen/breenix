@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 const HELP: &str = "Usage: od [OPTION]... [FILE]...
+A final +OFFSET skips octal bytes. Append . for decimal or b for blocks.
 Show input in blocks. -A d|o|x|n selects offsets. -t acdfoux accepts numeric sizes and z adds text.
 -j N skips bytes, -N N limits bytes, -w[N] sets row size, -v keeps duplicates.
 -c shows escapes, -x hex words, -S N or --strings[=N] terminated strings. --endian=big|little sets byte order.
@@ -238,6 +239,21 @@ fn address(radix: &str, n: u64) -> String {
     }
 }
 
+fn offset(word: &std::ffi::OsStr) -> Option<u64> {
+    let text = word.to_str()?;
+    let body = text.strip_prefix('+').unwrap_or(text);
+    if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        return u64::from_str_radix(hex, 16).ok();
+    }
+    let digits = body.strip_suffix('b').unwrap_or(body);
+    let value = if let Some(decimal) = digits.strip_suffix('.') {
+        decimal.parse::<u64>().ok()?
+    } else {
+        u64::from_str_radix(digits, 8).ok()?
+    };
+    value.checked_mul(if digits == body { 1 } else { 512 })
+}
+
 fn dump(
     status: &std::cell::Cell<u8>,
     p: bu_opt::Parsed<'_>,
@@ -249,6 +265,12 @@ fn dump(
     let mut strings = None;
     let mut formats = Vec::new();
     let mut traditional = false;
+    let short_form = p.options.iter().all(|o| {
+        matches!(
+            o.name,
+            "a" | "o1" | "c" | "u2" | "f4" | "d4" | "d8" | "o2" | "d2" | "x2"
+        )
+    });
     let mut operands = p.operands;
     for o in p.options {
         let v = o.value.unwrap_or_default().to_str().unwrap_or_default();
@@ -314,21 +336,48 @@ fn dump(
         .unwrap();
     let diag = Diagnostics("od");
     let mut input: Box<dyn Read + '_> = Box::new(io::empty());
+    let mut label = None;
     if traditional {
-        if let Some(offset) = operands.last().and_then(|s| s.to_str()).filter(|s| {
-            s.starts_with('+') || operands.len() > 1 && s.starts_with(|c: char| c.is_ascii_digit())
-        }) {
-            let digits = offset.strip_prefix('+').unwrap_or(offset);
-            skip = if let Some(decimal) = digits.strip_suffix('.') {
-                decimal.parse().map_err(io::Error::other)?
-            } else if digits.starts_with("0x") {
-                number(digits)?
-            } else {
-                number(&format!("0{digits}"))?
-            };
+        if operands.len() > 3 {
+            return Err(io::Error::other("too many operands"));
+        }
+        if operands.len() >= 2 && offset(operands[operands.len() - 2]).is_some() {
+            label = offset(operands.last().unwrap());
+            if label.is_some() {
+                operands.pop();
+            }
+        }
+        if let Some(n) = operands.last().and_then(|s| offset(s)) {
+            skip = n;
+            operands.pop();
+        }
+        if operands.len() > 1 {
+            return Err(io::Error::other("invalid offset"));
+        }
+    } else if short_form && operands.len() <= 2 {
+        if let Some(n) = operands
+            .last()
+            .filter(|s| operands.len() == 2 || s.as_encoded_bytes().starts_with(b"+"))
+            .and_then(|s| offset(s))
+        {
+            skip = n;
             operands.pop();
         }
     }
+    let display = |pos: u64| {
+        let mut addr = address(&radix, pos);
+        if let Some(base) = label {
+            if !addr.is_empty() {
+                addr.push(' ');
+            }
+            let n = base.wrapping_add(pos - skip);
+            addr.push_str(&format!(
+                "({})",
+                address(if radix == "n" { "o" } else { &radix }, n)
+            ));
+        }
+        addr
+    };
     if operands.is_empty() {
         input = Box::new(io::stdin().lock())
     }
@@ -356,7 +405,7 @@ fn dump(
                 } else {
                     if b == 0 && run.len() >= min {
                         if radix != "n" {
-                            write!(out, "{} ", address(&radix, pos - run.len() as u64))?
+                            write!(out, "{} ", display(pos - run.len() as u64))?
                         }
                         out.write_all(&run)?;
                         writeln!(out)?
@@ -368,7 +417,7 @@ fn dump(
             if n == 0 {
                 if input.limit() == 0 && run.len() >= min && !run.is_empty() {
                     if radix != "n" {
-                        write!(out, "{} ", address(&radix, pos - run.len() as u64))?
+                        write!(out, "{} ", display(pos - run.len() as u64))?
                     }
                     out.write_all(&run)?;
                     writeln!(out)?
@@ -400,7 +449,7 @@ fn dump(
             }
             repeat = true
         } else {
-            let addr = address(&radix, pos);
+            let addr = display(pos);
             for (i, f) in formats.iter().enumerate() {
                 if i == 0 {
                     write!(out, "{addr}")?
@@ -430,8 +479,8 @@ fn dump(
         }
         pos += n as u64;
     }
-    if radix != "n" && (status.get() == 0 || pos > skip) {
-        writeln!(out, "{}", address(&radix, pos))?
+    if (radix != "n" || label.is_some()) && (status.get() == 0 || pos > skip) {
+        writeln!(out, "{}", display(pos))?
     }
     Ok(())
 }
