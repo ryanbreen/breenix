@@ -259,7 +259,15 @@ fn run(mut p: Parsed) -> io::Result<u8> {
                     continue;
                 }
             }
-            let n = input.read(&mut buf)?;
+            let n = match input.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    bu_diag::Diagnostics("pv").operand(path, bu_diag::file_error(&e));
+                    status |= 16;
+                    break;
+                }
+            };
             if n == 0 {
                 break;
             }
