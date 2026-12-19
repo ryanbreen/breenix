@@ -90,24 +90,22 @@ enum Hop {
     Reached,
 }
 
-// RFC 1122 sections 3.2.2.1 and 3.2.2.4. Network, host, and
-// source-route failures are hints. Keep probing through them.
+// Finish this hop's tries after an unreachable report. A later probe
+// at the same TTL can still establish arrival.
 fn report(error: Option<(u8, u8)>, icmp: bool, target: bool) -> Hop {
     match error {
         None if icmp && target => Hop::Reached,
         Some((3, 3)) if !icmp && target => Hop::Reached,
         Some((11, 0)) => Hop::Next(""),
         Some((11, 1)) => Hop::Next("!T"),
-        Some((3, 0)) => Hop::Next("!N"),
-        Some((3, 1)) => Hop::Next("!H"),
+        Some((3, 0 | 6)) => Hop::Stop("!N"),
+        Some((3, 1 | 7)) => Hop::Stop("!H"),
         Some((3, 2)) => Hop::Stop("!P"),
         Some((3, 4)) => Hop::Stop("!F"),
-        Some((3, 5)) => Hop::Next("!S"),
-        Some((3, 6)) => Hop::Stop("!N"),
-        Some((3, 7)) => Hop::Stop("!H"),
+        Some((3, 5)) => Hop::Stop("!S"),
         Some((3, 8)) => Hop::Stop("!U"),
         Some((3, 9 | 10 | 13 | 14 | 15)) => Hop::Stop("!X"),
-        Some((3, 11 | 12)) => Hop::Next("!T"),
+        Some((3, 11 | 12)) => Hop::Stop("!T"),
         _ => Hop::Stop("!"),
     }
 }

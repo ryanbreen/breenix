@@ -6,7 +6,7 @@ fn only_matching_port_unreachable_completes_udp() {
     assert_ne!(report(Some((3, 3)), true, true), Hop::Reached);
     assert_ne!(report(Some((3, 3)), false, false), Hop::Reached);
     assert_eq!(report(Some((11, 0)), false, false), Hop::Next(""));
-    assert_eq!(report(Some((3, 1)), false, false), Hop::Next("!H"));
+    assert_eq!(report(Some((3, 1)), false, false), Hop::Stop("!H"));
     assert_eq!(report(Some((3, 2)), false, true), Hop::Stop("!P"));
     assert_eq!(report(Some((3, 7)), false, false), Hop::Stop("!H"));
     assert_eq!(report(Some((3, 8)), false, false), Hop::Stop("!U"));
