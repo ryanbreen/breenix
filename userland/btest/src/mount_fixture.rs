@@ -1,4 +1,4 @@
-//! A supervised UFS mount under the private case directory. Cleanup selects
+//! A supervised UFS mount under the private suite directory. Cleanup selects
 //! by path because another suite may also be using UFS.
 use std::{
     fs::{self, File},
@@ -15,17 +15,27 @@ pub struct ScratchMount {
 }
 impl ScratchMount {
     pub fn start(root: &Path, binary: &Path, id: &str, out: &mut Vec<u8>) -> io::Result<Self> {
-        let path = root.join("mnt");
+        // A budget walk in the case directory can hold a directory lease
+        // across detach. Keep the server's mount beside the umount case.
+        let detach = binary.ends_with("umount");
+        let path = if detach {
+            root.with_extension("ufs")
+        } else {
+            root.join("mnt")
+        };
         fs::create_dir(&path)?;
         let server = Command::new("/usr/libexec/breenix/memfsd_test")
             .arg(&path)
             .stdout(Stdio::piped())
-            .spawn()?;
+            .spawn()
+            .inspect_err(|_| {
+                let _ = fs::remove_dir(&path);
+            })?;
         let mut mount = Self {
             path,
             server,
             held: None,
-            expect_detached: binary.ends_with("umount") && id != "excluded",
+            expect_detached: detach && id != "excluded",
         };
         let mut line = [0; 6];
         mount
@@ -36,6 +46,9 @@ impl ScratchMount {
             .read_exact(&mut line)?;
         if &line != b"READY\n" || !mount.present()? {
             return Err(io::Error::other("missing scratch mount"));
+        }
+        if detach {
+            std::os::unix::fs::symlink(&mount.path, root.join("mnt"))?;
         }
         if matches!(id, "lazy" | "force") {
             mount.held = Some(File::create(mount.path.join("held"))?)
@@ -68,5 +81,6 @@ impl Drop for ScratchMount {
             let _ = self.server.kill();
         }
         let _ = self.server.wait();
+        let _ = fs::remove_dir(&self.path);
     }
 }
