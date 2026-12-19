@@ -215,7 +215,8 @@ it reads at most the last MiB.
 How many previous commands the history keeps, 500 unless it is set.
 .TP
 .BR HOME ", " IFS ", " PATH ", " CDPATH ", " PS1 ", " PS2 ", " PS4
-As POSIX describes them.
+As POSIX describes them. In PS1, ! stands for the number of the next command,
+and !! for an exclamation mark.
 .SH EXIT STATUS
 The status of the last command, or of
 .BR exit .

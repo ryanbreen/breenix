@@ -505,8 +505,30 @@ impl Shell {
     /// session.
     pub fn prompt(&mut self, first: bool) -> Bytes {
         let prompt = self.value(if first { b"PS1" } else { b"PS2" });
-        self.expand_prompt(prompt.unwrap_or_default())
-            .unwrap_or_default()
+        let prompt = self.expand_prompt(prompt.unwrap_or_default());
+        let prompt = prompt.unwrap_or_default();
+        if first && prompt.contains(&b'!') {
+            return self.number_prompt(&prompt);
+        }
+        prompt
+    }
+
+    /// Replace `!` with the number of the next command, and `!!` with `!`.
+    /// POSIX lets this come after the other expansions, so that a command in
+    /// the prompt can use `!`.
+    fn number_prompt(&mut self, prompt: &[u8]) -> Bytes {
+        self.open_history();
+        let number = self.history().numbers().end.to_string();
+        let mut out = Vec::new();
+        let mut bytes = prompt.iter().copied().peekable();
+        while let Some(b) = bytes.next() {
+            if b == b'!' && bytes.next_if_eq(&b'!').is_none() {
+                out.extend(number.as_bytes());
+            } else {
+                out.push(b);
+            }
+        }
+        out
     }
 
     /// Read a line that the terminal edits, if there is one.
