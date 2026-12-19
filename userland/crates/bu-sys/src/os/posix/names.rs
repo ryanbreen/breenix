@@ -67,7 +67,8 @@ extern "C" {
 
 pub fn system_fields() -> io::Result<[OsString; 6]> {
     let mut fields = [[0; abi::UTS_WIDTH]; abi::UTS_COUNT];
-    // SAFETY: writable native utsname, checked against uname(1) in system_names.
+    // SAFETY: uname(2) writes one utsname to the exclusive array, whose size
+    // system_names checks. Std does not report the system's names.
     checked(unsafe { uname(&mut fields) })?;
     let mut result: [OsString; 6] = Default::default();
     for (dest, field) in result.iter_mut().zip(fields) {
@@ -90,7 +91,9 @@ pub fn system_fields() -> io::Result<[OsString; 6]> {
             }
             let mut bytes = vec![0; 4096];
             let mut len = bytes.len();
-            // SAFETY: counted writable storage and a null new-value pointer.
+            // SAFETY: sysctlbyname(3) reads the terminated name and writes at
+            // most len bytes, the length of the private buffer, and then len. A
+            // null new value makes the call a read. Std has no sysctl.
             checked(unsafe {
                 sysctlbyname(name.as_ptr(), bytes.as_mut_ptr(), &mut len, ptr::null(), 0)
             })?;
@@ -115,14 +118,30 @@ pub fn set_hostname(name: &[u8]) -> io::Result<()> {
         .len()
         .try_into()
         .map_err(|_| io::ErrorKind::InvalidInput)?;
-    // SAFETY: the host reads the counted bytes during the call.
+    // SAFETY: sethostname(2) only reads len bytes, the length of the live
+    // slice. Std cannot set the host name.
     checked(unsafe { sethostname(name.as_ptr(), len) })
 }
 
+/// A list from a successful getaddrinfo(3), so not null.
 struct Answers(*mut Address);
+impl Answers {
+    fn iter(&self) -> impl Iterator<Item = &Address> {
+        let mut next = self.0.cast_const();
+        std::iter::from_fn(move || {
+            // SAFETY: each pointer is null or a node of the list, which self
+            // keeps live and unmodified. Std's resolver hides the canonical
+            // name and rejects names that are not UTF-8.
+            let entry = unsafe { next.as_ref() }?;
+            next = entry.next;
+            Some(entry)
+        })
+    }
+}
 impl Drop for Answers {
     fn drop(&mut self) {
-        // SAFETY: only the original successful result owns the list.
+        // SAFETY: self owns the list, and iter's borrows have ended. Std
+        // cannot free it.
         unsafe { freeaddrinfo(self.0) }
     }
 }
@@ -133,7 +152,9 @@ fn answers(query: &CStr) -> io::Result<Answers> {
         ..Address::default()
     };
     let mut head = ptr::null_mut();
-    // SAFETY: terminated node, initialized hints, and a writable result slot.
+    // SAFETY: getaddrinfo(3) reads the terminated name and the hints, accepts
+    // a null service, and writes one pointer to head. Std's resolver hides
+    // the canonical name and rejects names that are not UTF-8.
     let rc = unsafe { getaddrinfo(query.as_ptr(), ptr::null(), &hints, &mut head) };
     if rc != 0 || head.is_null() {
         return Err(io::ErrorKind::NotFound.into());
@@ -145,8 +166,9 @@ fn answers(query: &CStr) -> io::Result<Answers> {
 /// `socket` must point to a socket address of `len` bytes.
 unsafe fn numeric(socket: *const c_void, len: u32) -> io::Result<IpAddr> {
     let mut buf = [0u8; 256];
-    // SAFETY: the caller vouches for the address. Only request numeric host
-    // output in the live buffer.
+    // SAFETY: the caller vouches for the address. getnameinfo(3) writes at most
+    // buf.len() bytes to the private buffer, and a null service of no capacity
+    // is skipped. Std cannot decode a native socket address.
     let rc = unsafe {
         getnameinfo(
             socket,
@@ -168,46 +190,69 @@ unsafe fn numeric(socket: *const c_void, len: u32) -> io::Result<IpAddr> {
         .ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
+/// A list from a successful getifaddrs(3), null when empty.
 struct Interfaces(*mut Interface);
+impl Interfaces {
+    fn iter(&self) -> impl Iterator<Item = &Interface> {
+        let mut next = self.0.cast_const();
+        std::iter::from_fn(move || {
+            // SAFETY: each pointer is null or a node of the list, which self
+            // keeps live and unmodified. Std does not list interfaces.
+            let entry = unsafe { next.as_ref() }?;
+            next = entry.next;
+            Some(entry)
+        })
+    }
+}
 impl Drop for Interfaces {
     fn drop(&mut self) {
-        // SAFETY: only the original successful result owns the list.
+        // SAFETY: self owns the list, and iter's borrows have ended. Std
+        // cannot free it.
         unsafe { freeifaddrs(self.0) }
     }
+}
+
+/// The two bytes that identify a socket address's family. Linux, macOS, and
+/// FreeBSD start an address with them.
+///
+/// # Safety
+/// `socket` must point to a live socket address.
+unsafe fn family(socket: *const c_void) -> [u8; 2] {
+    // SAFETY: the caller vouches for the address, which is longer than two
+    // bytes, and a byte array needs no alignment. Std cannot decode a native
+    // socket address.
+    unsafe { socket.cast::<[u8; 2]>().read() }
 }
 
 /// The configured addresses in the host's order, without the loopback
 /// interface and IPv6 link-local addresses (hostname(1), -I).
 pub fn interface_addresses() -> io::Result<Vec<IpAddr>> {
-    // Linux, macOS, and FreeBSD start a socket address with two bytes that
-    // identify its family. Take them and the length from the resolver's own
-    // records instead of declaring family numbers.
-    // SAFETY: a socket address is longer than two bytes.
-    let header = |socket: *const c_void| unsafe { socket.cast::<[u8; 2]>().read() };
+    // Take each family and length from the resolver's own records instead of
+    // declaring family numbers.
     let mut families = Vec::new();
     for literal in [c"127.0.0.1", c"::1"] {
         let found = answers(literal)?;
-        // SAFETY: answers returns a nonempty list that outlives this borrow.
-        let entry = unsafe { &*found.0 };
-        families.push((header(entry.socket), entry.len));
+        let entry = found.iter().next().ok_or(io::ErrorKind::NotFound)?;
+        // SAFETY: a getaddrinfo(3) node has a socket address, live while found
+        // is. Std cannot decode a native socket address.
+        families.push((unsafe { family(entry.socket) }, entry.len));
     }
     let mut head = ptr::null_mut();
-    // SAFETY: a writable result slot.
+    // SAFETY: getifaddrs(3) writes one pointer to head. Std does not list
+    // interfaces.
     checked(unsafe { getifaddrs(&mut head) })?;
     let list = Interfaces(head);
-    let mut current = list.0.cast_const();
     let mut found = Vec::new();
-    // SAFETY: the list and its addresses are borrowed until list drops. No
-    // native pointers escape.
-    while let Some(entry) = unsafe { current.as_ref() } {
-        current = entry.next;
-        if entry.address.is_null() {
-            continue;
-        }
-        let Some(&(_, len)) = families.iter().find(|f| f.0 == header(entry.address)) else {
+    for entry in list.iter().filter(|entry| !entry.address.is_null()) {
+        // SAFETY: a non-null address is a socket address, live while list is.
+        // Std cannot decode a native socket address.
+        let kind = unsafe { family(entry.address) };
+        let Some(&(_, len)) = families.iter().find(|f| f.0 == kind) else {
             continue;
         };
-        // SAFETY: the family fixes the length.
+        // SAFETY: the address is live while list is, and an address of this
+        // family has the length the resolver gave. Std cannot decode a
+        // native socket address.
         let address = unsafe { numeric(entry.address, len) }?;
         if listed(entry.flags, &address) {
             found.push(address);
@@ -233,24 +278,24 @@ fn loopback_interfaces_are_not_listed() {
 /// std's ToSocketAddrs requires UTF-8 and omits the canonical name.
 pub fn resolve_host(name: &[u8]) -> io::Result<(Vec<u8>, Vec<IpAddr>)> {
     let answers = answers(&CString::new(name)?)?;
-    let mut current = answers.0.cast_const();
     let mut canonical = name.to_vec();
     let mut addresses = Vec::new();
-    // SAFETY: the list, its optional name, and each socket address are
-    // borrowed until answers drops. No native pointers escape.
-    while let Some(entry) = unsafe { current.as_ref() } {
-        if current == answers.0 && !entry.canonical.is_null() {
-            // SAFETY: AI_CANONNAME returns a terminated string when present.
+    for (index, entry) in answers.iter().enumerate() {
+        if index == 0 && !entry.canonical.is_null() {
+            // SAFETY: a canonical name is a terminated string, live while
+            // answers is. Core reads a C string behind a pointer only
+            // through this call.
             canonical = unsafe { CStr::from_ptr(entry.canonical) }
                 .to_bytes()
                 .to_vec();
         }
-        // SAFETY: borrow this node's address with its own length.
+        // SAFETY: a getaddrinfo(3) node has a socket address of the length it
+        // records, live while answers is. Std cannot decode a native socket
+        // address.
         let address = unsafe { numeric(entry.socket, entry.len) }?;
         if !addresses.contains(&address) {
             addresses.push(address);
         }
-        current = entry.next;
     }
     Ok((canonical, addresses))
 }

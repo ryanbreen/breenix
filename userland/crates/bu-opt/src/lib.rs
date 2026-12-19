@@ -1,4 +1,5 @@
 //! Table-driven option parsing. Pass arguments after argv[0].
+#![forbid(unsafe_code)]
 use bu_bytes::ByteSlice;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;

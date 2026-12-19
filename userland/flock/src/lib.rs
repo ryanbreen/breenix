@@ -1,4 +1,5 @@
 //! flock(1), flock(2). Keep the open description alive while waiting.
+#![forbid(unsafe_code)]
 use bu_run::*;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use bu_sys::process::{LOCK_EX as EX, LOCK_NB as NB, LOCK_SH as SH, LOCK_UN as UN};
@@ -20,10 +21,9 @@ const EX: i32 = 2;
 const NB: i32 = 4;
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const UN: i32 = 8;
-extern "C" fn alarm_handler(_: i32) {}
 fn timed(fd: i32, op: i32, d: Duration) -> io::Result<()> {
     let error = |_| io::Error::other("cannot configure lock timer");
-    sigaction(SIGALRM, Some(&Sigaction::new(alarm_handler)), None).map_err(error)?;
+    sigaction(SIGALRM, Some(&Sigaction::counted()), None).map_err(error)?;
     let timer = Itimerval {
         it_value: Timeval {
             tv_sec: d

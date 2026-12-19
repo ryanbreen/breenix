@@ -1,4 +1,5 @@
 //! Suite adapter for cksum -a crc32b on the catalogue check string.
+#![forbid(unsafe_code)]
 use std::io::Read;
 fn main() {
     let mut data = Vec::new();

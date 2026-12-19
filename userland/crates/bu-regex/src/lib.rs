@@ -1,6 +1,7 @@
 //! Regular expressions for Breenix's UTF-8 locale. Pass one record at a
 //! time. NUL is an ordinary scalar, including in the pattern. All spans
 //! are byte offsets in the original string, even after case folding.
+#![forbid(unsafe_code)]
 mod ascii;
 mod candidates;
 mod capture;

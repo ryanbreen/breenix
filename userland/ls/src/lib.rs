@@ -1,4 +1,5 @@
 //! The three entry points differ only in their initial format and quoting.
+#![forbid(unsafe_code)]
 mod options;
 mod render;
 use bu_diag::Diagnostics;
@@ -238,10 +239,11 @@ impl Listing<'_> {
         // Retire an identity only after its last child. Aliases in other branches
         // remain visible, while -RL cannot descend through an ancestor twice.
         enum Step {
-            Visit(Entry),
+            Visit(Box<Entry>),
             Leave((u64, u64)),
         }
-        let mut stack: Vec<_> = dirs.into_iter().rev().map(Step::Visit).collect();
+        let visit = |dir| Step::Visit(Box::new(dir));
+        let mut stack: Vec<_> = dirs.into_iter().rev().map(visit).collect();
         let mut active = HashSet::new();
         while let Some(step) = stack.pop() {
             let dir = match step {
@@ -293,7 +295,7 @@ impl Listing<'_> {
                         .into_iter()
                         .rev()
                         .filter(|e| e.meta.is_dir() && e.name != "." && e.name != "..")
-                        .map(Step::Visit),
+                        .map(visit),
                 );
             }
         }

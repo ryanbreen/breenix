@@ -1,5 +1,6 @@
 //! Build bounded argument vectors while reading stdin. The child's stdin
 //! belongs to it only when a separate argument file or tty was requested.
+#![forbid(unsafe_code)]
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use std::{
@@ -195,37 +196,17 @@ fn parse(argv: impl Iterator<Item = OsString>) -> Result<Result<Options, ExitCod
     Ok(Ok(o))
 }
 
-use bu_sys::signal::{sigaction, Sigaction, Signal, SignalSet, SIGCHLD, SIGUSR1, SIGUSR2};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-
-static LIMIT: AtomicUsize = AtomicUsize::new(1);
-extern "C" fn notify(sig: i32) {
-    if sig == SIGCHLD {
-        return;
-    }
-    let _ = LIMIT.fetch_update(Relaxed, Relaxed, |n| {
-        Some(match sig {
-            SIGUSR1 if n != 0 => (n + 1).min(i32::MAX as usize),
-            SIGUSR2 if n == 0 => i32::MAX as usize - 1,
-            SIGUSR2 => n.saturating_sub(1).max(1),
-            _ => n,
-        })
-    });
-}
+use bu_sys::{
+    handlers::job_limit,
+    signal::{Signal, SignalSet},
+};
 
 fn install(limit: usize) -> io::Result<()> {
-    LIMIT.store(limit, Relaxed);
-    let mut action = Sigaction::new(notify);
-    action.flags |= bu_sys::signal::SA_RESTART;
-    for sig in [SIGUSR1, SIGUSR2, SIGCHLD] {
-        sigaction(sig, Some(&action), None)
-            .map_err(|e| io::Error::other(bu_sys::errno_name(&e)))?;
-    }
-    Ok(())
+    job_limit::install(limit).map_err(|e| io::Error::other(bu_sys::errno_name(&e)))
 }
 
 fn full(count: usize) -> bool {
-    let limit = LIMIT.load(Relaxed);
+    let limit = job_limit::get();
     limit != 0 && count >= limit
 }
 

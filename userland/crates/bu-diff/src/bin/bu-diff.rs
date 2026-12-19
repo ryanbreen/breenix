@@ -1,4 +1,5 @@
 //! Suite adapter only. No command-line interface is installed.
+#![forbid(unsafe_code)]
 use bu_diff::{apply, compare, Format, Options, PatchOptions, Space};
 use std::{
     env, fs,

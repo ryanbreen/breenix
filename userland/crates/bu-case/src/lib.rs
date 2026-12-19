@@ -1,4 +1,5 @@
 //! Per-program suite manifests, fixture trees and byte-exact golden comparisons.
+#![forbid(unsafe_code)]
 
 mod fixture;
 mod fuzz;

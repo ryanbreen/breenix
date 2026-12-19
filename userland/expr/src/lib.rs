@@ -1,4 +1,5 @@
 //! Parse even skipped operands so short circuiting suppresses only evaluation errors.
+#![forbid(unsafe_code)]
 use bu_bytes::{ByteSlice, ByteString};
 use bu_diag::Diagnostics;
 use bu_num::Number;

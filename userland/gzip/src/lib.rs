@@ -1,5 +1,6 @@
 //! GNU gzip manual, chapters 1, 3, and 5. The four
 //! entry points use gzip's diagnostic name (bcapture --linux 1.13).
+#![forbid(unsafe_code)]
 use bu_flate::{Format, Stats, Work};
 use std::{
     ffi::{OsStr, OsString},

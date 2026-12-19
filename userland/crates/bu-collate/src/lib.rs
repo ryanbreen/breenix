@@ -1,5 +1,6 @@
 //! Key comparisons for ls and sort. Equal keys stay equal so callers can
 //! choose stable sorting, a secondary key or a final whole-line comparison.
+#![forbid(unsafe_code)]
 use bu_locale::collate;
 use std::cmp::Ordering;
 

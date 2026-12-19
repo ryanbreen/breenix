@@ -18,6 +18,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
+name = "breengel-abi"
+version = "0.1.0"
+
+[[package]]
+name = "bu-bytes"
+version = "0.1.0"
+
+[[package]]
 name = "bu-case"
 version = "0.1.0"
 dependencies = [
@@ -27,12 +35,23 @@ dependencies = [
 [[package]]
 name = "bu-crc"
 version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
 
 [[package]]
 name = "bu-hash"
 version = "0.1.0"
 dependencies = [
  "bu-crc",
+]
+
+[[package]]
+name = "bu-sys"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "libbreenix",
 ]
 
 [[package]]
@@ -66,6 +85,23 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi",
+]
+
+[[package]]
+name = "gpu-abi"
+version = "0.1.0"
+
+[[package]]
+name = "input-abi"
+version = "0.1.0"
+
+[[package]]
+name = "libbreenix"
+version = "0.1.0"
+dependencies = [
+ "breengel-abi",
+ "gpu-abi",
+ "input-abi",
 ]
 
 [[package]]

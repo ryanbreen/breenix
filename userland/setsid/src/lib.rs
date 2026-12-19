@@ -1,4 +1,5 @@
 //! setsid(1), setsid(2), TIOCSCTTY(2const).
+#![forbid(unsafe_code)]
 use bu_run::*;
 use std::process::ExitCode;
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {

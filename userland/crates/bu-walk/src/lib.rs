@@ -4,6 +4,7 @@
 //! single events. Only active ancestors participate in cycle detection.
 //! Callers choose how to report errors and whether to act on links or targets.
 //! This path-based enumeration does not protect mutations against renames.
+#![forbid(unsafe_code)]
 use std::{
     collections::HashSet,
     fs, io,

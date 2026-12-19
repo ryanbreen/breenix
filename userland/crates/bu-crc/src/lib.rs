@@ -1,7 +1,8 @@
 //! Streaming archive checksums. Pass the previous result to continue,
 //! starting from 0 for CRCs and 1 for Adler-32.
+#![forbid(unsafe_code)]
 #![no_std]
-// Processor feature detection.
+#[cfg(test)]
 extern crate std;
 mod fold;
 

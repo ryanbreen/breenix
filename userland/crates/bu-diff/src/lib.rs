@@ -1,5 +1,6 @@
 //! Byte-preserving line comparisons. Pass complete header labels (including
 //! any timestamps) and the resolved color policy to Diff::render.
+#![forbid(unsafe_code)]
 mod patch;
 mod render;
 pub use patch::{

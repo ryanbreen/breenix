@@ -109,9 +109,8 @@ fn read_entry(
         #[cfg(target_os = "breenix")]
         let out = {
             use bu_sys::signal::{sigaction, Sigaction, SIGINT};
-            extern "C" fn interrupted(_: i32) {}
             let mut saved = Sigaction::default();
-            sigaction(SIGINT, Some(&Sigaction::new(interrupted)), Some(&mut saved))
+            sigaction(SIGINT, Some(&Sigaction::counted()), Some(&mut saved))
                 .map_err(|e| io::Error::other(bu_sys::errno_name(&e)))?;
             let result = command.output();
             sigaction(SIGINT, Some(&saved), None)

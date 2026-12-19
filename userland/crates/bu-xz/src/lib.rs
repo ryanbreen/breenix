@@ -1,4 +1,5 @@
 //! Streaming LZMA, LZMA2, and XZ. See README.md for the format documents.
+#![forbid(unsafe_code)]
 use std::io::{self, Read, Write};
 mod container;
 mod decoder;

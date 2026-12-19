@@ -85,6 +85,76 @@ pub fn verify(program: &str, path: &Path) -> io::Result<()> {
 pub fn priority() -> io::Result<(i32, i32)> {
     Ok((process::getpriority(process::Scope::Process, 0)?, 20))
 }
+/// The guest account exists for replay. Confirm with ps(1) that its processes
+/// are this one and the login session that started it.
+pub fn private_account() -> io::Result<bool> {
+    let ps = Command::new("/bin/ps")
+        .args([
+            "-ax", "-o", "pid=", "-o", "ppid=", "-o", "uid=", "-o", "ruid=",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    let probe = ps.id();
+    let out = ps.wait_with_output()?;
+    if !out.status.success() {
+        return Err(io::Error::other("ps failed"));
+    }
+    let table = String::from_utf8(out.stdout).map_err(io::Error::other)?;
+    sole(&table, bu_sys::user_ids().0, std::process::id(), probe)
+}
+
+fn sole(table: &str, account: u32, runner: u32, probe: u32) -> io::Result<bool> {
+    let mut rows = std::collections::BTreeMap::new();
+    for line in table.lines() {
+        let row: Vec<u32> = line
+            .split_ascii_whitespace()
+            .map(|word| word.parse().map_err(io::Error::other))
+            .collect::<io::Result<_>>()?;
+        let [pid, parent, ids @ ..] = row.as_slice() else {
+            return Err(io::Error::other("short ps row"));
+        };
+        rows.insert(*pid, (*parent, ids.contains(&account)));
+    }
+    if !rows.contains_key(&runner) {
+        return Err(io::Error::other("ps omitted the runner"));
+    }
+    // Remove each ancestor as it is visited, so a cycle ends the walk.
+    let mut next = Some(runner);
+    while let Some((parent, _)) = next.and_then(|pid| rows.remove(&pid)) {
+        next = Some(parent);
+    }
+    rows.remove(&probe);
+    Ok(!rows.values().any(|(_, ours)| *ours))
+}
+
+#[test]
+fn account_is_private() -> io::Result<()> {
+    // sshd, its session for the account, the shell, the runner, and ps.
+    let login =
+        "1 0 0 0\n50 1 0 0\n60 50 1001 1001\n61 60 1001 1001\n62 61 1001 1001\n63 62 1001 1001\n";
+    assert!(sole(login, 1001, 62, 63)?);
+    // A second login, a sibling job, and a set-user-ID process count.
+    for other in [
+        "70 50 1001 1001\n",
+        "71 61 1001 1001\n",
+        "72 1 0 1001\n",
+        "73 1 1001 0\n",
+    ] {
+        assert!(!sole(&format!("{login}{other}"), 1001, 62, 63)?, "{other}");
+    }
+    assert!(sole(&format!("{login}80 1 1002 1002\n"), 1001, 62, 63)?);
+    assert!(sole("1 0 0 0\n", 1001, 62, 63).is_err());
+    // A child of this test belongs to the account, so the live query sees it.
+    let mut child = Command::new("/bin/cat")
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    let private = private_account();
+    drop(child.stdin.take());
+    child.wait()?;
+    assert!(!private?);
+    Ok(())
+}
+
 pub fn contained_root() -> io::Result<bool> {
     let (uid, euid) = bu_sys::user_ids();
     if uid == 0 || uid != euid {

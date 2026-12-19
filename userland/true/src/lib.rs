@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_diag::Diagnostics;
 use bu_opt::Info;
 use std::process::ExitCode;

@@ -1,4 +1,5 @@
 //! Suite adapter for grep -Po and -zPo captures. Never installed.
+#![forbid(unsafe_code)]
 use bu_bytes::ByteSlice;
 use bu_pcre::Regex;
 use std::io::{Read, Write};

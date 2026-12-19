@@ -1,4 +1,5 @@
 //! Suite probe for the ls output stream.
+#![forbid(unsafe_code)]
 use bu_color::{Colors, When};
 use std::io::{self, IsTerminal, Write};
 fn main() -> io::Result<()> {

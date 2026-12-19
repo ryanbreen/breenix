@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 mod log;
 mod options;
 #[cfg_attr(target_os = "linux", path = "linux.rs")]

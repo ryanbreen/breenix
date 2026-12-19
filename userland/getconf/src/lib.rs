@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 mod variables;
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};

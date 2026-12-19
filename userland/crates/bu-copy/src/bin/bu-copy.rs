@@ -1,4 +1,5 @@
 //! btest probes. All paths are relative to the fresh case directory.
+#![forbid(unsafe_code)]
 use bu_copy::{Backup, Engine, Follow, Options, Outcome, Overwrite, Preserve, Sparse};
 use std::{
     env,

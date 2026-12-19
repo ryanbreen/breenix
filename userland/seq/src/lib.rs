@@ -1,5 +1,6 @@
 //! Keep decimal operands exact through iteration. Only printf conversions
 //! and hexadecimal input need the floating-point formatter.
+#![forbid(unsafe_code)]
 use bu_diag::Diagnostics;
 use bu_num::Number;
 use bu_opt::{Arg, Spec};

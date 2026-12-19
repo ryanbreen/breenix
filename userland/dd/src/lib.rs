@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_diag::{file_error, Diagnostics};
 use bu_human::{BlockSize, Scale};
 use std::{

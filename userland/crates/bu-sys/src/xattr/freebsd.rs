@@ -1,7 +1,12 @@
 //! FreeBSD extattr(3) and extattr_get_fd(2). Only the user namespace
 //! travels as user.*. Check-only until archive_attributes runs natively.
-use super::*;
-use std::ffi::{c_char, CString};
+//! Std has no extended attribute API.
+use std::{
+    ffi::{c_char, CString},
+    fs::File,
+    io::{self, Write},
+    os::fd::AsRawFd,
+};
 
 #[link(name = "util")]
 extern "C" {
@@ -15,31 +20,34 @@ extern "C" {
     fn extattr_delete_fd(fd: i32, ns: i32, name: *const c_char) -> i32;
 }
 
-fn count(n: isize) -> Result<usize> {
+fn count(n: isize) -> io::Result<usize> {
     usize::try_from(n).map_err(|_| io::Error::last_os_error())
 }
 
-fn user() -> Result<i32> {
+fn user() -> io::Result<i32> {
     let mut ns = 0;
-    // SAFETY: the namespace is terminated, and the output slot is live.
+    // SAFETY: the call reads a static NUL-terminated name and writes one
+    // i32 to ns. Std has no attribute namespaces.
     count(unsafe { extattr_string_to_namespace(c"user".as_ptr(), &mut ns) } as isize)?;
     Ok(ns)
 }
 
-fn local(name: &[u8]) -> Result<CString> {
+fn local(name: &[u8]) -> io::Result<CString> {
     let suffix = name
         .strip_prefix(b"user.")
         .ok_or(io::ErrorKind::Unsupported)?;
     Ok(CString::new(suffix)?)
 }
 
-pub fn list(file: &File, names: &mut [u8]) -> Result<usize> {
-    // FreeBSD prefixes each name with a byte count. The archive expects
+/// Write the names into `names` and return their total length.
+pub fn list(file: &File, names: &mut [u8]) -> io::Result<usize> {
+    // FreeBSD prefixes each name with a byte count. The caller expects
     // terminated names, including the namespace. Refuse partial results.
     let mut buf = vec![0; names.len() + 1];
-    // SAFETY: the live descriptor and writable buffer span the call.
-    let n =
-        count(unsafe { extattr_list_fd(file.as_raw_fd(), user()?, buf.as_mut_ptr(), buf.len()) })?;
+    let ns = user()?;
+    // SAFETY: the call writes at most buf.len() bytes to that private
+    // buffer. Std cannot list attributes.
+    let n = count(unsafe { extattr_list_fd(file.as_raw_fd(), ns, buf.as_mut_ptr(), buf.len()) })?;
     let mut input = &buf[..n];
     let mut out = &mut *names;
     let capacity = out.len();
@@ -55,14 +63,17 @@ pub fn list(file: &File, names: &mut [u8]) -> Result<usize> {
     Ok(capacity - out.len())
 }
 
-pub fn get(file: &File, name: &[u8], value: &mut [u8]) -> Result<usize> {
+/// Read one value into `value` and return its length.
+pub fn get(file: &File, name: &[u8], value: &mut [u8]) -> io::Result<usize> {
     let name = local(name)?;
+    let ns = user()?;
     let mut buf = vec![0; value.len() + 1];
-    // SAFETY: the terminated name and output buffer remain live.
+    // SAFETY: name is NUL-terminated and outlives the call, which writes at
+    // most buf.len() bytes to that private buffer. Std cannot read one.
     let n = count(unsafe {
         extattr_get_fd(
             file.as_raw_fd(),
-            user()?,
+            ns,
             name.as_ptr(),
             buf.as_mut_ptr(),
             buf.len(),
@@ -75,13 +86,16 @@ pub fn get(file: &File, name: &[u8], value: &mut [u8]) -> Result<usize> {
     Ok(n)
 }
 
-pub fn set(file: &File, name: &[u8], value: &[u8]) -> Result<()> {
+/// Create or replace one value.
+pub fn set(file: &File, name: &[u8], value: &[u8]) -> io::Result<()> {
     let name = local(name)?;
-    // SAFETY: both inputs are borrowed for the duration of the write.
+    let ns = user()?;
+    // SAFETY: name is NUL-terminated, and the call only reads it and
+    // value.len() bytes of value. Std cannot set an attribute.
     let n = count(unsafe {
         extattr_set_fd(
             file.as_raw_fd(),
-            user()?,
+            ns,
             name.as_ptr(),
             value.as_ptr(),
             value.len(),
@@ -93,9 +107,11 @@ pub fn set(file: &File, name: &[u8], value: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub fn remove(file: &File, name: &[u8]) -> Result<()> {
+pub fn remove(file: &File, name: &[u8]) -> io::Result<()> {
     let name = local(name)?;
-    // SAFETY: the descriptor and terminated name remain live.
-    count(unsafe { extattr_delete_fd(file.as_raw_fd(), user()?, name.as_ptr()) } as isize)?;
+    let ns = user()?;
+    // SAFETY: the call only reads the NUL-terminated name, which outlives
+    // it. Std cannot remove an attribute.
+    count(unsafe { extattr_delete_fd(file.as_raw_fd(), ns, name.as_ptr()) } as isize)?;
     Ok(())
 }

@@ -1,5 +1,6 @@
 //! Streaming archive records. Names are Unix bytes through selection,
 //! rewriting, and descriptor-relative extraction.
+#![forbid(unsafe_code)]
 mod args;
 mod cpio;
 mod create;

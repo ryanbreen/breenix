@@ -1,6 +1,7 @@
 //! LP64 getrusage(2) and setitimer(2) share the host's timeval.
 use super::{abi::Microseconds, checked};
 use crate::signal::{Itimerval, Timeval};
+pub use crate::Usage;
 use std::{
     io,
     os::unix::process::ExitStatusExt,
@@ -60,7 +61,8 @@ pub fn getitimer(which: i32, current: &mut Itimerval) -> io::Result<()> {
         fn getitimer(which: i32, current: *mut Timer) -> i32;
     }
     let mut timer = Timer::default();
-    // SAFETY: getitimer fills one aligned output record on success.
+    // SAFETY: getitimer(2) writes one Timer to the exclusive record, which
+    // has the host's layout. Std has no interval timers.
     checked(unsafe { getitimer(which, &mut timer) })?;
     *current = timer.into();
     Ok(())
@@ -74,35 +76,13 @@ pub fn setitimer(which: i32, t: &Itimerval, old: Option<&mut Itimerval>) -> io::
         value: t.it_value.try_into()?,
     };
     let mut previous = Timer::default();
-    // SAFETY: the records are disjoint and live through setitimer.
+    // SAFETY: setitimer(2) reads next and writes previous. Both have the
+    // host's layout and are separate locals. Std has no interval timers.
     checked(unsafe { setitimer(which, &next, &mut previous) })?;
     if let Some(out) = old {
         *out = previous.into();
     }
     Ok(())
-}
-
-/// Child CPU time in seconds and microseconds, peak RSS in KiB, and
-/// counters in getrusage(2) order. child_usage verifies the wait4(2) output.
-#[derive(Default)]
-#[repr(C)]
-pub struct Usage<T = [i64; 2]> {
-    pub user: T,
-    pub system: T,
-    pub maxrss: i64,
-    pub ixrss: i64,
-    pub idrss: i64,
-    pub isrss: i64,
-    pub minflt: i64,
-    pub majflt: i64,
-    pub nswap: i64,
-    pub inblock: i64,
-    pub oublock: i64,
-    pub msgsnd: i64,
-    pub msgrcv: i64,
-    pub nsignals: i64,
-    pub nvcsw: i64,
-    pub nivcsw: i64,
 }
 
 pub fn reap(child: Child) -> io::Result<(ExitStatus, Usage)> {
@@ -112,8 +92,9 @@ pub fn reap(child: Child) -> io::Result<(ExitStatus, Usage)> {
     let mut status = 0;
     let mut u = Usage::default();
     loop {
-        // SAFETY: wait4 receives two distinct, writable outputs and the
-        // PID of the child owned by this caller.
+        // SAFETY: wait4(2) writes one i32 and one record with the host's
+        // rusage layout to separate locals. Owning the Child keeps its PID
+        // from being reused. Std's wait does not report usage.
         if unsafe { wait4(child.id() as i32, &mut status, 0, &mut u) } > 0 {
             break;
         }

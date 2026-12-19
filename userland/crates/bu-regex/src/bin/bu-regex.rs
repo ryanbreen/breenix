@@ -1,5 +1,6 @@
 //! Suite adapter only. The manifest supplies grep -o records or a single
 //! sed substitution whose replacement contains literals and numbered groups.
+#![forbid(unsafe_code)]
 use bu_bytes::ByteSlice;
 use bu_regex::{Error, Options, Regex};
 use std::io::{self, Read, Write};

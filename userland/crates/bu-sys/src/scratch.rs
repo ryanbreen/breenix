@@ -1,16 +1,19 @@
 //! Named temporary files for a single-process external sort.
-use super::{signal, SIG_DFL, SIG_ERR};
+use super::{
+    set_disposition,
+    signal::{sigaction, Sigaction, SIG_DFL, SIG_IGN},
+    Handler,
+};
 use std::cell::UnsafeCell;
 use std::ffi::{c_char, CString};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 extern "C" {
-    fn getpid() -> i32;
     fn unlink(path: *const c_char) -> i32;
     fn raise(sig: i32) -> i32;
 }
@@ -20,12 +23,14 @@ const EDITING: i32 = -1;
 // Positive values are pending signals. A handler interrupting create_new
 // must wait for the result: the path might belong to someone else.
 static STATE: AtomicI32 = AtomicI32::new(IDLE);
-static OWNER: AtomicI32 = AtomicI32::new(0);
+static OWNER: AtomicU32 = AtomicU32::new(0);
 static INSTALLED: Mutex<bool> = Mutex::new(false);
 
 struct Paths(UnsafeCell<Vec<CString>>);
 // SAFETY: writers serialize with INSTALLED and hold EDITING throughout
-// mutation. Only the handler that takes IDLE can read the vector.
+// mutation. Only the handler that takes IDLE can read the vector, so no
+// access overlaps a write. Std's locks are not documented as
+// async-signal-safe, so a Mutex cannot serve the handler.
 unsafe impl Sync for Paths {}
 static PATHS: Paths = Paths(UnsafeCell::new(Vec::new()));
 
@@ -33,19 +38,23 @@ extern "C" fn terminate(sig: i32) {
     if STATE.swap(sig, Ordering::AcqRel) != IDLE {
         return;
     }
-    // SAFETY: the paths stay frozen through termination. Use only
-    // async-signal-safe calls and already terminated byte strings.
-    unsafe {
-        // A compressor between fork and exec inherits the handler, but
-        // must never remove its parent's runs.
-        if getpid() == OWNER.load(Ordering::Relaxed) {
-            for path in &*PATHS.0.get() {
-                unlink(path.as_ptr());
-            }
+    // A compressor between fork and exec inherits the handler, but must not
+    // remove its parent's runs.
+    if std::process::id() == OWNER.load(Ordering::Relaxed) {
+        // SAFETY: taking IDLE froze the paths: edit waits while STATE is
+        // positive, so no writer exists until the process ends. A std lock is
+        // not documented as async-signal-safe.
+        for path in unsafe { &*PATHS.0.get() } {
+            // SAFETY: unlink(2) only reads the terminated string, which the
+            // frozen vector keeps alive. Std's remove_file can allocate,
+            // which a signal handler must not do.
+            unsafe { unlink(path.as_ptr()) };
         }
-        signal(sig, SIG_DFL);
-        raise(sig);
     }
+    let _ = set_disposition(sig, SIG_DFL);
+    // SAFETY: raise(3) takes one integer and is async-signal-safe. Std
+    // cannot send a signal.
+    unsafe { raise(sig) };
     // The signal is normally masked until this handler returns.
 }
 
@@ -62,36 +71,17 @@ impl Drop for Edit {
 fn edit<T>(action: impl FnOnce(&mut Vec<CString>) -> io::Result<T>) -> io::Result<T> {
     let mut installed = INSTALLED.lock().unwrap();
     if !*installed {
-        OWNER.store(std::process::id() as i32, Ordering::Relaxed);
-        use super::signal::{
-            SIGALRM, SIGHUP, SIGINT, SIGPIPE, SIGQUIT, SIGTERM, SIGXCPU, SIGXFSZ, SIG_IGN,
-        };
+        OWNER.store(std::process::id(), Ordering::Relaxed);
+        use super::signal::{SIGALRM, SIGHUP, SIGINT, SIGPIPE, SIGQUIT, SIGTERM, SIGXCPU, SIGXFSZ};
         for sig in [
             SIGHUP, SIGINT, SIGTERM, SIGQUIT, SIGALRM, SIGXCPU, SIGXFSZ, SIGPIPE,
         ] {
             // Preserve dispositions inherited from nohup or a background shell.
-            #[cfg(target_os = "breenix")]
-            {
-                use super::signal::{sigaction, Sigaction};
-                let mut old = Sigaction::default();
-                sigaction(sig, None, Some(&mut old))
-                    .map_err(|e| io::Error::other(crate::errno_name(&e)))?;
-                if old.handler == SIG_IGN {
-                    continue;
-                }
-            }
-            // SAFETY: terminate has the C signal handler ABI and static lifetime.
-            let previous = unsafe { signal(sig, terminate as *const () as usize) };
-            if previous == SIG_ERR {
-                return Err(io::Error::last_os_error());
-            }
-            // Native tools cannot query dispositions with a Breenix syscall.
-            #[cfg(not(target_os = "breenix"))]
-            if previous == SIG_IGN as usize {
-                // SAFETY: restore the disposition just returned for this signal.
-                if unsafe { signal(sig, previous) } == SIG_ERR {
-                    return Err(io::Error::last_os_error());
-                }
+            let mut old = Sigaction::default();
+            sigaction(sig, None, Some(&mut old))
+                .map_err(|e| io::Error::other(crate::errno_name(&e)))?;
+            if old.handler != SIG_IGN {
+                set_disposition(sig, Handler::call(terminate))?;
             }
         }
         *installed = true;
@@ -100,7 +90,9 @@ fn edit<T>(action: impl FnOnce(&mut Vec<CString>) -> io::Result<T>) -> io::Resul
         .compare_exchange(IDLE, EDITING, Ordering::AcqRel, Ordering::Acquire)
         .map_err(|_| io::Error::from(io::ErrorKind::Interrupted))?;
     let _edit = Edit;
-    // SAFETY: no other writer or handler can access PATHS until Edit drops.
+    // SAFETY: the INSTALLED guard excludes other writers, and EDITING keeps
+    // a handler from reading PATHS until Edit drops. A std lock is not
+    // documented as async-signal-safe.
     action(unsafe { &mut *PATHS.0.get() })
 }
 

@@ -65,6 +65,79 @@ fn archive_output() -> io::Result<()> {
 }
 
 #[test]
+fn archive_entries() -> io::Result<()> {
+    let tmp = Temp::new("entries")?;
+    let root = &tmp.0;
+    let dir = File::open(root)?;
+    let at = |name: &'static str| Entry {
+        parent: Some(&dir),
+        name: Path::new(name),
+    };
+    at("sub").create_directory(0o700)?;
+    assert_eq!(
+        at("sub").create_directory(0o700).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    let sub = at("sub").open_component(false)?;
+    assert_eq!(sub.metadata()?.ino(), fs::metadata(root.join("sub"))?.ino());
+
+    // A link keeps its target verbatim, and only an explicit walk follows it.
+    at("alias").symlink("sub".as_ref())?;
+    assert_eq!(fs::read_link(root.join("alias"))?, Path::new("sub"));
+    assert_eq!(at("alias").read_link(64)?, b"sub");
+    assert_eq!(at("alias").read_link(2)?, b"su");
+    assert!(at("sub").read_link(64).is_err());
+    assert!(at("alias").open_component(false).is_err());
+    let followed = at("alias").open_component(true)?;
+    assert_eq!(followed.metadata()?.ino(), sub.metadata()?.ino());
+    assert!(at("bad").symlink("a\0b".as_ref()).is_err());
+
+    // A second name refers to the link itself, not to its target.
+    at("alias").link_to(&at("twin"))?;
+    let inode = |name: &str| fs::symlink_metadata(root.join(name)).map(|m| m.ino());
+    assert_eq!(inode("alias")?, inode("twin")?);
+
+    // Names resolve under their own directories.
+    let inner = Entry {
+        parent: Some(&sub),
+        name: Path::new("moved"),
+    };
+    at("twin").rename(&inner)?;
+    assert_eq!(fs::read_link(root.join("sub/moved"))?, Path::new("sub"));
+    assert_eq!(inode("twin").unwrap_err().kind(), io::ErrorKind::NotFound);
+
+    // Publication replaces an existing name only on request.
+    fs::write(root.join("new"), b"new")?;
+    fs::write(root.join("old"), b"old")?;
+    assert_eq!(
+        at("new").publish(&at("old"), false).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(root.join("old"))?, b"old");
+    assert_eq!(fs::read(root.join("new"))?, b"new");
+    at("new").publish(&at("old"), true)?;
+    assert_eq!(fs::read(root.join("old"))?, b"new");
+    at("old").publish(&at("free"), false)?;
+    assert_eq!(fs::read(root.join("free"))?, b"new");
+    for name in ["new", "old"] {
+        assert_eq!(inode(name).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    at("pipe").make_node(bu_sys::S_IFIFO | 0o600, 0)?;
+    let mode = fs::symlink_metadata(root.join("pipe"))?.mode();
+    assert_eq!(mode & 0o170700, bu_sys::S_IFIFO | 0o600);
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+        at("device")
+            .make_node(bu_sys::S_IFCHR | 0o600, 0)
+            .unwrap_err()
+            .to_string(),
+        "host does not support mknodat"
+    );
+    Ok(())
+}
+
+#[test]
 fn bounded_names() -> io::Result<()> {
     let tmp = Temp::new("names")?;
     let path = tmp.0.join("old");
