@@ -139,6 +139,9 @@ impl Shell {
 
     /// Search for a regular expression, and keep what its groups matched.
     fn search(&mut self, text: &[u8], expression: &[u8]) -> Flow<i32> {
+        if repeats_nothing(expression) {
+            return Ok(TROUBLE.into());
+        }
         let bytes = self.charset() == Charset::Bytes;
         let (wide_text, wide_expression) = if bytes {
             (widen(text), widen(expression))
@@ -238,6 +241,25 @@ fn expression(text: &Text) -> Bytes {
         i = end;
     }
     out
+}
+
+/// Whether an operator such as `*` has nothing before it to repeat. POSIX
+/// leaves the meaning open, and the library takes it as a character.
+fn repeats_nothing(expression: &[u8]) -> bool {
+    let mut first = true;
+    let mut i = 0;
+    while let Some(&b) = expression.get(i) {
+        if first && b"*+?{".contains(&b) {
+            return true;
+        }
+        first = b"(|".contains(&b);
+        i = match b {
+            b'\\' => i + 2,
+            b'[' => bracket_end(expression, i),
+            _ => i + 1,
+        };
+    }
+    false
 }
 
 /// The end of the bracket expression at `start`, or of its first byte.
