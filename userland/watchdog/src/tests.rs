@@ -3,7 +3,7 @@ use super::*;
 fn actual_timeout_and_close() {
     let mut events = Vec::new();
     let mut opts = Settings::default();
-    opts.configure(b"interval = 4\nwatchdog-timeout = 10\nwatchdog-device = /tmp/\xff\n")
+    opts.configure(b"realtime = yes\npriority = 1\nmax-load-1 = 24\ninterval = 4\nwatchdog-timeout = 10\nwatchdog-device = /tmp/\xff\n")
         .unwrap();
     assert_eq!(opts.device.as_bytes(), b"/tmp/\xff");
     opts.loops = Some(2);

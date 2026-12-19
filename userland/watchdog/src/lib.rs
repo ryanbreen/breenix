@@ -48,7 +48,7 @@ fn seconds(bytes: &[u8]) -> io::Result<i32> {
 }
 impl Settings {
     fn configure(&mut self, data: &[u8]) -> io::Result<()> {
-        for line in data.split(|&b| b == b'\n') {
+        for (index, line) in data.split(|&b| b == b'\n').enumerate() {
             let line = line.split(|&b| b == b'#').next().unwrap().trim_ascii();
             if line.is_empty() {
                 continue;
@@ -57,13 +57,19 @@ impl Settings {
                 return Err(io::Error::other("expected setting = value"));
             };
             let value = line[eq + 1..].trim_ascii();
-            match line[..eq].trim_ascii() {
-                b"watchdog-device" if !value.is_empty() => {
-                    self.device = OsStr::from_bytes(value).to_owned()
-                }
+            let key = line[..eq].trim_ascii();
+            if key.is_empty() || value.is_empty() {
+                return Err(io::Error::other("expected setting = value"));
+            }
+            match key {
+                b"watchdog-device" => self.device = OsStr::from_bytes(value).to_owned(),
                 b"watchdog-timeout" => self.timeout = seconds(value)?,
                 b"interval" => self.interval = seconds(value)?,
-                _ => return Err(io::Error::other("unsupported watchdog setting")),
+                _ => eprintln!(
+                    "watchdog: line {}: ignoring unsupported setting {:?}",
+                    index + 1,
+                    OsStr::from_bytes(key)
+                ),
             }
         }
         Ok(())
