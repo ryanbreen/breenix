@@ -237,6 +237,10 @@
           "title": "Devices without a position accept any valid offset, and terminals refuse one"
         },
         {
+          "id": "hexedit-zero",
+          "title": "hexedit shows the first page of /dev/zero"
+        },
+        {
           "id": "interrupt-echo",
           "title": "The terminal echoes ^C and leaves the cursor on that line"
         },

@@ -314,3 +314,14 @@ pub(super) fn interrupt_echo() -> CaseResult {
     assert!(!shown.windows(4).any(|window| window == b"^C\r\n"), "{:?}", String::from_utf8_lossy(&shown));
     Ok(())
 }
+
+/// hexedit reads each page with pread(2). This is the `device` case of
+/// userland/hexedit/suite (#4158).
+pub(super) fn hexedit_zero() -> CaseResult {
+    on_terminal(
+        &["/usr/bin/hexedit", "/dev/zero"],
+        &[("TERM", "linux")],
+        &[(b"00000000   00 00", b""), (b"................", b"\x18")],
+    );
+    Ok(())
+}

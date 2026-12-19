@@ -88,6 +88,7 @@ static SUITE: Suite = suite(
             case("random", "Random devices return bytes within their documented read limits", suite_proc_devices::random),
             case("watchdog", "Exclusive watchdog open, timeout, keepalive, and magic close", suite_proc_devices::watchdog),
             case("offsets", "Devices without a position accept any valid offset, and terminals refuse one", suite_proc_devices::offsets),
+            case("hexedit-zero", "hexedit shows the first page of /dev/zero", suite_proc_devices::hexedit_zero),
             case("interrupt-echo", "The terminal echoes ^C and leaves the cursor on that line", suite_proc_devices::interrupt_echo),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
