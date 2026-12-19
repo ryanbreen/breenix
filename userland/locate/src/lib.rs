@@ -101,33 +101,6 @@ fn read_name(input: &mut impl BufRead, name: &mut Vec<u8>, prefix: &mut usize) -
     Ok(true)
 }
 
-// GNU locate defaults to Emacs syntax. Grouping and alternation use
-// BRE escapes, but + and ? repeat unless quoted or in a bracket set.
-fn emacs(pattern: &[u8]) -> Vec<u8> {
-    let mut result = Vec::new();
-    let mut input = pattern.iter().copied();
-    let mut set = false;
-    while let Some(c) = input.next() {
-        if !set && c == b'\\' {
-            if let Some(next) = input.next() {
-                if !matches!(next, b'+' | b'?') {
-                    result.push(c)
-                }
-                result.push(next);
-                continue;
-            }
-        }
-        match c {
-            b'[' => set = true,
-            b']' => set = false,
-            b'+' | b'?' if !set => result.push(b'\\'),
-            _ => (),
-        }
-        result.push(c)
-    }
-    result
-}
-
 enum Pattern<'a> {
     Regex(Box<Regex>),
     Glob(&'a [u8]),
@@ -187,7 +160,7 @@ fn run(p: Parsed) -> io::Result<u8> {
         patterns.push(if has("regex") {
             Pattern::Regex(Box::new(
                 Regex::new_bytes(
-                    &emacs(s),
+                    &bu_regex::emacs(s),
                     bu_regex::Options {
                         extended: false,
                         icase: fold,

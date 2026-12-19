@@ -135,10 +135,16 @@ fn run(p: Parsed) -> io::Result<u8> {
     }
     let mut skip = Vec::new();
     for path in paths(&prune) {
-        let re = [b"^".as_slice(), path, b"$"].concat();
+        let re = [b"^".as_slice(), bu_regex::emacs(path).as_slice(), b"$"].concat();
         skip.push(
-            Regex::new_bytes(&re, Default::default())
-                .map_err(|_| io::Error::other("invalid prune expression"))?,
+            Regex::new_bytes(
+                &re,
+                bu_regex::Options {
+                    extended: false,
+                    ..Default::default()
+                },
+            )
+            .map_err(|_| io::Error::other("invalid prune expression"))?,
         )
     }
     let scan = Scan(skip);
