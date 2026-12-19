@@ -20,3 +20,16 @@ fn save_overwrites_only_changed_bytes() {
     assert_eq!(bytes, b"aUbc");
     assert!(editor.changes.is_empty());
 }
+
+#[test]
+fn extend_at_eof() {
+    for initial in [b"ab".as_slice(), b""] {
+        let mut e = Editor::new(initial.to_vec());
+        for &b in b"XYZ" {
+            e.put(b);
+            e.seek(e.pos + 1);
+        }
+        assert_eq!(e.bytes, b"XYZ");
+        assert!(!e.find(b"X", false));
+    }
+}

@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 struct Editor {
+    saved_len: usize,
     bytes: Vec<u8>,
     changes: BTreeMap<usize, u8>,
     pos: usize,
@@ -27,6 +28,7 @@ fn digits(s: &[u8]) -> Option<Vec<u8>> {
 impl Editor {
     fn new(bytes: Vec<u8>) -> Self {
         Self {
+            saved_len: bytes.len(),
             bytes,
             changes: BTreeMap::new(),
             pos: 0,
@@ -35,7 +37,7 @@ impl Editor {
         }
     }
     fn seek(&mut self, n: usize) {
-        self.pos = n.min(self.bytes.len().saturating_sub(1));
+        self.pos = n.min(self.bytes.len());
         self.low = false
     }
     fn find(&mut self, needle: &[u8], reverse: bool) -> bool {
@@ -48,7 +50,7 @@ impl Editor {
                 .take(self.pos)
                 .rposition(|s| s == needle)
         } else {
-            let start = self.pos + 1;
+            let start = (self.pos + 1).min(self.bytes.len());
             self.bytes[start..]
                 .windows(needle.len())
                 .position(|s| s == needle)
@@ -62,10 +64,13 @@ impl Editor {
         }
     }
     fn put(&mut self, b: u8) {
-        if let Some(byte) = self.bytes.get_mut(self.pos) {
+        if self.pos == self.bytes.len() {
+            self.bytes.push(b);
+            self.changes.insert(self.pos, 0);
+        } else if let Some(byte) = self.bytes.get_mut(self.pos) {
             let old = *self.changes.entry(self.pos).or_insert(*byte);
             *byte = b;
-            if b == old {
+            if self.pos < self.saved_len && b == old {
                 self.changes.remove(&self.pos);
             }
         }
@@ -75,7 +80,7 @@ impl Editor {
         if self.changes.is_empty() {
             return Ok(());
         }
-        if file.metadata()?.len() != self.bytes.len() as u64 {
+        if file.metadata()?.len() != self.saved_len as u64 {
             return Err(io::Error::other("file length changed"));
         }
         for &i in self.changes.keys() {
@@ -83,6 +88,7 @@ impl Editor {
             file.write_all(&[self.bytes[i]])?;
         }
         file.flush()?;
+        self.saved_len = self.bytes.len();
         self.changes.clear();
         Ok(())
     }
@@ -289,10 +295,15 @@ fn session(mut file: File, path: &[u8], readonly: bool) -> io::Result<()> {
                 for (i, b) in std::mem::take(&mut ed.changes) {
                     ed.bytes[i] = b
                 }
+                ed.bytes.truncate(ed.saved_len);
+                ed.seek(ed.pos);
             }
             Key::Backspace => {
                 ed.seek(ed.pos.saturating_sub(usize::from(!ed.low)));
-                if let Some(b) = ed.changes.remove(&ed.pos) {
+                if ed.pos >= ed.saved_len {
+                    ed.bytes.truncate(ed.pos);
+                    ed.changes.split_off(&ed.pos);
+                } else if let Some(b) = ed.changes.remove(&ed.pos) {
                     ed.bytes[ed.pos] = b
                 }
             }
@@ -302,9 +313,9 @@ fn session(mut file: File, path: &[u8], readonly: bool) -> io::Result<()> {
                 ed.put(b);
                 ed.seek(ed.pos + 1)
             }
-            Key::Byte(b) if b.is_ascii_hexdigit() && !ed.bytes.is_empty() => {
+            Key::Byte(b) if b.is_ascii_hexdigit() => {
                 let n = (b as char).to_digit(16).unwrap() as u8;
-                let byte = ed.bytes[ed.pos];
+                let byte = ed.bytes.get(ed.pos).copied().unwrap_or(0);
                 if ed.low {
                     ed.put((byte & 240) | n);
                     ed.seek(ed.pos + 1)
