@@ -370,6 +370,14 @@ def test_default_environment():
         assert done.stdout.decode() == want + "\n", (argv, want, done)
 
 
+def test_diagnostics_keep_bytes():
+    bad = b"\xff"
+    for tool, *argv in (("agetty", "-t", bad), ("getty", "-t", bad), ("agetty", "--nice", bad), ("agetty", b"../\xff"),
+                        ("sulogin", "-t", bad), ("sulogin", b"no-\xff"), ("vlock", "-t", bad), ("vlock", bad)):
+        done = subprocess.run([BINS / tool, *argv], capture_output=True, stdin=subprocess.DEVNULL, start_new_session=True)
+        assert done.returncode == 1 and bad in done.stderr and "\ufffd".encode() not in done.stderr, (tool, argv, done)
+
+
 def test_getty():
     put("/etc/issue", "line \\l\n")
     t = Terminal(BINS / "agetty", "@line", attach=False)

@@ -3,10 +3,10 @@
 use super::{
     complain,
     config::Config,
-    decimal, has,
+    decimal, failed, has,
     input::{self, Held, Input, Stop},
     launch::{self, Session, Start},
-    log, parse, root, value,
+    log, parse, quoted, root, value,
 };
 use bu_opt::{Arg, Spec};
 use bu_sys::signal::{Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
@@ -18,7 +18,7 @@ use libbreenix::accounts::{
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
-    os::fd::AsFd,
+    os::{fd::AsFd, unix::ffi::OsStrExt},
     path::Path,
     process::ExitCode,
     time::{Duration, Instant},
@@ -58,18 +58,18 @@ pub fn main(version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(&parsed) {
         Ok(status) => status.into(),
         Err(why) => {
-            complain(NAME, &[why.as_bytes()]);
+            complain(NAME, &[&why]);
             ExitCode::FAILURE
         }
     }
 }
 
-fn run(parsed: &bu_opt::Parsed) -> Result<u8, String> {
+fn run(parsed: &bu_opt::Parsed) -> Result<u8, Vec<u8>> {
     let timeout = value(parsed, "timeout")
         .map(|text| {
             decimal(text)
                 .filter(|&n| n <= u32::MAX.into())
-                .ok_or_else(|| format!("invalid timeout argument: '{}'", text.to_string_lossy()))
+                .ok_or_else(|| quoted("invalid timeout argument", text.as_bytes()))
         })
         .transpose()?;
     if (session::real_uid(), bu_sys::user_ids().1) != (0, 0) {
@@ -90,7 +90,7 @@ fn run(parsed: &bu_opt::Parsed) -> Result<u8, String> {
     let ending = input.catch().map_err(text)?;
     let stopped = |stop: Stop| match stop {
         Stop::Signal(sig) => input::die(sig),
-        Stop::Failed(why) => Err(why),
+        Stop::Failed(why) => Err(why.into()),
         Stop::End => Ok(0),
         Stop::Timeout => {
             input.print(b"\nTimed out.\n");
@@ -195,9 +195,9 @@ fn authenticate(input: &Input<'_>, root_status: &Status, tty: &str) -> Result<()
 }
 
 /// Serve the named terminal in a session of its own.
-fn attach(tty: &OsStr) -> Result<(), String> {
+fn attach(tty: &OsStr) -> Result<(), Vec<u8>> {
     let path = Path::new("/dev").join(tty);
-    let fail = |e: std::io::Error| format!("{}: {}", path.display(), bu_diag::file_error(&e));
+    let fail = |e: std::io::Error| failed(path.as_os_str().as_bytes(), &e);
     if !bu_sys::launch::group_leader().map_err(fail)? {
         bu_sys::process::setsid().map_err(fail)?;
     }

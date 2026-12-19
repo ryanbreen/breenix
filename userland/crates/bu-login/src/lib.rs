@@ -37,6 +37,15 @@ fn complain(name: &str, parts: &[&[u8]]) {
     let _ = io::stderr().lock().write_all(&line);
 }
 
+/// `WHAT: 'OPERAND'`, with the operand's own bytes.
+fn quoted(what: &str, operand: &[u8]) -> Vec<u8> {
+    [what.as_bytes(), b": '", operand, b"'"].concat()
+}
+/// `OPERAND: REASON`, with the operand's own bytes.
+fn failed(operand: &[u8], error: &io::Error) -> Vec<u8> {
+    [operand, b": ", bu_diag::file_error(error).as_bytes()].concat()
+}
+
 fn parse<'a>(
     name: &str,
     version: &str,

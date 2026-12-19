@@ -7,7 +7,7 @@
 use super::{
     complain, decimal, has,
     input::{self, Held, Input, Modes, Stop},
-    log, parse, root, value,
+    log, parse, quoted, root, value,
 };
 use bu_opt::{Arg, Spec};
 use bu_sys::signal::{Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
@@ -67,7 +67,7 @@ pub fn main(version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(&parsed) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
-            complain(NAME, &[why.as_bytes()]);
+            complain(NAME, &[&why]);
             ExitCode::FAILURE
         }
     }
@@ -116,16 +116,12 @@ fn user_name(uid: u32) -> Option<String> {
         .and_then(|entry| String::from_utf8(entry.fields[0].to_vec()).ok())
 }
 
-fn run(parsed: &bu_opt::Parsed) -> Result<(), String> {
+fn run(parsed: &bu_opt::Parsed) -> Result<(), Vec<u8>> {
     if let Some(plugin) = parsed.operands.first() {
-        return Err(format!(
-            "plugins are not supported: '{}'",
-            plugin.to_string_lossy()
-        ));
+        return Err(quoted("plugins are not supported", plugin.as_bytes()));
     }
     if let Some(text) = value(parsed, "timeout") {
-        decimal(text)
-            .ok_or_else(|| format!("invalid timeout argument: '{}'", text.to_string_lossy()))?;
+        decimal(text).ok_or_else(|| quoted("invalid timeout argument", text.as_bytes()))?;
     }
     let new = has(parsed, "new");
     let all = has(parsed, "all") || new;

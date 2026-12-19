@@ -8,11 +8,11 @@
 //! drawn on a cleared screen. The acquisition marker goes to the service log,
 //! not to the terminal.
 use super::{
-    bytes,
+    bytes, complain,
     config::Config,
-    decimal, has,
+    decimal, failed, has,
     input::{Held, Input, Stop},
-    issue, parse, root, value,
+    issue, parse, quoted, root, value,
 };
 use bu_opt::{Arg, Parsed, Spec};
 use bu_sys::signal::{Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTSTP};
@@ -252,9 +252,9 @@ fn main(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> Exit
         // terminal to report on.
         match &mut logs.errors {
             Some(log) => {
-                let _ = writeln!(log, "{name}: {e}");
+                let _ = log.write_all(&[name.as_bytes(), b": ", &e, b"\n"].concat());
             }
-            None => eprintln!("{name}: {e}"),
+            None => complain(name, &[&e]),
         }
         return ExitCode::FAILURE;
     }
@@ -270,7 +270,7 @@ struct Setup<'a> {
     serial: bool,
 }
 
-fn run(name: &str, parsed: &Parsed, logs: &mut Logs) -> Result<(), String> {
+fn run(name: &str, parsed: &Parsed, logs: &mut Logs) -> Result<(), Vec<u8>> {
     if has(parsed, "list-speeds") {
         for (speed, _) in SPEEDS {
             check(writeln!(std::io::stdout(), "{speed:>10}"))?;
@@ -280,14 +280,14 @@ fn run(name: &str, parsed: &Parsed, logs: &mut Logs) -> Result<(), String> {
     if has(parsed, "reload") {
         return Err("--reload is not supported".into());
     }
-    let seconds = |option: &str| -> Result<Option<Duration>, String> {
+    let seconds = |option: &str| -> Result<Option<Duration>, Vec<u8>> {
         let Some(text) = value(parsed, option) else {
             return Ok(None);
         };
         let number = decimal(text).filter(|&n| n <= u32::MAX.into());
         number
             .map(|n| Some(Duration::from_secs(n)))
-            .ok_or_else(|| format!("invalid {option} argument: '{}'", text.to_string_lossy()))
+            .ok_or_else(|| quoted(&format!("invalid {option} argument"), bytes(text)))
     };
     let (timeout, delay) = (seconds("timeout")?, seconds("delay")?);
     let nice = value(parsed, "nice")
@@ -297,7 +297,7 @@ fn run(name: &str, parsed: &Parsed, logs: &mut Logs) -> Result<(), String> {
                 .ok_or(text)
         })
         .transpose()
-        .map_err(|text| format!("invalid nice argument: '{}'", text.to_string_lossy()))?;
+        .map_err(|text| quoted("invalid nice argument", bytes(text)))?;
     let local = match value(parsed, "local-line").map(bytes) {
         None if has(parsed, "local-line") => Some(true),
         Some(b"always") => Some(true),
@@ -308,7 +308,7 @@ fn run(name: &str, parsed: &Parsed, logs: &mut Logs) -> Result<(), String> {
     if has(parsed, "show-issue") {
         let tty = session::terminal_name(0).unwrap_or_default();
         let text = screen_text(parsed, tty.as_bytes(), None);
-        return check(std::io::stdout().write_all(&text));
+        return Ok(check(std::io::stdout().write_all(&text))?);
     }
     let mut setup = arguments(name, &parsed.operands)?;
     if let Some(delay) = delay {
@@ -354,8 +354,7 @@ fn run(name: &str, parsed: &Parsed, logs: &mut Logs) -> Result<(), String> {
         check(std::env::set_current_dir("/"))?;
     }
     if let Some(dir) = value(parsed, "chdir") {
-        std::env::set_current_dir(dir)
-            .map_err(|e| format!("{}: {}", dir.to_string_lossy(), bu_diag::file_error(&e)))?;
+        std::env::set_current_dir(dir).map_err(|e| failed(bytes(dir), &e))?;
     }
     if let Some(nice) = nice {
         check(bu_sys::process::setpriority(
@@ -381,7 +380,7 @@ fn run(name: &str, parsed: &Parsed, logs: &mut Logs) -> Result<(), String> {
     let name = match asked {
         Ok(name) => name,
         Err(Stop::End | Stop::Timeout | Stop::Signal(_)) => return Ok(()),
-        Err(Stop::Failed(why)) => return Err(why),
+        Err(Stop::Failed(why)) => return Err(why.into()),
     };
     let program = value(parsed, "login-program").unwrap_or(OsStr::new("/bin/login"));
     let mut command = Command::new(program);
@@ -398,15 +397,11 @@ fn run(name: &str, parsed: &Parsed, logs: &mut Logs) -> Result<(), String> {
             .unwrap_or(OsStr::new(fallback)),
     );
     let error = command.exec();
-    Err(format!(
-        "{}: can't exec: {}",
-        program.to_string_lossy(),
-        bu_diag::file_error(&error)
-    ))
+    Err(failed(&[bytes(program), b": can't exec"].concat(), &error))
 }
 
 /// LINE [BAUD] [TERM], or BAUD LINE [TERM].
-fn arguments<'a>(name: &str, operands: &[&'a OsStr]) -> Result<Setup<'a>, String> {
+fn arguments<'a>(name: &str, operands: &[&'a OsStr]) -> Result<Setup<'a>, Vec<u8>> {
     let is_speed = |word: &OsStr| {
         let word = word.as_bytes();
         word.first().is_some_and(u8::is_ascii_digit)
@@ -429,7 +424,7 @@ fn arguments<'a>(name: &str, operands: &[&'a OsStr]) -> Result<Setup<'a>, String
     let path = path.strip_prefix("/dev").unwrap_or(path);
     if path.as_os_str().is_empty() || !path.components().all(|c| matches!(c, Component::Normal(_)))
     {
-        return Err(format!("invalid line: '{}'", line.to_string_lossy()));
+        return Err(quoted("invalid line", bytes(line)));
     }
     let speeds = baud
         .map(OsStr::as_bytes)
@@ -440,7 +435,7 @@ fn arguments<'a>(name: &str, operands: &[&'a OsStr]) -> Result<Setup<'a>, String
             decimal(OsStr::from_bytes(word))
                 .and_then(|n| u32::try_from(n).ok())
                 .filter(|n| code(*n).is_some())
-                .ok_or_else(|| format!("bad speed: {}", String::from_utf8_lossy(word)))
+                .ok_or_else(|| [b"bad speed: ", word].concat())
         })
         .collect::<Result<_, _>>()?;
     Ok(Setup {
@@ -456,25 +451,22 @@ fn code(speed: u32) -> Option<u32> {
 
 /// Make the line this session's controlling terminal, taken back from
 /// whoever still has it open.
-fn acquire(line: &[u8], logs: &mut Logs) -> Result<(), String> {
-    let path = [b"/dev/", line].concat();
-    let shown = String::from_utf8_lossy(&path).into_owned();
-    let open = || {
-        let path = std::str::from_utf8(&path).map_err(|_| format!("invalid line: {shown}"))?;
-        fs::open(path, fs::O_RDWR | O_NOCTTY).map_err(|e| format!("{shown}: {e}"))
-    };
+fn acquire(line: &[u8], logs: &mut Logs) -> Result<(), Vec<u8>> {
+    let name = std::str::from_utf8(line).map_err(|_| quoted("invalid line", line))?;
+    let path = format!("/dev/{name}");
+    let open = || fs::open(&path, fs::O_RDWR | O_NOCTTY).map_err(|e| format!("{path}: {e}"));
     // Init detached its session before spawning us. Repeating this on a
     // respawn also acquires the terminal after the previous session leader
     // exits. A leader keeps the session it has.
     let sid = std::process::id() as i32;
     if let Err(e) = process::setsid() {
         if !bu_sys::launch::group_leader().unwrap_or(false) {
-            return Err(e.to_string());
+            return Err(e.to_string().into());
         }
     }
     let fd = open()?;
     if !termios::isatty(fd) {
-        return Err(format!("{shown}: not a tty"));
+        return Err(format!("{path}: not a tty").into());
     }
     check(termios::set_controlling_terminal(fd))?;
     // Give the line back to root first, so the last session's account cannot
@@ -484,7 +476,7 @@ fn acquire(line: &[u8], logs: &mut Logs) -> Result<(), String> {
     return_terminal(fd.raw() as i32, logs)?;
     // The hangup also sends SIGHUP to this session.
     let ignored = check(Held::set(&[SIGHUP], Sigaction::ignore()))?;
-    check(termios::vhangup().map_err(|e| format!("revoke {shown}: {e}")))?;
+    check(termios::vhangup().map_err(|e| format!("revoke {path}: {e}")))?;
     check(io::close(fd))?;
     let fd = open()?;
     drop(ignored);
