@@ -159,15 +159,26 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
     } else {
         None
     };
+    let point = val("mountpoint").or_else(|| p.operands.first().copied());
+    let full = point.and_then(|s| {
+        if val("tab-file").is_some() {
+            std::path::absolute(s).ok()
+        } else {
+            std::fs::canonicalize(s).ok()
+        }
+    });
+    let at = |s: &OsStr, m: &OsStr| {
+        Path::new(s) == Path::new(m) || full.as_deref() == Some(Path::new(m))
+    };
     let mut rows = Vec::new();
     for (i, m) in mounts.iter().enumerate() {
         if selected.is_some_and(|n| i != n)
             || val("types").is_some_and(|t| !bu_mount::matches(t, &m.kind))
             || val("source").is_some_and(|s| s != m.source)
-            || val("mountpoint").is_some_and(|t| t != m.target)
+            || val("mountpoint").is_some_and(|t| !at(t, &m.target))
             || p.operands
                 .first()
-                .is_some_and(|&s| s != m.source && s != m.target)
+                .is_some_and(|&s| s != m.source && !at(s, &m.target))
         {
             continue;
         }

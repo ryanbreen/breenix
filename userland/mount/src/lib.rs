@@ -366,6 +366,19 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
     } else {
         Vec::new()
     };
+    let operand = p.operands.first().map(|s| {
+        if has("no-canonicalize") {
+            s.to_os_string()
+        } else {
+            canonical(s)
+        }
+    });
+    let matches_target = |target: &OsStr| {
+        operand.as_ref().is_some_and(|s| {
+            Path::new(p.operands[0]) == Path::new(target)
+                || (!has("no-canonicalize") && *s == canonical(target))
+        })
+    };
     let mut failed = false;
     let mut done = std::collections::HashSet::new();
     for row in configured {
@@ -380,7 +393,7 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
             opts,
         };
         if !all {
-            if p.operands[0] == row.source || p.operands[0] == row.target {
+            if p.operands[0] == row.source || matches_target(&row.target) {
                 return Ok(status(req.perform(p, out)));
             }
             continue;
@@ -414,7 +427,7 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
             bu_mount::mounts()?
         };
         for m in live.iter().rev() {
-            if matches(&m.kind) && (p.operands[0] == m.target || p.operands[0] == m.source) {
+            if matches(&m.kind) && (matches_target(&m.target) || p.operands[0] == m.source) {
                 let req = Request {
                     source: &m.source,
                     target: &m.target,
