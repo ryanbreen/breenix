@@ -225,6 +225,23 @@ fn a_move_leaves_the_mount_hidden_below_it() {
     assert_eq!(points()[1..], [(hidden, "/a/x".to_string()), (id, "/b".to_string())]);
 }
 
+// The daemon behind a `ufs` mount is not told the flags, so a remount that
+// promised read-only would not keep it.
+#[test]
+fn a_ufs_mount_takes_no_flags() {
+    let tree = Tree::new();
+    let Place { path, cover, parent, custody } = tree.at_root(b"a");
+    let id = registry::allocate_id().unwrap();
+    let user = registry::Backend::User(id as u64);
+    let mut entry = registry::MountPoint::new(id, path, "ufs", RW, user, 1, Some(cover), Some(parent));
+    entry.custody = Some(custody);
+    registry::register_user(entry).unwrap();
+    for mount_only in [true, false] {
+        assert_eq!(mount_ops::remount(id, mount_only, RO, b""), Err(Errno(EINVAL)));
+    }
+    assert_eq!(registry::flags_on(id), Some(RW));
+}
+
 #[test]
 fn mountinfo_has_the_manual_pages_fields() {
     let tree = Tree::new();
