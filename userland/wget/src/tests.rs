@@ -236,3 +236,16 @@ fn document_base() -> Result<()> {
     assert_eq!(walk.pending.back().unwrap().0.path(), b"/sub/x.html");
     Ok(())
 }
+
+#[test]
+fn option_spellings() -> Result<()> {
+    let (opts, _) = Options::parse(
+        ["-rnp", "--no-check-cert", "--out=file", "url"]
+            .into_iter()
+            .map(OsString::from),
+    )?;
+    assert!(opts.recursive && opts.no_parent && opts.insecure);
+    assert_eq!(opts.output.as_deref(), Some(OsStr::new("file")));
+    assert!(Options::parse(["--no", "url"].into_iter().map(OsString::from)).is_err());
+    Ok(())
+}

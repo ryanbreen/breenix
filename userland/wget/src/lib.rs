@@ -56,6 +56,35 @@ impl Options {
             || io::Error::other("invalid option or missing argument\nTry 'wget --help' for usage.");
         while let Some(arg) = args.next() {
             let raw = arg.as_bytes();
+            let expanded;
+            let raw = if raw.starts_with(b"--") && raw.len() > 2 {
+                let key = split(raw, b'=').0;
+                let mut names = [
+                    "--no-check-certificate",
+                    "--spider",
+                    "--quiet",
+                    "--continue",
+                    "--recursive",
+                    "--no-parent",
+                    "--timestamping",
+                    "--mirror",
+                    "--server-response",
+                    "--version",
+                    "--help",
+                    "--output-document",
+                    "--input-file",
+                ]
+                .into_iter()
+                .filter(|name| name.as_bytes().starts_with(key));
+                let name = names.next().ok_or_else(invalid)?;
+                if names.next().is_some() {
+                    return Err(invalid());
+                }
+                expanded = [name.as_bytes(), &raw[key.len()..]].concat();
+                expanded.as_slice()
+            } else {
+                raw
+            };
             match raw {
                 b"--" => {
                     urls.extend(args);
@@ -93,8 +122,13 @@ impl Options {
                     })
                 }
                 [b'-', flags @ ..] => {
-                    for (i, flag) in flags.iter().enumerate() {
+                    let mut cluster = flags.iter().enumerate();
+                    while let Some((i, flag)) = cluster.next() {
                         match flag {
+                            b'n' if flags.get(i + 1) == Some(&b'p') => {
+                                cluster.next();
+                                opt.no_parent = true;
+                            }
                             b'q' => opt.quiet = true,
                             b'r' => opt.recursive = true,
                             b'c' => opt.resume = true,
