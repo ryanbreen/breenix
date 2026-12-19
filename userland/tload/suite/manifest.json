@@ -36,9 +36,14 @@
       "source": "gnu",
       "steps": [
         {
-          "wait": ".",
-          "row": 1,
-          "any_col": true
+          "wait": "-",
+          "row": 3,
+          "col": 1
+        },
+        {
+          "wait": "--",
+          "row": 3,
+          "col": 1
         },
         {
           "wait": ", ",

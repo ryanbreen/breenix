@@ -283,6 +283,12 @@ before exec. Use `"source":"manual"` for dynamic fixture expectations.
   a newline. Select only these children for signals or priority changes.
   Set the value to a terminating signal number such as `"9"` to require
   that signal as the first child's exit cause. The peer must exit normally.
+* `"BTEST_IPC":"segment"` creates a private 12 KiB shared memory segment with
+  mode 0640 for the case, and removes it afterwards. `queue` creates a message
+  queue, and `semaphores` a set of five. The runner compares the heading and the
+  object's own row, with one space between fields. It replaces the identifier,
+  the owner, the creation time, and the creator's PID with `{id}`, `{owner}`,
+  `{time}`, and `{pid}` when they match the object.
 * `"BTEST_TERMINAL":"1"` connects stdin and stdout to a raw 80-column,
   24-row PTY with TERM=xterm. Supply a short key sequence in the case input.
   Match the terminal bytes including escapes. Stderr remains separate.
