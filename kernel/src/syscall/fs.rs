@@ -2963,6 +2963,10 @@ fn open_disk(
     if flags & O_DIRECTORY != 0 {
         return SyscallResult::Err(super::errno::ENOTDIR as u64);
     }
+    // open(2): with O_CREAT, O_EXCL asks for a new file, and this one exists.
+    if flags & O_CREAT != 0 && flags & O_EXCL != 0 {
+        return SyscallResult::Err(super::errno::EEXIST as u64);
+    }
     let entry = match disk_descriptor(device, flags) {
         Ok(entry) => entry.with_inode(namespace_node),
         Err(e) => return SyscallResult::Err(e),

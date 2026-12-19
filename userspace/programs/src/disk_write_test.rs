@@ -25,6 +25,7 @@ const BLKRRPART: u64 = 0x125f;
 const BLKGETSIZE64: u64 = 0x8008_1272;
 
 const EBUSY: i32 = 16;
+const EEXIST: i32 = 17;
 const EINVAL: i32 = 22;
 const ENOSPC: i32 = 28;
 const EROFS: i32 = 30;
@@ -91,6 +92,8 @@ fn scratch() -> Result<String, String> {
 
 /// A write that starts and ends inside sectors changes its own bytes alone.
 fn bytes_and_ends(path: &str) -> Checked {
+    let new = OpenOptions::new().read(true).write(true).create_new(true).open(path);
+    refused("open the disk with O_CREAT and O_EXCL", new, EEXIST)?;
     let mut disk = ok("open the disk for writing", writing(path))?;
     let mut expected = vec![0u8; 4 * SECTOR as usize];
     let base = 64 * SECTOR;
