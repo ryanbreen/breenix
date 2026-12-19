@@ -450,6 +450,8 @@ impl Inventory {
                             | "expr"
                             | "cmp"
                             | "diff"
+                            | "diff3"
+                            | "sdiff"
                             | "zcmp"
                             | "zdiff"
                             | "test"

@@ -198,7 +198,7 @@ For a core command, `options.by_case` maps case IDs to option names matched
 in the manifest's native argv. The `daily` and `full` arrays under `options`
 are the distinct names exercised by passing comparisons. The matcher reads each
 golden status. It credits status 0 and ordinary exit-one differences or
-false results for cmp, diff, test, bracket, and the grep family. It also
+false results for cmp, diff, diff3, sdiff, test, bracket, and the grep family. It also
 credits comm's `strict` and patch's `forward` refusals by case name, 124 and
 137 for timeout, which stand for the limit and for KILL, and 8 for watch,
 where `-e` stopped it. Other nonzero exits leave the case map empty. The result identifies the
