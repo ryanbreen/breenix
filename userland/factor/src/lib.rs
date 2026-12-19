@@ -65,13 +65,26 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
             writeln!(out)
         };
         if parsed.operands.is_empty() {
-            for line in bu_io::stdin()?.split(b'\n') {
-                for token in line?
-                    .split(u8::is_ascii_whitespace)
-                    .filter(|t| !t.is_empty())
-                {
-                    print(token)?;
+            let mut input = bu_io::stdin()?;
+            let mut token = Vec::new();
+            loop {
+                let buf = input.fill_buf()?;
+                if buf.is_empty() {
+                    if !token.is_empty() {
+                        print(&token)?;
+                    }
+                    break;
                 }
+                for &byte in buf {
+                    if !byte.is_ascii_whitespace() {
+                        token.push(byte);
+                    } else if !token.is_empty() {
+                        print(&token)?;
+                        token.clear();
+                    }
+                }
+                let used = buf.len();
+                input.consume(used);
             }
         } else {
             for n in parsed.operands {
@@ -84,6 +97,6 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
 }
 use std::{
     ffi::OsStr,
-    io::{self, BufRead, Write},
+    io::{self, Write},
     os::unix::ffi::OsStrExt,
 };

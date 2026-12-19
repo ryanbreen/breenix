@@ -55,13 +55,29 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
                 return bu_io::copy_stdin(out);
             }
             let mut input = bu_io::stdin()?;
-            let mut line = Vec::new();
-            while input.read_until(b'\n', &mut line)? != 0 {
-                let mut pos = 0usize;
-                for (i, u) in line.unit_indices() {
-                    let bytes = &line[i..i + u.width()];
+            let mut buf = [0; 8192];
+            let mut carried = 0;
+            let mut pos = 0usize;
+            loop {
+                let n = input.read(&mut buf[carried..])?;
+                let len = carried + n;
+                carried = 0;
+                for (i, u) in buf[..len].unit_indices() {
+                    // An incomplete UTF-8 scalar can span two reads.
+                    if n != 0
+                        && u.scalar().is_none()
+                        && len - i < 4
+                        && std::str::from_utf8(&buf[i..len]).is_err_and(|e| e.error_len().is_none())
+                    {
+                        carried = len - i;
+                        break;
+                    }
+                    let bytes = &buf[i..i + u.width()];
                     match u.scalar() {
-                        Some('\n') => out.write_all(bytes)?,
+                        Some('\n') => {
+                            out.write_all(bytes)?;
+                            pos = 0;
+                        }
                         Some('\x08') => {
                             if !(first..=last).contains(&pos) {
                                 out.write_all(bytes)?;
@@ -88,7 +104,10 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
                         }
                     }
                 }
-                line.clear();
+                if n == 0 {
+                    break;
+                }
+                buf.copy_within(len - carried..len, 0);
             }
             Ok(())
         }),
@@ -96,4 +115,4 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     )
 }
 use bu_bytes::ByteSlice;
-use std::io::Write;
+use std::io::{Read, Write};
