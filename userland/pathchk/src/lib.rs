@@ -58,7 +58,7 @@ use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
 fn check(name: &OsStr, portable: bool, strict: bool) -> Result<(), String> {
     let bytes = name.as_bytes();
     let parts = bytes.split(|&b| b == b'/');
-    if strict && name.is_empty() {
+    if (portable || strict) && name.is_empty() {
         return Err("empty file name".into());
     }
     if strict && parts.clone().any(|s| s.starts_with(b"-")) {
