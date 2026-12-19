@@ -248,7 +248,14 @@ impl<'a> Parser<'a> {
 
     /// Parse an and-or list and its separator, which need not be there.
     fn item(&mut self, list: &mut List) -> Parsed<bool> {
+        self.skip_blank();
+        let start = self.input.pos;
         let and_or = self.and_or()?;
+        let text = if and_or.rest.is_empty() {
+            and_or.first.text.clone()
+        } else {
+            first_line(self.input.slice(start))
+        };
         self.skip_blank();
         let operator = self.operator();
         let separated = matches!(operator, Some(";" | "&"));
@@ -258,6 +265,7 @@ impl<'a> Parser<'a> {
         list.0.push(Item {
             and_or,
             background: operator == Some("&"),
+            text,
         });
         Ok(separated)
     }
@@ -308,6 +316,8 @@ impl<'a> Parser<'a> {
     }
 
     fn pipeline(&mut self) -> Parsed<Pipeline> {
+        self.skip_blank();
+        let start = self.input.pos;
         self.aliases();
         let mut bang = false;
         while self.keyword() == Some("!") {
@@ -319,7 +329,11 @@ impl<'a> Parser<'a> {
             self.newlines()?;
             commands.push(self.command()?);
         }
-        Ok(Pipeline { bang, commands })
+        Ok(Pipeline {
+            bang,
+            commands,
+            text: first_line(self.input.slice(start)),
+        })
     }
 
     /// Replace aliases at a command name, and report whether there were any.
@@ -1252,4 +1266,13 @@ fn mark_tildes_at(parts: &mut Vec<Part>, mut start: bool, colons: bool) {
         }
     }
     *parts = out;
+}
+
+/// The first line of a command's source, which names a job.
+fn first_line(source: &[u8]) -> Rc<[u8]> {
+    let source = source.trim_ascii();
+    match source.iter().position(|&b| b == b'\n') {
+        Some(end) => [source[..end].trim_ascii_end(), b" ..."].concat().into(),
+        None => source.into(),
+    }
 }

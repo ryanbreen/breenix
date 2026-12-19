@@ -3,12 +3,12 @@
 //! black box.
 #![forbid(unsafe_code)]
 use bu_diag::{file_error, Diagnostics, CANNOT_EXECUTE, NOT_FOUND, TROUBLE};
-use bu_sys::signal::{self, sigaction, Sigaction};
 use input::Input;
 use options::Parsed;
 use script::Script;
-use shell::{Opt, Shell};
+use shell::{Opt, Shell, Unwind};
 use std::{ffi::OsString, io, os::unix::ffi::OsStringExt, process::ExitCode};
+use traps::Session;
 
 mod arith;
 mod ast;
@@ -17,6 +17,7 @@ mod directory;
 mod exec;
 mod expand;
 mod input;
+mod jobs;
 mod options;
 mod parser;
 mod pattern;
@@ -24,6 +25,7 @@ mod quote;
 mod redirect;
 mod script;
 mod shell;
+mod traps;
 mod umask;
 
 const HELP: &str = "\
@@ -43,54 +45,18 @@ Settings, which set can also change. A plus sign turns one off:
   -e  Exit when a command fails
   -f  Do not expand pathname patterns
   -h  Remember where commands are
+  -m  Control jobs, which is the default for -i on a terminal
   -n  Check the syntax without running commands
   -u  Treat an unset parameter as an error
   -v  Show the input as it is read
   -x  Show each command before it runs
   -o NAME  Set an option by name: allexport, errexit, hashall, ignoreeof,
-      noclobber, noexec, noglob, nolog, notify, nounset, pipefail,
-      verbose, or xtrace. Alone, list the settings
+      monitor, noclobber, noexec, noglob, nolog, notify, nounset, pipefail,
+      verbose, vi, or xtrace. Alone, list the settings
 
   --help     Show this guide
   --version  Show the version
 ";
-
-/// Let the keyboard's signals reach the commands but not the shell.
-fn ignore_keyboard() -> io::Result<()> {
-    for number in [signal::SIGINT, signal::SIGQUIT] {
-        sigaction(number, Some(&Sigaction::ignore()), None)?;
-    }
-    Ok(())
-}
-
-/// What an interactive shell ignores: a plain `kill` too.
-fn ignore_signals() -> io::Result<()> {
-    ignore_keyboard()?;
-    sigaction(signal::SIGTERM, Some(&Sigaction::ignore()), None)
-}
-
-/// The actions an interactive shell started with, which its commands get.
-#[derive(Default)]
-pub struct Inherited(Vec<(i32, Sigaction)>);
-
-impl Inherited {
-    fn save() -> io::Result<Self> {
-        let mut actions = Vec::new();
-        for number in [signal::SIGINT, signal::SIGQUIT, signal::SIGTERM] {
-            let mut action = Sigaction::default_action();
-            sigaction(number, None, Some(&mut action))?;
-            actions.push((number, action));
-        }
-        Ok(Self(actions))
-    }
-
-    pub fn restore(&self) {
-        for (number, action) in &self.0 {
-            // The system accepted the same action before.
-            let _ = sigaction(*number, Some(action), None);
-        }
-    }
-}
 
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     bu_sys::restore_sigpipe();
@@ -138,7 +104,10 @@ fn start(shell: &mut Shell, mut words: Vec<Vec<u8>>) -> i32 {
         }
     };
     let Parsed {
-        used, invocation, ..
+        used,
+        invocation,
+        monitor,
+        ..
     } = parsed;
     words.drain(..used);
     let has = |letter| invocation.contains(&letter);
@@ -177,18 +146,27 @@ fn start(shell: &mut Shell, mut words: Vec<Vec<u8>>) -> i32 {
     };
     shell.parameters = words;
     shell.session = shell.interactive;
-    if shell.interactive {
-        let ignored = Inherited::save().and_then(|actions| {
-            shell.inherited = actions;
-            ignore_signals()
-        });
-        if let Err(error) = ignored {
-            complain(shell, file_error(&error).as_bytes());
+    shell.traps.locked = !shell.interactive;
+    shell.traps.enter(Session {
+        interactive: shell.interactive,
+        control: false,
+    });
+    if monitor.unwrap_or(shell.interactive) {
+        let on = shell.start_control();
+        if !on && monitor.is_some() {
+            complain(shell, b"no terminal for job control");
         }
+        shell.set_option(Opt::Monitor as usize, on);
+    }
+    if shell.interactive {
         read_env(shell);
     }
     loop {
         let result = shell.run(&mut input, label);
+        if matches!(result, Err(Unwind::Interrupt)) && input.is_stdin() {
+            input.discard_line();
+            continue;
+        }
         // `set -o ignoreeof` asks for `exit` instead of the end of the file.
         if result.is_err() || !shell.interactive || !input.is_stdin() {
             break;
@@ -198,9 +176,18 @@ fn start(shell: &mut Shell, mut words: Vec<Vec<u8>>) -> i32 {
             input = Input::stdin();
             continue;
         }
+        if !shell.may_leave() {
+            input = Input::stdin();
+            continue;
+        }
         shell.error_text(b"exit\n");
         break;
     }
+    shell.run_exit_trap();
+    if shell.interactive {
+        shell.hang_up();
+    }
+    shell.release_terminal();
     shell.status
 }
 

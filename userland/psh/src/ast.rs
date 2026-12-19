@@ -59,6 +59,8 @@ pub struct List(pub Vec<Item>);
 pub struct Item {
     pub and_or: AndOr,
     pub background: bool,
+    /// The first line of the source, which names a background job.
+    pub text: Rc<[u8]>,
 }
 
 #[derive(Debug)]
@@ -72,6 +74,8 @@ pub struct AndOr {
 pub struct Pipeline {
     pub bang: bool,
     pub commands: Vec<Command>,
+    /// The first line of the source, which names a job.
+    pub text: Rc<[u8]>,
 }
 
 #[derive(Debug)]

@@ -82,15 +82,12 @@ mod backend {
 #[cfg(not(target_os = "breenix"))]
 mod backend {
     use super::*;
-    use crate::os::{
-        abi,
-        posix::{
-            checked,
-            jobs::{foreground_group, own_group},
-        },
-    };
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     use crate::terminal as tty;
+    use crate::{
+        os::{abi, posix::checked},
+        shell::{foreground_group, own_group},
+    };
     #[cfg(target_os = "linux")]
     use abi::tty;
     pub use abi::{

@@ -2,12 +2,17 @@
 use crate::{
     ast::{Bytes, Command},
     input::Host,
+    jobs::{Jobs, Terminal},
     parser::is_name,
     pattern::Charset,
     quote,
     script::Script,
+    traps::Traps,
 };
-use bu_sys::shell::{self as sys, Limit};
+use bu_sys::{
+    shell::{self as sys, Limit},
+    signal::SIGINT,
+};
 use std::{
     collections::{BTreeMap, HashMap},
     ffi::CString,
@@ -28,6 +33,9 @@ pub enum Unwind {
     Abort,
     /// The same from inside `eval` or a file, where `command` cannot stop it.
     Fatal,
+    /// The user interrupted or suspended a command of an interactive shell,
+    /// which goes back to its prompt.
+    Interrupt,
 }
 
 pub type Flow<T = ()> = Result<T, Unwind>;
@@ -40,7 +48,7 @@ pub struct Variable {
 }
 
 /// Option letters, with the names `set -o` uses.
-pub const OPTIONS: [(u8, &str); 14] = [
+pub const OPTIONS: [(u8, &str); 15] = [
     (b'a', "allexport"),
     (b'e', "errexit"),
     (b'h', "hashall"),
@@ -55,10 +63,10 @@ pub const OPTIONS: [(u8, &str); 14] = [
     (0, "pipefail"),
     (b'v', "verbose"),
     (b'x', "xtrace"),
+    (0, "vi"),
 ];
 
 /// Places in `OPTIONS` of the settings that change what the shell does.
-/// `nolog` and `notify` are for command history and job control.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Opt {
     AllExport = 0,
@@ -69,21 +77,19 @@ pub enum Opt {
     NoClobber = 5,
     NoExec = 6,
     NoGlob = 7,
+    NoLog = 8,
+    Notify = 9,
     NoUnset = 10,
     PipeFail = 11,
     Verbose = 12,
     XTrace = 13,
+    Vi = 14,
 }
 
 /// A descriptor to restore. It has no copy if the number was closed.
 pub struct Saved {
     pub fd: i32,
     pub copy: Option<i32>,
-}
-
-pub struct Job {
-    pub pid: i32,
-    pub status: Option<i32>,
 }
 
 pub struct Shell {
@@ -102,7 +108,19 @@ pub struct Shell {
     pub status: i32,
     pub pid: u32,
     pub background: Option<i32>,
-    pub jobs: Vec<Job>,
+    pub jobs: Jobs,
+    /// Whether this process gives each job a group. `set -m` stays on in a
+    /// subshell, which does not.
+    pub control: bool,
+    pub terminal: Terminal,
+    /// The source of the pipeline that runs, which names its job.
+    pub text: Rc<[u8]>,
+    pub traps: Traps,
+    /// Inside a trap's action, the status from before it and the value that
+    /// `returns` had.
+    pub trapped: Option<(i32, usize)>,
+    /// What a signal asked for while the shell read a line.
+    pub unwind: Option<Unwind>,
     /// The status of the last command substitution in this command.
     pub substituted: Option<i32>,
     /// Remembered command paths and their use counts.
@@ -130,8 +148,6 @@ pub struct Shell {
     pub substitutions: usize,
     /// The `OPTIND` that `getopts` left, and its place within a word.
     pub getopts: (Bytes, usize),
-    /// What an interactive shell ignores, for the commands it starts.
-    pub inherited: crate::Inherited,
     stack: (usize, usize),
 }
 
@@ -162,7 +178,13 @@ impl Shell {
             status: 0,
             pid: std::process::id(),
             background: None,
-            jobs: Vec::new(),
+            jobs: Jobs::default(),
+            control: false,
+            terminal: Terminal::default(),
+            text: Rc::default(),
+            traps: Traps::default(),
+            trapped: None,
+            unwind: None,
             substituted: None,
             hashed: BTreeMap::new(),
             saved: Vec::new(),
@@ -178,7 +200,6 @@ impl Shell {
             from_stdin: false,
             substitutions: 0,
             getopts: (Vec::new(), 0),
-            inherited: crate::Inherited::default(),
             stack: (stack_address(), stack / 4 * 3),
         }
     }
@@ -403,26 +424,19 @@ impl Shell {
         self.scripts.clear();
     }
 
-    /// Become the copy that runs a subshell.
-    pub fn enter_child(&mut self) {
+    /// Become the copy that runs a subshell. With `muted`, the keyboard does
+    /// not reach it.
+    pub fn enter_child(&mut self, muted: bool) {
         // A copy of a pipe's end would keep its reader waiting.
         self.close_own();
         self.trace_scope = None;
-        if self.interactive {
-            self.interactive = false;
-            self.inherited.restore();
-        }
-        self.jobs.clear();
+        self.traps.enter_child(muted);
+        self.interactive = false;
+        self.control = false;
+        self.terminal = Terminal::default();
+        self.jobs.inherited = true;
         self.loops = 0;
-    }
-
-    /// Collect finished background commands without waiting.
-    pub fn poll_jobs(&mut self) {
-        for job in self.jobs.iter_mut().filter(|job| job.status.is_none()) {
-            if let Ok(Some((_, status))) = sys::wait(job.pid, false) {
-                job.status = Some(exit_status(status));
-            }
-        }
+        self.trapped = None;
     }
 }
 
@@ -460,24 +474,55 @@ pub fn write_all(fd: i32, text: &[u8]) -> io::Result<()> {
     Number(fd).write_all(text)
 }
 
+impl Shell {
+    /// Act on signals that interrupted the reading of a command. An error
+    /// means that the command is not wanted any more, and `unwind` says why.
+    pub fn attend(&mut self) -> io::Result<()> {
+        let interrupt = self.interactive && self.traps.interrupting() == Some(SIGINT);
+        if interrupt && self.traps.traps_interrupt() {
+            self.error_text(b"\n");
+        }
+        let result = self.run_traps();
+        self.unwind = match result {
+            Err(unwind) => Some(unwind),
+            Ok(()) => interrupt.then_some(Unwind::Interrupt),
+        };
+        match self.unwind {
+            Some(_) => Err(io::ErrorKind::Interrupted.into()),
+            None => Ok(()),
+        }
+    }
+}
+
 impl Host for Shell {
     fn alias(&self, name: &[u8]) -> Option<Bytes> {
         self.aliases.get(name).cloned()
     }
 
     fn read_line(&mut self, first: bool) -> io::Result<Option<Bytes>> {
-        if self.interactive {
-            let prompt = self.value(if first { b"PS1" } else { b"PS2" });
-            // A prompt that cannot be expanded must not end the session.
-            let prompt = self.expand_prompt(prompt.unwrap_or_default());
-            self.error_text(&prompt.unwrap_or_default());
+        let notify = self.interactive && first && self.option(Opt::Notify);
+        if notify {
+            self.traps.watch_children();
         }
+        let mut prompts = self.interactive;
         loop {
-            match read_until(0, b'\n') {
+            if prompts {
+                if first {
+                    self.notify();
+                }
+                let prompt = self.value(if first { b"PS1" } else { b"PS2" });
+                // A prompt that cannot be expanded must not end the session.
+                let prompt = self.expand_prompt(prompt.unwrap_or_default());
+                self.error_text(&prompt.unwrap_or_default());
+            }
+            let line = read_until(0, b'\n', || notify || self.traps.interrupting().is_some());
+            match line {
                 Ok((line, _)) => return Ok((!line.is_empty()).then_some(line)),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error),
             }
+            self.attend()?;
+            prompts = notify && self.notify();
         }
     }
 
@@ -503,8 +548,9 @@ impl Host for Shell {
 }
 
 /// Read through a delimiter and report whether it was there. A command that
-/// shares the descriptor gets the bytes after it.
-pub fn read_until(fd: i32, delimiter: u8) -> io::Result<(Bytes, bool)> {
+/// shares the descriptor gets the bytes after it. A signal ends the read if
+/// `stops` says so.
+pub fn read_until(fd: i32, delimiter: u8, stops: impl Fn() -> bool) -> io::Result<(Bytes, bool)> {
     let mut line = Vec::new();
     let seekable = sys::seek_back(fd, 0).is_ok();
     loop {
@@ -512,9 +558,7 @@ pub fn read_until(fd: i32, delimiter: u8) -> io::Result<(Bytes, bool)> {
         let want = if seekable { buffer.len() } else { 1 };
         let count = match sys::read(fd, &mut buffer[..want]) {
             Ok(count) => count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted && !line.is_empty() => {
-                continue;
-            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted && !stops() => continue,
             Err(error) => return Err(error),
         };
         if count == 0 {

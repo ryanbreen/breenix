@@ -110,6 +110,13 @@ impl Input {
         self.pos = self.buf.len();
     }
 
+    /// Go on after a signal interrupted a command that was being read.
+    pub fn resume(&mut self) {
+        self.failed = None;
+        self.eof = false;
+        self.discard_line();
+    }
+
     fn refill(&mut self, host: &mut dyn Host) -> bool {
         if self.eof {
             return false;
