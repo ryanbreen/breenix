@@ -35,10 +35,10 @@ const OPTIONS: &[Spec] = &[
 ];
 // The 2001 standard reserves +NUM for a filename. Before 2001 even
 // "-c file" selected the default byte count rather than consuming file.
-fn traditional(word: &str, version: &str) -> Option<String> {
+fn traditional(word: &str, version: i64) -> Option<String> {
     let body = word.strip_prefix(['-', '+'])?;
     let plus = word.starts_with('+');
-    if plus && version == "200112" {
+    if plus && version == 200112 {
         return None;
     }
     let (digits, flags) = body.split_at(body.bytes().take_while(u8::is_ascii_digit).count());
@@ -46,7 +46,7 @@ fn traditional(word: &str, version: &str) -> Option<String> {
     if !matches!(unit, "" | "b" | "c" | "l") {
         return None;
     }
-    if digits.is_empty() && !plus && version != "199209" && matches!(body, "" | "c" | "f") {
+    if digits.is_empty() && !plus && version != 199209 && matches!(body, "" | "c" | "f") {
         return None;
     }
     let count = if digits.is_empty() { "10" } else { digits };
@@ -67,9 +67,9 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
         return diag.error(e, 1);
     }
     let mut args: Vec<_> = argv.skip(1).collect();
-    let version = std::env::var("_POSIX2_VERSION").unwrap_or_default();
+    let version = bu_sys::configuration::posix2_version();
     if let [word] | [word, _] = args.as_mut_slice() {
-        if let Some(option) = word.to_str().and_then(|s| traditional(s, &version)) {
+        if let Some(option) = word.to_str().and_then(|s| traditional(s, version)) {
             *word = option.into();
         }
     }

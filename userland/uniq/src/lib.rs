@@ -37,10 +37,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     }
     let mut args: Vec<_> = argv.skip(1).collect();
 
-    let plus = matches!(
-        std::env::var("_POSIX2_VERSION").as_deref(),
-        Ok("199209" | "200809")
-    );
+    let plus = bu_sys::configuration::posix2_version() != 200112;
     let mut value = false;
     let mut input = false;
     for word in &mut args {
