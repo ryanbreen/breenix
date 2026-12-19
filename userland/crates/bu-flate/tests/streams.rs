@@ -71,6 +71,32 @@ fn code(bits: &mut Vec<bool>, lengths: &[u8], symbol: usize) {
 }
 
 #[test]
+fn dynamic_distance_count_matches_gzip() {
+    // A and end-of-block each have a one-bit code. Symbol 18 repeats
+    // length 0 for the unused distances. Vary its repeat count with
+    // HDIST so that even the rejected members are complete.
+    let member = |count: u8| {
+        let hdist = 0xc0 | (count - 1);
+        let repeat = count - 11;
+        let data = [
+            31, 139, 8, 0, 0, 0, 0, 0, 0, 255, // gzip header
+            5, hdist, 1, 5, 0, 0, 0, 0, 0xa0, 0x6d, 0xfd, 0x3f, 0xd5, repeat,
+            1, // final block
+            0x8b, 0x9e, 0xd9, 0xd3, 1, 0, 0, 0, // CRC and size
+        ];
+        let mut out = Vec::new();
+        decode(&mut &data[..], &mut out, Format::Gzip, &mut Work::default()).map(|_| out)
+    };
+    assert_eq!(member(30).unwrap(), b"A");
+    for count in [31, 32] {
+        assert_eq!(
+            member(count).unwrap_err().to_string(),
+            "invalid compressed data--format violated"
+        );
+    }
+}
+
+#[test]
 fn fifteen_bit_codes_in_both_alphabets() {
     // One code of each length from 1 to 14 and two of 15, so the literals,
     // match lengths, distances, and end code include long codes.
