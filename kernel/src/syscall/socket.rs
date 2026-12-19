@@ -650,7 +650,7 @@ fn receive(
     msg: &mut RecvMsg,
     deliver: &mut dyn FnMut(&mut RecvMsg) -> Result<(), i32>,
 ) -> Result<usize, i32> {
-    // TCP has no error queue, so there is never an error in it (ip(7)).
+    // ip(7): TCP has no error queue, so this reads as an empty one does.
     if matches!(sk.proto, SocketProto::Tcp(_)) && msg.flags & MSG_ERRQUEUE != 0 {
         return Err(EAGAIN);
     }

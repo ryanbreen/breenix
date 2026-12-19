@@ -104,7 +104,7 @@ fn keepalive_options_time_the_probes_of_a_live_connection() {
 }
 
 /// tcp(7): TCP_KEEPINTVL separates the probes, also when a shorter TCP_KEEPIDLE
-/// finds the connection idle for longer than all of them would take.
+/// finds the connection idle for longer than the probes together would take.
 #[test]
 fn a_shorter_idle_time_leaves_the_probes_their_interval() {
     let _clock = harness::lock(1000);

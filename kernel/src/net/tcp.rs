@@ -2479,8 +2479,8 @@ impl TcpConnection {
     }
 
     /// When the next keepalive probe is due, while SO_KEEPALIVE is on and the
-    /// connection sits idle with nothing outstanding: the first once it has been
-    /// idle long enough, and each later one an interval after the one before it.
+    /// connection sits idle and waits for no ACK: the first after the idle time,
+    /// and a later one an interval after the one before it.
     fn keepalive_deadline(&self) -> Option<u64> {
         let times = self.keepalive?;
         if !matches!(self.state, TcpState::Established | TcpState::CloseWait)

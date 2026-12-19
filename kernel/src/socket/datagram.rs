@@ -206,7 +206,7 @@ impl PacketQueue {
 /// An error about a packet this socket sent.
 struct QueuedError {
     cause: Cause,
-    /// Who reported it; None for an error this host found.
+    /// Who reported it, unless this host found it.
     offender: Option<[u8; 4]>,
     arrival: Arrival,
     /// Where the packet was going.
@@ -298,8 +298,8 @@ impl QueuedError {
 /// An error about a packet one of this host's sockets sent.
 pub struct Report<'a> {
     pub cause: Cause,
-    /// Who reported it by ICMP; None for an error this host found, which the
-    /// send returns.
+    /// Who reported it by ICMP, unless this host found it. The send returns the
+    /// latter.
     pub offender: Option<[u8; 4]>,
     pub arrival: &'a Arrival,
     pub to: ([u8; 4], u16),
