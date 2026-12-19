@@ -71,7 +71,7 @@ fn edited(old: &Db, group: bool) -> Db {
     db
 }
 
-/// The writer that `publish_and_die` starts. It does nothing in a normal run.
+/// The writer that `publish_and_die` starts. A normal run passes without it.
 #[test]
 fn a_writer_that_kills_itself() {
     let (Some(root), Ok(plan)) = (std::env::var_os(ROOT), std::env::var(STEP)) else {
