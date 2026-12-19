@@ -1,0 +1,3 @@
+fn main() -> std::process::ExitCode {
+    shutdown::main(std::env::args_os())
+}

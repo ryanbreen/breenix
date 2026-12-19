@@ -3,6 +3,13 @@
   "program": "bu",
   "binary": "bu",
   "cases": [
+    {"id": "init", "argv": ["init", "--help"], "source": "manual"},
+    {"id": "shutdown", "argv": ["shutdown", "--help"], "source": "manual"},
+    {"id": "reboot", "argv": ["reboot", "--help"], "source": "manual"},
+    {"id": "halt", "argv": ["halt", "--help"], "source": "manual"},
+    {"id": "poweroff", "argv": ["poweroff", "--help"], "source": "manual"},
+    {"id": "killall5", "argv": ["killall5", "--help"], "source": "manual"},
+    {"id": "watchdog", "argv": ["watchdog", "--help"], "source": "manual"},
     {"id": "adduser", "argv": ["adduser", "--help"], "source": "manual"},
     {"id": "vigr", "argv": ["vigr", "--help"], "source": "manual"},
     {"id": "vipw", "argv": ["vipw", "--help"], "source": "manual"},

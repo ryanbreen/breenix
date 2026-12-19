@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "program": "init",
+  "binary": "init",
+  "cases": [
+    {
+      "id": "reload",
+      "argv": [
+        "q"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "-1"
+      ],
+      "source": "manual"
+    }
+  ]
+}

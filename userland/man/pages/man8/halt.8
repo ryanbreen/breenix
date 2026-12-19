@@ -1,0 +1,15 @@
+.TH HALT 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+halt \- stop the system with power on
+.SH SYNOPSIS
+.B halt [\-fpwdn]
+.SH DESCRIPTION
+Ask PID 1 to halt. Use \-p to turn a halt into power-off.
+Use \-f to skip orderly service stops. PID 1 must still reap other
+processes before calling the kernel.
+.PP
+Use \-w to append only the shutdown record to /var/log/wtmp.
+Use \-d to omit the record or \-n to omit both the user-space
+sync and the record. The kernel still enforces its storage barrier.
+.SH SEE ALSO
+init(8), shutdown(8), and last(1)
