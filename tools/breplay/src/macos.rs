@@ -119,9 +119,9 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
         profile.push_str(r#"(allow file-read-data (literal "/bin/sh"))"#);
     }
     if let Some(port) = crate::peer::port(program, &case.id) {
+        // The sandbox accepts only its reserved loopback selector or a wildcard.
         profile.push_str(&format!(
-            "(allow network-outbound (remote ip \"{}:{port}\"))",
-            std::net::Ipv4Addr::LOCALHOST
+            "(allow network-outbound (remote ip \"localhost:{port}\"))"
         ));
         if program == "nc" && case.id == "stream" {
             profile.push_str("(allow network-bind (local tcp \"*:49362\"))");
@@ -130,10 +130,9 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
             profile.push_str("(allow network-bind (local udp \"*:*\") )");
         }
         if program == "tftp" {
-            profile.push_str(&format!(
-                "(allow network-outbound (remote udp \"{}:*\"))",
-                std::net::Ipv4Addr::LOCALHOST
-            ));
+            // The server selects its transfer port after receiving the request.
+            profile.push_str("(allow network-inbound (local udp \"localhost:*\"))");
+            profile.push_str("(allow network-outbound (remote udp \"localhost:*\"))");
         }
     }
     if program == "syslogd" && case.id == "route" {

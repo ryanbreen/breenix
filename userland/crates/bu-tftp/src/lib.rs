@@ -55,7 +55,17 @@ struct Transfer {
 }
 impl Transfer {
     fn start(addr: SocketAddr, put: bool, name: &[u8], binary: bool) -> io::Result<Self> {
-        let socket = bu_inet::udp(addr, Some(Duration::from_secs(5)))?;
+        let timeout = Some(Duration::from_secs(5));
+        let socket = if addr.ip().is_loopback() {
+            // A transfer changes the remote port. Keep the unconnected
+            // receive socket local when the request stays on loopback.
+            let s = UdpSocket::bind(SocketAddr::new(addr.ip(), 0))?;
+            s.set_read_timeout(timeout)?;
+            s.set_write_timeout(timeout)?;
+            s
+        } else {
+            bu_inet::udp(addr, timeout)?
+        };
         socket.send_to(&request(put, name, binary)?, addr)?;
         Ok(Self {
             socket,
