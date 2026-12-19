@@ -167,16 +167,17 @@ fn transfer(
     path: &Path,
     binary: bool,
     restart: Option<u64>,
+    download: Option<File>,
     mut data: TcpStream,
 ) -> io::Result<()> {
     if matches!(verb, b"LIST" | b"NLST" | b"MLSD") {
         return list(path, verb, data);
     }
-    if path.exists() && !path.is_file() {
+    if download.is_none() && path.exists() && !path.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut file = match verb {
-        b"RETR" => File::open(path)?,
+        b"RETR" => download.unwrap(),
         b"STOR" => OpenOptions::new()
             .write(true)
             .create(restart.is_none())
@@ -362,6 +363,22 @@ impl State {
                 let Some(ch) = self.channel.take() else {
                     return Ok(b"425 Select a data connection first\r\n".to_vec());
                 };
+                let download = if verb == b"RETR" {
+                    if !file.is_file() {
+                        return Err(io::ErrorKind::InvalidInput.into());
+                    }
+                    let mut source = File::open(file)?;
+                    let meta = source.metadata()?;
+                    if !meta.is_file() || restart.is_some_and(|n| n > meta.len()) {
+                        return Err(io::ErrorKind::InvalidInput.into());
+                    }
+                    if let Some(offset) = restart {
+                        source.seek(SeekFrom::Start(offset))?;
+                    }
+                    Some(source)
+                } else {
+                    None
+                };
                 control.write_all(b"150 Opening data connection\r\n")?;
                 let Ok(data) = ch.open(control.peer_addr()?.ip()) else {
                     return Ok(b"425 Data connection failed\r\n".to_vec());
@@ -371,12 +388,12 @@ impl State {
                 } else {
                     file
                 };
-                let position = if matches!(verb, b"RETR" | b"STOR") {
+                let position = if verb == b"STOR" {
                     restart
                 } else {
                     None
                 };
-                if transfer(verb, src, self.binary, position, data).is_ok() {
+                if transfer(verb, src, self.binary, position, download, data).is_ok() {
                     b"226 Transfer complete\r\n"
                 } else {
                     b"550 Transfer failed\r\n"

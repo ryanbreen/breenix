@@ -37,3 +37,23 @@ fn active_store_and_passive_retrieve_binary_path() {
     ftp.expect(b"QUIT", None, b'2').unwrap();
     server.join().unwrap();
 }
+
+fn control() -> (bu_ftp::Session, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let ctl = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        (&stream).write_all(b"220 test\r\n").unwrap();
+        super::transfer::serve(std::io::BufReader::new(stream), false).unwrap();
+    });
+    (bu_ftp::Session::open(ctl, false, false).unwrap(), server)
+}
+
+#[test]
+fn missing_retr_refused_before_preliminary_reply() {
+    let (mut ftp, server) = control();
+    ftp.expect(b"EPSV", None, b'2').unwrap();
+    ftp.expect(b"RETR", Some(b"Cargo.toml/missing"), b'5').unwrap();
+    ftp.expect(b"QUIT", None, b'2').unwrap();
+    server.join().unwrap();
+}
