@@ -2599,7 +2599,7 @@ with the mark `scripts/disk-write-scratch.sh` puts on a new image.
 
 ```bash
 scripts/disk-write-scratch.sh "$TMPDIR/disk-write.img"
-scripts/boot-interactive.sh --mode program --program /usr/local/test/bin/disk-write_test --scratch-disk "$TMPDIR/disk-write.img"
+scripts/boot-interactive.sh --mode program --program /usr/libexec/breenix/disk-write_test --scratch-disk "$TMPDIR/disk-write.img"
 ```
 
 It checks writes inside and across sectors and at the end of the disk, `BLKROSET`, a partition table it
