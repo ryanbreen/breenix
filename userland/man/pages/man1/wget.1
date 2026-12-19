@@ -7,7 +7,8 @@ wget \- retrieve files over HTTP, HTTPS, and FTP
 .SH DESCRIPTION
 Download each URL to the current directory. A directory URL uses index.html.
 Without continuation, timestamping, or recursion, an existing file receives
-a numbered sibling. HTTP redirects keep the original local file name.
+a numbered sibling. HTTP redirects keep the original local file name,
+except when a same-host redirect adds a trailing slash during recursion.
 Only FTP URLs accept login information.
 FTP uses passive binary transfers and sends credentials in clear text.
 .SH OPTIONS

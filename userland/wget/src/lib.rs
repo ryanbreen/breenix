@@ -266,6 +266,12 @@ impl Target {
                         file = Some(f)
                     }
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    // A previous recursive fetch may have followed a trailing-slash
+                    // redirect. Let HTTP resolve it before trying to create the file.
+                    Err(e)
+                        if opt.recursive
+                            && url.scheme != Scheme::Ftp
+                            && e.kind() == io::ErrorKind::IsADirectory => {}
                     Err(e) => return Err(e),
                 }
             }

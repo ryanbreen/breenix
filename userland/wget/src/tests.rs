@@ -249,3 +249,40 @@ fn option_spellings() -> Result<()> {
     assert!(Options::parse(["--no", "url"].into_iter().map(OsString::from)).is_err());
     Ok(())
 }
+
+#[test]
+fn directory_redirect() -> Result<()> {
+    let url = peer(vec![
+        b"HTTP/1.1 301 Moved\r\nLocation: /docs/\r\n\r\n".to_vec(),
+        b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npage".to_vec(),
+    ])?
+    .resolve(b"/docs")?;
+    let dir = Path::new(OsStr::from_bytes(&url.authority));
+    std::fs::create_dir(dir)?;
+    let opt = Options {
+        recursive: true,
+        ..Default::default()
+    };
+    let mut walk = spider::Walk::new(url.clone());
+    let mut target = Target::new(&opt, &url)?;
+    let result = web::get(
+        &mut Job {
+            opt: &opt,
+            output: None,
+            status: 0,
+        },
+        &url,
+        &mut target,
+        &mut walk,
+        0,
+    );
+    let saved = std::fs::read(dir.join("docs/index.html"));
+    let child = Target::new(&opt, &url.resolve(b"/docs/one.html")?);
+    let again = Target::new(&opt, &url);
+    std::fs::remove_dir_all(dir)?;
+    result?;
+    assert_eq!(saved?, b"page");
+    child?;
+    again?;
+    Ok(())
+}

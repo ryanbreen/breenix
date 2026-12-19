@@ -116,7 +116,7 @@ pub(super) fn get(
 ) -> Result<()> {
     let opt = job.opt;
     let mut url = original.clone();
-    let since = target.modified.and_then(format_date);
+    let mut since = target.modified.and_then(format_date);
     let head = opt.spider && !opt.recursive;
     for _ in 0..=20 {
         let (reply, mut input) = exchange(&url, opt, target.offset, since.as_deref(), head)?;
@@ -124,6 +124,18 @@ pub(super) fn get(
         match reply.status {
             301 | 302 | 303 | 307 | 308 => {
                 url = redirect(&url, &reply)?;
+                if opt.recursive
+                    && opt.output.is_none()
+                    && !opt.spider
+                    && url.host == original.host
+                    && !original.path().ends_with(b"/")
+                    && url.path().strip_suffix(b"/") == Some(original.path())
+                {
+                    let mut local = original.clone();
+                    local.target = url.target.clone();
+                    *target = Target::new(opt, &local)?;
+                    since = target.modified.and_then(format_date);
+                }
                 continue;
             }
             304 if since.is_some() && target.offset == 0 => {
