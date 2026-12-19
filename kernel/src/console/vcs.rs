@@ -42,14 +42,10 @@ impl VcsFile {
     }
 }
 
-/// Copy the bytes at `offset` to the user. At or past the end that is 0 bytes.
-fn copy_from(bytes: &[u8], offset: u64, buf: u64, count: usize) -> Result<u64, u64> {
-    let start = offset.min(bytes.len() as u64) as usize;
-    let n = count.min(bytes.len() - start);
-    if n > 0 {
-        crate::syscall::userptr::write_user_bytes(buf, bytes[start..].as_ptr(), n).map_err(|_| EFAULT as u64)?;
-    }
-    Ok(n as u64)
+/// Up to `count` of the bytes at `offset`. At or past the end that is 0 bytes.
+fn span(bytes: &[u8], offset: u64, count: usize) -> &[u8] {
+    let rest = &bytes[offset.min(bytes.len() as u64) as usize..];
+    &rest[..count.min(rest.len())]
 }
 
 /// The character byte: Latin-1 as itself, anything else as `?`.
@@ -101,14 +97,20 @@ impl crate::ipc::object::IpcFile for VcsFile {
     fn read(&self, buf: u64, count: usize) -> Result<u64, u64> {
         let bytes = self.snapshot()?;
         let mut position = self.position.lock();
-        let n = copy_from(&bytes, *position, buf, count)?;
-        *position += n;
-        Ok(n)
+        let bytes = span(&bytes, *position, count);
+        crate::syscall::userptr::write_user_bytes(buf, bytes.as_ptr(), bytes.len()).map_err(|_| EFAULT as u64)?;
+        *position += bytes.len() as u64;
+        Ok(bytes.len() as u64)
     }
 
     /// vcs(4) names these devices by offset, so pread(2) uses it.
-    fn read_at(&self, buf: u64, count: usize, offset: u64, _nonblocking: bool) -> Result<u64, u64> {
-        copy_from(&self.snapshot()?, offset, buf, count)
+    fn read_at(
+        &self, count: usize, offset: u64, _nonblocking: bool, deliver: &mut crate::ipc::object::Deliver,
+    ) -> Result<u64, u64> {
+        let bytes = self.snapshot()?;
+        let bytes = span(&bytes, offset, count);
+        deliver(bytes)?;
+        Ok(bytes.len() as u64)
     }
 
     fn seek(&self, offset: i64, whence: i32) -> Result<u64, u64> {

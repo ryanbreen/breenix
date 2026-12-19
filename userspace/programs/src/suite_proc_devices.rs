@@ -324,7 +324,7 @@ pub(super) fn interrupt_echo() -> CaseResult {
 }
 
 /// One preadv(2) of /dev/ufs takes one request and fills the buffers in order
-/// (docs/fs/ufs.md): a Getattr is all header, and a Lookup goes past it.
+/// (docs/fs/ufs.md). A Getattr is only a header, and a Lookup goes past it.
 pub(super) fn record_vectors() -> CaseResult {
     use ufs_abi::{payload::{Attr, ROOT, S_IFDIR}, Op, Reply, Request, MAX_DATA, REQUEST_HEADER};
     let directory = format!("/tmp/record-vectors-{}", std::process::id());

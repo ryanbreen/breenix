@@ -12,7 +12,7 @@ mod node_gates;
 pub mod path;
 pub mod table;
 
-use crate::ipc::object::IpcFile;
+use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
 use crate::syscall::{errno::*, userptr, SyscallResult};
 use crate::task::waitqueue::WaitQueueHead;
@@ -229,7 +229,7 @@ impl Endpoint {
         mount.defer();
     }
 
-    fn read_record(&self, buf: u64, count: usize, nonblocking: bool) -> Result<u64, u64> {
+    fn read_record(&self, count: usize, nonblocking: bool, deliver: &mut Deliver) -> Result<u64, u64> {
         if count == 0 {
             return Ok(0);
         }
@@ -272,7 +272,7 @@ impl Endpoint {
                 })();
                 mount.callers.wake_up();
                 if let Some((id, bytes)) = record? {
-                    userptr::write_user_bytes(buf, bytes.as_ptr(), bytes.len())?;
+                    deliver(&bytes)?;
                     mount.state.lock().requests.mark_sent(id);
                     return Ok(bytes.len() as u64);
                 }
@@ -330,10 +330,13 @@ impl IpcFile for Endpoint {
         } // POLLOUT
     }
     fn read(&self, buf: u64, count: usize) -> Result<u64, u64> {
-        self.read_record(buf, count, false)
+        self.read_with_status(buf, count, false)
     }
     fn read_with_status(&self, buf: u64, count: usize, nonblocking: bool) -> Result<u64, u64> {
-        self.read_record(buf, count, nonblocking)
+        self.read_record(count, nonblocking, &mut |bytes| userptr::write_user_bytes(buf, bytes.as_ptr(), bytes.len()))
+    }
+    fn read_at(&self, count: usize, _offset: u64, nonblocking: bool, deliver: &mut Deliver) -> Result<u64, u64> {
+        self.read_record(count, nonblocking, deliver)
     }
     fn write_buffer_size(&self, requested: usize) -> usize {
         requested.min(ufs_abi::MAX_MESSAGE + 1)

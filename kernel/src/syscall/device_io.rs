@@ -3,7 +3,9 @@
 //! /dev/kmsg permanently ready on debug builds.
 
 use super::handlers::{copy_from_user, regular_read};
-use super::{errno, userptr, SyscallResult};
+use super::iovec::scatter;
+use super::iovec_range::{vector_prefix, IoVec};
+use super::{errno, SyscallResult};
 use crate::fs::devfs::{self, DeviceType};
 use crate::ipc::fd::{status_flags::O_NONBLOCK, FileDescriptor};
 use crate::ipc::object::IpcFile;
@@ -34,12 +36,16 @@ impl<'a> Target<'a> {
         }
     }
 
-    /// Read once `access` has allowed it.
-    pub(super) fn read(&self, entry: &FileDescriptor, offset: u64, buf: u64, count: u64) -> Result<u64, u64> {
+    /// One read of up to `len` bytes, the length of `vectors` together, once
+    /// `access` has allowed it. A record or a limit belongs to the call (readv(2)).
+    pub(super) fn read(
+        &self, entry: &FileDescriptor, offset: u64, vectors: &[IoVec], len: usize,
+    ) -> Result<u64, u64> {
         match self {
-            Self::Device(device) => read(entry, *device, buf, count),
+            Self::Device(device) => read_device(entry, *device, vectors, len),
             Self::Object(object) => {
-                object.read_at(buf, count as usize, offset, entry.status_flags() & O_NONBLOCK != 0)
+                let nonblocking = entry.status_flags() & O_NONBLOCK != 0;
+                object.read_at(len, offset, nonblocking, &mut |bytes| deliver(vectors, bytes).map(|_| ()))
             }
         }
     }
@@ -60,7 +66,7 @@ impl<'a> Target<'a> {
     pub(super) fn pread(&self, entry: &FileDescriptor, offset: i64, buf: u64, count: u64) -> Result<u64, u64> {
         self.access(offset, entry.readable())?;
         if count == 0 { return Ok(0); }
-        self.read(entry, offset as u64, buf, count)
+        self.read(entry, offset as u64, &[IoVec { iov_base: buf, iov_len: count }], count as usize)
     }
 
     pub(super) fn pwrite(&self, entry: &FileDescriptor, offset: i64, buf: u64, count: u64) -> Result<u64, u64> {
@@ -73,23 +79,48 @@ impl<'a> Target<'a> {
 /// Read from a device that is not a terminal, from a descriptor snapshot: no
 /// lock is held while the device waits or the user's memory faults.
 pub(super) fn read(entry: &FileDescriptor, device: DeviceType, buf: u64, count: u64) -> Result<u64, u64> {
-    if let Some(len) = device.random_limit(count) {
-        return match super::random::read_device(buf, len, device == DeviceType::Random) {
-            SyscallResult::Ok(n) => Ok(n),
-            SyscallResult::Err(error) => Err(error),
-        };
+    read_device(entry, device, &[IoVec { iov_base: buf, iov_len: count }], count as usize)
+}
+
+fn read_device(entry: &FileDescriptor, device: DeviceType, vectors: &[IoVec], len: usize) -> Result<u64, u64> {
+    if let Some(limit) = device.random_limit(len as u64) {
+        return read_random(device, vectors, limit as usize);
     }
     match device {
         DeviceType::Null => return Ok(0),
-        DeviceType::Kmsg => return read_kmsg(entry, buf, count),
+        DeviceType::Kmsg => return read_kmsg(entry, vectors, len),
         _ => {}
     }
-    let mut bytes = regular_read::zeroed(count as usize).map_err(|_| errno::ENOMEM as u64)?;
+    let mut bytes = regular_read::zeroed(len).map_err(|_| errno::ENOMEM as u64)?;
     let n = devfs::device_read(device, &mut bytes).map_err(|error| (-error) as u64)?;
-    deliver(buf, &bytes[..n])
+    deliver(vectors, &bytes[..n])
 }
 
-fn read_kmsg(entry: &FileDescriptor, buf: u64, count: u64) -> Result<u64, u64> {
+/// Put `bytes` in the caller's buffers. A short copy is EFAULT, so a record is not cut.
+fn deliver(vectors: &[IoVec], bytes: &[u8]) -> Result<u64, u64> {
+    match scatter(vectors, bytes)? {
+        copied if copied == bytes.len() as u64 => Ok(copied),
+        _ => Err(errno::EFAULT as u64),
+    }
+}
+
+/// `limit` random bytes, written to each buffer in turn.
+fn read_random(device: DeviceType, vectors: &[IoVec], limit: usize) -> Result<u64, u64> {
+    let mut total = 0;
+    for (address, span) in vector_prefix(vectors, limit) {
+        match super::random::read_device(address, span.len() as u64, device == DeviceType::Random) {
+            SyscallResult::Ok(n) => {
+                total += n;
+                if n < span.len() as u64 { break; }
+            }
+            SyscallResult::Err(error) if total == 0 => return Err(error),
+            SyscallResult::Err(_) => break,
+        }
+    }
+    Ok(total)
+}
+
+fn read_kmsg(entry: &FileDescriptor, vectors: &[IoVec], len: usize) -> Result<u64, u64> {
     use devfs::kmsg;
     let thread = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH as u64)?;
     let nonblocking = entry.status_flags() & O_NONBLOCK != 0;
@@ -98,21 +129,14 @@ fn read_kmsg(entry: &FileDescriptor, buf: u64, count: u64) -> Result<u64, u64> {
     let mut wait = super::multiplex::WaitSet::new(thread);
     wait.watch(entry, crate::ipc::poll::events::POLLIN)?;
     // A single record fits in the existing read staging budget.
-    let mut bytes = regular_read::zeroed((count as usize).min(regular_read::CHUNK))
+    let mut bytes = regular_read::zeroed(len.min(regular_read::CHUNK))
         .map_err(|_| errno::ENOMEM as u64)?;
     let description = entry.open_description();
     let cursor = &description.stream_cursor;
     let n = kmsg::read_with_status(cursor, &mut bytes, nonblocking, || {
         wait.park(u64::MAX, || kmsg::ready(cursor))
     })?;
-    deliver(buf, &bytes[..n])
-}
-
-fn deliver(buf: u64, bytes: &[u8]) -> Result<u64, u64> {
-    if !bytes.is_empty() {
-        userptr::write_user_bytes(buf, bytes.as_ptr(), bytes.len())?;
-    }
-    Ok(bytes.len() as u64)
+    deliver(vectors, &bytes[..n])
 }
 
 /// Write to a device that is not a terminal.
