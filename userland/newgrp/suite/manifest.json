@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "program": "newgrp",
+  "binary": "newgrp",
+  "cases": [
+    {
+      "id": "identity",
+      "argv": [
+        "-",
+        "tty",
+        "-c",
+        "/bin/id -g"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    }
+  ],
+  "provenance": "The staged command has no set-ID bit. A privileged child changes only its own credentials and prints the effective group from the image layout."
+}

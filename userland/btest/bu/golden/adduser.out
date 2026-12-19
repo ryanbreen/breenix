@@ -1,0 +1,14 @@
+Usage: adduser [OPTIONS] NAME [GROUP]
+Create a local user or group, or enroll an existing user.
+  --system  Create a locked service account.
+  --group  Create a group or give a service its own group.
+  --home DIR  Choose a home path.
+  --shell PATH  Choose the login shell.
+  --disabled-password  Leave password authentication locked.
+  --no-create-home  Skip directory creation.
+  --comment TEXT  Set the public profile.
+  --ingroup GROUP  Select an existing primary group.
+  --uid ID  Choose a user ID.
+  --gid ID  Choose a group ID.
+  -h, --help  Show usage.
+  -R, --root DIR  Use an offline account tree owned by the caller.

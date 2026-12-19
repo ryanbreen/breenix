@@ -1,0 +1,4 @@
+Usage: newgrp [-] [GROUP]
+Start a shell with the selected group. A dash requests a login environment.
+  -c, --command TEXT  Execute TEXT with /bin/sh.
+  -h, --help  Show usage.

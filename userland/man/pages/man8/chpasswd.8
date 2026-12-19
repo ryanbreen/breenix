@@ -1,0 +1,27 @@
+.TH CHPASSWD 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+chpasswd \- Read login:password pairs from standard input and commit them together
+.SH SYNOPSIS
+.B chpasswd [OPTIONS]
+.SH DESCRIPTION
+Input is limited to 1 MiB. Plain passwords contain 8 to 1024 bytes. Imports must satisfy shadow(5) syntax. Login currently supports SHA512.
+Database files are limited to 1 MiB. Only a process without elevated IDs may select an offline tree.
+.SH OPTIONS
+.TP
+.B \-e, \-\-encrypted
+Import stored password fields.
+.TP
+.B \-c, \-\-crypt\-method METHOD
+Use SHA512 (default). SHA256 requests and imports are rejected because login cannot use those records.
+.TP
+.B \-s, \-\-sha\-rounds N
+Set the SHA iteration count (default 100000).
+.TP
+.B \-P, \-\-prefix DIR
+Read and update account files below DIR.
+.TP
+.B \-h, \-\-help
+Show usage.
+.TP
+.B \-R, \-\-root DIR
+Use an offline account tree owned by the caller.

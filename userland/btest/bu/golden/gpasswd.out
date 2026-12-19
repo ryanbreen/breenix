@@ -1,0 +1,10 @@
+Usage: gpasswd [OPTIONS] GROUP
+Maintain group access and protected group records.
+  -a, --add USER  Include a member.
+  -d, --delete USER  Remove a member.
+  -A, --administrators LIST  Replace the comma-separated administrators.
+  -M, --members LIST  Replace the comma-separated members.
+  -r, --remove-password  Permit members only.
+  -R, --restrict  Lock the group password.
+  -h, --help  Show usage.
+  -Q, --root DIR  Use an offline account tree owned by the caller.
