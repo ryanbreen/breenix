@@ -67,9 +67,9 @@ leave out or avoid.
   with the text up to there, as it does in a script.
 - A command of several lines from the history is one command again, from `fc`
   and from vi mode. If it would end before its last line, for example because
-  the alias with its `<<` is gone, the shell reports an error and runs none of
-  it. The reference runs the lines that are left. Lines that an editor changed
-  are new text, and so is a command that vi mode changed.
+  the alias with its `<<` is gone, that is an error, and the shell does not run
+  it. The reference runs the other lines as commands. Lines that an editor
+  changed are new text, and so is a command that vi mode changed.
 - The history, and the lists of `fc`, keep a command of several lines as it
   was typed. The reference joins the lines with `;`.
 - `fc -s old=new` changes the first `old` only, as POSIX says. The reference
