@@ -927,6 +927,18 @@ impl<'a> Parser<'a> {
             let (mut joined, mut start) = (Vec::new(), 0);
             loop {
                 let Some(line) = self.input.take_line(self.host) else {
+                    if self.input.again {
+                        // Part of a command must not replace a file.
+                        let mut message = b"here-document without its end `".to_vec();
+                        message.extend(&pending.delimiter);
+                        message.push(b'\'');
+                        return Err(SyntaxError {
+                            line: pending.line,
+                            message,
+                            reason: None,
+                            source: None,
+                        });
+                    }
                     let mut message = format!(
                         "warning: here-document at line {} delimited by end-of-file (wanted `",
                         pending.line

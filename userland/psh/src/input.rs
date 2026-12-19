@@ -63,7 +63,7 @@ pub struct Input {
     eof: bool,
     /// Why the input ended, if that was not its end.
     pub failed: Option<io::Error>,
-    /// Whether a command from here has run.
+    /// Whether a command from here has run or failed, and so set the status.
     pub ran: bool,
     /// Text that the shell has shown for `set -v` already.
     seen: bool,

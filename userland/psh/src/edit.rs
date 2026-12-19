@@ -360,7 +360,9 @@ impl Shell {
     /// Put the command that was read in the history. `set -o nolog` keeps
     /// function definitions out.
     pub fn record(&mut self, function: bool) {
-        let entry = std::mem::take(&mut self.editing.entry);
+        let mut entry = std::mem::take(&mut self.editing.entry);
+        // The shell does not read these, and the file has a use for them.
+        entry.retain(|&b| b != 0);
         let text = entry.strip_suffix(b"\n").unwrap_or(&entry);
         if !self.interactive || text.is_empty() || function && self.option(Opt::NoLog) {
             return;
@@ -377,7 +379,7 @@ impl Shell {
                 .open(path);
             // Without a file that it can use, the history is in memory.
             if file
-                .and_then(|mut file| file.write_all(&[text, b"\n"].concat()))
+                .and_then(|mut file| file.write_all(&to_file(text)))
                 .is_err()
             {
                 self.editing.file = None;
@@ -396,7 +398,7 @@ impl Shell {
         };
         if let Some(path) = &self.editing.file {
             // If that fails, the file has one command more.
-            let _ = remove_end(path, &[&command[..], b"\n"].concat());
+            let _ = remove_end(path, &to_file(&command));
         }
     }
 
@@ -427,10 +429,8 @@ impl Shell {
             Err(_) => Ok(Vec::new()),
         };
         let limit = self.history_limit();
-        for command in text.unwrap_or_default().split(|&b| b == b'\n') {
-            if !command.is_empty() {
-                self.editing.line.remember(command, limit);
-            }
+        for command in from_file(&text.unwrap_or_default()) {
+            self.editing.line.remember(&command, limit);
         }
         // `cd` must not change which file this is. Without a name, or without
         // a directory to start from, the history is in memory.
@@ -442,6 +442,30 @@ impl Shell {
 pub fn raised() -> bool {
     let (real, effective) = bu_sys::user_ids();
     real != effective || bu_sys::real_gid() != bu_sys::effective_gid()
+}
+
+/// A command as the history file has it. Each of its lines after the first
+/// starts with a NUL, which the text of a command does not have.
+fn to_file(command: &[u8]) -> Bytes {
+    let lines: Vec<_> = command.split(|&b| b == b'\n').collect();
+    [&lines.join(&b"\n\0"[..])[..], b"\n"].concat()
+}
+
+/// The commands in the text of a history file.
+fn from_file(text: &[u8]) -> Vec<Bytes> {
+    let mut commands: Vec<Bytes> = Vec::new();
+    for line in text.split(|&b| b == b'\n') {
+        if let Some(rest) = line.strip_prefix(b"\0") {
+            // Without its start, a command is not whole.
+            if let Some(command) = commands.last_mut() {
+                command.push(b'\n');
+                command.extend(rest);
+            }
+        } else if !line.is_empty() {
+            commands.push(line.to_vec());
+        }
+    }
+    commands
 }
 
 /// Remove text from the end of a file, unless another shell has added to it.

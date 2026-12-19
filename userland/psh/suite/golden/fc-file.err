@@ -1,0 +1,11 @@
+exit
+cat >report <<END
+saved text
+
+echo data
+END
+{prog}: fc: no command found
+exit
+cat >report <<END
+{prog}: here-document without its end `END'
+exit

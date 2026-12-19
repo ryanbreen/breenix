@@ -97,6 +97,7 @@ impl Shell {
                 Err(error) => {
                     self.syntax_error(error, label);
                     self.status = TROUBLE.into();
+                    input.ran = true;
                     if !self.interactive {
                         return Err(Unwind::Abort);
                     }

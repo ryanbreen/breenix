@@ -60,8 +60,11 @@ leave out or avoid.
   such a job gives 127.
 - vi mode writes a control character as `^X`, also a tab, and a malformed byte
   in octal. Control-W removes one word and the blanks after it.
-- The history file has one line for each line of a command. A command of
-  several lines is several entries when a later shell reads them.
+- In the history file, each line of a command after its first starts with a
+  NUL, so a later shell reads the command as one. The reference writes the
+  lines as they are, and then reads each one as a command.
+- `fc` does not run a here-document that has no end. The reference runs it
+  with the text up to there, as it does in a script.
 - The history, and the lists of `fc`, keep a command of several lines as it
   was typed. The reference joins the lines with `;`.
 - `fc -s old=new` changes the first `old` only, as POSIX says. The reference
