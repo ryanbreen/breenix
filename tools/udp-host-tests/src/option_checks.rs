@@ -72,18 +72,26 @@ fn each_datagram_tells_when_and_where_it_arrived() {
     on(&sk, SOL_SOCKET, SO_TIMESTAMP);
     on(&sk, IPPROTO_IP, IP_PKTINFO);
     let controls = || {
+        // The read comes later than the arrival, which the stamp tells.
+        time::SECONDS.fetch_add(5, std::sync::atomic::Ordering::Relaxed);
         let (_, msg) = recv(&sk, 16, 0);
         msg.control.as_slice().iter().map(|c| (c.level, c.kind, c.data().to_vec())).collect::<Vec<_>>()
     };
-    // struct timeval: the arrival, not the read, at the stand-in's clock.
-    let stamp: Vec<u8> = [time::REAL.0.to_ne_bytes(), (time::REAL.1 / 1000).to_ne_bytes()].concat();
-    let expect = |info: Vec<u8>| [(SOL_SOCKET, SO_TIMESTAMP, stamp.clone()), (IPPROTO_IP, IP_PKTINFO, info)];
+    // What a datagram that arrives now tells, the time as a struct timeval.
+    let expect = |info: Vec<u8>| {
+        let (seconds, ns) = time::get_real_time_ns();
+        let stamp = [seconds.to_ne_bytes(), (ns / 1000).to_ne_bytes()].concat();
+        [(SOL_SOCKET, SO_TIMESTAMP, stamp), (IPPROTO_IP, IP_PKTINFO, info)]
+    };
+    let expected = expect(pktinfo(2, HOST, HOST));
     arrive([10, 0, 2, 2], HOST, 45401, b"lan");
-    assert_eq!(controls(), expect(pktinfo(2, HOST, HOST)));
+    assert_eq!(controls(), expected);
+    let expected = expect(pktinfo(2, HOST, [255; 4]));
     arrive([10, 0, 2, 2], [255; 4], 45401, b"all");
-    assert_eq!(controls(), expect(pktinfo(2, HOST, [255; 4])));
+    assert_eq!(controls(), expected);
+    let expected = expect(pktinfo(1, [127, 0, 0, 5], [127, 0, 0, 5]));
     send(&endpoint(), b"lo", Some(inet([127, 0, 0, 5], 45401))).unwrap();
-    assert_eq!(controls(), expect(pktinfo(1, [127, 0, 0, 5], [127, 0, 0, 5])));
+    assert_eq!(controls(), expected);
 }
 
 #[test]

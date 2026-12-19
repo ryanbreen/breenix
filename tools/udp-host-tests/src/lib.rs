@@ -916,10 +916,11 @@ pub mod time {
         TICKS.load(core::sync::atomic::Ordering::Relaxed)
     }
 
-    /// CLOCK_REALTIME, in seconds and nanoseconds.
-    pub const REAL: (i64, i64) = (1_700_000_000, 123_456_789);
+    /// CLOCK_REALTIME's seconds, which a check advances.
+    pub static SECONDS: core::sync::atomic::AtomicI64 =
+        core::sync::atomic::AtomicI64::new(1_700_000_000);
 
     pub fn get_real_time_ns() -> (i64, i64) {
-        REAL
+        (SECONDS.load(core::sync::atomic::Ordering::Relaxed), 123_456_789)
     }
 }
