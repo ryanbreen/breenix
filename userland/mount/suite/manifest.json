@@ -1,0 +1,90 @@
+{
+  "format": 1,
+  "program": "mount",
+  "binary": "mount",
+  "cases": [
+    {
+      "id": "all",
+      "argv": [
+        "-a",
+        "-f",
+        "-v",
+        "-T",
+        "fstab",
+        "-t",
+        "tmpfs"
+      ],
+      "fixture": "disk",
+      "source": "gnu"
+    },
+    {
+      "id": "bind",
+      "argv": [
+        "--bind",
+        "-f",
+        "-v",
+        "from",
+        "to"
+      ],
+      "fixture": "disk",
+      "source": "gnu"
+    },
+    {
+      "id": "move",
+      "argv": [
+        "--move",
+        "-f",
+        "-v",
+        "from",
+        "to"
+      ],
+      "fixture": "disk",
+      "source": "gnu"
+    },
+    {
+      "id": "flags",
+      "argv": [
+        "-f",
+        "-v",
+        "-t",
+        "tmpfs",
+        "-o",
+        "remount,ro,noexec",
+        "tmpfs",
+        "to"
+      ],
+      "fixture": "disk",
+      "source": "gnu"
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-t",
+        "ext2"
+      ],
+      "fixture": "listing",
+      "source": "manual",
+      "env": {
+        "LIBMOUNT_MTAB": "mountinfo"
+      }
+    },
+    {
+      "id": "existing",
+      "argv": [
+        "-f",
+        "-v",
+        "-T",
+        "empty",
+        "-o",
+        "remount,ro",
+        "/tmp"
+      ],
+      "source": "manual",
+      "fixture": "listing",
+      "env": {
+        "LIBMOUNT_MTAB": "mountinfo"
+      }
+    }
+  ],
+  "provenance": "Listing and single-target remount use a private proc_pid_mountinfo(5) fixture. The other cases use mount --fake. No mount calls are issued."
+}

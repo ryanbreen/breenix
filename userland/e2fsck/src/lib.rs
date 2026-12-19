@@ -40,7 +40,7 @@ pub fn main(mut argv: impl Iterator<Item = OsString>) -> ExitCode {
         Err(e) => return diag.usage_os(&e, 8),
     };
     if parsed.options.iter().any(|o| o.name == "help") {
-        return diag.help(HELP, 0);
+        return diag.help(&HELP.replacen("e2fsck", name, 1), 0);
     }
     let mut out = io::stdout().lock();
     match run(&parsed, &mut out, name).and_then(|code| {

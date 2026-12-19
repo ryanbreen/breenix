@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "program": "findfs",
+  "binary": "findfs",
+  "cases": [
+    {
+      "id": "label",
+      "argv": [
+        "--sysroot",
+        "root",
+        "LABEL=DATA"
+      ],
+      "fixture": "disk",
+      "source": "manual"
+    },
+    {
+      "id": "uuid",
+      "argv": [
+        "--sysroot",
+        "root",
+        "UUID=10111213-1415-1617-1819-1a1b1c1d1e1f"
+      ],
+      "fixture": "disk",
+      "source": "manual"
+    },
+    {
+      "id": "absent",
+      "argv": [
+        "--sysroot",
+        "root",
+        "LABEL=BAD"
+      ],
+      "fixture": "disk",
+      "source": "manual"
+    }
+  ],
+  "provenance": "findfs has no alternate device root. Exercise the documented tag lookups on an isolated ext2 signature."
+}

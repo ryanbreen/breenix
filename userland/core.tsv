@@ -61,6 +61,7 @@ flock
 fmt
 fold
 fsck
+fsck-ext2
 fsck-minix
 gawk
 getconf

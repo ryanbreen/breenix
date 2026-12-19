@@ -1,0 +1,24 @@
+.TH FSCK.EXT2 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+fsck.ext2 \- check or repair an ext2 image
+.SH SYNOPSIS
+.B fsck.ext2 [\-f] [\-n|\-p|\-y] IMAGE
+.SH DESCRIPTION
+Check a classic ext2 image. Without a repair mode, ask before changes.
+.TP
+.B \-f
+Inspect even a clean filesystem
+.TP
+.B \-n
+Read only and decline repairs
+.TP
+.B \-p
+Apply safe repairs without questions
+.TP
+.B \-y
+Accept proposed repairs
+.TP
+.B \-\-help
+Show this guide
+.SH LIMITS
+Only regular files with classic ext2 metadata, at most 4 GiB, 512 groups, and 262144 inodes are accepted. Repairs cover allocation maps, group and volume totals, link counts, and a missing lost+found directory with space in the first group. Ambiguous block ownership and unsupported metadata require manual recovery. Exit status 1 indicates repairs, 4 indicates unresolved damage, and 8 indicates an operational error.

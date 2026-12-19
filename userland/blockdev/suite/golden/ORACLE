@@ -1,0 +1,5 @@
+getss	sha256:7e4a6f986aa4e597e4aa85fef5060a0cfe6e0de4d76ae47fbb68a614474a64d8 blockdev	util-linux 2.41.5-0+deb13u1
+getsize64	sha256:7e4a6f986aa4e597e4aa85fef5060a0cfe6e0de4d76ae47fbb68a614474a64d8 blockdev	util-linux 2.41.5-0+deb13u1
+setro	sha256:7e4a6f986aa4e597e4aa85fef5060a0cfe6e0de4d76ae47fbb68a614474a64d8 blockdev	util-linux 2.41.5-0+deb13u1
+rereadpt	sha256:7e4a6f986aa4e597e4aa85fef5060a0cfe6e0de4d76ae47fbb68a614474a64d8 blockdev	util-linux 2.41.5-0+deb13u1
+report	sha256:7e4a6f986aa4e597e4aa85fef5060a0cfe6e0de4d76ae47fbb68a614474a64d8 blockdev	util-linux 2.41.5-0+deb13u1
