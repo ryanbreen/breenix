@@ -63,7 +63,7 @@ fn run(args: &[OsString]) -> Result<String, &'static str> {
         Spec::new("help", Some('h'), Arg::Flag),
     ];
     let parsed = bu_opt::getopt_native(&opts, args).map_err(|_| "invalid option")?;
-    let mut prefix = "$6$";
+    let mut method = None;
     let mut rounds = String::new();
     let mut salt = None;
     let mut stdin = false;
@@ -71,12 +71,12 @@ fn run(args: &[OsString]) -> Result<String, &'static str> {
         let value = || o.value.and_then(|s| s.to_str()).ok_or("invalid setting");
         match o.name {
             "method" => {
-                prefix = match value()? {
+                method = Some(match value()? {
                     "sha-512" | "sha512" | "sha512crypt" | "$6$" => "$6$",
                     "sha-256" | "sha256" | "sha256crypt" | "$5$" => "$5$",
                     "help" => return Ok("sha-512\nsha-256".into()),
                     _ => return Err("unsupported method"),
-                }
+                })
             }
             "salt" => salt = Some(value()?),
             "rounds" => {
@@ -99,12 +99,32 @@ fn run(args: &[OsString]) -> Result<String, &'static str> {
         }
         salt = Some(arg.to_str().ok_or("invalid salt")?);
     }
-    let setting = match salt {
-        Some(s) if s.starts_with('$') => s.to_owned(),
-        Some(s) if (8..=16).contains(&s.len()) => format!("{prefix}{rounds}{s}"),
+    // A modular setting can supply defaults, but cannot replace an
+    // explicit selection or bypass the raw salt length check.
+    if let Some(s) = salt.filter(|s| s.starts_with('$')) {
+        let (prefix, tail) = s.split_at_checked(3).ok_or("invalid salt")?;
+        if !matches!(prefix, "$5$" | "$6$") || method.is_some_and(|m| m != prefix) {
+            return Err("invalid or conflicting method");
+        }
+        method = Some(prefix);
+        salt = Some(if tail.starts_with("rounds=") {
+            let (cost, raw) = tail.split_once('$').ok_or("missing salt")?;
+            let cost = format!("{cost}$");
+            if !rounds.is_empty() && rounds != cost {
+                return Err("conflicting rounds");
+            }
+            rounds = cost;
+            raw
+        } else {
+            tail
+        });
+    }
+    let raw = match salt {
+        Some(s) if (8..=16).contains(&s.len()) && !s.contains('$') => s.to_owned(),
         Some(_) => return Err("salt must have 8 to 16 characters"),
-        None => format!("{prefix}{rounds}{}", bu_crypt::salt()?),
+        None => bu_crypt::salt()?,
     };
+    let setting = format!("{}{rounds}{raw}", method.unwrap_or("$6$"));
     let password = if let Some(arg) = parsed.operands.first() {
         arg.as_bytes().to_vec()
     } else if stdin && !io::stdin().is_terminal() {
