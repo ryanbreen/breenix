@@ -155,12 +155,20 @@ impl Handshake {
     fn next(
         &mut self,
         r: &mut impl Read,
-        mut keys: Option<&mut Traffic>,
+        keys: Option<&mut Traffic>,
         expected: u8,
+    ) -> io::Result<Vec<u8>> {
+        self.next_one_of(r, keys, &[expected])
+    }
+    fn next_one_of(
+        &mut self,
+        r: &mut impl Read,
+        mut keys: Option<&mut Traffic>,
+        expected: &[u8],
     ) -> io::Result<Vec<u8>> {
         loop {
             if let Some(n) = complete(&self.pending)? {
-                ensure(self.pending[0] == expected && self.log.len() + n <= LIMIT)?;
+                ensure(expected.contains(&self.pending[0]) && self.log.len() + n <= LIMIT)?;
                 return Ok(self.pending.drain(..n).collect());
             }
             let data = if let Some(k) = &mut keys {

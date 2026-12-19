@@ -47,7 +47,30 @@ impl<S: Read + Write> Client<S> {
             }
         }
         hs.log.extend(ee);
-        let certs = hs.next(&mut stream, Some(&mut keys.server), 11)?;
+        let mut certs = hs.next_one_of(&mut stream, Some(&mut keys.server), &[11, 13])?;
+        let requested = certs[0] == 13;
+        if requested {
+            // RFC 8446 section 4.3.2 requires an empty context and signature algorithms.
+            let mut request = &certs[4..];
+            ensure(vector(&mut request, 1)?.is_empty())?;
+            let mut extensions = vector(&mut request, 2)?;
+            ensure(request.is_empty())?;
+            let mut algorithms = false;
+            while !extensions.is_empty() {
+                let kind = number(&mut extensions, 2)?;
+                let mut data = vector(&mut extensions, 2)?;
+                if kind == 13 {
+                    let list = vector(&mut data, 2)?;
+                    ensure(
+                        !algorithms && !list.is_empty() && list.len() % 2 == 0 && data.is_empty(),
+                    )?;
+                    algorithms = true;
+                }
+            }
+            ensure(algorithms)?;
+            hs.log.extend(certs);
+            certs = hs.next(&mut stream, Some(&mut keys.server), 11)?;
+        }
         let chain = certificates(&certs[4..])?;
         hs.log.extend(certs);
         let proof = hs.next(&mut stream, Some(&mut keys.server), 15)?;
@@ -69,6 +92,11 @@ impl<S: Read + Write> Client<S> {
         ensure(hs.pending.is_empty() && ct_eq(&finished[4..], &keys.server.finished(&hs.log)))?;
         hs.log.extend(finished);
         let (tx, rx) = keys.application(suite, &hs.log);
+        if requested {
+            let empty = message(11, &[0; 4]);
+            keys.client.send(&mut stream, 22, &empty)?;
+            hs.log.extend(empty);
+        }
         let response = message(20, &keys.client.finished(&hs.log));
         keys.client.send(&mut stream, 22, &response)?;
         Ok(Self {

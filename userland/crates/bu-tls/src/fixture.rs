@@ -124,6 +124,9 @@ pub fn serve(mut stream: std::net::TcpStream) -> io::Result<()> {
     let mut keys = Schedule::new(AES, x25519(&private, &share), &hs.log)?;
     let start = hs.log.len();
     hs.log.extend(message(8, &[0, 0]));
+    #[cfg(test)]
+    hs.log
+        .extend(message(13, &[0, 0, 8, 0, 13, 0, 4, 0, 2, 4, 3]));
     let mut entry = sized(3, &identity());
     entry.extend([0, 0]);
     let mut chain = vec![0];
@@ -136,9 +139,15 @@ pub fn serve(mut stream: std::net::TcpStream) -> io::Result<()> {
     keys.server
         .send(&mut stream, 22, &hs.log[start..start + 32])?;
     keys.server.send(&mut stream, 22, &hs.log[start + 32..])?;
+    let (mut rx, mut tx) = keys.application(AES, &hs.log);
+    #[cfg(test)]
+    {
+        let cert = hs.next(&mut stream, Some(&mut keys.client), 11)?;
+        ensure(cert == message(11, &[0; 4]))?;
+        hs.log.extend(cert);
+    }
     let finish = hs.next(&mut stream, Some(&mut keys.client), 20)?;
     ensure(ct_eq(&finish[4..], &keys.client.finished(&hs.log)))?;
-    let (mut rx, mut tx) = keys.application(AES, &hs.log);
     let mut request = Vec::new();
     while !request.ends_with(b"\r\n\r\n") {
         let (t, data) = rx.recv(&mut stream, false)?;
@@ -152,4 +161,20 @@ pub fn serve(mut stream: std::net::TcpStream) -> io::Result<()> {
         b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\ntls\n",
     )?;
     tx.send(&mut stream, 21, &[1, 0])
+}
+
+#[test]
+fn optional_certificate() -> io::Result<()> {
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let socket = TcpStream::connect(listener.local_addr()?)?;
+    let listener_name = listener.local_addr()?.ip().to_string();
+    let worker = std::thread::spawn(move || serve(listener.accept()?.0));
+    let mut client = Client::connect(socket, listener_name.as_bytes(), false)?;
+    client.write_all(b"GET /secure HTTP/1.1\r\n\r\n")?;
+    let mut response = Vec::new();
+    client.read_to_end(&mut response)?;
+    worker.join().unwrap()?;
+    assert!(response.ends_with(b"tls\n"));
+    Ok(())
 }
