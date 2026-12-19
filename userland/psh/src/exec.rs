@@ -56,7 +56,14 @@ pub enum Lookup {
 impl Shell {
     /// Read and run commands to the end of the input.
     pub fn run(&mut self, input: &mut Input, label: &str) -> Flow {
+        let kept = self.interactive && (input.is_stdin() || input.again);
+        // How much of the entry the history has.
+        let mut recorded = 0;
         loop {
+            if kept && input.at_line() {
+                self.settle_history();
+                recorded = 0;
+            }
             let command = Parser::new(input, self).complete_command();
             if let Some(unwind) = self.unwind.take() {
                 input.resume();
@@ -69,8 +76,16 @@ impl Shell {
                 self.status = READ_ERROR;
                 return Err(Unwind::Abort);
             }
-            if self.interactive && input.is_stdin() {
-                self.record(matches!(&command, Ok(Some(list)) if list.defines()));
+            if command.is_err() {
+                input.discard_line();
+            }
+            if kept && input.entry.len() > recorded {
+                if recorded > 0 {
+                    self.forget_current();
+                }
+                recorded = input.entry.len();
+                let function = matches!(&command, Ok(Some(list)) if list.defines());
+                self.record(&input.entry, function);
             }
             match command {
                 Ok(None) => break,
@@ -93,10 +108,10 @@ impl Shell {
                 Err(error) => {
                     self.syntax_error(error, label);
                     self.status = TROUBLE.into();
+                    input.ran = true;
                     if !self.interactive {
                         return Err(Unwind::Abort);
                     }
-                    input.discard_line();
                 }
             }
         }
@@ -115,7 +130,10 @@ impl Shell {
             prefix.extend(format!(": line {}", error.line).as_bytes());
         }
         prefix.extend(b": ");
-        let mut text = [&prefix[..], &error.message, b"\n"].concat();
+        let mut text = Vec::new();
+        for message in error.reason.iter().chain([&error.message]) {
+            text.extend([&prefix[..], message, b"\n"].concat());
+        }
         if let Some(source) = error.source.filter(|_| !self.session) {
             text.extend([&prefix[..], b"`", &source, b"'\n"].concat());
         }
@@ -481,6 +499,10 @@ impl Shell {
                 }
                 Ok(())
             }
+            Kind::Test(condition) => {
+                self.status = self.condition(condition)?;
+                self.check()
+            }
             Kind::Function { name, body } => {
                 let special = builtins::find(name).is_some_and(|b| b.special);
                 if special {
@@ -716,10 +738,13 @@ impl Shell {
         })
     }
 
-    /// Find a command and remember where it was.
+    /// Find a command and, with `set -h`, remember where it was.
     pub fn look_up(&mut self, name: &[u8]) -> Found {
         if name.contains(&b'/') {
             return Found::Path(name.to_vec());
+        }
+        if !self.option(Opt::HashAll) {
+            return search(name, &self.value(b"PATH").unwrap_or_default());
         }
         if let Some((path, uses)) = self.hashed.get_mut(name) {
             if is_executable(path) {

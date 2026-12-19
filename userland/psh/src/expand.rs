@@ -3,6 +3,7 @@
 use crate::{
     arith,
     ast::*,
+    condition::MATCHES,
     input::Input,
     parser::{is_name, Parser},
     pattern::{self, Charset, Pattern},
@@ -153,7 +154,7 @@ impl arith::Variables for Shell {
     fn value(&mut self, name: &[u8]) -> Result<Option<Bytes>, Bytes> {
         let value = Shell::value(self, name);
         if value.is_none() && self.option(Opt::NoUnset) {
-            return Err([name, b": unbound variable"].concat());
+            return Err([name, arith::UNBOUND].concat());
         }
         Ok(value)
     }
@@ -162,6 +163,9 @@ impl arith::Variables for Shell {
         self.try_assign(name, value.to_string().into())
             .then_some(())
             .ok_or_else(Vec::new)
+    }
+    fn matched(&self, index: i64) -> Option<Bytes> {
+        Shell::matched(self, index)
     }
     fn deep(&self) -> bool {
         crate::input::Host::deep(self)
@@ -294,25 +298,36 @@ impl Shell {
                 out.text.extend(&text, result);
             }
             Part::Arith(parts) => {
-                let text = self.expand_one(parts, QUOTED)?.bytes;
-                match arith::evaluate(&text, self) {
-                    Ok(value) => out.text.extend(value.to_string().as_bytes(), result),
-                    Err(message) => {
-                        if !message.is_empty() {
-                            self.error(&message);
-                        }
-                        return Err(self.abort());
-                    }
-                }
+                let value = self.calculate(parts)?;
+                out.text.extend(value.to_string().as_bytes(), result);
             }
             Part::Param(param) => return self.param(param, flags, out),
         }
         Ok(Produced::Something)
     }
 
-    /// The value of a parameter other than `$@` and `$*`.
-    fn parameter(&self, name: &Name) -> Option<Bytes> {
-        match name {
+    /// Expand an arithmetic expression and evaluate it.
+    fn calculate(&mut self, parts: &[Part]) -> Flow<i64> {
+        let text = self.expand_one(parts, QUOTED)?.bytes;
+        arith::evaluate(&text, self).map_err(|message| {
+            if !message.is_empty() {
+                self.error(&message);
+            }
+            self.abort()
+        })
+    }
+
+    /// The element of `BASH_REMATCH` that a subscript stands for.
+    fn element(&mut self, subscript: &[Part]) -> Flow<Option<Bytes>> {
+        let index = self.calculate(subscript)?;
+        Ok(self.matched(index))
+    }
+
+    /// The value of a parameter other than the lists.
+    fn parameter(&mut self, name: &Name) -> Flow<Option<Bytes>> {
+        Ok(match name {
+            Name::Element(subscript) => return self.element(subscript),
+            Name::Elements(_) => None,
             Name::Var(name) => self.value(name),
             Name::Positional(0) => Some(self.name.clone()),
             Name::Positional(n) => self.parameters.get(n - 1).cloned(),
@@ -320,10 +335,13 @@ impl Shell {
                 b'#' => self.parameters.len().to_string().into(),
                 b'?' => self.status.to_string().into(),
                 b'$' => self.pid.to_string().into(),
-                b'!' => self.background?.to_string().into(),
+                b'!' => match self.background {
+                    Some(pid) => pid.to_string().into(),
+                    None => return Ok(None),
+                },
                 _ => self.flags(),
             }),
-        }
+        })
     }
 
     fn param(&mut self, param: &Param, flags: u8, out: &mut Output) -> Flow<Produced> {
@@ -334,12 +352,17 @@ impl Shell {
             return Err(self.abort());
         }
         let every = match param.name {
-            Name::Special(b @ (b'@' | b'*')) => Some(b),
+            Name::Special(b @ (b'@' | b'*')) | Name::Elements(b) => Some(b),
             _ => None,
         };
+        let list = match param.name {
+            Name::Elements(_) => self.matches(),
+            _ if every.is_some() => self.parameters.clone(),
+            _ => Vec::new(),
+        };
         let value = match every {
-            Some(_) => (!self.parameters.is_empty()).then(|| self.parameters.join(&b' ')),
-            None => self.parameter(&param.name),
+            Some(_) => (!list.is_empty()).then(|| list.join(&b' ')),
+            None => self.parameter(&param.name)?,
         };
         if let Op::Test {
             colon,
@@ -388,7 +411,7 @@ impl Shell {
             }
         } else if value.is_none() && every.is_none() && self.option(Opt::NoUnset) {
             let mut name = spelled(&param.name);
-            if !matches!(param.name, Name::Var(_)) {
+            if matches!(param.name, Name::Positional(_) | Name::Special(_)) {
                 name.insert(0, b'$');
             }
             self.error_about(&name, "unbound variable");
@@ -396,7 +419,7 @@ impl Shell {
         }
         if let Op::Length = param.op {
             let length = match every {
-                Some(_) => self.parameters.len(),
+                Some(_) => list.len(),
                 None => {
                     let value = value.unwrap_or_default();
                     self.charset().units(&value).count()
@@ -406,7 +429,7 @@ impl Shell {
             return Ok(Produced::Something);
         }
         let mut values = match every {
-            Some(_) => self.parameters.clone(),
+            Some(_) => list,
             None => vec![value.unwrap_or_default()],
         };
         if let Op::Trim {
@@ -521,5 +544,6 @@ fn spelled(name: &Name) -> Bytes {
         Name::Var(name) => name.clone(),
         Name::Positional(n) => n.to_string().into(),
         Name::Special(b) => vec![*b],
+        Name::Element(_) | Name::Elements(_) => MATCHES.to_vec(),
     }
 }

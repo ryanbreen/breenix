@@ -1,0 +1,56 @@
+t() { if eval "$1"; then echo "T $1"; else echo "$? $1"; fi; }
+x='a b' e= star='*' n=5
+t '[[ $x == "a b" ]]'
+t '[[ $x = a* && $x != b* ]]'
+t '[[ $x = "a*" ]]'
+t '[[ $x == $star ]]'
+t '[[ $x == "$star" ]]'
+t '[[ $x = a\* ]]'
+t '[[ $x ]]'
+t '[[ $e ]]'
+t '[[ -n $e || -z $e ]]'
+t '[[ * = \* ]]'
+t '[[ ! a = b && b > a ]]'
+t '[[ a = b || a = a && a = b ]]'
+t '[[ (a = b || c = c) && ! -z x ]]'
+t '[[ ! ( a = a && b ) ]]'
+t '[[ ! ! a ]]'
+t '[[ a<b&&b>a ]]'
+t '[[ n -eq 5 ]]'
+t '[[ n+1 -gt "2 * 2" && 0x10 -ge 16 ]]'
+t '[[ 2 -lt 10 && 2 -le 2 && 3 -ne 2 ]]'
+t '[[ $e -eq 0 ]]'
+[[ 1/0 -eq 1 ]]; echo $?
+[[ ! 1/0 -eq 1 ]]; echo $?
+t '[[ a = b && $((n=8)) ]]'; echo $n
+t '[[ n=9 -eq 9 ]]'; echo $n
+t '[[ -v x && ! -v nosuch ]]'
+t '[[ -v 1 && ! -v 2 ]]'
+t '[[ -o hashall && ! -o errexit && ! -o nosuch ]]'
+t '[[ -R x ]]'
+t '[[ -t x ]]'
+echo text >f; : >g
+t '[[ -f f && -a f && -s f && ! -s g && -r f && ! -x f && ! -d f ]]'
+t '[[ -d . && . -ef $PWD && f -nt nosuch && nosuch -ot f ]]'
+t '[[ ~ = "$HOME" ]]'
+t '[[ a = $(echo a) && $(exit 3) = "" ]]'
+t '[[ a = a &&
+b = b
+]] # comment'
+t '[[ "-z" ]]'
+t '[[ "!" = ! ]]'
+t '[[ a ]] && echo and'
+t '! [[ a ]]'
+t '([[ a = b ]])'
+t 'if [[ a ]] then echo then; fi'
+\[[ a ]]; echo $?
+x=1 [[ a ]]; echo $?
+while [[ $n -gt 7 ]]; do n=$((n - 1)); done; echo $n
+f() [[ $1 = a ]]
+f a; echo $?; f b; echo $?
+[[ a = b ]] >out; echo "$?"; [[ -f out ]]; echo "$?"
+[[ a ]] 2>/nosuch/x; echo "$?"
+for i in [[ ]]; do echo $i; done
+type '[[' ']]'; command -v '[['
+(set -e; [[ a = b ]] || echo yes; [[ a = b && c ]]; echo no); echo $?
+(set -u; [[ -v zzz ]]; echo $?; [[ zzz -eq 0 ]]; echo no); echo $?

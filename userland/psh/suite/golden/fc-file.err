@@ -1,0 +1,8 @@
+exit
+{prog}: fc: no command found
+exit
+{prog}: here-document without its end `END'
+exit
+exit
+exit
+exit

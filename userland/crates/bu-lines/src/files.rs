@@ -6,6 +6,7 @@ use std::{
     os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::Path,
     process::{Command, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 fn strip_crlf(data: &mut Vec<u8>) {
@@ -197,7 +198,11 @@ impl Editor {
         self.buffer.check(lo, hi)?;
         // Spool stdin on an unlinked descriptor so feeding a large range
         // cannot block the output drain. POSIX open(O_EXCL), unlink and lseek.
-        let path = std::env::temp_dir().join(format!(".ex-filter-{}", std::process::id()));
+        // Two editors can filter at once in one process.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!(".ex-filter-{}-{number}", std::process::id());
+        let path = std::env::temp_dir().join(name);
         let mut input = fs::OpenOptions::new()
             .read(true)
             .write(true)

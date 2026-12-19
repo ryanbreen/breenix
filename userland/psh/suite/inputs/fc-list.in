@@ -1,0 +1,21 @@
+echo a
+if true
+then echo b
+fi
+fc -l
+fc -ln 1 2
+fc -lr -3 -1
+fc -l 3 1
+fc -lr 3 1
+fc -l 99
+fc -l -99 1
+fc -l echo if
+fc -l -- -1
+fc -l -0
+fc -l 0 0
+fc -l no; echo $?
+f() { fc -ln -1; }
+f
+(fc -l -1)
+x=$(fc -ln -1); echo "<$x>"
+fc -l

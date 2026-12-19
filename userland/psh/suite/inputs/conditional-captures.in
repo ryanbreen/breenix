@@ -1,0 +1,17 @@
+t() { if command eval "$1"; then echo "T $1"; else echo "$? $1"; fi; }
+i=1
+[[ v12 =~ ^v([0-9]+)(x)?$ ]]
+t '[[ -v BASH_REMATCH[1] && -v BASH_REMATCH[2] && -v BASH_REMATCH[-1] ]]'
+t '[[ -v BASH_REMATCH[$i] && -v BASH_REMATCH["$i"] && -v BASH_REMATCH[i+1] ]]'
+t '[[ -v BASH_REMATCH[3] || -v BASH_REMATCH[] || -v BASH_REMATCH[1]x ]]'
+t '[[ -v BASH_REMATCH[@] && -v BASH_REMATCH ]]'
+t '[[ x =~ y || -v BASH_REMATCH[0] || -v BASH_REMATCH[*] ]]'
+t '[[ v12 =~ ^v([0-9]+)$ && BASH_REMATCH[1] -gt 10 && BASH_REMATCH[-1]+1 -eq 13 ]]'
+t '[[ BASH_REMATCH[5] -eq 0 && "BASH_REMATCH[ 2 - i ]-2" -eq 10 ]]'
+echo $((BASH_REMATCH[i] * 2)) $((0 && BASH_REMATCH[1/0]))
+(echo $((BASH_REMATCH[1)))
+echo "${BASH_REMATCH["$i"]}" ${BASH_REMATCH["1"]} "${#BASH_REMATCH["$i"]}" "${BASH_REMATCH["9"]-none}"
+echo "${BASH_REMATCH["${BASH_REMATCH["$i"]}"-11]%2}"
+(echo "${BASH_REMATCH["@"]}")
+BASH_REMATCH=new; echo "$BASH_REMATCH ${BASH_REMATCH[1]-gone}"
+unset BASH_REMATCH; BASH_REMATCH=new; echo "${BASH_REMATCH[@]} ${BASH_REMATCH[1]-gone}"

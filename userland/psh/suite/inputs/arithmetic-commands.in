@@ -1,0 +1,30 @@
+# A `)` in a command inside an expression does not end the expression.
+echo 1 $(( $(case a in a) echo 2;; esac) + 1 ))
+echo 2 $(( $(case a in a) echo 2;; esac) * (1 + 2) ))
+echo 3 $(( `case a in a) echo 2;; esac` + 1 )) "$(( "$(case b in b) echo 8;; esac)" ))"
+echo 4 $(( ${x:-$(case b in b) echo 7;; esac)} ))
+echo 5 $(( $(( $(case b in b) echo 8;; esac) + 1 )) + 1 ))
+echo 6 $(( $(# a )) comment
+echo 5) ))
+echo 7 $(( $(cat <<E
+6
+E
+) + 1 ))
+cat <<E
+8 $(( $(case a in a) echo 2;; esac) + 1 ))
+E
+# These are command substitutions that start with a subshell.
+echo 9 $((echo a; case a in a) echo b;; esac) | cat)
+echo 10 $((echo '))') ) $((echo "))") ) $((echo \)\)) )
+echo 11 $((echo $(( $(case a in a) echo 3;; esac) + 1 ))) )
+alias two='echo $(( $(case b in b) echo 2;; esac) ))'
+two
+echo 12 $((echo $LINENO; \
+echo $LINENO) | cat) $LINENO
+echo $LINENO
+# Text that is read again has its aliases and here-documents as before.
+alias say='echo echo said'
+echo 13 $(( $(say) ) )
+echo 14 $((echo a # $(cat <<E; fi)
+) )
+echo 15

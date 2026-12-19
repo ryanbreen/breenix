@@ -1,0 +1,6 @@
+x=aÿb
+[[ $x = a?b && $x = aÿb && $x != aþb && $x = @(q|aÿ*) ]]; echo $?
+[[ $x =~ ÿb$ ]]; echo "$?:$BASH_REMATCH"
+[[ $x =~ (a)(ÿ)(b) ]]; echo "${BASH_REMATCH[2]}"
+[[ $x =~ a.b ]]; echo $?
+[[ ÿ > a ]]; echo $?
