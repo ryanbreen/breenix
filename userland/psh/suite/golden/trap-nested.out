@@ -1,0 +1,10 @@
+one
+trap -- 'echo parent' USR1
+trap -- '' USR2
+two
+trap -- '' USR2
+after
+tail
+trap -- '' USR2
+trap -- 'echo child' INT
+trap -- '' USR2

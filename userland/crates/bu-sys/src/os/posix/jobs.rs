@@ -8,7 +8,11 @@ pub use super::{
     usage::{reap, Usage},
 };
 use crate::signal::{sigaction, sigmask, Sigaction, Signal, SignalSet};
-use crate::{flag_word, FlagWord};
+use crate::{
+    flag_word,
+    shell::{foreground_group, own_group, set_foreground_group},
+    FlagWord,
+};
 use std::{
     io,
     os::{
@@ -64,34 +68,6 @@ pub fn inherit(fd: i32, close: bool) -> io::Result<()> {
         flags & !FD_CLOEXEC
     };
     flag_word(fd, FlagWord::SetDescriptor, next).map(|_| ())
-}
-
-pub(crate) fn own_group() -> i32 {
-    extern "C" {
-        fn getpgrp() -> i32;
-    }
-    // SAFETY: getpgrp(2) only returns an integer and cannot fail. Std does
-    // not report process groups.
-    unsafe { getpgrp() }
-}
-
-/// The foreground group of a terminal, or -1 if `fd` is not our terminal.
-pub(crate) fn foreground_group(fd: i32) -> i32 {
-    extern "C" {
-        fn tcgetpgrp(fd: i32) -> i32;
-    }
-    // SAFETY: tcgetpgrp(3) takes one integer and checks it. Std has no job
-    // control.
-    unsafe { tcgetpgrp(fd) }
-}
-
-fn set_foreground_group(fd: i32, group: i32) -> io::Result<()> {
-    extern "C" {
-        fn tcsetpgrp(fd: i32, group: i32) -> i32;
-    }
-    // SAFETY: tcsetpgrp(3) takes two integers and checks both. Std has no
-    // job control.
-    checked(unsafe { tcsetpgrp(fd, group) })
 }
 
 /// Block before spawn. Only the foreground owner may lend its terminal

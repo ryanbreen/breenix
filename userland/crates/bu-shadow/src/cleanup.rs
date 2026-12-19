@@ -44,7 +44,7 @@ pub fn guarded(root: &Path, operation: impl FnOnce() -> Result<()>) -> Result<()
         let _ = writer.write_all(b".");
     }
     drop(writer);
-    let (_, status) = shell::wait(pid, true)
+    let (_, status) = shell::wait(pid, true, false)
         .map_err(ioerr)?
         .ok_or("missing account cleanup status")?;
     if !status.success() {

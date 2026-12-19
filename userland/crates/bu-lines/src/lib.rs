@@ -4,7 +4,9 @@
 #![forbid(unsafe_code)]
 mod address;
 mod buffer;
+pub mod command_line;
 mod commands;
+pub mod display;
 mod extended;
 mod file;
 mod files;

@@ -7,7 +7,7 @@ use crate::{
 };
 use bu_diag::TROUBLE;
 
-const SYNOPSIS: &str = "[-abCefhnuvx] [-o option-name] [--] [arg ...]";
+const SYNOPSIS: &str = "[-abCefhmnuvx] [-o option-name] [--] [arg ...]";
 
 /// What the options said besides their settings.
 #[derive(Default)]
@@ -20,6 +20,8 @@ pub struct Parsed {
     pub list: Option<bool>,
     /// Letters only the command line has: `c`, `i`, and `s`.
     pub invocation: Bytes,
+    /// The last setting of job control, which then starts or stops.
+    pub monitor: Option<bool>,
 }
 
 /// Apply option words. An error is a message without the shell's name.
@@ -55,7 +57,7 @@ pub fn parse(shell: &mut Shell, words: &[Bytes], known: &[u8]) -> Result<Parsed,
                     continue;
                 };
                 parsed.used += 1;
-                set_named(shell, name, on)?;
+                set_named(shell, name, on, &mut parsed)?;
             } else if known.contains(&letter) {
                 if on || letter != b'c' {
                     parsed.invocation.push(letter);
@@ -68,38 +70,30 @@ pub fn parse(shell: &mut Shell, words: &[Bytes], known: &[u8]) -> Result<Parsed,
                     let sign = &word[..1];
                     return Err([sign, &[letter], b": invalid option"].concat());
                 };
-                change(shell, index, on, &[&word[..1], &[letter]].concat())?;
+                change(shell, index, on, &mut parsed);
             }
         }
     }
     Ok(parsed)
 }
 
-fn set_named(shell: &mut Shell, name: &[u8], on: bool) -> Result<(), Bytes> {
-    if name == b"vi" {
-        // Refuse it here: a user would otherwise get a plain prompt.
-        return if on { Err(not_yet(name)) } else { Ok(()) };
-    }
+fn set_named(shell: &mut Shell, name: &[u8], on: bool, parsed: &mut Parsed) -> Result<(), Bytes> {
     let index = OPTIONS.iter().position(|(_, own)| own.as_bytes() == name);
     let Some(index) = index else {
         return Err([name, b": invalid option name"].concat());
     };
-    change(shell, index, on, name)
+    change(shell, index, on, parsed);
+    Ok(())
 }
 
-fn not_yet(name: &[u8]) -> Bytes {
-    [name, b": not supported yet"].concat()
-}
-
-fn change(shell: &mut Shell, index: usize, on: bool, name: &[u8]) -> Result<(), Bytes> {
-    if index == Opt::Monitor as usize && on {
-        return Err(not_yet(name));
+fn change(shell: &mut Shell, index: usize, on: bool, parsed: &mut Parsed) {
+    if index == Opt::Monitor as usize {
+        parsed.monitor = Some(on);
     }
     // An interactive shell that ran no commands could not be left.
     if index != Opt::NoExec as usize || !shell.interactive {
         shell.set_option(index, on);
     }
-    Ok(())
 }
 
 pub fn set(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
@@ -132,6 +126,15 @@ pub fn set(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
             return Err(Unwind::Abort);
         }
     };
+    match parsed.monitor {
+        Some(false) => shell.stop_control(),
+        Some(true) if !shell.start_control() => {
+            shell.set_option(Opt::Monitor as usize, false);
+            shell.error(b"set: no terminal for job control");
+            return Ok(1);
+        }
+        _ => {}
+    }
     let rest = &args[1 + parsed.used..];
     if parsed.ended || !rest.is_empty() {
         shell.parameters = rest.to_vec();
@@ -149,7 +152,7 @@ fn list(shell: &mut Shell, table: bool) -> Flow<i32> {
         .iter()
         .enumerate()
         .map(|(index, (_, name))| (*name, shell.is_set(index)));
-    let mut settings: Vec<_> = settings.chain([("vi", false)]).collect();
+    let mut settings: Vec<_> = settings.collect();
     settings.sort_unstable();
     for (name, on) in settings {
         text.push_str(&if table {

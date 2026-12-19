@@ -412,10 +412,26 @@ impl Inventory {
             }
         }
         if program == "psh" {
-            // psh accepts these, but they change only what `$-` and `set -o`
-            // show. It remembers commands without -h, -b waits for job control,
-            // and nolog for command history.
-            found.retain(|name| !matches!(*name, "-b" | "-h" | "@nolog"));
+            // psh remembers commands without -h too. The others change only
+            // what a terminal shows.
+            found.retain(|name| match *name {
+                "-h" => false,
+                "-b" | "@nolog" | "@vi" => case.script.is_some(),
+                _ => true,
+            });
+            // Match complete reviewed scripts.
+            found.extend(match (case.id.as_str(), operand) {
+                ("trap-option", Some((b"trap 'echo bye $?' EXIT; (exit 3); true", 0))) => {
+                    Some("@trap")
+                }
+                ("jobs-option", Some((script, 0)))
+                    if script.starts_with(b"f() { (kill -STOP 0; echo resumed; exit 4);")
+                        && found.contains("-m") =>
+                {
+                    Some("@job-control")
+                }
+                _ => None,
+            });
         }
         found
     }

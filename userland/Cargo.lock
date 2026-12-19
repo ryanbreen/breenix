@@ -617,6 +617,7 @@ version = "0.1.0"
 dependencies = [
  "bu-bytes",
  "bu-diag",
+ "bu-locale",
  "bu-regex",
  "bu-screen",
  "bu-sys",
@@ -2368,7 +2369,9 @@ dependencies = [
  "bu-bytes",
  "bu-diag",
  "bu-fmt",
+ "bu-lines",
  "bu-locale",
+ "bu-screen",
  "bu-sys",
  "printf",
  "test",

@@ -1,0 +1,5 @@
+{prog}: line 1: trap: -Z: invalid option
+trap: usage: trap [-p] [[action] condition ...]
+trap: usage: trap [-p] [[action] condition ...]
+{prog}: line 1: trap: -Z: invalid option
+trap: usage: trap [-p] [[action] condition ...]
