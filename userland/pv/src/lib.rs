@@ -204,11 +204,11 @@ fn run(mut p: Parsed) -> io::Result<u8> {
     let mut out = io::stdout().lock();
     let mut status = 0;
     for path in p.operands {
-        let mut input: Box<dyn Read> = if path == "-" {
-            Box::new(bu_sys::stdin()?)
+        let mut input = if path == "-" {
+            File::from(bu_sys::stdin()?.as_fd().try_clone_to_owned()?)
         } else {
             match File::open(path) {
-                Ok(f) => Box::new(f),
+                Ok(f) => f,
                 Err(e) => {
                     bu_diag::Diagnostics("pv").operand(path, bu_diag::file_error(&e));
                     status |= 2;
@@ -217,6 +217,14 @@ fn run(mut p: Parsed) -> io::Result<u8> {
             }
         };
         loop {
+            if display {
+                let next = meter.last + Duration::from_secs(1);
+                let wait = next.saturating_sub(meter.start.elapsed());
+                if !bu_sys::screen::poll_input(Some(input.as_fd()), wait)? {
+                    meter.show(false)?;
+                    continue;
+                }
+            }
             let n = input.read(&mut buf)?;
             if n == 0 {
                 break;
