@@ -1,1 +1,1 @@
-ntpd: clock_settime: operation not permitted
+{prog}: clock_settime: operation not permitted
