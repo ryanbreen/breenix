@@ -1,0 +1,47 @@
+T [[ abc =~ b ]]
+1 [[ abc =~ ^b ]]
+T [[ abc =~ ^a.c$ ]]
+T [[ a.c =~ a"."c && abc =~ a.c ]]
+1 [[ abc =~ a"."c ]]
+1 [[ abc =~ a\.c ]]
+T [[ a.c =~ $re && xyz =~ $re ]]
+1 [[ abc =~ $re ]]
+1 [[ a.c =~ "$re" ]]
+T [[ a =~ a|b && a =~ (b|a) && "a b" =~ (a b) ]]
+T [[ "a b" =~ a\ b ]]
+T [[ abc =~ [[:alpha:]]{3} && abc =~ ^[^x-z]+$ ]]
+T [[ b =~ ["a-c"] ]]
+T [[ "a]" =~ []] && "\\" =~ [\\] ]]
+T [[ ab =~ a\b ]]
+T [[ x =~ "" ]]
+T [[ (a =~ (a)) && b ]]
+0:bc::c:c
+3:2:b:none:null
+<bc>
+<>
+<c>
+bc--c
+1:unset:0
+ab a b
+2 *.txt
+2
+2 a|+b
+2
+2 (?a)
+2
+2 {1}a
+2
+0 \*.txt
+1
+0 [*(]*.txt
+1
+1 "*"
+1
+2:
+0
+x
+
+unset
+0:é
+0:2
+1

@@ -1,0 +1,6 @@
+fc -l; fc -e : 1 2; echo $?
+echo first
+fc -e : 2 3
+fc -e : 99 98
+fc -l
+fc -l -0

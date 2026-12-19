@@ -1,0 +1,2 @@
+{prog}: line 12: BASH_REMATCH[1: bad array subscript (error token is "BASH_REMATCH[1")
+{prog}: line 15: @: syntax error: operand expected (error token is "@")

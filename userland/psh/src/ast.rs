@@ -26,11 +26,15 @@ pub struct Param {
     pub op: Op,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum Name {
     Var(Bytes),
     Positional(usize),
     Special(u8),
+    /// `BASH_REMATCH` with a subscript, which is an arithmetic expression.
+    Element(Vec<Part>),
+    /// `BASH_REMATCH` with `@` or `*` as its subscript.
+    Elements(u8),
 }
 
 #[derive(Debug)]
@@ -123,6 +127,27 @@ pub enum Kind {
     Function {
         name: Bytes,
         body: Rc<Command>,
+    },
+    Test(Condition),
+}
+
+/// What `[[ ... ]]` decides.
+#[derive(Debug)]
+pub enum Condition {
+    Not(Box<Condition>),
+    /// The operands of `&&`.
+    All(Vec<Condition>),
+    /// The operands of `||`.
+    Any(Vec<Condition>),
+    /// An operator such as `-f`, by its letter. A lone word has `-n`.
+    Unary {
+        operator: u8,
+        word: Word,
+    },
+    Binary {
+        operator: &'static str,
+        left: Word,
+        right: Word,
     },
 }
 
