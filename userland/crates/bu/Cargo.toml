@@ -19,6 +19,7 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+wget = { path = "../../wget" }
 inetd = { path = "../../inetd" }
 tftpd = { path = "../../tftpd" }
 tftp = { path = "../../tftp" }
@@ -262,6 +263,7 @@ znew = { path = "../../znew" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
+ntpd = { path = "../../ntpd" }
 ss = { path = "../../ss" }
 arp = { path = "../../arp" }
 ifconfig = { path = "../../ifconfig" }

@@ -1,0 +1,9 @@
+Usage: ntpd [-qgn] [-c FILE]
+Set the system clock from configured unicast NTPv4 servers.
+  -q, --quit          synchronize once and exit
+  -g, --panicgate     permit an offset over 1000 seconds on the first update
+  -n, --nofork        run in the foreground
+  -c, --configfile    read FILE instead of /etc/ntp.conf
+      --help          show this usage
+Use server ADDRESS or pool NAME, optionally followed by iburst or port NUMBER.
+Use trusted sources only. Replies are unauthenticated.

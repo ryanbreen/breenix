@@ -1,0 +1,78 @@
+.TH WGET 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+wget \- retrieve files over HTTP, HTTPS, and FTP
+.SH SYNOPSIS
+.B wget
+[OPTIONS] [URL ...]
+.SH DESCRIPTION
+Download each URL to the current directory. A directory URL uses index.html.
+Without continuation, timestamping, or recursion, an existing file receives
+a numbered sibling. HTTP redirects keep the original local file name.
+FTP uses passive binary transfers and sends credentials in clear text.
+.SH OPTIONS
+.TP
+.B \-h, \-\-help
+Show the option summary.
+.TP
+.B \-V, \-\-version
+Print the release number.
+.TP
+.BI "\-O, \-\-output\-document=" FILE
+Combine all downloads in FILE. Use a single dash for standard output.
+Except when continuing, truncate FILE before downloading.
+Recursive downloads with this option need a regular file.
+.TP
+.BI "\-i, \-\-input\-file=" FILE
+Read additional URLs, one per line. A dash reads standard input.
+.TP
+.B \-q, \-\-quiet
+Suppress ordinary diagnostics and progress messages.
+.TP
+.B \-S, \-\-server\-response
+Print response headers or FTP replies on standard error, even in quiet mode.
+.TP
+.B \-c, \-\-continue
+Resume an interrupted download using the length of the partial file.
+If the server ignores the offset, replace the file.
+Use this only when the local prefix belongs to the remote file.
+.TP
+.B \-N, \-\-timestamping
+Compare sizes and modification times and request changed files.
+For HTTP, send If-Modified-Since when a local copy exists.
+A combined output file disables timestamping.
+.TP
+.B \-r, \-\-recursive
+Follow same-origin links to depth five and create directories under
+the server name. Scan href, src, and CSS url() references.
+For FTP, walk Unix-style listings.
+.TP
+.B \-np, \-\-no\-parent
+Restrict recursive links to the starting directory and its descendants.
+End a directory URL with a slash.
+.TP
+.B \-m, \-\-mirror
+Recurse with timestamping, remove the depth limit, and keep FTP listings.
+.TP
+.B \-\-spider
+Test availability without writing files. HTTP uses HEAD for a single
+resource and retrieves documents when following links.
+.TP
+.B \-\-no\-check\-certificate
+Skip certificate chain and name verification. The connection remains
+encrypted, but an impostor can supply the file. Without this option,
+HTTPS requires a valid certificate and trusted roots in /etc/ssl/certs.
+.SH LIMITS
+File data streams to the destination. Each URL and request target can
+hold 8192 bytes. HTTP headers and trailers each have a 64 KiB budget.
+A download follows at most 20 redirects.
+For each starting URL, recursion visits at most 4096 URLs and admits
+up to 4 MiB of additional URL data. Link scanning accepts documents
+up to 4 MiB, robots.txt up to 512 KiB, and FTP listings up to 1 MiB.
+HTTPS uses TLS 1.3 with X25519 and AES-128-GCM or ChaCha20-Poly1305.
+The handshake accepts up to 1 MiB and twelve certificates.
+The trust store reader considers up to 4096 entries, 8 MiB, and 2048 roots.
+Names must match a DNS or IP subject alternative name.
+Unsupported critical extensions and unsupported constraints prevent trust.
+There is no online revocation check.
+.SH SEE ALSO
+.BR ftp (1)

@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "program": "ntpd",
+  "binary": "ntpd",
+  "provenance": "The unprivileged peer supplies a valid NTPv4 response outside the panic threshold. Without -g the client refuses it. With -g the kernel must deny clock_settime. The alternate port and diagnostics are specific to this client.",
+  "cases": [
+    {
+      "id": "clock",
+      "argv": ["-qg", "-c", {"hex":"6e74702eff"}],
+      "fixture": "server",
+      "source": "manual",
+      "env": {"LOOPBACK_PEER":"1"}
+    },
+    {
+      "id": "panic",
+      "argv": ["-n", "-c", {"hex":"6e74702eff"}],
+      "fixture": "server",
+      "source": "manual",
+      "env": {"LOOPBACK_PEER":"1"}
+    }
+  ]
+}

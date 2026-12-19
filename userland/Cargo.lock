@@ -180,6 +180,7 @@ dependencies = [
  "bu-proc",
  "bu-screen",
  "bu-sys",
+ "bu-tls",
  "bu-utmp",
  "bu-vt",
  "libbreenix",
@@ -383,6 +384,7 @@ dependencies = [
  "nologin",
  "nproc",
  "nslookup",
+ "ntpd",
  "numfmt",
  "od",
  "openvt",
@@ -523,6 +525,7 @@ dependencies = [
  "watch",
  "watchdog",
  "wc",
+ "wget",
  "whereis",
  "which",
  "who",
@@ -2655,6 +2658,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ntpd"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-opt",
+ "bu-sys",
+ "bu-syslog",
+ "libbreenix",
+]
+
+[[package]]
 name = "numfmt"
 version = "0.1.0"
 dependencies = [
@@ -4018,6 +4032,19 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "wget"
+version = "0.1.0"
+dependencies = [
+ "bu-ftp",
+ "bu-http",
+ "bu-inet",
+ "bu-sys",
+ "bu-time",
+ "bu-tls",
+ "libbreenix",
 ]
 
 [[package]]

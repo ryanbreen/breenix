@@ -1,4 +1,8 @@
 //! The parent binds before launching the client. Every reply stays on loopback.
+#[path = "download.rs"]
+mod download;
+#[path = "../../ntpd/suite/peer.rs"]
+mod ntp;
 #[path = "submission.rs"]
 mod submission;
 use std::{
@@ -34,6 +38,14 @@ pub fn port(program: &str, id: &str) -> Option<u16> {
         ("sendmail", "headers") => 49366,
         ("sendmail", "keep") => 49367,
         ("sendmail", "stop") => 49368,
+        ("ntpd", "clock" | "panic") => 49369,
+        ("wget", "chunk") => 49401,
+        ("wget", "spider") => 49402,
+        ("wget", "resume") => 49403,
+        ("wget", "mirror") => 49404,
+        ("wget", "secure") => 49405,
+        ("wget", "fresh") => 49406,
+        ("wget", "binary") => 49407,
         _ => return None,
     })
 }
@@ -53,7 +65,7 @@ impl Peer {
             return Ok(p);
         };
         let addr = (Ipv4Addr::LOCALHOST, port);
-        if matches!(port, 49355 | 49357 | 49360 | 49363..=49368) {
+        if matches!(port, 49355 | 49357 | 49360 | 49363..=49368 | 49401..=49407) {
             let listener = TcpListener::bind(addr)?;
             p.listener = Some(listener.try_clone()?);
             p.worker = Some(thread::spawn(move || {
@@ -61,6 +73,8 @@ impl Peer {
                 stream.set_read_timeout(Some(TIME))?;
                 stream.set_write_timeout(Some(TIME))?;
                 match port {
+                    49401..=49404 | 49406..=49407 => download::serve(stream, listener, port),
+                    49405 => bu_tls::fixture::serve(stream),
                     49363..=49365 => submission::ftp(stream, port),
                     49366..=49368 => submission::smtp(stream, port),
                     49355 => {
@@ -117,6 +131,9 @@ fn datagram(s: UdpSocket, port: u16) -> io::Result<()> {
     let mut packet = [0; 4096];
     let (n, client) = s.recv_from(&mut packet)?;
     let q = &packet[..n];
+    if port == 49369 {
+        return ntp::respond(&s, q, client);
+    }
     if port == 49356 {
         check(q == b"hi\xff")?;
         s.send_to(b"ok\xff", client)?;

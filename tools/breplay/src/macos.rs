@@ -154,6 +154,9 @@ pub fn command(
                 ));
             }
         }
+        if program == "wget" && case.id == "binary" {
+            profile.push_str(r#"(allow network-outbound (remote tcp "localhost:49408"))"#);
+        }
     }
     if program == "inetd" && case.id == "dispatch" {
         profile.push_str(r#"(allow network-bind network-inbound (local tcp "localhost:*"))"#);

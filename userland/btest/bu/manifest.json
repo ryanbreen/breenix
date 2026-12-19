@@ -3,6 +3,7 @@
   "program": "bu",
   "binary": "bu",
   "cases": [
+    {"id": "ntpd", "argv": ["ntpd", "--help"], "source": "manual"},
     {"id": "ftpd", "argv": ["ftpd", "--help"], "source": "manual"},
     {"id": "telnetd", "argv": ["telnetd", "--help"], "source": "manual"},
     {"id": "blockdev", "argv": ["blockdev", "--help"], "source": "manual"},
