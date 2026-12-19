@@ -273,23 +273,27 @@ fn on_terminal(argv: &[&str], env: &[(&str, &str)], steps: &[(&[u8], &[u8])]) ->
     }
     let mut child = command.spawn().unwrap();
     drop(command);
+    // Read what is there. False once the program has closed the terminal (EIO).
+    let more = |shown: &mut Vec<u8>, wait: &[u8]| {
+        let mut ready = [libbreenix::io::PollFd::new(master, libbreenix::io::poll_events::POLLIN)];
+        assert_eq!(libbreenix::io::poll(&mut ready, 4000).unwrap(), 1, "no {:?} in {:?}",
+            String::from_utf8_lossy(wait), String::from_utf8_lossy(shown));
+        let mut bytes = [0u8; 4096];
+        let n = libbreenix::io::read(master, &mut bytes).unwrap_or(0);
+        shown.extend_from_slice(&bytes[..n]);
+        n != 0
+    };
     let (mut shown, mut from) = (Vec::new(), 0);
     for (wait, send) in steps {
-        while let Some(at) = {
-            let found = shown[from..].windows(wait.len()).position(|window: &[u8]| window == *wait);
-            if let Some(at) = found { from += at + wait.len(); }
-            found.is_none().then_some(from)
-        } {
-            let mut ready = [libbreenix::io::PollFd::new(master, libbreenix::io::poll_events::POLLIN)];
-            let n = libbreenix::io::poll(&mut ready, 4000).unwrap();
-            assert!(n == 1, "no {:?} after byte {at} of {:?}",
-                String::from_utf8_lossy(wait), String::from_utf8_lossy(&shown));
-            let mut bytes = [0u8; 4096];
-            let n = libbreenix::io::read(master, &mut bytes).unwrap();
-            shown.extend_from_slice(&bytes[..n]);
-        }
+        from += loop {
+            if let Some(at) = shown[from..].windows(wait.len()).position(|window: &[u8]| window == *wait) {
+                break at + wait.len();
+            }
+            assert!(more(&mut shown, wait), "the program ended: {:?}", String::from_utf8_lossy(&shown));
+        };
         libbreenix::io::write(master, send).unwrap();
     }
+    while more(&mut shown, b"end") {}
     assert!(child.wait().unwrap().code().is_some(), "{:?}", String::from_utf8_lossy(&shown));
     shown
 }
