@@ -1,9 +1,11 @@
 set -eu
 case "$1" in
-    last|lastb|lastlog|mesg|utmpdump)
+    last|lastb|lastlog|mesg|utmpdump|write|runlevel)
         if [ -x "/opt/records/$1" ]; then
             package=util-linux
             if [ "$1" = lastlog ]; then package=login; fi
+            if [ "$1" = write ]; then package=bsdextrautils; fi
+            if [ "$1" = runlevel ]; then package=sysvinit-core; fi
             printf '/opt/records/%s\t' "$1"
             grep "^$package " /opt/records/versions
             exit
