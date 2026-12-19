@@ -275,10 +275,15 @@ fn finish_boot_checks() {
     run_init_group_refusal_probe("quiesce");
 }
 
-fn sweep_logins() {
+// Retry a busy database on the next supervisor pass or blocking reap.
+fn sweep_logins() -> bool {
     if let Err(error) = init_client::reap() {
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            return true;
+        }
         eprintln!("[init] login accounting: {error}");
     }
+    false
 }
 
 /// Boot modes (`init shell`, `init desktop`): reap one child, blocking. Returns its PID,

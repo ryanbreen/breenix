@@ -35,6 +35,22 @@ fn login_history() {
         )
         .unwrap();
     }
+    // A reader can lock either public file. Bound the wait even on regression.
+    for path in [&live, &history] {
+        use std::os::fd::AsFd;
+        let reader = std::fs::File::open(path).unwrap();
+        bu_sys::lock_exclusive(reader.as_fd()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
+                drop(reader);
+            });
+            let result = files.sweep(|pid| pid == 77);
+            drop(tx);
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        });
+    }
     files.sweep(|pid| pid == 77).unwrap();
     files.sweep(|pid| pid == 77).unwrap();
     files.level(b'3', b'6').unwrap();

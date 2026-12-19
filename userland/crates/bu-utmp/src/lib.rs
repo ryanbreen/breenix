@@ -231,14 +231,25 @@ pub fn current(file: Option<&OsStr>) -> io::Result<Vec<Record>> {
         Err(e) => Err(e),
     }
 }
-fn locked(path: &Path) -> io::Result<File> {
-    let f = OpenOptions::new()
+fn writable(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .open(path)?;
+        .open(path)
+}
+
+// PID 1 must keep serving requests while another process holds the lock.
+fn locked(path: &Path) -> io::Result<File> {
+    let f = writable(path)?;
+    bu_sys::lock_exclusive(f.as_fd())?;
+    Ok(f)
+}
+
+fn lock_lastlog(path: &Path) -> io::Result<File> {
+    let f = writable(path)?;
     // Breenix uses the flock(2) operation numbers from the Linux ABI.
     #[cfg(target_os = "breenix")]
     const LOCK_EX: i32 = 2;
@@ -287,9 +298,10 @@ pub fn sweep(live: &Path, history: &Path, gone: impl Fn(i32) -> bool) -> io::Res
             row.address = [0; 16];
             row.seconds = now();
             row.micros = 0;
+            // Leave the live slot retryable if history is locked.
+            append(history, &row)?;
             file.seek(SeekFrom::Current(-(layout.size() as i64)))?;
             file.write_all(&row.encode(layout)?)?;
-            append(history, &row)?;
         }
     }
     Ok(())
@@ -327,7 +339,7 @@ impl LastLogin {
         })
     }
     pub fn store(&self, path: &Path, uid: u32) -> io::Result<()> {
-        let mut file = locked(path)?;
+        let mut file = lock_lastlog(path)?;
         let w = Self::width(file.metadata()?.len());
         let mut b = vec![0; w + 288];
         store_word(&mut b[..w], self.seconds)?;

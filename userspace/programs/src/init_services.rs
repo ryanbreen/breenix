@@ -285,6 +285,7 @@ pub struct Supervisor {
     boot_id: String,
     shutdown_nonce_ready: bool,
     notices: Notices,
+    sweep_pending: bool,
     level: u8,
     shutdown_record: bool,
     shutdown: Option<(u64, u8, u64)>,
@@ -444,6 +445,7 @@ impl Supervisor {
             boot_id: String::new(),
             shutdown_nonce_ready: false,
             notices: Notices { console_owned: false, log: None },
+            sweep_pending: false,
             level: if scope == Scope::Desktop { b'5' } else { b'3' },
             shutdown_record: true,
             shutdown: None,
@@ -970,7 +972,11 @@ impl Supervisor {
     }
 
     fn reap(&mut self, watched: Option<i32>) -> Option<i32> {
-        self.reap_children(watched).0
+        let status = self.reap_children(watched).0;
+        if self.sweep_pending {
+            self.sweep_pending = crate::sweep_logins();
+        }
+        status
     }
 
     /// The boolean is true only after waitpid reports ECHILD, not on other errors.
@@ -985,7 +991,7 @@ impl Supervisor {
                 Err(libbreenix::error::Error::Os(libbreenix::Errno::EINTR)) => continue,
                 Err(e) => return (watched_status, Err(e)),
             };
-            if self.publish { crate::sweep_logins(); }
+            self.sweep_pending = self.publish;
             if watched == Some(pid) {
                 watched_status = Some(status);
                 continue;
