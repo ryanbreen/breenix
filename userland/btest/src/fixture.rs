@@ -49,6 +49,44 @@ pub fn privileged(suite: &Suite) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Identify loopback independently of hostname's flags lookup.
+/// Breenix names the loopback interface lo and its aliases lo:LABEL.
+pub fn interface_list() -> io::Result<Vec<u8>> {
+    use libbreenix::{
+        netdev::{self, InterfaceRequest},
+        types::Fd,
+    };
+    use std::{
+        net::{Ipv4Addr, UdpSocket},
+        os::fd::AsRawFd,
+    };
+
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    let mut rows = [InterfaceRequest::new(""); 16];
+    let fd = Fd::from_raw(socket.as_raw_fd() as u64);
+    let count = netdev::configured(fd, &mut rows).map_err(|e| io::Error::other(e.to_string()))?;
+    if count >= rows.len() {
+        return Err(io::Error::other("truncated interface fixture"));
+    }
+    let mut expected = Vec::new();
+    for row in &rows[..count] {
+        if row.name() != "lo" && !row.name().starts_with("lo:") {
+            let mut flags = *row;
+            netdev::interface(fd, netdev::SIOCGIFFLAGS, &mut flags)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            if flags.half() & netdev::IFF_UP != 0 {
+                write!(expected, "{} ", Ipv4Addr::from(row.ip()))?;
+            }
+        }
+    }
+    if expected.is_empty() {
+        return Err(io::Error::other(
+            "address case requires a configured network",
+        ));
+    }
+    Ok(expected)
+}
+
 /// Hold the snapshot outside the case process group. Check the kernel through
 /// uname even when the child fails, and restore before returning any error.
 pub fn hostname<T>(case: &Case, run: impl FnOnce() -> T) -> io::Result<T> {

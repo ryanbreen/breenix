@@ -51,7 +51,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             _ => (),
         }
     }
-    match run(parsed) {
+    match run(parsed, &args) {
         Ok(n) => ExitCode::from(n),
         Err(e) => {
             let _ = writeln!(io::stderr(), "syslogd: {e}");
@@ -206,7 +206,7 @@ fn route(
     }
     result
 }
-fn run(p: Parsed<'_>) -> io::Result<u8> {
+fn run(p: Parsed<'_>, args: &[OsString]) -> io::Result<u8> {
     let has = |s| p.options.iter().any(|o| o.name == s);
     let value = |s| {
         p.options
@@ -223,7 +223,7 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
         return Err(bad("unexpected input"));
     }
     if !has("no-detach") && !has("input") {
-        detach()?;
+        detach(args)?;
         return Ok(0);
     }
     if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
@@ -296,13 +296,13 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
     }
     Err(bad("listener closed"))
 }
-fn detach() -> io::Result<()> {
+fn detach(args: &[OsString]) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let mut c = Command::new(std::env::current_exe()?);
     c.arg0("syslogd")
         .arg("-n")
-        .args(std::env::args_os().skip(1))
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
