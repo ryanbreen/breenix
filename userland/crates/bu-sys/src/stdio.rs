@@ -100,6 +100,17 @@ fn ready(fd: u8) -> io::Result<()> {
     Ok(())
 }
 
+/// Std opened /dev/null on each standard descriptor the caller had closed.
+/// Close them again, for a command that uses the numbers itself.
+pub(crate) fn close_missing() {
+    let closed = CLOSED.swap(0, Ordering::Relaxed);
+    for fd in 0..=2 {
+        if closed & (1 << fd) != 0 {
+            crate::shell::close(fd);
+        }
+    }
+}
+
 pub fn stdin() -> io::Result<io::StdinLock<'static>> {
     ready(0)?;
     Ok(io::stdin().lock())

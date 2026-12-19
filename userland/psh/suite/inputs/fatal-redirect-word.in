@@ -1,0 +1,7 @@
+set -u
+(cat >"$x"; echo no); echo $?
+cat </dev/null >"${out:=f}"; echo "$out" f
+cat <<E
+$x
+E
+echo no

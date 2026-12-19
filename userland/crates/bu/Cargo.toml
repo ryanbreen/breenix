@@ -19,6 +19,9 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+logger = { path = "../../logger" }
+run-parts = { path = "../../run-parts" }
+syslogd = { path = "../../syslogd" }
 lesskey = { path = "../../lesskey" }
 tload = { path = "../../tload" }
 hexedit = { path = "../../hexedit" }
@@ -127,6 +130,7 @@ patch = { path = "../../patch" }
 pathchk = { path = "../../pathchk" }
 printenv = { path = "../../printenv" }
 printf = { path = "../../printf" }
+psh = { path = "../../psh" }
 pwd = { path = "../../pwd" }
 readlink = { path = "../../readlink" }
 realpath = { path = "../../realpath" }
@@ -227,6 +231,10 @@ znew = { path = "../../znew" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
+crond = { path = "../../crond" }
+crontab = { path = "../../crontab" }
+klogd = { path = "../../klogd" }
+start-stop-daemon = { path = "../../start-stop-daemon" }
 beep = { path = "../../beep" }
 lsipc = { path = "../../lsipc" }
 lsfd = { path = "../../lsfd" }

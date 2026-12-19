@@ -1,0 +1,24 @@
+<d/a.c><d/b.c><d/e><d/f>
+<d/e/x><d/f/y z>
+<d/a.c><d/b.c>
+<d/*.[ab]>
+<d/b.c>
+<d/.hid>
+<d/*>
+<d/*>
+<d/a.c>
+<d/a.c><d/b.c>
+<d/nope*>
+<d/a.c><d/b.c>
+<d/a.c><d/b.c>
+<d/a.c><d/b.c><d/*.c>
+<d/*.c>
+<d/*>
+<e/><f/>
+<a.c><b.c><e><f>
+<.hid>
+<f/y z>
+i=a.c
+i=b.c
+*.c a.c b.c
+<*.c><a.c><b.c><e><f>

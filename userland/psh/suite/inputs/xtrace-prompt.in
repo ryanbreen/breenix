@@ -1,0 +1,8 @@
+x=5 PS4='+$x '
+set -x
+echo a
+x=6
+f() { echo "$1"; }
+f b
+set +x
+echo c

@@ -1,0 +1,9 @@
+set -u
+echo "${x-ok}" "${x:+no}" "$@" "$*" "$#" "${x+set}."
+(echo $x; echo no); echo $?
+(echo "${#x}"; echo no); echo $?
+(echo $1; echo no); echo $?
+(echo "${x%a}"; echo no); echo $?
+x=; echo "[$x]" ${#x}
+echo ${@-none} "$@"
+echo end

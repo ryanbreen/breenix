@@ -1,0 +1,13 @@
+.TH LOGGER 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+logger \- send messages to the local logging socket
+.SH SYNOPSIS
+.B logger [OPTIONS] [MESSAGE ...]
+.SH DESCRIPTION
+Join words with spaces, or read records from standard input or \-f FILE. Split input lines into 1024-byte messages. Start a new message for a word that does not fit, and truncate individual operands to 1024 bytes. Use \-e to omit blank records. The default priority is user.notice.
+.PP
+\-t TAG selects the application. \-i includes the process ID. \-\-id=NUMBER supplies an explicit ID. Set the priority with \-p LEVEL or \-p FACILITY.LEVEL.
+.PP
+\-s copies the encoded datagram to standard error. \-u PATH selects the socket. Use \-\-no\-act with \-\-socket\-errors=off to preview without a listener.
+.PP
+\-\-rfc3164 requests a traditional header. \-\-rfc5424 requests a versioned header. Append =notime,nohost,notq to omit the timestamp, host, and time quality information, or choose individual fields.

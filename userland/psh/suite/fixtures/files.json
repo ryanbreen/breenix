@@ -1,0 +1,25 @@
+{
+  "entries": [
+    {"path": "bin1", "kind": "directory"},
+    {"path": "bin2", "kind": "directory"},
+    {"path": "d", "kind": "directory"},
+    {"path": "d/e", "kind": "directory"},
+    {"path": "d/f", "kind": "directory"},
+    {"path": "lib", "kind": "directory"},
+    {"path": "args.sh", "kind": "file", "text": "echo \"args $# $1\"\n", "mode": "0644"},
+    {"path": "bad.sh", "kind": "file", "text": "echo in\nnope_cmd\nif true\nfi\n", "mode": "0644"},
+    {"path": "bin1/plain", "kind": "file", "text": "echo no\n", "mode": "0644"},
+    {"path": "bin1/zz", "kind": "file", "text": "echo one\n", "mode": "0755"},
+    {"path": "bin2/second", "kind": "file", "text": "echo second; exit 6\n", "mode": "0755"},
+    {"path": "bin2/zz", "kind": "file", "text": "echo \"two $# $2\"\n", "mode": "0755"},
+    {"path": "d/.hid", "kind": "file", "text": "", "mode": "0644"},
+    {"path": "d/a.c", "kind": "file", "text": "", "mode": "0644"},
+    {"path": "d/b.c", "kind": "file", "text": "", "mode": "0644"},
+    {"path": "d/e/x", "kind": "file", "text": "", "mode": "0644"},
+    {"path": "d/f/y z", "kind": "file", "text": "", "mode": "0644"},
+    {"path": "lib/found.sh", "kind": "file", "text": "echo found\n", "mode": "0644"},
+    {"path": "return.sh", "kind": "file", "text": "echo before\nreturn 5\necho no\n", "mode": "0644"},
+    {"path": "set.sh", "kind": "file", "text": "v=sourced\n", "mode": "0644"},
+    {"path": "link", "kind": "symlink", "target": "d/f"}
+  ]
+}

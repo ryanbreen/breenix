@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "path": "rules",
+      "kind": "file",
+      "text": "local3.warning -\n"
+    }
+  ]
+}

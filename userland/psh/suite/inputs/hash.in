@@ -1,0 +1,6 @@
+PATH=$PWD/bin1:$PWD/bin2
+zz >/dev/null; zz >/dev/null
+hash >o; while read -r a b; do echo "$a top${b#"$PWD"}"; done <o
+hash -r; hash
+hash zz nope_cmd; echo $?
+PATH=$PWD/bin2; zz

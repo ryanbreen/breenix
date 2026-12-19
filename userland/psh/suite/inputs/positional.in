@@ -1,0 +1,8 @@
+set -- a b c; shift; echo $*; shift 2; echo $#
+shift 0; echo $?
+set -- -a b; echo "$@"
+set x -y; echo "$@"
+set --; echo $#
+set - c; echo "$@"
+set -f -- z; echo $@ *; set +f
+shift 5 2>/dev/null; echo "$? $#"

@@ -1,0 +1,1040 @@
+//! Built-in utilities, POSIX.1-2024 XCU 2.15 and the pages it names.
+use crate::{
+    ast::Bytes,
+    directory, exec,
+    exec::{Found, Lookup},
+    input::{Host, Input},
+    options,
+    parser::{is_keyword, is_name},
+    quote,
+    script::Script,
+    shell::{read_until, write_all, Flow, Shell, Unwind},
+    umask,
+};
+use bu_diag::{file_error, NOT_FOUND, TROUBLE};
+use bu_fmt::escape;
+use bu_sys::shell::{self as sys, Limit};
+use std::{
+    ffi::{OsStr, OsString},
+    io,
+    os::unix::ffi::{OsStrExt, OsStringExt},
+    path::Path,
+    process::ExitCode,
+};
+
+pub struct Builtin {
+    name: &'static str,
+    /// Found before functions, and an error in it ends a script.
+    pub special: bool,
+    pub run: fn(&mut Shell, &[Bytes]) -> Flow<i32>,
+}
+
+const fn special(name: &'static str, run: fn(&mut Shell, &[Bytes]) -> Flow<i32>) -> Builtin {
+    Builtin {
+        name,
+        special: true,
+        run,
+    }
+}
+const fn regular(name: &'static str, run: fn(&mut Shell, &[Bytes]) -> Flow<i32>) -> Builtin {
+    Builtin {
+        name,
+        special: false,
+        run,
+    }
+}
+
+static BUILTINS: [Builtin; 36] = [
+    special(".", dot),
+    special(":", |_, _| Ok(0)),
+    regular("[", |shell, args| {
+        utility(shell, args, |argv| {
+            test_expr::run_with_args(true, env!("CARGO_PKG_VERSION"), argv)
+        })
+    }),
+    regular("alias", alias),
+    special("break", |shell, args| {
+        leave_loop(shell, args, Unwind::Break)
+    }),
+    regular("cd", directory::cd),
+    regular("command", command),
+    special("continue", |shell, args| {
+        leave_loop(shell, args, Unwind::Continue)
+    }),
+    regular("echo", echo),
+    special("eval", eval),
+    special("exec", exec_command),
+    special("exit", exit),
+    special("export", |shell, args| attribute(shell, args, false)),
+    regular("false", |_, _| Ok(1)),
+    regular("getopts", getopts),
+    regular("hash", hash),
+    regular("printf", |shell, args| utility(shell, args, printf::main)),
+    regular("pwd", directory::pwd),
+    regular("read", read),
+    special("readonly", |shell, args| attribute(shell, args, true)),
+    special("return", return_),
+    special("set", options::set),
+    special("shift", shift),
+    regular("test", |shell, args| {
+        // As a built-in, the utility has no options of its own.
+        utility(shell, args, test_expr::main)
+    }),
+    special("times", times),
+    special("trap", |shell, _| {
+        // Going on would lose the cleanup that the script relies on.
+        shell.error(b"trap: traps are not supported yet");
+        Err(failed(shell, TROUBLE))
+    }),
+    regular("true", |_, _| Ok(0)),
+    regular("type", type_),
+    regular("ulimit", ulimit),
+    regular("umask", umask::run),
+    regular("unalias", unalias),
+    special("unset", unset),
+    regular("wait", wait),
+    // Job control and command history come later, and no program in PATH
+    // could stand in for them.
+    regular("bg", refuse),
+    regular("fg", refuse),
+    regular("jobs", refuse),
+];
+
+pub fn find(name: &[u8]) -> Option<&'static Builtin> {
+    BUILTINS.iter().find(|b| b.name.as_bytes() == name)
+}
+
+/// End a script with a status, after the message is written.
+fn failed(shell: &mut Shell, status: u8) -> Unwind {
+    shell.status = status.into();
+    Unwind::Abort
+}
+
+/// The result of a special built-in that tried each operand. One that was not
+/// valid is an error of the utility, which ends a script.
+fn all_valid(shell: &mut Shell, valid: bool) -> Flow<i32> {
+    if valid {
+        Ok(0)
+    } else {
+        Err(failed(shell, 1))
+    }
+}
+
+fn refuse(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    shell.error_about(&args[0], "job control is not supported yet");
+    Ok(1)
+}
+
+pub fn write_out(shell: &Shell, name: &[u8], text: &[u8]) -> Flow<i32> {
+    if let Err(error) = write_all(1, text) {
+        let reason = format!("write error: {}", file_error(&error));
+        shell.error_about(name, &reason);
+        return Ok(1);
+    }
+    Ok(0)
+}
+
+pub fn usage(shell: &Shell, name: &str, synopsis: &str) -> i32 {
+    shell.error_text(format!("{name}: usage: {name} {synopsis}\n").as_bytes());
+    TROUBLE.into()
+}
+
+/// Read the option letters of a built-in, up to the first operand. Returns
+/// the letters and the operands, or the status after an unknown one.
+pub fn letters<'a>(
+    shell: &Shell,
+    args: &'a [Bytes],
+    known: &[u8],
+    synopsis: &str,
+) -> Result<(Bytes, &'a [Bytes]), i32> {
+    let mut found = Vec::new();
+    let mut rest = &args[1..];
+    while let Some(word) = rest.first() {
+        if word == b"--" {
+            rest = &rest[1..];
+            break;
+        }
+        let Some(group) = word.strip_prefix(b"-").filter(|g| !g.is_empty()) else {
+            break;
+        };
+        if let Some(bad) = group.iter().find(|b| !known.contains(b)) {
+            let name = String::from_utf8_lossy(&args[0]);
+            let reason = [&b": -"[..], &[*bad], b": invalid option"].concat();
+            shell.error(&[name.as_bytes(), &reason].concat());
+            return Err(usage(shell, &name, synopsis));
+        }
+        found.extend(group);
+        rest = &rest[1..];
+    }
+    Ok((found, rest))
+}
+
+/// Run a command of ours inside the shell.
+fn utility(
+    shell: &mut Shell,
+    args: &[Bytes],
+    run: impl FnOnce(std::vec::IntoIter<OsString>) -> ExitCode,
+) -> Flow<i32> {
+    let _ = &shell;
+    let argv: Vec<_> = args.iter().cloned().map(OsString::from_vec).collect();
+    let code = run(argv.into_iter());
+    // The command chose the default action of SIGPIPE for itself.
+    bu_sys::restore_sigpipe();
+    let status = (0..=u8::MAX).find(|&n| code == ExitCode::from(n));
+    Ok(status.unwrap_or(1).into())
+}
+
+fn number(text: &[u8]) -> Option<i64> {
+    let text = std::str::from_utf8(text).ok()?.trim();
+    text.strip_prefix('+').unwrap_or(text).parse().ok()
+}
+
+fn numeric(shell: &Shell, args: &[Bytes]) -> Option<i64> {
+    let value = number(&args[1]);
+    if value.is_none() {
+        let subject = [&args[0][..], b": ", &args[1]].concat();
+        shell.error_about(&subject, "numeric argument required");
+    }
+    value
+}
+
+/// Drop the `--` that a special built-in may have.
+fn operands(args: &[Bytes]) -> Vec<Bytes> {
+    let mut args = args.to_vec();
+    if args.get(1).is_some_and(|a| a == b"--") {
+        args.remove(1);
+    }
+    args
+}
+
+fn leave_loop(shell: &mut Shell, args: &[Bytes], unwind: fn(usize) -> Unwind) -> Flow<i32> {
+    let args = operands(args);
+    if shell.loops == 0 {
+        return Ok(0);
+    }
+    let mut count = 1;
+    if args.len() > 1 {
+        match numeric(shell, &args) {
+            None => return Err(failed(shell, 128)),
+            Some(n) if n < 1 => {
+                let subject = [&args[0][..], b": ", &args[1]].concat();
+                shell.error_about(&subject, "loop count out of range");
+                shell.status = 1;
+                return Err(Unwind::Break(shell.loops));
+            }
+            Some(n) => count = usize::try_from(n).unwrap_or(usize::MAX),
+        }
+    }
+    shell.status = 0;
+    Err(unwind(count.min(shell.loops)))
+}
+
+fn exit(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    if shell.interactive {
+        shell.error_text(b"exit\n");
+    }
+    let args = operands(args);
+    if args.len() > 1 {
+        shell.status = match numeric(shell, &args) {
+            Some(n) => (n & 0xff) as i32,
+            None => TROUBLE.into(),
+        };
+    }
+    Err(Unwind::Exit)
+}
+
+fn return_(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    let args = operands(args);
+    if shell.returns == 0 {
+        shell.error(b"return: can only `return' from a function or sourced script");
+        return Err(failed(shell, TROUBLE));
+    }
+    if args.len() > 1 {
+        shell.status = match numeric(shell, &args) {
+            Some(n) => (n & 0xff) as i32,
+            None => TROUBLE.into(),
+        };
+    }
+    Err(Unwind::Return)
+}
+
+fn shift(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    let args = operands(args);
+    let count = if args.len() > 1 {
+        match numeric(shell, &args) {
+            Some(n) => n,
+            None => return Ok(1),
+        }
+    } else {
+        1
+    };
+    match usize::try_from(count) {
+        Ok(n) if n <= shell.parameters.len() => {
+            shell.parameters.drain(..n);
+            Ok(0)
+        }
+        _ => {
+            let subject = [b"shift: ", count.to_string().as_bytes()].concat();
+            shell.error_about(&subject, "shift count out of range");
+            Ok(1)
+        }
+    }
+}
+
+fn eval(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    let text = operands(args)[1..].join(&b' ');
+    let line = shell.line.max(1);
+    shell.run(&mut Input::text(text, line), "eval")?;
+    Ok(shell.status)
+}
+
+fn dot(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    let args = operands(args);
+    let Some(name) = args.get(1) else {
+        shell.error(b".: filename argument required");
+        usage(shell, ".", "filename [arguments]");
+        return Err(failed(shell, TROUBLE));
+    };
+    // Unlike a command, the file need not be executable.
+    let file = |path: &[u8]| Path::new(OsStr::from_bytes(path)).to_owned();
+    let path = if name.contains(&b'/') {
+        Some(name.clone())
+    } else {
+        let path = shell.value(b"PATH").unwrap_or_default();
+        let found = exec::candidates(name, &path).find(|path| file(path).is_file());
+        found
+    };
+    let script = match path {
+        Some(path) => Script::open(&path),
+        None => Err(io::ErrorKind::NotFound.into()),
+    };
+    let script = match script {
+        Ok(script) => script,
+        Err(error) => {
+            shell.error_about(name, &file_error(&error));
+            return Err(failed(shell, 1));
+        }
+    };
+    let parameters =
+        (args.len() > 2).then(|| std::mem::replace(&mut shell.parameters, args[2..].to_vec()));
+    let source = std::mem::replace(&mut shell.source, name.clone());
+    let line = shell.line;
+    shell.returns += 1;
+    shell.scripts.push(script);
+    let mut input = Input::script();
+    let result = shell.run(&mut input, "");
+    shell.scripts.pop();
+    shell.returns -= 1;
+    shell.line = line;
+    shell.source = source;
+    if let Some(parameters) = parameters {
+        shell.parameters = parameters;
+    }
+    if input.failed.is_some() {
+        // Unlike the shell's own input, this is an error of the utility.
+        return Err(failed(shell, 1));
+    }
+    match result {
+        Err(Unwind::Return) => {}
+        result => result?,
+    }
+    Ok(shell.status)
+}
+
+fn exec_command(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    let args = operands(args);
+    if args.len() == 1 {
+        shell.keeps_redirects = true;
+        return Ok(0);
+    }
+    let found = shell.look_up(&args[1]);
+    if let Found::Nothing = found {
+        let name = [b"exec: ", &args[1][..]].concat();
+        shell.error_about(&name, "not found");
+        shell.status = NOT_FOUND.into();
+    } else {
+        shell.execute(&args[1..], found)?;
+    }
+    Err(Unwind::Abort)
+}
+
+/// `export` and `readonly`.
+fn attribute(shell: &mut Shell, args: &[Bytes], readonly: bool) -> Flow<i32> {
+    let (synopsis, known): (_, &[u8]) = if readonly {
+        ("[name[=value] ...] or readonly -p", b"p")
+    } else {
+        ("[-n] [name[=value] ...] or export -p", b"np")
+    };
+    let (letters, names) = match letters(shell, args, known, synopsis) {
+        Ok(found) => found,
+        Err(_) => return Err(failed(shell, TROUBLE)),
+    };
+    if names.is_empty() {
+        let mut list: Vec<_> = shell
+            .variables
+            .iter()
+            .filter(|(_, v)| if readonly { v.readonly } else { v.export })
+            .collect();
+        list.sort_unstable_by_key(|(name, _)| *name);
+        let mut text = Vec::new();
+        for (name, variable) in list {
+            text.extend([&args[0][..], b" ", name].concat());
+            if let Some(value) = &variable.value {
+                text.push(b'=');
+                text.extend(quote::double(value));
+            }
+            text.push(b'\n');
+        }
+        return write_out(shell, &args[0], &text);
+    }
+    let mut valid = true;
+    for word in names {
+        let end = word.iter().position(|&b| b == b'=');
+        let name = &word[..end.unwrap_or(word.len())];
+        if !is_name(name) {
+            let mut command = String::from_utf8_lossy(&args[0]).into_owned();
+            command.push_str(": ");
+            shell.error(&[command.as_bytes(), b"`", word, b"': not a valid identifier"].concat());
+            valid = false;
+            continue;
+        }
+        if let Some(end) = end {
+            shell.assign(name, word[end + 1..].to_vec())?;
+        }
+        let variable = shell.variable(name);
+        if readonly {
+            variable.readonly = true;
+        } else {
+            variable.export = !letters.contains(&b'n');
+        }
+    }
+    all_valid(shell, valid)
+}
+
+fn unset(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    let Ok((letters, names)) = letters(shell, args, b"fv", "[-f] [-v] [name ...]") else {
+        return Err(failed(shell, TROUBLE));
+    };
+    let mut valid = true;
+    for name in names {
+        if letters.contains(&b'f') {
+            shell.functions.remove(name);
+            continue;
+        }
+        if !shell.check_name("unset", name) {
+            valid = false;
+            continue;
+        }
+        match shell.variables.get(name) {
+            Some(variable) if variable.readonly => {
+                let subject = [b"unset: ", &name[..]].concat();
+                shell.error_about(&subject, "cannot unset: readonly variable");
+                valid = false;
+            }
+            Some(_) => {
+                shell.variables.remove(name);
+                if name == b"PATH" {
+                    shell.hashed.clear();
+                }
+            }
+            // Without an option a name can also be a function's.
+            None if letters.is_empty() => drop(shell.functions.remove(name)),
+            None => {}
+        }
+    }
+    all_valid(shell, valid)
+}
+
+fn times(shell: &mut Shell, _: &[Bytes]) -> Flow<i32> {
+    let seconds = match sys::times() {
+        Ok(seconds) => seconds,
+        Err(error) => {
+            shell.error_about(b"times", &file_error(&error));
+            return Ok(1);
+        }
+    };
+    let clock = |s: f64| format!("{}m{:.3}s", (s / 60.0) as u64, s % 60.0);
+    let [a, b, c, d] = seconds.map(clock);
+    write_out(shell, b"times", format!("{a} {b}\n{c} {d}\n").as_bytes())
+}
+
+fn echo(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    let mut words = &args[1..];
+    let (mut newline, mut escapes) = (true, false);
+    while let Some(flags) = words.first().and_then(|w| w.strip_prefix(b"-")) {
+        if flags.is_empty() || !flags.iter().all(|b| b"neE".contains(b)) {
+            break;
+        }
+        for flag in flags {
+            match flag {
+                b'n' => newline = false,
+                flag => escapes = *flag == b'e',
+            }
+        }
+        words = &words[1..];
+    }
+    let mut text = words.join(&b' ');
+    if escapes {
+        let source = std::mem::take(&mut text);
+        // Writing to memory cannot fail. `\c` also drops the newline.
+        newline &= escape::expand(&mut text, &source, escape::Mode::Echo).unwrap_or(true);
+    }
+    text.extend(newline.then_some(b'\n'));
+    write_out(shell, b"echo", &text)
+}
+
+fn alias_line(name: &[u8], value: &[u8]) -> Bytes {
+    [name, b"=", &quote::single(value), b"\n"].concat()
+}
+
+fn alias(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    let (letters, names) = match letters(shell, args, b"p", "[-p] [name[=value] ... ]") {
+        Ok(found) => found,
+        Err(status) => return Ok(status),
+    };
+    let mut text = Vec::new();
+    if names.is_empty() || !letters.is_empty() {
+        for (name, value) in &shell.aliases {
+            let prefix: &[u8] = if letters.is_empty() { b"" } else { b"alias " };
+            text.extend([prefix, &alias_line(name, value)].concat());
+        }
+    }
+    let mut status = 0;
+    for word in names {
+        let end = word.iter().skip(1).position(|&b| b == b'=');
+        if let Some(end) = end {
+            let (name, value) = (&word[..=end], &word[end + 2..]);
+            if name.iter().any(|b| b" \t\n/$`='\"\\&;()<>|".contains(b)) {
+                let subject = [b"alias: `", name, b"'"].concat();
+                shell.error_about(&subject, "invalid alias name");
+                status = 1;
+            } else {
+                shell.aliases.insert(name.to_vec(), value.to_vec());
+            }
+        } else if let Some(value) = shell.aliases.get(word) {
+            text.extend(alias_line(word, value));
+        } else {
+            shell.error_about(&[b"alias: ", &word[..]].concat(), "not found");
+            status = 1;
+        }
+    }
+    Ok(write_out(shell, b"alias", &text)?.max(status))
+}
+
+fn unalias(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    const SYNOPSIS: &str = "[-a] name [name ...]";
+    let (letters, names) = match letters(shell, args, b"a", SYNOPSIS) {
+        Ok(found) => found,
+        Err(status) => return Ok(status),
+    };
+    if !letters.is_empty() {
+        shell.aliases.clear();
+        return Ok(0);
+    }
+    if names.is_empty() {
+        return Ok(usage(shell, "unalias", SYNOPSIS));
+    }
+    let mut status = 0;
+    for name in names {
+        if shell.aliases.remove(name).is_none() {
+            shell.error_about(&[b"unalias: ", &name[..]].concat(), "not found");
+            status = 1;
+        }
+    }
+    Ok(status)
+}
+
+/// The utilities POSIX keeps in one place, for `command -p`.
+pub const STANDARD_PATH: &[u8] = b"/usr/bin:/bin";
+
+fn command(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    let (letters, words) = match letters(shell, args, b"pvV", "[-pVv] command [arg ...]") {
+        Ok(found) => found,
+        Err(status) => return Ok(status),
+    };
+    let standard = letters.contains(&b'p');
+    if let Some(&verbose) = letters.iter().rfind(|b| b"vV".contains(b)) {
+        let mut status = i32::from(!words.is_empty());
+        for word in words {
+            if describe(shell, word, b"command", verbose == b'V', standard)? {
+                status = 0;
+            }
+        }
+        return Ok(status);
+    }
+    let Some(name) = words.first() else {
+        return Ok(0);
+    };
+    if standard && find(name).is_none() {
+        let found = exec::search(name, STANDARD_PATH);
+        shell.external(words, &[], found, false)?;
+        return Ok(shell.status);
+    }
+    let is_special = find(name).is_some_and(|b| b.special);
+    match shell.run_words(words.to_vec(), &[], &[], Lookup::NoFunctions, false) {
+        // An error in a special built-in no longer ends the shell.
+        Err(Unwind::Abort) if is_special => Ok(shell.status),
+        result => result.map(|()| shell.status),
+    }
+}
+
+fn type_(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    let names = operands(args);
+    let mut status = 0;
+    for name in &names[1..] {
+        if !describe(shell, name, b"type", true, false)? {
+            status = 1;
+        }
+    }
+    Ok(status)
+}
+
+/// Say what a command name means, and report whether it means anything.
+fn describe(
+    shell: &mut Shell,
+    name: &[u8],
+    command: &[u8],
+    verbose: bool,
+    standard: bool,
+) -> Flow<bool> {
+    let says = |text: &str| [name, b" is ", text.as_bytes(), b"\n"].concat();
+    let plain = [name, b"\n"].concat();
+    let text = if let Some(value) = shell.alias(name) {
+        if verbose {
+            [name, b" is aliased to `", &value, b"'\n"].concat()
+        } else {
+            [b"alias ", &alias_line(name, &value)[..]].concat()
+        }
+    } else if is_keyword(name) {
+        if verbose {
+            says("a shell keyword")
+        } else {
+            plain
+        }
+    } else if find(name).is_some_and(|b| b.special) {
+        if verbose {
+            says("a special shell builtin")
+        } else {
+            plain
+        }
+    } else if shell.functions.contains_key(name) {
+        if verbose {
+            says("a function")
+        } else {
+            plain
+        }
+    } else if find(name).is_some() {
+        if verbose {
+            says("a shell builtin")
+        } else {
+            plain
+        }
+    } else {
+        let hashed = shell.hashed.get(name).filter(|_| !standard);
+        let hashed = hashed.map(|(path, _)| path.clone());
+        let path = if standard {
+            STANDARD_PATH.to_vec()
+        } else {
+            shell.value(b"PATH").unwrap_or_default()
+        };
+        match (hashed, exec::search(name, &path)) {
+            (Some(path), _) if verbose => [name, b" is hashed (", &path[..], b")\n"].concat(),
+            (_, Found::Path(mut path)) if exec::is_executable(&path) => {
+                if !path.starts_with(b"/") {
+                    // A relative directory in PATH. The pathname must be
+                    // good after a `cd` too.
+                    let pwd = shell.value(b"PWD").unwrap_or_default();
+                    let relative = path.strip_prefix(b"./").unwrap_or(&path);
+                    path = [&pwd[..], b"/", relative].concat();
+                }
+                if verbose {
+                    [name, b" is ", &path[..], b"\n"].concat()
+                } else {
+                    [&path[..], b"\n"].concat()
+                }
+            }
+            _ => {
+                if verbose {
+                    shell.error_about(&[command, b": ", name].concat(), "not found");
+                }
+                return Ok(false);
+            }
+        }
+    };
+    Ok(write_out(shell, command, &text)? == 0)
+}
+
+fn hash(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    let (letters, names) = match letters(shell, args, b"r", "[-r] [name ...]") {
+        Ok(found) => found,
+        Err(status) => return Ok(status),
+    };
+    if !letters.is_empty() {
+        shell.hashed.clear();
+    } else if names.is_empty() && !shell.hashed.is_empty() {
+        let mut text = b"hits\tcommand\n".to_vec();
+        for (path, uses) in shell.hashed.values() {
+            text.extend(format!("{uses:4}\t").as_bytes());
+            text.extend(path);
+            text.push(b'\n');
+        }
+        return write_out(shell, b"hash", &text);
+    }
+    let mut status = 0;
+    for name in names {
+        if find(name).is_some() || shell.functions.contains_key(name) || name.contains(&b'/') {
+            continue;
+        }
+        shell.hashed.remove(name);
+        if !matches!(shell.look_up(name), Found::Path(_)) {
+            shell.error_about(&[b"hash: ", &name[..]].concat(), "not found");
+            status = 1;
+        } else if let Some((_, uses)) = shell.hashed.get_mut(name) {
+            *uses = 0;
+        }
+    }
+    Ok(status)
+}
+
+fn getopts(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    let args = operands(args);
+    if args.len() < 3 {
+        return Ok(usage(shell, "getopts", "optstring name [arg ...]"));
+    }
+    let (options, name) = (&args[1], &args[2]);
+    let words = if args.len() > 3 {
+        args[3..].to_vec()
+    } else {
+        shell.parameters.clone()
+    };
+    let current = shell.value(b"OPTIND").unwrap_or_default();
+    // A script that sets OPTIND starts over there.
+    let mut offset = if current == shell.getopts.0 {
+        shell.getopts.1
+    } else {
+        0
+    };
+    let mut index = number(&current).map_or(1, |n| usize::try_from(n).unwrap_or(1).max(1));
+    let silent = options.starts_with(b":");
+    let word = words.get(index - 1);
+    // The arguments can change between calls.
+    if word.is_none_or(|w| offset >= w.len()) {
+        offset = 0;
+    }
+    let mut found = b"?".to_vec();
+    let mut argument = None;
+    let mut status = 0;
+    let group = word.filter(|w| offset > 0 || w.len() > 1 && w[0] == b'-');
+    match group {
+        Some(word) if offset > 0 || word != b"--" => {
+            offset = offset.max(1);
+            let width = shell.charset().first(&word[offset..]).max(1);
+            let letter = word[offset..offset + width].to_vec();
+            offset += width;
+            let place = options
+                .windows(letter.len())
+                .position(|w| w == letter)
+                .filter(|_| letter != b":");
+            let takes = place.is_some_and(|i| options.get(i + letter.len()) == Some(&b':'));
+            let rest = word[offset..].to_vec();
+            if rest.is_empty() || takes {
+                index += 1;
+                offset = 0;
+            }
+            let complain = |reason: &str| {
+                let text = [&shell.name[..], b": ", reason.as_bytes(), b" -- ", &letter].concat();
+                shell.error_text(&[&text[..], b"\n"].concat());
+            };
+            if place.is_none() {
+                if silent {
+                    argument = Some(letter);
+                } else {
+                    complain("illegal option");
+                }
+            } else if !takes {
+                found = letter;
+            } else if !rest.is_empty() {
+                argument = Some(rest);
+                found = letter;
+            } else if let Some(next) = words.get(index - 1) {
+                argument = Some(next.clone());
+                index += 1;
+                found = letter;
+            } else if silent {
+                argument = Some(letter);
+                found = b":".to_vec();
+            } else {
+                complain("option requires an argument");
+            }
+        }
+        group => {
+            // `--` ends the options and is not an operand.
+            index += usize::from(group.is_some());
+            index = index.min(words.len() + 1);
+            offset = 0;
+            status = 1;
+        }
+    }
+    if !shell.check_name("getopts", name) {
+        return Ok(1);
+    }
+    let index: Bytes = index.to_string().into();
+    let mut set = shell.try_assign(b"OPTIND", index.clone()) && shell.try_assign(name, found);
+    shell.getopts = (index, offset);
+    match argument {
+        Some(argument) => set = set && shell.try_assign(b"OPTARG", argument),
+        None => {
+            if shell
+                .variables
+                .get(&b"OPTARG"[..])
+                .is_some_and(|v| !v.readonly)
+            {
+                shell.variables.remove(&b"OPTARG"[..]);
+            }
+        }
+    }
+    Ok(if set { status } else { TROUBLE.into() })
+}
+
+fn read(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    const SYNOPSIS: &str = "[-r] [-d delim] [name ...]";
+    let (mut raw, mut delimiter) = (false, b'\n');
+    let mut names = &args[1..];
+    while let Some(group) = names.first().and_then(|w| w.strip_prefix(b"-")) {
+        if group.is_empty() {
+            break;
+        }
+        names = &names[1..];
+        if group == b"-" {
+            break;
+        }
+        let mut group = group;
+        while let Some((&letter, rest)) = group.split_first() {
+            group = rest;
+            match letter {
+                b'r' => raw = true,
+                b'd' => {
+                    let value = if rest.is_empty() {
+                        let Some((value, after)) = names.split_first() else {
+                            shell.error(b"read: -d: option requires an argument");
+                            return Ok(usage(shell, "read", SYNOPSIS));
+                        };
+                        names = after;
+                        &value[..]
+                    } else {
+                        rest
+                    };
+                    delimiter = value.first().copied().unwrap_or(0);
+                    break;
+                }
+                _ => {
+                    let reason = [b"read: -", &[letter][..], b": invalid option"].concat();
+                    shell.error(&reason);
+                    return Ok(usage(shell, "read", SYNOPSIS));
+                }
+            }
+        }
+    }
+    let default = [b"REPLY".to_vec()];
+    let reply = names.is_empty();
+    let names = if reply { &default } else { names };
+    for name in names {
+        if !shell.check_name("read", name) {
+            return Ok(1);
+        }
+    }
+    let (mut line, mut escaped) = (Vec::new(), Vec::new());
+    let ended = loop {
+        let (mut text, ended) = match read_until(0, delimiter) {
+            Ok(found) => found,
+            Err(error) => {
+                shell.error_about(b"read: read error: 0", &file_error(&error));
+                return Ok(1);
+            }
+        };
+        if ended {
+            text.pop();
+        }
+        let mut bytes = text.into_iter();
+        let mut continued = false;
+        while let Some(b) = bytes.next() {
+            if raw || b != b'\\' {
+                line.push(b);
+                escaped.push(false);
+            } else if let Some(next) = bytes.next() {
+                // A newline after a backslash is not part of the line.
+                if next != b'\n' {
+                    line.push(next);
+                    escaped.push(true);
+                }
+            } else {
+                continued = ended;
+            }
+        }
+        if !continued {
+            break ended;
+        }
+        if shell.interactive && bu_sys::isatty_fd(0) {
+            let prompt = shell.value(b"PS2").unwrap_or_default();
+            shell.error_text(&prompt);
+        }
+    };
+    // Shell variables cannot hold a NUL.
+    let mut kept = line.iter().map(|&b| b != 0);
+    escaped.retain(|_| kept.next() == Some(true));
+    line.retain(|&b| b != 0);
+    let mut fields = if reply {
+        vec![line]
+    } else {
+        shell.split_line(&line, &escaped, names.len())
+    };
+    fields.resize(names.len(), Vec::new());
+    for (name, value) in names.iter().zip(fields) {
+        if !shell.try_assign(name, value) {
+            return Ok(TROUBLE.into());
+        }
+    }
+    Ok((!ended).into())
+}
+
+fn wait(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    let args = operands(args);
+    if args.len() == 1 {
+        for job in std::mem::take(&mut shell.jobs) {
+            if job.status.is_none() {
+                shell.wait_job(job.pid);
+            }
+        }
+        return Ok(0);
+    }
+    let mut status = 0;
+    for word in &args[1..] {
+        let pid = number(word).and_then(|n| i32::try_from(n).ok());
+        let Some(pid) = pid.filter(|&pid| pid > 0) else {
+            let subject = [b"wait: `", &word[..], b"'"].concat();
+            shell.error_about(&subject, "not a pid or valid job spec");
+            status = 1;
+            continue;
+        };
+        let Some(index) = shell.jobs.iter().position(|job| job.pid == pid) else {
+            shell.error(format!("wait: pid {pid} is not a child of this shell").as_bytes());
+            status = NOT_FOUND.into();
+            continue;
+        };
+        let job = shell.jobs.remove(index);
+        status = match job.status {
+            Some(status) => status,
+            None => shell.wait_job(pid),
+        };
+    }
+    Ok(status)
+}
+
+struct Resource {
+    letter: u8,
+    limit: Limit,
+    name: &'static str,
+    unit: &'static str,
+    size: u64,
+}
+
+const fn resource(
+    letter: u8,
+    limit: Limit,
+    name: &'static str,
+    unit: &'static str,
+    size: u64,
+) -> Resource {
+    Resource {
+        letter,
+        limit,
+        name,
+        unit,
+        size,
+    }
+}
+
+const RESOURCES: [Resource; 8] = [
+    resource(b'c', Limit::Core, "core file size", "blocks, ", 512),
+    resource(b'd', Limit::Data, "data seg size", "kbytes, ", 1024),
+    resource(b'f', Limit::FileSize, "file size", "blocks, ", 512),
+    resource(b'n', Limit::Files, "open files", "", 1),
+    resource(b's', Limit::Stack, "stack size", "kbytes, ", 1024),
+    resource(b't', Limit::Cpu, "cpu time", "seconds, ", 1),
+    resource(b'u', Limit::Processes, "max user processes", "", 1),
+    resource(
+        b'v',
+        Limit::AddressSpace,
+        "virtual memory",
+        "kbytes, ",
+        1024,
+    ),
+];
+
+fn ulimit(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    let (letters, operands) = match letters(shell, args, b"HSacdfnstuv", "[-HSacdfnstuv] [limit]") {
+        Ok(found) => found,
+        Err(status) => return Ok(status),
+    };
+    let (hard, soft) = (letters.contains(&b'H'), letters.contains(&b'S'));
+    let all = letters.contains(&b'a');
+    let mut chosen: Vec<_> = RESOURCES
+        .iter()
+        .filter(|r| all || letters.contains(&r.letter))
+        .collect();
+    if chosen.is_empty() {
+        chosen.extend(RESOURCES.iter().filter(|r| r.letter == b'f'));
+    }
+    let fail = |shell: &Shell, subject: &[u8], reason: &str| {
+        shell.error_about(&[b"ulimit: ", subject].concat(), reason);
+        Ok(1)
+    };
+    let setting = operands.first().filter(|_| !all);
+    let mut text = String::new();
+    let labelled = chosen.len() > 1;
+    for resource in chosen {
+        let current = match sys::limit(resource.limit) {
+            Ok(current) => current,
+            Err(error) => return fail(shell, resource.name.as_bytes(), &file_error(&error)),
+        };
+        let Some(setting) = setting else {
+            let value = current[usize::from(hard && !soft)];
+            if labelled {
+                let unit = format!("({}-{})", resource.unit, char::from(resource.letter));
+                let width = 40 - unit.len();
+                text.push_str(&format!("{:width$}{unit} ", resource.name));
+            }
+            match value {
+                Some(value) => text.push_str(&(value / resource.size).to_string()),
+                None => text.push_str("unlimited"),
+            }
+            text.push('\n');
+            continue;
+        };
+        let value = match &setting[..] {
+            b"unlimited" => None,
+            b"hard" => current[1],
+            b"soft" => current[0],
+            digits => {
+                let count = number(digits).and_then(|n| u64::try_from(n).ok());
+                let Some(count) = count else {
+                    return fail(shell, digits, "invalid number");
+                };
+                let Some(bytes) = count.checked_mul(resource.size) else {
+                    return fail(shell, digits, "limit out of range");
+                };
+                Some(bytes)
+            }
+        };
+        // Without -H or -S both limits change.
+        let next = [
+            if hard && !soft { current[0] } else { value },
+            if soft && !hard { current[1] } else { value },
+        ];
+        if let Err(error) = sys::set_limit(resource.limit, next) {
+            let reason = format!("cannot modify limit: {}", file_error(&error));
+            return fail(shell, resource.name.as_bytes(), &reason);
+        }
+    }
+    write_out(shell, b"ulimit", text.as_bytes())
+}

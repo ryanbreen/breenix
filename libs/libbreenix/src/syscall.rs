@@ -209,6 +209,7 @@ pub mod nr {
     pub const GIVE_BACK_DISPLAY: u64 = 432;
     // Resource limits and system info
     pub const GETRLIMIT: u64 = 97;
+    pub const GETRUSAGE: u64 = 98;
     pub const PRLIMIT64: u64 = 302;
     pub const UNAME: u64 = 63;
     // Rust libc 0.2.191, Linux x86_64 SYS_*.
@@ -284,6 +285,7 @@ pub mod nr {
     pub const FCHMODAT: u64 = 53;
     pub const FCHOWN: u64 = 55;
     pub const FCHOWNAT: u64 = 54;
+    pub const GETRUSAGE: u64 = 165;
     pub const UMASK: u64 = 166;
     pub const GETGROUPS: u64 = 158;
     pub const SETGROUPS: u64 = 159;

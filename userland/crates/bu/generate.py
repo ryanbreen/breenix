@@ -46,7 +46,7 @@ def row(name, families):
     source = (ROOT / package / "src/lib.rs").read_text()
     if "pub fn main(" not in source:
         sys.exit(f"{package} has no main entry")
-    library = {"test": "test_expr", "true": "r#true", "false": "r#false"}.get(package, package)
+    library = {"test": "test_expr", "true": "r#true", "false": "r#false"}.get(package, package.replace("-", "_"))
     entry = f"{library}::main"
 
     implementation = (ROOT / family / "src/lib.rs").read_text()

@@ -1,0 +1,14 @@
+echo "$v"
+x=1
+if true
+then echo in
+fi
+)
+echo $?
+echo ${nope?gone}
+nope_cmd
+readonly r=1; r=2; echo no
+: >/nodir/x
+echo still
+exit 0
+echo no

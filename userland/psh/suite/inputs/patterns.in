@@ -1,0 +1,19 @@
+# XCU 2.14: patterns in case, with quoting taking away their meaning.
+t() { case $1 in $2) echo "y:$2";; *) echo "n:$2";; esac; }
+t abc 'a*'; t abc '*b*'; t abc '?b?'; t abc '??'; t abc 'a[a-c]c'; t abc 'a[!b]c'; t abc '[!b]bc'
+t ']' '[]]'; t a '[]a]'; t - '[a-]'; t ! '[a!]'; t '[a' '[a'; t '[' '['; t 'a]' '[a]]'
+t 5 '[[:digit:]]'; t x '[[:digit:]]'; t X '[[:upper:][:digit:]]'; t ' ' '[[:space:]]'; t _ '[[:alnum:]_]'
+t 'a*b' 'a\*b'; t 'axb' 'a\*b'; t '\' '\\'; t 'a/b' 'a*b'; t .x '*'; t '' '*'; t '' '?'
+t é '?'; t é '[é]'; t aéb 'a?b'; t é '[a-z]'
+case "a*c" in "a*"c) echo 1;; esac
+case abc in "a*") echo no;; a"b"*) echo 2;; esac
+r='a*'; case abc in "$r") echo no;; $r) echo 3;; esac
+case a-b in a[-x]b) echo 4;; esac
+case x in (x) echo 5;; esac
+case b in a|b|c) echo 6;; esac
+case a in b) ;; esac; echo $?
+case a in a) ;; *) echo no;; esac; echo $?
+(exit 3); case a in a) echo $?;; esac
+case a in a) false;; esac; echo $?
+x=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+case $x in *a*a*a*a*a*a*a*a*a*a*a*a*b) echo no;; *) echo fast;; esac

@@ -1,0 +1,27 @@
+cat <<EOF
+hello
+EO\
+F
+cat <<-EOF
+	one \
+	two
+	EO\
+F
+cat <<'EOF'
+kept
+EO\
+F
+EOF
+cat <<EOF
+a\
+EOF
+b
+EOF
+cat <<"\$end"
+literal $v
+$end
+cat <<"a\b\\c\"d"
+escapes
+a\b\c"d
+echo $((1+2)\
+)

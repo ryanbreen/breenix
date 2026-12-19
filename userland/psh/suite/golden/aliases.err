@@ -1,0 +1,3 @@
+{prog}: line 4: g: command not found
+{prog}: line 6: syntax error near unexpected token `done'
+{prog}: line 6: `alias w1='while true' d1='do break'; w1; d1; done; echo $?'

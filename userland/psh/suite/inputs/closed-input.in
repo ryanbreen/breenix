@@ -1,0 +1,2 @@
+(exec 0<&-; cat & wait "$!"; echo "cat $?")
+(exec 0<&-; { read x; echo "read $?"; } & wait "$!")

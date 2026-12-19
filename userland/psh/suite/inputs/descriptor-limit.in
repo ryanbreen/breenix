@@ -1,0 +1,3 @@
+(ulimit -n 10; echo text >log; echo "visible $?")
+(ulimit -n 11; { echo one; echo two >log2; } >>log; echo "visible $?")
+cat log log2

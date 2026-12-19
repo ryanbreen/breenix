@@ -1,0 +1,3 @@
+printf 'a\n\nb\n' | while read -r l && { [ -n "$l" ] || continue; }; do echo "[$l]"; done
+while break; do echo no; done; echo "$?"
+while false || break; do :; done; echo "$?"

@@ -26,6 +26,7 @@ mod residency;
 pub use residency::resident_pages;
 mod scratch;
 pub mod screen;
+pub mod shell;
 mod stdio;
 #[cfg(not(target_os = "breenix"))]
 #[cfg_attr(target_os = "freebsd", path = "xattr/freebsd.rs")]

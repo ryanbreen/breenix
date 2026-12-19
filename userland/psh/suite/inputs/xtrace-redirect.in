@@ -1,0 +1,7 @@
+set -x
+v=1 true 2>err
+v=2 cat nofile 2>>err
+v=3 : 2>>err
+{ v=4 true; } 2>>err
+set +x
+cat err

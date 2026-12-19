@@ -79,6 +79,7 @@ lesskey
 link
 ln
 locate
+logger
 logname
 look
 ls
@@ -109,6 +110,7 @@ pinky
 pr
 printenv
 printf
+psh
 ptx
 pv
 pwd
@@ -121,6 +123,7 @@ resize
 rev
 rm
 rmdir
+run-parts
 script
 scriptreplay
 sdiff
@@ -142,6 +145,7 @@ strings
 stty
 sum
 sync
+syslogd
 tac
 tail
 tar
@@ -214,6 +218,7 @@ crates/bu-collate
 crates/bu-color
 crates/bu-copy
 crates/bu-crc
+crates/bu-cron
 crates/bu-diag
 crates/bu-diff
 crates/bu-flate
@@ -235,6 +240,7 @@ crates/bu-roff
 crates/bu-run
 crates/bu-screen
 crates/bu-sys
+crates/bu-syslog
 crates/bu-time
 crates/bu-utmp
 crates/bu-uuid

@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "program": "bu-cron",
+  "binary": "bu-cron",
+  "provenance": "Captured by bcapture --linux from crontab validate.",
+  "cases": [
+    {
+      "id": "validate",
+      "argv": [],
+      "source": "gnu"
+    }
+  ]
+}

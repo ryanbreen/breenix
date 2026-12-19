@@ -1,0 +1,14 @@
+a=1
+a=1
+b=2
+a=3
+b=2
+b=2
+q r
+export x="q r"
+readonly c="3"
+readonly d
+1
+1
+1
+3

@@ -1,0 +1,12 @@
+eval 'echo "ev al"' "; echo two"
+eval; echo $?
+eval ''; echo $?
+cmd='echo  "q  r"'; $cmd; eval "$cmd"
+eval "echo a; false"; echo $?
+eval 'x=1
+y=2'; echo $x$y
+n=v; eval "$n=3"; eval "echo \$$n"
+eval 'f() { echo defined; }'; f
+eval "echo 'a
+b'"
+eval eval eval echo deep

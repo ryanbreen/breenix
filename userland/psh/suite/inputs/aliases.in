@@ -1,0 +1,22 @@
+alias q="echo one
+echo two"
+q three
+alias g='echo ' pat=two; g pat
+alias if=echo; if true; then echo kw; fi; unalias if
+alias w1='while true' d1='do break'; w1; d1; done; echo $?
+alias a="if true; then"; a echo 3; fi
+alias rec=rec2 rec2=rec; rec 2>/dev/null; echo $?
+alias e=; e echo 4
+alias l='echo listed'; l; \l 2>/dev/null; 'l' 2>/dev/null; echo $?
+x=1 l .; >f l .; cat f
+(l s); $(echo l .) 2>/dev/null; echo $?; { l b; }; ! l n; l p | cat
+case a in a) l c;; esac; for l in l; do l l; done
+echo `l bq` $(l cs)
+alias s='('
+s echo sub )
+alias o='echo hi >'
+o o1; cat o1
+eval 'alias z1="echo z1"'; z1
+unalias z1; z1 2>/dev/null; echo $?
+alias g; alias nope; echo $?; unalias nope; echo $?
+unalias -a; alias; echo $?
