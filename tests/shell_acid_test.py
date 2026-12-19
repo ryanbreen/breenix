@@ -57,6 +57,11 @@ class VendoredTest(unittest.TestCase):
         self.assertEqual(extra, {"semantics.command.path.ec"})
         # The rules account for the dropped cases.
         with (BATTERY / "oils/selection.tsv").open() as stream:
+            # A license's own template is not a copyright notice.
+            notices = [line for file in (license, "COPYRIGHT") if (BATTERY / suite.name / file).is_file()
+                       for line in (BATTERY / suite.name / file).read_text().splitlines()
+                       if re.match(r"\s*Copyright \(c\) \d{4}", line)]
+            self.assertEqual(len(notices), 1, suite.name)
             rows = list(csv.DictReader(stream, delimiter="\t"))
         for row in rows:
             dropped = sum(int(row[rule]) for rule in oils["RULES"])
