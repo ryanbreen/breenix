@@ -8,13 +8,13 @@ commands `+G` and `+F` share the single initial-command entry in the full
 list. The end-of-options delimiter has its own entry and a dash-leading
 operand in the files case.
 
-Of the 90 entries, the 80 below cover interactive paging. Help, version,
+Of the 90 entries, the 81 below cover interactive paging. Help, version,
 pipe logging (`-o`, `-O`), persisted marks (`--save-marks`) and preprocessor
 exit warnings (`--show-preproc-errors`) are outside the count. The other
-four entries have explicit errors. Compiled `-k` / `--lesskey-file` has no
-documented binary format. Terminal mouse reports are unavailable for
+three entries have explicit errors. The compiled-keys case loads the binary
+format observed with lesskey 668 through bcapture. Terminal mouse reports are unavailable for
 `--mouse`, `--MOUSE` and `--wheel-lines`. The manual cases lesskey,
-compiled-file, mouse, reverse-mouse and wheel check those diagnostics.
+compiled-file, mouse, reverse-mouse, and wheel cover missing key files and mouse errors.
 
 The tables link options to scripted steps in [manifest.json](manifest.json).
 The screen, cursor, terminal attributes and exit results come from

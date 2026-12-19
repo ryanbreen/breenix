@@ -19,6 +19,9 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+lesskey = { path = "../../lesskey" }
+tload = { path = "../../tload" }
+hexedit = { path = "../../hexedit" }
 bu-sys = { path = "../bu-sys" }
 wall = { path = "../../wall" }
 write = { path = "../../write" }
@@ -205,6 +208,12 @@ znew = { path = "../../znew" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
+beep = { path = "../../beep" }
+lsipc = { path = "../../lsipc" }
+lsfd = { path = "../../lsfd" }
+mpstat = { path = "../../mpstat" }
+snice = { path = "../../snice" }
+skill = { path = "../../skill" }
 last = { path = "../../last" }
 lastb = { path = "../../lastb" }
 runlevel = { path = "../../runlevel" }

@@ -3,6 +3,7 @@
   "binary": "less",
   "format": 1,
   "cases": [
+    {"id": "compiled-keys", "argv": ["-k", "keys", "pages"], "source": "gnu", "fixture": "compiled", "env": {"TERM": "xterm"}, "steps": [{"resize": true, "rows": 6, "cols": 64}, {"wait": "pages", "row": 6, "any_col": true}, {"screen": true}, {"send": "Z"}, {"wait": "(END)", "row": 6, "any_col": true}, {"screen": true}, {"send": "Y"}, {"exit": true}]},
     {
       "id": "navigate",
       "argv": [

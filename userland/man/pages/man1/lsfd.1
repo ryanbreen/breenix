@@ -1,0 +1,19 @@
+.TH LSFD 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+lsfd \- list open files and process associations
+.SH SYNOPSIS
+.B lsfd [\-p PID,...] [\-Q EXPR] [\-n] [\-o LIST] [\-r]
+.SH DESCRIPTION
+Use \-p to restrict collection to a comma-separated list of process IDs.
+Use \-Q to filter rows by column, including columns omitted from the output.
+Combine comparisons with and, or, and parentheses. Quote string values.
+Use =~ or !~ for extended regular expressions.
+.PP
+Select columns with \-o, hide headings with \-n, and escape spaces with \-r.
+Use \-\-help for the supported column names.
+.SH EXAMPLE
+.EX
+lsfd \-Q 'FD == 1 and TYPE == "REG"' \-o PID,COMMAND,NAME
+.EE
+.SH SEE ALSO
+lsof(8), proc_pid_fd(5), scols-filter(5)

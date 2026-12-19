@@ -1,0 +1,22 @@
+use super::*;
+#[test]
+fn save_overwrites_only_changed_bytes() {
+    let path = std::env::temp_dir().join(format!("hexedit-{}", std::process::id()));
+    let mut f = File::options()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    f.write_all(b"a\xffbc").unwrap();
+    let mut editor = Editor::new(b"a\xffbc".to_vec());
+    editor.find(b"\xffb", false);
+    editor.put(0x55);
+    editor.save(&mut f).unwrap();
+    f.rewind().unwrap();
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"aUbc");
+    assert!(editor.changes.is_empty());
+}

@@ -3,6 +3,12 @@
   "program": "bu",
   "binary": "bu",
   "cases": [
+    {"id": "beep", "argv": ["beep", "--version"], "source": "manual"},
+    {"id": "lsipc", "argv": ["lsipc", "--version"], "source": "manual"},
+    {"id": "lsfd", "argv": ["lsfd", "--version"], "source": "manual"},
+    {"id": "mpstat", "argv": ["mpstat", "--version"], "source": "manual"},
+    {"id": "snice", "argv": ["snice", "--version"], "source": "manual"},
+    {"id": "skill", "argv": ["skill", "--version"], "source": "manual"},
     {
       "id": "adjtimex",
       "argv": [

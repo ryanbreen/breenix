@@ -62,6 +62,7 @@ gzip
 hd
 head
 hexdump
+hexedit
 hostid
 hostname
 id
@@ -69,6 +70,7 @@ install
 join
 kill
 less
+lesskey
 link
 ln
 logname
@@ -132,6 +134,7 @@ tar
 tee
 test
 time
+tload
 timeout
 touch
 tput

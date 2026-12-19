@@ -451,11 +451,6 @@ impl Options {
                     self.ignore = flag == b'I'
                 }
                 b'J' => self.status = true,
-                b'k' => {
-                    return Err(io::Error::other(
-                        "-k: compiled lesskey format is undocumented",
-                    ))
-                }
                 b'K' => self.quit_intr = true,
                 b'L' => self.no_open = true,
                 b'm' | b'M' => self.style = flag,
@@ -485,7 +480,7 @@ impl Options {
                     self.window = Amount::parse(&[&[flag][..], flags].concat())?;
                     return Ok(());
                 }
-                b'b' | b'D' | b'h' | b'j' | b'p' | b'P' | b't' | b'T' | b'x' | b'y' | b'z'
+                b'b' | b'D' | b'h' | b'j' | b'k' | b'p' | b'P' | b't' | b'T' | b'x' | b'y' | b'z'
                 | b'"' | b'#' => {
                     let s = if let Some(v) = value.take() {
                         v
@@ -555,6 +550,19 @@ impl Options {
                 }
             }
             b"#" => self.shift = Amount::parse(v)?,
+            b"k" => {
+                if self.secure {
+                    return Err(io::Error::other("lesskey disabled in secure mode"));
+                }
+                let bytes = std::fs::read(OsStr::from_bytes(v)).map_err(|e| {
+                    if e.kind() == io::ErrorKind::NotFound {
+                        io::Error::other("-k: compiled lesskey format is undocumented")
+                    } else {
+                        e
+                    }
+                })?;
+                self.keys.load(&lesskey::decode(&bytes)?, false)?;
+            }
             b"lesskey-src" | b"lesskey-content" => {
                 if self.secure {
                     return Err(io::Error::other("lesskey disabled in secure mode"));

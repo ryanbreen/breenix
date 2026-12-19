@@ -6,6 +6,7 @@ license = "MIT OR Apache-2.0"
 publish.workspace = true
 
 [dependencies]
+lesskey = { path = "../../lesskey" }
 bu-bytes = { path = "../bu-bytes" }
 bu-diag = { path = "../bu-diag" }
 bu-regex = { path = "../bu-regex" }

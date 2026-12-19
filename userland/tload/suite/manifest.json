@@ -1,0 +1,56 @@
+{
+  "format": 1,
+  "program": "tload",
+  "binary": "tload",
+  "cases": [
+    {
+      "id": "load",
+      "argv": [],
+      "source": "gnu",
+      "steps": [
+        {
+          "wait": ".",
+          "row": 1,
+          "any_col": true
+        },
+        {
+          "signal": 15
+        },
+        {
+          "exit": true,
+          "terminal_only": true
+        }
+      ],
+      "env": {
+        "TERM": "xterm"
+      }
+    },
+    {
+      "id": "scale",
+      "argv": [
+        "-s",
+        "2",
+        "-d",
+        "1"
+      ],
+      "source": "gnu",
+      "steps": [
+        {
+          "wait": ".",
+          "row": 1,
+          "any_col": true
+        },
+        {
+          "signal": 15
+        },
+        {
+          "exit": true,
+          "terminal_only": true
+        }
+      ],
+      "env": {
+        "TERM": "xterm"
+      }
+    }
+  ]
+}
