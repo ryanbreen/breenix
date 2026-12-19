@@ -81,11 +81,13 @@ def build(version, manifest):
         if sha256(path) != files[str(path.relative_to(version))]['sha256']:
             raise ValueError(f'{path} differs from the pinned toolchain')
 
+    # Keep the native linker build outside the guest command namespace.
+    linker_target = out / '.host'
     env = dict(os.environ, CARGO_ENCODED_RUSTFLAGS='-Dwarnings')
     subprocess.run(['cargo', 'build', '--offline', '--locked', '--release', '-p', 'bld',
                     '--bin', 'bld', '--manifest-path', ROOT / 'toolchain/Cargo.toml',
-                    '--target-dir', out / 'host'], cwd=ROOT, env=env, check=True)
-    flags = [f'--sysroot={version}/sysroot', f'-Clinker={out}/host/release/bld',
+                    '--target-dir', linker_target], cwd=ROOT, env=env, check=True)
+    flags = [f'--sysroot={version}/sysroot', f'-Clinker={linker_target}/release/bld',
              f'-Clink-arg=-T{lib}/linker.ld', f'-Lnative={lib}',
              '-Clink-arg=--allow-multiple-definition', '-Cdefault-linker-libraries=no',
              f'--remap-path-prefix={ROOT}=/breenix-src', '-Dwarnings']
