@@ -1036,9 +1036,11 @@ impl<'a> Parser<'a> {
                 {
                     return Ok(parts);
                 }
-                (b'}', Mode::Brace | Mode::QuotedBrace)
-                | (b'"', Mode::Double)
-                | (b']', Mode::Index) => {
+                (b'}', Mode::Brace | Mode::QuotedBrace) | (b'"', Mode::Double) => {
+                    self.skip(1);
+                    return Ok(parts);
+                }
+                (b']', Mode::Index) if !hidden => {
                     self.skip(1);
                     return Ok(parts);
                 }
@@ -1066,8 +1068,8 @@ impl<'a> Parser<'a> {
                     push(&mut parts, next);
                 }
                 // Quotes around a number in an expression have no effect,
-                // but a parenthesis inside them does not end it.
-                (b'"', Mode::Arith) => {
+                // but a parenthesis or bracket inside them does not end it.
+                (b'"', Mode::Arith | Mode::Index) => {
                     self.skip(1);
                     hidden = !hidden;
                 }
