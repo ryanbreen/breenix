@@ -360,8 +360,8 @@ impl Shell {
         let mut text = Vec::new();
         // An error ends the text, and the status still tells.
         let _ = fs::File::from(reader).read_to_end(&mut text);
-        self.status = self.wait_child(pid);
-        self.substituted = Some(self.status);
+        // `$?` keeps the status of the last command of this shell.
+        self.substituted = Some(self.wait_child(pid));
         while text.last() == Some(&b'\n') {
             text.pop();
         }

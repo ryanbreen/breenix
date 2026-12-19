@@ -20,6 +20,8 @@ leave out or avoid.
 
 - An expansion error or an assignment to a read-only variable exits with 1.
   The reference gives 127 after `-c`.
+- A command substitution leaves `$?` alone, as POSIX.1-2024 2.5.2 says. In the
+  reference, a later word of the same command sees the substitution's status.
 - An unquoted `$*` drops empty parameters whatever `IFS` is.
 - `cd ""` is an error, as POSIX.1-2024 requires.
 - `unset` refuses a name that is not valid.
