@@ -534,10 +534,6 @@ pub fn bind_home_if_unmounted() {
     changed(&table);
 }
 
-pub fn flags_at(path: &[u8]) -> MountFlags {
-    mount_table().flags_at(path)
-}
-
 pub(crate) fn flags_on(mount: usize) -> Option<MountFlags> {
     Some(mount_table().get(mount)?.flags())
 }

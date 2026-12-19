@@ -38,14 +38,9 @@ fn target(nr: u64, arg: u64, cred: &Credentials) -> Result<(Arc<VNode>, bool), u
     match resolved.target {
         Target::Absent { .. } | Target::User { node: 0, .. } => Err(ENOENT as u64),
         Target::User { .. } | Target::Virtual => Err(EOPNOTSUPP as u64),
-        Target::Inode { mount, .. } => {
+        Target::Inode { .. } => {
             let (_, node) = vfs::names::target(&resolved)?;
-            let flags = resolved
-                .held
-                .as_ref()
-                .map(|fd| fd.mount_flags())
-                .or_else(|| vfs::mount::flags_on(mount.0))
-                .ok_or(ENOENT as u64)?;
+            let flags = resolved.mount_flags().ok_or(ENOENT as u64)?;
             Ok((node, flags.read_only))
         }
     }

@@ -315,13 +315,6 @@ impl<B> MountTable<B> {
             .max_by_key(|m| m.path.len())
             .map(|m| m.id)
     }
-
-    pub fn flags_at(&self, path: &[u8]) -> MountFlags {
-        self.find_mount(path)
-            .and_then(|id| self.get(id))
-            .map(|m| m.flags())
-            .unwrap_or_default()
-    }
 }
 
 fn within(path: &[u8], prefix: &[u8]) -> bool {

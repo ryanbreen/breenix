@@ -157,6 +157,17 @@ impl<P: AsRef<[u8]>> Resolved<P> {
         }
     }
 
+    /// The flags of the mount the walk entered, or of the mount a followed
+    /// `/proc/<pid>/fd` link's file was opened through, while that mount
+    /// is in the table. The pathname cannot stand in for the mount: a rename above a
+    /// mount point changes it, and a mount can be hidden below another.
+    pub fn mount_flags(&self) -> Option<mounts::MountFlags> {
+        match &self.held {
+            Some(fd) => Some(fd.mount_flags()),
+            None => mounts::flags_on(self.mount()?.0),
+        }
+    }
+
     /// Whether the target is the root of a filesystem: `/`, `/home`, `/dev`
     /// or `/proc`.
     pub fn is_mount_point(&self) -> bool {

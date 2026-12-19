@@ -489,7 +489,7 @@ impl World {
                 pieces.open_namei_ns += namei_ns;
             }
             let resolved = resolved?;
-            let _flags = mount::flags_at(&resolved.path);
+            let _flags = resolved.mount_flags();
             if vfs::path_cache::topology() != topology {
                 continue;
             }

@@ -1974,6 +1974,37 @@ fn unlink_never_edits_through_a_read_only_mount() {
     assert_eq!(unlink(b"file", held(root.id)), Ok(None));
 }
 
+// execve(2) ignores set-ID bits on a nosuid mount and refuses a noexec one. The
+// mount is the one the walk entered, whatever its mount point was called when
+// it was mounted.
+#[test]
+fn a_program_runs_under_the_flags_of_the_mount_the_walk_entered() {
+    let (_registry, root) = fixture();
+    let hard = MountFlags { nosuid: true, noexec: true, ..MountFlags::default() };
+    let cred = Credentials::kernel();
+    let source = root.dir(root.root, b"source");
+    root.file(source, b"prog");
+    let flags = |path: &[u8]| walk(path, &cred).unwrap().mount_flags();
+
+    // The user who owns a directory above the mount point renames it.
+    let above = root.dir(root.root, b"above");
+    let point = root.dir(above, b"m");
+    let _bound = root.bind(b"/above/m", source, point, above, hard);
+    assert_eq!(flags(b"/above/m/prog"), Some(hard));
+    root.fs.rename(root.root, b"above", root.root, b"renamed", RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    assert_eq!(flags(b"/renamed/m/prog"), Some(hard));
+
+    // A mount on /a hides the mount on /a/x; its own directory x is not a mount.
+    let a = root.dir(root.root, b"a");
+    let x = root.dir(a, b"x");
+    let _hidden = root.bind(b"/a/x", source, x, a, MountFlags::default());
+    let over = root.dir(root.root, b"over");
+    let inner = root.dir(over, b"x");
+    root.file(inner, b"prog");
+    let _cover = root.bind(b"/a", over, a, root.root, hard);
+    assert_eq!(flags(b"/a/x/prog"), Some(hard));
+}
+
 #[test]
 fn open_directory_keeps_its_bind_busy_until_last_close() {
     use crate::vfs::file::OpenFile;

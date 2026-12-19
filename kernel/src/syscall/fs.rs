@@ -4606,7 +4606,8 @@ fn resolved_statfs(resolved: &crate::fs::namei::Resolved<alloc::vec::Vec<u8>>) -
         // The mount's options join the filesystem's own read-only flag.
         Target::Inode { mount, .. } => {
             let fs = crate::fs::vfs::mount::filesystem(mount.0).map_err(u64::from)?;
-            filesystem_statfs(mount.0, fs.as_ref(), crate::fs::vfs::mount::flags_at(&resolved.path))
+            let flags = crate::fs::vfs::mount::flags_on(mount.0).ok_or(super::errno::ENOENT as u64)?;
+            filesystem_statfs(mount.0, fs.as_ref(), flags)
         },
         Target::Absent { .. } => Err(super::errno::ENOENT as u64),
         Target::Virtual if resolved.virtual_absent => Err(super::errno::ENOENT as u64),

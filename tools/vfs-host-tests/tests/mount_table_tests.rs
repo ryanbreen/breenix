@@ -69,26 +69,16 @@ fn cover_enters_by_inode_after_parent_rename() {
 }
 
 #[test]
-fn flags_at_takes_longest_whole_component() {
+fn find_mount_takes_longest_whole_component() {
     let mut table = MountTable::new();
     let base = MountFlags::default();
-    let home = MountFlags {
-        nosuid: true,
-        nodev: true,
-        ..base
-    };
-    let nested = MountFlags {
-        read_only: true,
-        ..home
-    };
-    add(&mut table, b"/", base, 2, None, None);
-    let home_id = add(&mut table, b"/home", home, 2, None, None);
-    add(&mut table, b"/home/shared", nested, 2, None, None);
-    assert_eq!(table.flags_at(b"/home/shared/file"), nested);
-    assert_eq!(table.flags_at(b"/home/sharedly/file"), home);
-    assert_eq!(table.flags_at(b"/home"), home);
-    assert_eq!(table.flags_at(b"/homeward"), base);
-    assert_eq!(table.find_mount(b"/home/file"), Some(home_id));
+    let root = add(&mut table, b"/", base, 2, None, None);
+    let home = add(&mut table, b"/home", base, 2, None, None);
+    let nested = add(&mut table, b"/home/shared", base, 2, None, None);
+    assert_eq!(table.find_mount(b"/home/shared/file"), Some(nested));
+    assert_eq!(table.find_mount(b"/home/sharedly/file"), Some(home));
+    assert_eq!(table.find_mount(b"/home"), Some(home));
+    assert_eq!(table.find_mount(b"/homeward"), Some(root));
 }
 
 #[test]
