@@ -2038,6 +2038,7 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-proc",
+ "bu-sys",
 ]
 
 [[package]]
