@@ -17,7 +17,6 @@ const DEFAULT_HOST: &[u8] = b"breenix";
 /// A file's bytes, or those of the files in a directory whose names end in
 /// `suffix`, in version order. Missing and unreadable files are empty.
 pub fn files(path: &Path, suffix: &str) -> Vec<u8> {
-    let path = root().join(path);
     if !path.is_dir() {
         let mut data = Vec::new();
         // Opening a FIFO or a device would wait.
@@ -26,7 +25,7 @@ pub fn files(path: &Path, suffix: &str) -> Vec<u8> {
         }
         return data;
     }
-    let mut names: Vec<_> = fs::read_dir(&path)
+    let mut names: Vec<_> = fs::read_dir(path)
         .into_iter()
         .flatten()
         .flatten()
@@ -57,9 +56,9 @@ fn version(name: &[u8]) -> Vec<(u64, u8)> {
 pub fn sources() -> Vec<PathBuf> {
     let mut all = Vec::new();
     for dir in ["etc", "run", "usr/lib"] {
-        let file = Path::new(dir).join("issue");
-        if dir != "etc" || root().join(&file).exists() {
-            all.extend([file, Path::new(dir).join("issue.d")]);
+        let file = root().join(dir).join("issue");
+        if dir != "etc" || file.exists() {
+            all.extend([file, root().join(dir).join("issue.d")]);
         }
     }
     all
@@ -214,9 +213,9 @@ fn colour(name: &[u8]) -> Vec<u8> {
 
 /// One os-release(5) variable, PRETTY_NAME by default.
 fn release(variable: Option<&[u8]>) -> Vec<u8> {
-    let text = [Path::new("etc/os-release"), Path::new("usr/lib/os-release")]
+    let text = ["etc/os-release", "usr/lib/os-release"]
         .into_iter()
-        .map(|path| files(path, ""))
+        .map(|path| files(&root().join(path), ""))
         .find(|text| !text.is_empty())
         .unwrap_or_default();
     let key = variable.unwrap_or(b"PRETTY_NAME");
@@ -240,7 +239,7 @@ fn release(variable: Option<&[u8]>) -> Vec<u8> {
 
 fn domain(dns: bool) -> Vec<u8> {
     if !dns {
-        let name = files(Path::new("proc/sys/kernel/domainname"), "");
+        let name = files(&root().join("proc/sys/kernel/domainname"), "");
         let name = name.trim_ascii();
         return if name.is_empty() { b"(none)" } else { name }.to_vec();
     }

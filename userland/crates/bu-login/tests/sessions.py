@@ -395,6 +395,13 @@ def test_large_files_are_refused():
     Path("/etc/hushlogins").unlink()
 
 
+def test_getty_issue_operand():
+    put("/tmp/test.issue", "banner-text\n")
+    show = subprocess.run([BINS / "agetty", "--show-issue", "-f", "test.issue"], cwd="/tmp", capture_output=True,
+                          stdin=subprocess.DEVNULL)
+    assert show.stdout == b"\nbanner-text\n", show
+
+
 def test_getty():
     put("/etc/issue", "line \\l\n")
     t = Terminal(BINS / "agetty", "@line", attach=False)

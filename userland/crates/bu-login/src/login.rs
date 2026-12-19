@@ -222,7 +222,7 @@ impl Login<'_> {
             if uid == 0 && !session::root_may_log_in(&self.defs, self.tty) {
                 return Err("root-login".into());
             }
-            match files(Path::new("etc/nologin"), "") {
+            match files(&root().join("etc/nologin"), "") {
                 message if uid != 0 && root().join("etc/nologin").exists() => {
                     input.print(&message);
                     Err("nologin".into())
@@ -352,8 +352,8 @@ impl Login<'_> {
             .value("MOTD_FILE")
             .unwrap_or(b"/usr/share/misc/motd:/run/motd:/etc/motd");
         for path in list.split(|&b| b == b':').filter(|path| !path.is_empty()) {
-            let path = Path::new(OsStr::from_bytes(path));
-            out.extend(files(path, ".motd"));
+            let path = root().join(OsStr::from_bytes(path));
+            out.extend(files(&path, ".motd"));
             if path.exists() && self.config.yes("MOTD_FIRSTONLY", false) {
                 break;
             }
