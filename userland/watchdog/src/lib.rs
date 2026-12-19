@@ -112,7 +112,13 @@ fn drive(
 fn device(file: &mut File, event: Event) -> io::Result<i32> {
     use std::os::fd::AsFd;
     match event {
-        Event::Set(n) => bu_sys::watchdog_ioctl(file.as_fd(), Some(n)),
+        Event::Set(n) => bu_sys::watchdog_ioctl(file.as_fd(), Some(n)).map_err(|error| {
+            if error.raw_os_error() == Some(bu_sys::errno::ENOTTY) {
+                io::Error::other("device does not support watchdog requests")
+            } else {
+                error
+            }
+        }),
         Event::Feed => bu_sys::watchdog_ioctl(file.as_fd(), None),
         Event::Close => file.write_all(b"V").map(|_| 0),
     }

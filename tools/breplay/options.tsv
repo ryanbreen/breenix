@@ -63,6 +63,7 @@ e2fsck,fsck-ext2,fsck.ext2	-f -y -n -p	-f -y -n -p -a -b: -B: -c -C: -d -D -E: -
 #witness	fsck-minix	-r	repair	-r	disk
 #witness	init	@level	reload	q
 #witness	shutdown	-c	cancel	-c
+#witness	watchdog	-F	foreground	-F	-c	null.conf
 #witness	getopt	-n	name	-n	demo	-o	a	--	-z
 #witness	install	-g	group-denied	-d	-g	1	new
 #witness	install	-o	owner-denied	-o	0	src/f	new

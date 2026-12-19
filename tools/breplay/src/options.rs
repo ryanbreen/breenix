@@ -478,6 +478,15 @@ impl Inventory {
                 _ => None,
             });
         }
+        // Record-only requests never reach the supervisor. A successful
+        // no-action run cannot distinguish the feeder from a fork parent.
+        if matches!(program, "halt" | "poweroff" | "reboot") && found.contains("-w") {
+            found.remove("-f");
+            found.remove("-p");
+        }
+        if program == "watchdog" && case.id == "noact" {
+            found.remove("-F");
+        }
         found
     }
 
