@@ -795,8 +795,10 @@ impl TermEmu {
                 _ => {
                     match byte {
                         // RIS (ECMA-48, VT100). Keep the display configuration
-                        // and signal a new screen to observers such as bterm.
+                        // and replies the owner has yet to send, and signal a
+                        // new screen to observers such as bterm.
                         b'c' => *self = Self {
+                            replies: core::mem::take(&mut self.replies),
                             wide_cells: self.wide_cells,
                             screen_generation: self.screen_generation.wrapping_add(1),
                             scroll_generation: self.scroll_generation,

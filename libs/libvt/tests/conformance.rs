@@ -294,3 +294,12 @@ fn malformed_octets_each_occupy_one_cell() {
     assert_eq!(vt.cell(0, 0).raw_byte, Some(0xe2));
     assert_eq!(vt.cell(1, 0).raw_byte, Some(0x82));
 }
+#[test]
+fn ris_keeps_queued_replies() {
+    let input = b"\x1b[5n\x1bc";
+    for size in [1, 4, input.len()] {
+        let mut vt = TermEmu::new_wide(12, 4);
+        for chunk in input.chunks(size) { vt.feed(chunk); }
+        assert_eq!(vt.replies.into_iter().collect::<Vec<_>>(), b"\x1b[0n", "chunk size {size}");
+    }
+}
