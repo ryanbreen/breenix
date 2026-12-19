@@ -5,7 +5,7 @@ use bu_utmp::{date, zone};
 use std::{
     fs::{self, File},
     io::Read,
-    net::IpAddr,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
@@ -125,12 +125,11 @@ fn escape(out: &mut Vec<u8>, code: u8, argument: Option<&[u8]>, line: &Line<'_>)
     let now = bu_utmp::now();
     let text = match code {
         b'4' | b'6' => ip(code == b'6', argument),
-        b'a' | b'A' => addresses()
-            .filter(|ip| !ip.is_loopback())
-            .map(|ip| ip.to_string())
-            .collect::<Vec<_>>()
-            .join(" ")
-            .into(),
+        b'a' | b'A' => {
+            let mut both = [ip(false, None), ip(true, None)].to_vec();
+            both.retain(|ip| !ip.is_empty());
+            both.join(&b' ')
+        }
         b'b' => line.baud.map(|b| b.to_string()).unwrap_or_default().into(),
         b'd' => date(&zone(), now, "%a %b %e %Y").into(),
         b't' => date(&zone(), now, "%H:%M:%S").into(),
@@ -150,17 +149,31 @@ fn escape(out: &mut Vec<u8>, code: u8, argument: Option<&[u8]>, line: &Line<'_>)
     out.extend(text);
 }
 
-fn addresses() -> impl Iterator<Item = IpAddr> {
-    let all = bu_sys::interface_addresses();
-    all.unwrap_or_default().into_iter()
-}
-/// The first address that is not loopback. The system reports addresses
-/// without interface names, so a name selects only between lo and the rest.
+/// This host's address on its default route. Connecting a UDP socket picks
+/// the source address without sending anything. The targets are the
+/// documentation addresses of RFC 5737 and RFC 3849. The system has no list
+/// of interfaces, so a name selects only between lo and the rest.
 fn ip(six: bool, interface: Option<&[u8]>) -> Vec<u8> {
-    let loopback = interface == Some(b"lo");
-    addresses()
-        .filter(|ip| ip.is_loopback() == loopback)
-        .find(|ip| ip.is_ipv6() == six)
+    let (any, target): (IpAddr, IpAddr) = match (six, interface == Some(b"lo")) {
+        (false, true) => return b"127.0.0.1".to_vec(),
+        (true, true) => return b"::1".to_vec(),
+        (false, false) => (
+            Ipv4Addr::UNSPECIFIED.into(),
+            Ipv4Addr::new(192, 0, 2, 1).into(),
+        ),
+        (true, false) => (
+            Ipv6Addr::UNSPECIFIED.into(),
+            Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).into(),
+        ),
+    };
+    UdpSocket::bind((any, 0))
+        .and_then(|socket| {
+            socket.connect((target, 9))?;
+            socket.local_addr()
+        })
+        .map(|address| address.ip())
+        .ok()
+        .filter(|ip| !ip.is_unspecified())
         .map(|ip| ip.to_string().into_bytes())
         .unwrap_or_default()
 }
