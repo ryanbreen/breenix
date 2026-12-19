@@ -394,6 +394,7 @@ dependencies = [
  "pgrep",
  "pidof",
  "pidwait",
+ "ping",
  "pinky",
  "pkill",
  "pmap",
@@ -480,6 +481,7 @@ dependencies = [
  "touch",
  "tput",
  "tr",
+ "traceroute",
  "tree",
  "true",
  "truncate",
@@ -2757,6 +2759,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ping"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-opt",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
 name = "pinky"
 version = "0.1.0"
 dependencies = [
@@ -3598,6 +3610,16 @@ dependencies = [
  "bu-locale",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "traceroute"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-opt",
+ "bu-sys",
+ "libbreenix",
 ]
 
 [[package]]

@@ -56,6 +56,7 @@ wall = { path = "../../wall" }
 write = { path = "../../write" }
 mesg = { path = "../../mesg" }
 nologin = { path = "../../nologin" }
+ping = { path = "../../ping" }
 pinky = { path = "../../pinky" }
 users = { path = "../../users" }
 utmpdump = { path = "../../utmpdump" }
@@ -198,6 +199,7 @@ timeout = { path = "../../timeout" }
 touch = { path = "../../touch" }
 tput = { path = "../../tput" }
 tr = { path = "../../tr" }
+traceroute = { path = "../../traceroute" }
 tree = { path = "../../tree" }
 true = { path = "../../true" }
 truncate = { path = "../../truncate" }

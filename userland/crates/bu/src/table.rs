@@ -281,6 +281,7 @@ const COMMANDS: &[Command] = &[
     ("pidof", "pidof", Pipe::Ignore, pidof::main),
     #[cfg(target_os = "breenix")]
     ("pidwait", "pgrep", Pipe::Ignore, pidwait::main),
+    ("ping", "ping", Pipe::Ignore, ping::main),
     ("pinky", "pinky", Pipe::Ignore, pinky::main),
     #[cfg(target_os = "breenix")]
     ("pkill", "pgrep", Pipe::Ignore, pkill::main),
@@ -396,6 +397,7 @@ const COMMANDS: &[Command] = &[
     ("touch", "touch", Pipe::Default, touch::main),
     ("tput", "tput", Pipe::Default, tput::main),
     ("tr", "tr", Pipe::Default, tr::main),
+    ("traceroute", "traceroute", Pipe::Ignore, traceroute::main),
     ("tree", "tree", Pipe::Default, tree::main),
     ("true", "true", Pipe::Default, r#true::main),
     ("truncate", "truncate", Pipe::Default, truncate::main),

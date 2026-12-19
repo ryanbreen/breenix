@@ -199,6 +199,11 @@ fn run_case(
     let input = suite.join("inputs").join(format!("{}.in", case.input_id()));
     let tree = Tree::start(case, scratch).map_err(|e| format!("process fixture: {e}"))?;
     let mut args = case.argv.clone();
+    if (binary.ends_with("ping") || binary.ends_with("traceroute")) && case.id == "gateway" {
+        let gateway = fixture::gateway().map_err(|e| format!("default route: {e}"))?;
+        *args.last_mut().ok_or("missing destination")? = gateway.to_string().into();
+        compare::gateway(&mut goldens.out, gateway);
+    }
     if binary.ends_with("fallocate") && case.id == "mixed" {
         use std::io::{Seek, SeekFrom};
         let mut file = File::options()

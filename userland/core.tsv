@@ -128,6 +128,7 @@ od
 paste
 patch
 pathchk
+ping
 pinky
 pr
 printenv
@@ -185,6 +186,7 @@ tload
 touch
 tput
 tr
+traceroute
 tree
 true
 truncate

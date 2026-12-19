@@ -1,0 +1,35 @@
+.TH TRACEROUTE 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+traceroute \- trace IPv4 hops to a destination
+.SH SYNOPSIS
+.B traceroute
+[\-nI] [\-m hops] [\-w seconds] [\-q tries] destination
+.SH DESCRIPTION
+Send UDP probes starting at port 33434, increasing the time to live
+from one hop. Each hop lists responding addresses and delays in milliseconds.
+An asterisk denotes a missing reply. Port unreachable from the intended
+destination indicates arrival in UDP mode.
+.SH OPTIONS
+.TP
+.B \-n
+Display numeric addresses, the default.
+.TP
+.BR \-I ", " \-\-icmp
+Send ICMP echo requests and wait for a matching echo reply.
+The system must permit ICMP sockets.
+.TP
+.BR \-m ", " \-\-max\-hop
+Limit the distance to between 1 and 255 hops. The default is 64.
+.TP
+.BR \-q ", " \-\-tries
+Send between 1 and 255 probes per hop. The default is three.
+.TP
+.BR \-w ", " \-\-wait
+Allow this many seconds per probe. The default is three.
+.SH DIAGNOSTICS
+!N, !H, and !S report network, host, and source-route failures.
+!P means protocol unreachable, !F means fragmentation needed, and
+!X means communication is prohibited. !U means the host is isolated.
+!T reports a type-of-service failure or a reassembly timeout.
+.SH EXIT STATUS
+Zero indicates arrival. Failure to reach the destination returns a nonzero status.
