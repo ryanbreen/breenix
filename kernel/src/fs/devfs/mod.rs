@@ -7,6 +7,7 @@
 //!
 //! - `/dev/null` - Discards all writes, reads return EOF
 //! - `/dev/zero` - Discards all writes, reads return zero bytes
+//! - `/dev/full` - Reads give `\0` characters, writes fail with ENOSPC
 //! - `/dev/console` - System console: tty1 (serial and the screen)
 //! - `/dev/tty` - Current process's controlling terminal
 //! - `/dev/tty0` - The foreground virtual terminal
@@ -119,6 +120,7 @@ impl DeviceType {
             DeviceType::ScreenEvidence => "screen-evidence",
             DeviceType::ConsoleSerial => "console-serial",
             DeviceType::Zero => "zero",
+            DeviceType::Full => "full",
             DeviceType::Console => "console",
             DeviceType::Tty => "tty",
             DeviceType::Rtc => "rtc0",
@@ -153,7 +155,7 @@ impl DeviceType {
             DeviceType::Disk(_) => return disks::attrs(),
             DeviceType::Random | DeviceType::Urandom => (0o666, 0),
             DeviceType::Watchdog => (0o600, 0),
-            DeviceType::Null | DeviceType::Zero | DeviceType::Tty | DeviceType::Ptmx => (0o666, 0),
+            DeviceType::Null | DeviceType::Zero | DeviceType::Full | DeviceType::Tty | DeviceType::Ptmx => (0o666, 0),
             DeviceType::Console | DeviceType::Vcs(_) | DeviceType::Vcsa(_) => (0o600, 0),
             DeviceType::Kmsg => (kmsg::MODE, 0),
             DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => (0o200, 0),
@@ -238,6 +240,7 @@ pub fn init() {
     devfs.devices.push(DeviceNode::new(DeviceType::Urandom, 1, 9));
     devfs.devices.push(DeviceNode::new(DeviceType::Watchdog, 10, 130));
     devfs.devices.push(DeviceNode::new(DeviceType::Zero, 1, 5)); // /dev/zero
+    devfs.devices.push(DeviceNode::new(DeviceType::Full, 1, 7)); // full(4)
 
     devfs.devices.push(DeviceNode::new(DeviceType::InputEvents, 13, 0));
     devfs.devices.push(DeviceNode::new(DeviceType::Uinput, 13, 1));
@@ -381,8 +384,8 @@ pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32
             // /dev/null always returns EOF (0 bytes read)
             Ok(0)
         }
-        DeviceType::Zero => {
-            // /dev/zero fills buffer with zeros
+        DeviceType::Zero | DeviceType::Full => {
+            // These devices fill the buffer with `\0`
             for byte in buf.iter_mut() {
                 *byte = 0;
             }
@@ -420,6 +423,7 @@ pub fn device_write(device_type: DeviceType, buf: &[u8]) -> Result<usize, i32> {
         DeviceType::ConsoleSerial => console_serial_write(buf),
         DeviceType::Rtc => Err(13), // EACCES: no clock writes through this device.
         DeviceType::Ptmx => Err(6), // ENXIO: opening /dev/ptmx gives a master.
+        DeviceType::Full => Err(crate::syscall::errno::ENOSPC),
         DeviceType::Null | DeviceType::Zero => {
             // /dev/null and /dev/zero discard all writes
             Ok(buf.len())

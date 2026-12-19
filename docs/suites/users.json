@@ -233,6 +233,22 @@
           "title": "Exclusive watchdog open, timeout, keepalive, and magic close"
         },
         {
+          "id": "offsets",
+          "title": "Devices without a position accept any valid offset, and terminals refuse one"
+        },
+        {
+          "id": "interrupt-echo",
+          "title": "The terminal echoes ^C and leaves the cursor on that line"
+        },
+        {
+          "id": "record-vectors",
+          "title": "One vectored read of the file system device takes one request"
+        },
+        {
+          "id": "prompt-line",
+          "title": "A shell starts its prompt on a new line after ^C or ^Z ends the wait for a job"
+        },
+        {
           "id": "net-interfaces",
           "title": "List both interfaces' addresses, flags, and hardware addresses, and refuse a user's change"
         },
