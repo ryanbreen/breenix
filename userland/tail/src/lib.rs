@@ -68,7 +68,8 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     }
     let mut args: Vec<_> = argv.skip(1).collect();
     let version = bu_sys::configuration::posix2_version();
-    if let [word] | [word, _] = args.as_mut_slice() {
+    if matches!(args.len(), 1 | 2) || matches!(args.as_slice(), [_, sep, _] if sep == "--") {
+        let word = &mut args[0];
         if let Some(option) = word.to_str().and_then(|s| traditional(s, version)) {
             *word = option.into();
         }

@@ -1,6 +1,16 @@
 use std::process::Command;
 
 #[test]
+fn count_before_end_of_options() {
+    let out = Command::new(env!("CARGO_BIN_EXE_tail"))
+        .args(["-1", "--", "suite/inputs/numeric-last.in"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"b\n");
+}
+
+#[test]
 fn plus_count_follows_host_and_override() {
     let host = bu_sys::configuration::system(46).unwrap().unwrap();
     for version in [None, Some(200112), Some(202405)] {
