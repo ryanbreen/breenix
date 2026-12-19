@@ -1,8 +1,9 @@
 # Userland command versions
 
 Each command in `userland/` has its own version. `COMMAND --version` prints the
-version in that command's `Cargo.toml`. The version goes up only when the
-command changes, so it tells you whether a box runs the bytes you expect.
+version in that command's `Cargo.toml`. Three commands have only a short option
+for it: `clear -V`, `reset -V`, and `resize -v`. The version goes up only when
+the command changes, so it tells you whether a box runs the bytes you expect.
 
 ## Commands that do not print a version
 
