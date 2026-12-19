@@ -132,3 +132,16 @@ fn kiss_codes() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn rate_pause_is_not_a_failed_poll() {
+    let mut peers = [Association {
+        address: (std::net::Ipv4Addr::LOCALHOST, 123).into(),
+        iburst: false,
+        disabled: false,
+        poll: 7,
+        skip: 1,
+    }];
+    assert!(collect(&mut peers, false).is_ok_and(|samples| samples.is_empty()));
+    assert_eq!(peers[0].skip, 0);
+}

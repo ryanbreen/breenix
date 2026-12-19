@@ -31,6 +31,7 @@ Use trusted sources only. Replies are unauthenticated.";
 // association may stand in for an absent reply on another.
 fn collect(peers: &mut [Association], first: bool) -> io::Result<Vec<Sample>> {
     let mut best: Vec<Option<Sample>> = peers.iter().map(|_| None).collect();
+    let mut attempted = false;
     let mut last = io::Error::other("no time server replied");
     let burst = first && peers.iter().any(|p| p.iburst);
     let count = if burst { 6 } else { 1 };
@@ -48,6 +49,7 @@ fn collect(peers: &mut [Association], first: bool) -> io::Result<Vec<Sample>> {
                 }
                 peer.skip = (1 << (peer.poll - 6)) - 1;
             }
+            attempted = true;
             match Query::send(peer.address) {
                 Ok(query) => pending.push((index, query)),
                 Err(e) => last = e,
@@ -106,7 +108,7 @@ fn collect(peers: &mut [Association], first: bool) -> io::Result<Vec<Sample>> {
         }
     }
     let samples: Vec<_> = best.into_iter().flatten().collect();
-    if samples.is_empty() {
+    if attempted && samples.is_empty() {
         Err(last)
     } else {
         Ok(samples)
@@ -179,9 +181,17 @@ fn synchronize(mut peers: Vec<Association>, quit: bool, mut gate: bool) -> io::R
     let mut synchronized = false;
     loop {
         let next = Instant::now() + Duration::from_secs(64);
-        let result = collect(&mut peers, first).and_then(|samples| select(&samples));
+        // When all live peers are backing off, no poll occurred. Keep WATCH running.
+        let result = collect(&mut peers, first).and_then(|samples| {
+            if samples.is_empty() {
+                Ok(None)
+            } else {
+                select(&samples).map(Some)
+            }
+        });
         match result {
-            Ok(offset) => {
+            Ok(None) => {}
+            Ok(Some(offset)) => {
                 adjust(
                     now()?,
                     offset,
