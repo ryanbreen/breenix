@@ -14,14 +14,22 @@
       "source": "gnu"
     },
     {
+      "id": "pid",
+      "argv": ["-p", "{pid},{peer_pid}", "-Q", "PID == {pid} and FD == 1", "-rno", "PID"],
+      "source": "manual",
+      "env": {"BTEST_PROCESS": "alive"}
+    },
+    {
       "id": "descriptor",
       "argv": [
         "-p",
         "{pid},{peer_pid}",
         "-Q",
-        "PID == {pid} and FD == 1",
-        "-no",
-        "PID"
+        "PID == {pid}",
+        "-Q",
+        "FD == 1",
+        "-o",
+        "ASSOC,XMODE"
       ],
       "source": "manual",
       "env": {

@@ -11,8 +11,8 @@ use std::{
     io::{self, Write},
     process::ExitCode,
 };
-const DEFAULT: &str = "COMMAND,PID,USER,ASSOC,MODE,TYPE,SOURCE,MNTID,INODE,NAME";
-const COLUMNS:&str="COMMAND PID UID USER ASSOC FD MODE TYPE STTYPE SOURCE MAJ:MIN MNTID INODE NAME KNAME POS SIZE DELETED SOCK.PROTONAME SOCK.LISTENING SOCK.STATE";
+const DEFAULT: &str = "COMMAND,PID,USER,ASSOC,XMODE,TYPE,SOURCE,MNTID,INODE,NAME";
+const COLUMNS:&str="COMMAND PID UID USER ASSOC FD MODE XMODE TYPE STTYPE SOURCE MAJ:MIN MNTID INODE NAME KNAME POS SIZE DELETED SOCK.PROTONAME SOCK.LISTENING SOCK.STATE";
 fn column(word: &[u8]) -> io::Result<String> {
     COLUMNS
         .split_whitespace()
@@ -25,7 +25,7 @@ const HELP: &str = "Usage: lsfd [-p PID,...] [-Q EXPR] [-n] [-o LIST] [-r]\nList
 fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
     let mut args = argv.skip(1);
     let mut pids = Vec::new();
-    let mut filter = None;
+    let mut filters = Vec::new();
     let mut headings = true;
     let mut columns = DEFAULT.as_bytes().to_vec();
     let mut raw = false;
@@ -71,7 +71,7 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                                 )
                             }
                         }
-                        b'Q' => filter = Some(filter::parse(value)?),
+                        b'Q' => filters.push(filter::parse(value)?),
                         _ => {
                             if let Some(extra) = value.strip_prefix(b"+") {
                                 columns.push(b',');
@@ -106,10 +106,12 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
             .filter_map(|pid| proc.stat(pid).ok())
             .collect()
     };
+    let mut rows = Vec::new();
     for s in processes {
+        let mounts = std::fs::read(proc.process(s.pid).join("mountinfo")).unwrap_or_default();
         let id = uid(&proc, s.pid);
         let account = user(&proc, id);
-        for f in files(&proc, s.pid) {
+        'file: for f in files(&proc, s.pid) {
             let fd = f.fd.trim_end_matches(['r', 'w', 'u']);
             let numbered = fd.parse::<u32>().is_ok();
             let path = f.path.as_os_str().as_encoded_bytes();
@@ -140,14 +142,38 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                     "UID" => id.map(|n| n.to_string()).unwrap_or_default(),
                     "ASSOC" => match f.fd.as_str() {
                         "txt" => "exe",
-                        "rtd" => "root",
+                        "rtd" => "rtd",
                         _ => fd,
                     }
                     .into(),
                     "FD" if numbered => fd.into(),
                     "TYPE" if !protocol.is_empty() => protocol.clone(),
                     "TYPE" | "STTYPE" => f.kind.to_ascii_uppercase(),
-                    "SOURCE" | "MAJ:MIN" => dev.clone(),
+                    "MAJ:MIN" => dev.clone(),
+                    "SOURCE" => {
+                        if path.starts_with(b"pipe:[") {
+                            return b"pipefs".to_vec();
+                        }
+                        if path.starts_with(b"socket:[") {
+                            return b"sockfs".to_vec();
+                        }
+                        if let Some((1, minor)) = f.rdev {
+                            return format!("mem:{minor}").into_bytes();
+                        }
+                        return mounts
+                            .split(|&b| b == 10)
+                            .find_map(|line| {
+                                let mut fields = line.split(|&b| b == 32);
+                                if fields.nth(2)? != dev.as_bytes() {
+                                    return None;
+                                }
+                                fields.find(|s| *s == b"-")?;
+                                let fs = fields.next()?;
+                                let source = fields.next()?;
+                                Some(if source == b"none" { fs } else { source }.to_vec())
+                            })
+                            .unwrap_or_default();
+                    }
                     "POS" => f.pos.map(|n| n.to_string()).unwrap_or_default(),
                     "SIZE" => f.size.map(|n| n.to_string()).unwrap_or_default(),
                     "INODE" => f.inode.map(|n| n.to_string()).unwrap_or_default(),
@@ -155,14 +181,20 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                     "SOCK.PROTONAME" => protocol.clone(),
                     "SOCK.STATE" => state.into(),
                     "SOCK.LISTENING" => (state == "listen").to_string(),
-                    "MODE" => match f.fd.as_bytes().last() {
-                        Some(b'r') => "r--",
-                        Some(b'w') => "-w-",
-                        Some(b'u') => "rw-",
-                        _ if f.fd == "txt" => "r-x",
-                        _ => "---",
+                    "MODE" | "XMODE" => {
+                        let mode = match f.fd.as_bytes().last() {
+                            Some(b'r') => "r--",
+                            Some(b'w') => "-w-",
+                            Some(b'u') => "rw-",
+                            _ => "---",
+                        };
+                        if key == "XMODE" {
+                            format!("{mode}---")
+                        } else {
+                            mode.into()
+                        }
                     }
-                    .into(),
+                    "MNTID" if !numbered => "0".into(),
                     "MNTID" if numbered => {
                         return std::fs::read(proc.process(s.pid).join("fdinfo").join(fd))
                             .ok()
@@ -177,12 +209,12 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                 }
                 .into_bytes()
             };
-            if let Some(q) = &filter {
+            for q in &filters {
                 if !q.test(&get)? {
-                    continue;
+                    continue 'file;
                 }
             }
-            if headings {
+            if headings && raw {
                 writeln!(out, "{}", columns.join(" "))?;
                 headings = false
             }
@@ -200,11 +232,21 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                     }
                 })
                 .collect::<Vec<_>>();
-            out.write_all(&row.join(&b' '))?;
-            writeln!(out)?
+            if raw {
+                out.write_all(&row.join(&b' '))?;
+                writeln!(out)?
+            } else {
+                rows.push(row)
+            }
         }
     }
-    Ok(())
+    bu_proc::write_table(
+        &mut out,
+        &columns.iter().map(String::as_str).collect::<Vec<_>>(),
+        &rows,
+        headings,
+        &["COMMAND", "USER", "NAME", "KNAME"],
+    )
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(argv) {
