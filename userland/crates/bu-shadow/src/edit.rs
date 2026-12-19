@@ -275,6 +275,7 @@ fn add(db: &mut Db, a: &Args, root: &Path, user: &[u8]) -> Result<()> {
     if index(&db.users, user).is_some() {
         return Err("account already exists".into());
     }
+    db.reserve_login(user)?;
     if a.has("create-home") && a.has("no-create-home") || a.has("user-group") && a.has("gid") {
         return Err("incompatible options".into());
     }
@@ -432,6 +433,9 @@ pub fn user(db: &mut Db, tool: &str, a: &Args, root: &Path, user: &[u8], live: b
     let new = name(a.get("login").unwrap_or(user))?;
     if new != user && index(&db.users, new).is_some() {
         return Err("login already in use".into());
+    }
+    if new != user {
+        db.reserve_login(new)?;
     }
     membership(db, a, user, Some(new))?;
     db.users[i][0] = new.to_vec();

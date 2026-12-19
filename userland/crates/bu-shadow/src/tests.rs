@@ -62,3 +62,19 @@ fn late_write() {
     assert_eq!(fs::read(shadow).unwrap(), before);
     assert!(!f.0.join("etc/shadow+").exists());
 }
+
+#[test]
+fn unrelated_rows() {
+    let f = Fixture::new("unrelated");
+    f.put(
+        "shadow",
+        &"a:!:1:0:99999:7:::\nother:$5$salt$HASH:1:0:99999:7:::\n".replace("HASH", &"A".repeat(43)),
+    );
+    f.put("group", "a:x:1000:\nstaff:x:1100:absent\n");
+    f.cmd("useradd", &[b"new"]).unwrap();
+    assert!(f.cmd("useradd", &[b"absent"]).is_err());
+    assert!(fs::read_to_string(f.0.join("etc/shadow"))
+        .unwrap()
+        .contains("other:$5$"));
+    f.cmd("groupdel", &[b"staff"]).unwrap();
+}

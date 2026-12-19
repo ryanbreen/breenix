@@ -87,7 +87,7 @@ fn run(tool: &str, args: &Args, root: &Path, target: &[u8], live: bool) -> Resul
         }
         edit::check(&mut db, tool, args, root)?;
     } else {
-        old.validate()?;
+        old.validate_edit()?;
         let user = name(target)?;
         match tool {
             "chage" => age::change(&mut db, args, user)?,

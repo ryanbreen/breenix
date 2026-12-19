@@ -84,7 +84,7 @@ fn decode(bytes: &[u8], name: &str) -> Result<Table> {
                     && parse::absolute(&row[5])
                     && parse::absolute(&row[6])
             }
-            "shadow" => parse::Shadow::parse(line).is_some(),
+            "shadow" => parse::Shadow::record(line).is_some(),
             "group" => parse::Group::parse(line).is_some_and(|g| ids.insert(g.gid)),
             "gshadow" => {
                 row.len() == 4
@@ -137,7 +137,7 @@ pub fn members(value: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 impl Db {
     pub fn preflight(&self) -> Result<()> {
-        self.validate()?;
+        self.validate_edit()?;
         encode(&self.users, "passwd")?;
         encode(&self.passwords, "shadow")?;
         encode(&self.groups, "group")?;
@@ -163,10 +163,46 @@ impl Db {
         })
     }
     pub fn validate(&self) -> Result<()> {
+        self.validate_edit()?;
+        let users: BTreeSet<_> = self.users.iter().map(|u| u[0].as_slice()).collect();
+        if self
+            .groups
+            .iter()
+            .any(|g| members(&g[3]).any(|m| !users.contains(m)))
+            || self
+                .secrets
+                .iter()
+                .flatten()
+                .any(|g| members(&g[2]).any(|m| !users.contains(m)))
+        {
+            return Err("unknown group member".into());
+        }
+        if self.passwords.len() != self.users.len() {
+            return Err("unmatched shadow entry".into());
+        }
+        Ok(())
+    }
+    pub fn reserve_login(&self, name: &[u8]) -> Result<()> {
+        if index(&self.passwords, name).is_some()
+            || self
+                .groups
+                .iter()
+                .any(|g| members(&g[3]).any(|m| m == name))
+            || self
+                .secrets
+                .iter()
+                .flatten()
+                .any(|g| members(&g[2]).any(|m| m == name))
+        {
+            return Err("login already in use".into());
+        }
+        Ok(())
+    }
+    pub fn validate_edit(&self) -> Result<()> {
         let names = |rows: &Table| rows.iter().map(|r| r[0].clone()).collect::<BTreeSet<_>>();
         let users = names(&self.users);
         let gids: BTreeSet<_> = self.groups.iter().map(|r| r[2].as_slice()).collect();
-        if users != names(&self.passwords)
+        if !users.is_subset(&names(&self.passwords))
             || self.users.iter().any(|r| !gids.contains(r[3].as_slice()))
         {
             return Err("inconsistent password or primary group records".into());
@@ -176,24 +212,15 @@ impl Db {
                 return Err("inconsistent group names".into());
             }
             for g in s {
-                if g[3] != self.groups[lookup(&self.groups, &g[0])?][3]
-                    || members(&g[2]).any(|n| !users.contains(n))
-                {
+                if g[3] != self.groups[lookup(&self.groups, &g[0])?][3] {
                     return Err("inconsistent protected group".into());
                 }
             }
         }
-        if self
-            .groups
-            .iter()
-            .any(|g| members(&g[3]).any(|n| !users.contains(n)))
-        {
-            return Err("unknown group member".into());
-        }
         Ok(())
     }
     pub fn publish(&self, root: &Path, old: &Db) -> Result<()> {
-        self.validate()?;
+        self.validate_edit()?;
         let mut writes = Vec::new();
         let mut queue = |name, mode, before: &Table, after: &Table| -> Result<()> {
             if before != after {
