@@ -329,6 +329,7 @@ lslocks	-p -o	-p:,--pid: -o:,--output: -b,--bytes -i,--noinaccessible -n,--nohea
 slabtop	-o -s	-o,--once -s:,--sort: -d:,--delay: --human -h,--help -V,--version
 fallocate	-l -d -p -o	-l:,--length: -d,--dig-holes -p,--punch-hole -o:,--offset: -n,--keep-size -z,--zero-range -c,--collapse-range -i,--insert-range
 # The last wave 1 commands. crond and klogd list our own manual's options, and the others the reference's.
+# crontab adds our -c. docs/portable/option-totals.tsv records the totals that moved from the board's.
 w	-h -s -f -i	-h,--no-header -u,--no-current -s,--short -t,--terminal -f,--from -o,--old-style -i,--ip-addr -p,--pids
 last,lastb	-n -F -x -w -a	-a,--hostlast -d,--dns -f:,--file: -F,--fulltimes -i,--ip -n:,--limit: @-NUM -p:,--present: -R,--nohostname -s:,--since: -t:,--until: -T,--tab-separated --time-format: -w,--fullnames -x,--system
 lastlog	-u -b -t	-b:,--before: -C,--clear -R:,--root: -S,--set -t:,--time: -u:,--user: -a
