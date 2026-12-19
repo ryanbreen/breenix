@@ -536,7 +536,7 @@ def test_interrupted_writer():
     run("addgroup")
     whole = time.monotonic() - start
     new = state()
-    # The edit changes group and gshadow, and nothing else.
+    # The edit changes group and gshadow, 2 of the 4 files.
     assert [a != b for a, b in zip(old, new)] == [True, True, False, False], new
     run("delgroup")
     assert state() == old
