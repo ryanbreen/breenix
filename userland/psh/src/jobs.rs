@@ -878,10 +878,12 @@ impl Shell {
                 return Ok(NOT_FOUND.into());
             };
             let job = &self.jobs.list[index];
+            // One that stopped has not ended, so it keeps the wait going.
+            let ended = |p: &Process| matches!(p.state, State::Ended(_));
             let process = job
                 .processes
                 .iter()
-                .position(|p| p.state == State::Running && pid.is_none_or(|pid| p.pid == pid));
+                .position(|p| !ended(p) && pid.is_none_or(|pid| p.pid == pid));
             let Some(process) = process else {
                 let one = job.processes.iter().find(|p| Some(p.pid) == pid);
                 return Ok(one.map_or(job.state(), |p| p.state).status());
@@ -896,7 +898,9 @@ impl Shell {
             if !matches!(state, State::Ended(Some(s)) if s.signal() == Some(SIGTERM)) {
                 self.report_death(state);
             }
-            self.jobs.list[index].processes[process].state = state;
+            let job = &mut self.jobs.list[index];
+            job.processes[process].state = state;
+            job.changed |= matches!(state, State::Stopped(_));
         }
     }
 }
