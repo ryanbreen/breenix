@@ -138,6 +138,26 @@ fn reload(paths: &[&OsStr], active: &mut Vec<Listener>, debug: bool) -> io::Resu
     }
     Ok(())
 }
+fn capacity<T>(key: Key, wait: bool, children: &[(Key, T)]) -> bool {
+    let limit = if wait || key.1 { 1 } else { 256 };
+    children
+        .iter()
+        .filter(|(k, _)| *k == key)
+        .take(limit)
+        .count()
+        < limit
+}
+
+#[test]
+fn service_caps_are_independent() {
+    let a = (SocketAddr::from((Ipv4Addr::LOCALHOST, 1)), false);
+    let b = (SocketAddr::from((Ipv4Addr::LOCALHOST, 2)), false);
+    let busy = vec![(a, ()); 256];
+    assert!(!capacity(a, false, &busy));
+    assert!(capacity(b, false, &busy));
+    assert!(!capacity(a, true, &busy[..1]));
+}
+
 fn serve(paths: &[&OsStr], debug: bool, once: bool) -> io::Result<()> {
     sigaction(SIGHUP, Some(&Sigaction::counted()), None)?;
     sigaction(SIGCHLD, Some(&Sigaction::counted()), None)?;
@@ -166,12 +186,7 @@ fn serve(paths: &[&OsStr], debug: bool, once: bool) -> io::Result<()> {
                 l.starts = 0;
                 l.window = Instant::now()
             }
-            if children.len() < 256
-                && l.starts < l.config.limit
-                && !children
-                    .iter()
-                    .any(|(k, _)| *k == l.key() && (l.config.wait || k.1))
-            {
+            if l.starts < l.config.limit && capacity(l.key(), l.config.wait, &children) {
                 eligible.push(l);
             }
         }
@@ -182,7 +197,7 @@ fn serve(paths: &[&OsStr], debug: bool, once: bool) -> io::Result<()> {
             result => result?,
         };
         for (l, readable) in eligible.into_iter().zip(ready) {
-            if !readable || children.len() >= 256 {
+            if !readable {
                 continue;
             }
             l.starts += 1;
