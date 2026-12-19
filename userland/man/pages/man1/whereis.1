@@ -1,0 +1,33 @@
+.TH WHEREIS 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+whereis \- locate commands, manuals, and sources
+.SH SYNOPSIS
+.B whereis [OPTION]... NAME...
+.SH DESCRIPTION
+Search by final path component. Print each requested name and the
+matching paths. By default, search standard installation directories
+and include directories from PATH and MANPATH.
+.TP
+.B \-b, \-m, \-s
+Select binaries, manuals, and sources respectively.
+Combine these options to select several classes.
+A selector after a name starts a new selection for subsequent names.
+.TP
+.B \-B DIR..., \-M DIR..., \-S DIR...
+Replace the binary, manual, or source search directories.
+.TP
+.B \-f
+End a directory list and resume name processing.
+.TP
+.B \-g
+Treat names as shell patterns. Quote them to prevent shell expansion.
+.TP
+.B \-u
+Report found names with missing or duplicate entries in selected classes.
+.TP
+.B \-l
+Print the search directories.
+.SH EXAMPLE
+.B whereis \-bm cat \-s grep
+.br
+Look up the command and manual for cat, then the source for grep.

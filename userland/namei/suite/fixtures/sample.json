@@ -1,0 +1,25 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "dir",
+      "mode": "0755"
+    },
+    {
+      "kind": "file",
+      "path": "dir/file",
+      "text": "abc",
+      "mode": "0654"
+    },
+    {
+      "kind": "symlink",
+      "path": "via",
+      "target": "dir"
+    },
+    {
+      "kind": "symlink",
+      "path": "chain",
+      "target": "via/file"
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "format": 1,
+  "program": "namei",
+  "binary": "namei",
+  "cases": [
+    {
+      "id": "resolve",
+      "argv": [
+        "chain",
+        "via/file"
+      ],
+      "fixture": "sample",
+      "source": "gnu"
+    },
+    {
+      "id": "mode",
+      "argv": [
+        "-m",
+        "dir//file",
+        "dir/file/more"
+      ],
+      "fixture": "sample",
+      "source": "gnu"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-l",
+        {
+          "hex": "61ff62"
+        }
+      ],
+      "fixture": "sample",
+      "source": "gnu"
+    },
+    {
+      "id": "skip",
+      "argv": [
+        "-n",
+        "via/file"
+      ],
+      "fixture": "sample",
+      "source": "gnu"
+    }
+  ]
+}

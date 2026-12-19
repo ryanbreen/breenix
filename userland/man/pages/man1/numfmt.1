@@ -1,0 +1,51 @@
+.TH NUMFMT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+numfmt \- convert numbers between scaled units
+.SH SYNOPSIS
+.B numfmt
+.RI [ OPTION ]... " [NUMBER]..."
+.SH DESCRIPTION
+Read one record per operand, or read standard input when there are no
+operands. Convert the first field by default. Use \-\- before a negative
+number on the command line.
+.SH OPTIONS
+.TP
+.BR \-\-from= UNIT ", " \-\-to= UNIT
+Read or write decimal numbers (none), powers of 1000 (si), powers
+of 1024 (iec), or powers of 1024 marked with i (iec\-i). On input,
+auto treats 1K as 1000 and 1Ki as 1024.
+.TP
+.BR \-\-from\-unit= N ", " \-\-to\-unit= N
+Multiply or divide by a positive unit size.
+.TP
+.BR \-\-field= LIST
+Convert the listed columns, numbered from one. Separate ranges with
+commas. For example, 2,4\- selects the second column and all columns
+after the third.
+.TP
+.BR \-d " C, " \-\-delimiter= C
+Split at C instead of blanks and turn off automatic padding.
+.TP
+.BR \-\-header [=N]
+Pass the first N input records through unchanged. N defaults to one.
+.TP
+.BR \-\-padding= N
+Reserve at least N places for each result. Use a negative width for
+left alignment.
+.TP
+.BR \-\-suffix= TEXT
+Allow trailing TEXT on input and append it to the output number.
+.TP
+.BR \-\-round= METHOD
+Choose from\-zero (default), towards\-zero, up, down, or nearest.
+.TP
+.BR \-\-invalid= MODE
+Abort on the first bad number (abort), report all errors and exit with
+status 2 (fail), report errors and succeed (warn), or silently pass
+invalid fields through (ignore).
+.TP
+.BR \-z ", " \-\-zero\-terminated
+Use NUL in place of the record newline.
+.TP
+.BR \-\-help ", " \-\-version
+Show usage or the release.

@@ -1,0 +1,37 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "bin",
+      "mode": "0755"
+    },
+    {
+      "kind": "file",
+      "path": "bin/wonder",
+      "text": "abc",
+      "mode": "0755"
+    },
+    {
+      "kind": "directory",
+      "path": "manual",
+      "mode": "0755"
+    },
+    {
+      "kind": "file",
+      "path": "manual/wonder.1.gz",
+      "text": "abc",
+      "mode": "0644"
+    },
+    {
+      "kind": "directory",
+      "path": "src",
+      "mode": "0755"
+    },
+    {
+      "kind": "file",
+      "path": "src/wonder.c",
+      "text": "abc",
+      "mode": "0644"
+    }
+  ]
+}
