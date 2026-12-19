@@ -1,0 +1,12 @@
+{
+  "program": "bu-netcfg",
+  "binary": "bu-netcfg",
+  "format": 1,
+  "cases": [
+    {
+      "id": "wire",
+      "argv": [],
+      "source": "manual"
+    }
+  ]
+}

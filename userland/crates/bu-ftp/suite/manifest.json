@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "program": "bu-ftp",
+  "binary": "bu-ftp",
+  "cases": [
+    {
+      "id": "wire",
+      "argv": [],
+      "source": "manual"
+    }
+  ]
+}

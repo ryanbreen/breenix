@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "program": "poweroff",
+  "binary": "poweroff",
+  "cases": [
+    {
+      "id": "no-record",
+      "argv": [
+        "-wdfp"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

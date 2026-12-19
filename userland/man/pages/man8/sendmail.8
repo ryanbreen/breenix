@@ -1,0 +1,30 @@
+.TH SENDMAIL 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+sendmail \- submit a prepared message to an SMTP relay
+.SH SYNOPSIS
+.B sendmail
+[\-t] [\-f ADDRESS] [\-i | \-oi] [RECIPIENT ...]
+.SH DESCRIPTION
+Read a message from standard input. Deliver it synchronously to SMTPHOST
+on SMTPPORT, defaulting to the local relay on port 25. Use a trusted relay
+that accepts plain SMTP. This command has no queue or daemon mode.
+.SH OPTIONS
+.TP
+.B \-t
+Add To, Cc, and Bcc addresses to the envelope. For resent messages, use the
+newest block of Resent-To, Resent-Cc, and Resent-Bcc instead. Blind copy fields and
+their continuations are removed before transmission.
+.TP
+.B \-f ADDRESS
+Set the envelope sender. Otherwise use the caller's account name qualified by the host name.
+.TP
+.B \-i, \-oi
+Read until EOF. Otherwise a single period on a line ends the message.
+Dots at the beginning of transmitted lines are escaped for SMTP.
+.SH LIMITS
+Headers may occupy 64 KiB. Header lines hold up to 998 bytes.
+Body lines split at 998 bytes. A bare carriage return ends a line. The envelope accepts 1024 recipients of up to 254 bytes each.
+The body streams. Supply all required message headers, including From and Date.
+.SH EXIT STATUS
+Zero means the relay accepted the message. A rejected recipient stops
+submission before message data is sent.

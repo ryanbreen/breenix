@@ -32,6 +32,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "arp"
+version = "0.1.0"
+dependencies = [
+ "bu-netcfg",
+ "libbreenix",
+]
+
+[[package]]
 name = "awk"
 version = "0.1.4"
 dependencies = [
@@ -170,6 +178,7 @@ dependencies = [
  "adjtimex",
  "ar",
  "arch",
+ "arp",
  "awk",
  "b2sum",
  "base32",
@@ -255,6 +264,7 @@ dependencies = [
  "fsck",
  "fsck-ext2",
  "fsck-minix",
+ "ftp",
  "fuser",
  "gawk",
  "getconf",
@@ -269,6 +279,7 @@ dependencies = [
  "gunzip",
  "gzexe",
  "gzip",
+ "halt",
  "hd",
  "head",
  "hexdump",
@@ -278,8 +289,13 @@ dependencies = [
  "hostname",
  "hwclock",
  "id",
+ "ifconfig",
+ "ifdown",
+ "ifup",
+ "init",
  "install",
  "ionice",
+ "ip",
  "ipcalc",
  "ipcrm",
  "ipcs",
@@ -287,6 +303,7 @@ dependencies = [
  "kbd_mode",
  "kill",
  "killall",
+ "killall5",
  "klogd",
  "last",
  "lastb",
@@ -334,6 +351,7 @@ dependencies = [
  "mv",
  "namei",
  "nc",
+ "netstat",
  "newgrp",
  "nice",
  "nl",
@@ -355,6 +373,7 @@ dependencies = [
  "pinky",
  "pkill",
  "pmap",
+ "poweroff",
  "pr",
  "printenv",
  "printf",
@@ -369,6 +388,7 @@ dependencies = [
  "rdate",
  "readlink",
  "realpath",
+ "reboot",
  "rename",
  "renice",
  "reset",
@@ -376,12 +396,14 @@ dependencies = [
  "rev",
  "rm",
  "rmdir",
+ "route",
  "run-parts",
  "runlevel",
  "script",
  "scriptreplay",
  "sdiff",
  "sed",
+ "sendmail",
  "seq",
  "setconsole",
  "setfont",
@@ -398,6 +420,7 @@ dependencies = [
  "showkey",
  "shred",
  "shuf",
+ "shutdown",
  "skill",
  "slabtop",
  "sleep",
@@ -466,6 +489,7 @@ dependencies = [
  "w",
  "wall",
  "watch",
+ "watchdog",
  "wc",
  "whereis",
  "which",
@@ -625,6 +649,13 @@ name = "bu-fmt"
 version = "0.1.0"
 
 [[package]]
+name = "bu-ftp"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+]
+
+[[package]]
 name = "bu-hash"
 version = "0.1.0"
 dependencies = [
@@ -706,6 +737,14 @@ name = "bu-mount"
 version = "0.1.0"
 dependencies = [
  "bu-sys",
+]
+
+[[package]]
+name = "bu-netcfg"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "libbreenix",
 ]
 
 [[package]]
@@ -1591,6 +1630,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ftp"
+version = "0.1.0"
+dependencies = [
+ "bu-ftp",
+ "bu-inet",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
 name = "fuser"
 version = "0.1.4"
 dependencies = [
@@ -1728,6 +1777,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "halt"
+version = "0.1.0"
+dependencies = [
+ "reboot",
+]
+
+[[package]]
 name = "hd"
 version = "0.1.4"
 dependencies = [
@@ -1816,6 +1872,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "ifconfig"
+version = "0.1.0"
+dependencies = [
+ "bu-case",
+ "bu-inet",
+ "bu-netcfg",
+ "libbreenix",
+]
+
+[[package]]
+name = "ifdown"
+version = "0.1.0"
+dependencies = [
+ "ifup",
+ "libbreenix",
+]
+
+[[package]]
+name = "ifup"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-netcfg",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
+name = "init"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+ "bu-utmp",
+ "libbreenix",
+]
+
+[[package]]
 name = "input-abi"
 version = "0.1.0"
 
@@ -1834,6 +1927,15 @@ dependencies = [
  "bu-machine",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "ip"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-netcfg",
+ "libbreenix",
 ]
 
 [[package]]
@@ -1899,6 +2001,14 @@ name = "killall"
 version = "0.1.4"
 dependencies = [
  "pgrep",
+]
+
+[[package]]
+name = "killall5"
+version = "0.1.0"
+dependencies = [
+ "bu-proc",
+ "bu-sys",
 ]
 
 [[package]]
@@ -2361,6 +2471,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "netstat"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-netcfg",
+ "bu-proc",
+ "libbreenix",
+]
+
+[[package]]
 name = "newgrp"
 version = "0.1.0"
 dependencies = [
@@ -2559,6 +2679,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "poweroff"
+version = "0.1.0"
+dependencies = [
+ "reboot",
+]
+
+[[package]]
 name = "pr"
 version = "0.1.0"
 dependencies = [
@@ -2704,6 +2831,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "reboot"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+ "init",
+]
+
+[[package]]
 name = "rename"
 version = "0.1.0"
 dependencies = [
@@ -2773,6 +2908,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "route"
+version = "0.1.0"
+dependencies = [
+ "bu-netcfg",
+ "libbreenix",
+]
+
+[[package]]
 name = "run-parts"
 version = "0.1.0"
 dependencies = [
@@ -2831,6 +2974,15 @@ dependencies = [
  "bu-opt",
  "bu-regex",
  "bu-sys",
+]
+
+[[package]]
+name = "sendmail"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-sys",
+ "libbreenix",
 ]
 
 [[package]]
@@ -2970,6 +3122,15 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "shutdown"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+ "bu-utmp",
+ "init",
 ]
 
 [[package]]
@@ -3652,6 +3813,14 @@ dependencies = [
  "bu-screen",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "watchdog"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]

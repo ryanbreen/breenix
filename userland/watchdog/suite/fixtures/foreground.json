@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "path": "null.conf",
+      "kind": "file",
+      "mode": "0600",
+      "text": "watchdog-device = /dev/null\n"
+    }
+  ]
+}

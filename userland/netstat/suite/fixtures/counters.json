@@ -1,0 +1,17 @@
+{
+  "entries": [
+    {
+      "path": "proc",
+      "kind": "directory"
+    },
+    {
+      "path": "proc/net",
+      "kind": "directory"
+    },
+    {
+      "path": "proc/net/snmp",
+      "kind": "file",
+      "text": "Tcp: ActiveOpens PassiveOpens\nTcp: 17 5\n"
+    }
+  ]
+}

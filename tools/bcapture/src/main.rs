@@ -265,6 +265,10 @@ impl Oracle {
             Self::Debian(path) | Self::Linux { path, .. } => {
                 // A shell's cases also run the scripts in their fixtures.
                 let mut cmd = container(matches!(self.name(), "bash" | "run-parts"));
+                // Both daemons lock their pid file, including in no-action mode.
+                if matches!(path.as_str(), "/usr/sbin/watchdog" | "/opt/records/shutdown") {
+                    cmd.arg("--tmpfs=/run:mode=0755,size=1m");
+                }
                 // ISC cron creates its validation temporary even for -n.
                 if path == "/usr/bin/crontab" {
                     cmd.arg("--tmpfs=/var/spool/cron:mode=0700,size=2m");
@@ -309,9 +313,9 @@ impl Oracle {
                 };
                 // mandb(8) as root tries to change ownership of the manpath.
                 // Use the unprivileged UID/GID from Debian Policy §9.2.2.
-                // locate also drops group privileges when invoked as root.
+                // locate and sendmail drop group privileges when invoked as root.
                 if (path == "/usr/bin/man" && scratch.join("whatis").is_file())
-                    || path == "/usr/bin/locate"
+                    || matches!(path, "/usr/bin/locate" | "/usr/sbin/sendmail")
                 {
                     cmd.args(["--user", "65534:65534"]);
                 }
