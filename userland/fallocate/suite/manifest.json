@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "program": "fallocate",
+  "binary": "fallocate",
+  "cases": [
+    {"id":"allocate","argv":["--offset=3","-l1KiB",{"hex":"66ff"}],"source":"gnu","tree":[{"hex":"66ff"}]},
+    {"id":"punch","argv":["-p","-o","4095","-l","4098","data"],"source":"gnu","fixture":"filled","tree":["data"]},
+    {"id":"dig","argv":["-d","-o4K","-l4K","data"],"source":"gnu","fixture":"zeros","tree":["data"]},
+    {"id":"mixed","argv":["-d","-l12K","data"],"source":"manual","fixture":"zeros","tree":["data"]},
+    {"id":"keep","argv":["-n","-l16K","data"],"source":"gnu","fixture":"filled","tree":["data"]},
+    {"id":"zero","argv":["-z","-l1K","data"],"source":"manual","fixture":"filled","tree":["data"]},
+    {"id":"invalid","argv":["-l","0","bad"],"source":"gnu","tree":["bad"]}
+  ]
+}

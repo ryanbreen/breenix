@@ -274,6 +274,11 @@ impl Inventory {
                 }
                 break;
             }
+            // The fixture root selects input data and is outside the tag inventory.
+            if program == "findfs" && word == b"--sysroot" {
+                args.next();
+                continue;
+            }
             if program == "find" && matches!(word, b"-exec" | b"-execdir" | b"-ok" | b"-okdir") {
                 if let Some(option) = self.spellings.get(word) {
                     found.insert(option.name);
@@ -417,6 +422,9 @@ impl Inventory {
             let explicit = remaining > 0 && !found.contains("--reference");
             for &form in &self.forms {
                 let matched = match form {
+                    "@tag" if program == "findfs" => [b"UUID=", b"LABEL=" as &[u8]]
+                        .iter()
+                        .any(|tag| word.strip_prefix(*tag).is_some_and(|s| !s.is_empty())),
                     "@format" if program == "date" => word.starts_with(b"+"),
                     "@script" if program == "sed" => !found.contains("-e") && !found.contains("-f"),
                     "@fd" => {

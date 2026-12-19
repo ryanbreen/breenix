@@ -1,0 +1,23 @@
+.TH SLABTOP 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+slabtop \- monitor kernel object caches
+.SH SYNOPSIS
+.B slabtop [\-o | \-d SECONDS] [\-s KEY] [\-\-human]
+.SH DESCRIPTION
+Read /proc/slabinfo version 2.1. Use \-o or \-\-once for a single report.
+Otherwise refresh every three seconds or use \-d or \-\-delay to set
+the interval. Type q to quit or Space to update immediately.
+.PP
+Use \-s or \-\-sort to choose a key, or type it during monitoring.
+The keys are o for object count (default), a for active objects,
+b for objects per slab, c for cache size, l for slab count,
+v for active slabs, n for name, p for pages per slab, s for object
+size, and u for utilization.
+.PP
+Sizes use KiB unless \-\-human selects scaled units. The summary counts
+object bytes. Cache size is the slab count times pages per slab times
+page size, including overhead.
+.SH LIMITS
+A snapshot can contain up to 8192 caches in 1 MiB.
+.SH SEE ALSO
+slabinfo(5), vmstat(8)

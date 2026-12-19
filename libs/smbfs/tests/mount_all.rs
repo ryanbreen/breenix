@@ -1,5 +1,5 @@
 // Compile the shipped command so the no-table check reaches its real I/O path.
-include!("../../../userspace/programs/src/mount.rs");
+include!("../../../userland/mount/src/shares.rs");
 
 #[test]
 fn absent_shares_table_does_nothing() {

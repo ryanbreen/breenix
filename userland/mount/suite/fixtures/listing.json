@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "path": "mountinfo",
+      "kind": "file",
+      "text": "10 1 8:1 / / rw,relatime - ext2 /dev/vda1 rw,errors=continue\n21 10 0:8 / /tmp rw,nosuid shared:3 future:1 - tmpfs tmpfs rw,size=8192k\n23 21 8:2 /sub /tmp/a\\040b ro master:3 - ext2 /dev/vda2 rw\n"
+    },
+    {
+      "path": "empty",
+      "kind": "file"
+    }
+  ]
+}
