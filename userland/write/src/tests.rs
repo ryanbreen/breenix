@@ -17,7 +17,7 @@ fn private_terminal_obeys_mesg_and_receives_bytes() {
     };
     let records = [record];
     let target = &records[0];
-    let select = |line| select_terminal(&records, &target.user, line, false);
+    let select = |line| select_terminal(&records, &target.user, line, false, Some(slave.as_fd()));
     slave
         .set_permissions(fs::Permissions::from_mode(0o600))
         .unwrap();
@@ -26,6 +26,13 @@ fn private_terminal_obeys_mesg_and_receives_bytes() {
         .set_permissions(fs::Permissions::from_mode(0o620))
         .unwrap();
     assert!(select(Some(b"../tty")).is_err());
+    let (_peer, source) = bu_sys::process::terminal_pair().unwrap();
+    source
+        .set_permissions(fs::Permissions::from_mode(0o600))
+        .unwrap();
+    let deliver = |root| select_terminal(&records, &target.user, None, root, Some(source.as_fd()));
+    assert!(deliver(true).is_ok());
+    assert!(deliver(false).is_err());
     let (mut tty, _, _) = select(Some(&target.line)).unwrap();
     let input = (&b"a\xff\x1b[31m\x9b\xc2\x9b\xe7"[..]).chain(&b"\x95\x8c\n"[..]);
     copy_message(&mut tty, input).unwrap();

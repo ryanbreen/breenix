@@ -50,13 +50,20 @@ fn choose_login<'a, T>(
         })
 }
 
+#[derive(Debug)]
+enum Denied {
+    Sender,
+    Recipient(&'static [u8]),
+}
+
 fn select_terminal<'a>(
     records: &'a [Record],
     user: &[u8],
     line: Option<&[u8]>,
     root: bool,
-) -> Result<(File, &'a [u8], usize), &'static [u8]> {
-    choose_login(records, user, line, |r| {
+    sender: Option<std::os::fd::BorrowedFd<'_>>,
+) -> Result<(File, &'a [u8], usize), Denied> {
+    let target = choose_login(records, user, line, |r| {
         let (tty, meta) = message::terminal(r, false).ok()?;
         if !root && meta.mode() & 0o020 == 0 {
             return None;
@@ -64,6 +71,15 @@ fn select_terminal<'a>(
         let time = i128::from(meta.atime()) * 1_000_000_000 + i128::from(meta.atime_nsec());
         Some((tty, time))
     })
+    .map_err(Denied::Recipient)?;
+    if !root {
+        let fd = sender.ok_or(Denied::Sender)?;
+        let file = File::from(fd.try_clone_to_owned().map_err(|_| Denied::Sender)?);
+        if file.metadata().map_err(|_| Denied::Sender)?.mode() & 0o020 == 0 {
+            return Err(Denied::Sender);
+        }
+    }
+    Ok(target)
 }
 
 fn copy_message(tty: &mut File, mut input: impl Read) -> io::Result<()> {
@@ -132,10 +148,19 @@ fn run(args: &[OsString]) -> io::Result<ExitCode> {
         }
     };
     let records = db::current(None)?;
+    use std::{io::IsTerminal, os::fd::AsFd};
+    let (stdin, stdout, stderr) = (io::stdin(), io::stdout(), io::stderr());
+    let sender = [stdin.as_fd(), stdout.as_fd(), stderr.as_fd()]
+        .into_iter()
+        .find(IsTerminal::is_terminal);
     let (mut tty, chosen, count) =
-        match select_terminal(&records, user, line, bu_sys::user_ids().0 == 0) {
+        match select_terminal(&records, user, line, bu_sys::user_ids().0 == 0, sender) {
             Ok(found) => found,
-            Err(reason) => {
+            Err(Denied::Sender) => {
+                writeln!(err, "write: you have write permission turned off")?;
+                return Ok(ExitCode::FAILURE);
+            }
+            Err(Denied::Recipient(reason)) => {
                 err.write_all(&[b"write: ".as_slice(), user, reason].concat())?;
                 if let Some(line) = line {
                     err.write_all(&[b" on ".as_slice(), line].concat())?;
