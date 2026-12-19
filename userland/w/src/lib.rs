@@ -92,14 +92,16 @@ fn run(p: Parsed<'_>) -> io::Result<()> {
         write!(out, "USER     TTY      ")?;
         if from {
             write!(out, "FROM             ")?;
+        } else {
+            write!(out, " ")?;
         }
         writeln!(
             out,
             "{}",
             if short {
-                "   IDLE WHAT"
+                "  IDLE WHAT"
             } else {
-                " LOGIN@   IDLE   JCPU   PCPU WHAT"
+                "LOGIN@   IDLE   JCPU   PCPU  WHAT"
             }
         )?;
     }
@@ -116,9 +118,9 @@ fn run(p: Parsed<'_>) -> io::Result<()> {
             continue;
         }
         let mut line = Vec::new();
-        column(&mut line, &r.user, 8);
+        column(&mut line, &r.user[..r.user.len().min(8)], 8);
         line.push(b' ');
-        column(&mut line, &r.line, 8);
+        column(&mut line, &r.line[..r.line.len().min(8)], 8);
         line.push(b' ');
         if from {
             let remote = if has("ip-addr") && r.address != [0; 16] {
@@ -128,7 +130,9 @@ fn run(p: Parsed<'_>) -> io::Result<()> {
             } else {
                 r.host.clone()
             };
-            column(&mut line, &remote, 16);
+            column(&mut line, &remote[..remote.len().min(16)], 16);
+            line.push(b' ');
+        } else {
             line.push(b' ');
         }
         if !short {
@@ -137,19 +141,28 @@ fn run(p: Parsed<'_>) -> io::Result<()> {
                 86400..604800 => "%a%H",
                 _ => "%d%b%y",
             };
-            write!(line, "{:>7}", date(r.seconds, fmt))?;
+            write!(line, "{:<7}", date(r.seconds, fmt))?;
         }
         let idle = r
             .tty()
             .map(|m| elapsed((now.saturating_sub(m.atime()).max(0) as u64).saturating_mul(100)))
             .unwrap_or_else(|| "?".into());
-        write!(line, " {idle:>6}")?;
+        write!(line, "{idle:>width$}", width = if short { 6 } else { 7 })?;
         let (job, cpu, what) = match activity(&proc, &rows, &r.line) {
-            Some((all, fg, argv)) => (elapsed(all), elapsed(fg), argv),
+            Some((all, fg, argv)) => (
+                elapsed(all),
+                if fg == 0 { "?".into() } else { elapsed(fg) },
+                argv,
+            ),
             None => ("?".into(), "?".into(), b"-".to_vec()),
         };
         if !short {
-            write!(line, " {job:>6} {cpu:>6}")?;
+            write!(line, " {job:>6}")?;
+            if cpu == "?" {
+                line.extend_from_slice(b"   ?   ");
+            } else {
+                write!(line, " {cpu:>6}")?;
+            }
         }
         line.push(b' ');
         line.extend(what);
