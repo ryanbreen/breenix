@@ -1,0 +1,45 @@
+f <two words> <unset>
+show <two words> <>
+show <changed> <set>
+after <outer> <other>
+1
+fresh unset
+n 0
+n 1
+n 2
+3 outer
+loop b
+outer
+unset <none>
+outer
+2
+outer
+3
+2
+env e=inner
+env e=shown
+pre <temp>
+outer
+tilde
+deep
+in in
+outer
+opt a
+opt b
+opt b
+1
+outer c
+opt a
+opt b
+outer d
+opt a
+opt b
+outer c
+opt a
+opt b
+3
+in
+outer
+local is a shell builtin
+trap in
+outer

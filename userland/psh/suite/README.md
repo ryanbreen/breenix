@@ -86,5 +86,12 @@ leave out or avoid.
   The reference takes `$(( $(case a in a) echo 2;; esac) + 1 ))` for a command.
 - In `[[`, the reference names an operator or a newline in another way after
   `syntax error near`, and writes one more line when the input ends.
+- `local` without a name has no output. The reference lists the names with
+  `declare`, which psh does not have.
+- `unset` of a name that is local leaves it unset until the function ends,
+  also for the commands that it runs.
+- A login shell (`-l`, or a name that begins with a hyphen) runs
+  `/etc/profile` and `$HOME/.profile`, as bash(1) describes for a shell whose
+  name is `sh`. The reference runs with `--posix`, where it does not.
 - `BASH_REMATCH` is the only name that takes a subscript. Arrays, `+=`, and
   the other extensions of the reference are absent.

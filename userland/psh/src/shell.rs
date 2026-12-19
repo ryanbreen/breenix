@@ -48,6 +48,17 @@ pub struct Variable {
     pub readonly: bool,
 }
 
+/// What a function call puts back when it ends.
+#[derive(Default)]
+pub struct Frame {
+    /// Variables that only this command has, as in `x=1 function`.
+    pub given: Vec<Bytes>,
+    /// What each `local` name was before.
+    pub outer: Vec<(Bytes, Option<Variable>)>,
+    /// The place of `getopts`, when `OPTIND` is local.
+    pub getopts: Option<(Bytes, usize)>,
+}
+
 /// Option letters, with the names `set -o` uses.
 pub const OPTIONS: [(u8, &str); 15] = [
     (b'a', "allexport"),
@@ -140,6 +151,8 @@ pub struct Shell {
     pub loops: usize,
     /// Functions and `.` scripts, where `return` works.
     pub returns: usize,
+    /// The functions that run, the innermost last.
+    pub frames: Vec<Frame>,
     /// Whether `set -e` is ignored, as in a condition.
     pub guarded: bool,
     pub interactive: bool,
@@ -201,6 +214,7 @@ impl Shell {
             keeps_redirects: false,
             loops: 0,
             returns: 0,
+            frames: Vec::new(),
             guarded: false,
             interactive: false,
             session: false,

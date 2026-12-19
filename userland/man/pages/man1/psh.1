@@ -19,6 +19,8 @@ psh \- run shell commands from a script, a string, or a terminal
 The shell language of POSIX.1-2024: quoting, parameter, command, and
 arithmetic expansion, here-documents, pipelines, lists, compound
 commands, functions, and aliases.
+The names sh and ash start the same shell.
+.PP
 With no script and no
 .BR \-c ,
 read commands from standard input. Prompt for them when standard input
@@ -34,6 +36,13 @@ the rest become $1, $2, and so on.
 .TP
 .B \-i
 Prompt, and go on after an error in a command.
+.TP
+.B \-l
+Start as a login shell. Run /etc/profile and then .profile in the home
+directory, when they exist, before any other command. A name that begins
+with a hyphen, as
+.BR login (1)
+gives it, does the same.
 .TP
 .B \-s
 Read commands from standard input, and use the operands as $1, $2, and

@@ -32,6 +32,8 @@
     {"id": "conditional-option", "argv": ["-c", "[[ abc == a?(b)* && ! abc =~ ^b && ( 2+3 -eq 5 || -f nosuch ) ]]; echo $?; [[ b < a ]]; echo $?"], "source": "gnu"},
     {"id": "loops", "argv": [], "source": "gnu"},
     {"id": "functions", "argv": [], "source": "gnu"},
+    {"id": "local", "argv": [], "source": "gnu"},
+    {"id": "local-errors", "argv": [], "source": "gnu"},
     {"id": "assignments", "argv": [], "source": "gnu"},
     {"id": "export-readonly", "argv": [], "source": "gnu"},
     {"id": "positional", "argv": [], "source": "gnu"},
@@ -192,6 +194,8 @@
     {"id": "fc-usage", "argv": [], "source": "manual"},
     {"id": "terminal", "source": "manual", "argv": ["-i"], "env": {"TERM": "xterm", "PS1": "$(echo ready >>/dev/tty)\n"}, "steps": [{"wait": "ready", "row": 1, "col": 1}, {"send": "cat && echo no\r"}, {"send": "line\r"}, {"wait": "line", "row": 4, "col": 1}, {"send": "\u0003"}, {"wait": "ready", "row": 5, "col": 3}, {"send": "echo s=$?\r"}, {"wait": "ready", "row": 8, "col": 1}, {"send": "read x; echo \"[$x]\"\r"}, {"send": "a word\r"}, {"wait": "ready", "row": 12, "col": 1}, {"send": "exit\r"}, {"exit": true}]},
     {"id": "ignoreeof", "source": "manual", "argv": ["-i", "-o", "ignoreeof"], "env": {"TERM": "xterm", "PS1": "$(echo ready >>/dev/tty)\n"}, "steps": [{"wait": "ready", "row": 1, "col": 1}, {"send": "\u0004"}, {"wait": "ready", "row": 2, "col": 1}, {"send": "exit\r"}, {"exit": true}]},
+    {"id": "login", "argv": [], "source": "manual"},
+    {"id": "names", "argv": [], "source": "manual"},
     {"id": "interactive-exec", "argv": ["-ic", "exec kill -TERM $$"], "source": "manual"}
   ]
 }

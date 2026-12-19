@@ -49,7 +49,7 @@ const fn regular(name: &'static str, run: fn(&mut Shell, &[Bytes]) -> Flow<i32>)
     }
 }
 
-static BUILTINS: [Builtin; 38] = [
+static BUILTINS: [Builtin; 39] = [
     special(".", dot),
     special(":", |_, _| Ok(0)),
     regular("[", |shell, args| {
@@ -79,6 +79,7 @@ static BUILTINS: [Builtin; 38] = [
     regular("hash", hash),
     regular("jobs", jobs::jobs),
     regular("kill", jobs::kill),
+    regular("local", local),
     regular("printf", |shell, args| utility(shell, args, printf::main)),
     regular("pwd", directory::pwd),
     regular("read", read),
@@ -432,6 +433,55 @@ fn attribute(shell: &mut Shell, args: &[Bytes], readonly: bool) -> Flow<i32> {
         }
     }
     all_valid(shell, valid)
+}
+
+/// Keep variables to the function that runs. POSIX leaves `local` to the
+/// shell, and scripts for sh use it.
+fn local(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
+    let names = match letters(shell, args, b"", "name[=value] ...") {
+        Ok((_, names)) => names,
+        Err(status) => return Ok(status),
+    };
+    let Some(depth) = shell.frames.len().checked_sub(1) else {
+        shell.error(b"local: can only be used in a function");
+        return Ok(1);
+    };
+    let mut status = 0;
+    for word in names {
+        let end = word.iter().position(|&b| b == b'=');
+        let name = &word[..end.unwrap_or(word.len())];
+        if !is_name(name) {
+            shell.error(&[b"local: `", &word[..], b"': not a valid identifier"].concat());
+            status = 1;
+            continue;
+        }
+        let old = shell.variables.get(name).cloned();
+        if old.as_ref().is_some_and(|variable| variable.readonly) {
+            shell.error_about(&[b"local: ", name].concat(), "readonly variable");
+            status = 1;
+            continue;
+        }
+        let frame = &mut shell.frames[depth];
+        if !frame.outer.iter().any(|(known, _)| known == name) {
+            let given = frame.given.iter().any(|known| known == name);
+            frame.outer.push((name.to_vec(), old));
+            if name == b"OPTIND" {
+                frame.getopts = Some(shell.getopts.clone());
+                shell.getopts.1 = 0;
+            }
+            if name == b"PATH" {
+                shell.hashed.clear();
+            }
+            if !given {
+                // It has no value yet. It still goes to the environment.
+                shell.variable(name).value = None;
+            }
+        }
+        if let Some(end) = end {
+            shell.assign(name, word[end + 1..].to_vec())?;
+        }
+    }
+    Ok(status)
 }
 
 fn unset(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {

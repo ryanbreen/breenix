@@ -18,7 +18,7 @@ pub struct Parsed {
     pub ended: bool,
     /// `-o` or `+o` without a name asks for a list.
     pub list: Option<bool>,
-    /// Letters only the command line has: `c`, `i`, and `s`.
+    /// Letters only the command line has: `c`, `i`, `l`, and `s`.
     pub invocation: Bytes,
     /// The last setting of job control, which then starts or stops.
     pub monitor: Option<bool>,

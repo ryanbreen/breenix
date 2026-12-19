@@ -7,7 +7,7 @@ use crate::{
     parser::{Parser, SyntaxError},
     quote,
     script::Script,
-    shell::{Flow, Opt, Shell, Unwind, Variable},
+    shell::{Flow, Frame, Opt, Shell, Unwind, Variable},
     traps::Session,
 };
 use bu_diag::{file_error, CANNOT_EXECUTE, FAILURE, NOT_FOUND, TROUBLE};
@@ -662,7 +662,10 @@ impl Shell {
             self.variable(&assignment.name).export = true;
         }
         match run {
-            Run::Function(body) => self.call(&body, words.to_vec()),
+            Run::Function(body) => {
+                let given = assignments.iter().map(|a| a.name.clone()).collect();
+                self.call(&body, words.to_vec(), given)
+            }
             Run::Builtin(builtin) => {
                 self.status = (builtin.run)(self, words)?;
                 Ok(())
@@ -691,7 +694,7 @@ impl Shell {
         Ok(())
     }
 
-    fn call(&mut self, body: &Command, mut words: Vec<Bytes>) -> Flow {
+    fn call(&mut self, body: &Command, mut words: Vec<Bytes>, given: Vec<Bytes>) -> Flow {
         use crate::input::Host;
         if self.deep() {
             self.error_about(&words[0], "functions are nested too deeply");
@@ -701,7 +704,18 @@ impl Shell {
         let parameters = std::mem::replace(&mut self.parameters, words);
         let loops = std::mem::take(&mut self.loops);
         self.returns += 1;
+        self.frames.push(Frame {
+            given,
+            ..Frame::default()
+        });
         let result = self.command(body, false);
+        let frame = self.frames.pop().unwrap_or_default();
+        for (name, variable) in frame.outer.into_iter().rev() {
+            self.put_back(name, variable);
+        }
+        if let Some(getopts) = frame.getopts {
+            self.getopts = getopts;
+        }
         self.returns -= 1;
         self.loops = loops;
         self.parameters = parameters;
