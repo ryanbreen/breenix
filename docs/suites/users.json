@@ -233,6 +233,14 @@
           "title": "Exclusive watchdog open, timeout, keepalive, and magic close"
         },
         {
+          "id": "offsets",
+          "title": "Devices without a position accept any valid offset, and terminals refuse one"
+        },
+        {
+          "id": "interrupt-echo",
+          "title": "The terminal echoes ^C and leaves the cursor on that line"
+        },
+        {
           "id": "proc-fd-other",
           "title": "Refuse descriptor and private process access across users"
         },

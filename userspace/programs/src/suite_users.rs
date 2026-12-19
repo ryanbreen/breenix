@@ -87,6 +87,8 @@ static SUITE: Suite = suite(
             case("fd-links", "Descriptor links reopen the redirected standard input", suite_proc_devices::descriptors),
             case("random", "Random devices return bytes within their documented read limits", suite_proc_devices::random),
             case("watchdog", "Exclusive watchdog open, timeout, keepalive, and magic close", suite_proc_devices::watchdog),
+            case("offsets", "Devices without a position accept any valid offset, and terminals refuse one", suite_proc_devices::offsets),
+            case("interrupt-echo", "The terminal echoes ^C and leaves the cursor on that line", suite_proc_devices::interrupt_echo),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
             case("proc-exe-other-eacces", "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own", proc_exe_other),
