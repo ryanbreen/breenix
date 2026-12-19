@@ -435,8 +435,8 @@ fn attribute(shell: &mut Shell, args: &[Bytes], readonly: bool) -> Flow<i32> {
     all_valid(shell, valid)
 }
 
-/// Keep variables to the function that runs. POSIX leaves `local` to the
-/// shell, and scripts for sh use it.
+/// Keep variables, or with `-` the settings, to the function that runs. POSIX
+/// leaves `local` to the shell, and scripts for sh use it.
 fn local(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     let names = match letters(shell, args, b"", "name[=value] ...") {
         Ok((_, names)) => names,
@@ -461,9 +461,16 @@ fn local(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
             status = 1;
             continue;
         }
+        // In `x=1 local x` the name keeps that value, and what the caller gets
+        // back is the variable from before the assignment.
         let frame = &mut shell.frames[depth];
+        let assigned = shell.temporary[frame.temporary..]
+            .iter_mut()
+            .filter_map(|entry| entry.take_if(|(known, _)| known == name))
+            .reduce(|oldest, _| oldest);
         if !frame.outer.iter().any(|(known, _)| known == name) {
-            let given = frame.given.iter().any(|known| known == name);
+            let given = assigned.is_some() || frame.given.iter().any(|known| known == name);
+            let old = assigned.map_or(old, |(_, before)| before);
             frame.outer.push((name.to_vec(), old));
             if name == b"OPTIND" {
                 frame.getopts = Some(shell.getopts.clone());

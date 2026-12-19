@@ -35,9 +35,6 @@ pub enum Found {
     Nothing,
 }
 
-/// Variables as they were before a command's own assignments.
-type Outer = Vec<(Bytes, Option<Variable>)>;
-
 /// What a command that is not a special built-in runs.
 enum Run {
     Function(Rc<Command>),
@@ -623,17 +620,18 @@ impl Shell {
             self.status = FAILURE.into();
             return if special { Err(Unwind::Abort) } else { Ok(()) };
         }
-        let outer: Outer = assignments
-            .iter()
-            .filter(|_| !special)
-            .map(|a| (a.name.clone(), self.variables.get(&a.name).cloned()))
-            .collect();
+        let own = self.temporary.len();
+        for assignment in assignments.iter().filter(|_| !special) {
+            let name = assignment.name.clone();
+            let variable = self.variables.get(&name).cloned();
+            self.temporary.push(Some((name, variable)));
+        }
         let result = self.run_with(&words, assignments, scope, run, later, tail);
         // For `command exec` the redirections belong to `command`.
         if lookup == Lookup::All && std::mem::take(&mut self.keeps_redirects) {
             self.keep(scope);
         }
-        for (name, variable) in outer.into_iter().rev() {
+        for (name, variable) in self.temporary.split_off(own).into_iter().rev().flatten() {
             self.put_back(name, variable);
         }
         result
@@ -706,6 +704,7 @@ impl Shell {
         self.returns += 1;
         self.frames.push(Frame {
             given,
+            temporary: self.temporary.len(),
             ..Frame::default()
         });
         let result = self.command(body, false);

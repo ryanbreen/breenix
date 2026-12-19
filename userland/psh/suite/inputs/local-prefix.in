@@ -1,0 +1,13 @@
+# `x=temp local x` makes a local variable, and the caller's stays as it was.
+x=outer
+f() { x=temp command local x=inner; echo "in=$x"; }; f; echo "out=$x"
+f() { x=temp local x=inner; echo "in=$x"; }; f; echo "out=$x"
+f() { x=temp command local x; echo "in=$x"; }; f; echo "out=$x"
+f() { x=temp local y=1; echo "in=$x"; }; f; echo "out=$x"
+f() { local x=first; x=temp command local x=two; echo "in=$x"; }; f; echo "out=$x"
+f() { x=temp command local x=inner; g; echo "in=$x"; }
+g() { x=deep command local x=deeper; echo "g=$x"; }; f; echo "out=$x"
+g() { local x=deep; echo "g=$x"; }
+f() { x=temp g; echo "in=$x"; }; f; echo "out=$x"
+f() { x=temp command local x=inner; return 3; }; x=given f; echo "$? out=$x"
+unset x; f() { x=temp command local x=inner; echo "in=$x"; }; f; echo "out=${x-unset}"

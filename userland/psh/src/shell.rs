@@ -57,6 +57,8 @@ pub struct Frame {
     pub outer: Vec<(Bytes, Option<Variable>)>,
     /// The place of `getopts`, when `OPTIND` is local.
     pub getopts: Option<(Bytes, usize)>,
+    /// Where this call's part of `Shell::temporary` begins.
+    pub temporary: usize,
 }
 
 /// Option letters, with the names `set -o` uses.
@@ -153,6 +155,9 @@ pub struct Shell {
     pub returns: usize,
     /// The functions that run, the innermost last.
     pub frames: Vec<Frame>,
+    /// What to put back after the commands that run with assignments of their
+    /// own. `local` takes the entries whose names it makes local.
+    pub temporary: Vec<Option<(Bytes, Option<Variable>)>>,
     /// Whether `set -e` is ignored, as in a condition.
     pub guarded: bool,
     pub interactive: bool,
@@ -215,6 +220,7 @@ impl Shell {
             loops: 0,
             returns: 0,
             frames: Vec::new(),
+            temporary: Vec::new(),
             guarded: false,
             interactive: false,
             session: false,
