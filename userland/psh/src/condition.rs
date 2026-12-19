@@ -47,7 +47,11 @@ impl Shell {
             Condition::Unary { operator, word } => {
                 let text = self.expand_text(word)?;
                 self.trace_test(negated, &[&[b'-', *operator], shown(&text)])?;
-                (!self.unary(*operator, &text)).into()
+                let found = match operator {
+                    b'v' => self.has_value(&text)?,
+                    _ => self.unary(*operator, &text),
+                };
+                (!found).into()
             }
             Condition::Binary {
                 operator,
@@ -104,10 +108,6 @@ impl Shell {
                 .iter()
                 .position(|(_, name)| name.as_bytes() == text)
                 .is_some_and(|index| self.is_set(index)),
-            b'v' => match std::str::from_utf8(text).map(str::parse::<usize>) {
-                Ok(Ok(number)) => number <= self.parameters.len(),
-                _ => self.value(text).is_some(),
-            },
             // There are no name references.
             b'R' => false,
             b'a' => test_expr::unary(b"-e", text).unwrap_or(false),
@@ -116,25 +116,48 @@ impl Shell {
         }
     }
 
-    /// Compare two arithmetic expressions. An error is only false, but the
-    /// script ends if it is one of `set -u` or of an assignment.
-    fn compare(&mut self, left: &[u8], right: &[u8]) -> Flow<Option<Ordering>> {
-        let mut values = [0; 2];
-        for (value, text) in values.iter_mut().zip([left, right]) {
-            *value = match arith::evaluate(text, self) {
-                Ok(value) => value,
-                Err(message) if message.is_empty() => return Err(self.abort()),
-                Err(message) if message.ends_with(arith::UNBOUND) => {
-                    self.error(&message);
-                    return Err(self.abort());
-                }
-                Err(message) => {
-                    self.error(&[b"[[: ", &message[..]].concat());
-                    return Ok(None);
-                }
-            };
+    /// Whether the variable, the positional parameter, or the element of
+    /// `BASH_REMATCH` that this names is set.
+    fn has_value(&mut self, name: &[u8]) -> Flow<bool> {
+        if let Ok(Ok(number)) = std::str::from_utf8(name).map(str::parse::<usize>) {
+            return Ok(number <= self.parameters.len());
         }
-        Ok(Some(values[0].cmp(&values[1])))
+        let subscript = name.strip_prefix(MATCHES);
+        let subscript = subscript.and_then(|text| text.strip_prefix(b"[")?.strip_suffix(b"]"));
+        Ok(match subscript {
+            Some(b"") => false,
+            Some(b"@" | b"*") => !self.matches().is_empty(),
+            Some(text) => {
+                let index = self.evaluate(text)?;
+                index.is_some_and(|index| self.matched(index).is_some())
+            }
+            None => self.value(name).is_some(),
+        })
+    }
+
+    fn compare(&mut self, left: &[u8], right: &[u8]) -> Flow<Option<Ordering>> {
+        let Some(left) = self.evaluate(left)? else {
+            return Ok(None);
+        };
+        let right = self.evaluate(right)?;
+        Ok(right.map(|right| left.cmp(&right)))
+    }
+
+    /// Evaluate an arithmetic expression. An error only makes the condition
+    /// false, but the script ends if it is one of `set -u` or of an assignment.
+    fn evaluate(&mut self, text: &[u8]) -> Flow<Option<i64>> {
+        match arith::evaluate(text, self) {
+            Ok(value) => Ok(Some(value)),
+            Err(message) if message.is_empty() => Err(self.abort()),
+            Err(message) if message.ends_with(arith::UNBOUND) => {
+                self.error(&message);
+                Err(self.abort())
+            }
+            Err(message) => {
+                self.error(&[b"[[: ", &message[..]].concat());
+                Ok(None)
+            }
+        }
     }
 
     /// Search for a regular expression, and keep what its groups matched.
@@ -196,6 +219,14 @@ impl Shell {
         };
         let rest = self.matches.iter().skip(1).cloned();
         std::iter::once(first).chain(rest).collect()
+    }
+
+    /// One of those elements. A negative index counts from the end.
+    pub fn matched(&self, index: i64) -> Option<Bytes> {
+        let mut elements = self.matches();
+        let back = if index < 0 { elements.len() as i64 } else { 0 };
+        let index = usize::try_from(index.saturating_add(back)).ok()?;
+        elements.get_mut(index).map(std::mem::take)
     }
 }
 

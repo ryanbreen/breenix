@@ -1,0 +1,8 @@
+t() { if command eval "$1"; then echo "T $1"; else echo "$? $1"; fi; }
+i=1
+[[ v12 =~ ^v([0-9]+)(x)?$ ]]
+t '[[ -v BASH_REMATCH[1] && -v BASH_REMATCH[2] && -v BASH_REMATCH[-1] ]]'
+t '[[ -v BASH_REMATCH[$i] && -v BASH_REMATCH["$i"] && -v BASH_REMATCH[i+1] ]]'
+t '[[ -v BASH_REMATCH[3] || -v BASH_REMATCH[] || -v BASH_REMATCH[1]x ]]'
+t '[[ -v BASH_REMATCH[@] && -v BASH_REMATCH ]]'
+t '[[ x =~ y || -v BASH_REMATCH[0] || -v BASH_REMATCH[*] ]]'

@@ -26,6 +26,7 @@
     {"id": "conditional", "argv": [], "source": "gnu"},
     {"id": "conditional-groups", "argv": [], "source": "gnu"},
     {"id": "conditional-regex", "argv": [], "source": "gnu"},
+    {"id": "conditional-captures", "argv": [], "source": "gnu"},
     {"id": "conditional-errors", "argv": [], "source": "gnu"},
     {"id": "conditional-trace", "argv": [], "source": "gnu"},
     {"id": "conditional-option", "argv": ["-c", "[[ abc == a?(b)* && ! abc =~ ^b && ( 2+3 -eq 5 || -f nosuch ) ]]; echo $?; [[ b < a ]]; echo $?"], "source": "gnu"},

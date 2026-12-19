@@ -317,12 +317,7 @@ impl Shell {
     /// The element of `BASH_REMATCH` that a subscript stands for.
     fn element(&mut self, subscript: &[Part]) -> Flow<Option<Bytes>> {
         let index = self.calculate(subscript)?;
-        let mut elements = self.matches();
-        // A negative one counts from the end.
-        let back = if index < 0 { elements.len() as i64 } else { 0 };
-        let index = usize::try_from(index.saturating_add(back)).ok();
-        let found = index.and_then(|index| elements.get_mut(index));
-        Ok(found.map(std::mem::take))
+        Ok(self.matched(index))
     }
 
     /// The value of a parameter other than the lists.
