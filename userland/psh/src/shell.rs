@@ -310,7 +310,11 @@ impl Shell {
             Some(std::env::current_dir().ok()?.into_os_string().into_vec())
         });
         match pwd {
-            Some(pwd) => self.variable(b"PWD").value = Some(pwd),
+            Some(pwd) => {
+                let variable = self.variable(b"PWD");
+                variable.value = Some(pwd);
+                variable.export = true;
+            }
             None => drop(self.variables.remove(&b"PWD"[..])),
         }
     }

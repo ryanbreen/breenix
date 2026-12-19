@@ -10,12 +10,12 @@ use bu_diag::TROUBLE;
 use bu_sys::{
     handlers::caught,
     signal::{
-        kill, sigaction, signame, Sigaction, Signal, SignalSet, SIGABRT, SIGALRM, SIGCHLD, SIGHUP,
-        SIGINT, SIGIO, SIGKILL, SIGPIPE, SIGQUIT, SIGSTOP, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU,
-        SIGUSR1, SIGUSR2, SIG_IGN,
+        self, kill, sigaction, signame, Sigaction, Signal, SignalSet, SIGABRT, SIGALRM, SIGCHLD,
+        SIGHUP, SIGINT, SIGIO, SIGKILL, SIGPIPE, SIGQUIT, SIGSTOP, SIGTERM, SIGTSTP, SIGTTIN,
+        SIGTTOU, SIGUSR1, SIGUSR2, SIG_IGN,
     },
 };
-use std::{collections::BTreeMap, ops::RangeInclusive};
+use std::{borrow::Cow, collections::BTreeMap, ops::RangeInclusive};
 
 /// The condition `EXIT` in the place of a signal number.
 const EXIT: i32 = 0;
@@ -74,18 +74,66 @@ pub struct Traps {
     held: bool,
 }
 
-/// The name of a condition without its prefix.
-pub fn name(number: i32) -> &'static str {
+/// The name of a condition without its prefix. A real-time signal is named
+/// from the nearer end of their range, and a signal without a name is its number.
+pub fn name(number: i32) -> Cow<'static, str> {
+    let range = signal::real_time();
+    let (first, last) = (*range.start(), *range.end());
     if number == EXIT {
-        return "EXIT";
+        return "EXIT".into();
+    }
+    if range.contains(&number) {
+        return match (number - first, last - number) {
+            (0, _) => "RTMIN".into(),
+            (_, 0) => "RTMAX".into(),
+            (up, _) if up <= (last - first) / 2 => format!("RTMIN+{up}").into(),
+            (_, down) => format!("RTMAX-{down}").into(),
+        };
     }
     let name = signame(number);
-    name.strip_prefix("SIG").unwrap_or(name)
+    if name.ends_with("UNKNOWN") {
+        return number.to_string().into();
+    }
+    name.strip_prefix("SIG").unwrap_or(name).into()
 }
 
 /// The signals that have names here, in order.
 pub fn named() -> impl Iterator<Item = i32> {
-    SIGNALS.filter(|&n| Signal::from_number(n).is_some() && !name(n).ends_with("UNKNOWN"))
+    let range = signal::real_time();
+    SIGNALS.filter(move |&n| {
+        range.contains(&n) || Signal::from_number(n).is_some() && !signame(n).ends_with("UNKNOWN")
+    })
+}
+
+/// A real-time signal from its distance to either end of their range.
+fn real_time(name: &[u8]) -> Option<i32> {
+    let range = signal::real_time();
+    let (base, sign, distance) = match (name.strip_prefix(b"RTMIN"), name.strip_prefix(b"RTMAX")) {
+        (Some(rest), _) => (*range.start(), b'+', rest),
+        (_, Some(rest)) => (*range.end(), b'-', rest),
+        _ => return None,
+    };
+    let distance = match distance.split_first() {
+        None => 0,
+        Some((&first, digits)) if first == sign && digits.iter().all(u8::is_ascii_digit) => {
+            std::str::from_utf8(digits).ok()?.parse().ok()?
+        }
+        Some(_) => return None,
+    };
+    let number = if sign == b'+' {
+        base.checked_add(distance)?
+    } else {
+        base.checked_sub(distance)?
+    };
+    range.contains(&number).then_some(number)
+}
+
+/// Whether the C library keeps the signal for itself. The kernel refuses an
+/// action for SIGKILL and SIGSTOP too, but to set one here is not an error.
+fn reserved(number: i32) -> bool {
+    let mut action = Sigaction::default_action();
+    !matches!(number, EXIT | SIGKILL | SIGSTOP)
+        && sigaction(number, None, Some(&mut action)).is_err()
 }
 
 /// A condition from its number or name. The prefix and the case do not
@@ -93,7 +141,8 @@ pub fn named() -> impl Iterator<Item = i32> {
 pub fn parse(word: &[u8]) -> Option<i32> {
     if !word.is_empty() && word.iter().all(u8::is_ascii_digit) {
         let number = std::str::from_utf8(word).ok()?.parse().ok()?;
-        return (number == EXIT || named().any(|n| n == number)).then_some(number);
+        let known = number == EXIT || Signal::from_number(number).is_some();
+        return known.then_some(number);
     }
     let upper = word.to_ascii_uppercase();
     match upper.strip_prefix(b"SIG").unwrap_or(&upper) {
@@ -101,7 +150,7 @@ pub fn parse(word: &[u8]) -> Option<i32> {
         b"CLD" => Some(SIGCHLD),
         b"IOT" => Some(SIGABRT),
         b"IO" | b"POLL" => Some(SIGIO),
-        short => named().find(|&n| name(n).as_bytes() == short),
+        short => real_time(short).or_else(|| named().find(|&n| name(n).as_bytes() == short)),
     }
 }
 
@@ -462,8 +511,14 @@ pub fn trap(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     };
     let show = |number: i32, action: Option<&Bytes>| {
         let action = action.map_or(b"-".to_vec(), |action| quote::single(action));
-        let name = name(number).as_bytes();
-        [b"trap -- ", &action[..], b" ", name, b"\n"].concat()
+        [
+            b"trap -- ",
+            &action[..],
+            b" ",
+            name(number).as_bytes(),
+            b"\n",
+        ]
+        .concat()
     };
     if words.is_empty() {
         let mut list = shell.traps.listed();
@@ -495,8 +550,10 @@ pub fn trap(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
         }
         return Ok(status);
     }
-    // A number in the place of the action is a condition to reset.
-    let resets = words[0].iter().all(u8::is_ascii_digit) && !words[0].is_empty();
+    // A number in the place of the action is a condition to reset. So is a
+    // single operand that names one.
+    let resets = words[0].iter().all(u8::is_ascii_digit) && !words[0].is_empty()
+        || words.len() == 1 && parse(&words[0]).is_some();
     let (action, conditions) = if resets {
         (None, words)
     } else {
@@ -509,6 +566,10 @@ pub fn trap(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     let mut status = 0;
     for word in conditions {
         match parse(word) {
+            Some(number) if action.is_some() && reserved(number) => {
+                shell.error_about(&[b"trap: ", &word[..]].concat(), "cannot be trapped");
+                status = 1;
+            }
             Some(number) => shell.traps.set(number, action),
             None => {
                 invalid(shell, word);

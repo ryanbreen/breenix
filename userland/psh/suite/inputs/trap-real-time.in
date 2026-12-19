@@ -1,0 +1,13 @@
+# Real-time signals by name and number. RTMIN has another number on each host.
+trap 'echo caught' RTMAX-9; trap
+kill -s RTMAX-9 $$; kill -55 $$
+trap - 55; echo $?; trap
+trap 'echo named' SIGRTMIN+3 rtmax; trap
+kill -RTMIN+3 $$; kill -RTMAX $$
+trap - RTMIN+3 64; trap 'echo first' RTMIN; echo $?; trap; kill -RTMIN $$
+kill -"$(kill -l RTMIN)" $$; trap - RTMIN
+trap x RTMIN-1; echo $?; trap x RTMIN+99; echo $?; trap x RTMAX+1; echo $?
+trap x 65; echo $?
+kill -l 64 192 50; kill -l RTMAX RTMAX-1
+for name in $(kill -l); do case $name in RTMIN|RTMAX|RTMIN+14|RTMAX-14) echo "$name";; esac; done
+(sleep 5 & kill -RTMAX $!; wait $!; echo $?) 2>/dev/null

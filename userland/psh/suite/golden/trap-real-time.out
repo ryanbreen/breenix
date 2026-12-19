@@ -1,0 +1,26 @@
+trap -- 'echo caught' RTMAX-9
+caught
+caught
+0
+trap -- 'echo named' RTMIN+3
+trap -- 'echo named' RTMAX
+named
+named
+0
+trap -- 'echo first' RTMIN
+first
+first
+1
+1
+1
+1
+RTMAX
+RTMAX
+RTMAX-14
+64
+63
+RTMIN
+RTMIN+14
+RTMAX-14
+RTMAX
+192

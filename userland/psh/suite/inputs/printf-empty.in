@@ -1,0 +1,5 @@
+# An empty operand is not a number, so it is an error. A missing one is 0.
+printf '%d\n' '' 7 && echo no; echo $?
+printf '%i %u %x %f\n' '' '' '' ''; echo $?
+printf '%*d|%.*s|\n' '' 5 '' text; echo $?
+printf '%d %u %x %f\n'; echo $?

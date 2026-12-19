@@ -40,6 +40,11 @@ pub mod signal {
         SIGALRM, SIGCHLD, SIGHUP, SIGINT, SIGKILL, SIGPIPE, SIGQUIT, SIGTERM, SIGXCPU, SIGXFSZ,
     };
     use crate::Handler;
+    /// The shell has no real-time signals on these hosts. macOS lacks them.
+    #[allow(clippy::reversed_empty_ranges)]
+    pub fn real_time() -> std::ops::RangeInclusive<i32> {
+        1..=0
+    }
     pub const SIG_DFL: Handler = Handler::named(crate::os::abi::SIG_DFL);
     pub const SIG_IGN: Handler = Handler::named(crate::os::abi::SIG_IGN);
     #[cfg(target_os = "freebsd")]

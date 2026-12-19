@@ -61,7 +61,7 @@ const fn regular(name: &'static str, run: fn(&mut Shell, &[Bytes]) -> Flow<i32>)
     }
 }
 
-static BUILTINS: [Builtin; 39] = [
+static BUILTINS: [Builtin; 40] = [
     special(".", dot),
     special(":", |_, _| Ok(0)),
     regular("[", |shell, args| {
@@ -92,13 +92,16 @@ static BUILTINS: [Builtin; 39] = [
     regular("jobs", jobs::jobs),
     regular("kill", jobs::kill),
     regular("local", local),
-    regular("printf", |shell, args| utility(shell, args, printf::main)),
+    regular("printf", |shell, args| {
+        utility(shell, args, printf::builtin)
+    }),
     regular("pwd", directory::pwd),
     regular("read", read),
     special("readonly", |shell, args| attribute(shell, args, true)),
     special("return", return_),
     special("set", options::set),
     special("shift", shift),
+    special("source", dot),
     regular("test", |shell, args| {
         // As a built-in, the utility has no options of its own.
         utility(shell, args, test_expr::main)
@@ -318,25 +321,40 @@ fn eval(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     Ok(shell.status)
 }
 
+/// Find the first readable file in `PATH`. Unlike a command, it need not be
+/// executable.
+fn open_in_path(shell: &Shell, name: &[u8]) -> io::Result<Script> {
+    let path = shell.value(b"PATH").unwrap_or_default();
+    let mut result: io::Result<Script> = Err(io::ErrorKind::NotFound.into());
+    for candidate in exec::candidates(name, &path) {
+        if !Path::new(OsStr::from_bytes(&candidate)).is_file() {
+            continue;
+        }
+        let script = Script::open(&candidate);
+        if script.is_ok() {
+            return script;
+        }
+        // Say why the first one was passed over, if there is no other.
+        if matches!(&result, Err(error) if error.kind() == io::ErrorKind::NotFound) {
+            result = script;
+        }
+    }
+    result
+}
+
+/// `.`, and `source`, which POSIX leaves to the shell.
 fn dot(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     let args = operands(args);
     let Some(name) = args.get(1) else {
-        shell.error(b".: filename argument required");
-        usage(shell, ".", "filename [arguments]");
+        let command = String::from_utf8_lossy(&args[0]);
+        shell.error(format!("{command}: filename argument required").as_bytes());
+        usage(shell, &command, "filename [arguments]");
         return Err(failed(shell, TROUBLE));
     };
-    // Unlike a command, the file need not be executable.
-    let file = |path: &[u8]| Path::new(OsStr::from_bytes(path)).to_owned();
-    let path = if name.contains(&b'/') {
-        Some(name.clone())
+    let script = if name.contains(&b'/') {
+        Script::open(name)
     } else {
-        let path = shell.value(b"PATH").unwrap_or_default();
-        let found = exec::candidates(name, &path).find(|path| file(path).is_file());
-        found
-    };
-    let script = match path {
-        Some(path) => Script::open(&path),
-        None => Err(io::ErrorKind::NotFound.into()),
+        open_in_path(shell, name)
     };
     let script = match script {
         Ok(script) => script,
@@ -880,14 +898,11 @@ fn getopts(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
             status = 1;
         }
     }
-    if !shell.check_name("getopts", name) {
-        return Ok(1);
-    }
     let index: Bytes = index.to_string().into();
-    let mut set = shell.try_assign(b"OPTIND", index.clone()) && shell.try_assign(name, found);
+    let mut set = shell.try_assign(b"OPTIND", index.clone());
     shell.getopts = (index, offset);
     match argument {
-        Some(argument) => set = set && shell.try_assign(b"OPTARG", argument),
+        Some(argument) => set &= shell.try_assign(b"OPTARG", argument),
         None => {
             if shell
                 .variables
@@ -898,6 +913,8 @@ fn getopts(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
             }
         }
     }
+    // A name that cannot be set is an error, and the option is still used up.
+    set &= shell.check_name("getopts", name) && shell.try_assign(name, found);
     Ok(if set { status } else { TROUBLE.into() })
 }
 

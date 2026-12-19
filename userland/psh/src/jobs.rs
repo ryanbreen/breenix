@@ -11,7 +11,8 @@ use bu_sys::{
     set_terminal_attributes,
     shell::{self as sys, Fork},
     signal::{
-        kill as send, signame, Signal, SIGCONT, SIGHUP, SIGINT, SIGKILL, SIGTERM, SIGTSTP, SIGTTIN,
+        self, kill as send, signame, Signal, SIGCONT, SIGHUP, SIGINT, SIGKILL, SIGTERM, SIGTSTP,
+        SIGTTIN,
     },
     terminal::TCSADRAIN,
     terminal_attributes, Termios,
@@ -73,6 +74,10 @@ impl State {
 /// How a signal ended a command, in words.
 fn death(status: ExitStatus) -> String {
     let signal = status.signal().and_then(Signal::from_number);
+    let range = signal::real_time();
+    if let Some(number) = status.signal().filter(|n| range.contains(n)) {
+        return format!("Real-time signal {}", number - range.start());
+    }
     let name = match signal {
         Some(Signal::HUP) => "Hangup",
         Some(Signal::INT) => "Interrupt",
@@ -87,6 +92,8 @@ fn death(status: ExitStatus) -> String {
         Some(Signal::PIPE) => "Broken pipe",
         Some(Signal::ALRM) => "Alarm clock",
         Some(Signal::TERM) => "Terminated",
+        Some(Signal::USR1) => "User defined signal 1",
+        Some(Signal::USR2) => "User defined signal 2",
         Some(signal) => signal.name(),
         None => "Unknown signal",
     };
@@ -440,7 +447,12 @@ impl Shell {
             }
         }
         // A signal between the fork and the child's own actions waits.
-        let blocked = self.traps.handles_any().then(|| self.traps.handled());
+        let mut waits = self.traps.handled();
+        if muted {
+            waits.insert(Signal::INT);
+            waits.insert(Signal::QUIT);
+        }
+        let blocked = (muted || self.traps.handles_any()).then_some(waits);
         let old = blocked.and_then(|set| set.block().ok());
         if self.interactive && self.traps.interrupting() == Some(SIGINT) {
             if let Some(old) = old {

@@ -1,0 +1,15 @@
+# The built-in pads and cuts %b and %q, takes a flag that has no use, and leaves
+# out surplus text without a word.
+p() { printf "$@"; echo "[$?]"; }
+p '(%5b)(%-5b)(%.2b)(%3.1b)' a b cde fgh
+p '(%05b)(%3b)' 'a\tb'
+p '(%-5b)(%5b)' 'a\cb' no
+p '(%5q)(%-5q)' b c
+p '(%06s)(%-06s)(%0.0s)(%#s)' 42 42 no x
+p "(%06c)(%.1c)(%'s)" x y z
+p '%d %i\n' \' \"
+p "%d %d\n" "'a" "'bc"
+p 'plain\n' extra
+p '%d\n' x 2>/dev/null
+printf 2>/dev/null; echo $?
+printf -- 2>/dev/null; echo $?

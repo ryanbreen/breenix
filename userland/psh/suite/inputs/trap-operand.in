@@ -1,0 +1,9 @@
+# One operand that names a condition resets it. Another one is a usage error.
+trap 'echo int' INT; trap 'echo term' TERM
+trap INT; echo $?; trap
+trap -- TERM; echo $?; trap
+command trap foo; echo "$?"
+command trap ''; echo "$?"; command trap -; echo "$?"
+(trap foo; echo no) 2>/dev/null; echo "$?"
+trap 'echo no' EXIT; trap EXIT; echo "$?"
+trap 'echo no' KILL STOP; echo "$?"

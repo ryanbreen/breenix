@@ -1,0 +1,11 @@
+# cd sets PWD and OLDPWD in the environment of later commands, also when they
+# were not set before.
+top=$PWD
+show() { env | while IFS= read -r line; do case $line in
+    "PWD=$top"*) new=${line#"PWD=$top"}; echo "PWD top$new";; esac; done
+    env | while IFS= read -r line; do case $line in
+    "OLDPWD=$top"*) echo "OLDPWD top${line#"OLDPWD=$top"}";; esac; done; }
+show; cd d; show; cd "$top/link"; show
+unset PWD OLDPWD; cd "$top/d/e"; show
+(readonly PWD; cd "$top" 2>/dev/null; echo $(($? > 0)))
+(readonly OLDPWD; cd "$top" 2>/dev/null; echo $(($? > 0)))

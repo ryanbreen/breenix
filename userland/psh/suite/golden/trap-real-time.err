@@ -1,0 +1,4 @@
+{prog}: line 9: trap: RTMIN-1: invalid signal specification
+{prog}: line 9: trap: RTMIN+99: invalid signal specification
+{prog}: line 9: trap: RTMAX+1: invalid signal specification
+{prog}: line 10: trap: 65: invalid signal specification
