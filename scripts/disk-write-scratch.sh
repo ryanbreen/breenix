@@ -4,7 +4,9 @@
 set -euo pipefail
 [ "$#" -eq 1 ] || { echo "usage: $0 NEW_IMAGE" >&2; exit 2; }
 root="$(cd "$(dirname "$0")/.." && pwd)"
-# An image that exists is refused.
+# A path that exists is refused, whatever its type. noclobber alone would pass a
+# device, or a symlink to one; it stops a file made after this check.
+[ ! -e "$1" ] && [ ! -L "$1" ] || { echo "$1 already exists" >&2; exit 2; }
 (set -C; : > "$1") 2>/dev/null || { echo "$1 already exists or cannot be created" >&2; exit 2; }
 work="$(mktemp -d "${TMPDIR:-/tmp}/disk-write.XXXXXX")"
 trap 'rm -f "$work/volume"; rmdir "$work"' EXIT
