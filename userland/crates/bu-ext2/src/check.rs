@@ -15,6 +15,7 @@ pub struct Report {
     pub lost: bool,
     pub errors: bool,
     pub modified: bool,
+    pub problems: Vec<String>,
     pub counts: Option<(usize, usize)>,
     pub fragmented: usize,
 }
@@ -214,6 +215,7 @@ pub fn check(
         lost: false,
         errors: false,
         modified: false,
+        problems: Vec::new(),
         counts: None,
         fragmented: 0,
     };
@@ -356,10 +358,15 @@ pub fn check(
         order.append(&mut scan.children);
     }
     report.fragmented = scan.fragmented;
-    let mut approve = |msg: &str| match mode {
-        Mode::Read => Ok(false),
-        Mode::Ask => ask(msg),
-        _ => Ok(true),
+    let mut approve = |msg: &str| {
+        if mode != Mode::Ask && !matches!(msg, "Create /lost+found" | "Fix free blocks count") {
+            report.problems.push(msg.to_owned());
+        }
+        match mode {
+            Mode::Read => Ok(false),
+            Mode::Ask => ask(msg),
+            _ => Ok(true),
+        }
     };
     for (no, &addr) in addresses.iter().enumerate() {
         if no < 11 && no != 2 {
@@ -368,8 +375,15 @@ pub fn check(
         if (addr == 0) != (scan.links[no] == 0) || scan.links[no] > 65535 {
             return Err(bad());
         }
-        if addr != 0 && word(&read(f, addr + 26, 2)?, 0) != scan.links[no] {
-            if approve("Fix inode link count")? {
+        if addr == 0 {
+            continue;
+        }
+        let before = word(&read(f, addr + 26, 2)?, 0);
+        if before != scan.links[no] {
+            if approve(&format!(
+                "Inode {no} ref count is {before}, should be {}.  Fix",
+                scan.links[no]
+            ))? {
                 edits.push((addr + 26, (scan.links[no] as u16).to_le_bytes().to_vec()))
             } else {
                 report.errors = true
@@ -429,7 +443,9 @@ pub fn check(
             }
         }
         if expected != group.blocks {
-            if approve("Fix block bitmap")? {
+            if approve(&format!(
+                "Group {g} block bitmap differs from allocated blocks.  Fix"
+            ))? {
                 edits.push((group.bm * size, expected))
             } else {
                 report.errors = true
@@ -441,7 +457,15 @@ pub fn check(
         let d = &mut desc[32 * g..];
         for (p, v) in [(12, group.n - used), (14, left), (16, group.dirs)] {
             if word(d, p) != v {
-                if approve("Fix group totals")? {
+                let field = match p {
+                    12 => "free blocks",
+                    14 => "free inodes",
+                    _ => "directories",
+                };
+                if approve(&format!(
+                    "Group {g} {field} count is {}, should be {v}.  Fix",
+                    word(d, p)
+                ))? {
                     put(d, p, v);
                     edits.push(((first + 1) * size + 32 * g + p, d[p..p + 2].to_vec()))
                 } else {
@@ -460,10 +484,13 @@ pub fn check(
         }
     }
     if long(&sb, 16) != unused {
-        if approve("Fix free inodes count")? {
+        if approve(&format!(
+            "Free inodes count wrong ({}, counted={unused}).  Fix",
+            long(&sb, 16)
+        ))? {
             put32(&mut sb, 16, unused);
             report.modified = true
-        } else {
+        } else if mode != Mode::Read {
             report.errors = true
         }
     }

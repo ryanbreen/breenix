@@ -114,6 +114,18 @@ fn run(p: &Parsed<'_>, out: &mut impl Write, _name: &str) -> Result<u8> {
         }
         Err(e) => return Err(e),
     };
+    for problem in &r.problems {
+        writeln!(
+            out,
+            "{problem}? {}",
+            if mode == Mode::Read { "no" } else { "yes" }
+        )?;
+    }
+    if mode == Mode::Preen && !r.lost {
+        if let Some((before, after)) = r.counts {
+            writeln!(out, "Free blocks count wrong ({before}, counted={after}).")?
+        }
+    }
     let stats = r.stats;
     let prefix = |out: &mut dyn Write| -> Result<()> {
         out.write_all(if r.label.is_empty() {
