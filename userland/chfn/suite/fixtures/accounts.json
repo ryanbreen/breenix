@@ -1,0 +1,65 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "db",
+      "mode": "0755"
+    },
+    {
+      "kind": "directory",
+      "path": "db/etc",
+      "mode": "0755"
+    },
+    {
+      "kind": "directory",
+      "path": "db/etc/default",
+      "mode": "0755"
+    },
+    {
+      "kind": "directory",
+      "path": "db/home",
+      "mode": "0755"
+    },
+    {
+      "kind": "directory",
+      "path": "db/srv",
+      "mode": "0755"
+    },
+    {
+      "path": "db/etc/login.defs",
+      "kind": "file",
+      "mode": "0644",
+      "text": "USERGROUPS_ENAB yes\nUID_MIN 1000\nUID_MAX 60000\nSYS_UID_MIN 100\nSYS_UID_MAX 999\nGID_MIN 1000\nGID_MAX 60000\nSYS_GID_MIN 100\nSYS_GID_MAX 999\n"
+    },
+    {
+      "path": "db/etc/default/useradd",
+      "kind": "file",
+      "mode": "0644",
+      "text": "SHELL=/bin/sh\n"
+    },
+    {
+      "path": "db/etc/passwd",
+      "kind": "file",
+      "mode": "0644",
+      "text": "test:x:2100:2100::/home/test:/bin/sh\nbase:x:1100:1100::/:/bin/sh\n"
+    },
+    {
+      "path": "db/etc/shadow",
+      "kind": "file",
+      "mode": "0600",
+      "text": "test:!*:18000:0:90:7:2::\nbase:!:18001:0:90:7:::\n"
+    },
+    {
+      "path": "db/etc/group",
+      "kind": "file",
+      "mode": "0644",
+      "text": "staff:x:2100:test\nbase:x:1100:\nwheel:x:10:\n"
+    },
+    {
+      "path": "db/etc/gshadow",
+      "kind": "file",
+      "mode": "0600",
+      "text": "staff:!::test\nbase:!::\nwheel:!::\n"
+    }
+  ]
+}

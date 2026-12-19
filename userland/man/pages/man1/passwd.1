@@ -1,0 +1,51 @@
+.TH PASSWD 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+passwd \- Change a password or inspect its status
+.SH SYNOPSIS
+.B passwd [OPTIONS] [LOGIN]
+.SH DESCRIPTION
+Ordinary callers must verify their existing password. Administrative updates require root. New passwords contain 8 to 1024 bytes.
+Database files are limited to 1 MiB. Only a process without elevated IDs may select an offline tree.
+.SH OPTIONS
+.TP
+.B \-l, \-\-lock
+Disable password authentication.
+.TP
+.B \-u, \-\-unlock
+Remove one password lock.
+.TP
+.B \-d, \-\-delete
+Clear the stored password.
+.TP
+.B \-e, \-\-expire
+Require a change at the next login.
+.TP
+.B \-S, \-\-status
+Show the state and aging fields.
+.TP
+.B \-a, \-\-all
+With -S, report every account.
+.TP
+.B \-n, \-\-mindays DAYS
+Set the minimum age.
+.TP
+.B \-x, \-\-maxdays DAYS
+Set the maximum age.
+.TP
+.B \-i, \-\-inactive DAYS
+Set the grace period.
+.TP
+.B \-w, \-\-warndays DAYS
+Set the warning interval.
+.TP
+.B \-q, \-\-quiet
+Omit the success message.
+.TP
+.B \-P, \-\-prefix DIR
+Read and update account files below DIR.
+.TP
+.B \-h, \-\-help
+Show usage.
+.TP
+.B \-R, \-\-root DIR
+Use an offline account tree owned by the caller.

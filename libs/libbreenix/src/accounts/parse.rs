@@ -21,10 +21,14 @@ pub fn id(text: &[u8]) -> Option<u32> {
 }
 
 pub fn fields<const N: usize>(line: &[u8]) -> Option<[&[u8]; N]> {
+    core::str::from_utf8(line).ok()?;
+    byte_fields(line)
+}
+
+fn byte_fields<const N: usize>(line: &[u8]) -> Option<[&[u8]; N]> {
     if line.iter().any(|b| b.is_ascii_control()) {
         return None;
     }
-    core::str::from_utf8(line).ok()?;
     let mut out = [&[][..]; N];
     let mut parts = line.split(|b| *b == b':');
     for slot in &mut out {
@@ -55,7 +59,10 @@ pub struct Passwd<'a> {
 }
 impl<'a> Passwd<'a> {
     pub fn parse(line: &'a [u8]) -> Option<Self> {
-        let f = fields::<7>(line)?;
+        // The name, placeholder, and IDs are ASCII. Only GECOS is opaque.
+        let f = byte_fields::<7>(line)?;
+        core::str::from_utf8(f[5]).ok()?;
+        core::str::from_utf8(f[6]).ok()?;
         if !valid_name(f[0]) || f[1] != b"x" || !absolute(f[5]) || !absolute(f[6]) {
             return None;
         }

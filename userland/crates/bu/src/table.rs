@@ -3,6 +3,8 @@
 const COMMANDS: &[Command] = &[
     ("[", "test", Pipe::Default, bracket::main),
     #[cfg(target_os = "breenix")]
+    ("adduser", "adduser", Pipe::Ignore, adduser::main),
+    #[cfg(target_os = "breenix")]
     ("adjtimex", "adjtimex", Pipe::Ignore, adjtimex::main),
     ("ar", "ar", Pipe::Ignore, ar::main),
     ("arch", "uname", Pipe::Default, arch::main),
@@ -26,12 +28,18 @@ const COMMANDS: &[Command] = &[
     ("cat", "cat", Pipe::Default, cat::main),
     #[cfg(target_os = "breenix")]
     ("chage", "chage", Pipe::Ignore, chage::main),
+    #[cfg(target_os = "breenix")]
+    ("chfn", "chfn", Pipe::Ignore, chfn::main),
     ("chgrp", "chown", Pipe::Default, chgrp::main),
     ("chmod", "chown", Pipe::Default, chmod::main),
     ("chown", "chown", Pipe::Default, chown::main),
+    #[cfg(target_os = "breenix")]
+    ("chpasswd", "chpasswd", Pipe::Ignore, chpasswd::main),
     ("chroot", "chroot", Pipe::Inherit, chroot::main),
     #[cfg(target_os = "breenix")]
     ("chrt", "chrt", Pipe::Inherit, chrt::main),
+    #[cfg(target_os = "breenix")]
+    ("chsh", "chsh", Pipe::Ignore, chsh::main),
     #[cfg(target_os = "breenix")]
     ("chvt", "chvt", Pipe::Default, chvt::main),
     ("cksum", "cksum", Pipe::Default, cksum::main),
@@ -101,6 +109,8 @@ const COMMANDS: &[Command] = &[
     ("gawk", "gawk", Pipe::Default, gawk::main),
     ("getconf", "getconf", Pipe::Default, getconf::main),
     ("getopt", "getopt", Pipe::Default, getopt::main),
+    #[cfg(target_os = "breenix")]
+    ("gpasswd", "gpasswd", Pipe::Ignore, gpasswd::main),
     ("grep", "grep", Pipe::Default, grep::main),
     #[cfg(target_os = "breenix")]
     ("groupadd", "groupadd", Pipe::Ignore, groupadd::main),
@@ -200,6 +210,8 @@ const COMMANDS: &[Command] = &[
     ("mv", "cp", Pipe::Default, mv::main),
     ("namei", "namei", Pipe::Default, namei::main),
     ("nc", "nc", Pipe::Ignore, nc::main),
+    #[cfg(target_os = "breenix")]
+    ("newgrp", "newgrp", Pipe::Ignore, newgrp::main),
     ("nice", "nice", Pipe::Inherit, nice::main),
     ("nl", "nl", Pipe::Default, nl::main),
     ("nohup", "nohup", Pipe::Inherit, nohup::main),
@@ -210,6 +222,8 @@ const COMMANDS: &[Command] = &[
     ("od", "od", Pipe::Ignore, od::main),
     #[cfg(target_os = "breenix")]
     ("openvt", "openvt", Pipe::Ignore, openvt::main),
+    #[cfg(target_os = "breenix")]
+    ("passwd", "passwd", Pipe::Ignore, passwd::main),
     ("paste", "paste", Pipe::Default, paste::main),
     ("patch", "patch", Pipe::Default, patch::main),
     ("pathchk", "pathchk", Pipe::Default, pathchk::main),
@@ -267,6 +281,8 @@ const COMMANDS: &[Command] = &[
     ("setlogcons", "setlogcons", Pipe::Ignore, setlogcons::main),
     ("setsid", "setsid", Pipe::Inherit, setsid::main),
     ("sfdisk", "sfdisk", Pipe::Default, sfdisk::main),
+    #[cfg(target_os = "breenix")]
+    ("sg", "newgrp", Pipe::Ignore, sg::main),
     ("sha1sum", "cksum", Pipe::Default, sha1sum::main),
     ("sha224sum", "cksum", Pipe::Default, sha224sum::main),
     ("sha256sum", "cksum", Pipe::Default, sha256sum::main),
@@ -351,6 +367,10 @@ const COMMANDS: &[Command] = &[
     ("vdir", "ls", Pipe::Default, vdir::main),
     ("vi", "vi", Pipe::Ignore, vi::main),
     ("view", "vi", Pipe::Ignore, view::main),
+    #[cfg(target_os = "breenix")]
+    ("vigr", "vipw", Pipe::Ignore, vigr::main),
+    #[cfg(target_os = "breenix")]
+    ("vipw", "vipw", Pipe::Ignore, vipw::main),
     #[cfg(target_os = "breenix")]
     ("vmstat", "vmstat", Pipe::Default, vmstat::main),
     #[cfg(target_os = "breenix")]

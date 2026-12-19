@@ -26,7 +26,7 @@ or exiting releases the lock; there is no stale lock-file removal protocol.
 
 Wonderland's account tools use this same lock for offline roots. They check
 the kind, ownership, mode, and link count of each database. A prefix owned
-by the caller can be edited without privilege. The tools refuse mismatched
+by the caller can be edited without privilege. Offline edits refuse mismatched
 real and effective IDs. Each database or configuration file is limited to
 1 MiB, each process status to 64 KiB, and skeleton traversal to 64 levels.
 
@@ -75,8 +75,28 @@ The passwd library operation reads the real caller ID from the kernel, requires
 effective root, checks the old password for a non-root caller changing their
 own password, and refuses changes to another account. New passwords contain
 8 to 1024 bytes and use SHA-512-crypt with a random 16-character salt and
-100000 rounds. The interactive set-ID passwd command arrives with the admin
-milestone; this milestone adds no executable stub or set-ID program.
+100000 rounds. The set-ID commands determine authority from the real UID.
+They check the database again under the lock after interactive input.
+The standalone programs carry the modes in [the design](design.md).
+The multi-call binary has no privilege. The ordinary sg executable passes
+its command to the installed newgrp, which checks membership or a group
+password and verifies the real, effective, and saved IDs before exec.
+
+The profile, password, group, editor, and adduser commands take the shared
+record lock and link a PID file into the four database lock names on
+publication. They remove only links to that inode. The editor holds the locks
+throughout the edit and works on a 0600 copy in a private directory.
+The cleanup child removes that directory on premature EOF. When gshadow
+is absent, the first protected group edit initializes a locked mirror.
+The Debian-style service account default uses the local name for GID 65534
+when nogroup is absent. The image provides /usr/sbin/nologin via /bin/nologin.
+
+The batch input limit for chpasswd is 1 MiB. It rejects SHA256 requests
+and imports because session authentication requires SHA512. Existing
+SHA256 records survive unrelated edits.
+The host fixture in `userland/crates/bu-shadow/tests/account_commands.py`
+takes the directory of standalone binaries and checks publication, lock
+contention, and cleanup when the editor's parent is killed.
 Account tools and password changes append sanitized records to the 0640
 authentication log, fsync it, and send the record to the root-only `/dev/kmsg`
 audit sink. Records contain action and result fields, omitting passwords and hashes.

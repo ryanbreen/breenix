@@ -1,0 +1,155 @@
+//! Set-ID entry points never follow a caller-selected database path. Ordinary
+//! fixture binaries have no authority beyond that of the prefix owner.
+use super::*;
+use ac::session::Secret;
+use std::io::{self, Write};
+mod adduser;
+mod editor;
+mod groups;
+mod locks;
+mod passwords;
+mod profile;
+#[cfg(test)]
+mod tests;
+
+fn one<'a>(a: &'a Args) -> Result<&'a [u8]> {
+    match a.0.operands.as_slice() {
+        [login] => name(login.as_bytes()),
+        _ => Err("expected one name".into()),
+    }
+}
+fn caller(db: &Db, uid: u32) -> Result<&Row> {
+    db.users
+        .iter()
+        .find(|r| parse::id(&r[2]) == Some(uid))
+        .ok_or_else(|| "no account for caller".into())
+}
+
+fn target<'a>(db: &'a Db, a: &Args, uid: u32) -> Result<&'a [u8]> {
+    let user = match a.0.operands.as_slice() {
+        [] => caller(db, uid)?,
+        [login] => {
+            if let Some(id) = parse::id(login.as_bytes()) {
+                caller(db, id)?
+            } else {
+                &db.users[lookup(&db.users, login.as_bytes())?]
+            }
+        }
+        _ => return Err("expected one name".into()),
+    };
+    if uid != 0 && number(&user[2])? != uid {
+        return Err("may change only your own account".into());
+    }
+    Ok(&user[0])
+}
+
+fn snapshot(root: &Path) -> Result<Db> {
+    let _lock = ac::Lock::acquire_prefix(root)?;
+    let db = Db::load(root)?;
+    db.validate_edit()?;
+    Ok(db)
+}
+
+pub(super) fn execute(tool: &str, a: &Args) -> Result<()> {
+    let (real, effective) = bu_sys::user_ids();
+    let offline = a.has("root") || a.has("prefix");
+    if (real != effective
+        && (offline
+            || effective != 0
+            || !matches!(tool, "passwd" | "chfn" | "chsh" | "newgrp" | "gpasswd")))
+        || bu_sys::real_gid() != bu_sys::effective_gid()
+    {
+        return Err("elevated invocation refused".into());
+    }
+    if tool == "sg" {
+        return groups::forward(a);
+    }
+    if !offline && effective != 0 {
+        return Err("root required".into());
+    }
+    let root = root_path(tool, a)?;
+    trusted(&root)?;
+    let live = fs::canonicalize(&root).map_err(ioerr)? == Path::new("/");
+    if live && effective != 0 {
+        return Err("root required".into());
+    }
+    let uid = if live { real } else { 0 };
+    if tool == "newgrp" {
+        return groups::enter(a, uid, None);
+    }
+    if tool == "chsh" && a.has("list-shells") {
+        return profile::list(&root, a);
+    }
+    bu_sys::replace_umask(0o077);
+    let old = snapshot(&root)?;
+    if matches!(tool, "vipw" | "vigr") {
+        return guarded(&root, &old, |dir| editor::edit(&root, tool, a, &old, dir));
+    }
+    let mut db = old.clone();
+    let label = match tool {
+        "passwd" if a.has("all") => return passwords::all(&db, a, uid),
+        "passwd" | "chfn" | "chsh" => target(&old, a, uid)?,
+        "chpasswd" => b"-",
+        "adduser" => name(a.0.operands.first().ok_or("expected one name")?.as_bytes())?,
+        _ => one(a)?,
+    };
+    // No terminal, pipe input, or password derivation under the write lock.
+    let mut action = || {
+        match tool {
+            "passwd" => passwords::change(&mut db, a, uid, label)?,
+            "chpasswd" => passwords::batch(&mut db, a)?,
+            "chsh" | "chfn" => profile::change(&root, &mut db, tool, a, uid, label)?,
+            "gpasswd" => groups::manage(&mut db, a, uid, label)?,
+            "adduser" => adduser::prepare(&mut db, a, label)?,
+            _ => return Err("unknown account operation".into()),
+        }
+        if old == db {
+            return Ok(());
+        }
+        guarded(&root, &old, |_| {
+            if tool == "adduser" {
+                adduser::create(&root, &db, a, label)?;
+            }
+            publish(&root, &old, &db)
+        })
+    };
+    let result = action();
+    let login = std::str::from_utf8(label).map_err(|_| "invalid name")?;
+    if live && !a.has("status") {
+        ac::audit(&root, tool, login, result.is_ok())?
+    }
+    result?;
+    if tool == "passwd" && !a.has("quiet") && !a.has("status") {
+        println!("passwd: password updated for {login}");
+    }
+    Ok(())
+}
+
+fn publish(root: &Path, old: &Db, db: &Db) -> Result<()> {
+    db.preflight()?;
+    if old.secrets.is_none() && db.secrets.is_some() {
+        // First use on systems without gshadow. Install a locked mirror
+        // before applying the requested mutation, including on rollback.
+        let mut baseline = old.clone();
+        let bytes = encode(groups::protected(&mut baseline), "gshadow")?;
+        ac::replace(root, "gshadow", &bytes, 0o600, &mut || Ok(()))?;
+        db.publish(root, &baseline)
+    } else {
+        db.publish(root, old)
+    }
+}
+
+fn guarded(root: &Path, old: &Db, op: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let mut mask = bu_sys::SignalSet::default();
+    for n in 1..=bu_sys::signal::LAST_NAMED {
+        if let Some(s) = bu_sys::Signal::from_number(n) {
+            if !matches!(s, bu_sys::Signal::KILL | bu_sys::Signal::STOP) {
+                mask.insert(s)
+            }
+        }
+    }
+    let saved = mask.block().map_err(ioerr)?;
+    let result = locks::write(root, old, op);
+    saved.restore().map_err(ioerr)?;
+    result
+}
