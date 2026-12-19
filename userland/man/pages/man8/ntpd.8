@@ -13,6 +13,8 @@ clock. When several servers reply, require an overlapping majority of the
 valid samples and weight the survivors by inverse distance.
 .PP
 The client normally starts a new session and polls every 64 seconds.
+After the first update, corrections over 128 milliseconds must persist
+for 900 seconds of successful polls before the clock changes.
 It steps the realtime clock using
 .BR clock_settime (2).
 This requires permission to change system time. A correction can move

@@ -132,6 +132,9 @@ fn adjust(
     now: i128,
     offset: i128,
     gate: &mut bool,
+    first: bool,
+    spike: &mut Option<Instant>,
+    at: Instant,
     set: impl FnOnce(bu_sys::Timespec) -> io::Result<()>,
 ) -> io::Result<()> {
     if offset.abs() > 1000 * NS && !*gate {
@@ -139,6 +142,15 @@ fn adjust(
         let _ = bu_syslog::local(99, b"ntpd", message.as_bytes());
         return Err(io::Error::other(message));
     }
+    // RFC 5905 Figure 28. After synchronization, suppress a large
+    // correction until it persists for WATCH on the monotonic clock.
+    if !first
+        && offset.abs() > 128_000_000
+        && at.duration_since(*spike.get_or_insert(at)) < Duration::from_secs(900)
+    {
+        return Ok(());
+    }
+    *spike = None;
     let target = now + offset;
     set(bu_sys::Timespec {
         tv_sec: i64::try_from(target.div_euclid(NS)).map_err(io::Error::other)?,
@@ -150,26 +162,38 @@ fn adjust(
 
 fn synchronize(mut peers: Vec<Association>, quit: bool, mut gate: bool) -> io::Result<()> {
     let mut first = true;
+    let mut spike = None;
+    let mut synchronized = false;
     loop {
         let next = Instant::now() + Duration::from_secs(64);
         let result = collect(&mut peers, first).and_then(|samples| select(&samples));
         match result {
             Ok(offset) => {
-                adjust(now()?, offset, &mut gate, |t| {
-                    bu_sys::set_clock_time(0, &t).map_err(|e| {
-                        if e.raw_os_error() == Some(bu_sys::errno::EPERM) {
-                            io::Error::other("clock_settime: operation not permitted")
-                        } else {
-                            io::Error::other(format!("clock_settime: {e}"))
-                        }
-                    })
-                })?;
+                adjust(
+                    now()?,
+                    offset,
+                    &mut gate,
+                    !synchronized,
+                    &mut spike,
+                    Instant::now(),
+                    |t| {
+                        bu_sys::set_clock_time(0, &t).map_err(|e| {
+                            if e.raw_os_error() == Some(bu_sys::errno::EPERM) {
+                                io::Error::other("clock_settime: operation not permitted")
+                            } else {
+                                io::Error::other(format!("clock_settime: {e}"))
+                            }
+                        })
+                    },
+                )?;
+                synchronized = true;
                 if quit {
                     return Ok(());
                 }
             }
             Err(e) if quit || peers.iter().all(|p| p.disabled) => return Err(e),
             Err(e) => {
+                spike = None;
                 let _ = bu_syslog::local(100, b"ntpd", e.to_string().as_bytes());
             }
         }

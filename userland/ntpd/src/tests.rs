@@ -1,4 +1,33 @@
 use super::*;
+
+#[test]
+fn isolated_spike() {
+    let start = Instant::now();
+    let mut spike = None;
+    let mut applied = Vec::new();
+    for (seconds, offset) in [
+        (0, NS / 1000),
+        (64, 500 * NS),
+        (128, NS / 1000),
+        (1024, 500 * NS),
+        (1924, 500 * NS),
+    ] {
+        adjust(
+            0,
+            offset,
+            &mut false,
+            seconds == 0,
+            &mut spike,
+            start + Duration::from_secs(seconds),
+            |t| {
+                applied.push(t.tv_sec);
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(applied, [0, 0, 500]);
+}
 use wire::{sample, stamp};
 
 #[test]
@@ -42,8 +71,26 @@ fn first_adjustment_consumes_panicgate() {
         applied.push(t);
         Ok(())
     };
-    adjust(now, -1500 * NS - NS / 2, &mut gate, &mut set).unwrap();
-    assert!(adjust(now, 1001 * NS, &mut gate, &mut set).is_err());
+    adjust(
+        now,
+        -1500 * NS - NS / 2,
+        &mut gate,
+        true,
+        &mut None,
+        Instant::now(),
+        &mut set,
+    )
+    .unwrap();
+    assert!(adjust(
+        now,
+        1001 * NS,
+        &mut gate,
+        false,
+        &mut None,
+        Instant::now(),
+        &mut set
+    )
+    .is_err());
     assert_eq!(
         applied,
         [bu_sys::Timespec {
