@@ -41,13 +41,38 @@
           "cols": 80
         },
         {
-          "wait": "-",
+          "wait": "--",
           "row": 3,
           "col": 1
         },
         {
+          "wait": "  ",
+          "row": 4,
+          "col": 1
+        },
+        {
           "wait": "--",
-          "row": 3,
+          "row": 5,
+          "col": 1
+        },
+        {
+          "resize": true,
+          "rows": 255,
+          "cols": 80
+        },
+        {
+          "wait": "-",
+          "row": 4,
+          "col": 1
+        },
+        {
+          "wait": " ",
+          "row": 5,
+          "col": 1
+        },
+        {
+          "wait": "-",
+          "row": 6,
           "col": 1
         },
         {
