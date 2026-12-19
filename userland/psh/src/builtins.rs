@@ -17,17 +17,23 @@ use crate::{
 use bu_diag::{file_error, NOT_FOUND, TROUBLE};
 use bu_fmt::escape;
 use bu_sys::{
+    errno::{ENODEV, ENOTTY},
     screen::poll_input,
     shell::{self as sys, Limit},
     signal::{Signal, SignalSet, SIGALRM, SIGPIPE},
     terminal::lflag,
+    terminal_attributes,
 };
 use std::{
     ffi::{OsStr, OsString},
+    fs::File,
     io,
     os::{
         fd::AsFd,
-        unix::ffi::{OsStrExt, OsStringExt},
+        unix::{
+            ffi::{OsStrExt, OsStringExt},
+            fs::FileTypeExt,
+        },
     },
     path::Path,
     process::ExitCode,
@@ -973,6 +979,22 @@ fn seconds(text: &[u8]) -> Option<Duration> {
     Duration::try_from_secs_f64(time).ok()
 }
 
+/// Whether standard input is a terminal. A device that does not say could
+/// show what is typed, so that is an error.
+fn terminal_input() -> io::Result<bool> {
+    let input = io::stdin();
+    let Err(error) = terminal_attributes(input.as_fd()) else {
+        return Ok(true);
+    };
+    let file = input.as_fd().try_clone_to_owned();
+    let kind = file.and_then(|file| File::from(file).metadata());
+    let device = kind.map_or(true, |data| data.file_type().is_char_device());
+    if device && !matches!(error.raw_os_error(), Some(ENOTTY | ENODEV)) {
+        return Err(error);
+    }
+    Ok(false)
+}
+
 fn read(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     const SYNOPSIS: &str =
         "[-rs] [-d delim] [-n count] [-p prompt] [-t seconds] [-u fd] [name ...]";
@@ -1067,7 +1089,15 @@ fn read(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
         let ready = poll_input(Some(io::stdin().as_fd()), Duration::ZERO);
         return Ok((!ready.unwrap_or(false)).into());
     }
-    let terminal = bu_sys::isatty_fd(0);
+    let refuse = |shell: &Shell, error: &io::Error| {
+        shell.error_about(b"read: cannot set the terminal's modes", &file_error(error));
+        Ok(1)
+    };
+    let terminal = match terminal_input() {
+        Ok(terminal) => terminal,
+        Err(error) if silent => return refuse(shell, &error),
+        Err(_) => false,
+    };
     // A time that the clock cannot hold is as good as no limit.
     reading.deadline = time.and_then(|time| Instant::now().checked_add(time));
     let mut off = 0;
@@ -1084,7 +1114,11 @@ fn read(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
         reading.line(shell)
     };
     let result = if terminal && off != 0 {
-        shell.with_modes(off, run)
+        match shell.with_modes(off, run) {
+            Ok(result) => result,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => Err(error),
+            Err(error) => return refuse(shell, &error),
+        }
     } else {
         run(shell)
     };

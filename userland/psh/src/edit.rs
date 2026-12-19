@@ -66,6 +66,17 @@ impl Raw {
         set_terminal_attributes(io::stdin().as_fd(), TCSADRAIN, &modes)?;
         Ok(Self(normal))
     }
+
+    /// The same from the modes of now. tcsetattr(3) succeeds if it can make
+    /// any one of its changes, so look at the result.
+    fn checked(off: u32) -> io::Result<Self> {
+        let modes = || terminal_attributes(io::stdin().as_fd());
+        let raw = Self::new(modes()?, off)?;
+        if modes()?.c_lflag & off != 0 {
+            return Err(io::Error::other("the terminal kept its modes"));
+        }
+        Ok(raw)
+    }
 }
 
 impl Drop for Raw {
@@ -91,14 +102,20 @@ fn size() -> (usize, usize) {
 }
 
 impl Shell {
-    /// Run something with some of the terminal's local modes off. A signal
-    /// that ends the shell waits until the old modes are back.
-    pub fn with_modes<T>(&mut self, off: u32, run: impl FnOnce(&Self) -> T) -> T {
+    /// Run something with some of the terminal's local modes off, but not if
+    /// they stay on. A signal that ends the shell waits until the old modes
+    /// are back.
+    pub fn with_modes<T>(&mut self, off: u32, run: impl FnOnce(&Self) -> T) -> io::Result<T> {
         self.traps.hold();
-        let normal = terminal_attributes(io::stdin().as_fd());
-        let raw = normal.and_then(|normal| Raw::new(normal, off));
-        let result = run(self);
-        drop(raw);
+        let raw = loop {
+            match Raw::checked(off) {
+                Err(error)
+                    if error.kind() == io::ErrorKind::Interrupted
+                        && self.traps.interrupting().is_none() => {}
+                raw => break raw,
+            }
+        };
+        let result = raw.map(|_raw| run(self));
         if let Some(number) = self.traps.let_go() {
             self.die(number);
         }
