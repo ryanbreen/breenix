@@ -1,0 +1,8 @@
+# An error gives more than 1, which is the end of the options. The option is
+# used up, and OPTARG and OPTIND go on.
+set -- -c arg -h
+getopts hc: bad- 2>/dev/null; echo "$(($? > 1)) [$bad] [$OPTARG] $OPTIND"
+getopts hc: o; echo "$? $o $OPTIND"
+getopts hc: o; echo "$?"
+OPTIND=1; getopts hc: 1x 2>/dev/null; echo $(($? > 1))
+readonly r; OPTIND=1; getopts hc: r 2>/dev/null; echo "$(($? > 1)) [$OPTARG] $OPTIND"

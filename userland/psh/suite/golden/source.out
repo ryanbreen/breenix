@@ -1,0 +1,11 @@
+args 2 a
+before
+5
+sourced
+found
+0
+source is a special shell builtin
+source
+1
+1
+1

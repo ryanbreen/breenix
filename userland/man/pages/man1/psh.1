@@ -119,13 +119,16 @@ lists them as commands that restore them.
 .SH BUILT-IN COMMANDS
 Special:
 .BR . ", " : ", " break ", " continue ", " eval ", " exec ", " exit ,
-.BR export ", " readonly ", " return ", " set ", " shift ", " times ,
+.BR export ", " readonly ", " return ", " set ", " shift ", " source ", " times ,
 .BR trap ,
 and
 .BR unset .
 An error in one of these ends a script. Run it through
 .B command
 to go on.
+.B source
+is another name for
+.BR . .
 .PP
 Regular:
 .BR [ ", " alias ", " bg ", " cd ", " command ", " echo ", " false ", " fc ,
@@ -213,8 +216,9 @@ runs ACTION when the shell gets a signal, or for
 when it ends. An empty action ignores the signal, and \- restores the
 default. Alone,
 .B trap
-lists the actions as commands that restore them. A signal that was ignored
-when a script started stays ignored.
+lists the actions as commands that restore them. With a condition and no action,
+it restores the default. Real-time signals are RTMIN, RTMIN+N, RTMAX\-N, and
+RTMAX. A signal that was ignored when a script started stays ignored.
 .SH ENVIRONMENT
 .TP
 .B ENV

@@ -1,0 +1,7 @@
+# Without job control, SIGINT and SIGQUIT do not reach a background command,
+# however early they come.
+n=0
+while [ $n -lt 8 ]; do
+    sleep 0.2 & kill -QUIT $!; kill -INT $!; wait $!; echo $?
+    n=$((n+1))
+done

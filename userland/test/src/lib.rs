@@ -259,6 +259,11 @@ impl<'a> Words<'a> {
         }
         let first = self.take()?;
         let value = match self.0 {
+            // The word in a group can look like an operator.
+            [word, b")", rest @ ..] if first == b"(" => {
+                self.0 = rest;
+                !word.is_empty()
+            }
             [op, _, ..] if binary(op) => self.comparison(first)?,
             [_, op, ..] if first == b"-l" && numeric(op) => {
                 let left = self.take()?.len().to_string();

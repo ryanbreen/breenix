@@ -1,0 +1,8 @@
+# source is another name for the dot utility.
+source ./args.sh a b; source ./return.sh; echo $?
+v=old; v=new source ./set.sh; echo "$v"
+PATH=$PATH:lib; source found.sh; echo $?
+type source; command -v source
+command source ./none; echo $?
+(source ./none; echo no); echo $(($? > 0))
+(source 2>/dev/null; echo no); echo $(($? > 0))

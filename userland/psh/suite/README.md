@@ -58,8 +58,16 @@ leave out or avoid.
   2.15 says. In a subshell of a subshell, and in `(trap) | cat`, those are only
   the ignored signals. The reference lists the actions of the main shell.
 - SIGQUIT keeps its default action in a script.
-- `kill` accepts signal names in either case, and with a `SIG` prefix. It has
-  no names for real-time signals.
+- `kill` accepts signal names in either case, and with a `SIG` prefix.
+- `trap` with one operand resets that condition, as other shells named `sh` do.
+  The reference calls it a usage error.
+- The shell's children start with SIGINT and SIGQUIT ignored when they run in
+  the background without job control. In the reference, a signal that comes
+  just after the fork can still end them.
+- `getopts` gives 2 for a name that is not valid, since 1 is the end of the
+  options.
+- `cd` exports `PWD` and `OLDPWD` also after `unset` removed them, since POSIX
+  has it set the environment variable.
 - The message for a command that a signal ended has no process ID or text.
 - `jobs` forgets a job after it reports its end, and `wait` with the ID of
   such a job gives 127.
@@ -91,6 +99,11 @@ leave out or avoid.
   The reference takes `$(( $(case a in a) echo 2;; esac) + 1 ))` for a command.
 - In `[[`, the reference names an operator or a newline in another way after
   `syntax error near`, and writes one more line when the input ends.
+- `exit`, and the end of the input, write `exit` only for a session on a
+  terminal. The reference writes it also when the commands come from a pipe.
+- The built-in `printf` follows the shells, and the command `printf` follows
+  GNU. Only the built-in pads `%b` and `%q`, ignores a flag that has no use,
+  and takes an empty number as 0.
 - `local` without a name has no output. The reference lists the names with
   `declare`, which psh does not have.
 - `read` has the options `-d`, `-n`, `-p`, `-r`, `-s`, `-t`, and `-u`. The

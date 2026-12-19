@@ -310,7 +310,11 @@ impl Shell {
             Some(std::env::current_dir().ok()?.into_os_string().into_vec())
         });
         match pwd {
-            Some(pwd) => self.variable(b"PWD").value = Some(pwd),
+            Some(pwd) => {
+                let variable = self.variable(b"PWD");
+                variable.value = Some(pwd);
+                variable.export = true;
+            }
             None => drop(self.variables.remove(&b"PWD"[..])),
         }
     }
@@ -408,6 +412,13 @@ impl Shell {
     pub fn error_text(&self, text: &[u8]) {
         // A failure of standard error itself cannot be reported there.
         let _ = write_all(2, text);
+    }
+
+    /// End the line of the prompt when a session on a terminal ends.
+    pub fn say_exit(&self) {
+        if self.interactive && bu_sys::isatty_fd(0) {
+            self.error_text(b"exit\n");
+        }
     }
 
     pub fn error_about(&self, subject: &[u8], reason: &str) {

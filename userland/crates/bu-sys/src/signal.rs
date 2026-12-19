@@ -52,6 +52,14 @@ names! {
 
 pub use self::SIGSYS as LAST_NAMED;
 
+/// SIGRTMIN to SIGRTMAX, as the programs of the host count them. signal(7)
+/// gives 34 for Linux, where the threading runtime has the two before it.
+#[cfg(target_os = "linux")]
+pub const REAL_TIME: std::ops::RangeInclusive<i32> = 34..=64;
+/// The C library of Breenix has signal 32 for itself.
+#[cfg(target_os = "breenix")]
+pub const REAL_TIME: std::ops::RangeInclusive<i32> = 33..=64;
+
 impl Signal {
     pub fn from_number(number: i32) -> Option<Self> {
         (sigmask(number) != 0).then_some(Self(number))

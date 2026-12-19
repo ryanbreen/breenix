@@ -1,0 +1,9 @@
+PWD top
+PWD top/d
+OLDPWD top
+PWD top/link
+OLDPWD top/d
+PWD top/d/e
+OLDPWD top/d/f
+1
+1

@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use bu_diag::Diagnostics;
+use bu_diag::{Diagnostics, FAILURE, TROUBLE};
 use bu_fmt::escape::{self, Mode};
 use bu_opt::Info;
 use bu_quote::Style;
@@ -56,6 +56,7 @@ struct Arguments<'a> {
     next: usize,
     used: usize,
     failed: bool,
+    shell: bool,
 }
 
 impl<'a> Arguments<'a> {
@@ -72,13 +73,16 @@ impl<'a> Arguments<'a> {
         let Some(bytes) = self.get(index) else {
             return "0".into();
         };
+        if self.shell && matches!(bytes, b"" | b"'" | b"\"") {
+            return "0".into();
+        }
         let chunk = bytes.utf8_chunks().next();
         let arg = chunk.as_ref().map_or("", |v| v.valid());
         if bytes.len() > 1 && matches!(bytes[0], b'\'' | b'"') {
             let first = arg[1..].chars().next();
             let code = first.map_or(u32::from(bytes[1]), u32::from);
             let tail = &bytes[1 + first.map_or(1, char::len_utf8)..];
-            if !tail.is_empty() && env::var_os("POSIXLY_CORRECT").is_none() {
+            if !tail.is_empty() && !self.shell && env::var_os("POSIXLY_CORRECT").is_none() {
                 let _ = io::stderr().lock().write_all(
                     &[
                         b"printf: warning: ".as_slice(),
@@ -187,22 +191,31 @@ impl<'a> Arguments<'a> {
                         .to_string())
             ))
         };
-        if flags.contains('\'') && !"diufFgG".contains(kind)
-            || flags.contains('#') && !"oxXaAeEfFgG".contains(kind)
-            || flags.contains('0') && "cs".contains(kind)
-            || precision.is_some() && kind == 'c'
+        let text = "bcqs".contains(kind);
+        if !(self.shell && text)
+            && (flags.contains('\'') && !"diufFgG".contains(kind)
+                || flags.contains('#') && !"oxXaAeEfFgG".contains(kind)
+                || flags.contains('0') && "cs".contains(kind)
+                || precision.is_some() && kind == 'c')
         {
             return Err(bad());
         }
+        let plain = flags.is_empty() && width == 0 && precision.is_none();
+        let left = flags.contains('-');
         match kind {
-            'b' | 'q' if flags.is_empty() && width == 0 && precision.is_none() => {
-                let Some(value) = self.get(index) else {
-                    return Ok(true);
+            'b' | 'q' if self.shell || plain => {
+                let mut data = Vec::new();
+                let result = match self.get(index) {
+                    None => Ok(true),
+                    Some(value) if kind == 'b' => escape::expand(&mut data, value, Mode::Argument),
+                    Some(value) => {
+                        data = Style::ShellEscape.quote_bytes(value);
+                        Ok(true)
+                    }
                 };
-                if kind == 'b' {
-                    return escape::expand(out, value, Mode::Argument);
-                }
-                out.write_all(&Style::ShellEscape.quote_bytes(value))?;
+                data.truncate(precision.unwrap_or(data.len()));
+                pad(out, &data, width, left)?;
+                return result;
             }
             'c' | 's' => {
                 let value = self.get(index).unwrap_or_default();
@@ -211,14 +224,7 @@ impl<'a> Arguments<'a> {
                 } else {
                     &value[..precision.unwrap_or(value.len()).min(value.len())]
                 };
-                let pad = " ".repeat(width.saturating_sub(data.len()));
-                if !flags.contains('-') {
-                    out.write_all(pad.as_bytes())?
-                }
-                out.write_all(data)?;
-                if flags.contains('-') {
-                    out.write_all(pad.as_bytes())?
-                }
+                pad(out, data, width, left)?;
             }
             k if "diouxXaAeEfFgG".contains(k) => {
                 let value = self.numeric(index, k);
@@ -235,6 +241,17 @@ impl<'a> Arguments<'a> {
             _ => return Err(bad()),
         }
         Ok(true)
+    }
+}
+
+fn pad(out: &mut impl Write, data: &[u8], width: usize, left: bool) -> io::Result<()> {
+    let blanks = " ".repeat(width.saturating_sub(data.len()));
+    if left {
+        out.write_all(data)?;
+        out.write_all(blanks.as_bytes())
+    } else {
+        out.write_all(blanks.as_bytes())?;
+        out.write_all(data)
     }
 }
 
@@ -297,7 +314,12 @@ fn floating(text: &str) -> (String, usize) {
     (text[..n].to_owned(), n)
 }
 
-fn render(out: &mut impl Write, format: &[u8], mut values: &[OsString]) -> io::Result<bool> {
+fn render(
+    out: &mut impl Write,
+    format: &[u8],
+    mut values: &[OsString],
+    shell: bool,
+) -> io::Result<bool> {
     let mut failed = false;
     loop {
         let mut args = Arguments {
@@ -305,6 +327,7 @@ fn render(out: &mut impl Write, format: &[u8], mut values: &[OsString]) -> io::R
             next: 0,
             used: 0,
             failed,
+            shell,
         };
         let mut input = format;
         while let Some(i) = input.iter().position(|b| matches!(b, b'%' | b'\\')) {
@@ -327,6 +350,9 @@ fn render(out: &mut impl Write, format: &[u8], mut values: &[OsString]) -> io::R
         if args.used >= values.len() {
             return Ok(failed);
         }
+        if args.used == 0 && shell {
+            return Ok(failed);
+        }
         if args.used == 0 {
             let first = String::from_utf8(Style::Locale.quote_bytes(values[0].as_bytes()))
                 .expect("locale quoting escapes invalid bytes");
@@ -340,7 +366,18 @@ fn render(out: &mut impl Write, format: &[u8], mut values: &[OsString]) -> io::R
     }
 }
 
-pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    run(argv, false)
+}
+
+/// The built-in of a shell. The GNU command refuses flags that a conversion
+/// of text does not use, a width or a precision for `%b`, and an empty number,
+/// and it warns about text that it leaves out.
+pub fn builtin(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    run(argv, true)
+}
+
+fn run(argv: impl Iterator<Item = OsString>, shell: bool) -> ExitCode {
     if let Err(err) = bu_sys::default_sigpipe() {
         return DIAG.error(err, 1);
     }
@@ -356,11 +393,15 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
         &args
     };
     let Some((format, values)) = args.split_first() else {
-        return DIAG.usage("missing operand", 1);
+        return if shell {
+            DIAG.error("usage: printf format [arguments]", TROUBLE)
+        } else {
+            DIAG.usage("missing operand", FAILURE)
+        };
     };
     let mut failed = false;
     let result = bu_io::stdout(|out| {
-        match render(out, format.as_bytes(), values) {
+        match render(out, format.as_bytes(), values, shell) {
             Ok(status) => failed = status,
             Err(err) if err.kind() == io::ErrorKind::InvalidInput => {
                 // A malformed later field does not discard earlier output.

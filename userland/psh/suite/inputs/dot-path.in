@@ -1,0 +1,8 @@
+# The search goes on past a directory, and past a file that cannot be read.
+top=$PWD; echo 'echo "good $#"' >lib/f; echo 'echo good' >lib/g
+(umask 444; echo 'echo no' >bin1/g; echo 'echo no' >bin2/h)
+PATH=$top/d:$top/lib; . f; echo $?
+PATH=$top/bin1:$top/lib; . g; echo $?
+PATH=$top/d; command . f 2>/dev/null; echo $(($? > 0))
+PATH=$top/bin2; command . h 2>/dev/null; echo $(($? > 0))
+(. h 2>/dev/null; echo no); echo $(($? > 0))

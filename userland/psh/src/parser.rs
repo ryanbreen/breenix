@@ -257,6 +257,13 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// Skip the blank lines before a command. A line can be blank because its
+    /// alias has no text, or only a comment.
+    fn linebreak(&mut self) -> Parsed<()> {
+        while self.newline()? || self.aliases() && self.at(0) == Some(b'\n') {}
+        Ok(())
+    }
+
     /// The commands up to a newline, if the input has not ended.
     pub fn complete_command(&mut self) -> Parsed<Option<List>> {
         self.input.start_command();
@@ -269,6 +276,9 @@ impl<'a> Parser<'a> {
             if self.at(0).is_none() {
                 self.here_documents()?;
                 break;
+            }
+            if self.aliases() && matches!(self.at(0), None | Some(b'\n')) {
+                continue;
             }
             let separated = self.item(&mut list)?;
             if !separated && !matches!(self.at(0), None | Some(b'\n')) {
@@ -310,7 +320,7 @@ impl<'a> Parser<'a> {
         self.nest()?;
         let mut list = List::default();
         loop {
-            self.newlines()?;
+            self.linebreak()?;
             let closes = matches!(self.operator(), Some(")" | ";;" | ";&"))
                 || matches!(
                     self.keyword(),
@@ -345,7 +355,7 @@ impl<'a> Parser<'a> {
                 _ => return Ok(AndOr { first, rest }),
             };
             self.skip(2);
-            self.newlines()?;
+            self.linebreak()?;
             rest.push((and, self.pipeline()?));
         }
     }
@@ -361,7 +371,7 @@ impl<'a> Parser<'a> {
         }
         let mut commands = vec![self.command()?];
         while self.take("|") {
-            self.newlines()?;
+            self.linebreak()?;
             commands.push(self.command()?);
         }
         Ok(Pipeline {
@@ -495,7 +505,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        self.newlines()?;
+        self.linebreak()?;
         let body = self.do_group()?;
         Ok(Kind::For { name, words, body })
     }
@@ -786,8 +796,7 @@ impl<'a> Parser<'a> {
             message.extend(b"': not a valid identifier");
             return self.fail(message);
         }
-        self.newlines()?;
-        self.aliases();
+        self.linebreak()?;
         let compound = matches!(
             self.keyword(),
             Some("{" | "[[" | "case" | "for" | "if" | "until" | "while")

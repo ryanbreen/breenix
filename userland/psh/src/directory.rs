@@ -86,6 +86,8 @@ pub fn cd(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     let found = tries.into_iter().find(|(full, _)| path(full).is_dir());
     let (directory, named) = found.unwrap_or_else(|| (target.clone(), false));
     let old = shell.value(b"PWD");
+    // A script can unset PWD. OLDPWD still names the directory it was in.
+    let before = old.is_none().then(|| physical().ok()).flatten();
     let moved = change(&directory, old.as_deref(), follow);
     let new = match moved {
         Ok(new) => new,
@@ -96,12 +98,21 @@ pub fn cd(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
         }
     };
     let text = [&new[..], b"\n"].concat();
-    let set =
-        old.is_none_or(|old| shell.try_assign(b"OLDPWD", old)) & shell.try_assign(b"PWD", new);
+    let old = old.or(before);
+    let set = old.is_none_or(|old| export(shell, b"OLDPWD", old)) & export(shell, b"PWD", new);
     if announce || named {
         write_out(shell, b"cd", &text)?;
     }
     Ok((!set).into())
+}
+
+/// Set a variable of the environment, as `cd` does.
+fn export(shell: &mut Shell, name: &[u8], value: Bytes) -> bool {
+    let set = shell.try_assign(name, value);
+    if set {
+        shell.variable(name).export = true;
+    }
+    set
 }
 
 /// Change directory and return the new value of `PWD`.

@@ -1,0 +1,33 @@
+# A line whose aliases have no text is blank, wherever one can be.
+alias e='' g='e # c'
+false
+e
+g x
+echo $?
+true && e
+echo and; echo a |
+e
+cat; echo b; e
+if e
+true; then e
+echo then; fi; { e
+echo brace; }; (g
+echo subshell)
+for i in 1
+e
+do e
+echo $i; done
+f()
+e
+{ echo function; }; f
+case x in x)
+e
+esac; echo $?
+eval e; echo $?
+x=1 e
+echo $x
+(eval 'e;') 2>/dev/null; echo $(($? > 0))
+(eval 'e | cat') 2>/dev/null; echo $(($? > 0))
+(eval 'echo no | e | cat') 2>/dev/null; echo $(($? > 0))
+(eval 'if e
+then :; fi') 2>/dev/null; echo $(($? > 0))

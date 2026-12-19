@@ -1,0 +1,9 @@
+# A word in parentheses is a group, also when it looks like an operator.
+t() { test "$@" 2>/dev/null; echo "$? $*"; }
+t 0 -eq 0 -a '(' = ')'
+t '(' = ')' -a 0 -eq 0
+t '(' != ')' -o 0 -eq 1
+t '(' '(' = ')' ')'
+t 0 -eq 0 -a '(' '' ')'
+t '(' = ')'
+t '(' a = a ')' -a x

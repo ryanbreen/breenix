@@ -1,0 +1,8 @@
+# One operand is a condition to reset, as in the other shells named sh.
+trap 'echo int' INT; trap 'echo term' TERM
+trap INT; echo $?; trap
+trap -- TERM; echo $?; trap
+trap foo; echo "$?"
+trap ''; echo "$?"; trap -; echo "$?"
+trap 'echo no' EXIT; trap EXIT; echo "$?"
+trap 'echo no' KILL STOP; echo "$?"
