@@ -39,6 +39,7 @@ struct Stanza<'a> {
     gateway: Option<Ip>,
     metric: Option<u32>,
     mtu: Option<u32>,
+    options: Vec<(&'a [u8], &'a [u8])>,
     hooks: Vec<(&'a [u8], &'a [u8])>,
 }
 #[derive(Default)]
@@ -99,16 +100,32 @@ fn parse(data: &[u8], implicit: bool) -> Result<Config<'_>> {
             _ => {
                 let Some(d) = current else { continue };
                 let s = config.by_name.get_mut(d).ok_or_else(invalid)?;
+                if !matches!(
+                    key,
+                    b"pre-up" | b"up" | b"post-up" | b"down" | b"pre-down" | b"post-down"
+                ) {
+                    s.options.push((key, rest));
+                }
                 match key {
                     b"address" => s.address = Some(rest),
-                    b"netmask" => s.mask = Some(ipv4(rest)?),
+                    b"netmask" => {
+                        s.mask = Some(if rest.contains(&b'.') {
+                            ipv4(rest)?
+                        } else {
+                            let len: u32 = num(rest)?;
+                            if len > 32 {
+                                return Err(invalid());
+                            }
+                            Ip::from(u32::MAX.checked_shl(32 - len).unwrap_or(0))
+                        })
+                    }
                     b"gateway" => s.gateway = Some(ipv4(rest)?),
                     b"metric" => s.metric = Some(num(rest)?),
                     b"mtu" => s.mtu = Some(num(rest)?),
                     b"pre-up" | b"up" | b"post-up" | b"down" | b"pre-down" | b"post-down" => {
                         s.hooks.push((key, rest))
                     }
-                    _ => return Err(io::Error::other("unsupported interface option")),
+                    _ => (),
                 }
             }
         }
