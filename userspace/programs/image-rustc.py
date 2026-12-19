@@ -8,9 +8,12 @@ import sys
 
 
 def image_flags(args):
-    root = Path(__file__).resolve().parents[2]
+    # Cargo can keep the logical --manifest-path while rustc sees the real cwd.
+    root = Path(__file__).absolute().parents[2]
     manifest = Path(os.environ["CARGO_MANIFEST_DIR"])
     paths = [(root, "/breenix")]
+    if (physical := root.resolve()) != root:
+        paths.append((physical, "/breenix"))
     # devvm's snapshot and the one made by rust-fork.sh have different
     # directory names. rustc uses the last matching prefix.
     if library := os.environ.get("__CARGO_TESTS_ONLY_SRC_ROOT"):
