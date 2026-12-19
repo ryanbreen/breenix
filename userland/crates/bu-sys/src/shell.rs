@@ -222,9 +222,9 @@ pub fn times() -> io::Result<[f64; 4]> {
         .zip(seconds.chunks_mut(2))
     {
         let mut record = Record::default();
+        #[cfg(not(target_os = "breenix"))]
         // SAFETY: getrusage(2) writes one 144-byte record to the exclusive
         // local. Std does not report CPU time.
-        #[cfg(not(target_os = "breenix"))]
         check(unsafe { getrusage(who, &mut record) })?;
         // Our C library defines getrusage(2) only for the hosted toolchain.
         #[cfg(target_os = "breenix")]
