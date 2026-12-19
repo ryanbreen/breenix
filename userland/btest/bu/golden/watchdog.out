@@ -1,0 +1,3 @@
+Usage: watchdog [-Fq] [-c FILE] [-t INTERVAL] [-T TIMEOUT] [-X COUNT]
+Feed /dev/watchdog, using seconds for both timers. -F stays in the foreground.
+-c selects the configuration file, -q leaves the device alone, and -X limits feeds.

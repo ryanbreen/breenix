@@ -259,16 +259,40 @@ pub fn append(path: &Path, record: &Record) -> io::Result<()> {
 /// Replace the slot for this four-byte id, or create it under the same lock.
 pub fn update(path: &Path, record: &Record) -> io::Result<()> {
     let mut file = locked(path)?;
-    let mut data = Vec::new();
-    file.read_to_end(&mut data)?;
-    let layout = Layout::detect(&data)?;
-    if let Some(index) = data
-        .chunks_exact(layout.size())
-        .position(|b| b[40..44] == record.id)
-    {
-        file.seek(SeekFrom::Start((index * layout.size()) as u64))?;
+    let layout = Layout::for_file(&mut file)?;
+    let mut slot = vec![0; layout.size()];
+    for _ in 0..file.metadata()?.len() / layout.size() as u64 {
+        file.read_exact(&mut slot)?;
+        if slot[40..44] == record.id {
+            file.seek(SeekFrom::Current(-(layout.size() as i64)))?;
+            break;
+        }
     }
     file.write_all(&record.encode(layout)?)
+}
+
+/// Hold the login writers' lock across the liveness check and replacement.
+/// This prevents replacing a new login based on an obsolete PID.
+pub fn sweep(live: &Path, history: &Path, gone: impl Fn(i32) -> bool) -> io::Result<()> {
+    let mut file = locked(live)?;
+    let layout = Layout::for_file(&mut file)?;
+    let mut slot = vec![0; layout.size()];
+    for _ in 0..file.metadata()?.len() / layout.size() as u64 {
+        file.read_exact(&mut slot)?;
+        let mut row = Record::decode(&slot, layout);
+        if matches!(row.kind, INIT | LOGIN | USER) && row.pid > 0 && gone(row.pid) {
+            row.kind = DEAD;
+            row.user.clear();
+            row.host.clear();
+            row.address = [0; 16];
+            row.seconds = now();
+            row.micros = 0;
+            file.seek(SeekFrom::Current(-(layout.size() as i64)))?;
+            file.write_all(&row.encode(layout)?)?;
+            append(history, &row)?;
+        }
+    }
+    Ok(())
 }
 
 /// Sparse lastlog table indexed by uid. Widths verified with lastlog -u.

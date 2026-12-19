@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "program": "watchdog",
+  "binary": "watchdog",
+  "cases": [
+    {
+      "id": "missing",
+      "argv": [
+        "-F",
+        "-q",
+        "-c",
+        "missing.conf"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "noact",
+      "argv": [
+        "-F",
+        "-q",
+        "-t",
+        "2",
+        "-T",
+        "5",
+        "-X",
+        "1",
+        "-c",
+        "local.conf"
+      ],
+      "source": "manual",
+      "fixture": "noact"
+    },
+    {
+      "id": "short",
+      "argv": [
+        "-Fq",
+        "-t",
+        "5",
+        "-T",
+        "4",
+        "-c",
+        "/dev/null"
+      ],
+      "source": "manual"
+    }
+  ]
+}

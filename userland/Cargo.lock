@@ -269,6 +269,7 @@ dependencies = [
  "gunzip",
  "gzexe",
  "gzip",
+ "halt",
  "hd",
  "head",
  "hexdump",
@@ -278,6 +279,7 @@ dependencies = [
  "hostname",
  "hwclock",
  "id",
+ "init",
  "install",
  "ionice",
  "ipcalc",
@@ -287,6 +289,7 @@ dependencies = [
  "kbd_mode",
  "kill",
  "killall",
+ "killall5",
  "klogd",
  "last",
  "lastb",
@@ -355,6 +358,7 @@ dependencies = [
  "pinky",
  "pkill",
  "pmap",
+ "poweroff",
  "pr",
  "printenv",
  "printf",
@@ -369,6 +373,7 @@ dependencies = [
  "rdate",
  "readlink",
  "realpath",
+ "reboot",
  "rename",
  "renice",
  "reset",
@@ -398,6 +403,7 @@ dependencies = [
  "showkey",
  "shred",
  "shuf",
+ "shutdown",
  "skill",
  "slabtop",
  "sleep",
@@ -466,6 +472,7 @@ dependencies = [
  "w",
  "wall",
  "watch",
+ "watchdog",
  "wc",
  "whereis",
  "which",
@@ -1728,6 +1735,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "halt"
+version = "0.1.0"
+dependencies = [
+ "reboot",
+]
+
+[[package]]
 name = "hd"
 version = "0.1.4"
 dependencies = [
@@ -1816,6 +1830,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "init"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+ "bu-utmp",
+ "libbreenix",
+]
+
+[[package]]
 name = "input-abi"
 version = "0.1.0"
 
@@ -1899,6 +1922,14 @@ name = "killall"
 version = "0.1.4"
 dependencies = [
  "pgrep",
+]
+
+[[package]]
+name = "killall5"
+version = "0.1.0"
+dependencies = [
+ "bu-proc",
+ "bu-sys",
 ]
 
 [[package]]
@@ -2559,6 +2590,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "poweroff"
+version = "0.1.0"
+dependencies = [
+ "reboot",
+]
+
+[[package]]
 name = "pr"
 version = "0.1.0"
 dependencies = [
@@ -2701,6 +2739,15 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "reboot"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+ "init",
+ "libbreenix",
 ]
 
 [[package]]
@@ -2970,6 +3017,15 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "shutdown"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+ "bu-utmp",
+ "init",
 ]
 
 [[package]]
@@ -3652,6 +3708,15 @@ dependencies = [
  "bu-screen",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "watchdog"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "libbreenix",
 ]
 
 [[package]]

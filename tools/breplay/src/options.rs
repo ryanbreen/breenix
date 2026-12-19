@@ -183,6 +183,11 @@ impl Inventory {
         let plain = !first.starts_with(b"-") || first == b"-";
         for &form in &self.forms {
             let matched = match form {
+                "@level" => {
+                    program == "init"
+                        && case.argv.len() == 1
+                        && matches!(first, [b'0'..=b'6' | b's' | b'S' | b'q' | b'Q'])
+                }
                 "@no-args" => case.argv.is_empty(),
                 "@source-dest" => plain && case.argv.len() == 2,
                 "@file" | "@terminal" => plain && case.argv.len() == 1,

@@ -1,0 +1,20 @@
+[package]
+name = "reboot"
+version = "0.1.0"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish.workspace = true
+
+[dependencies]
+init = { path = "../init" }
+bu-sys = { path = "../crates/bu-sys" }
+
+[target.'cfg(target_os = "breenix")'.dependencies]
+libbreenix.workspace = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
