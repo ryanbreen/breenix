@@ -67,6 +67,7 @@ use std::{
 // The compressed bytes follow the exit statement. Keep the script
 // independent of the original path so the file can be moved safely.
 const LOADER: &str = r#"#!/bin/sh
+saved=$(umask) || exit 1
 umask 077
 dir=$(mktemp -d "${TMPDIR:-/tmp}/gzexe.XXXXXXXXXX") || exit 1
 trap 'rm -rf "$dir"' 0
@@ -74,6 +75,7 @@ trap 'exit 1' HUP INT TERM
 program="$dir/${0##*/}"
 tail -n +START < "$0" | gzip -dc > "$program" || exit 1
 chmod 700 "$program" || exit 1
+umask "$saved" || exit 1
 "$program" "$@"
 exit $?
 "#;
