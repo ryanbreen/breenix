@@ -103,8 +103,8 @@ fn parse_rows(data: &[u8], info: bool, fstab: bool) -> io::Result<Vec<Mount>> {
             ) {
                 (true, true) => "shared,slave",
                 (true, false) => "shared",
-                (false, true) => "slave",
-                _ if tags.contains(&&b"unbindable"[..]) => "unbindable",
+                (false, true) => "private,slave",
+                _ if tags.contains(&&b"unbindable"[..]) => "private,unbindable",
                 _ => "private",
             };
             let mut options = f[5].to_vec();

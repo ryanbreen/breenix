@@ -204,12 +204,22 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
         .enumerate()
         .filter_map(|(i, r)| r.id.map(|id| (id, i)))
         .collect();
+    let ancestry: HashMap<_, _> = mounts
+        .iter()
+        .filter_map(|m| Some((m.id?, m.parent?)))
+        .collect();
     let parents: Vec<_> = rows
         .iter()
         .map(|r| {
-            r.parent
-                .filter(|_| tree)
-                .and_then(|id| ids.get(&id).copied())
+            let mut id = r.parent.filter(|_| tree)?;
+            // Bound the walk on cyclic mountinfo input.
+            for _ in 0..mounts.len() {
+                if let Some(&index) = ids.get(&id) {
+                    return Some(index);
+                }
+                id = *ancestry.get(&id)?;
+            }
+            None
         })
         .collect();
     let mut table = columns::Table::default();
