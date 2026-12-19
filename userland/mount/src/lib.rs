@@ -75,6 +75,9 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
 mod shares;
 const REMOUNT: u64 = 32;
 const BIND: u64 = 4096;
+const REC: u64 = 16384;
+const STRICT: u64 = 1 << 24;
+const RELATIVE: u64 = 1 << 21;
 const MOVE: u64 = 8192;
 #[derive(Default)]
 struct Options {
@@ -87,6 +90,15 @@ impl Options {
         for word in s.as_bytes().split(|&b| b == b',') {
             let (mask, set) = match word {
                 b"defaults" | b"" | b"none" | b"nofail" | b"_netdev" => continue,
+                b"user" | b"users" => (2 | 4 | 8, true),
+                b"nouser" => continue,
+                w if w.starts_with(b"x-") || w.starts_with(b"X-") => continue,
+                b"rbind" => (BIND | REC, true),
+                b"strictatime" => {
+                    self.flags &= !(RELATIVE | 1024);
+                    (STRICT, true)
+                }
+                b"nostrictatime" => (STRICT, false),
                 b"auto" | b"noauto" => {
                     self.noauto = word == b"noauto";
                     continue;
@@ -102,7 +114,7 @@ impl Options {
                 b"nodiratime" | b"diratime" => (2048, word == b"nodiratime"),
                 b"bind" => (BIND, true),
                 b"move" => (MOVE, true),
-                b"relatime" | b"norelatime" => (1 << 21, word == b"relatime"),
+                b"relatime" | b"norelatime" => (RELATIVE, word == b"relatime"),
                 _ => {
                     if !self.data.is_empty() {
                         self.data.push(",")
@@ -112,6 +124,9 @@ impl Options {
                 }
             };
             if set {
+                if mask == RELATIVE || mask == 1024 {
+                    self.flags &= !(STRICT | RELATIVE | 1024);
+                }
                 self.flags |= mask
             } else {
                 self.flags &= !mask
@@ -201,7 +216,10 @@ impl Request<'_> {
                 .map_err(io::Error::other);
             }
             let attach = |bits| bu_sys::disk::attach(&source, &target, kind, bits, &self.opts.data);
-            if flags & BIND != 0 && flags & REMOUNT == 0 && flags != BIND {
+            if flags & BIND != 0 && flags & REMOUNT == 0 && flags & !(BIND | REC) != 0 {
+                if flags & REC != 0 {
+                    return Err(io::Error::other("unsupported recursive bind flags"));
+                }
                 attach(BIND)?;
                 if let Err(e) = attach(flags | REMOUNT) {
                     bu_sys::unmount(&target, 0)?;
@@ -403,6 +421,16 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn user_policy_and_atime_are_not_filesystem_data() {
+        let mut opts = Options::default();
+        opts.add(OsStr::new(
+            "user,noauto,exec,relatime,strictatime,x-systemd.automount,size=1m",
+        ));
+        assert!(opts.noauto);
+        assert_eq!(opts.flags, (1 << 24) | 6);
+        assert_eq!(opts.data, "size=1m");
+    }
     #[test]
     fn remount_and_bind_flags_do_not_leak_into_filesystem_data() {
         let mut opts = Options::default();
