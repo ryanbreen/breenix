@@ -183,10 +183,11 @@ pub(super) fn busy() -> CaseResult {
     let kind = mounts.lines().map(|line| line.split_whitespace().collect::<Vec<_>>())
         .find(|line| line.get(1) == Some(&"/")).and_then(|line| line.get(2).copied())
         .ok_or("/proc/mounts shows no root")?;
-    // Where each format keeps its magic number.
-    let (at, magic): (u64, &[u8]) = match kind {
-        "breenfs" => (0, b"BREENFSS"),
-        "ext2" => (1080, &[0x53, 0xef]),
+    // Where each format keeps its magic number. BreenFS writes its superblock to
+    // blocks 16 to 19 in turn, so a new volume may have only one of them.
+    let (places, magic): (&[u64], &[u8]) = match kind {
+        "breenfs" => (&[16 * 4096, 17 * 4096, 18 * 4096, 19 * 4096], b"BREENFSS"),
+        "ext2" => (&[1080], &[0x53, 0xef]),
         _ => return Err(format!("the root is {kind}, which no disk holds").into()),
     };
     let mut root = false;
@@ -204,9 +205,11 @@ pub(super) fn busy() -> CaseResult {
             disks += 1;
             refused(&format!("{path}: BLKRRPART"), node.ioctl(BLKRRPART, 0), EBUSY)?;
         }
-        let mut found = vec![0u8; magic.len()];
-        ok("read the superblock", node.read_at(&mut found, at))?;
-        root |= found == magic;
+        for &at in places {
+            let mut found = vec![0u8; magic.len()];
+            ok("read the superblock", node.read_at(&mut found, at))?;
+            root |= found == magic;
+        }
     }
     want(root, format!("no disk or partition in use holds the mounted {kind} root ({held} in use)"))?;
     want(disks != 0, "a partition is in use and its disk is not")?;
