@@ -1,0 +1,63 @@
+T [[ $x == "a b" ]]
+T [[ $x = a* && $x != b* ]]
+1 [[ $x = "a*" ]]
+T [[ $x == $star ]]
+1 [[ $x == "$star" ]]
+1 [[ $x = a\* ]]
+T [[ $x ]]
+1 [[ $e ]]
+T [[ -n $e || -z $e ]]
+T [[ * = \* ]]
+T [[ ! a = b && b > a ]]
+1 [[ a = b || a = a && a = b ]]
+T [[ (a = b || c = c) && ! -z x ]]
+1 [[ ! ( a = a && b ) ]]
+T [[ ! ! a ]]
+T [[ a<b&&b>a ]]
+T [[ n -eq 5 ]]
+T [[ n+1 -gt "2 * 2" && 0x10 -ge 16 ]]
+T [[ 2 -lt 10 && 2 -le 2 && 3 -ne 2 ]]
+T [[ $e -eq 0 ]]
+1
+0
+1 [[ a = b && $((n=8)) ]]
+5
+T [[ n=9 -eq 9 ]]
+9
+T [[ -v x && ! -v nosuch ]]
+T [[ -v 1 && ! -v 2 ]]
+T [[ -o hashall && ! -o errexit && ! -o nosuch ]]
+1 [[ -R x ]]
+1 [[ -t x ]]
+T [[ -f f && -a f && -s f && ! -s g && -r f && ! -x f && ! -d f ]]
+T [[ -d . && . -ef $PWD && f -nt nosuch && nosuch -ot f ]]
+T [[ ~ = "$HOME" ]]
+T [[ a = $(echo a) && $(exit 3) = "" ]]
+T [[ a = a &&
+b = b
+]] # comment
+T [[ "-z" ]]
+T [[ "!" = ! ]]
+and
+T [[ a ]] && echo and
+1 ! [[ a ]]
+1 ([[ a = b ]])
+then
+T if [[ a ]] then echo then; fi
+127
+127
+7
+0
+1
+1
+0
+1
+[[
+]]
+[[ is a shell keyword
+]] is a shell keyword
+[[
+yes
+1
+1
+1

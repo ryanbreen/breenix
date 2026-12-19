@@ -1,15 +1,20 @@
 //! Arithmetic expansion: C's signed integer expressions on 64-bit values,
 //! POSIX.1-2024 XCU 2.6.4.
-use crate::ast::Bytes;
+use crate::{ast::Bytes, condition::MATCHES};
 
 /// The variables an expression reads and assigns.
 pub trait Variables {
     /// The value, or an error when `set -u` rejects an unset name.
     fn value(&mut self, name: &[u8]) -> Result<Option<Bytes>, Bytes>;
     fn assign(&mut self, name: &[u8], value: i64) -> Result<(), Bytes>;
+    /// An element of `BASH_REMATCH`, the one name with subscripts.
+    fn matched(&self, index: i64) -> Option<Bytes>;
     /// Whether another level of nesting no longer fits on the stack.
     fn deep(&self) -> bool;
 }
+
+/// How the error for a name that `set -u` rejects ends.
+pub const UNBOUND: &[u8] = b": unbound variable";
 
 /// A value can be an expression that names other variables, or itself.
 const MAX_DEPTH: usize = 64;
@@ -289,6 +294,9 @@ impl Reader<'_> {
         if let Some(name) = self.name() {
             self.token = self.pos;
             self.pos += name.len();
+            if name == MATCHES && self.text.get(self.pos) == Some(&b'[') {
+                return self.element(live);
+            }
             for (operator, step) in [("++", 1), ("--", -1)] {
                 if self.take(operator) {
                     let new = self.step(&name, step, live)?;
@@ -308,6 +316,22 @@ impl Reader<'_> {
         }
     }
 
+    /// The value of an element, from its bracket on.
+    fn element(&mut self, live: bool) -> Value {
+        let name = self.token;
+        self.pos += 1;
+        let empty = self.starts("]");
+        let index = if empty { 0 } else { self.comma(live)? };
+        if empty || !self.take("]") {
+            self.token = name;
+            return self.fail("bad array subscript");
+        }
+        match self.variables.matched(index).filter(|_| live) {
+            Some(text) => self.contents(&text),
+            None => Ok(0),
+        }
+    }
+
     fn step(&mut self, name: &[u8], step: i64, live: bool) -> Value {
         if !live {
             return Ok(0);
@@ -318,16 +342,21 @@ impl Reader<'_> {
     }
 
     fn variable(&mut self, name: &[u8]) -> Value {
-        let Some(text) = self.variables.value(name)? else {
-            return Ok(0);
-        };
-        if let Some(number) = std::str::from_utf8(&text).ok().and_then(plain_number) {
+        match self.variables.value(name)? {
+            Some(text) => self.contents(&text),
+            None => Ok(0),
+        }
+    }
+
+    /// The number that the text of a variable stands for.
+    fn contents(&mut self, text: &[u8]) -> Value {
+        if let Some(number) = std::str::from_utf8(text).ok().and_then(plain_number) {
             return Ok(number);
         }
         if self.depth == MAX_DEPTH {
             return self.fail("expression recursion level exceeded");
         }
-        evaluate_at(&text, self.variables, self.depth + 1)
+        evaluate_at(text, self.variables, self.depth + 1)
     }
 
     fn number(&mut self) -> Value {
@@ -335,24 +364,57 @@ impl Reader<'_> {
         let rest = &self.text[self.pos..];
         let len = rest
             .iter()
-            .take_while(|&&b| b.is_ascii_alphanumeric() || b == b'_')
+            .take_while(|&&b| b.is_ascii_alphanumeric() || b"_@#".contains(&b))
             .count();
         self.pos += len;
-        let digits = &rest[..len];
-        let (radix, digits) = match digits {
+        let text = &rest[..len];
+        let (radix, digits) = match text {
             [b'0', b'x' | b'X', rest @ ..] => (16, rest),
             [b'0', rest @ ..] => (8, rest),
-            _ => (10, digits),
+            _ => match text.iter().position(|&b| b == b'#') {
+                Some(end) => (self.base(&text[..end])?, &text[end + 1..]),
+                None => (10, text),
+            },
         };
+        if digits.contains(&b'#') {
+            return self.fail("invalid number");
+        }
+        if digits.is_empty() && text.ends_with(b"#") {
+            return self.fail("invalid integer constant");
+        }
         let mut value = 0_i64;
         for &b in digits {
-            let Some(digit) = char::from(b).to_digit(radix) else {
+            let Some(digit) = digit(b, radix) else {
                 return self.fail("value too great for base");
             };
-            value = value.wrapping_mul(radix.into()).wrapping_add(digit.into());
+            value = value.wrapping_mul(radix).wrapping_add(digit);
         }
         Ok(value)
     }
+
+    /// The base of a constant such as `16#ff`.
+    fn base(&self, text: &[u8]) -> Value {
+        let base = std::str::from_utf8(text).ok().and_then(plain_number);
+        match base.filter(|base| (2..=64).contains(base)) {
+            Some(base) => Ok(base),
+            None => self.fail("invalid arithmetic base"),
+        }
+    }
+}
+
+/// The value of a digit in a base up to 64. Letters have two cases only in a
+/// base over 36.
+fn digit(b: u8, radix: i64) -> Option<i64> {
+    let value = match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'z' => b - b'a' + 10,
+        b'A'..=b'Z' if radix <= 36 => b - b'A' + 10,
+        b'A'..=b'Z' => b - b'A' + 36,
+        b'@' => 62,
+        b'_' => 63,
+        _ => return None,
+    };
+    Some(value.into()).filter(|value| *value < radix)
 }
 
 /// A decimal value that does not start with 0, which is the usual variable.

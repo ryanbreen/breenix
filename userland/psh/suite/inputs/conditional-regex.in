@@ -1,0 +1,36 @@
+t() { if eval "$1"; then echo "T $1"; else echo "$? $1"; fi; }
+t '[[ abc =~ b ]]'
+t '[[ abc =~ ^b ]]'
+t '[[ abc =~ ^a.c$ ]]'
+t '[[ a.c =~ a"."c && abc =~ a.c ]]'
+t '[[ abc =~ a"."c ]]'
+t '[[ abc =~ a\.c ]]'
+re='a\.c|z$'
+t '[[ a.c =~ $re && xyz =~ $re ]]'
+t '[[ abc =~ $re ]]'
+t '[[ a.c =~ "$re" ]]'
+t '[[ a =~ a|b && a =~ (b|a) && "a b" =~ (a b) ]]'
+t '[[ "a b" =~ a\ b ]]'
+t '[[ abc =~ [[:alpha:]]{3} && abc =~ ^[^x-z]+$ ]]'
+t '[[ b =~ ["a-c"] ]]'
+t '[[ "a]" =~ []] && "\\" =~ [\\] ]]'
+t '[[ ab =~ a\b ]]'
+t '[[ x =~ "" ]]'
+t '[[ (a =~ (a)) && b ]]'
+[[ abc =~ b(x)?(c) ]]
+echo "$?:$BASH_REMATCH:${BASH_REMATCH[1]}:${BASH_REMATCH[1+1]}:${BASH_REMATCH[-1]}"
+echo "${#BASH_REMATCH[@]}:${#BASH_REMATCH[0]}:${BASH_REMATCH[0]%c}:${BASH_REMATCH[9]-none}:${BASH_REMATCH[1]:-null}"
+for i in "${BASH_REMATCH[@]}"; do echo "<$i>"; done
+IFS=-; echo "${BASH_REMATCH[*]}"; unset IFS
+[[ abc =~ z ]]; echo "$?:${BASH_REMATCH[0]-unset}:${#BASH_REMATCH[@]}"
+[[ ab =~ (a|ab)(b?) ]]; echo "${BASH_REMATCH[@]}"
+for re in '*.txt' 'a|+b' '(?a)' '{1}a' '\*.txt' '[*(]*.txt' '"*"'; do
+  [[ '*.txt' =~ $re ]]; echo "$? $re"; [[ b =~ $re ]]; echo $?
+done
+re='('; [[ a =~ $re ]]; echo "$?:$BASH_REMATCH"
+[[ a =~ $re || a ]]; echo $?
+([[ x =~ x ]]; echo $BASH_REMATCH); echo $BASH_REMATCH
+unset BASH_REMATCH; echo "${BASH_REMATCH[1]-unset}"
+[[ é =~ ^.$ ]]; echo "$?:$BASH_REMATCH"
+LC_ALL=C
+[[ é =~ ^.(.)$ ]]; echo "$?:${#BASH_REMATCH}"; [[ é =~ [[:alpha:]] ]]; echo $?

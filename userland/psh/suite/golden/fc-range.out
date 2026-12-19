@@ -1,0 +1,10 @@
+1
+first
+first
+first
+1	fc -l; fc -e : 1 2; echo $?
+2	echo first
+3	echo first
+4	echo first
+6	fc -l -0
+5	fc -l

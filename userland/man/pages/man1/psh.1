@@ -61,7 +61,12 @@ after !.
 Keep *, ?, and [ as they are.
 .TP
 .BR \-h ", " "\-o hashall"
-Remember where commands are. This is on from the start.
+Remember where commands are. This is on from the start. While it is off, psh
+searches
+.B PATH
+each time, and
+.B hash
+fails.
 .TP
 .BR \-m ", " "\-o monitor"
 Give each job its own process group, and let
@@ -114,11 +119,59 @@ An error in one of these ends a script. Run it through
 to go on.
 .PP
 Regular:
-.BR [ ", " alias ", " bg ", " cd ", " command ", " echo ", " false ", " fg ,
-.BR getopts ", " hash ", " jobs ", " kill ", " printf ", " pwd ", " read ,
+.BR [ ", " alias ", " bg ", " cd ", " command ", " echo ", " false ", " fc ,
+.BR fg ", " getopts ", " hash ", " jobs ", " kill ", " printf ", " pwd ", " read ,
 .BR test ", " true ", " type ", " ulimit ", " umask ", " unalias ,
 and
 .BR wait .
+.SH CONDITIONS
+.B [[ CONDITION ]]
+gives 0 when the condition is true, 1 when it is false, and 2 for an error.
+Its words are not split, and file names are not expanded in them.
+.TP
+.BR "TEXT = PATTERN" ", " "TEXT == PATTERN" ", " "TEXT != PATTERN"
+Compare with a pattern. Quoted parts stand for themselves. A pattern can also
+have ?(A|B) for at most one of the choices, *(A|B) for any number of them,
++(A|B) for one or more, @(A|B) for exactly one, and !(A|B) for anything else.
+.TP
+.B TEXT =~ EXPRESSION
+Search for an extended regular expression. ${BASH_REMATCH[0]} is then the text
+that matched, and ${BASH_REMATCH[1]} that of the first group. An expression
+that is not valid gives 2.
+.TP
+.BR "A < B" ", " "A > B"
+Compare text in the order of its bytes.
+.TP
+.BR "A \-eq B" ", " \-ne ", " \-lt ", " \-le ", " \-gt ", " \-ge
+Compare two arithmetic expressions.
+.TP
+.BR "\-v NAME" ", " "\-o SETTING"
+True when a variable is set, or a setting is on.
+.PP
+The file and text operators of
+.BR test (1)
+work here too. Join conditions with ! for not, && for and, || for or, and
+parentheses.
+.SH HISTORY
+An interactive shell numbers its commands and remembers them.
+.TP
+.B fc \-l [\-nr] [FIRST [LAST]]
+List commands, the last 16 unless an operand says otherwise. FIRST and LAST
+are numbers, negative numbers that count back, or the start of a command.
+.B \-n
+leaves the numbers out, and
+.B \-r
+reverses the order.
+.TP
+.B fc [\-r] [\-e EDITOR] [FIRST [LAST]]
+Edit commands and run the result, the last command without operands. The
+editor is EDITOR, or
+.BR FCEDIT ,
+or
+.BR ed .
+.TP
+.B fc \-s [OLD=NEW] [FIRST]
+Run a command again, with the first OLD in it changed to NEW.
 .SH JOBS AND TRAPS
 .BR bg ", " fg ", " jobs ", " kill ,
 and
@@ -148,6 +201,10 @@ and
 each byte is one. Otherwise text is UTF-8, and a byte that is not valid
 in it counts as one character and stays as it is.
 .TP
+.B FCEDIT
+The editor for
+.BR fc .
+.TP
 .B HISTFILE
 The file that keeps the command history, .sh_history in
 .B HOME
@@ -155,10 +212,11 @@ unless it is set. The shell adds to it and does not shorten it. At the start
 it reads at most the last MiB.
 .TP
 .B HISTSIZE
-How many commands the history keeps, 500 unless it is set.
+How many previous commands the history keeps, 500 unless it is set.
 .TP
 .BR HOME ", " IFS ", " PATH ", " CDPATH ", " PS1 ", " PS2 ", " PS4
-As POSIX describes them.
+As POSIX describes them. In PS1, ! stands for the number of the next command,
+and !! for an exclamation mark.
 .SH EXIT STATUS
 The status of the last command, or of
 .BR exit .

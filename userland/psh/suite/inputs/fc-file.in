@@ -1,0 +1,15 @@
+export HISTFILE="$PWD/h" PS1= PS2=
+printf 'cat >report <<END\nsaved text\n\necho data\nEND\n' | "$0" -i
+cat report h
+printf 'fc -s cat; echo $?\nfc -s echo; echo $?\nfc -l\n' | "$0" -i
+cat report h
+echo 'cat >report <<END' >h
+printf 'fc -s cat; echo $?\n' | "$0" -i
+cat report h
+HISTFILE=$PWD/h2
+printf "cat >report <<''\nsaved text\n\n" | "$0" -i
+echo changed >report
+printf 'fc -s cat; echo $?\n' | "$0" -i
+cat report h2
+printf 'fc -s saved=other cat; echo $?\nfc -e true cat; echo $?\n' | "$0" -i
+cat report

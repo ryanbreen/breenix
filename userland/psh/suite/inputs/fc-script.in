@@ -1,0 +1,4 @@
+echo a
+fc -l; echo $?
+fc -s; echo $?
+fc -s x=y a; echo $?

@@ -1,0 +1,14 @@
+a
+b
+c
+2	echo b
+3	echo c
+1
+4	fc -l 1
+5	fc -s 1; echo $?
+5	fc -s 1; echo $?
+6	fc -l 1
+d
+d
+10	echo d
+1
