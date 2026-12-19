@@ -14,13 +14,11 @@ const WDIOC_GETTIMEOUT: u64 = 0x8004_5707;
 
 struct State {
     timer: Timer,
-    #[cfg(target_arch = "aarch64")]
     hardware: Option<crate::drivers::i6300esb::Deadline>,
 }
 
 static STATE: IrqSafeMutex<State> = IrqSafeMutex::new(State {
     timer: Timer::new(),
-    #[cfg(target_arch = "aarch64")]
     hardware: None,
 });
 
@@ -31,7 +29,6 @@ fn now_ms() -> u64 {
 
 impl State {
     fn reload(&mut self) {
-        #[cfg(target_arch = "aarch64")]
         if let Some(device) = &mut self.hardware {
             device.reload(self.timer.deadline, now_ms());
         }
@@ -50,7 +47,6 @@ fn software() {
     loop {
         let expired = {
             let state = STATE.lock();
-            #[cfg(target_arch = "aarch64")]
             if state.hardware.is_some() { return; }
             state.timer.expired(now_ms())
         };
@@ -74,14 +70,20 @@ impl File {
 
     // Start the worker outside PM. A failed spawn leaves the device unarmed.
     pub fn prepare() -> Result<(), u64> {
-        #[cfg(target_arch = "aarch64")]
-        if STATE.lock().hardware.is_some() { return Ok(()); }
-        #[cfg(target_arch = "x86_64")]
-        if !crate::arch_impl::x86_64::platform::reset_available() {
-            return Err(errno::ENODEV as u64);
-        }
-        static WORKER: spin::Once<()> = spin::Once::new();
-        WORKER.try_call_once(|| {
+        static BACKEND: spin::Once<()> = spin::Once::new();
+        BACKEND.try_call_once(|| {
+            #[cfg(target_arch = "aarch64")]
+            if STATE.lock().hardware.is_some() { return Ok(()); }
+            #[cfg(target_arch = "x86_64")]
+            {
+                if let Some(timer) = crate::drivers::i6300esb::discover()? {
+                    STATE.lock().hardware = Some(timer);
+                    return Ok(());
+                }
+                if !crate::arch_impl::x86_64::platform::reset_available() {
+                    return Err(errno::ENODEV as u64);
+                }
+            }
             crate::task::kthread::kthread_run(software, "dev-watchdog")
                 .map(|_| ()).map_err(|_| errno::ENOMEM as u64)
         }).map(|_| ())
@@ -117,6 +119,10 @@ impl File {
                 return Ok(0);
             }
             if let Some(value) = input {
+                // The dedicated device uses the same 120-second preload
+                // ceiling as the kernel feeder. SET returns the actual value.
+                #[cfg(target_arch = "x86_64")]
+                let value = if state.hardware.is_some() { value.min(120) } else { value };
                 if !state.timer.set(value, now) { return Err(errno::EINVAL as u64); }
                 state.reload();
             }

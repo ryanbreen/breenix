@@ -145,6 +145,20 @@ fn device(expired: bool) -> (Watchdog<FakeBus>, Rc<RefCell<Device>>) {
 }
 
 #[test]
+fn dedicated_watchdog_can_disarm_after_magic_close() {
+    let (mut watchdog, d) = device(false);
+    watchdog.reload(Some(91_000), 1_000);
+    assert_eq!(d.borrow().lock, 2);
+    assert!((90_000_000_000..90_001_000_000).contains(&d.borrow().timeout_ns()));
+    watchdog.reload(Some(6_000), 5_000);
+    assert_eq!(d.borrow().preload, [509, 509]);
+    assert_eq!(d.borrow().reloads, 2);
+    watchdog.reload(None, 5_500);
+    assert_eq!(d.borrow().lock, 0);
+    assert_eq!(d.borrow().reloads, 2);
+}
+
+#[test]
 fn health_gated_two_stage_timer_is_enabled_then_locked_and_reloaded() {
     let (mut watchdog, d) = device(false);
     assert_eq!(
