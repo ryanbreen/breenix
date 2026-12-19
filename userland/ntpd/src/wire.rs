@@ -123,11 +123,16 @@ impl Query {
             && packet[1] == 0
             && packet[24..32] == self.origin.to_be_bytes()
         {
-            // Stop using a peer that asked us to stop or reduce traffic.
-            return Err(io::Error::new(
-                io::ErrorKind::ConnectionRefused,
-                "NTP service refused",
-            ));
+            return Err(match &packet[12..16] {
+                b"DENY" | b"RSTR" => {
+                    io::Error::new(io::ErrorKind::ConnectionRefused, "NTP service refused")
+                }
+                b"RATE" => io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "NTP server requested slower polling",
+                ),
+                _ => io::Error::other("NTP server unavailable"),
+            });
         }
         sample(&packet[..n], self.origin, self.t1, elapsed)
     }

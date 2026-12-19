@@ -110,3 +110,25 @@ fn require_a_majority_of_overlapping_intervals() {
     let chosen = select(&[reading(42), reading(-50), reading(39)]).unwrap();
     assert!((39..=42).contains(&chosen));
 }
+
+#[test]
+fn kiss_codes() -> io::Result<()> {
+    use std::net::{Ipv4Addr, UdpSocket};
+    let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    for (code, expected) in [
+        (b"INIT", io::ErrorKind::Other),
+        (b"RATE", io::ErrorKind::WouldBlock),
+        (b"DENY", io::ErrorKind::ConnectionRefused),
+        (b"RSTR", io::ErrorKind::ConnectionRefused),
+    ] {
+        let query = Query::send(server.local_addr()?)?;
+        let mut packet = [0; 48];
+        let (_, addr) = server.recv_from(&mut packet)?;
+        packet[0] = 0x24;
+        packet.copy_within(40..48, 24);
+        packet[12..16].copy_from_slice(code);
+        server.send_to(&packet, addr)?;
+        assert_eq!(query.receive().err().unwrap().kind(), expected);
+    }
+    Ok(())
+}

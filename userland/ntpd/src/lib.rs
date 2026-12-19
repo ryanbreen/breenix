@@ -37,9 +37,16 @@ fn collect(peers: &mut [Association], first: bool) -> io::Result<Vec<Sample>> {
     for round in 0..count {
         let mut pending = Vec::new();
         let start = Instant::now();
-        for (index, peer) in peers.iter().enumerate() {
+        for (index, peer) in peers.iter_mut().enumerate() {
             if peer.disabled || round != 0 && (!peer.iburst || best[index].is_none()) {
                 continue;
+            }
+            if round == 0 {
+                if peer.skip > 0 {
+                    peer.skip -= 1;
+                    continue;
+                }
+                peer.skip = (1 << (peer.poll - 6)) - 1;
             }
             match Query::send(peer.address) {
                 Ok(query) => pending.push((index, query)),
@@ -74,6 +81,12 @@ fn collect(peers: &mut [Association], first: bool) -> io::Result<Vec<Sample>> {
                     Err(e) => {
                         if e.kind() == io::ErrorKind::ConnectionRefused {
                             peers[index].disabled = true;
+                            best[index] = None;
+                        } else if e.kind() == io::ErrorKind::WouldBlock {
+                            // Increase the peer's interval up to 1024 s without delaying other servers.
+                            let peer = &mut peers[index];
+                            peer.poll = (peer.poll + 1).min(10);
+                            peer.skip = (1 << (peer.poll - 6)) - 1;
                             best[index] = None;
                         }
                         last = e;

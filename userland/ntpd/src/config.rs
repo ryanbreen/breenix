@@ -13,6 +13,8 @@ pub(super) struct Association {
     pub address: SocketAddr,
     pub iburst: bool,
     pub disabled: bool,
+    pub poll: u8,
+    pub skip: u8,
 }
 
 pub(super) fn load(path: &OsStr) -> io::Result<Vec<Association>> {
@@ -85,6 +87,8 @@ pub(super) fn parse(bytes: &[u8]) -> io::Result<Vec<Association>> {
                     address,
                     iburst,
                     disabled: false,
+                    poll: 6,
+                    skip: 0,
                 });
             }
             if !pool {
