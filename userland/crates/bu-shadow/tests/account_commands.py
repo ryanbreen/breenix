@@ -55,6 +55,9 @@ with tempfile.TemporaryDirectory(dir=".") as temp:
     run("gpasswd", "-d", "b", "wheel")
     assert b"wheel:x:10:a\n" in (etc / "group").read_bytes()
     assert b"wheel:!:a:a\n" in (etc / "gshadow").read_bytes()
+    run("adduser", "--system", "--home", "/service", "service")
+    assert (etc.parent / "service").stat().st_mode & 0o777 == 0o755
+
     run("adduser", "--system", "--group", "daemonx")
     assert b":/nonexistent:/usr/sbin/nologin\n" in (etc / "passwd").read_bytes()
     before = (etc / "shadow").read_bytes()

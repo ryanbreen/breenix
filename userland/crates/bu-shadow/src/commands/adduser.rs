@@ -1,6 +1,6 @@
 //! Debian adduser(8) policy on the shared useradd and groupadd edits.
 use super::*;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
 fn free(rows: &Table, id: u32) -> bool {
     !rows.iter().any(|r| parse::id(&r[2]) == Some(id))
@@ -152,6 +152,11 @@ pub(super) fn create(root: &Path, db: &Db, a: &Args, user: &[u8]) -> Result<()> 
         .mode(0o700)
         .create(&dest)
         .map_err(ioerr)?;
+    // The command sets umask 077. Set the final service mode while the
+    // newly created directory is still owned by its creator.
+    if a.has("system") {
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o755)).map_err(ioerr)?;
+    }
     if bu_sys::user_ids().1 == 0 {
         std::os::unix::fs::chown(&dest, Some(uid), Some(gid)).map_err(ioerr)?;
     }
