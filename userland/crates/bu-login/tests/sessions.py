@@ -270,9 +270,10 @@ def test_su():
     Terminal("/bin/su", "ua", "-c", "kill -9 $$", uid=2002).password().end(137)
     Terminal("/bin/su", "ua", "-s", "/nosh", uid=2002).password().end(127)
     assert "refused" not in log() and records("/var/log/btmp") == []
-    # -m keeps the caller's SHELL. The target's unlisted shell does not run.
-    kept = Terminal("/bin/su", "-m", "ua", "-c", "echo $HOME", uid=2002, env={"HOME": "/h", "SHELL": "/bin/ash"})
-    assert b"/h\r\n" in kept.password().end(0)
+    # -m keeps the caller's SHELL and runs it. The target's shell is /bin/sh.
+    kept = Terminal("/bin/su", "-m", "ua", "-c", "echo $HOME $SHELL $0", uid=2002,
+                    env={"HOME": "/h", "SHELL": "/bin/ash"})
+    assert b"/h /bin/ash ash\r\n" in kept.password().end(0)
 
 
 def test_su_refusals():
