@@ -148,6 +148,13 @@ pub fn command(
             }
         }
     }
+    if program == "inetd" && case.id == "dispatch" {
+        profile.push_str(r#"(allow network-bind network-inbound (local tcp "localhost:*"))"#);
+    }
+    if program == "tftpd" && case.id == "download" {
+        profile.push_str(r#"(allow network-bind network-inbound (local udp "localhost:*"))"#);
+        profile.push_str(r#"(allow network-outbound (remote udp "localhost:*"))"#);
+    }
     if program == "syslogd" && case.id == "route" {
         // The fixture sends to its own pathname inside the case directory.
         profile.push_str(r#"(allow network-bind network-outbound (subpath (param "CASE")))"#);

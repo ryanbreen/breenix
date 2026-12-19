@@ -80,6 +80,7 @@ host
 hostid
 hostname
 id
+inetd
 install
 ipcalc
 join
@@ -177,6 +178,7 @@ tee
 telnet
 test
 tftp
+tftpd
 time
 timeout
 tload

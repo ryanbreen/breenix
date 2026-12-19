@@ -1,0 +1,39 @@
+.TH INETD 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+inetd \- dispatch configured services on incoming socket activity
+.SH SYNOPSIS
+.B inetd
+.RB [ \-d ]
+.RB [ \-\-once ]
+.RI [ configuration ...]
+.SH DESCRIPTION
+Read the named files and directories, or /etc/inetd.conf and
+/etc/inetd.d by default. Listen only on the configured sockets.
+The system does not start inetd automatically.
+.PP
+For a stream service with nowait, accept a connection before launching
+the service. For a wait service, give the service the listening socket
+and suspend dispatch on that socket until the child exits.
+The socket supplies standard input, output, and error.
+The child assumes the configured identity before executing the program.
+.PP
+Send SIGHUP to reload the configuration. If parsing or binding fails,
+the old configuration remains in use.
+.SH OPTIONS
+.TP
+.BR \-d ", " \-\-debug
+Stay in the foreground and print each bound address on standard error.
+.TP
+.B \-\-once
+Stay in the foreground, dispatch one request, wait for its child, and exit.
+.TP
+.BR \-? ", " \-\-help
+Show usage information.
+.TP
+.BR \-V ", " \-\-version
+Show the package version.
+.SH LIMITS
+At most 256 service endpoints and 256 concurrent children.
+Configuration input is limited to one MiB in total.
+.SH SEE ALSO
+inetd.conf(5), ftpd(8), telnetd(8), and tftpd(8)

@@ -180,6 +180,7 @@ dependencies = [
  "bu-proc",
  "bu-screen",
  "bu-sys",
+ "bu-utmp",
  "bu-vt",
  "libbreenix",
  "libvt",
@@ -284,6 +285,7 @@ dependencies = [
  "fsck-ext2",
  "fsck-minix",
  "ftp",
+ "ftpd",
  "fuser",
  "gawk",
  "getconf",
@@ -312,6 +314,7 @@ dependencies = [
  "ifconfig",
  "ifdown",
  "ifup",
+ "inetd",
  "init",
  "install",
  "ionice",
@@ -467,8 +470,10 @@ dependencies = [
  "taskset",
  "tee",
  "telnet",
+ "telnetd",
  "test",
  "tftp",
+ "tftpd",
  "time",
  "timeout",
  "tload",
@@ -1695,6 +1700,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ftpd"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-ftp",
+ "bu-inet",
+ "bu-login",
+ "bu-opt",
+ "bu-sys",
+ "bu-syslog",
+ "bu-time",
+ "bu-utmp",
+ "libbreenix",
+]
+
+[[package]]
 name = "fuser"
 version = "0.1.4"
 dependencies = [
@@ -1958,6 +1979,17 @@ dependencies = [
  "bu-inet",
  "bu-netcfg",
  "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
+name = "inetd"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
  "libbreenix",
 ]
 
@@ -3454,6 +3486,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "telnetd"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-telnet",
+ "bu-utmp",
+ "libbreenix",
+]
+
+[[package]]
 name = "test"
 version = "0.1.4"
 dependencies = [
@@ -3470,6 +3513,15 @@ dependencies = [
  "bu-inet",
  "bu-tftp",
  "libbreenix",
+]
+
+[[package]]
+name = "tftpd"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-tftp",
 ]
 
 [[package]]

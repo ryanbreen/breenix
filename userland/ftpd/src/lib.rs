@@ -1,0 +1,79 @@
+//! GNU inetutils ftpd(8). The server is installed without a listener.
+#![forbid(unsafe_code)]
+
+#[cfg(target_os = "breenix")]
+mod login;
+#[cfg(test)]
+mod tests;
+#[cfg(any(target_os = "breenix", test))]
+mod transfer;
+
+use bu_opt::{Arg, Spec};
+use std::{
+    ffi::OsString,
+    io::{self, Write},
+    os::unix::ffi::OsStrExt,
+    process::ExitCode,
+};
+
+const HELP: &str = "Usage: ftpd [-DAl]
+Serve one FTP connection from standard input. FTP sends passwords in clear text.
+  -D, --daemon          run independently on the FTP service port
+  -A, --anonymous-only  accept only the anonymous account in its own root
+  -l, --logging         log sessions to syslog, twice to include file operations
+  -?, --help            display this help
+  -V, --version         display the version
+Command lines are limited to 4096 bytes including CRLF.";
+const SPECS: &[Spec] = &[
+    Spec::new("daemon", Some('D'), Arg::Flag),
+    Spec::new("anonymous-only", Some('A'), Arg::Flag),
+    Spec::new("logging", Some('l'), Arg::Flag),
+    Spec::new("help", Some('?'), Arg::Flag),
+    Spec::new("usage", None, Arg::Flag),
+    Spec::new("version", Some('V'), Arg::Flag),
+];
+
+#[derive(Default, Clone, Copy)]
+struct Options {
+    daemon: bool,
+    anonymous_only: bool,
+    logging: usize,
+}
+
+pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let diag = bu_diag::Diagnostics("ftpd");
+    let args: Vec<_> = argv.skip(1).collect();
+    let parsed = match bu_opt::getopt_native(SPECS, &args) {
+        Ok(p) => p,
+        Err(error) => {
+            let _ = io::stderr().write_all(
+                &[
+                    b"ftpd: ".as_slice(),
+                    error.as_bytes(),
+                    b"\nTry 'ftpd --help' or 'ftpd --usage' for more information.\n",
+                ]
+                .concat(),
+            );
+            return 64.into();
+        }
+    };
+    let mut opts = Options::default();
+    for option in parsed.options {
+        match option.name {
+            "daemon" => opts.daemon = true,
+            "anonymous-only" => opts.anonymous_only = true,
+            "logging" => opts.logging += 1,
+            "help" => return diag.report_help(HELP, 0),
+            "usage" => return diag.report_help("Usage: ftpd [-DAl]", 0),
+            "version" => return diag.report_version(env!("CARGO_PKG_VERSION"), 0),
+            _ => unreachable!(),
+        }
+    }
+    if !parsed.operands.is_empty() {
+        return diag.usage("Too many arguments", 64);
+    }
+    #[cfg(target_os = "breenix")]
+    return diag.finish(login::run(opts), 0);
+    #[cfg(not(target_os = "breenix"))]
+    diag.error("FTP login requires Breenix", 1)
+}

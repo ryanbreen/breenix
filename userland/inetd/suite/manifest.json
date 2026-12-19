@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "program": "inetd",
+  "binary": "inetd",
+  "cases": [
+    {
+      "id": "unknown-option",
+      "argv": [
+        "--bad"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "dispatch",
+      "argv": [
+        "-d",
+        "--once",
+        "services"
+      ],
+      "source": "manual",
+      "timeout_ms": 15000
+    }
+  ],
+  "provenance": "The loopback client in btest/src/daemon.rs checks the service exchange. The command must exit successfully with no additional output."
+}

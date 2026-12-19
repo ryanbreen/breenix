@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "program": "telnetd",
+  "binary": "telnetd",
+  "cases": [
+    {
+      "id": "unknown-option",
+      "argv": [
+        "--bad"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "refusal",
+      "argv": [
+        "-a",
+        "off",
+        "-h",
+        "-Doptions"
+      ],
+      "source": "manual",
+      "timeout_ms": 15000,
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    }
+  ],
+  "provenance": "The loopback client in btest/src/daemon.rs checks the service exchange. The command must exit successfully with no additional output."
+}

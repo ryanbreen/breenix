@@ -1,0 +1,51 @@
+.TH TFTPD 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+tftpd \- serve files over TFTP
+.SH SYNOPSIS
+.B tftpd
+[\-lLc] [\-a ADDRESS] DIRECTORY ...
+.br
+.B tftpd
+[\-lLc] [\-a ADDRESS] \-s DIRECTORY
+.SH DESCRIPTION
+By default, accept a single request from the UDP socket on standard input
+and exit after the transfer. Use a datagram wait entry in inetd.conf.
+The service has no automatic startup and provides no authentication.
+Choose a directory containing only files intended for public transfer.
+.PP
+Relative paths are resolved under the export directories in order.
+Absolute paths must begin with an export directory.
+Requests may not follow symbolic links or traverse a parent directory.
+Downloads require a publicly readable regular file.
+Uploads require a publicly writable regular file unless creating a new file
+with \-c. A failed upload can leave a partial file.
+.SH OPTIONS
+.TP
+.B \-l, \-\-listen
+Bind UDP port 69 and detach. Serve at most eight transfers concurrently.
+.TP
+.B \-L, \-\-foreground
+Run the standalone listener in the foreground.
+.TP
+.B \-a, \-\-address=ADDRESS
+Set a standalone listener's numeric address, optional colon and port,
+or just a colon and port. Enclose IPv6 addresses with a port in brackets.
+.TP
+.B \-s, \-\-secure
+Use chroot to make the one export directory the filesystem root.
+This requires privilege. After changing root or binding the socket,
+a privileged daemon clears supplementary groups and assumes an unprivileged
+identity before opening exported files.
+.TP
+.B \-c, \-\-create
+Allow uploads to create new files with mode 0666 in writable directories.
+.SH PROTOCOL
+Requests are limited to 512 bytes. Transfers stream octet or netascii data
+in blocks of 512 bytes by default. Negotiated block sizes range from 8 to
+65464 bytes. The per-block timeout defaults to five seconds and accepts
+1 to 255 seconds. A timed-out transfer ends. The tsize option applies to
+octet transfers.
+.SH SEE ALSO
+.BR tftp (1),
+.BR inetd (8),
+RFC 1350, RFC 2347, RFC 2348, and RFC 2349.

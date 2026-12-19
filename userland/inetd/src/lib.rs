@@ -1,0 +1,246 @@
+//! Socket activation following GNU inetutils, chapter 19.
+#![forbid(unsafe_code)]
+mod config;
+mod worker;
+use bu_opt::{Arg, Spec};
+use bu_sys::signal::{sigaction, Sigaction, SIGCHLD, SIGHUP};
+use config::Service;
+use std::{
+    ffi::{OsStr, OsString},
+    io::{self, Read, Write},
+    net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
+    os::{
+        fd::{AsFd, BorrowedFd, OwnedFd},
+        unix::{ffi::OsStrExt, process::CommandExt},
+    },
+    process::{Child, Command, ExitCode, Stdio},
+    time::{Duration, Instant},
+};
+
+const HELP: &str = "Usage: inetd [-d] [FILE | DIRECTORY]...
+Start configured services when their sockets receive requests.
+  -d, --debug   stay in the foreground and report bound sockets
+      --once    serve one request in the foreground and wait for its child
+  -?, --help    display this description
+  -V, --version display the package version
+Defaults to /etc/inetd.conf and /etc/inetd.d. Send SIGHUP to reload.";
+fn bad(msg: &str) -> io::Error {
+    io::Error::other(msg)
+}
+fn number<T: std::str::FromStr>(bytes: &[u8]) -> Option<T> {
+    std::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
+enum Socket {
+    Tcp(TcpListener),
+    Udp(UdpSocket),
+}
+impl AsFd for Socket {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        match self {
+            Self::Tcp(s) => s.as_fd(),
+            Self::Udp(s) => s.as_fd(),
+        }
+    }
+}
+impl Socket {
+    fn bind(s: &Service) -> io::Result<Self> {
+        if s.udp {
+            UdpSocket::bind(s.address).map(Self::Udp)
+        } else {
+            TcpListener::bind(s.address).map(Self::Tcp)
+        }
+    }
+    fn addr(&self) -> io::Result<SocketAddr> {
+        match self {
+            Self::Tcp(s) => s.local_addr(),
+            Self::Udp(s) => s.local_addr(),
+        }
+    }
+    fn start(&self, s: &Service) -> io::Result<Child> {
+        let (fd, kind) = match self {
+            Self::Tcp(listener) if !s.wait => (OwnedFd::from(listener.accept()?.0), "connected"),
+            Self::Tcp(_) => (self.as_fd().try_clone_to_owned()?, "accept"),
+            Self::Udp(_) => (self.as_fd().try_clone_to_owned()?, "udp"),
+        };
+        let mut child = Command::new(std::env::current_exe()?);
+        child
+            .arg0("inetd")
+            .arg("--dispatch")
+            .arg(&s.user)
+            .arg(kind)
+            .arg(&s.program)
+            .args(&s.args)
+            .stdin(fd.try_clone()?)
+            .stdout(fd.try_clone()?)
+            .stderr(fd)
+            .spawn()
+    }
+}
+
+type Key = (SocketAddr, bool);
+struct Listener {
+    config: Service,
+    socket: Socket,
+    window: Instant,
+    starts: usize,
+}
+impl Listener {
+    fn key(&self) -> Key {
+        (self.config.address, self.config.udp)
+    }
+}
+
+fn reload(paths: &[&OsStr], active: &mut Vec<Listener>, debug: bool) -> io::Result<()> {
+    // Bind additions before replacing the live set. A bad reload leaves
+    // existing listeners and the wait state of their children intact.
+    let services = config::load(paths)?;
+    let mut added = Vec::new();
+    for s in &services {
+        if !active.iter().any(|l| l.key() == (s.address, s.udp)) {
+            let socket = Socket::bind(s)?;
+            added.push(Listener {
+                config: s.clone(),
+                socket,
+                window: Instant::now(),
+                starts: 0,
+            });
+        }
+    }
+    active.append(&mut added);
+    active.retain_mut(|l| {
+        if let Some(s) = services.iter().find(|s| l.key() == (s.address, s.udp)) {
+            l.config = s.clone();
+            true
+        } else {
+            false
+        }
+    });
+    if debug {
+        for l in active {
+            eprintln!("inetd: listening on {}", l.socket.addr()?);
+        }
+    }
+    Ok(())
+}
+fn serve(paths: &[&OsStr], debug: bool, once: bool) -> io::Result<()> {
+    sigaction(SIGHUP, Some(&Sigaction::counted()), None)?;
+    sigaction(SIGCHLD, Some(&Sigaction::counted()), None)?;
+    let mut generation = bu_sys::handlers::caught(SIGHUP);
+    let mut listeners = Vec::new();
+    reload(paths, &mut listeners, debug)?;
+    let mut children: Vec<(Key, Child)> = Vec::new();
+    loop {
+        if generation != bu_sys::handlers::caught(SIGHUP) {
+            generation = bu_sys::handlers::caught(SIGHUP);
+            if let Err(e) = reload(paths, &mut listeners, debug) {
+                eprintln!("inetd: reload: {e}")
+            }
+        }
+        if listeners.is_empty() {
+            return Ok(());
+        }
+        for i in (0..children.len()).rev() {
+            if children[i].1.try_wait()?.is_some() {
+                drop(children.swap_remove(i))
+            }
+        }
+        let mut eligible = Vec::new();
+        for l in &mut listeners {
+            if l.window.elapsed() >= Duration::from_secs(60) {
+                l.starts = 0;
+                l.window = Instant::now()
+            }
+            if children.len() < 256
+                && l.starts < l.config.limit
+                && !children
+                    .iter()
+                    .any(|(k, _)| *k == l.key() && (l.config.wait || k.1))
+            {
+                eligible.push(l);
+            }
+        }
+        let fds: Vec<_> = eligible.iter().map(|l| l.socket.as_fd()).collect();
+        // Bound the wait even if CHLD or HUP arrived just before poll.
+        let ready = match bu_sys::terminal::poll_inputs(&fds, 1000) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        for (l, readable) in eligible.into_iter().zip(ready) {
+            if !readable || children.len() >= 256 {
+                continue;
+            }
+            l.starts += 1;
+            match l.socket.start(&l.config) {
+                Ok(mut child) if once => {
+                    return if child.wait()?.success() {
+                        Ok(())
+                    } else {
+                        Err(bad("service failed"))
+                    }
+                }
+                Ok(child) => children.push((l.key(), child)),
+                Err(e) if once => return Err(e),
+                Err(e) => eprintln!("inetd: dispatch: {e}"),
+            }
+        }
+    }
+}
+
+pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let args: Vec<_> = argv.skip(1).collect();
+    if args.first().is_some_and(|a| a == "--dispatch") {
+        // Standard error is the peer socket. Do not leak local errors.
+        return if worker::run(&args[1..]).is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    let specs = &[
+        Spec::new("debug", Some('d'), Arg::Flag),
+        Spec::new("once", None, Arg::Flag),
+        Spec::new("help", Some('?'), Arg::Flag),
+        Spec::new("usage", None, Arg::Flag),
+        Spec::new("version", Some('V'), Arg::Flag),
+    ];
+    let p = match bu_opt::getopt_native(specs, &args) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = io::stderr().write_all(
+                &[
+                    b"inetd: ".as_slice(),
+                    e.as_bytes(),
+                    b"\nTry 'inetd --help' or 'inetd --usage' for more information.\n",
+                ]
+                .concat(),
+            );
+            return 64.into();
+        }
+    };
+    let has = |key| p.options.iter().any(|o| o.name == key);
+    let result = if has("help") || has("usage") {
+        writeln!(io::stdout(), "{HELP}")
+    } else if has("version") {
+        writeln!(io::stdout(), "inetd {}", env!("CARGO_PKG_VERSION"))
+    } else if has("debug") || has("once") {
+        serve(&p.operands, has("debug"), has("once"))
+    } else {
+        detach(&args, &p.operands)
+    };
+    bu_sys::finish("inetd", result)
+}
+fn detach(args: &[OsString], paths: &[&OsStr]) -> io::Result<()> {
+    if config::load(paths)?.is_empty() {
+        return Ok(());
+    }
+    let mut c = Command::new(std::env::current_exe()?);
+    c.arg0("inetd")
+        .arg("-d")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    bu_sys::launch::new_session(&mut c, false);
+    c.spawn().map(|_| ())
+}

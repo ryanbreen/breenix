@@ -124,6 +124,8 @@ const COMMANDS: &[Command] = &[
     ("fsck.minix", "fsck-minix", Pipe::Default, fsck_minix::main),
     ("ftp", "ftp", Pipe::Ignore, ftp::main),
     #[cfg(target_os = "breenix")]
+    ("ftpd", "ftpd", Pipe::Ignore, ftpd::main),
+    #[cfg(target_os = "breenix")]
     ("fuser", "fuser", Pipe::Default, fuser::main),
     ("gawk", "gawk", Pipe::Default, gawk::main),
     ("getconf", "getconf", Pipe::Default, getconf::main),
@@ -163,6 +165,7 @@ const COMMANDS: &[Command] = &[
     ("ifdown", "ifup", Pipe::Ignore, ifdown::main),
     #[cfg(target_os = "breenix")]
     ("ifup", "ifup", Pipe::Ignore, ifup::main),
+    ("inetd", "inetd", Pipe::Ignore, inetd::main),
     #[cfg(target_os = "breenix")]
     ("init", "init", Pipe::Ignore, init::main),
     ("install", "cp", Pipe::Default, install::main),
@@ -382,8 +385,11 @@ const COMMANDS: &[Command] = &[
     ("taskset", "taskset", Pipe::Inherit, taskset::main),
     ("tee", "tee", Pipe::Default, tee::main),
     ("telnet", "telnet", Pipe::Ignore, telnet::main),
+    #[cfg(target_os = "breenix")]
+    ("telnetd", "telnetd", Pipe::Ignore, telnetd::main),
     ("test", "test", Pipe::Default, test_expr::main),
     ("tftp", "tftp", Pipe::Ignore, tftp::main),
+    ("tftpd", "tftpd", Pipe::Ignore, tftpd::main),
     ("time", "time", Pipe::Inherit, time::main),
     ("timeout", "timeout", Pipe::Inherit, timeout::main),
     ("tload", "tload", Pipe::Ignore, tload::main),
