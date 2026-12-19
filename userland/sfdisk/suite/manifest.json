@@ -37,7 +37,10 @@
         "disk"
       ],
       "source": "gnu",
-      "fixture": "image"
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
     },
     {
       "id": "dos",
