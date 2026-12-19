@@ -61,6 +61,8 @@ resource and retrieves documents when following links.
 Skip certificate chain and name verification. The connection remains
 encrypted, but an impostor can supply the file. Without this option,
 HTTPS requires a valid certificate and trusted roots in /etc/ssl/certs.
+When that directory is absent, Breenix uses its bundled roots.
+On macOS an empty store falls back to /etc/ssl/cert.pem.
 .SH LIMITS
 File data streams to the destination. Each URL and request target can
 hold 8192 bytes. HTTP headers and trailers each have a 64 KiB budget.

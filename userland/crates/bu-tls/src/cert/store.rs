@@ -47,7 +47,14 @@ fn import(input: &[u8], anchors: &mut Vec<Vec<u8>>) {
         }
     };
     if input.first() == Some(&48) {
-        insert(input.to_vec());
+        let mut der = super::Der(input);
+        while !der.0.is_empty() {
+            let start = der.0;
+            if der.seq().is_none() {
+                break;
+            }
+            insert(start[..start.len() - der.0.len()].to_vec());
+        }
         return;
     }
     let mut start = None;
@@ -67,7 +74,31 @@ fn import(input: &[u8], anchors: &mut Vec<Vec<u8>>) {
 }
 
 pub(crate) fn anchors() -> io::Result<Vec<Vec<u8>>> {
-    load(std::path::Path::new("/etc/ssl/certs"))
+    let directory = std::path::Path::new("/etc/ssl/certs");
+    let result = load(directory);
+    #[cfg(any(target_os = "breenix", target_os = "macos"))]
+    if result.is_err() {
+        let mut roots = Vec::new();
+        #[cfg(target_os = "breenix")]
+        if !directory.try_exists()? {
+            import(
+                include_bytes!("../../../../../libs/libbreenix/src/x509/ca-certificates.der"),
+                &mut roots,
+            );
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut pem = Vec::new();
+            fs::File::open("/etc/ssl/cert.pem")?
+                .take(8 * 1024 * 1024)
+                .read_to_end(&mut pem)?;
+            import(&pem, &mut roots);
+        }
+        if !roots.is_empty() {
+            return Ok(roots);
+        }
+    }
+    result
 }
 
 fn load(directory: &std::path::Path) -> io::Result<Vec<Vec<u8>>> {
@@ -112,4 +143,14 @@ fn empty_store_explains_refusal() {
         result.unwrap_err().to_string(),
         "no usable trust anchors in /etc/ssl/certs"
     );
+}
+
+#[test]
+fn bundled_anchors() {
+    let mut roots = Vec::new();
+    import(
+        include_bytes!("../../../../../libs/libbreenix/src/x509/ca-certificates.der"),
+        &mut roots,
+    );
+    assert!(roots.len() > 1);
 }
