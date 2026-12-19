@@ -48,7 +48,7 @@ const RESOURCE_CAPS: [(bu_sys::Resource, u64); 4] = [
     (bu_sys::Resource::AddressSpace, 64 * 1024 * 1024),
 ];
 
-pub fn supervisor(stage: &Path, id: &str, json: bool) -> Result<Json, String> {
+pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Result<Json, String> {
     let uid = fs::read_to_string("/etc/passwd")
         .map_err(|e| format!("/etc/passwd: {e}"))?
         .lines()
@@ -94,6 +94,7 @@ pub fn supervisor(stage: &Path, id: &str, json: bool) -> Result<Json, String> {
                 deadline,
                 case,
                 clock.as_ref(),
+                command,
             )
         };
         let comparison = match &clock {
@@ -157,6 +158,7 @@ fn run_case(
     deadline: Instant,
     case: &Case,
     clock: Option<&crate::clock::Clock>,
+    supervisor_args: &[String],
 ) -> Result<Option<String>, String> {
     let scratch = budget.dir;
     let deadline = deadline.min(Instant::now() + case.timeout);
@@ -410,7 +412,7 @@ fn run_case(
     }
     if let Some(object) = &object {
         out = object
-            .normalize(&out)
+            .normalize(&out, supervisor_args)
             .map_err(|e| format!("IPC fixture: {e}"))?;
     }
     check.map_err(|e| format!("log fixture: {e}"))?;

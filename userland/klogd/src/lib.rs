@@ -43,7 +43,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             _ => (),
         }
     }
-    match run(parsed) {
+    match run(parsed, &args) {
         Ok(n) => ExitCode::from(n),
         Err(e) => {
             let _ = writeln!(io::stderr(), "klogd: {e}");
@@ -58,7 +58,7 @@ use std::{
     io::{BufRead, Read},
     path::Path,
 };
-fn run(p: Parsed<'_>) -> io::Result<u8> {
+fn run(p: Parsed<'_>, args: &[OsString]) -> io::Result<u8> {
     let value = |s| {
         p.options
             .iter()
@@ -78,7 +78,7 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
         })
         .transpose()?;
     if !p.options.iter().any(|o| o.name == "no-detach") {
-        detach()?;
+        detach(args)?;
         return Ok(0);
     }
     if let Some(level) = level {
@@ -135,13 +135,13 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
     }
     Ok(0)
 }
-fn detach() -> io::Result<()> {
+fn detach(args: &[OsString]) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let mut c = Command::new(std::env::current_exe()?);
     c.arg0("klogd")
         .arg("-n")
-        .args(std::env::args_os().skip(1))
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

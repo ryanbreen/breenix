@@ -1,0 +1,5 @@
+Usage: findfs [--sysroot DIR] UUID=value | LABEL=value
+Print the first matching device path.
+  --sysroot DIR   Look under an alternate proc and device tree
+  -h, --help       Show this guide
+  -V, --version    Show the version

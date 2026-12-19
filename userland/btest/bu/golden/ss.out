@@ -1,0 +1,4 @@
+Usage: ss [-tulpnasH] [state STATE] [sport = :PORT]
+Show established and active Internet sockets. Select TCP (-t), UDP (-u),
+listeners (-l), or all states (-a). Show owners with -p and numbers with -n.
+Use -s for a summary or -H to omit column headings.

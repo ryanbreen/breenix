@@ -1,0 +1,6 @@
+Usage: partprobe [-ds] [DEVICE ...]
+Tell the kernel to refresh partition tables. Image files are read only.
+  -s, --summary    Print the table type and partition numbers
+  -d, --dry-run    Leave the kernel table unchanged
+  -h, --help       Show this guide
+  -V, --version    Show the version

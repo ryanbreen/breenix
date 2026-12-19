@@ -44,7 +44,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             _ => (),
         }
     }
-    match run(parsed) {
+    match run(parsed, &args) {
         Ok(n) => ExitCode::from(n),
         Err(e) => {
             let _ = writeln!(io::stderr(), "crond: {e}");
@@ -233,7 +233,7 @@ fn now() -> io::Result<u64> {
         .map_err(io::Error::other)?
         .as_secs())
 }
-fn run(p: Parsed<'_>) -> io::Result<u8> {
+fn run(p: Parsed<'_>, args: &[OsString]) -> io::Result<u8> {
     let has = |key| p.options.iter().any(|o| o.name == key);
     let value = |key| {
         p.options
@@ -265,7 +265,7 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
         return Err(bad("expected a private spool"));
     }
     if !has("foreground") && !has("once") {
-        detach()?;
+        detach(args)?;
         return Ok(0);
     }
     let mut children = Vec::<Child>::new();
@@ -321,13 +321,13 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
         times.push(now()? as i64);
     }
 }
-fn detach() -> io::Result<()> {
+fn detach(args: &[OsString]) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let mut c = Command::new(std::env::current_exe()?);
     c.arg0("crond")
         .arg("-f")
-        .args(std::env::args_os().skip(1))
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

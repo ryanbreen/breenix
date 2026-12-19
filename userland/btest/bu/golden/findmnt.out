@@ -1,0 +1,17 @@
+Usage: findmnt [OPTIONS] [SOURCE | TARGET]
+Display the mount tree or selected records.
+  -t, --types LIST    Include types, or exclude with a leading no
+  -T, --target PATH   Find the filesystem containing PATH
+  -M, --mountpoint DIR  Match a mount point exactly
+  -S, --source NAME   Match the mount source
+  -F, --tab-file FILE  Read a mount table from FILE
+  -s, --fstab         Read the filesystem configuration
+  -k, --kernel        Read kernel mount records
+  -o, --output LIST   Choose TARGET,SOURCE,FSTYPE,OPTIONS,ID,PARENT,MAJ:MIN,FSROOT,PROPAGATION,VFS-OPTIONS,FS-OPTIONS
+  -l, --list          Omit tree branches
+  -a, --ascii         Draw branches in ASCII
+  -n, --noheadings    Omit the heading row
+  -r, --raw           Escape field separators
+  -f, --first-only    Stop at the first match
+  -h, --help       Show this guide
+  -V, --version    Show the version

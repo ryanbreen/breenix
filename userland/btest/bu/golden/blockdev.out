@@ -1,0 +1,12 @@
+Usage: blockdev COMMAND ... DEVICE ... | --report [DEVICE ...]
+  --getsize64      Print capacity in bytes
+  --getsz          Print capacity in 512-byte units
+  --getss          Print logical sector size
+  --getbsz         Print kernel block size
+  --getra          Print read-ahead in sectors
+  --getro          Print the read-only flag
+  --setro          Request read-only access
+  --rereadpt       Refresh the partition table
+  --report         Show geometry and flags
+  -h, --help       Show this guide
+  -V, --version    Show the version
