@@ -92,6 +92,38 @@ fn ambiguous_escape_and_paste() {
     assert_eq!(keys.take(false), Some(Key::Paste(b"\xff\x1b[D".to_vec())));
 }
 
+/// A paste whose end does not come must not fill the memory, and a caller must
+/// not wait for it as for the rest of a key.
+#[test]
+fn long_paste_comes_in_parts() {
+    let mut keys = Decoder::default();
+    keys.push(b"\x1b[200~");
+    assert_eq!(keys.take(false), None);
+    assert!(!keys.is_waiting());
+    let text = "\u{4e00}\x1b[200~".repeat(40_000);
+    let (mut parts, mut held) = (Vec::new(), 0);
+    for bytes in text.as_bytes().chunks(1000) {
+        keys.push(bytes);
+        held += bytes.len();
+        while let Some(key) = keys.take(true) {
+            let Key::Paste(part) = key else {
+                panic!("{key:?}")
+            };
+            assert!(std::str::from_utf8(&part).is_ok());
+            held -= part.len();
+            parts.extend(part);
+        }
+        assert!(held < 1 << 17, "{held}");
+    }
+    keys.push(b"\x1b[201~x");
+    let Some(Key::Paste(part)) = keys.take(false) else {
+        panic!("no end")
+    };
+    parts.extend(part);
+    assert!(parts == text.as_bytes());
+    assert_eq!(keys.take(false), Some(Key::Byte(b'x')));
+}
+
 #[test]
 fn prompt_edits_one_scalar_or_invalid_byte_and_recalls_draft() {
     let mut p = Prompt::default();

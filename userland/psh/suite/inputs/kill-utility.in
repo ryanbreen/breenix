@@ -1,0 +1,8 @@
+kill -l 1; kill -l 143; kill -l 15 9; kill -l TERM; kill -l 0; echo $?
+kill -l 999; echo $?
+kill -NOPE 1; echo $?; kill -s NOPE 1; echo $?; kill abc; echo $?
+kill %1; echo $?; kill 99999999; echo $?; kill -s term 99999999; echo $?
+kill -0 $$; echo $?; kill -s 0 $$; echo $?; kill -n 0 $$; echo $?
+sleep 30 & kill %1; wait $!; echo $?
+sleep 30 & kill -TERM -- $!; wait $!; echo $?
+command kill -s HUP 2>/dev/null; echo $?

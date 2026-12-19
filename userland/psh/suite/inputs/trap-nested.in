@@ -1,0 +1,5 @@
+trap 'echo parent' USR1; trap '' USR2
+(echo one; trap)
+(echo two; (trap); echo after)
+(echo tail; (trap))
+(trap 'echo child' INT; (trap))

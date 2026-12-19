@@ -3,10 +3,12 @@ use crate::{
     ast::*,
     builtins::{self, Builtin},
     input::Input,
+    jobs::Job,
     parser::{Parser, SyntaxError},
     quote,
     script::Script,
-    shell::{exit_status, Flow, Job, Opt, Shell, Unwind, Variable},
+    shell::{Flow, Opt, Shell, Unwind, Variable},
+    traps::Session,
 };
 use bu_diag::{file_error, CANNOT_EXECUTE, FAILURE, NOT_FOUND, TROUBLE};
 use bu_sys::shell::{self as sys, Fork};
@@ -19,7 +21,6 @@ use std::{
         unix::ffi::OsStrExt,
     },
     path::Path,
-    process::ExitStatus,
     rc::Rc,
 };
 
@@ -55,9 +56,12 @@ pub enum Lookup {
 impl Shell {
     /// Read and run commands to the end of the input.
     pub fn run(&mut self, input: &mut Input, label: &str) -> Flow {
-        let mut ran = false;
         loop {
             let command = Parser::new(input, self).complete_command();
+            if let Some(unwind) = self.unwind.take() {
+                input.resume();
+                return Err(unwind);
+            }
             if let Some(error) = &input.failed {
                 // What was read with the failure does not run either.
                 self.line = input.line;
@@ -65,13 +69,17 @@ impl Shell {
                 self.status = READ_ERROR;
                 return Err(Unwind::Abort);
             }
+            if self.interactive && input.is_stdin() {
+                self.record(matches!(&command, Ok(Some(list)) if list.defines()));
+            }
             match command {
                 Ok(None) => break,
                 Ok(Some(list)) => {
                     if self.skips() || list.0.is_empty() {
                         continue;
                     }
-                    ran = true;
+                    input.ran = true;
+                    self.jobs.warned = self.jobs.warned.saturating_sub(1);
                     // The last command of `-c` can take the shell's place.
                     let tail = label == "-c" && input.ended();
                     match self.list(&list, tail) {
@@ -92,7 +100,7 @@ impl Shell {
                 }
             }
         }
-        if !ran {
+        if !input.ran {
             self.status = 0;
         }
         Ok(())
@@ -128,7 +136,7 @@ impl Shell {
                 break;
             }
             if item.background {
-                self.run_background(&item.and_or)?;
+                self.run_background(item)?;
             } else {
                 self.and_or(&item.and_or, tail && i == last)?;
             }
@@ -166,8 +174,12 @@ impl Shell {
         result
     }
 
-    /// Apply `set -e` to a finished command.
-    fn check(&mut self) -> Flow {
+    /// Run the traps that a finished command kept waiting, and then apply
+    /// `set -e` to it.
+    pub fn check(&mut self) -> Flow {
+        if self.traps.handles_any() {
+            self.run_traps()?;
+        }
         if self.status != 0 && self.option(Opt::ErrExit) && !self.guarded {
             return Err(Unwind::Exit);
         }
@@ -176,56 +188,68 @@ impl Shell {
 
     fn pipeline(&mut self, pipeline: &Pipeline, tail: bool) -> Flow {
         if pipeline.bang {
-            self.guard(|shell| shell.stages(&pipeline.commands, false))?;
+            self.guard(|shell| shell.stages(pipeline, false))?;
             self.status = (self.status == 0).into();
             return Ok(());
         }
-        self.stages(&pipeline.commands, tail)
+        self.stages(pipeline, tail)
     }
 
-    fn stages(&mut self, commands: &[Command], tail: bool) -> Flow {
-        if let [only] = commands {
+    fn stages(&mut self, pipeline: &Pipeline, tail: bool) -> Flow {
+        if let [only] = &pipeline.commands[..] {
+            self.text.clone_from(&pipeline.text);
             return self.command(only, tail);
         }
-        let mut children = Vec::new();
+        let job = self.launch_pipeline(pipeline, true)?;
+        self.finish_foreground(job)?;
+        self.check()
+    }
+
+    fn launch_pipeline(&mut self, pipeline: &Pipeline, foreground: bool) -> Flow<Job> {
+        let commands = &pipeline.commands;
+        self.line = commands[0].line;
+        let text = pipeline.text.clone();
+        self.launch(commands.len(), text, foreground, &|shell, i| {
+            shell.command(&commands[i], true)
+        })
+    }
+
+    /// Start processes that are joined by pipes.
+    pub fn start_stages(
+        &mut self,
+        job: &mut Job,
+        count: usize,
+        foreground: bool,
+        run: &dyn Fn(&mut Shell, usize) -> Flow,
+    ) -> Flow {
+        let detached = !foreground && !self.control;
         let mut input: Option<OwnedFd> = None;
-        for (i, command) in commands.iter().enumerate() {
-            let last = i + 1 == commands.len();
-            let (reader, writer) = if last {
+        for i in 0..count {
+            let (reader, writer) = if i + 1 == count {
                 (None, None)
             } else {
                 let (reader, writer) = self.pipe()?;
                 (Some(reader), Some(writer))
             };
-            self.line = command.line;
-            match self.fork()? {
+            match self.spawn(Some((job, foreground)))? {
                 Fork::Child => {
                     drop(reader);
-                    self.enter_child();
+                    if i == 0 && detached {
+                        read_nothing();
+                    }
                     for (end, fd) in [(input, 0), (writer, 1)] {
                         if let Some(end) = end {
                             // The pipe's own number closes on exec or here.
                             let _ = sys::replace(end.as_raw_fd(), fd);
                         }
                     }
-                    self.finish_child(|shell| shell.command(command, true));
+                    self.finish_child(|shell| run(shell, i));
                 }
-                Fork::Parent(pid) => children.push(pid),
+                Fork::Parent(pid) => job.join(pid),
             }
             input = reader;
         }
-        drop(input);
-        let mut failed = 0;
-        for pid in children {
-            self.status = self.wait_child(pid);
-            if self.status != 0 {
-                failed = self.status;
-            }
-        }
-        if self.option(Opt::PipeFail) {
-            self.status = failed;
-        }
-        self.check()
+        Ok(())
     }
 
     /// A pipe whose ends stay clear of the standard descriptors.
@@ -252,103 +276,31 @@ impl Shell {
         }
     }
 
-    fn fork(&mut self) -> Flow<Fork> {
-        sys::fork().map_err(|error| {
-            self.error_about(b"cannot fork", &file_error(&error));
-            self.status = 254;
-            Unwind::Abort
-        })
-    }
-
     /// Run a child's part and leave the process.
-    fn finish_child(&mut self, run: impl FnOnce(&mut Self) -> Flow) -> ! {
+    pub fn finish_child(&mut self, run: impl FnOnce(&mut Self) -> Flow) -> ! {
         // A `break` or `return` ends at the edge of the child.
         let _ = run(self);
+        self.run_exit_trap();
         std::process::exit(self.status & 0xff)
     }
 
-    pub fn wait_child(&mut self, pid: i32) -> i32 {
-        self.wait_for(pid, Self::report_signal)
+    /// Whether the shell has something to do after its last command, so that
+    /// the command cannot take its place.
+    fn stays(&self) -> bool {
+        self.control || self.traps.any()
     }
 
-    /// Wait for a background command. Ending one with SIGTERM is routine.
-    pub fn wait_job(&mut self, pid: i32) -> i32 {
-        use std::os::unix::process::ExitStatusExt;
-        self.wait_for(pid, |shell, status| {
-            if status.signal() != Some(bu_sys::signal::SIGTERM) {
-                shell.report_signal(status);
-            }
-        })
-    }
-
-    fn wait_for(&mut self, pid: i32, report: impl Fn(&Self, ExitStatus)) -> i32 {
-        loop {
-            match sys::wait(pid, true) {
-                Ok(Some((_, status))) => {
-                    report(self, status);
-                    return exit_status(status);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                _ => return NOT_FOUND.into(),
-            }
-        }
-    }
-
-    /// Say how a command died, except by the signals that end one quietly.
-    fn report_signal(&self, status: ExitStatus) {
-        use bu_sys::Signal;
-        use std::os::unix::process::ExitStatusExt;
-        let signal = status.signal().and_then(Signal::from_number);
-        // The reference is silent for `-c`.
-        let Some(signal) = signal.filter(|_| !self.from_string) else {
-            return;
-        };
-        let name = match signal {
-            Signal::INT | Signal::PIPE => return,
-            Signal::HUP => "Hangup",
-            Signal::QUIT => "Quit",
-            Signal::ILL => "Illegal instruction",
-            Signal::TRAP => "Trace/breakpoint trap",
-            Signal::ABRT => "Aborted",
-            Signal::BUS => "Bus error",
-            Signal::FPE => "Floating point exception",
-            Signal::KILL => "Killed",
-            Signal::SEGV => "Segmentation fault",
-            Signal::ALRM => "Alarm clock",
-            Signal::TERM => "Terminated",
-            _ => signal.name(),
-        };
-        let core = if status.core_dumped() {
-            " (core dumped)"
-        } else {
-            ""
-        };
-        self.error(format!("{name}{core}").as_bytes());
-    }
-
-    fn run_background(&mut self, and_or: &AndOr) -> Flow {
+    fn run_background(&mut self, item: &Item) -> Flow {
         self.poll_jobs();
-        match self.fork()? {
-            Fork::Child => {
-                self.enter_child();
-                // Without job control the keyboard must not reach it.
-                let _ = crate::ignore_keyboard();
-                if let Ok(null) = fs::File::open("/dev/null") {
-                    // It opens as 0 when the shell has no standard input.
-                    let null = null.into_raw_fd();
-                    let _ = sys::replace(null, 0);
-                    if null != 0 {
-                        sys::close(null);
-                    }
-                }
-                self.finish_child(|shell| shell.and_or(and_or, true));
-            }
-            Fork::Parent(pid) => {
-                self.background = Some(pid);
-                self.jobs.push(Job { pid, status: None });
-                self.status = 0;
-            }
-        }
+        let and_or = &item.and_or;
+        let job = if and_or.rest.is_empty() && !and_or.first.bang {
+            self.launch_pipeline(&and_or.first, false)?
+        } else {
+            self.launch(1, item.text.clone(), false, &|shell, _| {
+                shell.and_or(and_or, true)
+            })?
+        };
+        self.finish_background(job);
         Ok(())
     }
 
@@ -359,10 +311,9 @@ impl Shell {
             return Ok(Vec::new());
         }
         let (reader, writer) = self.pipe()?;
-        let pid = match self.fork()? {
+        let pid = match self.spawn(None)? {
             Fork::Child => {
                 drop(reader);
-                self.enter_child();
                 self.substitutions += 1;
                 let _ = sys::replace(writer.as_raw_fd(), 1);
                 drop(writer);
@@ -375,7 +326,10 @@ impl Shell {
         // This fails if the text does not fit in memory, too.
         let result = fs::File::from(reader).read_to_end(&mut text);
         // `$?` keeps the status of the last command of this shell.
-        self.substituted = Some(self.wait_child(pid));
+        self.substituted = Some(self.wait_child(pid)?);
+        if self.interactive && self.traps.interrupting().is_some() {
+            self.run_traps()?;
+        }
         if let Err(error) = result {
             self.error_about(b"command substitution", &file_error(&error));
             return Err(self.abort());
@@ -414,18 +368,15 @@ impl Shell {
             Kind::Simple(_) => unreachable!("the caller ran it"),
             Kind::Brace(list) => self.list(list, tail),
             Kind::Subshell(list) => {
-                if tail {
-                    self.jobs.clear();
+                if tail && !self.stays() {
+                    self.traps.nest();
+                    self.jobs.inherited = true;
                     self.loops = 0;
                     return self.list(list, true).or(Err(Unwind::Exit));
                 }
-                match self.fork()? {
-                    Fork::Child => {
-                        self.enter_child();
-                        self.finish_child(|shell| shell.list(list, true));
-                    }
-                    Fork::Parent(pid) => self.status = self.wait_child(pid),
-                }
+                let text = self.text.clone();
+                let job = self.launch(1, text, true, &|shell, _| shell.list(list, true))?;
+                self.finish_foreground(job)?;
                 self.check()
             }
             Kind::For { name, words, body } => {
@@ -745,12 +696,16 @@ impl Shell {
         found: Found,
         tail: bool,
     ) -> Flow {
-        if !tail {
-            if let Fork::Parent(pid) = self.fork()? {
-                self.status = self.wait_child(pid);
-                return Ok(());
+        if !tail || self.stays() {
+            let mut job = self.new_job(self.text.clone());
+            let result = self.spawn(Some((&mut job, true)));
+            if result.is_err() {
+                self.take_terminal(&mut job);
             }
-            self.enter_child();
+            if let Fork::Parent(pid) = result? {
+                job.join(pid);
+                return self.finish_foreground(job);
+            }
         }
         self.finish_child(|shell| {
             if !shell.redirect(redirects)? {
@@ -806,20 +761,18 @@ impl Shell {
             return Ok(());
         };
         let environment = self.environment();
-        if self.interactive {
-            self.inherited.restore();
-        }
+        let session = self.traps.enter(Session::default());
+        self.traps.leave(true);
         let error = sys::execute(&own_path, &arguments, &environment);
+        self.traps.leave(false);
         // execve(2) ENOEXEC, which is 8 on these targets.
         const ENOEXEC: i32 = 8;
         let file = Path::new(OsStr::from_bytes(&path));
         if error.raw_os_error() == Some(ENOEXEC) {
             return self.run_script(words, &path);
         }
-        if self.interactive {
-            // A failed `exec` leaves the session running.
-            let _ = crate::ignore_signals();
-        }
+        // A failed `exec` leaves the session running.
+        self.traps.enter(session);
         let reason = if file.is_dir() {
             "Is a directory".to_owned()
         } else if error.kind() == std::io::ErrorKind::NotFound && file.exists() {
@@ -853,6 +806,7 @@ impl Shell {
             self.status = CANNOT_EXECUTE.into();
             return Ok(());
         }
+        self.traps.enter_child(false);
         let mut shell = Shell::new(path.to_vec(), words[1..].to_vec());
         for (name, variable) in std::mem::take(&mut self.variables) {
             if variable.export {
@@ -870,9 +824,21 @@ impl Shell {
         shell.set_startup_variables();
         self.close_own();
         shell.scripts.push(script);
-        let _ = shell.run(&mut Input::script(), "");
         // Like any command, the file took the place of the process.
-        std::process::exit(shell.status & 0xff)
+        shell.finish_child(|shell| shell.run(&mut Input::script(), ""))
+    }
+}
+
+/// Give a background command an empty standard input, because without job
+/// control it must not take what the user types.
+fn read_nothing() {
+    if let Ok(null) = fs::File::open("/dev/null") {
+        // It opens as 0 when the shell has no standard input.
+        let null = null.into_raw_fd();
+        let _ = sys::replace(null, 0);
+        if null != 0 {
+            sys::close(null);
+        }
     }
 }
 

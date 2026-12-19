@@ -139,7 +139,7 @@ fn helpers(program: &str, case: &Case) -> Vec<&'static str> {
     };
     if program == "psh" {
         // Scripts name these in their input, not in argv.
-        names.extend(["cat", "env", "kill"]);
+        names.extend(["cat", "env", "kill", "sleep"]);
     }
     for &name in candidates {
         if case.argv.iter().any(|arg| arg == name) {

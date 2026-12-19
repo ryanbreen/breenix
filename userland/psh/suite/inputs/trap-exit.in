@@ -1,0 +1,13 @@
+(trap 'echo ex $?' EXIT; exit 4); echo $?
+(trap 'echo ex; exit 9' EXIT; exit 4); echo $?
+(trap 'echo ex; (exit 8)' EXIT; exit 4); echo $?
+(trap 'false; echo ex; exit' EXIT; (exit 5)); echo $?
+(trap 'echo one; trap "echo two" EXIT' EXIT; :); echo $?
+(trap 'echo no' EXIT; exec cat /dev/null); echo $?
+(trap 'if' EXIT; exit 3) 2>/dev/null; echo $?
+(trap 'echo ex' EXIT; : ${x?gone}; echo no) 2>/dev/null; echo $?
+(trap 'echo ex' EXIT; (echo inner); echo outer); echo $?
+(trap 'echo ex' EXIT; trap - EXIT); echo $?
+x=$(trap 'echo q' EXIT; echo body); echo "$x"
+trap 'echo last $?; exit' 0
+exit 6

@@ -1,0 +1,7 @@
+{prog}: line 2: kill: 999: invalid signal specification
+{prog}: line 3: kill: NOPE: invalid signal specification
+{prog}: line 3: kill: NOPE: invalid signal specification
+{prog}: line 3: kill: abc: arguments must be process or job IDs
+{prog}: line 4: kill: %1: no such job
+{prog}: line 4: kill: (99999999) - No such process
+{prog}: line 4: kill: (99999999) - No such process

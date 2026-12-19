@@ -1,0 +1,8 @@
+trap 'echo "trap $(($? > 128))"' CHLD
+{ sleep 0.2; exit 3; } & p=$!
+wait $p; echo "one $(($? > 128))"
+wait $p; echo "again $?"
+sleep 0.2 & { sleep 1; exit 4; } & p=$!
+wait $p; echo "other $(($? > 128))"
+wait $p; echo "own $(($? > 128))"
+wait $p; echo "last $?"

@@ -1,0 +1,4 @@
+(set -e; trap 'echo ex $?' EXIT; false; echo no); echo $?
+(set -e; trap 'false; echo no' EXIT; :); echo $?
+trap 'echo first; false; echo yes' TERM
+set -e; if kill -TERM $$; then echo in; fi
