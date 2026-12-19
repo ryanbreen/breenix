@@ -32,6 +32,7 @@ dir var/log 0755 0 0
 dir var/lib 0755 0 0
 dir var/spool 0755 0 0
 dir var/cache 0755 0 0
+dir var/cache/locate 0755 0 0
 dir run 0755 0 0
 dir opt 0755 0 0
 dir srv 0755 0 0
