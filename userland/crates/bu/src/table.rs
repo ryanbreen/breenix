@@ -100,6 +100,12 @@ const COMMANDS: &[Command] = &[
     ("kill", "kill", Pipe::Ignore, kill::main),
     #[cfg(target_os = "breenix")]
     ("killall", "pgrep", Pipe::Ignore, killall::main),
+    #[cfg(target_os = "breenix")]
+    ("last", "last", Pipe::Ignore, last::main),
+    #[cfg(target_os = "breenix")]
+    ("lastb", "last", Pipe::Ignore, lastb::main),
+    #[cfg(target_os = "breenix")]
+    ("lastlog", "lastlog", Pipe::Ignore, lastlog::main),
     ("less", "less", Pipe::Ignore, less::main),
     ("link", "link", Pipe::Default, link::main),
     ("ln", "ln", Pipe::Default, ln::main),
@@ -119,6 +125,7 @@ const COMMANDS: &[Command] = &[
     ("lzma", "xz", Pipe::Ignore, lzma::main),
     ("man", "man", Pipe::Ignore, man::main),
     ("md5sum", "cksum", Pipe::Default, md5sum::main),
+    ("mesg", "mesg", Pipe::Ignore, mesg::main),
     ("mkdir", "mkdir", Pipe::Default, mkdir::main),
     ("mkfifo", "mknod", Pipe::Default, mkfifo::main),
     ("mknod", "mknod", Pipe::Default, mknod::main),
@@ -128,6 +135,7 @@ const COMMANDS: &[Command] = &[
     ("nice", "nice", Pipe::Inherit, nice::main),
     ("nl", "nl", Pipe::Default, nl::main),
     ("nohup", "nohup", Pipe::Inherit, nohup::main),
+    ("nologin", "nologin", Pipe::Ignore, nologin::main),
     ("nproc", "nproc", Pipe::Default, nproc::main),
     ("od", "od", Pipe::Ignore, od::main),
     #[cfg(target_os = "breenix")]
@@ -140,6 +148,7 @@ const COMMANDS: &[Command] = &[
     ("pidof", "pidof", Pipe::Ignore, pidof::main),
     #[cfg(target_os = "breenix")]
     ("pidwait", "pgrep", Pipe::Ignore, pidwait::main),
+    ("pinky", "pinky", Pipe::Ignore, pinky::main),
     #[cfg(target_os = "breenix")]
     ("pkill", "pgrep", Pipe::Ignore, pkill::main),
     #[cfg(target_os = "breenix")]
@@ -221,6 +230,8 @@ const COMMANDS: &[Command] = &[
     ("unzip", "unzip", Pipe::Ignore, unzip::main),
     #[cfg(target_os = "breenix")]
     ("uptime", "uptime", Pipe::Default, uptime::main),
+    ("users", "users", Pipe::Ignore, users::main),
+    ("utmpdump", "utmpdump", Pipe::Ignore, utmpdump::main),
     ("uudecode", "uuencode", Pipe::Default, uudecode::main),
     ("uuencode", "uuencode", Pipe::Default, uuencode::main),
     ("vdir", "ls", Pipe::Default, vdir::main),
@@ -228,9 +239,12 @@ const COMMANDS: &[Command] = &[
     ("view", "vi", Pipe::Ignore, view::main),
     #[cfg(target_os = "breenix")]
     ("vmstat", "vmstat", Pipe::Default, vmstat::main),
+    #[cfg(target_os = "breenix")]
+    ("w", "w", Pipe::Ignore, w::main),
     ("watch", "watch", Pipe::Ignore, watch::main),
     ("wc", "wc", Pipe::Default, wc::main),
     ("which", "which", Pipe::Default, which::main),
+    ("who", "who", Pipe::Ignore, who::main),
     ("whoami", "id", Pipe::Default, whoami::main),
     ("xargs", "xargs", Pipe::Ignore, xargs::main),
     ("xxd", "xxd", Pipe::Ignore, xxd::main),

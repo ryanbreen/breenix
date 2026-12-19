@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "program": "bu-utmp",
+  "binary": "bu-utmp",
+  "provenance": "Input and expected bytes from the utmpdump reverse case captured with bcapture --linux.",
+  "cases": [{"id":"roundtrip","argv":[],"source":"gnu"}]
+}

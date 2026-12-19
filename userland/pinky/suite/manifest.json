@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "program": "pinky",
+  "binary": "pinky",
+  "cases": [
+    {
+      "id": "short",
+      "argv": [
+        "-s",
+        "b1-missing"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "long",
+      "argv": [
+        "-l",
+        "b1-missing"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

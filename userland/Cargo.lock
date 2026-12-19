@@ -215,6 +215,9 @@ dependencies = [
  "kbd_mode",
  "kill",
  "killall",
+ "last",
+ "lastb",
+ "lastlog",
  "less",
  "link",
  "ln",
@@ -229,6 +232,7 @@ dependencies = [
  "lzma",
  "man",
  "md5sum",
+ "mesg",
  "mkdir",
  "mkfifo",
  "mknod",
@@ -238,6 +242,7 @@ dependencies = [
  "nice",
  "nl",
  "nohup",
+ "nologin",
  "nproc",
  "od",
  "openvt",
@@ -246,6 +251,7 @@ dependencies = [
  "pgrep",
  "pidof",
  "pidwait",
+ "pinky",
  "pkill",
  "pmap",
  "printenv",
@@ -313,15 +319,19 @@ dependencies = [
  "unxz",
  "unzip",
  "uptime",
+ "users",
+ "utmpdump",
  "uudecode",
  "uuencode",
  "vdir",
  "vi",
  "view",
  "vmstat",
+ "w",
  "watch",
  "wc",
  "which",
+ "who",
  "whoami",
  "xargs",
  "xxd",
@@ -596,6 +606,16 @@ dependencies = [
 [[package]]
 name = "bu-time"
 version = "0.1.0"
+
+[[package]]
+name = "bu-utmp"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
+]
 
 [[package]]
 name = "bu-vt"
@@ -1326,6 +1346,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "last"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-utmp",
+]
+
+[[package]]
+name = "lastb"
+version = "0.1.0"
+dependencies = [
+ "last",
+]
+
+[[package]]
+name = "lastlog"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-utmp",
+]
+
+[[package]]
 name = "less"
 version = "0.1.4"
 dependencies = [
@@ -1474,6 +1518,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mesg"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+]
+
+[[package]]
 name = "mkdir"
 version = "0.1.4"
 dependencies = [
@@ -1551,6 +1603,10 @@ dependencies = [
  "bu-run",
  "bu-sys",
 ]
+
+[[package]]
+name = "nologin"
+version = "0.1.0"
 
 [[package]]
 name = "nproc"
@@ -1634,6 +1690,15 @@ name = "pidwait"
 version = "0.1.4"
 dependencies = [
  "pgrep",
+]
+
+[[package]]
+name = "pinky"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-utmp",
 ]
 
 [[package]]
@@ -2294,6 +2359,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "users"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-utmp",
+]
+
+[[package]]
+name = "utmpdump"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-time",
+ "bu-utmp",
+]
+
+[[package]]
 name = "uudecode"
 version = "0.1.4"
 dependencies = [
@@ -2348,6 +2430,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "w"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-proc",
+ "bu-utmp",
+]
+
+[[package]]
 name = "watch"
 version = "0.1.4"
 dependencies = [
@@ -2379,6 +2470,15 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "who"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-utmp",
 ]
 
 [[package]]

@@ -404,6 +404,38 @@
         "invalid"
       ],
       "source": "manual"
+    },
+    {
+      "id": "last",
+      "argv": [
+        "last",
+        "--version"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "lastb",
+      "argv": [
+        "lastb",
+        "--version"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "lastlog",
+      "argv": [
+        "lastlog",
+        "--version"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "w",
+      "argv": [
+        "w",
+        "--version"
+      ],
+      "source": "manual"
     }
   ]
 }
