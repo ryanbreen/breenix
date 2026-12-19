@@ -20,6 +20,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     coreutils grep sed gawk diffutils findutils bc procps psmisc sysstat hexedit beep util-linux util-linux-extra uuid-runtime \
     lsof time pciutils usbutils adjtimex ncurses-bin tree openssh-client openssl rustc \
     iproute2 net-tools ifupdown hostname netcat-openbsd bind9-dnsutils bind9-host rdate tftp-hpa inetutils-telnet inetutils-ftp sendmail-bin \
+    inetutils-inetd inetutils-ftpd inetutils-telnetd tftpd-hpa \
     inetutils-ping inetutils-traceroute \
     moreutils pv locate ipcalc-ng fdisk dosfstools e2fsprogs mount parted \
     less ed vim man-db groff-base kbd xterm fbset bsdextrautils \
@@ -27,5 +28,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && dpkg-query -W -f='${Package}\t${Version}\n' less ed vim man-db groff-base kbd xterm fbset \
         gzip bzip2 xz-utils tar cpio binutils sharutils unzip zip ncompress lzip \
         > /usr/share/bcapture-versions \
+    && ln -sf inetutils-inetd /usr/sbin/inetd \
     && test -x /usr/sbin/hwclock && test -x /usr/bin/ssh && test -x /usr/bin/openssl \
     && rm -rf /var/lib/apt/lists/*

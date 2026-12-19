@@ -1,0 +1,2 @@
+{prog}: unrecognized option '--bad'
+Try '{prog} --help' or 'telnetd --usage' for more information.

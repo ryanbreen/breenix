@@ -19,6 +19,8 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+inetd = { path = "../../inetd" }
+tftpd = { path = "../../tftpd" }
 tftp = { path = "../../tftp" }
 telnet = { path = "../../telnet" }
 rdate = { path = "../../rdate" }
@@ -296,6 +298,8 @@ vigr = { path = "../../vigr" }
 vipw = { path = "../../vipw" }
 agetty = { path = "../../agetty" }
 getty = { path = "../../getty" }
+telnetd = { path = "../../telnetd" }
+ftpd = { path = "../../ftpd" }
 login = { path = "../../login" }
 su = { path = "../../su" }
 runuser = { path = "../../runuser" }

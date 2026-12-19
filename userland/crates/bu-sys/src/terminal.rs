@@ -1,7 +1,7 @@
 //! Terminal state is copied by field. The kernel's shorter ioctl record stays private.
 #[cfg(target_os = "linux")]
 pub use crate::os::abi::tty::{
-    cfmakeraw, poll_output, poll_terminal, pty_closed, set_window_size, window_size,
+    cfmakeraw, poll_inputs, poll_output, poll_terminal, pty_closed, set_window_size, window_size,
 };
 #[cfg(target_os = "linux")]
 pub use crate::os::posix::flags::*;
@@ -68,4 +68,20 @@ pub fn set_window_size(fd: BorrowedFd<'_>, w: &Winsize) -> io::Result<()> {
         },
     )
     .map_err(os_error)
+}
+
+/// Wait for input on any of a set of listening sockets.
+#[cfg(target_os = "breenix")]
+pub fn poll_inputs(input: &[BorrowedFd<'_>], timeout_ms: i32) -> io::Result<Vec<bool>> {
+    use libbreenix::io::{poll_events::POLLIN, PollFd};
+    let mut fds: Vec<_> = input
+        .iter()
+        .map(|&fd| PollFd::new(descriptor(fd), POLLIN))
+        .collect();
+    libbreenix::io::poll_ns(
+        &mut fds,
+        u64::try_from(timeout_ms).ok().map(|ms| ms * 1_000_000),
+    )
+    .map_err(os_error)?;
+    Ok(fds.iter().map(|fd| fd.revents != 0).collect())
 }

@@ -12,6 +12,8 @@ use std::{ffi::OsString, io::Write, os::fd::OwnedFd, os::unix::ffi::OsStringExt}
 
 #[path = "compare.rs"]
 mod compare;
+#[path = "daemon.rs"]
+mod daemon;
 #[path = "h2.rs"]
 mod h2;
 #[path = "mount_fixture.rs"]
@@ -21,6 +23,26 @@ mod scratch;
 use scratch::{remove_scratch, Scratch, SCRATCH_LIMIT};
 
 const WORK: &str = "/var/lib/btest/work";
+
+fn verify_refusal(program: &str, offset: u64) -> io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = File::open(bu_utmp::FAILED)?;
+    let layout = bu_utmp::Layout::for_file(&mut file)?;
+    file.seek(SeekFrom::Start(offset))?;
+    let mut buf = vec![0; layout.size()];
+    let line: &[u8] = if program == "ftpd" { b"ftp/" } else { b"pts/" };
+    for _ in 0..16 {
+        file.read_exact(&mut buf)?;
+        let record = bu_utmp::Record::decode(&buf, layout);
+        if record.kind == bu_utmp::LOGIN
+            && record.line.starts_with(line)
+            && record.host == std::net::Ipv4Addr::LOCALHOST.to_string().as_bytes()
+        {
+            return Ok(());
+        }
+    }
+    Err(io::Error::other("no new loopback refusal"))
+}
 
 #[test]
 fn suite_budget_counts_allocated_blocks_and_never_follows_links() {
@@ -336,6 +358,18 @@ fn run_case(
     } else {
         None
     };
+    let program = binary.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let failed = if matches!((program, case.id.as_str()), ("ftpd" | "telnetd", "refusal")) {
+        Some(match fs::metadata(bu_utmp::FAILED) {
+            Ok(meta) => meta.len(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(e.to_string()),
+        })
+    } else {
+        None
+    };
+    let client =
+        daemon::Client::prepare(&mut command, program, &case.id).map_err(|e| e.to_string())?;
     let peer = crate::peer::Peer::start(
         binary.file_name().and_then(|s| s.to_str()).unwrap_or(""),
         &case.id,
@@ -387,6 +421,12 @@ fn run_case(
             budget,
         )
     };
+    client
+        .finish()
+        .map_err(|e| format!("daemon exchange: {e}"))?;
+    if let Some(offset) = failed {
+        verify_refusal(program, offset).map_err(|e| format!("btmp: {e}"))?;
+    }
     peer.finish().map_err(|e| e.to_string())?;
     if let Some(mount) = mount {
         mount.verify().map_err(|e| format!("mount state: {e}"))?;

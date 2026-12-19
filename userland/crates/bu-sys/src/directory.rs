@@ -109,6 +109,11 @@ impl Entry<'_> {
         self.open(O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode)
     }
 
+    /// Open relative to the pinned parent without following links or waiting on a FIFO.
+    pub fn open_read_nofollow(&self) -> io::Result<File> {
+        self.open(O_NOFOLLOW | O_NONBLOCK, 0)
+    }
+
     /// Inspect the opened file before truncating. A substituted FIFO must not block.
     pub fn open_write_nofollow(&self) -> io::Result<File> {
         self.open(O_WRONLY | O_NOFOLLOW | O_NONBLOCK, 0)
