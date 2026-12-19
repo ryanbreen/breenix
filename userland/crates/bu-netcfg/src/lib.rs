@@ -125,6 +125,14 @@ pub struct Device<'a> {
     pub dev: &'a [u8],
     pub counters: [u64; 16],
 }
+pub fn sorted_devices(data: &[u8]) -> Result<Vec<Device<'_>>> {
+    let mut devices = lines(data)
+        .skip(2)
+        .map(Device::parse)
+        .collect::<Result<Vec<_>>>()?;
+    devices.sort_by_key(|d| d.dev);
+    Ok(devices)
+}
 impl<'a> Device<'a> {
     pub fn parse(row: &'a [u8]) -> Result<Self> {
         let i = row.iter().rposition(|&b| b == b':').ok_or_else(invalid)?;

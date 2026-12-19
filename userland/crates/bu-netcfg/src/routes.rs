@@ -31,8 +31,8 @@ pub fn routes(n: &Net, numeric: bool, extended: bool, w: &mut dyn Write) -> Resu
             r.dest.address().to_string()
         };
         padded(w, dst.as_bytes(), 16)?;
-        if !numeric && r.gateway.is_unspecified() {
-            padded(w, b"*", 16)?
+        if r.gateway.is_unspecified() {
+            padded(w, r.gateway.to_string().as_bytes(), 16)?
         } else {
             padded(
                 w,

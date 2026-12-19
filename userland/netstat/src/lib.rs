@@ -44,9 +44,11 @@ fn run(n: &mut Net, a: Args, w: &mut dyn Write) -> Result<()> {
     }
     let (all, t, u) = (has(b'a'), has(b't'), has(b'u'));
     if has(b'i') {
-        writeln!(w,"Kernel Interface table\nIface             MTU    RX-OK RX-ERR RX-DRP RX-OVR    TX-OK TX-ERR TX-DRP TX-OVR Flg")?;
-        for row in lines(&n.table("dev")?).skip(2) {
-            let d = Device::parse(row)?;
+        writeln!(
+            w,
+            "Kernel Interface table\nIface             MTU    RX-OK RX-ERR RX-DRP RX-OVR    TX-OK TX-ERR TX-DRP TX-OVR Flg"
+        )?;
+        for d in sorted_devices(&n.table("dev")?)? {
             let l = n.link(d.dev)?;
             if !all && l.flags & 1 == 0 {
                 continue;
@@ -62,7 +64,7 @@ fn run(n: &mut Net, a: Args, w: &mut dyn Write) -> Result<()> {
                 (2, "B"),
                 (8, "L"),
                 (4096, "M"),
-                (128, "N"),
+                (128, "O"),
                 (16, "P"),
                 (64, "R"),
                 (1, "U"),
@@ -274,6 +276,8 @@ fn counters(n: &Net, tcp: bool, udp: bool, w: &mut dyn Write) -> Result<()> {
                 b"OutRsts" => "resets sent",
                 b"InDatagrams" => "packets received",
                 b"NoPorts" => "packets to unknown port received",
+                b"InErrors" if proto == b"Icmp:" => "input ICMP message failed",
+                b"InDiscards" => "incoming packets discarded",
                 b"InErrors" => "packet receive errors",
                 b"OutDatagrams" => "packets sent",
                 b"RcvbufErrors" => "receive buffer errors",
@@ -284,12 +288,7 @@ fn counters(n: &Net, tcp: bool, udp: bool, w: &mut dyn Write) -> Result<()> {
                 b"ForwDatagrams" => "forwarded",
                 b"InMsgs" => "ICMP messages received",
                 b"OutMsgs" => "ICMP messages sent",
-                _ => {
-                    write!(w, "    ")?;
-                    w.write_all(k)?;
-                    writeln!(w, ": {v}")?;
-                    continue;
-                }
+                _ => continue,
             };
             writeln!(w, "    {v} {label}")?;
         }

@@ -16,8 +16,7 @@ fn run(n: &mut Net, a: Args, w: &mut dyn Write) -> Result<()> {
         }
     }
     let mut found = false;
-    for row in lines(&n.table("dev")?).skip(2) {
-        let d = Device::parse(row)?;
+    for d in sorted_devices(&n.table("dev")?)? {
         if args.first().is_some_and(|&s| s != d.dev) {
             continue;
         }
