@@ -1,10 +1,9 @@
 {
  "arch": "aarch64",
- "binary": "18baeacff917228e7b6c741b52ca9a0a06b49ccb44ea7407adf8de3169bf1dfa",
- "commit": "91a836ae74dd18f522067ccfe0e6c96e407e61c7",
+ "binary": "b5d8afe439bdf796eca3452ae917639b727b1dfa30169c2d98adf1834f76e364",
+ "commit": "654ca39624995f92d12155fc728ca70346e954c4",
  "format": 1,
- "host": "linux",
- "image": "sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a",
+ "host": "breenix",
  "shell": "psh",
  "suites": {
   "oils": {
@@ -231,7 +230,10 @@
      "section": "XCU cd EXIT STATUS"
     },
     "builtin-cd-19": {
-     "result": "pass"
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
     },
     "builtin-cd-20": {
      "result": "pass"
@@ -627,10 +629,11 @@
      ]
     },
     "builtin-trap-04": {
-     "result": "pass",
-     "unasserted": [
-      "stderr"
-     ]
+     "differs": [
+      "stdout",
+      "status"
+     ],
+     "result": "fail"
     },
     "builtin-trap-06": {
      "result": "pass"
@@ -762,10 +765,16 @@
      "result": "pass"
     },
     "divergence-03": {
-     "result": "pass"
+     "differs": [
+      "stdout"
+     ],
+     "result": "fail"
     },
     "divergence-04": {
-     "result": "pass"
+     "differs": [
+      "stdout"
+     ],
+     "result": "fail"
     },
     "errexit-01": {
      "result": "pass"
@@ -1499,8 +1508,8 @@
      "result": "pass"
     }
    },
-   "failed": 16,
-   "passed": 345,
+   "failed": 19,
+   "passed": 342,
    "unrecorded": 0,
    "unspecified": 28,
    "upstream": "d114978ca467143f171a835cbcbe8ab6ccc009a7"
@@ -2229,7 +2238,10 @@
      "unrecorded": true
     },
     "sh.interactive.ps1": {
-     "result": "pass"
+     "differs": [
+      "stderr"
+     ],
+     "result": "fail"
     },
     "sh.monitor.bg": {
      "differs": [
@@ -2246,14 +2258,17 @@
      "unrecorded": true
     },
     "sh.ps1.override": {
-     "result": "pass"
+     "differs": [
+      "stderr"
+     ],
+     "result": "fail"
     },
     "sh.set.ifs": {
      "result": "pass"
     }
    },
-   "failed": 37,
-   "passed": 139,
+   "failed": 39,
+   "passed": 137,
    "unrecorded": 26,
    "unspecified": 10,
    "upstream": "cc67dbe6a4953e51431997eac025b5e3f46c3d2d"

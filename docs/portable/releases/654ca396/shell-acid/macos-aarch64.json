@@ -1,7 +1,7 @@
 {
  "arch": "aarch64",
- "binary": "83e23eeaae9f67bd4e2588833484ec72c9f9921a4d4a9e4e47940c22ef7519dc",
- "commit": "91a836ae74dd18f522067ccfe0e6c96e407e61c7",
+ "binary": "48f35087a2bb1d3fd6274ba8bfc6f196dee4bc4918f0e56275351191adb34da0",
+ "commit": "654ca39624995f92d12155fc728ca70346e954c4",
  "format": 1,
  "host": "macos",
  "shell": "psh",
@@ -644,10 +644,11 @@
      ]
     },
     "builtin-trap-04": {
-     "result": "pass",
-     "unasserted": [
-      "stderr"
-     ]
+     "differs": [
+      "stdout",
+      "status"
+     ],
+     "result": "fail"
     },
     "builtin-trap-06": {
      "result": "pass"
@@ -1540,8 +1541,8 @@
      "result": "pass"
     }
    },
-   "failed": 32,
-   "passed": 330,
+   "failed": 33,
+   "passed": 329,
    "unrecorded": 0,
    "unspecified": 27,
    "upstream": "d114978ca467143f171a835cbcbe8ab6ccc009a7"
@@ -2278,7 +2279,10 @@
      "unrecorded": true
     },
     "sh.interactive.ps1": {
-     "result": "pass"
+     "differs": [
+      "stderr"
+     ],
+     "result": "fail"
     },
     "sh.monitor.bg": {
      "differs": [
@@ -2295,14 +2299,17 @@
      "unrecorded": true
     },
     "sh.ps1.override": {
-     "result": "pass"
+     "differs": [
+      "stderr"
+     ],
+     "result": "fail"
     },
     "sh.set.ifs": {
      "result": "pass"
     }
    },
-   "failed": 39,
-   "passed": 137,
+   "failed": 41,
+   "passed": 135,
    "unrecorded": 28,
    "unspecified": 10,
    "upstream": "cc67dbe6a4953e51431997eac025b5e3f46c3d2d"
