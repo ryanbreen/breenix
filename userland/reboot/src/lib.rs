@@ -45,13 +45,7 @@ fn plan(mut action: &'static str, flags: &[u8]) -> io::Result<Plan> {
 
 #[cfg(target_os = "breenix")]
 fn kernel_check() -> io::Result<()> {
-    #[cfg(target_arch = "x86_64")]
-    let number = 169;
-    #[cfg(target_arch = "aarch64")]
-    let number = 142;
-    // SAFETY: invalid magic words make this a privilege probe only. No
-    // pointer is passed, and the kernel validates privilege before magic.
-    let code = unsafe { libbreenix::syscall::raw::syscall3(number, 0, 0, 0) } as i64;
+    let code = bu_sys::reboot_probe();
     Err(io::Error::other(if code == -1 {
         "permission denied".into()
     } else {

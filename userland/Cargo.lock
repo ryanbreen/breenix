@@ -2747,7 +2747,6 @@ version = "0.1.0"
 dependencies = [
  "bu-sys",
  "init",
- "libbreenix",
 ]
 
 [[package]]
@@ -3716,7 +3715,6 @@ version = "0.1.0"
 dependencies = [
  "bu-opt",
  "bu-sys",
- "libbreenix",
 ]
 
 [[package]]

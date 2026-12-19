@@ -110,45 +110,12 @@ fn drive(
     result.and(issue(Event::Close).map(|_| ()))
 }
 fn device(file: &mut File, event: Event) -> io::Result<i32> {
-    use std::os::fd::AsRawFd;
-    let mut seconds = 0i32;
-    let request: u64 = match event {
-        Event::Set(n) => {
-            seconds = n;
-            0xc0045706
-        }
-        Event::Feed => 0x80045705,
-        Event::Close => return file.write_all(b"V").map(|_| 0),
-    };
-    #[cfg(target_os = "breenix")]
-    {
-        use libbreenix::syscall::{nr, raw};
-        // SAFETY: the descriptor is live, and both watchdog requests take
-        // at most one writable int, retained until the syscall returns.
-        let rc = unsafe {
-            raw::syscall3(
-                nr::IOCTL,
-                file.as_raw_fd() as u64,
-                request,
-                &mut seconds as *mut i32 as u64,
-            )
-        } as i64;
-        if rc < 0 {
-            return Err(io::Error::from_raw_os_error(-rc as i32));
-        }
+    use std::os::fd::AsFd;
+    match event {
+        Event::Set(n) => bu_sys::watchdog_ioctl(file.as_fd(), Some(n)),
+        Event::Feed => bu_sys::watchdog_ioctl(file.as_fd(), None),
+        Event::Close => file.write_all(b"V").map(|_| 0),
     }
-    #[cfg(not(target_os = "breenix"))]
-    {
-        extern "C" {
-            fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
-        }
-        // SAFETY: the Linux watchdog API takes an int pointer. The file
-        // and the pointed-to integer are live throughout the synchronous call.
-        if unsafe { ioctl(file.as_raw_fd(), request as _, &mut seconds as *mut i32) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(seconds)
 }
 fn run(args: bu_opt::Parsed<'_>, mut opts: Settings) -> io::Result<()> {
     use bu_sys::{
