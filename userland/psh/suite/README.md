@@ -99,8 +99,6 @@ leave out or avoid.
   The reference takes `$(( $(case a in a) echo 2;; esac) + 1 ))` for a command.
 - In `[[`, the reference names an operator or a newline in another way after
   `syntax error near`, and writes one more line when the input ends.
-- `exit`, and the end of the input, write `exit` only for a session on a
-  terminal. The reference writes it also when the commands come from a pipe.
 - The built-in `printf` follows the shells, and the command `printf` follows
   GNU. Only the built-in pads `%b` and `%q`, ignores a flag that has no use,
   and takes an empty number as 0.

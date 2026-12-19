@@ -202,7 +202,7 @@ fn read_commands(shell: &mut Shell, mut input: Input, label: &str) {
             input = Input::stdin();
             continue;
         }
-        shell.say_exit();
+        shell.error_text(b"exit\n");
         break;
     }
 }

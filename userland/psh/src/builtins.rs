@@ -253,7 +253,9 @@ fn leave_loop(shell: &mut Shell, args: &[Bytes], unwind: fn(usize) -> Unwind) ->
 }
 
 fn exit(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
-    shell.say_exit();
+    if shell.interactive {
+        shell.error_text(b"exit\n");
+    }
     let args = operands(args);
     if args.len() > 1 {
         shell.status = match numeric(shell, &args) {
