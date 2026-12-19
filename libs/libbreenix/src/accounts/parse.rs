@@ -143,6 +143,26 @@ impl<'a> Shadow<'a> {
     pub fn expired(&self, today: u32) -> bool {
         self.expire.is_some_and(|day| day < today)
     }
+    /// Where the password stands in its aging limits, as shadow(5) defines
+    /// them. A last change on day 0 asks for a new password at once.
+    pub fn password_age(&self, today: u32) -> PasswordAge {
+        let Some(last) = self.last_change else {
+            return PasswordAge::Current;
+        };
+        if last == 0 {
+            return PasswordAge::ChangeRequired;
+        }
+        let Some(end) = self.maximum.map(|max| last.saturating_add(max)) else {
+            return PasswordAge::Current;
+        };
+        if today <= end {
+            return PasswordAge::Current;
+        }
+        match self.inactive {
+            Some(grace) if today > end.saturating_add(grace) => PasswordAge::Inactive,
+            _ => PasswordAge::ChangeRequired,
+        }
+    }
     pub fn password_allowed(&self, today: u32) -> bool {
         let hash = self.fields[1];
         !self.expired(today)
@@ -152,6 +172,15 @@ impl<'a> Shadow<'a> {
                 .zip(self.maximum)
                 .is_some_and(|(last, max)| today > last.saturating_add(max))
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordAge {
+    Current,
+    /// Accepted once more, to set a new password.
+    ChangeRequired,
+    /// The grace period after the maximum age has passed as well.
+    Inactive,
 }
 
 fn valid_hash(hash: &[u8]) -> bool {
@@ -197,6 +226,16 @@ mod tests {
         assert!(Group::parse(b"group:x:2100:ok,,yes").is_none());
         assert!(Passwd::parse(b"bad:x:10:10::/home/../root:/bin/sh").is_none());
         assert!(Passwd::parse(b"bad:x:10:10::/home/bad:/bin/sh\r").is_none());
+    }
+    #[test]
+    fn password_aging_separates_a_required_change_from_a_lapsed_password() {
+        let age = |line: &[u8], today| Shadow::parse(line).unwrap().password_age(today);
+        assert_eq!(age(b"a:!:0:0:99999:7:::", 20), PasswordAge::ChangeRequired);
+        assert_eq!(age(b"a:!:10:0:5:7:::", 15), PasswordAge::Current);
+        assert_eq!(age(b"a:!:10:0:5:7:::", 16), PasswordAge::ChangeRequired);
+        assert_eq!(age(b"a:!:10:0:5:7:2::", 17), PasswordAge::ChangeRequired);
+        assert_eq!(age(b"a:!:10:0:5:7:2::", 18), PasswordAge::Inactive);
+        assert_eq!(age(b"a:!::0:5:7:2::", 999), PasswordAge::Current);
     }
     #[test]
     fn shadow_expiration_and_password_locks_are_independent() {

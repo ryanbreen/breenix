@@ -4,6 +4,7 @@ use super::*;
 use ac::session::Secret;
 use std::io::{self, Write};
 mod adduser;
+pub(super) mod deluser;
 mod editor;
 mod groups;
 mod locks;
@@ -125,6 +126,30 @@ pub(super) fn execute(tool: &str, a: &Args) -> Result<()> {
     Ok(())
 }
 
+/// Set an aged-out password during a login or su. `old` has authenticated the
+/// account. A change of the account since then fails the update.
+pub fn renew(login: &str, old: &Secret, new: &Secret) -> Result<()> {
+    if old.0 == new.0 {
+        return Err("the new password must differ from the old one".into());
+    }
+    let root = Path::new("/");
+    trusted(root)?;
+    let mask = bu_sys::replace_umask(0o077);
+    let update = || {
+        let before = snapshot(root)?;
+        let mut db = before.clone();
+        let row = lookup(&db.passwords, name(login.as_bytes())?)?;
+        passwords::verify(&db.passwords[row][1], old)?;
+        db.passwords[row][1] = passwords::hash(&new.0, 100000)?;
+        db.passwords[row][2] = ac::today().to_string().into_bytes();
+        guarded(root, &before, |_| publish(root, &before, &db))
+    };
+    let result = update();
+    bu_sys::replace_umask(mask);
+    let audit = ac::audit(root, "passwd", login, result.is_ok());
+    result.and(audit)
+}
+
 fn publish(root: &Path, old: &Db, db: &Db) -> Result<()> {
     db.preflight()?;
     if old.secrets.is_none() && db.secrets.is_some() {
@@ -140,15 +165,7 @@ fn publish(root: &Path, old: &Db, db: &Db) -> Result<()> {
 }
 
 fn guarded(root: &Path, old: &Db, op: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
-    let mut mask = bu_sys::SignalSet::default();
-    for n in 1..=bu_sys::signal::LAST_NAMED {
-        if let Some(s) = bu_sys::Signal::from_number(n) {
-            if !matches!(s, bu_sys::Signal::KILL | bu_sys::Signal::STOP) {
-                mask.insert(s)
-            }
-        }
-    }
-    let saved = mask.block().map_err(ioerr)?;
+    let saved = deferred()?;
     let result = locks::write(root, old, op);
     saved.restore().map_err(ioerr)?;
     result

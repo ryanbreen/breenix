@@ -17,6 +17,8 @@
 //!   (mode 0620, group tty) and returned to root when the session ends, then the
 //!   groups, gid and uid, the umask from `/etc/login.defs`, the home directory,
 //!   shell and environment. Each session start is recorded in `/var/log/auth.log`.
+//! - A PTY session is in utmp, wtmp, and lastlog while it runs, and a connection
+//!   that ends without a key the account authorizes is in btmp.
 //!
 //! Usage: bsshd [port] | bsshd --allow-peer ADDR [--lease-done PATH]
 //! The restricted listener uses port 22 and expires after 45 seconds.
@@ -27,6 +29,7 @@ use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use bu_utmp::session::{Origin, Store};
 use libbreenix::{io, signal, termios};
 use libbreenix::errno::Errno;
 use libbreenix::error::Error;
@@ -35,6 +38,7 @@ use libbreenix::pty;
 use libbreenix::socket::{self, SockAddrIn, AF_INET, SOCK_STREAM};
 use libbreenix::accounts::{self, session};
 use libbreenix::ssh::account::{self, Account};
+use libbreenix::ssh::auth::Authorizer;
 use libbreenix::ssh::channel::SessionCommand;
 use libbreenix::ssh::host_keys;
 use libbreenix::ssh::machine_state;
@@ -51,6 +55,36 @@ mod bsshd_sftp;
 extern "C" {
     fn setsockopt(fd: i32, level: i32, name: i32, value: *const u8, length: u32) -> i32;
     fn geteuid() -> u32;
+}
+
+/// The account files decide. The last name they refused is kept for btmp.
+struct Refusals {
+    files: account::FileAuthorizer,
+    user: Option<String>,
+}
+
+impl Authorizer for Refusals {
+    fn authorized(&mut self, user: &str, key_blob: &[u8]) -> bool {
+        let allowed = self.files.authorized(user, key_blob);
+        self.user = (!allowed).then(|| user.to_string());
+        allowed
+    }
+}
+
+/// Record a refused connection, which has no terminal.
+fn record_refusal(peer: Ipv4Addr, user: &str) {
+    let host = peer.to_string();
+    let origin = ssh_origin("ssh:notty", peer, &host);
+    if let Err(error) = Store(Path::new("/")).refused(&origin, std::process::id(), user.as_bytes()) {
+        eprintln!("bsshd: btmp: {error}");
+    }
+}
+
+fn ssh_origin<'a>(line: &'a str, peer: Ipv4Addr, host: &'a str) -> Origin<'a> {
+    let mut origin = Origin::local(line.as_bytes());
+    origin.host = host.as_bytes();
+    origin.address[..4].copy_from_slice(&peer.octets());
+    origin
 }
 
 struct Lease {
@@ -278,7 +312,7 @@ fn main() {
         match process::fork() {
             Ok(process::ForkResult::Child) => {
                 let _ = io::close(listen_fd);
-                handle_connection(client_fd, &host_key);
+                handle_connection(client_fd, client_addr.addr.into(), &host_key);
                 process::exit(0);
             }
             Ok(process::ForkResult::Parent(_child_pid)) => {
@@ -298,7 +332,7 @@ fn main() {
 }
 
 /// Handle a single SSH connection.
-fn handle_connection(fd: Fd, host_key: &HostKey) {
+fn handle_connection(fd: Fd, peer: Ipv4Addr, host_key: &HostKey) {
     const IPPROTO_TCP: i32 = 6;
     const TCP_NODELAY: i32 = 1;
     let on = 1i32;
@@ -320,7 +354,7 @@ fn handle_connection(fd: Fd, host_key: &HostKey) {
         return;
     }
 
-    let mut authorizer = account::FileAuthorizer::new("/");
+    let mut authorizer = Refusals { files: account::FileAuthorizer::new("/"), user: None };
     let mut session = ServerSession::new(fd, host_key, &mut authorizer);
 
     let username = match session.handshake() {
@@ -330,6 +364,9 @@ fn handle_connection(fd: Fd, host_key: &HostKey) {
         }
         Err(e) => {
             eprintln!("bsshd: handshake failed: {:?}", e);
+            if let Some(user) = &authorizer.user {
+                record_refusal(peer, user);
+            }
             return;
         }
     };
@@ -340,6 +377,7 @@ fn handle_connection(fd: Fd, host_key: &HostKey) {
         Ok(account) => account,
         Err(why) => {
             eprintln!("bsshd: session refused: {}", why);
+            record_refusal(peer, &username);
             session.close();
             return;
         }
@@ -352,7 +390,7 @@ fn handle_connection(fd: Fd, host_key: &HostKey) {
 
     loop {
         let result = session.wait_for_channel()
-            .and_then(|command| run_channel(&mut session, &account, command));
+            .and_then(|command| run_channel(&mut session, peer, &account, command));
         match result {
             Ok(()) => {}
             Err(SshError::Disconnected) => return,
@@ -364,7 +402,7 @@ fn handle_connection(fd: Fd, host_key: &HostKey) {
     }
 }
 
-fn run_channel(session: &mut ServerSession, account: &Account, command: SessionCommand) -> Result<(), SshError> {
+fn run_channel(session: &mut ServerSession, peer: Ipv4Addr, account: &Account, command: SessionCommand) -> Result<(), SshError> {
     let program = match command {
         SessionCommand::Sftp => PipedProgram::Sftp {
             target_first: session.client_version().starts_with("SSH-2.0-OpenSSH_"),
@@ -375,7 +413,7 @@ fn run_channel(session: &mut ServerSession, account: &Account, command: SessionC
                 SessionCommand::Exec(command) => Some(command),
                 _ => None,
             };
-            let shell_status = run_shell(session, account, exec_command)?;
+            let shell_status = run_shell(session, peer, account, exec_command)?;
             return session.finish(shell_status);
         }
     };
@@ -383,7 +421,7 @@ fn run_channel(session: &mut ServerSession, account: &Account, command: SessionC
     session.finish(status)
 }
 
-fn run_shell(session: &mut ServerSession, account: &Account, exec_command: Option<String>) -> Result<i32, SshError> {
+fn run_shell(session: &mut ServerSession, peer: Ipv4Addr, account: &Account, exec_command: Option<String>) -> Result<i32, SshError> {
     let fd = session.io().fd();
     let term = session.pty_term();
     let pty_requested = term.is_some();
@@ -454,6 +492,12 @@ fn run_shell(session: &mut ServerSession, account: &Account, exec_command: Optio
                     || libbreenix::termios::tcsetpgrp(slave_fd, process::getpid().unwrap().raw() as i32).is_err()
                     || session::grant_terminal(slave_fd.raw() as i32, account).is_err()
                 { process::exit(1); }
+                let host = peer.to_string();
+                let origin = ssh_origin(path_str.trim_start_matches("/dev/"), peer, &host);
+                let records = Store(Path::new("/"));
+                if let Err(error) = records.started(&origin, std::process::id(), account.name.as_bytes())
+                    .and_then(|()| records.last_login(&origin, account.uid))
+                { eprintln!("bsshd: login records: {error}"); }
 
                 // Set PTY to translate \n → \r\n (ONLCR) for SSH terminals
                 let mut tio: libbreenix::termios::Termios = unsafe { core::mem::zeroed() };
@@ -512,6 +556,10 @@ fn run_shell(session: &mut ServerSession, account: &Account, exec_command: Optio
             // Restore ownership while the master still keeps the slave alive.
             if pty_requested {
                 let name = core::str::from_utf8(pty::slave_path_bytes(&slave_path)).unwrap();
+                let line = name.trim_start_matches("/dev/");
+                if let Err(error) = Store(Path::new("/")).ended(&Origin::local(line.as_bytes())) {
+                    eprintln!("bsshd: logout record: {error}");
+                }
                 if let Ok(slave) = libbreenix::fs::open(name, libbreenix::fs::O_RDWR | pty::O_NOCTTY as u32) {
                     if session::return_terminal(slave.raw() as i32).is_err() { eprintln!("bsshd: cannot restore PTY ownership"); }
                     let _ = io::close(slave);

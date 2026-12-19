@@ -46,7 +46,7 @@ fn init_sends_its_late_receipts_and_notices_to_serial_only() {
 
 #[test]
 fn a_supervised_getty_reports_its_error_to_its_log_only() {
-    let getty = source("userspace/programs/src/getty.rs");
+    let getty = source("userland/crates/bu-login/src/getty.rs");
     let main = item(&getty, "fn main(");
     let failure = item(main, "if let Err(e) = run(");
     assert!(failure.contains("None => eprintln!"),

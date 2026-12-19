@@ -9,6 +9,7 @@ ROOT = HERE.parents[1]
 TABLE = HERE / "src/table.rs"
 FAMILIES = """
 gawk awk
+agetty getty
 basenc base32 base64
 bzip2 bunzip2 bzcat
 chown chgrp chmod
@@ -30,6 +31,7 @@ mke2fs mkfs-ext2 mkfs.ext2
 pgrep killall pidwait pkill
 realpath readlink
 skill snice
+su runuser
 test bracket [
 uname arch
 uuencode uudecode

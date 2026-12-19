@@ -7,13 +7,17 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     os::{
         fd::AsFd,
-        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+        unix::{
+            ffi::OsStrExt,
+            fs::{OpenOptionsExt, PermissionsExt},
+        },
     },
     path::Path,
 };
 
 pub mod cli;
 pub mod message;
+pub mod session;
 pub const LIVE: &str = "/run/utmp";
 pub const HISTORY: &str = "/var/log/wtmp";
 pub const FAILED: &str = "/var/log/btmp";
@@ -239,6 +243,13 @@ fn locked(path: &Path) -> io::Result<File> {
         .truncate(false)
         .mode(0o600)
         .open(path)?;
+    // utmp(5) and wtmp(5) are public. btmp(5) holds what people typed at a
+    // login prompt. Set the mode on a new file whatever the caller's umask is.
+    if f.metadata()?.len() == 0 {
+        let private = path.file_name() == Path::new(FAILED).file_name();
+        let mode = if private { 0o600 } else { 0o644 };
+        f.set_permissions(fs::Permissions::from_mode(mode))?;
+    }
     // Breenix uses the flock(2) operation numbers from the Linux ABI.
     #[cfg(target_os = "breenix")]
     const LOCK_EX: i32 = 2;
@@ -254,7 +265,12 @@ pub fn append(path: &Path, record: &Record) -> io::Result<()> {
     if !len.is_multiple_of(layout.size() as u64) {
         return Err(invalid());
     }
-    f.write_all(&record.encode(layout)?)
+    let written = f.write_all(&record.encode(layout)?);
+    if written.is_err() {
+        // A short write on a full disk would misalign the records after it.
+        f.set_len(len)?;
+    }
+    written
 }
 /// Replace the slot for this four-byte id, or create it under the same lock.
 pub fn update(path: &Path, record: &Record) -> io::Result<()> {
