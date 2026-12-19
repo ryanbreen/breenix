@@ -801,7 +801,7 @@ fn install_path(file: PathFile, flags: u32, node: Option<crate::ipc::fd::Mounted
 /// A modifying open holds its descriptor slot before entering the filesystem.
 // proc_pid_fd(5), open(2). Inspect permission does not grant inode access.
 fn reopen_held(
-    fd: crate::ipc::fd::FileDescriptor,
+    mut fd: crate::ipc::fd::FileDescriptor,
     flags: u32,
     cred: &FileCredentials,
 ) -> Result<crate::ipc::fd::FileDescriptor, u64> {
@@ -812,6 +812,9 @@ fn reopen_held(
     }
     if flags & O_DIRECTORY != 0 && !matches!(fd.kind, FdKind::Directory(_)) {
         return Err(20);
+    }
+    if let Some(held) = PathOnly::held(&fd.kind) {
+        return reopen_held(held.try_snapshot().map_err(|e| e as u64)?, flags, cred);
     }
     match &fd.kind {
         FdKind::RegularFile(file) => {
@@ -853,8 +856,13 @@ fn reopen_held(
             )?)
         }
         // The disk is opened again, so a writer makes a claim of its own.
-        FdKind::Ipc(object) if flags & O_PATH == 0 && object.as_any().is::<DiskFile>() => {
+        FdKind::Ipc(object) if object.as_any().is::<DiskFile>() => {
             let disk = object.as_any().downcast_ref::<DiskFile>().ok_or(ENXIO as u64)?;
+            if flags & O_PATH != 0 {
+                // A handle on the writer itself would keep its claim once it closes.
+                fd.kind = FdKind::Ipc(DiskFile::open(disk.device_type(), false, false)?);
+                return held_open::path_only(fd, flags);
+            }
             check_open_access(crate::fs::devfs::disks::attrs(), flags, cred)?;
             if let Some(node) = &fd.namespace_node {
                 check_open_access(node.filesystem.getattr(node.ino)?.attrs, flags, cred)?;

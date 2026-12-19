@@ -10,7 +10,7 @@ use libbreenix::syscall::{nr, raw};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Error, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 
 const MARK: &[u8] = b"BREENIX DISK WRITE TEST SCRATCH\n";
 const SECTOR: u64 = 512;
@@ -23,6 +23,9 @@ const BLKROSET: u64 = 0x125d;
 const BLKROGET: u64 = 0x125e;
 const BLKRRPART: u64 = 0x125f;
 const BLKGETSIZE64: u64 = 0x8008_1272;
+
+/// libbreenix::fs::O_PATH.
+const O_PATH: i32 = 0x20_0000;
 
 const EBUSY: i32 = 16;
 const EEXIST: i32 = 17;
@@ -208,7 +211,16 @@ fn mounts(path: &str) -> Checked {
         want(error.contains("EBUSY") || error.contains("busy"), &error)?;
     }
 
+    // An O_PATH handle on a writer names its node, and is not itself a writer.
+    let writer = ok("open the volume for writing", writing(&volume))?;
+    let held = format!("/proc/self/fd/{}", writer.as_raw_fd());
+    let handle = ok("open a held partition with O_PATH", OpenOptions::new().read(true).custom_flags(O_PATH).open(held))?;
+    let numbers = |file: &File| ok("fstat", file.metadata()).map(|meta| (meta.mode(), meta.rdev()));
+    want(numbers(&handle)? == numbers(&writer)?, "the handle's node")?;
+    drop(writer);
+
     let mounted = Mounted::at(&volume, TARGET)?;
+    drop(handle);
     ok("write a file on the volume", fs::write(format!("{TARGET}/file"), b"mounted"))?;
     refused("open the mounted partition for writing", writing(&volume), EBUSY)?;
     refused("open its disk for writing", writing(path), EBUSY)?;
