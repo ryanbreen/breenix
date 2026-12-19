@@ -94,7 +94,7 @@
       "source": "manual",
       "fixture": "accounts",
       "env": {
-        "EDITOR": "../../../edit-held"
+        "EDITOR": "../../../check-held"
       },
       "tree": [
         "db/etc/passwd",
