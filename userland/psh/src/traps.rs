@@ -63,6 +63,8 @@ pub struct Traps {
     pub locked: bool,
     /// Whether the end of a child interrupts a wait.
     children: bool,
+    /// Whether another program is about to take the place of the shell.
+    leaving: bool,
     /// The signals with a handler, in two forms.
     numbers: Vec<i32>,
     set: SignalSet,
@@ -110,6 +112,7 @@ impl Default for Traps {
             session: Session::default(),
             locked: true,
             children: false,
+            leaving: false,
             numbers: Vec::new(),
             set: SignalSet::default(),
             exiting: false,
@@ -141,12 +144,11 @@ impl Traps {
     }
 
     fn wanted(&mut self, number: i32) -> Action {
-        if let Some(action) = self.actions.get(&number) {
-            return if action.is_empty() {
-                Action::Ignore
-            } else {
-                Action::Catch
-            };
+        match self.actions.get(&number) {
+            Some(action) if !action.is_empty() => return Action::Catch,
+            // A shell that ignored this one could not wait for its children.
+            Some(_) if number != SIGCHLD || self.leaving => return Action::Ignore,
+            _ => {}
         }
         let Session {
             interactive,
@@ -219,6 +221,15 @@ impl Traps {
     pub fn watch_children(&mut self) {
         if !self.children {
             self.children = true;
+            self.apply(SIGCHLD);
+        }
+    }
+
+    /// Pass an ignored SIGCHLD on to the program that takes the shell's
+    /// place, or take it back if there is none.
+    pub fn leave(&mut self, leaving: bool) {
+        if self.actions.contains_key(&SIGCHLD) {
+            self.leaving = leaving;
             self.apply(SIGCHLD);
         }
     }
@@ -334,7 +345,8 @@ impl Shell {
             let Some(number) = self.traps.take() else {
                 break;
             };
-            if let Some(action) = self.traps.actions.get(&number).cloned() {
+            let action = self.traps.actions.get(&number);
+            if let Some(action) = action.filter(|action| !action.is_empty()).cloned() {
                 self.run_action(action)?;
                 continue;
             }

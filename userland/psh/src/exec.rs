@@ -762,7 +762,9 @@ impl Shell {
         };
         let environment = self.environment();
         let session = self.traps.enter(Session::default());
+        self.traps.leave(true);
         let error = sys::execute(&own_path, &arguments, &environment);
+        self.traps.leave(false);
         // execve(2) ENOEXEC, which is 8 on these targets.
         const ENOEXEC: i32 = 8;
         let file = Path::new(OsStr::from_bytes(&path));
