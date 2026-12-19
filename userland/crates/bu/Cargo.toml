@@ -19,6 +19,14 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+fdisk = { path = "../../fdisk" }
+sfdisk = { path = "../../sfdisk" }
+mkfs-fat = { path = "../../mkfs-fat" }
+mkfs-vfat = { path = "../../mkfs-vfat" }
+mkdosfs = { path = "../../mkdosfs" }
+mke2fs = { path = "../../mke2fs" }
+mkfs-ext2 = { path = "../../mkfs-ext2" }
+e2fsck = { path = "../../e2fsck" }
 blkid = { path = "../../blkid" }
 fsck = { path = "../../fsck" }
 fsck-minix = { path = "../../fsck-minix" }

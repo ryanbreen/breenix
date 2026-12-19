@@ -1,0 +1,2 @@
+label: gpt
+start=2048, size=1M, type=L, name="data"

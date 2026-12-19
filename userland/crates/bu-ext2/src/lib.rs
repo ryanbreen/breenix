@@ -118,7 +118,8 @@ pub fn format(f: &mut File, opt: Format<'_>) -> Result<Stats> {
     }
     let mut groups = (blocks - first).div_ceil(per);
     let (ipg, desc, table) = loop {
-        let ipg = want.div_ceil(groups).next_multiple_of(size / 128);
+        // Group zero owns the reserved inode range and lost+found.
+        let ipg = want.div_ceil(groups).max(11).next_multiple_of(size / 128);
         let desc = (groups * 32).div_ceil(size);
         let table = ipg * 128 / size;
         if ipg > per || ipg * groups > LIMIT || table + 4 + desc >= per {

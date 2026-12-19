@@ -63,9 +63,9 @@ if [ -f "$binaries/bracket.elf" ]; then
 fi
 # Cargo package stems use hyphens. Keep the public dotted spellings
 # attached to the individual binaries across atomic btest replacements.
-for tool in mkfs fsck; do
-    if [ -f "$root/usr/sbin/$tool-minix" ]; then
-        ln -s "$tool-minix" "$root/usr/sbin/$tool.minix"
+for name in mkfs-minix fsck-minix mkfs-fat mkfs-vfat mkfs-ext2; do
+    if [ -f "$root/usr/sbin/$name" ]; then
+        ln -s "$name" "$root/usr/sbin/${name%-*}.${name#*-}"
     fi
 done
 # The multi-call binary picks a command from the name it is run as. Relative

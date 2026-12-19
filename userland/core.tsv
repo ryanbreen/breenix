@@ -41,6 +41,7 @@ dircolors
 dirname
 dos2unix
 du
+e2fsck
 echo
 ed
 egrep
@@ -50,6 +51,7 @@ expand
 expr
 factor
 false
+fdisk
 fgrep
 fincore
 find
@@ -93,9 +95,14 @@ mcookie
 md5sum
 mesg
 mkdir
+mkdosfs
+mke2fs
 mkfifo
 mkfs
+mkfs-ext2
+mkfs-fat
 mkfs-minix
+mkfs-vfat
 mknod
 mkpasswd
 mktemp
@@ -137,6 +144,7 @@ sdiff
 sed
 seq
 setsid
+sfdisk
 sha1sum
 sha224sum
 sha256sum

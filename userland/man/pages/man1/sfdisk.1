@@ -1,0 +1,25 @@
+.TH SFDISK 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+sfdisk \- read and write partition scripts
+.SH SYNOPSIS
+.B sfdisk [OPTIONS] IMAGE
+.SH DESCRIPTION
+Read a sector-based partition script from standard input.
+.TP
+.B \-d, \-\-dump
+Print a reusable script
+.TP
+.B \-J, \-\-json
+Describe the table in JSON
+.TP
+.B \-l, \-\-list
+Display partitions
+.TP
+.B \-q, \-\-quiet
+Omit progress messages
+.TP
+.B \-h, \-\-help
+Show this guide
+Use label: dos or label: gpt before the partition lines.
+.SH LIMITS
+Scripts are limited to 64 KiB. Use up to four primary DOS partitions or 128 GPT slots. Supply a start, size, type, and optional boot flag separated by commas. Sizes may end in K, M, G, or T. GPT names use UTF-16. The image must be a regular file.

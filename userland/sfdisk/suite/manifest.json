@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "program": "sfdisk",
+  "binary": "sfdisk",
+  "cases": [
+    {
+      "id": "list",
+      "argv": [
+        "-l",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image"
+    },
+    {
+      "id": "dump",
+      "argv": [
+        "-d",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image"
+    },
+    {
+      "id": "json",
+      "argv": [
+        "--json",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image"
+    },
+    {
+      "id": "script",
+      "argv": [
+        "-q",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image"
+    },
+    {
+      "id": "dos",
+      "source": "gnu",
+      "argv": [
+        "-q",
+        "disk"
+      ],
+      "fixture": "blank",
+      "tree": [
+        "disk"
+      ]
+    }
+  ]
+}

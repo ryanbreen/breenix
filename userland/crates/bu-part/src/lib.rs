@@ -66,18 +66,23 @@ pub struct Table {
 }
 impl Table {
     pub fn new(sectors: usize, gpt: bool) -> Result<Self> {
+        let mut table = Self::empty(sectors, gpt)?;
+        let id = random()?;
+        table.id = if gpt {
+            id.to_string().to_ascii_uppercase()
+        } else {
+            format!("0x{:08x}", long(&id.0, 0))
+        };
+        Ok(table)
+    }
+    fn empty(sectors: usize, gpt: bool) -> Result<Self> {
         if sectors < if gpt { 68 } else { 2 } {
             return Err(invalid());
         }
-        let id = random()?;
         Ok(Self {
             sectors,
             gpt,
-            id: if gpt {
-                id.to_string().to_ascii_uppercase()
-            } else {
-                format!("0x{:08x}", long(&id.0, 0))
-            },
+            id: String::new(),
             first: if gpt {
                 if sectors >= 8192 {
                     2048
@@ -156,7 +161,7 @@ impl Table {
         if m[510..] != [85, 170] {
             return if gpt { Err(invalid()) } else { Ok(None) };
         }
-        let mut t = Self::new(sectors, gpt)?;
+        let mut t = Self::empty(sectors, gpt)?;
         if !gpt {
             t.id = format!("0x{:08x}", long(&m, 440));
             for (slot, e) in t.slots.iter_mut().zip(m[446..510].chunks_exact(16)) {
@@ -177,7 +182,8 @@ impl Table {
                 })
             }
         } else {
-            if m[450] != 238 {
+            // Replacing a hybrid MBR would silently discard its other slots.
+            if m[450] != 238 || m[462..510].iter().any(|&v| v != 0) {
                 return Err(invalid());
             }
             let backup = read(f, (sectors - 1) * 512, 512)?;

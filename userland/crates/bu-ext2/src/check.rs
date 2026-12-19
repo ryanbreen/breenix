@@ -9,6 +9,7 @@ pub enum Mode {
     Ask,
 }
 pub struct Report {
+    pub label: Vec<u8>,
     pub stats: Stats,
     pub skipped: bool,
     pub lost: bool,
@@ -27,6 +28,7 @@ struct Scan {
     dirs: Vec<bool>,
     root_space: Option<(usize, usize)>,
     lost: bool,
+    dots: u8,
     fragmented: usize,
 }
 impl Scan {
@@ -58,16 +60,21 @@ impl Scan {
                 self.links[n] += 1;
                 match name {
                     b"." => {
-                        if n != no {
+                        if n != no || self.dots != 0 || off != 0 {
                             return Err(bad());
                         }
+                        self.dots = 1;
                     }
                     b".." => {
-                        if self.parents[no] != n {
+                        if self.parents[no] != n || self.dots != 1 {
                             return Err(bad());
                         }
+                        self.dots = 2;
                     }
                     _ => {
+                        if self.dots != 2 || n < 11 {
+                            return Err(bad());
+                        }
                         if no == 2 && name == b"lost+found" {
                             self.lost = true
                         }
@@ -108,7 +115,10 @@ impl Scan {
             }
         } else {
             if self.dirs[no] {
-                self.entries(no, b, &read(f, b * self.size, self.size)?)?
+                self.entries(no, b, &read(f, b * self.size, self.size)?)?;
+                if self.dots != 2 {
+                    return Err(bad());
+                }
             }
             if let Some(prev) = *last {
                 if prev != usize::MAX && prev + 1 != b {
@@ -159,6 +169,7 @@ pub fn check(
     let nodes = long(&sb, 0);
     let shift = long(&sb, 24);
     if word(&sb, 56) != 0xef53
+        || long(&sb, 76) > 1
         || shift > 2
         || long(&sb, 96) & !2 != 0
         || long(&sb, 100) & !3 != 0
@@ -192,6 +203,7 @@ pub fn check(
         return Err(bad());
     }
     let mut report = Report {
+        label: sb[120..136].split(|&b| b == 0).next().unwrap().to_vec(),
         stats: Stats {
             inodes: nodes,
             blocks,
@@ -209,8 +221,8 @@ pub fn check(
         && word(&sb, 58) == 1
         && report.stats.free < blocks
         && report.stats.unused < nodes
-        && !(1..32768).contains(&word(&sb, 54))
-        && long(&sb, 68) == 0
+        && (!(1..32768).contains(&word(&sb, 54)) || word(&sb, 52) < word(&sb, 54))
+        && (long(&sb, 68) == 0 || time < long(&sb, 64) + long(&sb, 68))
     {
         report.skipped = true;
         return Ok(report);
@@ -225,6 +237,7 @@ pub fn check(
         dirs: vec![false; nodes + 1],
         root_space: None,
         lost: false,
+        dots: 0,
         fragmented: 0,
     };
     let mut desc = read(f, (first + 1) * size, groups * 32)?;
@@ -270,10 +283,15 @@ pub fn check(
                 }
                 continue;
             }
+            let addr = table * size + i * isize;
             if no <= 10 && no != 2 && no != 7 {
+                // Never release blocks held by a reserved inode we cannot decode.
+                let reserved = read(f, addr, 128)?;
+                if long(&reserved, 28) != 0 || reserved[40..100].iter().any(|&b| b != 0) {
+                    return Err(bad());
+                }
                 continue;
             }
-            let addr = table * size + i * isize;
             let mode = word(&read(f, addr, 2)?, 0) & 0xf000;
             if no == 7 && mode == 0 {
                 continue;
@@ -311,12 +329,21 @@ pub fn check(
         let addr = addresses[no];
         let node = read(f, addr, 128)?;
         let kind = word(&node, 0) & 0xf000;
-        if !matches!(kind, 0x4000 | 0x8000 | 0xa000) || kind == 0xa000 && long(&node, 4) <= 60 {
-            continue;
-        }
-        if long(&node, 104) != 0 {
+        if long(&node, 104) != 0 || long(&node, 32) & 0x80000 != 0 {
             return Err(bad());
         }
+        if !matches!(kind, 0x4000 | 0x8000 | 0xa000) || kind == 0xa000 && long(&node, 4) <= 60 {
+            if long(&node, 28) != 0 {
+                return Err(bad());
+            }
+            continue;
+        }
+        if kind == 0x4000
+            && (long(&node, 40) == 0 || long(&node, 4) % size != 0 || long(&node, 4) == 0)
+        {
+            return Err(bad());
+        }
+        scan.dots = 0;
         let mut last = None;
         let mut count = 0;
         for i in 0usize..15 {
@@ -350,6 +377,9 @@ pub fn check(
         }
     }
     if !scan.lost && approve("Create /lost+found")? {
+        if scan.links[2] >= 65535 || long(&sb, 96) & 2 == 0 {
+            return Err(bad());
+        }
         let (off, min) = scan.root_space.ok_or_else(bad)?;
         let group = &mut all[0];
         let no = (10..ipg).find(|i| !bit(&group.nodes, *i)).ok_or_else(bad)? + 1;
