@@ -123,6 +123,8 @@ pub struct Shell {
     /// What a signal asked for while the shell read a line.
     pub unwind: Option<Unwind>,
     pub editing: Editing,
+    /// What the groups of the last `=~` matched, after the whole match.
+    pub matches: Vec<Bytes>,
     /// The status of the last command substitution in this command.
     pub substituted: Option<i32>,
     /// Remembered command paths and their use counts.
@@ -167,6 +169,8 @@ impl Shell {
             .ok()
             .and_then(|[soft, _]| soft)
             .map_or(8 << 20, |soft| soft.min(8 << 20)) as usize;
+        let mut options = [false; OPTIONS.len()];
+        options[Opt::HashAll as usize] = true;
         Self {
             source: name.clone(),
             name,
@@ -176,7 +180,7 @@ impl Shell {
             foreign: Vec::new(),
             functions: HashMap::new(),
             aliases: BTreeMap::new(),
-            options: [false; OPTIONS.len()],
+            options,
             status: 0,
             pid: std::process::id(),
             background: None,
@@ -188,6 +192,7 @@ impl Shell {
             trapped: None,
             unwind: None,
             editing: Editing::default(),
+            matches: Vec::new(),
             substituted: None,
             hashed: BTreeMap::new(),
             saved: Vec::new(),
@@ -561,6 +566,11 @@ impl Host for Shell {
         if self.option(Opt::Verbose) {
             self.error_text(line);
         }
+    }
+
+    fn line_again(&mut self, first: bool, line: &[u8]) {
+        self.error_text(line);
+        self.note_line(first, line);
     }
 
     fn warn(&mut self, line: usize, message: &[u8]) {

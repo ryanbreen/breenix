@@ -49,11 +49,14 @@ fn a_shell_setting_without_an_effect_earns_no_credit() {
         r#""trap-option":["-c","@trap"]"#,
         r#""jobs-errors":["-c"]"#,
         r#""jobs-option":["-c","-m","@job-control"]"#,
+        r#""conditional":[]"#,
+        r#""conditional-option":["-c","@conditional"]"#,
+        r#""hash-option":["-c","-h"]"#,
     ] {
         assert!(map.contains(evidence), "{evidence} {map}");
     }
     for name in ["-h", "@conditional"] {
-        assert!(!map.contains(&format!("\"{name}\"")), "{name} {map}");
+        assert_eq!(map.matches(&format!("\"{name}\"")).count(), 1, "{name} {map}");
     }
 }
 

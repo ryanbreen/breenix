@@ -1,0 +1,15 @@
+echo one two one
+echo three two one
+echo three x=y one
+echo one two one
+zecho one two one
+{prog}: zecho: command not found
+{prog}: fc: no command found
+{prog}: fc: no command found
+echo "[$V]"
+(exit 3)
+if true
+then echo if
+fi
+echo one two one
+exit

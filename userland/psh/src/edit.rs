@@ -5,9 +5,9 @@ use crate::{
     parser::Parser,
     pattern::{self, Charset, Pattern},
     quote,
-    shell::{write_all, Opt, Shell},
+    shell::{write_all, Flow, Opt, Shell},
 };
-use bu_diag::file_error;
+use bu_diag::{file_error, FAILURE};
 use bu_lines::{
     command_line::{CommandLine, Host, Specials, Step},
     display::Display,
@@ -47,6 +47,8 @@ pub struct Editing {
     entry: Bytes,
     file: Option<PathBuf>,
     open: bool,
+    /// Whether the newest command in the history is the one that runs.
+    pub current: bool,
 }
 
 /// The terminal while the editor has it. The old modes come back with the
@@ -100,13 +102,6 @@ impl Shell {
     /// Read a line with the editor.
     pub fn edit_line(&mut self, first: bool) -> io::Result<Option<Bytes>> {
         self.open_history();
-        let mut editor = std::mem::take(&mut self.editing.line);
-        let line = self.edit(&mut editor, first);
-        self.editing.line = editor;
-        line
-    }
-
-    fn edit(&mut self, editor: &mut CommandLine, first: bool) -> io::Result<Option<Bytes>> {
         let normal = terminal_attributes(io::stdin().as_fd())?;
         let special = |index: usize| Some(normal.c_cc[index]).filter(|&b| b != DISABLED);
         let specials = Specials {
@@ -115,7 +110,7 @@ impl Shell {
             eof: special(cc::VEOF),
         };
         let bytewise = self.charset() == Charset::Bytes;
-        editor.start(specials, bytewise);
+        self.editing.line.start(specials, bytewise);
         let notify = first && self.notifies();
         if notify {
             self.traps.watch_children();
@@ -128,10 +123,15 @@ impl Shell {
             let raw = Raw::new(normal)?;
             let mut out = Vec::new();
             let mut display = Display::new(&prompt, size(), &mut out);
-            let end = self.edit_until(editor, &mut display, &prompt, notify, &mut out)?;
+            // A prompt or a trap can use the history, but not a key.
+            let mut editor = std::mem::take(&mut self.editing.line);
+            let end = self.edit_until(&mut editor, &mut display, &prompt, notify, &mut out);
+            self.editing.line = editor;
+            let end = end?;
+            let line = self.editing.line.line();
             // Keys that came at once can have outrun the drawing.
             if !matches!(end, End::Moved) {
-                display.draw(editor.line(), editor.line().len(), bytewise, &mut out);
+                display.draw(line, line.len(), bytewise, &mut out);
             }
             match end {
                 // The shell writes the newline itself after these two.
@@ -145,7 +145,7 @@ impl Shell {
             self.error_text(&out);
             drop(raw);
             match end {
-                End::Line => return Ok(Some([editor.line(), b"\n"].concat())),
+                End::Line => return Ok(Some([self.editing.line.line(), b"\n"].concat())),
                 End::Input => return Ok(None),
                 End::Moved => {}
                 End::Signal => self.attend()?,
@@ -237,46 +237,56 @@ impl Shell {
 
     /// Edit commands with vi(1). Without a result, that failed.
     fn edit_file(&mut self, text: &[u8]) -> io::Result<Option<Bytes>> {
-        let path = match write_temporary(self.value(b"TMPDIR"), text) {
-            Ok(path) => path,
-            Err(error) => {
-                self.error_about(b"vi", &file_error(&error));
-                return Ok(None);
+        let status = self.status;
+        // The backslash keeps an alias from taking part.
+        let edited = self.edit_text(b"\\command vi", b"vi", text);
+        self.status = status;
+        let mut text = match edited {
+            Ok(Some(text)) => text,
+            Ok(None) => return Ok(None),
+            Err(unwind) => {
+                self.unwind = Some(unwind);
+                return Err(io::ErrorKind::Interrupted.into());
             }
         };
-        // The backslash keeps an alias from taking part.
-        let command = [
-            b"\\command vi ",
-            &quote::word(path.as_os_str().as_bytes())[..],
-        ]
-        .concat();
+        // Only the newline that ends the file is not the user's.
+        if text.ends_with(b"\n") {
+            text.pop();
+        }
+        self.error_text(&[&text[..], b"\n"].concat());
+        Ok(Some(text))
+    }
+
+    /// Let an editor command change some text. Without a result, the status
+    /// is that of the failure, which a message about `subject` can explain.
+    pub fn edit_text(&mut self, editor: &[u8], subject: &[u8], text: &[u8]) -> Flow<Option<Bytes>> {
         let (status, line) = (self.status, self.line);
+        let fail = |shell: &mut Self, error: &io::Error| {
+            shell.error_about(subject, &file_error(error));
+            shell.status = FAILURE.into();
+            Ok(None)
+        };
+        let path = match write_temporary(self.value(b"TMPDIR"), text) {
+            Ok(path) => path,
+            Err(error) => return fail(self, &error),
+        };
+        let name = quote::word(path.as_os_str().as_bytes());
+        let command = [editor, b" ", &name].concat();
         let result = self.run(&mut Input::text(command, 1), "");
-        let edited = std::mem::replace(&mut self.status, status) == 0;
         self.line = line;
         let text = read_text(&path);
         // Another process can have removed it.
         let _ = fs::remove_file(&path);
-        if let Err(unwind) = result {
-            self.unwind = Some(unwind);
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        if !edited {
+        result?;
+        if self.status != 0 {
             return Ok(None);
         }
         match text {
-            Ok(mut text) => {
-                // Only the newline that ends the file is not the user's.
-                if text.ends_with(b"\n") {
-                    text.pop();
-                }
-                self.error_text(&[&text[..], b"\n"].concat());
+            Ok(text) => {
+                self.status = status;
                 Ok(Some(text))
             }
-            Err(error) => {
-                self.error_about(b"vi", &file_error(&error));
-                Ok(None)
-            }
+            Err(error) => fail(self, &error),
         }
     }
 }
@@ -352,12 +362,13 @@ impl Shell {
     pub fn record(&mut self, function: bool) {
         let entry = std::mem::take(&mut self.editing.entry);
         let text = entry.strip_suffix(b"\n").unwrap_or(&entry);
-        if text.is_empty() || function && self.option(Opt::NoLog) {
+        if !self.interactive || text.is_empty() || function && self.option(Opt::NoLog) {
             return;
         }
         self.open_history();
         let limit = self.history_limit();
         self.editing.line.remember(text, limit);
+        self.editing.current = limit > 0;
         if let Some(path) = &self.editing.file {
             let file = OpenOptions::new()
                 .append(true)
@@ -374,6 +385,25 @@ impl Shell {
         }
     }
 
+    /// Take the command that runs out of the history, as `fc` does with
+    /// itself.
+    pub fn forget_current(&mut self) {
+        if !self.interactive || !std::mem::take(&mut self.editing.current) {
+            return;
+        }
+        let Some(command) = self.editing.line.forget() else {
+            return;
+        };
+        if let Some(path) = &self.editing.file {
+            // If that fails, the file has one command more.
+            let _ = remove_end(path, &[&command[..], b"\n"].concat());
+        }
+    }
+
+    pub fn history(&self) -> &CommandLine {
+        &self.editing.line
+    }
+
     fn history_limit(&self) -> usize {
         let size = self.value(b"HISTSIZE").unwrap_or_default();
         let size = std::str::from_utf8(&size).ok();
@@ -381,7 +411,7 @@ impl Shell {
     }
 
     /// Read the history file before the first command that needs it.
-    fn open_history(&mut self) {
+    pub fn open_history(&mut self) {
         if std::mem::replace(&mut self.editing.open, true) || raised() {
             return;
         }
@@ -412,6 +442,21 @@ impl Shell {
 pub fn raised() -> bool {
     let (real, effective) = bu_sys::user_ids();
     real != effective || bu_sys::real_gid() != bu_sys::effective_gid()
+}
+
+/// Remove text from the end of a file, unless another shell has added to it.
+fn remove_end(path: &PathBuf, text: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    let Some(start) = file.metadata()?.len().checked_sub(text.len() as u64) else {
+        return Ok(());
+    };
+    file.seek(SeekFrom::Start(start))?;
+    let mut end = vec![0; text.len()];
+    file.read_exact(&mut end)?;
+    if end == text {
+        file.set_len(start)?;
+    }
+    Ok(())
 }
 
 /// The last whole lines of a file.

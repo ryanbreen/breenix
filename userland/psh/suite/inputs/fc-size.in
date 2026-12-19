@@ -1,0 +1,7 @@
+echo a
+echo b
+echo c
+fc -l 1
+fc -s 1; echo $?
+fc -s 4
+fc -l

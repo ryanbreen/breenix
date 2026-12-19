@@ -11,6 +11,9 @@ pub trait Variables {
     fn deep(&self) -> bool;
 }
 
+/// How the error for a name that `set -u` rejects ends.
+pub const UNBOUND: &[u8] = b": unbound variable";
+
 /// A value can be an expression that names other variables, or itself.
 const MAX_DEPTH: usize = 64;
 

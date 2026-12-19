@@ -1,0 +1,8 @@
+echo new
+echo more
+echo a
+echo new
+echo more
+echo more
+{prog}: fc: no command found
+exit

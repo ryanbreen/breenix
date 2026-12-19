@@ -444,10 +444,11 @@ impl Inventory {
             }
         }
         if program == "psh" {
-            // psh remembers commands without -h too. The others change only
-            // what a terminal shows.
+            // psh remembers commands without -h too, so only the case that
+            // starts with +h shows its effect. The others change only what a
+            // terminal shows.
             found.retain(|name| match *name {
-                "-h" => false,
+                "-h" => case.id == "hash-option",
                 "-b" | "@nolog" | "@vi" => case.script.is_some(),
                 _ => true,
             });
@@ -461,6 +462,11 @@ impl Inventory {
                         && found.contains("-m") =>
                 {
                     Some("@job-control")
+                }
+                ("conditional-option", Some((script, 0)))
+                    if script.starts_with(b"[[ abc == a?(b)* && ! abc =~ ^b && (") =>
+                {
+                    Some("@conditional")
                 }
                 _ => None,
             });

@@ -3,12 +3,13 @@ use crate::{
     ast::Bytes,
     directory, exec,
     exec::{Found, Lookup},
+    fc,
     input::{Host, Input},
     jobs, options,
     parser::{is_keyword, is_name},
     quote,
     script::Script,
-    shell::{read_until, write_all, Flow, Shell, Unwind},
+    shell::{read_until, write_all, Flow, Opt, Shell, Unwind},
     traps, umask,
 };
 use bu_diag::{file_error, NOT_FOUND, TROUBLE};
@@ -47,7 +48,7 @@ const fn regular(name: &'static str, run: fn(&mut Shell, &[Bytes]) -> Flow<i32>)
     }
 }
 
-static BUILTINS: [Builtin; 37] = [
+static BUILTINS: [Builtin; 38] = [
     special(".", dot),
     special(":", |_, _| Ok(0)),
     regular("[", |shell, args| {
@@ -71,6 +72,7 @@ static BUILTINS: [Builtin; 37] = [
     special("exit", exit),
     special("export", |shell, args| attribute(shell, args, false)),
     regular("false", |_, _| Ok(1)),
+    regular("fc", fc::fc),
     regular("fg", jobs::fg),
     regular("getopts", getopts),
     regular("hash", hash),
@@ -650,7 +652,8 @@ fn describe(
             plain
         }
     } else {
-        let hashed = shell.hashed.get(name).filter(|_| !standard);
+        let remembers = !standard && shell.option(Opt::HashAll);
+        let hashed = shell.hashed.get(name).filter(|_| remembers);
         let hashed = hashed.map(|(path, _)| path.clone());
         let path = if standard {
             STANDARD_PATH.to_vec()
@@ -689,6 +692,10 @@ fn hash(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
         Ok(found) => found,
         Err(status) => return Ok(status),
     };
+    if !shell.option(Opt::HashAll) {
+        shell.error(b"hash: hashing disabled");
+        return Ok(1);
+    }
     if !letters.is_empty() {
         shell.hashed.clear();
     } else if names.is_empty() && !shell.hashed.is_empty() {

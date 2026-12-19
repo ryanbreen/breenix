@@ -1,0 +1,56 @@
+one two one
+one two one
+three two one
+three x=y one
+one two one
+1
+1
+1	echo one two one
+2	echo one two one
+3	echo three two one
+4	echo three x=y one
+5	echo one two one
+6	zecho one two one
+7	fc -s no; echo $?
+8	fc -s 99; echo $?
+[]
+[v]
+3
+echo one two one
+one two one
+if
+if
+one two one
+12	(exit 3)
+13	(exit 3)
+14	echo one two one
+15	if true
+	then echo if
+	fi
+16	if true
+	then echo if
+	fi
+17	(fc -s 1)
+echo one two one
+echo one two one
+echo three two one
+echo three x=y one
+echo one two one
+zecho one two one
+fc -s no; echo $?
+fc -s 99; echo $?
+fc -l
+echo "[$V]"
+echo "[$V]"
+(exit 3)
+(exit 3)
+echo one two one
+if true
+then echo if
+fi
+if true
+then echo if
+fi
+(fc -s 1)
+fc -l 12
+cat h

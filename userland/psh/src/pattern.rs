@@ -3,7 +3,7 @@
 use crate::expand::Text;
 use bu_bytes::{ByteSlice, Unit};
 use bu_locale::Class;
-use std::{fs, os::unix::ffi::OsStrExt, path::Path};
+use std::{fs, ops::Range, os::unix::ffi::OsStrExt, path::Path};
 
 /// The characters of the locale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +45,16 @@ enum Token {
     One(Unit),
     Any,
     Many,
-    Set { negated: bool, items: Vec<Element> },
+    Set {
+        negated: bool,
+        items: Vec<Element>,
+    },
+    /// A list of patterns in `?(...)`, `*(...)`, `+(...)`, `@(...)`, or
+    /// `!(...)`.
+    Group {
+        kind: char,
+        options: Vec<Vec<Token>>,
+    },
 }
 
 enum Element {
@@ -69,6 +78,179 @@ impl Token {
                 });
                 found != *negated
             }
+            Self::Group { .. } => false,
+        }
+    }
+}
+
+/// Groups inside this many others are ordinary text.
+const MOST_GROUPS: usize = 64;
+
+/// The place of the `)` for each `(` that has one, and 0 elsewhere.
+fn closings(chars: &[Char]) -> Vec<usize> {
+    let mut closings = vec![0; chars.len()];
+    let mut open = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let start = i;
+        i = next_char(chars, i);
+        match chars[start] {
+            (Unit::Scalar('('), false) => open.push(start),
+            (Unit::Scalar(')'), false) => {
+                if let Some(open) = open.pop() {
+                    closings[open] = start;
+                }
+            }
+            _ => {}
+        }
+    }
+    closings
+}
+
+/// Where the character, escape, or bracket expression at `i` ends.
+fn next_char(chars: &[Char], i: usize) -> usize {
+    match chars[i] {
+        (Unit::Scalar('\\'), false) => (i + 2).min(chars.len()),
+        (Unit::Scalar('['), false) => set(&chars[i + 1..]).map_or(i + 1, |(_, len)| i + 1 + len),
+        _ => i + 1,
+    }
+}
+
+/// The patterns between the parentheses of a group.
+fn options(
+    chars: &[Char],
+    range: Range<usize>,
+    closings: &[usize],
+    depth: usize,
+) -> Vec<Vec<Token>> {
+    let mut options = Vec::new();
+    let mut start = range.start;
+    let mut i = start;
+    while i < range.end {
+        match chars[i] {
+            (Unit::Scalar('('), false) if closings[i] != 0 => i = closings[i] + 1,
+            (Unit::Scalar('|'), false) => {
+                options.push(tokens(chars, start..i, closings, depth));
+                i += 1;
+                start = i;
+            }
+            _ => i = next_char(chars, i),
+        }
+    }
+    options.push(tokens(chars, start..range.end, closings, depth));
+    options
+}
+
+/// Read a pattern. `closings` is empty where there are no groups.
+fn tokens(chars: &[Char], range: Range<usize>, closings: &[usize], depth: usize) -> Vec<Token> {
+    let mut tokens = Vec::new();
+    let mut i = range.start;
+    while i < range.end {
+        let (unit, quoted) = chars[i];
+        i += 1;
+        let special = unit.scalar().filter(|_| !quoted);
+        let kind = special.filter(|c| "?*+@!".contains(*c));
+        let close = closings.get(i).filter(|&&close| close != 0);
+        if let (Some(kind), Some(&close)) = (kind.filter(|_| depth < MOST_GROUPS), close) {
+            let options = options(chars, i + 1..close, closings, depth + 1);
+            tokens.push(Token::Group { kind, options });
+            i = close + 1;
+            continue;
+        }
+        tokens.push(match special {
+            Some('*') => {
+                if matches!(tokens.last(), Some(Token::Many)) {
+                    continue;
+                }
+                Token::Many
+            }
+            Some('?') => Token::Any,
+            Some('[') => match set(&chars[i..range.end]) {
+                Some((token, len)) => {
+                    i += len;
+                    token
+                }
+                None => Token::One(unit),
+            },
+            Some('\\') if i < range.end => {
+                i += 1;
+                Token::One(chars[i - 1].0)
+            }
+            _ => Token::One(unit),
+        });
+    }
+    tokens
+}
+
+/// Where a match of the tokens can end in the text, when it can start in the
+/// places of `at`. Each place is before the character with its number.
+fn ends(tokens: &[Token], text: &[Unit], mut at: Vec<bool>) -> Vec<bool> {
+    for token in tokens {
+        let Some(first) = at.iter().position(|&here| here) else {
+            break;
+        };
+        at = match token {
+            Token::Many => {
+                at[first..].fill(true);
+                at
+            }
+            Token::Group { kind, options } => group_ends(*kind, options, text, at),
+            token => {
+                let mut next = vec![false; at.len()];
+                for (i, unit) in text.iter().enumerate().skip(first) {
+                    next[i + 1] = at[i] && token.matches(*unit);
+                }
+                next
+            }
+        };
+    }
+    at
+}
+
+fn group_ends(kind: char, options: &[Vec<Token>], text: &[Unit], at: Vec<bool>) -> Vec<bool> {
+    let once = |at: &[bool]| {
+        let mut all = vec![false; at.len()];
+        for tokens in options {
+            let ends = ends(tokens, text, at.to_vec());
+            all.iter_mut().zip(ends).for_each(|(all, end)| *all |= end);
+        }
+        all
+    };
+    match kind {
+        '@' => once(&at),
+        '?' => {
+            let mut all = once(&at);
+            all.iter_mut().zip(at).for_each(|(all, here)| *all |= here);
+            all
+        }
+        '!' => {
+            let mut all = vec![false; at.len()];
+            for start in (0..at.len()).filter(|&i| at[i]) {
+                let mut from = vec![false; at.len()];
+                from[start] = true;
+                let ends = once(&from);
+                for (all, end) in all.iter_mut().zip(ends).skip(start) {
+                    *all |= !end;
+                }
+            }
+            all
+        }
+        _ => {
+            let mut all = if kind == '*' {
+                at.clone()
+            } else {
+                vec![false; at.len()]
+            };
+            let mut new = at;
+            while new.contains(&true) {
+                new = once(&new);
+                for (all, new) in all.iter_mut().zip(&mut new) {
+                    // Only a place that is new can lead to others.
+                    *new &= !*all;
+                    *all |= *new;
+                }
+            }
+            all
         }
     }
 }
@@ -158,44 +340,25 @@ fn set(chars: &[Char]) -> Option<(Token, usize)> {
     }
 }
 
+fn marked(text: &Text, charset: Charset) -> Vec<Char> {
+    let units = charset.unit_indices(text.bytes());
+    units.map(|(i, unit)| (unit, text.is_quoted(i))).collect()
+}
+
 impl Pattern {
     pub fn new(text: &Text, charset: Charset) -> Self {
-        let mut chars = Vec::new();
-        for (start, unit) in charset.unit_indices(text.bytes()) {
-            chars.push((unit, text.is_quoted(start)));
-        }
-        Self::from_chars(&chars, charset)
+        Self::from_chars(&marked(text, charset), charset)
+    }
+
+    /// A pattern that can also have the groups of `[[ ]]`.
+    pub fn extended(text: &Text, charset: Charset) -> Self {
+        let chars = marked(text, charset);
+        let tokens = tokens(&chars, 0..chars.len(), &closings(&chars), 0);
+        Self(tokens, charset)
     }
 
     fn from_chars(chars: &[Char], charset: Charset) -> Self {
-        let mut tokens = Vec::new();
-        let mut i = 0;
-        while let Some(&(unit, quoted)) = chars.get(i) {
-            i += 1;
-            let special = unit.scalar().filter(|_| !quoted);
-            tokens.push(match special {
-                Some('*') => {
-                    if matches!(tokens.last(), Some(Token::Many)) {
-                        continue;
-                    }
-                    Token::Many
-                }
-                Some('?') => Token::Any,
-                Some('[') => match set(&chars[i..]) {
-                    Some((token, len)) => {
-                        i += len;
-                        token
-                    }
-                    None => Token::One(unit),
-                },
-                Some('\\') if i < chars.len() => {
-                    i += 1;
-                    Token::One(chars[i - 1].0)
-                }
-                _ => Token::One(unit),
-            });
-        }
-        Self(tokens, charset)
+        Self(tokens(chars, 0..chars.len(), &[], 0), charset)
     }
 
     /// The whole pattern as text, when it has no special characters.
@@ -275,6 +438,12 @@ impl Pattern {
     pub fn matches(&self, text: &[u8]) -> bool {
         if let Some(own) = self.literal() {
             return own == text;
+        }
+        if self.0.iter().any(|t| matches!(t, Token::Group { .. })) {
+            let units: Vec<_> = self.1.units(text).collect();
+            let mut at = vec![false; units.len() + 1];
+            at[0] = true;
+            return ends(&self.0, &units, at)[units.len()];
         }
         let mut whole = false;
         self.scan(self.1.units(text), false, |len| {
