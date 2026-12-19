@@ -119,7 +119,7 @@ fn shown(name: &[u8]) -> impl std::fmt::Display + '_ {
     bu_diag::option_value(OsStr::from_bytes(name))
 }
 
-pub(crate) fn main(tool: &str, argv: &[OsString]) -> ExitCode {
+pub(crate) fn main(tool: &str, version: &str, argv: &[OsString]) -> ExitCode {
     let diag = Diagnostics(tool);
     let (help, specs) = match tool {
         "addgroup" => (ADDGROUP, ADD),
@@ -134,7 +134,7 @@ pub(crate) fn main(tool: &str, argv: &[OsString]) -> ExitCode {
         return diag.report_help(help, 0);
     }
     if args.has("version") {
-        return diag.report_version(env!("CARGO_PKG_VERSION"), 0);
+        return diag.report_version(version, 0);
     }
     match run(tool, &args) {
         Ok(()) => ExitCode::SUCCESS,

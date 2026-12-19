@@ -70,7 +70,9 @@ mod tests {
     #[test]
     fn items_keep_bytes_and_the_last_value() {
         let mut c = Config::default();
-        c.merge(b"# LOGIN_RETRIES 9\nLOGIN_RETRIES\t4\nMOTD_FILE\nENV_PATH PATH=/a\xff:/b\nA=\"x y\"\n");
+        c.merge(
+            b"# LOGIN_RETRIES 9\nLOGIN_RETRIES\t4\nMOTD_FILE\nENV_PATH PATH=/a\xff:/b\nA=\"x y\"\n",
+        );
         c.merge(b"LOGIN_RETRIES 2\nLOGIN_TIMEOUT soon\nK Yes\n");
         assert_eq!(c.number("LOGIN_RETRIES", 3), 2);
         assert_eq!(c.number("LOGIN_TIMEOUT", 60), 60);

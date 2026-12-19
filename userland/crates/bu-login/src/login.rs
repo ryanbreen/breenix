@@ -63,9 +63,9 @@ const NAME: &str = "login";
 /// The longest name login asks for. An account's is at most 32 bytes.
 const NAME_LIMIT: usize = 256;
 
-pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+pub fn main(version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
-    let parsed = match parse(NAME, HELP, SPECS, &args) {
+    let parsed = match parse(NAME, version, HELP, SPECS, &args) {
         Ok(parsed) => parsed,
         Err(status) => return status,
     };
@@ -305,7 +305,9 @@ impl Login<'_> {
             self.preserve
                 || key == "COLORTERM"
                 || key == "NO_COLOR"
-                || safe.split(|&b| b == b',').any(|name| name == key.as_bytes())
+                || safe
+                    .split(|&b| b == b',')
+                    .any(|name| name == key.as_bytes())
         });
         let file = self
             .shell
@@ -366,9 +368,9 @@ impl Login<'_> {
                 return false;
             };
             text.is_empty()
-                || text.split(|&b| b == b'\n').any(|line| {
-                    line == account.name.as_bytes() || line == account.shell.as_bytes()
-                })
+                || text
+                    .split(|&b| b == b'\n')
+                    .any(|line| line == account.name.as_bytes() || line == account.shell.as_bytes())
         };
         let home = |file: &Path| Path::new(&account.home).join(file).exists();
         match self.config.value("HUSHLOGIN_FILE") {

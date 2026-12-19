@@ -39,6 +39,7 @@ fn complain(name: &str, parts: &[&[u8]]) {
 
 fn parse<'a>(
     name: &str,
+    version: &str,
     help: &str,
     specs: &[Spec],
     args: &'a [OsString],
@@ -48,7 +49,7 @@ fn parse<'a>(
     for option in &parsed.options {
         match option.name {
             "help" => return Err(diag.report_help(help, 0)),
-            "version" => return Err(diag.report_version(env!("CARGO_PKG_VERSION"), 0)),
+            "version" => return Err(diag.report_version(version, 0)),
             _ => {}
         }
     }

@@ -178,10 +178,16 @@ fn execute(tool: &str, argv: &[OsString]) -> Result<()> {
     result.and(audit)
 }
 
+/// deluser, addgroup, and delgroup, which have the exit values of their manuals.
+pub fn debian(
+    tool: &str,
+    version: &str,
+    argv: impl Iterator<Item = OsString>,
+) -> ExitCode {
+    commands::deluser::main(tool, version, &argv.skip(1).collect::<Vec<_>>())
+}
+
 pub fn main(tool: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
-    if matches!(tool, "deluser" | "addgroup" | "delgroup") {
-        return commands::deluser::main(tool, &argv.skip(1).collect::<Vec<_>>());
-    }
     match execute(tool, &argv.skip(1).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

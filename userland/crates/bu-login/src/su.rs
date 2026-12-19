@@ -102,19 +102,19 @@ const UNKNOWN: &str = "does not exist or the user entry does not contain all the
 /// What may end su while it waits for a password.
 const ENDING: [i32; 4] = [SIGHUP, SIGINT, SIGQUIT, SIGTERM];
 
-pub fn su(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    main("su", argv)
+pub fn su(version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+    main("su", version, argv)
 }
-pub fn runuser(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    main("runuser", argv)
+pub fn runuser(version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+    main("runuser", version, argv)
 }
-fn main(name: &'static str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+fn main(name: &'static str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
     let (help, specs) = match name {
         "su" => (SU_HELP, &SPECS[..SPECS.len() - 1]),
         _ => (RUNUSER_HELP, SPECS),
     };
-    let parsed = match parse(name, help, specs, &args) {
+    let parsed = match parse(name, version, help, specs, &args) {
         Ok(parsed) => parsed,
         Err(status) => return status,
     };
@@ -237,7 +237,11 @@ impl Caller {
         Ok(Start {
             name: self.name,
             account,
-            umask: if request.login { defs.umask } else { self.umask },
+            umask: if request.login {
+                defs.umask
+            } else {
+                self.umask
+            },
             limits: &self.limits,
             enter_home: request.login,
             env,
@@ -407,9 +411,8 @@ impl Caller {
 
     fn groups(&self, parsed: &Parsed, account: &mut Account) -> Result<(), u8> {
         let find = |name: &OsStr| {
-            launch::group(name).ok_or_else(|| {
-                self.fail(&[b"group ", name.as_bytes(), b" does not exist"])
-            })
+            launch::group(name)
+                .ok_or_else(|| self.fail(&[b"group ", name.as_bytes(), b" does not exist"]))
         };
         let primary = value(parsed, "group").map(find).transpose()?;
         let mut extra = Vec::new();

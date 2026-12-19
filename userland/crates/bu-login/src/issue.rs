@@ -246,7 +246,10 @@ fn domain(dns: bool) -> Vec<u8> {
     }
     let node = node();
     let dot = node.iter().position(|&b| b == b'.');
-    dot.map_or_else(|| b"unknown_domain".to_vec(), |dot| node[dot + 1..].to_vec())
+    dot.map_or_else(
+        || b"unknown_domain".to_vec(),
+        |dot| node[dot + 1..].to_vec(),
+    )
 }
 
 fn users(words: bool) -> Vec<u8> {
@@ -271,10 +274,7 @@ mod tests {
             baud: Some(9600),
         };
         let got = expand(b"\xff \\l \\b \\e{red}x\\e{reset}\\e[1m \\\\ \\z\\", &line);
-        assert_eq!(
-            got,
-            b"\xff tty3 9600 \x1b[31mx\x1b[0m\x1b[1m \\ \\z\\"
-        );
+        assert_eq!(got, b"\xff tty3 9600 \x1b[31mx\x1b[0m\x1b[1m \\ \\z\\");
     }
 
     #[test]

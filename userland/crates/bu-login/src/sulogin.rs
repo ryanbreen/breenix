@@ -49,9 +49,9 @@ const SPECS: &[Spec] = &[
 ];
 const PROMPT: &[u8] = b"Give root password for maintenance (or press Control-D to continue): ";
 
-pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+pub fn main(version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
-    let parsed = match parse(NAME, HELP, SPECS, &args) {
+    let parsed = match parse(NAME, version, HELP, SPECS, &args) {
         Ok(parsed) => parsed,
         Err(status) => return status,
     };
@@ -121,8 +121,15 @@ fn run(parsed: &bu_opt::Parsed) -> Result<u8, String> {
             return stopped(stop);
         }
     }
-    log(NAME, "root", "root", &tty, None, if usable { "" } else { "force" })
-        .unwrap_or_else(|why| complain(NAME, &[b"auth log: ", why.as_bytes()]));
+    log(
+        NAME,
+        "root",
+        "root",
+        &tty,
+        None,
+        if usable { "" } else { "force" },
+    )
+    .unwrap_or_else(|why| complain(NAME, &[b"auth log: ", why.as_bytes()]));
     drop((ignored, ending));
 
     let account = match found {

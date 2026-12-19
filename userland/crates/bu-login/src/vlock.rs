@@ -58,9 +58,9 @@ const SPECS: &[Spec] = &[
 const CURRENT: &str = "This terminal is locked.";
 const ALL: &str = "The console is locked, and switching to another one is off.";
 
-pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+pub fn main(version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
-    let parsed = match parse(NAME, HELP, SPECS, &args) {
+    let parsed = match parse(NAME, version, HELP, SPECS, &args) {
         Ok(parsed) => parsed,
         Err(status) => return status,
     };
@@ -147,7 +147,8 @@ fn run(parsed: &bu_opt::Parsed) -> Result<(), String> {
     }
     let mut console = None;
     if all {
-        let number = session::terminal_name(0).and_then(|name| name.strip_prefix("tty")?.parse().ok());
+        let number =
+            session::terminal_name(0).and_then(|name| name.strip_prefix("tty")?.parse().ok());
         let locked = Console::lock(&terminal, number, new)?;
         terminal = locked.terminal.try_clone().map_err(|e| e.to_string())?;
         console = Some(locked);

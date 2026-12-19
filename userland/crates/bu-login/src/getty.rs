@@ -222,7 +222,9 @@ impl Logs {
         }
     }
     fn output(&mut self, text: &[u8]) -> Result<(), String> {
-        self.output.as_mut().map_or(Ok(()), |log| check(log.write_all(text)))
+        self.output
+            .as_mut()
+            .map_or(Ok(()), |log| check(log.write_all(text)))
     }
     fn warn(&mut self, what: &str, why: &str) {
         if let Some(log) = &mut self.errors {
@@ -231,15 +233,15 @@ impl Logs {
     }
 }
 
-pub fn getty(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    main("getty", argv)
+pub fn getty(version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+    main("getty", version, argv)
 }
-pub fn agetty(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    main("agetty", argv)
+pub fn agetty(version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+    main("agetty", version, argv)
 }
-fn main(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+fn main(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
-    let parsed = match parse(name, &HELP.replace("NAME", name), SPECS, &args) {
+    let parsed = match parse(name, version, &HELP.replace("NAME", name), SPECS, &args) {
         Ok(parsed) => parsed,
         Err(status) => return status,
     };
@@ -289,7 +291,11 @@ fn run(name: &str, parsed: &Parsed, logs: &mut Logs) -> Result<(), String> {
     };
     let (timeout, delay) = (seconds("timeout")?, seconds("delay")?);
     let nice = value(parsed, "nice")
-        .map(|text| text.to_str().and_then(|s| s.parse::<i32>().ok()).ok_or(text))
+        .map(|text| {
+            text.to_str()
+                .and_then(|s| s.parse::<i32>().ok())
+                .ok_or(text)
+        })
         .transpose()
         .map_err(|text| format!("invalid nice argument: '{}'", text.to_string_lossy()))?;
     let local = match value(parsed, "local-line").map(bytes) {
@@ -386,7 +392,10 @@ fn run(name: &str, parsed: &Parsed, logs: &mut Logs) -> Result<(), String> {
     let fallback = if setup.serial { "vt100" } else { "breenix" };
     command.env(
         "TERM",
-        setup.term.or(term.as_deref()).unwrap_or(OsStr::new(fallback)),
+        setup
+            .term
+            .or(term.as_deref())
+            .unwrap_or(OsStr::new(fallback)),
     );
     let error = command.exec();
     Err(format!(
@@ -525,10 +534,18 @@ fn modes(parsed: &Parsed, setup: &Setup<'_>, local: Option<bool>) -> Result<Opti
     check(termios::tcgetattr(Fd::STDIN, &mut t))?;
     t.c_iflag = termios::iflag::ICRNL;
     t.c_oflag = termios::oflag::OPOST | termios::oflag::ONLCR;
-    t.c_lflag = termios::lflag::ICANON | termios::lflag::ISIG | termios::lflag::IEXTEN
-        | termios::lflag::ECHO | termios::lflag::ECHOE | termios::lflag::ECHOK;
-    t.c_cc[0] = 3; t.c_cc[1] = 28; t.c_cc[2] = 127; t.c_cc[3] = 21;
-    t.c_cc[4] = 4; t.c_cc[10] = 26;
+    t.c_lflag = termios::lflag::ICANON
+        | termios::lflag::ISIG
+        | termios::lflag::IEXTEN
+        | termios::lflag::ECHO
+        | termios::lflag::ECHOE
+        | termios::lflag::ECHOK;
+    t.c_cc[0] = 3;
+    t.c_cc[1] = 28;
+    t.c_cc[2] = 127;
+    t.c_cc[3] = 21;
+    t.c_cc[4] = 4;
+    t.c_cc[10] = 26;
     // Login defaults for a subsequent noncanonical read (console contract 1.1).
     t.c_cc[termios::cc::VMIN] = 1;
     t.c_cc[termios::cc::VTIME] = 0;
@@ -546,7 +563,8 @@ fn modes(parsed: &Parsed, setup: &Setup<'_>, local: Option<bool>) -> Result<Opti
         .or(setup.speeds.first().copied())
         .unwrap_or(9600);
     if !has(parsed, "noreset") {
-        t.c_cflag = t.c_cflag & (flag::CLOCAL | flag::CBAUD) | flag::CS8 | flag::HUPCL | flag::CREAD;
+        t.c_cflag =
+            t.c_cflag & (flag::CLOCAL | flag::CBAUD) | flag::CS8 | flag::HUPCL | flag::CREAD;
     }
     set_speed(&mut t, speed);
     match local {
@@ -889,7 +907,10 @@ mod tests {
             login_arguments(&parsed, name)
         };
         assert_eq!(login(&[], Some(b"ua")), words(&["--", "ua"]));
-        assert_eq!(login(&["-a", "ua"], Some(b"ua")), words(&["-f", "--", "ua"]));
+        assert_eq!(
+            login(&["-a", "ua"], Some(b"ua")),
+            words(&["-f", "--", "ua"])
+        );
         assert_eq!(
             login(&["-o", "-p -- x\\u", "-E", "-H", "h"], Some(b"ua")),
             words(&["-h", "h", "-p", "--", "xua"])
