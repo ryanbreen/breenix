@@ -183,6 +183,9 @@ pub fn fc(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
         }
         // With a change, a command of several lines is still one command.
         let saved = lines.then(|| text.clone());
+        // The history has no newline at the end, and an empty line there can
+        // be the end of a here-document.
+        text.push(b'\n');
         return run(shell, text, saved.into_iter().collect());
     }
     if operands.len() > 2 {
