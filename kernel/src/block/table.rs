@@ -46,14 +46,24 @@ pub fn read(disk: &dyn BlockDevice) -> Result<Vec<Entry>, Error> {
         if !whole {
             entries.clear();
         }
-        return Ok(entries);
+    } else {
+        disk.read_block(0, &mut sector).map_err(unreadable)?;
+        for (number, first, sectors) in legacy(&sector, disk.num_blocks()).into_iter().flatten() {
+            entries.try_reserve(1).map_err(|_| Error::NoMemory)?;
+            entries.push(Entry { number, first, sectors });
+        }
     }
-    disk.read_block(0, &mut sector).map_err(unreadable)?;
-    for (number, first, sectors) in legacy(&sector, disk.num_blocks()).into_iter().flatten() {
-        entries.try_reserve(1).map_err(|_| Error::NoMemory)?;
-        entries.push(Entry { number, first, sectors });
+    // UEFI 2.10 sections 5.2.1 and 5.3 allow no overlap, so this one is damaged.
+    if overlap(&entries) {
+        entries.clear();
     }
     Ok(entries)
+}
+
+fn overlap(entries: &[Entry]) -> bool {
+    entries.iter().enumerate().any(|(at, one)| {
+        entries[..at].iter().any(|two| one.first < two.first + two.sectors && two.first < one.first + one.sectors)
+    })
 }
 
 /// A buffer for one of the disk's sectors, or none when it cannot have a table.
@@ -310,6 +320,18 @@ mod tests {
         let found = disk(bytes);
         assert_eq!(read(&found), Ok(vec![]));
         assert_eq!(holds_install(&found), Ok(true));
+    }
+
+    #[test]
+    fn a_table_whose_partitions_overlap_gives_none() {
+        let apart = [part(PLAIN, 1, 100, 199), part(PLAIN, 2, 200, 219)];
+        assert_eq!(read(&disk(gpt::tests::disk(400, &apart))).unwrap().len(), 2);
+        let overlapping = [part(PLAIN, 1, 100, 199), part(PLAIN, 2, 199, 219)];
+        assert_eq!(read(&disk(gpt::tests::disk(400, &overlapping))), Ok(vec![]));
+        let mut bytes = vec![0; 400 * 512];
+        record(&mut bytes, 0, 0, 0x83, 100, 100);
+        record(&mut bytes, 1, 0, 0x83, 150, 100);
+        assert_eq!(read(&disk(bytes)), Ok(vec![]));
     }
 
     fn record(bytes: &mut [u8], index: usize, status: u8, kind: u8, first: u32, sectors: u32) {
