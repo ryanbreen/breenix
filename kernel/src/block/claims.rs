@@ -1,0 +1,151 @@
+//! Who is using which sectors of which disk: the mounted filesystems, and the
+//! device nodes open for writing.
+//!
+//! A filesystem mounted from a disk or a partition claims its sectors for as
+//! long as it holds the device. A device node open for writing claims its own.
+//! The two exclude each other wherever they overlap, so a whole disk cannot be
+//! opened for writing while one of its partitions is mounted, and a partition
+//! cannot be mounted while its disk is open for writing. open(2) and mount(2)
+//! both report that as EBUSY. An open for reading makes no claim.
+//!
+//! Mounts do not exclude mounts (BreenFS decides which of its mounts may share
+//! a device), and writers do not exclude writers, as open(2) has no rule
+//! against two.
+
+use crate::irq_safe_mutex::IrqSafeMutex;
+use alloc::vec::Vec;
+
+/// A run of sectors of one disk. `disk` is the whole disk's
+/// `BlockDevice::identity`, whichever partition the device covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Extent {
+    pub disk: usize,
+    pub first: u64,
+    pub sectors: u64,
+}
+
+impl Extent {
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.disk == other.disk
+            && self.first < other.first.saturating_add(other.sectors)
+            && other.first < self.first.saturating_add(self.sectors)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    Mount,
+    Writer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    Busy,
+    NoMemory,
+}
+
+// Interrupts stay off while it is held: a claim drops wherever the last
+// descriptor or mount does.
+static CLAIMS: IrqSafeMutex<Vec<(Extent, Role)>> = IrqSafeMutex::new(Vec::new());
+
+/// One claim, given up when it is dropped. The drop takes only the registry's
+/// lock and frees no memory, so a descriptor may close under PROCESS_MANAGER.
+#[derive(Debug)]
+pub struct Claim {
+    extent: Extent,
+    role: Role,
+}
+
+impl Claim {
+    pub fn mount(extent: Extent) -> Result<Self, Refused> {
+        Self::take(extent, Role::Mount)
+    }
+
+    pub fn writer(extent: Extent) -> Result<Self, Refused> {
+        Self::take(extent, Role::Writer)
+    }
+
+    fn take(extent: Extent, role: Role) -> Result<Self, Refused> {
+        let mut claims = CLAIMS.lock();
+        if claims.iter().any(|(held, by)| *by != role && held.overlaps(&extent)) {
+            return Err(Refused::Busy);
+        }
+        claims.try_reserve(1).map_err(|_| Refused::NoMemory)?;
+        claims.push((extent, role));
+        Ok(Self { extent, role })
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let mut claims = CLAIMS.lock();
+        if let Some(index) = claims.iter().position(|held| *held == (self.extent, self.role)) {
+            claims.swap_remove(index);
+        }
+    }
+}
+
+/// Whether a filesystem is mounted from any of these sectors.
+pub fn mounted(extent: Extent) -> bool {
+    CLAIMS.lock().iter().any(|(held, role)| *role == Role::Mount && held.overlaps(&extent))
+}
+
+/// Whether a partition of the disk covered by `whole` is open for writing. A
+/// writer of the whole disk does not count: it is the one changing the table.
+pub fn partition_open_for_writing(whole: Extent) -> bool {
+    CLAIMS.lock().iter().any(|(held, role)| *role == Role::Writer && *held != whole && held.overlaps(&whole))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Each test has a disk of its own: the registry is shared.
+    fn at(disk: usize, first: u64, sectors: u64) -> Extent {
+        Extent { disk, first, sectors }
+    }
+
+    #[test]
+    fn a_mounted_partition_refuses_writers_of_it_and_of_its_disk() {
+        const DISK: usize = 0xc1a1_0001;
+        let (whole, one, two) = (at(DISK, 0, 1000), at(DISK, 100, 100), at(DISK, 200, 100));
+        let mount = Claim::mount(one).unwrap();
+        assert_eq!(Claim::writer(one).unwrap_err(), Refused::Busy);
+        assert_eq!(Claim::writer(whole).unwrap_err(), Refused::Busy);
+        // The partitions either side of it, and another disk, are free.
+        drop(Claim::writer(at(DISK, 0, 100)).unwrap());
+        drop(Claim::writer(two).unwrap());
+        drop(Claim::writer(at(DISK + 1, 100, 100)).unwrap());
+        assert!(mounted(whole) && mounted(one) && !mounted(two));
+        drop(mount);
+        assert!(!mounted(whole));
+        drop(Claim::writer(whole).unwrap());
+    }
+
+    #[test]
+    fn a_writer_refuses_a_mount_until_its_last_claim_goes() {
+        const DISK: usize = 0xc1a1_0003;
+        let (whole, one) = (at(DISK, 0, 1000), at(DISK, 100, 100));
+        let first = Claim::writer(whole).unwrap();
+        let second = Claim::writer(whole).unwrap();
+        assert_eq!(Claim::mount(one).unwrap_err(), Refused::Busy);
+        drop(first);
+        assert_eq!(Claim::mount(one).unwrap_err(), Refused::Busy);
+        drop(second);
+        let mount = Claim::mount(one).unwrap();
+        // Two mounts may share a device. BreenFS decides which do.
+        drop(Claim::mount(one).unwrap());
+        assert!(mounted(one), "one mount's end released the other's claim");
+        drop(mount);
+    }
+
+    #[test]
+    fn only_a_partition_writer_stops_the_table_being_read_again() {
+        const DISK: usize = 0xc1a1_0004;
+        let whole = at(DISK, 0, 1000);
+        let _disk = Claim::writer(whole).unwrap();
+        assert!(!partition_open_for_writing(whole));
+        let _part = Claim::writer(at(DISK, 100, 100)).unwrap();
+        assert!(partition_open_for_writing(whole));
+    }
+}

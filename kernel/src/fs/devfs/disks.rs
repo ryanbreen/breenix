@@ -1,65 +1,100 @@
-//! Root-owned block nodes used as mount sources. Node opens have no I/O API.
+//! The disks and their partitions as root-owned block nodes: `/dev/disk<N>` and
+//! `/dev/disk<N>p<M>`. `disk_file` is an open one.
 
+use super::entries::NodeName;
 use super::DeviceType;
 use crate::fs::attrs::InodeAttrs;
 
 // Separate from the character devices and the shm/mqueue directory inodes.
-pub(super) const INODE_BASE: u64 = 0x2000;
+pub(super) const DISK_INODES: u64 = 0x2000;
+pub(super) const PARTITION_INODES: u64 = 0x2_0000;
 
-const fn disk_names() -> [[u8; 7]; 256] {
-    let mut names = [*b"disk000"; 256];
-    let mut n = 0;
-    while n < names.len() {
-        if n >= 100 {
-            names[n][4] = b'0' + (n / 100) as u8;
-            names[n][5] = b'0' + (n / 10 % 10) as u8;
-            names[n][6] = b'0' + (n % 10) as u8;
-        } else if n >= 10 {
-            names[n][4] = b'0' + (n / 10) as u8;
-            names[n][5] = b'0' + (n % 10) as u8;
-        } else {
-            names[n][4] = b'0' + n as u8;
-        }
-        n += 1;
-    }
-    names
+/// The major numbers, from the kernel's published device list (devices.txt):
+/// 8 is SCSI disks, and 259, "Block Extended Major", holds partitions whose
+/// numbers do not fit beside their disk's.
+const DISK_MAJOR: u32 = 8;
+const PARTITION_MAJOR: u32 = 259;
+
+/// A disk, or partition `part` (from 1) of it. `part` 0 is the whole disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Node {
+    pub disk: u8,
+    pub part: u8,
 }
 
-static NAMES: [[u8; 7]; 256] = disk_names();
+impl Node {
+    pub fn of(device: DeviceType) -> Option<Self> {
+        match device {
+            DeviceType::Disk(disk) => Some(Self { disk, part: 0 }),
+            DeviceType::Partition(disk, part) => Some(Self { disk, part }),
+            _ => None,
+        }
+    }
 
-pub fn name(n: u8) -> &'static str {
-    let len = if n >= 100 {
-        7
-    } else if n >= 10 {
-        6
-    } else {
-        5
-    };
-    core::str::from_utf8(&NAMES[usize::from(n)][..len]).expect("decimal disk name")
+    pub fn device_type(self) -> DeviceType {
+        match self.part {
+            0 => DeviceType::Disk(self.disk),
+            part => DeviceType::Partition(self.disk, part),
+        }
+    }
+
+    pub fn name(self) -> NodeName {
+        match self.part {
+            0 => NodeName::disk(self.disk),
+            part => NodeName::partition(self.disk, part),
+        }
+    }
+
+    /// The node a name gives, when the name is exactly that node's.
+    pub fn named(name: &str) -> Option<Self> {
+        let numbers = name.strip_prefix("disk")?;
+        let (disk, part) = match numbers.split_once('p') {
+            Some((disk, part)) => (disk.parse().ok()?, part.parse().ok()?),
+            None => (numbers.parse().ok()?, 0),
+        };
+        let node = Self { disk, part };
+        (node.name() == name).then_some(node)
+    }
+
+    pub fn numbers(self) -> (u32, u32) {
+        match self.part {
+            0 => (DISK_MAJOR, u32::from(self.disk)),
+            part => (PARTITION_MAJOR, u32::from(self.disk) << 8 | u32::from(part)),
+        }
+    }
+
+    pub fn numbered(rdev_number: u64) -> Option<Self> {
+        let minor = (rdev_number & 0xff) | (rdev_number >> 12 & 0xf_ff00);
+        let node = match (rdev_number >> 8 & 0xfff) as u32 {
+            DISK_MAJOR => Self { disk: u8::try_from(minor).ok()?, part: 0 },
+            PARTITION_MAJOR => Self { disk: u8::try_from(minor >> 8).ok()?, part: minor as u8 },
+            _ => return None,
+        };
+        let (major, minor) = node.numbers();
+        (rdev(major, minor) == rdev_number).then_some(node)
+    }
+}
+
+/// The device number stat(2) reports. The minor's low 8 bits and the rest of it
+/// sit either side of the major, as proc_pid_stat(5) gives for tty_nr.
+pub fn rdev(major: u32, minor: u32) -> u64 {
+    u64::from(major) << 8 | u64::from(minor & 0xff) | u64::from(minor & !0xff) << 12
 }
 
 pub fn attrs() -> InodeAttrs {
     InodeAttrs::new(0o060600, 0, 0)
 }
 
-/// Called after the node's permission check, before allocating a descriptor.
-pub fn open_refusal(device: &DeviceType) -> Option<u64> {
-    match device {
-        DeviceType::Disk(_) => Some(crate::syscall::errno::ENXIO as u64),
-        _ => None,
-    }
-}
-
-// The metadata above is also compiled directly by the host check.
+// The numbers and names above are also compiled directly by the host check.
 #[cfg(not(test))]
 mod hardware {
-    use super::{name, DeviceType, INODE_BASE};
-    use crate::block::BlockDevice;
+    use super::{Node, DISK_INODES, PARTITION_INODES};
+    use crate::block::{claims::Extent, partition::Partition, read_only, stats, table, BlockDevice};
     use crate::fs::devfs::DeviceNode;
+    use crate::sync::SpinLock;
+    use crate::syscall::errno::{EIO, ENOMEM};
     use alloc::boxed::Box;
     use alloc::vec::Vec;
-
-    const MAJOR: u32 = 8;
 
     #[cfg(target_arch = "x86_64")]
     fn devices() -> Vec<Box<dyn BlockDevice>> {
@@ -82,47 +117,146 @@ mod hardware {
         devices
     }
 
-    /// Obtain the disk named by /dev/disk<N> for mount(2).
-    pub fn disk_device(n: usize) -> Option<Box<dyn BlockDevice>> {
-        if n > usize::from(u8::MAX) {
-            return None;
+    /// The nodes BLKROSET made read-only, by extent.
+    static READ_ONLY: SpinLock<Vec<Extent>> = SpinLock::new(Vec::new());
+
+    /// BLKROSET on a disk covers its partitions too.
+    fn set_read_only(extent: Extent) -> bool {
+        READ_ONLY.lock().iter().any(|set| {
+            *set == extent || (set.first == 0 && set.overlaps(&extent))
+        })
+    }
+
+    /// BLKROSET. An open node and a mount keep the device they have, so they
+    /// are not affected (blockdev(8), --setro).
+    pub fn mark_read_only(extent: Extent, read_only: bool) -> Result<(), u64> {
+        let mut set = READ_ONLY.lock();
+        let at = set.iter().position(|set| *set == extent);
+        match (at, read_only) {
+            (None, true) => {
+                set.try_reserve(1).map_err(|_| ENOMEM as u64)?;
+                set.push(extent);
+            }
+            (Some(at), false) => {
+                set.swap_remove(at);
+            }
+            _ => {}
         }
-        devices().into_iter().nth(n)
+        Ok(())
     }
 
-    fn node(n: u8) -> DeviceNode {
-        DeviceNode::new(DeviceType::Disk(n), MAJOR, u32::from(n))
+    /// A partition slice stands in for a disk in the R240's fixture boots. It
+    /// has no table of its own.
+    fn is_whole(device: &dyn BlockDevice) -> bool {
+        device.extent().disk == device.identity()
     }
 
-    // Discover on lookup: devfs can initialize before the storage drivers.
-    pub fn nodes() -> impl ExactSizeIterator<Item = DeviceNode> {
-        (0..devices().len().min(256)).map(|n| node(n as u8))
+    fn partitions(disk: &dyn BlockDevice) -> Result<alloc::sync::Arc<Vec<table::Entry>>, table::Error> {
+        if is_whole(disk) { table::known(disk) } else { Ok(Default::default()) }
+    }
+
+    fn cut(disk: Box<dyn BlockDevice>, entry: &table::Entry) -> Option<Box<dyn BlockDevice>> {
+        let partition = Partition::new(disk, entry.first, entry.sectors).ok()?;
+        Some(Box::try_new(partition).ok()?)
+    }
+
+    /// The disk or partition a node names, for mount(2) and open(2).
+    pub fn device(node: Node) -> Option<Box<dyn BlockDevice>> {
+        let disk = devices().into_iter().nth(usize::from(node.disk))?;
+        let device = if node.part == 0 {
+            disk
+        } else {
+            let table = partitions(disk.as_ref()).ok()?;
+            cut(disk, table.iter().find(|entry| entry.number == node.part)?)?
+        };
+        if set_read_only(device.extent()) {
+            return read_only::try_device(device).ok();
+        }
+        Some(device)
+    }
+
+    /// Whether the disk under `extent` carries the persistent install. That
+    /// holds the whole disk: a write to the install's table, its loader, or a
+    /// neighbouring partition can lose the install too.
+    pub fn holds_install(extent: Extent) -> Result<bool, table::Error> {
+        match devices().iter().find(|disk| disk.identity() == extent.disk) {
+            Some(disk) => table::holds_install(disk.as_ref()),
+            None => Err(table::Error::Unreadable),
+        }
+    }
+
+    fn node(node: Node) -> DeviceNode {
+        let (major, minor) = node.numbers();
+        DeviceNode::new(node.device_type(), major, minor)
+    }
+
+    /// One disk or partition as `/proc/partitions` and `/proc/diskstats` list it.
+    pub struct Listed {
+        pub node: DeviceNode,
+        pub bytes: u64,
+        pub stats: Option<&'static stats::Stats>,
+    }
+
+    /// The disks, each followed by its partitions. Found on lookup, as devfs
+    /// can initialize before the storage drivers. A disk whose table cannot be
+    /// read is listed alone.
+    pub fn list() -> Result<Vec<Listed>, u64> {
+        let mut listed = Vec::new();
+        for (index, disk) in devices().into_iter().take(256).enumerate() {
+            let table = match partitions(disk.as_ref()) {
+                Ok(table) => table,
+                Err(table::Error::NoMemory) => return Err(ENOMEM as u64),
+                Err(table::Error::Unreadable) => Default::default(),
+            };
+            let Extent { disk: identity, first, .. } = disk.extent();
+            let block = disk.block_size() as u64;
+            listed.try_reserve(1 + table.len()).map_err(|_| ENOMEM as u64)?;
+            let mut add = |part, first, sectors: u64| listed.push(Listed {
+                node: node(Node { disk: index as u8, part }),
+                bytes: sectors * block,
+                stats: stats::of(identity, first),
+            });
+            add(0, first, disk.num_blocks());
+            for entry in table.iter() {
+                add(entry.number, entry.first, entry.sectors);
+            }
+        }
+        Ok(listed)
+    }
+
+    fn find(wanted: Node) -> Option<DeviceNode> {
+        device(wanted)?;
+        Some(node(wanted))
     }
 
     pub fn lookup(path: &str) -> Option<DeviceNode> {
-        let n: u8 = path.strip_prefix("disk")?.parse().ok()?;
-        if path != name(n) {
-            return None;
-        }
-        disk_device(usize::from(n))?;
-        Some(node(n))
+        find(Node::named(path)?)
     }
 
     pub fn lookup_by_inode(inode: u64) -> Option<DeviceNode> {
-        let n = u8::try_from(inode.checked_sub(INODE_BASE)?).ok()?;
-        disk_device(usize::from(n))?;
-        Some(node(n))
+        let wanted = match inode.checked_sub(PARTITION_INODES) {
+            Some(number) => Node { disk: u8::try_from(number >> 8).ok()?, part: number as u8 },
+            None => Node { disk: u8::try_from(inode.checked_sub(DISK_INODES)?).ok()?, part: 0 },
+        };
+        find(wanted)
     }
 
     pub fn lookup_by_rdev(rdev: u64) -> Option<DeviceNode> {
-        if rdev >> 8 != u64::from(MAJOR) {
-            return None;
+        find(Node::numbered(rdev)?)
+    }
+
+    /// BLKRRPART on the whole disk `disk`.
+    pub fn read_table_again(disk: &dyn BlockDevice) -> Result<(), u64> {
+        table::read_again(disk).map_err(table_errno)
+    }
+
+    pub fn table_errno(error: table::Error) -> u64 {
+        match error {
+            table::Error::NoMemory => ENOMEM as u64,
+            table::Error::Unreadable => EIO as u64,
         }
-        let n = (rdev & 0xff) as u8;
-        disk_device(usize::from(n))?;
-        Some(node(n))
     }
 }
 
 #[cfg(not(test))]
-pub use hardware::{disk_device, lookup, lookup_by_inode, lookup_by_rdev, nodes};
+pub use hardware::{device, holds_install, list, lookup, lookup_by_inode, lookup_by_rdev, mark_read_only, read_table_again, table_errno};

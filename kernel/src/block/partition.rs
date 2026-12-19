@@ -5,6 +5,8 @@
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 
+use super::claims::Extent;
+use super::stats::{self, Kind, Request, Stats};
 use super::{BlockDevice, BlockError, HardwareDisk};
 
 #[derive(Clone)]
@@ -12,6 +14,7 @@ pub struct Partition {
     disk: Arc<dyn BlockDevice>,
     first: u64,
     sectors: u64,
+    stats: Option<&'static Stats>,
 }
 
 impl Partition {
@@ -24,18 +27,23 @@ impl Partition {
         if sectors == 0 || first.checked_add(sectors).is_none_or(|end| end > capacity) {
             return Err("the partition does not fit its disk");
         }
-        Ok(Self { disk: Arc::from(disk), first, sectors })
+        let disk: Arc<dyn BlockDevice> = Arc::from(disk);
+        let stats = stats::of(disk.extent().disk, first);
+        Ok(Self { disk, first, sectors, stats })
     }
 
     /// A partition-relative view sharing the same fenced backend.
-    pub(super) fn slice(&self, first: u64, sectors: u64) -> Result<Self, &'static str> {
+    #[cfg(any(target_arch = "x86_64", test))]
+    pub(crate) fn slice(&self, first: u64, sectors: u64) -> Result<Self, &'static str> {
         if sectors == 0 || first.checked_add(sectors).is_none_or(|end| end > self.sectors) {
             return Err("the fixture slice does not fit its partition");
         }
-        Ok(Self { disk: self.disk.clone(), first: self.first + first, sectors })
+        let first = self.first + first;
+        Ok(Self { disk: self.disk.clone(), first, sectors, stats: stats::of(self.disk.extent().disk, first) })
     }
 
-    pub(super) fn limit_to(&mut self, sectors: u64) -> Result<(), &'static str> {
+    #[cfg(any(target_arch = "x86_64", test))]
+    pub(crate) fn limit_to(&mut self, sectors: u64) -> Result<(), &'static str> {
         if sectors == 0 || sectors > self.sectors {
             return Err("the root image does not fit its partition");
         }
@@ -78,20 +86,40 @@ impl BlockDevice for Partition {
             ^ 0x5041_5254
     }
 
+    fn extent(&self) -> Extent {
+        Extent { disk: self.disk.extent().disk, first: self.first, sectors: self.sectors }
+    }
+
     fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
-        self.disk.read_block(self.span(block, 1)?, buf)
+        let at = self.span(block, 1)?;
+        let request = Request::begin(self.stats, Kind::Read);
+        self.disk.read_block(at, buf)?;
+        request.completed(self.block_size());
+        Ok(())
     }
 
     fn read_blocks(&self, start: u64, count: usize, buf: &mut [u8]) -> Result<(), BlockError> {
-        self.disk.read_blocks(self.span(start, count)?, count, buf)
+        let at = self.span(start, count)?;
+        let request = Request::begin(self.stats, Kind::Read);
+        self.disk.read_blocks(at, count, buf)?;
+        request.completed(count * self.block_size());
+        Ok(())
     }
 
     fn write_block(&self, block: u64, buf: &[u8]) -> Result<(), BlockError> {
-        self.disk.write_block(self.span(block, 1)?, buf)
+        let at = self.span(block, 1)?;
+        let request = Request::begin(self.stats, Kind::Write);
+        self.disk.write_block(at, buf)?;
+        request.completed(self.block_size());
+        Ok(())
     }
 
     fn write_blocks(&self, start: u64, count: usize, buf: &[u8]) -> Result<(), BlockError> {
-        self.disk.write_blocks(self.span(start, count)?, count, buf)
+        let at = self.span(start, count)?;
+        let request = Request::begin(self.stats, Kind::Write);
+        self.disk.write_blocks(at, count, buf)?;
+        request.completed(count * self.block_size());
+        Ok(())
     }
 
     fn max_single_write_bytes(&self) -> usize {
@@ -105,11 +133,17 @@ impl BlockDevice for Partition {
     fn start_write(&self, start: u64, buf: &[u8]) -> Result<Option<crate::block::WriteTicket>, BlockError> {
         let size = self.disk.block_size();
         if size == 0 || buf.len() % size != 0 { return Err(BlockError::IoError); }
-        self.disk.start_write(self.span(start, buf.len() / size)?, buf)
+        let at = self.span(start, buf.len() / size)?;
+        let request = Request::begin(self.stats, Kind::Write);
+        let ticket = self.disk.start_write(at, buf)?;
+        if ticket.is_some() { request.started(buf.len()) } else { request.completed(buf.len()) }
+        Ok(ticket)
     }
 
     fn finish_write(&self, ticket: crate::block::WriteTicket) -> Result<(), BlockError> {
-        self.disk.finish_write(ticket)
+        let result = self.disk.finish_write(ticket);
+        stats::finish_started(self.stats, result.is_ok());
+        result
     }
 
     fn max_started_write_bytes(&self) -> usize {
@@ -174,5 +208,20 @@ mod tests {
         assert_eq!(part.num_blocks(), 20);
         assert_eq!((part.first(), part.last()), (10, 29));
         assert!(Partition::new(Box::new(Disk(bytes)), 90, 20).is_err());
+    }
+
+    #[test]
+    fn a_partition_reports_its_place_on_the_disk_and_its_own_transfers() {
+        let disk = Box::new(Disk(Arc::new(Mutex::new(vec![0u8; 100 * 512]))));
+        let part = Box::new(Partition::new(disk, 10, 20).unwrap());
+        let extent = Extent { disk: part.disk.identity(), first: 10, sectors: 20 };
+        assert_eq!(part.extent(), extent);
+        let fields = || stats::of(extent.disk, 10).unwrap().fields();
+        part.write_blocks(0, 2, &[7u8; 1024]).unwrap();
+        part.read_block(1, &mut [0u8; 512]).unwrap();
+        assert!(part.read_block(20, &mut [0u8; 512]).is_err());
+        assert_eq!((fields()[0], fields()[2], fields()[4], fields()[6]), (1, 1, 1, 2));
+        // A read-only view of it covers the same sectors.
+        assert_eq!(super::super::read_only::device(part).extent(), extent);
     }
 }

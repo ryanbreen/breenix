@@ -15,6 +15,10 @@ pub type Guid = [u8; 16];
 pub const TEST_ROOT_TYPE: Guid = guid(0xdac951c3, 0x27df, 0x4e3d, [0x8b, 0x9e, 0x48, 0x79, 0x06, 0xac, 0x2c, 0x81]);
 pub const SYSTEM_TYPE: Guid = guid(0x2ef14a34, 0xabbd, 0x48f8, [0x83, 0xd6, 0xf2, 0xa8, 0xc7, 0xb4, 0xa9, 0xfe]);
 pub const HOME_TYPE: Guid = guid(0x9bfeaef9, 0x4f51, 0x45de, [0x8b, 0xcf, 0x5c, 0xec, 0x16, 0x03, 0xb8, 0x62]);
+pub const BREENFS_SYSTEM_TYPE: Guid = guid(0xfad521d2, 0x3783, 0x43cc, [0xbe, 0x73, 0x60, 0xed, 0x52, 0x84, 0x54, 0xc9]);
+pub const BREENFS_HOME_TYPE: Guid = guid(0xf93914ad, 0x57e7, 0x4feb, [0xa5, 0x2e, 0x29, 0x5a, 0x07, 0xfd, 0x7e, 0x35]);
+/// The partitions only a persistent install has.
+pub const PERSISTENT_TYPES: [Guid; 4] = [SYSTEM_TYPE, HOME_TYPE, BREENFS_SYSTEM_TYPE, BREENFS_HOME_TYPE];
 
 /// A GUID's on-disk bytes from its fields (the first three little-endian).
 pub const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> Guid {
@@ -187,21 +191,27 @@ pub fn header(lba1: &[u8], sectors: u64) -> Result<Header, &'static str> {
     Ok(header)
 }
 
-/// The partition whose unique GUID is `unique`, reading entry sectors through `read` (`read(lba, buffer)`), with the
-/// whole entry array checked against the header's CRC32. `Ok` without a partition when no entry has that GUID.
-pub fn find(
+impl Header {
+    /// Whether the partition lies in the sectors the header gives to partitions.
+    pub fn holds(&self, partition: &Partition) -> bool {
+        partition.first >= self.first_usable && partition.last <= self.last_usable && partition.first <= partition.last
+    }
+}
+
+/// Give `each` the used entries with their indexes from 0, reading entry sectors through `read`
+/// (`read(lba, buffer)`). The array's CRC32 is checked after its last sector is read, so a caller discards what it
+/// was given when this fails.
+pub fn entries(
     header: &Header,
-    unique: &Guid,
     mut read: impl FnMut(u64, &mut [u8]) -> Result<(), &'static str>,
-) -> Result<Option<Partition>, &'static str> {
+    mut each: impl FnMut(u32, Partition) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
     let entry_size = header.entry_size as usize;
     let sector_size = header.sector_size;
     let per_sector = sector_size / entry_size;
     let total = header.entries as usize * entry_size;
     let sectors = total.div_ceil(sector_size);
     let mut crc = Crc32::new();
-    let mut found = None;
-    let mut matches = 0;
     let mut buffer = [0u8; MAX_SECTOR];
     let sector = &mut buffer[..sector_size];
     for index in 0..sectors {
@@ -214,7 +224,7 @@ pub fn find(
                 break;
             }
             let entry = &sector[at..at + 128];
-            if entry[..16] == [0u8; 16] || &entry[16..32] != unique {
+            if entry[..16] == [0u8; 16] {
                 continue;
             }
             let partition = Partition {
@@ -223,30 +233,46 @@ pub fn find(
                 first: u64_at(entry, 32),
                 last: u64_at(entry, 40),
             };
-            matches += 1;
-            found = Some(partition);
+            each((index * per_sector + slot) as u32, partition)?;
         }
     }
     if crc.finish() != header.entries_crc {
         return Err("the GPT entry array CRC32 does not match");
     }
+    Ok(())
+}
+
+/// The partition whose unique GUID is `unique`, with the whole entry array checked against the header's CRC32.
+/// `Ok` without a partition when no entry has that GUID.
+pub fn find(
+    header: &Header,
+    unique: &Guid,
+    read: impl FnMut(u64, &mut [u8]) -> Result<(), &'static str>,
+) -> Result<Option<Partition>, &'static str> {
+    let mut found = None;
+    let mut matches = 0;
+    entries(header, read, |_, partition| {
+        if partition.unique == *unique {
+            matches += 1;
+            found = Some(partition);
+        }
+        Ok(())
+    })?;
     if matches > 1 {
         return Err("more than one GPT entry has the GUID");
     }
-    if let Some(partition) = found {
-        if partition.first < header.first_usable || partition.last > header.last_usable || partition.first > partition.last {
-            return Err("the partition lies outside the disk's usable sectors");
-        }
+    if found.is_some_and(|partition| !header.holds(&partition)) {
+        return Err("the partition lies outside the disk's usable sectors");
     }
     Ok(found)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A disk image with a valid primary GPT holding `parts`.
-    fn disk(sectors: usize, parts: &[Partition]) -> Vec<u8> {
+    pub(crate) fn disk(sectors: usize, parts: &[Partition]) -> Vec<u8> {
         let mut bytes = vec![0u8; sectors * SECTOR];
         let mut entries = vec![0u8; 128 * 128];
         for (index, part) in parts.iter().enumerate() {

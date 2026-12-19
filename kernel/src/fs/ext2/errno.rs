@@ -16,7 +16,8 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         "Cannot remove root directory"
         | "Directory is busy"
         | "Home ext2 mount is pinned"
-        | "Root ext2 mount is pinned" => EBUSY,
+        | "Root ext2 mount is pinned"
+        | "The disk is open for writing" => EBUSY,
         "Destination already exists" | "Directory already exists" | "File already exists" => EEXIST,
         "File too large" => EFBIG,
         "ext2 acquisition interrupted by SIGKILL" => EINTR,

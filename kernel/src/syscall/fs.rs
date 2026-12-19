@@ -707,7 +707,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             }
             if attrs.kind != NodeKind::CharDevice { return SyscallResult::Err(6); }
             return match crate::fs::devfs::lookup_by_rdev(attrs.rdev) {
-                Some(device) => handle_devfs_open(device.device_type.name(), flags,
+                Some(device) => handle_devfs_open(&device.device_type.name(), flags,
                     resolved.handle().cloned().zip(hold), reserved),
                 None => SyscallResult::Err(6),
             };
@@ -805,7 +805,8 @@ fn reopen_held(
     flags: u32,
     cred: &FileCredentials,
 ) -> Result<crate::ipc::fd::FileDescriptor, u64> {
-    use crate::fs::vfs::{file::OpenFile, FileSystem};
+    use super::errno::ENXIO;
+    use crate::fs::{devfs::disk_file::DiskFile, vfs::{file::OpenFile, FileSystem}};
     if flags & O_CREAT != 0 && flags & O_EXCL != 0 {
         return Err(17);
     }
@@ -850,6 +851,18 @@ fn reopen_held(
                 flags,
                 None,
             )?)
+        }
+        // The disk is opened again, so a writer makes a claim of its own.
+        FdKind::Ipc(object) if flags & O_PATH == 0 && object.as_any().is::<DiskFile>() => {
+            let disk = object.as_any().downcast_ref::<DiskFile>().ok_or(ENXIO as u64)?;
+            check_open_access(crate::fs::devfs::disks::attrs(), flags, cred)?;
+            if let Some(node) = &fd.namespace_node {
+                check_open_access(node.filesystem.getattr(node.ino)?.attrs, flags, cred)?;
+            }
+            let mount = fd.mount().map(|held| held.again());
+            let mut entry = disk_descriptor(disk.device_type(), flags)?.on_mount(mount);
+            entry.namespace_node = fd.namespace_node.clone();
+            Ok(entry)
         }
         _ => held_open::open(fd, flags, cred, &|device| {
             let tid = crate::task::scheduler::current_thread_id().ok_or(3u64)?; // ESRCH
@@ -2592,7 +2605,9 @@ fn handle_devfs_open(
     if matches!(device.device_type, devfs::DeviceType::InputEvents | devfs::DeviceType::Uinput) {
         return open_input(Some(device.device_type == devfs::DeviceType::Uinput), flags, namespace_node, reserved);
     }
-    if let Some(errno) = devfs::open_refusal(&device.device_type) { return SyscallResult::Err(errno); }
+    if matches!(device.device_type, devfs::DeviceType::Disk(_) | devfs::DeviceType::Partition(..)) {
+        return open_disk(device.device_type, flags, namespace_node, reserved);
+    }
     if device.device_type == devfs::DeviceType::Ptmx {
         return open_ptmx(flags, namespace_node, reserved);
     }
@@ -2932,6 +2947,37 @@ fn open_input(
     }
 }
 
+/// A new open of a disk or partition, whose permissions have been checked.
+fn disk_descriptor(device: crate::fs::devfs::DeviceType, flags: u32) -> Result<crate::ipc::fd::FileDescriptor, u64> {
+    let (writes, exclusive) = (flags & 3 != O_RDONLY, flags & O_EXCL != 0);
+    let file = crate::fs::devfs::disk_file::DiskFile::open(device, writes, exclusive)?;
+    crate::ipc::fd::FileDescriptor::try_opened(FdKind::Ipc(file), flags)
+}
+
+fn open_disk(
+    device: crate::fs::devfs::DeviceType,
+    flags: u32,
+    namespace_node: Option<crate::ipc::fd::MountedNode>,
+    reserved: Option<ReservedSlot>,
+) -> SyscallResult {
+    if flags & O_DIRECTORY != 0 {
+        return SyscallResult::Err(super::errno::ENOTDIR as u64);
+    }
+    let entry = match disk_descriptor(device, flags) {
+        Ok(entry) => entry.with_inode(namespace_node),
+        Err(e) => return SyscallResult::Err(e),
+    };
+    let Some(tid) = crate::task::scheduler::current_thread_id() else { return SyscallResult::Err(3); };
+    let mut guard = crate::process::manager();
+    match guard.as_mut().and_then(|pm| pm.find_process_by_thread_mut(tid)) {
+        Some((_, process)) => match install_descriptor(&mut process.fd_table, reserved, entry) {
+            Ok(fd) => SyscallResult::Ok(fd as u64),
+            Err(e) => SyscallResult::Err(e as u64),
+        },
+        None => SyscallResult::Err(3),
+    }
+}
+
 /// Open a virtual terminal's screen, `/dev/vcs*` (`attributes` false) or
 /// `/dev/vcsa*`, for terminal `vt` (1-based; 0 the foreground at each read).
 /// Root only: the screens are owned by root with mode 0600.
@@ -3172,7 +3218,7 @@ fn handle_devfs_getdents64(
 
     // Now iterate through device entries
     for device in devices.iter() {
-        let device_name = device.name;
+        let device_name = &*device.name;
         if entry_index < start_position {
             entry_index += 1;
             continue;
@@ -4516,6 +4562,10 @@ pub fn sys_fsync(fd: i32) -> SyscallResult {
                 Err(errno) => SyscallResult::Err(errno),
             };
         }
+        return match object.sync() {
+            Ok(()) => SyscallResult::Ok(0),
+            Err(errno) => SyscallResult::Err(errno),
+        };
     }
     // Through the description, which reports a failed writeback of the
     // file once (docs/plans/e3-page-cache.md 11.6).
@@ -4535,6 +4585,9 @@ pub fn sys_fsync(fd: i32) -> SyscallResult {
         Err(errno) => SyscallResult::Err(errno.into()),
     }
 }
+
+/// What statfs(2) calls DEVFS_SUPER_MAGIC.
+pub(crate) const DEVFS_MAGIC: u64 = 0x1373;
 
 /// Linux 64-bit statfs ABI: fifteen 64-bit words on x86-64 and ARM64,
 /// including fsid and four reserved words.
@@ -4683,7 +4736,11 @@ pub fn sys_fstatfs(fd: i32, buf: u64) -> SyscallResult {
                     mounted_virtual_statfs(&file.path, virtual_magic(file.path.as_bytes()))
                 } else {
                     let kind = object.statfs_magic();
-                    let path = if kind == 0x19800202 { "/dev/mqueue" } else { "/dev/shm" };
+                    let path = match kind {
+                        0x19800202 => "/dev/mqueue",
+                        DEVFS_MAGIC => "/dev",
+                        _ => "/dev/shm",
+                    };
                     mounted_virtual_statfs(path, kind)
                 }
             },
@@ -4710,7 +4767,7 @@ pub fn sys_fstatfs(fd: i32, buf: u64) -> SyscallResult {
             }
             FdKind::PipeRead(_) | FdKind::PipeWrite(_) => Ok(virtual_statfs(0x50495045)),
             FdKind::Device(_) | FdKind::StdIo(_) | FdKind::DevfsDirectory { .. } => {
-                mounted_virtual_statfs("/dev", 0x1373)
+                mounted_virtual_statfs("/dev", DEVFS_MAGIC)
             }
             FdKind::DevptsDirectory { .. } | FdKind::PtyMaster(_) | FdKind::PtySlave(_) => {
                 mounted_virtual_statfs("/dev/pts", 0x1cd1)

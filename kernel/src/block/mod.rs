@@ -6,9 +6,13 @@
 
 use core::fmt;
 
+pub mod bytes;
 pub mod cache;
 pub mod cache_kernel;
 pub mod cache_report;
+pub mod claims;
+pub mod stats;
+pub mod table;
 
 pub(crate) mod read_only;
 mod boot_mount;
@@ -21,7 +25,6 @@ pub mod gpt;
 pub mod install;
 #[cfg(target_arch = "x86_64")]
 pub mod nvme;
-#[cfg(target_arch = "x86_64")]
 pub mod partition;
 #[cfg(target_arch = "x86_64")]
 pub mod ramdisk;
@@ -498,6 +501,12 @@ pub trait BlockDevice: Send + Sync {
 
     /// Stable allocation-quarantine identity, retained by operation-local wrappers.
     fn identity(&self) -> usize { self as *const Self as *const () as usize }
+
+    /// The sectors of which disk this device covers (`claims`): a whole disk
+    /// unless the device is a partition.
+    fn extent(&self) -> claims::Extent {
+        claims::Extent { disk: self.identity(), first: 0, sectors: self.num_blocks() }
+    }
 
     /// Read a block into the provided buffer
     ///

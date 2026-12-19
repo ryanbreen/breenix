@@ -54,12 +54,13 @@ impl<'a> Target<'a> {
     /// device takes from one call.
     pub(super) fn write(
         &self,
+        offset: u64,
         count: usize,
         gather: impl FnOnce(usize) -> Result<alloc::vec::Vec<u8>, u64>,
     ) -> Result<u64, u64> {
         match self {
             Self::Device(device) => write(*device, &gather(count)?),
-            Self::Object(object) => object.write(&gather(object.write_buffer_size(count))?, false),
+            Self::Object(object) => object.write_at(offset, &gather(object.write_buffer_size(count))?),
         }
     }
 
@@ -72,7 +73,7 @@ impl<'a> Target<'a> {
     pub(super) fn pwrite(&self, entry: &FileDescriptor, offset: i64, buf: u64, count: u64) -> Result<u64, u64> {
         self.access(offset, entry.writable())?;
         if count == 0 { return Ok(0); }
-        self.write(count as usize, |length| copy_from_user(buf, length))
+        self.write(offset as u64, count as usize, |length| copy_from_user(buf, length))
     }
 }
 

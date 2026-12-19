@@ -12,6 +12,7 @@
 //! - `/dev/tty` - Current process's controlling terminal
 //! - `/dev/tty0` - The foreground virtual terminal
 //! - `/dev/tty1` .. `/dev/tty8` - The virtual terminals
+//! - `/dev/disk0` .. and `/dev/disk0p1` .. - The disks and their partitions, for root
 //! - `/dev/vcs`, `/dev/vcsa` and their numbered forms - The terminals' screens
 //!   (`docs/console/contract.md` section 3)
 //!
@@ -37,9 +38,9 @@ mod watchdog_state;
 pub(crate) mod kmsg;
 pub(crate) use kmsg::write as audit_write;
 mod device_type;
-mod disks;
+pub mod disks;
+pub mod disk_file;
 pub use device_type::DeviceType;
-pub use disks::{disk_device, open_refusal};
 mod screen_capture;
 pub mod input;
 pub use entries::{SHM_DIRECTORY_INO, SHM_DIRECTORY_MODE};
@@ -106,9 +107,12 @@ const VCSA_NAMES: [&str; 9] = ["vcsa", "vcsa1", "vcsa2", "vcsa3", "vcsa4", "vcsa
 
 impl DeviceType {
     /// Get the device name (without /dev/ prefix)
-    pub fn name(&self) -> &'static str {
-        match self {
-            DeviceType::Disk(n) => disks::name(*n),
+    pub fn name(&self) -> entries::NodeName {
+        if let Some(node) = disks::Node::of(*self) {
+            return node.name();
+        }
+        let name = match self {
+            DeviceType::Disk(_) | DeviceType::Partition(..) => "", // Named above.
             DeviceType::Null => "null",
             DeviceType::Random => "random",
             DeviceType::Urandom => "urandom",
@@ -129,7 +133,8 @@ impl DeviceType {
             DeviceType::Vt(n) => VT_NAMES[*n as usize],
             DeviceType::Vcs(n) => VCS_NAMES[*n as usize],
             DeviceType::Vcsa(n) => VCSA_NAMES[*n as usize],
-        }
+        };
+        name.into()
     }
 
     /// The virtual terminal (1-based) a terminal device names now: tty1 for
@@ -152,7 +157,7 @@ impl DeviceType {
     /// clock is read-only.
     pub fn attrs(&self) -> crate::fs::attrs::InodeAttrs {
         let (permissions, gid) = match self {
-            DeviceType::Disk(_) => return disks::attrs(),
+            DeviceType::Disk(_) | DeviceType::Partition(..) => return disks::attrs(),
             DeviceType::Random | DeviceType::Urandom => (0o666, 0),
             DeviceType::Watchdog => (0o600, 0),
             DeviceType::Null | DeviceType::Zero | DeviceType::Full | DeviceType::Tty | DeviceType::Ptmx => (0o666, 0),
@@ -198,9 +203,9 @@ impl DeviceNode {
         }
     }
 
-    /// Get the combined device number (major << 8 | minor)
+    /// The device number stat(2) reports
     pub fn rdev(&self) -> u64 {
-        ((self.major as u64) << 8) | (self.minor as u64)
+        disks::rdev(self.major, self.minor)
     }
 }
 
@@ -316,18 +321,18 @@ pub fn lookup_by_inode(inode: u64) -> Option<DeviceNode> {
 }
 
 /// List all device names (for /dev directory listing)
-pub fn list_devices() -> Vec<String> {
+pub fn list_devices() -> Result<Vec<String>, u64> {
     let devfs = DEVFS.lock();
     let mut names: Vec<String> = devfs
         .devices
         .iter()
-        .map(|d| String::from(if d.device_type == DeviceType::InputEvents { "input" } else { d.device_type.name() }))
+        .map(|d| if d.device_type == DeviceType::InputEvents { String::from("input") } else { String::from(&*d.device_type.name()) })
         .collect();
     names.push(String::from("shm"));
     names.push(String::from("mqueue"));
     drop(devfs);
-    names.extend(disks::nodes().map(|node| String::from(node.device_type.name())));
-    names
+    names.extend(disks::list()?.iter().map(|disk| String::from(&*disk.node.device_type.name())));
+    Ok(names)
 }
 
 /// Snapshot directory metadata without allocating per-name strings.
@@ -340,17 +345,17 @@ pub fn directory_entries() -> Result<Vec<entries::DirectoryEntry>, u64> {
             .map(|d| (d.device_type.name(), d.device_type.inode())),
     )?;
     drop(devfs);
-    let disks = disks::nodes();
+    let disks = disks::list()?;
     entries.try_reserve_exact(disks.len() + 1 + links::LINKS.len()).map_err(|_| 12u64)?;
     entries.push(entries::DirectoryEntry {
-        name: "bus", ino: crate::fs::procfs::bus::Node::DevBus.inode(), kind: 4,
+        name: "bus".into(), ino: crate::fs::procfs::bus::Node::DevBus.inode(), kind: 4,
     });
     entries.extend(links::LINKS.map(|(name, ino, _)| entries::DirectoryEntry {
-        name, ino, kind: 10, // DT_LNK, getdents(2)
+        name: name.into(), ino, kind: 10, // DT_LNK, getdents(2)
     }));
-    entries.extend(disks.map(|node| entries::DirectoryEntry {
-        name: node.device_type.name(),
-        ino: node.device_type.inode(),
+    entries.extend(disks.iter().map(|disk| entries::DirectoryEntry {
+        name: disk.node.device_type.name(),
+        ino: disk.node.device_type.inode(),
         kind: 6, // DT_BLK
     }));
     Ok(entries)
@@ -364,7 +369,8 @@ pub fn is_initialized() -> bool {
 /// Device file operations - read from device
 pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32> {
     match device_type {
-        DeviceType::Disk(_) => Err(-crate::syscall::errno::ENXIO),
+        // An open disk is a `disk_file::DiskFile`, not this type.
+        DeviceType::Disk(_) | DeviceType::Partition(..) => Err(-crate::syscall::errno::ENXIO),
         // sys_read handles this device with its open description's cursor.
         DeviceType::Random | DeviceType::Urandom => {
             if device_type == DeviceType::Random && !crate::random::is_ready() {
@@ -411,7 +417,7 @@ pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32
 /// Device file operations - write to device
 pub fn device_write(device_type: DeviceType, buf: &[u8]) -> Result<usize, i32> {
     match device_type {
-        DeviceType::Disk(_) => Err(crate::syscall::errno::ENXIO),
+        DeviceType::Disk(_) | DeviceType::Partition(..) => Err(crate::syscall::errno::ENXIO),
         DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => Err(22),
         DeviceType::Random | DeviceType::Urandom => {
             crate::random::mix_input(buf);

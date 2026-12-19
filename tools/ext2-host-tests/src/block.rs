@@ -22,6 +22,12 @@ pub trait BlockDevice: Send + Sync {
     /// Stable allocation-quarantine identity, retained by operation-local wrappers.
     fn identity(&self) -> usize { self as *const Self as *const () as usize }
 
+    /// The sectors of which disk this device covers (`claims`): a whole disk
+    /// unless the device is a partition.
+    fn extent(&self) -> claims::Extent {
+        claims::Extent { disk: self.identity(), first: 0, sectors: self.num_blocks() }
+    }
+
     /// Read a block into the provided buffer
     ///
     /// # Arguments
@@ -179,6 +185,20 @@ pub mod ramdisk;
 
 #[path = "../../../kernel/src/block/read_only.rs"]
 pub mod read_only;
+
+#[path = "../../../kernel/src/block/claims.rs"]
+pub mod claims;
+#[path = "../../../kernel/src/block/stats.rs"]
+pub mod stats;
+#[path = "../../../kernel/src/block/gpt.rs"]
+pub mod gpt;
+#[allow(dead_code)] // Root selection, which vfs-host-tests runs, cuts partitions.
+#[path = "../../../kernel/src/block/partition.rs"]
+pub mod partition;
+#[path = "../../../kernel/src/block/table.rs"]
+pub mod table;
+#[path = "../../../kernel/src/block/bytes.rs"]
+pub mod bytes;
 
 #[path = "../../../kernel/src/block/install.rs"]
 pub mod install;

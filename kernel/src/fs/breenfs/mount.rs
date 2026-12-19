@@ -45,8 +45,9 @@ pub fn mount(source: u64, target: u64, options: MountFlags, data: u64, cred: &Cr
         let path = core::str::from_utf8(&raw).map_err(|_| EINVAL as u64)?;
         crate::block::provisioning_device(path).map_err(|_| ENODEV as u64)?
     } else {
-        let disk = mount_args::parse(cred.euid, flags, &source)?;
-        crate::fs::devfs::disk_device(disk).ok_or(ENXIO as u64)?
+        use crate::fs::devfs::disks;
+        let (disk, part) = mount_args::parse(cred.euid, flags, &source)?;
+        disks::device(disks::Node { disk, part }).ok_or(ENXIO as u64)?
     }.into();
     if !probe(device.as_ref()).map_err(|e| e.0 as u64)? {
         return Err(EINVAL as u64);

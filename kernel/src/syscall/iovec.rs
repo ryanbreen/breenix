@@ -211,7 +211,7 @@ fn transfer_at(fd: i32, ptr: u64, count: i32, offset: i64, write: bool) -> Resul
         return if len == 0 {
             Ok(0)
         } else if write {
-            device.write(len, |allowed| gather(&vectors, allowed, false))
+            device.write(offset, len, |allowed| gather(&vectors, allowed, false))
         } else {
             device.read(&entry, offset, &vectors, len)
         };

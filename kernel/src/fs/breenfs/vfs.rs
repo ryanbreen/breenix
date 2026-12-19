@@ -70,6 +70,7 @@ use super::{
 use crate::{
     block::{
         cache::{BufferCache, Wait, WriteGroup},
+        claims::{Claim, Refused},
         BlockDevice, BlockError,
     },
     fs::{attrs::InodeAttrs, errno::Errno, vfs::{path_cache::{AttrSnapshot, PathCache, TouchVersion}, *}},
@@ -1194,6 +1195,9 @@ struct Mount<W: Wait + 'static> {
     bounce: BouncePool,
     #[cfg(any(feature = "breenfs_commit_window", feature = "breenfs_corrupt_inject"))]
     commit_faults: Option<super::commit::faults::Faults>,
+    /// Keeps device-node writers off the disk. Last, so it outlives `device`
+    /// and the cached blocks `state` drops.
+    _claim: Claim,
 }
 #[cfg(not(test))]
 struct ReportCount(Option<usize>);
@@ -6123,6 +6127,12 @@ impl<W: Wait + 'static> BreenFs<W> {
         } else {
             None
         };
+        // Before recovery, which writes: a device node open for writing is a
+        // second writer too.
+        let claim = Claim::mount(device.extent()).map_err(|refused| Errno(match refused {
+            Refused::Busy => EBUSY,
+            Refused::NoMemory => ENOMEM,
+        }))?;
         let mounts = DeviceMounts::get(device.identity())?;
         // BreenFS v2 (design 3.1, DEV-356(4)(ii)): a read-only mount reads
         // checkpoints, and a live writer's fsyncs are journal entries. The
@@ -6192,12 +6202,12 @@ impl<W: Wait + 'static> BreenFs<W> {
                 recovery.replay = true;
                 recovery.records = records;
                 let fs = Self::mount_recovered(overlay, cache, mount, root_id, root_name, writable, boot, with_default,
-                    owner, None, &overlay_mounts, overlay_publication, replayed)?;
+                    owner, claim, None, &overlay_mounts, overlay_publication, replayed)?;
                 return finish(fs, recovery);
             }
         }
         let fs = Self::mount_recovered(
-            device, cache, mount, root_id, root_name, writable, boot, with_default, owner, beside, &mounts, publication,
+            device, cache, mount, root_id, root_name, writable, boot, with_default, owner, claim, beside, &mounts, publication,
             durable,
         )?;
         finish(fs, recovery)
@@ -6251,6 +6261,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         boot: bool,
         with_default: bool,
         owner: Option<WritableOwner>,
+        claim: Claim,
         beside: Option<BesideReader>,
         mounts: &Arc<DeviceMounts>,
         publication: MountGuard<'_, ()>,
@@ -6494,6 +6505,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             bounce: BouncePool::new(),
             #[cfg(any(feature = "breenfs_commit_window", feature = "breenfs_corrupt_inject"))]
             commit_faults: super::commit::faults::Faults::for_mount(boot && writable),
+            _claim: claim,
         });
         // SAFETY: the unique allocation was initialized above.
         let inner = unsafe { inner.assume_init() };

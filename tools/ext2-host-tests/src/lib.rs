@@ -22,6 +22,12 @@ pub mod fs {
     pub use crate::ext2;
     pub use crate::attrs;
 }
+pub mod sync {
+    pub type SpinLock<T> = spin::Mutex<T>;
+}
+pub mod irq_safe_mutex {
+    pub type IrqSafeMutex<T> = spin::Mutex<T>;
+}
 /// The host has no interrupts to mask.
 pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
     f()

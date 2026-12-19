@@ -738,11 +738,11 @@ impl GptDisk {
             (gpt::SYSTEM_TYPE, SYSTEM, ext2(SYSTEM)),
             (gpt::HOME_TYPE, HOME, ext2(HOME)),
             (
-                selection::BREENFS_SYSTEM_TYPE,
+                gpt::BREENFS_SYSTEM_TYPE,
                 NEW_SYSTEM,
                 breenfs(NEW_SYSTEM),
             ),
-            (selection::BREENFS_HOME_TYPE, NEW_HOME, breenfs(NEW_HOME)),
+            (gpt::BREENFS_HOME_TYPE, NEW_HOME, breenfs(NEW_HOME)),
         ];
         let mut entries = [0; 1024];
         let mut images = Vec::new();
