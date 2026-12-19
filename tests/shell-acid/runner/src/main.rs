@@ -127,6 +127,8 @@ fn run(stage: &Path, work: &Path) -> io::Result<()> {
             eprintln!("shell-acid-runner: {case}: cannot remove its directory: {error}");
         }
     }
+    // Some Oils cases work in this fixed place.
+    let _ = fs::remove_dir_all("/tmp/oil-spec-test");
     remove(&work)
 }
 

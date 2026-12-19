@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -188,15 +189,23 @@ def collect(words, cases, **options):
     return results
 
 
+def fresh_path():
+    """A new path without digits. A case sets IFS to digits and expands the shell's path."""
+    return "/tmp/shell-acid-" + "".join(secrets.choice("ghjkmnpqrstuvwxyz") for _ in range(12))
+
+
 def run_macos(cases, args):
-    with tempfile.TemporaryDirectory(prefix="shell-acid-") as scratch:
-        scratch = Path(scratch)
-        psh, runner = build()
+    psh, runner = build()
+    scratch = Path("/private" + fresh_path())
+    scratch.mkdir()
+    try:
         (scratch / "stage").mkdir()
         stage(scratch / "stage", cases, [("psh", psh), ("runner", runner)])
         facts = {"arch": {"arm64": "aarch64"}.get(platform.machine(), platform.machine()),
                  "binary": digest(psh), "version": platform.mac_ver()[0]}
         return collect([scratch / "stage/runner", scratch / "stage", scratch / "work"], cases), facts
+    finally:
+        shutil.rmtree(scratch)
 
 
 def run_linux(cases, args):
@@ -227,7 +236,7 @@ def run_breenix(cases, args):
     config = json.loads((Path.home() / f".config/breenix-devbox/{args.guest}.json").read_text())
     source, cache = config["source"], config["cache"]
     options = ["-F", config["ssh_config"]] if "ssh_config" in config else []
-    place, work = f"{cache}/shell-acid", f"/tmp/shell-acid-{os.getpid()}"
+    place, work = f"{cache}/shell-acid", fresh_path()
 
     def remote(*words):
         return ["ssh", *options, "-T", "-o", "BatchMode=yes", "--", config["host"], shlex.join(words)]

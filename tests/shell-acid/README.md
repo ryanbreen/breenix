@@ -96,12 +96,14 @@ Two kinds of case are counted but not excused.
 - a new session and an empty working directory, with `HOME` and `TMP` set to it
 - `sh` first on `PATH`, which is the psh under test, and `SH` and `TEST_SHELL`
   naming it
-- `LC_ALL=C.UTF-8` (`C` for fuzz cases), `TZ=UTC`, umask 022, default signal actions, an empty
-  standard input, and no other variables beyond `LOGNAME`, `PATH`, and
-  `TEST_UTIL`
+- `LC_ALL=C.UTF-8` (`C` for fuzz cases), `TZ=UTC`, umask 022, default signal
+  actions, an empty standard input, and no other variables beyond `LOGNAME`,
+  `PATH`, and `TEST_UTIL`
 
 Smoosh and fuzz cases run as a script file. Oils cases are read from standard
-input, as that format describes. The small programs that the cases call, such as
+input, as that format describes. They use the host's own utilities, so a
+few fail on macOS because `od`, `wc`, or a path differs there. The small programs
+that the cases call, such as
 `argv.py` and `$TEST_UTIL/readdir`, are part of the runner. They were written
 from how the cases use them.
 
