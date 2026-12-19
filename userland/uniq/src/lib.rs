@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 const HELP: &str = r#"Usage: uniq [OPTION]... [INPUT [OUTPUT]]
+  -NUM skips fields. +NUM skips characters in traditional mode.
 Compare neighboring records. Print the first of each run by default.
   -c count records   -d repeated runs only   -u singletons only
   -D print every duplicate   --all-repeated[=none|prepend|separate]
@@ -36,13 +37,40 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     }
     let mut args: Vec<_> = argv.skip(1).collect();
 
-    for word in args.iter_mut().take_while(|a| *a != "--") {
-        if let Some(n) = word
-            .to_str()
-            .and_then(|s| s.strip_prefix('-'))
-            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-        {
-            *word = format!("-f{n}").into();
+    let plus = bu_sys::configuration::posix2_version() != 200112;
+    let mut value = false;
+    let mut input = false;
+    for word in &mut args {
+        if value {
+            value = false;
+            continue;
+        }
+        if word == "--" {
+            break;
+        }
+        let raw = word.as_encoded_bytes();
+        match raw {
+            [sign @ (b'-' | b'+'), digits @ ..]
+                if !digits.is_empty()
+                    && digits.iter().all(u8::is_ascii_digit)
+                    && (*sign == b'-' || (plus && !input)) =>
+            {
+                let flag = if *sign == b'-' { 'f' } else { 's' };
+                *word = format!("-{flag}{}", &word.to_str().unwrap()[1..]).into();
+            }
+            [b'-', b'-', long @ ..] => {
+                value = !long.contains(&b'=')
+                    && matches!(bu_opt::long_option(OPTIONS, long), Ok((_, Arg::Required)))
+            }
+            [b'-', short @ ..] if !short.is_empty() => {
+                value = short.iter().position(|b| b"fsw".contains(b)) == Some(short.len() - 1)
+            }
+            _ => {
+                input = true;
+                if std::env::var_os("POSIXLY_CORRECT").is_some() {
+                    break;
+                }
+            }
         }
     }
     let parsed = match bu_opt::getopt_long(OPTIONS, &args) {

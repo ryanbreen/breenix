@@ -3,6 +3,7 @@
   "program": "fold",
   "binary": "fold",
   "cases": [
+    {"id": "numeric-width", "argv": ["-3"], "source": "gnu"},
     {
       "id": "words",
       "argv": [

@@ -51,6 +51,15 @@ pub fn system(key: i32) -> io::Result<Option<i64>> {
     query(-1, || unsafe { sysconf(key) })
 }
 
+/// Utility syntax follows the host's _SC_2_VERSION unless explicitly overridden.
+pub fn posix2_version() -> i64 {
+    std::env::var("_POSIX2_VERSION")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| system(46).ok().flatten())
+        .unwrap_or(200112)
+}
+
 /// Physical memory in bytes for percentage-based command limits.
 #[cfg(not(target_os = "breenix"))]
 pub fn physical_memory() -> io::Result<usize> {

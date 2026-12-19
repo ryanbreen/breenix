@@ -3,6 +3,8 @@
   "program": "od",
   "binary": "od",
   "cases": [
+    {"id": "numeric-offset", "argv": ["+2"], "source": "gnu"},
+    {"id": "numeric-label", "argv": ["--traditional", "+1", "+10"], "source": "gnu"},
     {
       "id": "mixed",
       "argv": [

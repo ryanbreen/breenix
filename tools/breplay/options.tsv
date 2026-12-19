@@ -92,22 +92,22 @@ dos2unix,unix2dos	-n -k -q	-n,--newfile -o,--oldfile -k,--keepdate -q,--quiet -f
 du	-s -h -d -a -c --exclude --apparent-size	-0,--null -a,--all --apparent-size -B:,--block-size: -b,--bytes -c,--total -d:,--max-depth: --files0-from: -k -m -D,--dereference-args,-H -h,--human-readable --inodes -L,--dereference -l,--count-links -P,--no-dereference -S,--separate-dirs --si -s,--summarize -t:,--threshold: --time? --time-style: -X:,--exclude-from: --exclude: -x,--one-file-system
 echo	-n -e -E	-n -e -E
 ed	-s -p	-E,--extended-regexp -G,--traditional -l,--loose-exit-status -p:,--prompt: -q,--quiet,--silent -r,--restricted -s,--script -v,--verbose --strip-trailing-cr --unsafe-names
-egrep,fgrep,grep	-r -n -i -E -F -P -v -c -l -L -o -w -x -A -B -C -q -s -z --include --exclude --exclude-dir --color	-E,--extended-regexp -F,--fixed-strings -G,--basic-regexp -P,--perl-regexp -e:,--regexp: -f:,--file: -i,--ignore-case,-y,--y --no-ignore-case -v,--invert-match -w,--word-regexp -x,--line-regexp -c,--count --color?,--colour? -L,--files-without-match -l,--files-with-matches -m:,--max-count: -o,--only-matching -q,--quiet,--silent -s,--no-messages -b,--byte-offset -H,--with-filename -h,--no-filename --label: -n,--line-number -T,--initial-tab -Z,--null -z,--null-data -A:,--after-context: -B:,--before-context: -C:,--context: --group-separator: --no-group-separator -a,--text --binary-files: -I,--I -D:,--devices: -d:,--directories: -r,--recursive -R,--dereference-recursive --include: --exclude: --exclude-dir: --exclude-from: --line-buffered -U,--binary
+egrep,fgrep,grep	-r -n -i -E -F -P -v -c -l -L -o -w -x -A -B -C -q -s -z --include --exclude --exclude-dir --color @-NUM	-E,--extended-regexp -F,--fixed-strings -G,--basic-regexp -P,--perl-regexp -e:,--regexp: -f:,--file: -i,--ignore-case,-y,--y --no-ignore-case -v,--invert-match -w,--word-regexp -x,--line-regexp -c,--count --color?,--colour? -L,--files-without-match -l,--files-with-matches -m:,--max-count: -o,--only-matching -q,--quiet,--silent -s,--no-messages -b,--byte-offset -H,--with-filename -h,--no-filename --label: -n,--line-number -T,--initial-tab -Z,--null -z,--null-data -A:,--after-context: -B:,--before-context: -C:,--context: --group-separator: --no-group-separator -a,--text --binary-files: -I,--I -D:,--devices: -d:,--directories: -r,--recursive -R,--dereference-recursive --include: --exclude: --exclude-dir: --exclude-from: --line-buffered -U,--binary @-NUM
 env	-i -u -S -C	-i,--ignore-environment -0,--null -u:,--unset: -C:,--chdir: -a:,--argv0: -S:,--split-string: -v,--debug --env0-from: --block-signal? --default-signal? --ignore-signal? --list-signal-handling
 ex	@file @editing @substitution @write-quit @visual	-c: -w:,--window: -t:,--tag: -R -s -v -r @file @editing @substitution @write-quit @visual
 vi,view	@file @editing @substitution @write-quit @visual	-c: -w:,--window: -t:,--tag: -R -r @file @editing @substitution @write-quit @visual
-expand	-t -i	-t:,--tabs: -i,--initial
+expand	-t -i @-NUM	-t:,--tabs: -i,--initial @-NUM
 expr	match substr index length + - * / %	match,: substr index length + - * / % = != < <= > >= & |
 false,true	--help --version	--help --version
 find	-name -iname -type -mtime -mmin -size -newer -perm -maxdepth -mindepth -path -prune -exec -execdir -delete -print0 -printf -ls -regex	-H -L -P -O: -D: -depth -maxdepth: -mindepth: -xdev,-mount -daystart -follow -files0-from: -name: -iname: -path:,-wholename: -ipath:,-iwholename: -lname: -ilname: -regex: -iregex: -regextype: -type: -xtype: -empty -size: -perm: -user: -group: -uid: -gid: -nouser -nogroup -inum: -links: -samefile: -readable -writable -executable -fstype: -atime: -ctime: -mtime: -amin: -cmin: -mmin: -newer: -used: -print -print0 -printf: -ls -fprint: -fprint0: -fprintf: -fls: -prune -delete -exec -execdir -ok -okdir -quit -true -false -o,-or -a,-and !,-not -newerXY:
 flock	-n -x -s -w @fd	-x,--exclusive,-e -s,--shared -u,--unlock -n,--nonblocking,--nb -w:,--timeout:,--wait: -E:,--conflict-exit-code: -o,--close -F,--no-fork --verbose --fd: -c:,--command: @fd
-fold	-w -s -b	-b,--bytes -c,--characters -s,--spaces -w:,--width:
+fold	-w -s -b @-NUM	-b,--bytes -c,--characters -s,--spaces -w:,--width: @-NUM
 getconf	-a	-a,--all -v:,--specification:
 getopt	-o -l -n	-a,--alternative -l:,--longoptions: -o:,--options: -n:,--name: -q,--quiet -Q,--quiet-output -s:,--shell: -T,--test -u,--unquoted
 groups	@no-args	@no-args @user
 gunzip,gzip,uncompress,zcat	-d -k -c -1 -r -l -t -n -2 -3 -4 -5 -6 -7 -8 -9	-d,--decompress,--uncompress -k,--keep -c,--stdout,--to-stdout -1,--fast -2 -3 -4 -5 -6 -7 -8 -9,--best -r,--recursive -l,--list -t,--test -n,--no-name -N,--name -a,--ascii -f,--force -S:,--suffix: -q,--quiet,--silent -v,--verbose --rsyncable --synchronous -L,--license
 hd,hexdump	-C -n -s -v -e	-b,--one-byte-octal -X,--one-byte-hex -c,--one-byte-char -C,--canonical -d,--two-bytes-decimal -o,--two-bytes-octal -x,--two-bytes-hex -e:,--format: -f:,--format-file: -n:,--length: -s:,--skip: -v,--no-squeezing
-head	-n -c -q	-c:,--bytes: -n:,--lines: -q,--quiet,--silent -v,--verbose -z,--zero-terminated
+head	-n -c -q @-NUM	-c:,--bytes: -n:,--lines: -q,--quiet,--silent -v,--verbose -z,--zero-terminated @-NUM
 hostname	-f -s -d -I	-s,--short -f,--fqdn,--long -d,--domain -a,--alias -i,--ip-address -I,--all-ip-addresses -A,--all-fqdns -b,--boot -F:,--file: -v,--verbose
 id	-u -g -G -n -r	-Z,--context -g,--group -G,--groups -n,--name -r,--real -u,--user -z,--zero -a
 install	-d -m -o -g -D -t -C	--backup?,-b -S:,--suffix: -t:,--target-directory: -T,--no-target-directory -v,--verbose --preserve-context -d,--directory -m:,--mode: -o:,--owner: -g:,--group: -C,--compare -p,--preserve-timestamps -Z,--context? -c -D
@@ -122,13 +122,13 @@ md5sum,sha1sum,sha224sum,sha256sum,sha384sum,sha512sum	-c --tag	-c,--check --tag
 mkdir	-p -m -v	-p,--parents -m:,--mode: -v,--verbose -Z,--context?
 mkfifo,mknod	-m	-m:,--mode: -Z,--context?
 mktemp	-d -t -p --suffix	-d,--directory -u,--dry-run -q,--quiet --suffix: -p:,--tmpdir? -t
-more	@+line @+/pattern	-n: -s -l -f -d -e -p -c -u @+line @+/pattern
+more	@+line @+/pattern @-NUM	-n: -s -l -f -d -e -p -c -u @+line @+/pattern @-NUM
 mv	-i -f -v -n -u -t -T --backup	--backup?,-b -S:,--suffix: -t:,--target-directory: -T,--no-target-directory -v,--verbose -i,--interactive -f,--force -n,--no-clobber --strip-trailing-slashes -Z,--context? -u,--update? --no-copy
-nice	-n	-n:,--adjustment:
+nice	-n @-NUM	-n:,--adjustment: @-NUM
 nl	-b -n -w -s	-b:,--body-numbering: -d:,--section-delimiter: -f:,--footer-numbering: -h:,--header-numbering: -i:,--line-increment: -l:,--join-blank-lines: -n:,--number-format: -p,--no-renumber -s:,--number-separator: -v:,--starting-line-number: -w:,--number-width:
 nohup	@command @nohup.out	@command @nohup.out
 nproc	--all	--all --ignore:
-od	-A -t -c -x -j -N -w	--traditional -A:,--address-radix: -t:,--format: -j:,--skip-bytes: -N:,--read-bytes: -w?,--width? -v,--output-duplicates --endian: --strings?,-S:,--S: -a -b -c -d -D -f -F,-e -x,-h -H,-X -s -i -l,-L,-I -B,-o -O
+od	-A -t -c -x -j -N -w @+OFFSET	--traditional -A:,--address-radix: -t:,--format: -j:,--skip-bytes: -N:,--read-bytes: -w?,--width? -v,--output-duplicates --endian: --strings?,-S:,--S: -a -b -c -d -D -f -F,-e -x,-h -H,-X -s -i -l,-L,-I -B,-o -O @+OFFSET
 paste	-d -s -z	-d:,--delimiters: -s,--serial -z,--zero-terminated
 patch	-p -R -N -i --dry-run -b -E --merge	--merge? --posix -Y:,--basename-prefix: -p:,--strip: -R,--reverse -N,--forward -E,--remove-empty-files -b,--backup -B:,--prefix: -V:,--version-control: -z:,--suffix: -o:,--output: -r:,--reject-file: -i:,--input: -d:,--directory: -F:,--fuzz: --dry-run -t,--batch -f,--force -l,--ignore-whitespace -u,--unified -c,--context -e,--ed -n,--normal -s,--silent,--quiet --backup-if-mismatch --no-backup-if-mismatch --binary
 printenv	-0	-0,--null
@@ -149,19 +149,19 @@ seq	-s -w -f	-f:,--format: -s:,--separator: -w,--equal-width
 setsid	-c -w -f	-c,--ctty -f,--fork -w,--wait
 shuf	-n -e -i -r	-e,--echo -i:,--input-range: -n:,--head-count: -o:,--output: --random-source: -r,--repeat -z,--zero-terminated
 sleep	@duration	@duration
-sort	-n -r -k -t -u -h -V -s -f -o -m --parallel -S	-b,--ignore-leading-blanks -d,--dictionary-order -f,--ignore-case -g,--general-numeric-sort -i,--ignore-nonprinting -M,--month-sort -h,--human-numeric-sort -n,--numeric-sort -R,--random-sort --random-source: -r,--reverse --sort: -V,--version-sort --batch-size: -c,--check? -C,--quiet-check --compress-program: --debug --files0-from: -k:,--key: -m,--merge -o:,--output: -s,--stable -S:,--buffer-size: -t:,--field-separator: -T:,--temporary-directory: --parallel: -u,--unique -z,--zero-terminated
-split	-l -b -n -d -a --additional-suffix --filter	-a:,--suffix-length: --additional-suffix: -b:,--bytes: -C:,--line-bytes: -d,--decimal?,--numeric-suffixes? -x,--hexadecimal?,--hex-suffixes? -e,--elide-empty-files --filter: -l:,--lines: -n:,--number: -t:,--separator: -u,--unbuffered --verbose
+sort	-n -r -k -t -u -h -V -s -f -o -m --parallel -S @+POS	-b,--ignore-leading-blanks -d,--dictionary-order -f,--ignore-case -g,--general-numeric-sort -i,--ignore-nonprinting -M,--month-sort -h,--human-numeric-sort -n,--numeric-sort -R,--random-sort --random-source: -r,--reverse --sort: -V,--version-sort --batch-size: -c,--check? -C,--quiet-check --compress-program: --debug --files0-from: -k:,--key: -m,--merge -o:,--output: -s,--stable -S:,--buffer-size: -t:,--field-separator: -T:,--temporary-directory: --parallel: -u,--unique -z,--zero-terminated @+POS
+split	-l -b -n -d -a --additional-suffix --filter @-NUM	-a:,--suffix-length: --additional-suffix: -b:,--bytes: -C:,--line-bytes: -d,--decimal?,--numeric-suffixes? -x,--hexadecimal?,--hex-suffixes? -e,--elide-empty-files --filter: -l:,--lines: -n:,--number: -t:,--separator: -u,--unbuffered --verbose @-NUM
 stat	-c -f -L --printf	-L,--dereference -f,--file-system --cached: -c:,--format: --printf: -t,--terse
-strings	-a -n -t -e	-a,--all -n:,--bytes: -t:,--radix: -e:,--encoding: -f,--print-file-name -w,--include-all-whitespace -s:,--output-separator: -o,--octal
+strings	-a -n -t -e @-NUM	-a,--all -n:,--bytes: -t:,--radix: -e:,--encoding: -f,--print-file-name -w,--include-all-whitespace -s:,--output-separator: -o,--octal @-NUM
 stty	-a sane raw -echo size cols rows	-a,--all -g,--save -F:,--file: sane raw -echo size cols:,columns: rows:
 sync	-d -f	-d,--data -f,--file-system
 tac	-s -r	-b,--before -r,--regex -s:,--separator:
-tail	-n -f -F --pid -c	-c:,--bytes: -n:,--lines: -q,--quiet,--silent -v,--verbose -z,--zero-terminated -f,--follow? --retry --pid: -s:,--sleep-interval: --max-unchanged-stats: -F
+tail	-n -f -F --pid -c @-NUM @+NUM	-c:,--bytes: -n:,--lines: -q,--quiet,--silent -v,--verbose -z,--zero-terminated -f,--follow? --retry --pid: -s:,--sleep-interval: --max-unchanged-stats: -F @-NUM @+NUM
 tar	-c -x -t -f -v -C -z -j -J -a --exclude --strip-components -p --numeric-owner --transform -T -X -S	-c,--create -x,--extract,--get -t,--list -f:,--file: -v,--verbose -C:,--directory: -z,--gzip,--gunzip,--ungzip -j,--bzip2 -J,--xz -a,--auto-compress -p,--same-permissions,--preserve-permissions -T:,--files-from: -X:,--exclude-from: -r,--append -u,--update -A,--concatenate,--catenate -d,--compare,--diff -g:,--listed-incremental: -G,--incremental -M,--multi-volume -L:,--tape-length: -F:,--info-script:,--new-volume-script: -V:,--label: -H:,--format: -Z,--compress,--uncompress -I:,--use-compress-program: -b:,--blocking-factor: -B,--read-full-records -i,--ignore-zeros -R,--block-number -w,--interactive,--confirmation -P,--absolute-names -N:,--newer:,--after-date: -h,--dereference -l,--check-links -W,--verify -O,--to-stdout -k,--keep-old-files -m,--touch -S,--sparse -K:,--starting-file: -s,--same-order,--preserve-order -U,--unlink-first --acls --add-file: --anchored --atime-preserve? --backup? --check-device --checkpoint? --checkpoint-action: --clamp-mtime --delay-directory-restore --delete --exclude: --exclude-backups --exclude-caches --exclude-caches-all --exclude-caches-under --exclude-ignore: --exclude-ignore-recursive: --exclude-tag: --exclude-tag-all: --exclude-tag-under: --exclude-vcs --exclude-vcs-ignores --force-local --full-time --group: --group-map: --hard-dereference --hole-detection: --ignore-case --ignore-command-error --ignore-failed-read --index-file: --keep-directory-symlink --keep-newer-files --level: --lzip --lzma --lzop --mode: --mtime: --newer-mtime: --no-acls --no-anchored --no-auto-compress --no-check-device --no-delay-directory-restore --no-ignore-case --no-ignore-command-error --no-null --no-overwrite-dir --no-quote-chars: --no-recursion --no-same-owner --no-same-permissions --no-seek --no-selinux --no-unquote --no-verbatim-files-from --no-wildcards --no-wildcards-match-slash --no-xattrs --null --numeric-owner --occurrence? --one-file-system --one-top-level? --overwrite --overwrite-dir --owner: --owner-map: --pax-option: --quote-chars: --quoting-style: --record-size: --recursion --recursive-unlink --remove-files --restrict --rmt-command: --rsh-command: --same-owner --seek --selinux --show-defaults --show-omitted-dirs --show-transformed-names,--show-stored-names --skip-old-files --sort: --sparse-version: --strip-components: --suffix: --test-label --to-command: --totals? --transform:,--xform: --unquote --utc --verbatim-files-from --volno-file: --warning: --wildcards --wildcards-match-slash --xattrs --xattrs-exclude: --xattrs-include: --zstd
 tee	-a -p	-a,--append -i,--ignore-interrupts -p,--output-error?
 time	-v -f -o -a -p	-v,--verbose -f:,--format: -o:,--output: -a,--append -p,--portability -q,--quiet
 timeout	-s -k -p -f	-f,--foreground -p,--preserve-status -v,--verbose -k:,--kill-after: -s:,--signal:
-touch	-c -t -d -r -h	-a -m -f -c,--no-create -h,--no-dereference -d:,--date: -r:,--reference: -t: --time:
+touch	-c -t -d -r -h @MMDDhhmmYY	-a -m -f -c,--no-create -h,--no-dereference -d:,--date: -r:,--reference: -t: --time: @MMDDhhmmYY
 tput	clear cols lines setaf sgr0 bold	-T:,--terminal: -S,--script -x,--keep -v,--verbose clear cols lines setaf sgr0 bold
 tr	-d -s -c	-c,--complement,-C -d,--delete -s,--squeeze-repeats -t,--truncate-set1
 tree	-L -a -d -f -h -I --dirsfirst	-L:,--level: -a,--all -d,--directories -f,--full -h,--human-readable -I:,--ignore: --dirsfirst
@@ -169,8 +169,8 @@ truncate	-s -r -c	-c,--no-create -o,--io-blocks -r:,--reference: -s:,--size:
 tset	@no-args	-q,--query,- -Q,--quiet -c,--modes -w,--window -I,--no-init -r,--report -s,--shell -e:,--erase: -i:,--interrupt: -k:,--kill: -m:,--map: @terminal @no-args
 tty	-s	-s,--silent,--quiet
 uname	-a -r -m -s -n	-a,--all -A,--all-labeled -s,--kernel-name,--sysname -n,--nodename -r,--kernel-release,--release -v,--kernel-version -m,--machine -p,--processor -i,--hardware-platform -o,--operating-system
-unexpand	-t -a --first-only	-t:,--tabs: -a,--all --first-only
-uniq	-c -d -u -i -D -f -s -w	-c,--count -d,--repeated -D,--duplicates?,--all-repeated? --group? -f:,--skip-fields: -s:,--skip-chars: -w:,--check-chars: -i,--ignore-case -u,--unique -z,--zero-terminated
+unexpand	-t -a --first-only @-NUM	-t:,--tabs: -a,--all --first-only @-NUM
+uniq	-c -d -u -i -D -f -s -w @-NUM @+NUM	-c,--count -d,--repeated -D,--duplicates?,--all-repeated? --group? -f:,--skip-fields: -s:,--skip-chars: -w:,--check-chars: -i,--ignore-case -u,--unique -z,--zero-terminated @-NUM @+NUM
 unlink	@file	@file
 unzip	-l -d -o -q -j -p	-l -d: -o -q -j -p
 uudecode	@no-args	-o:,--output-file: -c,--ignore-chmod @no-args

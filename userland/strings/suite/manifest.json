@@ -3,6 +3,7 @@
   "program": "strings",
   "binary": "strings",
   "cases": [
+    {"id": "numeric-minimum", "argv": ["-2"], "source": "gnu"},
     {
       "id": "offset",
       "argv": [

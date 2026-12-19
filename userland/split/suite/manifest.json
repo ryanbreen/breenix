@@ -3,6 +3,7 @@
   "program": "split",
   "binary": "split",
   "cases": [
+    {"id": "numeric-records", "argv": ["-2", "--verbose"], "source": "gnu"},
     {
       "id": "filter",
       "argv": ["-l2", "--filter=cat -n"],

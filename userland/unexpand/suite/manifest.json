@@ -3,6 +3,8 @@
   "program": "unexpand",
   "binary": "unexpand",
   "cases": [
+    {"id": "numeric-stops", "argv": ["-3,6"], "source": "gnu"},
+    {"id": "numeric-interior", "argv": ["-a", "-3"], "source": "gnu"},
     {
       "id": "first",
       "argv": [
