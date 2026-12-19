@@ -61,6 +61,13 @@ if [ -f "$binaries/bracket.elf" ]; then
     rm -f "$root/bin/["
     ln -s ../usr/libexec/breenix/bracket "$root/bin/["
 fi
+# Cargo package stems use hyphens. Keep the public dotted spellings
+# attached to the individual binaries across atomic btest replacements.
+for tool in mkfs fsck; do
+    if [ -f "$root/usr/sbin/$tool-minix" ]; then
+        ln -s "$tool-minix" "$root/usr/sbin/$tool.minix"
+    fi
+done
 # The multi-call binary picks a command from the name it is run as. Relative
 # links follow an update of that one file. Hard links would not.
 if [ -f "$binaries/bu.elf" ]; then

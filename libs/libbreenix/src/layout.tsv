@@ -236,6 +236,14 @@ bin factor usr/bin 0755 0
 bin gzexe usr/bin 0755 0
 bin hostid usr/bin 0755 0
 bin look usr/bin 0755 0
+bin blkid usr/sbin 0755 0
+bin fsck usr/sbin 0755 0
+bin fsck-minix usr/sbin 0755 0
+bin mkfs usr/sbin 0755 0
+bin mkfs-minix usr/sbin 0755 0
+bin mountpoint usr/bin 0755 0
+bin umount usr/bin 0755 0
+bin wipefs usr/sbin 0755 0
 bin mcookie usr/bin 0755 0
 bin pathchk usr/bin 0755 0
 bin sum usr/bin 0755 0
@@ -356,6 +364,7 @@ bin * usr/bin 0755 0
 # links DIRECTORY TARGET NAME... Relative symlinks to one file in the same directory.
 # These are the names in userland/crates/bu/src/table.rs, kept off PATH. The programs
 # above stay the installed commands.
+links usr/libexec/breenix/bu bu blkid fsck fsck-minix mkfs mkfs-minix mountpoint umount wipefs mkfs.minix fsck.minix
 links usr/libexec/breenix/bu bu mkpasswd useradd userdel usermod groupadd groupdel groupmod pwck grpck chage
 links usr/libexec/breenix/bu bu passwd chpasswd chsh chfn gpasswd newgrp sg vipw vigr adduser
 links usr/libexec/breenix/bu bu [ adjtimex ar arch awk b2sum base32 base64 basename basenc bc

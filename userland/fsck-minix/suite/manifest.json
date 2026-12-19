@@ -1,0 +1,46 @@
+{
+  "format": 1,
+  "program": "fsck-minix",
+  "binary": "fsck-minix",
+  "cases": [
+    {
+      "id": "force",
+      "argv": [
+        "-f",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "ok"
+    },
+    {
+      "id": "auto",
+      "argv": [
+        "-a",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "bad",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "repair",
+      "argv": [
+        "-r",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "bad"
+    },
+    {
+      "id": "clean",
+      "argv": [
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "ok"
+    }
+  ],
+  "provenance": "bcapture --linux. Use the local release identity and display fixture paths relative to the scratch directory."
+}
