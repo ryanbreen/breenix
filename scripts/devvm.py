@@ -166,14 +166,31 @@ def build(vm, version):
         raise ValueError(f'{vm.run} holds the dev VM already; its disks are not rebuilt in place')
     with vm.changing():
         site = assemble(vm, version)
-    hosts = Path.home() / '.config/breenix-devbox' / f'{ALIAS}.json'
-    home = f'/home/{site["OPERATOR_USER"]}'
-    hosts.parent.mkdir(parents=True, exist_ok=True)
-    if not hosts.exists():
-        hosts.write_text(json.dumps({
-            'host': ALIAS, 'ssh_config': str(vm.ssh_config), 'source': f'{home}/src/breenix',
-            'cache': f'{home}/.cache/btest', 'btest_path': f'{home}/bin/btest'}, indent=2) + '\n')
+    hosts = host_config()
+    write_host_config(vm, site['OPERATOR_USER'], hosts)
     print(f'built {vm.run}; bdev reads {hosts}')
+
+
+def host_config():
+    return Path.home() / '.config/breenix-devbox' / f'{ALIAS}.json'
+
+
+def write_host_config(vm, user, hosts):
+    """Name the image's btest, which upgrades and `bdev sync-userland` keep current.
+
+    Configurations used to name a copy built by hand in /home. Those two do not refresh it,
+    so it rejects suites written for a newer btest. Other settings are left as they are.
+    """
+    home = f'/home/{user}'
+    if hosts.exists():
+        config = json.loads(hosts.read_text())
+        if config.get('btest_path') != f'{home}/bin/btest':
+            return
+    else:
+        hosts.parent.mkdir(parents=True, exist_ok=True)
+        config = {'host': ALIAS, 'ssh_config': str(vm.ssh_config), 'source': f'{home}/src/breenix',
+                  'cache': f'{home}/.cache/btest'}
+    hosts.write_text(json.dumps({**config, 'btest_path': '/usr/bin/btest'}, indent=2) + '\n')
 
 
 def upgrade(vm, sha):
@@ -189,7 +206,8 @@ def upgrade(vm, sha):
             if len(versions) != 1:
                 raise ValueError('expected one staged ARM64 toolchain under toolchain/')
             version = versions[0].parent
-        assemble(vm, version, commit)
+        site = assemble(vm, version, commit)
+        write_host_config(vm, site['OPERATOR_USER'], host_config())
         print(f'upgraded to {commit}; start and provision with --toolchain {version}')
 
 
