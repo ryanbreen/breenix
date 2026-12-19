@@ -27,10 +27,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use libbreenix::io::{close, dup2, pipe, read, write};
 use libbreenix::process::{
     fork, getpid, getpgid, setpgid, waitpid, yield_now,
-    wifexited, wexitstatus, wifsignaled, wifstopped,
+    wifexited, wexitstatus, wifsignaled, wifstopped, wtermsig,
     ForkResult, WNOHANG, WUNTRACED,
 };
-use libbreenix::signal::{sigaction, Sigaction, SIGINT, SIGCHLD, SIGCONT, SIGTSTP, SIGTTIN, SIGTTOU};
+use libbreenix::signal::{sigaction, Sigaction, SIGINT, SIGQUIT, SIGCHLD, SIGCONT, SIGTSTP, SIGTTIN, SIGTTOU};
 use libbreenix::termios::{
     self, Termios, tcgetattr, tcsetattr, tcsetpgrp, TCSANOW,
     lflag, iflag, oflag,
@@ -412,8 +412,11 @@ fn builtin_fg(arg: &str) {
     // Wait for the job's group until its recorded process exits (with WUNTRACED to
     // catch any member stopping again, as a pipeline's members can)
     let mut status: i32 = 0;
+    let mut interrupted = false;
     let wait_result = loop {
-        match waitpid(-pgid, &mut status as *mut i32, WUNTRACED) {
+        let reaped = waitpid(-pgid, &mut status as *mut i32, WUNTRACED);
+        interrupted |= reaped.is_ok() && ended_by_interrupt(status);
+        match reaped {
             Ok(reaped) if reaped.raw() as i32 == pid || wifstopped(status) => break Ok(reaped),
             Ok(_) | Err(libbreenix::error::Error::Os(libbreenix::Errno::EINTR)) => {}
             Err(e) => break Err(e),
@@ -423,6 +426,9 @@ fn builtin_fg(arg: &str) {
     // Take terminal back
     let shell_pgrp = getpgrp();
     let _ = tcsetpgrp(STDIN, shell_pgrp);
+    if interrupted && !wifstopped(status) {
+        println!();
+    }
 
     // Update job status based on result
     match wait_result {
@@ -953,6 +959,7 @@ fn execute_pipeline(input: &str) -> bool {
     let last_pid = child_pids[cmd_count - 1];
     let mut remaining = child_pids[..cmd_count].iter().filter(|&&pid| pid > 0).count();
     let mut stopped = false;
+    let mut interrupted = false;
     while remaining > 0 {
         let mut status: i32 = 0;
         match waitpid(-pipeline_pgrp, &mut status as *mut i32, WUNTRACED) {
@@ -961,6 +968,7 @@ fn execute_pipeline(input: &str) -> bool {
                     stopped = true;
                     break;
                 }
+                interrupted |= ended_by_interrupt(status);
                 remaining -= 1;
             }
             Err(libbreenix::error::Error::Os(libbreenix::Errno::EINTR)) => {}
@@ -971,6 +979,9 @@ fn execute_pipeline(input: &str) -> bool {
     // Take terminal back
     if foreground {
         let _ = tcsetpgrp(STDIN, shell_pgrp);
+        if interrupted && !stopped {
+            println!();
+        }
     }
 
     if stopped {
@@ -1003,6 +1014,12 @@ extern "C" fn sigint_handler(_sig: i32) {
 /// SIGCHLD handler - just sets a flag (async-signal-safe)
 extern "C" fn sigchld_handler(_sig: i32) {
     SIGCHLD_RECEIVED.store(true, Ordering::SeqCst);
+}
+
+/// Whether ^C or ^\ ended a job's process. The terminal echoed that character
+/// without a newline, so the shell finishes the line.
+fn ended_by_interrupt(status: i32) -> bool {
+    wifsignaled(status) && [SIGINT, SIGQUIT].contains(&wtermsig(status))
 }
 
 /// Check for completed or stopped children (non-blocking)
@@ -1055,7 +1072,8 @@ fn read_line() -> Option<String> {
     loop {
         // Check for SIGINT (Ctrl+C)
         if SIGINT_RECEIVED.swap(false, Ordering::SeqCst) {
-            print!("^C\n");
+            // The terminal echoed ^C.
+            println!();
             return None;
         }
 

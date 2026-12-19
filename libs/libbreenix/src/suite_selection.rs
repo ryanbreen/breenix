@@ -13,6 +13,9 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
             "proc-dev/random", "proc-dev/watchdog", "ssh/vi-hangup",
         ]);
     }
+    if suite == "users" && only == Some("device-offsets") {
+        return Some(&["proc-dev/offsets", "proc-dev/interrupt-echo", "proc-dev/record-vectors", "proc-dev/prompt-line"]);
+    }
     if suite == "users" && only == Some("net-config") {
         return Some(&[
             "proc-dev/net-interfaces", "proc-dev/net-alias", "proc-dev/net-proc",

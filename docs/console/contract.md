@@ -661,6 +661,12 @@ byte, kill-line permits a fresh line, and newline delivers the retained line.
 The next line starts normally. This is Breenix's canonical overflow policy;
 it does not impose a line length on an application reading a noncanonical byte stream.
 
+With ISIG set, INTR, QUIT, and SUSP send their signal, and with ECHO set the terminal
+echoes `^C`, `^\`, or `^Z` without a newline: the cursor stays after the two characters.
+[termios(3)](https://man7.org/linux/man-pages/man3/termios.3.html) gives ECHO the typed character and does
+not describe a newline for either flag. NOFLSH decides only whether the unread input is kept. A shell that wants its prompt
+on a new line writes the newline itself when a foreground job ends by SIGINT or SIGQUIT.
+
 A console read waiting for input is interruptible. SIGKILL terminates its process;
 SIGTERM follows the process's disposition: default termination, ignore, a handler
 ending the read with EINTR, or a handler with SA_RESTART resuming it. These follow
