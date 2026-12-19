@@ -84,6 +84,10 @@ incus start "$instance"
 incus console "$instance"
 ```
 
+The seed locks the root password and checks the lock before configuring
+SSH. Provisioning needs no root console login. Require the serial message
+`Root console password locked` and a final `Seed status 0` on a fresh VM.
+
 nuageinit(7) reads the lowercase `cidata` label. xorriso warns that this
 label falls outside the ISO 9660 uppercase character set. The seed prints the
 effective sshd settings, the Ed25519 public host key, the installed script
@@ -91,18 +95,33 @@ digest, and a completion message on the serial console. Require public-key
 authentication, password and keyboard-interactive authentication disabled,
 root login disabled, and the dedicated account alone in AllowUsers.
 Compare the digest with the local one. Get the private address from
-`incus info "$instance"`. In a separate mode-0600 config selected with
-`FREEBSD_VM_CONFIG`, set `instance`, `guest` (account and address), and
-`known_hosts` (absolute path to a private pin file). Write one line there
-with the address, key type, and base64 key from the console. The default
-pin file remains `~/.config/breenix/freebsd-known-hosts`.
+`incus info "$instance"`. Back on the Mac, set `instance` to the new name,
+`address` to that address, and `host_key` to the key type and base64 key
+from the console. Keep `account` from the seed step. In Bash or zsh, write
+a fresh config that sources the default config first to inherit the lock,
+jump settings, identity, and CPU assignments. Override only the instance,
+login destination, and absolute pin path. Leave the default pin file intact.
+
+```sh
+umask 077
+dir=$(mktemp -d "$HOME/.config/breenix/rebuilt.XXXXXXXX")
+printf '%s %s\n' "${address:?}" "${host_key:?}" > "$dir/known_hosts"
+export FREEBSD_VM_CONFIG="$dir/config"
+{
+    printf '%s\n' '. "$HOME/.config/breenix/freebsd-vm"'
+    printf 'instance=%q\nguest=%q\nknown_hosts=%q\n' \
+        "${instance:?}" "${account:?}@$address" "$dir/known_hosts"
+} > "$FREEBSD_VM_CONFIG"
+scripts/freebsd-vm.sh ssh uname -mrs
+```
 
 mac_do(4) controls credential changes by mdo(1). Its executable list
 selects the program that requests the change, leaving mdo's command
 unrestricted. The seed installs doas with one rule for the root-owned
-script. The trailing `args` permits the command only without arguments,
+script. The reviewed FreeBSD 15.2 guest reported doas `6.4_2` with
+`pkg query '%v' doas`. The trailing `args` permits the command only without arguments,
 as described in doas.conf(5). Test the rule and
-the rejection of unsigned input before replay.
+the rejection of unsigned input and input signed by another key before replay.
 
 ```sh
 scripts/freebsd-vm.sh ssh nice -n 15 sh -s < tests/freebsd-jail-access.sh
