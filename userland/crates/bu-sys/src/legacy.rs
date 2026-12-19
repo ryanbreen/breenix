@@ -1,4 +1,5 @@
 // Breenix and Linux exports. Included at crate root.
+pub mod disk;
 mod unmount;
 pub use unmount::unmount;
 #[cfg(target_os = "linux")]

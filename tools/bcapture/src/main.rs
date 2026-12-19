@@ -121,6 +121,7 @@ impl Oracle {
             "fsck-fat" => "fsck.fat",
             "mkfs-vfat" => "mkfs.vfat",
             "mkfs-ext2" => "mkfs.ext2",
+            "fsck-ext2" => "fsck.ext2",
             "fsck-minix" => "fsck.minix",
             _ => binary,
         };

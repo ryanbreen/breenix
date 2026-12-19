@@ -1,0 +1,59 @@
+.TH FINDMNT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+findmnt \- query the mount tree
+.SH SYNOPSIS
+.B findmnt [OPTIONS] [SOURCE | TARGET]
+.SH DESCRIPTION
+Display the mount tree or selected records.
+Read /proc/self/mountinfo, falling back to /proc/mounts if absent.
+The fallback lacks mount IDs and propagation details. The target search
+uses the deepest enclosing mount point. Prefix the column list with +
+to append columns to the defaults.
+Input tables are limited to 1 MiB and 16384 records.
+Output tables allow 32 columns and 8 MiB of buffered cells.
+.SH OPTIONS
+.TP
+.B \-t, \-\-types LIST
+Include types, or exclude with a leading no
+.TP
+.B \-T, \-\-target PATH
+Find the filesystem containing PATH
+.TP
+.B \-M, \-\-mountpoint DIR
+Match a mount point exactly
+.TP
+.B \-S, \-\-source NAME
+Match the mount source
+.TP
+.B \-F, \-\-tab\-file FILE
+Read a mount table from FILE
+.TP
+.B \-s, \-\-fstab
+Read the filesystem configuration
+.TP
+.B \-k, \-\-kernel
+Read kernel mount records
+.TP
+.B \-o, \-\-output LIST
+Choose TARGET,SOURCE,FSTYPE,OPTIONS,ID,PARENT,MAJ:MIN,FSROOT,PROPAGATION,VFS-OPTIONS,FS-OPTIONS
+.TP
+.B \-l, \-\-list
+Omit tree branches
+.TP
+.B \-a, \-\-ascii
+Draw branches in ASCII
+.TP
+.B \-n, \-\-noheadings
+Omit the heading row
+.TP
+.B \-r, \-\-raw
+Escape field separators
+.TP
+.B \-f, \-\-first\-only
+Stop at the first match
+.TP
+.B \-h, \-\-help
+Show this guide
+.TP
+.B \-V, \-\-version
+Show the version

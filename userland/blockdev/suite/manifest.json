@@ -1,0 +1,52 @@
+{
+  "format": 1,
+  "program": "blockdev",
+  "binary": "blockdev",
+  "cases": [
+    {
+      "id": "getss",
+      "argv": [
+        "--getss",
+        "disk"
+      ],
+      "fixture": "disk",
+      "source": "gnu"
+    },
+    {
+      "id": "getsize64",
+      "argv": [
+        "--getsize64",
+        "disk"
+      ],
+      "fixture": "disk",
+      "source": "gnu"
+    },
+    {
+      "id": "setro",
+      "argv": [
+        "--setro",
+        "disk"
+      ],
+      "fixture": "disk",
+      "source": "gnu"
+    },
+    {
+      "id": "rereadpt",
+      "argv": [
+        "--rereadpt",
+        "disk"
+      ],
+      "fixture": "disk",
+      "source": "gnu"
+    },
+    {
+      "id": "report",
+      "argv": [
+        "--report",
+        "disk"
+      ],
+      "fixture": "disk",
+      "source": "gnu"
+    }
+  ]
+}
