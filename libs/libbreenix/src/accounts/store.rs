@@ -72,9 +72,11 @@ fn name_ok(name: &str) -> Result<()> {
     }
 }
 fn checked(path: &Path, directory: bool, mode: u32) -> Result<fs::Metadata> {
+    checked_as(path, directory, mode, (owner(), group_owner()))
+}
+fn checked_as(path: &Path, directory: bool, mode: u32, ids: (u32, u32)) -> Result<fs::Metadata> {
     let m = io(fs::symlink_metadata(path))?;
-    if m.uid() != owner()
-        || m.gid() != group_owner()
+    if (m.uid(), m.gid()) != ids
         || m.mode() & 0o7777 != mode
         || (if directory {
             !m.is_dir()
@@ -107,8 +109,22 @@ pub struct Lock {
 }
 impl Lock {
     pub fn acquire(root: &Path) -> Result<Self> {
+        Self::acquire_as(root, (owner(), group_owner()))
+    }
+    /// A non-set-ID tool can edit an offline prefix owned by its caller.
+    pub fn acquire_prefix(root: &Path) -> Result<Self> {
+        extern "C" {
+            fn getegid() -> u32;
+        }
+        let uid = unsafe { geteuid() };
+        if uid == 0 {
+            return Self::acquire(root);
+        }
+        Self::acquire_as(root, (uid, unsafe { getegid() }))
+    }
+    fn acquire_as(root: &Path, ids: (u32, u32)) -> Result<Self> {
         let thread = WRITER.lock().map_err(|_| "account writer poisoned")?;
-        checked(&root.join("etc"), true, 0o755)?;
+        checked_as(&root.join("etc"), true, 0o755, ids)?;
         let path = root.join("etc/.pwd.lock");
         let file = io(OpenOptions::new()
             .read(true)
@@ -116,7 +132,7 @@ impl Lock {
             .create(true)
             .mode(0o600)
             .open(&path))?;
-        let before = checked(&path, false, 0o600)?;
+        let before = checked_as(&path, false, 0o600, ids)?;
         let opened = io(file.metadata())?;
         if (before.dev(), before.ino()) != (opened.dev(), opened.ino()) {
             return Err("password lock changed during open".into());
@@ -344,7 +360,7 @@ pub fn replace(
 ) -> Result<()> {
     if !matches!(
         (name, mode),
-        ("passwd", 0o644) | ("group", 0o644) | ("shadow", 0o600) | ("sudo.policy", 0o440)
+        ("passwd" | "group", 0o644) | ("shadow" | "gshadow", 0o600) | ("sudo.policy", 0o440)
     ) {
         return Err("invalid account file".into());
     }
@@ -368,8 +384,21 @@ pub fn replace(
         .create_new(true)
         .mode(0o600)
         .open(&scratch))?;
+    struct Scratch<'a>(&'a Path);
+    impl Drop for Scratch<'_> {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(self.0);
+        }
+    }
+    let _cleanup = Scratch(&scratch);
     checkpoint()?;
-    step(checkpoint, &mut || owned_mode(&f, mode))?;
+    step(checkpoint, &mut || {
+        if unsafe { geteuid() } == 0 {
+            owned_mode(&f, mode)
+        } else {
+            io(f.set_permissions(fs::Permissions::from_mode(mode)))
+        }
+    })?;
     step(checkpoint, &mut || io(f.write_all(bytes)))?;
     step(checkpoint, &mut || io(f.sync_all()))?;
     drop(f);
@@ -645,29 +674,35 @@ pub fn userdel(root: &Path, name: &str, remove_home: bool) -> Result<()> {
         Ok(())
     })
 }
-fn user_has_process(root: &Path, uid: u32) -> Result<bool> {
+pub fn user_has_process(root: &Path, uid: u32) -> Result<bool> {
     for e in io(fs::read_dir(root.join("proc")))? {
         let e = io(e)?;
         if !e
             .file_name()
-            .to_string_lossy()
-            .bytes()
-            .all(|b| b.is_ascii_digit())
+            .as_encoded_bytes()
+            .iter()
+            .all(u8::is_ascii_digit)
         {
             continue;
         }
-        let status = match fs::read_to_string(e.path().join("status")) {
-            Ok(s) => s,
+        let mut status = Vec::new();
+        match File::open(e.path().join("status")) {
+            Ok(f) => {
+                io(f.take(65537).read_to_end(&mut status))?;
+                if status.len() > 65536 {
+                    return Err("oversized process status".into());
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(format!("cannot check processes: {e}")),
         };
         let ids = status
-            .lines()
-            .find_map(|l| l.strip_prefix("Uid:"))
+            .split(|&b| b == b'\n')
+            .find_map(|l| l.strip_prefix(b"Uid:"))
             .ok_or("process status has no user IDs")?;
         if ids
-            .split_whitespace()
-            .filter_map(|s| s.parse::<u32>().ok())
+            .split(u8::is_ascii_whitespace)
+            .filter_map(parse::id)
             .any(|id| id == uid)
         {
             return Ok(true);
@@ -675,11 +710,11 @@ fn user_has_process(root: &Path, uid: u32) -> Result<bool> {
     }
     Ok(false)
 }
-fn home_path(root: &Path, home: &str) -> Result<PathBuf> {
-    if !parse::absolute(home.as_bytes()) {
+pub fn home_path(root: &Path, home: &Path) -> Result<PathBuf> {
+    if home == Path::new("/") || !parse::absolute(home.as_os_str().as_encoded_bytes()) {
         return Err("invalid home".into());
     }
-    let path = root.join(home.trim_start_matches('/'));
+    let path = root.join(home.strip_prefix("/").map_err(|_| "invalid home")?);
     // Require real, root-owned parent directories that the account cannot
     // rename or steer through a symlink. This permits -d /srv/name as well as
     // the default /home/name without handing recursive removal an alias.
@@ -699,20 +734,31 @@ fn home_path(root: &Path, home: &str) -> Result<PathBuf> {
     Ok(path)
 }
 fn make_home(root: &Path, a: &Account) -> Result<()> {
-    let path = home_path(root, &a.home)?;
-    io(fs::create_dir(&path))?;
-    io(fs::set_permissions(
-        &path,
-        fs::Permissions::from_mode(0o700),
-    ))?;
-    // Build while root owns the new 0700 directory. Ownership is handed over
-    // after the skeleton copy finishes without following links.
-    copy_skel(&root.join("etc/skel"), &path, a.uid, a.gid)?;
-    io(std::os::unix::fs::chown(&path, Some(a.uid), Some(a.gid)))?;
-    sync_dir(&path)?;
-    sync_dir(path.parent().ok_or("home has no parent")?)
+    create_home(root, Path::new(&a.home), a.uid, a.gid)
 }
-fn copy_skel(from: &Path, to: &Path, uid: u32, gid: u32) -> Result<()> {
+pub fn create_home(root: &Path, home: &Path, uid: u32, gid: u32) -> Result<()> {
+    let path = home_path(root, home)?;
+    let skel = root.join("etc/skel");
+    io(fs::create_dir(&path))?;
+    let result = (|| {
+        io(fs::set_permissions(&path, fs::Permissions::from_mode(0o700)))?;
+        // Keep the top directory private until the last file has been copied.
+        if io(skel.try_exists())? {
+            copy_skel(&skel, &path, uid, gid, 0)?;
+        }
+        io(std::os::unix::fs::chown(&path, Some(uid), Some(gid)))?;
+        sync_dir(&path)?;
+        sync_dir(path.parent().ok_or("home has no parent")?)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&path);
+    }
+    result
+}
+fn copy_skel(from: &Path, to: &Path, uid: u32, gid: u32, depth: u32) -> Result<()> {
+    if depth > 64 {
+        return Err("skeleton nesting exceeds 64 directories".into());
+    }
     let m = io(fs::symlink_metadata(from))?;
     if !m.is_dir() || m.uid() != owner() || m.mode() & 0o022 != 0 {
         return Err("unsafe skeleton directory".into());
@@ -727,7 +773,7 @@ fn copy_skel(from: &Path, to: &Path, uid: u32, gid: u32) -> Result<()> {
         }
         if m.is_dir() {
             io(fs::create_dir(&dest))?;
-            copy_skel(&src, &dest, uid, gid)?;
+            copy_skel(&src, &dest, uid, gid, depth + 1)?;
         } else if m.is_file() {
             let mut source = io(File::open(&src))?;
             let mut f = io(OpenOptions::new()
@@ -754,9 +800,12 @@ fn copy_skel(from: &Path, to: &Path, uid: u32, gid: u32) -> Result<()> {
     Ok(())
 }
 fn remove_owned_home(root: &Path, a: &Account) -> Result<()> {
-    let path = home_path(root, &a.home)?;
+    remove_home(root, Path::new(&a.home), a.uid)
+}
+pub fn remove_home(root: &Path, home: &Path, uid: u32) -> Result<()> {
+    let path = home_path(root, home)?;
     let m = io(fs::symlink_metadata(&path))?;
-    if !m.is_dir() || m.uid() != a.uid {
+    if !m.is_dir() || m.uid() != uid {
         return Err("home is not a directory owned by the account".into());
     }
     // Freeze the directory against the deleted user before traversing it.

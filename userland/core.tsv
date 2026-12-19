@@ -219,6 +219,7 @@ crates/bu-color
 crates/bu-copy
 crates/bu-crc
 crates/bu-cron
+crates/bu-crypt
 crates/bu-diag
 crates/bu-diff
 crates/bu-flate

@@ -487,6 +487,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-crypt"
+version = "0.1.0"
+dependencies = [
+ "bu-hash",
+ "bu-sys",
+]
+
+[[package]]
 name = "bu-diag"
 version = "0.1.0"
 dependencies = [
@@ -665,6 +673,16 @@ version = "0.1.0"
 dependencies = [
  "bu-locale",
  "bu-sys",
+]
+
+[[package]]
+name = "bu-shadow"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
+ "libbreenix",
 ]
 
 [[package]]
