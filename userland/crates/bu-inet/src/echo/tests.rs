@@ -42,3 +42,14 @@ fn ipv4_options_and_truncated_udp_quotation() {
     quote[7] = 1;
     assert!(!quoted(&quote, dest, 0x102, 0));
 }
+
+#[test]
+fn send_sets_udp_ttl() {
+    let sink = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let target = SocketAddrV4::new(Ipv4Addr::LOCALHOST, sink.local_addr().unwrap().port());
+    let mut probe = Probe::new(target, 32).unwrap();
+    for ttl in [1, 2] {
+        probe.send(0, Some(ttl)).unwrap();
+        assert_eq!(probe.udp.as_ref().unwrap().ttl().unwrap(), u32::from(ttl));
+    }
+}

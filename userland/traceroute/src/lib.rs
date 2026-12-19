@@ -1,6 +1,6 @@
 //! Sequential IPv4 probes. Each owns its reply socket until its deadline.
 #![forbid(unsafe_code)]
-use bu_inet::echo::{destination, Probe};
+use bu_inet::echo::{destination, Answer, Probe};
 use bu_opt::{
     Arg::{Flag, Required},
     Spec,
@@ -8,7 +8,7 @@ use bu_opt::{
 use std::{
     ffi::{OsStr, OsString},
     io::{self, Write},
-    net::SocketAddrV4,
+    net::{Ipv4Addr, SocketAddrV4},
     process::ExitCode,
     time::{Duration, Instant},
 };
@@ -112,7 +112,29 @@ fn report(error: Option<(u8, u8)>, icmp: bool, target: bool) -> Hop {
 
 fn run(o: Options) -> io::Result<ExitCode> {
     let ip = destination(o.host)?;
-    let mut out = io::stdout().lock();
+    trace(o, ip, io::stdout().lock(), |target, seq, ttl, deadline| {
+        let mut probe = Probe::new(target, 32)?;
+        let sent = probe.send(seq, Some(ttl))?;
+        loop {
+            match probe.receive(deadline)? {
+                Some(a) if a.seq != seq => continue,
+                answer => {
+                    return Ok(answer.map(|a| {
+                        let elapsed = sent.elapsed(a.time);
+                        (a, elapsed)
+                    }))
+                }
+            }
+        }
+    })
+}
+
+fn trace(
+    o: Options,
+    ip: Ipv4Addr,
+    mut out: impl Write,
+    mut probe: impl FnMut(SocketAddrV4, u16, u8, Instant) -> io::Result<Option<(Answer, Duration)>>,
+) -> io::Result<ExitCode> {
     write!(out, "traceroute to ")?;
     out.write_all(o.host.as_encoded_bytes())?;
     writeln!(out, " ({ip}), {} hops max", o.max)?;
@@ -124,18 +146,15 @@ fn run(o: Options) -> io::Result<ExitCode> {
         let mut reached = false;
         for _ in 0..o.tries {
             let port = if o.icmp { 0 } else { 33434 + seq % 32102 };
-            let mut probe = Probe::new(SocketAddrV4::new(ip, port), 32)?;
-            let deadline = Instant::now() + o.wait;
-            let sent = probe.send(seq, Some(ttl))?;
-            let answer = loop {
-                match probe.receive(deadline)? {
-                    Some(a) if a.seq != seq => continue,
-                    a => break a,
-                }
-            };
+            let answer = probe(
+                SocketAddrV4::new(ip, port),
+                seq,
+                ttl,
+                Instant::now() + o.wait,
+            )?;
             seq += 1;
-            if let Some(a) = answer {
-                let ms = sent.elapsed(a.time).as_secs_f64() * 1000.;
+            if let Some((a, elapsed)) = answer {
+                let ms = elapsed.as_secs_f64() * 1000.;
                 if last != Some(a.from) {
                     write!(out, "  {}", a.from)?;
                     last = Some(a.from);
