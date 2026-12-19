@@ -9,6 +9,7 @@
 //! still checked on its own. Readable notices to sockets wait for the end of
 //! the batch, so a reader is woken once per batch however many units it took.
 
+use super::super::interface::Link;
 use super::super::ipv4::Ipv4Packet;
 use super::super::packet::{Fragments, MAX_FRAGMENTS};
 use super::{
@@ -58,6 +59,7 @@ impl Owed {
 
 /// The run of segments being joined.
 struct Unit {
+    link: Link,
     src_ip: [u8; 4],
     dst_ip: [u8; 4],
     /// The first segment's header, with PSH and the length of the whole run.
@@ -71,6 +73,7 @@ impl Unit {
     /// Whether this segment continues the run.
     fn continues(&self, ip: &Ipv4Packet, header: &TcpHeader, len: usize) -> bool {
         joinable(header, len)
+            && ip.link == self.link
             && ip.src_ip == self.src_ip
             && ip.dst_ip == self.dst_ip
             && header.src_port == self.header.src_port
@@ -153,6 +156,7 @@ impl RxBatch {
         if replenished && joinable(&header, body_len) {
             if let Ok(pieces) = data.try_slice(body, body_len) {
                 self.unit = Some(Unit {
+                    link: ip.link,
                     src_ip: ip.src_ip,
                     dst_ip: ip.dst_ip,
                     next_seq: header.seq_num.wrapping_add(body_len as u32),
@@ -163,7 +167,9 @@ impl RxBatch {
                 return;
             }
         }
-        handle_segment(ip.src_ip, ip.dst_ip, &header, &payload, 1, |id| self.owed.defer(id));
+        handle_segment(ip.link, ip.src_ip, ip.dst_ip, &header, &payload, 1, |id| {
+            self.owed.defer(id)
+        });
     }
 
     /// Hand the run being joined to TCP.
@@ -178,6 +184,7 @@ impl RxBatch {
             replenished: true,
         };
         handle_segment(
+            unit.link,
             unit.src_ip,
             unit.dst_ip,
             &unit.header,

@@ -142,6 +142,27 @@ fn an_alias_brings_and_takes_its_own_network() {
     assert_eq!(get(table, SIOCGIFADDR, "eth0"), Ok(LEASE.ip));
 }
 
+/// Which interface a packet leaves by, for SO_BINDTODEVICE and IP_PKTINFO.
+#[test]
+fn a_destination_names_the_interface_it_leaves_by() {
+    let table = &mut leased();
+    let link_to = |table: &Table, dst| table.config(|| 0).link_to(dst);
+    let own = table.config(|| 0).ip_addr;
+    for (dst, link) in [
+        ([127, 0, 0, 1], Link::Loopback),
+        (own, Link::Loopback),
+        ([255; 4], Link::Ethernet),
+        ([203, 0, 113, 1], Link::Ethernet),
+    ] {
+        assert_eq!(link_to(table, dst), Some(link), "{dst:?}");
+    }
+    table.set_up(&name("eth0"), false).unwrap();
+    assert_eq!(link_to(table, [255; 4]), None);
+    assert_eq!(link_to(table, [203, 0, 113, 1]), None);
+    table.set_up(&name("lo"), false).unwrap();
+    assert_eq!(link_to(table, [127, 0, 0, 1]), None);
+}
+
 #[test]
 fn routes_are_matched_longest_first_and_refused_as_linux_refuses_them() {
     let table = &mut leased();

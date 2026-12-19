@@ -19,6 +19,15 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
             "proc-dev/net-arp", "proc-dev/net-dhcp", "proc-dev/spawn-arguments",
         ]);
     }
+    if suite == "users" && only == Some("net-raw") {
+        return Some(&[
+            "proc-dev/icmp-raw", "proc-dev/icmp-datagram", "proc-dev/icmp-errors",
+            "proc-dev/socket-options", "proc-dev/tcp-urgent",
+        ]);
+    }
+    if suite == "users" && only == Some("net-raw-errors") {
+        return Some(&["proc-dev/icmp-errors", "proc-dev/tcp-urgent"]);
+    }
     if suite == "filesystem" && only == Some("archive-metadata") {
         return Some(&[
             "test-root/seek-holes", "test-root/xattr-root", "test-root/xattr-user", "test-root/noatime",

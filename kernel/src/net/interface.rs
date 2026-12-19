@@ -323,13 +323,20 @@ impl NetConfig {
             .filter(|hop| hop.link.is_some())
     }
 
+    /// The interface a packet to `dst` leaves by, if IP output has a way to it.
+    pub fn link_to(&self, dst: [u8; 4]) -> Option<Link> {
+        if self.is_local(dst) {
+            self.loopback_up.then_some(Link::Loopback)
+        } else if self.up && self.is_broadcast(dst) {
+            Some(Link::Ethernet)
+        } else {
+            self.route(dst).and_then(|hop| hop.link)
+        }
+    }
+
     /// Whether IP output has a way to `dst`, broadcast included.
     pub fn reaches(&self, dst: [u8; 4]) -> bool {
-        if self.is_local(dst) {
-            self.loopback_up
-        } else {
-            self.route(dst).is_some() || self.up && self.is_broadcast(dst)
-        }
+        self.link_to(dst).is_some()
     }
 
     /// The address a new flow to `dst` is sent from: 127.0.0.1 to the loopback

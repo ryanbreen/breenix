@@ -18,6 +18,7 @@ pub mod dhcp;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod dns_probe;
 pub mod ethernet;
+pub(crate) mod flow;
 pub mod icmp;
 pub mod interface;
 pub mod ipv4;
@@ -321,6 +322,9 @@ const MAX_DRAIN_ROUNDS: usize = 16;
 struct LoopbackPacket {
     /// Raw IP packet data
     data: Vec<u8>,
+    /// The interface it is received on: `lo`, or `eth0` for this host's copy
+    /// of a broadcast it sent there.
+    link: interface::Link,
     /// Monotonic timer tick at which this packet entered the queue.
     ///
     /// Delivery latency is the quantity #636 is about, so the queue carries the
@@ -650,7 +654,10 @@ pub(crate) fn drain_loopback_rounds(max_rounds: usize, source: LoopbackDrainSour
         let mut delivered = 0;
         for packet in &packets {
             let handled = match ipv4::Ipv4Packet::parse(&packet.data) {
-                Some(parsed_ip) => ipv4::handle_loopback_ipv4(&parsed_ip),
+                Some(mut parsed_ip) => {
+                    parsed_ip.link = packet.link;
+                    ipv4::handle_loopback_ipv4(&parsed_ip)
+                }
                 None => ipv4::Handled::Done,
             };
             if handled == ipv4::Handled::Retry {
@@ -1663,6 +1670,12 @@ pub fn reaches_in(config: &NetConfig, dst: [u8; 4]) -> bool {
     config.reaches(dst)
 }
 
+/// Whether a packet to `dst` leaves by `device`: the interface SO_BINDTODEVICE
+/// or IP_PKTINFO names. Without one, it may leave by any.
+pub fn leaves_by_in(config: &NetConfig, dst: [u8; 4], device: Option<interface::Link>) -> bool {
+    device.is_none() || config.link_to(dst) == device
+}
+
 /// Send an IPv4 packet from the address `source_ip_in` picks for `dst_ip`.
 pub fn send_ipv4(dst_ip: [u8; 4], protocol: u8, payload: &[u8]) -> Result<(), &'static str> {
     send_ipv4_from(
@@ -1730,7 +1743,7 @@ pub fn is_broadcast_addr_in(cfg: &NetConfig, addr: [u8; 4]) -> bool {
 /// Send a packet through `lo`, which delivers it to this host.
 fn send_loopback(ip_packet: Vec<u8>) -> Result<(), TxError> {
     let bytes = ethernet::ETHERNET_HEADER_SIZE + ip_packet.len();
-    let queued = enqueue_local_packet(ip_packet);
+    let queued = enqueue_local_packet(ip_packet, interface::Link::Loopback);
     counters::LOOPBACK.sent(bytes, queued.is_ok());
     if queued.is_ok() {
         counters::LOOPBACK.received(bytes, &[0; 6]);
@@ -1739,7 +1752,8 @@ fn send_loopback(ip_packet: Vec<u8>) -> Result<(), TxError> {
     queued
 }
 
-fn enqueue_local_packet(ip_packet: Vec<u8>) -> Result<(), TxError> {
+/// Queue a packet for this host, to be received on `link`.
+fn enqueue_local_packet(ip_packet: Vec<u8>, link: interface::Link) -> Result<(), TxError> {
     {
         let _guard = net_lock_guard();
         let mut queue = LOOPBACK_QUEUE.lock();
@@ -1753,6 +1767,7 @@ fn enqueue_local_packet(ip_packet: Vec<u8>) -> Result<(), TxError> {
         loopback_work_queued();
         queue.push(LoopbackPacket {
             data: ip_packet,
+            link,
             queued_at_tick: crate::time::get_ticks(),
         });
         LOOPBACK_QUEUE_BYTES.store(bytes + charge, Ordering::Relaxed);
@@ -1844,7 +1859,7 @@ fn route_output(
             None,
         )
         .map_err(|_| TxError::NoBufs)?;
-        enqueue_local_packet(ip_packet)?;
+        enqueue_local_packet(ip_packet, interface::Link::Ethernet)?;
         // Loopback already accepted this datagram. A device refusal here
         // cannot be reported as send failure without inviting a duplicate.
         if driver_transmit(&frame).is_ok() {
@@ -1873,5 +1888,6 @@ fn route_output(
 pub fn ping(dst_ip: [u8; 4]) -> Result<(), &'static str> {
     let icmp_packet =
         icmp::IcmpPacket::try_echo_request(1, 1, b"breenix ping").map_err(TxError::description)?;
-    icmp::send(source_ip_in(&config(), dst_ip), dst_ip, &icmp_packet).map_err(TxError::description)
+    icmp::send(source_ip_in(&config(), dst_ip), dst_ip, ipv4::DEFAULT_TTL, &icmp_packet)
+        .map_err(TxError::description)
 }

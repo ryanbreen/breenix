@@ -253,6 +253,7 @@ impl Flow {
             crate::process::process::ProcessId(1),
             64,
             tcp::DEFAULT_RCVBUF,
+            tcp::Claim::default(),
         )
         .expect("connect with socket stream capacity");
         Self::complete_open(id, SMSS as u16, false, false)
@@ -425,6 +426,7 @@ impl Flow {
         let ip = crate::net::ipv4::Ipv4Packet {
             src_ip: self.id.remote_ip,
             dst_ip: self.id.local_ip,
+            link: crate::net::interface::Link::Ethernet,
             payload: &segment,
         };
         tcp::handle_tcp(&ip, segment.as_slice());
