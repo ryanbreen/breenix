@@ -22,6 +22,7 @@ use std::fs;
 use std::path::Path;
 use std::os::unix::fs::MetadataExt;
 
+mod suite_net_config;
 mod suite_proc_devices;
 
 static SUITE: Suite = suite(
@@ -91,6 +92,12 @@ static SUITE: Suite = suite(
             case("interrupt-echo", "The terminal echoes ^C and leaves the cursor on that line", suite_proc_devices::interrupt_echo),
             case("record-vectors", "One vectored read of the file system device takes one request", suite_proc_devices::record_vectors),
             case("prompt-line", "A shell starts its prompt on a new line after ^C or ^Z ends the wait for a job", suite_proc_devices::prompt_line),
+            case("net-interfaces", "List both interfaces' addresses, flags, and hardware addresses, and refuse a user's change", suite_net_config::interfaces),
+            case("net-alias", "Set and remove a second address and a route, leaving the first address and its routes", suite_net_config::alias),
+            case("net-proc", "Interface, route, and protocol counters in /proc/net", suite_net_config::proc_files),
+            case("net-arp", "Set, read, and delete a permanent ARP entry", suite_net_config::arp_cache),
+            case("net-dhcp", "The DHCP lease state agrees with the interface, and only root may control it", suite_net_config::dhcp_state),
+            case("spawn-arguments", "spawn passes 300 arguments and refuses a list over ARG_MAX (E2BIG)", suite_net_config::spawn_arguments),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
             case("proc-exe-other-eacces", "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own", proc_exe_other),

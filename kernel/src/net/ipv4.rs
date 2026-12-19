@@ -5,6 +5,7 @@
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU16, Ordering};
 
+use super::counters::{self, Mib};
 use super::ethernet::EthernetFrame;
 use super::icmp;
 
@@ -215,43 +216,68 @@ pub(super) fn handle_ipv4_frames(
 }
 
 fn handle_ipv4_packet(ip: &Ipv4Packet, local_delivery: bool, on_tcp: impl FnOnce()) -> Handled {
+    let event = match deliver(ip, local_delivery, on_tcp) {
+        // Offered again unchanged, and counted when it is taken.
+        Ok(Handled::Retry) => return Handled::Retry,
+        Ok(Handled::Done) => Mib::IpInDelivers,
+        Err(discarded) => discarded,
+    };
+    counters::count(Mib::IpInReceives);
+    counters::count(event);
+    Handled::Done
+}
+
+/// Give a packet to its protocol, or name the reason it is discarded.
+fn deliver(
+    ip: &Ipv4Packet,
+    local_delivery: bool,
+    on_tcp: impl FnOnce(),
+) -> Result<Handled, Mib> {
     // RFC 1122 3.2.1.3: 127/8 must never arrive from a physical network.
     if !local_delivery && (ip.src_ip[0] == 127 || ip.dst_ip[0] == 127) {
-        return Handled::Done;
+        return Err(Mib::IpInAddrErrors);
     }
     // Reject corrupt headers and fragments before DHCP can configure an address.
-    if ip.flags_fragment & 0x3fff != 0 || internet_checksum(ip.header) != 0 {
-        return Handled::Done;
+    if internet_checksum(ip.header) != 0 {
+        return Err(Mib::IpInHdrErrors);
+    }
+    if ip.flags_fragment & 0x3fff != 0 {
+        // There is no reassembly.
+        counters::count(Mib::IpReasmReqds);
+        return Err(Mib::IpReasmFails);
     }
     if ip.protocol == PROTOCOL_UDP && super::dhcp::receive(ip) {
-        return Handled::Done;
+        counters::count(Mib::UdpInDatagrams);
+        return Ok(Handled::Done);
     }
 
     let config = super::config();
+    let broadcast = super::is_broadcast_addr_in(&config, ip.dst_ip);
 
     // Check if this packet is for us (accept our IP or loopback addresses)
-    if ip.dst_ip != config.ip_addr
-        && ip.dst_ip[0] != 127
-        && !super::is_broadcast_addr_in(&config, ip.dst_ip)
-    {
+    if !super::is_local_addr_in(&config, ip.dst_ip) && !broadcast {
         // Not for us, ignore (we don't do routing)
-        return Handled::Done;
+        return Err(Mib::IpInAddrErrors);
     }
 
-    if super::is_broadcast_addr_in(&config, ip.dst_ip) && ip.protocol != PROTOCOL_UDP {
-        return Handled::Done;
+    if broadcast && ip.protocol != PROTOCOL_UDP {
+        return Err(Mib::IpInDiscards);
     }
     match ip.protocol {
         PROTOCOL_ICMP => match icmp::IcmpPacket::parse(ip.payload) {
-            Some(icmp_packet) => icmp::handle_icmp(ip, &icmp_packet),
-            None => Handled::Done,
+            Some(icmp_packet) => Ok(icmp::handle_icmp(ip, &icmp_packet)),
+            None => {
+                counters::count(Mib::IcmpInMsgs);
+                counters::count(Mib::IcmpInErrors);
+                Ok(Handled::Done)
+            }
         },
         PROTOCOL_TCP => {
             on_tcp();
-            Handled::Done
+            Ok(Handled::Done)
         }
-        PROTOCOL_UDP => super::udp::handle_udp(ip, ip.payload),
-        _ => Handled::Done,
+        PROTOCOL_UDP => Ok(super::udp::handle_udp(ip, ip.payload)),
+        _ => Err(Mib::IpInUnknownProtos),
     }
 }
 

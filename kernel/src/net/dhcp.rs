@@ -5,6 +5,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use spin::Mutex;
 
+use super::counters::{self, Mib};
 use super::{ethernet, ipv4, udp};
 
 pub(crate) const CLIENT_PORT: u16 = 68;
@@ -40,6 +41,7 @@ const DHCPREQUEST: u8 = 3;
 const DHCPDECLINE: u8 = 4;
 const DHCPACK: u8 = 5;
 const DHCPNAK: u8 = 6;
+const DHCPRELEASE: u8 = 7;
 
 /// How long each attempt waits for the OFFER, and then for the ACK. Three
 /// attempts bound a network with no server to 10 s waiting for offers. Attempts
@@ -71,7 +73,91 @@ static PROBING: AtomicBool = AtomicBool::new(false);
 static PROBE_IP: AtomicU32 = AtomicU32::new(0);
 static CONFLICT: AtomicBool = AtomicBool::new(false);
 
-fn now() -> u64 {
+/// Why the client is stopped (`HELD`), and the request the worker has not
+/// finished (`REQUESTED`). They share a word so that an address set by hand
+/// cancels the requests made before it, the one being worked on included.
+static CONTROL: AtomicU8 = AtomicU8::new(0);
+// 0 = the client runs, then the two below.
+const HELD: u8 = 0b0011;
+/// The lease was released; a renew request starts the client again.
+const HELD_RELEASED: u8 = 1;
+/// The administrator set or removed the address; so does a renew request here.
+const HELD_STATIC: u8 = 2;
+// 0 = no request, then `Request`.
+const REQUESTED: u8 = 0b1100;
+
+/// What an administrator can ask of the client (`netdevice`'s private ioctls).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Request {
+    Release = 1 << 2,
+    Renew = 2 << 2,
+}
+
+/// How the last request ended, as an `Outcome`.
+static LAST_OUTCOME: AtomicU8 = AtomicU8::new(0);
+
+/// How one turn of the client ended.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Outcome {
+    Idle,
+    Released,
+    Acquired,
+    Renewed,
+    NoCarrier,
+    Unanswered,
+    Refused,
+    Expired,
+}
+
+/// `Outcome`'s names in /proc/breenix/dhcp.
+const OUTCOMES: [&str; 8] = [
+    "none", "released", "acquired", "renewed", "no-carrier", "unanswered", "refused", "expired",
+];
+
+/// Queue `request` for the network worker, which runs the client.
+pub fn request(request: Request) {
+    let _ = CONTROL.fetch_update(Ordering::AcqRel, Ordering::Acquire, |control| {
+        Some(control & HELD | request as u8)
+    });
+}
+
+/// True while the client may not configure the interface.
+pub(crate) fn held() -> bool {
+    CONTROL.load(Ordering::Acquire) & HELD != 0
+}
+
+/// Stop the client: the administrator has set the interface's address. A
+/// request made before this no longer stands.
+pub(crate) fn hold_static() {
+    CONTROL.store(HELD_STATIC, Ordering::Release);
+}
+
+/// Forget the lease after `hold_static`, without telling the server: its
+/// address may still be in use by connections on other aliases' networks.
+pub(crate) fn forget_lease() {
+    let _ = set_lease(None, false);
+}
+
+/// The link state the network worker last reported.
+pub fn carrier() -> bool {
+    CARRIER.load(Ordering::Acquire)
+}
+
+/// Record the lease and configure the interface with it. Returns the lease in
+/// force, if any: a client stopped while the exchange ran does not get one.
+fn set_lease(lease: Option<Lease>, link_returned: bool) -> Option<Lease> {
+    let lease = lease.filter(|lease| super::configure_lease(Some(lease), link_returned));
+    if lease.is_none() {
+        super::configure_lease(None, false);
+    }
+    let _guard = super::net_lock_guard();
+    *LEASE.lock() = lease;
+    lease
+}
+
+pub(crate) fn now() -> u64 {
     let (seconds, nanos) = crate::time::get_monotonic_time_ns();
     seconds.saturating_mul(1_000_000_000).saturating_add(nanos)
 }
@@ -110,7 +196,7 @@ pub fn require_configuration() {
 }
 
 pub fn configuration_required() -> bool {
-    REQUIRED.load(Ordering::Acquire)
+    REQUIRED.load(Ordering::Acquire) && CONTROL.load(Ordering::Acquire) & HELD != HELD_STATIC
 }
 
 /// Obtain a lease for the interface whose hardware address is `mac`.
@@ -130,10 +216,7 @@ pub fn acquire(mac: [u8; 6]) -> Option<Lease> {
         .iter()
         .find_map(|&timeout_ms| attempt(mac, timeout_ms));
     AWAITED.store(0, Ordering::Release);
-    {
-        let _guard = super::net_lock_guard();
-        *LEASE.lock() = lease;
-    }
+    let lease = set_lease(lease, false);
     if let Some(lease) = lease {
         lease_event("lease acquired", lease);
     } else {
@@ -276,13 +359,23 @@ fn lease_from_ack(ack: Reply, requested: [u8; 4], server: Option<[u8; 4]>) -> Op
 fn send_message(message: &[u8], src: [u8; 4], dst: [u8; 4]) -> Option<()> {
     let datagram = udp::try_build_udp_packet(src, dst, CLIENT_PORT, SERVER_PORT, message).ok()?;
     if dst == [255; 4] {
-        let packet =
+        // This goes past `ip_output`, which counts what it is given.
+        counters::count(Mib::IpOutRequests);
+        let sent =
             ipv4::Ipv4Packet::try_build(src, dst, ipv4::PROTOCOL_UDP, ipv4::DEFAULT_TTL, &datagram)
-                .ok()?;
-        super::send_ethernet(&ethernet::BROADCAST_MAC, ethernet::ETHERTYPE_IPV4, &packet).ok()?;
+                .ok()
+                .and_then(|packet| {
+                    let to = &ethernet::BROADCAST_MAC;
+                    super::send_ethernet(to, ethernet::ETHERTYPE_IPV4, &packet).ok()
+                });
+        if sent.is_none() {
+            counters::count(Mib::IpOutDiscards);
+        }
+        sent?;
     } else {
         super::ip_output(src, dst, ipv4::PROTOCOL_UDP, ipv4::DEFAULT_TTL, &datagram).ok()?;
     }
+    counters::count(Mib::UdpOutDatagrams);
     Some(())
 }
 
@@ -291,6 +384,35 @@ fn send_message(message: &[u8], src: [u8; 4], dst: [u8; 4]) -> Option<()> {
 /// lease; return requests the cached address in INIT-REBOOT. T1 renews unicast,
 /// T2 rebinds broadcast. Only NAK or expiry invalidates a held address.
 pub fn maintain(mac: [u8; 6], carrier: bool) {
+    // An interface taken down is handled as one whose cable is out.
+    let carrier = carrier && super::ethernet_up();
+    let control = CONTROL.load(Ordering::Acquire);
+    let request = control & REQUESTED;
+    if request == 0 {
+        take_turn(mac, carrier, 0);
+        return;
+    }
+    let held = if request == Request::Release as u8 {
+        HELD_RELEASED
+    } else if carrier {
+        0
+    } else {
+        control & HELD
+    };
+    let change = |from, to| {
+        CONTROL.compare_exchange(from, to, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+    };
+    // Take the request up unless another has replaced it since it was read.
+    if !change(control, held | request) {
+        return;
+    }
+    let outcome = take_turn(mac, carrier, request);
+    LAST_OUTCOME.store(outcome as u8, Ordering::Release);
+    // What was asked or set meanwhile stands.
+    change(held | request, held);
+}
+
+fn take_turn(mac: [u8; 6], carrier: bool, request: u8) -> Outcome {
     let changed = CARRIER.swap(carrier, Ordering::AcqRel) != carrier;
     let mut current = {
         let _guard = super::net_lock_guard();
@@ -313,7 +435,9 @@ pub fn maintain(mac: [u8; 6], carrier: bool) {
                 if carrier { "up" } else { "down" }
             );
         }
-        if carrier {
+        if carrier && request != Request::Release as u8 {
+            // The lease is still ours to use, so use it while it is checked.
+            current = current.and_then(|lease| set_lease(Some(lease), true));
             REBOOT_REQUESTS.store(0, Ordering::Release);
             REVALIDATE.store(current.is_some(), Ordering::Release);
             NEXT_ATTEMPT.store(0, Ordering::Release);
@@ -324,22 +448,35 @@ pub fn maintain(mac: [u8; 6], carrier: bool) {
         drop_lease("lease dropped: expired", lease);
         current = None;
     }
-    if !carrier || now() < NEXT_ATTEMPT.load(Ordering::Acquire) {
-        return;
+    if request == Request::Release as u8 {
+        release(mac, carrier, current);
+        return Outcome::Released;
+    }
+    let forced = request == Request::Renew as u8;
+    if forced {
+        if !carrier {
+            return Outcome::NoCarrier;
+        }
+        NEXT_ATTEMPT.store(0, Ordering::Release);
+    }
+    if held() || !carrier || now() < NEXT_ATTEMPT.load(Ordering::Acquire) {
+        return Outcome::Idle;
     }
     let Some(current) = current else {
-        let next = acquire(mac)
+        let lease = acquire(mac);
+        let next = lease
             .map(|l| l.renew_at)
             .unwrap_or_else(|| now().saturating_add(10_000_000_000));
         NEXT_ATTEMPT.store(next, Ordering::Release);
-        return;
+        return if lease.is_some() { Outcome::Acquired } else { Outcome::Unanswered };
     };
     let reboot = REVALIDATE.load(Ordering::Acquire) && (changed || now() < current.renew_at);
     if !reboot {
         REVALIDATE.store(false, Ordering::Release);
     }
-    if !reboot && now() < current.renew_at {
-        return;
+    let early = now() < current.renew_at;
+    if !reboot && early && !forced {
+        return Outcome::Idle;
     }
     let rebind = !reboot && now() >= current.rebind_at;
     let event = if reboot {
@@ -403,7 +540,7 @@ pub fn maintain(mac: [u8; 6], carrier: bool) {
     AWAITED.store(0, Ordering::Release);
     if now() >= current.expires_at {
         drop_lease("lease dropped: expired during request", current);
-        return;
+        return Outcome::Expired;
     }
     let server = if reboot || rebind {
         None
@@ -417,14 +554,13 @@ pub fn maintain(mac: [u8; 6], carrier: bool) {
                 .is_some_and(|s| valid_address(s) && server.is_none_or(|wanted| wanted == s))
         {
             drop_lease("lease dropped: NAK", current);
-            return;
+            return Outcome::Refused;
         }
         if let Some(renewed) =
             lease_from_ack(reply, current.ip_addr, server).filter(|l| now() < l.expires_at)
         {
-            {
-                let _guard = super::net_lock_guard();
-                *LEASE.lock() = Some(renewed);
+            if set_lease(Some(renewed), false).is_none() {
+                return Outcome::Idle;
             }
             MAINTENANCE_STATE.store(0, Ordering::Release);
             REVALIDATE.store(false, Ordering::Release);
@@ -437,7 +573,7 @@ pub fn maintain(mac: [u8; 6], carrier: bool) {
                 },
                 renewed,
             );
-            return;
+            return Outcome::Renewed;
         }
     }
     let at = now();
@@ -459,7 +595,13 @@ pub fn maintain(mac: [u8; 6], carrier: bool) {
                 Ordering::Release,
             );
         }
-        return;
+        return Outcome::Unanswered;
+    }
+    if early {
+        // Asked for ahead of T1, which still stands.
+        MAINTENANCE_STATE.store(0, Ordering::Release);
+        NEXT_ATTEMPT.store(current.renew_at, Ordering::Release);
+        return Outcome::Unanswered;
     }
     // RFC 2131 4.4.5: half the time to T2/expiry, minimum 60 s, but
     // enter the next state as soon as its deadline arrives.
@@ -470,6 +612,96 @@ pub fn maintain(mac: [u8; 6], carrier: bool) {
     };
     let delay = (boundary.saturating_sub(at) / 2).max(60_000_000_000);
     NEXT_ATTEMPT.store(at.saturating_add(delay).min(boundary), Ordering::Release);
+    Outcome::Unanswered
+}
+
+/// Give the lease back; `maintain` has stopped the client. The server
+/// does not answer a DHCPRELEASE (RFC 2131 4.4.6), so one that is lost only
+/// leaves the address reserved until the lease would have expired.
+fn release(mac: [u8; 6], carrier: bool, lease: Option<Lease>) {
+    let Some(lease) = lease else {
+        return;
+    };
+    if carrier {
+        let _ = send_message(&release_message(mac, &lease), lease.ip_addr, lease.server);
+        // The message may wait for the server's hardware address, and cannot be
+        // sent once the address is gone.
+        let deadline = now().saturating_add(1_000_000_000);
+        while !super::resolved(lease.server) && now() < deadline {
+            let _ = super::process_rx_budgeted(64);
+            super::between_rx_polls();
+        }
+    }
+    drop_lease("lease released", lease);
+}
+
+/// RFC 2131 table 5: ciaddr and the server identifier, and no request options.
+fn release_message(mac: [u8; 6], lease: &Lease) -> [u8; MIN_MESSAGE_LEN] {
+    XID.fetch_add(1, Ordering::Relaxed);
+    let mut message = build_message(DHCPRELEASE, XID.load(Ordering::Relaxed), mac, None);
+    message[10..12].fill(0);
+    message[12..16].copy_from_slice(&lease.ip_addr);
+    message[243..].fill(0);
+    message[243..245].copy_from_slice(&[OPT_SERVER_ID, 4]);
+    message[245..249].copy_from_slice(&lease.server);
+    message[249] = OPT_END;
+    message
+}
+
+/// /proc/breenix/dhcp: the client's state (RFC 2131 figure 5, or why it does
+/// not run), its lease, and the last release or renew request.
+pub fn proc_dhcp() -> Result<alloc::string::String, i32> {
+    use core::fmt::Write;
+    let mut text = alloc::string::String::new();
+    // Eleven short lines, the longest an address or a 20-digit time.
+    text.try_reserve_exact(512).map_err(|_| 12)?;
+    let lease = lease();
+    let control = CONTROL.load(Ordering::Acquire);
+    let state = match (control & HELD, &lease) {
+        _ if !REQUIRED.load(Ordering::Acquire) => "static",
+        (HELD_STATIC, _) => "static",
+        (HELD_RELEASED, _) => "released",
+        (_, Some(_)) => match MAINTENANCE_STATE.load(Ordering::Acquire) {
+            1 => "REBOOTING",
+            2 => "RENEWING",
+            3 => "REBINDING",
+            _ => "BOUND",
+        },
+        (_, None) => match AWAITED.load(Ordering::Acquire) {
+            DHCPOFFER => "SELECTING",
+            DHCPACK => "REQUESTING",
+            _ => "INIT",
+        },
+    };
+    let _ = writeln!(text, "interface: eth0\nstate: {state}");
+    if let Some(lease) = lease {
+        for (name, [a, b, c, d]) in [
+            ("address", lease.ip_addr),
+            ("netmask", lease.subnet_mask),
+            ("gateway", lease.gateway),
+            ("server", lease.server),
+        ] {
+            let _ = writeln!(text, "{name}: {a}.{b}.{c}.{d}");
+        }
+        for (name, at) in [
+            ("renew_in", lease.renew_at),
+            ("rebind_in", lease.rebind_at),
+            ("expires_in", lease.expires_at),
+        ] {
+            let _ = match at {
+                u64::MAX => writeln!(text, "{name}: never"),
+                at => writeln!(text, "{name}: {}", at.saturating_sub(now()) / 1_000_000_000),
+            };
+        }
+    }
+    let pending = match control & REQUESTED {
+        0 => "none",
+        request if request == Request::Release as u8 => "release",
+        _ => "renew",
+    };
+    let last = OUTCOMES[usize::from(LAST_OUTCOME.load(Ordering::Acquire))];
+    let _ = writeln!(text, "pending_request: {pending}\nlast_result: {last}");
+    Ok(text)
 }
 
 // RFC 2131 4.1: double from 4 s with +/-1 s jitter, capped at 64 s.
@@ -484,10 +716,7 @@ fn reboot_retry_delay(requests: u8) -> u64 {
 }
 
 fn drop_lease(reason: &str, lease: Lease) {
-    {
-        let _guard = super::net_lock_guard();
-        *LEASE.lock() = None;
-    }
+    let _ = set_lease(None, false);
     super::arp::clear();
     MAINTENANCE_STATE.store(0, Ordering::Release);
     REVALIDATE.store(false, Ordering::Release);

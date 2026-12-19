@@ -1895,7 +1895,7 @@ fn sys_simulate_oom_aarch64(enable: u64) -> u64 {
 ///
 /// Returns: child PID on success, negative errno on failure.
 fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64) -> u64 {
-    use crate::syscall::userptr::{copy_cstr_from_user, copy_from_user};
+    use crate::syscall::userptr::copy_cstr_from_user;
 
     if path_ptr == 0 {
         return (-14_i64) as u64; // -EFAULT
@@ -1909,43 +1909,11 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64) -> u64 {
 
     crate::diag_println!("[spawn] path='{}'", program_path);
 
-    // Parse argv from userspace
-    let mut argv_vec: alloc::vec::Vec<alloc::vec::Vec<u8>> = alloc::vec::Vec::new();
-    if argv_ptr != 0 {
-        const MAX_ARGS: usize = 64;
-        for i in 0..MAX_ARGS {
-            let arg_ptr_addr = argv_ptr + (i * core::mem::size_of::<u64>()) as u64;
-            // A failed copy fails the call, as x86's sys_spawn does: only the
-            // NULL entry or MAX_ARGS ends argv.
-            let arg_ptr: u64 = match copy_from_user(arg_ptr_addr as *const u64) {
-                Ok(ptr) => ptr,
-                Err(errno) => return (-(errno as i64)) as u64,
-            };
-            if arg_ptr == 0 {
-                break;
-            }
-            let arg_string = match copy_cstr_from_user(arg_ptr) {
-                Ok(s) => s,
-                Err(errno) => return (-(errno as i64)) as u64,
-            };
-            let mut arg = arg_string.into_bytes();
-            if arg.try_reserve_exact(1).is_err() || argv_vec.try_reserve(1).is_err() {
-                return (-12_i64) as u64; // -ENOMEM
-            }
-            crate::task::fallible::push_reserved(&mut arg, 0);
-            crate::task::fallible::push_reserved(&mut argv_vec, arg);
-        }
-    }
-    if argv_vec.is_empty() {
-        let Ok(mut arg0) = crate::task::fallible::try_to_vec(program_path.as_bytes()) else {
-            return (-12_i64) as u64; // -ENOMEM
-        };
-        if arg0.try_reserve_exact(1).is_err() || argv_vec.try_reserve(1).is_err() {
-            return (-12_i64) as u64; // -ENOMEM
-        }
-        crate::task::fallible::push_reserved(&mut arg0, 0);
-        crate::task::fallible::push_reserved(&mut argv_vec, arg0);
-    }
+    // execve(2)'s limit: a list over ARG_MAX is E2BIG.
+    let arguments = match crate::syscall::exec::Arguments::for_spawn(&program_path, argv_ptr) {
+        Ok(arguments) => arguments,
+        Err(errno) => return (-(errno as i64)) as u64,
+    };
 
     // Load ELF from filesystem (with interrupts enabled for I/O) into the
     // child's own page table, before the process manager is taken.
@@ -1995,14 +1963,10 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64) -> u64 {
         return (-12_i64) as u64; // -ENOMEM
     };
 
-    // Create argv slices
-    let mut argv_slices: alloc::vec::Vec<&[u8]> = alloc::vec::Vec::new();
-    if argv_slices.try_reserve_exact(argv_vec.len()).is_err() {
-        return (-12_i64) as u64; // -ENOMEM
-    }
-    for arg in &argv_vec {
-        crate::task::fallible::push_reserved(&mut argv_slices, arg.as_slice());
-    }
+    let (argv_slices, _) = match arguments.slices() {
+        Ok(slices) => slices,
+        Err(errno) => return (-(errno as i64)) as u64,
+    };
 
     // Everything admitting the child's thread allocates, before any of the
     // child is published (DEV-68(2)).
@@ -2043,7 +2007,7 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64) -> u64 {
         Err("Process limit exceeded") => (-11_i64) as u64, // -EAGAIN
         Err(e) => {
             crate::serial_println!("[spawn] Failed: {}", e);
-            (-12_i64) as u64 // -ENOMEM
+            (-(crate::syscall::exec::manager_errno(e) as i64)) as u64
         }
     }
 }

@@ -174,6 +174,8 @@ pub enum ProcEntryType {
     /// /proc/breenix/reclaim - retirement receipts not yet settled, without
     /// the frame census `frames` takes
     Reclaim,
+    /// /proc/breenix/dhcp - the kernel DHCP client's state and lease
+    Dhcp,
     /// /proc/breenix/waits - the profiling kernel's wait census
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     Waits,
@@ -203,6 +205,14 @@ pub enum ProcEntryType {
     NetDir,
     /// /proc/net/pnp - boot-time autoconfiguration, in Linux ipconfig's format
     NetPnp,
+    /// /proc/net/arp - the ARP cache, proc_pid_net(5)
+    NetArp,
+    /// /proc/net/dev - interface counters
+    NetDev,
+    /// /proc/net/route - the routing table
+    NetRoute,
+    /// /proc/net/snmp - IP, ICMP, TCP, and UDP counters
+    NetSnmp,
     /// /proc/net/tcp - TCP listeners and connections, proc_pid_net(5)
     NetTcp,
     NetUdp,
@@ -309,6 +319,7 @@ impl ProcEntryType {
             ProcEntryType::Filesystems => "filesystems",
             ProcEntryType::FsMutationCosts => "fs-mutation-costs",
             ProcEntryType::MappingCache => "mapping-cache",
+            ProcEntryType::Dhcp => "dhcp",
             ProcEntryType::PageCache => "pagecache",
             ProcEntryType::Frames => "frames",
             ProcEntryType::Kmem => "kmem",
@@ -330,6 +341,10 @@ impl ProcEntryType {
             ProcEntryType::BlockCache => "cache",
             ProcEntryType::NetDir => "net",
             ProcEntryType::NetPnp => "pnp",
+            ProcEntryType::NetArp => "arp",
+            ProcEntryType::NetDev => "dev",
+            ProcEntryType::NetRoute => "route",
+            ProcEntryType::NetSnmp => "snmp",
             ProcEntryType::NetTcp => "tcp",
             ProcEntryType::NetUdp => "udp",
             ProcEntryType::NetUnix => "unix",
@@ -423,6 +438,7 @@ impl ProcEntryType {
             ProcEntryType::Filesystems => "/proc/breenix/filesystems",
             ProcEntryType::FsMutationCosts => "/proc/breenix/fs-mutation-costs",
             ProcEntryType::MappingCache => "/proc/breenix/mapping-cache",
+            ProcEntryType::Dhcp => "/proc/breenix/dhcp",
             ProcEntryType::PageCache => "/proc/breenix/pagecache",
             ProcEntryType::Frames => "/proc/breenix/frames",
             ProcEntryType::Kmem => "/proc/breenix/kmem",
@@ -444,6 +460,10 @@ impl ProcEntryType {
             ProcEntryType::BlockCache => "/proc/block/cache",
             ProcEntryType::NetDir => "/proc/net",
             ProcEntryType::NetPnp => "/proc/net/pnp",
+            ProcEntryType::NetArp => "/proc/net/arp",
+            ProcEntryType::NetDev => "/proc/net/dev",
+            ProcEntryType::NetRoute => "/proc/net/route",
+            ProcEntryType::NetSnmp => "/proc/net/snmp",
             ProcEntryType::NetTcp => "/proc/net/tcp",
             ProcEntryType::NetUdp => "/proc/net/udp",
             ProcEntryType::NetUnix => "/proc/net/unix",
@@ -563,6 +583,11 @@ impl ProcEntryType {
             ProcEntryType::NetTcp => 402,
             ProcEntryType::NetUdp => 404,
             ProcEntryType::NetUnix => 405,
+            ProcEntryType::NetArp => 406,
+            ProcEntryType::NetDev => 407,
+            ProcEntryType::NetRoute => 408,
+            ProcEntryType::NetSnmp => 409,
+            ProcEntryType::Dhcp => 410,
             ProcEntryType::NetTcpStats => 403,
             ProcEntryType::FbconDir => 500,
             ProcEntryType::FbconCheck => 501,
@@ -757,6 +782,11 @@ pub fn init() {
         // Register /proc/net directory and entries
         NetDir,
         NetPnp,
+        NetArp,
+        NetDev,
+        NetRoute,
+        NetSnmp,
+        Dhcp,
         NetTcp,
         NetUdp,
         NetUnix,
@@ -917,6 +947,10 @@ pub fn list_entries() -> Result<Vec<String>, i32> {
                     | ProcEntryType::XhciPointers
                     | ProcEntryType::BlockCache
                     | ProcEntryType::NetPnp
+                    | ProcEntryType::NetArp
+                    | ProcEntryType::NetDev
+                    | ProcEntryType::NetRoute
+                    | ProcEntryType::NetSnmp
                     | ProcEntryType::NetTcp
                     | ProcEntryType::NetUdp
                     | ProcEntryType::NetUnix
@@ -1078,7 +1112,7 @@ fn breenix_counter_file(entry: &ProcEntryType) -> bool {
     }
     matches!(
         entry,
-        ProcEntryType::BreenixStat | ProcEntryType::Kmem | ProcEntryType::PageCache | ProcEntryType::Reclaim
+        ProcEntryType::BreenixStat | ProcEntryType::Dhcp | ProcEntryType::Kmem | ProcEntryType::PageCache | ProcEntryType::Reclaim
     )
 }
 
@@ -1393,12 +1427,12 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::InputReplay => Err(-38),
         ProcEntryType::BlockDir => text(copy_text("cache\n")),
         ProcEntryType::BlockCache => text(crate::block::cache_report::try_render(&crate::block::cache_kernel::system_cache().counters()).map_err(oom)),
-        ProcEntryType::NetDir => {
-            let mut listing = Vec::new();
-            listing.try_reserve_exact(27).map_err(|_| -12)?;
-            listing.extend_from_slice(b"pnp\ntcp\ntcp_stats\nudp\nunix\n");
-            Ok(listing)
-        }
+        ProcEntryType::NetDir => listing(list_net_entries()?),
+        ProcEntryType::NetArp => crate::net::control::proc_net_arp().map(String::into_bytes),
+        ProcEntryType::NetDev => crate::net::control::proc_net_dev().map(String::into_bytes),
+        ProcEntryType::NetRoute => crate::net::control::proc_net_route().map(String::into_bytes),
+        ProcEntryType::NetSnmp => crate::net::control::proc_net_snmp().map(String::into_bytes),
+        ProcEntryType::Dhcp => crate::net::dhcp::proc_dhcp().map(String::into_bytes),
         ProcEntryType::NetPnp => net::generate_pnp().map(String::into_bytes),
         ProcEntryType::NetTcp => crate::net::tcp::proc_net_tcp().map(String::into_bytes),
         ProcEntryType::NetUdp => socket_tables::udp(),

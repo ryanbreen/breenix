@@ -11,16 +11,21 @@ extern crate alloc;
 pub mod arp;
 mod arp_pending;
 pub(crate) use arp_pending::flush_arp_pending_packets;
+mod config_rows;
+pub mod control;
+pub mod counters;
 pub mod dhcp;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod dns_probe;
 pub mod ethernet;
 pub mod icmp;
+pub mod interface;
 pub mod ipv4;
 pub(crate) mod loopback_pump;
 /// The judgment of the boot test `loopback_pump_does_not_busy_spin`.
 #[cfg(any(feature = "boot_tests", feature = "btrt"))]
 pub mod loopback_pump_window;
+pub mod netdevice;
 pub(crate) mod packet;
 mod rx_claim;
 mod rx_poll;
@@ -40,8 +45,11 @@ pub use rx_poll::init_rx_poll;
 
 use alloc::vec::Vec;
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
+
+use counters::Mib;
+pub use interface::NetConfig;
 
 // Use E1000 on x86_64, VirtIO net on ARM64 (MMIO for QEMU, PCI for Parallels)
 // On VMware ARM64, e1000 is used (Intel 82574L emulation)
@@ -59,7 +67,7 @@ const E1000_CARRIER_POLL_MS: u32 = 50;
 /// Per-context exclusion for the network tables.
 ///
 /// This guard protects `TCP_CONNECTIONS`, `TCP_LISTENERS`, `ARP_CACHE`,
-/// `NET_CONFIG`, `LOOPBACK_QUEUE`, `ARP_PENDING_QUEUE`, and
+/// `INTERFACES`, `LOOPBACK_QUEUE`, `ARP_PENDING_QUEUE`, and
 /// `CURRENT_PACKET_SRC_MAC` from same-CPU re-entry. On
 /// x86_64 it disables bottom halves rather than clearing IF: the hardirq handlers
 /// do not touch these tables, while e1000 hardirq handling only raises NetRx and
@@ -170,8 +178,30 @@ fn get_mac_address() -> Option<[u8; 6]> {
     }
 }
 
+/// Whether `eth0` is up (netdevice(7) IFF_UP): the interface table's flag,
+/// kept where the receive and transmit paths read it without the table's lock.
+static ETHERNET_UP: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn ethernet_up() -> bool {
+    ETHERNET_UP.load(Ordering::Acquire)
+}
+
+/// Whether packets to `dst` have a hardware address to go to.
+fn resolved(dst: [u8; 4]) -> bool {
+    config().route(dst).is_some_and(|hop| arp::lookup(&hop.next_hop(dst)).is_some())
+}
+
 /// Transmit a raw Ethernet frame
 fn driver_transmit(data: &[u8]) -> Result<(), &'static str> {
+    if !ethernet_up() {
+        return Err("interface down");
+    }
+    let sent = device_transmit(data);
+    counters::ETHERNET.sent(data.len(), sent.is_ok());
+    sent
+}
+
+fn device_transmit(data: &[u8]) -> Result<(), &'static str> {
     #[cfg(target_arch = "x86_64")]
     {
         if crate::drivers::bcm5720::is_initialized() {
@@ -214,21 +244,17 @@ fn active_tx_driver_is_e1000() -> bool {
     }
 }
 
-/// Network interface configuration
-#[derive(Clone, Copy, Debug)]
-pub struct NetConfig {
-    /// Our IPv4 address
-    pub ip_addr: [u8; 4],
-    /// Subnet mask for routing and directed broadcast addresses.
-    pub subnet_mask: [u8; 4],
-    /// Default gateway
-    pub gateway: [u8; 4],
+/// The addressing of an interface that does not use DHCP.
+struct StaticConfig {
+    ip_addr: [u8; 4],
+    subnet_mask: [u8; 4],
+    gateway: [u8; 4],
 }
 
 /// Default network configuration for QEMU user-mode networking (SLIRP)
 /// QEMU's default user-mode network uses 10.0.2.0/24 with gateway at 10.0.2.2
-#[allow(dead_code)] // Used conditionally without vmnet feature
-pub const SLIRP_CONFIG: NetConfig = NetConfig {
+#[cfg(not(feature = "vmnet"))]
+const DEFAULT_CONFIG: StaticConfig = StaticConfig {
     ip_addr: [10, 0, 2, 15], // Guest IP
     subnet_mask: [255, 255, 255, 0],
     gateway: [10, 0, 2, 2], // QEMU gateway
@@ -237,8 +263,8 @@ pub const SLIRP_CONFIG: NetConfig = NetConfig {
 /// Network configuration for macOS vmnet/bridge networking
 /// socket_vmnet daemon uses 192.168.105.x (configured via --vmnet-gateway in plist)
 /// The daemon runs DHCP but we use static IP to avoid waiting for DHCP
-#[allow(dead_code)] // Used conditionally with vmnet feature
-pub const VMNET_CONFIG: NetConfig = NetConfig {
+#[cfg(feature = "vmnet")]
+const DEFAULT_CONFIG: StaticConfig = StaticConfig {
     ip_addr: [192, 168, 105, 100], // Static guest IP (avoiding DHCP conflicts)
     subnet_mask: [255, 255, 255, 0],
     gateway: [192, 168, 105, 1], // vmnet gateway (socket_vmnet default)
@@ -246,30 +272,45 @@ pub const VMNET_CONFIG: NetConfig = NetConfig {
 
 /// Network configuration for Parallels Desktop shared networking (NAT)
 /// Parallels shared network uses 10.211.55.x with gateway at 10.211.55.1
-#[allow(dead_code)] // Used conditionally when PCI net is active
-pub const PARALLELS_CONFIG: NetConfig = NetConfig {
+#[cfg(target_arch = "aarch64")]
+const PARALLELS_CONFIG: StaticConfig = StaticConfig {
     ip_addr: [10, 211, 55, 100], // Static guest IP (avoiding DHCP conflicts)
     subnet_mask: [255, 255, 255, 0],
     gateway: [10, 211, 55, 1], // Parallels shared network gateway
 };
 
-/// Bridged VMware starts unconfigured until DHCP assigns an address.
-#[allow(dead_code)] // Used conditionally when e1000 is active on VMware
-pub const VMWARE_CONFIG: NetConfig = NetConfig {
-    ip_addr: [0; 4],
-    subnet_mask: [255, 255, 255, 0],
-    gateway: [0; 4],
-};
+/// The interfaces, their addresses, and the routes. No other lock is taken
+/// while this one is held.
+static INTERFACES: Mutex<interface::Table> = Mutex::new(interface::Table::new());
 
-/// Select network config based on compile-time feature or default to SLIRP
-/// Use VMNET_CONFIG when BREENIX_NET_MODE=vmnet is set at build time
-#[cfg(feature = "vmnet")]
-pub const DEFAULT_CONFIG: NetConfig = VMNET_CONFIG;
+fn configure_static(config: &StaticConfig) {
+    let _guard = net_lock_guard();
+    let mut table = INTERFACES.lock();
+    table.set_static(config.ip_addr, config.subnet_mask, config.gateway);
+}
 
-#[cfg(not(feature = "vmnet"))]
-pub const DEFAULT_CONFIG: NetConfig = SLIRP_CONFIG;
-
-static NET_CONFIG: Mutex<NetConfig> = Mutex::new(DEFAULT_CONFIG);
+/// Configure `eth0` from the DHCP client's lease, or take the lease's address
+/// and routes away. False when `lease` is refused because the client was
+/// stopped meanwhile: the administrator released it or set an address.
+/// `link_returned` brings back the lease's routes, those deleted by hand too.
+pub(crate) fn configure_lease(lease: Option<&dhcp::Lease>, link_returned: bool) -> bool {
+    let _guard = net_lock_guard();
+    let mut table = INTERFACES.lock();
+    match lease {
+        Some(_) if dhcp::held() => return false,
+        Some(lease) => table.set_lease(
+            interface::Lease {
+                ip: lease.ip_addr,
+                mask: lease.subnet_mask,
+                gateway: lease.gateway,
+                expires_at: lease.expires_at,
+            },
+            link_returned,
+        ),
+        None => table.clear_lease(),
+    }
+    true
+}
 
 /// Bound both payload storage and metadata, including minimum-size IP packets.
 const MAX_LOOPBACK_QUEUE_BYTES: usize = 1024 * 1024;
@@ -852,16 +893,12 @@ pub fn init() {
     // Auto-detect platform: PCI net = Parallels, e1000 = VMware, MMIO net = QEMU
     if net_pci::is_initialized() {
         crate::serial_println!("[net] Using VirtIO net PCI driver (Parallels)");
-        let _guard = net_lock_guard();
-        let mut config = NET_CONFIG.lock();
-        *config = PARALLELS_CONFIG;
-        drop(config);
+        configure_static(&PARALLELS_CONFIG);
     } else if e1000::is_initialized() {
+        // Bridged VMware stays unconfigured until DHCP assigns an address.
         crate::serial_println!("[net] Using Intel e1000 driver (VMware)");
-        let _guard = net_lock_guard();
-        let mut config = NET_CONFIG.lock();
-        *config = VMWARE_CONFIG;
-        drop(config);
+    } else {
+        configure_static(&DEFAULT_CONFIG);
     }
 
     if let Some(mac) = get_mac_address() {
@@ -888,6 +925,8 @@ fn init_common() {
         net_log!("Network stack initialized; awaiting DHCP after carrier");
         return;
     }
+    #[cfg(target_arch = "x86_64")]
+    configure_static(&DEFAULT_CONFIG);
     let mac_available = get_mac_address().is_some();
 
     if !mac_available {
@@ -898,13 +937,7 @@ fn init_common() {
         return;
     }
 
-    let _guard = net_lock_guard();
-    let config = NET_CONFIG.lock();
-    let ip = config.ip_addr;
-    let gw = config.gateway;
-    drop(config);
-    drop(_guard);
-
+    let NetConfig { ip_addr: ip, gateway: gw, .. } = config();
     net_log!("NET: IP address: {}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]);
     net_log!("NET: Gateway: {}.{}.{}.{}", gw[0], gw[1], gw[2], gw[3]);
 
@@ -1057,14 +1090,9 @@ pub fn uses_dhcp() -> bool {
 
 /// Current configuration; DHCP interfaces lose their address at lease expiry.
 pub fn config() -> NetConfig {
-    if uses_dhcp() {
-        return dhcp::lease().map(|lease| NetConfig {
-            ip_addr: lease.ip_addr, subnet_mask: lease.subnet_mask, gateway: lease.gateway,
-        }).unwrap_or(VMWARE_CONFIG);
-    }
     let _guard = net_lock_guard();
-    let c = *NET_CONFIG.lock();
-    c
+    let config = INTERFACES.lock().config(dhcp::now);
+    config
 }
 
 pub use rx_claim::PollOutcome;
@@ -1323,6 +1351,9 @@ pub fn current_packet_src_mac() -> [u8; 6] {
 
 #[cfg(target_arch = "aarch64")]
 fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -> Result<(), i32> {
+    if !ethernet_up() {
+        return Ok(());
+    }
     let frames = &packet.frames;
     let Some(first) = frames.iter().next() else {
         return Ok(());
@@ -1358,6 +1389,7 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
 fn begin_frame(frame: &ethernet::EthernetFrame, len: usize) {
     crate::random::add_event(crate::random::Event::NetRx, len as u64);
     crate::tracing::providers::net_rx::count_frame();
+    counters::ETHERNET.received(len, &frame.dst_mac);
     let _guard = net_lock_guard();
     *CURRENT_PACKET_SRC_MAC.lock() = frame.src_mac;
 }
@@ -1365,6 +1397,10 @@ fn begin_frame(frame: &ethernet::EthernetFrame, len: usize) {
 /// Process a received Ethernet frame
 /// Source-MAC state is also read from thread context, so its NetRx write is guarded.
 fn process_packet(data: &[u8]) {
+    // An interface that is down drops what arrives.
+    if !ethernet_up() {
+        return;
+    }
     if let Some(frame) = ethernet::EthernetFrame::parse(data) {
         begin_frame(&frame, data.len());
         match frame.ethertype {
@@ -1386,6 +1422,9 @@ fn process_packet(data: &[u8]) {
                         }
                     }
                     ipv4::handle_ipv4(&frame, &ip_packet);
+                } else {
+                    counters::count(Mib::IpInReceives);
+                    counters::count(Mib::IpInHdrErrors);
                 }
             }
             _ => {
@@ -1454,15 +1493,16 @@ pub(super) fn send_tcp_fragments(
         return Err(BatchError::Unavailable);
     }
     let src_mac = net_mmio::mac_address().ok_or(BatchError::Unavailable)?;
-    let same_subnet =
-        (0..4).all(|i| dst[i] & cfg.subnet_mask[i] == cfg.ip_addr[i] & cfg.subnet_mask[i]);
-    let next_hop = if same_subnet { dst } else { cfg.gateway };
-    let dst_mac = arp::lookup(&next_hop).ok_or(BatchError::Unavailable)?;
-    if uses_dhcp() && !dhcp::lease().is_some_and(|lease| lease.ip_addr == src) {
+    let hop = cfg
+        .route(dst)
+        .filter(|hop| hop.link == Some(interface::Link::Ethernet))
+        .ok_or(BatchError::Unavailable)?;
+    let dst_mac = arp::lookup(&hop.next_hop(dst)).ok_or(BatchError::Unavailable)?;
+    if uses_dhcp() && !cfg.owns(src) {
         return Err(BatchError::Refused);
     }
     let total = ipv4::IPV4_HEADER_MIN_SIZE + head.bytes().len() + fragments.len();
-    if mss.is_none() && total > ethernet::ETHERNET_MTU {
+    if mss.is_none() && total > usize::from(cfg.mtu) {
         return Err(BatchError::Unavailable);
     }
     let total = u16::try_from(total).map_err(|_| BatchError::Unavailable)?;
@@ -1481,7 +1521,13 @@ pub(super) fn send_tcp_fragments(
         ethernet::ETHERTYPE_IPV4,
     );
     let offload = mss.map(|mss| net_mmio::TxOffload::Tcp4 { mss });
-    net_mmio::transmit_fragments(head.bytes(), fragments, offload).map_err(|e| match e {
+    let sent = net_mmio::transmit_fragments(head.bytes(), fragments, offload);
+    if !matches!(sent, Err(net_mmio::OffloadError::Unsupported(_))) {
+        counters::count(Mib::IpOutRequests);
+        counters::count(if sent.is_ok() { Mib::IpOutTransmits } else { Mib::IpOutDiscards });
+        counters::ETHERNET.sent(head.bytes().len() + fragments.len(), sent.is_ok());
+    }
+    sent.map_err(|e| match e {
         net_mmio::OffloadError::Unsupported(_) => BatchError::Unavailable,
         net_mmio::OffloadError::Device(_) => BatchError::Refused,
     })
@@ -1531,13 +1577,17 @@ fn send_ethernet_checked(
     tso_mss: Option<u16>,
 ) -> Result<(), SendError> {
     let frame = prepare_ethernet_frame(dst_mac, ethertype, payload, tso_mss)?;
-    match tso_mss {
+    let sent = match tso_mss {
         None => driver_transmit(&frame).map_err(SendError::Device),
         #[cfg(target_arch = "aarch64")]
         Some(mss) => driver_transmit_tcp4_batch(&frame, mss),
         #[cfg(target_arch = "x86_64")]
         Some(_) => Err(SendError::Invalid("No device segments TCP")),
+    };
+    if ethertype == ethernet::ETHERTYPE_IPV4 && sent.is_ok() {
+        counters::count(Mib::IpOutTransmits);
     }
+    sent
 }
 
 fn prepare_ethernet_frame(
@@ -1557,7 +1607,7 @@ fn prepare_ethernet_frame(
         let discovery = ip.src_ip == [0; 4] && ip.dst_ip == [255; 4]
             && ip.protocol == ipv4::PROTOCOL_UDP
             && udp::UdpHeader::parse(ip.payload).is_some_and(|(h, _)| h.src_port == 68 && h.dst_port == 67);
-        if !discovery && !dhcp::lease().is_some_and(|l| l.ip_addr == ip.src_ip) {
+        if !discovery && !config().owns(ip.src_ip) {
             return Err(Invalid("No DHCP address"));
         }
     }
@@ -1574,7 +1624,12 @@ fn prepare_ethernet_frame(
 #[cfg(target_arch = "aarch64")]
 fn driver_transmit_tcp4_batch(frame: &[u8], mss: u16) -> Result<(), SendError> {
     use net_mmio::{OffloadError, TxOffload};
-    match net_mmio::transmit_offload(frame, TxOffload::Tcp4 { mss }) {
+    if !ethernet_up() {
+        return Err(SendError::Device("interface down"));
+    }
+    let sent = net_mmio::transmit_offload(frame, TxOffload::Tcp4 { mss });
+    counters::ETHERNET.sent(frame.len(), sent.is_ok());
+    match sent {
         Ok(()) => Ok(()),
         Err(OffloadError::Unsupported(why)) => Err(SendError::Invalid(why)),
         Err(OffloadError::Device(why)) => Err(SendError::Device(why)),
@@ -1583,23 +1638,29 @@ fn driver_transmit_tcp4_batch(frame: &[u8], mss: u16) -> Result<(), SendError> {
 
 /// The local address a new flow to `dst` is sent from under `config`:
 /// 127.0.0.1 to the loopback network, as Linux's route lookup chooses, else the
-/// interface's.
+/// route's.
 pub fn source_ip_in(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {
-    if dst[0] == 127 {
-        [127, 0, 0, 1]
+    config.source(dst)
+}
+
+/// The local address of an inbound packet sent to `dst`: the address it was
+/// sent to when that is this host's, else the interface's.
+pub fn local_ip_of_inbound(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {
+    if config.is_local(dst) {
+        dst
     } else {
         config.ip_addr
     }
 }
 
-/// The local address of an inbound packet sent to `dst`: the loopback address
-/// it was sent to, else the interface's.
-pub fn local_ip_of_inbound(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {
-    if dst[0] == 127 {
-        dst
-    } else {
-        config.ip_addr
-    }
+/// True when `dst` is on a directly connected network.
+pub fn on_link_in(config: &NetConfig, dst: [u8; 4]) -> bool {
+    config.route(dst).is_some_and(interface::Hop::on_link)
+}
+
+/// Whether IP output has a way to `dst`, as connect(2) asks before it commits.
+pub fn reaches_in(config: &NetConfig, dst: [u8; 4]) -> bool {
+    config.reaches(dst)
 }
 
 /// Send an IPv4 packet from the address `source_ip_in` picks for `dst_ip`.
@@ -1660,10 +1721,22 @@ pub fn is_broadcast_addr(addr: [u8; 4]) -> bool {
 }
 
 pub fn is_local_addr_in(cfg: &NetConfig, addr: [u8; 4]) -> bool {
-    addr[0] == 127 || addr == cfg.ip_addr
+    cfg.is_local(addr)
 }
 pub fn is_broadcast_addr_in(cfg: &NetConfig, addr: [u8; 4]) -> bool {
-    addr == [255; 4] || (0..4).all(|i| addr[i] == (cfg.ip_addr[i] | !cfg.subnet_mask[i]))
+    cfg.is_broadcast(addr)
+}
+
+/// Send a packet through `lo`, which delivers it to this host.
+fn send_loopback(ip_packet: Vec<u8>) -> Result<(), TxError> {
+    let bytes = ethernet::ETHERNET_HEADER_SIZE + ip_packet.len();
+    let queued = enqueue_local_packet(ip_packet);
+    counters::LOOPBACK.sent(bytes, queued.is_ok());
+    if queued.is_ok() {
+        counters::LOOPBACK.received(bytes, &[0; 6]);
+        counters::count(Mib::IpOutTransmits);
+    }
+    queued
 }
 
 fn enqueue_local_packet(ip_packet: Vec<u8>) -> Result<(), TxError> {
@@ -1700,9 +1773,10 @@ pub(super) fn try_send_syn_ack(
     ttl: u8,
     payload: &[u8],
 ) -> Result<(), TxError> {
+    counters::count(Mib::IpOutRequests);
     let packet = ipv4::Ipv4Packet::try_build(src, dst, ipv4::PROTOCOL_TCP, ttl, payload)?;
     if is_local_addr(dst) {
-        return enqueue_local_packet(packet);
+        return send_loopback(packet);
     }
     // Reply directly to the sender of the SYN without waiting for ARP.
     match send_ethernet_checked(&mac, ethernet::ETHERTYPE_IPV4, &packet, None) {
@@ -1721,23 +1795,46 @@ pub fn ip_output(
     ttl: u8,
     payload: &[u8],
 ) -> Result<(), TxError> {
+    counters::count(Mib::IpOutRequests);
+    let sent = route_output(src, dst, protocol, ttl, payload);
+    match sent {
+        Ok(()) => {}
+        Err(TxError::NoRoute) => counters::count(Mib::IpOutNoRoutes),
+        Err(TxError::NoBufs | TxError::MsgSize) => counters::count(Mib::IpOutDiscards),
+    }
+    sent
+}
+
+fn route_output(
+    src: [u8; 4],
+    dst: [u8; 4],
+    protocol: u8,
+    ttl: u8,
+    payload: &[u8],
+) -> Result<(), TxError> {
     if payload.len() > u16::MAX as usize - ipv4::IPV4_HEADER_MIN_SIZE {
         return Err(TxError::MsgSize);
     }
     let cfg = config();
-    if is_local_addr_in(&cfg, dst) {
-        return enqueue_local_packet(ipv4::Ipv4Packet::try_build(
+    let broadcast = is_broadcast_addr_in(&cfg, dst);
+    let hop = cfg.route(dst);
+    if is_local_addr_in(&cfg, dst)
+        || !broadcast && hop.is_some_and(|hop| hop.link == Some(interface::Link::Loopback))
+    {
+        if !cfg.loopback_up {
+            return Err(TxError::NoRoute);
+        }
+        return send_loopback(ipv4::Ipv4Packet::try_build(
             src, dst, protocol, ttl, payload,
         )?);
     }
-    let broadcast = is_broadcast_addr_in(&cfg, dst);
     // No fragmentation: use the interface MTU and return EMSGSIZE.
-    if payload.len() > ethernet::ETHERNET_MTU - ipv4::IPV4_HEADER_MIN_SIZE {
+    if payload.len() > usize::from(cfg.mtu) - ipv4::IPV4_HEADER_MIN_SIZE {
         return Err(TxError::MsgSize);
     }
-    let same_subnet =
-        (0..4).all(|i| dst[i] & cfg.subnet_mask[i] == cfg.ip_addr[i] & cfg.subnet_mask[i]);
-    let next_hop = if same_subnet { dst } else { cfg.gateway };
+    if !cfg.up {
+        return Err(TxError::NoRoute);
+    }
     let ip_packet = ipv4::Ipv4Packet::try_build(src, dst, protocol, ttl, payload)?;
     if broadcast {
         let frame = prepare_ethernet_frame(
@@ -1750,13 +1847,16 @@ pub fn ip_output(
         enqueue_local_packet(ip_packet)?;
         // Loopback already accepted this datagram. A device refusal here
         // cannot be reported as send failure without inviting a duplicate.
-        let _ = driver_transmit(&frame);
+        if driver_transmit(&frame).is_ok() {
+            counters::count(Mib::IpOutTransmits);
+        }
         return Ok(());
     }
+    let next_hop = hop.ok_or(TxError::NoRoute)?.next_hop(dst);
     let mac = if let Some(mac) = arp::lookup(&next_hop) {
         mac
     } else {
-        if get_mac_address().is_none() || next_hop == [0; 4] {
+        if get_mac_address().is_none() {
             return Err(TxError::NoRoute);
         }
         arp_pending::enqueue_arp_pending_packet(next_hop, ip_packet)?;
@@ -1773,5 +1873,5 @@ pub fn ip_output(
 pub fn ping(dst_ip: [u8; 4]) -> Result<(), &'static str> {
     let icmp_packet =
         icmp::IcmpPacket::try_echo_request(1, 1, b"breenix ping").map_err(TxError::description)?;
-    send_ipv4(dst_ip, ipv4::PROTOCOL_ICMP, &icmp_packet)
+    icmp::send(source_ip_in(&config(), dst_ip), dst_ip, &icmp_packet).map_err(TxError::description)
 }
