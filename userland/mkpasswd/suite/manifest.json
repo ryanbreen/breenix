@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "program": "mkpasswd",
+  "binary": "mkpasswd",
+  "cases": [
+    {
+      "id": "sha512",
+      "argv": [
+        "-m",
+        "sha-512",
+        "-S",
+        "saltstring",
+        "-s"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "sha256",
+      "argv": [
+        "-m",
+        "sha-256",
+        "-R",
+        "1200",
+        "-S",
+        "abcdefgh",
+        "-s"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+Usage: pwck [OPTIONS] [PASSWD SHADOW]
+Check account records or sort by user id.
+  -r, --read-only  Report problems without modifying records.
+  -s, --sort  Sort both files by numeric ID.
+  -R, --root DIR  Resolve account paths under DIR.
+  -q, --quiet  Suppress warnings.
+  -h, --help  Show usage.

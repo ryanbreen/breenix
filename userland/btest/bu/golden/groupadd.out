@@ -1,0 +1,8 @@
+Usage: groupadd [OPTIONS] GROUP
+Allocate a group.
+  -g, --gid ID  Select an unused group ID.
+  -r, --system  Allocate in the system ID range.
+  -R, --root DIR  Resolve account paths under DIR.
+  -P, --prefix DIR  Edit a caller-owned offline database.
+  -f, --force  Accept an existing name or allocate if the ID is taken.
+  -h, --help  Show usage.

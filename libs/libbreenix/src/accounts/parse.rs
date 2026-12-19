@@ -106,6 +106,14 @@ fn days(text: &[u8]) -> Option<Option<u32>> {
 }
 impl<'a> Shadow<'a> {
     pub fn parse(line: &'a [u8]) -> Option<Self> {
+        let entry = Self::record(line)?;
+        let hash = entry.fields[1].strip_prefix(b"!").unwrap_or(entry.fields[1]);
+        (!hash.starts_with(b"$5$")).then_some(entry)
+    }
+
+    /// Administrative readers also retain SHA-256 records. The session
+    /// verifier still accepts only SHA-512.
+    pub fn record(line: &'a [u8]) -> Option<Self> {
         let f = fields::<9>(line)?;
         if !valid_name(f[0]) || !f[8].is_empty() {
             return None;
@@ -140,7 +148,11 @@ impl<'a> Shadow<'a> {
 }
 
 fn valid_hash(hash: &[u8]) -> bool {
-    let Some(mut body) = hash.strip_prefix(b"$6$") else {
+    let (mut body, length) = if let Some(body) = hash.strip_prefix(b"$6$") {
+        (body, 86)
+    } else if let Some(body) = hash.strip_prefix(b"$5$") {
+        (body, 43)
+    } else {
         return false;
     };
     if let Some(rest) = body.strip_prefix(b"rounds=") {
@@ -158,7 +170,7 @@ fn valid_hash(hash: &[u8]) -> bool {
     let alphabet = |b: &u8| b.is_ascii_alphanumeric() || b"./".contains(b);
     (1..=16).contains(&end)
         && body[..end].iter().all(alphabet)
-        && body[end + 1..].len() == 86
+        && body[end + 1..].len() == length
         && body[end + 1..].iter().all(alphabet)
 }
 

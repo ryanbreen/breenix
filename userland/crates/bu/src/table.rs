@@ -23,6 +23,8 @@ const COMMANDS: &[Command] = &[
     ("bzip2", "bzip2", Pipe::Ignore, bzip2::main),
     ("cal", "cal", Pipe::Ignore, cal::main),
     ("cat", "cat", Pipe::Default, cat::main),
+    #[cfg(target_os = "breenix")]
+    ("chage", "chage", Pipe::Ignore, chage::main),
     ("chgrp", "chown", Pipe::Default, chgrp::main),
     ("chmod", "chown", Pipe::Default, chmod::main),
     ("chown", "chown", Pipe::Default, chown::main),
@@ -90,7 +92,15 @@ const COMMANDS: &[Command] = &[
     ("getconf", "getconf", Pipe::Default, getconf::main),
     ("getopt", "getopt", Pipe::Default, getopt::main),
     ("grep", "grep", Pipe::Default, grep::main),
+    #[cfg(target_os = "breenix")]
+    ("groupadd", "groupadd", Pipe::Ignore, groupadd::main),
+    #[cfg(target_os = "breenix")]
+    ("groupdel", "groupdel", Pipe::Ignore, groupdel::main),
+    #[cfg(target_os = "breenix")]
+    ("groupmod", "groupmod", Pipe::Ignore, groupmod::main),
     ("groups", "id", Pipe::Default, groups::main),
+    #[cfg(target_os = "breenix")]
+    ("grpck", "grpck", Pipe::Ignore, grpck::main),
     ("gunzip", "gzip", Pipe::Default, gunzip::main),
     ("gzexe", "gzexe", Pipe::Default, gzexe::main),
     ("gzip", "gzip", Pipe::Default, gzip::main),
@@ -157,6 +167,7 @@ const COMMANDS: &[Command] = &[
     ("mkdir", "mkdir", Pipe::Default, mkdir::main),
     ("mkfifo", "mknod", Pipe::Default, mkfifo::main),
     ("mknod", "mknod", Pipe::Default, mknod::main),
+    ("mkpasswd", "mkpasswd", Pipe::Ignore, mkpasswd::main),
     ("mktemp", "mktemp", Pipe::Default, mktemp::main),
     ("more", "more", Pipe::Ignore, more::main),
     #[cfg(target_os = "breenix")]
@@ -196,6 +207,8 @@ const COMMANDS: &[Command] = &[
     ("pstree", "pstree", Pipe::Default, pstree::main),
     ("ptx", "ptx", Pipe::Default, ptx::main),
     ("pv", "pv", Pipe::Default, pv::main),
+    #[cfg(target_os = "breenix")]
+    ("pwck", "pwck", Pipe::Ignore, pwck::main),
     ("pwd", "pwd", Pipe::Default, pwd::main),
     #[cfg(target_os = "breenix")]
     ("pwdx", "pwdx", Pipe::Default, pwdx::main),
@@ -286,6 +299,12 @@ const COMMANDS: &[Command] = &[
     ("updatedb", "updatedb", Pipe::Default, updatedb::main),
     #[cfg(target_os = "breenix")]
     ("uptime", "uptime", Pipe::Default, uptime::main),
+    #[cfg(target_os = "breenix")]
+    ("useradd", "useradd", Pipe::Ignore, useradd::main),
+    #[cfg(target_os = "breenix")]
+    ("userdel", "userdel", Pipe::Ignore, userdel::main),
+    #[cfg(target_os = "breenix")]
+    ("usermod", "usermod", Pipe::Ignore, usermod::main),
     ("users", "users", Pipe::Ignore, users::main),
     ("utmpdump", "utmpdump", Pipe::Ignore, utmpdump::main),
     ("uudecode", "uuencode", Pipe::Default, uudecode::main),

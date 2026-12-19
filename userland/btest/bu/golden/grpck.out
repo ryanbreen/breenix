@@ -1,0 +1,7 @@
+Usage: grpck [OPTIONS] [GROUP GSHADOW]
+Check group records or sort by group id.
+  -r, --read-only  Report problems without modifying records.
+  -s, --sort  Sort both files by numeric ID.
+  -R, --root DIR  Resolve account paths under DIR.
+  -S, --silence-warnings  Suppress warnings.
+  -h, --help  Show usage.

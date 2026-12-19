@@ -83,6 +83,7 @@ const ENTRIES: &[(&str, Entry)] = &[
     ("md5sum", md5sum::main),
     ("mkdir", mkdir::main),
     ("mkfifo", mkfifo::main),
+    ("mkpasswd", mkpasswd::main),
     ("mktemp", mktemp::main),
     ("more", more::main),
     ("mv", mv::main),

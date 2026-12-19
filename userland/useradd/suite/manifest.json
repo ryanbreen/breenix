@@ -1,0 +1,56 @@
+{
+  "format": 1,
+  "program": "useradd",
+  "binary": "useradd",
+  "cases": [
+    {
+      "id": "system",
+      "argv": [
+        "-P",
+        "db",
+        "-r",
+        "-u",
+        "412",
+        "-g",
+        "staff",
+        "-G",
+        "wheel",
+        "-s",
+        "/bin/sh",
+        "-d",
+        "/srv/test",
+        "-c",
+        "Service",
+        "test"
+      ],
+      "source": "gnu",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/passwd",
+        "db/etc/group",
+        "db/etc/gshadow"
+      ]
+    },
+    {
+      "id": "allocate",
+      "fixture": "accounts",
+      "source": "gnu",
+      "argv": [
+        "-P",
+        "db",
+        "-r",
+        "-g",
+        "staff",
+        "-s",
+        "/bin/sh",
+        "-d",
+        "/srv/service",
+        "service"
+      ],
+      "tree": [
+        "db/etc/passwd"
+      ]
+    }
+  ],
+  "provenance": "bcapture --linux uses /work/db for the relative db prefix in the guest scratch directory."
+}
