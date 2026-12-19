@@ -43,7 +43,7 @@ pub(super) fn common(verb: &[u8]) -> Option<&'static [u8]> {
         b"FEAT"=>FEAT,
         b"SYST"=>b"215 UNIX Type: L8\r\n",
         b"NOOP"=>b"200 OK\r\n",
-        b"HELP"=>b"214 USER PASS TYPE PORT EPRT PASV EPSV LIST NLST MLST MLSD RETR STOR APPE REST SIZE MDTM CWD PWD MKD RMD RNFR RNTO DELE QUIT\r\n",
+        b"HELP"=>b"214 STAT USER PASS TYPE PORT EPRT PASV EPSV LIST NLST MLST MLSD RETR STOR APPE REST SIZE MDTM CWD PWD MKD RMD RNFR RNTO DELE QUIT\r\n",
         _=>return None,
     })
 }
@@ -334,6 +334,21 @@ impl State {
                 };
                 fs::rename(from, file)?;
                 b"250 Renamed\r\n"
+            }
+            b"STAT" if arg.is_empty() => {
+                if self.binary {
+                    b"211 Logged in, TYPE I, MODE S, STRU F\r\n"
+                } else {
+                    b"211 Logged in, TYPE A, MODE S, STRU F\r\n"
+                }
+            }
+            b"STAT" => {
+                let meta = fs::metadata(file)?;
+                let code = if meta.is_dir() { 212 } else { 213 };
+                let mut out = format!("{code}-Status\r\n ").into_bytes();
+                facts(&meta, arg, &mut out)?;
+                write!(out, "{code} End\r\n")?;
+                return Ok(out);
             }
             b"SIZE" | b"MDTM" => return metadata(verb, file, self.binary),
             b"MLST" => return metadata(verb, target, self.binary),

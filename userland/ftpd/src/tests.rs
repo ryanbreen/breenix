@@ -57,3 +57,13 @@ fn missing_retr_refused_before_preliminary_reply() {
     ftp.expect(b"QUIT", None, b'2').unwrap();
     server.join().unwrap();
 }
+
+#[test]
+fn status_uses_control_connection() {
+    let (mut ftp, server) = control();
+    ftp.expect(b"STAT", None, b'2').unwrap();
+    ftp.expect(b"STAT", Some(b"Cargo.toml"), b'2').unwrap();
+    ftp.expect(b"STAT", Some(b"Cargo.toml/missing"), b'5').unwrap();
+    ftp.expect(b"QUIT", None, b'2').unwrap();
+    server.join().unwrap();
+}
