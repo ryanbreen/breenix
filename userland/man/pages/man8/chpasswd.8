@@ -12,7 +12,7 @@ Database files are limited to 1 MiB. Only a process without elevated IDs may sel
 Import stored password fields.
 .TP
 .B \-c, \-\-crypt\-method METHOD
-Choose SHA256 or SHA512 (default).
+Use SHA512 (default). SHA256 requests and imports are rejected because login cannot use those records.
 .TP
 .B \-s, \-\-sha\-rounds N
 Set the SHA iteration count (default 100000).

@@ -91,8 +91,9 @@ is absent, the first protected group edit initializes a locked mirror.
 The Debian-style service account default uses the local name for GID 65534
 when nogroup is absent. The image provides /usr/sbin/nologin via /bin/nologin.
 
-The batch input limit for chpasswd is 1 MiB. SHA256 is available for
-administrative use. Session authentication still requires SHA512.
+The batch input limit for chpasswd is 1 MiB. It rejects SHA256 requests
+and imports because session authentication requires SHA512. Existing
+SHA256 records survive unrelated edits.
 The host fixture in `userland/crates/bu-shadow/tests/account_commands.py`
 takes the directory of standalone binaries and checks publication, lock
 contention, and cleanup when the editor's parent is killed.

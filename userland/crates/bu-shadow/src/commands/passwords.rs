@@ -29,22 +29,18 @@ pub(super) fn verify(stored: &[u8], input: &Secret) -> Result<()> {
     }
     Ok(())
 }
-fn hash(pw: &[u8], method: u8, rounds: u32) -> Result<Vec<u8>> {
+fn hash(pw: &[u8], rounds: u32) -> Result<Vec<u8>> {
     if !(8..=1024).contains(&pw.len()) {
         return Err("password must contain 8 to 1024 bytes".into());
     }
-    Ok(bu_crypt::crypt(
-        pw,
-        &format!("${method}$rounds={rounds}${}", bu_crypt::salt()?),
-    )?
-    .into_bytes())
+    Ok(bu_crypt::crypt(pw, &format!("$6$rounds={rounds}${}", bu_crypt::salt()?))?.into_bytes())
 }
 pub(super) fn new_password() -> Result<Vec<u8>> {
     let first = prompt("New password: ")?;
     if first.0 != prompt("Retype new password: ")?.0 {
         return Err("the passwords do not match".into());
     }
-    hash(&first.0, 6, 100000)
+    hash(&first.0, 100000)
 }
 fn report(row: &Row) -> Result<()> {
     let state = match row[1].first() {
@@ -166,11 +162,10 @@ pub(super) fn batch(db: &mut Db, a: &Args) -> Result<()> {
     {
         return Err("incompatible options".into());
     }
-    let method = match a.get("crypt-method").unwrap_or(b"SHA512") {
-        b"SHA512" => 6,
-        b"SHA256" => 5,
-        _ => return Err("unsupported password method".into()),
-    };
+    let method = a.get("crypt-method").unwrap_or(b"SHA512");
+    if !matches!(method, b"SHA512" | b"SHA256") {
+        return Err("unsupported password method".into());
+    }
     let rounds = a
         .get("sha-rounds")
         .map(number)
@@ -190,6 +185,9 @@ pub(super) fn batch(db: &mut Db, a: &Args) -> Result<()> {
             return Err("batch exceeds 1 MiB".into());
         }
     }
+    // Check the whole input for malformed records even when the requested
+    // method is unusable. Never stage a hash that session login will discard.
+    let mut unsupported = method == b"SHA256";
     for line in input.0[..used].split_inclusive(|b| *b == b'\n') {
         let line = line.strip_suffix(b"\n").unwrap_or(line);
         let i = line
@@ -200,15 +198,29 @@ pub(super) fn batch(db: &mut Db, a: &Args) -> Result<()> {
         lookup(&db.users, user)?;
         let n = lookup(&db.passwords, user)?;
         let value = &line[i + 1..];
+        if a.has("encrypted")
+            && value
+                .strip_prefix(b"!")
+                .unwrap_or(value)
+                .starts_with(b"$5$")
+        {
+            unsupported = true;
+        }
+        if unsupported {
+            continue;
+        }
         db.passwords[n][1] = if a.has("encrypted") {
             if value.is_empty() || value.contains(&b':') {
                 return Err("invalid password field".into());
             }
             value.to_vec()
         } else {
-            hash(value, method, rounds)?
+            hash(value, rounds)?
         };
         db.passwords[n][2] = ac::today().to_string().into_bytes();
+    }
+    if unsupported {
+        return Err("SHA256 is unsupported by login, use SHA512".into());
     }
     Ok(())
 }
