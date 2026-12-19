@@ -20,6 +20,46 @@ import dev_base
 DRIVER = 'librustc_driver-fixture.so'
 
 
+class DevBaseTest(unittest.TestCase):
+    def test_host_command_can_be_published_alongside_linker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = 'x86_64-breenix'
+            (root / 'sysroot/lib/rustlib' / target / 'lib').mkdir(parents=True)
+            files = {}
+            for name in (f'targets/{target}.json', 'lib/libc.a', 'lib/linker.ld'):
+                path = root / name
+                path.parent.mkdir(exist_ok=True)
+                path.touch()
+                files[name] = {'sha256': dev_base.sha256(path)}
+            twins = {}
+            for stage, tool in (('k5', 'rustc'), ('k7', 'cargo')):
+                path = root / tool
+                path.touch()
+                twins[f'BREENIX_MAC_{tool.upper()}'] = str(path)
+                record = root / 'toolchain/rust-host' / stage / 'x86_64.json'
+                record.parent.mkdir(parents=True)
+                record.write_text(json.dumps({f'mac_{tool}_sha256': dev_base.sha256(path)}))
+
+            def build(args, **kwargs):
+                if '--target-dir' not in args:
+                    return
+                directory = args[args.index('--target-dir') + 1]
+                if '--target' in args:
+                    binary = directory / target / 'release/host'
+                else:
+                    binary = directory / 'release/bld'
+                binary.parent.mkdir(parents=True)
+                binary.write_bytes(binary.name.encode())
+
+            with patch.dict(os.environ, twins), patch.object(dev_base, 'ROOT', root), \
+                    patch.object(dev_base, 'inputs', return_value='0' * 64), \
+                    patch.object(dev_base, 'programs', return_value=[('host', '/usr/bin/host', '0755', 0)]), \
+                    patch.object(subprocess, 'run', build):
+                out = dev_base.build(root, {'files': files})
+                self.assertEqual(dev_base.prebuilt(out, 'host').read_bytes(), b'host')
+
+
 class ToolchainStageTest(unittest.TestCase):
     arch = 'x86_64'
 
