@@ -481,6 +481,14 @@ fn main() {
         }
         return;
     }
-    if root == filesystem_root::RootFs::Breenfs { SUITE.run(); }
+    if root == filesystem_root::RootFs::Breenfs {
+        // A progress panel owns tty1 and independently vetoes VT_ACTIVATE.
+        // Leave the console to the VT case until the final results panel.
+        if matches!(selected, None | Some("breenfs-console" | "test-root" | "test-root/vt-lock")) {
+            suite(SUITE.id, SUITE.title, SUITE.categories).defer_display().run();
+        } else {
+            SUITE.run();
+        }
+    }
     suite(SUITE.id, SUITE.title, &SUITE.categories[..SUITE.categories.len() - 1]).run()
 }
