@@ -132,7 +132,10 @@ pub fn format(
     }
     let imap = (inodes + 1).div_ceil(8192);
     let base = 2 + imap + inodes.div_ceil(per);
-    let zmap = zones.checked_sub(base).ok_or_else(invalid)?.div_ceil(8193);
+    // Each map block removes one data zone and supplies 8192 bits.
+    // Bit zero is reserved, so the last data zone needs a bit of its own.
+    let available = zones.checked_sub(base).ok_or_else(invalid)?;
+    let zmap = (available + 1).div_ceil(8193);
     let first = base + zmap;
     if first >= zones {
         return Err(invalid());
@@ -295,7 +298,7 @@ impl Walk<'_> {
         Ok(())
     }
 }
-/// Discover all reachable inodes before proposing updates. Invalid pointers,
+/// Trace reachable inodes before proposing updates. Invalid pointers,
 /// duplicate zones, and malformed directories abort before the first write.
 pub fn check(
     f: &mut (impl Read + Write + Seek),

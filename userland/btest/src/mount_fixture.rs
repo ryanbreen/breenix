@@ -1,5 +1,5 @@
-//! A supervised UFS mount under the private case directory. Never select
-//! mounts by type for cleanup, since another suite may also be using UFS.
+//! A supervised UFS mount under the private case directory. Cleanup selects
+//! by path because another suite may also be using UFS.
 use std::{
     fs::{self, File},
     io::{self, Read},

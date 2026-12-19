@@ -1,6 +1,13 @@
 use bu_minix::{check, format, Repair};
 use std::io::Cursor;
 #[test]
+fn last_zone_after_reserved_bitmap_bit() {
+    let mut f = Cursor::new(vec![0; 8197 * 1024]);
+    let x = format(&mut f, 8197, false, 30, false, Some(32)).unwrap();
+    assert_eq!(x.first, 6);
+    assert_eq!(check(&mut f, Repair::Never, &mut Vec::new()).unwrap(), 0);
+}
+#[test]
 fn formats_and_repairs_both_inode_sizes() {
     for (v2, n, links) in [(false, 14, 13), (true, 30, 2)] {
         let mut f = Cursor::new(vec![0; 65536]);
