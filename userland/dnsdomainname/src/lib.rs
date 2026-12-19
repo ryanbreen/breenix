@@ -1,4 +1,5 @@
 //! Read-only hostname(1) domain alias.
+#![forbid(unsafe_code)]
 use std::{ffi::OsString, process::ExitCode};
 const HELP: &str = "Usage: dnsdomainname [-d|-f|-s|-I]
 Show the DNS suffix of the canonical name. Use -f for the whole name,

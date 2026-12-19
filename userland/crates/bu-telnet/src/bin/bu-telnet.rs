@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_telnet::Session;
 fn main() {
     let mut s = Session::default();

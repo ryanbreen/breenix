@@ -1,5 +1,6 @@
 //! RFC 1350. Stop-and-wait transfers use one block of storage.
 //! No option request means a 512-byte DATA payload and a short final block.
+#![forbid(unsafe_code)]
 use std::{
     io::{self, Read, Write},
     net::{SocketAddr, UdpSocket},

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 fn main() {
     for (v, n) in [(false, 14), (true, 30)] {
         let mut f = std::io::Cursor::new(vec![0; 65536]);

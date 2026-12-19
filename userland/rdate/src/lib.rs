@@ -1,4 +1,5 @@
 //! RFC 868, TCP TIME service.
+#![forbid(unsafe_code)]
 use bu_time::{Timestamp, Zone};
 use std::{
     ffi::OsString,

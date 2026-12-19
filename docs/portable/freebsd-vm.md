@@ -209,8 +209,8 @@ processes are the runner, its login ancestors, and the probe.
 
 ### Chroot in a temporary jail
 
-Use the guarded build above with `BREPLAY_PACKAGES="chroot id touch"` or
-the full core selection. From the same clean checkout, bundle just the
+Use the guarded build above with `BREPLAY_PACKAGES="chroot id touch bu"` or
+the full core selection and `bu`. From the same clean checkout, bundle just the
 runner, the three checked executables, the suite, and its package manifest.
 Keep the commit and both SHA-256 digests with the bundle.
 
@@ -221,6 +221,13 @@ COPYFILE_DISABLE=1 tar -cf target/chroot.tar userland/chroot/suite userland/chro
   -C "$out/artifacts/$target/release" chroot id touch
 shasum -a 256 scripts/freebsd-chroot-jail.sh target/chroot.tar
 ```
+
+That bundle replays the individual binary. For the `bu` form, make a second
+bundle with `bu` in place of `chroot id touch`, and sign and send it the same
+way. The script takes no arguments, so the signed bundle selects the form:
+one that holds `bu` is replayed with `--package bu`, and the runner links
+chroot and its helpers to it. Each bundle gives one record, under
+`freebsd-x86_64-individual` or `freebsd-x86_64-bu`.
 
 Sign only the reviewed bundle from the guarded build. Keep the signing
 key on the build machine. A signature authorizes the bundled runner and
@@ -246,6 +253,13 @@ removal. It reports each failed step and returns failure if cleanup fails.
 The doas rule remains for subsequent signed builds. After a cleanup error,
 inspect the named resources before another run. The unprivileged regression
 test is `nice -n 15 sh tests/freebsd-chroot-jail.sh` from the checkout root.
+On macOS run it with `dash`, because `/bin/sh` there writes text that a closed
+pipe refused to the next open output, and the test sees it as a difference.
+
+The guest keeps the script that its seed installed, and the replay account
+cannot replace it. After a change to the script, compare its digest with
+`sha256 /usr/local/sbin/freebsd-chroot-jail` in the guest, and
+[rebuild the guest](#rebuilding-without-a-guest-administrator) if they differ.
 
 breplay checks real and effective IDs. For root it requires a successful
 `/sbin/sysctl -n security.jail.jailed` reporting 1, as documented in

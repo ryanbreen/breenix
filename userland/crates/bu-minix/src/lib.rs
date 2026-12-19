@@ -1,6 +1,7 @@
 //! MINIX v1 and v2, little-endian, 1 KiB blocks and zones.
 //! Metadata scales with inode and zone counts. Limit images to 1 GiB,
 //! inodes to 65535, and traversal to one block per indirect level.
+#![forbid(unsafe_code)]
 use std::io::{self, Read, Seek, SeekFrom, Write};
 const K: usize = 1024;
 type Block = [u8; K];
