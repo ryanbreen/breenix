@@ -718,6 +718,27 @@ fn format_three_mounts_migration_cutover_and_rescue_by_uuid() {
     }
 }
 
+/// An ARM64 install's volumes have no partition table to mark them.
+#[test]
+fn a_persistent_volume_refuses_writers_after_it_is_unmounted() {
+    use crate::block::claims::{Claim, Refused};
+
+    let _registry = crate::statfs_support::TEST_MOUNTS.lock().unwrap();
+    let intent = captured(RESCUE);
+    let plan = boot::prepare_mounts(Some(&intent), &formats(), |guid, _, _| Ok(breenfs(guid))).unwrap().unwrap();
+    boot::keep_from_writers(plan.iter().map(boot::MountLine::device)).unwrap();
+    let extents: Vec<_> = plan.iter().map(|line| line.device().extent()).collect();
+    assert_eq!(extents.len(), 2);
+    for line in plan {
+        let point = line.point(mount::allocate_id().unwrap(), None, None);
+        drop(line.mount(&formats(), &point).unwrap());
+    }
+    for extent in extents {
+        assert_eq!(Claim::writer(extent).unwrap_err(), Refused::Busy);
+        drop(Claim::mount(extent).unwrap());
+    }
+}
+
 struct GptDisk {
     header: [u8; 512],
     entries: [u8; 1024],

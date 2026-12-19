@@ -88,6 +88,11 @@ impl Drop for Claim {
     }
 }
 
+/// Claim the sectors as a mount of them does, until shutdown.
+pub fn keep(extent: Extent) -> Result<(), Refused> {
+    Claim::mount(extent).map(core::mem::forget)
+}
+
 /// Find a device and claim its sectors. Between the two, BLKRRPART may give the
 /// device's node other sectors, so it is found again once it is claimed, and the
 /// claim stands only when it is of the sectors found then.
