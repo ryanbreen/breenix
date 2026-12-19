@@ -161,6 +161,27 @@ fn size(n: u64, bytes: bool) -> String {
     format!("{}{suffix}", format!("{value:.1}").trim_end_matches(".0"))
 }
 
+fn escape(value: &[u8], raw: bool) -> io::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(value.len());
+    for chunk in value.utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            let mut buf = [0; 4];
+            let bytes = ch.encode_utf8(&mut buf).as_bytes();
+            if ch.is_control() || (raw && matches!(ch, ' ' | '\\')) {
+                for byte in bytes {
+                    write!(out, "\\x{byte:02x}")?;
+                }
+            } else {
+                out.extend_from_slice(bytes);
+            }
+        }
+        for byte in chunk.invalid() {
+            write!(out, "\\x{byte:02x}")?;
+        }
+    }
+    Ok(out)
+}
+
 fn report(
     data: &[u8],
     proc: &Proc,
@@ -230,6 +251,7 @@ fn report(
                 }
                 _ => unreachable!(),
             };
+            let value = escape(&value, opts.raw)?;
             budget = budget
                 .checked_sub(value.len() + 64)
                 .ok_or_else(|| io::Error::other("lock table exceeds 8 MiB"))?;
@@ -254,13 +276,7 @@ fn report(
             if i > 0 {
                 out.write_all(b" ")?
             }
-            for &byte in value {
-                if byte.is_ascii_whitespace() || byte.is_ascii_control() {
-                    write!(out, "\\x{byte:02x}")?
-                } else {
-                    out.write_all(&[byte])?
-                }
-            }
+            out.write_all(value)?;
         }
         writeln!(out)?;
     }

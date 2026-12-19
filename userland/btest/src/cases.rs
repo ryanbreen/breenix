@@ -183,7 +183,12 @@ fn run_case(
         let file = File::create_new(&path).map_err(|e| e.to_string())?;
         file.set_len(4097).map_err(|e| e.to_string())?;
         if let Some(prefix) = goldens.out.strip_suffix(b"{path}\n") {
-            goldens.out = [prefix, path.as_os_str().as_encoded_bytes(), b"\n"].concat();
+            goldens.out = [
+                prefix,
+                scratch.as_os_str().as_encoded_bytes(),
+                b"/lock\\xff\n",
+            ]
+            .concat();
         }
         bu_sys::lock_exclusive(file.as_fd()).map_err(|e| e.to_string())?;
         held = Some(file);
