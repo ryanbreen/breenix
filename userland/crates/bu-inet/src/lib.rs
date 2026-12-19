@@ -4,6 +4,7 @@
 //! for IPv6 on display. Only endpoint lookup consults a resolver.
 #![forbid(unsafe_code)]
 mod endpoint;
+pub mod echo;
 pub use endpoint::*;
 // Numeric scope IDs belong to socket endpoints. Plain addresses and CIDR
 // prefixes have no zone field, so their parsers reject a zone suffix.

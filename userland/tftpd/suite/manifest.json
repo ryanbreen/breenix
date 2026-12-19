@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "program": "tftpd",
+  "binary": "tftpd",
+  "cases": [
+    {
+      "id": "unknown-option",
+      "argv": [
+        "--bad"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "download",
+      "argv": [
+        "."
+      ],
+      "source": "manual",
+      "timeout_ms": 15000,
+      "fixture": "export"
+    }
+  ],
+  "provenance": "The loopback client in btest/src/daemon.rs checks the service exchange. The command must exit successfully with no additional output."
+}

@@ -80,6 +80,7 @@ host
 hostid
 hostname
 id
+inetd
 install
 ipcalc
 join
@@ -127,6 +128,7 @@ od
 paste
 patch
 pathchk
+ping
 pinky
 pr
 printenv
@@ -177,12 +179,14 @@ tee
 telnet
 test
 tftp
+tftpd
 time
 timeout
 tload
 touch
 tput
 tr
+traceroute
 tree
 true
 truncate

@@ -7,6 +7,29 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+/// Require a non-loopback gateway from the guest's active IPv4 default route.
+pub fn gateway() -> io::Result<std::net::Ipv4Addr> {
+    let mut routes = String::new();
+    fs::File::open("/proc/net/route")?
+        .take(65536)
+        .read_to_string(&mut routes)?;
+    for line in routes.lines().skip(1) {
+        let row: Vec<_> = line.split_ascii_whitespace().collect();
+        if row.len() == 11
+            && row[1] == "00000000"
+            && row[7] == "00000000"
+            && u32::from_str_radix(row[3], 16).is_ok_and(|flags| flags & 3 == 3)
+        {
+            let n = u32::from_str_radix(row[2], 16).map_err(io::Error::other)?;
+            let ip = std::net::Ipv4Addr::from(n.to_le_bytes());
+            if !ip.is_unspecified() && !ip.is_loopback() {
+                return Ok(ip);
+            }
+        }
+    }
+    Err(io::Error::other("no IPv4 gateway"))
+}
+
 pub fn privileged(suite: &Suite) -> Result<bool, String> {
     let count = suite
         .cases

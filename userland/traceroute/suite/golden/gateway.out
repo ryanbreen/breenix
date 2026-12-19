@@ -1,0 +1,2 @@
+traceroute to {gateway} ({gateway}), 2 hops max
+  1   {gateway}  {time}ms 

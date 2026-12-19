@@ -1,0 +1,2 @@
+{prog}: unrecognized option '--bad'
+Try '{prog} --help' or 'ftpd --usage' for more information.

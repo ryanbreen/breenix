@@ -580,10 +580,6 @@ name = "tcp_cloexec_exec_test"
 path = "src/tcp_cloexec_exec_test.rs"
 
 [[bin]]
-name = "telnetd"
-path = "src/telnetd.rs"
-
-[[bin]]
 name = "test_mmap"
 path = "src/test_mmap.rs"
 

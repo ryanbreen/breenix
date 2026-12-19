@@ -219,6 +219,20 @@ pub fn poll_output(fd: BorrowedFd<'_>, timeout_ms: i32) -> io::Result<bool> {
     Ok(fds[0].revents & POLLOUT != 0)
 }
 
+/// Wait for input on any of a set of listening sockets.
+pub fn poll_inputs(input: &[BorrowedFd<'_>], timeout_ms: i32) -> io::Result<Vec<bool>> {
+    let mut fds: Vec<_> = input
+        .iter()
+        .map(|fd| PollFd {
+            fd: fd.as_raw_fd(),
+            events: POLLIN,
+            revents: 0,
+        })
+        .collect();
+    wait_ready(&mut fds, timeout_ms)?;
+    Ok(fds.iter().map(|fd| fd.revents != 0).collect())
+}
+
 pub(crate) fn poll_empty(timeout: i32) -> io::Result<()> {
     wait_ready(&mut [], timeout)
 }
