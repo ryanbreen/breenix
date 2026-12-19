@@ -140,3 +140,25 @@ fn directory_escape_denied() {
     }
     assert!(!root.0.join("data").exists());
 }
+
+#[test]
+fn inherited_listener_serves_a_second_peer_while_first_is_idle() {
+    let root = Export::new("parallel");
+    let file = root.0.join("data");
+    fs::write(&file, b"x").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let mut first = Client::request(&root.0, &[], b"\0\x01data\0octet\0timeout\x00255\0");
+    let listener = first.peer;
+    first.receive();
+    let other = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    other
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    other.send_to(b"\0\x01data\0octet\0", listener).unwrap();
+    let mut buf = [0; 6];
+    let (n, addr) = other.recv_from(&mut buf).unwrap();
+    assert_eq!(&buf[..n], b"\0\x03\0\x01x");
+    other.send_to(b"\0\x04\0\x01", addr).unwrap();
+    first.send(b"\0\x04\0\x01");
+    first.finish();
+}

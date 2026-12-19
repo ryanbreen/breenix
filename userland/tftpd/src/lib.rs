@@ -19,7 +19,7 @@ use std::{
 };
 
 const HELP: &str = "Usage: tftpd [OPTIONS] DIRECTORY...
-Serve one TFTP request from inetd or start a standalone server.
+Serve TFTP requests from inetd or start a standalone server.
   -l, --listen          detach and listen on UDP port 69
   -L, --foreground      listen without detaching
   -a, --address=ADDR    listen at numeric ADDR[:PORT] or :PORT
@@ -214,15 +214,19 @@ fn run(args: &[OsString], parsed: bu_opt::Parsed<'_>) -> io::Result<()> {
     loop {
         let mut packet = [0; 513];
         let (n, peer) = listener.recv_from(&mut packet)?;
-        if !standalone {
-            return wire::serve(&exports, local, peer, &packet[..n]);
-        }
         // One Arc per active worker, plus the listener's reference.
         if Arc::strong_count(&exports) <= 8 {
             let exports = Arc::clone(&exports);
             std::thread::Builder::new().spawn(move || {
                 let _ = wire::serve(&exports, local, peer, &packet[..n]);
             })?;
+        }
+        if !standalone {
+            while !bu_sys::terminal::poll_inputs(&[listener.as_fd()], 250)?[0] {
+                if Arc::strong_count(&exports) == 1 {
+                    return Ok(());
+                }
+            }
         }
     }
 }

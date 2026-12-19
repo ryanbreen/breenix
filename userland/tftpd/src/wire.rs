@@ -75,6 +75,10 @@ fn parse(packet: &[u8]) -> Result<Request<'_>, u8> {
             if !(1..=255).contains(&seconds) {
                 return Err(8u8);
             }
+            // Decline the option rather than echoing a different interval.
+            if seconds > 5 {
+                continue;
+            }
             req.timeout = Duration::from_secs(seconds);
         } else if binary && key.eq_ignore_ascii_case(b"tsize") {
             if number()? != 0 && !req.write {
@@ -288,4 +292,11 @@ fn byte_names_and_bad_negotiation() {
         parse(b"\0\x01a\0octet\0timeout\x001\0TIMEOUT\x002\0"),
         Err(8)
     ));
+}
+
+#[test]
+fn silent_peer_cannot_reserve_a_long_timeout() {
+    let req = parse(b"\0\x01data\0octet\0timeout\x00255\0").unwrap();
+    assert!(req.timeout <= Duration::from_secs(5));
+    assert!(req.options.is_empty());
 }

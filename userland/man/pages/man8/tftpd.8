@@ -8,8 +8,8 @@ tftpd \- serve files over TFTP
 .B tftpd
 [\-lLc] [\-a ADDRESS] \-s DIRECTORY
 .SH DESCRIPTION
-By default, accept a single request from the UDP socket on standard input
-and exit after the transfer. Use a datagram wait entry in inetd.conf.
+By default, accept up to eight concurrent requests from the UDP socket on standard input
+and exit when the transfers finish and the socket is idle. Use a datagram wait entry in inetd.conf.
 The service has no automatic startup and provides no authentication.
 Choose a directory containing only files intended for public transfer.
 .PP
@@ -43,7 +43,7 @@ Allow uploads to create new files with mode 0666 in writable directories.
 Requests are limited to 512 bytes. Transfers stream octet or netascii data
 in blocks of 512 bytes by default. Negotiated block sizes range from 8 to
 65464 bytes. The per-block timeout defaults to five seconds and accepts
-1 to 255 seconds. A timed-out transfer ends. The tsize option applies to
+1 to 5 seconds. Longer valid timeout options are declined. A timed-out transfer ends. The tsize option applies to
 octet transfers.
 .SH SEE ALSO
 .BR tftp (1),
