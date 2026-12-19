@@ -26,6 +26,8 @@ const LIMIT: Duration = Duration::from_secs(60);
 const GRACE: Duration = Duration::from_secs(3);
 const CAPTURE: usize = 1 << 20;
 const PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+/// The paths outside the work directory that some Oils cases write to.
+const FIXED: [&str; 3] = ["/tmp/oil-spec-test", "/tmp/spam", "/tmp/eggs"];
 
 #[repr(C)]
 struct Limits {
@@ -75,6 +77,35 @@ fn main() -> ExitCode {
     }
 }
 
+/// Directories that this run created, removed when it ends.
+struct Taken(Vec<PathBuf>);
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            if let Err(error) = remove(path) {
+                eprintln!(
+                    "shell-acid-runner: cannot remove {}: {error}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+/// Create each path, and refuse one that exists, because it is someone else's.
+fn take<'a>(paths: impl IntoIterator<Item = &'a Path>) -> io::Result<Taken> {
+    let mut taken = Taken(Vec::new());
+    for path in paths {
+        fs::create_dir(path).map_err(|error| {
+            let path = path.display();
+            io::Error::new(error.kind(), format!("a case writes to {path}: {error}"))
+        })?;
+        taken.0.push(path.to_owned());
+    }
+    Ok(taken)
+}
+
 fn run(stage: &Path, work: &Path) -> io::Result<()> {
     // SAFETY: These calls change only this process's own settings, before it
     // starts a thread or a child. Each signal number is valid, and 0 is SIG_DFL.
@@ -93,6 +124,18 @@ fn run(stage: &Path, work: &Path) -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
     }
+    let plan = fs::read_to_string(stage.join("plan"))?;
+    let mut scripts = Vec::new();
+    for line in plan.lines() {
+        scripts.push(fs::read(
+            stage.join(line.split('\t').next().unwrap_or_default()),
+        )?);
+    }
+    let _taken = take(FIXED.iter().map(Path::new).filter(|path| {
+        let path = path.as_os_str().as_bytes();
+        let names = |script: &Vec<u8>| script.windows(path.len()).any(|bytes| bytes == path);
+        scripts.iter().any(names)
+    }))?;
     // The directory must be new, so that it cannot hold another run's files.
     fs::create_dir(work)?;
     let work = work.canonicalize()?;
@@ -106,7 +149,6 @@ fn run(stage: &Path, work: &Path) -> io::Result<()> {
         let dir = if helper.ends_with(".py") { &bin } else { &util };
         copy_program(&own, &dir.join(helper))?;
     }
-    let plan = fs::read_to_string(stage.join("plan"))?;
     for (number, line) in plan.lines().enumerate() {
         let [case, input, locale, directory] = line.split('\t').collect::<Vec<_>>()[..] else {
             return Err(io::Error::other(format!("bad plan line: {line}")));
@@ -127,8 +169,6 @@ fn run(stage: &Path, work: &Path) -> io::Result<()> {
             eprintln!("shell-acid-runner: {case}: cannot remove its directory: {error}");
         }
     }
-    // Some Oils cases work in this fixed place.
-    let _ = fs::remove_dir_all("/tmp/oil-spec-test");
     remove(&work)
 }
 
@@ -365,4 +405,25 @@ fn python_repr(bytes: &[u8]) -> String {
     }
     text.push(quote);
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_existing_path_is_refused_and_kept() -> io::Result<()> {
+        let root = env::temp_dir().join(format!("shell-acid-runner-{}", std::process::id()));
+        let (free, used) = (root.join("free"), root.join("used"));
+        fs::create_dir_all(&used)?;
+        fs::write(used.join("keep"), "")?;
+        assert!(take([free.as_path(), used.as_path()]).is_err());
+        assert!(used.join("keep").exists() && !free.exists());
+
+        let taken = take([free.as_path()])?;
+        fs::write(free.join("left"), "")?;
+        drop(taken);
+        assert!(!free.exists());
+        fs::remove_dir_all(root)
+    }
 }
