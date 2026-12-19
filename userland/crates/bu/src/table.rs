@@ -114,6 +114,7 @@ const COMMANDS: &[Command] = &[
     ("fsck-minix", "fsck-minix", Pipe::Default, fsck_minix::main),
     ("fsck.ext2", "e2fsck", Pipe::Default, fsck_ext2::main),
     ("fsck.minix", "fsck-minix", Pipe::Default, fsck_minix::main),
+    ("ftp", "ftp", Pipe::Ignore, ftp::main),
     #[cfg(target_os = "breenix")]
     ("fuser", "fuser", Pipe::Default, fuser::main),
     ("gawk", "gawk", Pipe::Default, gawk::main),
@@ -308,6 +309,7 @@ const COMMANDS: &[Command] = &[
     ("scriptreplay", "scriptreplay", Pipe::Ignore, scriptreplay::main),
     ("sdiff", "sdiff", Pipe::Default, sdiff::main),
     ("sed", "sed", Pipe::Default, sed::main),
+    ("sendmail", "sendmail", Pipe::Ignore, sendmail::main),
     ("seq", "seq", Pipe::Default, seq::main),
     #[cfg(target_os = "breenix")]
     ("setconsole", "setconsole", Pipe::Ignore, setconsole::main),

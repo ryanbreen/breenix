@@ -313,9 +313,9 @@ impl Oracle {
                 };
                 // mandb(8) as root tries to change ownership of the manpath.
                 // Use the unprivileged UID/GID from Debian Policy §9.2.2.
-                // locate also drops group privileges when invoked as root.
+                // locate and sendmail drop group privileges when invoked as root.
                 if (path == "/usr/bin/man" && scratch.join("whatis").is_file())
-                    || path == "/usr/bin/locate"
+                    || matches!(path, "/usr/bin/locate" | "/usr/sbin/sendmail")
                 {
                     cmd.args(["--user", "65534:65534"]);
                 }

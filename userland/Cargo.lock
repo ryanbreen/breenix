@@ -264,6 +264,7 @@ dependencies = [
  "fsck",
  "fsck-ext2",
  "fsck-minix",
+ "ftp",
  "fuser",
  "gawk",
  "getconf",
@@ -402,6 +403,7 @@ dependencies = [
  "scriptreplay",
  "sdiff",
  "sed",
+ "sendmail",
  "seq",
  "setconsole",
  "setfont",
@@ -1625,6 +1627,16 @@ dependencies = [
  "bu-opt",
  "bu-probe",
  "bu-sys",
+]
+
+[[package]]
+name = "ftp"
+version = "0.1.0"
+dependencies = [
+ "bu-ftp",
+ "bu-inet",
+ "bu-sys",
+ "libbreenix",
 ]
 
 [[package]]
@@ -2962,6 +2974,14 @@ dependencies = [
  "bu-opt",
  "bu-regex",
  "bu-sys",
+]
+
+[[package]]
+name = "sendmail"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "libbreenix",
 ]
 
 [[package]]
