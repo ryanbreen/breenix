@@ -37,7 +37,11 @@ pub fn put(ftp: &mut Session, local: &[u8], remote: &[u8]) -> io::Result<()> {
     let file = if local == b"-" {
         None
     } else {
-        Some(File::open(OsStr::from_bytes(local))?)
+        let file = File::open(OsStr::from_bytes(local))?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("not a plain file"));
+        }
+        Some(file)
     };
     ftp.transfer(b"STOR", Some(remote), |socket| match file {
         Some(file) => copy(file, socket, binary, true),
