@@ -23,6 +23,26 @@
       ],
       "source": "gnu",
       "fixture": "records"
+    },
+    {
+      "id": "events",
+      "argv": [
+        "-x",
+        "-f",
+        "mix"
+      ],
+      "source": "gnu",
+      "fixture": "mix"
+    },
+    {
+      "id": "full",
+      "argv": [
+        "-Fxa",
+        "-f",
+        "mix"
+      ],
+      "source": "gnu",
+      "fixture": "mix"
     }
   ]
 }

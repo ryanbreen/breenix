@@ -119,7 +119,9 @@ fn report(path: &OsStr, p: &Parsed<'_>, bad: bool) -> io::Result<()> {
         let end = if bad {
             Some(start)
         } else if r.kind == db::BOOT || r.line == b"~" && r.user == b"reboot" {
-            let end = boundary.map(|(t, _)| t);
+            let end = boundary
+                .filter(|&(_, reason)| reason == "down")
+                .map(|(t, _)| t);
             state = "still running";
             boundary = Some((start, "crash"));
             boot = Some(start);
@@ -135,7 +137,24 @@ fn report(path: &OsStr, p: &Parsed<'_>, bad: bool) -> io::Result<()> {
             }
             tty = b"system down".to_vec();
             boot
+        } else if matches!(r.kind, db::OLD_TIME | db::NEW_TIME) {
+            if !has("system") {
+                continue;
+            }
+            name = b"date".to_vec();
+            tty = if r.kind == db::NEW_TIME {
+                b"new time"
+            } else {
+                b"old time"
+            }
+            .to_vec();
+            None
         } else if r.kind == db::RUN_LEVEL {
+            let until = boundary.map(|(s, _)| s);
+            if matches!(r.pid as u8, b'0' | b'6') {
+                boundary = Some((start, "down"));
+                ends.clear();
+            }
             if !has("system") {
                 continue;
             }
@@ -143,7 +162,7 @@ fn report(path: &OsStr, p: &Parsed<'_>, bad: bool) -> io::Result<()> {
             tty = b"(to lvl ".to_vec();
             tty.push(r.pid as u8);
             tty.push(b')');
-            boundary.map(|(s, _)| s)
+            until
         } else if r.kind == db::DEAD || r.kind == db::USER && r.user.is_empty() {
             ends.insert(&r.line, start);
             continue;
@@ -157,7 +176,11 @@ fn report(path: &OsStr, p: &Parsed<'_>, bad: bool) -> io::Result<()> {
                     state = if r.pid > 0 && !bu_sys::process_gone(r.pid) {
                         "still logged in"
                     } else {
-                        "gone - no logout"
+                        if full {
+                            "gone - no logout"
+                        } else {
+                            " gone - no logout"
+                        }
                     };
                     None
                 }
@@ -215,11 +238,13 @@ fn report(path: &OsStr, p: &Parsed<'_>, bad: bool) -> io::Result<()> {
             };
             write!(
                 buf,
-                " - {finish}  ({days}{:02}:{:02})",
+                " - {finish:<width$}{}({days}{:02}:{:02})",
+                if days.is_empty() { "  " } else { " " },
                 minutes / 60 % 24,
-                minutes % 60
+                minutes % 60,
+                width = if full { 24 } else { 5 }
             )?;
-        } else {
+        } else if !state.is_empty() {
             write!(buf, "   {state}")?;
         }
         if hostlast && !remote.is_empty() {
