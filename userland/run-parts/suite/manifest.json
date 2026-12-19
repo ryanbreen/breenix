@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "program": "run-parts",
+  "binary": "run-parts",
+  "cases": [
+    {
+      "id": "names",
+      "argv": [
+        "--test",
+        "jobs"
+      ],
+      "source": "gnu",
+      "fixture": "jobs"
+    },
+    {
+      "id": "regex",
+      "argv": [
+        "--test",
+        "--regex",
+        "^.*\\.sh$",
+        "jobs"
+      ],
+      "source": "gnu",
+      "fixture": "jobs"
+    },
+    {
+      "id": "report",
+      "argv": [
+        "--report",
+        "jobs"
+      ],
+      "source": "gnu",
+      "fixture": "jobs"
+    }
+  ]
+}

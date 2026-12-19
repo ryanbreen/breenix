@@ -1,0 +1,4 @@
+MAILTO=""
+@reboot echo boot
+@daily echo day
+*/5 1-3 * jan mon-fri echo ok

@@ -1,5 +1,7 @@
 set -eu
 case "$1" in
+    klogd) printf '/opt/records/klogd\tsysklogd 1.5.1-r5\n'; exit ;;
+    crond) set -- cron ;;
     last|lastb|lastlog|mesg|utmpdump|write|runlevel)
         if [ -x "/opt/records/$1" ]; then
             package=util-linux

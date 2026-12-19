@@ -31,6 +31,8 @@ dir var/tmp 1777 0 0
 dir var/log 0755 0 0
 dir var/lib 0755 0 0
 dir var/spool 0755 0 0
+dir var/spool/cron 0755 0 0
+dir var/spool/cron/crontabs 0700 0 0
 dir var/cache 0755 0 0
 dir var/cache/locate 0755 0 0
 dir run 0755 0 0
@@ -305,6 +307,13 @@ bin login bin 0755 0
 bin su bin 4755 0
 bin passwd usr/bin 4755 0
 bin sudo usr/bin 4755 0
+bin crontab usr/bin 4755 0
+bin crond usr/sbin 0755 0
+bin logger usr/bin 0755 0
+bin run-parts usr/bin 0755 0
+bin start-stop-daemon usr/sbin 0755 0
+bin syslogd usr/sbin 0755 0
+bin klogd usr/sbin 0755 0
 bin reboot sbin 0755 0
 bin poweroff sbin 0755 0
 bin init sbin 0755 0
@@ -347,6 +356,7 @@ links usr/libexec/breenix/bu bu pmap printenv printf ps psh pstree pwd pwdx read
 links usr/libexec/breenix/bu bu renice reset resize rev rm rmdir script scriptreplay sed seq setconsole
 links usr/libexec/breenix/bu bu setfont setkeycodes setlogcons setsid sha1sum sha224sum sha256sum
 links usr/libexec/breenix/bu bu sha384sum sha512sum showkey shuf sleep sort split stat stdbuf
+links usr/libexec/breenix/bu bu crond crontab klogd logger run-parts start-stop-daemon syslogd
 links usr/libexec/breenix/bu bu beep hexedit lesskey lsfd lsipc mpstat skill snice tload
 links usr/libexec/breenix/bu bu last lastb lastlog mesg nologin pinky runlevel users utmpdump w wall who write
 links usr/libexec/breenix/bu bu strings stty sync sysctl tac tail tar taskset tee test time timeout

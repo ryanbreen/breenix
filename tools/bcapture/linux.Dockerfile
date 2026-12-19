@@ -1,3 +1,7 @@
+# Debian no longer ships a standalone sysklogd klogd.
+FROM alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc AS kernel-log
+RUN apk add --no-cache sysklogd=1.5.1-r5 && cp "/$(apk info -L sysklogd | grep /klogd$)" /klogd
+
 # The current distribution retired the classic wtmp and lastlog readers.
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS records
 RUN apt-get update && apt-get install -y --no-install-recommends util-linux login bsdextrautils \
@@ -10,7 +14,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends util-linux logi
 
 FROM debian:stable-slim@sha256:a64d9dbf633e2a2503afac76be521dc25d9b5765150b30d31a3914d4ae969cab
 COPY --from=records /records /opt/records
+COPY --from=kernel-log /klogd /opt/records/klogd
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    debianutils dpkg cron inetutils-syslogd musl \
     coreutils grep sed gawk diffutils findutils bc procps psmisc sysstat hexedit beep util-linux util-linux-extra uuid-runtime \
     lsof time pciutils usbutils adjtimex ncurses-bin tree openssh-client openssl rustc \
     moreutils pv locate ipcalc-ng \

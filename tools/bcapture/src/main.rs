@@ -253,7 +253,12 @@ impl Oracle {
             }
             Self::Debian(path) | Self::Linux { path, .. } => {
                 // A shell's cases also run the scripts in their fixtures.
-                let mut cmd = container(self.name() == "bash");
+                let mut cmd = container(matches!(self.name(), "bash" | "run-parts"));
+                // ISC cron creates its validation temporary even for -n.
+                if path == "/usr/bin/crontab" {
+                    cmd.arg("--tmpfs=/var/spool/cron:mode=0700,size=2m");
+                    cmd.arg("--tmpfs=/var/spool/cron/crontabs:mode=0700,size=2m");
+                }
                 let mut mount = |src: &Path, dst: &str| {
                     cmd.arg("--mount").arg(format!(
                         "type=bind,src={},dst={dst},readonly",

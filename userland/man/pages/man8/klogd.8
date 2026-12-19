@@ -1,0 +1,9 @@
+.TH KLOGD 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+klogd \- forward kernel messages
+.SH SYNOPSIS
+.B klogd [\-n] [\-c LEVEL] [\-f FILE]
+.SH DESCRIPTION
+Read /dev/kmsg and forward records with their kernel priority to the local log socket. \-n leaves the reader attached. \-c LEVEL sets the console threshold from 1 to 8.
+.PP
+\-f FILE appends records to a file. A dash selects standard output. \-\-input \- reads saved device records one per line.

@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "program": "bu-syslog",
+  "binary": "bu-syslog",
+  "provenance": "Captured by bcapture --linux from logger structured.",
+  "cases": [
+    {
+      "id": "structured",
+      "argv": [],
+      "env": {"BTEST_ROOT": "1"},
+      "source": "gnu"
+    }
+  ]
+}

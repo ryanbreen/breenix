@@ -1,0 +1,38 @@
+{
+  "entries": [
+    {
+      "path": "jobs",
+      "kind": "directory"
+    },
+    {
+      "path": "jobs/z",
+      "kind": "file",
+      "mode": "0755",
+      "text": "#!/bin/sh\necho last\n"
+    },
+    {
+      "path": "jobs/b.sh",
+      "kind": "file",
+      "mode": "0755",
+      "text": "#!/bin/sh\nexit 1\n"
+    },
+    {
+      "path": "jobs/skip",
+      "kind": "file",
+      "mode": "0644",
+      "text": "#!/bin/sh\nexit 1\n"
+    },
+    {
+      "path": "jobs/a",
+      "kind": "file",
+      "mode": "0755",
+      "text": "#!/bin/sh\necho first >&2\n"
+    },
+    {
+      "path": "jobs/silent",
+      "kind": "file",
+      "mode": "0755",
+      "text": "#!/bin/sh\nexit 0\n"
+    }
+  ]
+}

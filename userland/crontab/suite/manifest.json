@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "program": "crontab",
+  "binary": "crontab",
+  "cases": [
+    {
+      "id": "validate",
+      "argv": [
+        "-n",
+        "-"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-c",
+        "spool",
+        "-l"
+      ],
+      "source": "manual",
+      "fixture": "list"
+    }
+  ]
+}
