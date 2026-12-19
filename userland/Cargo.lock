@@ -647,6 +647,13 @@ name = "bu-fmt"
 version = "0.1.0"
 
 [[package]]
+name = "bu-ftp"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+]
+
+[[package]]
 name = "bu-hash"
 version = "0.1.0"
 dependencies = [
