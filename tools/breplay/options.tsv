@@ -259,3 +259,6 @@ sg	-c	-c:,--command:
 vipw	-s	-s,--shadow -p,--passwd -g,--group -q,--quiet
 vigr	-s	-s,--shadow -p,--passwd -g,--group -q,--quiet
 adduser	--system --group --home --shell --disabled-password	--system --group --home: --shell: --disabled-password
+lslocks	-p -o	-p:,--pid: -o:,--output: -b,--bytes -i,--noinaccessible -n,--noheadings -r,--raw -u,--notruncate --output-all
+slabtop	-o -s	-o,--once -s:,--sort: -d:,--delay: --human -h,--help -V,--version
+fallocate	-l -d -p -o	-l:,--length: -d,--dig-holes -p,--punch-hole -o:,--offset: -n,--keep-size -z,--zero-range -c,--collapse-range -i,--insert-range

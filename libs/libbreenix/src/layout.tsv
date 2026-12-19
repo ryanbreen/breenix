@@ -139,6 +139,9 @@ bin beep usr/bin 0755 0
 bin hexedit usr/bin 0755 0
 bin lesskey usr/bin 0755 0
 bin lsfd usr/bin 0755 0
+bin fallocate usr/bin 0755 0
+bin lslocks usr/bin 0755 0
+bin slabtop usr/bin 0755 0
 bin lsipc usr/bin 0755 0
 bin mpstat usr/bin 0755 0
 bin skill usr/bin 0755 0
@@ -408,6 +411,7 @@ links usr/libexec/breenix/bu bu setfont setkeycodes setlogcons setsid sha1sum sh
 links usr/libexec/breenix/bu bu sha384sum sha512sum showkey shuf sleep sort split stat stdbuf
 links usr/libexec/breenix/bu bu dig dnsdomainname host nc nslookup rdate ss telnet tftp
 links usr/libexec/breenix/bu bu crond crontab klogd logger run-parts start-stop-daemon syslogd
+links usr/libexec/breenix/bu bu fallocate lslocks slabtop
 links usr/libexec/breenix/bu bu beep hexedit lesskey lsfd lsipc mpstat skill snice tload
 links usr/libexec/breenix/bu bu last lastb lastlog mesg nologin pinky runlevel users utmpdump w wall who write
 links usr/libexec/breenix/bu bu strings stty sync sysctl tac tail tar taskset tee test time timeout
