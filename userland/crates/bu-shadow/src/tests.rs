@@ -78,3 +78,14 @@ fn unrelated_rows() {
         .contains("other:$5$"));
     f.cmd("groupdel", &[b"staff"]).unwrap();
 }
+
+#[test]
+fn pwck_reports_all() {
+    let f = Fixture::new("check");
+    f.put("shadow", "a:!:1:0:99999:7:::\nextra:!:1:0:99999:7:::\n");
+    let message = f.cmd("pwck", &[b"-r"]).unwrap_err();
+    assert!(
+        message.contains("/home/a") && message.contains("shadow") && message.contains("extra"),
+        "{message}"
+    );
+}

@@ -48,20 +48,63 @@ pub fn check(db: &mut Db, tool: &str, a: &Args, root: &Path) -> Result<()> {
             return Err(String::new());
         }
     } else {
-        for row in &db.users {
-            if !a.has("quiet")
-                && (!root.join(path(&row[5][1..])).is_dir()
-                    || !root.join(path(&row[6][1..])).is_file())
-            {
-                return Err("missing home directory or login shell".into());
+        let mut errors = Vec::new();
+        let names = |rows: &Table| rows.iter().map(|r| r[0].clone()).collect::<BTreeSet<_>>();
+        let users = names(&db.users);
+        let passwords = names(&db.passwords);
+        let gids: BTreeSet<_> = db.groups.iter().map(|r| &r[2]).collect();
+        for (i, row) in db.users.iter().enumerate() {
+            let label = format!(
+                "passwd line {} user '{}'",
+                i + 1,
+                String::from_utf8_lossy(&row[0])
+            );
+            if !passwords.contains(&row[0]) {
+                errors.push(format!("{label}: missing shadow entry"));
+            }
+            if !gids.contains(&row[3]) {
+                errors.push(format!(
+                    "{label}: missing primary group {}",
+                    String::from_utf8_lossy(&row[3])
+                ));
+            }
+            if !a.has("quiet") {
+                for (field, kind, exists) in [
+                    (
+                        &row[5],
+                        "home directory",
+                        root.join(path(&row[5][1..])).is_dir(),
+                    ),
+                    (
+                        &row[6],
+                        "login shell",
+                        root.join(path(&row[6][1..])).is_file(),
+                    ),
+                ] {
+                    if !exists {
+                        errors.push(format!(
+                            "{label}: missing {kind} '{}'",
+                            path(field).display()
+                        ));
+                    }
+                }
             }
         }
-        if db
-            .passwords
-            .iter()
-            .any(|r| parse::id(&r[2]).is_some_and(|d| d > ac::today()))
-        {
-            return Err("future password change date".into());
+        for (i, row) in db.passwords.iter().enumerate() {
+            let label = format!(
+                "shadow line {} user '{}'",
+                i + 1,
+                String::from_utf8_lossy(&row[0])
+            );
+            if !users.contains(&row[0]) {
+                errors.push(format!("{label}: missing passwd entry"));
+            }
+            if parse::id(&row[2]).is_some_and(|d| d > ac::today()) {
+                errors.push(format!("{label}: future password change date"));
+            }
+        }
+        if !errors.is_empty() {
+            return Err(errors.join("\n"));
         }
     }
     db.validate()
