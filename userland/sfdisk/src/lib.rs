@@ -98,11 +98,12 @@ const TYPES: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 pub fn kind(gpt: bool, s: &str) -> Result<String> {
-    if !gpt && matches!(s, "E" | "extended") {
+    if !gpt && (s == "E" || s.eq_ignore_ascii_case("extended")) {
         return Ok("5".into());
     }
     let s = match s {
-        "" | "-" | "linux" => "L",
+        v if v.eq_ignore_ascii_case("linux") => "L",
+        "" | "-" => "L",
         "swap" => "S",
         "uefi" => "U",
         "lvm" => "V",
@@ -177,7 +178,7 @@ fn fields(line: &str) -> Result<Vec<&str>> {
             if c == '"' {
                 quoted = !quoted
             }
-            c == ',' && !quoted
+            matches!(c, ',' | ';') && !quoted
         })
         .map(str::trim)
         .collect();
