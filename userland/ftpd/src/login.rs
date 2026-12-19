@@ -40,14 +40,8 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     for fd in 0..3 {
         bu_sys::launch::redirect(&null, fd)?
     }
-    signal::sigaction(SIGCHLD, Some(&Sigaction::ignore()), None)?;
-    loop {
-        let (stream, _) = listener.accept()?;
-        if let Fork::Child = shell::fork()? {
-            drop(listener);
-            return login(stream, opts);
-        }
-    }
+    signal::sigaction(SIGCHLD, Some(&Sigaction::default_action()), None)?;
+    login(super::accept_session(listener, shell::fork)?, opts)
 }
 
 fn denied(name: &str) -> bool {

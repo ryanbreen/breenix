@@ -79,3 +79,22 @@ fn binary_type_before_login() {
     );
     assert!(binary);
 }
+
+#[test]
+fn failed_fork_does_not_end_daemon() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let first = TcpStream::connect(address).unwrap();
+    let second = TcpStream::connect(address).unwrap();
+    let mut fail = true;
+    let accepted = super::accept_session(listener, || {
+        if std::mem::take(&mut fail) {
+            Err(std::io::ErrorKind::WouldBlock.into())
+        } else {
+            Ok(bu_sys::shell::Fork::Child)
+        }
+    })
+    .unwrap();
+    assert_ne!(first.local_addr().unwrap(), accepted.peer_addr().unwrap());
+    assert_eq!(second.local_addr().unwrap(), accepted.peer_addr().unwrap());
+}

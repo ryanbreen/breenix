@@ -77,3 +77,37 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     #[cfg(not(target_os = "breenix"))]
     diag.error("FTP login requires Breenix", 1)
 }
+
+#[cfg(any(target_os = "breenix", test))]
+fn accept_session(
+    listener: std::net::TcpListener,
+    mut fork: impl FnMut() -> io::Result<bu_sys::shell::Fork>,
+) -> io::Result<std::net::TcpStream> {
+    use bu_sys::shell::{wait, Fork};
+    use std::{thread::sleep, time::Duration};
+    const LIMIT: usize = 32;
+    let mut sessions = 0;
+    loop {
+        while sessions > 0 {
+            match wait(-1, sessions >= LIMIT, false) {
+                Ok(Some(_)) => sessions -= 1,
+                Ok(None) => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        let stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                sleep(Duration::from_millis(100));
+                continue;
+            }
+        };
+        match fork() {
+            Ok(Fork::Child) => return Ok(stream),
+            Ok(Fork::Parent(_)) => sessions += 1,
+            Err(_) => sleep(Duration::from_millis(100)),
+        }
+    }
+}
