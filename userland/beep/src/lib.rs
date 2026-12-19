@@ -11,7 +11,7 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
     let mut final_delay = false;
     let mut args = argv.skip(1);
     let mut out = io::stdout().lock();
-    let invalid = || io::Error::other("invalid tone argument");
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid tone argument");
     while let Some(arg) = args.next() {
         let s = arg.as_encoded_bytes();
         match s {
@@ -31,7 +31,6 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                 if *k == b'f' {
                     let hz = v.parse::<f64>().map_err(|_| invalid())?;
                     if !(hz > 0. && hz < 20000.) {
-                        writeln!(out, "beep: Error: Could not open any device")?;
                         return Err(invalid());
                     }
                 } else {
@@ -62,9 +61,14 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
     Ok(())
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    if run(argv).is_ok() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+    match run(argv) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("beep: {e}");
+            if e.kind() == io::ErrorKind::InvalidInput {
+                eprintln!("{HELP}");
+            }
+            ExitCode::FAILURE
+        }
     }
 }

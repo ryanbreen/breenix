@@ -9,7 +9,7 @@
         "-f",
         "0"
       ],
-      "source": "gnu"
+      "source": "manual"
     },
     {
       "id": "repeat",
