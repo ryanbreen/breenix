@@ -39,6 +39,7 @@
     {"id": "errexit-eval", "argv": ["-ec", "eval 'false || true'; echo a; eval false; echo no"], "source": "gnu"},
     {"id": "errexit-negated", "argv": ["-ec", "! false; ! true; echo a; command false; echo no"], "source": "gnu"},
     {"id": "nounset", "argv": [], "source": "gnu"},
+    {"id": "accepted-settings", "argv": ["+h", "-bh", "-o", "nolog", "-c", "case $- in *b*h*|*h*b*) echo letters;; esac; set -o >t; while read -r n v; do case $n in hashall|nolog|notify) echo \"$n $v\";; esac; done <t"], "source": "gnu"},
     {"id": "nounset-option", "argv": ["-uc", "echo a; (echo $x; echo no); echo $?"], "source": "gnu"},
     {"id": "pipefail", "argv": [], "source": "gnu"},
     {"id": "pipefail-option", "argv": ["-o", "pipefail", "-c", "false | true; echo $?"], "source": "gnu"},
@@ -46,8 +47,6 @@
     {"id": "allexport", "argv": ["-ac", "x=1; env >e; while read -r l; do case $l in [xy]=*) echo $l;; esac; done <e; set +a; y=2; env >e; while read -r l; do case $l in [xy]=*) echo $l;; esac; done <e"], "source": "gnu"},
     {"id": "noclobber-option", "argv": ["-Cc", "echo a >f; echo b >f; echo $?; echo c >|f; cat f"], "source": "gnu"},
     {"id": "noglob", "argv": ["-fc", "echo *; echo [a]"], "source": "gnu", "fixture": "files"},
-    {"id": "notify", "argv": ["-bhc", "(exit 3) & wait $!; echo $?"], "source": "gnu"},
-    {"id": "ignoreeof", "argv": ["-o", "ignoreeof", "-o", "nolog", "-c", "echo a"], "source": "gnu"},
     {"id": "noexec", "argv": ["-nc", "echo no; >made; (exit 3)"], "source": "gnu"},
     {"id": "noexec-syntax", "argv": ["-nc", "echo no\nif true; fi"], "source": "gnu"},
     {"id": "noexec-setting", "argv": [], "source": "gnu"},
@@ -147,6 +146,7 @@
     {"id": "read-error", "argv": ["-c", "psh -s <d; echo \"$?\"; (. ./d; echo no); echo \"$?\""], "source": "manual", "fixture": "files"},
     {"id": "interactive", "source": "manual", "argv": ["-i"], "env": {"PS1": "$x>\n", "PS2": "more>\n", "ENV": "${PWD}/set.sh"}, "fixture": "files"},
     {"id": "terminal", "source": "manual", "argv": ["-i"], "env": {"TERM": "xterm", "PS1": "$(echo ready >>/dev/tty)\n"}, "steps": [{"wait": "ready", "row": 1, "col": 1}, {"send": "cat && echo no\r"}, {"send": "line\r"}, {"wait": "line", "row": 4, "col": 1}, {"send": "\u0003"}, {"wait": "ready", "row": 5, "col": 3}, {"send": "echo s=$?\r"}, {"wait": "ready", "row": 8, "col": 1}, {"send": "read x; echo \"[$x]\"\r"}, {"send": "a word\r"}, {"wait": "ready", "row": 12, "col": 1}, {"send": "exit\r"}, {"exit": true}]},
+    {"id": "ignoreeof", "source": "manual", "argv": ["-i", "-o", "ignoreeof"], "env": {"TERM": "xterm", "PS1": "$(echo ready >>/dev/tty)\n"}, "steps": [{"wait": "ready", "row": 1, "col": 1}, {"send": "\u0004"}, {"wait": "ready", "row": 2, "col": 1}, {"send": "exit\r"}, {"exit": true}]},
     {"id": "interactive-exec", "argv": ["-ic", "exec kill -TERM $$"], "source": "manual"}
   ]
 }

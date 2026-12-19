@@ -38,6 +38,23 @@ fn a_failure_credits_only_its_reviewed_option() {
 }
 
 #[test]
+fn a_shell_setting_without_an_effect_earns_no_credit() {
+    let map = option_map("psh");
+    assert!(map.contains(r#""accepted-settings":["-c"]"#), "{map}");
+    assert!(map.contains(r#""ignoreeof":["-i","@ignoreeof"]"#), "{map}");
+    for name in [
+        "-b",
+        "-h",
+        "@nolog",
+        "@trap",
+        "@job-control",
+        "@conditional",
+    ] {
+        assert!(!map.contains(&format!("\"{name}\"")), "{name} {map}");
+    }
+}
+
+#[test]
 fn usage_forms_require_actions() {
     let editor = option_map("vi");
     assert!(editor.contains(r#""edit":["@editing","@file","@substitution","@write-quit"]"#));

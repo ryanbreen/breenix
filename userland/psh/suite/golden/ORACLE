@@ -34,6 +34,7 @@ errexit-redirect	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a709956
 errexit-eval	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 errexit-negated	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 nounset	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+accepted-settings	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 nounset-option	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 pipefail	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 pipefail-option	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
@@ -41,8 +42,6 @@ errexit-pipefail	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a709956
 allexport	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 noclobber-option	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 noglob	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
-notify	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
-ignoreeof	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 noexec	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 noexec-syntax	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 noexec-setting	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10

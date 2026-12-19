@@ -320,6 +320,10 @@ impl Inventory {
                 }
                 continue;
             }
+            // A plus sign turns a setting off, and more options can follow.
+            if program == "psh" && word.len() > 1 && word.starts_with(b"+") {
+                continue;
+            }
             if !word.starts_with(b"-") || word == b"-" {
                 operand.get_or_insert((original, args.len()));
                 if stop_at_operand || program == "sed" {
@@ -400,6 +404,12 @@ impl Inventory {
                     found.insert(form);
                 }
             }
+        }
+        if program == "psh" {
+            // psh accepts these, but they change only what `$-` and `set -o`
+            // show. It always remembers commands, -b waits for job control,
+            // and nolog for command history.
+            found.retain(|name| !matches!(*name, "-b" | "-h" | "@nolog"));
         }
         found
     }
