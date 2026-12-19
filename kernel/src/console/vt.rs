@@ -216,6 +216,8 @@ struct Pending {
 
 /// Which terminal is in the foreground, and the switch under way.
 pub(super) struct Switching {
+    /// Global VT_LOCKSWITCH state (console contract 4.4).
+    locked: bool,
     /// The foreground terminal (0-based).
     pub(super) fg: usize,
     /// The foreground terminal's acquisition is complete.
@@ -236,7 +238,7 @@ pub(super) struct Switching {
 
 impl Switching {
     pub(super) const fn new() -> Self {
-        Self { fg: 0, acquired: true, check: None, pending: None, next: None, epoch: 0, display_owner: None, display_stack: Vec::new(), switched: (0, 0) }
+        Self { locked: false, fg: 0, acquired: true, check: None, pending: None, next: None, epoch: 0, display_owner: None, display_stack: Vec::new(), switched: (0, 0) }
     }
 }
 
@@ -393,10 +395,30 @@ impl Terminals<'_> {
         })
     }
 
-    /// A switch request (section 4.4): `VT_ACTIVATE`, `chvt` or a key.
+    pub(super) fn lock_switch(&mut self, root: bool, lock: bool, effects: &mut Effects) -> Result<(), i32> {
+        if !root { return Err(EPERM); }
+        self.sw.locked = lock;
+        // Discard keys on both boundaries, including a chord awaiting render.
+        KEY_SWITCH.store(0, Ordering::Release);
+        if lock {
+            self.sw.next = None;
+            if let Some(Pending { from, phase: Phase::Releasing { .. } | Phase::Released, .. }) = self.sw.pending {
+                self.sw.pending = None;
+                if let Some(mode) = self.vts[from].process {
+                    effects.signal(mode.owner, mode.acqsig);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A switch request (section 4.4) from `VT_ACTIVATE`, `chvt`, or a key.
     pub(super) fn request(&mut self, to: usize, source: Source, effects: &mut Effects) -> Result<(), i32> {
         if to >= VT_COUNT || (to >= LOGIN_COUNT && self.vts[to].grid.cols() == 0) {
             return Err(ENXIO);
+        }
+        if self.sw.locked {
+            return if to == self.sw.fg { Ok(()) } else { Err(EBUSY) };
         }
         // The previous switch's read-back holds the displayed frame. A release
         // leaves the foreground as it is, so it is asked for at once; any
@@ -850,6 +872,10 @@ pub(super) fn foreground_graphics() -> bool {
     FG_GRAPHICS.load(Ordering::Acquire)
 }
 
+pub fn lock_switch(root: bool, lock: bool) -> Result<(), i32> {
+    with_terminals(|terminals, effects| terminals.lock_switch(root, lock, effects))
+}
+
 /// `VT_ACTIVATE`: ask for a switch to terminal `vt` (1-based).
 pub fn activate(vt: u64, source: Source) -> Result<(), i32> {
     if !(1..=VT_COUNT as u64).contains(&vt) {
@@ -876,13 +902,14 @@ pub(super) fn key_switch_pending() -> Option<usize> {
 /// Make the switch request a key left, from the render thread. A refusal is
 /// logged by the request (section 4.4); the key is consumed either way.
 pub(super) fn take_key_switch() {
-    let switch = KEY_SWITCH.swap(0, Ordering::AcqRel);
-    if switch == 0 {
-        return;
-    }
-    let (vt, chord) = ((switch & 0xff) as usize, (switch >> 8) as usize);
-    let source = Source::Key(super::keymap::CHORDS[chord]);
-    let _ = with_terminals(|terminals, effects| terminals.request(vt - 1, source, effects));
+    if KEY_SWITCH.load(Ordering::Acquire) == 0 { return; }
+    with_terminals(|terminals, effects| {
+        let switch = KEY_SWITCH.swap(0, Ordering::AcqRel);
+        if switch == 0 { return; }
+        let (vt, chord) = ((switch & 0xff) as usize, (switch >> 8) as usize);
+        let source = Source::Key(super::keymap::CHORDS[chord]);
+        let _ = terminals.request(vt - 1, source, effects);
+    });
 }
 
 /// `VT_WAITACTIVE`: block until terminal `vt` (1-based) is the foreground and

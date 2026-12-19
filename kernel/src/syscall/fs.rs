@@ -4741,13 +4741,14 @@ pub fn sys_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> SyscallResult
 
 /// Reserve storage before reporting success, preserving the open description's offset.
 pub fn sys_fallocate(fd: i32, mode: u32, offset: i64, len: i64) -> SyscallResult {
-    use super::errno::{EBADF, EFBIG, EINVAL, ENODEV, EOPNOTSUPP, ESPIPE};
+    use super::errno::{EBADF, EFBIG, EINVAL, ENODEV, ESPIPE};
+    use crate::fs::vfs::falloc;
 
     if offset < 0 || len <= 0 {
         return SyscallResult::Err(EINVAL as u64);
     }
-    if mode != 0 {
-        return SyscallResult::Err(EOPNOTSUPP as u64);
+    if let Err(errno) = falloc::validate(mode) {
+        return SyscallResult::Err(errno.into());
     }
     let entry = match super::metadata::io_entry(fd) {
         Ok(entry) => entry,
@@ -4765,7 +4766,7 @@ pub fn sys_fallocate(fd: i32, mode: u32, offset: i64, len: i64) -> SyscallResult
     let Some(end) = offset.checked_add(len) else {
         return SyscallResult::Err(EFBIG as u64);
     };
-    if end as u64 > super::resource::current_fsize() {
+    if mode & falloc::KEEP_SIZE == 0 && end as u64 > super::resource::current_fsize() {
         super::resource::signal_fsize();
         return SyscallResult::Err(EFBIG as u64);
     }
@@ -4773,7 +4774,7 @@ pub fn sys_fallocate(fd: i32, mode: u32, offset: i64, len: i64) -> SyscallResult
         Ok(cred) => cred,
         Err(errno) => return SyscallResult::Err(errno),
     };
-    match file.open.fs.preallocate(&file.open.node, offset as u64, len as u64, !cred.privileged()) {
+    match file.open.fs.fallocate(&file.open.node, mode, offset as u64, len as u64, !cred.privileged()) {
         Ok(()) => SyscallResult::Ok(0),
         Err(errno) => SyscallResult::Err(errno.into()),
     }

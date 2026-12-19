@@ -550,12 +550,9 @@ impl<'a> Tree<'a> {
         }
     }
 
-    /// F7: a regular file's extents are aligned, disjoint, start below its size rounded up to
-    /// 4 KiB (or, with a TRIM item, at or past it), fit their REF and have flags 0; nblocks is
-    /// their sum.
+    /// F7 counts reserved extents in nblocks even when they start beyond EOF.
+    /// Full mode checks their contents in zero_tails.
     fn extent_geometry(&self, ino: u64, inode: &Inode, obj: &Object<'_>, out: &mut Findings) {
-        let limit = u128::from(inode.size).div_ceil(BLOCK_BYTES) * BLOCK_BYTES;
-        let trimmed = self.pending_trim_from(ino);
         let mut reached: u128 = 0;
         let mut sum: u64 = 0;
         for &(offset, p) in &obj.extents {
@@ -575,9 +572,6 @@ impl<'a> Tree<'a> {
             }
             if flags != 0 {
                 out.push(("F7", format!("{label}: flags {flags:#x}")));
-            }
-            if u128::from(offset) >= limit && !trimmed.is_some_and(|from| u128::from(offset) >= from) {
-                out.push(("F7", format!("{label}: starts at or past size {} rounded up to 4 KiB", inode.size)));
             }
             if u128::from(offset) < reached {
                 out.push(("F7", format!("{label}: overlaps the extent before it")));
