@@ -1,4 +1,4 @@
-//! Run one unprivileged suite against a verified, prebuilt command.
+//! Run one suite against a verified, prebuilt command.
 #[cfg(test)]
 mod backlog;
 mod capture;
@@ -721,6 +721,42 @@ fn shared_account(
     Ok(program == "renice" && case.argv.iter().any(|a| a == "-u" || a == "--user") && !private()?)
 }
 
+fn root_suite(suite: &Suite, package: Option<&str>) -> Result<()> {
+    if suite.program != "chroot"
+        || suite.binary != "chroot"
+        || !matches!(package, None | Some("chroot" | "bu"))
+        || !suite
+            .cases
+            .iter()
+            .all(|case| case.env.get("BTEST_ROOT").is_some_and(|v| v == "1"))
+    {
+        return Err("root requires the chroot suite with BTEST_ROOT=1 on each case".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn root_gate_suite() {
+    let mut suite =
+        Suite::parse(include_str!("../../../userland/chroot/suite/manifest.json")).unwrap();
+    assert!(root_suite(&suite, None).is_ok());
+    suite.program = "renice".into();
+    assert!(root_suite(&suite, None).is_err());
+    suite.program = "chroot".into();
+    suite.cases[0].env.remove("BTEST_ROOT");
+    assert!(root_suite(&suite, None).is_err());
+}
+
+#[test]
+fn root_gate_artifact() {
+    let mut suite =
+        Suite::parse(include_str!("../../../userland/chroot/suite/manifest.json")).unwrap();
+    assert!(root_suite(&suite, Some("bu")).is_ok());
+    assert!(root_suite(&suite, Some("renice")).is_err());
+    suite.binary = "renice".into();
+    assert!(root_suite(&suite, Some("bu")).is_err());
+}
+
 fn replay(
     rooted: bool,
     path: &Path,
@@ -730,9 +766,6 @@ fn replay(
     root: &Path,
     aliases: impl Iterator<Item = OsString>,
 ) -> Result<(Json, bool)> {
-    if rooted && suite.program != "chroot" {
-        return Err("only the chroot suite runs as root".into());
-    }
     let mut variants = variants::load(path, &suite)?;
     let answered = variants::answered(&suite, &variants);
     let bin = root.join("bin");
@@ -919,6 +952,9 @@ fn run() -> Result<bool> {
     const USAGE: &str = "Usage: breplay [--package NAME] BINARY SUITE NEW_WORK_ROOT [ALIAS ...]";
     let first = args.next().ok_or(USAGE)?;
     if first == "--option-map" {
+        if rooted {
+            return Err("option mapping requires an unprivileged account".into());
+        }
         let path = PathBuf::from(args.next().ok_or(USAGE)?);
         let system = args.next();
         if args.next().is_some() {
@@ -949,6 +985,9 @@ fn run() -> Result<bool> {
         (None, first)
     };
     let binary = PathBuf::from(binary);
+    if rooted && binary == Path::new("__pty-job") {
+        return Err("PTY supervision requires an unprivileged account".into());
+    }
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     if binary == Path::new("__pty-job") {
         job::supervise()?;
@@ -968,6 +1007,9 @@ fn run() -> Result<bool> {
         .op("resolve suite path")?;
     let root = PathBuf::from(args.next().ok_or(USAGE)?);
     let suite = Suite::parse(&fs::read_to_string(path.join("manifest.json")).op("read manifest")?)?;
+    if rooted {
+        root_suite(&suite, package.as_deref())?;
+    }
     DirBuilder::new()
         .mode(0o700)
         .create(&root)

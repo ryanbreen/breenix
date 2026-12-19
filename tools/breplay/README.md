@@ -1,7 +1,8 @@
 # Replay a userland suite on a host
 
 `breplay [--package NAME] BINARY SUITE NEW_WORK_ROOT [ALIAS ...]` runs the cases in
-`SUITE/manifest.json` as the invoking, unprivileged account. It requires
+`SUITE/manifest.json` as the invoking account. Use an unprivileged account
+except for chroot on Linux and FreeBSD as described below. It requires
 a trusted, prebuilt command for the host and a trusted suite. It does no
 installation or guest setup. On macOS, the guard checks the suite program's
 Cargo tree and refuses a dependency on libbreenix. It compares the staged
@@ -244,7 +245,11 @@ Two suites need different container options.
 - `chroot` needs root for chroot(2). Drop the default capabilities, add back
   SETGID, SETUID, and SYS_CHROOT, and use `--user=0:0`. The runner accepts
   root only with exactly that bounding set, and only for this suite. Its
-  privileged cases then run. On macOS and FreeBSD they stay unsupported.
+  privileged cases then run. FreeBSD uses a
+  [temporary guest jail](../../docs/portable/freebsd-vm.md#chroot-in-a-temporary-jail)
+  and checks `security.jail.jailed` before accepting root. Both hosts
+  require the chroot program and binary with `BTEST_ROOT=1` on each case.
+  macOS refuses root and reports the privileged cases as unsupported.
 - `hostname` needs a name that resolves and an address to list. Give the
   container `--hostname=node.example.test` and a private network made with
   `docker network create --internal --ipv6 NAME`.
