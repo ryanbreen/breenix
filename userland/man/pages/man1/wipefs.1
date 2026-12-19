@@ -1,0 +1,33 @@
+.TH WIPEFS 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+wipefs \- list or erase image signatures
+.SH SYNOPSIS
+.B wipefs [-anqi] [-o OFFSET] [-t TYPES] IMAGE...
+.SH DESCRIPTION
+List signatures by default. Erasure changes only the identifying bytes.
+.TP
+.B \-a, \-\-all
+Remove filesystem signatures. Partition tables are preserved even with an explicit offset.
+.TP
+.B \-n, \-\-no\-act
+Show the operation without writing
+.TP
+.B \-o, \-\-offset N
+Select a signature by decimal or hexadecimal offset
+.TP
+.B \-q, \-\-quiet
+Omit erasure reports
+.TP
+.B \-i, \-\-noheadings Omit column names
+
+.TP
+.B \-t, \-\-types LIST Select comma\-separated types
+
+.TP
+.B \-h, \-\-help
+Show this guide
+.TP
+.B \-V, \-\-version
+Show the version
+.SH LIMITS
+Only regular files are probed. Reads cover the first 80 KiB, the fixed FAT root or first FAT32 root cluster, and selected backup headers.

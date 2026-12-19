@@ -156,6 +156,12 @@ impl Inventory {
                 "@file" | "@terminal" => plain && case.argv.len() == 1,
                 "@user" => plain && !case.argv.is_empty(),
                 "@input" => plain,
+                "@export" => {
+                    program == "blkid"
+                        && case.argv.windows(2).any(|pair| {
+                            (pair[0] == "-o" || pair[0] == "--output") && pair[1] == "export"
+                        })
+                }
                 "@strings" => plain && !case.argv.is_empty(),
                 // The terminal diagnostic does not show what was written, so
                 // the case must also compare the file and its contents.

@@ -24,6 +24,7 @@ pub struct Variant<'a> {
     pub unsupported: Option<Reason>,
     pub missing_on_host: bool,
     pub unprivileged: bool,
+    mount_root: bool,
     pub query: bool,
     pub account: Option<&'static str>,
 }
@@ -203,6 +204,16 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
             {
                 variant.unprivileged = true;
             }
+            // The guest mounts a scratch UFS. The host can query its own
+            // root mount without granting the child mount privileges.
+            (Some("mount"), Some("root"), None)
+                if suite.program == "mountpoint"
+                    && (case.argv == ["-q", "mnt"] || case.argv == ["-d", "mnt"]) =>
+            {
+                variant.unprivileged = true;
+                variant.mount_root = true;
+                variant.argv = Some(vec![case.argv[0].clone(), "/".into()]);
+            }
             // The host's own tools answer these in place of the guest golden.
             (Some("query"), Some("inherited"), None)
                 if suite.program == "hostname" && case.env.contains_key("BTEST_ROOT") =>
@@ -377,6 +388,21 @@ impl Variant<'_> {
         priority: fn() -> io::Result<(i32, i32)>,
     ) -> Result<Goldens> {
         let mut golden = Goldens::for_case(suite, case)?;
+        if self.mount_root && case.argv[0] == "-d" {
+            use std::os::unix::fs::MetadataExt;
+            if golden.out != b"{device}\n" {
+                return Err("expected mount device placeholder".into());
+            }
+            let dev = fs::metadata("/")?.dev();
+            #[cfg(target_os = "linux")]
+            let (major, minor) = (
+                ((dev >> 8) & 4095) | ((dev >> 32) & 0xfffff000),
+                (dev & 255) | ((dev >> 12) & 0xffffff00),
+            );
+            #[cfg(not(target_os = "linux"))]
+            let (major, minor) = (bu_sys::device::major(dev), bu_sys::device::minor(dev));
+            golden.out = format!("{major}:{minor}\n").into_bytes();
+        }
         // The host's uname(1) is the oracle, independently of our uname(2).
         crate::compare::system(&mut golden.out, |field| {
             let mut out =

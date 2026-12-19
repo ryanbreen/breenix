@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "program": "mkfs-minix",
+  "binary": "mkfs-minix",
+  "cases": [
+    {
+      "id": "short",
+      "argv": [
+        "-n",
+        "14",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image"
+    },
+    {
+      "id": "v2",
+      "argv": [
+        "-vc",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "-n",
+        "15",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image"
+    }
+  ]
+}

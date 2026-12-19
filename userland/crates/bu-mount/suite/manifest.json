@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "program": "bu-mount",
+  "binary": "bu-mount",
+  "provenance": "mountinfo parent IDs and fstab octal escaping",
+  "cases": [
+    {
+      "id": "layout",
+      "source": "manual",
+      "argv": []
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+ordinary	run	unprivileged
+quiet	run	unprivileged
+devno	run	unprivileged
+mounted	mount	root
+device	mount	root
