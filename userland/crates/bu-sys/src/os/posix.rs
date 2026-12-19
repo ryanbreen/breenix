@@ -271,8 +271,7 @@ pub fn isatty_fd(fd: u32) -> bool {
     unsafe { terminal_fd(fd as i32) == 1 }
 }
 
-/// Load averages on hosts without proc_loadavg(5).
-#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+/// Host load averages without requiring a procfs mount.
 pub fn load_averages() -> io::Result<[f64; 3]> {
     extern "C" {
         fn getloadavg(load: *mut f64, count: i32) -> i32;

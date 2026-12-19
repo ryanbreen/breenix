@@ -1,5 +1,5 @@
 //! tload(1). Keep samples in load units so resizing can rescale the history.
-#[cfg(any(target_os = "freebsd", target_os = "macos"))]
+#[cfg(not(target_os = "breenix"))]
 use bu_sys::load_averages;
 use std::{
     collections::VecDeque,
@@ -8,7 +8,7 @@ use std::{
     os::fd::AsFd,
     process::ExitCode,
 };
-#[cfg(any(target_os = "breenix", target_os = "linux"))]
+#[cfg(target_os = "breenix")]
 fn load_averages() -> io::Result<[f64; 3]> {
     let data = std::fs::read("/proc/loadavg")?;
     let mut words = data

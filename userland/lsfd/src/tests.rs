@@ -12,4 +12,8 @@ fn typed_filter() {
         assert_eq!(q.test(&get).unwrap(), ok);
     }
     assert!(filter::parse(b"PID == 1 or UNKNOWN").is_err());
+    let large = filter::parse(b"INODE == 9007199254740993").unwrap();
+    assert!(!large.test(&|_| b"9007199254740992".to_vec()).unwrap());
+    let named = filter::parse(b"NAME == '01'").unwrap();
+    assert!(!named.test(&|_| b"1".to_vec()).unwrap());
 }

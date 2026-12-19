@@ -2,7 +2,7 @@
 .SH NAME
 mpstat \- sample CPU utilization
 .SH SYNOPSIS
-.B mpstat [\-u] [\-P ALL|LIST] [INTERVAL [COUNT]]
+.B mpstat [\-u] [\-I CPU] [\-P ALL|LIST] [INTERVAL [COUNT]]
 .SH DESCRIPTION
 Report the aggregate since boot when INTERVAL is absent or zero.
 A positive interval gives the seconds between readings. Omit COUNT for
@@ -11,5 +11,8 @@ continuous reporting. A finite run ends with an average over the run.
 Use \-P ALL for aggregate and individual CPUs, or give a comma-separated
 list of CPU numbers and ranges starting at zero.
 The \-u report separates guest time from user and nice time.
+.PP
+Use \-I CPU for individual interrupt rates per processor. This requires
+per-CPU counters in /proc/interrupts. Combine with \-u for both reports.
 .SH SEE ALSO
 vmstat(8), proc_stat(5)

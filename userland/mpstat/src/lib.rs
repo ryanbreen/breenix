@@ -8,6 +8,53 @@ use std::{
 };
 type Ticks = [u64; 10];
 type Sample = BTreeMap<Option<u32>, Ticks>;
+type Irqs = BTreeMap<u32, BTreeMap<Vec<u8>, u64>>;
+
+fn interrupts(data: &[u8]) -> io::Result<Irqs> {
+    let bad = || io::Error::other("no usable per-CPU counters in /proc/interrupts");
+    let mut lines = data.split(|&c| c == b'\n');
+    let mut ids = Vec::new();
+    for col in lines
+        .next()
+        .ok_or_else(bad)?
+        .split(u8::is_ascii_whitespace)
+        .filter(|v| !v.is_empty())
+    {
+        ids.push(
+            col.strip_prefix(b"CPU")
+                .and_then(|id| std::str::from_utf8(id).ok()?.parse().ok())
+                .ok_or_else(bad)?,
+        );
+    }
+    if ids.is_empty() {
+        return Err(bad());
+    }
+    let mut result = Irqs::new();
+    for line in lines {
+        let Some(i) = line.iter().position(|&c| c == b':') else {
+            continue;
+        };
+        let counts = line[i + 1..]
+            .split(u8::is_ascii_whitespace)
+            .filter(|v| !v.is_empty());
+        for (id, count) in ids.iter().zip(counts) {
+            let Some(n) = std::str::from_utf8(count).ok().and_then(|s| s.parse().ok()) else {
+                break;
+            };
+            result
+                .entry(*id)
+                .or_default()
+                .insert(line[..i].trim_ascii().to_vec(), n);
+        }
+    }
+    Ok(result)
+}
+
+fn irq_sample() -> io::Result<Irqs> {
+    let bytes = std::fs::read("/proc/interrupts")
+        .map_err(|e| io::Error::other(format!("cannot read /proc/interrupts: {e}")))?;
+    interrupts(&bytes)
+}
 fn sample() -> io::Result<Sample> {
     let mut rows = Sample::new();
     for (name, v) in bu_proc::Proc::new("/").system_stat()? {
@@ -78,6 +125,40 @@ struct Cpus {
     ranges: Vec<(u32, u32)>,
 }
 impl Cpus {
+    fn irq_report(
+        &self,
+        out: &mut impl Write,
+        stamp: &str,
+        prev: &Irqs,
+        now: &Irqs,
+        elapsed: f64,
+    ) -> io::Result<()> {
+        let sources: std::collections::BTreeSet<_> = now.values().flat_map(|v| v.keys()).collect();
+        write!(out, "\n{stamp:<11} CPU")?;
+        for key in &sources {
+            write!(out, " ")?;
+            out.write_all(key)?;
+            write!(out, "/s")?
+        }
+        writeln!(out)?;
+        for (&cpu, counts) in now {
+            if !self.ranges.is_empty() && !self.includes(Some(cpu)) {
+                continue;
+            }
+            write!(out, "{stamp:<11} {cpu:>3}")?;
+            for key in &sources {
+                let n = counts.get(*key).copied().unwrap_or_default();
+                let old = prev
+                    .get(&cpu)
+                    .and_then(|row| row.get(*key))
+                    .copied()
+                    .unwrap_or_default();
+                write!(out, " {:7.2}", n.saturating_sub(old) as f64 / elapsed)?;
+            }
+            writeln!(out)?;
+        }
+        out.flush()
+    }
     fn parse(&mut self, s: &str) -> io::Result<()> {
         if s == "ALL" {
             self.all = true;
@@ -131,20 +212,23 @@ impl Cpus {
 }
 fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
     let mut cpus = Cpus::default();
+    let mut irq = false;
+    let mut utilization = false;
     let mut numbers = Vec::new();
     let mut args = argv.skip(1);
     let bad = || io::Error::other("invalid option, interval, or count");
     while let Some(arg) = args.next() {
         match arg.to_str().ok_or_else(bad)? {
             "--help" | "-h" => {
-                println!("Usage: mpstat [-u] [-P ALL|LIST] [INTERVAL [COUNT]]\nShow CPU percentages since boot or between samples taken INTERVAL seconds apart.");
+                println!("Usage: mpstat [-u] [-I CPU] [-P ALL|LIST] [INTERVAL [COUNT]]\nShow CPU percentages or interrupt rates since boot or between samples taken INTERVAL seconds apart.");
                 return Ok(());
             }
             "--version" | "-V" => {
                 println!("mpstat {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
-            "-u" => (),
+            "-u" => utilization = true,
+            "-I" if args.next().is_some_and(|arg| arg == "CPU") => irq = true,
             "-P" => cpus.parse(
                 args.next()
                     .as_ref()
@@ -170,6 +254,10 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
         return Err(io::Error::other("processor unavailable"));
     }
     let first = prev.clone();
+    let mut prev_irq = if irq { irq_sample()? } else { Irqs::new() };
+    let first_irq = prev_irq.clone();
+    let first_read = std::time::Instant::now();
+    let mut last_read = first_read;
     let mut time = stamp(&zone, "%T")?;
     let [os, host, release, _, arch, _] = bu_sys::system_fields()?;
     let mut out = io::stdout().lock();
@@ -183,18 +271,57 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
     out.write_all(arch.as_encoded_bytes())?;
     writeln!(out, "_\t({} CPU)", prev.len() - 1)?;
     if seconds == 0 {
-        return cpus.report(&mut out, &time, &time, &Sample::new(), &prev);
+        if !irq || utilization {
+            cpus.report(&mut out, &time, &time, &Sample::new(), &prev)?;
+        }
+        if irq {
+            let data = std::fs::read("/proc/uptime")?;
+            let uptime = std::str::from_utf8(&data)
+                .ok()
+                .and_then(|s| s.split_ascii_whitespace().next()?.parse::<f64>().ok())
+                .filter(|n| *n > 0.)
+                .ok_or_else(bad)?;
+            cpus.irq_report(&mut out, &time, &Irqs::new(), &prev_irq, uptime)?;
+        }
+        return Ok(());
     }
     let mut left = count;
     loop {
         bu_sys::wait_interval(u64::from(seconds) * 1_000_000_000)?;
         let now = sample()?;
         let end = stamp(&zone, "%T")?;
-        cpus.report(&mut out, &time, &end, &prev, &now)?;
+        if !irq || utilization {
+            cpus.report(&mut out, &time, &end, &prev, &now)?;
+        }
+        if irq {
+            let counts = irq_sample()?;
+            let read = std::time::Instant::now();
+            cpus.irq_report(
+                &mut out,
+                &end,
+                &prev_irq,
+                &counts,
+                (read - last_read).as_secs_f64(),
+            )?;
+            prev_irq = counts;
+            last_read = read;
+        }
         if let Some(n) = &mut left {
             *n -= 1;
             if *n == 0 {
-                return cpus.report(&mut out, "Average:", "Average:", &first, &now);
+                if !irq || utilization {
+                    cpus.report(&mut out, "Average:", "Average:", &first, &now)?;
+                }
+                if irq {
+                    cpus.irq_report(
+                        &mut out,
+                        "Average:",
+                        &first_irq,
+                        &prev_irq,
+                        (last_read - first_read).as_secs_f64(),
+                    )?;
+                }
+                return Ok(());
             }
         }
         time = end;

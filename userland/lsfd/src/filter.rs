@@ -10,12 +10,23 @@ fn bad() -> io::Error {
 enum Value {
     Field(String),
     Literal(Vec<u8>),
+    Numeric(Vec<u8>),
 }
 impl Value {
+    fn numeric(&self) -> bool {
+        match self {
+            Self::Numeric(_) => true,
+            Self::Field(k) => matches!(
+                k.as_str(),
+                "PID" | "UID" | "FD" | "MNTID" | "INODE" | "POS" | "SIZE"
+            ),
+            Self::Literal(_) => false,
+        }
+    }
     fn bytes(&self, get: &impl Fn(&str) -> Vec<u8>) -> Vec<u8> {
         match self {
             Self::Field(k) => get(k),
-            Self::Literal(v) => v.clone(),
+            Self::Literal(v) | Self::Numeric(v) => v.clone(),
         }
     }
 }
@@ -35,16 +46,29 @@ enum Node {
     Compare(Value, Op, Value),
     Match(Value, Box<Regex>, bool),
 }
-fn number(v: &[u8]) -> Option<f64> {
+fn integer(v: &[u8]) -> Option<u64> {
     let s = std::str::from_utf8(v).ok()?;
-    if let Ok(n) = s.parse::<f64>() {
-        return n.is_finite().then_some(n);
+    if let Ok(n) = s.parse() {
+        return Some(n);
     }
     let s = s.strip_suffix("iB").unwrap_or(s);
     let power = b"KMGTPEZY"
         .iter()
         .position(|x| Some(x) == s.as_bytes().last())?;
-    Some(s[..s.len() - 1].parse::<u64>().ok()? as f64 * 1024f64.powi(power as i32 + 1))
+    s[..s.len() - 1]
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(1024u64.checked_pow(power as u32 + 1)?)
+}
+fn number(v: &[u8]) -> Option<f64> {
+    if v.contains(&b'.') {
+        return std::str::from_utf8(v)
+            .ok()?
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite());
+    }
+    integer(v).map(|n| n as f64)
 }
 impl Node {
     fn test(&self, get: &impl Fn(&str) -> Vec<u8>) -> Result<bool> {
@@ -56,9 +80,14 @@ impl Node {
             Self::Match(a, re, neg) => re.is_match_bytes(&a.bytes(get)).map_err(|_| bad())? != *neg,
             Self::Compare(a, op, b) => {
                 let (x, y) = (a.bytes(get), b.bytes(get));
-                let cmp = match (number(&x), number(&y)) {
-                    (Some(m), Some(n)) => m.partial_cmp(&n).unwrap_or(Ordering::Equal),
-                    _ => x.cmp(&y),
+                let cmp = if !a.numeric() && !b.numeric() {
+                    x.cmp(&y)
+                } else if let (Some(m), Some(n)) = (integer(&x), integer(&y)) {
+                    m.cmp(&n)
+                } else if let (Some(m), Some(n)) = (number(&x), number(&y)) {
+                    m.partial_cmp(&n).unwrap_or(Ordering::Equal)
+                } else {
+                    return Ok(matches!(op, Op::Ne));
                 };
                 match op {
                     Op::Eq => cmp.is_eq(),
@@ -106,7 +135,7 @@ impl Parser<'_> {
             return Ok(Value::Literal(word.to_ascii_lowercase()));
         }
         if word.first().is_some_and(u8::is_ascii_digit) && number(word).is_some() {
-            return Ok(Value::Literal(word.to_vec()));
+            return Ok(Value::Numeric(word.to_vec()));
         }
         Ok(Value::Field(super::column(word)?))
     }
