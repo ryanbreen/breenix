@@ -1,0 +1,28 @@
+.TH LASTLOG 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+lastlog \- report the most recent login per account
+.SH SYNOPSIS
+.B lastlog [\-R DIR] [\-u LOGIN|RANGE] [\-b DAYS] [\-t DAYS]
+.SH DESCRIPTION
+Read /etc/passwd and look up each numeric ID in /var/log/lastlog.
+Mark accounts with no recorded login.
+.SH OPTIONS
+.TP
+.B \-u, \-\-user
+Select a login name, numeric ID, or inclusive range such as 10\-20.
+Either end of a range can be left open.
+.TP
+.B \-b, \-\-before
+Select logins at least DAYS old.
+.TP
+.B \-t, \-\-time
+Select logins in the past DAYS.
+.TP
+.B \-R, \-\-root
+Read the two files relative to DIR.
+.SH EXAMPLE
+.EX
+lastlog -t 7
+.EE
+.SH SEE ALSO
+last(1)

@@ -1,0 +1,81 @@
+{
+  "format": 1,
+  "program": "who",
+  "binary": "who",
+  "cases": [
+    {
+      "id": "all",
+      "argv": [
+        "-aH",
+        "records"
+      ],
+      "source": "gnu",
+      "fixture": "records"
+    },
+    {
+      "id": "boot",
+      "argv": [
+        "-b",
+        "records"
+      ],
+      "source": "gnu",
+      "fixture": "records"
+    },
+    {
+      "id": "count",
+      "argv": [
+        "-q",
+        "records"
+      ],
+      "source": "gnu",
+      "fixture": "records"
+    },
+    {
+      "id": "users",
+      "argv": [
+        "-u",
+        "records"
+      ],
+      "source": "gnu",
+      "fixture": "records"
+    },
+    {
+      "id": "stdin",
+      "argv": [
+        "-m",
+        "records"
+      ],
+      "source": "gnu",
+      "fixture": "records"
+    },
+    {
+      "id": "short",
+      "argv": [
+        "records"
+      ],
+      "source": "gnu",
+      "fixture": "records"
+    },
+    {
+      "id": "levels",
+      "argv": [
+        "-r",
+        "mix"
+      ],
+      "source": "gnu",
+      "fixture": "mix"
+    },
+    {
+      "id": "posix",
+      "argv": [
+        "-aH",
+        "mix"
+      ],
+      "source": "gnu",
+      "fixture": "mix",
+      "env": {
+        "LC_ALL": "C"
+      }
+    }
+  ]
+}

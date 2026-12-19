@@ -1,0 +1,36 @@
+.TH LAST 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+last \- list past sessions
+.SH SYNOPSIS
+.B last [OPTION]... [USER|TTY]...
+.SH DESCRIPTION
+Read /var/log/wtmp and pair sessions with logout or system events.
+Show newest records first. Match any supplied login name or terminal.
+.SH OPTIONS
+.TP
+.B \-n N, \-\-limit N
+Stop after N matching rows.
+.TP
+.B \-f FILE, \-\-file FILE
+Read the specified log. Repeat to read several logs.
+.TP
+.B \-F, \-\-fulltimes
+Show both dates with seconds and years.
+.TP
+.B \-x, \-\-system
+Include shutdowns and run level changes in session history.
+.TP
+.B \-w, \-\-fullnames
+Keep long names and remote fields.
+.TP
+.B \-a, \-\-hostlast
+Print the remote field last.
+.TP
+.B \-R, \-i
+Hide the remote field or use a numeric address.
+.SH EXAMPLE
+.EX
+last -n 5 -F
+.EE
+.SH SEE ALSO
+lastb(1), lastlog(8)

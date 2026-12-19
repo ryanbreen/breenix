@@ -1,0 +1,29 @@
+.TH W 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+w \- show system load and terminal activity
+.SH SYNOPSIS
+.B w [\-hsfi] [USER]
+.SH DESCRIPTION
+Show the current time, uptime, session count, and load averages.
+Select one login name or list all sessions. JCPU includes every current job
+on the terminal. PCPU belongs to the foreground process shown in WHAT.
+When procfs lacks a foreground group, CPU columns show ? and WHAT shows a dash.
+.SH OPTIONS
+.TP
+.B \-h, \-\-no\-header
+Omit both heading lines.
+.TP
+.B \-s, \-\-short
+Hide the login time and CPU columns.
+.TP
+.B \-f, \-\-from
+Toggle the remote field.
+.TP
+.B \-i, \-\-ip\-addr
+Use a recorded numeric address when available.
+.SH EXAMPLE
+.EX
+w -hs
+.EE
+.SH SEE ALSO
+who(1), uptime(1)
