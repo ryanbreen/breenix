@@ -1,6 +1,6 @@
 //! last(1) and lastb(1). Pair records before applying display filters.
 use bu_opt::{Arg::*, Parsed, Spec};
-use bu_utmp::{self as db, column, Record};
+use bu_utmp::{self as db, Record, column};
 use std::{
     collections::HashMap,
     ffi::{OsStr, OsString},
@@ -78,6 +78,16 @@ fn clipped(data: &[u8], wide: bool, width: usize) -> &[u8] {
     } else {
         &data[..data.len().min(width)]
     }
+}
+fn terminal(out: &mut impl Write, data: &[u8]) -> io::Result<()> {
+    for &byte in data {
+        match byte {
+            128.. => write!(out, "\\{byte:03o}")?,
+            0..=8 | 11..=31 | 127 => out.write_all(&[b'*', byte ^ 64])?,
+            _ => out.write_all(&[byte])?,
+        }
+    }
+    Ok(())
 }
 fn report(path: &OsStr, p: &Parsed<'_>, bad: bool) -> io::Result<()> {
     let has = |key| p.options.iter().any(|o| o.name == key);
@@ -218,7 +228,7 @@ fn report(path: &OsStr, p: &Parsed<'_>, bad: bool) -> io::Result<()> {
             buf.extend(remote);
         }
         buf.push(b'\n');
-        out.write_all(&buf)?;
+        terminal(&mut out, &buf)?;
         shown += 1;
         if limit != 0 && shown == limit {
             break;
@@ -232,6 +242,9 @@ fn report(path: &OsStr, p: &Parsed<'_>, bad: bool) -> io::Result<()> {
         }
     };
     writeln!(out)?;
-    out.write_all(Path::new(path).file_name().unwrap_or(path).as_bytes())?;
+    terminal(
+        &mut out,
+        Path::new(path).file_name().unwrap_or(path).as_bytes(),
+    )?;
     writeln!(out, " begins {}", stamp(first))
 }

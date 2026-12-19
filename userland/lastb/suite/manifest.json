@@ -23,6 +23,15 @@
       ],
       "source": "gnu",
       "fixture": "records"
+    },
+    {
+      "id": "terminal",
+      "argv": [
+        "-f",
+        "bytes"
+      ],
+      "source": "gnu",
+      "fixture": "bytes"
     }
   ]
 }
