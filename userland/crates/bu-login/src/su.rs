@@ -469,8 +469,9 @@ impl Caller {
         if !request.direct {
             env.insert("SHELL".into(), shell.to_owned());
         }
-        // su(1) and runuser(1) leave these two alone when the target is root.
-        if account.uid != 0 {
+        // runuser(1) leaves these two alone when the target is root. su(1) does
+        // too, but Breenix's su names root (docs/users/login.md).
+        if account.uid != 0 || self.name == "su" {
             for key in ["USER", "LOGNAME"] {
                 env.insert(key.into(), OsString::from(&account.name));
             }

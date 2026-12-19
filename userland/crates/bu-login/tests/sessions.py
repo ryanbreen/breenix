@@ -353,8 +353,9 @@ def test_runuser():
 
 
 def test_default_environment():
-    """su(1): USER and LOGNAME change unless the target is root. runuser -u
-    sets them too, and leaves the caller's SHELL and PATH."""
+    """runuser(1): USER and LOGNAME change unless the target is root. With -u,
+    SHELL and PATH stay the caller's. su names root too, as the users suite's
+    su-root-ok case requires."""
     caller = {"HOME": "/h", "SHELL": "/bin/ash", "USER": "caller", "LOGNAME": "caller", "PATH": "/bin:/usr/bin"}
     show = 'echo "$HOME $SHELL $USER $LOGNAME $PATH"'
     own = "/bin:/usr/bin"
@@ -365,7 +366,7 @@ def test_default_environment():
         (("runuser", "-p", "-u", "ua", "--", "/bin/sh", "-c", show), f"/h /bin/ash caller caller {own}"),
         (("runuser", "ua", "-c", show), f"/home/ua /bin/sh ua ua {own}"),
         (("runuser", "root", "-c", show), f"/root /bin/sh caller caller {fixed}"),
-        (("su", "root", "-c", show), f"/root /bin/sh caller caller {fixed}"),
+        (("su", "root", "-c", show), f"/root /bin/sh root root {fixed}"),
     ):
         done = subprocess.run([BINS / argv[0], *argv[1:]], env=caller, capture_output=True, stdin=subprocess.DEVNULL)
         assert done.stdout.decode() == want + "\n", (argv, want, done)
