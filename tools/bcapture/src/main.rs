@@ -24,7 +24,7 @@ enum Oracle {
     },
 }
 
-fn container() -> Command {
+fn container(scripts: bool) -> Command {
     let mut cmd = Command::new("docker");
     cmd.args([
         "run",
@@ -35,7 +35,11 @@ fn container() -> Command {
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "--pids-limit=16",
-        "--tmpfs=/work:size=64m",
+        if scripts {
+            "--tmpfs=/work:exec,size=64m"
+        } else {
+            "--tmpfs=/work:size=64m"
+        },
         "--tmpfs=/tmp",
     ]);
     cmd
@@ -114,7 +118,7 @@ impl Oracle {
         };
         // Resolve the actual file (including administrative tools) and its
         // installed package. Some commands have no version flag.
-        let info = container()
+        let info = container(false)
             .args([
                 image,
                 "/bin/sh",
@@ -246,7 +250,13 @@ impl Oracle {
                 Ok(cmd)
             }
             Self::Debian(path) | Self::Linux { path, .. } => {
-                let mut cmd = container();
+                // Only run-parts needs to execute its scripts in scratch.
+                let mut cmd = container(path == "/usr/bin/run-parts");
+                // ISC cron creates its validation temporary even for -n.
+                if path == "/usr/bin/crontab" {
+                    cmd.arg("--tmpfs=/var/spool/cron:mode=0700,size=2m");
+                    cmd.arg("--tmpfs=/var/spool/cron/crontabs:mode=0700,size=2m");
+                }
                 let mut mount = |src: &Path, dst: &str| {
                     cmd.arg("--mount").arg(format!(
                         "type=bind,src={},dst={dst},readonly",

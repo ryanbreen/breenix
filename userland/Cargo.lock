@@ -462,6 +462,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-cron"
+version = "0.1.0"
+dependencies = [
+ "bu-time",
+]
+
+[[package]]
 name = "bu-diag"
 version = "0.1.0"
 dependencies = [
@@ -648,6 +655,13 @@ version = "0.1.0"
 dependencies = [
  "bu-bytes",
  "libbreenix",
+]
+
+[[package]]
+name = "bu-syslog"
+version = "0.1.0"
+dependencies = [
+ "bu-time",
 ]
 
 [[package]]

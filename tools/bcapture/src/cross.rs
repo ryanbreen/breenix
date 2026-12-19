@@ -173,7 +173,7 @@ impl Support {
         encoded.write_all(data)?;
         let mut decode = |flags: &[&str], output: Stdio| -> Result<_> {
             encoded.rewind()?;
-            Ok(container()
+            Ok(container(false)
                 .args([decoder.image(), "/usr/bin/timeout", "-s", "KILL"])
                 .arg(format!("{}s", case.timeout.as_secs_f64()))
                 .arg(decoder.path())
