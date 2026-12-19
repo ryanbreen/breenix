@@ -12,20 +12,87 @@ fn private(etc: &Path, pid: u32) -> PathBuf {
     etc.join(format!("{PRIVATE}{pid}"))
 }
 
+const TABLES: [(&str, u32); 4] = [
+    ("shadow", 0o600),
+    ("gshadow", 0o600),
+    ("group", 0o644),
+    ("passwd", 0o644),
+];
+
 /// Present in the writer's private directory while its set is incomplete.
-pub(super) fn journal(root: &Path, pid: u32) -> PathBuf {
+fn journal(root: &Path, pid: u32) -> PathBuf {
     private(&root.join("etc"), pid).join("publishing")
 }
 
-/// Put back the tables that differ from those the writer started with.
-fn restore(root: &Path, old: &Db) -> Result<()> {
-    let current = Db::load(root)?;
-    let mut original = old.clone();
-    if current.secrets.is_some() {
-        // A gshadow that the writer created stays as the old groups' mirror.
-        groups::protected(&mut original);
+/// The copy of a database from before the set, as a name under etc.
+fn saved(pid: u32, name: &str) -> String {
+    format!("{PRIVATE}{pid}/original-{name}")
+}
+
+fn sync(dir: &Path) -> Result<()> {
+    fs::File::open(dir)
+        .and_then(|f| f.sync_all())
+        .map_err(ioerr)
+}
+
+/// Call before the first rename of a set. The copies are complete before the
+/// journal names them.
+pub(super) fn begin(root: &Path) -> Result<()> {
+    let (etc, pid) = (root.join("etc"), std::process::id());
+    let create = |path: PathBuf, bytes: &[u8]| {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+            .map_err(ioerr)
+    };
+    for (name, mode) in TABLES {
+        if let Some(bytes) = read(root, name, mode)? {
+            create(etc.join(saved(pid, name)), &bytes)?
+        }
     }
-    original.publish(root, &current, &mut || Ok(()))
+    sync(&private(&etc, pid))?;
+    create(journal(root, pid), b"")
+}
+
+/// The set is complete, or undone.
+pub(super) fn commit(root: &Path, pid: u32) -> Result<()> {
+    fs::remove_file(journal(root, pid)).map_err(ioerr)?;
+    sync(&private(&root.join("etc"), pid))
+}
+
+/// Put back the bytes of each database that the writer replaced.
+fn restore(root: &Path, pid: u32) -> Result<()> {
+    let mut writes = Vec::new();
+    for (name, mode) in TABLES {
+        let original = read(root, &saved(pid, name), 0o600)?;
+        let current = read(root, name, mode)?;
+        if original != current {
+            let (Some(original), Some(current)) = (original, current) else {
+                return Err(format!("cannot restore {name}"));
+            };
+            writes.push((name, mode, original, current));
+        }
+    }
+    ac::replace_set(root, &writes, &mut || Ok(()))
+}
+
+/// Under .pwd.lock, undo what writer `pid` left unfinished. After an error its
+/// locks and its private directory stay. If one of the four locks is gone,
+/// other writers may have gone on, and the copies are out of date.
+fn recover(root: &Path, pid: u32) -> Result<()> {
+    let etc = root.join("etc");
+    let dir = private(&etc, pid);
+    if fs::symlink_metadata(dir.join("pid")).is_ok_and(|m| m.nlink() == 5) {
+        cleanup::scratch(root)?;
+        if journal(root, pid).try_exists().map_err(ioerr)? {
+            restore(root, pid)?;
+            commit(root, pid)?;
+        }
+    }
+    release(&etc, &dir)
 }
 
 fn release(etc: &Path, dir: &Path) -> Result<()> {
@@ -142,23 +209,12 @@ pub(super) fn write(root: &Path, old: &Db, op: impl FnOnce(&Path) -> Result<()>)
             return Err("account database changed".into());
         }
         let result = op(&dir);
-        release(&etc, &dir)?;
-        result
-    };
-    let recover = || {
-        // A death between two renames leaves complete files that disagree.
-        let repair = || {
-            if fs::symlink_metadata(dir.join("pid")).is_ok_and(|m| m.nlink() == 5) {
-                cleanup::scratch(root)?;
-                if journal(root, pid).try_exists().map_err(ioerr)? {
-                    restore(root, old)?;
-                }
-            }
-            Ok(())
+        let released = if result.is_ok() {
+            release(&etc, &dir)
+        } else {
+            recover(root, pid)
         };
-        let result = repair();
-        release(&etc, &dir)?;
-        result
+        result.and(released)
     };
-    cleanup::with_recovery(root, operate, recover)
+    cleanup::with_recovery(root, operate, || recover(root, pid))
 }
