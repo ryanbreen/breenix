@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "program": "rdate",
+  "binary": "rdate",
+  "cases": [
+    {
+      "id": "clock",
+      "argv": [
+        "-p",
+        "-o",
+        "49357",
+        {
+          "hex": "3132372e302e302e31"
+        }
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    }
+  ]
+}

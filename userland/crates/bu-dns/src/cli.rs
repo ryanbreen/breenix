@@ -1,0 +1,358 @@
+//! BIND-style presentation and query selection.
+use super::*;
+use std::{ffi::OsString, process::ExitCode};
+#[derive(PartialEq, Clone, Copy)]
+pub enum Tool {
+    Dig,
+    Host,
+    Nslookup,
+}
+use Tool::*;
+fn usage(tool: Tool) -> &'static str {
+    match tool{
+ Dig=>"Usage: dig [@SERVER] [NAME] [TYPE] [-x ADDRESS] [-p PORT] [+short] [+trace] [+tcp]\nAsk for a record, follow referrals with +trace, or print just the data with +short.",
+ Host=>"Usage: host [-t TYPE] [-p PORT] [-T] [-v] NAME [SERVER]\nLook up addresses and mail routing. A numeric NAME selects a reverse query.",
+ Nslookup=>"Usage: nslookup [-type=TYPE] [-port=PORT] NAME [SERVER]\nQuery the selected resolver for a record or the name belonging to an address."
+ }
+}
+struct Options {
+    tool: Tool,
+    name: Vec<u8>,
+    server: Option<Vec<u8>>,
+    port: u16,
+    ty: Option<u16>,
+    short: bool,
+    trace: bool,
+    verbose: bool,
+    rd: bool,
+    tcp: bool,
+    timeout: Duration,
+    edns: bool,
+    search: bool,
+}
+fn number(b: &[u8]) -> Result<u16> {
+    std::str::from_utf8(b)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .filter(|&x| x != 0)
+        .ok_or_else(malformed)
+}
+impl Options {
+    fn parse(tool: Tool, mut args: impl Iterator<Item = OsString>) -> Result<Self> {
+        let mut o = Self {
+            tool,
+            name: vec![],
+            server: None,
+            port: 53,
+            ty: None,
+            short: false,
+            trace: false,
+            verbose: false,
+            rd: true,
+            tcp: false,
+            timeout: Duration::from_secs(5),
+            edns: tool == Dig,
+            search: tool != Dig,
+        };
+        let bad = || io::Error::other(usage(tool));
+        while let Some(s) = args.next() {
+            let b = s.as_encoded_bytes();
+            let mut value = || {
+                args.next()
+                    .map(OsString::into_encoded_bytes)
+                    .ok_or_else(bad)
+            };
+            match b {
+                b"+short" => o.short = true,
+                b"+trace" => o.trace = true,
+                b"+tcp" | b"-T" | b"-vc" => o.tcp = true,
+                b"+norecurse" | b"-r" | b"-norecurse" => o.rd = false,
+                b"+noedns" => o.edns = false,
+                b"+search" => o.search = true,
+                b"+nosearch" | b"-nosearch" => o.search = false,
+                b"-v" if tool == Host => o.verbose = true,
+                b"-t" => o.ty = Some(kind(&value()?).ok_or_else(bad)?),
+                b"-x" => {
+                    o.ty = Some(12);
+                    o.name = reverse(bu_inet::parse_ip(&value()?).ok_or_else(bad)?)
+                }
+                b"-p" => o.port = number(&value()?)?,
+                b"-W" => o.timeout = Duration::from_secs(number(&value()?)?.into()),
+                [b'@', server @ ..] => o.server = Some(server.to_vec()),
+                _ if b.starts_with(b"-type=") || b.starts_with(b"-querytype=") => {
+                    o.ty = Some(kind(b.rsplit(|c| *c == b'=').next().unwrap()).ok_or_else(bad)?)
+                }
+                _ if b.starts_with(b"-port=") => o.port = number(&b[6..])?,
+                _ if b.starts_with(b"+timeout=") || b.starts_with(b"-timeout=") => {
+                    o.timeout = Duration::from_secs(number(&b[9..])?.into())
+                }
+                [b'-' | b'+', ..] | [] => return Err(bad()),
+                _ if matches!(tool, Dig | Host)
+                    && kind(b).is_some()
+                    && (tool == Dig || !o.name.is_empty()) =>
+                {
+                    o.ty = kind(b)
+                }
+                _ if o.name.is_empty() => o.name = b.to_vec(),
+                _ if tool != Dig && o.server.is_none() => o.server = Some(b.to_vec()),
+                _ => return Err(bad()),
+            }
+        }
+        if o.name.is_empty() {
+            if tool != Dig {
+                return Err(bad());
+            }
+            o.name.push(b'.');
+            o.ty.get_or_insert(2);
+        }
+        if tool != Dig && o.ty.is_none() {
+            if let Some(ip) = bu_inet::parse_ip(&o.name) {
+                o.ty = Some(12);
+                o.name = reverse(ip)
+            }
+        }
+        Ok(o)
+    }
+    fn print(
+        &self,
+        out: &mut impl Write,
+        name: &[u8],
+        ty: u16,
+        m: &Message,
+        server: SocketAddr,
+    ) -> Result<()> {
+        let status = match m.flags & 15 {
+            0 => "NOERROR",
+            1 => "FORMERR",
+            2 => "SERVFAIL",
+            3 => "NXDOMAIN",
+            4 => "NOTIMP",
+            5 => "REFUSED",
+            _ => "UNKNOWN",
+        };
+        let long = self.tool == Dig || self.verbose;
+        if !self.short && long && !self.trace {
+            writeln!(
+                out,
+                "\n;; ->>HEADER<<- opcode: QUERY, status: {status}\n;; QUESTION SECTION:"
+            )?;
+            out.write_all(b";")?;
+            out.write_all(bare(name))?;
+            writeln!(out, ".\t\tIN\t{}", typename(ty))?;
+        }
+        if !self.short && self.tool == Nslookup && m.flags & 0x400 == 0 {
+            writeln!(out, "Non-authoritative answer:")?
+        }
+        let mut section = None;
+        for rr in &m.records {
+            if rr.ty == 41
+                || rr.section != 0 && (!long || self.short)
+                || self.trace && rr.section == 2
+            {
+                continue;
+            }
+            if !self.short {
+                if long {
+                    if !self.trace && section != Some(rr.section) {
+                        section = Some(rr.section);
+                        writeln!(
+                            out,
+                            "\n;; {} SECTION:",
+                            ["ANSWER", "AUTHORITY", "ADDITIONAL"][rr.section as usize]
+                        )?
+                    }
+                    out.write_all(&rr.name)?;
+                    write!(out, "\t\t{}\tIN\t{}\t", rr.ttl, typename(rr.ty))?;
+                } else if self.tool == Host {
+                    out.write_all(&rr.name)?;
+                    write!(
+                        out,
+                        " {} ",
+                        match rr.ty {
+                            1 => "has address",
+                            28 => "has IPv6 address",
+                            15 => "mail is handled by",
+                            12 => "domain name pointer",
+                            5 => "is an alias for",
+                            2 => "name server",
+                            16 => "descriptive text",
+                            _ => "has record",
+                        }
+                    )?;
+                } else if matches!(rr.ty, 1 | 28) {
+                    out.write_all(b"Name:\t")?;
+                    out.write_all(bare(&rr.name))?;
+                    out.write_all(b"\nAddress: ")?;
+                } else {
+                    out.write_all(&rr.name)?;
+                    write!(
+                        out,
+                        "\t{} = ",
+                        match rr.ty {
+                            15 => "mail exchanger",
+                            12 => "name",
+                            2 => "nameserver",
+                            5 => "canonical name",
+                            16 => "text",
+                            _ => "record",
+                        }
+                    )?
+                }
+            }
+            out.write_all(&rr.data)?;
+            out.write_all(b"\n")?;
+        }
+        if !self.short {
+            if self.trace {
+                writeln!(
+                    out,
+                    ";; Received {} bytes from {}#{}",
+                    m.size,
+                    server.ip(),
+                    server.port()
+                )?
+            } else if long {
+                writeln!(
+                    out,
+                    "\n;; SERVER: {}#{}\n;; MSG SIZE  rcvd: {}",
+                    server.ip(),
+                    server.port(),
+                    m.size
+                )?
+            } else if self.tool == Nslookup {
+                writeln!(out)?
+            }
+        }
+        if m.flags & 15 != 0 && self.tool != Dig {
+            return Err(io::Error::other(status));
+        }
+        Ok(())
+    }
+    fn run(&self) -> Result<()> {
+        let config = if self.server.is_none() || self.search && !self.name.contains(&b'.') {
+            Resolver::load(self.port)
+        } else {
+            Resolver::default()
+        };
+        let server = match &self.server {
+            Some(s) => bu_inet::endpoint(s, self.port)?,
+            None => config.server.unwrap_or_else(|| {
+                SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), self.port)
+            }),
+        };
+        let mut c = Client {
+            server,
+            tcp: self.tcp,
+            timeout: self.timeout,
+            edns: self.edns,
+        };
+        let mut out = io::stdout().lock();
+        if !self.short {
+            if self.tool == Host && self.server.is_some() {
+                writeln!(
+                    out,
+                    "Using domain server:\nName: {}\nAddress: {}#{}\nAliases: \n",
+                    server.ip(),
+                    server.ip(),
+                    server.port()
+                )?
+            }
+            if self.tool == Nslookup {
+                writeln!(
+                    out,
+                    "Server:\t\t{}\nAddress:\t{}#{}\n",
+                    server.ip(),
+                    server.ip(),
+                    server.port()
+                )?
+            }
+        }
+        let mut name = self.name.clone();
+        let types: &[u16] = match &self.ty {
+            Some(n) => std::slice::from_ref(n),
+            None => match self.tool {
+                Dig => &[1],
+                Host => &[1, 28, 15],
+                Nslookup => &[1, 28],
+            },
+        };
+        if self.trace {
+            let mut qname = &b"."[..];
+            let mut ty = 2;
+            for level in 0..32 {
+                let m = c.ask(qname, ty, level == 0)?;
+                self.print(&mut out, qname, ty, &m, c.server)?;
+                if level != 0
+                    && (m.flags & 0x400 != 0
+                        || m.records.iter().any(|r| r.section == 0)
+                        || m.flags & 15 != 0)
+                {
+                    return Ok(());
+                }
+                let mut ns = m.records.iter().filter(|r| r.ty == 2 && r.section != 2);
+                let mut next = None;
+                for rr in ns.clone() {
+                    if let Some(ip) = m
+                        .records
+                        .iter()
+                        .filter(|a| {
+                            a.section == 2
+                                && a.name.eq_ignore_ascii_case(&rr.data)
+                                && matches!(a.ty, 1 | 28)
+                        })
+                        .find_map(|a| bu_inet::parse_ip(&a.data))
+                    {
+                        next = Some(SocketAddr::new(ip, self.port));
+                        break;
+                    }
+                }
+                c.server = match next {
+                    Some(addr) => addr,
+                    None => bu_inet::endpoint(
+                        &ns.next()
+                            .ok_or_else(|| io::Error::other("no delegation"))?
+                            .data,
+                        self.port,
+                    )?,
+                };
+                qname = &name;
+                ty = types[0];
+            }
+            return Err(io::Error::other("too many referrals"));
+        }
+        for (i, &ty) in types.iter().enumerate() {
+            let mut response = None;
+            if i == 0 && self.search && !name.contains(&b'.') {
+                for suffix in &config.search {
+                    let candidate = [&name[..], b".", suffix].concat();
+                    let m = c.ask(&candidate, ty, self.rd)?;
+                    if m.flags & 15 != 3 {
+                        name = candidate;
+                        response = Some(m);
+                        break;
+                    }
+                }
+            }
+            let message = match response {
+                Some(m) => m,
+                None => c.ask(&name, ty, self.rd)?,
+            };
+            self.print(&mut out, &name, ty, &message, server)?;
+        }
+        Ok(())
+    }
+}
+pub fn lookup(tool: Tool, argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let mut args = argv.skip(1).peekable();
+    if args.peek().is_some_and(|a| a == "--help") {
+        println!("{}", usage(tool));
+        return ExitCode::SUCCESS;
+    }
+    match Options::parse(tool, args).and_then(|o| o.run()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}

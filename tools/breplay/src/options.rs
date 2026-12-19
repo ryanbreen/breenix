@@ -23,7 +23,7 @@ struct Witness {
 /// hostname(1) answers one query. A later query replaces an earlier one.
 fn credit(program: &str, found: &mut BTreeSet<&'static str>, name: &'static str) {
     const QUERIES: [&str; 7] = ["-s", "-f", "-d", "-a", "-i", "-I", "-A"];
-    if program == "hostname" && QUERIES.contains(&name) {
+    if matches!(program, "hostname" | "dnsdomainname") && QUERIES.contains(&name) {
         found.retain(|n| !QUERIES.contains(n));
     }
     found.insert(name);
@@ -145,6 +145,38 @@ impl Inventory {
                     b":s/o/X/\rj&:q!\r" => found.extend(["@editing", "@substitution"]),
                     _ => {}
                 }
+            }
+        }
+        if matches!(program, "dig" | "host") {
+            for word in &case.argv {
+                match word.as_bytes() {
+                    b"+short" => {
+                        found.insert("+short");
+                    }
+                    b"+trace" => {
+                        found.insert("+trace");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if program == "nslookup"
+            && case
+                .argv
+                .iter()
+                .any(|s| s.as_bytes().starts_with(b"-type="))
+        {
+            found.insert("-type");
+        }
+        if program == "telnet" && case.argv.len() == 2 {
+            found.insert("@host-port");
+            if case.script.as_ref().is_some_and(|script| {
+                script
+                    .steps
+                    .iter()
+                    .any(|s| matches!(s,Step::Send(b) if b==&[29]))
+            }) {
+                found.insert("@escape");
             }
         }
         let first = case.argv.first().map(|s| s.as_bytes()).unwrap_or_default();

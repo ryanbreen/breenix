@@ -118,6 +118,24 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
     if crate::shell(program, case) {
         profile.push_str(r#"(allow file-read-data (literal "/bin/sh"))"#);
     }
+    if let Some(port) = crate::peer::port(program, &case.id) {
+        profile.push_str(&format!(
+            "(allow network-outbound (remote ip \"{}:{port}\"))",
+            std::net::Ipv4Addr::LOCALHOST
+        ));
+        if program == "nc" && case.id == "stream" {
+            profile.push_str("(allow network-bind (local tcp \"*:49362\"))");
+        }
+        if matches!(program, "tftp" | "nc" | "dig" | "nslookup" | "host") {
+            profile.push_str("(allow network-bind (local udp \"*:*\") )");
+        }
+        if program == "tftp" {
+            profile.push_str(&format!(
+                "(allow network-outbound (remote udp \"{}:*\"))",
+                std::net::Ipv4Addr::LOCALHOST
+            ));
+        }
+    }
     if program == "syslogd" && case.id == "route" {
         // The fixture sends to its own pathname inside the case directory.
         profile.push_str(r#"(allow network-bind network-outbound (subpath (param "CASE")))"#);

@@ -1,7 +1,9 @@
+#[cfg(not(target_os = "breenix"))]
+use std::net::ToSocketAddrs;
 use std::{
     fs::File,
     io::{self, Read},
-    net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket},
+    net::{IpAddr, SocketAddr, TcpStream, UdpSocket},
     os::fd::AsFd,
     time::Duration,
 };
@@ -66,6 +68,13 @@ pub fn endpoint(host: &[u8], port: u16) -> io::Result<SocketAddr> {
         }
     }
     let name = text.map_err(io::Error::other)?;
+    #[cfg(target_os = "breenix")]
+    {
+        let answer =
+            libbreenix::dns::resolve_auto(name).map_err(|_| io::Error::other("no address"))?;
+        Ok(SocketAddr::new(IpAddr::from(answer.addr), port))
+    }
+    #[cfg(not(target_os = "breenix"))]
     (name, port)
         .to_socket_addrs()?
         .next()

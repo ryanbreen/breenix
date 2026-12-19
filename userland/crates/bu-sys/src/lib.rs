@@ -14,9 +14,11 @@ pub use file_status::Mount;
 pub use file_status::{fstatfs, statfs};
 mod mode;
 mod os;
+mod tcp;
 mod types;
 #[cfg(target_os = "macos")]
 pub use os::abi::disable_atime_updates;
+pub use tcp::connect_bound;
 #[cfg(not(target_os = "breenix"))]
 pub type Mode = os::abi::Mode;
 pub use mode::mode_string;

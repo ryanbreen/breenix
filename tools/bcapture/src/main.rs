@@ -314,6 +314,15 @@ impl Oracle {
                 {
                     cmd.args(["--user", "65534:65534"]);
                 }
+                let peer = case.filter(|c| c.env.contains_key("LOOPBACK_PEER"));
+                if peer.is_some() {
+                    let driver = std::env::var_os("BCAPTURE_PEER")
+                        .ok_or("set BCAPTURE_PEER to the Linux peer driver")?;
+                    cmd.arg("--mount").arg(format!(
+                        "type=bind,src={},dst=/peer,readonly",
+                        Path::new(&driver).canonicalize()?.display()
+                    ));
+                }
                 let script = case.and_then(|c| c.script.as_ref());
                 if script.is_some() {
                     if !matches!(self, Self::Linux { .. }) {
@@ -348,6 +357,9 @@ impl Oracle {
                 if let Some(case) = case {
                     if !matches!(case.stdout, Stdout::Capture) {
                         return Err("pipe-specific cases require Homebrew".into());
+                    }
+                    if let Some(peer) = peer {
+                        cmd.arg("/peer").arg(self.name()).arg(&peer.id);
                     }
                     if let Some(script) = script {
                         cmd.arg("/pty")
@@ -820,7 +832,22 @@ fn run() -> Result<()> {
         } else if !case.tree.is_empty() {
             return Err(format!("{id}: missing output tree").into());
         }
-        stage(format!("{id}.out"), &result.out)?;
+        let mut stdout = result.out;
+        if case.env.contains_key("LOOPBACK_PEER") {
+            for (key, address) in [
+                ("{loopback}", std::net::Ipv4Addr::LOCALHOST),
+                ("{wildcard}", std::net::Ipv4Addr::UNSPECIFIED),
+            ] {
+                let value = address.to_string();
+                while let Some(i) = stdout
+                    .windows(value.len())
+                    .position(|s| s == value.as_bytes())
+                {
+                    stdout.splice(i..i + value.len(), key.bytes());
+                }
+            }
+        }
+        stage(format!("{id}.out"), &stdout)?;
         stage(format!("{id}.err"), &result.err)?;
         stage(
             format!("{id}.status"),

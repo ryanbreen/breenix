@@ -1,0 +1,3 @@
+Usage: dnsdomainname [-d|-f|-s|-I]
+Show the DNS suffix of the canonical name. Use -f for the whole name,
+-s for the first label, or -I for configured interface addresses.

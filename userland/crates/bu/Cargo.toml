@@ -19,6 +19,14 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+tftp = { path = "../../tftp" }
+telnet = { path = "../../telnet" }
+rdate = { path = "../../rdate" }
+nslookup = { path = "../../nslookup" }
+nc = { path = "../../nc" }
+host = { path = "../../host" }
+dnsdomainname = { path = "../../dnsdomainname" }
+dig = { path = "../../dig" }
 fdisk = { path = "../../fdisk" }
 sfdisk = { path = "../../sfdisk" }
 mkfs-fat = { path = "../../mkfs-fat" }
@@ -247,6 +255,7 @@ znew = { path = "../../znew" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
+ss = { path = "../../ss" }
 umount = { path = "../../umount" }
 useradd = { path = "../../useradd" }
 userdel = { path = "../../userdel" }

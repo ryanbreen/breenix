@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "program": "tftp",
+  "binary": "tftp",
+  "cases": [
+    {
+      "id": "download",
+      "argv": [
+        "-m",
+        "binary",
+        {
+          "hex": "3132372e302e302e31"
+        },
+        "49358",
+        "-c",
+        "get",
+        "data"
+      ],
+      "source": "gnu",
+      "tree": [
+        "data"
+      ],
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "upload",
+      "argv": [
+        "-m",
+        "binary",
+        {
+          "hex": "3132372e302e302e31"
+        },
+        "49359",
+        "-c",
+        "put",
+        "data"
+      ],
+      "source": "gnu",
+      "fixture": "file",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    }
+  ]
+}

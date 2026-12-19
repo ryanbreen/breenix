@@ -204,6 +204,15 @@ bin man usr/bin 0755 0
 bin less usr/bin 0755 0
 bin more bin 0755 0
 bin hostname bin 0755 0
+bin dig usr/bin 0755 0
+bin dnsdomainname bin 0755 0
+bin host usr/bin 0755 0
+bin nc usr/bin 0755 0
+bin nslookup usr/bin 0755 0
+bin rdate usr/bin 0755 0
+bin ss usr/bin 0755 0
+bin telnet usr/bin 0755 0
+bin tftp usr/bin 0755 0
 bin uudecode usr/bin 0755 0
 bin uuencode usr/bin 0755 0
 bin uname bin 0755 0
@@ -380,6 +389,7 @@ links usr/libexec/breenix/bu bu pmap printenv printf ps psh pstree pwd pwdx read
 links usr/libexec/breenix/bu bu renice reset resize rev rm rmdir script scriptreplay sed seq setconsole
 links usr/libexec/breenix/bu bu setfont setkeycodes setlogcons setsid sha1sum sha224sum sha256sum
 links usr/libexec/breenix/bu bu sha384sum sha512sum showkey shuf sleep sort split stat stdbuf
+links usr/libexec/breenix/bu bu dig dnsdomainname host nc nslookup rdate ss telnet tftp
 links usr/libexec/breenix/bu bu crond crontab klogd logger run-parts start-stop-daemon syslogd
 links usr/libexec/breenix/bu bu beep hexedit lesskey lsfd lsipc mpstat skill snice tload
 links usr/libexec/breenix/bu bu last lastb lastlog mesg nologin pinky runlevel users utmpdump w wall who write

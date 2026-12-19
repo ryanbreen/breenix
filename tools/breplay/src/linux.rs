@@ -181,6 +181,9 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
             allow(&rules, Path::new(path), READ_FILE)?;
         }
     }
+    if program == "ss" && case.id == "bound" {
+        allow(&rules, Path::new("/proc/net/udp"), READ_FILE)?;
+    }
     if program == "hostname" {
         allow(&rules, Path::new("/etc/hosts"), READ_FILE)?;
     }

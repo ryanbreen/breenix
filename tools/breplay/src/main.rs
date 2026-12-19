@@ -16,6 +16,8 @@ mod host;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod job;
 mod options;
+#[path = "../../../userland/btest/src/peer.rs"]
+mod peer;
 #[path = "../../../userland/btest/src/scratch.rs"]
 mod scratch;
 #[cfg(target_os = "linux")]
@@ -650,6 +652,7 @@ fn run_case(
         )
         .into());
     }
+    let peer = peer::Peer::start(program, &case.id)?;
     let prefix = variant.prefix(case, &goldens.out);
     #[cfg(target_os = "linux")]
     let result = if let Some(script) = &case.script {
@@ -659,6 +662,7 @@ fn run_case(
     };
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     let result = capture::run(cmd, case, prefix, bytes.as_deref(), deadline, budget)?;
+    peer.finish()?;
     if let Some(target) = target {
         target.finish()?;
     }

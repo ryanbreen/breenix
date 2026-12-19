@@ -1,7 +1,7 @@
 //! Numeric Internet addresses for byte-oriented userland tools.
 //!
 //! The standard address types parse RFC 4291 text and use RFC 5952 spelling
-//! for IPv6 on display. Parsing never consults a resolver.
+//! for IPv6 on display. Only endpoint lookup consults a resolver.
 mod endpoint;
 pub use endpoint::*;
 // Numeric scope IDs belong to socket endpoints. Plain addresses and CIDR

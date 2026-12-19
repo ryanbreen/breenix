@@ -66,7 +66,10 @@ impl Transfer {
     fn next(&mut self, opcode: u8, block: u16) -> io::Result<Vec<u8>> {
         let mut buf = [0; 517];
         let (n, peer) = self.socket.recv_from(&mut buf)?;
-        if n < 4 || n > 516 || peer.ip() != self.addr.ip() || self.locked && peer != self.addr {
+        if !(4..=516).contains(&n)
+            || peer.ip() != self.addr.ip()
+            || self.locked && peer != self.addr
+        {
             return Err(invalid());
         }
         if buf[..2] == [0, 5] {
