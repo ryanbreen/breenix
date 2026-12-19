@@ -65,6 +65,25 @@ class Scratch(unittest.TestCase):
             with self.subTest(path=path.name):
                 self.refused(path)
 
+    def test_it_leaves_a_file_that_takes_the_name_while_it_works(self):
+        # A directory swapped in during the build, then a file made during the mkfs.
+        out, old, incoming = self.out, self.tmp / 'old', self.tmp / 'incoming'
+        incoming.mkdir()
+        (incoming / 'swap.img').write_text('PRECIOUS DATA\n')
+        late = out / 'late.img'
+        for tool, command, image in (
+                ('bin/cargo', f'mv "{out}" "{old}" && mv "{incoming}" "{out}"', out / 'swap.img'),
+                ('target/release/breenfs-mkfs', f'echo PRECIOUS DATA > "{late}"', late)):
+            with self.subTest(during=tool):
+                path = self.tmp / tool
+                usual = path.read_text()
+                path.write_text(f'{usual.replace("exit 0", ":")}{command}\n')
+                result = self.make(image)
+                path.write_text(usual)
+                self.assertEqual(image.read_bytes()[:64], b'PRECIOUS DATA\n')
+                self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ['late.img', 'swap.img'])
+
     @unittest.skipUnless(sys.platform == 'darwin', 'the RAM disk comes from hdiutil')
     def test_it_refuses_a_block_device_and_leaves_its_data(self):
         # The only disk this test names is the RAM disk it makes here.
