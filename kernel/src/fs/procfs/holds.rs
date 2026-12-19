@@ -187,7 +187,12 @@ fn fd_target(fd: HeldFd) -> Result<Vec<u8>, u64> {
         PtySlave(_) => "/dev/tty",
         Epoll(_) => "anon_inode:[eventpoll]",
         ProcfsFile { .. } => "anon_inode:[proc]",
-        Ipc(_) => "anon_inode:[ipc]",
+        Ipc(object) => {
+            if let Some(disk) = object.as_any().downcast_ref::<crate::fs::devfs::disk_file::DiskFile>() {
+                return rendered(format_args!("/dev/{}", disk.device_type().name()));
+            }
+            "anon_inode:[ipc]"
+        }
     };
     rendered(format_args!("{name}"))
 }

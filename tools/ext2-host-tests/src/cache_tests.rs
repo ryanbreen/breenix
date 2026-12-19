@@ -28,9 +28,16 @@ impl BlockDevice for CountingDisk {
     fn num_blocks(&self) -> u64 { self.inner.num_blocks() }
 }
 
+fn claimed_mount(
+    inner: Box<dyn BlockDevice>, failed: Arc<core::sync::atomic::AtomicBool>, cached: bool,
+) -> mount_device::MountDevice {
+    let claim = crate::block::claims::Claim::mount(inner.extent()).unwrap();
+    mount_device::MountDevice::new(inner, claim, failed, cached)
+}
+
 fn counted_mount(mut fs: Ext2Fs) -> (Ext2Fs, Arc<Mutex<Vec<Request>>>) {
     let requests = Arc::new(Mutex::new(Vec::new()));
-    fs.device = HostDevice::Mount(Box::new(mount_device::MountDevice::new(
+    fs.device = HostDevice::Mount(Box::new(claimed_mount(
         Box::new(CountingDisk { inner: fs.device.into_inner(), requests: requests.clone() }),
         Arc::new(core::sync::atomic::AtomicBool::new(false)), true)));
     (fs, requests)
@@ -87,7 +94,7 @@ fn ext2_fsync_flush_follows_the_files_last_write() {
 fn remount_read_only_preserves_cached_bytes_and_refuses_backend_writes() {
     let (fs, _, _) = reclaim_checks::directory_fixture();
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let disk = mount_device::MountDevice::new(
+    let disk = claimed_mount(
         Box::new(CountingDisk { inner: fs.device.into_inner(), requests: requests.clone() }),
         Arc::new(core::sync::atomic::AtomicBool::new(false)), true);
     let mut before = [0; 512];
@@ -214,7 +221,7 @@ fn released_file_data_is_read_from_the_device_again() {
         for block in 100..120 { bytes[block * 4096..(block + 1) * 4096].fill(block as u8); }
     }
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let disk = mount_device::MountDevice::new(
+    let disk = claimed_mount(
         Box::new(CountingDisk { inner: fs.device.into_inner(), requests: requests.clone() }),
         Arc::new(core::sync::atomic::AtomicBool::new(false)), true);
     let reads = || requests.lock().unwrap().iter().filter(|r| **r == Request::Read).count();

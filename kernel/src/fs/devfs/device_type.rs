@@ -10,8 +10,10 @@ pub enum DeviceType {
     Random,
     Urandom,
     Watchdog,
-    /// A disk named for mount(2); userspace open is refused.
+    /// /dev/disk<N>
     Disk(u8),
+    /// /dev/disk<N>p<M>: partition M, from 1, of disk N
+    Partition(u8, u8),
     /// E18 input endpoints, instantiated as shared open descriptions.
     InputEvents,
     Uinput,
@@ -91,7 +93,8 @@ impl DeviceType {
     /// Using fixed inode numbers for devices
     pub fn inode(&self) -> u64 {
         match self {
-            DeviceType::Disk(n) => super::disks::INODE_BASE + u64::from(*n),
+            DeviceType::Disk(n) => super::disks::DISK_INODES + u64::from(*n),
+            DeviceType::Partition(n, m) => super::disks::PARTITION_INODES + (u64::from(*n) << 8 | u64::from(*m)),
             DeviceType::Null => 2,
             DeviceType::Random => 46,
             DeviceType::Urandom => 47,

@@ -22,7 +22,7 @@ pub(crate) struct SleepGuard<'a, T> {
 }
 
 impl<T> SleepMutex<T> {
-    pub(crate) fn new(value: T) -> Self {
+    pub(crate) const fn new(value: T) -> Self {
         Self {
             busy: AtomicBool::new(false),
             waiters: WaitQueueHead::new(),

@@ -2,6 +2,7 @@
 //!
 //! Implements the BlockDevice trait for an NVMe namespace (x86-64).
 
+use super::stats::{self, Kind, Request, Stats};
 use super::{BlockDevice, BlockError};
 use crate::drivers::nvme::{self, NvmeController};
 use alloc::sync::Arc;
@@ -11,15 +12,19 @@ pub struct NvmeBlockDevice {
     controller: Arc<NvmeController>,
     // Discovery fixes one active namespace per controller for this boot.
     device_index: usize,
+    stats: Option<&'static Stats>,
 }
 
 impl NvmeBlockDevice {
     /// The namespace of the controller at `index`, in PCI order.
     pub fn new(index: usize) -> Option<Self> {
-        Some(NvmeBlockDevice {
+        let mut device = NvmeBlockDevice {
             controller: nvme::controller(index)?,
             device_index: index,
-        })
+            stats: None,
+        };
+        device.stats = stats::of(device.identity(), 0);
+        Some(device)
     }
 }
 
@@ -57,6 +62,7 @@ impl BlockDevice for NvmeBlockDevice {
             return Err(BlockError::OutOfBounds);
         }
 
+        let request = Request::begin(self.stats, Kind::Read);
         let mut done = 0;
         while done < block_count {
             let count = (block_count - done).min(self.controller.blocks_per_command());
@@ -69,6 +75,7 @@ impl BlockDevice for NvmeBlockDevice {
                 .map_err(BlockError::from)?;
             done += count;
         }
+        request.completed(len);
         if len != 0 {
             crate::task::usage::io(false, len);
         }
@@ -83,9 +90,11 @@ impl BlockDevice for NvmeBlockDevice {
         if block_num >= self.num_blocks() {
             return Err(BlockError::OutOfBounds);
         }
+        let request = Request::begin(self.stats, Kind::Write);
         self.controller
             .write_sectors(block_num, &buf[..size])
             .map_err(BlockError::from)?;
+        request.completed(size);
         crate::task::usage::io(true, size);
         Ok(())
     }
@@ -104,11 +113,13 @@ impl BlockDevice for NvmeBlockDevice {
         if !super::hardware_write_allowed(disk, start, count) {
             return Err(BlockError::IoError);
         }
+        let request = Request::begin(self.stats, Kind::Write);
         let blocks_per_command = self.controller.blocks_per_command();
         for (index, chunk) in buf.chunks(blocks_per_command * size).enumerate() {
             let lba = start + (index * blocks_per_command) as u64;
             self.controller.write_sectors(lba, chunk).map_err(BlockError::from)?;
         }
+        request.completed(bytes);
         crate::task::usage::io(true, bytes);
         Ok(())
     }
@@ -126,6 +137,9 @@ impl BlockDevice for NvmeBlockDevice {
     }
 
     fn flush(&self) -> Result<(), BlockError> {
-        self.controller.flush().map_err(BlockError::from)
+        let request = Request::begin(self.stats, Kind::Flush);
+        self.controller.flush().map_err(BlockError::from)?;
+        request.completed(0);
+        Ok(())
     }
 }

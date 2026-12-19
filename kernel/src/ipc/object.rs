@@ -41,6 +41,15 @@ pub trait IpcFile: Send + Sync + core::fmt::Debug {
     fn write(&self, _bytes: &[u8], _append: bool) -> Result<u64, u64> {
         Err(EINVAL as u64)
     }
+    /// pwrite(2) and pwritev(2) for an object that `takes_offset`. A device
+    /// without a position ignores the offset.
+    fn write_at(&self, _offset: u64, bytes: &[u8]) -> Result<u64, u64> {
+        self.write(bytes, false)
+    }
+    /// fsync(2) and fdatasync(2): EINVAL for an object that has no synchronization.
+    fn sync(&self) -> Result<(), u64> {
+        Err(EINVAL as u64)
+    }
     /// Bytes to snapshot for one write. Stream-like objects may accept a prefix;
     /// record-oriented objects retain the complete request by default.
     fn write_buffer_size(&self, requested: usize) -> usize {

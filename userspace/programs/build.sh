@@ -1104,6 +1104,7 @@ STD_BINARIES=(
     "suite-rust-host"
     "bput"
     "users-exec_test"
+    "disk-write_test"
     "users-login-probe_test"
     "console-login-shell"
     "files-io-exec_test"

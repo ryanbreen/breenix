@@ -255,7 +255,8 @@ impl Ext2Fs {
     }
 
     pub fn host_new(device: Box<dyn crate::block::BlockDevice>, superblock: Ext2Superblock, block_groups: Vec<Ext2BlockGroupDesc>) -> Self {
-        Self { device: HostDevice::Mount(Box::new(mount_device::MountDevice::new(device, alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(false)), true))), superblock, block_groups, durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW }
+        let claim = crate::block::claims::Claim::mount(device.extent()).unwrap();
+        Self { device: HostDevice::Mount(Box::new(mount_device::MountDevice::new(device, claim, alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(false)), true))), superblock, block_groups, durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW }
     }
     /// Lay down a fixture directory's records, block by block.
     pub fn write_directory_for_host(&self, ino: u32, data: &[u8]) -> Result<(), &'static str> {

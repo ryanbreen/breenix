@@ -68,9 +68,12 @@ pub mod staging_stream;
 #[path = "../../../kernel/src/block/read_failure.rs"]
 pub mod read_failure;
 
+#[path = "../../../kernel/src/block/claims.rs"]
+pub mod claims;
+
 /// Host fixture for the synchronous kernel block-device surface.
 pub mod block {
-    pub use crate::read_failure;
+    pub use crate::{claims, read_failure};
     use read_failure::VirtioReadFailure;
     pub use crate::buffer_cache as cache;
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -89,6 +92,7 @@ pub mod block {
         pub slot: usize,
         pub token: u64,
         pub record: usize,
+        pub bytes: usize,
     }
     pub trait BlockDevice: Send + Sync {
         /// As the kernel trait: a device is writable unless it says otherwise.
@@ -97,6 +101,9 @@ pub mod block {
         }
         fn identity(&self) -> usize {
             self as *const Self as *const () as usize
+        }
+        fn extent(&self) -> claims::Extent {
+            claims::Extent { disk: self.identity(), first: 0, sectors: self.num_blocks() }
         }
         fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError>;
         fn read_blocks(&self, start: u64, count: usize, buf: &mut [u8]) -> Result<(), BlockError> {
@@ -399,7 +406,6 @@ pub mod sync {
     pub type SpinLock<T> = spin::Mutex<T>;
     pub type SpinLockGuard<'a, T> = spin::MutexGuard<'a, T>;
 }
-#[cfg(test)]
 pub mod irq_safe_mutex {
     // Host tests run on OS threads and have no guest interrupts to mask.
     pub type IrqSafeMutex<T> = spin::Mutex<T>;

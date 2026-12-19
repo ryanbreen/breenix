@@ -100,6 +100,7 @@ impl core::fmt::Write for CommandHistorySerial {
     }
 }
 
+use crate::block::stats::{self, Kind, Request, Stats};
 use crate::block::{read_failure::AhciReadError, BlockDevice, BlockError};
 use crate::drivers::pci;
 
@@ -3770,6 +3771,7 @@ pub struct AhciBlockDevice {
     port_num: usize,
     dma_index: usize,
     geometry: geometry::Identify,
+    stats: Option<&'static Stats>,
 }
 
 impl BlockDevice for AhciBlockDevice {
@@ -3808,6 +3810,7 @@ impl BlockDevice for AhciBlockDevice {
                 AhciReadError::BufferSize, PORT_IO_OWNER[self.port_num].load(Ordering::Acquire), None));
         }
 
+        let counted = Request::begin(self.stats, Kind::Read);
         let mut current_block = start_block;
         let mut remaining = block_count;
         let mut offset = 0usize;
@@ -3862,6 +3865,7 @@ impl BlockDevice for AhciBlockDevice {
             offset += byte_count;
         }
 
+        counted.completed(offset);
         crate::task::usage::io(false, offset);
         Ok(())
     }
@@ -3888,6 +3892,7 @@ impl BlockDevice for AhciBlockDevice {
             return Err(BlockError::IoError);
         }
 
+        let counted = Request::begin(self.stats, Kind::Write);
         let mut current_block = start_block;
         let mut offset = 0usize;
         while offset < total_bytes {
@@ -3924,6 +3929,7 @@ impl BlockDevice for AhciBlockDevice {
             current_block += (byte_count / self.block_size()) as u64;
             offset += byte_count;
         }
+        counted.completed(total_bytes);
         crate::task::usage::io(true, total_bytes);
         Ok(())
     }
@@ -3943,6 +3949,7 @@ impl BlockDevice for AhciBlockDevice {
     fn flush(&self) -> Result<(), BlockError> {
         if self.is_read_only() { return Ok(()); }
         if crate::block::hardware_disk_read_only(crate::block::HardwareDisk::Ahci(self.port_num)) { return Ok(()); }
+        let counted = Request::begin(self.stats, Kind::Flush);
         // ── PHASE 1: lock + setup ───────────────────────────────────────────
         let (port_guard, io) = begin_port_io(self.port_num, false).map_err(write_admission_error)?;
         let setup_result: Result<CmdToken, BlockError> = {
@@ -3969,7 +3976,9 @@ impl BlockDevice for AhciBlockDevice {
         // ── PHASE 3: re-lock + retire ownership ──────────────────────────────
         let port_guard = PORT_IO_LOCK[self.port_num].lock();
         end_port_io(self.port_num, port_guard);
-        wait_result
+        wait_result?;
+        counted.completed(0);
+        Ok(())
     }
 }
 
@@ -4213,8 +4222,13 @@ pub fn get_block_device_by_index(index: usize) -> Option<AhciBlockDevice> {
             port_num: port.port_num,
             dma_index: port.dma_index,
             geometry: port.geometry?,
+            stats: None,
         }))
         .nth(index)
+        .map(|mut device| {
+            device.stats = stats::of(device.identity(), 0);
+            device
+        })
 }
 
 /// Return the number of SATA block devices available.

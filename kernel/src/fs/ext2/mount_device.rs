@@ -11,6 +11,7 @@
 use crate::block::{
     cache::WriteGroup,
     cache_kernel::{self, SystemCache},
+    claims::Claim,
     BlockDevice, BlockError,
 };
 use alloc::boxed::Box;
@@ -22,11 +23,13 @@ pub struct MountDevice {
     failed: Arc<AtomicBool>,
     read_only: AtomicBool,
     cache: Option<&'static SystemCache>,
+    /// Keeps device-node writers off the disk while the mount has it.
+    _claim: Claim,
 }
 
 impl MountDevice {
     /// Fault-injection mounts pass cached=false so device faults remain visible.
-    pub(super) fn new(inner: Box<dyn BlockDevice>, failed: Arc<AtomicBool>, cached: bool) -> Self {
+    pub(super) fn new(inner: Box<dyn BlockDevice>, claim: Claim, failed: Arc<AtomicBool>, cached: bool) -> Self {
         let cache = cached.then(cache_kernel::system_cache);
         let read_only = inner.is_read_only();
         Self {
@@ -34,6 +37,7 @@ impl MountDevice {
             failed,
             read_only: AtomicBool::new(read_only),
             cache,
+            _claim: claim,
         }
     }
 
@@ -195,6 +199,11 @@ mod tests {
     use core::sync::atomic::AtomicUsize;
     use spin::Mutex;
 
+    fn mount(inner: Box<dyn BlockDevice>, failed: Arc<AtomicBool>, cached: bool) -> MountDevice {
+        let claim = Claim::mount(inner.extent()).unwrap();
+        MountDevice::new(inner, claim, failed, cached)
+    }
+
     #[derive(Default)]
     struct ReadCalls {
         single: AtomicUsize,
@@ -230,7 +239,7 @@ mod tests {
     #[test]
     fn cached_mount_keeps_an_ext2_block_read_contiguous() {
         let calls = Arc::new(ReadCalls::default());
-        let disk = MountDevice::new(Box::new(CountingDisk(calls.clone())), Arc::new(AtomicBool::new(false)), true);
+        let disk = mount(Box::new(CountingDisk(calls.clone())), Arc::new(AtomicBool::new(false)), true);
         let mut bytes = [0; 4096];
         super::super::file::read_ext2_block(&disk, 1, bytes.len(), &mut bytes).unwrap();
         for (i, sector) in bytes.chunks_exact(512).enumerate() {
@@ -295,7 +304,7 @@ mod tests {
             fail_at: AtomicUsize::new(2),
             ..WriteProbe::default()
         });
-        let disk = MountDevice::new(
+        let disk = mount(
             Box::new(WriteDisk(probe.clone())),
             Arc::new(AtomicBool::new(false)),
             true,
@@ -341,7 +350,7 @@ mod tests {
     #[test]
     fn read_only_mount_refuses_writes_before_backend_or_cache_changes() {
         let writes = Arc::new(AtomicUsize::new(0));
-        let disk = MountDevice::new(Box::new(ReadOnlyDisk(writes.clone())), Arc::new(AtomicBool::new(false)), true);
+        let disk = mount(Box::new(ReadOnlyDisk(writes.clone())), Arc::new(AtomicBool::new(false)), true);
         assert!(disk.is_read_only());
         let mut bytes = [0; 512];
         disk.read_block(0, &mut bytes).unwrap();

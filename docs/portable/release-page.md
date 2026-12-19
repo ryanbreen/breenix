@@ -70,6 +70,18 @@ The page applies the release bar: the interval's upper end is at most 1.20
 and the output is at most 101% of the reference's size. `artifacts` takes a
 directory of built binaries and records each length and SHA-256.
 
+## Known issues
+
+Place an optional [known-issues.json](releases/57376db1/known-issues.json)
+beside the manifest. Its commit must match the release. Each row names a
+command/case, host, architecture, affected forms, public reason, and fixing
+commit on main (8 to 40 hexadecimal digits). Use plain text for the reason.
+The page never copies failure details from a replay into this table.
+
+A newer replay may include cases the release did not declare. They remain
+in the recorded totals. They neither make a suite incomplete nor replace
+a missing declared case. Listing an issue grants no exemption.
+
 ## Saving records
 
 Pipe breplay's JSON to the writer on the collecting machine. For example,
