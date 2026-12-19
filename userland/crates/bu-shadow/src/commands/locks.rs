@@ -2,7 +2,7 @@
 //! into the four shadow lock names, so an interrupted acquisition can
 //! be undone without unlinking another writer's lock.
 use super::*;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{fchown, DirBuilderExt, MetadataExt, OpenOptionsExt};
 
 const NAMES: [&str; 4] = ["passwd.lock", "shadow.lock", "group.lock", "gshadow.lock"];
 
@@ -44,13 +44,21 @@ fn sync(dir: &Path) -> Result<()> {
 /// journal names them.
 pub(super) fn begin(root: &Path, writes: &[Change]) -> Result<()> {
     let (etc, pid) = (root.join("etc"), std::process::id());
+    let root_owned = bu_sys::user_ids().1 == 0;
     let create = |path: PathBuf, bytes: &[u8]| {
-        fs::OpenOptions::new()
+        let mut f = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(path)
-            .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+            .map_err(ioerr)?;
+        if root_owned {
+            // A set-user-ID command has its caller's group, and `read` would
+            // refuse the copies at the undo.
+            fchown(&f, Some(0), Some(0)).map_err(ioerr)?;
+        }
+        f.write_all(bytes)
+            .and_then(|()| f.sync_all())
             .map_err(ioerr)
     };
     for (name, mode) in TABLES {
