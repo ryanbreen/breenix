@@ -41,7 +41,10 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         }
     }
     let mut out = io::stdout().lock();
-    match run(&parsed, &mut out, diag.0).and_then(|code| {
+    match run(&parsed, &mut out, diag.0, |path| {
+        bu_probe::image(path, true)
+    })
+    .and_then(|code| {
         out.flush()?;
         Ok(code)
     }) {
@@ -56,7 +59,12 @@ fn number(n: &OsStr) -> io::Result<usize> {
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| io::Error::other("invalid number"))
 }
-fn run(p: &Parsed<'_>, out: &mut impl Write, prog: &str) -> io::Result<u8> {
+fn run(
+    p: &Parsed<'_>,
+    out: &mut impl Write,
+    prog: &str,
+    image: impl FnOnce(&Path) -> io::Result<std::fs::File>,
+) -> io::Result<u8> {
     let (mut names, mut v2, mut scan, mut count) = (30, false, false, None);
     for o in &p.options {
         match o.name {
@@ -93,7 +101,7 @@ fn run(p: &Parsed<'_>, out: &mut impl Write, prog: &str) -> io::Result<u8> {
     if rest.len() > 1 {
         return Err(io::Error::other("extra operand"));
     }
-    let mut f = bu_probe::image(Path::new(path), true)?;
+    let mut f = image(Path::new(path))?;
     let blocks = if let Some(n) = rest.first() {
         number(n)?
     } else {
@@ -110,4 +118,22 @@ fn run(p: &Parsed<'_>, out: &mut impl Write, prog: &str) -> io::Result<u8> {
         x.max_size()
     )?;
     Ok(0)
+}
+
+#[test]
+fn check_reads_before_formatting() {
+    use std::fs::{self, OpenOptions};
+    let path = std::env::temp_dir().join(format!("minix-scan-{}", std::process::id()));
+    let file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    fs::remove_file(path).unwrap();
+    file.set_len(65536).unwrap();
+    let args = ["-vc".into(), "disk".into()];
+    let parsed = bu_opt::getopt_native(OPTIONS, &args).unwrap();
+    // A write-only descriptor permits formatting but fails the first scan read.
+    let result = run(&parsed, &mut Vec::new(), "mkfs.minix", |_| Ok(file));
+    assert!(result.is_err());
 }

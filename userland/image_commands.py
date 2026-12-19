@@ -111,3 +111,34 @@ class Images(unittest.TestCase):
                                  expected.encode().split())
         (self.root / "table").write_text("gone /d ext2 rw,nofail 0 2\n")
         self.assertEqual(self.command("fsck", "-AT"), b"")
+
+    def test_minix_writes(self):
+        import json
+        import pty
+
+        for tool, flags in (("mkfs", ["-t", "minix"]), ("mkfs-minix", ["-2"])):
+            self.disk.write_bytes(bytes(65536))
+            self.command(tool, *flags, "disk")
+            self.command("fsck-minix", "-f", "disk")
+
+        suite = BIN.parents[1] / "fsck-minix/suite"
+        fixture = json.loads((suite / "fixtures/bad.json").read_text())
+        bad = bytes.fromhex(fixture["entries"][0]["hex"])
+        expected = bytearray(bad)
+        expected[1042:1044] = b"\1\0"
+        expected[4109] = 2
+        self.disk.write_bytes(bad)
+        self.command("fsck", "-Tn", "disk", status=4)
+        self.assertTrue(self.disk.read_bytes() == bad)
+        self.command("fsck", "-Ty", "disk", status=3)
+        self.assertTrue(self.disk.read_bytes() == expected)
+
+        self.disk.write_bytes(bad)
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        os.write(master, b"y\n")
+        result = subprocess.run([BIN / "fsck-minix", "-r", "disk"], cwd=self.root,
+                                stdin=slave, stdout=slave, timeout=5)
+        self.assertEqual(result.returncode, 3)
+        self.assertTrue(self.disk.read_bytes() == expected)
