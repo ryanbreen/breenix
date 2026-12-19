@@ -34,6 +34,7 @@ mkfs-vfat = { path = "../../mkfs-vfat" }
 mkdosfs = { path = "../../mkdosfs" }
 mke2fs = { path = "../../mke2fs" }
 mkfs-ext2 = { path = "../../mkfs-ext2" }
+fsck-ext2 = { path = "../../fsck-ext2" }
 e2fsck = { path = "../../e2fsck" }
 blkid = { path = "../../blkid" }
 fsck = { path = "../../fsck" }
@@ -256,6 +257,12 @@ znew = { path = "../../znew" }
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
 ss = { path = "../../ss" }
+blockdev = { path = "../../blockdev" }
+findfs = { path = "../../findfs" }
+findmnt = { path = "../../findmnt" }
+lsblk = { path = "../../lsblk" }
+mount = { path = "../../mount" }
+partprobe = { path = "../../partprobe" }
 umount = { path = "../../umount" }
 useradd = { path = "../../useradd" }
 userdel = { path = "../../userdel" }
@@ -280,6 +287,9 @@ crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
 klogd = { path = "../../klogd" }
 start-stop-daemon = { path = "../../start-stop-daemon" }
+fallocate = { path = "../../fallocate" }
+lslocks = { path = "../../lslocks" }
+slabtop = { path = "../../slabtop" }
 beep = { path = "../../beep" }
 lsipc = { path = "../../lsipc" }
 lsfd = { path = "../../lsfd" }

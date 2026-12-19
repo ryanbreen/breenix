@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "path": "disk",
+      "kind": "file",
+      "text": "test"
+    }
+  ]
+}

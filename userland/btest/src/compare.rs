@@ -33,6 +33,15 @@ pub(super) fn check(
             );
         }
     }
+    // These commands print canonical paths. Require the exact case root
+    // in place of the capture container's private working directory.
+    if binary.ends_with("partprobe") || binary.ends_with("mount") {
+        replace(&mut goldens.out, b"/work/", &{
+            let mut path = scratch.as_os_str().as_encoded_bytes().to_vec();
+            path.push(b'/');
+            path
+        });
+    }
     random(&mut goldens, out)?;
     if case.env.contains_key("BTEST_TIME") {
         goldens.out = times(&goldens.out, out)?;

@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "program": "slabtop",
+  "binary": "slabtop",
+  "cases": [
+    {"id":"conflict","argv":["-o","-d","1"],"source":"gnu"},
+    {"id":"names","argv":["-o","-s","n"],"source":"manual"}
+  ]
+}

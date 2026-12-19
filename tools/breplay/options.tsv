@@ -58,7 +58,7 @@ fdisk	-l	-l,--list -b:,--sector-size: -B,--protect-boot -c?,--compatibility? -L?
 sfdisk	-d -l	-d,--dump -l,--list -J,--json -q,--quiet -a,--append -A,--activate -b,--backup --bytes -f,--force -F,--list-free -g,--show-geometry -n,--no-act -N:,--partno: -o:,--output: -s,--show-size -T,--list-types -u:,--unit: -V,--verify -X:,--label: --delete
 mkfs-fat,mkfs.fat,mkfs-vfat,mkfs.vfat,mkdosfs	-F -n -s	-F: -n: -s: -a -A -b: -c -C -D: -f: -g: -h: -i: -I -l: -m: -M: --mbr? --codepage: -r: -R: -S: -v --offset: --variant: --invariant
 mke2fs,mkfs-ext2,mkfs.ext2	-t -L -m -b -N	-t: -L: -m: -b: -N: -c -C: -d: -D -e: -E: -F -g: -G: -i: -I: -j -J: -l: -M: -n -o: -O: -q -r: -S -T: -U: -v -V -z:
-e2fsck	-f -y -n -p	-f -y -n -p -a -b: -B: -c -C: -d -D -E: -F -j: -k -l: -L: -r -t -v -V -z:
+e2fsck,fsck-ext2,fsck.ext2	-f -y -n -p	-f -y -n -p -a -b: -B: -c -C: -d -D -E: -F -j: -k -l: -L: -r -t -v -V -z:
 #witness	fsck-minix	-a	auto	-a	disk
 #witness	fsck-minix	-r	repair	-r	disk
 #witness	getopt	-n	name	-n	demo	-o	a	--	-z
@@ -111,6 +111,19 @@ fsck	-A -y -n -t	-A -y -n -t: -N -T -R -s -V -M -P -C?
 fsck-minix,fsck.minix	-a -r -f	-a,--auto -r,--repair -f,--force
 mkfs	-t	-t:,--type: -V,--verbose --version
 mkfs-minix,mkfs.minix	-c -n -v	-c,--check -n:,--namelength: -v,-2
+#witness	fsck-ext2	-y	repair	-fy	disk
+#witness	fsck-ext2	-p	preen	-fp	disk
+mount	-t -o -a	-t:,--types: -o:,--options: -a,--all -B,--bind -M,--move -f,--fake -v,--verbose -T:,--fstab: -r,--ro,--read-only -w,--rw,--read-write -c,--no-canonicalize -n,--no-mtab -F,--fork -i,--internal-only -l,--show-labels -L:,--label: -N:,--namespace: -O:,--test-opts: -R,--rbind -s -U:,--uuid: --source: --target: --target-prefix: --options-mode: --options-source: --options-source-force --make-shared --make-slave --make-private --make-unbindable --make-rshared --make-rslave --make-rprivate --make-runbindable -m?,--mkdir? --onlyonce --beneath --exclusive -V,--version
+findmnt	-t -T -o -l -n	-t:,--types: -T:,--target: -o:,--output: -l,--list -n,--noheadings -F:,--tab-file: -a,--ascii -r,--raw -f,--first-only -S:,--source: -M:,--mountpoint: -s,--fstab -k,--kernel? -A,--all -b,--bytes -c,--canonicalize -D,--df -e,--evaluate -i,--invert -J,--json -m,--mtab -O:,--options: -P,--pairs -R,--submounts -u,--notruncate
+lsblk	-f -o -p -n	-f,--fs -o:,--output: -p,--paths -n,--noheadings -l,--list -b,--bytes -r,--raw -d,--nodeps -i,--ascii --sysroot: -a,--all -D,--discard -e:,--exclude: -I:,--include: -J,--json -m,--perms -O,--output-all -P,--pairs -s,--inverse -S,--scsi -t,--topology -T,--tree? -x:,--sort: -z,--zoned -N,--nvme
+findfs	@tag	@tag
+blockdev	--getsize64	--getsize64 --getss --setro --rereadpt --report --getro --getsz --getbsz --getra --flushbufs --getalignoff --getdiscardzeroes --getdiskseq --getzonesz --getfra --getiomin --getioopt --getmaxsect --getpbsz --getsize --setbsz: --setfra: --setra: --setrw -v
+partprobe	-s	-s,--summary
+#witness	blockdev	--getsize64	getsize64	--getsize64	disk
+#witness	blockdev	--getss	getss	--getss	disk
+#witness	blockdev	--setro	setro	--setro	disk
+#witness	blockdev	--rereadpt	rereadpt	--rereadpt	disk
+#witness	blockdev	--report	report	--report	disk
 mountpoint	-q -d	-q,--quiet -d,--fs-devno -x,--devno
 umount	-l -f -R -a -t	-l,--lazy -f,--force -R,--recursive -a,--all -t:,--types: -c,--no-canonicalize -q,--quiet -v,--verbose --fake -A,--all-targets -d,--detach-loop -i,--internal-only -n,--no-mtab -O:,--test-opts: -r,--read-only
 vi,view	@file @editing @substitution @write-quit @visual	-c: -w:,--window: -t:,--tag: -R -r @file @editing @substitution @write-quit @visual
@@ -246,3 +259,6 @@ sg	-c	-c:,--command:
 vipw	-s	-s,--shadow -p,--passwd -g,--group -q,--quiet
 vigr	-s	-s,--shadow -p,--passwd -g,--group -q,--quiet
 adduser	--system --group --home --shell --disabled-password	--system --group --home: --shell: --disabled-password
+lslocks	-p -o	-p:,--pid: -o:,--output: -b,--bytes -i,--noinaccessible -n,--noheadings -r,--raw -u,--notruncate --output-all
+slabtop	-o -s	-o,--once -s:,--sort: -d:,--delay: --human -h,--help -V,--version
+fallocate	-l -d -p -o	-l:,--length: -d,--dig-holes -p,--punch-hole -o:,--offset: -n,--keep-size -z,--zero-range -c,--collapse-range -i,--insert-range

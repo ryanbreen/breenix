@@ -1,0 +1,4 @@
+TARGET   FSTYPE OPTIONS
+/        ext2   rw,relatime,errors=continue
+/tmp     tmpfs  rw,nosuid,size=8192k
+/tmp/a b ext2   ro

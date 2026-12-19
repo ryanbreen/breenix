@@ -118,6 +118,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "blockdev"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+]
+
+[[package]]
 name = "bracket"
 version = "0.1.4"
 dependencies = [
@@ -169,6 +179,7 @@ dependencies = [
  "bc",
  "beep",
  "blkid",
+ "blockdev",
  "bracket",
  "btest",
  "bu-archive",
@@ -227,6 +238,7 @@ dependencies = [
  "expand",
  "expr",
  "factor",
+ "fallocate",
  "false",
  "fbset",
  "fdisk",
@@ -234,11 +246,14 @@ dependencies = [
  "fgrep",
  "fincore",
  "find",
+ "findfs",
+ "findmnt",
  "flock",
  "fmt",
  "fold",
  "free",
  "fsck",
+ "fsck-ext2",
  "fsck-minix",
  "fuser",
  "gawk",
@@ -286,9 +301,11 @@ dependencies = [
  "logname",
  "look",
  "ls",
+ "lsblk",
  "lscpu",
  "lsfd",
  "lsipc",
+ "lslocks",
  "lsof",
  "lspci",
  "lsusb",
@@ -311,6 +328,7 @@ dependencies = [
  "mkpasswd",
  "mktemp",
  "more",
+ "mount",
  "mountpoint",
  "mpstat",
  "mv",
@@ -326,6 +344,7 @@ dependencies = [
  "numfmt",
  "od",
  "openvt",
+ "partprobe",
  "passwd",
  "paste",
  "patch",
@@ -380,6 +399,7 @@ dependencies = [
  "shred",
  "shuf",
  "skill",
+ "slabtop",
  "sleep",
  "snice",
  "sort",
@@ -1402,6 +1422,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fallocate"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
 name = "false"
 version = "0.1.4"
 dependencies = [
@@ -1471,6 +1501,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "findfs"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+]
+
+[[package]]
+name = "findmnt"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "flock"
 version = "0.1.4"
 dependencies = [
@@ -1520,6 +1570,13 @@ dependencies = [
  "bu-probe",
  "bu-sys",
  "fsck-minix",
+]
+
+[[package]]
+name = "fsck-ext2"
+version = "0.1.0"
+dependencies = [
+ "e2fsck",
 ]
 
 [[package]]
@@ -1899,6 +1956,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "libsmb"
+version = "0.1.0"
+dependencies = [
+ "libbreenix",
+]
+
+[[package]]
 name = "libvt"
 version = "0.1.0"
 dependencies = [
@@ -1992,6 +2056,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lsblk"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+]
+
+[[package]]
 name = "lscpu"
 version = "0.1.4"
 dependencies = [
@@ -2017,6 +2092,16 @@ dependencies = [
  "bu-machine",
  "bu-proc",
  "bu-time",
+]
+
+[[package]]
+name = "lslocks"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-proc",
+ "bu-sys",
 ]
 
 [[package]]
@@ -2219,6 +2304,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mount"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+ "smbfs",
+]
+
+[[package]]
 name = "mountpoint"
 version = "0.1.0"
 dependencies = [
@@ -2352,6 +2449,17 @@ dependencies = [
  "bu-run",
  "bu-sys",
  "bu-vt",
+]
+
+[[package]]
+name = "partprobe"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-part",
+ "bu-probe",
+ "bu-sys",
 ]
 
 [[package]]
@@ -2874,6 +2982,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "slabtop"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-screen",
+ "bu-sys",
+]
+
+[[package]]
 name = "sleep"
 version = "0.1.4"
 dependencies = [
@@ -2882,6 +3000,14 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "smbfs"
+version = "0.1.0"
+dependencies = [
+ "libsmb",
+ "ufs-abi",
 ]
 
 [[package]]
@@ -3238,6 +3364,10 @@ dependencies = [
  "bu-quote",
  "bu-sys",
 ]
+
+[[package]]
+name = "ufs-abi"
+version = "0.1.0"
 
 [[package]]
 name = "ul"
