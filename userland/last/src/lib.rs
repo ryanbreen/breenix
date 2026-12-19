@@ -184,12 +184,10 @@ fn report(path: &OsStr, p: &Parsed<'_>, bad: bool) -> io::Result<()> {
                     } else {
                         state = if r.pid > 0 && !bu_sys::process_gone(r.pid) {
                             "still logged in"
+                        } else if full {
+                            "gone - no logout"
                         } else {
-                            if full {
-                                "gone - no logout"
-                            } else {
-                                " gone - no logout"
-                            }
+                            " gone - no logout"
                         };
                         None
                     }
