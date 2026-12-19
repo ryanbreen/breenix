@@ -498,6 +498,9 @@ impl ProtoOps for UdpSock {
                 if crate::net::is_broadcast_addr_in(&config, dst) && !sk.common.broadcast() {
                     return Err(EACCES);
                 }
+                if !crate::net::reaches_in(&config, dst) {
+                    return Err(ENETUNREACH);
+                }
                 self.ensure_bound(sk)?;
                 let source = crate::net::source_ip_in(&config, dst);
                 crate::socket::udp::with_locked_masked(self, |s| {

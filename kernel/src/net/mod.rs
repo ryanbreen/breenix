@@ -1658,6 +1658,11 @@ pub fn on_link_in(config: &NetConfig, dst: [u8; 4]) -> bool {
     config.route(dst).is_some_and(interface::Hop::on_link)
 }
 
+/// Whether IP output has a way to `dst`, as connect(2) asks before it commits.
+pub fn reaches_in(config: &NetConfig, dst: [u8; 4]) -> bool {
+    config.reaches(dst)
+}
+
 /// Send an IPv4 packet from the address `source_ip_in` picks for `dst_ip`.
 pub fn send_ipv4(dst_ip: [u8; 4], protocol: u8, payload: &[u8]) -> Result<(), &'static str> {
     send_ipv4_from(

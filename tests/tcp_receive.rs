@@ -188,6 +188,9 @@ pub fn config() -> Config {
 pub fn is_local_addr_in(config: &Config, addr: [u8; 4]) -> bool {
     addr == config.ip_addr
 }
+pub fn reaches_in(_: &Config, _: [u8; 4]) -> bool {
+    true
+}
 pub fn local_ip_of_inbound(_: &Config, dst: [u8; 4]) -> [u8; 4] {
     dst
 }

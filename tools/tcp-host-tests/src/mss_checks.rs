@@ -2,7 +2,8 @@
 //! on must fit, including the data already outstanding.
 
 use crate::harness::{self, data, Flow, SMSS};
-use crate::net::tcp;
+use crate::net::{self, tcp};
+use core::sync::atomic::Ordering;
 
 #[test]
 fn a_smaller_mtu_cuts_outstanding_and_later_segments() {
@@ -41,4 +42,15 @@ fn an_mtu_lowered_during_the_handshake_holds_after_it() {
     assert_eq!(flow.info().smss, 536);
     flow.write(SMSS as usize);
     assert!(data(&flow.sent()).iter().all(|&(_, len)| len <= 536));
+}
+
+/// connect(2) ENETUNREACH: without a route no connection starts.
+#[test]
+fn connecting_without_a_route_is_refused() {
+    let _serial = harness::lock(1_000_000);
+    net::UNREACHABLE.store(true, Ordering::Relaxed);
+    let refused = Flow::start(40955, harness::PEER_IP);
+    net::UNREACHABLE.store(false, Ordering::Relaxed);
+    assert_eq!(refused, Err(crate::errno::ENETUNREACH));
+    Flow::connect(40955);
 }

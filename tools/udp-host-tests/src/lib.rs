@@ -293,6 +293,19 @@ mod tests {
     }
 
     #[test]
+    fn connecting_without_a_route_leaves_the_socket_unconnected() {
+        let _serial = serial();
+        let sk = endpoint();
+        let far = || socket::addr::SockAddr::Inet { addr: [203, 0, 113, 1], port: 9 };
+        net::NO_DEFAULT_ROUTE.store(true, Ordering::Relaxed);
+        let refused = sk.ops().connect(&sk, &far(), false);
+        net::NO_DEFAULT_ROUTE.store(false, Ordering::Relaxed);
+        assert_eq!(refused, Err(errno::ENETUNREACH));
+        assert_eq!(send(&sk, b"x", None), Err(errno::EDESTADDRREQ));
+        assert_eq!(sk.ops().connect(&sk, &far(), false), Ok(()));
+    }
+
+    #[test]
     fn dup_reference_keeps_binding_until_last_detached_release() {
         let _serial = serial();
         let a = endpoint();

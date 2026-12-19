@@ -323,6 +323,15 @@ impl NetConfig {
             .filter(|hop| hop.link.is_some())
     }
 
+    /// Whether IP output has a way to `dst`, broadcast included.
+    pub fn reaches(&self, dst: [u8; 4]) -> bool {
+        if self.is_local(dst) {
+            self.loopback_up
+        } else {
+            self.route(dst).is_some() || self.up && self.is_broadcast(dst)
+        }
+    }
+
     /// The address a new flow to `dst` is sent from: 127.0.0.1 to the loopback
     /// network, `dst` itself when it is this host's, else its route's.
     pub fn source(&self, dst: [u8; 4]) -> [u8; 4] {

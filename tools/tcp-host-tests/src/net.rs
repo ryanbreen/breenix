@@ -32,6 +32,13 @@ pub fn is_local_addr(addr: [u8; 4]) -> bool {
     is_local_addr_in(&config(), addr)
 }
 
+/// Set while the interface has no route to the peer.
+pub static UNREACHABLE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn reaches_in(_: &NetConfig, _: [u8; 4]) -> bool {
+    !UNREACHABLE.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn net_lock_guard() {}
 
 pub fn source_ip_in(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {

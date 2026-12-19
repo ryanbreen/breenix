@@ -107,8 +107,8 @@ pub(crate) fn provision_packet_frames() {
 }
 use crate::socket::object::Socket;
 use crate::syscall::errno::{
-    EADDRINUSE, EADDRNOTAVAIL, EAGAIN, ECONNREFUSED, ECONNRESET, EINVAL, ENOBUFS, ENOMEM, ENOTCONN,
-    EPIPE, ETIMEDOUT,
+    EADDRINUSE, EADDRNOTAVAIL, EAGAIN, ECONNREFUSED, ECONNRESET, EINVAL, ENETUNREACH, ENOBUFS, ENOMEM,
+    ENOTCONN, EPIPE, ETIMEDOUT,
 };
 
 static TCP_WAKE_REJECTED: AtomicU64 = AtomicU64::new(0);
@@ -4007,6 +4007,9 @@ fn connect(
 ) -> Result<ConnectionId, i32> {
     ensure_timer_thread()?;
     let config = super::config();
+    if !super::reaches_in(&config, remote_ip) {
+        return Err(ENETUNREACH);
+    }
 
     // A connection to the loopback network is made from 127.0.0.1, so its
     // peer sees 127.0.0.1. The peer replies from the address the SYN was sent

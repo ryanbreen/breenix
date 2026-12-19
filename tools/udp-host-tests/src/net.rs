@@ -14,10 +14,15 @@ impl TxError {
     }
 }
 pub fn net_lock_guard() {}
+/// Set while the interface has no default route.
+pub static NO_DEFAULT_ROUTE: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 /// The kernel's interface table with one address, as QEMU configures it.
 pub fn config() -> interface::NetConfig {
     let mut table = interface::Table::new();
-    table.set_static([10, 0, 2, 15], [255, 255, 255, 0], [10, 0, 2, 2]);
+    let no_route = NO_DEFAULT_ROUTE.load(core::sync::atomic::Ordering::Relaxed);
+    let gateway = if no_route { [0; 4] } else { [10, 0, 2, 2] };
+    table.set_static([10, 0, 2, 15], [255, 255, 255, 0], gateway);
     table.config(|| 0)
 }
 pub fn is_local_addr(addr: [u8; 4]) -> bool {
@@ -37,6 +42,9 @@ pub fn source_ip_in(config: &interface::NetConfig, dst: [u8; 4]) -> [u8; 4] {
 }
 pub fn on_link_in(config: &interface::NetConfig, dst: [u8; 4]) -> bool {
     config.route(dst).is_some_and(interface::Hop::on_link)
+}
+pub fn reaches_in(config: &interface::NetConfig, dst: [u8; 4]) -> bool {
+    config.reaches(dst)
 }
 #[path = "../../../kernel/src/net/counters.rs"]
 pub mod counters;
@@ -79,6 +87,9 @@ pub fn ip_output(src: [u8; 4], dst: [u8; 4], protocol: u8, ttl: u8, data: &[u8])
         during();
     }
     let packet = ipv4::Ipv4Packet::try_build(src, dst, protocol, ttl, data)?;
+    if !is_local_addr(dst) && !is_broadcast_addr(dst) && config().route(dst).is_none() {
+        return Err(TxError::NoRoute);
+    }
     if protocol == ipv4::PROTOCOL_ICMP {
         ICMP_OUTPUT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     }
