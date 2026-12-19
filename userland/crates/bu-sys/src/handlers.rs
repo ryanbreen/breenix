@@ -69,6 +69,139 @@ pub mod job_limit {
     }
 }
 
+/// End blocking calls at a time. The alarm clock of the process interrupts
+/// them, so a shared descriptor keeps its flags.
+pub mod time_limit {
+    use super::*;
+    use crate::signal::{
+        getitimer, kill, setitimer, sigmask, sigprocmask, Itimerval, Timeval, ITIMER_REAL, SIGALRM,
+        SIG_BLOCK, SIG_IGN, SIG_SETMASK,
+    };
+    use std::{
+        sync::atomic::AtomicBool,
+        time::{Duration, Instant},
+    };
+
+    /// The clock rings again after this time, because its first signal can
+    /// come just before a call begins.
+    const AGAIN: Duration = Duration::from_millis(10);
+    /// macOS refuses a longer time, setitimer(2).
+    const LONGEST: Duration = Duration::from_secs(100_000_000);
+
+    /// Whether the interval timer is the limit's own.
+    static OWN: AtomicBool = AtomicBool::new(false);
+    /// Whether a SIGALRM came that the limit did not cause.
+    static OTHER: AtomicBool = AtomicBool::new(false);
+
+    extern "C" fn ring(_: i32, info: *const i32, _: *const ()) {
+        // siginfo_t begins with si_signo, si_errno, and si_code. Then BSD has
+        // si_pid, which is 0 for a timer. Linux and our own kernel have
+        // SI_KERNEL as the code of an interval timer.
+        let (field, timer) = if cfg!(any(target_os = "macos", target_os = "freebsd")) {
+            (3, 0)
+        } else {
+            (2, 0x80)
+        };
+        // SAFETY: sigaction(2) gives this handler a live siginfo_t, which is
+        // longer than these four integers. Std has no signal handlers.
+        let field = unsafe { info.add(field).read() };
+        if field != timer || !OWN.load(Relaxed) {
+            OTHER.store(true, Relaxed);
+        }
+    }
+
+    fn time(t: Timeval) -> Duration {
+        let part = Duration::from_micros(t.tv_usec.try_into().unwrap_or(0));
+        Duration::from_secs(t.tv_sec.try_into().unwrap_or(0)) + part
+    }
+    /// Rounded up, because setitimer(2) stops the clock for an empty time.
+    fn timeval(time: Duration) -> Timeval {
+        let micros = time.min(LONGEST).as_nanos().div_ceil(1000).max(1) as i64;
+        Timeval {
+            tv_sec: micros / 1_000_000,
+            tv_usec: micros % 1_000_000,
+        }
+    }
+
+    /// While this lives, a blocking call fails with EINTR at the deadline. The
+    /// caller looks at its own clock then. At the end, the action and mask of
+    /// SIGALRM and the interval timer are as before. The process must run one
+    /// thread, since the signal could go to another one.
+    pub struct TimeLimit {
+        action: Sigaction,
+        mask: u64,
+        timer: Itimerval,
+        start: Instant,
+        /// Whether the process did not want to see SIGALRM.
+        quiet: bool,
+        own: bool,
+    }
+
+    impl TimeLimit {
+        pub fn new(deadline: Instant) -> io::Result<Self> {
+            let start = Instant::now();
+            let (mut timer, mut mask) = (Itimerval::default(), 0);
+            getitimer(ITIMER_REAL, &mut timer)?;
+            sigprocmask(SIG_BLOCK, None, Some(&mut mask))?;
+            OTHER.store(false, Relaxed);
+            OWN.store(false, Relaxed);
+            let ring = Sigaction {
+                handler: Handler::call_with_info(ring),
+                ..Sigaction::default()
+            };
+            let mut action = Sigaction::default();
+            sigaction(SIGALRM, Some(&ring), Some(&mut action))?;
+            let left = deadline.saturating_duration_since(start);
+            let theirs = time(timer.it_value);
+            let quiet = action.handler == SIG_IGN || mask & sigmask(SIGALRM) != 0;
+            let limit = Self {
+                action,
+                mask,
+                timer,
+                start,
+                quiet,
+                // An alarm that was set before and comes first stays.
+                own: quiet || theirs.is_zero() || theirs > left,
+            };
+            if limit.own {
+                OWN.store(true, Relaxed);
+                let next = Itimerval {
+                    it_interval: timeval(AGAIN),
+                    it_value: timeval(left),
+                };
+                setitimer(ITIMER_REAL, &next, None)?;
+            }
+            sigprocmask(SIG_SETMASK, Some(&(mask & !sigmask(SIGALRM))), None)?;
+            Ok(limit)
+        }
+
+        /// Whether a SIGALRM came that is not the limit's and that the process
+        /// wants to see. It gets the signal when the limit ends.
+        pub fn interrupted(&self) -> bool {
+            !self.quiet && OTHER.load(Relaxed)
+        }
+    }
+
+    impl Drop for TimeLimit {
+        fn drop(&mut self) {
+            // These calls only fail for arguments that are not valid.
+            if self.own {
+                let _ = setitimer(ITIMER_REAL, &Itimerval::default(), None);
+            }
+            let _ = sigaction(SIGALRM, Some(&self.action), None);
+            let _ = sigprocmask(SIG_SETMASK, Some(&self.mask), None);
+            if OTHER.load(Relaxed) {
+                let _ = kill(std::process::id() as i32, SIGALRM);
+            }
+            let theirs = time(self.timer.it_value);
+            if self.own && !theirs.is_zero() {
+                self.timer.it_value = timeval(theirs.saturating_sub(self.start.elapsed()));
+                let _ = setitimer(ITIMER_REAL, &self.timer, None);
+            }
+        }
+    }
+}
+
 /// Restore the terminal's modes on a signal and at exit, for screen programs.
 pub mod guard {
     use super::*;

@@ -1,0 +1,8 @@
+# The time of read and a SIGALRM for the script.
+trap 'echo caught' ALRM
+mkfifo f
+exec 3<>f
+read -t 0.2 x <&3; echo "$? [$x]"
+kill -ALRM $$
+echo late >&3
+read -t 5 x <&3; echo "$? [$x]"

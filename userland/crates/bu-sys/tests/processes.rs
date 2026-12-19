@@ -1,6 +1,11 @@
 //! ARM64 probes on macOS 27.0.1 and Linux 7.0.14 in the pinned image.
 #![cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
-use bu_sys::{launch, process::*, signal::*};
+use bu_sys::{
+    handlers::{caught, time_limit::TimeLimit},
+    launch,
+    process::*,
+    signal::*,
+};
 use std::{
     fs::File,
     io,
@@ -9,6 +14,7 @@ use std::{
         unix::process::CommandExt,
     },
     process::Command,
+    time::{Duration, Instant},
 };
 
 fn child(test: &str, stage: &str) -> io::Result<Command> {
@@ -108,6 +114,58 @@ fn lock_timer() -> io::Result<()> {
         assert_eq!(sample.it_interval.tv_usec, 250000);
         assert!((0..1_000_000).contains(&sample.it_value.tv_usec));
     }
+    Ok(())
+}
+
+/// A limit puts back the alarm that a caller of the program set before, and an
+/// alarm that comes first still counts.
+#[test]
+fn limit_and_alarm() -> io::Result<()> {
+    if std::env::var_os("PROCESS_STAGE").is_none() {
+        let mut cmd = child("limit_and_alarm", "limit")?;
+        // The harness runs the test in a second thread. Only that one takes
+        // the alarm.
+        // SAFETY: the callback has no captures and makes async-signal-safe calls.
+        // Std has no signal masks.
+        unsafe {
+            cmd.pre_exec(|| sigprocmask(SIG_BLOCK, Some(&sigmask(SIGALRM)), None));
+        }
+        assert!(cmd.status()?.success());
+        return Ok(());
+    }
+    sigprocmask(SIG_SETMASK, Some(&0), None)?;
+    let alarm = |tv_sec, tv_usec| {
+        let it_value = Timeval { tv_sec, tv_usec };
+        let next = Itimerval {
+            it_value,
+            ..Itimerval::default()
+        };
+        setitimer(ITIMER_REAL, &next, None)
+    };
+    let (input, _output) = io::pipe()?;
+    let blocked = |limit: &TimeLimit| {
+        let error = bu_sys::shell::read(input.as_raw_fd(), &mut [0]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        limit.interrupted()
+    };
+    let counted = Sigaction::counted();
+    sigaction(SIGALRM, Some(&counted), None)?;
+    alarm(600, 0)?;
+    assert!(!blocked(&TimeLimit::new(
+        Instant::now() + Duration::from_millis(20)
+    )?));
+    let (mut timer, mut action) = (Itimerval::default(), Sigaction::default());
+    getitimer(ITIMER_REAL, &mut timer)?;
+    assert!((500..600).contains(&timer.it_value.tv_sec));
+    assert_eq!(timer.it_interval.tv_sec + timer.it_interval.tv_usec, 0);
+    sigaction(SIGALRM, None, Some(&mut action))?;
+    assert_eq!(action.handler, counted.handler);
+    assert_eq!(caught(SIGALRM), 0);
+    alarm(0, 20_000)?;
+    assert!(blocked(&TimeLimit::new(
+        Instant::now() + Duration::from_secs(60)
+    )?));
+    assert_eq!(caught(SIGALRM), 1);
     Ok(())
 }
 

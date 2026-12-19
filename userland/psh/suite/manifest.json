@@ -41,6 +41,7 @@
     {"id": "positional", "argv": [], "source": "gnu"},
     {"id": "read", "argv": [], "source": "gnu"},
     {"id": "read-options", "argv": [], "source": "gnu"},
+    {"id": "read-alarm", "argv": [], "source": "gnu"},
     {"id": "getopts", "argv": [], "source": "gnu"},
     {"id": "set-options", "argv": [], "source": "gnu"},
     {"id": "errexit", "argv": [], "source": "gnu"},

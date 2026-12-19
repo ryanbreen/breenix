@@ -11,7 +11,7 @@ use crate::{
     traps::Traps,
 };
 use bu_sys::{
-    screen::poll_input,
+    handlers::time_limit::TimeLimit,
     shell::{self as sys, Limit},
     signal::SIGINT,
 };
@@ -19,7 +19,6 @@ use std::{
     collections::{BTreeMap, HashMap},
     ffi::CString,
     io::{self, Write},
-    os::fd::AsFd,
     rc::Rc,
     time::Instant,
 };
@@ -649,7 +648,8 @@ pub fn read_until(delimiter: u8, stops: impl Fn() -> bool) -> io::Result<(Bytes,
     Ok((line, end == End::Delimiter))
 }
 
-/// `read_until` with a limit in bytes and one in time.
+/// `read_until` with a limit in bytes and one in time. The read itself ends at
+/// the deadline, since another process can take the input that was there.
 pub fn read_part(
     delimiter: u8,
     most: usize,
@@ -658,17 +658,12 @@ pub fn read_part(
 ) -> io::Result<(Bytes, End)> {
     let mut line = Vec::new();
     let seekable = sys::seek_back(0, 0).is_ok();
+    let limit = deadline.map(TimeLimit::new).transpose()?;
+    let stops = || stops() || limit.as_ref().is_some_and(TimeLimit::interrupted);
     while line.len() < most {
-        if let Some(deadline) = deadline {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match poll_input(Some(io::stdin().as_fd()), left) {
-                // The clock decides, also while there is more input.
-                Ok(_) if Instant::now() >= deadline => return Ok((line, End::Time)),
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted && !stops() => continue,
-                Err(error) => return Err(error),
-            }
+        // The clock decides, also while there is more input.
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Ok((line, End::Time));
         }
         let mut buffer = [0; 512];
         let want = if seekable { buffer.len() } else { 1 };

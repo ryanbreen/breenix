@@ -1,9 +1,11 @@
 //! Input that the battery cannot give: text that arrives while the shell
 //! runs, and a limit on memory.
+use bu_sys::signal::{kill, SIGALRM};
 use std::{
     io::{BufRead, BufReader, Write},
+    os::unix::process::ExitStatusExt,
     process::{Child, ChildStdin, Command, Stdio},
-    sync::mpsc::{self, Receiver},
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
     time::Duration,
 };
 
@@ -78,4 +80,35 @@ fn a_timeout_ends_a_read_with_more_to_come() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout), "142 1\n");
     assert!(output.stderr.is_empty());
+}
+
+/// The clock of `read -t` uses SIGALRM, and one from elsewhere still does what
+/// the script wants.
+#[test]
+fn a_timeout_leaves_other_alarms() {
+    let wait = Duration::from_secs(20);
+    for (trap, line, code) in [
+        (
+            "trap 'echo caught; exit 3' ALRM; ",
+            Ok("caught".into()),
+            Some(3),
+        ),
+        ("", Err(RecvTimeoutError::Disconnected), None),
+    ] {
+        let script = format!("{trap}echo ready; read -t 60 x; echo \"late $?\"");
+        let (mut shell, _input, lines) = psh(&["-c", &script]);
+        assert_eq!(lines.recv_timeout(wait).as_deref(), Ok("ready"));
+        // One of these comes while the shell reads.
+        let next = loop {
+            kill(shell.id() as i32, SIGALRM).unwrap();
+            match lines.recv_timeout(Duration::from_millis(20)) {
+                Err(RecvTimeoutError::Timeout) => {}
+                next => break next,
+            }
+        };
+        assert_eq!(next, line);
+        let status = shell.wait().unwrap();
+        assert_eq!(status.code(), code);
+        assert_eq!(status.signal(), code.is_none().then_some(SIGALRM));
+    }
 }
