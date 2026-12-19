@@ -262,8 +262,11 @@ impl Style<'_> {
         let half = self.width.saturating_sub(margin) / 2;
         let middle = margin + half;
         let gap = if margin == 0 { self.gap } else { 0 };
-        let right = half.saturating_sub(2 * self.flag.len());
+        let right = half.saturating_sub(2 * self.flag.len() + usize::from(self.traditional));
         let left = right.saturating_sub(if self.traditional { 0 } else { self.gap });
+        // The lookback includes room for the longest keyword crossing the edge.
+        let longest = index.iter().map(|e| e.key().len()).max().unwrap_or(0);
+        let lookback = (half + longest).saturating_sub(1);
         for e in index {
             let (before, prior) = suffix(e.sentence[..e.keyword.start].trim_ascii(), left);
             let (after, later) = prefix(
@@ -271,10 +274,12 @@ impl Style<'_> {
                 right,
                 e.key().len(),
             );
-            let (tail, later) = prefix(later, left.saturating_sub(before.len() + self.gap), 0);
+            let (tail, later) = prefix(later, left.saturating_sub(before.len() + self.gap + 1), 0);
             let (head, prior) = suffix(
                 prior,
-                right.saturating_sub(after.len() + self.gap).min(left),
+                right
+                    .saturating_sub(after.len() + self.gap)
+                    .min(lookback.saturating_sub(e.keyword.start - prior.len())),
             );
             let missing = |text: &[u8]| {
                 if text.is_empty() {
