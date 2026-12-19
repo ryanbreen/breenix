@@ -1,0 +1,57 @@
+.TH RUNUSER 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+runuser \- Run a shell or a command as another user without a password
+.SH SYNOPSIS
+.B runuser [OPTION]... \-u USER [\-\-] COMMAND [ARGUMENT]...
+.br
+.B runuser [OPTION]... [\-] [USER [ARGUMENT]...]
+.SH DESCRIPTION
+runuser is for scripts and services that run as root. It does not ask for a password and no other user may run it.
+.PP
+With \-u, the words after the user are the command and its arguments, and no shell reads them. HOME, USER, and LOGNAME become the user's, except that USER and LOGNAME stay when the user is root. SHELL and PATH stay the caller's. Without \-u it works as su does, except that USER and LOGNAME stay when the user is root. See
+.BR su (1).
+.SH OPTIONS
+.TP
+.B \-u, \-\-user=USER
+Run COMMAND directly, without a shell.
+.TP
+.B \-, \-l, \-\-login
+Start a login shell with a fresh environment.
+.TP
+.B \-c, \-\-command=COMMAND
+Run COMMAND with the shell's \-c option.
+.TP
+.B \-\-session\-command=COMMAND
+Like \-c, but stay in the caller's session.
+.TP
+.B \-s, \-\-shell=SHELL
+Run SHELL instead of the one in the account.
+.TP
+.B \-m, \-p, \-\-preserve\-environment
+Keep HOME, SHELL, USER, LOGNAME, and PATH.
+.TP
+.B \-w, \-\-whitelist\-environment=LIST
+With \-\-login, also keep these variables (names separated by commas).
+.TP
+.B \-f, \-\-fast
+Pass \-f to the shell.
+.TP
+.B \-g, \-\-group=GROUP
+Use this primary group.
+.TP
+.B \-G, \-\-supp\-group=GROUP
+Use this supplementary group (repeatable).
+.TP
+.B \-P, \-\-pty
+Run on a new pseudoterminal.
+.TP
+.B \-T, \-\-no\-pty
+Do not create a pseudoterminal.
+.TP
+.B \-h, \-\-help
+Show this help and exit.
+.TP
+.B \-V, \-\-version
+Show version information and exit.
+.SH EXIT STATUS
+The status of the shell or command, 128 plus the signal number if a signal ended it, 126 if it cannot run, 127 if it does not exist, or 1 if runuser itself failed.

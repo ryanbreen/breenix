@@ -1,5 +1,7 @@
 //! Device identities and their stable devfs inode numbers.
 
+use crate::syscall::errno::{EBADF, EINVAL, ESPIPE};
+
 /// Device types supported by devfs
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceType {
@@ -25,6 +27,8 @@ pub enum DeviceType {
     /// /dev/zero - discards writes, reads return zero bytes
     /// claim-lint:ok: kernel/src/fs/devfs/mod.rs device_read fills the buffer with 0.
     Zero,
+    /// /dev/full - reads give `\0` characters, writes fail with ENOSPC (full(4))
+    Full,
     /// /dev/console - system console (serial port)
     Console,
     /// /dev/tty - controlling terminal
@@ -44,6 +48,36 @@ pub enum DeviceType {
 }
 
 impl DeviceType {
+    /// A terminal, by any of its names. Its input arrives in order, so it has
+    /// no offsets: lseek(2) gives ESPIPE, as it does for a pipe or a socket.
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Console | Self::Tty | Self::Tty0 | Self::Vt(_))
+    }
+
+    /// Whether pread(2) or pwrite(2) at `offset` may go ahead, on a descriptor
+    /// opened for that direction if `permitted`. A device that is not a
+    /// terminal has no position (null(4), full(4), random(4)), so the offset
+    /// is ignored once it is valid.
+    pub fn positional_access(self, offset: i64, permitted: bool) -> Result<(), i32> {
+        if offset < 0 {
+            return Err(EINVAL);
+        }
+        if self.is_terminal() {
+            return Err(ESPIPE);
+        }
+        if permitted { Ok(()) } else { Err(EBADF) }
+    }
+
+    /// lseek(2) on a device without its own cursor. full(4) says that
+    /// seeks succeed. There is no position to move, so it stays 0.
+    pub fn seek(self, whence: i32) -> Result<u64, i32> {
+        // SEEK_SET, SEEK_CUR, SEEK_END, SEEK_DATA, and SEEK_HOLE.
+        if !(0..=4).contains(&whence) {
+            return Err(EINVAL);
+        }
+        if self.is_terminal() { Err(ESPIPE) } else { Ok(0) }
+    }
+
     /// random(4), maximum bytes returned by one read.
     pub fn random_limit(self, count: u64) -> Option<u64> {
         match self {
@@ -69,6 +103,7 @@ impl DeviceType {
             DeviceType::ScreenEvidence => 40,
             DeviceType::ConsoleSerial => 45,
             DeviceType::Zero => 3,
+            DeviceType::Full => 49,
             DeviceType::Console => 4,
             DeviceType::Tty => 5,
             DeviceType::Rtc => 6,

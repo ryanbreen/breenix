@@ -1,0 +1,10 @@
+To: "Two, One" <one@example.invalid>
+Cc: two@example.invalid
+Bcc:
+ hidden@example.invalid
+From: sender@example.invalid
+Subject: test
+
+.text
+.
+after

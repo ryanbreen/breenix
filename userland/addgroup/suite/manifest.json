@@ -1,0 +1,92 @@
+{
+  "format": 1,
+  "program": "addgroup",
+  "binary": "addgroup",
+  "cases": [
+    {
+      "id": "ordinary",
+      "argv": [
+        "-R",
+        "db",
+        "crew"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow",
+        "db/etc/passwd",
+        "db/etc/shadow"
+      ]
+    },
+    {
+      "id": "system",
+      "argv": [
+        "-R",
+        "db",
+        "--system",
+        "daemons"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow",
+        "db/etc/passwd",
+        "db/etc/shadow"
+      ]
+    },
+    {
+      "id": "again",
+      "argv": [
+        "-R",
+        "db",
+        "--system",
+        "spare"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow",
+        "db/etc/passwd",
+        "db/etc/shadow"
+      ]
+    },
+    {
+      "id": "exists",
+      "argv": [
+        "-R",
+        "db",
+        "team"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow",
+        "db/etc/passwd",
+        "db/etc/shadow"
+      ]
+    },
+    {
+      "id": "used-id",
+      "argv": [
+        "-R",
+        "db",
+        "--gid",
+        "1100",
+        "crew"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow",
+        "db/etc/passwd",
+        "db/etc/shadow"
+      ]
+    }
+  ],
+  "provenance": "A fixture root avoids root privileges. The first free regular ID is 1001 and the first free system ID is 101. Exit values are those of adduser(8)."
+}

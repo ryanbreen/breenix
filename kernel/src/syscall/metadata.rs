@@ -192,7 +192,9 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
     match resolved.target {
         namei::Target::Absent { .. } | namei::Target::User { node: 0, .. } => return SyscallResult::Err(ENOENT as u64),
         namei::Target::Virtual | namei::Target::User { .. } => return SyscallResult::Err(EOPNOTSUPP as u64),
-        namei::Target::Inode { .. } => {}
+        namei::Target::Inode { mount, .. } => {
+            if let Err(error) = vfs::mount::may_write(mount.0) { return SyscallResult::Err(error.into()); }
+        }
     }
     match vfs::names::target(&resolved) {
         Ok((fs, node)) => update(fs.as_ref(), node.ino, change, &cred),
@@ -207,9 +209,12 @@ fn by_cwd(change: Change) -> SyscallResult {
         Err(errno) => return SyscallResult::Err(errno),
     };
     let target = match namei::current_working_dir() {
-        namei::WorkingDir::Root => vfs::mount::filesystem(namei::Mount::root().0)
+        namei::WorkingDir::Root => vfs::mount::may_write(namei::Mount::root().0)
+            .and_then(|()| vfs::mount::filesystem(namei::Mount::root().0))
             .and_then(|fs| fs.root().and_then(|ino| fs.open(ino)).map(|node| (fs, node))),
-        namei::WorkingDir::Fs { dir, .. } => vfs::names::held(&dir),
+        namei::WorkingDir::Fs { mount, dir } => {
+            vfs::mount::may_write(mount.0).and_then(|()| vfs::names::held(&dir))
+        }
         namei::WorkingDir::Virtual(_) | namei::WorkingDir::User { .. } => return SyscallResult::Err(EOPNOTSUPP as u64),
     };
     match target {
@@ -230,6 +235,9 @@ fn by_fd(fd: i32, change: Change) -> SyscallResult {
     // A terminal revoked from this description changes through it no more.
     if entry.terminal_revoked() {
         return SyscallResult::Err(EIO as u64);
+    }
+    if entry.mount_flags().read_only {
+        return SyscallResult::Err(EROFS as u64);
     }
     if let Some(handle) = &entry.namespace_node {
         return match vfs::names::held(handle) {

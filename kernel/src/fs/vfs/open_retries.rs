@@ -6,7 +6,7 @@ use crate::syscall::errno::{EEXIST, EROFS};
 
 /// The retries an open makes, in two budgets that do not spend each other.
 /// A lost create race (`EEXIST` without `O_EXCL`) retries as main did: 16
-/// attempts, then EAGAIN. A topology change between the walk and `flags_at`
+/// attempts, then EAGAIN. A topology change between the walk and its flags
 /// retries up to `TOPOLOGY` times; after those the attempt acts on its walk
 /// without the check, as main's did. So mount churn on its own does not end
 /// an open in EAGAIN or take an attempt from a create race (DEV-234(2)).

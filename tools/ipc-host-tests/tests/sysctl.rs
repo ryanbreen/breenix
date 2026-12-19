@@ -41,6 +41,7 @@ mod process {
         thread_local! { pub static ROOT: Cell<bool> = const { Cell::new(false) }; }
         pub enum Operation {
             SetHostName,
+            NetAdmin,
             KernelLog,
         }
         pub fn require(op: Operation) -> Result<(), u64> {
@@ -48,11 +49,18 @@ mod process {
                 Ok(())
             } else {
                 Err(match op {
-                    Operation::SetHostName => crate::errno::EPERM,
+                    Operation::SetHostName | Operation::NetAdmin => crate::errno::EPERM,
                     Operation::KernelLog => crate::errno::EACCES,
                 } as u64)
             }
         }
+    }
+}
+#[path = "../../../kernel/src/socket/ping_groups.rs"]
+mod ping_groups;
+mod socket {
+    pub mod icmp {
+        pub use crate::ping_groups::*;
     }
 }
 mod log_buffer {
@@ -127,7 +135,7 @@ fn printk_validates_before_publication() {
 }
 
 #[test]
-fn only_three_writable_leaves_and_no_flat_aliases() {
+fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
     ROOT.set(true);
     let mut writable = vec![];
     for &node in Sys::ALL {
@@ -142,7 +150,7 @@ fn only_three_writable_leaves_and_no_flat_aliases() {
         }
     }
     writable.sort();
-    assert_eq!(writable, ["domainname", "hostname", "printk"]);
+    assert_eq!(writable, ["domainname", "hostname", "ping_group_range", "printk"]);
     assert_eq!(Sys::children("/proc/sys/kernel/random").count(), 2);
     assert_eq!(Sys::children("/proc/sys").count(), 4);
     assert_eq!(Sys::children("/proc").count(), 0);
@@ -152,6 +160,28 @@ fn only_three_writable_leaves_and_no_flat_aliases() {
             .count(),
         0
     );
+}
+
+/// icmp(7): two group ids, inclusive. The refusals are those Linux gave.
+#[test]
+fn ping_group_range_is_two_groups_only_root_sets() {
+    let node = *Sys::ALL.iter().find(|n| n.name() == "ping_group_range").unwrap();
+    assert_eq!(node.path(), "/proc/sys/net/ipv4/ping_group_range");
+    let write = |text: &[u8]| node.write(&AtomicU64::new(0), text);
+    ROOT.set(false);
+    assert!(write(b"0 10").is_err());
+    assert_eq!(socket::icmp::ping_groups(), (1, 0));
+    ROOT.set(true);
+    write(b"100\t4294967294\n").unwrap();
+    assert_eq!(socket::icmp::ping_groups(), (100, 4_294_967_294));
+    write(b"7").unwrap();
+    assert_eq!(socket::icmp::ping_groups(), (7, 4_294_967_294));
+    for bad in [&b"x"[..], b"-1 5", b"1 4294967295", b"1 2 3"] {
+        assert!(write(bad).is_err());
+        assert_eq!(socket::icmp::ping_groups(), (7, 4_294_967_294));
+    }
+    write(b"5 4").unwrap();
+    assert_eq!(socket::icmp::ping_groups(), (1, 0));
 }
 
 #[test]

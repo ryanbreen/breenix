@@ -5,6 +5,8 @@
 use spin::Mutex;
 
 use super::ethernet::{self, EthernetFrame, BROADCAST_MAC, ETHERTYPE_ARP};
+use super::netdevice::{ATF_COM, ATF_PERM};
+use crate::syscall::errno::ENOBUFS;
 
 // Use parent module's driver abstraction
 fn get_mac_address() -> Option<[u8; 6]> {
@@ -33,32 +35,28 @@ pub const ARP_PACKET_SIZE: usize = 28;
 /// Maximum ARP cache entries
 const ARP_CACHE_SIZE: usize = 16;
 
+/// Entries set to stay, of those above. The other half is left to learn in.
+const MAX_PERMANENT: usize = ARP_CACHE_SIZE / 2;
+
 /// ARP cache entry
-#[derive(Clone, Copy)]
-struct ArpCacheEntry {
-    ip: [u8; 4],
-    mac: [u8; 6],
-    valid: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub ip: [u8; 4],
+    pub mac: [u8; 6],
+    /// Set by arp(7)'s ATF_PERM: neither relearned nor evicted.
+    permanent: bool,
 }
 
-impl Default for ArpCacheEntry {
-    fn default() -> Self {
-        ArpCacheEntry {
-            ip: [0; 4],
-            mac: [0; 6],
-            valid: false,
-        }
+impl Entry {
+    /// arp(7)'s flags word. Only resolved neighbors are kept, so each entry
+    /// is complete.
+    pub fn flags(&self) -> i32 {
+        ATF_COM | if self.permanent { ATF_PERM } else { 0 }
     }
 }
 
 /// ARP cache
-static ARP_CACHE: Mutex<[ArpCacheEntry; ARP_CACHE_SIZE]> = Mutex::new(
-    [ArpCacheEntry {
-        ip: [0; 4],
-        mac: [0; 6],
-        valid: false,
-    }; ARP_CACHE_SIZE],
-);
+static ARP_CACHE: Mutex<[Option<Entry>; ARP_CACHE_SIZE]> = Mutex::new([None; ARP_CACHE_SIZE]);
 
 /// Initialize ARP subsystem
 pub fn init() {
@@ -177,7 +175,7 @@ pub fn handle_arp(eth_frame: &EthernetFrame, arp: &ArpPacket) {
 
     super::dhcp::observe_arp(arp.sender_mac, arp.sender_ip, arp.target_ip);
     // An unconfigured interface must not answer probes for 0.0.0.0.
-    if config.ip_addr == [0; 4] {
+    if !config.has_address() {
         return;
     }
 
@@ -186,7 +184,7 @@ pub fn handle_arp(eth_frame: &EthernetFrame, arp: &ArpPacket) {
     super::flush_arp_pending_packets(&arp.sender_ip, &arp.sender_mac);
 
     // Check if this ARP is for us
-    if arp.target_ip != config.ip_addr {
+    if !config.owns(arp.target_ip) {
         return;
     }
 
@@ -195,7 +193,7 @@ pub fn handle_arp(eth_frame: &EthernetFrame, arp: &ArpPacket) {
             let reply = ArpPacket::build(
                 ARP_OP_REPLY,
                 &our_mac,
-                &config.ip_addr,
+                &arp.target_ip,
                 &arp.sender_mac,
                 &arp.sender_ip,
             );
@@ -231,28 +229,56 @@ fn update_cache(ip: &[u8; 4], mac: &[u8; 6]) {
     let _guard = super::net_lock_guard();
     let mut cache = ARP_CACHE.lock();
 
-    // First, check if entry already exists
-    for entry in cache.iter_mut() {
-        if entry.valid && entry.ip == *ip {
-            entry.mac = *mac;
-            return;
-        }
+    let known = cache.iter().position(|slot| slot.is_some_and(|entry| entry.ip == *ip));
+    if known.is_some_and(|at| cache[at].is_some_and(|entry| entry.permanent)) {
+        return;
     }
+    store(&mut cache, known, Entry { ip: *ip, mac: *mac, permanent: false });
+}
 
-    // Find an empty slot
-    for entry in cache.iter_mut() {
-        if !entry.valid {
-            entry.ip = *ip;
-            entry.mac = *mac;
-            entry.valid = true;
-            return;
-        }
+/// Put `entry` in slot `at`, else in an empty slot, else in place of the first
+/// entry that is not permanent.
+fn store(cache: &mut [Option<Entry>; ARP_CACHE_SIZE], at: Option<usize>, entry: Entry) {
+    let slot = at
+        .or_else(|| cache.iter().position(Option::is_none))
+        .or_else(|| cache.iter().position(|slot| slot.is_some_and(|old| !old.permanent)));
+    // MAX_PERMANENT leaves slots that are not.
+    if let Some(slot) = slot {
+        cache[slot] = Some(entry);
     }
+}
 
-    // Cache full - replace first entry (simple replacement policy)
-    cache[0].ip = *ip;
-    cache[0].mac = *mac;
-    cache[0].valid = true;
+/// Set an entry by hand (SIOCSARP). ENOBUFS when no more may be permanent.
+pub fn set(ip: &[u8; 4], mac: &[u8; 6], permanent: bool) -> Result<(), i32> {
+    let _guard = super::net_lock_guard();
+    let mut cache = ARP_CACHE.lock();
+    let known = cache.iter().position(|slot| slot.is_some_and(|entry| entry.ip == *ip));
+    let others = cache.iter().flatten().filter(|entry| entry.permanent && entry.ip != *ip);
+    if permanent && others.count() >= MAX_PERMANENT {
+        return Err(ENOBUFS);
+    }
+    store(&mut cache, known, Entry { ip: *ip, mac: *mac, permanent });
+    Ok(())
+}
+
+/// Delete an entry (SIOCDARP); false when `ip` has no entry.
+pub fn remove(ip: &[u8; 4]) -> bool {
+    let _guard = super::net_lock_guard();
+    let mut cache = ARP_CACHE.lock();
+    let known = cache.iter_mut().find(|slot| slot.is_some_and(|entry| entry.ip == *ip));
+    known.is_some_and(|slot| slot.take().is_some())
+}
+
+/// The entry for `ip`.
+pub fn entry(ip: &[u8; 4]) -> Option<Entry> {
+    entries().into_iter().flatten().find(|entry| entry.ip == *ip)
+}
+
+/// The cache's entries, in order.
+pub fn entries() -> [Option<Entry>; ARP_CACHE_SIZE] {
+    let _guard = super::net_lock_guard();
+    let entries = *ARP_CACHE.lock();
+    entries
 }
 
 /// Look up a MAC address in the ARP cache.
@@ -261,25 +287,19 @@ fn update_cache(ip: &[u8; 4], mac: &[u8; 6]) {
 pub fn lookup(ip: &[u8; 4]) -> Option<[u8; 6]> {
     let _guard = super::net_lock_guard();
     let cache = ARP_CACHE.lock();
-
-    for entry in cache.iter() {
-        if entry.valid && entry.ip == *ip {
-            return Some(entry.mac);
-        }
-    }
-
-    None
+    let mac = cache.iter().flatten().find(|entry| entry.ip == *ip).map(|entry| entry.mac);
+    mac
 }
 
 /// Send an ARP request for an IP address
 pub fn request(target_ip: &[u8; 4]) -> Result<(), &'static str> {
-    let config = super::config();
+    let source = super::config().source(*target_ip);
     let our_mac = get_mac_address().ok_or("Network device not initialized")?;
 
     let arp_packet = ArpPacket::build(
         ARP_OP_REQUEST,
         &our_mac,
-        &config.ip_addr,
+        &source,
         &[0, 0, 0, 0, 0, 0], // Unknown target MAC
         target_ip,
     );
@@ -289,8 +309,18 @@ pub fn request(target_ip: &[u8; 4]) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Drop stale neighbors when DHCP invalidates the uplink configuration.
+/// Drop learned neighbors when DHCP invalidates the uplink configuration.
 pub fn clear() {
     let _guard = super::net_lock_guard();
-    for entry in ARP_CACHE.lock().iter_mut() { entry.valid = false; }
+    for slot in ARP_CACHE.lock().iter_mut() {
+        if slot.is_some_and(|entry| !entry.permanent) {
+            *slot = None;
+        }
+    }
+}
+
+/// Empty the cache, permanent entries included, when the interface goes down.
+pub fn flush() {
+    let _guard = super::net_lock_guard();
+    *ARP_CACHE.lock() = [None; ARP_CACHE_SIZE];
 }

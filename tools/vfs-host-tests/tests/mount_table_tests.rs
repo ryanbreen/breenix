@@ -4,7 +4,7 @@ use crate::{
     errno::Errno,
     host_mounts::Fixture,
     mount_table::{Entry, MountTable},
-    syscall_errno::EBUSY,
+    syscall_errno::{EBUSY, EINVAL, ELOOP},
     vfs::{FileSystem, NewNode, RenameMode},
 };
 
@@ -69,26 +69,16 @@ fn cover_enters_by_inode_after_parent_rename() {
 }
 
 #[test]
-fn flags_at_takes_longest_whole_component() {
+fn find_mount_takes_longest_whole_component() {
     let mut table = MountTable::new();
     let base = MountFlags::default();
-    let home = MountFlags {
-        nosuid: true,
-        nodev: true,
-        ..base
-    };
-    let nested = MountFlags {
-        read_only: true,
-        ..home
-    };
-    add(&mut table, b"/", base, 2, None, None);
-    let home_id = add(&mut table, b"/home", home, 2, None, None);
-    add(&mut table, b"/home/shared", nested, 2, None, None);
-    assert_eq!(table.flags_at(b"/home/shared/file"), nested);
-    assert_eq!(table.flags_at(b"/home/sharedly/file"), home);
-    assert_eq!(table.flags_at(b"/home"), home);
-    assert_eq!(table.flags_at(b"/homeward"), base);
-    assert_eq!(table.find_mount(b"/home/file"), Some(home_id));
+    let root = add(&mut table, b"/", base, 2, None, None);
+    let home = add(&mut table, b"/home", base, 2, None, None);
+    let nested = add(&mut table, b"/home/shared", base, 2, None, None);
+    assert_eq!(table.find_mount(b"/home/shared/file"), Some(nested));
+    assert_eq!(table.find_mount(b"/home/sharedly/file"), Some(home));
+    assert_eq!(table.find_mount(b"/home"), Some(home));
+    assert_eq!(table.find_mount(b"/homeward"), Some(root));
 }
 
 #[test]
@@ -280,4 +270,68 @@ fn failed_root_registration_leaves_no_entry() {
     assert_eq!(registered, Err(Errno(EBUSY)));
     let left: Vec<_> = table.iter().map(|entry| entry.path.clone()).collect();
     assert_eq!(left, [b"/root".to_vec()], "a failed root registration left entries");
+}
+
+#[test]
+fn a_file_open_for_writing_refuses_a_read_only_remount() {
+    let read_only = MountFlags { read_only: true, nosuid: true, ..MountFlags::default() };
+    let mut table = MountTable::new();
+    let id = add(&mut table, b"/mnt", MountFlags::default(), 2, None, None);
+    let reader = table.hold(id, false).unwrap();
+    let writer = table.hold(id, true).unwrap();
+    assert!(matches!(table.set_flags(id, read_only), Err(Errno(EBUSY))));
+    assert_eq!(table.get(id).unwrap().flags(), MountFlags::default());
+    drop(writer);
+    table.set_flags(id, read_only).unwrap();
+    // A file already open sees the mount's flags as they are now.
+    assert_eq!(reader.flags(), read_only);
+    // A read-only mount counts no writer, so it goes back to read-write.
+    let refused = table.hold(id, true).unwrap();
+    assert!(refused.flags().read_only);
+    table.set_flags(id, MountFlags::default()).unwrap();
+    table.set_flags(id, read_only).unwrap();
+    drop(refused);
+    drop(reader);
+    assert!(table.remove(id, false).is_ok());
+}
+
+#[test]
+fn a_move_takes_the_mounts_below_it_along() {
+    let mut table = MountTable::new();
+    let flags = MountFlags::default();
+    let root = add(&mut table, b"/", flags, 2, None, None);
+    let outer = add(&mut table, b"/mnt/a", flags, 1, Some((root, 10)), Some((root, 9)));
+    let inner = add(&mut table, b"/mnt/a/sub/b", flags, 1, Some((outer, 5)), Some((outer, 4)));
+    let beside = add(&mut table, b"/mnt/ab", flags, 1, Some((root, 11)), Some((root, 9)));
+    table.relocate(outer, b"/srv".to_vec(), (root, 20), (root, 2), None).unwrap();
+    assert_eq!(table.get(outer).unwrap().path, b"/srv");
+    assert_eq!(table.enter((root, 11)), Some((beside, 1)));
+    assert_eq!(table.enter((root, 20)), Some((outer, 1)));
+    assert_eq!(table.enter((root, 10)), None);
+    assert_eq!(table.enter((outer, 5)), Some((inner, 1)));
+    assert_eq!(table.get(outer).unwrap().parent, Some((root, 2)));
+}
+
+#[test]
+fn a_refused_move_changes_nothing() {
+    let mut table = MountTable::new();
+    let flags = MountFlags::default();
+    let root = add(&mut table, b"/", flags, 2, None, None);
+    let outer = add(&mut table, b"/a", flags, 1, Some((root, 10)), Some((root, 2)));
+    let inner = add(&mut table, b"/a/b", flags, 1, Some((outer, 5)), Some((outer, 1)));
+    let other = add(&mut table, b"/c", flags, 1, Some((root, 12)), Some((root, 2)));
+    let mut refuse = |id, path: &[u8], cover, errno| {
+        let error = table.relocate(id, path.to_vec(), cover, (root, 2), None).err();
+        assert_eq!(error, Some(Errno(errno)));
+    };
+    // mount(2): "source was not a mount, or was '/'".
+    refuse(root, b"/x", (root, 30), EINVAL);
+    // mount(2) ELOOP: "target is a descendant of source".
+    refuse(outer, b"/a/x", (outer, 30), ELOOP);
+    refuse(outer, b"/a/b/x", (inner, 30), ELOOP);
+    refuse(outer, b"/c", (root, 12), EBUSY);
+    assert_eq!(table.get(outer).unwrap().path, b"/a");
+    assert_eq!(table.get(inner).unwrap().path, b"/a/b");
+    assert_eq!(table.get(other).unwrap().path, b"/c");
+    assert_eq!(table.enter((root, 10)), Some((outer, 1)));
 }

@@ -1,0 +1,3 @@
+Usage: poweroff [-fpwdn]
+Ask init to poweroff. Use -f to skip orderly service stops, -p to power off on halt,
+-w to record only, -d to omit wtmp, or -n to omit user sync and wtmp.

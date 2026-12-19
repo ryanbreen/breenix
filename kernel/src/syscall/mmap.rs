@@ -608,7 +608,7 @@ fn file_mapping(
     flags: MmapFlags,
     offset: u64,
 ) -> Result<FileMapping, u64> {
-    use crate::syscall::errno::{EACCES, EINVAL, ENODEV, ENOMEM, EOVERFLOW};
+    use crate::syscall::errno::{EACCES, EINVAL, ENODEV, ENOMEM, EOVERFLOW, EPERM};
     let kind = flags.bits() & 3;
     if kind == 0 || !is_page_aligned(offset) {
         return Err(EINVAL as u64);
@@ -632,6 +632,11 @@ fn file_mapping(
     };
     if !descriptor.readable() {
         return Err(EACCES as u64);
+    }
+    // mmap(2), EPERM: "The prot argument asks for PROT_EXEC but the mapped
+    // area belongs to a file on a filesystem that was mounted no-exec."
+    if prot.contains(Protection::EXEC) && descriptor.mount_flags().noexec {
+        return Err(EPERM as u64);
     }
     let may_write = descriptor.writable();
     if kind != 2 && prot.contains(Protection::WRITE) && !may_write {
@@ -785,7 +790,7 @@ fn map_file(
         log::warn!("ETXTBSY: shared write mapping of a running image refused (ino {})", handle.ino);
     }
     published?;
-    if source._description.status_flags() & super::fs::O_NOATIME == 0 {
+    if source._description.updates_atime() {
         handle.filesystem.touch(handle, true);
     }
     result

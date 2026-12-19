@@ -166,6 +166,7 @@ fn drain(
 
 pub fn run(
     mut cmd: Command,
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))] terminal: Option<(File, File)>,
     case: &Case,
     prefix: Option<usize>,
     input: Option<&[u8]>,
@@ -178,7 +179,7 @@ pub fn run(
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     let mut playback = None;
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-    if let Some(script) = &case.script {
+    if let (Some(script), Some(terminal)) = (&case.script, terminal) {
         if input.is_some() {
             let (reader, writer) = io::pipe().op("create input pipe")?;
             cmd.stdin(reader);
@@ -186,8 +187,8 @@ pub fn run(
                 pipe = Some(File::from(OwnedFd::from(writer)));
             }
         }
-        let (tty, state) =
-            host::Playback::start(script, &mut cmd, input.is_some()).op("prepare PTY playback")?;
+        let (tty, state) = host::Playback::start(script, terminal, &mut cmd, input.is_some())
+            .op("prepare PTY playback")?;
         master = Some(tty);
         playback = Some(state);
     }

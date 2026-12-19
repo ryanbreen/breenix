@@ -1,10 +1,21 @@
 //! The network layer around TCP: one interface at 10.0.2.15, IP output that
 //! `harness` records, and the IPv4 and ICMP types TCP names.
 
+#[allow(dead_code)] // The other protocols count through it too.
+#[path = "../../../kernel/src/net/counters.rs"]
+pub mod counters;
 // The kernel's ICMP calls handle_path_mtu; no ICMP runs here.
 #[allow(dead_code)]
 #[path = "../../../kernel/src/net/tcp.rs"]
 pub mod tcp;
+#[path = "../../../kernel/src/net/flow.rs"]
+pub mod flow;
+#[allow(dead_code)] // The table behind the names; this layer has one address.
+#[path = "../../../kernel/src/net/interface.rs"]
+pub mod interface;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/net/ethernet.rs"]
+pub mod ethernet;
 #[path = "../../../kernel/src/net/tcp_ident.rs"]
 mod tcp_ident;
 #[path = "../../../kernel/src/net/socket_rows.rs"]
@@ -14,16 +25,32 @@ pub const LOCAL_IP: [u8; 4] = [10, 0, 2, 15];
 
 pub struct NetConfig {
     pub ip_addr: [u8; 4],
-    pub subnet_mask: [u8; 4],
-    pub gateway: [u8; 4],
+    pub mtu: u16,
 }
 
 pub fn config() -> NetConfig {
-    NetConfig {
-        ip_addr: LOCAL_IP,
-        subnet_mask: [255, 255, 255, 0],
-        gateway: [10, 0, 2, 2],
-    }
+    NetConfig { ip_addr: LOCAL_IP, mtu: 1500 }
+}
+
+pub fn is_local_addr_in(config: &NetConfig, addr: [u8; 4]) -> bool {
+    addr[0] == 127 || addr == config.ip_addr
+}
+
+pub fn is_local_addr(addr: [u8; 4]) -> bool {
+    is_local_addr_in(&config(), addr)
+}
+
+/// Set while the interface has no route to the peer.
+pub static UNREACHABLE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn reaches_in(_: &NetConfig, _: [u8; 4]) -> bool {
+    !UNREACHABLE.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn leaves_by_in(config: &NetConfig, dst: [u8; 4], device: Option<interface::Link>) -> bool {
+    let local = is_local_addr_in(config, dst);
+    let link = if local { interface::Link::Loopback } else { interface::Link::Ethernet };
+    device.is_none_or(|device| device == link)
 }
 
 pub fn net_lock_guard() {}
@@ -108,14 +135,14 @@ pub fn send_tcp_fragments(
 pub mod ipv4 {
     pub const PROTOCOL_TCP: u8 = 6;
     pub const DEFAULT_TTL: u8 = 64;
+    pub const IPV4_HEADER_MIN_SIZE: usize = 20;
     /// The addresses of a received packet, the fields TCP reads of one.
     pub struct Ipv4Packet<'a> {
         pub src_ip: [u8; 4],
         pub dst_ip: [u8; 4],
+        pub link: super::interface::Link,
         pub payload: &'a [u8],
     }
-
-
 }
 
 pub mod icmp {

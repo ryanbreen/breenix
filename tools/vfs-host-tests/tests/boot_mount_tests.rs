@@ -1,5 +1,11 @@
 use crate::{errno::Errno, syscall_errno::*};
 
+/// The flags of the mount that holds `path`.
+fn flags(path: &str) -> crate::attrs::MountFlags {
+    use crate::statfs_support::mount;
+    mount::flags_on(mount::find_mount(path).unwrap()).unwrap()
+}
+
 #[test]
 fn probe_mounts_ext2_and_refuses_zeroed_disk() {
     use crate::format::{probe_mount, BootMount};
@@ -213,7 +219,7 @@ fn persistent_root_is_writable_with_existing_data_binds() {
     let point = line.point(id, None, None);
     let root = line.mount(&formats(), &point).unwrap();
     assert_eq!(root.read_only(), Ok(false));
-    assert!(!mount::flags_at(b"/generation").read_only);
+    assert!(!flags("/generation").read_only);
     assert!(std::str::from_utf8(&mount::mounts_text()).unwrap().lines()
         .any(|line| line == "gen-install-42 / breenfs rw 0 0"));
     let base = root.root().unwrap();
@@ -279,7 +285,7 @@ fn persistent_root_with_rejected_journal_slot_mounts_read_only_with_data_binds()
     let point = line.point(id, None, None);
     let root = line.mount(&formats(), &point).expect("persistent root must mount read-only");
     assert_eq!(root.read_only(), Ok(true));
-    assert!(mount::flags_at(b"/generation").read_only);
+    assert!(flags("/generation").read_only);
     let base = root.root().unwrap();
     let marker = root.open(root.lookup(base, b"generation").unwrap()).unwrap();
     let mut bytes = [0; 2];
@@ -294,7 +300,7 @@ fn persistent_root_with_rejected_journal_slot_mounts_read_only_with_data_binds()
         let Some(mount::Entered::Fs(bind_id, source)) = mount::enter((id, cover)) else {
             panic!("missing /{name} bind");
         };
-        assert!(mount::flags_at(format!("/{name}").as_bytes()).read_only);
+        assert!(flags(&format!("/{name}")).read_only);
         let fs = mount::filesystem(bind_id).unwrap();
         assert_eq!(fs.create(source, b"bind-write", file), Err(Errno(EROFS)));
         mount::unmount(bind_id, true).unwrap();
@@ -423,7 +429,7 @@ fn root_volume_unmount_releases_staging_custody() {
     }).unwrap();
     root.sync().unwrap();
     assert_eq!(root.lookup(base, b"after"), Ok(after));
-    assert!(!mount::flags_at(b"/").read_only);
+    assert!(!flags("/").read_only);
     drop((root, writer, run));
     for name in ["run", "tmp", "srv", "opt", "var", "etc", "root", "/"] {
         let path = if name == "/" { name.to_owned() } else { format!("/{name}") };
@@ -480,10 +486,10 @@ fn cutover_serves_the_generation_with_writable_system_binds_and_home() {
 
     boot::mount_volatile_if_needed(&intent, || panic!("cutover allocated a memory volume")).unwrap();
     assert_eq!(mount::list_mounts().len(), 9);
-    assert!(mount::flags_at(b"/generation").read_only);
-    assert!(!mount::flags_at(b"/home").read_only);
-    assert!(mount::flags_at(b"/home").nosuid);
-    assert!(mount::flags_at(b"/home").nodev);
+    assert!(flags("/generation").read_only);
+    assert!(!flags("/home").read_only);
+    assert!(flags("/home").nosuid);
+    assert!(flags("/home").nodev);
     assert_eq!(mount::storage_mounts(), [root_id, home_id]);
     let mut ids = Vec::new();
     let mut writer = None;
@@ -494,7 +500,7 @@ fn cutover_serves_the_generation_with_writable_system_binds_and_home() {
         };
         assert_eq!(mount::get_mount_info(id), Some((format!("/{name}"), "breenfs")));
         assert_eq!(mount::covered_parent(id), Some((root_id, root_ino)));
-        assert!(!mount::flags_at(format!("/{name}").as_bytes()).read_only);
+        assert!(!flags(&format!("/{name}")).read_only);
         let fs = mount::filesystem(id).unwrap();
         let default = writer.get_or_insert_with(|| fs.clone());
         assert!(Arc::ptr_eq(&fs, default));

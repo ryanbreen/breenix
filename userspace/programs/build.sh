@@ -1057,9 +1057,6 @@ STD_BINARIES=(
 
     # Services
     "init"
-    "getty"
-    "login"
-    "su"
     "sudo"
     "probe"
     "persistent-install"
@@ -1118,8 +1115,6 @@ STD_BINARIES=(
     "blogd"
     "ntp_client"
     "svc"
-    "reboot"
-    "poweroff"
 
     # Diagnostics
     "btrace"

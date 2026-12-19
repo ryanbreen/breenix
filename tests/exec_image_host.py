@@ -85,6 +85,33 @@ fn relative_image_path_is_absolute() {
     }
 }
 #[test]
+fn spawn_keeps_every_argument_past_sixty_four() {
+    let strings: Vec<Vec<u8>> = (0..300).map(|i| format!("argument-{i}\0").into_bytes()).collect();
+    let mut vector: Vec<u64> = strings.iter().map(|s| s.as_ptr() as u64).collect();
+    vector.push(0);
+    let args = Arguments::for_spawn(b"/bin/child", vector.as_ptr() as u64).unwrap();
+    assert_eq!(args.slices().unwrap().0, strings.iter().map(Vec::as_slice).collect::<Vec<_>>());
+}
+#[test]
+fn spawn_names_the_program_when_the_list_is_absent_or_empty() {
+    let empty = [0u64];
+    for vector in [0, empty.as_ptr() as u64] {
+        let args = Arguments::for_spawn(b"/bin/child", vector).unwrap();
+        assert_eq!(args.slices().unwrap().0, [b"/bin/child\0".as_slice()]);
+    }
+}
+#[test]
+fn spawn_refuses_a_list_over_arg_max() {
+    // execve(2): the strings and their pointers count against ARG_MAX.
+    let string = [b'a'; 4095].iter().copied().chain([0]).collect::<Vec<u8>>();
+    let fits = ARG_MAX / (string.len() + 8);
+    let mut vector = vec![string.as_ptr() as u64; fits];
+    vector.push(0);
+    assert_eq!(Arguments::for_spawn(b"/bin/child", vector.as_ptr() as u64).unwrap().slices().unwrap().0.len(), fits);
+    vector.insert(0, string.as_ptr() as u64);
+    assert_eq!(Arguments::for_spawn(b"/bin/child", vector.as_ptr() as u64).err(), Some(E2BIG as u64));
+}
+#[test]
 fn mapped_elf_is_returned_without_another_read() {
     let mut args = Arguments::copy_from_user(b"/bin/child", 0, 0).unwrap();
     let mut reads = 0;
@@ -144,6 +171,22 @@ fn interpreter_cycle_and_invalid_elf_are_rejected() {
     assert_eq!(read_image(b"/bad", &mut args, |_| Ok((Image::Bytes(vec![0; 64]), ()))).unwrap_err(), 8);
 }
 '''
+# Both spawn handlers read their list through `Arguments`, and both builders
+# size the child's stack from it, so neither can keep a limit of its own.
+for name, start, end in [
+    ("kernel/src/syscall/handlers.rs", "pub fn sys_spawn(", "pub fn sys_exit_group("),
+    ("kernel/src/arch_impl/aarch64/syscall_entry.rs", "fn sys_spawn_aarch64(", "#[cfg(test)]"),
+]:
+    handler = (ROOT / name).read_text()
+    handler = handler[handler.index(start):]
+    handler = handler[:handler.index(end)]
+    assert "Arguments::for_spawn(" in handler, f"{name}: spawn does not load its list through Arguments"
+    assert "MAX_ARGS" not in handler, f"{name}: spawn has its own argument limit"
+builders = (ROOT / "kernel/src/process/manager.rs").read_text().split("    fn build_process_with_argv_at(")[1:]
+assert len(builders) == 2
+for builder in builders:
+    builder = builder[:builder.index("Self::finish_build(")]
+    assert "exec::stack_size(argv, &default_env)?" in builder, "a spawned child's stack ignores its arguments"
 # The production module's super is the harness root in this isolated compilation.
 production = (arguments + images).replace("super::", "")
 staging = f'#[allow(dead_code)] #[path = "{ROOT / "kernel/src/syscall/staging.rs"}"] mod staging;'

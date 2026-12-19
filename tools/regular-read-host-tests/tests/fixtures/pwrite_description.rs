@@ -50,6 +50,16 @@ mod memory {
     }
 }
 
+mod task {
+    pub mod thread {
+        use std::sync::atomic::AtomicU64;
+        pub struct Usage { pub io: [AtomicU64; 8] }
+        pub struct Signals { pub usage: Usage }
+        static SIGNALS: Signals = Signals { usage: Usage { io: [const { AtomicU64::new(0) }; 8] } };
+        pub fn current_thread_signals() -> Option<&'static Signals> { Some(&SIGNALS) }
+    }
+}
+
 mod fs {
     pub mod errno {
         pub struct Errno(pub i32);
@@ -154,9 +164,22 @@ mod syscall {
         pub const ESPIPE: i32 = 29;
     }
     pub mod metadata {
-        pub fn descriptor_entry(_: i32) -> Result<crate::ipc::fd::FileDescriptor, u64> {
+        pub fn io_entry(_: i32) -> Result<crate::ipc::fd::FileDescriptor, u64> {
             crate::TABLE.with(|table| table.borrow().clone().ok_or(super::errno::EBADF as u64))
         }
+    }
+    // The file under test is not a device.
+    pub mod device_io {
+        pub struct Target;
+        impl Target {
+            pub fn of(_: &crate::ipc::fd::FileDescriptor) -> Option<Self> { None }
+            pub fn pwrite(&self, _: &crate::ipc::fd::FileDescriptor, _: i64, _: u64, _: u64) -> Result<u64, u64> {
+                unreachable!()
+            }
+        }
+    }
+    pub mod iovec {
+        pub fn transfer_result(_: Result<u64, u64>) -> super::SyscallResult { unreachable!() }
     }
     pub mod userptr {
         pub fn read_user_bytes(dst: *mut u8, src: u64, len: usize) -> Result<(), u64> {

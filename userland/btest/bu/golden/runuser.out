@@ -1,0 +1,23 @@
+Usage: runuser [OPTION]... -u USER [--] COMMAND [ARGUMENT]...
+  or:  runuser [OPTION]... [-] [USER [ARGUMENT]...]
+Run a command, or a shell, as USER without asking for a password.
+Only root may use runuser.
+
+  -u, --user=USER              run COMMAND directly, without a shell
+  -, -l, --login               start a login shell with a fresh environment
+  -c, --command=COMMAND        run COMMAND with the shell's -c option
+      --session-command=COMMAND
+                               like -c, but stay in the caller's session
+  -s, --shell=SHELL            run SHELL instead of the one in the account
+  -m, -p, --preserve-environment
+                               keep HOME, SHELL, USER, LOGNAME, and PATH
+  -w, --whitelist-environment=LIST
+                               with --login, also keep these variables
+                                 (names separated by commas)
+  -f, --fast                   pass -f to the shell
+  -g, --group=GROUP            use this primary group
+  -G, --supp-group=GROUP       use this supplementary group (repeatable)
+  -P, --pty                    run on a new pseudoterminal
+  -T, --no-pty                 do not create a pseudoterminal
+  -h, --help                   show this help and exit
+  -V, --version                show version information and exit

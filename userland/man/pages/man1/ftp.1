@@ -1,0 +1,41 @@
+.TH FTP 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+ftp \- transfer files over FTP
+.SH SYNOPSIS
+.B ftp
+[\-46Aginpv] [\-\-prompt[=TEXT]] [HOST [PORT]]
+.SH DESCRIPTION
+Open a control connection to HOST or enter open HOST [PORT] at the prompt.
+FTP sends credentials and data in clear text. Use only on a trusted network.
+.SH OPTIONS
+.TP
+.B \-n, \-\-no-login
+Wait for user NAME [PASSWORD]. Otherwise look for a machine or default entry
+with login and password in NETRC or the home directory's .netrc file, then
+prompt for missing credentials. Keep passwords private to the file owner.
+.TP
+.B \-p, \-\-passive
+Connect to a server data port using EPSV or PASV. The control peer supplies
+the address. Use \-A or \-\-active to listen instead (the default).
+.TP
+.B \-v, \-\-verbose
+Show replies, byte counts, elapsed times, and transfer rates, as on a terminal.
+.TP
+.B \-i, \-\-no-prompt
+Fetch each mget result without asking. Use \-g or \-\-no-glob to treat
+patterns as literal remote names.
+.TP
+.B \-4, \-6
+Select IPv4 or IPv6.
+.SH COMMANDS
+Use cd DIRECTORY to change the remote directory and ls [PATH [LOCAL]] to
+list it. Use binary for unchanged bytes and ascii for network text.
+get REMOTE [LOCAL] and put LOCAL [REMOTE] transfer a single file.
+mget PATTERN ... expands names on the server and uses only the last component
+in the current directory. It replaces regular files but refuses symbolic
+links and files with multiple hard links.
+Use size FILE and modtime FILE for server metadata. Close with quit.
+.SH LIMITS
+Command lines and returned names hold up to 4096 bytes each. A reply and
+the netrc file each have a 64 KiB limit. A name list holds at most 1 MiB.
+Files and directory listings stream as they arrive.

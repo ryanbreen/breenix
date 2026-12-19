@@ -3,6 +3,7 @@
 //! bc manual (Expressions, Basic Elements). Truncation discards low digits before applying the sign.
 #![forbid(unsafe_code)]
 mod factor;
+mod modulus;
 mod nat;
 mod radix;
 #[cfg(test)]

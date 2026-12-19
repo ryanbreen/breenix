@@ -29,7 +29,7 @@ pub(super) fn verify(stored: &[u8], input: &Secret) -> Result<()> {
     }
     Ok(())
 }
-fn hash(pw: &[u8], rounds: u32) -> Result<Vec<u8>> {
+pub(super) fn hash(pw: &[u8], rounds: u32) -> Result<Vec<u8>> {
     if !(8..=1024).contains(&pw.len()) {
         return Err("password must contain 8 to 1024 bytes".into());
     }

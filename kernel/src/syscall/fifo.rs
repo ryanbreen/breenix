@@ -46,11 +46,14 @@ pub(crate) fn mknodat_path(dirfd: i32, raw: impl AsRef<[u8]>, mode: u32, dev: u6
     if resolved.last != Last::Name || matches!(resolved.target, Target::Inode { .. }) {
         return SyscallResult::Err(EEXIST as u64);
     }
-    let Target::Absent { .. } = resolved.target else {
+    let Target::Absent { mount, .. } = resolved.target else {
         return SyscallResult::Err(EPERM as u64);
     };
     if resolved.trailing_slash {
         return SyscallResult::Err(ENOENT as u64);
+    }
+    if let Err(errno) = crate::fs::vfs::mount::may_write(mount.0) {
+        return SyscallResult::Err(errno.into());
     }
     let (fs, parent, attrs) = match names::entry_dir(&resolved) {
         Ok(parent) => parent,

@@ -213,6 +213,25 @@ struct RecvMsg {
     rights: Vec<FileDescriptor>,
     from: Option<()>,
     out_flags: u32,
+    control: ControlList,
+}
+
+/// socket/control.rs's list, as far as recvmsg reads it.
+struct Control {
+    level: i32,
+    kind: i32,
+    data: Vec<u8>,
+}
+impl Control {
+    fn data(&self) -> &[u8] {
+        &self.data
+    }
+}
+struct ControlList(Vec<Control>);
+impl ControlList {
+    fn as_slice(&self) -> &[Control] {
+        &self.0
+    }
 }
 fn new_recv(cap: usize, _flags: u32, _nonblock: bool) -> RecvMsg {
     RecvMsg {
@@ -221,6 +240,7 @@ fn new_recv(cap: usize, _flags: u32, _nonblock: bool) -> RecvMsg {
         rights: Vec::new(),
         from: None,
         out_flags: 0,
+        control: ControlList(Vec::new()),
     }
 }
 fn receive(
@@ -277,6 +297,40 @@ fn allocation_failure_is_retryable_but_a_full_table_truncates() {
         assert!(state.held.is_empty());
         assert_eq!(state.installed, [10]);
     });
+}
+
+/// What recvmsg gave on Linux for a 16-byte and a 4-byte message at each size
+/// of buffer: a message is cut to the room left, and none starts without room
+/// for its header. The last one's padding may be missing.
+#[test]
+fn control_messages_are_cut_to_the_callers_buffer() {
+    let item = |kind, len| Control { level: 7, kind, data: vec![kind as u8; len] };
+    let list = ControlList(vec![item(1, 16), item(2, 4)]);
+    for (room, used, cut, lens) in [
+        (0, 0, true, &[][..]),
+        (15, 0, true, &[]),
+        (16, 16, true, &[16]),
+        (31, 31, true, &[31]),
+        (32, 32, true, &[32]),
+        (47, 32, true, &[32]),
+        (50, 50, true, &[32, 18]),
+        (52, 52, false, &[32, 20]),
+        (56, 56, false, &[32, 20]),
+        (64, 56, false, &[32, 20]),
+    ] {
+        let mut buffer = [0xeeu8; 72];
+        assert_eq!(write_control(&list, buffer.as_mut_ptr() as u64, room), Ok((used, cut)), "room {room}");
+        let mut at = 0;
+        for (index, &len) in lens.iter().enumerate() {
+            let kind = index as i32 + 1;
+            assert_eq!(buffer[at..at + 8], (len as u64).to_ne_bytes(), "room {room}");
+            assert_eq!(buffer[at + 8..at + 12], 7i32.to_ne_bytes());
+            assert_eq!(buffer[at + 12..at + 16], kind.to_ne_bytes());
+            assert!(buffer[at + 16..at + len].iter().all(|&byte| byte == kind as u8));
+            at += cmsg_align(len);
+        }
+        assert!(buffer[room..].iter().all(|&byte| byte == 0xee), "room {room} overrun");
+    }
 }
 
 #[test]

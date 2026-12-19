@@ -79,6 +79,8 @@ pub(crate) fn flush_arp_pending_packets(next_hop: &[u8; 4], mac: &[u8; 6]) {
     }
 
     let cutoff_ms = now_ms.saturating_sub(ARP_PENDING_TTL_MS);
+    // The interface's MTU may have fallen since a packet was accepted.
+    let mtu = usize::from(super::config().mtu);
     // Partition in place: RX needs no extra allocation to retain other hops.
     let mut remaining = packets;
     remaining.retain(|packet| {
@@ -90,7 +92,9 @@ pub(crate) fn flush_arp_pending_packets(next_hop: &[u8; 4], mac: &[u8; 6]) {
         }
         // The cache now holds this hop's address, so later sends bypass the
         // queue and no later reply is due to replay a packet put back.
-        if super::send_ethernet(mac, ethernet::ETHERTYPE_IPV4, &packet.ip_packet).is_err() {
+        if packet.ip_packet.len() > mtu
+            || super::send_ethernet(mac, ethernet::ETHERTYPE_IPV4, &packet.ip_packet).is_err()
+        {
             ARP_PENDING_DROPS.fetch_add(1, Ordering::Relaxed);
         }
         false
@@ -115,7 +119,7 @@ pub(crate) fn flush_arp_pending_packets(next_hop: &[u8; 4], mac: &[u8; 6]) {
 }
 
 /// Accepted packets dropped before the device took them, other than by
-/// expiry: a refused replay, or a requeue with no slot.
+/// expiry: a replay refused or too long for the MTU, or a requeue with no slot.
 pub(super) fn counted_drops() -> u64 {
     ARP_PENDING_DROPS.load(Ordering::Relaxed)
 }

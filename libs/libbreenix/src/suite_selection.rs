@@ -13,6 +13,30 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
             "proc-dev/random", "proc-dev/watchdog", "ssh/vi-hangup",
         ]);
     }
+    if suite == "users" && only == Some("device-offsets") {
+        return Some(&["proc-dev/offsets", "proc-dev/interrupt-echo", "proc-dev/record-vectors", "proc-dev/prompt-line"]);
+    }
+    if suite == "users" && only == Some("net-config") {
+        return Some(&[
+            "proc-dev/net-interfaces", "proc-dev/net-alias", "proc-dev/net-proc",
+            "proc-dev/net-arp", "proc-dev/net-dhcp", "proc-dev/spawn-arguments",
+        ]);
+    }
+    if suite == "users" && only == Some("net-raw") {
+        return Some(&[
+            "proc-dev/icmp-raw", "proc-dev/icmp-datagram", "proc-dev/icmp-errors",
+            "proc-dev/socket-options", "proc-dev/tcp-urgent",
+        ]);
+    }
+    if suite == "users" && only == Some("net-raw-errors") {
+        return Some(&["proc-dev/icmp-errors", "proc-dev/tcp-urgent"]);
+    }
+    if suite == "users" && only == Some("mounts") {
+        return Some(&[
+            "proc-dev/mount-flags", "proc-dev/mount-remount", "proc-dev/mount-bind",
+            "proc-dev/mount-info", "proc-dev/mount-tmpfs",
+        ]);
+    }
     if suite == "filesystem" && only == Some("archive-metadata") {
         return Some(&[
             "test-root/seek-holes", "test-root/xattr-root", "test-root/xattr-user", "test-root/noatime",

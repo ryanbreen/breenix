@@ -1,7 +1,7 @@
 //! Shared task-context input transport, reader custody and virtual devices.
 //! Driver ingress adapters keep allocation outside IRQ context.
 use crate::{
-    ipc::object::IpcFile,
+    ipc::object::{Deliver, IpcFile},
     syscall::{errno::*, userptr},
     task::waitqueue::WaitQueueHead,
 };
@@ -293,6 +293,9 @@ impl InputFile {
     }
 }
 impl IpcFile for InputFile {
+    fn takes_offset(&self) -> bool {
+        true
+    }
     fn as_any(&self) -> &dyn core::any::Any {
         self
     }
@@ -334,12 +337,15 @@ impl IpcFile for InputFile {
         self.read_with_status(buf, count, false)
     }
     fn read_with_status(&self, buf: u64, count: usize, nonblocking: bool) -> Result<u64, u64> {
+        self.read_at(count, 0, nonblocking, &mut |bytes| userptr::write_user_bytes(buf, bytes.as_ptr(), bytes.len()))
+    }
+    fn read_at(&self, count: usize, _offset: u64, nonblocking: bool, deliver: &mut Deliver) -> Result<u64, u64> {
         let Some(id) = self.reader else {
             if count < 4 {
                 return Err(EINVAL as u64);
             }
             let device = (*self.device.lock()).ok_or(EAGAIN as u64)?;
-            userptr::copy_to_user(buf as *mut u32, &device)?;
+            deliver(&device.to_ne_bytes())?;
             return Ok(4);
         };
         if count < 32 {
@@ -380,7 +386,7 @@ impl IpcFile for InputFile {
                 }
             };
             if let Some((bytes, batches, dropped)) = taken {
-                let result = userptr::write_user_bytes(buf, bytes.as_ptr(), bytes.len());
+                let result = deliver(&bytes);
                 let mut s = STATE.lock();
                 let r = s.readers.get_mut(&id).ok_or(EBADF as u64)?;
                 if result.is_ok() {

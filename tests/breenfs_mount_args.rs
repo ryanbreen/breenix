@@ -20,8 +20,9 @@ fn disk_mount_arguments_and_magic() {
         (0, 0, b"/dev/disk0", Ok(0)),
         (0, 0, b"/dev/disk255", Ok(255)),
         (1000, 0, b"/dev/disk0", Err(EPERM as u64)),
-        (0, 2, b"/dev/disk0", Err(EINVAL as u64)),
-        (0, 3, b"/dev/disk0", Err(EINVAL as u64)),
+        (0, 2, b"/dev/disk0", Ok(0)),
+        (0, 0xf, b"/dev/disk0", Ok(0)),
+        (0, 0x10, b"/dev/disk0", Err(EINVAL as u64)),
         (0, 1 << 63, b"/dev/disk0", Err(EINVAL as u64)),
         (0, 1 | (1 << 63), b"/dev/disk0", Err(EINVAL as u64)),
         (0, 1, b"", Err(EINVAL as u64)),
@@ -44,7 +45,7 @@ fn disk_mount_arguments_and_magic() {
             "euid={euid} flags={flags:#x} source={source:?}"
         );
     }
-    for bit in 1..64 {
+    for bit in 4..64 {
         assert_eq!(
             mount_args::parse(0, 1 | (1 << bit), b"/dev/disk0"),
             Err(EINVAL as u64)

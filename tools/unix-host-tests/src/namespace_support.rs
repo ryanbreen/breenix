@@ -36,7 +36,7 @@ pub mod fs {
         pub struct Mount(pub usize);
         pub enum Target {
             Inode { mount: Mount, ino: u64 },
-            Absent,
+            Absent { mount: Mount },
         }
         #[derive(PartialEq)]
         pub enum Last {
@@ -88,13 +88,17 @@ pub mod fs {
                 assert_eq!(id, super::MOUNT);
                 Ok(&super::FS)
             }
+            /// The one mount here is writable.
+            pub fn may_write(id: usize) -> Result<(), super::Errno> {
+                filesystem(id).map(|_| ())
+            }
         }
         pub mod names {
             use super::{Arc, Errno, HostFs, VNode, FS, MOUNT};
             pub fn entry_dir(
                 resolved: &crate::fs::namei::Resolved,
             ) -> Result<(&'static HostFs, Arc<VNode>, usize), Errno> {
-                assert!(matches!(resolved.target, crate::fs::namei::Target::Absent));
+                assert!(matches!(resolved.target, crate::fs::namei::Target::Absent { .. }));
                 Ok((
                     &FS,
                     Arc::new(VNode {
@@ -206,7 +210,7 @@ pub mod metadata {
                     mount: Mount(MOUNT),
                     ino: node.handle.ino,
                 },
-                None => Target::Absent,
+                None => Target::Absent { mount: Mount(MOUNT) },
             },
             virtual_absent: false,
         })

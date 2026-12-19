@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "program": "login",
+  "binary": "login",
+  "cases": [
+    {
+      "id": "unknown-option",
+      "argv": [
+        "--bad"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "only-root",
+      "argv": [
+        "-f",
+        "root"
+      ],
+      "source": "manual"
+    }
+  ],
+  "provenance": "Sessions need root. The users suite and bu-login/tests/sessions.py cover them."
+}

@@ -3,8 +3,12 @@
 //! Provides socket management and networking infrastructure.
 
 pub mod addr;
+pub mod control;
+pub mod datagram;
+pub mod icmp;
 pub mod object;
 pub mod opts;
+mod ping_groups;
 pub mod tcp;
 pub mod types;
 pub mod udp;

@@ -9,6 +9,10 @@ Read files in order. A dash or an empty file list selects standard input.
 Keep blank lines, indentation, and spacing between words. Start a new
 paragraph when the indentation changes. A word too long for a line
 stays intact.
+.PP
+Input is read in pieces. A paragraph longer than 64 KiB is printed in parts:
+line breaks in each part are chosen from the text read so far. With \-p, a line
+with more than 8 MiB of leading blanks is copied unchanged.
 .SH OPTIONS
 .TP
 .BR \-w " N, " \-\-width= N

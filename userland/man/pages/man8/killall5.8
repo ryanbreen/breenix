@@ -1,0 +1,12 @@
+.TH KILLALL5 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+killall5 \- signal processes outside this session
+.SH SYNOPSIS
+.B killall5 [\-SIGNAL] [\-o PID[,PID...]]...
+.SH DESCRIPTION
+Specify a signal number, for example \-15 for TERM. The default is KILL.
+Each \-o adds omissions. The command excludes PID 1, kernel threads,
+zombies, and its own session. It visits one process at a time.
+.SH EXIT STATUS
+Return zero if a signal was delivered, two if none was delivered,
+and one for invalid arguments or a process table error.

@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "program": "killall5",
+  "binary": "killall5",
+  "cases": [
+    {
+      "id": "invalid",
+      "argv": [
+        "-99",
+        "-o",
+        "1"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

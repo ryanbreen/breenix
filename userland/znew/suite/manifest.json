@@ -40,6 +40,19 @@
         "longername.Z",
         "longername.gz"
       ]
+    },
+    {
+      "id": "large",
+      "argv": [
+        "-t",
+        "big.Z"
+      ],
+      "source": "manual",
+      "fixture": "large",
+      "tree": [
+        "big.Z",
+        "big.gz"
+      ]
     }
   ]
 }

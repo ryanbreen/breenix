@@ -1,0 +1,136 @@
+{
+  "format": 1,
+  "program": "ip",
+  "binary": "ip",
+  "cases": [
+    {
+      "id": "addr",
+      "argv": [
+        "-4",
+        "addr",
+        "show",
+        "dev",
+        "lo"
+      ],
+      "source": "gnu",
+      "fixture": "net",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "brief",
+      "argv": [
+        "-br",
+        "-4",
+        "addr"
+      ],
+      "source": "gnu",
+      "fixture": "net",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "json",
+      "argv": [
+        "-j",
+        "-4",
+        "addr"
+      ],
+      "source": "gnu",
+      "fixture": "net",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "color",
+      "argv": [
+        "-c",
+        "-4",
+        "addr",
+        "show",
+        "lo"
+      ],
+      "source": "gnu",
+      "fixture": "net",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "neighbours",
+      "argv": [
+        "-j",
+        "neigh"
+      ],
+      "source": "gnu",
+      "fixture": "net",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "routes",
+      "argv": [
+        "-4",
+        "route"
+      ],
+      "source": "gnu",
+      "fixture": "net",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "gateway",
+      "argv": [
+        "route",
+        "add",
+        "default",
+        "via",
+        {
+          "hex": "3139322e302e322e31"
+        }
+      ],
+      "source": "manual",
+      "fixture": "gateway",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "raise",
+      "argv": [
+        "link",
+        "set",
+        "dev",
+        "test0",
+        "up"
+      ],
+      "source": "manual",
+      "fixture": "raise",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "cache",
+      "argv": [
+        "-j",
+        "neigh"
+      ],
+      "source": "manual",
+      "fixture": "cache",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    }
+  ]
+}

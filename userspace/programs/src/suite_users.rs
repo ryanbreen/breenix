@@ -22,6 +22,9 @@ use std::fs;
 use std::path::Path;
 use std::os::unix::fs::MetadataExt;
 
+mod suite_mount;
+mod suite_net_config;
+mod suite_net_raw;
 mod suite_proc_devices;
 
 static SUITE: Suite = suite(
@@ -87,6 +90,26 @@ static SUITE: Suite = suite(
             case("fd-links", "Descriptor links reopen the redirected standard input", suite_proc_devices::descriptors),
             case("random", "Random devices return bytes within their documented read limits", suite_proc_devices::random),
             case("watchdog", "Exclusive watchdog open, timeout, keepalive, and magic close", suite_proc_devices::watchdog),
+            case("offsets", "Devices without a position accept any valid offset, and terminals refuse one", suite_proc_devices::offsets),
+            case("interrupt-echo", "The terminal echoes ^C and leaves the cursor on that line", suite_proc_devices::interrupt_echo),
+            case("record-vectors", "One vectored read of the file system device takes one request", suite_proc_devices::record_vectors),
+            case("prompt-line", "A shell starts its prompt on a new line after ^C or ^Z ends the wait for a job", suite_proc_devices::prompt_line),
+            case("net-interfaces", "List both interfaces' addresses, flags, and hardware addresses, and refuse a user's change", suite_net_config::interfaces),
+            case("net-alias", "Set and remove a second address and a route, leaving the first address and its routes", suite_net_config::alias),
+            case("net-proc", "Interface, route, and protocol counters in /proc/net", suite_net_config::proc_files),
+            case("net-arp", "Set, read, and delete a permanent ARP entry", suite_net_config::arp_cache),
+            case("net-dhcp", "The DHCP lease state agrees with the interface, and only root may control it", suite_net_config::dhcp_state),
+            case("icmp-raw", "A raw socket pings this host and the gateway, and only root may open one (EPERM)", suite_net_raw::icmp_raw),
+            case("icmp-datagram", "A user in ping_group_range pings with echo requests alone, under the kernel's identifier", suite_net_raw::icmp_datagram),
+            case("icmp-errors", "Port unreachable and time exceeded reach the UDP, raw, and datagram sockets that drew them", suite_net_raw::icmp_errors),
+            case("socket-options", "IP_PKTINFO, SO_TIMESTAMP, SO_BINDTODEVICE, SO_REUSEPORT, and TCP keepalive options read back and act", suite_net_raw::socket_options),
+            case("tcp-urgent", "MSG_OOB sends and receives an urgent byte, and a read stops at its mark", suite_net_raw::tcp_urgent),
+            case("mount-flags", "nosuid, nodev, noexec, and read-only mounts each refuse what mount(2) says and nothing else, and only root mounts", suite_mount::flags),
+            case("mount-remount", "A remount makes a tmpfs read-only (EROFS) and back, is refused while a file is open for writing (EBUSY), and can change one mount alone", suite_mount::remount),
+            case("mount-bind", "A bind mount shows a directory at a second place, and a move takes the mount and its open files along", suite_mount::bind_and_move),
+            case("mount-info", "/proc/<pid>/mountinfo has a line for a tmpfs and its bind that follows a remount and a move", suite_mount::mountinfo),
+            case("mount-tmpfs", "A tmpfs keeps to its size=, nr_inodes=, and mode= options", suite_mount::tmpfs_options),
+            case("spawn-arguments", "spawn passes 300 arguments and refuses a list over ARG_MAX (E2BIG)", suite_net_config::spawn_arguments),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
             case("proc-exe-other-eacces", "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own", proc_exe_other),

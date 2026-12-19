@@ -1,0 +1,2 @@
+KEY ID PERMS OWNER SIZE NATTCH STATUS CTIME CPID LPID COMMAND
+0x00000000 {id} rw-r----- {owner} 12K 0 {time} {pid} 0 {command}

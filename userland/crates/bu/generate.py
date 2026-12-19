@@ -9,6 +9,7 @@ ROOT = HERE.parents[1]
 TABLE = HERE / "src/table.rs"
 FAMILIES = """
 gawk awk
+agetty getty
 basenc base32 base64
 bzip2 bunzip2 bzcat
 chown chgrp chmod
@@ -20,6 +21,7 @@ grep egrep fgrep
 gzip gunzip uncompress zcat
 hexdump hd
 id groups logname whoami
+ifup ifdown
 last lastb
 newgrp sg
 vipw vigr
@@ -29,8 +31,10 @@ mkfs-fat mkfs-vfat mkdosfs mkfs.fat mkfs.vfat
 e2fsck fsck-ext2 fsck.ext2
 mke2fs mkfs-ext2 mkfs.ext2
 pgrep killall pidwait pkill
+reboot halt poweroff
 realpath readlink
 skill snice
+su runuser
 test bracket [
 uname arch
 uuencode uudecode

@@ -1,0 +1,11 @@
+Usage: delgroup [OPTION]... GROUP
+Remove a group. A group that is any user's primary group stays.
+
+  --system            remove only a system group, and accept that it does not
+                        exist
+  --only-if-empty     keep a group that has members
+  --quiet, --verbose, --debug, --group, --remove-home
+                      accepted without effect
+  -R, --root DIR      use an offline account tree owned by the caller
+  -h, --help          show this help and exit
+  --version           show version information and exit

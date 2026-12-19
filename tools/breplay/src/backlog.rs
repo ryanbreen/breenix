@@ -240,7 +240,7 @@ fn mount_read_is_local_to_df() {
     let work = dir.join("case");
     fs::create_dir(&work).unwrap();
     for program in ["df", "cat"] {
-        let status = host::command(&exe, &work, &suite.cases[0], program)
+        let status = host::command(&exe, &work, &suite.cases[0], program, None)
             .unwrap()
             .env("MOUNT_CHECK", program)
             .args([

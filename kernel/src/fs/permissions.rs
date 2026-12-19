@@ -63,6 +63,12 @@ impl Credentials {
         self.egid == gid || self.groups.contains(&gid)
     }
 
+    /// Whether the effective or a supplementary group is in `low..=high`.
+    pub fn in_group_between(&self, low: u32, high: u32) -> bool {
+        let mut own = core::iter::once(&self.egid).chain(self.groups.iter());
+        own.any(|gid| (low..=high).contains(gid))
+    }
+
     /// Whether these credentials grant `wanted` (read 4, write 2, execute or
     /// search 1, or a sum) on a file with `attrs`. Exactly one class applies:
     /// the owner's bits for the owner, else the group's for a member of the

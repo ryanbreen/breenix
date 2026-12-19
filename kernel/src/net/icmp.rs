@@ -5,8 +5,10 @@
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use super::counters::{self, Mib};
 use super::ipv4::{self, Handled, Ipv4Packet, PROTOCOL_ICMP};
 use super::TxError;
+use crate::socket::icmp::Watchers;
 
 static RX_REPLY_DROPS: AtomicU64 = AtomicU64::new(0);
 
@@ -31,8 +33,18 @@ pub const ICMP_DEST_UNREACHABLE: u8 = 3;
 /// ICMP type: Echo Request
 pub const ICMP_ECHO_REQUEST: u8 = 8;
 
+/// ICMP type: Time Exceeded. Code 0 is a TTL that ran out in transit.
+pub const ICMP_TIME_EXCEEDED: u8 = 11;
+
+/// ICMP type: Parameter Problem
+pub const ICMP_PARAMETER_PROBLEM: u8 = 12;
+
 /// ICMP header size
 pub const ICMP_HEADER_SIZE: usize = 8;
+
+/// What an error returns at least of the payload it quotes (RFC 792): for UDP
+/// and ICMP, the header.
+const ICMP_QUOTED: usize = 8;
 
 // TCP data sent by this stack has a base IPv4 header and a base TCP header.
 const TCP_IPV4_HEADERS: u16 = ipv4::IPV4_HEADER_MIN_SIZE as u16 + 20;
@@ -105,6 +117,107 @@ impl TcpMtuQuote {
     }
 }
 
+/// What an ICMP error says went wrong, as sockets report it (ip(7)
+/// IP_RECVERR, and RFC 1122 3.2.2.1 for which errors are hints).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cause {
+    pub kind: u8,
+    pub code: u8,
+    pub errno: i32,
+    /// A connected socket is told even without IP_RECVERR. The others may pass:
+    /// an unreachable network or host, a failed source route, and a TTL that
+    /// ran out.
+    pub hard: bool,
+    /// RFC 1191's next-hop MTU, when the packet was too big; otherwise 0.
+    pub mtu: u32,
+}
+
+impl Cause {
+    /// The cause of an error sockets are told of; other messages have no cause.
+    fn of(icmp: &IcmpPacket) -> Option<Self> {
+        use crate::syscall::errno::*;
+        let (kind, code) = (icmp.icmp_type, icmp.code);
+        let (errno, hard) = match (kind, code) {
+            (ICMP_DEST_UNREACHABLE, 0 | 11) => (ENETUNREACH, false),
+            (ICMP_DEST_UNREACHABLE, 1 | 12) => (EHOSTUNREACH, false),
+            (ICMP_DEST_UNREACHABLE, 2) => (ENOPROTOOPT, true),
+            (ICMP_DEST_UNREACHABLE, 3) => (ECONNREFUSED, true),
+            (ICMP_DEST_UNREACHABLE, 4) => (EMSGSIZE, true),
+            (ICMP_DEST_UNREACHABLE, 5) => (EOPNOTSUPP, false),
+            (ICMP_DEST_UNREACHABLE, 6 | 9) => (ENETUNREACH, true),
+            (ICMP_DEST_UNREACHABLE, 7) => (EHOSTDOWN, true),
+            (ICMP_DEST_UNREACHABLE, 8) => (ENONET, true),
+            (ICMP_DEST_UNREACHABLE, 10 | 13..=15) => (EHOSTUNREACH, true),
+            (ICMP_TIME_EXCEEDED, 0) => (EHOSTUNREACH, false),
+            (ICMP_PARAMETER_PROBLEM, _) => (EPROTO, true),
+            _ => return None,
+        };
+        let too_big = (kind, code) == (ICMP_DEST_UNREACHABLE, 4);
+        Some(Self { kind, code, errno, hard, mtu: if too_big { icmp.sequence.into() } else { 0 } })
+    }
+}
+
+/// An ICMP error and the packet it quotes: its IP header and as much after it
+/// as the sender of the error returned, 8 bytes or more (RFC 792).
+#[derive(Debug)]
+pub struct Quote<'a> {
+    pub cause: Cause,
+    pub src: [u8; 4],
+    pub dst: [u8; 4],
+    pub protocol: u8,
+    /// The quoted packet's payload as far as it was returned.
+    pub l4: &'a [u8],
+    /// The length the payload had.
+    l4_len: usize,
+}
+
+impl<'a> Quote<'a> {
+    /// The error `icmp` reports, if it is one sockets are told of. A quote is
+    /// shorter than its own total length, so it is not parsed as a packet.
+    pub fn of(icmp: &IcmpPacket<'a>) -> Option<Self> {
+        let cause = Cause::of(icmp)?;
+        let data = icmp.payload;
+        let first = *data.first()?;
+        let header_len = usize::from(first & 15) * 4;
+        if first >> 4 != 4
+            || header_len < ipv4::IPV4_HEADER_MIN_SIZE
+            || data.len() < header_len + ICMP_QUOTED
+        {
+            return None;
+        }
+        let total = usize::from(u16::from_be_bytes([data[2], data[3]]));
+        let fragment = u16::from_be_bytes([data[6], data[7]]) & 0x1fff;
+        if total < header_len + ICMP_QUOTED || fragment != 0 {
+            return None;
+        }
+        Some(Self {
+            cause,
+            src: [data[12], data[13], data[14], data[15]],
+            dst: [data[16], data[17], data[18], data[19]],
+            protocol: data[9],
+            l4: &data[header_len..total.min(data.len())],
+            l4_len: total - header_len,
+        })
+    }
+
+    /// The source port, destination port, and returned payload of a quoted UDP
+    /// datagram.
+    pub fn udp(&self) -> Option<(u16, u16, &'a [u8])> {
+        let word = |at| u16::from_be_bytes([self.l4[at], self.l4[at + 1]]);
+        let len = usize::from(word(4));
+        if self.protocol != ipv4::PROTOCOL_UDP || len < ICMP_QUOTED || len > self.l4_len {
+            return None;
+        }
+        Some((word(0), word(2), &self.l4[ICMP_QUOTED..len.min(self.l4.len())]))
+    }
+
+    /// The identifier of a quoted echo request.
+    pub fn echo_ident(&self) -> Option<u16> {
+        (self.protocol == PROTOCOL_ICMP && self.l4[0] == ICMP_ECHO_REQUEST)
+            .then(|| u16::from_be_bytes([self.l4[4], self.l4[5]]))
+    }
+}
+
 /// Parsed ICMP packet
 #[derive(Debug)]
 #[allow(dead_code)] // Protocol fields - all are part of ICMP specification
@@ -165,7 +278,10 @@ impl<'a> IcmpPacket<'a> {
     ) -> Result<Vec<u8>, TxError> {
         let size = ICMP_HEADER_SIZE.checked_add(payload.len()).ok_or(TxError::MsgSize)?;
         let mut packet = Vec::new();
-        packet.try_reserve_exact(size).map_err(|_| TxError::NoBufs)?;
+        packet.try_reserve_exact(size).map_err(|_| {
+            counters::icmp_unbuilt();
+            TxError::NoBufs
+        })?;
 
         // Type
         packet.push(icmp_type);
@@ -189,26 +305,59 @@ impl<'a> IcmpPacket<'a> {
     }
 }
 
-/// Handle an incoming ICMP packet
+/// Give `message` to IP output, counted as an attempt to send it.
+pub fn send(src: [u8; 4], dst: [u8; 4], ttl: u8, message: &[u8]) -> Result<(), TxError> {
+    counters::icmp_sent(message[0]);
+    super::ip_output(src, dst, PROTOCOL_ICMP, ttl, message)
+}
+
+/// Handle an incoming ICMP packet. `Retry`, before it acts on the packet,
+/// when a socket registry it needs was held on another CPU.
 pub fn handle_icmp(ip: &Ipv4Packet, icmp: &IcmpPacket) -> Handled {
-    if ipv4::internet_checksum(ip.payload) != 0 {
-        return Handled::Done;
+    let intact = ipv4::internet_checksum(ip.payload) == 0;
+    let quote = Quote::of(icmp).filter(|_| intact);
+    let ident = match &quote {
+        Some(quote) => quote.echo_ident(),
+        None => (icmp.icmp_type == ICMP_ECHO_REPLY).then_some(icmp.identifier),
+    };
+    let Some(watchers) = Watchers::of(ident) else {
+        return Handled::Retry;
+    };
+    if let Some(quote) = &quote {
+        let unreachable = icmp.icmp_type == ICMP_DEST_UNREACHABLE;
+        if let Some(mtu) = TcpMtuQuote::parse(icmp, ip.dst_ip).filter(|_| unreachable) {
+            super::tcp::handle_path_mtu(mtu);
+        } else if quote.protocol == PROTOCOL_ICMP {
+            watchers.report(ip, quote);
+        } else if super::udp::udp_icmp_error(ip, quote) == Handled::Retry {
+            return Handled::Retry;
+        }
     }
+    watchers.deliver(ip, icmp, intact);
+    if intact {
+        counters::icmp_received(icmp.icmp_type);
+        answer(ip, icmp);
+    } else {
+        counters::count(Mib::IcmpInMsgs);
+        counters::count(Mib::IcmpInErrors);
+        counters::count(Mib::IcmpInCsumErrors);
+    }
+    Handled::Done
+}
+
+/// The kernel's own part in an echo: the reply to a request, and the notice of
+/// the gateway's first reply.
+fn answer(ip: &Ipv4Packet, icmp: &IcmpPacket) {
     match icmp.icmp_type {
         ICMP_ECHO_REQUEST => {
             let Ok(reply) = IcmpPacket::build_echo(
                 ICMP_ECHO_REPLY, icmp.identifier, icmp.sequence, icmp.payload,
             ) else {
                 RX_REPLY_DROPS.fetch_add(1, Ordering::Relaxed);
-                return Handled::Done;
+                return;
             };
-            if let Err(TxError::NoBufs) = super::ip_output(
-                ip.dst_ip,
-                ip.src_ip,
-                PROTOCOL_ICMP,
-                ipv4::DEFAULT_TTL,
-                &reply,
-            ) {
+            let sent = send(ip.dst_ip, ip.src_ip, ipv4::DEFAULT_TTL, &reply);
+            if let Err(TxError::NoBufs) = sent {
                 RX_REPLY_DROPS.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -222,16 +371,8 @@ pub fn handle_icmp(ip: &Ipv4Packet, icmp: &IcmpPacket) -> Handled {
                 ECHO_REPLY_NOTICE.post_again("NET: ICMP echo reply received from gateway");
             }
         }
-        ICMP_DEST_UNREACHABLE => {
-            if let Some(quote) = TcpMtuQuote::parse(icmp, ip.dst_ip) {
-                super::tcp::handle_path_mtu(quote);
-            } else if let Some((src, src_port, dst, dst_port, errno)) = udp_error_quote(icmp) {
-                return super::udp::udp_icmp_error(src, src_port, dst, dst_port, errno);
-            }
-        }
         _ => {}
     }
-    Handled::Done
 }
 
 /// Send RFC 792 type 3/code 3 with the original IP header and first eight L4 bytes.
@@ -272,13 +413,7 @@ pub fn send_port_unreachable(ip: &Ipv4Packet, l4: &[u8]) {
     packet[len - 8..len].copy_from_slice(&l4[..8]);
     let checksum = ipv4::internet_checksum(&packet[..len]);
     packet[2..4].copy_from_slice(&checksum.to_be_bytes());
-    if let Err(TxError::NoBufs) = super::ip_output(
-        ip.dst_ip,
-        ip.src_ip,
-        PROTOCOL_ICMP,
-        ipv4::DEFAULT_TTL,
-        &packet[..len],
-    ) {
+    if let Err(TxError::NoBufs) = send(ip.dst_ip, ip.src_ip, ipv4::DEFAULT_TTL, &packet[..len]) {
         RX_REPLY_DROPS.fetch_add(1, Ordering::Relaxed);
         // The error did not go out, so the next one may use this allowance, unless
         // another error has taken a later one meanwhile.
@@ -286,46 +421,4 @@ pub fn send_port_unreachable(ip: &Ipv4Packet, l4: &[u8]) {
             let _ = NEXT.compare_exchange(taken, next, Ordering::Relaxed, Ordering::Relaxed);
         }
     }
-}
-
-/// Extract an original UDP flow from an ICMP error. RFC 792 quotations may be
-/// shorter than the original IP total length, so a full IPv4 parse is inappropriate.
-pub fn udp_error_quote(icmp: &IcmpPacket) -> Option<([u8; 4], u16, [u8; 4], u16, i32)> {
-    if icmp.icmp_type != ICMP_DEST_UNREACHABLE {
-        return None;
-    }
-    let data = icmp.payload;
-    if data.len() < 20 || data[0] >> 4 != 4 || data[0] & 15 < 5 || data[9] != ipv4::PROTOCOL_UDP {
-        return None;
-    }
-    let header_len = (data[0] as usize & 15) * 4;
-    if data.len() < header_len + 8
-        || (u16::from_be_bytes([data[2], data[3]]) as usize) < header_len + 8
-        || u16::from_be_bytes([data[6], data[7]]) & 0x1fff != 0
-    {
-        return None;
-    }
-    let udp_len = u16::from_be_bytes([data[header_len + 4], data[header_len + 5]]) as usize;
-    let ip_len = u16::from_be_bytes([data[2], data[3]]) as usize;
-    if udp_len < 8 || udp_len > ip_len - header_len {
-        return None;
-    }
-    use crate::syscall::errno::*;
-    let errno = match icmp.code {
-        2 => ENOPROTOOPT,
-        3 => ECONNREFUSED,
-        4 => EMSGSIZE,
-        6 | 9 => ENETUNREACH,
-        7 => EHOSTDOWN,
-        8 => ENONET,
-        10 | 13 | 14 | 15 => EHOSTUNREACH,
-        _ => return None, // Linux ignores transient errors without IP_RECVERR.
-    };
-    Some((
-        [data[12], data[13], data[14], data[15]],
-        u16::from_be_bytes([data[header_len], data[header_len + 1]]),
-        [data[16], data[17], data[18], data[19]],
-        u16::from_be_bytes([data[header_len + 2], data[header_len + 3]]),
-        errno,
-    ))
 }

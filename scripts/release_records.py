@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path.home() / "Library/Caches/breenix-wonderland/records"
@@ -68,6 +69,27 @@ def inventories():
 
 
 OPTIONS, ALIASES, LOCAL, WITNESSES = inventories()
+
+
+def workspace_commands():
+    """The commands in core.tsv, and every command name the userland workspace builds."""
+    root = ROOT / "userland"
+    core = {line for line in (root / "core.tsv").read_text().splitlines()
+            if line and not line.startswith("#") and "/" not in line}
+    members = tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["members"]
+    # Top-level members are commands, and those in crates/ are libraries. The
+    # dispatcher adds names that no package can have, such as mkfs.vfat.
+    table = (root / "crates/bu/src/table.rs").read_text()
+    names = re.findall(r'^    \("([^"]+)", ', table, re.M)
+    return core, {name for name in members if "/" not in name} | set(names)
+
+
+def check_rows(rows, core, built):
+    """Each core command needs a row. Any other row must name a command that is built."""
+    if missing := sorted(core - set(rows)):
+        raise ValueError(f"options.tsv has no row for {missing}")
+    if unknown := sorted(set(rows) - built):
+        raise ValueError(f"options.tsv has rows but the workspace has no command for {unknown}")
 
 
 def coverage(command, cases, by_case):

@@ -1,0 +1,5 @@
+Usage: ifup [-av] [--no-act] [-i FILE] [IFACE[=LOGICAL] ...]
+Configure interfaces using /etc/network/interfaces.
+Use -a for auto interfaces, -v to trace actions, and -n or --no-act to preview them.
+Use --state-dir=DIR for state, --force to ignore current state, and
+--no-loopback to omit the implicit loopback stanza.

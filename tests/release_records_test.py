@@ -12,12 +12,33 @@ COMMIT = "1" * 40
 
 
 class RecordsTest(unittest.TestCase):
-    def test_core_daily_names(self):
-        from scripts.release_records import OPTIONS
+    def test_every_core_command_needs_a_row(self):
+        from scripts.release_records import OPTIONS, check_rows, workspace_commands
 
-        commands = {line for line in (ROOT / "userland/core.tsv").read_text().splitlines()
-                    if line and not line.startswith("#") and "/" not in line}
-        self.assertEqual(commands, {c for c, row in OPTIONS.items() if row.daily})
+        core, built = workspace_commands()
+        self.assertIn("cat", core)
+        check_rows(OPTIONS, core, built)
+        with self.assertRaisesRegex(ValueError, r"no row for \['cat'\]"):
+            check_rows(OPTIONS.keys() - {"cat"}, core, built)
+
+    def test_a_row_may_name_a_built_command_outside_core(self):
+        from scripts.release_records import OPTIONS, check_rows, workspace_commands
+
+        core, built = workspace_commands()
+        # Two are packages. The last is a name that only the dispatcher spells with a dot.
+        outside = {"crond", "lsfd", "mkfs.vfat"}
+        self.assertFalse(outside & core)
+        self.assertLessEqual(outside, OPTIONS.keys())
+        check_rows(core | outside, core, built)
+
+    def test_a_row_must_name_a_built_command(self):
+        from scripts.release_records import OPTIONS, check_rows, workspace_commands
+
+        core, built = workspace_commands()
+        # bu-sys is a workspace member, but a library.
+        for name in ("no-such-command", "bu-sys"):
+            with self.assertRaisesRegex(ValueError, rf"no command for \['{name}'\]"):
+                check_rows(OPTIONS.keys() | {name}, core, built)
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
