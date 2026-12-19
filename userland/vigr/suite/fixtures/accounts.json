@@ -66,6 +66,36 @@
       "kind": "file",
       "mode": "0700",
       "text": "#!/bin/sh\n[ \"$1\" = gshadow ] || exit 1\nprintf \"%s\" 'staff:!:base:test\nbase:!::\nwheel:!::\n' > \"$1\"\n"
+    },
+    {
+      "path": "edit-add",
+      "kind": "file",
+      "mode": "0700",
+      "text": "#!/bin/sh\ncase \"$1\" in\ngroup) echo 'next:x:2200:test' >> \"$1\" ;;\ngshadow) echo 'next:!::test' >> \"$1\" ;;\n*) exit 1 ;;\nesac\n"
+    },
+    {
+      "path": "edit-delete",
+      "kind": "file",
+      "mode": "0700",
+      "text": "#!/bin/sh\nsed '/^wheel:/d' \"$1\" > new && cat new > \"$1\"\n"
+    },
+    {
+      "path": "edit-rename",
+      "kind": "file",
+      "mode": "0700",
+      "text": "#!/bin/sh\nsed 's/^wheel:/next:/' \"$1\" > new && cat new > \"$1\"\n"
+    },
+    {
+      "path": "edit-killed",
+      "kind": "file",
+      "mode": "0700",
+      "text": "#!/bin/sh\nsed '/^wheel:/d' \"$1\" > new && cat new > \"$1\"\n[ \"$1\" = group ] || kill -KILL $PPID\n"
+    },
+    {
+      "path": "edit-held",
+      "kind": "file",
+      "mode": "0700",
+      "text": "#!/bin/sh\nsed '/^wheel:/d' \"$1\" > new && cat new > \"$1\"\nsleep 60 &\n"
     }
   ]
 }

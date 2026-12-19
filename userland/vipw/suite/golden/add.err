@@ -1,0 +1,2 @@
+{prog}: user 'next' is in passwd but not in shadow
+passwd changed. Edit shadow too? [y/N] 

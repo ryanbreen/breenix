@@ -66,6 +66,36 @@
       "kind": "file",
       "mode": "0700",
       "text": "#!/bin/sh\n[ \"$1\" = shadow ] || exit 1\nprintf \"%s\" 'test:!*:18002:0:90:7:2::\nbase:!:18001:0:90:7:::\n' > \"$1\"\n"
+    },
+    {
+      "path": "edit-add",
+      "kind": "file",
+      "mode": "0700",
+      "text": "#!/bin/sh\ncase \"$1\" in\npasswd) echo 'next:x:2200:2100::/:/bin/sh' >> \"$1\" ;;\nshadow) echo 'next:!:18002:0:90:7:::' >> \"$1\" ;;\n*) exit 1 ;;\nesac\n"
+    },
+    {
+      "path": "edit-delete",
+      "kind": "file",
+      "mode": "0700",
+      "text": "#!/bin/sh\nsed '/^base:/d' \"$1\" > new && cat new > \"$1\"\n"
+    },
+    {
+      "path": "edit-rename",
+      "kind": "file",
+      "mode": "0700",
+      "text": "#!/bin/sh\nsed 's/^base:/next:/' \"$1\" > new && cat new > \"$1\"\n"
+    },
+    {
+      "path": "edit-killed",
+      "kind": "file",
+      "mode": "0700",
+      "text": "#!/bin/sh\nsed '/^base:/d' \"$1\" > new && cat new > \"$1\"\n[ \"$1\" = passwd ] || kill -KILL $PPID\n"
+    },
+    {
+      "path": "edit-held",
+      "kind": "file",
+      "mode": "0700",
+      "text": "#!/bin/sh\nsed '/^base:/d' \"$1\" > new && cat new > \"$1\"\nsleep 60 &\n"
     }
   ]
 }

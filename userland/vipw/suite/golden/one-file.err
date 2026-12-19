@@ -1,0 +1,6 @@
+{prog}: user 'next' is in passwd but not in shadow
+user 'base' is in shadow but not in passwd
+passwd changed. Edit shadow too? [y/N] vipw: user 'next' is in passwd but not in shadow
+user 'base' is in shadow but not in passwd
+Edit again? [y/N] 
+{prog}: the account files are unchanged

@@ -18,7 +18,139 @@
       "tree": [
         "db/etc/shadow"
       ]
+    },
+    {
+      "id": "add",
+      "argv": [
+        "-R",
+        "db"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "env": {
+        "EDITOR": "../../../edit-add"
+      },
+      "tree": [
+        "db/etc/passwd",
+        "db/etc/passwd.lock",
+        "db/etc/shadow",
+        "db/etc/shadow.lock",
+        "db/etc/group",
+        "db/etc/group.lock",
+        "db/etc/gshadow",
+        "db/etc/gshadow.lock"
+      ]
+    },
+    {
+      "id": "delete",
+      "argv": [
+        "-R",
+        "db"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "env": {
+        "EDITOR": "../../../edit-delete"
+      },
+      "tree": [
+        "db/etc/passwd",
+        "db/etc/passwd.lock",
+        "db/etc/shadow",
+        "db/etc/shadow.lock",
+        "db/etc/group",
+        "db/etc/group.lock",
+        "db/etc/gshadow",
+        "db/etc/gshadow.lock"
+      ]
+    },
+    {
+      "id": "rename",
+      "argv": [
+        "-R",
+        "db"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "env": {
+        "EDITOR": "../../../edit-rename"
+      },
+      "tree": [
+        "db/etc/passwd",
+        "db/etc/passwd.lock",
+        "db/etc/shadow",
+        "db/etc/shadow.lock",
+        "db/etc/group",
+        "db/etc/group.lock",
+        "db/etc/gshadow",
+        "db/etc/gshadow.lock"
+      ]
+    },
+    {
+      "id": "held",
+      "argv": [
+        "-R",
+        "db"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "env": {
+        "EDITOR": "../../../edit-held"
+      },
+      "tree": [
+        "db/etc/passwd",
+        "db/etc/passwd.lock",
+        "db/etc/shadow",
+        "db/etc/shadow.lock",
+        "db/etc/group",
+        "db/etc/group.lock",
+        "db/etc/gshadow",
+        "db/etc/gshadow.lock"
+      ]
+    },
+    {
+      "id": "one-file",
+      "argv": [
+        "-R",
+        "db"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "env": {
+        "EDITOR": "../../../edit-rename"
+      },
+      "tree": [
+        "db/etc/passwd",
+        "db/etc/passwd.lock",
+        "db/etc/shadow",
+        "db/etc/shadow.lock",
+        "db/etc/group",
+        "db/etc/group.lock",
+        "db/etc/gshadow",
+        "db/etc/gshadow.lock"
+      ]
+    },
+    {
+      "id": "killed",
+      "argv": [
+        "-R",
+        "db"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "env": {
+        "EDITOR": "../../../edit-killed"
+      },
+      "tree": [
+        "db/etc/passwd",
+        "db/etc/passwd.lock",
+        "db/etc/shadow",
+        "db/etc/shadow.lock",
+        "db/etc/group",
+        "db/etc/group.lock",
+        "db/etc/gshadow",
+        "db/etc/gshadow.lock"
+      ]
     }
   ],
-  "provenance": "The fixture editor checks its argument before replacing the protected file."
+  "provenance": "The fixture editors check or change their argument. The manual specifies the locks and the editor. The question about the paired file and the messages are ours."
 }
