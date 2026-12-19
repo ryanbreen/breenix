@@ -1,4 +1,4 @@
-use super::{pair, read_settings};
+use super::read_settings;
 use crate::{job::Job, Operation};
 use bu_case::{Script, Step, MAX_OUTPUT};
 use libvt::TermEmu;
@@ -32,8 +32,12 @@ pub struct Playback<'a> {
     received: Vec<u8>,
 }
 impl<'a> Playback<'a> {
-    pub fn start(script: &'a Script, cmd: &mut Command, piped: bool) -> io::Result<(File, Self)> {
-        let (master, slave) = pair(false).op("open PTY")?;
+    pub fn start(
+        script: &'a Script,
+        (master, slave): (File, File),
+        cmd: &mut Command,
+        piped: bool,
+    ) -> io::Result<(File, Self)> {
         if !piped {
             cmd.stdin(slave.try_clone().op("duplicate PTY slave")?);
         }

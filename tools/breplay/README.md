@@ -114,6 +114,10 @@ the PTY allocator and the slaves that the sandboxed process allocated. It
 refuses other terminals, so suites can run in parallel. Run only trusted
 suites.
 
+A `mesg` case changes the mode of its own terminal. The macOS profile permits
+that for the slave opened for the case, by name. It refuses a mode change on
+other terminals, including the one that started the runner.
+
 The `resize` suite uses the same `SHELL=/bin/sh` value to select output
 syntax. It keeps the ordinary sandbox profile without shell access.
 

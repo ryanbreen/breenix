@@ -129,7 +129,13 @@ fn add_rule(rules: &OwnedFd, parent_fd: i32, access: u64) -> io::Result<()> {
     Ok(())
 }
 
-pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Result<Command> {
+pub fn command(
+    binary: &Path,
+    dir: &Path,
+    case: &Case,
+    program: &str,
+    _slave: Option<&File>,
+) -> io::Result<Command> {
     let mut cmd = terminal::command(binary.as_os_str(), case.script.as_ref())?;
     if cmd.get_program() != binary {
         // The job supervisor re-execs breplay. Like the command, it must
