@@ -1262,10 +1262,20 @@ impl ProcessManager {
         space.mapping.memory_usage.code_size = code_size;
 
         // --- Stack: where exec puts it, pages the process page table owns ---
+        // The stack holds the argument list and the default environment, as
+        // exec's does (`exec::stack_size`).
+        let default_env: [&[u8]; 5] = [
+            b"PATH=/bin:/sbin:/usr/local/cbin\0",
+            b"HOME=/home\0",
+            b"TERM=breenix\0",
+            b"USER=root\0",
+            b"SHELL=/bin/bsh\0",
+        ];
+        let user_stack_size = crate::syscall::exec::stack_size(argv, &default_env)?;
         use crate::memory::layout::{USER_STACK_REGION_START, USER_STACK_SIZE};
         let stack_top = VirtAddr::new(USER_STACK_REGION_START + USER_STACK_SIZE as u64);
-        let stack_bottom = stack_top - USER_STACK_SIZE as u64;
-        space.mapping.memory_usage.stack_size = USER_STACK_SIZE;
+        let stack_bottom = stack_top - user_stack_size as u64;
+        space.mapping.memory_usage.stack_size = user_stack_size;
         space.tables.stack_top = stack_top.as_u64();
         space.tables.stack_bottom = stack_bottom.as_u64();
 
@@ -1283,13 +1293,6 @@ impl ProcessManager {
         }
 
         // --- argv/envp/auxv (exec_process_with_argv's setup_argv_on_stack call) ---
-        let default_env: [&[u8]; 5] = [
-            b"PATH=/bin:/sbin:/usr/local/cbin\0",
-            b"HOME=/home\0",
-            b"TERM=breenix\0",
-            b"USER=root\0",
-            b"SHELL=/bin/bsh\0",
-        ];
         process.cmdline_area = Some(Self::argv_area(stack_top.as_u64(), argv, &default_env));
         let initial_rsp = if let Some(ref page_table) = space.tables.table {
             Self::setup_argv_on_stack(
@@ -1312,8 +1315,9 @@ impl ProcessManager {
         // Main thread with the argv-adjusted SP (pointing at argc), not
         // create_main_thread's hardcoded stack_top-16 (precheck C3 — x86 had no
         // SP-carrying thread creator before this).
-        let thread =
+        let mut thread =
             self.create_main_thread_with_sp(&mut *process, stack_top, VirtAddr::new(initial_rsp))?;
+        thread.stack_bottom = stack_bottom;
         // The address space, before the thread that runs on it (E2.8).
         process.address_space = Some(space.finish()?);
         process.set_main_thread(thread);
@@ -1782,11 +1786,20 @@ impl ProcessManager {
         // the process page table owns, returned with its other leaves.
         use crate::arch_impl::aarch64::constants::USER_STACK_REGION_START;
 
-        const USER_STACK_SIZE: usize = 64 * 1024; // 64KB stack
+        // The stack holds the argument list and the default environment, as
+        // exec's does (`exec::stack_size`).
+        let default_env: [&[u8]; 5] = [
+            b"PATH=/bin:/sbin:/usr/local/cbin\0",
+            b"HOME=/home\0",
+            b"TERM=breenix\0",
+            b"USER=root\0",
+            b"SHELL=/bin/bsh\0",
+        ];
+        let user_stack_size = crate::syscall::exec::stack_size(argv, &default_env)?;
 
         // Calculate userspace stack addresses
         let user_stack_top = USER_STACK_REGION_START;
-        let user_stack_bottom = user_stack_top - USER_STACK_SIZE as u64;
+        let user_stack_bottom = user_stack_top - user_stack_size as u64;
 
         crate::diag_println!(
             "manager.create_process_with_argv [ARM64]: User stack will be at {:#x}-{:#x}",
@@ -1794,7 +1807,7 @@ impl ProcessManager {
             user_stack_top
         );
 
-        space.mapping.memory_usage.stack_size = USER_STACK_SIZE;
+        space.mapping.memory_usage.stack_size = user_stack_size;
         space.tables.stack_top = user_stack_top;
         space.tables.stack_bottom = user_stack_bottom;
 
@@ -1819,13 +1832,6 @@ impl ProcessManager {
 
         // Set up argc/argv/envp/auxv on the stack following Linux ABI
         // The stack is now mapped, so we can write to it via physical addresses
-        let default_env: [&[u8]; 5] = [
-            b"PATH=/bin:/sbin:/usr/local/cbin\0",
-            b"HOME=/home\0",
-            b"TERM=breenix\0",
-            b"USER=root\0",
-            b"SHELL=/bin/bsh\0",
-        ];
         process.cmdline_area = Some(Self::argv_area(user_stack_top, argv, &default_env));
         let initial_sp = if let Some(ref page_table) = space.tables.table {
             Self::setup_argv_on_stack(
@@ -1851,12 +1857,13 @@ impl ProcessManager {
         );
 
         // Create the main thread with the adjusted stack pointer (pointing to argc)
-        let thread = self.create_main_thread_with_sp(
+        let mut thread = self.create_main_thread_with_sp(
             &mut *process,
             VirtAddr::new(user_stack_top),
             VirtAddr::new(initial_sp),
             initial_tpidr_el0,
         )?;
+        thread.stack_bottom = VirtAddr::new(user_stack_bottom);
         // The address space, before the thread that runs on it (E2.8).
         process.address_space = Some(space.finish()?);
         process.set_main_thread(thread);

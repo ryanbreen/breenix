@@ -5131,7 +5131,6 @@
    "error": "ENOMEM",
    "rollback": "before any user-visible effect of the call",
    "functions": [
-    "copy_string_from_user",
     "read_pipe",
     "read_positional_file",
     "sys_fork_with_parent_context",
