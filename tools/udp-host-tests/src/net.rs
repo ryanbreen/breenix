@@ -14,17 +14,16 @@ impl TxError {
     }
 }
 pub fn net_lock_guard() {}
-pub struct Config {
-    pub ip_addr: [u8; 4],
-    pub gateway: [u8; 4],
-    pub subnet_mask: [u8; 4],
-}
-pub fn config() -> Config {
-    Config {
-        ip_addr: [10, 0, 2, 15],
-        gateway: [10, 0, 2, 2],
-        subnet_mask: [255, 255, 255, 0],
-    }
+/// Set while the interface has no default route.
+pub static NO_DEFAULT_ROUTE: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+/// The kernel's interface table with one address, as QEMU configures it.
+pub fn config() -> interface::NetConfig {
+    let mut table = interface::Table::new();
+    let no_route = NO_DEFAULT_ROUTE.load(core::sync::atomic::Ordering::Relaxed);
+    let gateway = if no_route { [0; 4] } else { [10, 0, 2, 2] };
+    table.set_static([10, 0, 2, 15], [255, 255, 255, 0], gateway);
+    table.config(|| 0)
 }
 pub fn is_local_addr(addr: [u8; 4]) -> bool {
     is_local_addr_in(&config(), addr)
@@ -32,19 +31,25 @@ pub fn is_local_addr(addr: [u8; 4]) -> bool {
 pub fn is_broadcast_addr(addr: [u8; 4]) -> bool {
     is_broadcast_addr_in(&config(), addr)
 }
-pub fn is_local_addr_in(cfg: &Config, addr: [u8; 4]) -> bool {
-    addr[0] == 127 || addr == cfg.ip_addr
+pub fn is_local_addr_in(cfg: &interface::NetConfig, addr: [u8; 4]) -> bool {
+    cfg.is_local(addr)
 }
-pub fn is_broadcast_addr_in(cfg: &Config, addr: [u8; 4]) -> bool {
-    addr == [255; 4] || (0..4).all(|i| addr[i] == cfg.ip_addr[i] | !cfg.subnet_mask[i])
+pub fn is_broadcast_addr_in(cfg: &interface::NetConfig, addr: [u8; 4]) -> bool {
+    cfg.is_broadcast(addr)
 }
-pub fn source_ip_in(config: &Config, dst: [u8; 4]) -> [u8; 4] {
-    if dst[0] == 127 {
-        [127, 0, 0, 1]
-    } else {
-        config.ip_addr
-    }
+pub fn source_ip_in(config: &interface::NetConfig, dst: [u8; 4]) -> [u8; 4] {
+    config.source(dst)
 }
+pub fn on_link_in(config: &interface::NetConfig, dst: [u8; 4]) -> bool {
+    config.route(dst).is_some_and(interface::Hop::on_link)
+}
+pub fn reaches_in(config: &interface::NetConfig, dst: [u8; 4]) -> bool {
+    config.reaches(dst)
+}
+#[path = "../../../kernel/src/net/counters.rs"]
+pub mod counters;
+#[path = "../../../kernel/src/net/interface.rs"]
+pub mod interface;
 #[path = "../../../kernel/src/net/ethernet.rs"]
 pub mod ethernet;
 #[path = "../../../kernel/src/net/icmp.rs"]
@@ -82,6 +87,9 @@ pub fn ip_output(src: [u8; 4], dst: [u8; 4], protocol: u8, ttl: u8, data: &[u8])
         during();
     }
     let packet = ipv4::Ipv4Packet::try_build(src, dst, protocol, ttl, data)?;
+    if !is_local_addr(dst) && !is_broadcast_addr(dst) && config().route(dst).is_none() {
+        return Err(TxError::NoRoute);
+    }
     if protocol == ipv4::PROTOCOL_ICMP {
         ICMP_OUTPUT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     }

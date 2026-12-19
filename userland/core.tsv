@@ -63,6 +63,7 @@ fold
 fsck
 fsck-ext2
 fsck-minix
+ftp
 gawk
 getconf
 getopt
@@ -149,6 +150,7 @@ script
 scriptreplay
 sdiff
 sed
+sendmail
 seq
 setsid
 sfdisk
@@ -252,6 +254,7 @@ crates/bu-ext2
 crates/bu-fat
 crates/bu-flate
 crates/bu-fmt
+crates/bu-ftp
 crates/bu-hash
 crates/bu-human
 crates/bu-inet

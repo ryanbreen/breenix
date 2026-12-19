@@ -1,0 +1,3 @@
+headers	sha256:17a4a9bfa34599b66f431133f0d7397bf0b78a1fdd239848706a8aecd25154a1 sendmail	sendmail-bin 8.18.1-6+b1
+keep	sha256:17a4a9bfa34599b66f431133f0d7397bf0b78a1fdd239848706a8aecd25154a1 sendmail	sendmail-bin 8.18.1-6+b1
+stop	sha256:17a4a9bfa34599b66f431133f0d7397bf0b78a1fdd239848706a8aecd25154a1 sendmail	sendmail-bin 8.18.1-6+b1

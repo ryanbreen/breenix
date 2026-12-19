@@ -4516,6 +4516,28 @@
    "reason": "try_reserve_exact secures the whole packet before the header resize and payload extend fill it."
   },
   {
+   "file": "kernel/src/net/control.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "The read fails before any of the file reaches the reader",
+   "functions": [
+    "text"
+   ],
+   "status": "converted",
+   "reason": "try_reserve secures the whole header before push_str copies it."
+  },
+  {
+   "file": "kernel/src/net/counters.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "The read fails before any of the file reaches the reader",
+   "functions": [
+    "group"
+   ],
+   "status": "converted",
+   "reason": "try_reserve secures both lines, with every value at its 20-digit maximum, before the pushes fill them."
+  },
+  {
    "file": "kernel/src/net/mod.rs",
    "owner": "E1-16",
    "error": "ENOBUFS on send and counted packet linearization drops",
@@ -5131,7 +5153,6 @@
    "error": "ENOMEM",
    "rollback": "before any user-visible effect of the call",
    "functions": [
-    "copy_string_from_user",
     "read_pipe",
     "read_positional_file",
     "sys_fork_with_parent_context",
