@@ -137,6 +137,9 @@ impl Display {
         } else {
             units(&line[..cursor]).count()
         };
+        for cell in cells.iter_mut().filter(|cell| cell.1 > self.columns) {
+            *cell = (b"?".to_vec(), 1);
+        }
         self.window(&mut cells, &mut index);
         let places = self.places(&cells);
         let pairs = self.cells.iter().zip(&cells);
@@ -169,31 +172,38 @@ impl Display {
         self.move_to(places[index], out);
     }
 
+    /// How many cells fit on the screen with the place after them.
+    fn fit(&self, cells: &[Cell]) -> usize {
+        let (mut row, mut column) = (0, self.start);
+        for (i, (_, width)) in cells.iter().enumerate() {
+            if column + width > self.columns {
+                (row, column) = (row + 1, 0);
+            }
+            if row == self.rows {
+                return i.saturating_sub(1);
+            }
+            column += width;
+        }
+        let full = column >= self.columns && row + 1 == self.rows;
+        cells.len() - usize::from(full && !cells.is_empty())
+    }
+
     /// Keep only the part around the cursor of a line that does not fit on
     /// the screen.
     fn window(&self, cells: &mut Vec<Cell>, index: &mut usize) {
-        // Wide characters can leave a column of each row blank.
-        let room = (self.rows * (self.columns - 1)).saturating_sub(self.start + 2);
-        let total: usize = cells.iter().map(|cell| cell.1).sum();
-        if total <= room {
-            return;
-        }
-        let (mut first, mut used) = (0, 0);
-        for (i, (_, width)) in cells[..*index].iter().enumerate() {
-            used += width;
-            if used > room / 2 * 2 - 4 {
-                (first, used) = (i, *width);
+        let mut first = 0;
+        loop {
+            let count = self.fit(&cells[first..]);
+            let end = first + count;
+            // The cell at the cursor shows too, unless none fits.
+            if *index < end || end == cells.len() || count == 0 {
+                cells.truncate(end);
+                break;
             }
+            first = end;
         }
         cells.drain(..first);
-        *index -= first;
-        let mut used = 0;
-        let fits = |cell: &&Cell| {
-            used += cell.1;
-            used <= room
-        };
-        let count = cells.iter().take_while(fits).count();
-        cells.truncate(count);
+        *index = (*index - first).min(cells.len());
     }
 
     /// Move the cursor after the line, which stays as it is.
@@ -326,6 +336,36 @@ mod tests {
         ]);
         assert_eq!(cell('\u{fffd}', b"\xff"), (b"\\377".to_vec(), 4));
         assert_eq!(prompt_width(b"one\ntwo\t> "), 10);
+    }
+
+    #[test]
+    fn small_screens_show_the_cursor() {
+        let lines: [&[u8]; 4] = [
+            b"a",
+            b"\xff\xffb\xff",
+            b"\x01\x02\x03",
+            "\u{4e00}a".as_bytes(),
+        ];
+        for (rows, columns) in (1..5).flat_map(|rows| (1..9).map(move |columns| (rows, columns))) {
+            for line in lines {
+                let line = line.repeat(20);
+                let mut out = Vec::new();
+                let mut display = Display::new(b"> ", (rows, columns), &mut out);
+                for cursor in
+                    (0..=line.len()).filter(|&i| line.get(i).is_none_or(|b| b & 0xc0 != 0x80))
+                {
+                    display.draw(&line, cursor, false, &mut out);
+                    let end = *display.places(&display.cells).last().unwrap();
+                    let seen =
+                        display.cursor.0 < rows && display.cursor.1 < columns && end.0 < rows;
+                    assert!(
+                        seen,
+                        "{rows}x{columns} {cursor} {end:?} {:?}",
+                        display.cursor
+                    );
+                }
+            }
+        }
     }
 
     #[test]
