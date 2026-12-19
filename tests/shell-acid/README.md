@@ -79,10 +79,11 @@ psh failed. A case that passes does not need one.
 
 Two kinds of case are counted but not excused.
 
-- **Unrecorded.** Smoosh leaves out the file for many results that cannot be empty, such as a time or a diagnostic. The layout reads a
-  missing file as empty, so those cases fail here whichever shell runs them. A failure is
-  marked `unrecorded` when every difference is in a stream without a file. A
-  missing `.ec` is always read as 0.
+- **Unrecorded.** Smoosh leaves out the file for many results that a shell must
+  write, such as a time or a diagnostic. The layout reads a missing file as
+  empty, so those cases fail here whichever shell runs them. A failure is marked
+  `unrecorded` when it differs only in streams without a file. A missing `.ec` is
+  read as 0 and does not count as unrecorded.
 - **Unasserted.** An Oils case asserts only the streams it names. The others are
   not compared, and a passing case that wrote to one is marked `unasserted`. A
   case without a status asserts 0.
