@@ -1989,6 +1989,7 @@ dependencies = [
  "bu-inet",
  "bu-opt",
  "bu-sys",
+ "bu-syslog",
  "bu-time",
  "libbreenix",
 ]

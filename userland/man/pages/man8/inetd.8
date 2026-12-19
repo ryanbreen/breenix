@@ -17,6 +17,7 @@ and suspend dispatch on that socket until the child exits.
 The socket supplies standard input, output, and error.
 The child assumes the configured identity before executing the program.
 .PP
+At startup, skip malformed entries and unavailable sockets, and report them to syslog.
 Send SIGHUP to reload the configuration. If parsing or binding fails,
 the old configuration remains in use.
 .SH OPTIONS

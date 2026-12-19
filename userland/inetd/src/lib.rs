@@ -97,14 +97,27 @@ impl Listener {
     }
 }
 
+fn report(msg: &str) {
+    eprintln!("inetd: {msg}");
+    let _ = bu_syslog::local(27, b"inetd", msg.as_bytes());
+}
+
 fn reload(paths: &[&OsStr], active: &mut Vec<Listener>, debug: bool) -> io::Result<()> {
     // Bind additions before replacing the live set. A bad reload leaves
     // existing listeners and the wait state of their children intact.
-    let services = config::load(paths)?;
+    let strict = !active.is_empty();
+    let services = config::load(paths, strict)?;
     let mut added = Vec::new();
     for s in &services {
         if !active.iter().any(|l| l.key() == (s.address, s.udp)) {
-            let socket = Socket::bind(s)?;
+            let socket = match Socket::bind(s) {
+                Ok(socket) => socket,
+                Err(e) if !strict => {
+                    report(&format!("bind {}: {e}", s.address));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             added.push(Listener {
                 config: s.clone(),
                 socket,
@@ -121,6 +134,9 @@ fn reload(paths: &[&OsStr], active: &mut Vec<Listener>, debug: bool) -> io::Resu
                 }
             }
         }
+    }
+    if !strict && added.is_empty() && !services.is_empty() {
+        return Err(bad("no service could bind"));
     }
     active.append(&mut added);
     active.retain_mut(|l| {
@@ -169,7 +185,7 @@ fn serve(paths: &[&OsStr], debug: bool, once: bool) -> io::Result<()> {
         if generation != bu_sys::handlers::caught(SIGHUP) {
             generation = bu_sys::handlers::caught(SIGHUP);
             if let Err(e) = reload(paths, &mut listeners, debug) {
-                eprintln!("inetd: reload: {e}")
+                report(&format!("reload: {e}"))
             }
         }
         if listeners.is_empty() {
@@ -262,7 +278,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     bu_sys::finish("inetd", result)
 }
 fn detach(args: &[OsString], paths: &[&OsStr]) -> io::Result<()> {
-    if config::load(paths)?.is_empty() {
+    if config::load(paths, false)?.is_empty() {
         return Ok(());
     }
     let mut c = Command::new(std::env::current_exe()?);
@@ -302,4 +318,21 @@ fn stale_readiness_does_not_block_dispatch() {
     }
     thread.join().unwrap();
     assert_eq!(result.unwrap(), Some(io::ErrorKind::WouldBlock));
+}
+
+#[test]
+fn startup_keeps_available_services() {
+    let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let file = std::env::temp_dir().join(format!("inetd-start-{}", std::process::id()));
+    let local = Ipv4Addr::LOCALHOST;
+    std::fs::write(&file, format!(
+        "{local}:\ninvalid\n{} stream tcp nowait 0 /bin/cat cat\n0 stream tcp nowait 0 /bin/cat cat\n",
+        occupied.local_addr().unwrap().port()
+    )).unwrap();
+    let mut active = Vec::new();
+    let result = reload(&[file.as_os_str()], &mut active, false);
+    std::fs::remove_file(file).unwrap();
+    result.unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].socket.addr().unwrap().ip(), local);
 }
