@@ -1,0 +1,5 @@
+set -- -ab
+next() { getopts ab o "$@"; }
+n=0; while next "$@" && [ "$n" -lt 5 ]; do echo "$o"; n=$((n+1)); done; echo "$OPTIND"
+OPTIND=1; while getopts ab o; do echo "first $o"; break; done
+OPTIND=1; while getopts ab o; do echo "second $o"; done

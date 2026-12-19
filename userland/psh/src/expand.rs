@@ -166,6 +166,9 @@ impl arith::Variables for Shell {
             .then_some(())
             .ok_or_else(Vec::new)
     }
+    fn deep(&self) -> bool {
+        crate::input::Host::deep(self)
+    }
 }
 
 impl Shell {

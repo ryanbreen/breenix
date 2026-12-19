@@ -1,0 +1,6 @@
+echo data >in
+command exec 3<in || echo failed
+read x <&3; echo "[$x]"
+command exec 4<none || echo "failed $?"
+f() { command command exec 5>log; }; f; echo kept >&5; cat log
+{ command exec 6>log; } 2>/dev/null; echo again >&6; cat log

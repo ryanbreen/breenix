@@ -1,0 +1,8 @@
+false; for i in a b; do echo "$?"; done
+false; for i in; do :; done; echo "$?"
+false; for i in $(true; echo a); do echo "$?"; done
+case x in $(false)) :;; esac; echo "$?"
+case x in $(exit 3)) ;; x) echo "$?";; esac
+(exit 4); case x in x) echo "$?";; esac
+(exit 4); case $(exit 5) in "") echo "$?";; esac
+(exit 4); case x in x) ;; esac; echo "$?"

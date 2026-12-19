@@ -66,12 +66,33 @@ fn ignore_keyboard() -> io::Result<()> {
     Ok(())
 }
 
-/// Undo what an interactive shell ignores, for a command it starts.
-fn signals_for_children() -> io::Result<()> {
-    for number in [signal::SIGINT, signal::SIGQUIT, signal::SIGTERM] {
-        sigaction(number, Some(&Sigaction::default_action()), None)?;
+/// What an interactive shell ignores: a plain `kill` too.
+fn ignore_signals() -> io::Result<()> {
+    ignore_keyboard()?;
+    sigaction(signal::SIGTERM, Some(&Sigaction::ignore()), None)
+}
+
+/// The actions an interactive shell started with, which its commands get.
+#[derive(Default)]
+pub struct Inherited(Vec<(i32, Sigaction)>);
+
+impl Inherited {
+    fn save() -> io::Result<Self> {
+        let mut actions = Vec::new();
+        for number in [signal::SIGINT, signal::SIGQUIT, signal::SIGTERM] {
+            let mut action = Sigaction::default_action();
+            sigaction(number, None, Some(&mut action))?;
+            actions.push((number, action));
+        }
+        Ok(Self(actions))
     }
-    Ok(())
+
+    pub fn restore(&self) {
+        for (number, action) in &self.0 {
+            // The system accepted the same action before.
+            let _ = sigaction(*number, Some(action), None);
+        }
+    }
 }
 
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
@@ -159,8 +180,10 @@ fn start(shell: &mut Shell, mut words: Vec<Vec<u8>>) -> i32 {
     shell.parameters = words;
     shell.session = shell.interactive;
     if shell.interactive {
-        let ignored = ignore_keyboard()
-            .and_then(|()| sigaction(signal::SIGTERM, Some(&Sigaction::ignore()), None));
+        let ignored = Inherited::save().and_then(|actions| {
+            shell.inherited = actions;
+            ignore_signals()
+        });
         if let Err(error) = ignored {
             complain(shell, file_error(&error).as_bytes());
         }

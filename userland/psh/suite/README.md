@@ -26,5 +26,7 @@ leave out or avoid.
 - `umask` accepts `u`, `g`, and `o` as permissions, as in `umask g=u`.
 - A command found through a relative directory in `PATH` is not remembered,
   since `cd` would change its meaning.
+- `continue` in the condition of `until` tests the condition again.
+  The reference ends the loop there.
 - Bytes that are not UTF-8 appear as they are in messages and traces.
 - Arrays, `+=`, and the other extensions of the reference are absent.

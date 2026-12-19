@@ -102,3 +102,14 @@ bytes-names	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76e
 multibyte	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 locale-c	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 idioms	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+getopts-restart	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+prefix-scope	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+status-scope	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+here-lines	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+closed-input	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+descriptor-limit	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+path-parts	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+command-exec	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+getopts-groups	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+loop-conditions	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+here-umask	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10

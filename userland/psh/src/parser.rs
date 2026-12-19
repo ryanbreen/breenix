@@ -679,7 +679,15 @@ impl<'a> Parser<'a> {
                         if c == b {
                             break;
                         }
-                        text.push(c);
+                        // Inside double quotes a backslash still escapes these.
+                        match self.raw(0).filter(|_| c == b'\\' && b == b'"') {
+                            Some(b'\n') => self.skip(1),
+                            Some(next) if b"$`\"\\".contains(&next) => {
+                                self.skip(1);
+                                text.push(next);
+                            }
+                            _ => text.push(c),
+                        }
                     }
                 }
                 b'\\' => {
@@ -701,6 +709,8 @@ impl<'a> Parser<'a> {
             let first = self.input.line;
             let mut text = Vec::new();
             let mut continued = false;
+            // A line that continues with a backslash, joined, and its start.
+            let (mut joined, mut start) = (Vec::new(), 0);
             loop {
                 let Some(line) = self.input.take_line(self.host) else {
                     let mut message = format!(
@@ -719,11 +729,17 @@ impl<'a> Parser<'a> {
                     line = &line[tabs..];
                 }
                 let body = line.strip_suffix(b"\n").unwrap_or(line);
-                if !continued && body == pending.delimiter {
-                    break;
+                if !continued {
+                    joined.clear();
+                    start = text.len();
                 }
                 let slashes = body.iter().rev().take_while(|&&b| b == b'\\').count();
                 continued = !pending.quoted && slashes % 2 == 1;
+                joined.extend_from_slice(&body[..body.len() - usize::from(continued)]);
+                if !continued && joined == pending.delimiter {
+                    text.truncate(start);
+                    break;
+                }
                 text.extend_from_slice(line);
                 if !line.ends_with(b"\n") {
                     text.push(b'\n');
@@ -778,7 +794,9 @@ impl<'a> Parser<'a> {
                 (b')', Mode::Arith) => {
                     self.skip(1);
                     if depth == 0 {
-                        // The caller found the second one.
+                        // The caller found the second one, which a line
+                        // continuation can precede.
+                        self.at(0);
                         self.skip(1);
                         return Ok(parts);
                     }
@@ -916,7 +934,12 @@ impl<'a> Parser<'a> {
                 (_, Some(_)) => {}
                 (b'\'' | b'"', None) => quote = Some(b),
                 (b'(', None) => depth += 1,
-                (b')', None) if depth == 0 => return self.raw(i) == Some(b')'),
+                (b')', None) if depth == 0 => {
+                    while self.raw(i) == Some(b'\\') && self.raw(i + 1) == Some(b'\n') {
+                        i += 2;
+                    }
+                    return self.raw(i) == Some(b')');
+                }
                 (b')', None) => depth -= 1,
                 _ => {}
             }

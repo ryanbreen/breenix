@@ -3,7 +3,9 @@
 //!
 //! The caller must run one thread, and must not hold a std handle on a
 //! number it closes or replaces here.
-use super::{flag_word, os, FlagWord};
+#[cfg(not(target_os = "breenix"))]
+use super::os;
+use super::{flag_word, FlagWord};
 use std::{
     ffi::{c_char, CStr, CString},
     io,
@@ -194,6 +196,7 @@ pub fn parent_id() -> u32 {
 
 /// User and system seconds of this process, then of its reaped children.
 pub fn times() -> io::Result<[f64; 4]> {
+    #[cfg(not(target_os = "breenix"))]
     extern "C" {
         fn getrusage(who: i32, usage: *mut Record) -> i32;
     }
@@ -221,7 +224,19 @@ pub fn times() -> io::Result<[f64; 4]> {
         let mut record = Record::default();
         // SAFETY: getrusage(2) writes one 144-byte record to the exclusive
         // local. Std does not report CPU time.
+        #[cfg(not(target_os = "breenix"))]
         check(unsafe { getrusage(who, &mut record) })?;
+        // Our C library defines getrusage(2) only for the hosted toolchain.
+        #[cfg(target_os = "breenix")]
+        {
+            use libbreenix::{raw, syscall::nr};
+            let usage: *mut Record = &mut record;
+            // SAFETY: as above, with the arguments in the kernel's registers.
+            let status = unsafe { raw::syscall2(nr::GETRUSAGE, who as u64, usage as u64) } as i64;
+            if status < 0 {
+                return Err(io::Error::from_raw_os_error(-status as i32));
+            }
+        }
         for (out, Time { sec, usec }) in out.iter_mut().zip(record.times) {
             // Microseconds are below one million, and the targets are little-endian, so the low half holds them.
             *out = sec as f64 + f64::from(usec[0]) / 1e6;

@@ -14,7 +14,7 @@ use std::{
     fs,
     io::Read,
     os::{
-        fd::{AsRawFd, OwnedFd},
+        fd::{AsRawFd, IntoRawFd, OwnedFd},
         unix::ffi::OsStrExt,
     },
     path::Path,
@@ -28,6 +28,16 @@ pub enum Found {
     /// A file exists but cannot be run.
     Denied(Bytes),
     Nothing,
+}
+
+/// Variables as they were before a command's own assignments.
+type Outer = Vec<(Bytes, Option<Variable>)>;
+
+/// What a command that is not a special built-in runs.
+enum Run {
+    Function(Rc<Command>),
+    Builtin(&'static Builtin),
+    File,
 }
 
 /// How a simple command is looked up.
@@ -301,8 +311,12 @@ impl Shell {
                 // Without job control the keyboard must not reach it.
                 let _ = crate::ignore_keyboard();
                 if let Ok(null) = fs::File::open("/dev/null") {
-                    sys::close(0);
-                    let _ = sys::replace(null.as_raw_fd(), 0);
+                    // It opens as 0 when the shell has no standard input.
+                    let null = null.into_raw_fd();
+                    let _ = sys::replace(null, 0);
+                    if null != 0 {
+                        sys::close(null);
+                    }
                 }
                 self.finish_child(|shell| shell.and_or(and_or, true));
             }
@@ -374,6 +388,7 @@ impl Shell {
             Kind::Brace(list) => self.list(list, tail),
             Kind::Subshell(list) => {
                 if tail {
+                    self.jobs.clear();
                     self.loops = 0;
                     return self.list(list, true).or(Err(Unwind::Exit));
                 }
@@ -401,7 +416,9 @@ impl Shell {
                     self.status = TROUBLE.into();
                     return Err(Unwind::Abort);
                 }
-                self.status = 0;
+                if values.is_empty() {
+                    self.status = 0;
+                }
                 let header = self.option(Opt::XTrace).then(|| {
                     let mut text = [b"for ", &name[..], b" in"].concat();
                     for value in &values {
@@ -431,8 +448,11 @@ impl Shell {
             } => self.looped(|shell| {
                 let mut status = 0;
                 loop {
-                    let ended = shell
-                        .iteration_of(|shell| shell.guard(|shell| shell.list(condition, false)))?;
+                    let ended = match shell.guard(|shell| shell.list(condition, false)) {
+                        // `continue` goes back to the condition.
+                        Err(Unwind::Continue(1)) => continue,
+                        result => shell.iteration_of(|_| result)?,
+                    };
                     if ended || (shell.status == 0) == *until {
                         if !ended {
                             shell.status = status;
@@ -464,18 +484,22 @@ impl Shell {
                     self.trace(&[b"case ", &quote::word(&text)[..], b" in"].concat())?;
                 }
                 let mut matched = false;
-                let status = std::mem::replace(&mut self.status, 0);
                 for arm in arms {
                     for pattern in &arm.patterns {
                         matched = matched || self.expand_pattern(pattern)?.matches(&text);
                     }
                     if matched {
-                        self.status = if arm.body.0.is_empty() { 0 } else { status };
+                        if arm.body.0.is_empty() {
+                            self.status = 0;
+                        }
                         self.list(&arm.body, false)?;
                         if !arm.fall_through {
                             break;
                         }
                     }
+                }
+                if !matched {
+                    self.status = 0;
                 }
                 Ok(())
             }
@@ -529,16 +553,12 @@ impl Shell {
         }
         let scope = self.saved.len();
         if words.is_empty() {
-            let result = match self.redirect(redirects) {
-                Ok(true) => self.assign_all(&simple.assignments),
-                Ok(false) => {
-                    self.substituted = Some(FAILURE.into());
-                    Ok(())
-                }
-                Err(error) => Err(error),
-            };
+            self.assign_all(&simple.assignments)?;
+            let result = self.redirect(redirects);
             self.restore(scope);
-            result?;
+            if !result? {
+                self.substituted = Some(FAILURE.into());
+            }
             self.status = self.substituted.unwrap_or(0);
             return Ok(());
         }
@@ -569,6 +589,10 @@ impl Shell {
     ) -> Flow {
         let scope = self.saved.len();
         let builtin = builtins::find(&words[0]);
+        let mut outer: Outer = assignments
+            .iter()
+            .map(|a| (a.name.clone(), self.variables.get(&a.name).cloned()))
+            .collect();
         if let Some(builtin) = builtin.filter(|b| b.special && lookup == Lookup::All) {
             // Its assignments stay, and its errors end a script. `exec` and
             // `eval` can pass them to other programs.
@@ -577,7 +601,7 @@ impl Shell {
                 self.variable(&assignment.name).export = true;
             }
             self.trace_command(&words)?;
-            if !self.redirect(redirects)? {
+            if !self.redirect_outside(redirects, &mut outer)? {
                 self.status = FAILURE.into();
                 return Err(Unwind::Abort);
             }
@@ -592,12 +616,13 @@ impl Shell {
             .get(&words[0])
             .filter(|_| lookup == Lookup::All)
             .cloned();
-        let outer: Vec<_> = assignments
-            .iter()
-            .map(|a| (a.name.clone(), self.variables.get(&a.name).cloned()))
-            .collect();
-        let result = self.run_with(words, assignments, redirects, function, builtin, tail);
-        if std::mem::take(&mut self.keeps_redirects) {
+        let run = match function {
+            Some(body) => Run::Function(body),
+            None => builtin.map_or(Run::File, Run::Builtin),
+        };
+        let result = self.run_with(words, assignments, redirects, &mut outer, run, tail);
+        // For `command exec` the redirections belong to `command`.
+        if lookup == Lookup::All && std::mem::take(&mut self.keeps_redirects) {
             self.keep(scope);
         }
         for (name, variable) in outer.into_iter().rev() {
@@ -612,8 +637,8 @@ impl Shell {
         words: Vec<Bytes>,
         assignments: &[Assignment],
         redirects: &[Redirect],
-        function: Option<Rc<Command>>,
-        builtin: Option<&Builtin>,
+        outer: &mut Outer,
+        run: Run,
         tail: bool,
     ) -> Flow {
         self.assign_all(assignments)?;
@@ -621,21 +646,43 @@ impl Shell {
             self.variable(&assignment.name).export = true;
         }
         self.trace_command(&words)?;
-        if function.is_none() && builtin.is_none() {
+        if matches!(run, Run::File) {
             let found = self.look_up(&words[0]);
-            return self.external(&words, redirects, found, tail);
+            return self.external(&words, redirects, outer, found, tail);
         }
-        if !self.redirect(redirects)? {
+        if !self.redirect_outside(redirects, outer)? {
             self.status = FAILURE.into();
             return Ok(());
         }
-        if let Some(body) = function {
-            return self.call(&body, words);
-        }
-        if let Some(builtin) = builtin {
-            self.status = (builtin.run)(self, &words)?;
+        match run {
+            Run::Function(body) => return self.call(&body, words),
+            Run::Builtin(builtin) => self.status = (builtin.run)(self, &words)?,
+            Run::File => {}
         }
         Ok(())
+    }
+
+    /// Redirect a command with the variables as they were before its own
+    /// assignments, which its redirections do not see.
+    fn redirect_outside(&mut self, redirects: &[Redirect], outer: &mut Outer) -> Flow<bool> {
+        if redirects.is_empty() || outer.is_empty() {
+            return self.redirect(redirects);
+        }
+        for (name, variable) in outer.iter_mut() {
+            self.swap_variable(name, variable);
+        }
+        let result = self.redirect(redirects);
+        for (name, variable) in outer.iter_mut().rev() {
+            self.swap_variable(name, variable);
+        }
+        result
+    }
+
+    fn swap_variable(&mut self, name: &[u8], variable: &mut Option<Variable>) {
+        let current = self.variables.remove(name);
+        if let Some(value) = std::mem::replace(variable, current) {
+            self.variables.insert(name.to_vec(), value);
+        }
     }
 
     fn put_back(&mut self, name: Bytes, variable: Option<Variable>) {
@@ -664,11 +711,9 @@ impl Shell {
         words.remove(0);
         let parameters = std::mem::replace(&mut self.parameters, words);
         let loops = std::mem::take(&mut self.loops);
-        let getopts = std::mem::take(&mut self.getopts);
         self.returns += 1;
         let result = self.command(body, false);
         self.returns -= 1;
-        self.getopts = getopts;
         self.loops = loops;
         self.parameters = parameters;
         match result {
@@ -681,6 +726,7 @@ impl Shell {
         &mut self,
         words: &[Bytes],
         redirects: &[Redirect],
+        outer: &mut Outer,
         found: Found,
         tail: bool,
     ) -> Flow {
@@ -692,7 +738,7 @@ impl Shell {
             self.enter_child();
         }
         self.finish_child(|shell| {
-            if !shell.redirect(redirects)? {
+            if !shell.redirect_outside(redirects, outer)? {
                 shell.status = FAILURE.into();
                 return Ok(());
             }
@@ -745,12 +791,19 @@ impl Shell {
             return Ok(());
         };
         let environment = self.environment();
+        if self.interactive {
+            self.inherited.restore();
+        }
         let error = sys::execute(&own_path, &arguments, &environment);
         // execve(2) ENOEXEC, which is 8 on these targets.
         const ENOEXEC: i32 = 8;
         let file = Path::new(OsStr::from_bytes(&path));
         if error.raw_os_error() == Some(ENOEXEC) {
             return self.run_script(words, &path);
+        }
+        if self.interactive {
+            // A failed `exec` leaves the session running.
+            let _ = crate::ignore_signals();
         }
         let reason = if file.is_dir() {
             "Is a directory".to_owned()

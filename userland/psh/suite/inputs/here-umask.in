@@ -1,0 +1,7 @@
+x=0123456789; i=0
+while [ "$i" -lt 9 ]; do x=$x$x; i=$((i+1)); done
+umask 777
+read -r y <<EOF
+$x
+EOF
+echo "${#y}"

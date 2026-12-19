@@ -94,9 +94,9 @@ static BUILTINS: [Builtin; 36] = [
     regular("wait", wait),
     // Job control and command history come later, and no program in PATH
     // could stand in for them.
-    regular("bg", |shell, args| refuse(shell, args)),
-    regular("fg", |shell, args| refuse(shell, args)),
-    regular("jobs", |shell, args| refuse(shell, args)),
+    regular("bg", refuse),
+    regular("fg", refuse),
+    regular("jobs", refuse),
 ];
 
 pub fn find(name: &[u8]) -> Option<&'static Builtin> {
@@ -527,7 +527,7 @@ fn unalias(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
 }
 
 /// The utilities POSIX keeps in one place, for `command -p`.
-const STANDARD_PATH: &[u8] = b"/usr/bin:/bin";
+pub const STANDARD_PATH: &[u8] = b"/usr/bin:/bin";
 
 fn command(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     let (letters, words) = match letters(shell, args, b"pvV", "[-pVv] command [arg ...]") {
@@ -549,7 +549,7 @@ fn command(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     };
     if standard && find(name).is_none() {
         let found = exec::search(name, STANDARD_PATH);
-        shell.external(words, &[], found, false)?;
+        shell.external(words, &[], &mut Vec::new(), found, false)?;
         return Ok(shell.status);
     }
     let is_special = find(name).is_some_and(|b| b.special);
@@ -626,7 +626,8 @@ fn describe(
                     // A relative directory in PATH. The pathname must be
                     // good after a `cd` too.
                     let pwd = shell.value(b"PWD").unwrap_or_default();
-                    path = [&pwd[..], b"/", &path].concat();
+                    let relative = path.strip_prefix(b"./").unwrap_or(&path);
+                    path = [&pwd[..], b"/", relative].concat();
                 }
                 if verbose {
                     [name, b" is ", &path[..], b"\n"].concat()
@@ -698,10 +699,14 @@ fn getopts(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     let mut index = number(&current).map_or(1, |n| usize::try_from(n).unwrap_or(1).max(1));
     let silent = options.starts_with(b":");
     let word = words.get(index - 1);
+    // The arguments can change between calls.
+    if word.is_none_or(|w| offset >= w.len()) {
+        offset = 0;
+    }
     let mut found = b"?".to_vec();
     let mut argument = None;
     let mut status = 0;
-    let group = word.filter(|w| offset > 0 && offset < w.len() || w.len() > 1 && w[0] == b'-');
+    let group = word.filter(|w| offset > 0 || w.len() > 1 && w[0] == b'-');
     match group {
         Some(word) if offset > 0 || word != b"--" => {
             offset = offset.max(1);
@@ -756,8 +761,8 @@ fn getopts(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
         return Ok(1);
     }
     let index: Bytes = index.to_string().into();
-    shell.getopts = (index.clone(), offset);
-    let mut set = shell.try_assign(b"OPTIND", index) && shell.try_assign(name, found);
+    let mut set = shell.try_assign(b"OPTIND", index.clone()) && shell.try_assign(name, found);
+    shell.getopts = (index, offset);
     match argument {
         Some(argument) => set = set && shell.try_assign(b"OPTARG", argument),
         None => {

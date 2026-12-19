@@ -341,7 +341,7 @@ impl Inventory {
                 if program == "psh" && flag == b'o' {
                     // POSIX sh(1p): the next argument names the setting.
                     let name = args.next().unwrap_or_default();
-                    let form = |f: &&&str| f[1..].as_bytes() == name;
+                    let form = |f: &&&str| f.as_bytes()[1..] == *name;
                     found.extend(self.forms.iter().find(form));
                     continue;
                 }

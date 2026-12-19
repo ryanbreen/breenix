@@ -7,6 +7,8 @@ pub trait Variables {
     /// The value, or an error when `set -u` rejects an unset name.
     fn value(&mut self, name: &[u8]) -> Result<Option<Bytes>, Bytes>;
     fn assign(&mut self, name: &[u8], value: i64) -> Result<(), Bytes>;
+    /// Whether another level of nesting no longer fits on the stack.
+    fn deep(&self) -> bool;
 }
 
 /// A value can be an expression that names other variables, or itself.
@@ -19,8 +21,6 @@ struct Reader<'a> {
     token: usize,
     variables: &'a mut dyn Variables,
     depth: usize,
-    /// Levels of operators and parentheses, to bound the recursion.
-    nesting: usize,
 }
 
 type Value = Result<i64, Bytes>;
@@ -60,7 +60,6 @@ fn evaluate_at(text: &[u8], variables: &mut dyn Variables, depth: usize) -> Valu
         token: 0,
         variables,
         depth,
-        nesting: 0,
     };
     if reader.peek().is_none() {
         return Ok(0);
@@ -139,17 +138,16 @@ impl Reader<'_> {
             .find(|op| self.starts(op) && self.text.get(self.pos + op.len()) == Some(&b'='))
     }
 
-    fn assignment(&mut self, live: bool) -> Value {
-        self.nesting += 1;
-        if self.nesting > 256 {
+    /// Refuse more operators and parentheses than the stack holds.
+    fn nest(&self) -> Result<(), Bytes> {
+        if self.variables.deep() {
             return self.fail("expression recursion level exceeded");
         }
-        let value = self.assignment_inner(live);
-        self.nesting -= 1;
-        value
+        Ok(())
     }
 
-    fn assignment_inner(&mut self, live: bool) -> Value {
+    fn assignment(&mut self, live: bool) -> Value {
+        self.nest()?;
         if let Some(name) = self.name() {
             let start = self.pos;
             self.pos += name.len();
@@ -181,6 +179,7 @@ impl Reader<'_> {
     }
 
     fn binary(&mut self, least: u8, live: bool) -> Value {
+        self.nest()?;
         let mut left = self.unary(live)?;
         loop {
             let found = OPERATORS.into_iter().find(|(op, _)| self.starts(op));
@@ -253,16 +252,7 @@ impl Reader<'_> {
     }
 
     fn unary(&mut self, live: bool) -> Value {
-        self.nesting += 1;
-        if self.nesting > 256 {
-            return self.fail("expression recursion level exceeded");
-        }
-        let value = self.unary_inner(live);
-        self.nesting -= 1;
-        value
-    }
-
-    fn unary_inner(&mut self, live: bool) -> Value {
+        self.nest()?;
         for (operator, step) in [("++", 1), ("--", -1)] {
             if self.starts(operator) {
                 let start = self.pos;

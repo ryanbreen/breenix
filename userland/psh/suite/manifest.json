@@ -107,6 +107,17 @@
     {"id": "multibyte", "argv": [], "source": "gnu"},
     {"id": "locale-c", "argv": [], "source": "gnu", "env": {"LC_ALL": "C"}},
     {"id": "idioms", "argv": [], "source": "gnu"},
+    {"id": "getopts-restart", "argv": [], "source": "gnu"},
+    {"id": "prefix-scope", "argv": [], "source": "gnu"},
+    {"id": "status-scope", "argv": [], "source": "gnu"},
+    {"id": "here-lines", "argv": [], "source": "gnu"},
+    {"id": "closed-input", "argv": [], "source": "gnu"},
+    {"id": "descriptor-limit", "argv": [], "source": "gnu"},
+    {"id": "path-parts", "argv": [], "source": "gnu"},
+    {"id": "command-exec", "argv": [], "source": "gnu"},
+    {"id": "getopts-groups", "argv": [], "source": "gnu"},
+    {"id": "loop-conditions", "argv": [], "source": "gnu"},
+    {"id": "here-umask", "argv": [], "source": "gnu"},
     {"id": "help", "source": "manual", "argv": ["--help"]},
     {"id": "version", "source": "manual", "argv": ["--version"]},
     {"id": "option-letter", "source": "manual", "argv": ["-Z"]},
@@ -121,6 +132,7 @@
     {"id": "refused-jobs", "source": "manual", "argv": ["-c", "jobs; echo $?; fg; echo $?"]},
     {"id": "set-usage", "source": "manual", "argv": ["-c", "set -Z; echo no"]},
     {"id": "interactive", "source": "manual", "argv": ["-i"], "env": {"PS1": "$x>\n", "PS2": "more>\n", "ENV": "${PWD}/set.sh"}, "fixture": "files"},
-    {"id": "terminal", "source": "manual", "argv": ["-i"], "env": {"TERM": "xterm", "PS1": "$(echo ready >>/dev/tty)\n"}, "steps": [{"wait": "ready", "row": 1, "col": 1}, {"send": "cat && echo no\r"}, {"send": "line\r"}, {"wait": "line", "row": 4, "col": 1}, {"send": "\u0003"}, {"wait": "ready", "row": 5, "col": 3}, {"send": "echo s=$?\r"}, {"wait": "ready", "row": 8, "col": 1}, {"send": "read x; echo \"[$x]\"\r"}, {"send": "a word\r"}, {"wait": "ready", "row": 12, "col": 1}, {"send": "exit\r"}, {"exit": true}]}
+    {"id": "terminal", "source": "manual", "argv": ["-i"], "env": {"TERM": "xterm", "PS1": "$(echo ready >>/dev/tty)\n"}, "steps": [{"wait": "ready", "row": 1, "col": 1}, {"send": "cat && echo no\r"}, {"send": "line\r"}, {"wait": "line", "row": 4, "col": 1}, {"send": "\u0003"}, {"wait": "ready", "row": 5, "col": 3}, {"send": "echo s=$?\r"}, {"wait": "ready", "row": 8, "col": 1}, {"send": "read x; echo \"[$x]\"\r"}, {"send": "a word\r"}, {"wait": "ready", "row": 12, "col": 1}, {"send": "exit\r"}, {"exit": true}]},
+    {"id": "interactive-exec", "argv": ["-ic", "exec kill -TERM $$"], "source": "manual"}
   ]
 }

@@ -122,6 +122,8 @@ pub struct Shell {
     pub substitutions: usize,
     /// The `OPTIND` that `getopts` left, and its place within a word.
     pub getopts: (Bytes, usize),
+    /// What an interactive shell ignores, for the commands it starts.
+    pub inherited: crate::Inherited,
     stack: (usize, usize),
 }
 
@@ -166,6 +168,7 @@ impl Shell {
             from_stdin: false,
             substitutions: 0,
             getopts: (Vec::new(), 0),
+            inherited: crate::Inherited::default(),
             stack: (stack_address(), stack / 4 * 3),
         }
     }
@@ -221,6 +224,9 @@ impl Shell {
         let prompt: &[u8] = if effective == 0 { b"# " } else { b"$ " };
         self.set_default("IFS", b" \t\n");
         self.set_default("OPTIND", b"1");
+        if !self.variables.contains_key(&b"PATH"[..]) {
+            self.set_default("PATH", crate::builtins::STANDARD_PATH);
+        }
         self.set_default("PPID", sys::parent_id().to_string().as_bytes());
         // Scripts test PS1 to see whether a user is there.
         let prompts = [("PS4", &b"+ "[..]), ("PS1", prompt), ("PS2", b"> ")];
@@ -294,6 +300,10 @@ impl Shell {
         variable.export |= all;
         if name == b"PATH" {
             self.hashed.clear();
+        }
+        if name == b"OPTIND" {
+            // The next `getopts` starts over, even at the same number.
+            self.getopts.1 = 0;
         }
         true
     }
@@ -378,7 +388,7 @@ impl Shell {
         }
         if self.interactive {
             self.interactive = false;
-            let _ = crate::signals_for_children();
+            self.inherited.restore();
         }
         self.jobs.clear();
         self.loops = 0;

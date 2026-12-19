@@ -297,16 +297,22 @@ pub fn is_active(text: &Text) -> bool {
 /// The existing paths that match, sorted. The list can be empty.
 pub fn glob(text: &Text, charset: Charset) -> Vec<Vec<u8>> {
     let mut found = Vec::new();
-    walk(Vec::new(), text, 0, charset, &mut found);
+    // Paths still to extend, with the place in the text each has reached.
+    let mut paths = vec![(Vec::new(), 0)];
+    while let Some((prefix, start)) = paths.pop() {
+        walk(prefix, text, start, charset, &mut paths, &mut found);
+    }
     found.sort_unstable();
     found
 }
 
+/// Extend a path by one component.
 fn walk(
     mut prefix: Vec<u8>,
     text: &Text,
     mut start: usize,
     charset: Charset,
+    paths: &mut Vec<(Vec<u8>, usize)>,
     found: &mut Vec<Vec<u8>>,
 ) {
     let bytes = text.bytes();
@@ -332,7 +338,7 @@ fn walk(
     let pattern = Pattern::from_chars(&chars, charset);
     if let Some(name) = pattern.literal() {
         prefix.extend(name);
-        walk(prefix, text, end, charset, found);
+        paths.push((prefix, end));
         return;
     }
     let dot = matches!(pattern.0.first(), Some(Token::One(Unit::Scalar('.'))));
@@ -351,7 +357,7 @@ fn walk(
         if end == bytes.len() {
             found.push(next);
         } else if fs::metadata(path(&next)).is_ok_and(|m| m.is_dir()) {
-            walk(next, text, end, charset, found);
+            paths.push((next, end));
         }
     }
 }

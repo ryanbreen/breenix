@@ -9,7 +9,7 @@ use bu_sys::shell as sys;
 use std::{
     ffi::OsStr,
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io::{self, Seek, Write},
     os::{
         fd::IntoRawFd,
         unix::{ffi::OsStrExt, fs::FileTypeExt},
@@ -74,8 +74,7 @@ impl Shell {
                     self.saved.push(Saved { fd, copy: None });
                     sys::replace(from, fd)
                 } else {
-                    self.save(fd);
-                    let done = sys::replace(from, fd);
+                    let done = self.save(fd).and_then(|()| sys::replace(from, fd));
                     sys::close(from);
                     done
                 };
@@ -133,9 +132,11 @@ impl Shell {
 
     fn duplicate(&mut self, fd: i32, name: &[u8]) -> bool {
         if name == b"-" {
-            self.save(fd);
-            sys::close(fd);
-            return true;
+            let saved = self.save(fd);
+            if saved.is_ok() {
+                sys::close(fd);
+            }
+            return self.report(fd, saved);
         }
         let number = std::str::from_utf8(name)
             .ok()
@@ -152,22 +153,25 @@ impl Shell {
         if from == fd {
             return true;
         }
-        self.save(fd);
-        let done = sys::replace(from, fd);
+        let done = self.save(fd).and_then(|()| sys::replace(from, fd));
         self.report(fd, done)
     }
 
     /// Copy a descriptor before it changes.
-    fn save(&mut self, fd: i32) {
+    fn save(&mut self, fd: i32) -> io::Result<()> {
         // A script can name a number that holds one of our copies.
         for saved in &mut self.saved {
             if saved.copy == Some(fd) {
-                saved.copy = sys::duplicate(fd, FIRST_COPY).ok();
+                saved.copy = Some(copy(fd)?);
                 sys::close(fd);
             }
         }
-        let copy = sys::duplicate(fd, FIRST_COPY).ok();
+        let copy = match sys::access(fd) {
+            Ok(_) => Some(copy(fd)?),
+            Err(_) => None,
+        };
         self.saved.push(Saved { fd, copy });
+        Ok(())
     }
 
     /// Undo the redirections made since `scope`, the newest first.
@@ -194,6 +198,12 @@ impl Shell {
     }
 }
 
+/// Copy an open descriptor out of the script's way.
+fn copy(fd: i32) -> io::Result<i32> {
+    // A low `ulimit -n` can leave only the script's own numbers.
+    sys::duplicate(fd, FIRST_COPY).or_else(|_| sys::duplicate(fd, 3))
+}
+
 /// A descriptor that reads the text.
 fn here_document(text: &Bytes) -> io::Result<File> {
     if text.len() <= PIPE_ROOM {
@@ -207,15 +217,15 @@ fn here_document(text: &Bytes) -> io::Result<File> {
         let path = directory.join(name);
         let mut options = OpenOptions::new();
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = match options.write(true).create_new(true).open(&path) {
+        let mut file = match options.read(true).write(true).create_new(true).open(&path) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             result => result?,
         };
-        // The name goes away at once, and the descriptors keep the file.
-        let reader = File::open(&path);
+        // The name goes away at once, and the descriptor keeps the file.
         fs::remove_file(&path)?;
         file.write_all(text)?;
-        return reader;
+        file.rewind()?;
+        return Ok(file);
     }
     unreachable!("the loop only ends by returning")
 }

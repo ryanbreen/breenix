@@ -1,0 +1,13 @@
+echo text >in
+out=r1; out=k1 cat in >"$out"; cat r1
+out=r2; out=k2 echo builtin >"$out"; cat r2
+f() { echo "in $out"; }; out=r3; out=k3 f >"$out"; cat r3
+out=r4; out=k4 eval 'echo special' >"$out"; echo "$out"; cat r4
+echo [kr]*
+out=report; v=parent; v=child cat <<EOF
+$v
+EOF
+v=child read x <<EOF
+$v
+EOF
+echo "$x $v"
