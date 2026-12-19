@@ -20,14 +20,14 @@ use std::sync::{
 use std::time::Duration;
 
 type Pause = (Sender<()>, Receiver<()>);
-struct Device {
+pub struct Device {
     disk: Arc<Disk>,
-    calls: AtomicUsize,
-    fail: AtomicBool,
+    pub calls: AtomicUsize,
+    pub fail: AtomicBool,
     pause: Mutex<Option<Pause>>,
 }
 impl Device {
-    fn new(disk: Arc<Disk>) -> Arc<Self> {
+    pub fn new(disk: Arc<Disk>) -> Arc<Self> {
         Arc::new(Self {
             disk,
             calls: AtomicUsize::new(0),
@@ -65,7 +65,7 @@ impl BlockDevice for Device {
         self.disk.flush()
     }
 }
-fn fixture() -> Arc<Disk> {
+pub fn fixture() -> Arc<Disk> {
     let disk = Arc::new(Disk {
         bytes: Mutex::new(vec![0; 64 * 1024 * 1024]),
         writable: true,

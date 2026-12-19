@@ -3,7 +3,7 @@
 //!
 //! Being allowed to inspect the holder is not enough: the object's own owner
 //! and mode decide, and an object with no owner to check is refused, O_PATH
-//! included. `fs::reopen_held` opens regular files and directories.
+//! included. `fs::reopen_held` opens regular files, directories and disks.
 use crate::fs::attrs::InodeAttrs;
 use crate::fs::devfs::DeviceType;
 use crate::fs::permissions::Credentials;
@@ -60,6 +60,15 @@ fn check(attrs: InodeAttrs, flags: u32, cred: &Credentials) -> Result<(), u64> {
     }
 }
 
+/// The O_PATH handle on the object `fd`, a snapshot, holds.
+pub(crate) fn path_only(fd: FileDescriptor, flags: u32) -> Result<FileDescriptor, u64> {
+    let node = fd.namespace_node.clone();
+    let mount = fd.mount().map(|held| held.again());
+    let mut entry = FileDescriptor::try_opened(PathOnly::new(fd)?, flags)?.on_mount(mount);
+    entry.namespace_node = node;
+    Ok(entry)
+}
+
 /// Open the object `fd`, a snapshot, holds. `may_read_terminal` is the
 /// controlling-terminal rule an open of the device by name applies.
 pub(crate) fn open(
@@ -68,11 +77,6 @@ pub(crate) fn open(
     cred: &Credentials,
     may_read_terminal: &dyn Fn(DeviceType) -> Result<bool, u64>,
 ) -> Result<FileDescriptor, u64> {
-    if let Some(held) = PathOnly::held(&fd.kind) {
-        let held = held.try_snapshot().map_err(|e| e as u64)?;
-        return open(held, flags, cred, may_read_terminal);
-    }
-    let path_only = flags & O_PATH != 0;
     let refused = Err(EACCES as u64);
     if fd.terminal_revoked() {
         return refused;
@@ -90,13 +94,11 @@ pub(crate) fn open(
         FdKind::PtyMaster(_) => return refused,
         _ => return Err(ENXIO as u64), // Sockets and other objects without an owner.
     }
+    if flags & O_PATH != 0 {
+        return path_only(fd, flags);
+    }
     let node = fd.namespace_node.clone();
     let mount = fd.mount().map(|held| held.again());
-    if path_only {
-        let mut entry = FileDescriptor::try_opened(PathOnly::new(fd)?, flags)?.on_mount(mount);
-        entry.namespace_node = node;
-        return Ok(entry);
-    }
     match &fd.kind {
         FdKind::PipeRead(pipe) | FdKind::PipeWrite(pipe) => {
             let (uid, gid) = pipe.lock().owner;

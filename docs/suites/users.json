@@ -309,6 +309,18 @@
           "title": "A tmpfs keeps to its size=, nr_inodes=, and mode= options"
         },
         {
+          "id": "disk-nodes",
+          "title": "Disk and partition nodes are root's alone (EACCES), and their names, numbers, sizes, sector sizes, and ends agree with /proc/partitions"
+        },
+        {
+          "id": "disk-stats",
+          "title": "/proc/diskstats gives each disk and partition the 17 iostats fields, and a read of one adds to its own"
+        },
+        {
+          "id": "disk-busy",
+          "title": "The disk and partition the root is mounted from refuse even root's open for writing and BLKRRPART (EBUSY), and open for reading"
+        },
+        {
           "id": "spawn-arguments",
           "title": "spawn passes 300 arguments and refuses a list over ARG_MAX (E2BIG)"
         },

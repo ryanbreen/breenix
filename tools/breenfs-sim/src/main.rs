@@ -27,12 +27,8 @@ pub use spin_raw::{
 pub mod block;
 #[allow(unused_imports)]
 use block::{BlockDevice, BlockError, HardwareDisk};
-#[allow(dead_code, unused_imports)]
-#[path = "../../../kernel/src/block/gpt.rs"]
-pub mod gpt;
-#[allow(dead_code, unused_imports)]
-#[path = "../../../kernel/src/block/partition.rs"]
-pub mod partition;
+#[allow(unused_imports)]
+pub use block::{gpt, partition};
 #[allow(dead_code, unused_imports)]
 #[path = "../../../kernel/src/boot/intent.rs"]
 pub mod intent;

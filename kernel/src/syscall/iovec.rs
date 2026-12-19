@@ -6,7 +6,9 @@ use super::iovec_range::{positioned_offset, snapshot_vectors, vector_prefix, IoV
 use super::userptr::{copy_from_user, read_user_bytes, write_user_prefix};
 use super::SyscallResult;
 use alloc::vec::Vec;
-use crate::ipc::fd::{FileDescriptor, RegularFile};
+use crate::fs::devfs::disk_file::DiskFile;
+use crate::ipc::fd::{status_flags::O_APPEND, FileDescriptor, RegularFile};
+use crate::ipc::object::IpcFile;
 use crate::ipc::FdKind;
 
 /// writev(fd, iov, iovcnt) - Write data from multiple buffers
@@ -34,6 +36,9 @@ pub fn sys_writev(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
     if let Some(entry) = &entry {
         if let FdKind::RegularFile(file) = &entry.kind {
             return transfer_result(write_file_vectors(entry, file, &vectors, length as usize));
+        }
+        if let Some(disk) = open_disk(entry) {
+            return transfer_result(write_disk_vectors(entry, disk, &vectors, length as usize));
         }
     }
     if length > 0 && length <= crate::ipc::pipe::PIPE_BUF as u64 {
@@ -187,6 +192,28 @@ fn read_file_vectors(
     Ok(copied)
 }
 
+fn open_disk(entry: &FileDescriptor) -> Option<&DiskFile> {
+    match &entry.kind {
+        FdKind::Ipc(object) => object.as_any().downcast_ref(),
+        _ => None,
+    }
+}
+
+fn write_disk_vectors(entry: &FileDescriptor, disk: &DiskFile, vectors: &[IoVec], len: usize) -> Result<u64, u64> {
+    if !entry.writable() {
+        return Err(errno::EBADF as u64);
+    }
+    disk.write(&gather(vectors, disk.write_buffer_size(len), false)?, entry.status_flags() & O_APPEND != 0)
+}
+
+fn read_disk_vectors(entry: &FileDescriptor, disk: &DiskFile, ptr: u64, count: u64) -> Result<u64, u64> {
+    let (vectors, len) = user_vectors(ptr, count)?;
+    if !entry.readable() {
+        return Err(errno::EBADF as u64);
+    }
+    disk.read_vectors(len, &mut |bytes| super::device_io::deliver(&vectors, bytes).map(|_| ()))
+}
+
 pub fn sys_preadv(fd: i32, ptr: u64, count: i32, offset: i64) -> SyscallResult {
     transfer_result(transfer_at(fd, ptr, count, offset, false))
 }
@@ -211,7 +238,7 @@ fn transfer_at(fd: i32, ptr: u64, count: i32, offset: i64, write: bool) -> Resul
         return if len == 0 {
             Ok(0)
         } else if write {
-            device.write(len, |allowed| gather(&vectors, allowed, false))
+            device.write(offset, len, |allowed| gather(&vectors, allowed, false))
         } else {
             device.read(&entry, offset, &vectors, len)
         };
@@ -282,6 +309,9 @@ pub fn sys_readv(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
         Ok(entry) => {
             if let FdKind::RegularFile(file) = &entry.kind {
                 return transfer_result(read_file_vectors(&entry, file, iov_ptr, iovcnt));
+            }
+            if let Some(disk) = open_disk(&entry) {
+                return transfer_result(read_disk_vectors(&entry, disk, iov_ptr, iovcnt));
             }
         }
         Err(error) if error != errno::ESRCH as u64 => return SyscallResult::Err(error),

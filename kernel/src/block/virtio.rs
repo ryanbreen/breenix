@@ -3,6 +3,7 @@
 //! Implements the BlockDevice trait for VirtIO block devices, providing
 //! a generic interface to the VirtIO-specific driver.
 
+use super::stats::{self, Kind, Request, Stats};
 use super::{BlockDevice, BlockError};
 
 // Use PCI-based VirtIO block driver on x86_64, MMIO-based on ARM64
@@ -29,6 +30,7 @@ pub struct VirtioBlockWrapper {
     device_index: usize,
     /// Block size for this wrapper (always 512 bytes for VirtIO)
     block_size: usize,
+    stats: Option<&'static Stats>,
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -44,11 +46,14 @@ impl VirtioBlockWrapper {
     pub fn new(device_index: usize) -> Option<Self> {
         let device = get_device_by_index(device_index)?;
 
-        Some(VirtioBlockWrapper {
+        let mut wrapper = VirtioBlockWrapper {
             device,
             device_index,
             block_size: SECTOR_SIZE,
-        })
+            stats: None,
+        };
+        wrapper.stats = stats::of(wrapper.identity(), 0);
+        Some(wrapper)
     }
 
     /// Get the primary (first) VirtIO block device
@@ -82,9 +87,11 @@ impl BlockDevice for VirtioBlockWrapper {
         }
 
         // VirtIO uses 512-byte sectors, which matches our block size
+        let request = Request::begin(self.stats, Kind::Read);
         self.device
             .read_sector(block_num, buf)
             .map_err(BlockError::from)?;
+        request.completed(self.block_size);
         crate::task::usage::io(false, self.block_size);
         Ok(())
     }
@@ -93,7 +100,9 @@ impl BlockDevice for VirtioBlockWrapper {
         let bytes = block_count.checked_mul(self.block_size).ok_or(BlockError::IoError)?;
         if buf.len() < bytes { return Err(BlockError::IoError); }
         if bytes == 0 { return Ok(()); }
+        let request = Request::begin(self.stats, Kind::Read);
         self.device.read_sectors(start_block, &mut buf[..bytes]).map_err(BlockError::from)?;
+        request.completed(bytes);
         crate::task::usage::io(false, bytes);
         Ok(())
     }
@@ -102,7 +111,9 @@ impl BlockDevice for VirtioBlockWrapper {
         let bytes = block_count.checked_mul(self.block_size).ok_or(BlockError::IoError)?;
         if buf.len() < bytes { return Err(BlockError::IoError); }
         if bytes == 0 { return Ok(()); }
+        let request = Request::begin(self.stats, Kind::Write);
         self.device.write_sectors(start_block, &buf[..bytes]).map_err(BlockError::from)?;
+        request.completed(bytes);
         crate::task::usage::io(true, bytes);
         Ok(())
     }
@@ -123,9 +134,11 @@ impl BlockDevice for VirtioBlockWrapper {
         }
 
         // VirtIO uses 512-byte sectors, which matches our block size
+        let request = Request::begin(self.stats, Kind::Write);
         self.device
             .write_sector(block_num, buf)
             .map_err(BlockError::from)?;
+        request.completed(self.block_size);
         crate::task::usage::io(true, self.block_size);
         Ok(())
     }
@@ -140,7 +153,10 @@ impl BlockDevice for VirtioBlockWrapper {
     }
 
     fn flush(&self) -> Result<(), BlockError> {
-        self.device.flush().map_err(BlockError::from)
+        let request = Request::begin(self.stats, Kind::Flush);
+        self.device.flush().map_err(BlockError::from)?;
+        request.completed(0);
+        Ok(())
     }
 }
 
@@ -152,6 +168,7 @@ pub struct VirtioBlockWrapper {
     block_size: usize,
     /// Device index (only one device supported on ARM64 currently)
     device_index: usize,
+    stats: Option<&'static Stats>,
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -175,10 +192,13 @@ impl VirtioBlockWrapper {
             return None;
         }
 
-        Some(VirtioBlockWrapper {
+        let mut wrapper = VirtioBlockWrapper {
             block_size: block_driver::SECTOR_SIZE,
             device_index,
-        })
+            stats: None,
+        };
+        wrapper.stats = stats::of(wrapper.identity(), 0);
+        Some(wrapper)
     }
 
     /// Get the primary (first) VirtIO block device
@@ -211,9 +231,11 @@ impl BlockDevice for VirtioBlockWrapper {
 
         // The MMIO driver expects a fixed-size buffer
         let mut sector_buf = [0u8; 512];
+        let request = Request::begin(self.stats, Kind::Read);
         block_driver::read_sectors(self.device_index, block_num, &mut sector_buf)
             .map_err(BlockError::VirtioRead)?;
         buf[..512].copy_from_slice(&sector_buf);
+        request.completed(self.block_size);
         crate::task::usage::io(false, self.block_size);
         Ok(())
     }
@@ -225,8 +247,10 @@ impl BlockDevice for VirtioBlockWrapper {
         if start_block.checked_add(block_count as u64).is_none_or(|end| end > self.num_blocks()) {
             return Err(BlockError::OutOfBounds);
         }
+        let request = Request::begin(self.stats, Kind::Read);
         block_driver::read_sectors(self.device_index, start_block, &mut buf[..bytes])
             .map_err(BlockError::VirtioRead)?;
+        request.completed(bytes);
         crate::task::usage::io(false, bytes);
         Ok(())
     }
@@ -245,8 +269,10 @@ impl BlockDevice for VirtioBlockWrapper {
         // The MMIO driver expects a fixed-size buffer
         let mut sector_buf = [0u8; 512];
         sector_buf.copy_from_slice(&buf[..512]);
+        let request = Request::begin(self.stats, Kind::Write);
         block_driver::write_sector(self.device_index, block_num, &sector_buf)
             .map_err(|_| BlockError::IoError)?;
+        request.completed(self.block_size);
         crate::task::usage::io(true, self.block_size);
         Ok(())
     }
@@ -260,8 +286,10 @@ impl BlockDevice for VirtioBlockWrapper {
         if start_block.checked_add(block_count as u64).is_none_or(|end| end > self.num_blocks()) {
             return Err(BlockError::OutOfBounds);
         }
+        let request = Request::begin(self.stats, Kind::Write);
         block_driver::write_sectors(self.device_index, start_block, &buf[..bytes])
             .map_err(|_| BlockError::IoError)?;
+        request.completed(bytes);
         crate::task::usage::io(true, bytes);
         Ok(())
     }
@@ -280,13 +308,18 @@ impl BlockDevice for VirtioBlockWrapper {
         if start_block.checked_add(count).is_none_or(|end| end > self.num_blocks()) {
             return Err(BlockError::OutOfBounds);
         }
+        let request = Request::begin(self.stats, Kind::Write);
         let ticket = block_driver::start_write(self.device_index, start_block, buf).map_err(|_| BlockError::IoError)?;
+        if ticket.is_some() { request.started() } else { request.completed(buf.len()) }
         crate::task::usage::io(true, buf.len());
         Ok(ticket)
     }
 
     fn finish_write(&self, ticket: crate::block::WriteTicket) -> Result<(), BlockError> {
-        block_driver::finish_write(self.device_index, ticket).map_err(|_| BlockError::IoError)
+        let bytes = ticket.bytes;
+        let result = block_driver::finish_write(self.device_index, ticket).map_err(|_| BlockError::IoError);
+        stats::finish_started(self.stats, bytes, result.is_ok());
+        result
     }
 
     /// One chain: `start_write` keeps at most one chain per call.
@@ -304,7 +337,10 @@ impl BlockDevice for VirtioBlockWrapper {
     }
 
     fn flush(&self) -> Result<(), BlockError> {
-        block_driver::flush(self.device_index).map_err(BlockError::from)
+        let request = Request::begin(self.stats, Kind::Flush);
+        block_driver::flush(self.device_index).map_err(BlockError::from)?;
+        request.completed(0);
+        Ok(())
     }
 }
 

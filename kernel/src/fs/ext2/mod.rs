@@ -46,7 +46,7 @@ pub use superblock::*;
 mod format;
 pub use format::FORMAT;
 
-use crate::block::{BlockDevice, BlockError};
+use crate::block::{claims::{Claim, Refused}, BlockDevice, BlockError};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use spin::RwLock;
@@ -198,6 +198,11 @@ impl Ext2Fs {
         if device.block_size() != 512 {
             return Err("ext2 requires 512-byte device sectors");
         }
+        // Before the first read, so a writer cannot change what is read here.
+        let claim = Claim::mount(device.extent()).map_err(|refused| match refused {
+            Refused::Busy => "The disk is open for writing",
+            Refused::NoMemory => "No memory for ext2 mount",
+        })?;
         let superblock = Ext2Superblock::read_from(device.as_ref())
             .map_err(|_| "Failed to read ext2 superblock")?;
 
@@ -211,7 +216,7 @@ impl Ext2Fs {
 
         let failed = alloc::sync::Arc::try_new(AtomicBool::new(false))
             .map_err(|_| "No memory for ext2 mount")?;
-        let device = alloc::sync::Arc::try_new(mount_device::MountDevice::new(device, failed.clone(), cached))
+        let device = alloc::sync::Arc::try_new(mount_device::MountDevice::new(device, claim, failed.clone(), cached))
             .map_err(|_| "No memory for ext2 mount")?;
         Ok(Self {
             namespace: generation::Namespace::RAW,

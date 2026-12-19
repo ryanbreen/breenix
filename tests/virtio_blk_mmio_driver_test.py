@@ -340,7 +340,7 @@ impl WaitQueueHead {
 }
 
 mod block {
-    pub struct WriteTicket { pub slot: usize, pub token: u64, pub record: usize }
+    pub struct WriteTicket { pub slot: usize, pub token: u64, pub record: usize, pub bytes: usize }
 }
 
 /// A parked caller: a scenario's hook stands in for the rest of the system,

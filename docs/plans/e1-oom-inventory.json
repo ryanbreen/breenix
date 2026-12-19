@@ -115,6 +115,28 @@
    "reason": "The inserts are CR0 and CR4 flag bits, not collections."
   },
   {
+   "file": "kernel/src/block/bytes.rs",
+   "owner": "E1-18",
+   "error": "ENOMEM on the read or write of a device node",
+   "rollback": "before the request it is for; a write keeps the count already written",
+   "functions": [
+    "buffer"
+   ],
+   "status": "converted",
+   "reason": "The resize follows a try_reserve_exact of the same length."
+  },
+  {
+   "file": "kernel/src/block/claims.rs",
+   "owner": "E1-18",
+   "error": "ENOMEM from mount(2) or open(2)",
+   "rollback": "before the mount or the descriptor exists",
+   "functions": [
+    "Claim::take"
+   ],
+   "status": "converted",
+   "reason": "The push follows a try_reserve of one entry."
+  },
+  {
    "file": "kernel/src/block/cache.rs",
    "owner": "E1-18",
    "error": "BlockError::IoError when admission or write-group construction fails",
@@ -232,6 +254,19 @@
     "try_device"
    ],
    "status": "converted"
+  },
+  {
+   "file": "kernel/src/block/table.rs",
+   "owner": "E1-18",
+   "error": "ENOMEM",
+   "rollback": "the private list is dropped and the known table stays",
+   "functions": [
+    "known",
+    "read",
+    "sector"
+   ],
+   "status": "converted",
+   "reason": "Each push follows a try_reserve of one entry, and the sector buffer is reserved before its resize."
   },
   {
    "file": "kernel/src/boot/arm_install.rs",
@@ -1536,6 +1571,18 @@
    "reason": "E1-14 owns propagating fallible block discovery through the devfs caller."
   },
   {
+   "file": "kernel/src/fs/devfs/disks.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the flag or the listing is published",
+   "functions": [
+    "hardware::list",
+    "hardware::mark_read_only"
+   ],
+   "status": "converted",
+   "reason": "list reserves a disk's entry and those of its partitions before it pushes them. mark_read_only reserves one entry."
+  },
+  {
    "file": "kernel/src/fs/devfs/entries.rs",
    "owner": "E1-14",
    "error": "ENOMEM",
@@ -1975,6 +2022,7 @@
     "generate_frames",
     "generate_interrupts",
     "generate_meminfo",
+    "generate_partitions",
     "generate_pid_cmdline",
     "generate_pid_dir",
     "generate_pid_status",

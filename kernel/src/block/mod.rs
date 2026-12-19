@@ -6,9 +6,13 @@
 
 use core::fmt;
 
+pub mod bytes;
 pub mod cache;
 pub mod cache_kernel;
 pub mod cache_report;
+pub mod claims;
+pub mod stats;
+pub mod table;
 
 pub(crate) mod read_only;
 mod boot_mount;
@@ -21,7 +25,6 @@ pub mod gpt;
 pub mod install;
 #[cfg(target_arch = "x86_64")]
 pub mod nvme;
-#[cfg(target_arch = "x86_64")]
 pub mod partition;
 #[cfg(target_arch = "x86_64")]
 pub mod ramdisk;
@@ -473,14 +476,16 @@ pub fn disk(index: usize) -> Option<alloc::boxed::Box<dyn BlockDevice>> {
 
 /// A write a device started and has not been waited for
 /// (`BlockDevice::start_write`); only that device's `finish_write` ends it.
-/// The fields are the device's own: a virtio chain's slot, completion token
-/// and admission record.
+/// The first three fields are the device's own: a virtio chain's slot,
+/// completion token and admission record.
 #[must_use]
 #[derive(Debug)]
 pub struct WriteTicket {
     pub slot: usize,
     pub token: u64,
     pub record: usize,
+    /// The write's length.
+    pub bytes: usize,
 }
 
 /// Generic block device interface
@@ -498,6 +503,12 @@ pub trait BlockDevice: Send + Sync {
 
     /// Stable allocation-quarantine identity, retained by operation-local wrappers.
     fn identity(&self) -> usize { self as *const Self as *const () as usize }
+
+    /// The sectors of which disk this device covers (`claims`): a whole disk
+    /// unless the device is a partition.
+    fn extent(&self) -> claims::Extent {
+        claims::Extent { disk: self.identity(), first: 0, sectors: self.num_blocks() }
+    }
 
     /// Read a block into the provided buffer
     ///

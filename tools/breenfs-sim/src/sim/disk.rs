@@ -230,7 +230,7 @@ impl SimDisk {
                 track.writes.push(Write { sector, data: bytes.to_vec() });
             }
         });
-        Ok(crate::block::WriteTicket { slot: 0, token: done, record: 0 })
+        Ok(crate::block::WriteTicket { slot: 0, token: done, record: 0, bytes: bytes.len() })
     }
 
     fn read_at(&self, sector: u64, out: &mut [u8]) -> Result<(), BlockError> {

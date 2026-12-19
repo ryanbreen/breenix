@@ -60,8 +60,7 @@ impl Scratch {
         disks.sort_unstable();
         for disk in disks {
             scratch.source = format!("/dev/disk{disk}");
-            // Disk nodes cannot be opened. mount(2) checks BREENFSS magic before
-            // recovery; probe read-only so root and fixture disks stay untouched.
+            // mount(2) checks BREENFSS magic before recovery; probe read-only so root and fixture disks stay untouched.
             if scratch.attach(1).is_err() {
                 continue;
             }

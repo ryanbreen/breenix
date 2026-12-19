@@ -1,0 +1,237 @@
+//! An open disk or partition node. Each open has a position of its own, shared
+//! by the descriptors that share its open description.
+//!
+//! An open for writing is refused with EBUSY, for root too, while a filesystem
+//! is mounted from any part of the same disk, or while the disk carries the
+//! persistent install. Until it closes, a mount from that disk is refused
+//! (`block::claims`). Root may open for reading at any time.
+
+use super::disks::{self, Node};
+use super::DeviceType;
+use crate::block::claims::{self, Claim, Extent};
+use crate::block::{bytes, BlockDevice};
+use crate::ipc::object::{Deliver, IpcFile};
+use crate::ipc::sleep_mutex::SleepMutex;
+use crate::syscall::errno::*;
+use crate::syscall::userptr;
+use alloc::boxed::Box;
+use alloc::sync::Arc;
+
+/// ioctl_list(2) and blockdev(8). The last is encoded as ioctl(2) describes: a
+/// read of 8 bytes, type 0x12, number 114.
+const BLKROSET: u64 = 0x125d;
+const BLKROGET: u64 = 0x125e;
+const BLKRRPART: u64 = 0x125f;
+const BLKSSZGET: u64 = 0x1268;
+const BLKGETSIZE64: u64 = 0x8008_1272;
+
+pub struct DiskFile {
+    node: Node,
+    device: Box<dyn BlockDevice>,
+    position: SleepMutex<u64>,
+    _claim: Option<Claim>,
+}
+
+/// One writer at a time, across the disks: two writes to different parts of one
+/// sector each read it, change it, and write it back.
+static WRITING: SleepMutex<()> = SleepMutex::new(());
+
+impl DiskFile {
+    /// `exclusive` is O_EXCL, which open(2) gives a meaning without O_CREAT
+    /// only for a block device: EBUSY when the system is using it.
+    pub fn open(device_type: DeviceType, writes: bool, exclusive: bool) -> Result<Arc<Self>, u64> {
+        let node = Node::of(device_type).ok_or(ENXIO as u64)?;
+        // Claimed before the install is looked for, so no mount comes between.
+        let (device, claim) = if writes {
+            let (device, claim) = disks::claimed(node, Claim::writer)?;
+            (device, Some(claim))
+        } else {
+            (disks::device(node).ok_or(ENXIO as u64)?, None)
+        };
+        if (writes || exclusive) && in_use(device.extent())? {
+            return Err(EBUSY as u64);
+        }
+        if writes && device.is_read_only() {
+            return Err(EROFS as u64);
+        }
+        Arc::try_new(Self { node, device, position: SleepMutex::new(0), _claim: claim }).map_err(|_| ENOMEM as u64)
+    }
+
+    pub fn device_type(&self) -> DeviceType {
+        self.node.device_type()
+    }
+
+    pub fn ioctl(&self, request: u64, arg: u64) -> Result<u64, u64> {
+        match request {
+            BLKGETSIZE64 => userptr::copy_to_user(arg as *mut u64, &bytes::size(self.device.as_ref()))?,
+            BLKSSZGET => userptr::copy_to_user(arg as *mut i32, &(self.device.block_size() as i32))?,
+            // As an open would find the node now, not as this one found it.
+            BLKROGET => {
+                let device = disks::device(self.node).ok_or(ENXIO as u64)?;
+                userptr::copy_to_user(arg as *mut i32, &i32::from(device.is_read_only()))?
+            }
+            BLKROSET => {
+                require_root()?;
+                let read_only = userptr::copy_from_user(arg as *const i32)? != 0;
+                disks::mark_read_only(self.device.extent(), read_only)?;
+            }
+            BLKRRPART => {
+                require_root()?;
+                let extent = self.device.extent();
+                // Only a whole disk has a table.
+                if extent.disk != self.device.identity() {
+                    return Err(EINVAL as u64);
+                }
+                if in_use(extent)? {
+                    return Err(EBUSY as u64);
+                }
+                disks::read_table_again(self.device.as_ref())?;
+            }
+            _ => return Err(ENOTTY as u64),
+        }
+        Ok(0)
+    }
+
+    /// readv(2): one transfer, with the position held until its bytes are
+    /// delivered, so no other use of the description comes between two vectors.
+    pub fn read_vectors(&self, count: usize, deliver: &mut Deliver) -> Result<u64, u64> {
+        let mut position = self.position.enter()?;
+        let read = self.read_at(count, *position, false, deliver)?;
+        *position += read;
+        Ok(read)
+    }
+
+    fn write_to(&self, offset: u64, data: &[u8]) -> Result<u64, u64> {
+        let _writing = WRITING.enter()?;
+        bytes::write(self.device.as_ref(), offset, data).map(|count| count as u64).map_err(errno)
+    }
+}
+
+/// Whether a filesystem is mounted from the disk these sectors are on, or the
+/// disk carries the persistent install. A disk whose table cannot be read
+/// might, so it is refused with EIO.
+fn in_use(extent: Extent) -> Result<bool, u64> {
+    Ok(claims::mounted(extent) || disks::holds_install(extent).map_err(disks::table_errno)?)
+}
+
+/// capabilities(7) puts the block-device ioctls that change a disk for everyone
+/// under CAP_SYS_ADMIN, which is root's here.
+fn require_root() -> Result<(), u64> {
+    match crate::fs::permissions::Credentials::current(false)?.euid {
+        0 => Ok(()),
+        _ => Err(EPERM as u64),
+    }
+}
+
+fn errno(error: bytes::Error) -> u64 {
+    match error {
+        bytes::Error::Device => EIO as u64,
+        bytes::Error::NoSpace => ENOSPC as u64,
+        bytes::Error::NoMemory => ENOMEM as u64,
+    }
+}
+
+/// What ended a read: the device, or the caller's memory.
+struct ReadFailure(u64);
+
+impl From<bytes::Error> for ReadFailure {
+    fn from(error: bytes::Error) -> Self {
+        Self(errno(error))
+    }
+}
+
+impl core::fmt::Debug for DiskFile {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "DiskFile({})", self.node.name())
+    }
+}
+
+impl IpcFile for DiskFile {
+    fn as_any(&self) -> &dyn core::any::Any {
+        self
+    }
+
+    fn fill_stat(&self, st: &mut crate::syscall::fs::Stat) {
+        let (major, minor) = self.node.numbers();
+        crate::syscall::fs::fill_device_stat(st, self.device_type().inode(), disks::rdev(major, minor), disks::attrs());
+        st.st_blksize = 4096;
+    }
+
+    /// DEVFS's own, as fstatfs(2) gives for the other device nodes.
+    fn statfs_magic(&self) -> u64 {
+        crate::syscall::fs::DEVFS_MAGIC
+    }
+
+    /// poll(2): a block device is ready, as a regular file is.
+    fn poll_events(&self) -> i16 {
+        crate::ipc::poll::events::POLLIN | crate::ipc::poll::events::POLLOUT
+    }
+
+    fn takes_offset(&self) -> bool {
+        true
+    }
+
+    fn read(&self, buf: u64, count: usize) -> Result<u64, u64> {
+        let mut position = self.position.enter()?;
+        let mut done = 0;
+        while done < count {
+            let read = bytes::read(self.device.as_ref(), *position, count - done, |data| {
+                userptr::write_user_bytes(buf + done as u64, data.as_ptr(), data.len()).map_err(ReadFailure)
+            });
+            match read {
+                Ok(0) => break,
+                Ok(read) => {
+                    done += read;
+                    *position += read as u64;
+                }
+                Err(_) if done != 0 => break,
+                Err(ReadFailure(error)) => return Err(error),
+            }
+        }
+        Ok(done as u64)
+    }
+
+    fn read_at(&self, count: usize, offset: u64, _nonblocking: bool, deliver: &mut Deliver) -> Result<u64, u64> {
+        bytes::read(self.device.as_ref(), offset, count, |data| deliver(data).map_err(ReadFailure))
+            .map(|read| read as u64)
+            .map_err(|ReadFailure(error)| error)
+    }
+
+    fn write_buffer_size(&self, requested: usize) -> usize {
+        requested.min(bytes::MOST)
+    }
+
+    /// With O_APPEND the position moves to the end first (open(2)), where a
+    /// device has no room.
+    fn write(&self, data: &[u8], append: bool) -> Result<u64, u64> {
+        let mut position = self.position.enter()?;
+        if append {
+            *position = bytes::size(self.device.as_ref());
+        }
+        let written = self.write_to(*position, data)?;
+        *position += written;
+        Ok(written)
+    }
+
+    fn write_at(&self, offset: u64, data: &[u8]) -> Result<u64, u64> {
+        self.write_to(offset, data)
+    }
+
+    /// lseek(2): EINVAL for an offset "beyond the end of a seekable device".
+    fn seek(&self, offset: i64, whence: i32) -> Result<u64, u64> {
+        let size = bytes::size(self.device.as_ref());
+        let mut position = self.position.enter()?;
+        let base = match whence {
+            0 => 0,         // SEEK_SET
+            1 => *position, // SEEK_CUR
+            2 => size,      // SEEK_END
+            _ => return Err(EINVAL as u64),
+        };
+        *position = base.checked_add_signed(offset).filter(|target| *target <= size).ok_or(EINVAL as u64)?;
+        Ok(*position)
+    }
+
+    fn sync(&self) -> Result<(), u64> {
+        self.device.flush().map_err(|_| EIO as u64)
+    }
+}

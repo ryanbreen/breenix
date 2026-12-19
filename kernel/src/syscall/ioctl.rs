@@ -121,6 +121,12 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
                 Err(e) => SyscallResult::Err(e),
             };
         }
+        if let Some(disk) = object.as_any().downcast_ref::<crate::fs::devfs::disk_file::DiskFile>() {
+            return match disk.ioctl(request, arg) {
+                Ok(n) => SyscallResult::Ok(n),
+                Err(e) => SyscallResult::Err(e),
+            };
+        }
         if let Some(input) = object.as_any().downcast_ref::<crate::input::stream::InputFile>() {
             return match input.ioctl(request, arg) {
                 Ok(n) => SyscallResult::Ok(n), Err(e) => SyscallResult::Err(e),

@@ -12,22 +12,26 @@ pub fn validate(euid: u32, flags: u64) -> Result<(), u64> {
     Ok(())
 }
 
-pub fn parse(euid: u32, flags: u64, source: &[u8]) -> Result<usize, u64> {
+/// The disk and partition of `/dev/disk<N>` or `/dev/disk<N>p<M>`. Partitions
+/// count from 1, and 0 stands for the whole disk.
+pub fn parse(euid: u32, flags: u64, source: &[u8]) -> Result<(u8, u8), u64> {
     validate(euid, flags)?;
-    let digits = source.strip_prefix(b"/dev/disk").ok_or(EINVAL as u64)?;
-    if digits.is_empty() || digits.len() > 3 || digits.len() > 1 && digits[0] == b'0' {
-        return Err(EINVAL as u64);
+    let numbers = source.strip_prefix(b"/dev/disk").ok_or(EINVAL as u64)?;
+    let mut numbers = numbers.splitn(2, |&byte| byte == b'p');
+    let disk = numbers.next().and_then(decimal).ok_or(EINVAL as u64)?;
+    let part = match numbers.next() {
+        Some(part) => decimal(part).filter(|&part| part != 0).ok_or(EINVAL as u64)?,
+        None => 0,
+    };
+    Ok((disk, part))
+}
+
+/// A number up to 255 without a sign or leading zeros.
+fn decimal(digits: &[u8]) -> Option<u8> {
+    if !digits.iter().all(u8::is_ascii_digit) || digits.len() > 1 && digits[0] == b'0' {
+        return None;
     }
-    let mut number = 0u16;
-    for &digit in digits {
-        if !digit.is_ascii_digit() {
-            return Err(EINVAL as u64);
-        }
-        number = number * 10 + u16::from(digit - b'0');
-    }
-    u8::try_from(number)
-        .map(usize::from)
-        .map_err(|_| EINVAL as u64)
+    core::str::from_utf8(digits).ok()?.parse().ok()
 }
 
 pub fn has_magic(bytes: &[u8]) -> bool {

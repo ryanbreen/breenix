@@ -14,6 +14,8 @@ pub mod syscall {
 #[path = "../kernel/src/fs/devfs/device_type.rs"]
 mod device_type;
 use device_type::DeviceType;
+#[path = "../kernel/src/fs/devfs/entries.rs"]
+mod entries;
 #[path = "../kernel/src/fs/devfs/disks.rs"]
 mod disks;
 
@@ -36,31 +38,39 @@ fn existing_devices() -> Vec<DeviceType> {
 }
 
 #[test]
-fn disk_names_and_root_only_block_attributes_have_distinct_inodes() {
-    let existing = existing_devices();
-    let mut inodes = std::collections::BTreeSet::new();
-    for n in 0..=u8::MAX {
-        assert_eq!(disks::name(n), format!("disk{n}"));
-        let attrs = disks::attrs();
-        assert_eq!((attrs.mode, attrs.uid, attrs.gid), (0o060600, 0, 0));
-        let inode = DeviceType::Disk(n).inode();
-        assert!(inodes.insert(inode), "duplicate disk inode {inode}");
-        for device in &existing {
-            assert_ne!(inode, device.inode(), "disk{n} aliases {device:?}");
-        }
-        for directory in [1, 43, 0x1000, 0x1001] {
-            assert_ne!(inode, directory);
+fn disks_and_partitions_have_distinct_names_inodes_and_numbers() {
+    let mut inodes: std::collections::BTreeSet<u64> = existing_devices().iter().map(|device| device.inode()).collect();
+    inodes.extend([1, 43, 0x1000, 0x1001]); // The directories.
+    let mut numbers = std::collections::BTreeSet::new();
+    for disk in 0..=u8::MAX {
+        for part in 0..=u8::MAX {
+            let (device, name) = match part {
+                0 => (DeviceType::Disk(disk), format!("disk{disk}")),
+                part => (DeviceType::Partition(disk, part), format!("disk{disk}p{part}")),
+            };
+            assert!(inodes.insert(device.inode()), "{name} shares inode {}", device.inode());
+            let node = disks::Node { disk, part };
+            assert_eq!((node.device_type(), disks::Node::of(device)), (device, Some(node)));
+            assert_eq!(node.name(), name.as_str());
+            assert_eq!(disks::Node::named(&name), Some(node));
+            let (major, minor) = node.numbers();
+            // proc_pid_stat(5), tty_nr: the minor number is in bits 31 to 20
+            // and 7 to 0. Its major has the bits between, 12 in makedev(3).
+            let rdev = disks::rdev(major, minor);
+            assert_eq!(((rdev >> 8) as u32 & 0xfff, (rdev as u32 & 0xff) | (rdev >> 12) as u32 & 0xfff00), (major, minor));
+            assert!(numbers.insert(rdev), "{name} shares device number {rdev:#x}");
         }
     }
+    // Disk numbers stay as they were: major 8 and the disk as the minor.
+    assert_eq!(disks::rdev(8, 3), 0x803);
+    let attrs = disks::attrs();
+    assert_eq!((attrs.mode, attrs.uid, attrs.gid), (0o060600, 0, 0));
 }
 
 #[test]
-fn open_refuses_disks_with_enxio_and_leaves_existing_devices_to_their_handlers() {
-    for n in 0..=u8::MAX {
-        assert_eq!(disks::open_refusal(&DeviceType::Disk(n)), Some(errno::ENXIO as u64));
-    }
-    for device in existing_devices() {
-        assert_eq!(disks::open_refusal(&device), None, "refused {device:?}");
+fn only_the_exact_name_finds_a_disk_node() {
+    for name in ["disk", "disk01", "disk256", "disk1p", "disk1p0", "disk1p01", "disk1p256", "disk1p1p1", "diskp1", "disk+1", "disk1p+1", "1p1", "null"] {
+        assert_eq!(disks::Node::named(name), None, "{name}");
     }
 }
 

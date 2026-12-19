@@ -122,6 +122,8 @@ pub enum ProcEntryType {
     /// /proc/slabinfo - slab allocator statistics
     SlabInfo,
     Locks,
+    Partitions,
+    DiskStats,
     /// /proc/stat - kernel activity counters
     Stat,
     BreenixStat,
@@ -294,6 +296,8 @@ impl ProcEntryType {
             ProcEntryType::TraceTeardownPid(_) => "pid",
             ProcEntryType::SlabInfo => "slabinfo",
             ProcEntryType::Locks => "locks",
+            ProcEntryType::Partitions => "partitions",
+            ProcEntryType::DiskStats => "diskstats",
             ProcEntryType::Stat => "stat",
             ProcEntryType::BreenixStat => "stat",
             ProcEntryType::LoadAvg => "loadavg",
@@ -413,6 +417,8 @@ impl ProcEntryType {
             ProcEntryType::TraceTeardownPid(_) => "/proc/trace/teardown/<pid>",
             ProcEntryType::SlabInfo => "/proc/slabinfo",
             ProcEntryType::Locks => "/proc/locks",
+            ProcEntryType::Partitions => "/proc/partitions",
+            ProcEntryType::DiskStats => "/proc/diskstats",
             ProcEntryType::Stat => "/proc/stat",
             ProcEntryType::BreenixStat => "/proc/breenix/stat",
             ProcEntryType::LoadAvg => "/proc/loadavg",
@@ -534,6 +540,8 @@ impl ProcEntryType {
             ProcEntryType::TraceTeardownPid(pid) => pid_inode(*pid, 3),
             ProcEntryType::SlabInfo => 5,
             ProcEntryType::Locks => 15,
+            ProcEntryType::Partitions => 16,
+            ProcEntryType::DiskStats => 17,
             ProcEntryType::Stat => 6,
             ProcEntryType::BreenixStat => 260,
             ProcEntryType::LoadAvg => 13,
@@ -727,6 +735,8 @@ pub fn init() {
         CpuInfo,
         SlabInfo,
         Locks,
+        Partitions,
+        DiskStats,
         Stat,
         BreenixStat,
         LoadAvg,
@@ -1314,6 +1324,8 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         }
         ProcEntryType::SlabInfo => text(generate_slabinfo()),
         ProcEntryType::Locks => text(generate_locks()),
+        ProcEntryType::Partitions => text(generate_partitions()),
+        ProcEntryType::DiskStats => text(generate_diskstats()),
         ProcEntryType::Stat => text(system::stat()),
         ProcEntryType::BreenixStat => text(generate_stat()),
         ProcEntryType::LoadAvg => text(system::loadavg()),
@@ -1899,6 +1911,27 @@ fn generate_locks() -> Result<String, i32> {
     for (dev, ino, write, pid) in flock::snapshot().map_err(oom)? {
         id += 1;
         reports::lock(&mut out, id, "FLOCK", write, pid, dev, ino, 0, locks::OFFSET_MAX).map_err(oom)?;
+    }
+    Ok(out.finish())
+}
+
+fn generate_partitions() -> Result<String, i32> {
+    let mut out = Text::default();
+    out.append(reports::PARTITIONS_HEADER)?;
+    for disk in crate::fs::devfs::disks::list().map_err(|errno| -(errno as i32))? {
+        reports::partition(&mut out, disk.node.major, disk.node.minor, disk.bytes,
+            disk.node.device_type.name()).map_err(oom)?;
+    }
+    Ok(out.finish())
+}
+
+fn generate_diskstats() -> Result<String, i32> {
+    let mut out = Text::default();
+    for disk in crate::fs::devfs::disks::list().map_err(|errno| -(errno as i32))? {
+        if let Some(stats) = disk.stats {
+            reports::disk(&mut out, disk.node.major, disk.node.minor, disk.node.device_type.name(),
+                &stats.fields()).map_err(oom)?;
+        }
     }
     Ok(out.finish())
 }
