@@ -1,6 +1,6 @@
 //! An uncatchable signal skips destructors. Fork before acquiring the
 //! process-local mutex, and let a pipe close notify a second lock holder.
-//! The single-threaded command never sends any account bytes over this pipe.
+//! The single-threaded command sends a one-byte completion signal.
 use super::*;
 use bu_sys::shell::{self, Fork};
 use std::io::{self, Read, Write};
@@ -10,7 +10,7 @@ fn watch(root: &Path, mut reader: io::PipeReader) -> Result<()> {
         return Ok(());
     }
     // Writer exited without disarming. Serialize with any subsequent writer
-    // before touching its scratch names. Never remove the record-lock inode.
+    // before touching its scratch names. Leave the record-lock inode in place.
     let _lock = ac::Lock::acquire_prefix(root)?;
     for name in ["shadow+", "gshadow+", "group+", "passwd+"] {
         match fs::remove_file(root.join("etc").join(name)) {

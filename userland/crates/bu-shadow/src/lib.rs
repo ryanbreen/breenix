@@ -1,4 +1,4 @@
-//! Non-set-ID account administration. All decisions and updates share the
+//! Non-set-ID account administration. Reads and updates share the
 //! lckpwdf record lock, including operations on an offline prefix.
 mod age;
 mod cleanup;
