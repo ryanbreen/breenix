@@ -179,7 +179,7 @@ pub fn group(db: &mut Db, tool: &str, a: &Args, root: &Path, old: &[u8]) -> Resu
     if id.is_none() && !a.has("new-name") {
         return Err("supply a name or ID".into());
     }
-    if let Some(new) = a.get("new-name") {
+    if let Some(new) = a.get("new-name").filter(|v| *v != old) {
         name(new)?;
         if index(&db.groups, new).is_some() {
             return Err("group already exists".into());
@@ -187,7 +187,8 @@ pub fn group(db: &mut Db, tool: &str, a: &Args, root: &Path, old: &[u8]) -> Resu
         db.groups[i][0] = new.to_vec();
         if let Some(rows) = &mut db.secrets {
             let j = lookup(rows, old)?;
-            rows[j][0] = new.to_vec()
+            rows[j][0] = new.to_vec();
+            rows[j..].rotate_left(1);
         }
     }
     if let Some(id) = id {
@@ -207,6 +208,11 @@ pub fn group(db: &mut Db, tool: &str, a: &Args, root: &Path, old: &[u8]) -> Resu
             }
         }
         db.groups[i][2] = new;
+    }
+    // Renaming removes the old key and appends its replacement.
+    // An ID-only update keeps the record in place.
+    if db.groups[i][0] != old {
+        db.groups[i..].rotate_left(1);
     }
     Ok(())
 }
@@ -487,6 +493,10 @@ pub fn user(db: &mut Db, tool: &str, a: &Args, root: &Path, user: &[u8], live: b
                 _ => return Err("unsafe home".into()),
             }
         }
+    }
+    if new != user {
+        db.users[i..].rotate_left(1);
+        db.passwords[j..].rotate_left(1);
     }
     Ok(())
 }

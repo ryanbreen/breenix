@@ -715,9 +715,10 @@ pub fn home_path(root: &Path, home: &Path) -> Result<PathBuf> {
         return Err("invalid home".into());
     }
     let path = root.join(home.strip_prefix("/").map_err(|_| "invalid home")?);
-    // Require real, root-owned parent directories that the account cannot
-    // rename or steer through a symlink. This permits -d /srv/name as well as
-    // the default /home/name without handing recursive removal an alias.
+    // Parents must belong to the writer (root on the live system, or
+    // the unprivileged owner of an offline prefix). Reject links and
+    // directories another identity can rename entries in.
+    let writer = unsafe { geteuid() };
     let parent = path.parent().ok_or("home has no parent")?;
     let mut current = root.to_path_buf();
     for part in parent
@@ -727,7 +728,7 @@ pub fn home_path(root: &Path, home: &Path) -> Result<PathBuf> {
     {
         current.push(part);
         let m = io(fs::symlink_metadata(&current))?;
-        if !m.is_dir() || m.uid() != owner() || m.mode() & 0o022 != 0 {
+        if !m.is_dir() || m.uid() != writer || m.mode() & 0o022 != 0 {
             return Err("unsafe home parent".into());
         }
     }
