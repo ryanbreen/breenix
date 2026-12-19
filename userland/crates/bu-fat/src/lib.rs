@@ -102,13 +102,20 @@ pub fn format(
             }
             if let Some(l) = Layout::new(total, bits, spc) {
                 if (bits != 32 || width.is_some() || l.clusters >= 65525)
-                    && (bits != 12 || width.is_some() || sectors.is_some() || total <= 8192)
+                    && (bits != 12 || width.is_some() || sectors.is_some() || total <= 16384)
                 {
                     candidates.push(l)
                 }
             }
         }
     }
+    let preferred = match total {
+        0..=1_048_575 => 4,
+        1_048_576..=16_777_216 => 8,
+        16_777_217..=33_554_432 => 16,
+        33_554_433..=67_108_864 => 32,
+        _ => 64,
+    };
     let Layout {
         bits,
         spc,
@@ -118,7 +125,14 @@ pub fn format(
         clusters,
     } = candidates
         .into_iter()
-        .min_by_key(|l| l.spc.max(if total > 1048576 { 8 } else { 1 }))
+        .min_by_key(|l| {
+            let want_wide = total >= 1_048_576;
+            (
+                (l.bits == 32) != want_wide,
+                l.spc < preferred,
+                l.spc.abs_diff(preferred),
+            )
+        })
         .ok_or_else(|| Error::other("image size incompatible with FAT parameters"))?;
     let mut boot = [0; 512];
     let wide = bits == 32;

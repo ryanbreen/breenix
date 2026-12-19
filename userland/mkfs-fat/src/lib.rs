@@ -83,9 +83,29 @@ fn run(p: &Parsed<'_>, out: &mut impl Write, name: &str) -> Result<u8> {
     }
     // Compatibility banner of the pinned dosfstools interface.
     writeln!(out, "mkfs.fat 4.2 (2021-01-31)")?;
-    if label.len() > 11 {
-        return Err(Error::other("Label can be no longer than 11 characters"));
+    // FAT stores one OEM byte per character. The default code page is 850.
+    const HIGH:&str="ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐└┴┬├─┼ãÃ╚╔╩╦╠═╬¤ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀ÓßÔÒõÕµþÞÚÛÙýÝ¯´\u{ad}±‗¾¶§÷¸°¨·¹³²■\u{a0}";
+    let invalid_label = || Error::other("label cannot be encoded in CP850");
+    let mut encoded = [0; 11];
+    let mut len = 0;
+    for ch in std::str::from_utf8(label)
+        .map_err(|_| invalid_label())?
+        .chars()
+    {
+        if len == 11 {
+            return Err(Error::other("Label can be no longer than 11 characters"));
+        }
+        encoded[len] = if ch.is_ascii() {
+            ch as u8
+        } else {
+            128 + HIGH
+                .chars()
+                .position(|v| v == ch)
+                .ok_or_else(invalid_label)? as u8
+        };
+        len += 1;
     }
+    let label = &encoded[..len];
     if label.iter().any(u8::is_ascii_lowercase) {
         writeln!(
             io::stderr(),
