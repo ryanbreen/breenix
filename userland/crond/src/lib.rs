@@ -170,7 +170,7 @@ fn execute(job: Job, level: u8, scratch: bool) -> io::Result<bool> {
     if level & 2 != 0 || (!success && level & 4 != 0) {
         log(&[
             label.as_bytes(),
-            format!("END {} ", status).as_bytes(),
+            format!("END {status} ").as_bytes(),
             &job.command,
         ]
         .concat())
