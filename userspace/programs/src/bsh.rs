@@ -490,6 +490,7 @@ fn native_exec(
             let end = wait_foreground(child_pid_raw, &mut pids, child_pid_raw, &mut outputs);
             if foreground {
                 reclaim_terminal(shell_pgid);
+                end_interrupted_line(&end);
             }
             let stdout_str = String::from_utf8_lossy(&core::mem::take(&mut outputs[0].data)).into_owned();
             let stderr_str = String::from_utf8_lossy(&core::mem::take(&mut outputs[1].data)).into_owned();
@@ -853,6 +854,7 @@ fn native_pipe(
     // Reclaim the terminal for the shell
     if foreground {
         reclaim_terminal(shell_pgid);
+        end_interrupted_line(&end);
     }
     let stdout_str = String::from_utf8_lossy(&core::mem::take(&mut outputs[0].data)).into_owned();
     let stderr_str = String::from_utf8_lossy(&core::mem::take(&mut outputs[1].data)).into_owned();
@@ -1215,6 +1217,7 @@ fn command_executor_fn(
             // Reclaim the terminal for the shell
             if foreground {
                 reclaim_terminal(shell_pgid);
+                end_interrupted_line(&end);
             }
 
             // A child killed by a signal gives 128 + signal number
@@ -2610,6 +2613,15 @@ fn reclaim_terminal(shell_pgid: i32) {
     }
 }
 
+/// After a foreground job that ^C or ^\ killed, move past the terminal's echo of
+/// that character, so the prompt starts a line. `stop_job` does the same after ^Z.
+fn end_interrupted_line(end: &JobEnd) {
+    use libbreenix::{process::{wifsignaled, wtermsig}, signal::{SIGINT, SIGQUIT}};
+    if matches!(end, JobEnd::Done(Some(s)) if wifsignaled(*s) && [SIGINT, SIGQUIT].contains(&wtermsig(*s))) {
+        let _ = io::stderr().write_all(b"\n");
+    }
+}
+
 /// The read end of a pipe carrying a job's output to the shell.
 struct Output {
     fd: Fd,
@@ -2827,6 +2839,7 @@ fn native_fg(args: &[JsValue], _strings: &mut StringPool, _heap: &mut ObjectHeap
     let end = wait_foreground(job.pgid, &mut job.pids, job.last_pid, &mut job.outputs);
     if owns {
         reclaim_terminal(shell_pgid);
+        end_interrupted_line(&end);
     }
     let code = match end {
         JobEnd::Stopped(sig) => stop_job(job.pgid, job.pids, job.last_pid, job.outputs, job.command, sig),

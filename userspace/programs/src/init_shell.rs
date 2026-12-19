@@ -1055,7 +1055,8 @@ fn read_line() -> Option<String> {
     loop {
         // Check for SIGINT (Ctrl+C)
         if SIGINT_RECEIVED.swap(false, Ordering::SeqCst) {
-            print!("^C\n");
+            // The terminal echoed ^C.
+            println!();
             return None;
         }
 
