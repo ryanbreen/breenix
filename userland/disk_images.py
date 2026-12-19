@@ -55,6 +55,14 @@ class DiskImages(unittest.TestCase):
         self.assertEqual(self.read(512, 8), bytes(8))
         self.assertIn(b"Linux swap", self.command("fdisk", "-l"))
 
+    def test_repartition_gpt(self):
+        self.command("sfdisk", "-q", data=b"label: gpt\n,10M,L\n")
+        self.command("sfdisk", "-q", data=b'size=20M, attrs="LegacyBIOSBootable GUID:60"\n')
+        self.assertEqual(self.read(512, 8), b"EFI PART")
+        self.assertEqual(struct.unpack("<QQQ", self.read(1056, 24)),
+                         (2048, 43007, (1 << 60) | 4))
+        self.assertIn(b'attrs="LegacyBIOSBootable GUID:60"', self.command("sfdisk", "-d"))
+
     def test_fat(self):
         for name, bits, spc in [("mkfs-fat", 32, 1), ("mkfs-vfat", 16, 4), ("mkdosfs", 12, 32)]:
             self.command(name, "-F", str(bits), "-s", str(spc), "-n", "STORE")
@@ -70,6 +78,13 @@ class DiskImages(unittest.TestCase):
             self.assertEqual(self.read(512 * base, length * 512),
                              self.read(512 * (base + length), length * 512))
             self.assertEqual(self.read(512 * (base + 2 * length), 12), b"STORE      \x08")
+
+    def test_default_fat(self):
+        with self.disk.open("r+b") as f:
+            f.truncate(100 << 20)
+        self.command("mkfs-fat", "-n", "CAFÉ")
+        self.assertEqual(self.read(13, 1), b"\x04")
+        self.assertEqual(self.read(43, 16), b"CAF\x90       FAT16")
 
     def test_small_inode_request(self):
         self.command("mke2fs", "-b", "1024", "-N", "16")
@@ -87,6 +102,20 @@ class DiskImages(unittest.TestCase):
         # Dropping a link would leave the missing dot entry unresolved.
         before = self.read(0, (root + 1) * 1024)
         self.command("e2fsck", "-fp", status=4)
+        self.assertEqual(self.read(0, len(before)), before)
+
+    def test_indexed_root(self):
+        self.command("mke2fs", "-b", "1024")
+        inode = int.from_bytes(self.read(2056, 4), "little") * 1024 + 128
+        root = int.from_bytes(self.read(inode + 40, 4), "little") * 1024
+        # Simulate an indexed root with slack and no recovery directory.
+        with self.disk.open("r+b") as f:
+            f.seek(inode + 32)
+            f.write(struct.pack("<I", 0x1000))
+            f.seek(root + 32)
+            f.write(b"mist+found")
+        before = self.read(0, root + 1024)
+        self.command("e2fsck", "-fy", status=4)
         self.assertEqual(self.read(0, len(before)), before)
 
     def test_ext2(self):
