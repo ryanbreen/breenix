@@ -117,3 +117,27 @@ fn above_gaps() {
     assert_eq!(db.users.last().unwrap()[2], b"1003");
     assert_eq!(db.groups.last().unwrap()[2], b"1004");
 }
+
+#[test]
+fn move_and_remove() {
+    let f = Fixture::new("move");
+    let uid = bu_sys::user_ids().1.max(1);
+    f.put("passwd", &format!("a:x:{uid}:1000::/home/a:/bin/bsh\n"));
+    let home = f.0.join("home/a");
+    let mail = f.0.join("var/mail/a");
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("kept"), b"contents").unwrap();
+    fs::create_dir_all(mail.parent().unwrap()).unwrap();
+    fs::write(&mail, b"mail").unwrap();
+    if bu_sys::user_ids().1 == 0 {
+        for p in [&home, &mail] {
+            std::os::unix::fs::chown(p, Some(uid), None).unwrap();
+        }
+    }
+    f.cmd("usermod", &[b"-d", b"/home/b", b"-m", b"a"]).unwrap();
+    assert!(!home.exists());
+    assert_eq!(fs::read(f.0.join("home/b/kept")).unwrap(), b"contents");
+    f.cmd("userdel", &[b"-r", b"a"]).unwrap();
+    assert!(!mail.exists());
+    assert!(!f.0.join("home/b").exists());
+}
