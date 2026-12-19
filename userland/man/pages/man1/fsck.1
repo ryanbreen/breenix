@@ -2,11 +2,14 @@
 .SH NAME
 fsck \- check filesystem images
 .SH SYNOPSIS
-.B fsck [-A] [-ny] [-t TYPES] [-NTVRs] [IMAGE...]
+.B fsck [-A] [-ny] [-t TYPES] [-NTVRsp] [IMAGE...] [-- HELPER_OPTIONS]
 .SH DESCRIPTION
 .TP
 .B \-A
-Walk the filesystem table in pass order
+Walk the filesystem table in pass order. Skip missing images marked nofail.
+.TP
+.B \-p
+Request automatic safe repairs. After --, pass -b NUMBER, -B NUMBER, -f, -v, or -c to the helper.
 .TP
 .B \-t TYPES
 Select comma-separated types, or prefix with no to exclude

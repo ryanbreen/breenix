@@ -90,13 +90,38 @@ fn run(args: &[OsString], out: &mut impl Write) -> io::Result<u8> {
             },
         );
     }
-    let [path] = rest.as_slice() else {
-        return Err(io::Error::other("expected one image"));
+    // Consume option values before locating the image, even for numeric labels.
+    let mut operands = rest.as_slice();
+    while let [flag, tail @ ..] = operands {
+        let takes_value = match (kind.as_bytes(), flag.as_bytes()) {
+            (b"ext2", b"-L" | b"-b" | b"-i" | b"-I" | b"-m" | b"-N" | b"-O" | b"-U")
+            | (b"fat" | b"vfat", b"-F" | b"-n" | b"-i" | b"-s" | b"-S") => true,
+            (_, b"-c" | b"-v") | (b"ext2", b"-F" | b"-q") => false,
+            (_, s) if s.starts_with(b"-") => {
+                return Err(io::Error::other("unsupported helper option"))
+            }
+            _ => break,
+        };
+        operands = tail
+            .get(usize::from(takes_value)..)
+            .ok_or_else(|| io::Error::other("missing option value"))?;
+    }
+    let path = match operands {
+        [path] => path,
+        [path, count] if !count.is_empty() && count.as_bytes().iter().all(u8::is_ascii_digit) => {
+            path
+        }
+        _ => {
+            return Err(io::Error::other(
+                "expected an image and optional block count",
+            ))
+        }
     };
     bu_probe::image(Path::new(path), false)?;
     Ok(Command::new(tool)
+        .args(&rest[..rest.len() - operands.len()])
         .arg("--")
-        .arg(path)
+        .args(operands)
         .status()?
         .code()
         .unwrap_or(1) as u8)

@@ -93,3 +93,21 @@ class Images(unittest.TestCase):
         self.assertIn(rb'LABEL="a\"b\\c$dM-CM-)"', self.command("blkid", "disk"))
         self.assertIn(rb'LABEL=a\"b\\c\$dM-CM-)', self.command("blkid", "-o", "export", "disk"))
         self.assertEqual(self.command("blkid", "-s", "LABEL", "-o", "value", "disk"), label + b"\n")
+
+    def test_helpers(self):
+        self.disk.write_bytes(bytes(2048))
+        for name in ("mkfs.ext2", "mkfs.vfat", "fsck.ext2"):
+            helper = self.root / name
+            helper.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            helper.chmod(0o700)
+        for tool, kind, args, expected in (
+                ("mkfs", "ext2", "-L data disk", "-L data -- disk"),
+                ("mkfs", "vfat", "-F 32 -n LABEL disk", "-F 32 -n LABEL -- disk"),
+                ("mkfs", "vfat", "disk 64", "-- disk 64"),
+                ("fsck", "ext2", "-T -p disk", "-p -- disk"),
+                ("fsck", "ext2", "-T disk -- -b 8193", "-b 8193 -- disk")):
+            with self.subTest(args=args):
+                self.assertEqual(self.command(tool, "-t", kind, *args.split()).split(),
+                                 expected.encode().split())
+        (self.root / "table").write_text("gone /d ext2 rw,nofail 0 2\n")
+        self.assertEqual(self.command("fsck", "-AT"), b"")
