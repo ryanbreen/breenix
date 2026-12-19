@@ -56,20 +56,22 @@ fn relay(mut socket: TcpStream, opt: &Options) -> io::Result<()> {
         }
     }
 }
-fn datagrams(addr: SocketAddr, opt: &Options) -> io::Result<()> {
+fn datagrams(addresses: &[SocketAddr], opt: &Options) -> io::Result<()> {
     let mut peer = None;
     let socket = if opt.listen {
-        UdpSocket::bind(addr)?
+        UdpSocket::bind(addresses)?
     } else {
-        let source = if addr.is_ipv4() {
-            Ipv4Addr::UNSPECIFIED.into()
-        } else {
-            Ipv6Addr::UNSPECIFIED.into()
-        };
-        let s = UdpSocket::bind(SocketAddr::new(source, opt.port.unwrap_or(0)))?;
-        s.connect(addr)?;
-        peer = Some(addr);
-        s
+        bu_inet::try_addresses(addresses, |addr| {
+            let source = if addr.is_ipv4() {
+                Ipv4Addr::UNSPECIFIED.into()
+            } else {
+                Ipv6Addr::UNSPECIFIED.into()
+            };
+            let s = UdpSocket::bind(SocketAddr::new(source, opt.port.unwrap_or(0)))?;
+            s.connect(addr)?;
+            peer = Some(addr);
+            Ok(s)
+        })?
     };
     let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     let mut stdin = true;
@@ -173,7 +175,7 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
         _ => return Err(usage()),
     };
     if o.udp {
-        return datagrams(addresses[0], &o);
+        return datagrams(&addresses, &o);
     }
     if o.listen {
         let listener = TcpListener::bind(addresses.as_slice())?;

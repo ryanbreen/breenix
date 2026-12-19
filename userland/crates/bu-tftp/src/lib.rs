@@ -72,10 +72,55 @@ impl Transfer {
             locked: false,
         })
     }
-    fn next(&mut self, packet: &[u8], opcode: u8, block: u16) -> io::Result<Vec<u8>> {
+    fn begin(
+        addresses: &[SocketAddr],
+        packet: &[u8],
+        opcode: u8,
+        block: u16,
+    ) -> io::Result<(Self, Vec<u8>)> {
+        let mut last = io::Error::other("no address");
+        // Only the original request may move between addresses.
+        for (index, &addr) in addresses.iter().take(5).enumerate() {
+            let attempts = if index + 1 == addresses.len() {
+                5 - index
+            } else {
+                1
+            };
+            let mut t = match Self::start(addr) {
+                Ok(t) => t,
+                Err(e) => {
+                    last = e;
+                    continue;
+                }
+            };
+            match t.next(packet, opcode, block, attempts) {
+                Ok(data) => return Ok((t, data)),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::TimedOut
+                            | io::ErrorKind::ConnectionRefused
+                            | io::ErrorKind::NetworkUnreachable
+                            | io::ErrorKind::HostUnreachable
+                    ) =>
+                {
+                    last = e
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last)
+    }
+    fn next(
+        &mut self,
+        packet: &[u8],
+        opcode: u8,
+        block: u16,
+        attempts: usize,
+    ) -> io::Result<Vec<u8>> {
         let mut buf = [0; 517];
         let mut send = true;
-        for _ in 0..5 {
+        for _ in 0..attempts {
             if send {
                 self.socket.send_to(packet, self.addr)?;
             }
@@ -127,13 +172,16 @@ impl Transfer {
         Err(io::ErrorKind::TimedOut.into())
     }
 }
-pub fn get(addr: SocketAddr, name: &[u8], binary: bool, mut output: impl Write) -> io::Result<()> {
-    let mut t = Transfer::start(addr)?;
-    let mut packet = request(false, name, binary)?;
+pub fn get(
+    addresses: &[SocketAddr],
+    name: &[u8],
+    binary: bool,
+    mut output: impl Write,
+) -> io::Result<()> {
+    let (mut t, mut data) = Transfer::begin(addresses, &request(false, name, binary)?, 3, 1)?;
     let mut cr = false;
     let mut block = 1u16;
     loop {
-        let data = t.next(&packet, 3, block)?;
         if binary {
             output.write_all(&data)?
         } else {
@@ -145,19 +193,24 @@ pub fn get(addr: SocketAddr, name: &[u8], binary: bool, mut output: impl Write) 
             }
             output.flush()?
         }
-        packet = vec![0, 4];
+        let mut packet = vec![0, 4];
         packet.extend(block.to_be_bytes());
         if data.len() < 512 {
             t.socket.send_to(&packet, t.addr)?;
             return Ok(());
         }
         block = block.wrapping_add(1);
+        data = t.next(&packet, 3, block, 5)?;
     }
 }
-pub fn put(addr: SocketAddr, name: &[u8], binary: bool, mut input: impl Read) -> io::Result<()> {
-    let mut t = Transfer::start(addr)?;
+pub fn put(
+    addresses: &[SocketAddr],
+    name: &[u8],
+    binary: bool,
+    mut input: impl Read,
+) -> io::Result<()> {
+    let (mut t, _) = Transfer::begin(addresses, &request(true, name, binary)?, 4, 0)?;
     let mut block = 0u16;
-    t.next(&request(true, name, binary)?, 4, 0)?;
     let mut pending = Vec::new();
     let mut buf = [0; 512];
     loop {
@@ -177,7 +230,7 @@ pub fn put(addr: SocketAddr, name: &[u8], binary: bool, mut input: impl Read) ->
         let mut packet = vec![0, 3];
         packet.extend(block.to_be_bytes());
         packet.extend(&pending[..n]);
-        t.next(&packet, 4, block)?;
+        t.next(&packet, 4, block, 5)?;
         if n < 512 {
             return Ok(());
         }

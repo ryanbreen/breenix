@@ -45,9 +45,6 @@ pub fn service(name: &[u8], proto: &[u8]) -> io::Result<u16> {
     }
     Err(io::Error::other("unknown service"))
 }
-pub fn endpoint(host: &[u8], port: u16) -> io::Result<SocketAddr> {
-    Ok(endpoints(host, port)?[0])
-}
 pub fn endpoints(host: &[u8], port: u16) -> io::Result<Vec<SocketAddr>> {
     if let Some(ip) = crate::parse_ip(host) {
         return Ok(vec![SocketAddr::new(ip, port)]);

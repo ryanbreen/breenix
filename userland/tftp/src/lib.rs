@@ -23,7 +23,7 @@ fn mode(name: &[u8]) -> io::Result<bool> {
 }
 #[derive(Default)]
 struct Client {
-    remote: Option<SocketAddr>,
+    remote: Vec<SocketAddr>,
     binary: bool,
 }
 impl Client {
@@ -34,7 +34,7 @@ impl Client {
         let port = args
             .get(1)
             .map_or(Ok(69), |b| bu_inet::service(b, b"udp"))?;
-        self.remote = Some(bu_inet::endpoint(args[0], port)?);
+        self.remote = bu_inet::endpoints(args[0], port)?;
         Ok(())
     }
     fn execute(&mut self, args: &[&[u8]]) -> io::Result<bool> {
@@ -47,7 +47,7 @@ impl Client {
             [b"connect", rest @ ..] => self.connect(rest)?,
             [b"status"] => println!(
                 "Peer: {:?}\nMode: {}",
-                self.remote,
+                self.remote.first(),
                 if self.binary { "octet" } else { "netascii" }
             ),
             [b"?" | b"help"] => println!("{HELP}"),
@@ -56,9 +56,10 @@ impl Client {
                     .first()
                     .copied()
                     .unwrap_or_else(|| src.rsplit(|b| *b == b'/').next().unwrap_or_default());
-                let addr = self
-                    .remote
-                    .ok_or_else(|| io::Error::other("not connected"))?;
+                if self.remote.is_empty() {
+                    return Err(io::Error::other("not connected"));
+                }
+                let addr = &self.remote;
                 if *verb == b"get" {
                     let path = Path::new(OsStr::from_bytes(dest));
                     // Do not truncate an existing file on a rejected request.
