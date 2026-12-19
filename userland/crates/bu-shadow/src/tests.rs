@@ -97,3 +97,13 @@ fn system_round_trip() {
     f.cmd("userdel", &[b"svc"]).unwrap();
     assert!(index(&Db::load(&f.0).unwrap().users, b"svc").is_none());
 }
+#[test]
+fn existing_home() {
+    let f = Fixture::new("existing");
+    fs::create_dir(f.0.join("home/b")).unwrap();
+    fs::create_dir(f.0.join("etc/skel")).unwrap();
+    fs::write(f.0.join("etc/skel/default"), b"text").unwrap();
+    f.cmd("useradd", &[b"-m", b"b"]).unwrap();
+    assert!(!f.0.join("home/b/default").exists());
+    assert!(index(&Db::load(&f.0).unwrap().users, b"b").is_some());
+}

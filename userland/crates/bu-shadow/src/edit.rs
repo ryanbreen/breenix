@@ -390,7 +390,17 @@ fn add(db: &mut Db, a: &Args, root: &Path, user: &[u8]) -> Result<()> {
         || (!a.has("no-create-home") && !system && c.value("CREATE_HOME", b"no") == b"yes")
     {
         db.preflight()?;
-        ac::create_home(root, path(home), uid, gid)?;
+        match fs::symlink_metadata(ac::home_path(root, path(home))?) {
+            Ok(m) if m.is_dir() => warning(
+                "useradd",
+                &[b"home already exists, skipping skeleton: ", home],
+            ),
+            Ok(_) => return Err("unsafe home".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                ac::create_home(root, path(home), uid, gid)?
+            }
+            Err(e) => return Err(ioerr(e)),
+        }
     }
     Ok(())
 }
