@@ -167,14 +167,11 @@ fn run(args: &[OsString]) -> Result<ExitCode, ExitCode> {
     if files.is_empty() {
         files.push(OsStr::new("-"))
     }
-    if style.merge {
-        if style.columns != 1 || style.across {
-            return Err(DIAG.error(
-                "cannot specify number of columns when printing in parallel",
-                1,
-            ));
-        }
-        style.columns = files.len()
+    if style.merge && (style.columns != 1 || style.across) {
+        return Err(DIAG.error(
+            "cannot specify number of columns when printing in parallel",
+            1,
+        ));
     }
     style.margins &= style.length > 10;
     style.clip |= style.columns > 1 || style.merge;
@@ -193,7 +190,7 @@ fn run(args: &[OsString]) -> Result<ExitCode, ExitCode> {
                     }
                 }
             }
-            if inputs.len() == group.len() {
+            if !inputs.is_empty() {
                 style.print(&mut inputs, group[0], out)?;
             }
         }
@@ -363,7 +360,11 @@ impl Style<'_> {
         } else {
             self.length
         };
-        let count = self.columns;
+        let count = if self.merge {
+            inputs.len()
+        } else {
+            self.columns
+        };
         let num_width = self
             .number
             .map_or(0, |(sep, d)| d + if sep == b'\t' { 8 - d % 8 } else { 1 });
