@@ -6,13 +6,9 @@ use bu_diag::{file_error, Diagnostics, CANNOT_EXECUTE, NOT_FOUND, TROUBLE};
 use bu_sys::signal::{self, sigaction, Sigaction};
 use input::Input;
 use options::Parsed;
+use script::Script;
 use shell::{Opt, Shell};
-use std::{
-    ffi::{OsStr, OsString},
-    fs, io,
-    os::unix::ffi::{OsStrExt, OsStringExt},
-    process::ExitCode,
-};
+use std::{ffi::OsString, io, os::unix::ffi::OsStringExt, process::ExitCode};
 
 mod arith;
 mod ast;
@@ -26,6 +22,7 @@ mod parser;
 mod pattern;
 mod quote;
 mod redirect;
+mod script;
 mod shell;
 mod umask;
 
@@ -167,15 +164,16 @@ fn start(shell: &mut Shell, mut words: Vec<Vec<u8>>) -> i32 {
     } else {
         let own = std::mem::replace(&mut shell.name, words.remove(0));
         shell.source.clone_from(&shell.name);
-        let text = match read_script(shell) {
-            Ok(text) => text,
+        let script = match open_script(shell) {
+            Ok(script) => script,
             Err((reason, status)) => {
                 let script = std::mem::replace(&mut shell.name, own);
                 complain(shell, &[&script[..], b": ", reason.as_bytes()].concat());
                 return status.into();
             }
         };
-        (Input::text(text, 1), "")
+        shell.scripts.push(script);
+        (Input::script(), "")
     };
     shell.parameters = words;
     shell.session = shell.interactive;
@@ -206,14 +204,17 @@ fn start(shell: &mut Shell, mut words: Vec<Vec<u8>>) -> i32 {
     shell.status
 }
 
-/// Read the script file, trying `PATH` for a name that is not found here.
-/// Returns its text. Messages name the path, and `$0` stays as given.
-fn read_script(shell: &mut Shell) -> Result<Vec<u8>, (String, u8)> {
+/// Open the script file, trying `PATH` for a name that is not found here.
+/// Messages name the path, and `$0` stays as given.
+fn open_script(shell: &mut Shell) -> Result<Script, (String, u8)> {
     let script = shell.name.clone();
-    let open = |path: &[u8]| fs::read(OsStr::from_bytes(path));
+    let open = |path: &[u8]| {
+        let mut script = Script::open(path)?;
+        Ok((script.is_binary()?, script))
+    };
     let mut result = open(&script);
-    let missing = matches!(&result, Err(e) if e.kind() == io::ErrorKind::NotFound);
-    if missing && !script.contains(&b'/') {
+    let missing = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    if result.as_ref().is_err_and(missing) && !script.contains(&b'/') {
         let path = shell.value(b"PATH").unwrap_or_default();
         if let exec::Found::Path(path) = exec::search(&script, &path) {
             result = open(&path);
@@ -221,13 +222,14 @@ fn read_script(shell: &mut Shell) -> Result<Vec<u8>, (String, u8)> {
         }
     }
     let (reason, status) = match result {
-        Ok(text) if exec::is_binary(&text) => {
-            ("cannot execute binary file".to_owned(), CANNOT_EXECUTE)
-        }
-        Ok(text) => return Ok(text),
+        Ok((true, _)) => ("cannot execute binary file".to_owned(), CANNOT_EXECUTE),
+        Ok((false, script)) => return Ok(script),
         Err(error) => {
-            let missing = error.kind() == io::ErrorKind::NotFound;
-            let status = if missing { NOT_FOUND } else { CANNOT_EXECUTE };
+            let status = if missing(&error) {
+                NOT_FOUND
+            } else {
+                CANNOT_EXECUTE
+            };
             (file_error(&error), status)
         }
     };
@@ -247,10 +249,12 @@ fn read_env(shell: &mut Shell) {
     let Ok(name) = shell.expand_prompt(name) else {
         return;
     };
-    match fs::read(OsStr::from_bytes(&name)) {
-        Ok(text) => {
+    match Script::open(&name) {
+        Ok(script) => {
+            shell.scripts.push(script);
             // A failure in the file does not end the session.
-            let _ = shell.run(&mut Input::text(text, 1), "");
+            let _ = shell.run(&mut Input::script(), "");
+            shell.scripts.pop();
         }
         Err(error) => complain(
             shell,

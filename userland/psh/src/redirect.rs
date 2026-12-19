@@ -146,8 +146,8 @@ impl Shell {
             self.error_about(name, "ambiguous redirect");
             return false;
         };
-        // A script cannot see our own copies. To it, their numbers are closed.
-        let open = if self.saved.iter().any(|saved| saved.copy == Some(from)) {
+        // To a script, the numbers of our own descriptors are closed.
+        let open = if self.own_descriptors().any(|own| *own == from) {
             const EBADF: i32 = 9;
             Err(io::Error::from_raw_os_error(EBADF))
         } else {
@@ -166,12 +166,10 @@ impl Shell {
 
     /// Copy a descriptor before it changes.
     fn save(&mut self, fd: i32) -> io::Result<()> {
-        // A script can name a number that holds one of our copies.
-        for saved in &mut self.saved {
-            if saved.copy == Some(fd) {
-                saved.copy = Some(copy(fd)?);
-                sys::close(fd);
-            }
+        // A script can name a number that the shell uses itself.
+        for own in self.own_descriptors().filter(|own| **own == fd) {
+            *own = copy(fd)?;
+            sys::close(fd);
         }
         let copy = match sys::access(fd) {
             Ok(_) => Some(copy(fd)?),
@@ -206,7 +204,7 @@ impl Shell {
 }
 
 /// Copy an open descriptor out of the script's way.
-fn copy(fd: i32) -> io::Result<i32> {
+pub fn copy(fd: i32) -> io::Result<i32> {
     // A low `ulimit -n` can leave only the script's own numbers.
     sys::duplicate(fd, FIRST_COPY).or_else(|_| sys::duplicate(fd, 3))
 }

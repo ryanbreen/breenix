@@ -7,6 +7,7 @@ use crate::{
     options,
     parser::{is_keyword, is_name},
     quote,
+    script::Script,
     shell::{read_until, write_all, Flow, Shell, Unwind},
     umask,
 };
@@ -15,7 +16,7 @@ use bu_fmt::escape;
 use bu_sys::shell::{self as sys, Limit};
 use std::{
     ffi::{OsStr, OsString},
-    fs, io,
+    io,
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::Path,
     process::ExitCode,
@@ -303,12 +304,12 @@ fn dot(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
         let found = exec::candidates(name, &path).find(|path| file(path).is_file());
         found
     };
-    let text = match path {
-        Some(path) => fs::read(file(&path)),
+    let script = match path {
+        Some(path) => Script::open(&path),
         None => Err(io::ErrorKind::NotFound.into()),
     };
-    let text = match text {
-        Ok(text) => text,
+    let script = match script {
+        Ok(script) => script,
         Err(error) => {
             shell.error_about(name, &file_error(&error));
             return Err(failed(shell, 1));
@@ -319,12 +320,19 @@ fn dot(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     let source = std::mem::replace(&mut shell.source, name.clone());
     let line = shell.line;
     shell.returns += 1;
-    let result = shell.run(&mut Input::text(text, 1), "");
+    shell.scripts.push(script);
+    let mut input = Input::script();
+    let result = shell.run(&mut input, "");
+    shell.scripts.pop();
     shell.returns -= 1;
     shell.line = line;
     shell.source = source;
     if let Some(parameters) = parameters {
         shell.parameters = parameters;
+    }
+    if input.failed.is_some() {
+        // Unlike the shell's own input, this is an error of the utility.
+        return Err(failed(shell, 1));
     }
     match result {
         Err(Unwind::Return) => {}

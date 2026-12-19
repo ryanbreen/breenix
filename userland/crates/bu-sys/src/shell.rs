@@ -288,11 +288,15 @@ pub fn home_directory(name: &[u8]) -> Option<Vec<u8>> {
     }
     #[cfg(target_os = "breenix")]
     {
-        let table = std::fs::read("/etc/passwd").ok()?;
-        let entry = table
-            .split(|&b| b == b'\n')
-            .filter_map(crate::identity::parse::Passwd::parse)
-            .find(|entry| entry.fields[0] == name)?;
-        Some(entry.fields[5].to_vec())
+        use io::BufRead;
+        let table = std::fs::File::open("/etc/passwd").ok()?;
+        for line in io::BufReader::new(table).split(b'\n') {
+            let line = line.ok()?;
+            let entry = crate::identity::parse::Passwd::parse(&line);
+            if let Some(entry) = entry.filter(|entry| entry.fields[0] == name) {
+                return Some(entry.fields[5].to_vec());
+            }
+        }
+        None
     }
 }

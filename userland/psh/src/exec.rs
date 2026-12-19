@@ -5,6 +5,7 @@ use crate::{
     input::Input,
     parser::{Parser, SyntaxError},
     quote,
+    script::Script,
     shell::{exit_status, Flow, Job, Opt, Shell, Unwind, Variable},
 };
 use bu_diag::{file_error, CANNOT_EXECUTE, FAILURE, NOT_FOUND, TROUBLE};
@@ -21,6 +22,9 @@ use std::{
     process::ExitStatus,
     rc::Rc,
 };
+
+/// sh(1p) gives this status when the shell cannot read its commands.
+const READ_ERROR: i32 = 128;
 
 /// Where a command name was found.
 pub enum Found {
@@ -54,6 +58,13 @@ impl Shell {
         let mut ran = false;
         loop {
             let command = Parser::new(input, self).complete_command();
+            if let Some(error) = &input.failed {
+                // What was read with the failure does not run either.
+                self.line = input.line;
+                self.error_about(b"read error", &file_error(error));
+                self.status = READ_ERROR;
+                return Err(Unwind::Abort);
+            }
             match command {
                 Ok(None) => break,
                 Ok(Some(list)) => {
@@ -361,10 +372,14 @@ impl Shell {
         };
         drop(writer);
         let mut text = Vec::new();
-        // An error ends the text, and the status still tells.
-        let _ = fs::File::from(reader).read_to_end(&mut text);
+        // This fails if the text does not fit in memory, too.
+        let result = fs::File::from(reader).read_to_end(&mut text);
         // `$?` keeps the status of the last command of this shell.
         self.substituted = Some(self.wait_child(pid));
+        if let Err(error) = result {
+            self.error_about(b"command substitution", &file_error(&error));
+            return Err(self.abort());
+        }
         while text.last() == Some(&b'\n') {
             text.pop();
         }
@@ -824,15 +839,16 @@ impl Shell {
 
     /// Run a file without an interpreter line in a fresh shell.
     fn run_script(&mut self, words: &[Bytes], path: &[u8]) -> Flow {
-        let text = match fs::read(OsStr::from_bytes(path)) {
-            Ok(text) => text,
+        let opened = Script::open(path).and_then(|mut script| Ok((script.is_binary()?, script)));
+        let (binary, script) = match opened {
+            Ok(opened) => opened,
             Err(error) => {
                 self.error_about(path, &file_error(&error));
                 self.status = CANNOT_EXECUTE.into();
                 return Ok(());
             }
         };
-        if is_binary(&text) {
+        if binary {
             self.error_about(path, "cannot execute binary file: Exec format error");
             self.status = CANNOT_EXECUTE.into();
             return Ok(());
@@ -852,9 +868,11 @@ impl Shell {
         }
         shell.foreign = std::mem::take(&mut self.foreign);
         shell.set_startup_variables();
-        let result = shell.run(&mut Input::text(text, 1), "");
-        self.status = shell.status;
-        result
+        self.close_own();
+        shell.scripts.push(script);
+        let _ = shell.run(&mut Input::script(), "");
+        // Like any command, the file took the place of the process.
+        std::process::exit(shell.status & 0xff)
     }
 }
 

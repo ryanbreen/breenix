@@ -1,13 +1,16 @@
 //! Script text, read one line at a time so that a command runs before the
 //! shell reads the next one.
 use crate::ast::Bytes;
+use std::io;
 
 /// What the parser needs from the shell.
 pub trait Host {
     fn alias(&self, name: &[u8]) -> Option<Bytes>;
     /// Read the next line of standard input. `first` is false inside a
     /// command, for the secondary prompt.
-    fn read_line(&mut self, first: bool) -> Option<Bytes>;
+    fn read_line(&mut self, first: bool) -> io::Result<Option<Bytes>>;
+    /// Read the next line of the script file that is running.
+    fn read_script(&mut self) -> io::Result<Option<Bytes>>;
     /// Show each line of input for `set -v`.
     fn line_read(&mut self, line: &[u8]);
     fn warn(&mut self, line: usize, message: &[u8]);
@@ -23,6 +26,7 @@ enum Source {
     /// Text that is not lines, as a prompt.
     Fragment(Option<Bytes>),
     Stdin,
+    Script,
 }
 
 /// An alias whose replacement the parser is still reading.
@@ -37,6 +41,8 @@ pub struct Input {
     pub pos: usize,
     pub line: usize,
     eof: bool,
+    /// Why the input ended, if that was not its end.
+    pub failed: Option<io::Error>,
     /// Text that the shell has shown for `set -v` already.
     seen: bool,
     aliases: Vec<Active>,
@@ -53,6 +59,7 @@ impl Input {
             pos: 0,
             line,
             eof: false,
+            failed: None,
             seen: false,
             aliases: Vec::new(),
             next_alias: None,
@@ -74,6 +81,9 @@ impl Input {
     pub fn stdin() -> Self {
         Self::new(Source::Stdin, 1)
     }
+    pub fn script() -> Self {
+        Self::new(Source::Script, 1)
+    }
     pub fn is_stdin(&self) -> bool {
         matches!(self.source, Source::Stdin)
     }
@@ -91,7 +101,7 @@ impl Input {
         self.pos == self.buf.len()
             && match &self.source {
                 Source::Text { data, next } => *next == data.len(),
-                Source::Fragment(_) | Source::Stdin => self.eof,
+                Source::Fragment(_) | Source::Stdin | Source::Script => self.eof,
             }
     }
 
@@ -112,7 +122,7 @@ impl Input {
                     .position(|&b| b == b'\n')
                     .map_or(rest.len(), |i| i + 1);
                 *next += len;
-                (len > 0).then(|| rest[..len].to_vec())
+                Ok((len > 0).then(|| rest[..len].to_vec()))
             }
             Source::Fragment(data) => {
                 self.eof = true;
@@ -120,7 +130,12 @@ impl Input {
                 return !self.buf.is_empty();
             }
             Source::Stdin => host.read_line(self.buf.is_empty()),
+            Source::Script => host.read_script(),
         };
+        let line = line.unwrap_or_else(|error| {
+            self.failed = Some(error);
+            None
+        });
         let Some(mut line) = line else {
             self.eof = true;
             return false;

@@ -5,6 +5,7 @@ use crate::{
     parser::is_name,
     pattern::Charset,
     quote,
+    script::Script,
 };
 use bu_sys::shell::{self as sys, Limit};
 use std::{
@@ -107,6 +108,8 @@ pub struct Shell {
     /// Remembered command paths and their use counts.
     pub hashed: BTreeMap<Bytes, (Bytes, usize)>,
     pub saved: Vec<Saved>,
+    /// The files that commands come from, the innermost last.
+    pub scripts: Vec<Script>,
     /// Where in `saved` a command's own redirections start, while its
     /// assignments are traced to the standard error from before them.
     pub trace_scope: Option<usize>,
@@ -163,6 +166,7 @@ impl Shell {
             substituted: None,
             hashed: BTreeMap::new(),
             saved: Vec::new(),
+            scripts: Vec::new(),
             trace_scope: None,
             keeps_redirects: false,
             loops: 0,
@@ -389,14 +393,20 @@ impl Shell {
         self.trace(&text)
     }
 
-    /// Become the copy that runs a subshell.
-    pub fn enter_child(&mut self) {
-        // A copy of a pipe's end would keep its reader waiting.
+    /// Close the shell's own descriptors, which only this process needs.
+    pub fn close_own(&mut self) {
         for saved in std::mem::take(&mut self.saved) {
             if let Some(copy) = saved.copy {
                 sys::close(copy);
             }
         }
+        self.scripts.clear();
+    }
+
+    /// Become the copy that runs a subshell.
+    pub fn enter_child(&mut self) {
+        // A copy of a pipe's end would keep its reader waiting.
+        self.close_own();
         self.trace_scope = None;
         if self.interactive {
             self.interactive = false;
@@ -455,7 +465,7 @@ impl Host for Shell {
         self.aliases.get(name).cloned()
     }
 
-    fn read_line(&mut self, first: bool) -> Option<Bytes> {
+    fn read_line(&mut self, first: bool) -> io::Result<Option<Bytes>> {
         if self.interactive {
             let prompt = self.value(if first { b"PS1" } else { b"PS2" });
             // A prompt that cannot be expanded must not end the session.
@@ -464,14 +474,15 @@ impl Host for Shell {
         }
         loop {
             match read_until(0, b'\n') {
-                Ok((line, _)) => return (!line.is_empty()).then_some(line),
+                Ok((line, _)) => return Ok((!line.is_empty()).then_some(line)),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => {
-                    self.error_about(b"read error", &bu_diag::file_error(&error));
-                    return None;
-                }
+                Err(error) => return Err(error),
             }
         }
+    }
+
+    fn read_script(&mut self) -> io::Result<Option<Bytes>> {
+        self.script_line()
     }
 
     fn line_read(&mut self, line: &[u8]) {
