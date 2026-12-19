@@ -219,14 +219,35 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
         .map(|(i, d)| parent(&devs, i, &sysdir(root, d)))
         .collect();
     let mut chosen = vec![false; devs.len()];
+    let mut failed = false;
     for path in &p.operands {
+        let input = Path::new(path);
+        let resolved = if alt {
+            input
+                .strip_prefix("/")
+                .ok()
+                .and_then(|rel| std::fs::canonicalize(root.join(rel)).ok())
+                .and_then(|p| {
+                    Some(
+                        Path::new("/")
+                            .join(p.strip_prefix(std::fs::canonicalize(root).ok()?).ok()?),
+                    )
+                })
+        } else {
+            std::fs::canonicalize(input).ok()
+        };
         let Some(i) = devs
             .iter()
-            .position(|d| d.path(Path::new("/")) == Path::new(path))
+            .position(|d| d.path(Path::new("/")) == resolved.as_deref().unwrap_or(input))
         else {
-            return Ok(32);
+            Diagnostics("lsblk").operand(path, "not a block device");
+            failed = true;
+            continue;
         };
         chosen[i] = true;
+    }
+    if failed && !chosen.contains(&true) {
+        return Ok(32);
     }
     let mut table = columns::Table::default();
     let mut links = parents.clone();
@@ -349,5 +370,5 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
         }
     }
     table.print(out, &cols, !has("noheadings"), raw)?;
-    Ok(0)
+    Ok(if failed { 64 } else { 0 })
 }
