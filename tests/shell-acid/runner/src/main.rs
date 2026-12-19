@@ -411,11 +411,15 @@ fn python_repr(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_existing_path_is_refused_and_kept() -> io::Result<()> {
-        let root = env::temp_dir().join(format!("shell-acid-runner-{}", std::process::id()));
+    fn temporary(name: &str) -> PathBuf {
+        env::temp_dir().join(format!("shell-acid-runner-{name}-{}", std::process::id()))
+    }
+
+    /// Creates `root`, which must not exist, and removes only what it made there.
+    fn check_take(root: &Path) -> io::Result<()> {
         let (free, used) = (root.join("free"), root.join("used"));
-        fs::create_dir_all(&used)?;
+        fs::create_dir(root)?;
+        fs::create_dir(&used)?;
         fs::write(used.join("keep"), "")?;
         assert!(take([free.as_path(), used.as_path()]).is_err());
         assert!(used.join("keep").exists() && !free.exists());
@@ -424,6 +428,27 @@ mod tests {
         fs::write(free.join("left"), "")?;
         drop(taken);
         assert!(!free.exists());
-        fs::remove_dir_all(root)
+        fs::remove_file(used.join("keep"))?;
+        fs::remove_dir(used)?;
+        fs::remove_dir(root)
+    }
+
+    #[test]
+    fn an_existing_path_is_refused_and_kept() -> io::Result<()> {
+        check_take(&temporary("take"))
+    }
+
+    #[test]
+    fn the_check_above_keeps_a_directory_it_did_not_make() -> io::Result<()> {
+        let root = temporary("collision");
+        let prior = root.join("prior.txt");
+        fs::create_dir(&root)?;
+        fs::write(&prior, "prior")?;
+        let refused = check_take(&root).map_err(|error| error.kind());
+        assert_eq!(refused, Err(io::ErrorKind::AlreadyExists));
+        assert_eq!(fs::read(&prior)?, b"prior");
+        assert_eq!(fs::read_dir(&root)?.count(), 1);
+        fs::remove_file(prior)?;
+        fs::remove_dir(root)
     }
 }
