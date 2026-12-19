@@ -206,10 +206,16 @@ impl View<'_> {
                     write!(w, ",\"addr_info\":[")?
                 }
             } else if self.brief {
-                padded(w, d, 17)?;
-                write!(w, "{state:<15}")?;
+                self.paint(w, 36, d)?;
+                padded(w, b"", 17 - d.len())?;
+                if state == "UNKNOWN" {
+                    write!(w, "{state}")?
+                } else {
+                    self.paint(w, if state == "UP" { 32 } else { 31 }, state.as_bytes())?
+                }
+                padded(w, b"", 15 - state.len())?;
                 if !addr {
-                    w.write_all(&l.mac)?;
+                    self.paint(w, 33, &l.mac)?;
                     write!(w, " <{}>", flags.join(","))?
                 }
             } else {
@@ -230,7 +236,9 @@ impl View<'_> {
                 if !addr || !self.v4 {
                     write!(w, "    link/{kind} ")?;
                     self.paint(w, 33, &l.mac)?;
-                    writeln!(w, " brd {brd}")?
+                    write!(w, " brd ")?;
+                    self.paint(w, 33, brd.as_bytes())?;
+                    writeln!(w)?
                 }
             }
             for (i, (ip, len, scope)) in addresses.iter().enumerate() {
@@ -274,7 +282,9 @@ impl View<'_> {
                     write!(w, "/{len} ")?;
                     if !self.brief {
                         if let Some(b) = broadcast {
-                            write!(w, "brd {b} ")?
+                            write!(w, "brd ")?;
+                            self.paint(w, 35, b.to_string().as_bytes())?;
+                            write!(w, " ")?
                         }
                         write!(w, "scope {scope}")?;
                         if ip.is_ipv4() {
@@ -323,7 +333,11 @@ impl View<'_> {
                 }
                 write!(w, ",\"flags\":[]}}")?;
             } else {
-                self.paint(w, 35, dst.as_bytes())?;
+                if r.dest.prefix_len() == 0 {
+                    write!(w, "default")?
+                } else {
+                    self.paint(w, 35, dst.as_bytes())?
+                }
                 if !r.gateway.is_unspecified() {
                     write!(w, " via ")?;
                     self.paint(w, 35, r.gateway.to_string().as_bytes())?
