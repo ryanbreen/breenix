@@ -15,8 +15,8 @@
       "source": "manual",
       "fixture": "accounts",
       "tree": [
-        "db/etc/passwd",
-        "db/etc/group"
+        "db/etc/group",
+        "db/etc/passwd"
       ]
     },
     {
