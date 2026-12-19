@@ -154,5 +154,10 @@ pub(super) fn change(
         profile[i] = data
     }
     row[4] = profile.join(&b',');
+    // getpwent packs these five strings, each with a trailing NUL.
+    let packed: usize = [0, 1, 4, 5, 6].iter().map(|&i| row[i].len() + 1).sum();
+    if packed > 1024 {
+        return Err("profile exceeds the account reader buffer".into());
+    }
     Ok(())
 }

@@ -6,7 +6,8 @@ chfn \- Change the public profile fields
 .SH DESCRIPTION
 Authenticate to update your own entry. CHFN_RESTRICT in login.defs controls allowed fields.
 Without this setting, only root may change the profile.
-Interactive input is limited to 1024 bytes per field.
+The login, password placeholder, profile, home, and shell must fit in
+1024 bytes including their terminating NULs.
 Database files are limited to 1 MiB. Only a process without elevated IDs may select an offline tree.
 .SH OPTIONS
 .TP

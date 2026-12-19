@@ -40,6 +40,10 @@ with tempfile.TemporaryDirectory(dir=".") as temp:
     run("chfn", "-f", "After", "a")
     assert not stale.exists() and not (etc / "passwd.lock").exists()
 
+    before = (etc / "passwd").read_bytes()
+    run("chfn", "-f", "x" * 600, "-r", "y" * 420, "a", success=False)
+    assert (etc / "passwd").read_bytes() == before
+
     run("chfn", "-f", b"A\xff", "-r", "9", "-w", "123", "a")
     before = (etc / "passwd").read_bytes()
     assert b":A\xff,9,123,:" in before
