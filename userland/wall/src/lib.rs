@@ -25,11 +25,11 @@ Send a notice to logged-in terminals. With no operands, read standard input.
   -t, --timeout SEC    Limit each terminal write to SEC seconds (default 300)
   -h, -V               Show help or the release, respectively";
 
-fn message(words: &[&OsStr], elevated: bool) -> io::Result<Vec<u8>> {
+fn message(words: &[&OsStr], elevated: bool, mut input: impl Read) -> io::Result<Vec<u8>> {
     match words {
         [] => {
             let mut body = vec![];
-            io::stdin().read_to_end(&mut body)?;
+            input.read_to_end(&mut body)?;
             Ok(body)
         }
         [word] if Path::new(word).is_file() => {
@@ -193,11 +193,29 @@ fn send(mut file: File, mut bytes: &[u8], timeout: Duration) -> io::Result<()> {
 }
 
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let (uid, euid) = bu_sys::user_ids();
+    let elevated = uid != 0 && (uid != euid || bu_sys::real_gid() != bu_sys::effective_gid());
+    run(
+        &argv.skip(1).collect::<Vec<_>>(),
+        io::stdin(),
+        uid == 0,
+        elevated,
+        || db::current(None),
+    )
+}
+
+fn run(
+    args: &[OsString],
+    input: impl Read,
+    root: bool,
+    elevated: bool,
+    records: impl FnOnce() -> io::Result<Vec<db::Record>>,
+) -> ExitCode {
     let mut status = ExitCode::SUCCESS;
     let result = db::cli::command(
         "wall",
         env!("CARGO_PKG_VERSION"),
-        &argv.skip(1).collect::<Vec<_>>(),
+        args,
         &[
             Spec::new("nobanner", Some('n'), Flag),
             Spec::new("timeout", Some('t'), Required),
@@ -235,12 +253,9 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                     _ => unreachable!(),
                 }
             }
-            let (uid, euid) = bu_sys::user_ids();
-            let elevated =
-                uid != 0 && (uid != euid || bu_sys::real_gid() != bu_sys::effective_gid());
-            let body = message(&args.operands, elevated)?;
-            let bytes = render(&body, quiet, uid == 0);
-            for record in db::current(None)?.iter().filter(|r| r.active()) {
+            let body = message(&args.operands, elevated, input)?;
+            let bytes = render(&body, quiet, root);
+            for record in records()?.iter().filter(|r| r.active()) {
                 if !groups.is_empty() && !groups.iter().any(|&g| member(&record.user, g)) {
                     continue;
                 }
