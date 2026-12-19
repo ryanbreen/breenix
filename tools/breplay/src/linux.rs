@@ -16,12 +16,21 @@ use std::{
 
 #[test]
 fn full_account_still_runs_a_command() {
-    // A hard limit of one stops this child from forking, and exec(2) still
-    // works. getrlimit(2) exempts root and two capabilities, so check that
-    // the fork fails with EAGAIN before trusting the result.
+    // These 24 threads exceed a hard limit of 20, so this child cannot fork,
+    // and exec(2) still works. A full container fails the fork the same way
+    // for an account with room, so the case must not keep that 20.
+    // getrlimit(2) exempts root and two capabilities, so check that the fork
+    // fails with EAGAIN before trusting the result.
+    let (_open, closed) = std::sync::mpsc::channel::<()>();
+    let closed = std::sync::Arc::new(std::sync::Mutex::new(closed));
+    for _ in 0..24 {
+        let closed = closed.clone();
+        std::thread::spawn(move || closed.lock().unwrap().recv());
+    }
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.arg("--list").stdout(std::process::Stdio::null());
     unsafe extern "C" {
+        fn getrlimit(which: i32, pair: *mut [u64; 2]) -> i32;
         fn setrlimit(which: i32, pair: *const [u64; 2]) -> i32;
         fn fork() -> i32;
         fn _exit(status: i32) -> !;
@@ -29,7 +38,7 @@ fn full_account_still_runs_a_command() {
     // SAFETY: only system calls on live stack storage between fork and exec.
     unsafe {
         command.pre_exec(|| {
-            if setrlimit(6, &[1, 1]) < 0 {
+            if setrlimit(6, &[20, 20]) < 0 {
                 return Err(io::Error::last_os_error());
             }
             match fork() {
@@ -43,7 +52,16 @@ fn full_account_still_runs_a_command() {
                     }
                 }
             }
-            limit_processes()
+            limit_processes()?;
+            let mut limits = [0; 2];
+            if getrlimit(6, &mut limits) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if limits != [14, 14] {
+                // ERANGE: the case may start more than its 14 processes.
+                return Err(io::Error::from_raw_os_error(34));
+            }
+            Ok(())
         });
     }
     assert!(command.status().unwrap().success());
@@ -172,11 +190,16 @@ fn add_rule(rules: &OwnedFd, parent_fd: i32, access: u64) -> io::Result<()> {
 /// covers the host, so a fixed 16 left no room where other containers ran 28
 /// threads under the same ID (#4130). The container's /proc omits them, so
 /// find the lowest limit that still permits a fork. Real user ID 0 is
-/// exempt and gets the bare 14. An account with no room left keeps its own
-/// limit, since a command that starts no child can still run.
+/// exempt and gets the bare 14.
+///
+/// If the hard limit refuses a fork too, the count is unknown: the account may
+/// have no room left, or other accounts may fill the container, which fails
+/// with the same EAGAIN. The case then gets the bare 14, which counts the
+/// account's other threads. A command that starts no child can still run.
 ///
 /// The count is a sample. Other processes of the account that start or exit
-/// later change the room by as many.
+/// later change the room by as many, and a container that fills up during the
+/// search raises the count.
 ///
 /// Call it between fork and exec. Each probe is reaped before the next, so
 /// the count leaves them out.
@@ -233,7 +256,8 @@ fn limit_processes() -> io::Result<()> {
     let (mut count, mut free) = (0, hard.min(16));
     while !permits(free)? {
         if free == hard {
-            return set([soft, soft]);
+            let limit = EXTRA.min(soft);
+            return set([limit, limit]);
         }
         count = free;
         free = free.saturating_mul(2).min(hard);
