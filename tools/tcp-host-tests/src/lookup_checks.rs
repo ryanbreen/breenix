@@ -169,6 +169,7 @@ fn deliver(dst: [u8; 4], port: u16, peer_port: u16, seq: u32, ack: u32, flags: T
     let ip = crate::net::ipv4::Ipv4Packet {
         src_ip: PEER_IP,
         dst_ip: dst,
+        link: crate::net::interface::Link::Ethernet,
         payload: &wire,
     };
     handle_tcp(&ip, wire.as_slice());
@@ -367,7 +368,7 @@ fn simultaneous_close_holds_port_through_time_wait() {
     assert_eq!(tcp_get_state(&flow.id), Some(TcpState::TimeWait));
     assert_eq!(tcp_bind_port([0; 4], port, false), Err(EADDRINUSE));
     assert_eq!(tcp_bind_port([0; 4], port, true), Ok(()));
-    tcp_unbind_port([0; 4], port);
+    tcp_unbind_port([0; 4], port, true);
     harness::advance(60_000);
     assert_eq!(tcp_bind_port([0; 4], port, false), Ok(()));
     run_timers();

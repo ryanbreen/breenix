@@ -104,6 +104,14 @@ pub mod ipc {
     }
 }
 pub mod socket {
+    pub mod opts {
+        #[derive(Clone, Copy)]
+        pub struct Keepalive {
+            pub idle: u32,
+            pub interval: u32,
+            pub count: u32,
+        }
+    }
     pub mod object {
         pub struct Socket {
             pub common: Common,
@@ -138,8 +146,17 @@ pub mod ipv4 {
     pub struct Ipv4Packet {
         pub src_ip: [u8; 4],
         pub dst_ip: [u8; 4],
+        pub link: super::interface::Link,
     }
 }
+#[allow(dead_code)] // TCP names only its links.
+#[path = "../kernel/src/net/interface.rs"]
+pub mod interface;
+#[allow(dead_code)]
+#[path = "../kernel/src/net/ethernet.rs"]
+pub mod ethernet;
+#[path = "../kernel/src/net/flow.rs"]
+pub mod flow;
 
 pub fn try_send_syn_ack(
     src: [u8; 4],
@@ -189,6 +206,9 @@ pub fn is_local_addr_in(config: &Config, addr: [u8; 4]) -> bool {
     addr == config.ip_addr
 }
 pub fn reaches_in(_: &Config, _: [u8; 4]) -> bool {
+    true
+}
+pub fn leaves_by_in(_: &Config, _: [u8; 4], _: Option<interface::Link>) -> bool {
     true
 }
 pub fn local_ip_of_inbound(_: &Config, dst: [u8; 4]) -> [u8; 4] {
@@ -329,6 +349,7 @@ fn receive(id: ConnectionId, seq: u32, ack: u32, flags: TcpFlags, options: &[u8]
         &ipv4::Ipv4Packet {
             src_ip: PEER,
             dst_ip: LOCAL,
+            link: interface::Link::Loopback,
         },
         packet.as_slice(),
     );
@@ -423,8 +444,9 @@ fn receive_path_scales_only_after_syn_and_reopens_a_closed_window() {
     tcp::tcp_set_options(&id, || tcp::ConnOptions {
         rcvbuf: 212_992,
         sndbuf: 212_992,
-        keepalive: false,
+        keepalive: None,
         reuse: false,
+        device: None,
         ttl: 64,
         nodelay: false,
     });
@@ -500,8 +522,9 @@ fn receive_path_read_preserves_pending_ack_unless_window_closed() {
     tcp::tcp_set_options(&id, || tcp::ConnOptions {
         rcvbuf: 212_992,
         sndbuf: 212_992,
-        keepalive: false,
+        keepalive: None,
         reuse: false,
+        device: None,
         ttl: 64,
         nodelay: false,
     });
@@ -611,8 +634,9 @@ fn receive_path_uses_scaled_peer_window_only_after_active_handshake() {
     tcp::tcp_set_options(&id, || tcp::ConnOptions {
         rcvbuf: 212_992,
         sndbuf: 212_992,
-        keepalive: false,
+        keepalive: None,
         reuse: false,
+        device: None,
         ttl: 64,
         nodelay: false,
     });

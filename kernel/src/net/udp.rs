@@ -5,7 +5,9 @@
 use alloc::vec::Vec;
 
 use super::counters::{self, Mib};
+use super::icmp::Quote;
 use super::ipv4::{internet_checksum, Handled, Ipv4Packet};
+use crate::socket::datagram::Arrival;
 use crate::socket::udp::Delivery;
 
 /// UDP header size
@@ -123,7 +125,7 @@ pub fn handle_udp(ip: &Ipv4Packet, data: &[u8]) -> Handled {
         return Handled::Done;
     }
     match crate::socket::udp::deliver(
-        ip.dst_ip,
+        &Arrival::of(ip),
         header.dst_port,
         ip.src_ip,
         header.src_port,
@@ -139,15 +141,10 @@ pub fn handle_udp(ip: &Ipv4Packet, data: &[u8]) -> Handled {
     }
 }
 
-/// ICMP's original UDP four-tuple identifies the socket whose error is pending.
-pub fn udp_icmp_error(
-    src: [u8; 4],
-    src_port: u16,
-    dst: [u8; 4],
-    dst_port: u16,
-    errno: i32,
-) -> Handled {
-    match crate::socket::udp::udp_icmp_error(src, src_port, dst, dst_port, errno) {
+/// Tell the socket that sent the datagram `quote` returns, if it is UDP, of the
+/// error `ip` brought.
+pub fn udp_icmp_error(ip: &Ipv4Packet, quote: &Quote) -> Handled {
+    match crate::socket::udp::report(&Arrival::of(ip), ip.src_ip, quote) {
         Delivery::RegistryBusy => Handled::Retry,
         Delivery::Taken | Delivery::NoReceiver => Handled::Done,
     }

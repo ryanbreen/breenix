@@ -1,5 +1,6 @@
-//! Socket options: the SOL_SOCKET options every protocol shares,
-//! TCP_NODELAY, and IP_TTL for IPv4 sockets.
+//! Socket options: the SOL_SOCKET options the protocols share, tcp(7)'s
+//! TCP_NODELAY and keepalive times, and ip(7)'s IP_TTL for IPv4 sockets and
+//! IP_PKTINFO, IP_RECVERR, and IP_RECVTTL for IPv4 datagram ones.
 //!
 //! The values and errors follow Linux, which fixes what POSIX leaves open: a
 //! buffer size is stored doubled and read back doubled, a timeout is a 16-byte
@@ -8,10 +9,15 @@
 //! ENOPROTOOPT. An option this module does not know at SOL_SOCKET, and any
 //! other level, goes to the protocol (SO_PEERCRED is AF_UNIX's). AF_UNIX has
 //! no protocol options, so any level but SOL_SOCKET is EOPNOTSUPP there.
+//!
+//! Changing SO_BINDTODEVICE takes privilege (socket(7)), clearing it included:
+//! a socket its creator confined to one interface stays there.
 
 use super::object::{OptBuf, Socket};
+use crate::net::interface::{self, Link, IFNAMSIZ};
 use crate::net::ipv4::DEFAULT_TTL;
-use crate::syscall::errno::{EDOM, EINVAL, ENOPROTOOPT, EOPNOTSUPP};
+use crate::process::privilege::{require, Operation};
+use crate::syscall::errno::{EDOM, EINVAL, ENODEV, ENOPROTOOPT, EOPNOTSUPP};
 
 pub const SOL_SOCKET: i32 = 1;
 pub const SO_REUSEADDR: i32 = 2;
@@ -22,18 +28,28 @@ pub const SO_SNDBUF: i32 = 7;
 pub const SO_RCVBUF: i32 = 8;
 pub const SO_KEEPALIVE: i32 = 9;
 pub const SO_LINGER: i32 = 13;
+pub const SO_REUSEPORT: i32 = 15;
 pub const SO_PEERCRED: i32 = 17;
 pub const SO_RCVTIMEO: i32 = 20;
 pub const SO_SNDTIMEO: i32 = 21;
+pub const SO_BINDTODEVICE: i32 = 25;
+/// Also the type of its control message, SCM_TIMESTAMP.
+pub const SO_TIMESTAMP: i32 = 29;
 pub const SO_ACCEPTCONN: i32 = 30;
 pub const SO_PROTOCOL: i32 = 38;
 pub const SO_DOMAIN: i32 = 39;
 
 pub const IPPROTO_IP: i32 = 0;
 pub const IP_TTL: i32 = 2;
+pub const IP_PKTINFO: i32 = 8;
+pub const IP_RECVERR: i32 = 11;
+pub const IP_RECVTTL: i32 = 12;
 
 pub const IPPROTO_TCP: i32 = 6;
 pub const TCP_NODELAY: i32 = 1;
+pub const TCP_KEEPIDLE: i32 = 4;
+pub const TCP_KEEPINTVL: i32 = 5;
+pub const TCP_KEEPCNT: i32 = 6;
 
 const AF_UNIX: u16 = 1;
 const AF_INET: u16 = 2;
@@ -47,6 +63,11 @@ const RCVBUF_MIN: usize = 2_304;
 const SNDBUF_MIN: usize = 4_608;
 /// Linux's net.core.rmem_default and wmem_default.
 const BUF_DEFAULT: usize = 212_992;
+
+/// The most seconds TCP_KEEPIDLE and TCP_KEEPINTVL take, and the most probes
+/// TCP_KEEPCNT does, as observed on Linux; tcp(7) gives only the defaults.
+const KEEPALIVE_SECONDS_MAX: i32 = 32_767;
+const KEEPALIVE_PROBES_MAX: i32 = 127;
 
 const NS_PER_SEC: u64 = 1_000_000_000;
 const US_PER_SEC: i64 = 1_000_000;
@@ -68,6 +89,31 @@ pub struct SockOpts {
     pub sndtimeo_ns: Option<u64>,
     /// IP_TTL: the time to live of the IPv4 packets the socket sends.
     pub ttl: u8,
+    pub reuseport: bool,
+    /// SO_BINDTODEVICE: the only interface the socket uses.
+    pub device: Option<Link>,
+    pub timestamp: bool,
+    pub pktinfo: bool,
+    pub recverr: bool,
+    pub recvttl: bool,
+    /// TCP_KEEPIDLE, TCP_KEEPINTVL, and TCP_KEEPCNT.
+    pub keep: Keepalive,
+}
+
+/// When TCP probes an idle connection, and when it gives up on it (tcp(7)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Keepalive {
+    /// Seconds without traffic before the first probe.
+    pub idle: u32,
+    /// Seconds between probes.
+    pub interval: u32,
+    /// Unanswered probes before the connection is dropped.
+    pub count: u32,
+}
+
+impl Keepalive {
+    /// tcp(7): tcp_keepalive_time, tcp_keepalive_intvl, tcp_keepalive_probes.
+    pub const DEFAULT: Self = Self { idle: 7200, interval: 75, count: 9 };
 }
 
 impl SockOpts {
@@ -83,6 +129,13 @@ impl SockOpts {
             rcvtimeo_ns: None,
             sndtimeo_ns: None,
             ttl: DEFAULT_TTL,
+            reuseport: false,
+            device: None,
+            timestamp: false,
+            pktinfo: false,
+            recverr: false,
+            recvttl: false,
+            keep: Keepalive::DEFAULT,
         }
     }
 }
@@ -95,6 +148,12 @@ impl Default for SockOpts {
 
 fn is_tcp(sk: &Socket) -> bool {
     sk.family == AF_INET && sk.kind == SOCK_STREAM
+}
+
+/// The sockets that receive IPv4 packets one at a time, so can say how each
+/// came.
+fn is_inet_datagram(sk: &Socket) -> bool {
+    sk.family == AF_INET && sk.kind != SOCK_STREAM
 }
 
 /// Linux's AF_UNIX sockets have no protocol options: every level but
@@ -117,6 +176,22 @@ fn ttl_value(val: &[u8]) -> Result<u8, i32> {
         1..=255 => Ok(value as u8),
         _ => Err(EINVAL),
     }
+}
+
+/// ip(7)'s on-off options, read with IP_TTL's lengths: no bytes are off.
+fn flag_value(val: &[u8]) -> bool {
+    val.iter().take(if val.len() < 4 { 1 } else { 4 }).any(|&byte| byte != 0)
+}
+
+/// SO_BINDTODEVICE's value: a name up to its first NUL, where an empty one
+/// means "any". ENODEV for an unknown name.
+fn device_value(val: &[u8]) -> Result<Option<Link>, i32> {
+    let name = val.split(|&byte| byte == 0).next().unwrap_or(&[]);
+    if name.is_empty() {
+        return Ok(None);
+    }
+    let named = Link::ALL.into_iter().find(|link| link.name().as_bytes() == name);
+    named.ok_or(ENODEV).map(Some)
 }
 
 fn int_value(val: &[u8]) -> Result<i32, i32> {
@@ -173,9 +248,11 @@ pub fn value_len(level: i32, name: i32, optlen: usize) -> usize {
     let size = match (level, name) {
         (SOL_SOCKET, SO_RCVTIMEO | SO_SNDTIMEO) => 16,
         (SOL_SOCKET, SO_LINGER) => 8,
+        // A name and its NUL: what is longer names no interface.
+        (SOL_SOCKET, SO_BINDTODEVICE) => return optlen.min(IFNAMSIZ - 1),
+        // Linux takes one byte as well as an int.
+        (IPPROTO_IP, IP_TTL | IP_PKTINFO | IP_RECVERR | IP_RECVTTL) => return if optlen < 4 { optlen.min(1) } else { 4 },
         (SOL_SOCKET, _) | (IPPROTO_TCP, _) => 4,
-        // Linux takes a one-byte IP_TTL as well as an int.
-        (IPPROTO_IP, IP_TTL) => return if optlen < 4 { optlen.min(1) } else { 4 },
         _ => return optlen.min(16),
     };
     if optlen < 4 {
@@ -187,12 +264,14 @@ pub fn value_len(level: i32, name: i32, optlen: usize) -> usize {
     }
 }
 
-/// Linux returns IP_TTL as one byte when the caller supplies less than an int.
-pub fn result_len(level: i32, name: i32, room: usize, len: usize) -> usize {
-    if level == IPPROTO_IP && name == IP_TTL && room < 4 {
-        room.min(1)
-    } else {
-        room.min(len)
+/// The bytes of a `len`-byte value getsockopt returns in `room`. Linux returns
+/// an IP_TTL or an on-off IPv4 option as one byte when there is not room for an
+/// int, and EINVAL when an interface's name may not fit.
+pub fn result_len(level: i32, name: i32, room: usize, len: usize) -> Result<usize, i32> {
+    match (level, name) {
+        (IPPROTO_IP, IP_TTL | IP_PKTINFO | IP_RECVERR | IP_RECVTTL) if room < 4 => Ok(room.min(1)),
+        (SOL_SOCKET, SO_BINDTODEVICE) if len != 0 && room < IFNAMSIZ => Err(EINVAL),
+        _ => Ok(room.min(len)),
     }
 }
 
@@ -220,6 +299,21 @@ fn store(sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<bool, i32> {
         sk.common.with_opts(|o| o.ttl = ttl);
         return Ok(true);
     }
+    if level == IPPROTO_IP && is_inet_datagram(sk) {
+        let on = flag_value(val);
+        let known = sk.common.with_opts(|o| {
+            match name {
+                IP_PKTINFO => o.pktinfo = on,
+                IP_RECVERR => o.recverr = on,
+                IP_RECVTTL => o.recvttl = on,
+                _ => return false,
+            }
+            true
+        });
+        if known {
+            return Ok(true);
+        }
+    }
     if level != SOL_SOCKET {
         return sk.ops().setsockopt(sk, level, name, val).map(|()| false);
     }
@@ -232,6 +326,25 @@ fn store(sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<bool, i32> {
                 SO_BROADCAST => o.broadcast = on,
                 _ => o.keepalive = on,
             });
+            Ok(true)
+        }
+        SO_REUSEPORT => {
+            let on = int_value(val)? != 0;
+            if sk.family != AF_INET {
+                return Err(EOPNOTSUPP);
+            }
+            common.with_opts(|o| o.reuseport = on);
+            Ok(true)
+        }
+        SO_TIMESTAMP if is_inet_datagram(sk) => {
+            let on = int_value(val)? != 0;
+            common.with_opts(|o| o.timestamp = on);
+            Ok(true)
+        }
+        SO_BINDTODEVICE if sk.family == AF_INET => {
+            require(Operation::BindToDevice).map_err(|errno| errno as i32)?;
+            let device = device_value(val)?;
+            common.with_opts(|o| o.device = device);
             Ok(true)
         }
         SO_RCVBUF => {
@@ -289,6 +402,19 @@ fn set_tcp(sk: &Socket, name: i32, val: &[u8]) -> Result<bool, i32> {
             sk.common.with_opts(|o| o.nodelay = on);
             Ok(true)
         }
+        TCP_KEEPIDLE | TCP_KEEPINTVL | TCP_KEEPCNT => {
+            let max = if name == TCP_KEEPCNT { KEEPALIVE_PROBES_MAX } else { KEEPALIVE_SECONDS_MAX };
+            let value = int_value(val)?;
+            if !(1..=max).contains(&value) {
+                return Err(EINVAL);
+            }
+            sk.common.with_opts(|o| match name {
+                TCP_KEEPIDLE => o.keep.idle = value as u32,
+                TCP_KEEPINTVL => o.keep.interval = value as u32,
+                _ => o.keep.count = value as u32,
+            });
+            Ok(true)
+        }
         _ => sk.ops().setsockopt(sk, IPPROTO_TCP, name, val).map(|()| false),
     }
 }
@@ -307,12 +433,33 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
                 out.put_int(sk.common.nodelay() as i32);
                 Ok(())
             }
+            TCP_KEEPIDLE | TCP_KEEPINTVL | TCP_KEEPCNT => {
+                let keep = sk.common.with_opts(|o| o.keep);
+                out.put_int(match name {
+                    TCP_KEEPIDLE => keep.idle,
+                    TCP_KEEPINTVL => keep.interval,
+                    _ => keep.count,
+                } as i32);
+                Ok(())
+            }
             _ => sk.ops().getsockopt(sk, level, name, out),
         };
     }
     if level == IPPROTO_IP && name == IP_TTL && sk.family == AF_INET {
         out.put_int(i32::from(sk.common.ttl()));
         return Ok(());
+    }
+    if level == IPPROTO_IP && is_inet_datagram(sk) {
+        let on = sk.common.with_opts(|o| match name {
+            IP_PKTINFO => Some(o.pktinfo),
+            IP_RECVERR => Some(o.recverr),
+            IP_RECVTTL => Some(o.recvttl),
+            _ => None,
+        });
+        if let Some(on) = on {
+            out.put_int(i32::from(on));
+            return Ok(());
+        }
     }
     if level != SOL_SOCKET {
         return sk.ops().getsockopt(sk, level, name, out);
@@ -327,6 +474,16 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
         SO_REUSEADDR => out.put_int(common.reuseaddr() as i32),
         SO_BROADCAST => out.put_int(common.broadcast() as i32),
         SO_KEEPALIVE => out.put_int(common.keepalive() as i32),
+        SO_REUSEPORT if sk.family != AF_INET => return Err(EOPNOTSUPP),
+        SO_REUSEPORT => out.put_int(common.with_opts(|o| o.reuseport) as i32),
+        SO_TIMESTAMP if is_inet_datagram(sk) => {
+            out.put_int(common.with_opts(|o| o.timestamp) as i32)
+        }
+        SO_BINDTODEVICE if sk.family == AF_INET => {
+            if let Some(link) = common.device() {
+                out.put(&interface::name(link.name())[..link.name().len() + 1]);
+            }
+        }
         SO_RCVBUF => out.put_int(common.rcvbuf() as i32),
         SO_SNDBUF => out.put_int(common.sndbuf() as i32),
         SO_RCVTIMEO => put_timeout(out, common.with_opts(|o| o.rcvtimeo_ns)),
@@ -385,8 +542,13 @@ mod tests {
         for room in 0..8 {
             let expected = if room < 4 { room.min(1) } else { 4 };
             assert_eq!(value_len(IPPROTO_IP, IP_TTL, room), expected);
-            assert_eq!(result_len(IPPROTO_IP, IP_TTL, room, 4), expected);
+            assert_eq!(result_len(IPPROTO_IP, IP_TTL, room, 4), Ok(expected));
         }
+        assert_eq!(value_len(SOL_SOCKET, SO_BINDTODEVICE, 2), 2);
+        assert_eq!(value_len(SOL_SOCKET, SO_BINDTODEVICE, 64), 15);
+        assert_eq!(result_len(SOL_SOCKET, SO_BINDTODEVICE, 15, 3), Err(EINVAL));
+        assert_eq!(result_len(SOL_SOCKET, SO_BINDTODEVICE, 16, 3), Ok(3));
+        assert_eq!(result_len(SOL_SOCKET, SO_BINDTODEVICE, 4, 0), Ok(0));
     }
 
     #[test]

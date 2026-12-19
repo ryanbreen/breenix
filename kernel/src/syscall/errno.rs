@@ -208,3 +208,6 @@ pub const EALREADY: i32 = 114;
 pub const EHOSTDOWN: i32 = 112;
 /// Linux: machine is not on the network.
 pub const ENONET: i32 = 64;
+
+/// Protocol error (an ICMP parameter problem)
+pub const EPROTO: i32 = 71;

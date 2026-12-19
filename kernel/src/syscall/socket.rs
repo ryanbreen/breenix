@@ -21,7 +21,8 @@ use crate::socket::addr::{read_sockaddr, write_sockaddr, SockAddr};
 use crate::socket::object::{
     caller_ucred, socket_from_fd, OptBuf, RecvMsg, SendMsg, Socket, SocketProto, UCred,
 };
-use crate::socket::{opts, tcp::TcpSock, udp::UdpSock, unix::UnixSock};
+use crate::socket::{control::{ControlList, PktInfo}, datagram::MSG_ERRQUEUE};
+use crate::socket::{icmp, opts, tcp::TcpSock, udp::UdpSock, unix::UnixSock};
 
 const AF_UNIX: u16 = 1;
 const AF_INET: u16 = 2;
@@ -35,6 +36,7 @@ const SOCK_MAX: u16 = 11;
 const SOCK_TYPE_MASK: u32 = 0xf;
 const SOCK_NONBLOCK: u32 = 0o4000;
 const SOCK_CLOEXEC: u32 = 0o2000000;
+const IPPROTO_ICMP: i32 = 1;
 const IPPROTO_TCP: i32 = 6;
 const IPPROTO_UDP: i32 = 17;
 /// Linux's IPPROTO_MAX: an AF_INET protocol outside 0..IPPROTO_MAX is EINVAL.
@@ -224,7 +226,9 @@ fn discard_rights(rights: impl IntoIterator<Item = FileDescriptor>) {
 
 /// The family, type and protocol a new socket gets, with Linux's checks in
 /// Linux's order: the family's range (EAFNOSUPPORT), the type's (EINVAL),
-/// then the family's own checks. AF_UNIX takes SOCK_RAW as SOCK_DGRAM.
+/// then the family's own checks. AF_INET has raw sockets for ICMP alone
+/// (raw(7)) and ICMP datagram sockets (icmp(7)), which `icmp::open` admits
+/// callers to. AF_UNIX takes SOCK_RAW as SOCK_DGRAM.
 fn check_kind(family: i32, kind: u16, protocol: i32) -> Result<(u16, u16, u16), i32> {
     if !(0..AF_MAX).contains(&family) {
         return Err(EAFNOSUPPORT);
@@ -239,7 +243,11 @@ fn check_kind(family: i32, kind: u16, protocol: i32) -> Result<(u16, u16, u16), 
             }
             let (want, number) = match kind {
                 SOCK_STREAM => (IPPROTO_TCP, 6),
+                SOCK_DGRAM if protocol == IPPROTO_ICMP => (IPPROTO_ICMP, 1),
                 SOCK_DGRAM => (IPPROTO_UDP, 17),
+                // raw(7): a raw socket names its protocol, which 0 does not.
+                SOCK_RAW if protocol == 0 => return Err(EPROTONOSUPPORT),
+                SOCK_RAW => (IPPROTO_ICMP, 1),
                 _ => return Err(ESOCKTNOSUPPORT),
             };
             if protocol != 0 && protocol != want {
@@ -268,6 +276,7 @@ fn create(family: i32, kind: u16, protocol: i32) -> Result<Arc<Socket>, i32> {
         (AF_INET, SOCK_STREAM) => {
             Socket::new(AF_INET, SOCK_STREAM, protocol, SocketProto::Tcp(TcpSock::new()))
         }
+        (AF_INET, _) if i32::from(protocol) == IPPROTO_ICMP => icmp::open(kind),
         (AF_INET, _) => Socket::new(AF_INET, SOCK_DGRAM, protocol, SocketProto::Udp(UdpSock::new()?)),
         _ => Socket::new(AF_UNIX, kind, 0, SocketProto::Unix(UnixSock::new(kind))),
     }
@@ -517,7 +526,7 @@ pub fn sys_getsockopt(fd: u64, level: u64, name: u64, optval: u64, optlen: u64) 
         }
         let mut out = OptBuf::new();
         opts::getsockopt(&sk, level as i32, name as i32, &mut out)?;
-        let n = opts::result_len(level as i32, name as i32, room as usize, out.len);
+        let n = opts::result_len(level as i32, name as i32, room as usize, out.len)?;
         user(userptr::write_user_bytes(optval, out.bytes.as_ptr(), n))?;
         user(userptr::copy_to_user(optlen as *mut u32, &(n as u32)))?;
         Ok(0)
@@ -559,19 +568,19 @@ fn sigpipe(result: Result<usize, i32>, flags: u32) -> Result<usize, i32> {
 /// moves them in pieces of at most MAX_IO and returns the bytes sent once a
 /// piece goes short or fails after earlier pieces went (Linux returns the
 /// count, and raises no SIGPIPE, once anything was sent). A datagram or
-/// record goes whole, and one longer than MAX_IO is EMSGSIZE. `rights` and
-/// `dest` go with the first piece.
+/// record goes whole, and one longer than MAX_IO is EMSGSIZE. `control`
+/// and `dest` go with the first piece.
 fn send_all(
     sk: &Arc<Socket>,
     len: usize,
     flags: u32,
     nonblock: bool,
     mut dest: Option<SockAddr>,
-    rights: impl FnOnce() -> Result<Vec<FileDescriptor>, i32>,
+    control: impl FnOnce() -> Result<SendControl, i32>,
     mut fill: impl FnMut(usize, &mut [u8]) -> Result<(), i32>,
 ) -> Result<usize, i32> {
     if let SocketProto::Tcp(tcp) = &sk.proto {
-        discard_rights(rights()?);
+        discard_rights(control()?.rights);
         let pending = sk.common.take_error();
         let result = if pending == 0 {
             tcp.send_user(sk, len, flags, nonblock, fill)
@@ -586,22 +595,24 @@ fn send_all(
     let mut piece = super::handlers::regular_read::zeroed(len.min(MAX_IO))
         .map_err(|_| ENOMEM)?;
     let cred = send_cred(sk);
-    let mut rights = Some(rights);
+    let mut control = Some(control);
     let mut sent = 0;
     loop {
         let take = (len - sent).min(MAX_IO);
         let piece = &mut piece[..take];
         let result = fill(sent, piece).and_then(|()| {
+            let control = match control.take() {
+                Some(prepare) => prepare()?,
+                None => SendControl::default(),
+            };
             let mut msg = SendMsg {
                 data: piece,
                 dest: dest.take(),
                 flags,
                 nonblock,
-                rights: match rights.take() {
-                    Some(prepare) => prepare()?,
-                    None => Vec::new(),
-                },
+                rights: control.rights,
                 cred,
+                info: control.info,
             };
             send_once(sk, &mut msg)
         });
@@ -663,8 +674,9 @@ fn receive(
     }
     // A datagram socket reports a pending error ahead of its queue, as Linux's
     // datagram receive does. A stream protocol reports it after the bytes
-    // queued before it (TCP on a reset), so it is left to the protocol.
-    if sk.kind != SOCK_STREAM {
+    // queued before it (TCP on a reset), so it is left to the protocol. The
+    // error queue is read apart from both.
+    if sk.kind != SOCK_STREAM && msg.flags & MSG_ERRQUEUE == 0 {
         let pending = sk.common.take_error();
         if pending != 0 {
             return Err(pending);
@@ -695,6 +707,7 @@ fn new_recv(cap: usize, flags: u32, nonblock: bool) -> RecvMsg {
         out_flags: 0,
         from: None,
         rights: Vec::new(),
+        control: ControlList::new(),
     }
 }
 
@@ -702,7 +715,7 @@ fn new_recv(cap: usize, flags: u32, nonblock: bool) -> RecvMsg {
 /// for EPIPE. Called with PM released.
 pub(crate) fn socket_write(sk: &Arc<Socket>, data: &[u8], nonblock: bool) -> SyscallResult {
     to_result(
-        send_all(sk, data.len(), 0, nonblock, None, || Ok(Vec::new()), |at, piece| {
+        send_all(sk, data.len(), 0, nonblock, None, || Ok(SendControl::default()), |at, piece| {
             piece.copy_from_slice(&data[at..at + piece.len()]);
             Ok(())
         })
@@ -724,7 +737,7 @@ pub(crate) fn tcp_socket_write(
             0,
             nonblock,
             None,
-            || Ok(Vec::new()),
+            || Ok(SendControl::default()),
             |at, piece| {
                 user(userptr::read_user_bytes(
                     piece.as_mut_ptr(),
@@ -785,7 +798,7 @@ pub fn sys_sendto(
             flags,
             is_nonblocking(status, flags),
             dest,
-            || Ok(Vec::new()),
+            || Ok(SendControl::default()),
             |at, piece| {
                 user(userptr::read_user_bytes(
                     piece.as_mut_ptr(),
@@ -939,13 +952,21 @@ fn scatter_at(iovs: &[IoVec], mut skip: usize, data: &[u8]) -> Result<(), i32> {
     Ok(())
 }
 
-/// The descriptors a sendmsg control buffer passes with SCM_RIGHTS, each a
-/// counted reference taken from the caller's table. Control messages at
-/// other levels are not this layer's; SCM_RIGHTS on a socket that is not
-/// AF_UNIX, a malformed header, or another SOL_SOCKET type is EINVAL.
-fn read_rights(sk: &Socket, control: u64, controllen: u64) -> Result<Vec<FileDescriptor>, i32> {
+/// What a sendmsg control buffer holds for this layer.
+#[derive(Default)]
+struct SendControl {
+    /// SCM_RIGHTS's descriptors, each a counted reference taken from the
+    /// caller's table.
+    rights: Vec<FileDescriptor>,
+    info: Option<PktInfo>,
+}
+
+/// Read a sendmsg control buffer: SCM_RIGHTS on an AF_UNIX socket and
+/// IP_PKTINFO on an IPv4 datagram one. A malformed header, or another type at
+/// the level of either, is EINVAL; messages at other levels are ignored.
+fn read_control(sk: &Socket, control: u64, controllen: u64) -> Result<SendControl, i32> {
     if controllen == 0 {
-        return Ok(Vec::new());
+        return Ok(SendControl::default());
     }
     if controllen as usize > CONTROL_MAX {
         return Err(ENOBUFS);
@@ -953,6 +974,8 @@ fn read_rights(sk: &Socket, control: u64, controllen: u64) -> Result<Vec<FileDes
     let buffer = copy_in(control, controllen as usize)?;
     let mut fds = [0; SCM_MAX_FD];
     let mut fd_count = 0;
+    let mut info = None;
+    let datagram = sk.family == AF_INET && sk.kind != SOCK_STREAM;
     let mut at = 0usize;
     while at + CMSG_HDR <= buffer.len() {
         let len = u64::from_ne_bytes(buffer[at..at + 8].try_into().map_err(|_| EINVAL)?) as usize;
@@ -974,10 +997,15 @@ fn read_rights(sk: &Socket, control: u64, controllen: u64) -> Result<Vec<FileDes
                 *fd = i32::from_ne_bytes(buffer[off..off + 4].try_into().map_err(|_| EINVAL)?);
             }
             fd_count += count;
+        } else if level == opts::IPPROTO_IP && datagram {
+            if kind != opts::IP_PKTINFO {
+                return Err(EINVAL);
+            }
+            info = Some(PktInfo::parse(&buffer[at + CMSG_HDR..at + len])?);
         }
         at += cmsg_align(len);
     }
-    clone_send_rights(&fds[..fd_count])
+    Ok(SendControl { rights: clone_send_rights(&fds[..fd_count])?, info })
 }
 
 fn clone_send_rights(fds: &[i32]) -> Result<Vec<FileDescriptor>, i32> {
@@ -1021,7 +1049,7 @@ pub fn sys_sendmsg(fd: u64, msg_ptr: u64, msg_flags: u64) -> SyscallResult {
             flags,
             is_nonblocking(status, flags),
             dest,
-            || read_rights(&sk, hdr.control, hdr.controllen),
+            || read_control(&sk, hdr.control, hdr.controllen),
             |at, piece| gather(&iovs, at, piece),
         )?;
         Ok(sent as u64)
@@ -1078,6 +1106,37 @@ fn deliver_rights(
     let mut slots = slots;
     slots.truncate(installed);
     (cmsg_align(len).min(controllen as usize), truncated, slots)
+}
+
+/// Write `control` to the caller's buffer of `room` bytes at `at`: the bytes
+/// used, and whether any were left out. As Linux does, a message that does not
+/// fit is cut short, and one whose header does not fit ends the list.
+fn write_control(control: &ControlList, at: u64, room: usize) -> Result<(usize, bool), i32> {
+    let mut used = 0;
+    for item in control.as_slice() {
+        let left = room - used;
+        if left < CMSG_HDR {
+            return Ok((used, true));
+        }
+        let len = CMSG_HDR + item.data().len();
+        let given = len.min(left);
+        let mut header = [0u8; CMSG_HDR];
+        header[..8].copy_from_slice(&(given as u64).to_ne_bytes());
+        header[8..12].copy_from_slice(&item.level.to_ne_bytes());
+        header[12..].copy_from_slice(&item.kind.to_ne_bytes());
+        let to = at + used as u64;
+        user(userptr::write_user_bytes(to, header.as_ptr(), CMSG_HDR))?;
+        user(userptr::write_user_bytes(
+            to + CMSG_HDR as u64,
+            item.data().as_ptr(),
+            given - CMSG_HDR,
+        ))?;
+        if given < len {
+            return Ok((room, true));
+        }
+        used += cmsg_align(len).min(left);
+    }
+    Ok((used, false))
 }
 
 /// recvmsg(fd, msg, flags). The returned msg_flags carry MSG_CMSG_CLOEXEC
@@ -1153,6 +1212,9 @@ pub fn sys_recvmsg(fd: u64, msg_ptr: u64, msg_flags: u64) -> SyscallResult {
         let used_slots = slots.len().min(rights.len());
         unhold(&slots[used_slots..]);
         slots.truncate(used_slots);
+        // AF_UNIX sockets give rights, and IPv4 ones `msg.control`.
+        let control_room = if hdr.control == 0 { 0 } else { hdr.controllen as usize };
+        let (told, cut) = write_control(&msg.control, hdr.control, control_room)?;
         let (used, truncated, installed) = deliver_rights(
             rights,
             slots,
@@ -1161,12 +1223,12 @@ pub fn sys_recvmsg(fd: u64, msg_ptr: u64, msg_flags: u64) -> SyscallResult {
             flags & MSG_CMSG_CLOEXEC != 0,
         );
         let mut out_flags = msg.out_flags | (flags & MSG_CMSG_CLOEXEC);
-        if truncated {
+        if truncated || cut {
             out_flags |= MSG_CTRUNC;
         }
         let header = user(userptr::copy_to_user(
             (msg_ptr + MSGHDR_CONTROLLEN) as *mut u64,
-            &(used as u64),
+            &((told + used) as u64),
         ))
         .and_then(|()| {
             user(userptr::copy_to_user(

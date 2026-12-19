@@ -126,6 +126,7 @@ fn receive_dma_with_refill(frame: &net_mmio::RxFrame, replenished: bool) {
     let ip = net::ipv4::Ipv4Packet {
         src_ip: PEER_IP,
         dst_ip: net::LOCAL_IP,
+        link: crate::net::interface::Link::Ethernet,
         payload: &[],
     };
     tcp::handle_tcp(
@@ -350,6 +351,7 @@ fn connection_reads_release_fragment_admission() {
     let ip = net::ipv4::Ipv4Packet {
         src_ip: PEER_IP,
         dst_ip: net::LOCAL_IP,
+        link: crate::net::interface::Link::Ethernet,
         payload: &segment,
     };
     tcp::handle_tcp(&ip, segment.as_slice());

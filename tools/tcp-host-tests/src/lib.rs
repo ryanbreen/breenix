@@ -38,10 +38,21 @@ pub mod process {
     pub mod privilege {
         pub enum Operation {
             LowPort,
+            BindToDevice,
         }
-        pub fn require(_: Operation) -> Result<(), i32> {
-            unreachable!("the TCP fixture only uses unprivileged ports")
+        pub fn require(operation: Operation) -> Result<(), i32> {
+            match operation {
+                Operation::LowPort => unreachable!("the TCP fixture only uses unprivileged ports"),
+                Operation::BindToDevice if super::PRIVILEGED.get() => Ok(()),
+                Operation::BindToDevice => Err(crate::errno::EPERM),
+            }
         }
+    }
+
+    thread_local! {
+        /// The caller's identity, as a check sets it.
+        pub static EUID: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+        pub static PRIVILEGED: core::cell::Cell<bool> = const { core::cell::Cell::new(true) };
     }
 
     pub struct Manager {
@@ -99,7 +110,7 @@ pub mod process {
         }
     }
     pub fn manager() -> Option<Manager> {
-        let fd = SOCKET_FD.with(|fd| {
+        let held = SOCKET_FD.with(|fd| {
             fd.borrow().as_ref().map(|entry| {
                 let crate::ipc::fd::FdKind::Socket(sk) = &entry.kind else {
                     unreachable!()
@@ -109,11 +120,13 @@ pub mod process {
                     flags: entry.flags,
                 }
             })
-        })?;
+        });
+        let other = crate::ipc::fd::FileDescriptor { kind: crate::ipc::fd::FdKind::Other, flags: 0 };
+        let fd = held.or_else(|| (EUID.get() != 0).then_some(other))?;
         Some(Manager {
             process: Process {
                 thread_group_id: None,
-                cred: Credentials { euid: 0, egid: 0 },
+                cred: Credentials { euid: EUID.get(), egid: 0 },
                 fd_table: crate::ipc::fd::FdTableInner(fd),
                 id: ProcessId(1),
                 lock_owner: LockOwner,
@@ -345,6 +358,7 @@ mod window_checks;
 mod lookup_checks;
 mod mss_checks;
 mod nagle_checks;
+mod option_checks;
 mod stream_release_checks;
 
 mod fail_alloc;
@@ -390,6 +404,7 @@ fn e1_16_receive_allocation_failure_drops_payload_and_fin_together() {
     let ip = net::ipv4::Ipv4Packet {
         src_ip: flow.id.remote_ip,
         dst_ip: flow.id.local_ip,
+        link: crate::net::interface::Link::Ethernet,
         payload: &segment,
     };
     let before = harness::stat(COUNTER);

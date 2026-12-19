@@ -70,6 +70,10 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         Sys::Rmem | Sys::Wmem => line!(crate::socket::opts::BUF_MAX),
         Sys::SynRetries => line!(crate::net::tcp::MAX_SYN_RETRIES),
         Sys::Retries2 => line!(crate::net::tcp::MAX_RETRIES),
+        Sys::PingGroupRange => {
+            let (low, high) = crate::socket::icmp::ping_groups();
+            render(format_args!("{low}\t{high}\n"))
+        }
         // admin-guide/sysctl/vm: percentage of dirtyable memory.
         Sys::DirtyRatio => line!(crate::memory::dirty_limit::Limits::from_dirtyable(100, 0).limit),
         Sys::Root

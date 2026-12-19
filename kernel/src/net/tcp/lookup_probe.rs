@@ -64,7 +64,7 @@ pub(crate) fn seed_wildcard(
                 id,
                 backlog: 4,
                 owner_pid,
-                reuse: false,
+                claim: Claim::default(),
                 ttl: 64,
                 rcv_cap: DEFAULT_RCVBUF / 2,
                 owner: None,

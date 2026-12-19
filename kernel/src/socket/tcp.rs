@@ -20,7 +20,7 @@ use spin::Mutex;
 use super::addr::SockAddr;
 use super::object::{ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
 use super::wait::{now_ns, wait_until};
-use crate::net::tcp::{self, ConnectionId, ListenerId, RecvInto, RecvResult};
+use crate::net::tcp::{self, Claim, ConnectionId, ListenerId, RecvInto, RecvResult};
 use crate::syscall::errno;
 
 const POLLIN: u16 = crate::ipc::poll::events::POLLIN as u16;
@@ -53,6 +53,25 @@ struct Inner {
     /// The address and port bind() gave, which connect to AF_UNSPEC returns
     /// the socket to.
     bound: Option<([u8; 4], u16)>,
+    /// What the options said when the socket was bound, which its place in the
+    /// port table was made with. They change only for what comes after.
+    claim: Claim,
+}
+
+impl Inner {
+    /// The claim of the listener or connection that takes over the binding.
+    fn claim_now(&self, sk: &Socket) -> Claim {
+        Claim { device: sk.common.device(), ..self.claim }
+    }
+}
+
+/// The claim a bind makes on its port now.
+fn claim(sk: &Socket) -> Claim {
+    let group = sk.common.port_group();
+    if group.is_some() {
+        crate::net::flow::prepare();
+    }
+    Claim { reuse: sk.common.reuseaddr(), group, device: None }
 }
 
 pub struct TcpSock {
@@ -65,6 +84,7 @@ impl TcpSock {
             inner: Mutex::new(Inner {
                 state: TcpSockState::Unbound,
                 bound: None,
+                claim: Claim::default(),
             }),
         }
     }
@@ -74,6 +94,7 @@ impl TcpSock {
             inner: Mutex::new(Inner {
                 state: TcpSockState::Connected(conn),
                 bound: None,
+                claim: Claim::default(),
             }),
         }
     }
@@ -223,6 +244,7 @@ impl TcpSock {
             inner: Mutex::new(Inner {
                 state,
                 bound: inner.bound.take(),
+                claim: inner.claim,
             }),
         }
     }
@@ -241,7 +263,7 @@ impl TcpSock {
             }
         }
         inner.state = match inner.bound {
-            Some((addr, port)) if tcp::tcp_bind_port(addr, port, reuse).is_ok() => {
+            Some((addr, port)) if tcp::tcp_bind_port(addr, port, inner.claim).is_ok() => {
                 TcpSockState::Bound { addr, port }
             }
             _ => {
@@ -284,9 +306,10 @@ fn apply_options(sk: &Socket, conn: &ConnectionId) -> bool {
         sk.common.with_opts(|o| tcp::ConnOptions {
             rcvbuf: o.rcvbuf,
             sndbuf: o.sndbuf,
-            keepalive: o.keepalive,
+            keepalive: o.keepalive.then_some(o.keep),
             nodelay: o.nodelay,
             reuse: o.reuseaddr,
+            device: o.device,
             ttl: o.ttl,
         })
     })
@@ -331,7 +354,7 @@ impl ProtoOps for TcpSock {
             crate::process::privilege::require(crate::process::privilege::Operation::LowPort)
                 .map_err(|errno| errno as i32)?;
         }
-        let reuse = sk.common.reuseaddr();
+        let claim = claim(sk);
         let mut inner = self.inner.lock();
         if !matches!(inner.state, TcpSockState::Unbound) {
             return Err(errno::EINVAL);
@@ -340,26 +363,30 @@ impl ProtoOps for TcpSock {
             return Err(errno::EADDRNOTAVAIL);
         }
         let port = if port == 0 {
-            tcp::tcp_bind_ephemeral(addr)?
+            tcp::tcp_bind_ephemeral(addr, claim)?
         } else {
-            tcp::tcp_bind_port(addr, port, reuse)?;
+            tcp::tcp_bind_port(addr, port, claim)?;
             port
         };
         inner.state = TcpSockState::Bound { addr, port };
         inner.bound = Some((addr, port));
+        inner.claim = claim;
         Ok(())
     }
 
     fn listen(&self, sk: &Arc<Socket>, backlog: i32) -> Result<(), i32> {
         let backlog = backlog.max(0) as usize;
         let pid = super::object::caller_pid();
-        let reuse = sk.common.reuseaddr();
+        let claim = claim(sk);
         let mut inner = self.inner.lock();
         let (ttl, rcvbuf) = sk.common.with_opts(|o| (o.ttl, o.rcvbuf));
         let (addr, port, autobound) = match inner.state {
             TcpSockState::Bound { addr, port } => (addr, port, false),
             // Linux binds a socket that was never bound to an ephemeral port.
-            TcpSockState::Unbound => ([0; 4], tcp::tcp_bind_ephemeral([0; 4])?, true),
+            TcpSockState::Unbound => {
+                inner.claim = claim;
+                ([0; 4], tcp::tcp_bind_ephemeral([0; 4], claim)?, true)
+            }
             // A second listen changes only the backlog.
             TcpSockState::Listening { id, .. } => {
                 tcp::tcp_set_backlog(id, backlog);
@@ -372,7 +399,7 @@ impl ProtoOps for TcpSock {
             port,
             backlog,
             pid,
-            reuse,
+            inner.claim_now(sk),
             ttl,
             rcvbuf,
             Some(Arc::downgrade(sk)),
@@ -385,7 +412,7 @@ impl ProtoOps for TcpSock {
             // the port back.
             Err(error) => {
                 if autobound {
-                    tcp::tcp_unbind_port(addr, port);
+                    tcp::tcp_unbind_port(addr, port, claim);
                 }
                 Err(error)
             }
@@ -431,16 +458,20 @@ impl ProtoOps for TcpSock {
             _ => return Err(errno::EAFNOSUPPORT),
         };
         let pid = super::object::caller_pid();
+        let claim = claim(sk);
         let conn = {
             let mut inner = self.inner.lock();
             let (ttl, rcvbuf) = sk.common.with_opts(|o| (o.ttl, o.rcvbuf));
             let (bind_addr, local_port, autobound) = match inner.state {
                 // An exhausted ephemeral range is EADDRNOTAVAIL for connect.
-                TcpSockState::Unbound => match tcp::tcp_bind_ephemeral([0; 4]) {
-                    Ok(port) => ([0; 4], port, true),
-                    Err(errno::EADDRINUSE) => return Err(errno::EADDRNOTAVAIL),
-                    Err(error) => return Err(error),
-                },
+                TcpSockState::Unbound => {
+                    inner.claim = claim;
+                    match tcp::tcp_bind_ephemeral([0; 4], claim) {
+                        Ok(port) => ([0; 4], port, true),
+                        Err(errno::EADDRINUSE) => return Err(errno::EADDRNOTAVAIL),
+                        Err(error) => return Err(error),
+                    }
+                }
                 TcpSockState::Bound { addr, port } => (addr, port, false),
                 TcpSockState::Connected(conn) => {
                     return Err(match tcp::tcp_get_state(&conn) {
@@ -455,11 +486,12 @@ impl ProtoOps for TcpSock {
             // The connection takes over the binding, or the socket keeps it.
             let conn = match tcp::tcp_connect_socket(
                 bind_addr, local_port, remote_ip, remote_port, pid, ttl, rcvbuf,
+                inner.claim_now(sk),
             ) {
                 Ok(conn) => conn,
                 Err(error) => {
                     if autobound {
-                        tcp::tcp_unbind_port(bind_addr, local_port);
+                        tcp::tcp_unbind_port(bind_addr, local_port, claim);
                     }
                     return Err(error);
                 }
@@ -658,7 +690,9 @@ impl ProtoOps for TcpSock {
                 }
             }
             TcpSockState::Listening { id, .. } => {
-                tcp::tcp_set_listener_options(id, || sk.common.with_opts(|o| (o.ttl, o.rcvbuf)));
+                tcp::tcp_set_listener_options(id, || {
+                    sk.common.with_opts(|o| (o.ttl, o.rcvbuf, o.device))
+                });
             }
             _ => {}
         }
@@ -676,7 +710,10 @@ impl ProtoOps for TcpSock {
                     linger_close(sk, &conn, seconds);
                 }
             }
-            TcpSockState::Bound { addr, port } => tcp::tcp_unbind_port(addr, port),
+            TcpSockState::Bound { addr, port } => {
+                let claim = self.inner.lock().claim;
+                tcp::tcp_unbind_port(addr, port, claim);
+            }
             TcpSockState::Unbound => {}
         }
         // The FIN or RST goes out now.
