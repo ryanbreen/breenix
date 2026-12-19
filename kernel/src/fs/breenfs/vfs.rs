@@ -10,6 +10,8 @@ mod dirty_pool;
 use dirty_pool::{DirtyMount, DirtyPool, QueueTicket};
 #[path = "vfs_admission.rs"]
 mod admission;
+#[path = "fallocate.rs"]
+mod fallocate;
 use admission::reaches_background;
 
 // Host checks: the default fixture's `limit` and write part, in bytes.
@@ -1608,6 +1610,8 @@ impl NodeState {
 #[derive(Default)]
 struct GenPages {
     pages: DirtyPages,
+    // fallocate(2) KEEP_SIZE can reserve zero pages beyond visible EOF.
+    allocated_end: u64,
     // The file's page cache, whose frames `pages` shares (E3-8): adoption
     // cleans them there once the generation is durable and adopted.
     cache: Option<MapWeak>,
@@ -5625,8 +5629,13 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
                 Err(e) => return Err(errno(e)),
             };
             // Each run's drain changes only the inode's nblocks.
-            node.pages.stage_runs_shared(size, |offset, length, fill| {
-                files.drain_filled(device, ino, offset, length, fill, self.credits.is_some()).map_err(errno)?;
+            node.pages.stage_runs_shared(size.max(node.allocated_end), |offset, length, fill| {
+                // KEEP_SIZE reserves the whole run, but mapped stores beyond
+                // EOF must stay private to memory. RunFill zeroes the rest.
+                let visible = size.saturating_sub(offset).min(length as u64) as usize;
+                files.drain_filled(device, ino, offset, length, &|out| {
+                    out.put_fill(visible, fill);
+                }, self.credits.is_some()).map_err(errno)?;
                 files.take_placed(|addr, bytes| stream.start_run(addr, bytes));
                 Ok(())
             })?;
@@ -8007,6 +8016,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         node: &VNode,
         req: WriteReq,
         bytes: &[u8],
+        keep_size: bool,
     ) -> Result<WriteResult, WriteError> {
         let split = if state.nodes.get(&node.ino).is_some_and(|n| n.splitting) {
             Split::Held
@@ -8054,7 +8064,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     let first_data = inode.size == 0 && inode.nblocks == 0;
                     // The inode this write stores, and its tree edit planned
                     // and reserved, before any page changes (review C2).
-                    inode.size = inode.size.max(end);
+                    if !keep_size { inode.size = inode.size.max(end); }
                     inode.mtime = now();
                     inode.ctime = inode.mtime;
                     if req.clear_setid {
@@ -8213,6 +8223,12 @@ impl<W: Wait + 'static> BreenFs<W> {
         #[cfg(test)]
         measurement::part_copied();
         state.share_pages(node.ino, written);
+        if keep_size && end > inode.size {
+            let open = state.dirty.get_mut(&node.ino).expect("just shared pages");
+            open.allocated_end = open.allocated_end.max(end);
+            // Journal DATA records stop at EOF. Use a checkpoint for this cut.
+            if let Some(records) = state.files.journal.as_mut() { records.refused = true; }
+        }
         #[cfg(any(test, feature = "profile"))]
         drop(copy_stage);
         #[cfg(any(test, feature = "profile"))]
@@ -8280,7 +8296,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     .admit_data(node.ino, touched_bytes(end - done), Split::Held, CostOp::Write)
                     .map_err(WriteError::from),
             }
-            .and_then(|guard| self.write_part(CostOp::Write, guard, node, part, &bytes[done..end]));
+            .and_then(|guard| self.write_part(CostOp::Write, guard, node, part, &bytes[done..end], false));
             let written = match (written, start) {
                 (Ok(written), _) => written,
                 (Err(error), None) => return Err(error),
@@ -11055,6 +11071,22 @@ fn snapshot_name(request: &SnapshotRequest) -> Result<&[u8], Errno> {
     Ok(name)
 }
 
+/// Serialize both truncate and fallocate with cache readers and writers.
+/// Drain a deferred birth before taking the I/O lock, then acquire the
+/// mount lock inside the edit (E3 plan 7.3 and 15).
+fn resize<W: Wait + 'static>(
+    fs: &BreenFs<W>,
+    node: &VNode,
+    edit: impl FnOnce() -> Result<(), Errno>,
+) -> Result<(), Errno> {
+    let _mutation = i7::exception("mutation");
+    let _operation = fs.inner.costs.span(CostOp::Resize, CostPhase::Operation);
+    fs.check_node(node)?;
+    let _exact = fs.begin_exact_file_edit(node.ino, CostOp::Resize)?;
+    let _io = node.map.io_exclusive();
+    edit()
+}
+
 impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn ioctl(&self, node: &VNode, request: u64, arg: u64) -> Result<u64, Errno> {
         self.check_node(node)?;
@@ -11508,6 +11540,15 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         // A read-only observer must check for a new publication on storage
         // access. The staging tree's opens are serialized with its detach.
         (self.inner.writable && self.inner.overlay.get().is_none() && !staged(ino)).then_some(&self.inner.path_cache)
+    }
+    fn hold_directory(&self, node: Arc<VNode>) -> Result<Arc<VNode>, Errno> {
+        let Some(overlay) = self.inner.overlay.get() else { return Ok(node) };
+        self.check_node(&node)?;
+        let held = overlay.pins.lock().hold_directory(&node)?;
+        // Register before revalidating. A removal that already passed its
+        // commit check wins, and a later one observes the hold under pins.
+        self.getattr(node.ino)?;
+        Ok(held)
     }
     fn release_path_pins(&self) -> Result<(), Errno> {
         if self.inner.writable {
@@ -12196,7 +12237,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 let state = self.admit_data(node.ino, touched_bytes(bytes.len()), Split::No, CostOp::Write)?;
                 #[cfg(any(test, feature = "profile"))]
                 drop(admit);
-                return self.write_part(CostOp::Write, state, node, req, bytes);
+                return self.write_part(CostOp::Write, state, node, req, bytes, false);
             }
             // N2, 11.5a: admit a larger call part by part so its dirty pages stay
             // inside the limit, holding the file's mark from the first part to the
@@ -12214,6 +12255,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         if matches!(result, Err(WriteError::Filesystem(Errno(ENOMEM)))) { report_nomem("write", node.ino); }
         result
     }
+    fn fallocate(&self, node: &VNode, mode: u32, offset: u64, len: u64, clear_setid: bool) -> Result<(), Errno> {
+        resize(self, node, || self.allocate_range(node, mode, offset, len, clear_setid))
+    }
     fn resize(
         &self,
         node: &VNode,
@@ -12221,13 +12265,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         clear_setid: bool,
         check: &dyn Fn(NodeAttrs) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
-        let _mutation = i7::exception("mutation");
-        let _operation = self.inner.costs.span(CostOp::Resize, CostPhase::Operation);
-        self.check_node(node)?;
-        let _exact = self.begin_exact_file_edit(node.ino, CostOp::Resize)?;
-        // Before the mount lock (E3 plan 7.3, 15): a read through the cache
-        // sees the old size and bytes or the new ones.
-        let _io = node.map.io_exclusive();
+        resize(self, node, || {
         // Shrinking can keep one zeroed partial tail page.
         let mut admitted = self.admit_data(node.ino, BLOCK_SIZE as u64, Split::No, CostOp::Resize)?;
         let mut staged = Staged::default();
@@ -12348,6 +12386,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                     None
                 };
                 open.pages.truncate(size);
+                open.allocated_end = open.allocated_end.min(size);
                 // A frozen generation's pages past the new EOF are not this
                 // generation's bytes, even if the file grows again (601(2)).
                 // Hide them only once the shrink succeeded: a failed one
@@ -12413,6 +12452,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }
         return result;
         }
+        })
     }
     fn writeback_pages(
         &self,
@@ -12433,7 +12473,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }
         mapping.staged_generation.set(None);
         let _exact = self.begin_exact_file_edit(node.ino, CostOp::Writeback)?;
-        let offset = page.checked_mul(BLOCK_SIZE as u64).ok_or(Errno(EFBIG))?;
+        let block = BLOCK_SIZE as u64;
+        let base = page.checked_mul(block).ok_or(Errno(EFBIG))?;
+        let last = page + (bytes.len() as u64).div_ceil(block);
+        let mut cursor = page;
         // The caller can reuse its mapped-page snapshot after this call. Only
         // this private copy enters the dirty map and later CRC calculation.
         let mut bounce = Vec::new();
@@ -12444,16 +12487,26 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let mut admitted = self.admit(touched_bytes(bounce.len()), CostOp::Writeback)?;
         let mut staged = Staged::default();
         loop {
-        let (mut state, (inode, length, grant, before, prepared)) = self.reserve_with_pressure(
+        let (mut state, run) = self.reserve_with_pressure(
             CostOp::Writeback, admitted, || self.admit(touched_bytes(bounce.len()), CostOp::Writeback), |state| {
                 if !mapping.writable {
                     return Err(Errno(EROFS).into());
                 }
                 let mut inode = state.regular(node.ino)?;
-                let length = inode.size.saturating_sub(offset).min(bounce.len() as u64) as usize;
-                if length == 0 {
-                    return Ok((inode, length, None, None, None));
+                // A punch may have retired part of this snapshot before
+                // admission. Only stage contiguous pages still held dirty.
+                let mut dirty = node.map.dirty_indexes(cursor, last);
+                let Some(first) = dirty.next() else { return Ok(None) };
+                let mut stop = first + 1;
+                for index in dirty {
+                    if index != stop { break; }
+                    stop += 1;
                 }
+                let offset = first * block;
+                let start = (offset - base) as usize;
+                let length = inode.size.saturating_sub(offset).min((stop - first) * block)
+                    .min((bounce.len() - start) as u64) as usize;
+                if length == 0 { return Ok(None); }
                 state.root_change(node.ino, &self.inner.root_frozen)?;
                 state.files.make_room(1).map_err(errno)?;
                 // The inode replay record's comparison copy precedes the page edit.
@@ -12463,22 +12516,23 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 inode.ctime = inode.mtime;
                 let prepared = state.files.prepare_inode(node.ino, inode).map_err(errno)?;
                 let grant = state.reserve_data(node.ino, offset, length, Operation::Allocate, false)?;
-                Ok((inode, length, Some(grant), before, Some(prepared)))
+                Ok(Some((inode, first, stop, offset, start, length, grant, before, prepared)))
             },
         )?;
         let _edit = self.inner.costs.span(CostOp::Writeback, CostPhase::Edit);
-        let Some(grant) = grant else { return Ok(()); };
+        let Some((inode, first, stop, offset, start, length, grant, before, prepared)) = run else { return Ok(()) };
         // A write may have completed since the caller's snapshot, or while a
         // refused attempt staged its EOF page with the lock released. It
         // copied its bytes into the mapped pages under this lock, so take
         // those pages' bytes now (review C1 on #3310).
-        node.map.refresh_writeback(page, &mut bounce[..length]);
+        let run = &mut bounce[start..start + length];
+        node.map.refresh_writeback(first, run);
         let result = self.edit_pages(&mut state, node.ino, "writeback-read-metadata", &mut staged, |open, read| {
             open.cache.get_or_insert_with(|| node.map.downgrade());
-            open.pages.write(offset, &bounce[..length], read)
+            open.pages.write(offset, run, read)
         });
         if result.is_ok() {
-            node.map.disown(page, page + (length as u64).div_ceil(BLOCK_SIZE as u64));
+            node.map.disown(first, stop);
             node.map.note_change(state.open_generation());
         }
         if staged.needs_io() {
@@ -12490,12 +12544,15 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }
         state.finish_data(node.ino, grant, result)?;
         state.files.replay_bounds = None;
-        let prepared = prepared.ok_or(Errno(EIO))?;
         let result = state.files.put_prepared_inode(node.ino, before, inode, prepared);
         let result = state.edited(&[node.ino], result);
         state.after_pages("writeback-inode", result)?;
         mapping.staged_generation.set(Some(state.open_generation()));
-        return Ok(());
+        if stop == last { return Ok(()); }
+        drop(state);
+        cursor = stop;
+        staged = Staged::default();
+        admitted = self.admit(touched_bytes(bounce.len()), CostOp::Writeback)?;
         }
     }
     fn clear_mapping_privilege(&self, node: &VNode) -> Result<(), Errno> {

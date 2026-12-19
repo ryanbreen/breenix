@@ -2,6 +2,11 @@
 /// Like the named case allowances, this only selects from the suite's
 /// declared table. The runner keeps the original order, deadlines and verdicts.
 pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'static str]> {
+    if suite == "filesystem" && only == Some("breenfs-console") {
+        return Some(&[
+            "test-root/keep-size", "test-root/punch-hole", "test-root/zero-range", "test-root/rmdir-loop", "test-root/vt-lock",
+        ]);
+    }
     if suite == "users" && only == Some("proc-devices") {
         return Some(&[
             "proc-dev/locks", "proc-dev/slabinfo", "proc-dev/tpgid", "proc-dev/fd-links",
