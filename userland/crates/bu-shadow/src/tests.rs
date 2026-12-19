@@ -141,3 +141,32 @@ fn move_and_remove() {
     assert!(!mail.exists());
     assert!(!f.0.join("home/b").exists());
 }
+
+#[test]
+fn command_status() {
+    let f = Fixture::new("status");
+    let cases: &[(&str, &[&[u8]], u8)] = &[
+        ("useradd", &[b"a"], 9),
+        ("groupadd", &[b"a"], 9),
+        ("useradd", &[b"-u", b"1000", b"b"], 4),
+        ("groupadd", &[b"-g", b"1000", b"b"], 4),
+        ("useradd", &[b"-g", b"missing", b"b"], 6),
+        ("useradd", &[b"-u", b"abc", b"b"], 3),
+        ("userdel", &[b"missing"], 6),
+        ("usermod", &[b"missing"], 6),
+        ("groupdel", &[b"missing"], 6),
+        ("groupmod", &[b"missing"], 6),
+        ("groupdel", &[b"a"], 8),
+    ];
+    for &(tool, args, status) in cases {
+        let error = f.cmd(tool, args).unwrap_err();
+        assert_eq!(exit_status(tool, &error), status, "{tool}: {error}");
+    }
+    assert_eq!(
+        main(
+            "useradd",
+            ["useradd", "--bogus"].into_iter().map(OsString::from)
+        ),
+        ExitCode::from(2)
+    );
+}

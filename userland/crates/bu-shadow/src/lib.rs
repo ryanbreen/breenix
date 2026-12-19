@@ -163,12 +163,29 @@ pub fn main(tool: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
             if !e.is_empty() {
                 eprintln!("{tool}: {e}")
             }
-            ExitCode::from(if matches!(tool, "pwck" | "grpck") {
-                2
-            } else {
-                1
-            })
+            ExitCode::from(exit_status(tool, &e))
         }
+    }
+}
+
+fn exit_status(tool: &str, error: &str) -> u8 {
+    match error {
+        "invalid option or missing value"
+        | "expected one name"
+        | "incompatible options"
+        | "append requires groups"
+        | "supply a name or ID"
+        | "choose one root" => 2,
+        _ if matches!(tool, "pwck" | "grpck") => 2,
+        "invalid number" | "invalid name" | "invalid date" => 3,
+        "ID reserved or already in use" | "group ID in use" => 4,
+        "unknown account or group" | "unknown group" => 6,
+        "primary group is in use" | "user has running processes" => 8,
+        "account already exists"
+        | "group already exists"
+        | "group exists"
+        | "login already in use" => 9,
+        _ => 1,
     }
 }
 
