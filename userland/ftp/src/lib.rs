@@ -102,10 +102,8 @@ fn autologin(ftp: &mut Session, host: &[u8]) -> io::Result<()> {
         let mut tokens = bytes
             .split(|b| *b == 10)
             .flat_map(|l| {
-                l.split(|b| *b == b'#')
-                    .next()
-                    .unwrap()
-                    .split(u8::is_ascii_whitespace)
+                l.split(u8::is_ascii_whitespace)
+                    .take_while(|word| !word.starts_with(b"#"))
             })
             .filter(|s| !s.is_empty());
         let mut selected = false;
