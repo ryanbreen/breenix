@@ -143,6 +143,10 @@ impl Options {
         if self.keep && file.metadata()?.blocks() > meta.blocks() {
             return Ok(());
         }
+        let created = file.metadata()?;
+        if created.uid() != meta.uid() || created.gid() != meta.gid() {
+            std::os::unix::fs::fchown(&file, Some(meta.uid()), Some(meta.gid()))?;
+        }
         file.set_permissions(fs::Permissions::from_mode(meta.mode() & 0o777))?;
         file.set_modified(meta.modified()?)?;
         let current = source.symlink_metadata()?;
