@@ -16,7 +16,7 @@ use super::opts::{
 use crate::net::icmp::Cause;
 use crate::net::interface::{Link, NetConfig};
 use crate::net::ipv4::Ipv4Packet;
-use crate::syscall::errno::{EACCES, EAGAIN, EINVAL, ENETUNREACH, ENOMEM};
+use crate::syscall::errno::{EACCES, EAGAIN, EINVAL, EMSGSIZE, ENETUNREACH, ENOMEM};
 
 const ANY: [u8; 4] = [0; 4];
 const AF_INET: u16 = 2;
@@ -25,7 +25,8 @@ const MSG_PEEK: u32 = 0x2;
 const MSG_DONTROUTE: u32 = 0x4;
 const MSG_TRUNC: u32 = 0x20;
 pub const MSG_ERRQUEUE: u32 = 0x2000;
-/// ip(7): the error came in an ICMP packet.
+/// ip(7): this host found the error, or it came in an ICMP packet.
+const SO_EE_ORIGIN_LOCAL: u8 = 1;
 const SO_EE_ORIGIN_ICMP: u8 = 2;
 // poll(2).
 const POLLIN: u16 = 0x1;
@@ -205,8 +206,8 @@ impl PacketQueue {
 /// An error about a packet this socket sent.
 struct QueuedError {
     cause: Cause,
-    /// Who reported it.
-    offender: [u8; 4],
+    /// Who reported it; None for an error this host found.
+    offender: Option<[u8; 4]>,
     arrival: Arrival,
     /// Where the packet was going.
     to: ([u8; 4], u16),
@@ -256,9 +257,13 @@ impl ErrorQueue {
     }
 
     /// recv(2) with MSG_ERRQUEUE: the oldest error, or EAGAIN at once. The
-    /// socket's pending error becomes the next one's, if one is queued.
+    /// socket's pending error becomes the next one's, if one is queued that no
+    /// send returned.
     pub fn take(&mut self, sk: &Socket, msg: &mut RecvMsg, wants: Wants) -> Result<usize, i32> {
         let error = self.errors.front().ok_or(EAGAIN)?;
+        // Only a report arrived, from an interface and with a TTL.
+        let arrived = error.offender.is_some();
+        let wants = Wants { pktinfo: wants.pktinfo && arrived, ttl: wants.ttl && arrived, ..wants };
         let n = give(&error.data, msg)?;
         msg.out_flags |= MSG_ERRQUEUE;
         msg.from = Some(SockAddr::Inet { addr: error.to.0, port: error.to.1 });
@@ -267,7 +272,8 @@ impl ErrorQueue {
         if let Some(error) = self.errors.pop_front() {
             self.bytes -= error.data.len() + Self::OVERHEAD;
         }
-        sk.common.set_error(self.errors.front().map_or(0, |next| next.cause.errno));
+        let next = self.errors.front().filter(|next| next.offender.is_some());
+        sk.common.set_error(next.map_or(0, |next| next.cause.errno));
         Ok(n)
     }
 }
@@ -277,19 +283,24 @@ impl QueuedError {
     /// where SO_EE_OFFENDER finds it.
     fn extended(&self) -> [u8; 32] {
         let mut bytes = [0; 32];
+        let origin = if self.offender.is_some() { SO_EE_ORIGIN_ICMP } else { SO_EE_ORIGIN_LOCAL };
         bytes[..4].copy_from_slice(&self.cause.errno.to_ne_bytes());
-        bytes[4..7].copy_from_slice(&[SO_EE_ORIGIN_ICMP, self.cause.kind, self.cause.code]);
+        bytes[4..7].copy_from_slice(&[origin, self.cause.kind, self.cause.code]);
         bytes[8..12].copy_from_slice(&self.cause.mtu.to_ne_bytes());
-        bytes[16..18].copy_from_slice(&AF_INET.to_ne_bytes());
-        bytes[20..24].copy_from_slice(&self.offender);
+        if let Some(offender) = self.offender {
+            bytes[16..18].copy_from_slice(&AF_INET.to_ne_bytes());
+            bytes[20..24].copy_from_slice(&offender);
+        }
         bytes
     }
 }
 
-/// An ICMP error about a packet one of this host's sockets sent.
+/// An error about a packet one of this host's sockets sent.
 pub struct Report<'a> {
     pub cause: Cause,
-    pub offender: [u8; 4],
+    /// Who reported it by ICMP; None for an error this host found, which the
+    /// send returns.
+    pub offender: Option<[u8; 4]>,
     pub arrival: &'a Arrival,
     pub to: ([u8; 4], u16),
     pub payload: &'a [u8],
@@ -308,8 +319,28 @@ impl Report<'_> {
         } else if !(connected && self.cause.hard) {
             return false;
         }
-        sk.common.set_error(self.cause.errno);
+        if self.offender.is_some() {
+            sk.common.set_error(self.cause.errno);
+        }
         true
+    }
+}
+
+/// A send to `to` fails with EMSGSIZE: no packet is fragmented, and this one is
+/// over the interface's MTU. `tell` gives the report of that to the socket.
+pub fn too_big(sk: &Socket, to: ([u8; 4], u16), tell: impl FnOnce(&Report) -> bool) {
+    let mtu = crate::net::config().mtu.into();
+    let arrival = Arrival {
+        link: Link::Ethernet,
+        dst: ANY,
+        local: ANY,
+        broadcast: false,
+        ttl: 0,
+        time: crate::time::get_real_time_ns(),
+    };
+    let cause = Cause { kind: 0, code: 0, errno: EMSGSIZE, hard: false, mtu };
+    if tell(&Report { cause, offender: None, arrival: &arrival, to, payload: &[] }) {
+        sk.common.notify();
     }
 }
 

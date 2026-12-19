@@ -6,8 +6,8 @@ use spin::Mutex;
 
 use super::addr::SockAddr;
 use super::datagram::{
-    poll_bits, source_for, takes_from, Arrival, ErrorQueue, PacketQueue, Refused, Report, Wants,
-    MSG_ERRQUEUE,
+    poll_bits, source_for, takes_from, too_big, Arrival, ErrorQueue, PacketQueue, Refused, Report,
+    Wants, MSG_ERRQUEUE,
 };
 use super::object::{ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
 use super::opts::{IPPROTO_IP, IP_RECVERR};
@@ -468,7 +468,7 @@ pub fn report(arrival: &Arrival, offender: [u8; 4], quote: &Quote) -> Delivery {
     let SocketProto::Udp(udp) = &sk.proto else {
         return Delivery::NoReceiver;
     };
-    let report = Report { cause: quote.cause, offender, arrival, to, payload };
+    let report = Report { cause: quote.cause, offender: Some(offender), arrival, to, payload };
     let told = with_locked_masked(udp, |s| report.tell(&sk, &mut s.errors, s.peer.is_some()));
     if told {
         sk.common.notify();
@@ -672,6 +672,9 @@ impl ProtoOps for UdpSock {
         match result {
             Ok(()) => counters::count(Mib::UdpOutDatagrams),
             Err(ENOBUFS) => counters::count(Mib::UdpSndbufErrors),
+            Err(EMSGSIZE) => too_big(sk, (dst, dst_port), |report| {
+                with_locked_masked(self, |s| report.tell(sk, &mut s.errors, s.peer.is_some()))
+            }),
             Err(_) => {}
         }
         if let SendPlan::Flush {

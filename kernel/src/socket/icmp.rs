@@ -21,7 +21,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use super::addr::SockAddr;
 use super::control::PktInfo;
 use super::datagram::{
-    poll_bits, source_for, takes_from, Arrival, ErrorQueue, PacketQueue, Report, Wants,
+    poll_bits, source_for, takes_from, too_big, Arrival, ErrorQueue, PacketQueue, Report, Wants,
     MSG_ERRQUEUE,
 };
 use super::object::{ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
@@ -29,12 +29,12 @@ use super::opts::{IPPROTO_IP, IP_RECVERR};
 use super::wait::wait_until;
 use crate::fs::permissions::Credentials;
 use crate::net::icmp::{IcmpPacket, Quote, ICMP_ECHO_REPLY, ICMP_ECHO_REQUEST, ICMP_HEADER_SIZE};
-use crate::net::ipv4::{internet_checksum, Ipv4Packet, PROTOCOL_ICMP};
+use crate::net::ipv4::{internet_checksum, Ipv4Packet, IPV4_HEADER_MIN_SIZE, PROTOCOL_ICMP};
 use crate::process::privilege::{require, Operation};
 use crate::sync::IrqSpinLock;
 use crate::syscall::errno::{
-    EACCES, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EINVAL, ENETUNREACH, ENOBUFS,
-    ENOTCONN, EOPNOTSUPP, EPIPE,
+    EACCES, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH,
+    ENOBUFS, ENOTCONN, EOPNOTSUPP, EPIPE,
 };
 
 pub use super::ping_groups::{ping_groups, set_ping_groups};
@@ -48,6 +48,8 @@ const LOCALHOST: [u8; 4] = [127, 0, 0, 1];
 const MSG_OOB: u32 = 0x1;
 const MSG_DONTWAIT: u32 = 0x40;
 const MSG_MORE: u32 = 0x8000;
+/// The most an IPv4 packet carries after its header.
+const MESSAGE_MAX: usize = u16::MAX as usize - IPV4_HEADER_MIN_SIZE;
 
 /// Identifiers the kernel gives out. Those below belong to its own ping
 /// (`net::ping`), which uses 1.
@@ -228,7 +230,7 @@ impl Watchers {
         let arrival = Arrival::of(ip);
         let report = Report {
             cause: quote.cause,
-            offender: ip.src_ip,
+            offender: Some(ip.src_ip),
             arrival: &arrival,
             to: (quote.dst, 0),
             payload: quote.l4,
@@ -366,6 +368,9 @@ impl ProtoOps for IcmpSock {
         if msg.flags & (MSG_OOB | MSG_MORE) != 0 {
             return Err(EOPNOTSUPP);
         }
+        if msg.data.len() > MESSAGE_MAX {
+            return Err(EMSGSIZE);
+        }
         if sk.common.shut_wr() {
             return Err(EPIPE);
         }
@@ -393,8 +398,14 @@ impl ProtoOps for IcmpSock {
             request = self.echo_request(msg.data)?;
             &request
         };
-        crate::net::icmp::send(src, dst, sk.common.ttl(), message)
-            .map_err(crate::net::TxError::errno)?;
+        let sent = crate::net::icmp::send(src, dst, sk.common.ttl(), message)
+            .map_err(crate::net::TxError::errno);
+        if sent == Err(EMSGSIZE) {
+            too_big(sk, (dst, 0), |report| {
+                self.with_state(|s| report.tell(sk, &mut s.errors, s.peer.is_some()))
+            });
+        }
+        sent?;
         crate::net::drain_loopback_queue();
         Ok(msg.data.len())
     }

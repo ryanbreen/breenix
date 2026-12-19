@@ -99,6 +99,10 @@ pub fn ip_output(src: [u8; 4], dst: [u8; 4], protocol: u8, ttl: u8, data: &[u8])
     if !is_local_addr(dst) && !is_broadcast_addr(dst) && config().route(dst).is_none() {
         return Err(TxError::NoRoute);
     }
+    let mtu = usize::from(config().mtu);
+    if !is_local_addr(dst) && data.len() > mtu - ipv4::IPV4_HEADER_MIN_SIZE {
+        return Err(TxError::MsgSize);
+    }
     if protocol == ipv4::PROTOCOL_ICMP {
         ICMP_OUTPUT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     }

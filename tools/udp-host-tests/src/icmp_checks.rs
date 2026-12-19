@@ -290,6 +290,41 @@ fn a_udp_socket_queues_every_error_under_ip_recverr() {
     }
 }
 
+/// No packet is fragmented, so a send over the interface's MTU is EMSGSIZE. What
+/// ip(7)'s SO_EE_ORIGIN_LOCAL then carries was observed on Linux.
+#[test]
+fn a_send_over_the_mtu_queues_an_error_of_this_hosts() {
+    let _serial = serial();
+    let mut expected = errno::EMSGSIZE.to_ne_bytes().to_vec();
+    expected.extend_from_slice(&[1, 0, 0, 0]);
+    expected.extend_from_slice(&1500u32.to_ne_bytes());
+    expected.extend_from_slice(&[0; 20]);
+    // Its 1481 bytes are one more than fit, and UDP's header adds to them.
+    let data = message(8, 0, 7, 1, &[0; 1473]);
+    for (sk, port) in [(endpoint(), 33434), (open(SOCK_RAW).unwrap(), 0)] {
+        let dest = || Some(SockAddr::Inet { addr: FAR, port: 33434 });
+        assert_eq!(send(&sk, &data, dest()), Err(errno::EMSGSIZE));
+        assert_eq!(recv(&sk, 9, MSG_ERRQUEUE).0, Err(errno::EAGAIN), "without the option");
+        set(&sk, IP_RECVERR);
+        set(&sk, IP_RECVTTL);
+        for _ in 0..2 {
+            assert_eq!(send(&sk, &data, dest()), Err(errno::EMSGSIZE));
+        }
+        for _ in 0..2 {
+            assert_eq!(sk.common.peek_error(), 0, "the send returned it");
+            assert_ne!(sk.ops().poll(&sk) & POLLERR, 0);
+            let (count, msg) = recv(&sk, 9, MSG_ERRQUEUE);
+            assert_eq!((count, msg.out_flags), (Ok(0), MSG_ERRQUEUE));
+            assert_eq!(msg.from, Some(SockAddr::Inet { addr: FAR, port }));
+            assert_eq!(control(&msg), [(IPPROTO_IP, IP_RECVERR, expected.clone())]);
+        }
+        assert_eq!(sk.ops().poll(&sk) & POLLERR, 0);
+        // More than any IPv4 packet holds is refused before there is a packet.
+        assert_eq!(send(&sk, &[8; 65516], dest()), Err(errno::EMSGSIZE));
+        assert_eq!(recv(&sk, 9, MSG_ERRQUEUE).0, Err(errno::EAGAIN));
+    }
+}
+
 #[test]
 fn reading_an_error_raises_the_next_one() {
     let _serial = serial();
