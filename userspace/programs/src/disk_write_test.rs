@@ -245,7 +245,7 @@ fn vectors(file: &File, call: u64, buffers: [&mut [u8]; 2]) -> Result<u64, Error
 }
 
 /// Fields 1, 5, 7, and 16 count reads, writes, sectors written, and flushes. A
-/// vector of buffers is one request, so nothing comes between its parts.
+/// vector of buffers is one request.
 fn statistics(path: &str) -> Checked {
     let name = path.trim_start_matches("/dev/");
     let fields = || -> Result<Vec<u64>, String> {

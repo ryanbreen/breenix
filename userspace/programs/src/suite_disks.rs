@@ -178,7 +178,7 @@ pub(super) fn stats() -> CaseResult {
 }
 
 /// Write a file on the root and sync it. The root's partition and disk are the
-/// nodes whose sectors written, field 7, grow by all of it.
+/// nodes whose sectors written, field 7, grow by the file's length.
 fn root_nodes(lines: &[Line]) -> Result<Vec<&Line>, String> {
     const LEN: usize = 1 << 20;
     let written = || lines.iter().map(|line| Ok(fields(line)?[6])).collect::<Result<Vec<u64>, String>>();

@@ -298,7 +298,7 @@ pub fn lookup(name: &str) -> Option<DeviceNode> {
 }
 
 /// The character device a native device inode numbers. Disks are block devices,
-/// so a character inode with a disk's numbers is none of them.
+/// so a character inode with a disk's numbers has no device.
 pub fn lookup_by_rdev(rdev: u64) -> Option<DeviceNode> {
     DEVFS
         .lock()

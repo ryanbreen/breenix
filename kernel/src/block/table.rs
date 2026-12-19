@@ -68,7 +68,7 @@ fn overlap(entries: &[Entry]) -> bool {
     })
 }
 
-/// A buffer for one of the disk's sectors, or none when it cannot have a table.
+/// A buffer for one of the disk's sectors, if the disk can have a table.
 fn sector(disk: &dyn BlockDevice) -> Result<Option<Vec<u8>>, Error> {
     let size = disk.block_size();
     if !matches!(size, gpt::SECTOR | gpt::MAX_SECTOR) || disk.num_blocks() < 2 {
@@ -168,8 +168,8 @@ pub fn read_again(disk: &dyn BlockDevice) -> Result<(), Error> {
     Ok(())
 }
 
-/// Whether the disk carries the persistent install, as its table reads now. All
-/// of the table's slots count, also those no node is given for. A primary table
+/// Whether the disk carries the persistent install, as its table reads now. It
+/// reads past the slots that are given nodes, to the table's end. A primary table
 /// that is damaged or gone leaves the backup, whose header is in the last sector
 /// (UEFI 2.10 section 5.3.2). A sector that cannot be read is an error, and so
 /// is a disk with the signs of a GPT and no good copy of it, so a caller that
@@ -308,7 +308,7 @@ mod tests {
             erased[..34 * 512].fill(0);
             assert_eq!(holds_install(&disk(erased)), Ok(install));
         }
-        // A protective record promises a table, and there is none.
+        // A protective record promises a table that is missing.
         let mut bytes = vec![0; 400 * 512];
         record(&mut bytes, 0, 0, 0xee, 1, 399);
         assert_eq!(holds_install(&disk(bytes)), Err(Error::Unreadable));

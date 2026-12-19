@@ -218,7 +218,7 @@ mod tests {
             let fields = stats.unwrap().fields();
             (fields[4], fields[6], fields[8])
         };
-        // Field 7 counts the sectors written, so a write that fails adds none.
+        // Field 7 counts the sectors written, so a failed write leaves it as it was.
         Request::begin(stats, Kind::Write).started();
         assert_eq!(counts(), (0, 0, 1));
         finish_started(stats, 4096, false);

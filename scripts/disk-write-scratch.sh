@@ -4,7 +4,7 @@
 set -euo pipefail
 [ "$#" -eq 1 ] || { echo "usage: $0 NEW_IMAGE" >&2; exit 2; }
 root="$(cd "$(dirname "$0")/.." && pwd)"
-# The image is created only if nothing has its name.
+# An image that exists is refused.
 (set -C; : > "$1") 2>/dev/null || { echo "$1 already exists or cannot be created" >&2; exit 2; }
 work="$(mktemp -d "${TMPDIR:-/tmp}/disk-write.XXXXXX")"
 trap 'rm -f "$work/volume"; rmdir "$work"' EXIT
