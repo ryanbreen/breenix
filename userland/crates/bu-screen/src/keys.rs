@@ -38,6 +38,8 @@ pub enum Input {
 // XTerm Control Sequences: DECCKM (CSI/SS3), editing keypad, DECSET 2004.
 const START: &[u8] = b"\x1b[200~";
 const END: &[u8] = b"\x1b[201~";
+/// A paste that is longer than this comes in parts.
+const MOST_PASTE: usize = 1 << 16;
 const KEYS: &[(&[u8], Key)] = &[
     (b"\x1b[A", Key::Up),
     (b"\x1b[B", Key::Down),
@@ -142,48 +144,74 @@ pub struct Decoder {
     pending: Vec<u8>,
     scanned: usize,
     since: Option<Instant>,
+    /// Whether the start of a paste was taken, and not yet its end.
+    pasting: bool,
 }
 impl Decoder {
     pub fn push(&mut self, bytes: &[u8]) {
         self.pending.extend_from_slice(bytes);
         self.since.get_or_insert_with(Instant::now);
     }
-    /// Whether bytes wait for the rest of a key.
+    /// Whether bytes wait for the rest of a key, which may not come. The text
+    /// of a paste does not count.
     pub fn is_waiting(&self) -> bool {
-        !self.pending.is_empty()
+        !self.pending.is_empty() && !self.in_paste()
+    }
+    fn in_paste(&self) -> bool {
+        self.pasting || self.pending.starts_with(START)
+    }
+    /// The text of a paste up to its end, or a part of it if that is long.
+    fn paste(&mut self) -> Option<Key> {
+        let rest = &self.pending[self.scanned..];
+        let end = rest.windows(END.len()).position(|s| s == END);
+        let (len, marker) = match end {
+            Some(at) => (self.scanned + at, END.len()),
+            None => {
+                // The last bytes can be the start of the end marker.
+                self.scanned = self.pending.len().saturating_sub(END.len() - 1);
+                if self.scanned < MOST_PASTE {
+                    return None;
+                }
+                // A part does not split a character.
+                let starts = |&at: &usize| self.pending[at] & 0xc0 != 0x80;
+                let near = (self.scanned - 3..=self.scanned).rev().find(starts);
+                (near.unwrap_or(self.scanned), 0)
+            }
+        };
+        self.pasting = end.is_none();
+        self.scanned = 0;
+        self.since = None;
+        let text = self.pending.drain(..len + marker).take(len).collect();
+        Some(Key::Paste(text))
     }
     /// Expiration disambiguates a literal Escape. Paste waits for its end marker.
     pub fn take(&mut self, expired: bool) -> Option<Key> {
+        if !self.pasting && self.in_paste() {
+            self.pending.drain(..START.len());
+            self.pasting = true;
+        }
+        if self.pasting {
+            return self.paste();
+        }
         let first = *self.pending.first()?;
-        let (key, len) = if self.pending.starts_with(START) {
-            let start = self.scanned.max(START.len());
-            let pos = self.pending[start..]
-                .windows(END.len())
-                .position(|s| s == END);
-            self.scanned = self.pending.len().saturating_sub(END.len() - 1);
-            let end = start + pos?;
-            (
-                Key::Paste(self.pending[START.len()..end].to_vec()),
-                end + END.len(),
-            )
-        } else if let Some((seq, key)) = KEYS.iter().find(|(s, _)| self.pending.starts_with(s)) {
-            (key.clone(), seq.len())
-        } else if let Some(event) = modified(&self.pending) {
-            event
-        } else if !expired
-            && (START.starts_with(&self.pending)
-                || self
-                    .pending
-                    .strip_prefix(b"\x1b[")
-                    .is_some_and(modified_prefix)
-                || KEYS.iter().any(|(s, _)| s.starts_with(&self.pending)))
-        {
-            return None;
-        } else {
-            (byte_key(first), 1)
-        };
+        let (key, len) =
+            if let Some((seq, key)) = KEYS.iter().find(|(s, _)| self.pending.starts_with(s)) {
+                (key.clone(), seq.len())
+            } else if let Some(event) = modified(&self.pending) {
+                event
+            } else if !expired
+                && (START.starts_with(&self.pending)
+                    || self
+                        .pending
+                        .strip_prefix(b"\x1b[")
+                        .is_some_and(modified_prefix)
+                    || KEYS.iter().any(|(s, _)| s.starts_with(&self.pending)))
+            {
+                return None;
+            } else {
+                (byte_key(first), 1)
+            };
         self.pending.drain(..len);
-        self.scanned = 0;
         self.since = None;
         Some(key)
     }
@@ -192,7 +220,7 @@ impl Decoder {
         // Local policy: allow 50 ms between Escape and the completed key.
         let start = Instant::now();
         loop {
-            let escape = if self.pending.first() == Some(&27) && !self.pending.starts_with(START) {
+            let escape = if self.pending.first() == Some(&27) && !self.in_paste() {
                 Duration::from_millis(50)
                     .saturating_sub(self.since.get_or_insert_with(Instant::now).elapsed())
             } else {
@@ -209,7 +237,7 @@ impl Decoder {
                 Event::Resize => return Ok(Input::Resize),
                 Event::Suspend => return Ok(Input::Suspend),
                 Event::Signal(n) => return Ok(Input::Signal(n)),
-                Event::Eof if self.pending.starts_with(START) => {
+                Event::Eof if self.in_paste() => {
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
                         "incomplete paste",

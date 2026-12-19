@@ -201,7 +201,8 @@ impl Shell {
                 let (line, cursor) = editor.view();
                 display.draw(&line, cursor, bytewise, out);
                 write_all(2, &std::mem::take(out))?;
-                if editor.waits() && !ready(ESCAPE)? {
+                let interrupted = self.traps.interrupting().is_some();
+                if editor.waits() && !interrupted && !ready(ESCAPE)? {
                     editor.expire();
                     continue;
                 }
