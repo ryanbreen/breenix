@@ -11,6 +11,7 @@ use std::{
     path::Path,
 };
 
+pub mod cli;
 pub const LIVE: &str = "/run/utmp";
 pub const HISTORY: &str = "/var/log/wtmp";
 pub const FAILED: &str = "/var/log/btmp";
@@ -253,11 +254,19 @@ pub struct LastLogin {
     pub host: Vec<u8>,
 }
 impl LastLogin {
+    fn width(len: u64) -> usize {
+        match (len.is_multiple_of(292), len.is_multiple_of(296)) {
+            (true, false) => 4,
+            (false, true) => 8,
+            _ => Layout::native().word(),
+        }
+    }
     pub fn load(file: &mut File, uid: u32) -> io::Result<Self> {
-        let w = Layout::native().word();
+        let len = file.metadata()?.len();
+        let w = Self::width(len);
         let mut b = vec![0; w + 288];
         let at = u64::from(uid) * b.len() as u64;
-        if file.metadata()?.len() <= at {
+        if len <= at {
             return Ok(Self::default());
         }
         file.seek(SeekFrom::Start(at))?;
@@ -269,12 +278,12 @@ impl LastLogin {
         })
     }
     pub fn store(&self, path: &Path, uid: u32) -> io::Result<()> {
-        let w = Layout::native().word();
+        let mut file = locked(path)?;
+        let w = Self::width(file.metadata()?.len());
         let mut b = vec![0; w + 288];
         store_word(&mut b[..w], self.seconds)?;
         put(&mut b[w..w + 32], &self.line)?;
         put(&mut b[w + 32..], &self.host)?;
-        let mut file = locked(path)?;
         file.seek(SeekFrom::Start(u64::from(uid) * b.len() as u64))?;
         file.write_all(&b)
     }

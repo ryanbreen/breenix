@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "program": "lastlog",
+  "binary": "lastlog",
+  "cases": [
+    {
+      "id": "user",
+      "argv": [
+        "-R",
+        ".",
+        "-u",
+        "alpha"
+      ],
+      "source": "gnu",
+      "fixture": "records"
+    },
+    {
+      "id": "before",
+      "argv": [
+        "-R",
+        ".",
+        "-b",
+        "1"
+      ],
+      "source": "gnu",
+      "fixture": "records"
+    },
+    {
+      "id": "recent",
+      "argv": [
+        "-R",
+        ".",
+        "-t",
+        "1"
+      ],
+      "source": "gnu",
+      "fixture": "records"
+    }
+  ],
+  "provenance": "For bcapture --linux omit -R . to use the same databases mounted read-only at the container root."
+}

@@ -52,14 +52,13 @@ pub fn sessions() -> Vec<Session> {
         setutxent();
         while let Some(row) = getutxent().as_ref() {
             #[cfg(target_os = "freebsd")]
+            // getutxent(3) discards unused fields. Only user records in
+            // the active database carry a name (init entries are ignored).
             let kind = match row.kind {
+                _ if row.user[0] != 0 => 7,
                 1 => 2,
                 2 => 4,
                 3 => 3,
-                6 => 5,
-                7 => 6,
-                8 => 7,
-                9 => 8,
                 _ => continue,
             };
             #[cfg(target_os = "macos")]

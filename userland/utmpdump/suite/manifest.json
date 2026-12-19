@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "program": "utmpdump",
+  "binary": "utmpdump",
+  "cases": [
+    {
+      "id": "reverse",
+      "argv": [
+        "-r"
+      ],
+      "source": "gnu",
+      "fixture": "records"
+    },
+    {
+      "id": "dump",
+      "argv": [
+        "records"
+      ],
+      "source": "gnu",
+      "fixture": "records"
+    }
+  ]
+}

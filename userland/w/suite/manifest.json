@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "program": "w",
+  "binary": "w",
+  "cases": [
+    {
+      "id": "filtered",
+      "argv": [
+        "-hsfi",
+        "b1-none"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

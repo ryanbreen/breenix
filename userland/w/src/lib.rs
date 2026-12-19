@@ -1,0 +1,184 @@
+//! w(1), proc_pid_stat(5), and proc_loadavg(5).
+use bu_opt::{Arg::Flag, Parsed, Spec};
+use bu_proc::{Proc, Stat};
+use bu_utmp::{self as db, column};
+use std::{
+    ffi::OsString,
+    io::{self, Write},
+    os::unix::fs::MetadataExt,
+    process::ExitCode,
+};
+
+/// USER_HZ ticks on the tty, ticks of the current process, and its argv.
+pub fn activity(proc: &Proc, rows: &[Stat], line: &[u8]) -> Option<(u64, u64, Vec<u8>)> {
+    let mut total = 0u64;
+    let mut current = None;
+    let ticks = |r: &Stat| u64::try_from(r.field(14)?.checked_add(r.field(15)?)?).ok();
+    for r in rows
+        .iter()
+        .filter(|r| r.tty != 0 && bu_proc::terminal(r.tty).as_bytes() == line)
+    {
+        total = total.saturating_add(ticks(r)?);
+        let group = r.field(8)?;
+        if group > 0 && r.field(5) == Some(group) && r.state != b'Z' {
+            let key = (r.field(22).unwrap_or(0), r.pid);
+            if current.is_none_or(|(old, _)| key > old) {
+                current = Some((key, r));
+            }
+        }
+    }
+    let (_, r) = current?;
+    let mut args = proc.cmdline(r.pid).unwrap_or_default().join(&b' ');
+    if args.is_empty() {
+        args = [b"[".as_slice(), &r.comm, b"]"].concat();
+    }
+    Some((total, ticks(r)?, args))
+}
+fn elapsed(ticks: u64) -> String {
+    let s = ticks / 100;
+    if s < 60 {
+        format!("{}.{:02}s", s, ticks % 100)
+    } else if s < 3600 {
+        format!("{}:{:02}", s / 60, s % 60)
+    } else if s < 86400 {
+        format!("{}:{:02}m", s / 3600, s / 60 % 60)
+    } else {
+        format!("{}days", s / 86400)
+    }
+}
+fn run(p: Parsed<'_>) -> io::Result<()> {
+    if p.operands.len() > 1 {
+        return Err(db::cli::extra());
+    }
+    let has = |key| p.options.iter().any(|o| o.name == key);
+    let from = p.options.iter().filter(|o| o.name == "from").count() % 2 == 0;
+    let short = has("short");
+    let records = db::current(None)?;
+    let sessions: Vec<_> = records.iter().filter(|r| r.active()).collect();
+    let proc = Proc::new("/");
+    let mut out = io::stdout().lock();
+    let now = db::now();
+    let zone = db::zone();
+    let date = |s, fmt| db::date(&zone, s, fmt);
+    if !has("no-header") {
+        let up = std::fs::read_to_string(proc.procfs().join("uptime"))?;
+        let minutes = up
+            .split('.')
+            .next()
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or_else(|| io::Error::other("invalid uptime"))?
+            / 60;
+        let [a, b, c] = proc.loadavg()?.averages;
+        write!(out, " {} up ", date(now, "%T"))?;
+        if minutes >= 1440 {
+            write!(
+                out,
+                "{} day{}, ",
+                minutes / 1440,
+                if minutes / 1440 == 1 { "" } else { "s" }
+            )?;
+        }
+        if minutes / 60 % 24 == 0 {
+            write!(out, "{} min", minutes % 60)?;
+        } else {
+            write!(out, "{:2}:{:02}", minutes / 60 % 24, minutes % 60)?;
+        }
+        writeln!(
+            out,
+            ",  {} user{},  load average: {a:.2}, {b:.2}, {c:.2}",
+            sessions.len(),
+            if sessions.len() == 1 { "" } else { "s" }
+        )?;
+        write!(out, "USER     TTY      ")?;
+        if from {
+            write!(out, "FROM             ")?;
+        }
+        writeln!(
+            out,
+            "{}",
+            if short {
+                "   IDLE WHAT"
+            } else {
+                " LOGIN@   IDLE   JCPU   PCPU WHAT"
+            }
+        )?;
+    }
+    let rows = if sessions.is_empty() {
+        Vec::new()
+    } else {
+        proc.select(|s| s.tty != 0)?
+    };
+    for r in sessions {
+        if p.operands
+            .first()
+            .is_some_and(|s| s.as_encoded_bytes() != r.user)
+        {
+            continue;
+        }
+        let mut line = Vec::new();
+        column(&mut line, &r.user, 8);
+        line.push(b' ');
+        column(&mut line, &r.line, 8);
+        line.push(b' ');
+        if from {
+            let remote = if has("ip-addr") && r.address != [0; 16] {
+                r.ip().to_string().into_bytes()
+            } else if r.host.is_empty() {
+                b"-".to_vec()
+            } else {
+                r.host.clone()
+            };
+            column(&mut line, &remote, 16);
+            line.push(b' ');
+        }
+        if !short {
+            let fmt = match now.saturating_sub(r.seconds) {
+                0..86400 => "%H:%M",
+                86400..604800 => "%a%H",
+                _ => "%d%b%y",
+            };
+            write!(line, "{:>7}", date(r.seconds, fmt))?;
+        }
+        let idle = r
+            .tty()
+            .map(|m| elapsed((now.saturating_sub(m.atime()).max(0) as u64).saturating_mul(100)))
+            .unwrap_or_else(|| "?".into());
+        write!(line, " {idle:>6}")?;
+        let (job, cpu, what) = match activity(&proc, &rows, &r.line) {
+            Some((all, fg, argv)) => (elapsed(all), elapsed(fg), argv),
+            None => ("?".into(), "?".into(), b"-".to_vec()),
+        };
+        if !short {
+            write!(line, " {job:>6} {cpu:>6}")?;
+        }
+        line.push(b' ');
+        line.extend(what);
+        line.push(b'\n');
+        out.write_all(&line)?;
+    }
+    Ok(())
+}
+const HELP: &str = "[-hsfi] [USER]
+Show session activity and system load.
+  -h, --no-header   Omit the summary and headings
+  -s, --short       Hide login and CPU times
+  -f, --from        Toggle the remote column
+  -i, --ip-addr     Prefer numeric remote addresses";
+
+pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    db::cli::command(
+        "w",
+        env!("CARGO_PKG_VERSION"),
+        &argv.skip(1).collect::<Vec<_>>(),
+        &[
+            Spec::new("no-header", Some('h'), Flag),
+            Spec::new("short", Some('s'), Flag),
+            Spec::new("from", Some('f'), Flag),
+            Spec::new("ip-addr", Some('i'), Flag),
+            Spec::new("help", None, Flag),
+            Spec::new("version", Some('V'), Flag),
+        ],
+        HELP,
+        run,
+    )
+}

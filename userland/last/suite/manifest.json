@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "program": "last",
+  "binary": "last",
+  "cases": [
+    {
+      "id": "history",
+      "argv": [
+        "-Fxwa",
+        "-f",
+        "records"
+      ],
+      "source": "gnu",
+      "fixture": "records"
+    },
+    {
+      "id": "limit",
+      "argv": [
+        "-n1",
+        "-f",
+        "records",
+        "zeta"
+      ],
+      "source": "gnu",
+      "fixture": "records"
+    }
+  ]
+}
