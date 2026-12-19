@@ -275,6 +275,9 @@ impl<'a> Parser<'a> {
                 return self.unexpected();
             }
         }
+        if self.input.is_split() {
+            return self.fail("syntax error: a command of the history ends before its text does");
+        }
         Ok(Some(list))
     }
 

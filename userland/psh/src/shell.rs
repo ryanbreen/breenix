@@ -568,16 +568,11 @@ impl Host for Shell {
     }
 
     fn read_line(&mut self, first: bool) -> io::Result<Option<Bytes>> {
-        if !self.interactive {
-            return self.read_plain(first);
-        }
-        let line = if self.edits() {
-            self.edit_line(first)?
+        if self.interactive && self.edits() {
+            self.edit_line(first)
         } else {
-            self.read_plain(first)?
-        };
-        self.note_line(first, line.as_deref().unwrap_or_default());
-        Ok(line)
+            self.read_plain(first)
+        }
     }
 
     fn read_script(&mut self) -> io::Result<Option<Bytes>> {
@@ -590,8 +585,11 @@ impl Host for Shell {
         }
     }
 
-    fn line_again(&mut self, first: bool, line: &[u8]) {
-        self.note_line(first, line);
+    fn is_saved(&self, lines: &[u8]) -> bool {
+        let command = lines.strip_suffix(b"\n").unwrap_or(lines);
+        let history = self.history();
+        let mut numbers = history.numbers();
+        command.contains(&b'\n') && numbers.any(|n| history.command_at(n) == Some(command))
     }
 
     fn warn(&mut self, line: usize, message: &[u8]) {

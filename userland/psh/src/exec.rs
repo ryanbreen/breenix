@@ -73,8 +73,12 @@ impl Shell {
                 self.status = READ_ERROR;
                 return Err(Unwind::Abort);
             }
+            if command.is_err() {
+                input.discard_line();
+            }
             if kept {
-                self.record(matches!(&command, Ok(Some(list)) if list.defines()));
+                let function = matches!(&command, Ok(Some(list)) if list.defines());
+                self.record(&input.entry, function);
             }
             match command {
                 Ok(None) => break,
@@ -101,7 +105,6 @@ impl Shell {
                     if !self.interactive {
                         return Err(Unwind::Abort);
                     }
-                    input.discard_line();
                 }
             }
         }

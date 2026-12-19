@@ -1,0 +1,22 @@
+: >report
+saved text
+2
+saved text
+2
+saved text
+2
+saved text
+2
+saved text
+2
+saved text
+: >report
+0
+3	save
+	: >report
+	END
+4	echo $?
+END
+: >report
+2
+saved text

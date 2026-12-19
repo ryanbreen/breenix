@@ -43,8 +43,6 @@ const ESCAPE: Duration = Duration::from_millis(50);
 #[derive(Default)]
 pub struct Editing {
     line: CommandLine,
-    /// The lines of the command that is being read.
-    entry: Bytes,
     file: Option<PathBuf>,
     open: bool,
     /// Whether the newest command in the history is the one that runs.
@@ -349,20 +347,11 @@ fn columns(names: &[Bytes], width: usize) -> Bytes {
 // The history.
 
 impl Shell {
-    /// Note a line of the command that is being read.
-    pub fn note_line(&mut self, first: bool, line: &[u8]) {
-        if first {
-            self.editing.entry.clear();
-        }
-        self.editing.entry.extend(line);
-    }
-
     /// Put the command that was read in the history. `set -o nolog` keeps
     /// function definitions out.
-    pub fn record(&mut self, function: bool) {
-        let mut entry = std::mem::take(&mut self.editing.entry);
-        // The shell does not read these, and the file has a use for them.
-        entry.retain(|&b| b != 0);
+    pub fn record(&mut self, entry: &[u8], function: bool) {
+        // The shell does not read a NUL, and the file has a use for it.
+        let entry: Bytes = entry.iter().copied().filter(|&b| b != 0).collect();
         let text = entry.strip_suffix(b"\n").unwrap_or(&entry);
         if !self.interactive || text.is_empty() || function && self.option(Opt::NoLog) {
             return;

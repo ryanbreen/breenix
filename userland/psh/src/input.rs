@@ -1,20 +1,23 @@
 //! Script text, read one line at a time so that a command runs before the
 //! shell reads the next one.
 use crate::ast::Bytes;
-use std::{collections::HashMap, io};
+use std::{
+    collections::{HashMap, VecDeque},
+    io,
+};
 
 /// What the parser needs from the shell.
 pub trait Host {
     fn alias(&self, name: &[u8]) -> Option<Bytes>;
     /// Read the next line of standard input. `first` is false inside a
-    /// command, for the secondary prompt.
+    /// command, for the secondary prompt. An editor can give several lines.
     fn read_line(&mut self, first: bool) -> io::Result<Option<Bytes>>;
     /// Read the next line of the script file that is running.
     fn read_script(&mut self) -> io::Result<Option<Bytes>>;
     /// Show each line of input for `set -v`.
     fn line_read(&mut self, line: &[u8]);
-    /// Note a line that `fc` runs for the history.
-    fn line_again(&mut self, first: bool, line: &[u8]);
+    /// Whether these lines are one command of the history.
+    fn is_saved(&self, lines: &[u8]) -> bool;
     fn warn(&mut self, line: usize, message: &[u8]);
     /// Whether another level of nesting fits on the stack.
     fn deep(&self) -> bool;
@@ -69,6 +72,17 @@ pub struct Input {
     seen: bool,
     /// Commands from `fc`, which go in the history like typed ones.
     pub again: bool,
+    /// The commands of several lines that this text had before an edit.
+    saved: Vec<Bytes>,
+    /// Lines that came with the last one, which the parser has not read. In
+    /// text from `fc` they are the rest of a saved command.
+    ahead: VecDeque<Bytes>,
+    /// Whether the command that is being read starts with a saved one. It is
+    /// one command again or an error, since the rest of its lines can be the
+    /// text of a here-document.
+    whole: bool,
+    /// The lines of the command that is being read, for the history.
+    pub entry: Bytes,
     aliases: Vec<Active>,
     /// Where an alias value ending in a blank ends. The word there can be an
     /// alias too.
@@ -96,6 +110,10 @@ impl Input {
             ran: false,
             seen: false,
             again: false,
+            saved: Vec::new(),
+            ahead: VecDeque::new(),
+            whole: false,
+            entry: Vec::new(),
             aliases: Vec::new(),
             next_alias: None,
             marks: 0,
@@ -114,10 +132,12 @@ impl Input {
             ..Self::text(data, line)
         }
     }
-    /// Commands from the history, for `fc`.
-    pub fn again(data: Bytes) -> Self {
+    /// Commands from the history, for `fc`. Each of `saved` is one command
+    /// where it still stands in the text.
+    pub fn again(data: Bytes, saved: Vec<Bytes>) -> Self {
         Self {
             again: true,
+            saved,
             ..Self::text(data, 1)
         }
     }
@@ -138,6 +158,8 @@ impl Input {
     pub fn start_command(&mut self) {
         self.buf.drain(..self.pos);
         self.pos = 0;
+        self.entry.clear();
+        self.whole &= !self.ahead.is_empty();
         self.aliases.clear();
         self.next_alias = None;
         self.taken = self.buf.len();
@@ -192,9 +214,17 @@ impl Input {
             }
     }
 
-    /// Drop the rest of the current line after an error.
+    /// Whether the command that was read ends inside a saved one.
+    pub fn is_split(&self) -> bool {
+        let saved = self.again || self.whole;
+        saved && self.pos == self.buf.len() && !self.ahead.is_empty()
+    }
+
+    /// Drop the rest of the current line after an error, and the lines that
+    /// came with it.
     pub fn discard_line(&mut self) {
         self.pos = self.buf.len();
+        self.entry.extend(self.ahead.drain(..).flatten());
     }
 
     /// Go on after a signal interrupted a command that was being read.
@@ -204,30 +234,54 @@ impl Input {
         self.discard_line();
     }
 
-    fn refill(&mut self, host: &mut dyn Host) -> bool {
-        if self.eof {
-            return false;
+    /// The next line of the source.
+    fn next_line(&mut self, host: &mut dyn Host) -> io::Result<Option<Bytes>> {
+        if let Some(line) = self.ahead.pop_front() {
+            return Ok(Some(line));
         }
-        let line = match &mut self.source {
+        let starts = self.entry.is_empty();
+        let lines = match &mut self.source {
             Source::Text { data, next } => {
                 let rest = &data[*next..];
-                let len = rest
-                    .iter()
-                    .position(|&b| b == b'\n')
-                    .map_or(rest.len(), |i| i + 1);
+                let stands = |command: &&Bytes| {
+                    let after = rest.strip_prefix(&command[..]);
+                    after.is_some_and(|after| after.is_empty() || after[0] == b'\n')
+                };
+                let saved = self.saved.iter().filter(stands).map(Vec::len).max();
+                self.whole = starts && saved.is_some();
+                let newline = saved.or_else(|| rest.iter().position(|&b| b == b'\n'));
+                let len = newline.map_or(rest.len(), |i| rest.len().min(i + 1));
                 *next += len;
-                Ok((len > 0).then(|| rest[..len].to_vec()))
+                (len > 0).then(|| rest[..len].to_vec())
             }
-            Source::Fragment(data) => {
-                self.eof = true;
-                self.buf = data.take().unwrap_or_default();
-                self.taken = self.buf.len();
-                return !self.buf.is_empty();
+            Source::Stdin => {
+                let lines = host.read_line(self.buf.is_empty())?;
+                self.whole = starts && lines.as_ref().is_some_and(|lines| host.is_saved(lines));
+                lines
             }
-            Source::Stdin => host.read_line(self.buf.is_empty()),
-            Source::Script => host.read_script(),
+            Source::Script => host.read_script()?,
+            Source::Fragment(_) => None,
         };
-        let line = line.unwrap_or_else(|error| {
+        let mut lines = lines
+            .iter()
+            .flat_map(|lines| lines.split_inclusive(|&b| b == b'\n'));
+        let line = lines.next().map(<[u8]>::to_vec);
+        self.ahead.extend(lines.map(<[u8]>::to_vec));
+        Ok(line)
+    }
+
+    fn refill(&mut self, host: &mut dyn Host) -> bool {
+        // A here-document does not go on after its saved command.
+        if self.eof || self.again && self.whole && self.ahead.is_empty() {
+            return false;
+        }
+        if let Source::Fragment(data) = &mut self.source {
+            self.eof = true;
+            self.buf = data.take().unwrap_or_default();
+            self.taken = self.buf.len();
+            return !self.buf.is_empty();
+        }
+        let line = self.next_line(host).unwrap_or_else(|error| {
             self.failed = Some(error);
             None
         });
@@ -243,9 +297,7 @@ impl Input {
             host.line_read(&line);
         }
         line.retain(|&b| b != 0);
-        if self.again {
-            host.line_again(self.buf.is_empty(), &line);
-        }
+        self.entry.extend_from_slice(&line);
         self.buf.extend_from_slice(&line);
         self.taken += line.len();
         true

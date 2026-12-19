@@ -173,6 +173,7 @@ pub fn fc(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
             return missing(shell);
         };
         let mut text = commands.text(shell, number).to_vec();
+        let lines = text.contains(&b'\n');
         if let Some((old, new)) = change {
             // An empty string is at the start.
             let mut places = 0..=text.len().saturating_sub(old.len());
@@ -180,7 +181,9 @@ pub fn fc(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
                 text.splice(at..at + old.len(), new.iter().copied());
             }
         }
-        return run(shell, text);
+        // With a change, a command of several lines is still one command.
+        let saved = lines.then(|| text.clone());
+        return run(shell, text, saved.into_iter().collect());
     }
     if operands.len() > 2 {
         return Ok(usage(shell, "fc", SYNOPSIS));
@@ -211,9 +214,13 @@ pub fn fc(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
         numbers.reverse();
     }
     let mut text = Vec::new();
+    let mut saved = Vec::new();
     for number in numbers {
         let command = commands.text(shell, number);
         if !request.list {
+            if command.contains(&b'\n') {
+                saved.push(command.to_vec());
+            }
             text.extend(command);
             text.push(b'\n');
             continue;
@@ -244,16 +251,17 @@ pub fn fc(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     // The file gets its last newline when it is written.
     text.pop();
     match shell.edit_text(&editor, b"fc", &text)? {
-        Some(text) => run(shell, text),
+        Some(text) => run(shell, text, saved),
         None => Ok(shell.status),
     }
 }
 
-/// Run commands that take the place of this one in the history.
-fn run(shell: &mut Shell, text: Bytes) -> Flow<i32> {
+/// Run commands that take the place of this one in the history. Each of
+/// `saved` is one command where the text still has it.
+fn run(shell: &mut Shell, text: Bytes, saved: Vec<Bytes>) -> Flow<i32> {
     shell.forget_current();
     let line = shell.line;
-    let result = shell.run(&mut Input::again(text), "");
+    let result = shell.run(&mut Input::again(text, saved), "");
     shell.line = line;
     result?;
     Ok(shell.status)
