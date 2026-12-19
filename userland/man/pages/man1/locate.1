@@ -1,0 +1,48 @@
+.TH LOCATE 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+locate \- find indexed names by substring, shell pattern, or regular expression
+.SH SYNOPSIS
+.B locate
+[OPTION]... PATTERN...
+.SH DESCRIPTION
+Read LOCATE02 files from LOCATE_PATH or /var/cache/locate/locatedb.
+Ordinary patterns can match anywhere. A shell wildcard pattern must
+match the whole selected name. By default any matching pattern is
+sufficient. Exit with status 1 when nothing matches.
+.SH OPTIONS
+.TP
+.B \-d, \-\-database PATH
+Search a colon-separated list of databases.
+.TP
+.B \-i, \-\-ignore\-case
+Fold letter case.
+.TP
+.B \-c, \-\-count
+Print the number of matches.
+.TP
+.B \-l, \-\-limit N
+Stop after N results.
+.TP
+.B \-r, \-\-regex
+Treat patterns as regular expressions.
+.TP
+.B \-e, \-\-existing
+Require the path to exist now.
+.TP
+.B \-E, \-\-non\-existing
+Require the path to be absent.
+.TP
+.B \-b, \-\-basename
+Search only the last path component.
+.TP
+.B \-w, \-\-wholename
+Search the complete name.
+.TP
+.B \-0, \-\-null
+Terminate paths with a zero byte.
+.TP
+.B \-A, \-\-all
+Require every pattern to match.
+.TP
+.B \-p, \-\-print
+Print paths even when counting.

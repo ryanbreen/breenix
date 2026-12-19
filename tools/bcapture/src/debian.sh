@@ -4,6 +4,10 @@ if [ "$0" = /usr/bin/man ] && [ -f /fixture/whatis ]; then
     mkdir /tmp/pages && cd /tmp/pages || exit 125
     cp -a /fixture/. . || exit 125
     mandb -quc "$PWD" || exit 125
+elif [ "$0" = /usr/bin/locate ]; then
+    # The unprivileged reader needs an owned directory for its fixtures.
+    mkdir /tmp/index && cd /tmp/index || exit 125
+    cp -a /fixture/. . || exit 125
 else
     cp -a /fixture/. . || exit 125
 fi

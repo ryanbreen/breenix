@@ -1,0 +1,34 @@
+{
+  "entries": [
+    {
+      "path": "a",
+      "kind": "file",
+      "hex": "610a"
+    },
+    {
+      "path": "b",
+      "kind": "file",
+      "hex": "610a"
+    },
+    {
+      "path": "c",
+      "kind": "file",
+      "hex": "2e0a2e2e780a2e0a620a"
+    },
+    {
+      "path": "x",
+      "kind": "file",
+      "hex": "6e65770a73616d650a7a0a"
+    },
+    {
+      "path": "y",
+      "kind": "file",
+      "hex": "6f6c640a73616d650a7a0a"
+    },
+    {
+      "path": "z",
+      "kind": "file",
+      "hex": "6f6c640a73616d650a790a"
+    }
+  ]
+}

@@ -286,7 +286,10 @@ impl Oracle {
                 };
                 // mandb(8) as root tries to change ownership of the manpath.
                 // Use the unprivileged UID/GID from Debian Policy §9.2.2.
-                if path == "/usr/bin/man" && scratch.join("whatis").is_file() {
+                // locate also drops group privileges when invoked as root.
+                if (path == "/usr/bin/man" && scratch.join("whatis").is_file())
+                    || path == "/usr/bin/locate"
+                {
                     cmd.args(["--user", "65534:65534"]);
                 }
                 let script = case.and_then(|c| c.script.as_ref());

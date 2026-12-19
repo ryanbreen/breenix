@@ -1,0 +1,20 @@
+.TH TS 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+ts \- prefix each input line with a timestamp
+.SH SYNOPSIS
+.B ts
+[OPTION]... [FORMAT]
+.SH DESCRIPTION
+FORMAT uses strftime conversions. The default is %b %d %H:%M:%S in
+local time, or %H:%M:%S for elapsed time. Use %.S, %.T, or %.s for
+microseconds. The first interval begins at startup.
+.SH OPTIONS
+.TP
+.B \-s, \-\-since
+Measure time from startup.
+.TP
+.B \-i, \-\-increment
+Measure time since the preceding line.
+.TP
+.B \-m, \-\-monotonic
+Use the monotonic clock.
