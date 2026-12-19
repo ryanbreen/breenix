@@ -80,7 +80,10 @@ impl Editor {
         if self.changes.is_empty() {
             return Ok(());
         }
-        if file.metadata()?.len() != self.saved_len as u64 {
+        let len = file.metadata()?.len();
+        if len < self.saved_len as u64
+            || (len > self.saved_len as u64 && self.bytes.len() > self.saved_len)
+        {
             return Err(io::Error::other("file length changed"));
         }
         for &i in self.changes.keys() {
@@ -125,6 +128,7 @@ enum Dialog {
     Search(bool, bool, Prompt),
     Save(bool),
     Notice(&'static str),
+    SaveError(io::Error),
 }
 fn session(mut file: File, path: &[u8], readonly: bool) -> io::Result<()> {
     let mut data = Vec::new();
@@ -197,6 +201,7 @@ fn session(mut file: File, path: &[u8], readonly: bool) -> io::Result<()> {
                     msg
                 }
                 Dialog::Save(_) => b"Save changes (Yes/No/Cancel) ?".to_vec(),
+                Dialog::SaveError(e) => format!("Save failed: {e}").into_bytes(),
                 Dialog::Notice(s) => s.as_bytes().to_vec(),
             };
             row = rows / 2;
@@ -236,7 +241,12 @@ fn session(mut file: File, path: &[u8], readonly: bool) -> io::Result<()> {
                 }
                 Dialog::Save(quit) => {
                     match key {
-                        Key::Byte(b'y' | b'Y') => ed.save(&mut file)?,
+                        Key::Byte(b'y' | b'Y') => {
+                            if let Err(e) = ed.save(&mut file) {
+                                dialog = Some(Dialog::SaveError(e));
+                                continue;
+                            }
+                        }
                         Key::Byte(b'n' | b'N') => (),
                         _ => continue,
                     }
@@ -245,7 +255,7 @@ fn session(mut file: File, path: &[u8], readonly: bool) -> io::Result<()> {
                     }
                     dialog = Some(Dialog::Search(false, ed.ascii, Prompt::default()))
                 }
-                Dialog::Notice(_) => (),
+                Dialog::SaveError(_) | Dialog::Notice(_) => (),
             }
             continue;
         }
@@ -270,7 +280,12 @@ fn session(mut file: File, path: &[u8], readonly: bool) -> io::Result<()> {
                 }
                 dialog = Some(Dialog::Save(true))
             }
-            Key::Function(2) | Key::Byte(23) => ed.save(&mut file)?,
+            Key::Function(2) | Key::Byte(23) => {
+                if let Err(e) = ed.save(&mut file) {
+                    dialog = Some(Dialog::SaveError(e));
+                    continue;
+                }
+            }
             Key::Byte(9 | 20) => {
                 ed.ascii = !ed.ascii;
                 ed.low = false

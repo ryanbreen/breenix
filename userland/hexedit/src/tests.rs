@@ -33,3 +33,23 @@ fn extend_at_eof() {
         assert!(!e.find(b"X", false));
     }
 }
+
+#[test]
+fn preserve_external_append() {
+    let path = std::env::temp_dir().join(format!("append-{}", std::process::id()));
+    let mut f = File::options()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    let mut editor = Editor::new(b"abc".to_vec());
+    editor.put(b'X');
+    f.write_all(b"abcmore").unwrap();
+    editor.save(&mut f).unwrap();
+    f.rewind().unwrap();
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"Xbcmore");
+}
