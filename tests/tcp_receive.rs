@@ -290,9 +290,10 @@ pub mod memory {
     }
 }
 
-#[allow(dead_code)]
+#[allow(dead_code)] // The other protocols count through it too.
 #[path = "../kernel/src/net/counters.rs"]
 pub mod counters;
+#[allow(dead_code)]
 #[path = "../kernel/src/net/tcp.rs"]
 pub mod tcp;
 use tcp::{ConnectionId, TcpFlags, TcpHeader};
