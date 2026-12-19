@@ -1,0 +1,14 @@
+# XCU 2.6.2: the forms that replace a value.
+show() { printf '<%s>' "$@"; echo; }
+unset u; e= v=val
+show ${u-d} ${e-d}. ${v-d}
+show ${u:-d} ${e:-d} ${v:-d}
+show ${u+d}. ${e+d} ${v+d}
+show ${u:+d}. ${e:+d}. ${v:+d}
+show ${u-a b} "${u-a b}" ${u-"a b"} "${u-"a b"}"
+show "${u-'x'}" "${u-\$x\}}" ${u-'$x}'} ${u-$v}
+show "${u:=set}" $u ${e:=was empty} "$e"
+show "nested ${x:-${y:-z}} ${nn:-${y:-$(echo "deep ${v}")}}"
+show ${v:+"q  q"} "${v:+q  q}"
+show ${#v} "${#v}" ${#nope}
+v=é; show ${#v}

@@ -218,7 +218,7 @@ fn current_file_credentials() -> Result<FileCredentials, u64> {
 }
 
 /// A devfs node's status: its number, device and its owner, group and mode.
-fn fill_device_stat(stat: &mut Stat, inode: u64, rdev: u64, attrs: crate::fs::attrs::InodeAttrs) {
+pub(crate) fn fill_device_stat(stat: &mut Stat, inode: u64, rdev: u64, attrs: crate::fs::attrs::InodeAttrs) {
     stat.st_dev = 0xffff0002;
     stat.st_ino = inode;
     stat.st_mode = attrs.mode;
@@ -573,8 +573,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
                     return SyscallResult::Err(ENOTDIR as u64);
                 }
             }
-            if flags & O_NOFOLLOW != 0 && path.starts_with("/proc/")
-                && crate::fs::procfs::link_owner(path).is_some()
+            if flags & O_NOFOLLOW != 0 && (crate::fs::devfs::links::lookup(path).is_some()
+                || (path.starts_with("/proc/") && crate::fs::procfs::link_owner(path).is_some()))
             {
                 return SyscallResult::Err(ELOOP as u64);
             }
@@ -2193,7 +2193,8 @@ fn readlink_target(dirfd: i32, path: &[u8]) -> Result<alloc::vec::Vec<u8>, u64> 
                 if let Some(file) = object.as_any().downcast_ref::<PathFile>()
                     .filter(|file| file.kind == S_IFLNK)
                 {
-                    return crate::fs::procfs::readlink(&file.path);
+                    return crate::fs::devfs::links::target(&file.path)
+                        .unwrap_or_else(|| crate::fs::procfs::readlink(&file.path));
                 }
             }
         }
@@ -2201,6 +2202,10 @@ fn readlink_target(dirfd: i32, path: &[u8]) -> Result<alloc::vec::Vec<u8>, u64> 
     }
     let resolved = super::metadata::resolve_at(dirfd, path, false, &current_file_credentials()?)?;
     match resolved.target {
+        Target::Virtual if resolved.path.starts_with(b"/dev/") => {
+            crate::fs::devfs::links::target(resolved.virtual_path().unwrap_or(""))
+                .unwrap_or(Err(EINVAL as u64))
+        }
         Target::Virtual if resolved.path.starts_with(b"/proc/") => {
             crate::fs::procfs::readlink(resolved.virtual_path().unwrap_or(""))
         }
@@ -2548,10 +2553,23 @@ fn handle_devfs_open(
     if device.device_type == devfs::DeviceType::Ptmx {
         return open_ptmx(flags, namespace_node, reserved);
     }
-    if device.device_type == devfs::DeviceType::Ufs {
+    if matches!(device.device_type, devfs::DeviceType::Watchdog | devfs::DeviceType::Ufs) {
         if flags & O_DIRECTORY != 0 { return SyscallResult::Err(super::errno::ENOTDIR as u64); }
-        let object = match crate::fs::ufs::Endpoint::open() {
-            Ok(object) => object, Err(e) => return SyscallResult::Err(e),
+        let watchdog = if device.device_type == devfs::DeviceType::Watchdog {
+            use devfs::watchdog::File;
+            if let Err(e) = File::prepare() { return SyscallResult::Err(e); }
+            match alloc::sync::Arc::try_new(File::new()) {
+                Ok(file) => Some(file),
+                Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
+            }
+        } else {
+            None
+        };
+        let object: alloc::sync::Arc<dyn crate::ipc::object::IpcFile> = match &watchdog {
+            Some(file) => file.clone(),
+            None => match crate::fs::ufs::Endpoint::open() {
+                Ok(object) => object, Err(e) => return SyscallResult::Err(e),
+            },
         };
         let entry = match FileDescriptor::try_opened(FdKind::Ipc(object), flags) {
             Ok(entry) => entry.with_inode(namespace_node), Err(e) => return SyscallResult::Err(e),
@@ -2559,9 +2577,17 @@ fn handle_devfs_open(
         let Some(tid) = crate::task::scheduler::current_thread_id() else { return SyscallResult::Err(3); };
         let mut guard = crate::process::manager();
         return match guard.as_mut().and_then(|pm| pm.find_process_by_thread_mut(tid)) {
-            Some((_, process)) => match install_descriptor(&mut process.fd_table, reserved, entry) {
-                Ok(fd) => SyscallResult::Ok(fd as u64), Err(e) => SyscallResult::Err(e as u64),
-            },
+            Some((_, process)) => {
+                let install = || install_descriptor(&mut process.fd_table, reserved, entry);
+                let result = match watchdog.as_ref() {
+                    Some(file) => file.install(install),
+                    None => install(),
+                };
+                match result {
+                    Ok(fd) => SyscallResult::Ok(fd as u64),
+                    Err(e) => SyscallResult::Err(e as u64),
+                }
+            }
             None => SyscallResult::Err(3),
         };
     }

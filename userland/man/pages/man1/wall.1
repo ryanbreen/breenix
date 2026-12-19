@@ -1,0 +1,29 @@
+.TH WALL 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+wall \- broadcast a notice to login terminals
+.SH SYNOPSIS
+.B wall [\-n] [\-t SECONDS] [\-g GROUP] [MESSAGE ... | FILE]
+.SH DESCRIPTION
+Read standard input with no operands. Otherwise, join the words of the
+message with spaces, or read a single named file. When running with
+elevated group privileges, only root may use a file operand.
+.PP
+Wrap and pad the notice to 79 columns and end each row with a carriage
+return and a newline. Skip terminals that cannot be opened for writing.
+The standalone program runs with group tty.
+.SH OPTIONS
+.TP
+.B \-n, \-\-nobanner
+Omit the heading for a broadcast from root. Other callers retain the heading.
+.TP
+.B \-t, \-\-timeout SECONDS
+Allow this many seconds per terminal. Use a positive integer. The default is 300.
+.TP
+.B \-g, \-\-group GROUP
+Address logins belonging to a group given by name or number.
+.SH EXAMPLE
+.EX
+wall Maintenance begins at noon
+.EE
+.SH SEE ALSO
+mesg(1), who(1), write(1)

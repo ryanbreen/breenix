@@ -1,4 +1,5 @@
 # commands	daily names	full groups (comma joins aliases, : required per spelling, ? optional per spelling, @ operand form)
+# psh is measured by its language, so its daily names include traps, job control, and [[ ]].
 # Section 4.1 families, restricted to shared command implementations in core.tsv.
 # Each #alias row gives the command, family, local mode, witness case, and exact argv.
 # vdir's long case forces long output with -g. The defaults case lists two empty directories. Their totals
@@ -54,6 +55,7 @@
 #witness	getopt	-n	name	-n	demo	-o	a	--	-z
 #witness	install	-g	group-denied	-d	-g	1	new
 #witness	install	-o	owner-denied	-o	0	src/f	new
+#witness	psh	-e	errexit-option	-ec	echo a; false; echo no
 #witness	readlink	-s	silent	-vs	file
 #witness	realpath	-e	existing	-e	absent
 ar	-v -r -c -s -t -x -d	-v -r -c -s -t -x -d -q -m -p -O -a -b,-i -D -U -u -f -P -N -o -S -T,--thin -l:,--record-libdeps: --output: --plugin: --target:
@@ -107,12 +109,14 @@ getopt	-o -l -n	-a,--alternative -l:,--longoptions: -o:,--options: -n:,--name: -
 groups	@no-args	@no-args @user
 gunzip,gzip,uncompress,zcat	-d -k -c -1 -r -l -t -n -2 -3 -4 -5 -6 -7 -8 -9	-d,--decompress,--uncompress -k,--keep -c,--stdout,--to-stdout -1,--fast -2 -3 -4 -5 -6 -7 -8 -9,--best -r,--recursive -l,--list -t,--test -n,--no-name -N,--name -a,--ascii -f,--force -S:,--suffix: -q,--quiet,--silent -v,--verbose --rsyncable --synchronous -L,--license
 hd,hexdump	-C -n -s -v -e	-b,--one-byte-octal -X,--one-byte-hex -c,--one-byte-char -C,--canonical -d,--two-bytes-decimal -o,--two-bytes-octal -x,--two-bytes-hex -e:,--format: -f:,--format-file: -n:,--length: -s:,--skip: -v,--no-squeezing
+hexedit	@input	@input
 head	-n -c -q @-NUM	-c:,--bytes: -n:,--lines: -q,--quiet,--silent -v,--verbose -z,--zero-terminated @-NUM
 hostname	-f -s -d -I	-s,--short -f,--fqdn,--long -d,--domain -a,--alias -i,--ip-address -I,--all-ip-addresses -A,--all-fqdns -b,--boot -F:,--file: -v,--verbose
 id	-u -g -G -n -r	-Z,--context -g,--group -G,--groups -n,--name -r,--real -u,--user -z,--zero -a
 install	-d -m -o -g -D -t -C	--backup?,-b -S:,--suffix: -t:,--target-directory: -T,--no-target-directory -v,--verbose --preserve-context -d,--directory -m:,--mode: -o:,--owner: -g:,--group: -C,--compare -p,--preserve-timestamps -Z,--context? -c -D
 join	-t -1 -2 -a -v -o --header	-1:,--first: -2:,--second: -a:,--also: -e:,--empty: -i,--ignore-case -j:,--field: -o:,--output: -t:,--separator: -v:,--only: --header --check-order --nocheck-order -z,--zero-terminated
 kill	-s -l -L	-l,--list -s:,--signal:,-9 -L,--table
+lesskey	-o	-o:,--output: --
 less	-R -S -N -F -X -i +F +G	-R -S -N -F -X -i +G +F -m -M -P: -J -s -~ -#: -x: -r -u -U -e -E -K -I -a -A -g -G -p: -j: -t: -T: --lesskey-src: --header: --wordwrap --incsearch -k: -w -z: --file-size --follow-name --lesskey-content: --no-search-headers
 link	@source-dest	@source-dest
 ln	-s -f -r -n -T -t -v	-s,--symbolic -f,--force -i,--interactive -r,--relative -n,--no-dereference -T,--no-target-directory -t:,--target-directory: -v,--verbose -L,--logical -P,--physical -d,--directory,-F --backup?,-b -S:,--suffix:
@@ -136,6 +140,7 @@ patch	-p -R -N -i --dry-run -b -E --merge	--merge? --posix -Y:,--basename-prefix
 pinky	-l -s	-l -s -b -h -p -f -w -i -q
 printenv	-0	-0,--null
 printf	@format	@format
+psh	-c -s @trap @job-control @conditional	-c -i -s -a -b -C -e -f -h -m -n -u -v -x @ignoreeof @nolog @pipefail @vi @trap @job-control @conditional
 pwd	-P -L	-L,--logical -P,--physical
 readlink	-f -s -e -m	-f,--canonicalize -e,--canonicalize-existing -m,--canonicalize-missing -n,--no-newline -s,--silent,-q,--quiet -v,--verbose -z,--zero
 realpath	-s -e -m --relative-to --relative-base	-e,--canonicalize-existing -m,--canonicalize-missing -E,--canonicalize -L,--logical -P,--physical -s,--strip,--no-symlinks --relative-to: --relative-base: -q,--quiet -z,--zero
@@ -162,6 +167,7 @@ tac	-s -r	-b,--before -r,--regex -s:,--separator:
 tail	-n -f -F --pid -c @-NUM @+NUM	-c:,--bytes: -n:,--lines: -q,--quiet,--silent -v,--verbose -z,--zero-terminated -f,--follow? --retry --pid: -s:,--sleep-interval: --max-unchanged-stats: -F @-NUM @+NUM
 tar	-c -x -t -f -v -C -z -j -J -a --exclude --strip-components -p --numeric-owner --transform -T -X -S	-c,--create -x,--extract,--get -t,--list -f:,--file: -v,--verbose -C:,--directory: -z,--gzip,--gunzip,--ungzip -j,--bzip2 -J,--xz -a,--auto-compress -p,--same-permissions,--preserve-permissions -T:,--files-from: -X:,--exclude-from: -r,--append -u,--update -A,--concatenate,--catenate -d,--compare,--diff -g:,--listed-incremental: -G,--incremental -M,--multi-volume -L:,--tape-length: -F:,--info-script:,--new-volume-script: -V:,--label: -H:,--format: -Z,--compress,--uncompress -I:,--use-compress-program: -b:,--blocking-factor: -B,--read-full-records -i,--ignore-zeros -R,--block-number -w,--interactive,--confirmation -P,--absolute-names -N:,--newer:,--after-date: -h,--dereference -l,--check-links -W,--verify -O,--to-stdout -k,--keep-old-files -m,--touch -S,--sparse -K:,--starting-file: -s,--same-order,--preserve-order -U,--unlink-first --acls --add-file: --anchored --atime-preserve? --backup? --check-device --checkpoint? --checkpoint-action: --clamp-mtime --delay-directory-restore --delete --exclude: --exclude-backups --exclude-caches --exclude-caches-all --exclude-caches-under --exclude-ignore: --exclude-ignore-recursive: --exclude-tag: --exclude-tag-all: --exclude-tag-under: --exclude-vcs --exclude-vcs-ignores --force-local --full-time --group: --group-map: --hard-dereference --hole-detection: --ignore-case --ignore-command-error --ignore-failed-read --index-file: --keep-directory-symlink --keep-newer-files --level: --lzip --lzma --lzop --mode: --mtime: --newer-mtime: --no-acls --no-anchored --no-auto-compress --no-check-device --no-delay-directory-restore --no-ignore-case --no-ignore-command-error --no-null --no-overwrite-dir --no-quote-chars: --no-recursion --no-same-owner --no-same-permissions --no-seek --no-selinux --no-unquote --no-verbatim-files-from --no-wildcards --no-wildcards-match-slash --no-xattrs --null --numeric-owner --occurrence? --one-file-system --one-top-level? --overwrite --overwrite-dir --owner: --owner-map: --pax-option: --quote-chars: --quoting-style: --record-size: --recursion --recursive-unlink --remove-files --restrict --rmt-command: --rsh-command: --same-owner --seek --selinux --show-defaults --show-omitted-dirs --show-transformed-names,--show-stored-names --skip-old-files --sort: --sparse-version: --strip-components: --suffix: --test-label --to-command: --totals? --transform:,--xform: --unquote --utc --verbatim-files-from --volno-file: --warning: --wildcards --wildcards-match-slash --xattrs --xattrs-exclude: --xattrs-include: --zstd
 tee	-a -p	-a,--append -i,--ignore-interrupts -p,--output-error?
+tload	@no-args	@no-args -s:,--scale: -d:,--delay: -V,--version
 time	-v -f -o -a -p	-v,--verbose -f:,--format: -o:,--output: -a,--append -p,--portability -q,--quiet
 timeout	-s -k -p -f	-f,--foreground -p,--preserve-status -v,--verbose -k:,--kill-after: -s:,--signal:
 touch	-c -t -d -r -h @MMDDhhmmYY	-a -m -f -c,--no-create -h,--no-dereference -d:,--date: -r:,--reference: -t: --time: @MMDDhhmmYY
@@ -180,10 +186,12 @@ users	@input	@input
 utmpdump	-r	-r,--reverse -o:,--output: -f,--follow -V,--version
 uudecode	@no-args	-o:,--output-file: -c,--ignore-chmod @no-args
 uuencode	-m	-m,--base64 -e,--encode-file-name
+wall	-n	-n,--nobanner -t:,--timeout: -g:,--group: -V,--version
 watch	-n -d -g -e -c -t	-n:,--interval: -p,--precise -d?,--differences? -g,--chgexit -q:,--equexit: -b,--beep -e,--errexit -c,--color -C,--no-color -t,--no-title -w,--no-wrap -r,--no-rerun -x,--exec
 wc	-l -w -c -m -L --files0-from	-l,--lines -w,--words -m,--chars -c,--bytes -L,--max-line-length --files0-from: --total: --debug
 which	-a --skip-dot --show-tilde	-a,--all --skip-dot --show-dot --skip-tilde --show-tilde --tty-only -i,--read-alias --skip-alias --read-functions --skip-functions
 who	-a -b -H -m -q -u	-a,--all -b,--boot -d,--dead -H,--heading -l,--login --lookup -m -p,--process -q,--count -r,--runlevel -s,--short -t,--time -T,-w,--mesg,--message,--writable -u,--users
+write	@user	@user
 xargs	-0 -n -P -I -r -d -a -t	-0,--null -d:,--delimiter: -a:,--arg-file: -e?,--eof?,-E:,--E: -I:,--I:,-i?,--replace? -l?,--max-lines?,-L:,--L: -n:,--max-args: -s:,--max-chars: -x,--exit -P:,--max-procs: --process-slot-var: -r,--no-run-if-empty -t,--verbose -p,--interactive -o,--open-tty --show-limits
 xxd	-r -p -l -s -c -i	-r,--revert -p,--plain,-P,--postscript -i,--include -c:,--cols: -l:,--len: -s:,--seek: -g:,--groupsize: -o:,--offset: -n:,--name: -C,--capitalize -u,--upper -b,--bits -e,--little
 yes	@strings	@strings

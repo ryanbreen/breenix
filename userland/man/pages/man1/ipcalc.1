@@ -1,0 +1,23 @@
+.TH IPCALC 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+ipcalc \- calculate network fields for a numeric Internet address
+.SH SYNOPSIS
+.B ipcalc
+[OPTION]... ADDRESS[/PREFIX] [MASK]
+.SH DESCRIPTION
+Use a decimal prefix after a slash or a separate dotted IPv4 mask.
+A bare address describes one host. Each selected field occupies one
+line in NAME=VALUE form. IPv6 has no broadcast field.
+.SH OPTIONS
+.TP
+.B \-n, \-\-network
+Print the network address.
+.TP
+.B \-b, \-\-broadcast
+Print the IPv4 broadcast address.
+.TP
+.B \-p, \-\-prefix
+Print the number of mask bits.
+.TP
+.B \-m, \-\-netmask
+Print the mask in address notation.

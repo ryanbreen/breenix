@@ -1,0 +1,3 @@
+x=a; i=0
+while [ "$i" -lt 15 ]; do x=$x/$x; i=$((i + 1)); done
+: "$x"/*; echo "survived $?"

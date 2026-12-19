@@ -1,0 +1,17 @@
+<<<<<<< mine
+ours
+||||||| base
+old
+=======
+other
+>>>>>>> theirs
+x
+same
+<<<<<<< mine
+z
+||||||| base
+y
+=======
+y
+new
+>>>>>>> theirs

@@ -1,0 +1,6 @@
+x=$(echo ran >m1) true <missing; echo "$?"
+x=$(echo ran >m2) cat <missing; echo "$?"
+f() { :; }; x=$(echo ran >m3) f <missing; echo "$?"
+(x=$(echo ran >m4) : <missing; echo no); echo "$?"
+echo m*
+x=1 y=${z:=set} cat </dev/null; echo "$z ${x-unset}"

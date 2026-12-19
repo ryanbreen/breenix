@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "program": "syslogd",
+  "binary": "syslogd",
+  "cases": [
+    {
+      "id": "port-argument",
+      "argv": [
+        "-n",
+        "-r",
+        "-p",
+        "scratch.sock",
+        "-f"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "route",
+      "argv": [
+        "-n",
+        "-f",
+        "rules",
+        "-p",
+        "scratch.sock",
+        "--input",
+        "-"
+      ],
+      "source": "manual",
+      "fixture": "route"
+    }
+  ]
+}

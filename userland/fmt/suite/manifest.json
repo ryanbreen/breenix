@@ -1,0 +1,58 @@
+{
+  "format": 1,
+  "program": "fmt",
+  "binary": "fmt",
+  "cases": [
+    {
+      "id": "join",
+      "argv": [
+        "-w",
+        "16"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "prefix",
+      "argv": [
+        "--prefix=> ",
+        "-w18"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "uniform",
+      "argv": [
+        "-u"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "split",
+      "argv": [
+        "-su",
+        "--width=12"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "raw",
+      "argv": [
+        "-p",
+        {
+          "hex": "ff"
+        },
+        "-w9"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "crown",
+      "argv": [
+        "-c",
+        "-g12",
+        "-w16"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

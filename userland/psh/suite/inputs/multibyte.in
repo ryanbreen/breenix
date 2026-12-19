@@ -1,0 +1,4 @@
+x=aéb; IFS=é; set -- $x; echo "$# $1 $2"; unset IFS
+echo "${#x}" "${x%é*}" "${x#a?}" "${x#??}"
+y=日本語; echo ${#y} ${y%?} ${y#?}
+case $y in ???) echo three;; esac

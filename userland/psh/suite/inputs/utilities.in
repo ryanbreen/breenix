@@ -1,0 +1,8 @@
+printf '%s-%d\n' a 3 b 4; printf '%05.1f|%-4s|%x\n' 3.14159 ab 255
+printf 'a\tb\101\n'; printf '%b' 'x\ty\n'; printf %s; echo $?
+echo -n x; echo; echo 'a  b' c
+test; echo $?; [ a = b ]; echo $?; [ a != b ]; echo $?; [ -n "" -o x ]; echo $?
+[ 3 -gt 2 ] && echo gt; [ -z "" ] && echo empty; [ ! x ]; echo $?
+>f; [ -f f ] && [ ! -s f ] && [ -e f ] && echo file; [ -d . ] && echo dir; [ -d f ]; echo $?
+true x; echo $?; false; echo $?; : a b; echo $?
+[ 1 -eq a ] 2>/dev/null; echo $?; [ a = a 2>/dev/null; echo $?

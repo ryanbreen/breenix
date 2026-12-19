@@ -63,6 +63,7 @@ and verification steps. Build the helpers alongside the command as needed.
 | sed | stat for mode and permissions |
 | tar | cat for command, child-ignore, and child-reset, ln for check-link, and gzip for filter |
 | vi, ex | tr |
+| psh | cat, env, and kill |
 | watch | touch, cat |
 | kill, renice | cat |
 | split | cat for the two filters that invoke it |

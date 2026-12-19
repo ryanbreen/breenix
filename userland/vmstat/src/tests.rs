@@ -1,4 +1,35 @@
 use super::*;
+
+#[path = "../../../kernel/src/fs/procfs/reports.rs"]
+#[expect(
+    dead_code,
+    reason = "vmstat only consumes the slab report, not the lock report"
+)]
+mod reports;
+
+#[test]
+fn slabs_from_kernel_report() {
+    let mut report = String::from(reports::HEADER);
+    reports::slab(&mut report, "sample", 1024, 8, 2, 3, 1, 10).unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("slabs-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let proc = Proc::new(&root);
+    fs::create_dir(proc.procfs()).unwrap();
+    fs::write(proc.procfs().join("slabinfo"), report).unwrap();
+    let mut out = Vec::new();
+    let result = slabs(&proc, &mut out);
+    fs::remove_dir_all(root).unwrap();
+    result.unwrap();
+    assert_eq!(
+        std::str::from_utf8(&out)
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+        ["Cache", "Num", "Total", "Size", "Pages", "sample", "10", "24", "1024", "2"]
+    );
+}
+
 #[test]
 fn rates_and_missing_active() {
     let read = |dir: &str| {

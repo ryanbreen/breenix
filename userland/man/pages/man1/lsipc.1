@@ -1,0 +1,14 @@
+.TH LSIPC 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+lsipc \- show System V IPC resources
+.SH SYNOPSIS
+.B lsipc [\-m | \-q | \-s] [\-b] [\-n]
+.SH DESCRIPTION
+Without a selection, summarize limits and usage for the three resource types.
+Use \-m for shared memory segments, \-q for message queues, or \-s for
+semaphore sets. The key, identifier, permissions, and owner precede the
+resource details. An empty table produces no output.
+.PP
+Use \-b for exact byte counts and \-n to suppress column headings.
+.SH SEE ALSO
+ipcs(1), msgctl(2), semctl(2), shmctl(2)

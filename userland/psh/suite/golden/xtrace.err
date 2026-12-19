@@ -1,0 +1,16 @@
++ x=1
++ y='a b'
++ echo 1 'a b' '' 'it'\''s' '*' 'a;b'
++ for i in 1 2
++ :
++ for i in 1 2
++ :
++ case a in
+++ echo sub
++ z=sub
++ echo sub
++ echo in
++ '[' a = a ']'
++ true
++ v=1
++ true

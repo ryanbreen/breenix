@@ -31,7 +31,10 @@ dir var/tmp 1777 0 0
 dir var/log 0755 0 0
 dir var/lib 0755 0 0
 dir var/spool 0755 0 0
+dir var/spool/cron 0755 0 0
+dir var/spool/cron/crontabs 0700 0 0
 dir var/cache 0755 0 0
+dir var/cache/locate 0755 0 0
 dir run 0755 0 0
 dir opt 0755 0 0
 dir srv 0755 0 0
@@ -132,12 +135,22 @@ bin printf bin 0755 0
 bin pmap bin 0755 0
 bin pwdx bin 0755 0
 bin fuser bin 0755 0
+bin beep usr/bin 0755 0
+bin hexedit usr/bin 0755 0
+bin lesskey usr/bin 0755 0
+bin lsfd usr/bin 0755 0
+bin lsipc usr/bin 0755 0
+bin mpstat usr/bin 0755 0
+bin skill usr/bin 0755 0
+bin snice usr/bin 0755 0
+bin tload usr/bin 0755 0
 bin lsof bin 0755 0
 bin time usr/bin 0755 0
 bin free usr/bin 0755 0
 bin uptime usr/bin 0755 0
 bin vmstat usr/bin 0755 0
 bin ps bin 0755 0
+bin psh usr/bin 0755 0
 bin pstree usr/bin 0755 0
 bin pwd bin 0755 0
 bin sleep bin 0755 0
@@ -161,6 +174,9 @@ bin pinky bin 0755 0
 bin users bin 0755 0
 bin utmpdump bin 0755 0
 bin w bin 0755 0
+bin runlevel usr/bin 0755 0
+bin wall usr/bin 2755 5
+bin write usr/bin 2755 5
 bin who bin 0755 0
 bin tty bin 0755 0
 bin stty bin 0755 0
@@ -223,6 +239,25 @@ bin look usr/bin 0755 0
 bin mcookie usr/bin 0755 0
 bin pathchk usr/bin 0755 0
 bin sum usr/bin 0755 0
+bin csplit usr/bin 0755 0
+bin fmt usr/bin 0755 0
+bin namei usr/bin 0755 0
+bin numfmt usr/bin 0755 0
+bin pr usr/bin 0755 0
+bin ptx usr/bin 0755 0
+bin rename usr/bin 0755 0
+bin shred usr/bin 0755 0
+bin uuidgen usr/bin 0755 0
+bin diff3 usr/bin 0755 0
+bin fincore usr/bin 0755 0
+bin ipcalc usr/bin 0755 0
+bin locate usr/bin 0755 0
+bin pv usr/bin 0755 0
+bin sdiff usr/bin 0755 0
+bin ts usr/bin 0755 0
+bin updatedb usr/bin 0755 0
+bin uuidparse usr/bin 0755 0
+bin whereis usr/bin 0755 0
 bin tsort usr/bin 0755 0
 bin ul usr/bin 0755 0
 bin zforce usr/bin 0755 0
@@ -272,6 +307,13 @@ bin login bin 0755 0
 bin su bin 4755 0
 bin passwd usr/bin 4755 0
 bin sudo usr/bin 4755 0
+bin crontab usr/bin 4755 0
+bin crond usr/sbin 0755 0
+bin logger usr/bin 0755 0
+bin run-parts usr/bin 0755 0
+bin start-stop-daemon usr/sbin 0755 0
+bin syslogd usr/sbin 0755 0
+bin klogd usr/sbin 0755 0
 bin reboot sbin 0755 0
 bin poweroff sbin 0755 0
 bin init sbin 0755 0
@@ -310,11 +352,13 @@ links usr/libexec/breenix/bu bu head hexdump hostname hwclock id install ionice 
 links usr/libexec/breenix/bu bu kbd_mode kill killall less link ln loadkeys logname ls lscpu lsof
 links usr/libexec/breenix/bu bu lspci lsusb lzcat lzma man md5sum mkdir mkfifo mknod mktemp more mv
 links usr/libexec/breenix/bu bu nice nl nohup nproc od openvt paste patch pgrep pidof pidwait pkill
-links usr/libexec/breenix/bu bu pmap printenv printf ps pstree pwd pwdx readlink realpath renice
-links usr/libexec/breenix/bu bu reset resize rev rm rmdir script scriptreplay sed seq setconsole
+links usr/libexec/breenix/bu bu pmap printenv printf ps psh pstree pwd pwdx readlink realpath
+links usr/libexec/breenix/bu bu renice reset resize rev rm rmdir script scriptreplay sed seq setconsole
 links usr/libexec/breenix/bu bu setfont setkeycodes setlogcons setsid sha1sum sha224sum sha256sum
 links usr/libexec/breenix/bu bu sha384sum sha512sum showkey shuf sleep sort split stat stdbuf
-links usr/libexec/breenix/bu bu last lastb lastlog mesg nologin pinky users utmpdump w who
+links usr/libexec/breenix/bu bu crond crontab klogd logger run-parts start-stop-daemon syslogd
+links usr/libexec/breenix/bu bu beep hexedit lesskey lsfd lsipc mpstat skill snice tload
+links usr/libexec/breenix/bu bu last lastb lastlog mesg nologin pinky runlevel users utmpdump w wall who write
 links usr/libexec/breenix/bu bu strings stty sync sysctl tac tail tar taskset tee test time timeout
 links usr/libexec/breenix/bu bu touch tput tr tree true truncate tset tty uname uncompress unexpand
 links usr/libexec/breenix/bu bu uniq unix2dos unlink unlzma unxz unzip uptime uudecode uuencode vdir
@@ -322,3 +366,5 @@ links usr/libexec/breenix/bu bu vi view vmstat watch wc which whoami xargs xxd x
 links usr/libexec/breenix/bu bu zcmp zdiff zegrep zfgrep zgrep zless zmore
 links usr/libexec/breenix/bu bu col colrm factor gzexe hostid look mcookie
 links usr/libexec/breenix/bu bu pathchk sum tsort ul zforce znew
+links usr/libexec/breenix/bu bu csplit fmt namei numfmt pr ptx rename shred uuidgen whereis
+links usr/libexec/breenix/bu bu diff3 fincore ipcalc locate pv sdiff ts updatedb uuidparse

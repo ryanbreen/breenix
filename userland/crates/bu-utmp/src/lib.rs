@@ -13,6 +13,7 @@ use std::{
 };
 
 pub mod cli;
+pub mod message;
 pub const LIVE: &str = "/run/utmp";
 pub const HISTORY: &str = "/var/log/wtmp";
 pub const FAILED: &str = "/var/log/btmp";

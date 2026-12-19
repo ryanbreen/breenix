@@ -1,0 +1,5 @@
+echo a
+cat <<E
+body
+E
+x=1; echo $x

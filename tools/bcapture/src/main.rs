@@ -24,7 +24,8 @@ enum Oracle {
     },
 }
 
-fn container() -> Command {
+/// docker(1) mounts tmpfs with noexec unless told otherwise.
+fn container(exec: bool) -> Command {
     let mut cmd = Command::new("docker");
     cmd.args([
         "run",
@@ -35,8 +36,12 @@ fn container() -> Command {
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "--pids-limit=16",
-        "--tmpfs=/work:size=64m",
         "--tmpfs=/tmp",
+        if exec {
+            "--tmpfs=/work:size=64m,exec"
+        } else {
+            "--tmpfs=/work:size=64m"
+        },
     ]);
     cmd
 }
@@ -110,11 +115,12 @@ impl Oracle {
         let name = match binary {
             "awk" => "gawk",
             "bracket" => "[",
+            "psh" => "bash",
             _ => binary,
         };
         // Resolve the actual file (including administrative tools) and its
         // installed package. Some commands have no version flag.
-        let info = container()
+        let info = container(false)
             .args([
                 image,
                 "/bin/sh",
@@ -246,7 +252,13 @@ impl Oracle {
                 Ok(cmd)
             }
             Self::Debian(path) | Self::Linux { path, .. } => {
-                let mut cmd = container();
+                // A shell's cases also run the scripts in their fixtures.
+                let mut cmd = container(matches!(self.name(), "bash" | "run-parts"));
+                // ISC cron creates its validation temporary even for -n.
+                if path == "/usr/bin/crontab" {
+                    cmd.arg("--tmpfs=/var/spool/cron:mode=0700,size=2m");
+                    cmd.arg("--tmpfs=/var/spool/cron/crontabs:mode=0700,size=2m");
+                }
                 let mut mount = |src: &Path, dst: &str| {
                     cmd.arg("--mount").arg(format!(
                         "type=bind,src={},dst={dst},readonly",
@@ -286,7 +298,10 @@ impl Oracle {
                 };
                 // mandb(8) as root tries to change ownership of the manpath.
                 // Use the unprivileged UID/GID from Debian Policy §9.2.2.
-                if path == "/usr/bin/man" && scratch.join("whatis").is_file() {
+                // locate also drops group privileges when invoked as root.
+                if (path == "/usr/bin/man" && scratch.join("whatis").is_file())
+                    || path == "/usr/bin/locate"
+                {
                     cmd.args(["--user", "65534:65534"]);
                 }
                 let script = case.and_then(|c| c.script.as_ref());
@@ -578,6 +593,10 @@ fn capture(
                         "stty"
                     },
                 );
+            }
+            if oracle.name() == "bash" {
+                // bash(1): follow POSIX where the default behavior differs.
+                cmd.arg("s--posix");
             }
             // Docker serializes argv as JSON. Encode malformed arguments
             // before crossing that boundary. The wrapper restores each word.

@@ -1,0 +1,191 @@
+#![forbid(unsafe_code)]
+use bu_opt::{Arg, Parsed, Spec};
+use std::{
+    ffi::OsString,
+    io::{self, Write},
+    process::ExitCode,
+};
+
+const HELP: &str = "Usage: updatedb [OPTION]...
+Build a LOCATE02 pathname index.
+  --localpaths PATHS        Scan these space-separated roots.
+  --prunepaths PATHS        Exclude matching directories and their descendants.
+  --output FILE             Replace FILE with the completed database.
+  --help                    Show this summary.
+  --version                 Print the release.
+";
+
+const OPTIONS: &[Spec] = &[
+    Spec::new("localpaths", None, Arg::Required),
+    Spec::new("prunepaths", None, Arg::Required),
+    Spec::new("output", None, Arg::Required),
+    Spec::new("help", None, Arg::Flag),
+    Spec::new("version", Some('v'), Arg::Flag),
+];
+
+pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let diag = bu_diag::Diagnostics("updatedb");
+    if let Err(e) = bu_sys::default_sigpipe() {
+        return diag.error(e, 1);
+    }
+    let args: Vec<_> = argv.skip(1).collect();
+    let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
+        Ok(p) => p,
+        Err(e) => return diag.usage_os(&e, 1),
+    };
+    for o in &parsed.options {
+        match o.name {
+            "help" => return diag.help(HELP, 0),
+            "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
+            _ => {}
+        }
+    }
+    match run(parsed) {
+        Ok(status) => ExitCode::from(status),
+        Err(e) => diag.error(e, 1),
+    }
+}
+
+use bu_regex::Regex;
+use bu_walk::{Disk, Event, FileSystem, Node};
+use std::{
+    ffi::OsStr,
+    fs,
+    io::BufWriter,
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
+    path::{Path, PathBuf},
+};
+
+struct Scan(Vec<Regex>);
+
+impl Scan {
+    fn skip(&self, path: &Path) -> bool {
+        self.0.iter().any(|re| {
+            re.is_match_bytes(path.as_os_str().as_bytes())
+                .unwrap_or(false)
+        })
+    }
+}
+
+impl FileSystem for Scan {
+    fn stat(&self, path: &Path, follow: bool) -> io::Result<Node> {
+        Disk.stat(path, follow)
+    }
+    fn children(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        if self.skip(path) {
+            Ok(Vec::new())
+        } else {
+            Disk.children(path)
+        }
+    }
+}
+
+fn paths(s: &OsStr) -> impl Iterator<Item = &[u8]> {
+    s.as_bytes()
+        .split(u8::is_ascii_whitespace)
+        .filter(|b| !b.is_empty())
+}
+
+// LOCATE02 stores the change in shared prefix length, relative to
+// the preceding pair of names. Long differences use a signed BE word.
+
+fn encode(mut out: impl Write, names: &[PathBuf]) -> io::Result<()> {
+    out.write_all(b"\0LOCATE02\0")?;
+    let mut prior: &[u8] = b"";
+    let mut shared = 0i32;
+    for path in names {
+        let name = path.as_os_str().as_bytes();
+        let n = prior
+            .iter()
+            .zip(name)
+            .take_while(|(a, b)| a == b)
+            .count()
+            .min(i16::MAX as usize);
+        let delta = n as i32 - shared;
+        if (-127..=127).contains(&delta) {
+            out.write_all(&[delta as u8])?
+        } else {
+            out.write_all(&[128])?;
+            out.write_all(&(delta as i16).to_be_bytes())?
+        }
+        out.write_all(&name[n..])?;
+        out.write_all(&[0])?;
+        shared = n as i32;
+        prior = name;
+    }
+    out.flush()
+}
+
+fn run(p: Parsed) -> io::Result<u8> {
+    if !p.operands.is_empty() {
+        return Err(io::Error::other("unexpected operand"));
+    }
+    let mut local = std::env::var_os("LOCALPATHS").unwrap_or_else(|| "/".into());
+    let mut prune = std::env::var_os("PRUNEPATHS")
+        .unwrap_or_else(|| "/tmp /usr/tmp /var/tmp /afs /proc /sys /dev".into());
+    let mut dest = PathBuf::from("/var/cache/locate/locatedb");
+    for o in p.options {
+        let value = o.value.unwrap();
+        match o.name {
+            "localpaths" => local = value.into(),
+            "prunepaths" => prune = value.into(),
+            "output" => dest = value.into(),
+            _ => unreachable!(),
+        }
+    }
+    let mut skip = Vec::new();
+    for path in paths(&prune) {
+        let re = [b"^".as_slice(), bu_regex::emacs(path).as_slice(), b"$"].concat();
+        skip.push(
+            Regex::new_bytes(
+                &re,
+                bu_regex::Options {
+                    extended: false,
+                    ..Default::default()
+                },
+            )
+            .map_err(|_| io::Error::other("invalid prune expression"))?,
+        )
+    }
+    let scan = Scan(skip);
+    let mut names = Vec::new();
+    for name in paths(&local) {
+        let start = Path::new("/").join(OsStr::from_bytes(name));
+        bu_walk::walk(
+            &scan,
+            &start,
+            Default::default(),
+            |path, event| match event {
+                Ok(Event::Enter) if !scan.skip(path) => names.push(path.to_owned()),
+                Ok(Event::Leaf(_)) => names.push(path.to_owned()),
+                Err(e) => {
+                    let mut err = io::stderr().lock();
+                    let _ = err.write_all(b"/usr/bin/find: '");
+                    let _ = err.write_all(if path == start {
+                        name
+                    } else {
+                        path.as_os_str().as_bytes()
+                    });
+                    let _ = writeln!(err, "': {}", bu_diag::file_error(&e));
+                }
+                _ => (),
+            },
+        );
+    }
+    names.sort_unstable_by(|a, b| {
+        let fold = |c: &u8| c.to_ascii_lowercase();
+        a.as_os_str()
+            .as_bytes()
+            .iter()
+            .map(fold)
+            .cmp(b.as_os_str().as_bytes().iter().map(fold))
+            .then(a.cmp(b))
+    });
+    let temp = dest.with_file_name(format!(".locatedb.{}", std::process::id()));
+    let (guard, file) = bu_sys::ScratchFile::create(temp)?;
+    encode(BufWriter::new(&file), &names)?;
+    file.set_permissions(fs::Permissions::from_mode(0o644))?;
+    file.sync_all()?;
+    fs::rename(guard.path(), dest)?;
+    Ok(0)
+}

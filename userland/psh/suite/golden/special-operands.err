@@ -1,0 +1,6 @@
+{prog}: line 2: unset: r: cannot unset: readonly variable
+{prog}: line 3: unset: `bad-name': not a valid identifier
+{prog}: line 4: export: `bad-name=value': not a valid identifier
+{prog}: line 5: readonly: `bad-name': not a valid identifier
+{prog}: line 6: unset: r: cannot unset: readonly variable
+{prog}: line 7: export: `bad-name': not a valid identifier

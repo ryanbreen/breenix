@@ -213,6 +213,7 @@ impl Inventory {
                     | "watch"
                     | "chroot"
                     | "getopt"
+                    | "psh"
             );
         let mut operand = None;
         let mut args = case.argv.iter().map(|s| s.as_bytes());
@@ -319,6 +320,10 @@ impl Inventory {
                 }
                 continue;
             }
+            // A plus sign turns a setting off, and more options can follow.
+            if program == "psh" && word.len() > 1 && word.starts_with(b"+") {
+                continue;
+            }
             if !word.starts_with(b"-") || word == b"-" {
                 operand.get_or_insert((original, args.len()));
                 if stop_at_operand || program == "sed" {
@@ -337,6 +342,13 @@ impl Inventory {
                 continue;
             }
             for (index, &flag) in word.iter().enumerate().skip(1) {
+                if program == "psh" && flag == b'o' {
+                    // POSIX sh(1p): the next argument names the setting.
+                    let name = args.next().unwrap_or_default();
+                    let form = |f: &&&str| f.as_bytes()[1..] == *name;
+                    found.extend(self.forms.iter().find(form));
+                    continue;
+                }
                 let Some(option) = self.spellings.get([b'-', flag].as_slice()) else {
                     break;
                 };
@@ -392,6 +404,12 @@ impl Inventory {
                     found.insert(form);
                 }
             }
+        }
+        if program == "psh" {
+            // psh accepts these, but they change only what `$-` and `set -o`
+            // show. It remembers commands without -h, -b waits for job control,
+            // and nolog for command history.
+            found.retain(|name| !matches!(*name, "-b" | "-h" | "@nolog"));
         }
         found
     }

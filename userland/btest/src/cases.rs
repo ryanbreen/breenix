@@ -341,6 +341,14 @@ fn run_case(
     let (status, out, err) = result?;
     check.map_err(|e| format!("log fixture: {e}"))?;
     if let Some(t) = tree {
+        if binary.ends_with("snice") && case.id == "change" {
+            let expected = case
+                .argv
+                .first()
+                .and_then(|arg| arg.to_str()?.parse().ok())
+                .ok_or("missing snice value")?;
+            t.check_nice(expected).map_err(|e| e.to_string())?;
+        }
         t.finish().map_err(|e| e.to_string())?
     }
     compare::check(case, binary, scratch, goldens, status, &out, &err)

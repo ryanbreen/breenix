@@ -1,0 +1,9 @@
+exec 8<<E
+line one
+line two
+E
+read a <&8; echo "$a"
+(read b <&8; echo "$b")
+exec 8<&-
+{ { exec 9>&1; } 8>f; echo e >&9; } 9>g; cat g
+{ echo o; echo e >&2; } 3>&1 1>&2 2>&3 3>&- | cat

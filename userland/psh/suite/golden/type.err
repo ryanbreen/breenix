@@ -1,0 +1,2 @@
+{prog}: line 2: type: nope_cmd: not found
+{prog}: line 3: command: nope_cmd: not found

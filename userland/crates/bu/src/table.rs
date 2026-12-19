@@ -13,6 +13,8 @@ const COMMANDS: &[Command] = &[
     ("basename", "basename", Pipe::Default, basename::main),
     ("basenc", "basenc", Pipe::Ignore, basenc::main),
     ("bc", "bc", Pipe::Default, bc::main),
+    #[cfg(target_os = "breenix")]
+    ("beep", "beep", Pipe::Ignore, beep::main),
     ("bracket", "test", Pipe::Default, bracket::main),
     #[cfg(target_os = "breenix")]
     ("btest", "btest", Pipe::Ignore, btest::main),
@@ -38,6 +40,11 @@ const COMMANDS: &[Command] = &[
     ("comm", "comm", Pipe::Default, comm::main),
     ("cp", "cp", Pipe::Default, cp::main),
     ("cpio", "cpio", Pipe::Ignore, cpio::main),
+    #[cfg(target_os = "breenix")]
+    ("crond", "crond", Pipe::Ignore, crond::main),
+    #[cfg(target_os = "breenix")]
+    ("crontab", "crontab", Pipe::Ignore, crontab::main),
+    ("csplit", "csplit", Pipe::Default, csplit::main),
     ("cut", "cut", Pipe::Default, cut::main),
     ("date", "date", Pipe::Default, date::main),
     ("dc", "dc", Pipe::Default, dc::main),
@@ -46,6 +53,7 @@ const COMMANDS: &[Command] = &[
     ("deallocvt", "deallocvt", Pipe::Ignore, deallocvt::main),
     ("df", "df", Pipe::Default, df::main),
     ("diff", "diff", Pipe::Default, diff::main),
+    ("diff3", "diff3", Pipe::Default, diff3::main),
     ("dir", "ls", Pipe::Default, dir::main),
     ("dircolors", "dircolors", Pipe::Default, dircolors::main),
     ("dirname", "dirname", Pipe::Default, dirname::main),
@@ -69,8 +77,10 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("fgconsole", "chvt", Pipe::Default, fgconsole::main),
     ("fgrep", "grep", Pipe::Default, fgrep::main),
+    ("fincore", "fincore", Pipe::Default, fincore::main),
     ("find", "find", Pipe::Default, find::main),
     ("flock", "flock", Pipe::Inherit, flock::main),
+    ("fmt", "fmt", Pipe::Default, fmt::main),
     ("fold", "fold", Pipe::Default, fold::main),
     #[cfg(target_os = "breenix")]
     ("free", "free", Pipe::Default, free::main),
@@ -87,6 +97,7 @@ const COMMANDS: &[Command] = &[
     ("hd", "hexdump", Pipe::Ignore, hd::main),
     ("head", "head", Pipe::Default, head::main),
     ("hexdump", "hexdump", Pipe::Ignore, hexdump::main),
+    ("hexedit", "hexedit", Pipe::Ignore, hexedit::main),
     ("hostid", "hostid", Pipe::Default, hostid::main),
     ("hostname", "hostname", Pipe::Ignore, hostname::main),
     #[cfg(target_os = "breenix")]
@@ -95,6 +106,7 @@ const COMMANDS: &[Command] = &[
     ("install", "cp", Pipe::Default, install::main),
     #[cfg(target_os = "breenix")]
     ("ionice", "ionice", Pipe::Inherit, ionice::main),
+    ("ipcalc", "ipcalc", Pipe::Default, ipcalc::main),
     #[cfg(target_os = "breenix")]
     ("ipcrm", "ipcrm", Pipe::Inherit, ipcrm::main),
     #[cfg(target_os = "breenix")]
@@ -106,21 +118,30 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("killall", "pgrep", Pipe::Ignore, killall::main),
     #[cfg(target_os = "breenix")]
+    ("klogd", "klogd", Pipe::Ignore, klogd::main),
+    #[cfg(target_os = "breenix")]
     ("last", "last", Pipe::Ignore, last::main),
     #[cfg(target_os = "breenix")]
     ("lastb", "last", Pipe::Ignore, lastb::main),
     #[cfg(target_os = "breenix")]
     ("lastlog", "lastlog", Pipe::Ignore, lastlog::main),
     ("less", "less", Pipe::Ignore, less::main),
+    ("lesskey", "lesskey", Pipe::Ignore, lesskey::main),
     ("link", "link", Pipe::Default, link::main),
     ("ln", "ln", Pipe::Default, ln::main),
     #[cfg(target_os = "breenix")]
     ("loadkeys", "loadkeys", Pipe::Ignore, loadkeys::main),
+    ("locate", "locate", Pipe::Default, locate::main),
+    ("logger", "logger", Pipe::Ignore, logger::main),
     ("logname", "id", Pipe::Default, logname::main),
     ("look", "look", Pipe::Default, look::main),
     ("ls", "ls", Pipe::Default, ls::main),
     #[cfg(target_os = "breenix")]
     ("lscpu", "lscpu", Pipe::Inherit, lscpu::main),
+    #[cfg(target_os = "breenix")]
+    ("lsfd", "lsfd", Pipe::Ignore, lsfd::main),
+    #[cfg(target_os = "breenix")]
+    ("lsipc", "lsipc", Pipe::Ignore, lsipc::main),
     #[cfg(target_os = "breenix")]
     ("lsof", "lsof", Pipe::Default, lsof::main),
     #[cfg(target_os = "breenix")]
@@ -138,12 +159,16 @@ const COMMANDS: &[Command] = &[
     ("mknod", "mknod", Pipe::Default, mknod::main),
     ("mktemp", "mktemp", Pipe::Default, mktemp::main),
     ("more", "more", Pipe::Ignore, more::main),
+    #[cfg(target_os = "breenix")]
+    ("mpstat", "mpstat", Pipe::Ignore, mpstat::main),
     ("mv", "cp", Pipe::Default, mv::main),
+    ("namei", "namei", Pipe::Default, namei::main),
     ("nice", "nice", Pipe::Inherit, nice::main),
     ("nl", "nl", Pipe::Default, nl::main),
     ("nohup", "nohup", Pipe::Inherit, nohup::main),
     ("nologin", "nologin", Pipe::Ignore, nologin::main),
     ("nproc", "nproc", Pipe::Default, nproc::main),
+    ("numfmt", "numfmt", Pipe::Default, numfmt::main),
     ("od", "od", Pipe::Ignore, od::main),
     #[cfg(target_os = "breenix")]
     ("openvt", "openvt", Pipe::Ignore, openvt::main),
@@ -161,25 +186,34 @@ const COMMANDS: &[Command] = &[
     ("pkill", "pgrep", Pipe::Ignore, pkill::main),
     #[cfg(target_os = "breenix")]
     ("pmap", "pmap", Pipe::Default, pmap::main),
+    ("pr", "pr", Pipe::Default, pr::main),
     ("printenv", "printenv", Pipe::Default, printenv::main),
     ("printf", "printf", Pipe::Default, printf::main),
     #[cfg(target_os = "breenix")]
     ("ps", "ps", Pipe::Default, ps::main),
+    ("psh", "psh", Pipe::Inherit, psh::main),
     #[cfg(target_os = "breenix")]
     ("pstree", "pstree", Pipe::Default, pstree::main),
+    ("ptx", "ptx", Pipe::Default, ptx::main),
+    ("pv", "pv", Pipe::Default, pv::main),
     ("pwd", "pwd", Pipe::Default, pwd::main),
     #[cfg(target_os = "breenix")]
     ("pwdx", "pwdx", Pipe::Default, pwdx::main),
     ("readlink", "realpath", Pipe::Default, readlink::main),
     ("realpath", "realpath", Pipe::Default, realpath::main),
+    ("rename", "rename", Pipe::Ignore, rename::main),
     ("renice", "renice", Pipe::Inherit, renice::main),
     ("reset", "reset", Pipe::Ignore, reset::main),
     ("resize", "resize", Pipe::Ignore, resize::main),
     ("rev", "rev", Pipe::Default, rev::main),
     ("rm", "rm", Pipe::Default, rm::main),
     ("rmdir", "rmdir", Pipe::Default, rmdir::main),
+    ("run-parts", "run-parts", Pipe::Ignore, run_parts::main),
+    #[cfg(target_os = "breenix")]
+    ("runlevel", "runlevel", Pipe::Ignore, runlevel::main),
     ("script", "script", Pipe::Ignore, script::main),
     ("scriptreplay", "scriptreplay", Pipe::Ignore, scriptreplay::main),
+    ("sdiff", "sdiff", Pipe::Default, sdiff::main),
     ("sed", "sed", Pipe::Default, sed::main),
     ("seq", "seq", Pipe::Default, seq::main),
     #[cfg(target_os = "breenix")]
@@ -198,10 +232,17 @@ const COMMANDS: &[Command] = &[
     ("sha512sum", "cksum", Pipe::Default, sha512sum::main),
     #[cfg(target_os = "breenix")]
     ("showkey", "showkey", Pipe::Ignore, showkey::main),
+    ("shred", "shred", Pipe::Default, shred::main),
     ("shuf", "shuf", Pipe::Default, shuf::main),
+    #[cfg(target_os = "breenix")]
+    ("skill", "skill", Pipe::Ignore, skill::main),
     ("sleep", "sleep", Pipe::Default, sleep::main),
+    #[cfg(target_os = "breenix")]
+    ("snice", "skill", Pipe::Ignore, snice::main),
     ("sort", "sort", Pipe::Default, sort::main),
     ("split", "split", Pipe::Default, split::main),
+    #[cfg(target_os = "breenix")]
+    ("start-stop-daemon", "start-stop-daemon", Pipe::Ignore, start_stop_daemon::main),
     ("stat", "stat", Pipe::Default, stat::main),
     #[cfg(target_os = "breenix")]
     ("stdbuf", "stdbuf", Pipe::Inherit, stdbuf::main),
@@ -211,6 +252,7 @@ const COMMANDS: &[Command] = &[
     ("sync", "sync", Pipe::Default, sync::main),
     #[cfg(target_os = "breenix")]
     ("sysctl", "sysctl", Pipe::Inherit, sysctl::main),
+    ("syslogd", "syslogd", Pipe::Ignore, syslogd::main),
     ("tac", "tac", Pipe::Default, tac::main),
     ("tail", "tail", Pipe::Default, tail::main),
     ("tar", "tar", Pipe::Ignore, tar::main),
@@ -220,12 +262,14 @@ const COMMANDS: &[Command] = &[
     ("test", "test", Pipe::Default, test_expr::main),
     ("time", "time", Pipe::Inherit, time::main),
     ("timeout", "timeout", Pipe::Inherit, timeout::main),
+    ("tload", "tload", Pipe::Ignore, tload::main),
     ("touch", "touch", Pipe::Default, touch::main),
     ("tput", "tput", Pipe::Default, tput::main),
     ("tr", "tr", Pipe::Default, tr::main),
     ("tree", "tree", Pipe::Default, tree::main),
     ("true", "true", Pipe::Default, r#true::main),
     ("truncate", "truncate", Pipe::Default, truncate::main),
+    ("ts", "ts", Pipe::Default, ts::main),
     ("tset", "tset", Pipe::Default, tset::main),
     ("tsort", "tsort", Pipe::Default, tsort::main),
     ("tty", "tty", Pipe::Default, tty::main),
@@ -239,12 +283,15 @@ const COMMANDS: &[Command] = &[
     ("unlzma", "xz", Pipe::Ignore, unlzma::main),
     ("unxz", "xz", Pipe::Ignore, unxz::main),
     ("unzip", "unzip", Pipe::Ignore, unzip::main),
+    ("updatedb", "updatedb", Pipe::Default, updatedb::main),
     #[cfg(target_os = "breenix")]
     ("uptime", "uptime", Pipe::Default, uptime::main),
     ("users", "users", Pipe::Ignore, users::main),
     ("utmpdump", "utmpdump", Pipe::Ignore, utmpdump::main),
     ("uudecode", "uuencode", Pipe::Default, uudecode::main),
     ("uuencode", "uuencode", Pipe::Default, uuencode::main),
+    ("uuidgen", "uuidgen", Pipe::Default, uuidgen::main),
+    ("uuidparse", "uuidparse", Pipe::Default, uuidparse::main),
     ("vdir", "ls", Pipe::Default, vdir::main),
     ("vi", "vi", Pipe::Ignore, vi::main),
     ("view", "vi", Pipe::Ignore, view::main),
@@ -252,11 +299,14 @@ const COMMANDS: &[Command] = &[
     ("vmstat", "vmstat", Pipe::Default, vmstat::main),
     #[cfg(target_os = "breenix")]
     ("w", "w", Pipe::Ignore, w::main),
+    ("wall", "wall", Pipe::Ignore, wall::main),
     ("watch", "watch", Pipe::Ignore, watch::main),
     ("wc", "wc", Pipe::Default, wc::main),
+    ("whereis", "whereis", Pipe::Default, whereis::main),
     ("which", "which", Pipe::Default, which::main),
     ("who", "who", Pipe::Ignore, who::main),
     ("whoami", "id", Pipe::Default, whoami::main),
+    ("write", "write", Pipe::Ignore, write::main),
     ("xargs", "xargs", Pipe::Ignore, xargs::main),
     ("xxd", "xxd", Pipe::Ignore, xxd::main),
     ("xz", "xz", Pipe::Ignore, xz::main),

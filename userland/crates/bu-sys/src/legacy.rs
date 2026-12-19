@@ -6,7 +6,7 @@ pub use os::abi::{prepare_case_child, set_terminal_attributes, terminal_attribut
 #[cfg(target_os = "linux")]
 pub use os::posix::{
     change_directory, check_access, child_directory, directory_names, errno_name, fstatfs, isatty,
-    isatty_fd, make_node, process_gone, random_bytes, replace_umask, set_file_times,
+    isatty_fd, load_averages, make_node, process_gone, random_bytes, replace_umask, set_file_times,
     set_link_times_at, statfs, visit_directory, wait_interval, Entry,
 };
 #[cfg(target_os = "breenix")]

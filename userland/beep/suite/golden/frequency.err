@@ -1,0 +1,4 @@
+{prog}: invalid tone argument
+Usage: beep [-f HZ] [-l MS] [-r COUNT] [-d MS | -D MS]
+Ring the terminal bell once per tone. The terminal controls pitch.
+-D includes the final gap. -d adds gaps only between tones.

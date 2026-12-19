@@ -1,0 +1,3 @@
+{prog}: line 1: 1/0: division by 0 (error token is "0")
+{prog}: line 2: 5 % (2 - 2): division by 0 (error token is "(2 - 2)")
+{prog}: line 4: zz: unbound variable

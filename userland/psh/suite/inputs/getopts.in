@@ -1,0 +1,9 @@
+set -- -ab -c arg -darg -- rest
+while getopts abc:d: o; do echo "$o:${OPTARG-unset}:$OPTIND"; done
+echo "$? $OPTIND $o"; shift $((OPTIND-1)); echo "$@"
+OPTIND=1; set -- -z; getopts ab o; echo "$? $o [${OPTARG-unset}]"
+OPTIND=1; getopts :ab o; echo "$? $o [$OPTARG]"
+OPTIND=1; set -- -a; getopts :a: o; echo "$? $o [$OPTARG]"
+OPTIND=1; getopts a: o; echo "$? $o [${OPTARG-unset}]"
+OPTIND=1; getopts x o -x y; echo "$? $o $OPTIND"
+f() { OPTIND=1; while getopts x o "$@"; do echo "in $o"; done; }; f -x -xx

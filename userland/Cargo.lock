@@ -93,6 +93,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "beep"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
+
+[[package]]
 name = "bracket"
 version = "0.1.4"
 dependencies = [
@@ -141,6 +148,7 @@ dependencies = [
  "basename",
  "basenc",
  "bc",
+ "beep",
  "bracket",
  "btest",
  "bu-archive",
@@ -166,6 +174,9 @@ dependencies = [
  "comm",
  "cp",
  "cpio",
+ "crond",
+ "crontab",
+ "csplit",
  "cut",
  "date",
  "dc",
@@ -173,6 +184,7 @@ dependencies = [
  "deallocvt",
  "df",
  "diff",
+ "diff3",
  "dir",
  "dircolors",
  "dirname",
@@ -192,8 +204,10 @@ dependencies = [
  "fbset",
  "fgconsole",
  "fgrep",
+ "fincore",
  "find",
  "flock",
+ "fmt",
  "fold",
  "free",
  "fuser",
@@ -208,29 +222,37 @@ dependencies = [
  "hd",
  "head",
  "hexdump",
+ "hexedit",
  "hostid",
  "hostname",
  "hwclock",
  "id",
  "install",
  "ionice",
+ "ipcalc",
  "ipcrm",
  "ipcs",
  "join",
  "kbd_mode",
  "kill",
  "killall",
+ "klogd",
  "last",
  "lastb",
  "lastlog",
  "less",
+ "lesskey",
  "link",
  "ln",
  "loadkeys",
+ "locate",
+ "logger",
  "logname",
  "look",
  "ls",
  "lscpu",
+ "lsfd",
+ "lsipc",
  "lsof",
  "lspci",
  "lsusb",
@@ -245,12 +267,15 @@ dependencies = [
  "mknod",
  "mktemp",
  "more",
+ "mpstat",
  "mv",
+ "namei",
  "nice",
  "nl",
  "nohup",
  "nologin",
  "nproc",
+ "numfmt",
  "od",
  "openvt",
  "paste",
@@ -262,22 +287,30 @@ dependencies = [
  "pinky",
  "pkill",
  "pmap",
+ "pr",
  "printenv",
  "printf",
  "ps",
+ "psh",
  "pstree",
+ "ptx",
+ "pv",
  "pwd",
  "pwdx",
  "readlink",
  "realpath",
+ "rename",
  "renice",
  "reset",
  "resize",
  "rev",
  "rm",
  "rmdir",
+ "run-parts",
+ "runlevel",
  "script",
  "scriptreplay",
+ "sdiff",
  "sed",
  "seq",
  "setconsole",
@@ -291,10 +324,14 @@ dependencies = [
  "sha384sum",
  "sha512sum",
  "showkey",
+ "shred",
  "shuf",
+ "skill",
  "sleep",
+ "snice",
  "sort",
  "split",
+ "start-stop-daemon",
  "stat",
  "stdbuf",
  "strings",
@@ -302,6 +339,7 @@ dependencies = [
  "sum",
  "sync",
  "sysctl",
+ "syslogd",
  "tac",
  "tail",
  "tar",
@@ -310,12 +348,14 @@ dependencies = [
  "test",
  "time",
  "timeout",
+ "tload",
  "touch",
  "tput",
  "tr",
  "tree",
  "true",
  "truncate",
+ "ts",
  "tset",
  "tsort",
  "tty",
@@ -329,21 +369,27 @@ dependencies = [
  "unlzma",
  "unxz",
  "unzip",
+ "updatedb",
  "uptime",
  "users",
  "utmpdump",
  "uudecode",
  "uuencode",
+ "uuidgen",
+ "uuidparse",
  "vdir",
  "vi",
  "view",
  "vmstat",
  "w",
+ "wall",
  "watch",
  "wc",
+ "whereis",
  "which",
  "who",
  "whoami",
+ "write",
  "xargs",
  "xxd",
  "xz",
@@ -433,6 +479,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-cron"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "bu-diag"
 version = "0.1.0"
 dependencies = [
@@ -480,6 +534,10 @@ version = "0.1.0"
 dependencies = [
  "bu-fmt",
 ]
+
+[[package]]
+name = "bu-inet"
+version = "0.1.0"
 
 [[package]]
 name = "bu-io"
@@ -545,6 +603,7 @@ dependencies = [
  "bu-regex",
  "bu-screen",
  "bu-sys",
+ "lesskey",
 ]
 
 [[package]]
@@ -617,6 +676,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-syslog"
+version = "0.1.0"
+dependencies = [
+ "bu-time",
+]
+
+[[package]]
 name = "bu-time"
 version = "0.1.0"
 
@@ -628,6 +694,13 @@ dependencies = [
  "bu-opt",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "bu-uuid"
+version = "0.1.0"
+dependencies = [
+ "bu-hash",
 ]
 
 [[package]]
@@ -852,6 +925,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "crond"
+version = "0.1.0"
+dependencies = [
+ "bu-cron",
+ "bu-opt",
+ "bu-sys",
+ "bu-syslog",
+]
+
+[[package]]
+name = "crontab"
+version = "0.1.0"
+dependencies = [
+ "bu-cron",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "csplit"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-regex",
+ "bu-sys",
+]
+
+[[package]]
 name = "cut"
 version = "0.1.4"
 dependencies = [
@@ -932,6 +1036,16 @@ dependencies = [
  "bu-sys",
  "bu-time",
  "bu-walk",
+]
+
+[[package]]
+name = "diff3"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-diff",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1121,6 +1235,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fincore"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "find"
 version = "0.1.4"
 dependencies = [
@@ -1141,6 +1264,17 @@ name = "flock"
 version = "0.1.4"
 dependencies = [
  "bu-run",
+ "bu-sys",
+]
+
+[[package]]
+name = "fmt"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
  "bu-sys",
 ]
 
@@ -1297,6 +1431,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hexedit"
+version = "0.1.0"
+dependencies = [
+ "bu-screen",
+ "bu-sys",
+]
+
+[[package]]
 name = "hostid"
 version = "0.1.0"
 dependencies = [
@@ -1361,6 +1503,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ipcalc"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-inet",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "ipcrm"
 version = "0.1.4"
 dependencies = [
@@ -1416,6 +1568,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "klogd"
+version = "0.1.0"
+dependencies = [
+ "bu-machine",
+ "bu-opt",
+ "bu-sys",
+ "bu-syslog",
+]
+
+[[package]]
 name = "last"
 version = "0.1.0"
 dependencies = [
@@ -1445,6 +1607,10 @@ version = "0.1.4"
 dependencies = [
  "bu-pager",
 ]
+
+[[package]]
+name = "lesskey"
+version = "0.1.0"
 
 [[package]]
 name = "libbreenix"
@@ -1492,6 +1658,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "locate"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-opt",
+ "bu-regex",
+ "bu-sys",
+ "bu-walk",
+]
+
+[[package]]
+name = "logger"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-syslog",
+]
+
+[[package]]
 name = "logname"
 version = "0.1.4"
 dependencies = [
@@ -1535,6 +1722,24 @@ dependencies = [
  "bu-machine",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "lsfd"
+version = "0.1.0"
+dependencies = [
+ "bu-holds",
+ "bu-proc",
+ "bu-regex",
+]
+
+[[package]]
+name = "lsipc"
+version = "0.1.0"
+dependencies = [
+ "bu-machine",
+ "bu-proc",
+ "bu-time",
 ]
 
 [[package]]
@@ -1663,10 +1868,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "mpstat"
+version = "0.1.0"
+dependencies = [
+ "bu-proc",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "mv"
 version = "0.1.4"
 dependencies = [
  "cp",
+]
+
+[[package]]
+name = "namei"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1708,6 +1932,20 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "numfmt"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-human",
+ "bu-io",
+ "bu-num",
+ "bu-opt",
+ "bu-quote",
+ "bu-screen",
  "bu-sys",
 ]
 
@@ -1821,6 +2059,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pr"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-screen",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "printenv"
 version = "0.1.4"
 dependencies = [
@@ -1853,11 +2104,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "psh"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-fmt",
+ "bu-locale",
+ "bu-sys",
+ "printf",
+ "test",
+]
+
+[[package]]
 name = "pstree"
 version = "0.1.4"
 dependencies = [
  "bu-diag",
  "bu-proc",
+ "bu-sys",
+]
+
+[[package]]
+name = "ptx"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-regex",
+ "bu-sys",
+]
+
+[[package]]
+name = "pv"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-human",
+ "bu-opt",
  "bu-sys",
 ]
 
@@ -1895,6 +2181,17 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "rename"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
  "bu-sys",
 ]
 
@@ -1957,6 +2254,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "run-parts"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-regex",
+ "bu-sys",
+]
+
+[[package]]
+name = "runlevel"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-utmp",
+]
+
+[[package]]
 name = "script"
 version = "0.1.4"
 dependencies = [
@@ -1974,6 +2289,16 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-screen",
+ "bu-sys",
+]
+
+[[package]]
+name = "sdiff"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-diff",
+ "bu-opt",
  "bu-sys",
 ]
 
@@ -2088,6 +2413,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "shred"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-human",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
 name = "shuf"
 version = "0.1.4"
 dependencies = [
@@ -2095,6 +2431,15 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "skill"
+version = "0.1.0"
+dependencies = [
+ "bu-holds",
+ "bu-proc",
  "bu-sys",
 ]
 
@@ -2107,6 +2452,13 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "snice"
+version = "0.1.0"
+dependencies = [
+ "skill",
 ]
 
 [[package]]
@@ -2131,6 +2483,15 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "start-stop-daemon"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-proc",
  "bu-sys",
 ]
 
@@ -2203,6 +2564,16 @@ dependencies = [
  "bu-opt",
  "bu-regex",
  "bu-sys",
+]
+
+[[package]]
+name = "syslogd"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-syslog",
+ "bu-utmp",
 ]
 
 [[package]]
@@ -2284,6 +2655,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tload"
+version = "0.1.0"
+dependencies = [
+ "bu-screen",
+ "bu-sys",
+]
+
+[[package]]
 name = "top"
 version = "0.1.4"
 dependencies = [
@@ -2361,6 +2740,16 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "ts"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
 ]
 
 [[package]]
@@ -2484,6 +2873,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "updatedb"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-regex",
+ "bu-sys",
+ "bu-walk",
+]
+
+[[package]]
 name = "uptime"
 version = "0.1.4"
 dependencies = [
@@ -2525,6 +2925,28 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "uuidgen"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+ "bu-uuid",
+]
+
+[[package]]
+name = "uuidparse"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
+ "bu-uuid",
 ]
 
 [[package]]
@@ -2575,6 +2997,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wall"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-locale",
+ "bu-opt",
+ "bu-sys",
+ "bu-utmp",
+ "libbreenix",
+]
+
+[[package]]
 name = "watch"
 version = "0.1.4"
 dependencies = [
@@ -2596,6 +3030,16 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "whereis"
+version = "0.1.0"
+dependencies = [
+ "bu-case",
+ "bu-diag",
+ "bu-sys",
+ "bu-walk",
 ]
 
 [[package]]
@@ -2622,6 +3066,15 @@ name = "whoami"
 version = "0.1.4"
 dependencies = [
  "id",
+]
+
+[[package]]
+name = "write"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-utmp",
 ]
 
 [[package]]

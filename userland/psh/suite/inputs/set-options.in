@@ -1,0 +1,7 @@
+echo "$-" | { read v; case $v in *[efnuvxaC]*) echo no;; *) echo none;; esac; }
+set -efu; case $- in *e*f*u*) echo on;; esac
+set +e +f +u; case $- in *[efu]*) echo no;; *) echo off;; esac
+set -o noglob; echo *; set +o noglob
+set -o errexit -o nounset; set +o errexit +o nounset; false; echo "$nope."
+set -f -C; saved=$(set +o); set +f +C; eval "$saved"; case $- in *f*C*) echo restored;; esac
+set -o >t; while read n v; do case $n in noglob|noclobber|errexit) echo $n $v;; esac; done <t

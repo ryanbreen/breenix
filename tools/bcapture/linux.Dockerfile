@@ -1,15 +1,25 @@
+# Debian no longer ships a standalone sysklogd klogd.
+FROM alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc AS kernel-log
+RUN apk add --no-cache sysklogd=1.5.1-r5 && cp "/$(apk info -L sysklogd | grep /klogd$)" /klogd
+
 # The current distribution retired the classic wtmp and lastlog readers.
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS records
-RUN apt-get update && apt-get install -y --no-install-recommends util-linux login \
+RUN apt-get update && apt-get install -y --no-install-recommends util-linux login bsdextrautils \
+    && apt-get download sysvinit-core && dpkg-deb -x sysvinit-core_*.deb /init-tools \
     && mkdir /records \
     && cp /usr/bin/last /usr/bin/lastb /usr/bin/lastlog /usr/bin/mesg /usr/bin/utmpdump /records/ \
-    && dpkg-query -W -f='${Package} ${Version}\n' util-linux login > /records/versions
+    && cp /usr/bin/write /init-tools/sbin/runlevel /records/ \
+    && dpkg-query -W -f='${Package} ${Version}\n' util-linux login bsdextrautils > /records/versions \
+    && printf 'sysvinit-core %s\n' "$(dpkg-deb -f sysvinit-core_*.deb Version)" >> /records/versions
 
 FROM debian:stable-slim@sha256:a64d9dbf633e2a2503afac76be521dc25d9b5765150b30d31a3914d4ae969cab
 COPY --from=records /records /opt/records
+COPY --from=kernel-log /klogd /opt/records/klogd
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    coreutils grep sed gawk diffutils findutils bc procps psmisc util-linux util-linux-extra \
+    debianutils dpkg cron inetutils-syslogd musl \
+    coreutils grep sed gawk diffutils findutils bc procps psmisc sysstat hexedit beep util-linux util-linux-extra uuid-runtime \
     lsof time pciutils usbutils adjtimex ncurses-bin tree openssh-client openssl rustc \
+    moreutils pv locate ipcalc-ng \
     less ed vim man-db groff-base kbd xterm fbset bsdextrautils \
     gzip bzip2 xz-utils tar cpio binutils sharutils unzip zip ncompress lzip \
     && dpkg-query -W -f='${Package}\t${Version}\n' less ed vim man-db groff-base kbd xterm fbset \

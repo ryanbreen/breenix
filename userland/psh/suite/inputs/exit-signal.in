@@ -1,0 +1,3 @@
+while :; do :; done & kill -TERM $!; wait $!; echo $?
+while :; do :; done & kill -KILL $!; wait $! 2>/dev/null; echo $?
+kill -0 $$; echo $?

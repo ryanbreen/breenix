@@ -1,0 +1,24 @@
+read a b; echo "$a|$b"
+  one  two three
+read a b c; echo "$a|$b|$c"
+x
+read -r a b; echo "$a|$b"
+a\ b c\
+read a b; echo "$a|$b"
+a\ b c\
+d
+IFS= read a; echo "$a|"
+  keep
+IFS=, read a b; echo "$a|$b"
+p , q,,
+IFS=: read a b c; echo "$a|$b|$c"
+1:2:3:4:
+echo x: | { IFS=: read a; echo "$a|"; }
+read a </dev/null; echo "$? [$a]"
+printf 'no newline' | { read a; echo "$? $a"; }
+read -d : a; echo "$a"
+to colon:read -r a; echo "$a"
+after
+read a; echo "$a"; read b; echo "$b"
+first
+second

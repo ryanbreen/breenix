@@ -137,6 +137,10 @@ fn helpers(program: &str, case: &Case) -> Vec<&'static str> {
         "stdbuf" => &["printenv"],
         _ => &[],
     };
+    if program == "psh" {
+        // Scripts name these in their input, not in argv.
+        names.extend(["cat", "env", "kill"]);
+    }
     for &name in candidates {
         if case.argv.iter().any(|arg| arg == name) {
             names.push(name);
@@ -192,6 +196,7 @@ fn shell(program: &str, case: &Case) -> bool {
                     | "sparse"
             ),
             "ed" => case.id == "shell",
+            "run-parts" => case.id == "report",
             "sed" => matches!(case.id.as_str(), "mode" | "permissions" | "shell"),
             "split" => case
                 .argv

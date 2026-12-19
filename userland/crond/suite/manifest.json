@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "program": "crond",
+  "binary": "crond",
+  "cases": [
+    {
+      "id": "startup",
+      "argv": [
+        "-f",
+        "-L",
+        "0",
+        "-c",
+        "spool",
+        "--once"
+      ],
+      "source": "manual",
+      "fixture": "startup"
+    }
+  ]
+}

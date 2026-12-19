@@ -1,0 +1,17 @@
+# XCU 2.2: each kind of quoting, and what each one keeps.
+show() { printf '<%s>' "$@"; echo; }
+show a\ b 'a\b' "a\b" "a\\b" "\$x" "\"" "\`" \a '"' "'"
+show "a\
+b" 'a\
+b' a\
+b
+show 'multi
+line' "and
+double"
+show "$" "$ " a$ '' "" ""'' x''y
+show a#b '#' "#" \# # a comment
+show $'t\tb\x41\101\'' $'a\\b'
+show "`echo \"a  b\"`" `echo \\\\a`
+echo a;echo b;echo c # comment
+echo } {
+echo if then do

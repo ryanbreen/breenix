@@ -1,0 +1,2 @@
+{prog}: option requires an argument -- 'f'
+Try '{prog} --help' or 'syslogd --usage' for more information.

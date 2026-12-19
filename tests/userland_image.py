@@ -77,7 +77,11 @@ def main():
     paths = dict(expected())
     print('Expected', len(paths), *sorted(paths))
     failures = []
-    dev = {name: Path(path).relative_to('/') for name, path, _ in programs()}
+    dev = {}
+    for name, path, mode, gid in programs():
+        dev[name] = Path(path).relative_to('/')
+        if name in ('write', 'wall') and (mode, gid) != ('2755', 5):
+            failures.append(f'dev-base {name}: expected 2755 root:tty')
     for name in sorted(paths.keys() | dev.keys()):
         if dev.get(name) != paths.get(name):
             failures.append(f'dev-base {name}: expected {paths.get(name)}, got {dev.get(name)}')
@@ -90,6 +94,11 @@ def main():
             recipe(work, arch)
             subprocess.run(['sh', ROOT / 'scripts/install-layout.sh', root, work, TABLE],
                            env=dict(os.environ, BREENIX_EXT2_OWNERS=str(work / 'owners')), check=True)
+            owners = (work / 'owners').read_text(errors='surrogateescape').splitlines()
+            for name in ('write', 'wall'):
+                path = root / 'usr/bin' / name
+                if f'0:5\t{path}' not in owners or path.stat().st_mode & 0o7777 != 0o2755:
+                    failures.append(f'{arch} {name}: expected 2755 root:tty')
             installed = {p.relative_to(root) for p in root.rglob('*')
                          if not p.is_symlink() and p.is_file() and p.stat().st_mode & 0o111}
             missing = [name for name, path in paths.items()

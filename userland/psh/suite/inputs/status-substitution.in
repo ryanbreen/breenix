@@ -1,0 +1,5 @@
+false
+echo "$(echo result)" "$?"
+(exit 2); for i in $(echo a); do echo "$?"; done
+(exit 3); case x in $(exit 4)) ;; x) echo "$?";; esac
+(exit 5); x=$(exit 6) y=$?; echo "$? $y"

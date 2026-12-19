@@ -322,7 +322,8 @@ def ext2_stats(image, debugfs):
 
 
 def stage_files(image, directories, entries, extra_headroom=0, *, align_to_block=False,
-                recorded=None, scratch_headroom=None, shell_scripts=()):
+                recorded=None, scratch_headroom=None, shell_scripts=(), groups=None):
+    groups = groups or {}
     require_legacy(image, *(source for _, source, _ in entries))
     expected = {}
     total_size = 0
@@ -331,7 +332,7 @@ def stage_files(image, directories, entries, extra_headroom=0, *, align_to_block
             if path in shell_scripts:
                 if stream.readline() != b'#!/bin/sh\n':
                     raise ValueError(f'invalid shell launcher: {source}')
-            elif mode == '0755' and stream.read(4) != b'\x7fELF':
+            elif int(mode, 8) & 0o111 and stream.read(4) != b'\x7fELF':
                 raise ValueError(f'suite binary is not an ELF: {source}')
             stream.seek(0)
             expected[path] = hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -361,7 +362,7 @@ def stage_files(image, directories, entries, extra_headroom=0, *, align_to_block
             ''.join(f'mkdir {path}\n' for path in missing)
             + ''.join(f'rm {path}\nwrite "{source.resolve()}" {path}\n'
                       f'set_inode_field {path} mode 010{mode}\n'
-                      f'set_inode_field {path} uid 0\nset_inode_field {path} gid 0\n'
+                      f'set_inode_field {path} uid 0\nset_inode_field {path} gid {groups.get(path, 0)}\n'
                       for path, source, mode in entries)
         )
         subprocess.run([debugfs, '-w', '-f', commands, image], check=True, capture_output=True)
@@ -374,8 +375,10 @@ def stage_files(image, directories, entries, extra_headroom=0, *, align_to_block
                 raise ValueError(f'staging readback differs for {path}')
         stat = subprocess.check_output([debugfs, '-R', f'stat {path}', image],
                                        stderr=subprocess.DEVNULL, text=True)
-        if (f'Type: regular    Mode:  {mode}' not in stat
-                or not re.search(r'User:\s+0\s+Group:\s+0', stat)):
+        # debugfs prints a leading octal zero even for a mode such as 02755.
+        metadata = re.search(r'Type:\s+regular\s+Mode:\s+([0-7]+)\b', stat)
+        if (not metadata or int(metadata[1], 8) != int(mode, 8)
+                or not re.search(rf'User:\s+0\s+Group:\s+{groups.get(path, 0)}\b', stat)):
             raise ValueError(f'staging metadata differs for {path}')
     if scratch_headroom is not None:
         free = int(ext2_stats(image, debugfs)['Free blocks']) * block_size

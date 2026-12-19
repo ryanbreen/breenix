@@ -1,0 +1,6 @@
+{prog}: line 7: 3: Bad file descriptor
+{prog}: line 14: nofile: No such file or directory
+{prog}: line 15: nofile: No such file or directory
+{prog}: line 16: nofile: No such file or directory
+{prog}: line 17: nofile: No such file or directory
+{prog}: line 18: /nodir/x: No such file or directory

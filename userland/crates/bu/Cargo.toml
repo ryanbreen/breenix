@@ -19,7 +19,15 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+logger = { path = "../../logger" }
+run-parts = { path = "../../run-parts" }
+syslogd = { path = "../../syslogd" }
+lesskey = { path = "../../lesskey" }
+tload = { path = "../../tload" }
+hexedit = { path = "../../hexedit" }
 bu-sys = { path = "../bu-sys" }
+wall = { path = "../../wall" }
+write = { path = "../../write" }
 mesg = { path = "../../mesg" }
 nologin = { path = "../../nologin" }
 pinky = { path = "../../pinky" }
@@ -122,6 +130,7 @@ patch = { path = "../../patch" }
 pathchk = { path = "../../pathchk" }
 printenv = { path = "../../printenv" }
 printf = { path = "../../printf" }
+psh = { path = "../../psh" }
 pwd = { path = "../../pwd" }
 readlink = { path = "../../readlink" }
 realpath = { path = "../../realpath" }
@@ -164,6 +173,25 @@ tree = { path = "../../tree" }
 true = { path = "../../true" }
 truncate = { path = "../../truncate" }
 tset = { path = "../../tset" }
+csplit = { path = "../../csplit" }
+fmt = { path = "../../fmt" }
+namei = { path = "../../namei" }
+numfmt = { path = "../../numfmt" }
+pr = { path = "../../pr" }
+ptx = { path = "../../ptx" }
+rename = { path = "../../rename" }
+shred = { path = "../../shred" }
+uuidgen = { path = "../../uuidgen" }
+diff3 = { path = "../../diff3" }
+fincore = { path = "../../fincore" }
+ipcalc = { path = "../../ipcalc" }
+locate = { path = "../../locate" }
+pv = { path = "../../pv" }
+sdiff = { path = "../../sdiff" }
+ts = { path = "../../ts" }
+updatedb = { path = "../../updatedb" }
+uuidparse = { path = "../../uuidparse" }
+whereis = { path = "../../whereis" }
 tsort = { path = "../../tsort" }
 tty = { path = "../../tty" }
 ul = { path = "../../ul" }
@@ -203,8 +231,19 @@ znew = { path = "../../znew" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
+crond = { path = "../../crond" }
+crontab = { path = "../../crontab" }
+klogd = { path = "../../klogd" }
+start-stop-daemon = { path = "../../start-stop-daemon" }
+beep = { path = "../../beep" }
+lsipc = { path = "../../lsipc" }
+lsfd = { path = "../../lsfd" }
+mpstat = { path = "../../mpstat" }
+snice = { path = "../../snice" }
+skill = { path = "../../skill" }
 last = { path = "../../last" }
 lastb = { path = "../../lastb" }
+runlevel = { path = "../../runlevel" }
 lastlog = { path = "../../lastlog" }
 w = { path = "../../w" }
 adjtimex = { path = "../../adjtimex" }

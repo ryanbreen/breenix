@@ -660,6 +660,15 @@ impl fmt::Debug for Device {
 #[cfg(target_arch = "x86_64")]
 static CONFIG_PORTS: crate::sync::IrqSpinLock<()> = crate::sync::IrqSpinLock::new(());
 
+/// PCI configuration mechanism 1. Keep CF8 and CFC serialized for
+/// devices requiring a native byte or word transaction at a dword boundary.
+#[cfg(target_arch = "x86_64")]
+pub(super) fn config_access<R>(address: u32, access: impl FnOnce(u16) -> R) -> R {
+    let _ports = CONFIG_PORTS.lock();
+    unsafe { Port::<u32>::new(CONFIG_ADDRESS).write(address); }
+    access(CONFIG_DATA)
+}
+
 /// Read a 32-bit value from PCI configuration space
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn pci_read_config_dword(bus: u8, device: u8, function: u8, offset: u8) -> u32 {
