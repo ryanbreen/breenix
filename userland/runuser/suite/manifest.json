@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "program": "runuser",
+  "binary": "runuser",
+  "cases": [
+    {
+      "id": "unknown-option",
+      "argv": [
+        "--bad"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "no-command",
+      "argv": [
+        "-u",
+        "root"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "user-and-command",
+      "argv": [
+        "-u",
+        "root",
+        "-c",
+        "id"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "only-root",
+      "argv": [
+        "root",
+        "-c",
+        "id"
+      ],
+      "source": "manual"
+    }
+  ],
+  "provenance": "Sessions need root. bu-login/tests/sessions.py covers them."
+}

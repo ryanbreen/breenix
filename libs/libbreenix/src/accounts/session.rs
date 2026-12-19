@@ -122,31 +122,61 @@ impl Entry {
     /// Whether `password` is this account's: a SHA-512-crypt hash that has
     /// not aged out matches it. Locked, `*`, empty and other hashes do not match.
     pub fn password_matches(&self, password: &[u8]) -> bool {
-        self.password_usable && crate::crypto::sha512_crypt::verify(password, &self.hash)
+        self.password_usable && self.secret_matches(password)
     }
+    /// Whether `password` matches the stored hash, whatever its age. A caller
+    /// that uses this must act on `Status::age` itself.
+    pub fn secret_matches(&self, password: &[u8]) -> bool {
+        self.hash.starts_with("$6$") && crate::crypto::sha512_crypt::verify(password, &self.hash)
+    }
+    /// Whether the account's password is locked or unset, so that no input
+    /// can match it.
+    pub fn password_locked(&self) -> bool {
+        !self.hash.starts_with("$6$")
+    }
+}
+
+/// What the account files say about one account, before any policy.
+pub struct Status {
+    pub entry: Entry,
+    pub expired: bool,
+    /// The login shell is listed in `/etc/shells`.
+    pub shell_listed: bool,
+    pub age: parse::PasswordAge,
+}
+
+/// Look up `name` for a program whose policy differs from `validate`'s, such
+/// as runuser, which root uses to run service accounts.
+pub fn inspect(root: &Path, name: &str) -> Result<Status> {
+    let db = Database::read_for_login(root)?;
+    let account = db.account(name).ok_or("unknown or malformed account")?;
+    let shadow = db.shadow(name).ok_or("no usable shadow entry")?;
+    let today = today();
+    let shell_listed = shells(root).iter().any(|shell| *shell == account.shell);
+    Ok(Status {
+        expired: shadow.expired(today),
+        shell_listed,
+        age: shadow.password_age(today),
+        entry: Entry {
+            account,
+            hash: std::str::from_utf8(shadow.fields[1]).unwrap_or("").to_owned(),
+            password_usable: shadow.password_allowed(today),
+        },
+    })
 }
 
 /// Step 1: the account `name` may start a session at all. Each refusal says
 /// why, for the authentication log; programs show the user only a generic
 /// message.
 pub fn validate(root: &Path, name: &str) -> Result<Entry> {
-    let db = Database::read_for_login(root)?;
-    let account = db.account(name).ok_or("unknown or malformed account")?;
-    let shadow = db.shadow(name).ok_or("no usable shadow entry")?;
-    let today = today();
-    if shadow.expired(today) {
+    let status = inspect(root, name)?;
+    if status.expired {
         return Err("account expired".into());
     }
-    if !shells(root).iter().any(|shell| *shell == account.shell) {
+    if !status.shell_listed {
         return Err("login shell not listed in /etc/shells".into());
     }
-    let hash = std::str::from_utf8(shadow.fields[1]).unwrap_or("").to_owned();
-    let password_usable = shadow.password_allowed(today);
-    Ok(Entry {
-        account,
-        hash,
-        password_usable,
-    })
+    Ok(status.entry)
 }
 
 /// Look up an account (for a caller's name) without session checks.

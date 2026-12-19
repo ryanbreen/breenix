@@ -91,6 +91,11 @@ is absent, the first protected group edit initializes a locked mirror.
 The Debian-style service account default uses the local name for GID 65534
 when nogroup is absent. The image provides /usr/sbin/nologin via /bin/nologin.
 
+deluser, addgroup, and delgroup use the same locks and one publication for
+the four files. Their exit values are those of Debian's adduser and deluser
+manuals. deluser removes a home only with --remove-home, and only after the
+account files have changed. It refuses --backup and --remove-all-files.
+
 The batch input limit for chpasswd is 1 MiB. It rejects SHA256 requests
 and imports because session authentication requires SHA512. Existing
 SHA256 records survive unrelated edits.

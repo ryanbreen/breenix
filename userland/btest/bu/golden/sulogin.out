@@ -1,0 +1,13 @@
+Usage: sulogin [OPTION]... [TTY]
+Ask for root's password and start a maintenance shell on TTY, or on this
+terminal. Control-D leaves without a shell.
+
+  -e, --force              start the shell without a password when root's
+                             account is locked or cannot be read
+  -p, --login-shell        start a login shell
+  -t, --timeout=SECONDS    leave when nothing is typed in this time
+  -h, --help               show this help and exit
+  -V, --version            show version information and exit
+
+$SUSHELL or $sushell names the shell. The default is the one in root's
+account, and then /bin/sh.

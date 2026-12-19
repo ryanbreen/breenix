@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "program": "sulogin",
+  "binary": "sulogin",
+  "cases": [
+    {
+      "id": "bad-timeout",
+      "argv": [
+        "-t",
+        "x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "only-root",
+      "argv": [
+        "-e"
+      ],
+      "source": "manual"
+    }
+  ],
+  "provenance": "The shell needs root. bu-login/tests/sessions.py covers it."
+}

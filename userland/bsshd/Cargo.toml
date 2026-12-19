@@ -9,6 +9,7 @@ name = "bsshd"
 path = "src/bsshd.rs"
 
 [dependencies]
+bu-utmp = { path = "../crates/bu-utmp" }
 libbreenix = { workspace = true }
 
 [lints.rust]
