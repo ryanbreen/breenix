@@ -1,0 +1,22 @@
+.TH IFUP 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+ifup \- configure network interfaces
+.SH SYNOPSIS
+.B ifup [\-anv] [\-i FILE] [\-\-state\-dir=DIR] [IFACE[=LOGICAL] ...]
+.SH DESCRIPTION
+Read /etc/network/interfaces or the file selected by \-i.
+With \-a, bring up auto interfaces in declaration order.
+Use \-v for a trace and \-n or \-\-no\-act to print planned commands without
+changing interfaces, state files, or running hooks.
+.PP
+Supported inet methods are manual, static, loopback, and dhcp.
+Static stanzas accept address with a prefix or netmask, gateway, metric,
+and mtu. DHCP control requires the Breenix K33 interface.
+The default state directory is /run/network. Use \-\-force to override
+the recorded state and \-\-no\-loopback to suppress implicit loopback setup.
+Includes and mappings are unsupported. Configuration and state each
+accept up to 4096 nonempty lines.
+.SH LIMITS
+Input files are limited to 1 MiB each and network tables to 4096 rows.
+.SH SEE ALSO
+interfaces(5), ip(8)

@@ -110,6 +110,7 @@ fgrep = { path = "../../fgrep" }
 find = { path = "../../find" }
 flock = { path = "../../flock" }
 fold = { path = "../../fold" }
+ftp = { path = "../../ftp" }
 gawk = { path = "../../gawk" }
 getconf = { path = "../../getconf" }
 getopt = { path = "../../getopt" }
@@ -168,6 +169,7 @@ rmdir = { path = "../../rmdir" }
 script = { path = "../../script" }
 scriptreplay = { path = "../../scriptreplay" }
 sed = { path = "../../sed" }
+sendmail = { path = "../../sendmail" }
 seq = { path = "../../seq" }
 setsid = { path = "../../setsid" }
 sha1sum = { path = "../../sha1sum" }
@@ -257,6 +259,13 @@ znew = { path = "../../znew" }
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
 ss = { path = "../../ss" }
+arp = { path = "../../arp" }
+ifconfig = { path = "../../ifconfig" }
+ifdown = { path = "../../ifdown" }
+ifup = { path = "../../ifup" }
+ip = { path = "../../ip" }
+netstat = { path = "../../netstat" }
+route = { path = "../../route" }
 blockdev = { path = "../../blockdev" }
 findfs = { path = "../../findfs" }
 findmnt = { path = "../../findmnt" }
@@ -298,6 +307,13 @@ snice = { path = "../../snice" }
 skill = { path = "../../skill" }
 last = { path = "../../last" }
 lastb = { path = "../../lastb" }
+init = { path = "../../init" }
+shutdown = { path = "../../shutdown" }
+reboot = { path = "../../reboot" }
+halt = { path = "../../halt" }
+poweroff = { path = "../../poweroff" }
+killall5 = { path = "../../killall5" }
+watchdog = { path = "../../watchdog" }
 runlevel = { path = "../../runlevel" }
 lastlog = { path = "../../lastlog" }
 w = { path = "../../w" }

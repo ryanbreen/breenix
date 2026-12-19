@@ -1,0 +1,23 @@
+.TH IP 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+ip \- inspect addresses, links, neighbours, and routes
+.SH SYNOPSIS
+.B ip [\-4] [\-br] [\-j] [\-c[=WHEN]] OBJECT [COMMAND]
+.SH DESCRIPTION
+Use addr show or link show with an optional dev IFACE and up filter.
+Use link set dev IFACE up or down to change the administrative state.
+Use route add or route del with a prefix or default, via ADDRESS,
+dev IFACE, and metric NUMBER as appropriate.
+Use neigh show to list the IPv4 neighbour cache.
+.PP
+Use \-br for brief rows, \-4 for IPv4, and \-j for JSON. The \-c option
+selects colour. WHEN is always, auto, or never. JSON takes precedence.
+.PP
+The address view reports the primary IPv4 address and available IPv6
+rows. K16 supplies flags and counters. Queue discipline, address lifetimes,
+and neighbour reachability are inferred from the interface and ARP records.
+Route changes use IPv4.
+.SH LIMITS
+Input files are limited to 1 MiB each and network tables to 4096 rows.
+.SH SEE ALSO
+ifconfig(8), route(8), arp(8), netdevice(7)

@@ -57,6 +57,11 @@ pub(super) fn command(action: &str, args: &[String]) -> Result<()> {
     let [name, options @ ..] = args else {
         return Err("expected package".into());
     };
+    // The init suite builds the client alone. Only the image build links
+    // it into the supervisor that must be present at /sbin/init on boot.
+    if name == "init" {
+        return Err("init requires a system image upgrade".into());
+    }
     let (path, mode, gid) = placement(name)?;
     if action == "__publish" {
         if bu_sys::user_ids() != (0, 0) {

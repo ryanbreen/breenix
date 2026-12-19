@@ -1,0 +1,7 @@
+
+run-parts --exit-on-error /etc/network/if-pre-up.d
+
+
+ip link set dev test0 up 2>/dev/null || true
+echo start
+run-parts --exit-on-error /etc/network/if-up.d
