@@ -63,7 +63,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
 
 use std::{
     fs::File,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     os::unix::net::UnixDatagram,
 };
 fn run(p: Parsed<'_>) -> io::Result<u8> {
@@ -195,25 +195,48 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
         }
         Ok(())
     };
+    const LIMIT: usize = 1024;
     if p.operands.is_empty() {
-        let reader: Box<dyn BufRead> = match file {
+        let mut reader: Box<dyn BufRead> = match file {
             None => Box::new(io::stdin().lock()),
             Some(path) => Box::new(BufReader::new(File::open(path)?)),
         };
-        for row in reader.split(b'\n') {
-            emit(&row?)?
+        let mut row = Vec::with_capacity(LIMIT);
+        loop {
+            row.clear();
+            if reader
+                .by_ref()
+                .take(LIMIT as u64)
+                .read_until(b'\n', &mut row)?
+                == 0
+            {
+                break;
+            }
+            if row.last() == Some(&b'\n') {
+                row.pop();
+            } else if row.len() == LIMIT && reader.fill_buf()?.first() == Some(&b'\n') {
+                reader.consume(1);
+            }
+            emit(&row)?;
         }
     } else {
         if file.is_some() {
             return Err(bad("file and message cannot be combined"));
         }
-        emit(
-            &p.operands
-                .iter()
-                .map(|a| a.as_bytes())
-                .collect::<Vec<_>>()
-                .join(&b' '),
-        )?
+        let mut body = Vec::with_capacity(LIMIT);
+        for word in p.operands {
+            let bytes = word.as_bytes();
+            if !body.is_empty() {
+                if body.len() + 1 + bytes.len() > LIMIT {
+                    emit(&body)?;
+                    body.clear();
+                } else {
+                    body.push(b' ');
+                }
+            }
+            body.extend_from_slice(&bytes[..bytes.len().min(LIMIT)]);
+        }
+        emit(&body)?;
     }
     Ok(0)
 }
