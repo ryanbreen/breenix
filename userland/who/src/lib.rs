@@ -176,7 +176,11 @@ fn run(p: Parsed<'_>) -> io::Result<()> {
             }
             if !r.active() {
                 line.extend_from_slice(b" id=");
-                line.extend_from_slice(r.id.split(|&b| b == 0).next().unwrap_or_default());
+                column(
+                    &mut line,
+                    r.id.split(|&b| b == 0).next().unwrap_or_default(),
+                    4,
+                );
             }
             if r.kind == db::DEAD {
                 write!(line, "  term={} exit={}", r.termination, r.exit)?;
