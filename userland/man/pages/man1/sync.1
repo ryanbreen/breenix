@@ -13,8 +13,9 @@ Flush file data and the metadata needed to retrieve it. Supply at least
 one path.
 .TP
 .B \-f, \-\-file\-system
-Request a filesystem flush. Breenix Wonderland flushes all mounts. This mode
-conflicts with -d.
+Request a filesystem flush. On Linux this flushes the filesystem that holds
+each path. Other systems have no such call, so there it flushes all mounts.
+This mode conflicts with -d.
 .SH EXAMPLE
 .EX
 sync -d report

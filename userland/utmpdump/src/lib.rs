@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_opt::{Arg::*, Spec};
 use bu_time::{Timestamp, Zone};
 use bu_utmp::{self as db, Record, column};

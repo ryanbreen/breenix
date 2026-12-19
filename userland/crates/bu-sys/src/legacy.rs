@@ -23,7 +23,7 @@ pub mod terminal;
 
 mod system;
 #[cfg(target_os = "linux")]
-pub use os::posix::{datetime, processor_count, set_clock_time, sync_storage};
+pub use os::posix::{datetime, processor_count, set_clock_time, sync_filesystem, sync_storage};
 #[cfg(target_os = "breenix")]
 pub mod launch;
 #[cfg(target_os = "linux")]

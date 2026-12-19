@@ -407,6 +407,7 @@ class ReleasePageTest(unittest.TestCase):
 
     def test_evidence_from_another_commit_meets_nothing(self):
         self.complete()
+        from bench import ROWS
         other = "5" * 40
         (self.base / "old.tsv").write_text((self.base / "freebsd.tsv").read_text().replace(COMMIT, other))
 
@@ -422,7 +423,7 @@ class ReleasePageTest(unittest.TestCase):
                                ("4. Suites", "Linux ARM64, bu links: recorded at 555555555555"),
                                ("5. Binaries", "Linux ARM64: no clean run of the bu links"),
                                ("5. Binaries", "Linux x86-64: sizes from another commit"),
-                               ("Speed", "Linux x86-64: 36 of 36 rows from another commit")):
+                               ("Speed", f"Linux x86-64: {len(ROWS)} of {len(ROWS)} rows from another commit")):
             state, rest = self.state(summary, criterion)
             self.assertEqual(state, "open")
             self.assertIn(gap, rest)

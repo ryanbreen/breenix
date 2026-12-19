@@ -1,4 +1,5 @@
 //! Incremental Network Virtual Terminal (RFC 854, 855, 857, and 858).
+#![forbid(unsafe_code)]
 const IAC: u8 = 255;
 const DO: u8 = 253;
 const DONT: u8 = 254;

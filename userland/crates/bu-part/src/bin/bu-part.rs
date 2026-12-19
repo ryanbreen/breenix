@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use std::io::{Result, Seek, SeekFrom, Write};
 fn main() -> Result<()> {
     let mut f = std::fs::OpenOptions::new()

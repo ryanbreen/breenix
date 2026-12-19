@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_opt::{Arg::Flag, Parsed, Spec};
 use bu_utmp::{self as db, column};
 use std::{
