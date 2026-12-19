@@ -10,6 +10,7 @@
 // Architecture-independent modules (compile for both x86_64 and ARM64)
 pub mod errno;
 pub(crate) mod display;
+mod device_io;
 pub(crate) mod exec;
 pub(crate) mod exec_point;
 pub mod memory;

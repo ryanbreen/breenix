@@ -715,30 +715,6 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                 }
             }
             match device_type {
-                DeviceType::Random | DeviceType::Urandom | DeviceType::Watchdog =>
-                    match crate::fs::devfs::device_write(device_type, &buffer) {
-                        Ok(n) => SyscallResult::Ok(n as u64),
-                        Err(e) => SyscallResult::Err(e as u64),
-                    },
-                DeviceType::Kmsg => match crate::fs::devfs::audit_write(&buffer) {
-                    Ok(n) => SyscallResult::Ok(n as u64),
-                    Err(e) => SyscallResult::Err(e as u64),
-                },
-                DeviceType::ScreenEvidence => match crate::fs::devfs::screen_evidence_write(&buffer) {
-                    Ok(n) => SyscallResult::Ok(n as u64),
-                    Err(e) => SyscallResult::Err(e as u64),
-                },
-                DeviceType::ConsoleSerial => match crate::fs::devfs::console_serial_write(&buffer) {
-                    Ok(n) => SyscallResult::Ok(n as u64),
-                    Err(e) => SyscallResult::Err(e as u64),
-                },
-                DeviceType::Rtc => SyscallResult::Err(13),
-                DeviceType::Disk(_) => SyscallResult::Err(super::errno::ENXIO as u64),
-                DeviceType::Ptmx => SyscallResult::Err(6), // ENXIO: open gives a master.
-                DeviceType::Null | DeviceType::Zero => {
-                    // /dev/null, /dev/zero - discard all data
-                    SyscallResult::Ok(buffer.len() as u64)
-                }
                 DeviceType::Console | DeviceType::Tty => {
                     // Write to console/tty
                     write_to_stdio(fd, &buffer)
@@ -754,8 +730,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                         None => SyscallResult::Err(6), // ENXIO
                     }
                 }
-                // The screens are read-only.
-                DeviceType::Vcs(_) | DeviceType::Vcsa(_) | DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => SyscallResult::Err(22),
+                device => super::iovec::transfer_result(super::device_io::write(device, &buffer)),
             }
         }
         WriteOperation::RegularFile {
@@ -1151,42 +1126,15 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
     };
 
     if let FdKind::Device(device) = &fd_entry.kind {
-        if let Some(len) = device.random_limit(count) {
-            if !fd_entry.readable() { return SyscallResult::Err(9); }
-            let wait = *device == crate::fs::devfs::DeviceType::Random;
+        if !device.is_terminal() {
+            let device = *device;
+            let entry = match fd_entry.try_snapshot() {
+                Ok(entry) => entry,
+                Err(error) => return SyscallResult::Err(error as u64),
+            };
             drop(manager_guard);
-            return super::random::read_device(buf_ptr, len, wait);
+            return super::iovec::transfer_result(super::device_io::read(&entry, device, buf_ptr, count));
         }
-    }
-    // Do not log reads of the log itself. A diagnostic per read would
-    // keep a reader permanently ready on debug builds.
-    if let FdKind::Device(crate::fs::devfs::DeviceType::Kmsg) = &fd_entry.kind {
-        use crate::fs::devfs::kmsg;
-        let description = fd_entry.open_description();
-        let nonblocking = fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0;
-        // Log producers cannot wake a queue from arbitrary contexts.
-        // Use poll's timed, signal-interruptible rescan for this device.
-        let mut wait = super::multiplex::WaitSet::new(thread_id);
-        if let Err(error) = wait.watch(fd_entry, crate::ipc::poll::events::POLLIN) {
-            return SyscallResult::Err(error);
-        }
-        drop(manager_guard);
-        // A single record fits in the existing read staging budget.
-        let Ok(mut dst) = regular_read::zeroed((count as usize).min(regular_read::CHUNK)) else {
-            return SyscallResult::Err(super::errno::ENOMEM as u64);
-        };
-        let cursor = &description.stream_cursor;
-        return match kmsg::read_with_status(cursor, &mut dst, nonblocking, || {
-            wait.park(u64::MAX, || kmsg::ready(cursor))
-        }) {
-            Ok(n) => {
-                if copy_to_user(buf_ptr, dst.as_ptr() as u64, n).is_err() {
-                    return SyscallResult::Err(super::errno::EFAULT as u64);
-                }
-                SyscallResult::Ok(n as u64)
-            }
-            Err(error) => SyscallResult::Err(error),
-        };
     }
 
     match &fd_entry.kind {
@@ -1483,7 +1431,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             SyscallResult::Err(super::errno::EISDIR as u64)
         }
         FdKind::Device(device_type) => {
-            // Read from devfs device (/dev/null, /dev/zero, /dev/console, /dev/tty)
+            // Read from devfs device: a terminal, as the others went to device_io
             let device_type = *device_type;
             let is_nonblocking =
                 (fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK) != 0;
@@ -1493,9 +1441,6 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             let _description = fd_entry.open_description();
             let terminal = device_type.terminal();
             drop(manager_guard);
-            if device_type == crate::fs::devfs::DeviceType::Null {
-                return SyscallResult::Ok(0);
-            }
             // A revoked terminal reads as end of file, also once a blocked
             // read is woken by the revocation (`tty::revoke`).
             let live = || {
@@ -1513,12 +1458,11 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
                 }
                 // A virtual terminal reads its own input queue; /dev/tty0 the
                 // foreground terminal's at the time of the read.
-                crate::fs::devfs::DeviceType::Tty0 | crate::fs::devfs::DeviceType::Vt(_) => {
+                _ => {
                     let Some(n) = terminal else { return SyscallResult::Err(super::errno::ENXIO as u64) };
                     super::blocking_io::read_terminal(crate::fs::devfs::DeviceType::Vt(n as u8),
                         &mut user_buf, is_nonblocking, &live).map_err(|e| -e)
                 }
-                _ => crate::fs::devfs::device_read(device_type, &mut user_buf),
             };
             match result {
                 Ok(n) => {
@@ -3917,8 +3861,10 @@ fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
             return match file.pread(buf_ptr, count as usize, offset as u64) { Ok(n) => SyscallResult::Ok(n), Err(e) => SyscallResult::Err(e) };
         }
     }
+    if let Some(device) = super::device_io::Target::of(&entry) {
+        return super::iovec::transfer_result(device.pread(&entry, offset, buf_ptr, count));
+    }
     drop(entry);
-
 
     if buf_ptr == 0 || count == 0 {
         // Linux checks the descriptor before honouring a degenerate transfer
@@ -4023,6 +3969,10 @@ fn do_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult 
             if offset < 0 { return SyscallResult::Err(super::errno::EINVAL as u64); }
             return match file.pwrite(buf_ptr, count as usize, offset as u64, entry.status_flags() & crate::ipc::fd::status_flags::O_APPEND != 0) { Ok(n) => SyscallResult::Ok(n), Err(e) => SyscallResult::Err(e) };
         }
+    }
+
+    if let Some(device) = super::device_io::Target::of(&entry) {
+        return super::iovec::transfer_result(device.pwrite(&entry, offset, buf_ptr, count));
     }
 
     if buf_ptr == 0 || count == 0 {

@@ -46,6 +46,15 @@ pub trait IpcFile: Send + Sync + core::fmt::Debug {
     fn seek(&self, _offset: i64, _whence: i32) -> Result<u64, u64> {
         Err(29)
     }
+    /// Whether pread(2) and pwrite(2) may name this object. A device without a
+    /// position ignores the offset; an object that is not a device gives ESPIPE.
+    fn takes_offset(&self) -> bool {
+        false
+    }
+    /// pread(2) for an object that `takes_offset`.
+    fn read_at(&self, buf: u64, count: usize, _offset: u64, nonblocking: bool) -> Result<u64, u64> {
+        self.read_with_status(buf, count, nonblocking)
+    }
     /// Serialize F_SETFL with object attribute changes. Called after releasing
     /// PROCESS_MANAGER; queues hold their attribute lock while invoking update.
     fn update_status_flags(&self, update: &mut dyn FnMut()) {

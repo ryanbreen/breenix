@@ -292,6 +292,9 @@ impl Endpoint {
 }
 
 impl IpcFile for Endpoint {
+    fn takes_offset(&self) -> bool {
+        true
+    }
     fn as_any(&self) -> &dyn core::any::Any {
         self
     }

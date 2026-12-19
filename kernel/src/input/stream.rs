@@ -293,6 +293,9 @@ impl InputFile {
     }
 }
 impl IpcFile for InputFile {
+    fn takes_offset(&self) -> bool {
+        true
+    }
     fn as_any(&self) -> &dyn core::any::Any {
         self
     }

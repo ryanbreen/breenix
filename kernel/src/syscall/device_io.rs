@@ -1,0 +1,121 @@
+//! Character device transfers, shared by read(2), pread(2), pwrite(2) and their
+//! vector forms. Do not log here: a line per read would keep a reader of
+//! /dev/kmsg permanently ready on debug builds.
+
+use super::handlers::{copy_from_user, regular_read};
+use super::{errno, userptr, SyscallResult};
+use crate::fs::devfs::{self, DeviceType};
+use crate::ipc::fd::{status_flags::O_NONBLOCK, FileDescriptor};
+use crate::ipc::object::IpcFile;
+use crate::ipc::FdKind;
+
+/// The device behind a descriptor that pread(2) or pwrite(2) names. Some devices
+/// are only a type; those with state for each open are objects.
+pub(super) enum Target<'a> {
+    Device(DeviceType),
+    Object(&'a dyn IpcFile),
+}
+
+impl<'a> Target<'a> {
+    pub(super) fn of(entry: &'a FileDescriptor) -> Option<Self> {
+        match &entry.kind {
+            FdKind::Device(device) => Some(Self::Device(*device)),
+            FdKind::Ipc(object) if object.takes_offset() => Some(Self::Object(object.as_ref())),
+            _ => None,
+        }
+    }
+
+    pub(super) fn access(&self, offset: i64, permitted: bool) -> Result<(), u64> {
+        match self {
+            Self::Device(device) => device.positional_access(offset, permitted).map_err(|e| e as u64),
+            Self::Object(_) if offset < 0 => Err(errno::EINVAL as u64),
+            Self::Object(_) if !permitted => Err(errno::EBADF as u64),
+            Self::Object(_) => Ok(()),
+        }
+    }
+
+    /// Read once `access` has allowed it.
+    pub(super) fn read(&self, entry: &FileDescriptor, offset: u64, buf: u64, count: u64) -> Result<u64, u64> {
+        match self {
+            Self::Device(device) => read(entry, *device, buf, count),
+            Self::Object(object) => {
+                object.read_at(buf, count as usize, offset, entry.status_flags() & O_NONBLOCK != 0)
+            }
+        }
+    }
+
+    /// Write once `access` has allowed it. `gather` copies in as much as the
+    /// device takes from one call.
+    pub(super) fn write(
+        &self,
+        count: usize,
+        gather: impl FnOnce(usize) -> Result<alloc::vec::Vec<u8>, u64>,
+    ) -> Result<u64, u64> {
+        match self {
+            Self::Device(device) => write(*device, &gather(count)?),
+            Self::Object(object) => object.write(&gather(object.write_buffer_size(count))?, false),
+        }
+    }
+
+    pub(super) fn pread(&self, entry: &FileDescriptor, offset: i64, buf: u64, count: u64) -> Result<u64, u64> {
+        self.access(offset, entry.readable())?;
+        if count == 0 { return Ok(0); }
+        self.read(entry, offset as u64, buf, count)
+    }
+
+    pub(super) fn pwrite(&self, entry: &FileDescriptor, offset: i64, buf: u64, count: u64) -> Result<u64, u64> {
+        self.access(offset, entry.writable())?;
+        if count == 0 { return Ok(0); }
+        self.write(count as usize, |length| copy_from_user(buf, length))
+    }
+}
+
+/// Read from a device that is not a terminal, from a descriptor snapshot: no
+/// lock is held while the device waits or the user's memory faults.
+pub(super) fn read(entry: &FileDescriptor, device: DeviceType, buf: u64, count: u64) -> Result<u64, u64> {
+    if let Some(len) = device.random_limit(count) {
+        return match super::random::read_device(buf, len, device == DeviceType::Random) {
+            SyscallResult::Ok(n) => Ok(n),
+            SyscallResult::Err(error) => Err(error),
+        };
+    }
+    match device {
+        DeviceType::Null => return Ok(0),
+        DeviceType::Kmsg => return read_kmsg(entry, buf, count),
+        _ => {}
+    }
+    let mut bytes = regular_read::zeroed(count as usize).map_err(|_| errno::ENOMEM as u64)?;
+    let n = devfs::device_read(device, &mut bytes).map_err(|error| (-error) as u64)?;
+    deliver(buf, &bytes[..n])
+}
+
+fn read_kmsg(entry: &FileDescriptor, buf: u64, count: u64) -> Result<u64, u64> {
+    use devfs::kmsg;
+    let thread = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH as u64)?;
+    let nonblocking = entry.status_flags() & O_NONBLOCK != 0;
+    // Log producers cannot wake a queue from arbitrary contexts.
+    // Use poll's timed, signal-interruptible rescan for this device.
+    let mut wait = super::multiplex::WaitSet::new(thread);
+    wait.watch(entry, crate::ipc::poll::events::POLLIN)?;
+    // A single record fits in the existing read staging budget.
+    let mut bytes = regular_read::zeroed((count as usize).min(regular_read::CHUNK))
+        .map_err(|_| errno::ENOMEM as u64)?;
+    let description = entry.open_description();
+    let cursor = &description.stream_cursor;
+    let n = kmsg::read_with_status(cursor, &mut bytes, nonblocking, || {
+        wait.park(u64::MAX, || kmsg::ready(cursor))
+    })?;
+    deliver(buf, &bytes[..n])
+}
+
+fn deliver(buf: u64, bytes: &[u8]) -> Result<u64, u64> {
+    if !bytes.is_empty() {
+        userptr::write_user_bytes(buf, bytes.as_ptr(), bytes.len())?;
+    }
+    Ok(bytes.len() as u64)
+}
+
+/// Write to a device that is not a terminal.
+pub(super) fn write(device: DeviceType, bytes: &[u8]) -> Result<u64, u64> {
+    devfs::device_write(device, bytes).map(|n| n as u64).map_err(|error| error as u64)
+}

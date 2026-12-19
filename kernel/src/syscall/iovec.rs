@@ -187,6 +187,27 @@ fn read_file_vectors(
     Ok(copied)
 }
 
+/// Fill the buffers in order until the device returns a short count.
+fn read_device_vectors(
+    entry: &FileDescriptor,
+    device: &super::device_io::Target,
+    offset: u64,
+    vectors: &[IoVec],
+) -> Result<u64, u64> {
+    let mut total = 0;
+    for vector in vectors.iter().filter(|vector| vector.iov_len != 0) {
+        match device.read(entry, offset.saturating_add(total), vector.iov_base, vector.iov_len) {
+            Ok(n) => {
+                total += n;
+                if n < vector.iov_len { break; }
+            }
+            Err(error) if total == 0 => return Err(error),
+            Err(_) => break,
+        }
+    }
+    Ok(total)
+}
+
 pub fn sys_preadv(fd: i32, ptr: u64, count: i32, offset: i64) -> SyscallResult {
     transfer_result(transfer_at(fd, ptr, count, offset, false))
 }
@@ -195,7 +216,7 @@ pub fn sys_pwritev(fd: i32, ptr: u64, count: i32, offset: i64) -> SyscallResult 
     transfer_result(transfer_at(fd, ptr, count, offset, true))
 }
 
-fn transfer_result(result: Result<u64, u64>) -> SyscallResult {
+pub(super) fn transfer_result(result: Result<u64, u64>) -> SyscallResult {
     match result {
         Ok(count) => SyscallResult::Ok(count),
         Err(error) => SyscallResult::Err(error),
@@ -205,6 +226,17 @@ fn transfer_result(result: Result<u64, u64>) -> SyscallResult {
 fn transfer_at(fd: i32, ptr: u64, count: i32, offset: i64, write: bool) -> Result<u64, u64> {
     let offset = positioned_offset(offset, count)?;
     let entry = super::metadata::io_entry(fd)?;
+    if let Some(device) = super::device_io::Target::of(&entry) {
+        device.access(offset as i64, if write { entry.writable() } else { entry.readable() })?;
+        let (vectors, len) = user_vectors(ptr, count as u64)?;
+        return if len == 0 {
+            Ok(0)
+        } else if write {
+            device.write(len, |allowed| gather(&vectors, allowed, false))
+        } else {
+            read_device_vectors(&entry, &device, offset, &vectors)
+        };
+    }
     let open = match &entry.kind {
         FdKind::RegularFile(file) => Some((file.open.fs.clone(), file.open.node.clone())),
         _ => None,

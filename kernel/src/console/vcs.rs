@@ -30,10 +30,26 @@ impl VcsFile {
         if self.attributes { 4 + 2 * (rows * cols) as u64 } else { (rows * cols) as u64 }
     }
 
+    fn snapshot(&self) -> Result<Vec<u8>, u64> {
+        let (rows, cols, cursor_col, cursor_row, cells) =
+            super::vt::screen(self.vt).ok_or(ENOMEM as u64)?;
+        project(self.attributes, rows, cols, cursor_col, cursor_row, &cells)
+    }
+
     fn device(&self) -> crate::fs::devfs::DeviceType {
         use crate::fs::devfs::DeviceType;
         if self.attributes { DeviceType::Vcsa(self.vt as u8) } else { DeviceType::Vcs(self.vt as u8) }
     }
+}
+
+/// Copy the bytes at `offset` to the user. At or past the end that is 0 bytes.
+fn copy_from(bytes: &[u8], offset: u64, buf: u64, count: usize) -> Result<u64, u64> {
+    let start = offset.min(bytes.len() as u64) as usize;
+    let n = count.min(bytes.len() - start);
+    if n > 0 {
+        crate::syscall::userptr::write_user_bytes(buf, bytes[start..].as_ptr(), n).map_err(|_| EFAULT as u64)?;
+    }
+    Ok(n as u64)
 }
 
 /// The character byte: Latin-1 as itself, anything else as `?`.
@@ -64,6 +80,9 @@ fn project(attributes: bool, rows: usize, cols: usize, cursor_col: usize, cursor
 }
 
 impl crate::ipc::object::IpcFile for VcsFile {
+    fn takes_offset(&self) -> bool {
+        true
+    }
     fn as_any(&self) -> &dyn core::any::Any {
         self
     }
@@ -80,17 +99,16 @@ impl crate::ipc::object::IpcFile for VcsFile {
     }
 
     fn read(&self, buf: u64, count: usize) -> Result<u64, u64> {
-        let (rows, cols, cursor_col, cursor_row, cells) =
-            super::vt::screen(self.vt).ok_or(ENOMEM as u64)?;
-        let bytes = project(self.attributes, rows, cols, cursor_col, cursor_row, &cells)?;
+        let bytes = self.snapshot()?;
         let mut position = self.position.lock();
-        let start = (*position).min(bytes.len() as u64) as usize;
-        let n = count.min(bytes.len() - start);
-        if n > 0 {
-            crate::syscall::userptr::write_user_bytes(buf, bytes[start..].as_ptr(), n).map_err(|_| EFAULT as u64)?;
-        }
-        *position += n as u64;
-        Ok(n as u64)
+        let n = copy_from(&bytes, *position, buf, count)?;
+        *position += n;
+        Ok(n)
+    }
+
+    /// vcs(4) names these devices by offset, so pread(2) uses it.
+    fn read_at(&self, buf: u64, count: usize, offset: u64, _nonblocking: bool) -> Result<u64, u64> {
+        copy_from(&self.snapshot()?, offset, buf, count)
     }
 
     fn seek(&self, offset: i64, whence: i32) -> Result<u64, u64> {
