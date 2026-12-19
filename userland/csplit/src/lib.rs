@@ -233,7 +233,10 @@ impl Input {
         if suppress {
             self.emit(&mut io::sink())?;
         }
-        self.search = self.search.max(boundary + 1);
+        // Numeric cuts leave the boundary unexamined.
+        if matches!(p.cut, Cut::Match(..)) {
+            self.search = self.search.max(boundary + 1);
+        }
         Ok(true)
     }
 }
