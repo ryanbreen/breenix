@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "program": "ipcalc",
+  "binary": "ipcalc",
+  "cases": [
+    {
+      "id": "prefix",
+      "argv": [
+        "-p",
+        {
+          "hex": "3139322e302e322e3137"
+        },
+        {
+          "hex": "3235352e3235352e3235352e323234"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "v6",
+      "argv": [
+        "--prefix",
+        {
+          "hex": "323030313a6462383a3a312f3631"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "-nbmp",
+        {
+          "hex": "3139322e302e322e31372f3333"
+        }
+      ],
+      "source": "gnu"
+    }
+  ]
+}

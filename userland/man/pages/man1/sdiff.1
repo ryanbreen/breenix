@@ -1,0 +1,45 @@
+.TH SDIFF 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+sdiff \- display two files in parallel and optionally merge their changes
+.SH SYNOPSIS
+.B sdiff
+[OPTION]... LEFT RIGHT
+.SH DESCRIPTION
+With an output file, type l or r at each prompt to copy the left
+or right change. Type s to hide common lines, v to show them, or q
+to quit. Use e followed by l, r, or b to edit a side or both sides
+in EDITOR. Exit status is 1 for differences and 2 for trouble.
+.SH OPTIONS
+.TP
+.B \-w, \-\-width N
+Set the combined display width, normally 130 columns.
+.TP
+.B \-l, \-\-left\-column
+Show matching text on the left only.
+.TP
+.B \-s, \-\-suppress\-common\-lines
+Hide unchanged lines.
+.TP
+.B \-o, \-\-output FILE
+Prompt for changes and write the result to FILE.
+.TP
+.B \-i, \-\-ignore\-case
+Disregard differences in letter case.
+.TP
+.B \-b, \-\-ignore\-space\-change
+Treat runs of whitespace alike.
+.TP
+.B \-W, \-\-ignore\-all\-space
+Ignore whitespace in comparisons.
+.TP
+.B \-Z, \-\-ignore\-trailing\-space
+Ignore whitespace at line ends.
+.TP
+.B \-d, \-\-minimal
+Seek a shortest edit script.
+.TP
+.B \-H, \-\-speed\-large\-files
+Favor speed on large inputs.
+.TP
+.B \-a, \-\-text
+Compare binary data as lines.

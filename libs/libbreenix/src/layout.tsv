@@ -235,6 +235,15 @@ bin ptx usr/bin 0755 0
 bin rename usr/bin 0755 0
 bin shred usr/bin 0755 0
 bin uuidgen usr/bin 0755 0
+bin diff3 usr/bin 0755 0
+bin fincore usr/bin 0755 0
+bin ipcalc usr/bin 0755 0
+bin locate usr/bin 0755 0
+bin pv usr/bin 0755 0
+bin sdiff usr/bin 0755 0
+bin ts usr/bin 0755 0
+bin updatedb usr/bin 0755 0
+bin uuidparse usr/bin 0755 0
 bin whereis usr/bin 0755 0
 bin tsort usr/bin 0755 0
 bin ul usr/bin 0755 0
@@ -336,3 +345,4 @@ links usr/libexec/breenix/bu bu zcmp zdiff zegrep zfgrep zgrep zless zmore
 links usr/libexec/breenix/bu bu col colrm factor gzexe hostid look mcookie
 links usr/libexec/breenix/bu bu pathchk sum tsort ul zforce znew
 links usr/libexec/breenix/bu bu csplit fmt namei numfmt pr ptx rename shred uuidgen whereis
+links usr/libexec/breenix/bu bu diff3 fincore ipcalc locate pv sdiff ts updatedb uuidparse

@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "path": "empty",
+      "kind": "file",
+      "hex": ""
+    },
+    {
+      "path": "small",
+      "kind": "file",
+      "hex": "616263"
+    }
+  ]
+}

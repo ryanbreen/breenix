@@ -1,0 +1,2 @@
+# The prefix separator on an empty input line is significant.
+golden/increment.out binary

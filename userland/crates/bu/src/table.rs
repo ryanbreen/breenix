@@ -47,6 +47,7 @@ const COMMANDS: &[Command] = &[
     ("deallocvt", "deallocvt", Pipe::Ignore, deallocvt::main),
     ("df", "df", Pipe::Default, df::main),
     ("diff", "diff", Pipe::Default, diff::main),
+    ("diff3", "diff3", Pipe::Default, diff3::main),
     ("dir", "ls", Pipe::Default, dir::main),
     ("dircolors", "dircolors", Pipe::Default, dircolors::main),
     ("dirname", "dirname", Pipe::Default, dirname::main),
@@ -70,6 +71,7 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("fgconsole", "chvt", Pipe::Default, fgconsole::main),
     ("fgrep", "grep", Pipe::Default, fgrep::main),
+    ("fincore", "fincore", Pipe::Default, fincore::main),
     ("find", "find", Pipe::Default, find::main),
     ("flock", "flock", Pipe::Inherit, flock::main),
     ("fmt", "fmt", Pipe::Default, fmt::main),
@@ -97,6 +99,7 @@ const COMMANDS: &[Command] = &[
     ("install", "cp", Pipe::Default, install::main),
     #[cfg(target_os = "breenix")]
     ("ionice", "ionice", Pipe::Inherit, ionice::main),
+    ("ipcalc", "ipcalc", Pipe::Default, ipcalc::main),
     #[cfg(target_os = "breenix")]
     ("ipcrm", "ipcrm", Pipe::Inherit, ipcrm::main),
     #[cfg(target_os = "breenix")]
@@ -118,6 +121,7 @@ const COMMANDS: &[Command] = &[
     ("ln", "ln", Pipe::Default, ln::main),
     #[cfg(target_os = "breenix")]
     ("loadkeys", "loadkeys", Pipe::Ignore, loadkeys::main),
+    ("locate", "locate", Pipe::Default, locate::main),
     ("logname", "id", Pipe::Default, logname::main),
     ("look", "look", Pipe::Default, look::main),
     ("ls", "ls", Pipe::Default, ls::main),
@@ -173,6 +177,7 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("pstree", "pstree", Pipe::Default, pstree::main),
     ("ptx", "ptx", Pipe::Default, ptx::main),
+    ("pv", "pv", Pipe::Default, pv::main),
     ("pwd", "pwd", Pipe::Default, pwd::main),
     #[cfg(target_os = "breenix")]
     ("pwdx", "pwdx", Pipe::Default, pwdx::main),
@@ -189,6 +194,7 @@ const COMMANDS: &[Command] = &[
     ("runlevel", "runlevel", Pipe::Ignore, runlevel::main),
     ("script", "script", Pipe::Ignore, script::main),
     ("scriptreplay", "scriptreplay", Pipe::Ignore, scriptreplay::main),
+    ("sdiff", "sdiff", Pipe::Default, sdiff::main),
     ("sed", "sed", Pipe::Default, sed::main),
     ("seq", "seq", Pipe::Default, seq::main),
     #[cfg(target_os = "breenix")]
@@ -236,6 +242,7 @@ const COMMANDS: &[Command] = &[
     ("tree", "tree", Pipe::Default, tree::main),
     ("true", "true", Pipe::Default, r#true::main),
     ("truncate", "truncate", Pipe::Default, truncate::main),
+    ("ts", "ts", Pipe::Default, ts::main),
     ("tset", "tset", Pipe::Default, tset::main),
     ("tsort", "tsort", Pipe::Default, tsort::main),
     ("tty", "tty", Pipe::Default, tty::main),
@@ -249,6 +256,7 @@ const COMMANDS: &[Command] = &[
     ("unlzma", "xz", Pipe::Ignore, unlzma::main),
     ("unxz", "xz", Pipe::Ignore, unxz::main),
     ("unzip", "unzip", Pipe::Ignore, unzip::main),
+    ("updatedb", "updatedb", Pipe::Default, updatedb::main),
     #[cfg(target_os = "breenix")]
     ("uptime", "uptime", Pipe::Default, uptime::main),
     ("users", "users", Pipe::Ignore, users::main),
@@ -256,6 +264,7 @@ const COMMANDS: &[Command] = &[
     ("uudecode", "uuencode", Pipe::Default, uudecode::main),
     ("uuencode", "uuencode", Pipe::Default, uuencode::main),
     ("uuidgen", "uuidgen", Pipe::Default, uuidgen::main),
+    ("uuidparse", "uuidparse", Pipe::Default, uuidparse::main),
     ("vdir", "ls", Pipe::Default, vdir::main),
     ("vi", "vi", Pipe::Ignore, vi::main),
     ("view", "vi", Pipe::Ignore, view::main),

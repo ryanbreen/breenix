@@ -174,6 +174,7 @@ dependencies = [
  "deallocvt",
  "df",
  "diff",
+ "diff3",
  "dir",
  "dircolors",
  "dirname",
@@ -193,6 +194,7 @@ dependencies = [
  "fbset",
  "fgconsole",
  "fgrep",
+ "fincore",
  "find",
  "flock",
  "fmt",
@@ -216,6 +218,7 @@ dependencies = [
  "id",
  "install",
  "ionice",
+ "ipcalc",
  "ipcrm",
  "ipcs",
  "join",
@@ -229,6 +232,7 @@ dependencies = [
  "link",
  "ln",
  "loadkeys",
+ "locate",
  "logname",
  "look",
  "ls",
@@ -272,6 +276,7 @@ dependencies = [
  "ps",
  "pstree",
  "ptx",
+ "pv",
  "pwd",
  "pwdx",
  "readlink",
@@ -286,6 +291,7 @@ dependencies = [
  "runlevel",
  "script",
  "scriptreplay",
+ "sdiff",
  "sed",
  "seq",
  "setconsole",
@@ -325,6 +331,7 @@ dependencies = [
  "tree",
  "true",
  "truncate",
+ "ts",
  "tset",
  "tsort",
  "tty",
@@ -338,12 +345,14 @@ dependencies = [
  "unlzma",
  "unxz",
  "unzip",
+ "updatedb",
  "uptime",
  "users",
  "utmpdump",
  "uudecode",
  "uuencode",
  "uuidgen",
+ "uuidparse",
  "vdir",
  "vi",
  "view",
@@ -971,6 +980,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "diff3"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-diff",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "dir"
 version = "0.1.4"
 dependencies = [
@@ -1154,6 +1173,15 @@ name = "fgrep"
 version = "0.1.4"
 dependencies = [
  "grep",
+]
+
+[[package]]
+name = "fincore"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1408,6 +1436,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ipcalc"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-inet",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "ipcrm"
 version = "0.1.4"
 dependencies = [
@@ -1536,6 +1574,18 @@ name = "loadkeys"
 version = "0.1.4"
 dependencies = [
  "bu-keyboard",
+]
+
+[[package]]
+name = "locate"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-opt",
+ "bu-regex",
+ "bu-sys",
+ "bu-walk",
 ]
 
 [[package]]
@@ -1958,6 +2008,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pv"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-human",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "pwd"
 version = "0.1.4"
 dependencies = [
@@ -2090,6 +2150,16 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-screen",
+ "bu-sys",
+]
+
+[[package]]
+name = "sdiff"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-diff",
+ "bu-opt",
  "bu-sys",
 ]
 
@@ -2491,6 +2561,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ts"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "tset"
 version = "0.1.4"
 dependencies = [
@@ -2611,6 +2691,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "updatedb"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-regex",
+ "bu-sys",
+ "bu-walk",
+]
+
+[[package]]
 name = "uptime"
 version = "0.1.4"
 dependencies = [
@@ -2662,6 +2753,17 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-sys",
+ "bu-uuid",
+]
+
+[[package]]
+name = "uuidparse"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
  "bu-uuid",
 ]
 

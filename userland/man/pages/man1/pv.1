@@ -1,0 +1,36 @@
+.TH PV 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+pv \- copy input to standard output and show progress on the terminal
+.SH SYNOPSIS
+.B pv
+[OPTION]... [FILE]...
+.SH DESCRIPTION
+Read files in order. A dash stands for standard input. Statistics go
+to standard error when it is a terminal. Selecting a display field
+turns off the other fields unless they are explicitly requested.
+Without a known size, the bar indicates activity and the ETA is omitted.
+.SH OPTIONS
+.TP
+.B \-p, \-\-progress
+Draw a bar for the transferred fraction.
+.TP
+.B \-t, \-\-timer
+Show elapsed time.
+.TP
+.B \-e, \-\-eta
+Estimate the remaining time for known sizes.
+.TP
+.B \-r, \-\-rate
+Show the transfer rate.
+.TP
+.B \-s, \-\-size SIZE
+Set the total byte count. K, M, and G scale by powers of 1024.
+.TP
+.B \-b, \-\-bytes
+Show the number of bytes copied.
+.TP
+.B \-f, \-\-force
+Display statistics even when redirected.
+.TP
+.B \-q, \-\-quiet
+Omit the entire display.
