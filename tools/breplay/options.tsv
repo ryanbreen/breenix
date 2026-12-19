@@ -182,10 +182,12 @@ users	@input	@input
 utmpdump	-r	-r,--reverse -o:,--output: -f,--follow -V,--version
 uudecode	@no-args	-o:,--output-file: -c,--ignore-chmod @no-args
 uuencode	-m	-m,--base64 -e,--encode-file-name
+wall	-n	-n,--nobanner -t:,--timeout: -g:,--group: -V,--version
 watch	-n -d -g -e -c -t	-n:,--interval: -p,--precise -d?,--differences? -g,--chgexit -q:,--equexit: -b,--beep -e,--errexit -c,--color -C,--no-color -t,--no-title -w,--no-wrap -r,--no-rerun -x,--exec
 wc	-l -w -c -m -L --files0-from	-l,--lines -w,--words -m,--chars -c,--bytes -L,--max-line-length --files0-from: --total: --debug
 which	-a --skip-dot --show-tilde	-a,--all --skip-dot --show-dot --skip-tilde --show-tilde --tty-only -i,--read-alias --skip-alias --read-functions --skip-functions
 who	-a -b -H -m -q -u	-a,--all -b,--boot -d,--dead -H,--heading -l,--login --lookup -m -p,--process -q,--count -r,--runlevel -s,--short -t,--time -T,-w,--mesg,--message,--writable -u,--users
+write	@user	@user
 xargs	-0 -n -P -I -r -d -a -t	-0,--null -d:,--delimiter: -a:,--arg-file: -e?,--eof?,-E:,--E: -I:,--I:,-i?,--replace? -l?,--max-lines?,-L:,--L: -n:,--max-args: -s:,--max-chars: -x,--exit -P:,--max-procs: --process-slot-var: -r,--no-run-if-empty -t,--verbose -p,--interactive -o,--open-tty --show-limits
 xxd	-r -p -l -s -c -i	-r,--revert -p,--plain,-P,--postscript -i,--include -c:,--cols: -l:,--len: -s:,--seek: -g:,--groupsize: -o:,--offset: -n:,--name: -C,--capitalize -u,--upper -b,--bits -e,--little
 yes	@strings	@strings

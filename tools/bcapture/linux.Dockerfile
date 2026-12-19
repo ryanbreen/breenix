@@ -1,14 +1,17 @@
 # The current distribution retired the classic wtmp and lastlog readers.
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS records
-RUN apt-get update && apt-get install -y --no-install-recommends util-linux login \
+RUN apt-get update && apt-get install -y --no-install-recommends util-linux login bsdextrautils \
+    && apt-get download sysvinit-core && dpkg-deb -x sysvinit-core_*.deb /init-tools \
     && mkdir /records \
     && cp /usr/bin/last /usr/bin/lastb /usr/bin/lastlog /usr/bin/mesg /usr/bin/utmpdump /records/ \
-    && dpkg-query -W -f='${Package} ${Version}\n' util-linux login > /records/versions
+    && cp /usr/bin/write /init-tools/sbin/runlevel /records/ \
+    && dpkg-query -W -f='${Package} ${Version}\n' util-linux login bsdextrautils > /records/versions \
+    && printf 'sysvinit-core %s\n' "$(dpkg-deb -f sysvinit-core_*.deb Version)" >> /records/versions
 
 FROM debian:stable-slim@sha256:a64d9dbf633e2a2503afac76be521dc25d9b5765150b30d31a3914d4ae969cab
 COPY --from=records /records /opt/records
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    coreutils grep sed gawk diffutils findutils bc procps psmisc util-linux util-linux-extra \
+    coreutils grep sed gawk diffutils findutils bc procps psmisc util-linux util-linux-extra uuid-runtime \
     lsof time pciutils usbutils adjtimex ncurses-bin tree openssh-client openssl rustc \
     less ed vim man-db groff-base kbd xterm fbset bsdextrautils \
     gzip bzip2 xz-utils tar cpio binutils sharutils unzip zip ncompress lzip \

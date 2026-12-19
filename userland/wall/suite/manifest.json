@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "program": "wall",
+  "binary": "wall",
+  "cases": [
+    {
+      "id": "quiet",
+      "argv": [
+        "-n",
+        "-g",
+        "65534",
+        "announcement"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "stdin",
+      "argv": [
+        "--nobanner",
+        "--group=65534",
+        "-t",
+        "1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "file",
+      "argv": [
+        "-g",
+        "65534",
+        "notice"
+      ],
+      "source": "gnu",
+      "fixture": "notice"
+    },
+    {
+      "id": "timeout",
+      "argv": [
+        "-t",
+        "0"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

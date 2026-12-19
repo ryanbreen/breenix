@@ -225,13 +225,15 @@ def release(version, image, target='x86_64', *, dev_base=False):
         directories = ['/lib', '/usr/lib', '/usr/lib/breenix']
         scripts = []
         recorded = {}
+        groups = {}
         if dev_base:
             import dev_base as builder
             supplied = os.environ.get('BREENIX_DEV_BASE')
             directory = Path(supplied) if supplied else builder.build(version, manifest)
             stamp = builder.inputs()
             packages = {}
-            for name, path, mode in builder.programs():
+            for name, path, mode, gid in builder.programs():
+                groups[path] = gid
                 binary = builder.prebuilt(directory, name, stamp)
                 recorded[path] = (directory / f'{name}.sha256').read_text().split()[1]
                 entries.append((path, binary, mode))
@@ -249,7 +251,8 @@ def release(version, image, target='x86_64', *, dev_base=False):
                     directories.append('/' + path)
                 elif path in sources:
                     entries.append(('/' + path, sources[path], mode))
-        stage_files(Path(image), directories, entries, shell_scripts=scripts, recorded=recorded)
+        stage_files(Path(image), directories, entries, shell_scripts=scripts, recorded=recorded,
+                    groups=groups)
         for path, digest in recorded.items():
             print(f'{path} image SHA-256 matches Mac twin: {digest}', file=sys.stderr)
         if dev_base:

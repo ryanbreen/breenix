@@ -29,9 +29,7 @@ def programs():
             continue
         for _, pattern, dest, mode, gid in rules:
             if fnmatchcase(name, pattern):
-                if gid != '0':
-                    raise ValueError(f'cannot stage {name} with group {gid}')
-                yield name, f'/{dest}/{name}', mode
+                yield name, f'/{dest}/{name}', mode, int(gid)
                 break
         else:
             raise ValueError(f'no binary layout for {name}')
@@ -103,7 +101,7 @@ def build(version, manifest):
                         ROOT / 'userland', view], check=True)
         # rustc can embed the absolute path of an inlined panic location.
         env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join([*flags, f'--remap-path-prefix={view}=/breenix-src'])
-        for name, _, _ in programs():
+        for name, _, _, _ in programs():
             subprocess.run([cargo, 'build', '--offline', '--frozen', '--release', '-p', name,
                             '--manifest-path', Path(view) / 'Cargo.toml', '--target', spec,
                             '--target-dir', guest], cwd=out, env=env, check=True)
