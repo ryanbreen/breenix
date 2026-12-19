@@ -94,7 +94,7 @@ if [ -f "$binaries/nologin.elf" ]; then
     ln -s ../../bin/nologin "$root/usr/sbin/nologin"
 fi
 for name in true false; do
-    if [ -f "$binaries/userland-$name.elf" ] || [ -f "$binaries/$name.elf" ]; then
+    if [ -f "$binaries/$name.elf" ]; then
         ln -s "../bin/$name" "$root/sbin/$name"
     fi
 done

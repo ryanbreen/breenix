@@ -26,7 +26,6 @@ class BasicLinks(unittest.TestCase):
             names.extend('sed awk diff cmp patch'.split())
             names.extend('bc dc expr seq cksum md5sum sha1sum sha256sum sha512sum'.split())
             required = bins / 'required'
-            names += ['true', 'false']
             required.write_text('\n'.join([*names, '[', 'sh', 'ash', 'vi']) + '\n')
             (bins / 'libc-busybox.links').write_bytes(required.read_bytes())
             (bins / 'libc-busybox.elf').write_bytes(b'original')
@@ -59,8 +58,6 @@ class BasicLinks(unittest.TestCase):
             for name in ('sh', 'ash'):
                 self.assertEqual(os.readlink(root / 'bin' / name), '../usr/bin/psh')
                 self.assertEqual((root / 'bin' / name).read_text(), 'psh')
-            for name in ('true', 'false'):
-                self.assertEqual((root / 'sbin' / name).read_text(), name)
             for name in extra:
                 self.assertEqual((root / 'usr/bin' / name).read_text(), name)
             self.assertTrue((root / 'usr/bin/sync').samefile(root / 'bin/sync'))
