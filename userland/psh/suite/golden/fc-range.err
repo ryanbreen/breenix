@@ -1,0 +1,4 @@
+{prog}: fc: no command found
+echo first
+echo first
+exit

@@ -133,12 +133,14 @@ impl Commands {
         (self.first..self.end).contains(&number)
     }
 
-    /// The oldest or newest command in place of a number out of range.
-    fn clamp(&self, number: i64) -> i64 {
-        if self.current && number == self.end {
+    /// The oldest or newest command in place of a number out of range. A list
+    /// can have the command that runs, if its number asks for it. Without
+    /// commands, the result is not in the history either.
+    fn clamp(&self, number: i64, list: bool) -> i64 {
+        if list && self.current && number == self.end {
             return number;
         }
-        number.clamp(self.first, (self.end - 1).max(self.first))
+        number.max(self.first).min(self.end - 1)
     }
 }
 
@@ -200,7 +202,7 @@ pub fn fc(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     if !range && !commands.has(first) {
         return missing(shell);
     }
-    let (first, last) = (commands.clamp(first), commands.clamp(last));
+    let [first, last] = [first, last].map(|number| commands.clamp(number, request.list));
     let (low, high) = (first.min(last), first.max(last));
     let known = |number: &i64| commands.has(*number) || commands.current && *number == commands.end;
     let mut numbers: Vec<_> = (low..=high).filter(known).collect();
