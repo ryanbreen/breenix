@@ -368,9 +368,10 @@ impl Shell {
             return;
         }
         self.open_history();
-        let limit = self.history_limit();
+        // The command that runs does not take the place of a previous one.
+        let limit = self.history_limit().saturating_add(1);
         self.editing.line.remember(text, limit);
-        self.editing.current = limit > 0;
+        self.editing.current = true;
         if let Some(path) = &self.editing.file {
             let file = OpenOptions::new()
                 .append(true)
@@ -384,6 +385,14 @@ impl Shell {
             {
                 self.editing.file = None;
             }
+        }
+    }
+
+    /// The command that ran is a previous one now, which `HISTSIZE` counts.
+    pub fn settle_history(&mut self) {
+        if std::mem::take(&mut self.editing.current) {
+            let limit = self.history_limit();
+            self.editing.line.shorten(limit);
         }
     }
 

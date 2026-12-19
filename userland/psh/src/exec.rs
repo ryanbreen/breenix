@@ -59,7 +59,7 @@ impl Shell {
         let kept = self.interactive && (input.is_stdin() || input.again);
         loop {
             if kept {
-                self.editing.current = false;
+                self.settle_history();
             }
             let command = Parser::new(input, self).complete_command();
             if let Some(unwind) = self.unwind.take() {

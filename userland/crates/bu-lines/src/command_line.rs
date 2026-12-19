@@ -200,14 +200,16 @@ impl CommandLine {
     pub fn remember(&mut self, command: &[u8], limit: usize) {
         let edits = self.place == self.history.len();
         self.history.push_back(command.into());
+        self.place += usize::from(edits);
+        self.shorten(limit);
+    }
+
+    /// Drop the oldest commands over a limit.
+    pub fn shorten(&mut self, limit: usize) {
         let extra = self.history.len().saturating_sub(limit);
         self.history.drain(..extra);
         self.dropped += extra;
-        self.place = if edits {
-            self.history.len()
-        } else {
-            self.place.saturating_sub(extra)
-        };
+        self.place = self.place.saturating_sub(extra);
     }
 
     /// Take back the newest command.
