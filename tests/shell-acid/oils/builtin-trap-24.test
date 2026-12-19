@@ -1,0 +1,3 @@
+trap 'st=$?; trap - EXIT; true; exit $st' EXIT
+exit 7
+

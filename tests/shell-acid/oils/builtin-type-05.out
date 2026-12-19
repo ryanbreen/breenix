@@ -1,0 +1,6 @@
+cd is a shell builtin
+eval is a special shell builtin
+: is a special shell builtin
+true is a shell builtin
+
+export is a special shell builtin

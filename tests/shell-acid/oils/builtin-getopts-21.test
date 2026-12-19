@@ -1,0 +1,7 @@
+getopts "ab:c:" opt -ab hi -c hello
+echo OPTIND=$OPTIND opt=$opt OPTARG=$OPTARG
+getopts "ab:c:" opt -ab hi -c hello
+echo OPTIND=$OPTIND opt=$opt OPTARG=$OPTARG
+getopts "ab:c:" opt -ab hi -c hello
+echo OPTIND=$OPTIND opt=$opt OPTARG=$OPTARG
+

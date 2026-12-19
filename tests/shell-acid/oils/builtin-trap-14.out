@@ -1,0 +1,4 @@
+---
+trap -- 'echo EXIT' EXIT
+---
+---

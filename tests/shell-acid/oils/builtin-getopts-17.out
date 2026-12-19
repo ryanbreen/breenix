@@ -1,0 +1,1 @@
+h=0 c=bar opt=? optind=3 argv=-h -c foo x y z

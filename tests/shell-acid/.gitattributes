@@ -1,0 +1,4 @@
+# Upstream bytes, kept exact.
+smoosh/** -text -whitespace
+oils/** -text -whitespace
+fuzz/** -text -whitespace

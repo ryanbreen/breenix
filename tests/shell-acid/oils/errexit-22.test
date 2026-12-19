@@ -1,0 +1,5 @@
+( echo 1; false; echo 2; set -o errexit; echo 3; false; echo 4; )
+echo 5
+false
+echo 6
+

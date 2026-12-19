@@ -1,0 +1,8 @@
+.
+OPTIND=2
+-
+-
+-
+OPTIND=5
+_
+OPTIND=2

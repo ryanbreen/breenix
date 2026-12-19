@@ -82,6 +82,23 @@ A newer replay may include cases the release did not declare. They remain
 in the recorded totals. They neither make a suite incomplete nor replace
 a missing declared case. Listing an issue grants no exemption.
 
+## Shell acid battery
+
+The page reads each `shell-acid/HOST-ARCH.json` beside the manifest and shows
+psh's score for every suite, for example "133 of 186". Set `shell_acid` in
+the manifest to a directory with another path. Each row names its own commit,
+because the battery can run between releases. The scores are not a release
+criterion.
+
+Where Smoosh ships no file for a case's standard output or standard error, the
+case expects that stream to be empty. A case that fails only on such a stream
+counts as failed, and the page also counts it in a separate column.
+
+`scripts/shell-acid.py` writes these records to
+`docs/portable/releases/COMMIT/shell-acid/`, where COMMIT is the first eight
+digits of the commit it ran. [The battery's README](../../tests/shell-acid/README.md)
+describes the suites and the scoring.
+
 ## Saving records
 
 Pipe breplay's JSON to the writer on the collecting machine. For example,

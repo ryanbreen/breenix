@@ -1,0 +1,16 @@
+set -o errexit
+shopt -s strict_errexit || true
+
+if true && true; then
+  echo A
+fi
+
+if true || false; then
+  echo B
+fi
+
+if ! false && ! false; then
+  echo C
+fi
+
+

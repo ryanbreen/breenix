@@ -1,0 +1,10 @@
+# minimal test case extracted from bash-completion
+min() {
+  local OPTIND=1
+
+  while getopts "n:e:o:i:s" flag "$@"; do
+    echo "loop $OPTIND";
+  done
+}
+min -s
+

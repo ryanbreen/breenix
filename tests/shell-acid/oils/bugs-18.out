@@ -1,0 +1,11 @@
+--- $()
+[-n]
+[my sed command]
+[f1]
+[f2]
+--- backticks
+[-n]
+[my sed command]
+[f1]
+[f2]
+NOT SPLIT

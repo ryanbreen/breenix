@@ -1,0 +1,14 @@
+The cases in this directory come from the Oils project's spec/*.test.sh files,
+https://github.com/oils-for-unix/oils, at the commit in COMMIT.
+
+Copyright (c) 2017-2026 Andy Chu and the other contributors to Oils
+
+They are licensed under the Apache License, Version 2.0. LICENSE.txt is the
+project's own license file from the same commit, unchanged.
+
+Neither that file nor the spec files name a copyright owner, and the repository
+has no NOTICE file at its root. The line above is Breenix's attribution. It is
+taken from the authors and dates of the commits that changed the spec files.
+
+Breenix changed the files. tests/shell-acid/import_oils.py selects some of the
+cases and splits each one into a script and its expected output and status.

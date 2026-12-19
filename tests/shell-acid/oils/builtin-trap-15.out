@@ -1,0 +1,5 @@
+trap -- 'echo exit' EXIT
+
+trap -- '' EXIT
+
+trap -- '# comment' EXIT

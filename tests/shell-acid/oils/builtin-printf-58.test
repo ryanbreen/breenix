@@ -1,0 +1,26 @@
+
+printf 'three %b\n' '\141'  # di
+printf 'four  %b\n' '\0141'
+echo
+
+# trailing 9
+printf '%b\n' '\1419'
+printf '%b\n' '\01419'
+
+# Notes:
+#
+# - echo -e: 
+#   - NO  3 digit octal  - echo -e '\141' does not work
+#   - YES 4 digit octal
+# - printf %b
+#   - YES 3 digit octal
+#   - YES 4 digit octal
+# - printf string (outer)
+#   - YES 3 digit octal
+#   - NO  4 digit octal
+# - $'' and $PS1
+#   - YES 3 digit octal
+#   - NO  4 digit octal
+
+
+

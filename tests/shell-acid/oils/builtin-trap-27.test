@@ -1,0 +1,8 @@
+cleanup() {
+  echo cleanup
+  true
+  exit
+}
+trap cleanup EXIT
+false
+

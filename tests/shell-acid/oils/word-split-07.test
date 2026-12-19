@@ -1,0 +1,4 @@
+# How does this differ from $* ?  I don't think it does.
+fun() { argv.py -$@-; }
+fun "a 1" "b 2" "c 3"
+

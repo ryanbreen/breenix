@@ -1,0 +1,5 @@
+OPTIND=1
+-
+-
+OPTIND=4
+OPTIND=1

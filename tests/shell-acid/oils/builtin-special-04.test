@@ -1,0 +1,5 @@
+
+pre1=pre1 readonly x=x
+pre2=pre2 exec sh -c 'echo pre1=$pre1 x=$x pre2=$pre2'
+
+

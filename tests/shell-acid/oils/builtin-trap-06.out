@@ -1,0 +1,4 @@
+status=0
+trap -- 'echo exit' EXIT
+status=0
+exit

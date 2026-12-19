@@ -1,0 +1,12 @@
+printf '[%6.4x]\n' 42
+printf '[%.4x]\n' 42
+printf '[%6.x]\n' 42
+echo --
+printf '[%6.4X]\n' 42
+printf '[%.4X]\n' 42
+printf '[%6.X]\n' 42
+echo --
+printf '[%6.4o]\n' 42
+printf '[%.4o]\n' 42
+printf '[%6.o]\n' 42
+
