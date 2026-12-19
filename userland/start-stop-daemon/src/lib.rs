@@ -250,6 +250,14 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
         None
     };
     if has("background") {
+        // Mark inherited descriptors before spawn creates its own exec error pipe.
+        for entry in fs::read_dir("/proc/self/fd")? {
+            if let Ok(fd) = entry?.file_name().to_string_lossy().parse::<i32>() {
+                if fd > 2 {
+                    bu_sys::launch::inherit(fd, true)?;
+                }
+            }
+        }
         let child = c.spawn()?;
         if let Some(f) = &mut handle {
             writeln!(f, "{}", child.id())?
