@@ -425,7 +425,7 @@ impl Inventory {
                     Some("@trap")
                 }
                 ("jobs-option", Some((script, 0)))
-                    if script.starts_with(b"(kill -STOP 0; echo resumed; exit 4);")
+                    if script.starts_with(b"f() { (kill -STOP 0; echo resumed; exit 4);")
                         && found.contains("-m") =>
                 {
                     Some("@job-control")

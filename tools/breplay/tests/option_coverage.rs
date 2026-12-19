@@ -45,7 +45,7 @@ fn a_shell_setting_without_an_effect_earns_no_credit() {
     for evidence in [
         r#""terminal-notify":["-b","-i"]"#,
         r#""vi-history":["-i","@nolog","@vi"]"#,
-        r#""trap-usage":[]"#,
+        r#""trap-usage":["-c"]"#,
         r#""trap-option":["-c","@trap"]"#,
         r#""jobs-errors":["-c"]"#,
         r#""jobs-option":["-c","-m","@job-control"]"#,
