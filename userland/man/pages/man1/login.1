@@ -1,0 +1,60 @@
+.TH LOGIN 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+login \- Start a session
+.SH SYNOPSIS
+.B login [\-p] [\-s SHELL] [\-h HOST] [\-H] [[\-f] USER]
+.SH DESCRIPTION
+login asks for a password, checks the account, and replaces itself with the account's shell. It is started by getty as root.
+.PP
+A refusal prints the same line whatever the reason, after the delay that FAIL_DELAY sets. The reason goes to the authentication log. An account with an expired password must choose a new one. Root logs in on the console. ROOT_LOGIN in /etc/login.defs decides about other lines.
+.PP
+A file named .hushlogin in the home directory leaves out the last login time and the message of the day.
+.SH OPTIONS
+.TP
+.B \-p
+Keep the environment.
+.TP
+.B \-f
+Do not ask for a password.
+.TP
+.B \-h HOST
+Record HOST as where the user comes from.
+.TP
+.B \-H
+Leave the host name out of the login prompt.
+.TP
+.B \-s, \-\-shell=SHELL
+Run SHELL instead of the one in the account.
+.TP
+.B \-\-help
+Show this help and exit.
+.TP
+.B \-V, \-\-version
+Show version information and exit.
+.SH CONFIGURATION
+These items in /etc/login.defs change what login does.
+.TP
+.B FAIL_DELAY, LOGIN_RETRIES, LOGIN_TIMEOUT
+Seconds to wait after a refusal (2), attempts before login ends (3), and seconds for the whole login (60).
+.TP
+.B ROOT_LOGIN, UMASK
+Whether root may log in away from the console (no), and the umask of the session (022).
+.TP
+.B MOTD_FILE, MOTD_FIRSTONLY, HUSHLOGIN_FILE
+Files to print, separated by colons, whether to stop after the first, and the file that makes a login quiet.
+.TP
+.B ENV_PATH, ENV_SUPATH, ENV_ROOTPATH, LOGIN_ENV_SAFELIST
+The PATH of a user and of root, and variables to keep, separated by commas.
+.TP
+.B LOGIN_KEEP_USERNAME, LOGIN_PLAIN_PROMPT
+Ask for a password again without asking for the name, and leave the host name out of the prompt.
+.TP
+.B LASTLOG_UID_MAX, LOG_UNKFAIL_ENAB
+The highest user ID to keep in lastlog, and whether an unknown name is written to btmp as typed.
+.SH FILES
+.TP
+.I /run/utmp, /var/log/wtmp
+The sessions that are open, and their history.
+.TP
+.I /var/log/btmp
+Refused attempts. Only root can read this file.

@@ -1,0 +1,13 @@
+Usage: login [-p] [-s SHELL] [-h HOST] [-H] [[-f] USER]
+Start a session on this terminal. Only root may run login.
+
+  -p                   keep the environment
+  -f                   do not ask for a password
+  -h HOST              record HOST as where the user comes from
+  -H                   leave the host name out of the login prompt
+  -s, --shell=SHELL    run SHELL instead of the one in the account
+      --help           show this help and exit
+  -V, --version        show version information and exit
+
+USER is a login name or a user ID. The items login reads from
+/etc/login.defs are in login(1).

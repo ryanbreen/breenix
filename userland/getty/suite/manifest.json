@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "program": "getty",
+  "binary": "getty",
+  "cases": [
+    {
+      "id": "speeds",
+      "argv": [
+        "--list-speeds"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "unknown-option",
+      "argv": [
+        "--bad"
+      ],
+      "source": "gnu"
+    }
+  ],
+  "provenance": "getty is agetty. Cases that need a terminal line run in the console suite and in bu-login/tests/sessions.py."
+}

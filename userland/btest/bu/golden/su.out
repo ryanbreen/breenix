@@ -1,0 +1,24 @@
+Usage: su [OPTION]... [-] [USER [ARGUMENT]...]
+Run a shell as USER, or as root when no USER is given.
+
+  -, -l, --login               start a login shell with a fresh environment
+  -c, --command=COMMAND        run COMMAND with the shell's -c option
+      --session-command=COMMAND
+                               like -c, but stay in the caller's session
+  -s, --shell=SHELL            run SHELL instead of the one in the account
+  -m, -p, --preserve-environment
+                               keep HOME, SHELL, USER, LOGNAME, and PATH
+  -w, --whitelist-environment=LIST
+                               with --login, also keep these variables
+                                 (names separated by commas)
+  -f, --fast                   pass -f to the shell
+  -g, --group=GROUP            use this primary group (root only)
+  -G, --supp-group=GROUP       use this supplementary group (root only,
+                                 repeatable)
+  -P, --pty                    run on a new pseudoterminal
+  -T, --no-pty                 do not create a pseudoterminal
+  -h, --help                   show this help and exit
+  -V, --version                show version information and exit
+
+ARGUMENTs go to the shell. A caller other than root needs USER's password,
+and only members of group wheel may become root.

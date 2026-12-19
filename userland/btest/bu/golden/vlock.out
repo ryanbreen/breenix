@@ -1,0 +1,15 @@
+Usage: vlock [-acns] [-t SECONDS]
+Lock this terminal until its user's password is typed.
+
+  -c, --current            lock this terminal only (the default)
+  -a, --all                also stop switching between virtual consoles
+                             (root only)
+  -n, --new                like -a, on an unused virtual console
+  -s, --disable-sysrq      accepted with -a; Breenix has no SysRq keys
+  -t, --timeout=SECONDS    accepted; there are no screen savers to start
+  -h, --help               show this help and exit
+  -v, --version            show version information and exit
+
+When root runs vlock, $USER names the user, and root's password also unlocks.
+$VLOCK_MESSAGE, or $VLOCK_ALL_MESSAGE and $VLOCK_CURRENT_MESSAGE, replace the
+message. $VLOCK_PROMPT_TIMEOUT limits the time to type a password.

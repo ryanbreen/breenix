@@ -346,8 +346,12 @@ bin tput usr/bin 0755 0
 bin tset usr/bin 0755 0
 bin bsh bin 0755 0
 bin getty bin 0755 0
+bin agetty sbin 0755 0
+bin sulogin sbin 0755 0
 bin login bin 0755 0
 bin su bin 4755 0
+bin runuser sbin 0755 0
+bin vlock usr/bin 0755 0
 bin passwd usr/bin 4755 0
 bin chsh usr/bin 4755 0
 bin chfn usr/bin 4755 0
@@ -358,6 +362,9 @@ bin chpasswd usr/sbin 0755 0
 bin vipw usr/sbin 0755 0
 bin vigr usr/sbin 0755 0
 bin adduser usr/sbin 0755 0
+bin addgroup usr/sbin 0755 0
+bin deluser usr/sbin 0755 0
+bin delgroup usr/sbin 0755 0
 bin sudo usr/bin 4755 0
 bin crontab usr/bin 4755 0
 bin crond usr/sbin 0755 0
@@ -428,6 +435,7 @@ links usr/libexec/breenix/bu bu crond crontab klogd logger run-parts start-stop-
 links usr/libexec/breenix/bu bu arp ifconfig ifdown ifup ip netstat route
 links usr/libexec/breenix/bu bu fallocate lslocks slabtop
 links usr/libexec/breenix/bu bu beep hexedit lesskey lsfd lsipc mpstat skill snice tload
+links usr/libexec/breenix/bu bu addgroup agetty delgroup deluser getty login runuser su sulogin vlock
 links usr/libexec/breenix/bu bu last lastb lastlog mesg nologin pinky runlevel users utmpdump w wall who write
 links usr/libexec/breenix/bu bu strings stty sync sysctl tac tail tar taskset tee test time timeout
 links usr/libexec/breenix/bu bu touch tput tr tree true truncate tset tty uname uncompress unexpand
