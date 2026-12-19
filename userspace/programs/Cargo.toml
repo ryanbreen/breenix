@@ -962,10 +962,6 @@ name = "memfsd_test"
 path = "src/memfsd_test.rs"
 
 [[bin]]
-name = "mount"
-path = "src/mount.rs"
-
-[[bin]]
 name = "smbfsd"
 path = "src/smbfsd.rs"
 

@@ -1,0 +1,59 @@
+.TH MOUNT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+mount \- list or attach filesystems
+.SH SYNOPSIS
+.B mount [\-t TYPE] [\-o OPTIONS] [SOURCE] [TARGET]
+.SH DESCRIPTION
+With no operands, list mounted filesystems.
+Use ro, nosuid, nodev, noexec, remount, or bind in the option list.
+Later settings override earlier settings. An automatic pass skips noauto
+and swap entries. A single operand selects an entry in /etc/fstab.
+Breenix also supports SMB shares through its daemon and reads /etc/shares
+on the default automatic pass. A listing prefers /proc/self/mountinfo
+and falls back to /proc/mounts. LIBMOUNT_MTAB selects a mountinfo fixture
+for listings. Tables are limited to 1 MiB and 16384 records each.
+The daemon handshake is limited to 4096 bytes.
+Mount flags, bind, move, and tmpfs depend on kernel support (KI-1).
+.SH OPTIONS
+.TP
+.B \-a, \-\-all
+Attach automatic entries from fstab
+.TP
+.B \-T, \-\-fstab FILE
+Read this configuration instead
+.TP
+.B \-t, \-\-types LIST
+Set the type or filter the table
+.TP
+.B \-o, \-\-options LIST
+Set comma-separated flags and filesystem options
+.TP
+.B \-B, \-\-bind
+Attach an existing file or directory elsewhere
+.TP
+.B \-M, \-\-move
+Relocate a mount
+.TP
+.B \-r, \-\-read\-only
+Request read-only access
+.TP
+.B \-w, \-\-rw
+Request writable access
+.TP
+.B \-c, \-\-no\-canonicalize
+Keep operand paths as given
+.TP
+.B \-f, \-\-fake
+Plan without changing the mount table
+.TP
+.B \-n, \-\-no\-mtab
+Leave the userspace mount table alone
+.TP
+.B \-v, \-\-verbose
+Describe each action
+.TP
+.B \-h, \-\-help
+Show this guide
+.TP
+.B \-V, \-\-version
+Show the version

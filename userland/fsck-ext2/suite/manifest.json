@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "program": "fsck-ext2",
+  "binary": "fsck-ext2",
+  "cases": [
+    {
+      "id": "read",
+      "argv": [
+        "-fn",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ],
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "E2FSCK_TIME": "1700000000"
+      }
+    },
+    {
+      "id": "preen",
+      "argv": [
+        "-fp",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ],
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "E2FSCK_TIME": "1700000000"
+      }
+    },
+    {
+      "id": "repair",
+      "argv": [
+        "-fy",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ],
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "E2FSCK_TIME": "1700000000"
+      }
+    }
+  ]
+}

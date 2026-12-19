@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "program": "lslocks",
+  "binary": "lslocks",
+  "cases": [
+    {"id":"empty","argv":["-p","2147483647","-o","PID,MODE"],"source":"gnu"},
+    {"id":"column","argv":["-o","BOGUS"],"source":"gnu"},
+    {"id":"held","argv":["-nbro","TYPE,MODE,M,START,END,SIZE,PATH","-p","{owner}"],"source":"manual"},
+    {"id":"excluded","argv":["-p","2147483647","-o","TYPE"],"source":"manual"}
+  ]
+}

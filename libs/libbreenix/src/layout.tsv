@@ -139,6 +139,9 @@ bin beep usr/bin 0755 0
 bin hexedit usr/bin 0755 0
 bin lesskey usr/bin 0755 0
 bin lsfd usr/bin 0755 0
+bin fallocate usr/bin 0755 0
+bin lslocks usr/bin 0755 0
+bin slabtop usr/bin 0755 0
 bin lsipc usr/bin 0755 0
 bin mpstat usr/bin 0755 0
 bin skill usr/bin 0755 0
@@ -247,6 +250,12 @@ bin hostid usr/bin 0755 0
 bin look usr/bin 0755 0
 bin blkid usr/sbin 0755 0
 bin fsck usr/sbin 0755 0
+bin blockdev usr/sbin 0755 0
+bin findfs usr/sbin 0755 0
+bin findmnt usr/bin 0755 0
+bin fsck-ext2 usr/sbin 0755 0
+bin lsblk usr/bin 0755 0
+bin partprobe usr/sbin 0755 0
 bin e2fsck usr/sbin 0755 0
 bin fdisk usr/sbin 0755 0
 bin mkdosfs usr/sbin 0755 0
@@ -388,6 +397,7 @@ bin * usr/bin 0755 0
 # links DIRECTORY TARGET NAME... Relative symlinks to one file in the same directory.
 # These are the names in userland/crates/bu/src/table.rs, kept off PATH. The programs
 # above stay the installed commands.
+links usr/libexec/breenix/bu bu blockdev findfs findmnt fsck-ext2 lsblk mount partprobe fsck.ext2
 links usr/libexec/breenix/bu bu fdisk sfdisk mkfs-fat mkfs-vfat mkdosfs mke2fs mkfs-ext2 e2fsck mkfs.fat mkfs.vfat mkfs.ext2
 links usr/libexec/breenix/bu bu blkid fsck fsck-minix mkfs mkfs-minix mountpoint umount wipefs mkfs.minix fsck.minix
 links usr/libexec/breenix/bu bu mkpasswd useradd userdel usermod groupadd groupdel groupmod pwck grpck chage
@@ -408,6 +418,7 @@ links usr/libexec/breenix/bu bu setfont setkeycodes setlogcons setsid sha1sum sh
 links usr/libexec/breenix/bu bu sha384sum sha512sum showkey shuf sleep sort split stat stdbuf
 links usr/libexec/breenix/bu bu dig dnsdomainname host nc nslookup rdate ss telnet tftp
 links usr/libexec/breenix/bu bu crond crontab klogd logger run-parts start-stop-daemon syslogd
+links usr/libexec/breenix/bu bu fallocate lslocks slabtop
 links usr/libexec/breenix/bu bu beep hexedit lesskey lsfd lsipc mpstat skill snice tload
 links usr/libexec/breenix/bu bu addgroup agetty delgroup deluser getty login runuser su sulogin vlock
 links usr/libexec/breenix/bu bu last lastb lastlog mesg nologin pinky runlevel users utmpdump w wall who write

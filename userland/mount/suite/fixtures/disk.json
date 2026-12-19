@@ -1,0 +1,17 @@
+{
+  "entries": [
+    {
+      "path": "fstab",
+      "kind": "file",
+      "text": "tmpfs to tmpfs ro,noexec 0 0\ntmpfs unused tmpfs noauto 0 0\n"
+    },
+    {
+      "path": "from",
+      "kind": "directory"
+    },
+    {
+      "path": "to",
+      "kind": "directory"
+    }
+  ]
+}
