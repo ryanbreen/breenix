@@ -1,5 +1,3 @@
 {prog}: fc: no command found
-fc -l 1
-echo d
 {prog}: fc: no command found
 exit

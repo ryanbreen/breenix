@@ -13,7 +13,7 @@ pub trait Host {
     fn read_script(&mut self) -> io::Result<Option<Bytes>>;
     /// Show each line of input for `set -v`.
     fn line_read(&mut self, line: &[u8]);
-    /// Show a line that `fc` runs, and note it for the history.
+    /// Note a line that `fc` runs for the history.
     fn line_again(&mut self, first: bool, line: &[u8]);
     fn warn(&mut self, line: usize, message: &[u8]);
     /// Whether another level of nesting fits on the stack.
@@ -118,7 +118,7 @@ impl Input {
     pub fn again(data: Bytes) -> Self {
         Self {
             again: true,
-            ..Self::inner(data, 1)
+            ..Self::text(data, 1)
         }
     }
     pub fn fragment(data: Bytes, line: usize) -> Self {

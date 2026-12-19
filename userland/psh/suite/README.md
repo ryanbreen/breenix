@@ -72,6 +72,8 @@ leave out or avoid.
 - The argument of `fc -e` is the name of one utility, as POSIX says, so it
   can have blanks. The reference reads it as shell text. `FCEDIT` is shell
   text in both.
+- `fc` writes the commands that it runs only with `set -v`, since POSIX keeps
+  its standard error for diagnostics. The reference writes them each time.
 - `fc -r` with a `first` that is newer than `last` lists from old to new.
 - A number that is out of range names the nearest command in `fc -l` and in
   an edit. For `fc -s`, and for an edit of one command, it is an error.

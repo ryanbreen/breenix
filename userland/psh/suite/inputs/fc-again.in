@@ -11,7 +11,7 @@ echo "[$V]"
 V=v fc -s
 (exit 3)
 fc -s -- -1; echo $?
-fc -s 1 >o 2>&1; cat o
+set -v; fc -s 1 >o 2>&1; set +v; cat o; fc -s 1 2>o; cat o
 if true
 then echo if
 fi

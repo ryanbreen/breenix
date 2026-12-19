@@ -569,7 +569,6 @@ impl Host for Shell {
     }
 
     fn line_again(&mut self, first: bool, line: &[u8]) {
-        self.error_text(line);
         self.note_line(first, line);
     }
 
