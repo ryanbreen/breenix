@@ -1,0 +1,49 @@
+.TH TELNETD 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+telnetd \- conduct a remote terminal login
+.SH SYNOPSIS
+.B telnetd
+.RB [ \-h ]
+.RB [ \-a " MODE" ]
+.RB [ \-D [ WHAT ]]
+.SH DESCRIPTION
+An administrator can enable telnetd as a stream service in inetd.conf,
+running as root with nowait. It expects one connected socket on standard
+input. The system starts no Telnet listener by default.
+.PP
+Telnet carries passwords and session data in clear text.
+Use it only on a trusted network.
+.PP
+The server starts /bin/login on a pseudoterminal with the peer address
+for the login records. Login checks the password and the account policy,
+records accepted and refused logins, and starts the user's shell.
+Telnetd records the logout when the session ends.
+.SH OPTIONS
+.TP
+.B \-a MODE, \-\-authmode=MODE
+Both none (the default) and off require verification by login.
+The modes user, valid, and other require the Telnet authentication
+extension, which is unavailable. They refuse the connection.
+.TP
+.B \-D[WHAT], \-\-debug[=WHAT]
+Send diagnostics to the client. Use options for negotiation, report
+(the default with this flag) for negotiation and session setup, auth for
+the authentication method, or encr for encryption status.
+The netdata and ptydata modes show byte counts to protect passwords.
+.TP
+.B \-h, \-\-no\-hostinfo
+Leave the server name off the login prompt.
+.TP
+.B \-?, \-\-help
+Display usage information.
+.TP
+.B \-V, \-\-version
+Display the program version.
+.SH TERMINAL
+The initial exchange allows one second for terminal type, speed, and
+environment replies. Only a terminal name of up to 40 safe ASCII
+characters can supply TERM. A window size update takes effect throughout
+the session. The relay uses 4096-byte reads and discards suboptions
+longer than 512 bytes.
+.SH SEE ALSO
+login(1), inetd(8), utmp(5)

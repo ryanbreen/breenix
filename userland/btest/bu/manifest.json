@@ -3,6 +3,8 @@
   "program": "bu",
   "binary": "bu",
   "cases": [
+    {"id": "ftpd", "argv": ["ftpd", "--help"], "source": "manual"},
+    {"id": "telnetd", "argv": ["telnetd", "--help"], "source": "manual"},
     {"id": "blockdev", "argv": ["blockdev", "--help"], "source": "manual"},
     {"id": "crond", "argv": ["crond", "--help"], "source": "manual"},
     {"id": "crontab", "argv": ["crontab", "--help"], "source": "manual"},

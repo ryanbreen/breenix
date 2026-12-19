@@ -1111,7 +1111,6 @@ STD_BINARIES=(
     "rust-std-child_test"
     "signals-exec_test"
     "time-exec_test"
-    "telnetd"
     "blogd"
     "ntp_client"
     "svc"

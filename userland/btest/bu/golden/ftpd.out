@@ -1,0 +1,8 @@
+Usage: ftpd [-DAl]
+Serve one FTP connection from standard input. FTP sends passwords in clear text.
+  -D, --daemon          run independently on the FTP service port
+  -A, --anonymous-only  accept only the anonymous account in its own root
+  -l, --logging         log sessions to syslog, twice to include file operations
+  -?, --help            display this help
+  -V, --version         display the version
+Command lines are limited to 4096 bytes including CRLF.

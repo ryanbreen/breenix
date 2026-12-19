@@ -344,3 +344,8 @@ start-stop-daemon	-S -K -b -m -p -x -u -n	-S,--start -K,--stop -T,--status --pid
 crond	-f -L	-f,--foreground -L:,--loglevel: -c:,--spool: --once
 crontab	-e -l -r -u	-u:,--user: -e,--edit -l,--list -r,--remove -i -n,--dry-run -c:,--spool:
 klogd	-c -n	-n,--no-detach -c:,--console: -f:,--file: --input:
+inetd	-d	-d,--debug
+# The board counts listen, secure, and create. Standalone mode also has -L and -a.
+tftpd	-l -s -c	-l,--listen -s,--secure -c,--create
+telnetd	-a -D -h	-a:,--authmode: -D?,--debug? -h,--no-hostinfo
+ftpd	-D -A -l	-D,--daemon -A,--anonymous-only -l,--logging
