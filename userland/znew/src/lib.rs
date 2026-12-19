@@ -141,7 +141,11 @@ impl Options {
             writeln!(err, ": {saved:.1}%")?;
         }
         if self.keep && file.metadata()?.blocks() > meta.blocks() {
-            return Ok(());
+            let mut out = io::stdout().lock();
+            out.write_all(source.as_os_str().as_bytes())?;
+            out.write_all(b" smaller than ")?;
+            out.write_all(dst.as_os_str().as_bytes())?;
+            return out.write_all(b" -- unchanged\n");
         }
         let created = file.metadata()?;
         if created.uid() != meta.uid() || created.gid() != meta.gid() {
