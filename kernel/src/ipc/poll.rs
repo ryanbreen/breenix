@@ -182,8 +182,8 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
                         revents |= events::POLLOUT;
                     }
                 }
-                DeviceType::Zero => {
-                    // /dev/zero: always readable (infinite zeros), always writable
+                DeviceType::Zero | DeviceType::Full => {
+                    // These devices are readable and writable
                     if (events & events::POLLIN) != 0 {
                         revents |= events::POLLIN;
                     }

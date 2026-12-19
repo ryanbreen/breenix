@@ -1,6 +1,9 @@
 //! Shared descriptor operations for IPC objects.
 use crate::syscall::errno::EINVAL;
 
+/// Puts the bytes of one read in the caller's buffers. A short copy is an error.
+pub type Deliver<'a> = dyn FnMut(&[u8]) -> Result<(), u64> + 'a;
+
 /// Close hooks may run under PROCESS_MANAGER: object locks only, no wake or signal.
 pub trait IpcFile: Send + Sync + core::fmt::Debug {
     fn as_any(&self) -> &dyn core::any::Any;
@@ -45,6 +48,16 @@ pub trait IpcFile: Send + Sync + core::fmt::Debug {
     }
     fn seek(&self, _offset: i64, _whence: i32) -> Result<u64, u64> {
         Err(29)
+    }
+    /// Whether pread(2) and pwrite(2) may name this object. A device without a
+    /// position ignores the offset; an object that is not a device gives ESPIPE.
+    fn takes_offset(&self) -> bool {
+        false
+    }
+    /// pread(2) and preadv(2) for an object that `takes_offset`: one read of at
+    /// most `count` bytes. A record that `deliver` fails on stays to be read.
+    fn read_at(&self, _count: usize, _offset: u64, _nonblocking: bool, _deliver: &mut Deliver) -> Result<u64, u64> {
+        Err(EINVAL as u64)
     }
     /// Serialize F_SETFL with object attribute changes. Called after releasing
     /// PROCESS_MANAGER; queues hold their attribute lock while invoking update.

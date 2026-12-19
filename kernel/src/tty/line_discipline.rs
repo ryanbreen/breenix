@@ -245,27 +245,23 @@ impl LineDiscipline {
             if self.termios.c_iflag & IXANY != 0 { self.flow_stopped = false; }
         }
 
-        // Check for signal characters first (if ISIG enabled)
+        // Check for signal characters first (if ISIG enabled). The echo is ^X
+        // alone (termios(3) ISIG and ECHO): a program that wants a new line
+        // after it writes one (docs/console/contract.md 5.6).
         if (self.termios.c_lflag & ISIG) != 0 {
             if c != 0 && c == self.termios.intr_char() {
                 // Ctrl+C -> SIGINT
                 self.echo_control_char(c, echo_fn);
-                if self.termios.c_lflag & ECHO != 0 { echo_fn(b'\n'); }
-                self.column = 0;
                 if self.termios.c_lflag & NOFLSH == 0 { self.flush_input(); }
                 return Some(SIGINT);
             } else if c != 0 && c == self.termios.quit_char() {
                 // Ctrl+\ -> SIGQUIT
                 self.echo_control_char(c, echo_fn);
-                if self.termios.c_lflag & ECHO != 0 { echo_fn(b'\n'); }
-                self.column = 0;
                 if self.termios.c_lflag & NOFLSH == 0 { self.flush_input(); }
                 return Some(SIGQUIT);
             } else if c != 0 && c == self.termios.susp_char() {
                 // Ctrl+Z -> SIGTSTP
                 self.echo_control_char(c, echo_fn);
-                if self.termios.c_lflag & ECHO != 0 { echo_fn(b'\n'); }
-                self.column = 0;
                 if self.termios.c_lflag & NOFLSH == 0 { self.flush_input(); }
                 return Some(SIGTSTP);
             }
@@ -770,14 +766,28 @@ mod tests {
         assert_eq!(echoed, vec![b'a']);
     }
 
+    /// termios(3): ISIG turns INTR, QUIT and SUSP into signals, and ECHO echoes
+    /// them as ^X. Neither adds a newline. NOFLSH decides only about the input.
     #[test]
-    fn test_control_char_echo() {
-        let mut ld = LineDiscipline::new();
-        let mut echoed = Vec::new();
-
-        // Ctrl+C should echo as ^C (then newline due to signal)
-        ld.input_char(0x03, &mut |c| echoed.push(c));
-        assert_eq!(echoed, vec![b'^', b'C', b'\n']);
+    fn test_signal_char_echo_adds_no_newline() {
+        for (c, letter, signal) in [(0x03, b'C', SIGINT), (0x1c, b'\\', SIGQUIT), (0x1a, b'Z', SIGTSTP)] {
+            for noflsh in [0, NOFLSH] {
+                for echo in [ECHO, 0] {
+                    let mut ld = LineDiscipline::new();
+                    let t = ld.termios_mut();
+                    t.c_lflag = (t.c_lflag & !(ECHO | NOFLSH)) | echo | noflsh;
+                    ld.input_char(b'a', &mut null_echo);
+                    let mut echoed = Vec::new();
+                    assert_eq!(ld.input_char(c, &mut |c| echoed.push(c)), Some(signal));
+                    let want = if echo != 0 { vec![b'^', letter] } else { vec![] };
+                    assert_eq!(echoed, want, "signal {signal}, NOFLSH {}", noflsh != 0);
+                    ld.input_char(b'\n', &mut null_echo);
+                    let mut line = [0u8; 4];
+                    let n = ld.read(&mut line).unwrap();
+                    assert_eq!(&line[..n], if noflsh != 0 { &b"a\n"[..] } else { b"\n" });
+                }
+            }
+        }
     }
 
     #[test]

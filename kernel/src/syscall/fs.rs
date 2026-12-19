@@ -903,6 +903,10 @@ pub fn sys_lseek(fd: i32, offset: i64, whence: i32) -> SyscallResult {
                 Err(error) => SyscallResult::Err(error as u64),
             }
         }
+        FdKind::Device(device) => match device.seek(whence) {
+            Ok(position) => SyscallResult::Ok(position),
+            Err(error) => SyscallResult::Err(error as u64),
+        },
         FdKind::Ipc(file) => {
             let file = file.clone();
             drop(manager_guard);
