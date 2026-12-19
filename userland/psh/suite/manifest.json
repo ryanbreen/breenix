@@ -47,7 +47,7 @@
     {"id": "errexit-negated", "argv": ["-ec", "! false; ! true; echo a; command false; echo no"], "source": "gnu"},
     {"id": "nounset", "argv": [], "source": "gnu"},
     {"id": "accepted-settings", "argv": ["+h", "-bh", "-o", "nolog", "-c", "case $- in *b*h*|*h*b*) echo letters;; esac; set -o >t; while read -r n v; do case $n in hashall|nolog|notify) echo \"$n $v\";; esac; done <t"], "source": "gnu"},
-    {"id": "hash-option", "argv": ["+h", "-h", "-c", "hash cat && hash >/dev/null && echo on; set +h; hash cat; echo $?"], "source": "gnu"},
+    {"id": "hash-option", "argv": ["+h", "-h", "-c", "hash cat && hash >/dev/null && echo on; hash -r; set +h; hash cat; echo $?; cat </dev/null; set -h; hash"], "source": "gnu"},
     {"id": "nounset-option", "argv": ["-uc", "echo a; (echo $x; echo no); echo $?"], "source": "gnu"},
     {"id": "pipefail", "argv": [], "source": "gnu"},
     {"id": "pipefail-option", "argv": ["-o", "pipefail", "-c", "false | true; echo $?"], "source": "gnu"},

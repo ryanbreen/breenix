@@ -22,3 +22,9 @@ two
 echo 12 $((echo $LINENO; \
 echo $LINENO) | cat) $LINENO
 echo $LINENO
+# Text that is read again has its aliases and here-documents as before.
+alias say='echo echo said'
+echo 13 $(( $(say) ) )
+echo 14 $((echo a # $(cat <<E; fi)
+) )
+echo 15
