@@ -12,6 +12,22 @@ passes need no further input calls or flushes. A second, bit-at-a-time
 decoder handles the ends of spans and the last tokens before a work limit.
 It stops at the final code. Both are safe code.
 
+For dynamic blocks, the decoder scans the 2,048 first-table entries
+to join adjacent codes if the longest literal or length code exceeds
+11 bits. For shorter codes it also scans when the declared distance
+alphabet reaches beyond 8 KiB and at most 40 distinct literal bytes
+have codes. Even a rare byte counts. Wrapping Base32 at 76 columns
+adds LF as a 33rd literal. The scan joins only pairs whose actual
+widths fit in one lookup. This also catches long streams of hex
+digits, DNA letters, and decimal numbers missed in #4116.
+
+Distance is a hint about the history available to the encoder. It
+can overestimate the size of a block that refers to an earlier block,
+or underestimate one that uses only nearby matches. DEFLATE gives no
+token count up front. The choice affects table setup and lookup speed.
+The decoder still checks each match against the current member's
+history. Fixed codes use a shared table without a join scan.
+
 The table gives each part's effect on macOS as a ratio of processor cycles,
 from 15 interleaved pairs of in-process decodes with a 95% bootstrap
 interval. Above 1, the decoder is slower without the part. Both sides
