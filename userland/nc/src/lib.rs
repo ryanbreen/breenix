@@ -182,9 +182,24 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
         }
         loop {
             let (s, _) = listener.accept()?;
-            relay(s, &o)?;
+            let result = relay(s, &o);
             if !o.keep {
-                return Ok(());
+                return result;
+            }
+            if let Err(err) = result {
+                if !matches!(
+                    err.kind(),
+                    io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::WouldBlock
+                ) {
+                    return Err(err);
+                }
+                if o.verbose {
+                    eprintln!("nc: {err}")
+                }
             }
         }
     }
