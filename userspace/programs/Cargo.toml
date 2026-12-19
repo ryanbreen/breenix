@@ -908,10 +908,6 @@ name = "sudo"
 path = "src/sudo.rs"
 
 [[bin]]
-name = "passwd"
-path = "src/passwd.rs"
-
-[[bin]]
 name = "users-login-probe_test"
 path = "src/users_login_probe.rs"
 

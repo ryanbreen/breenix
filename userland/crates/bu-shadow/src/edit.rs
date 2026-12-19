@@ -179,6 +179,18 @@ impl Defaults {
         result.ok_or_else(|| "ID range exhausted".into())
     }
 }
+pub(super) fn insert_group(db: &mut Db, group: &[u8], gid: u32) -> Result<()> {
+    if gid == 0
+        || db
+            .groups
+            .iter()
+            .any(|r| r[0] == group || parse::id(&r[2]) == Some(gid))
+    {
+        return Err("group or ID in use".into());
+    }
+    add_group(db, group, gid);
+    Ok(())
+}
 fn add_group(db: &mut Db, group: &[u8], gid: u32) {
     db.groups.push(vec![
         group.to_vec(),

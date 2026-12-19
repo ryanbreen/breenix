@@ -1063,7 +1063,8 @@ pub fn reconcile_system(root: &Path, checkpoint: &mut dyn FnMut() -> Result<()>)
         let incoming = io(fs::read_to_string(&factory))?;
         let path = root.join("etc").join(name);
         let present = match fs::symlink_metadata(&path) {
-            Ok(_) => Some(read_file(root, name, mode)?),
+            Ok(_) if name == "passwd" => Some(read_bytes(root, name, mode)?),
+            Ok(_) => Some(read_file(root, name, mode)?.into_bytes()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.to_string()),
         };
@@ -1077,12 +1078,21 @@ pub fn reconcile_system(root: &Path, checkpoint: &mut dyn FnMut() -> Result<()>)
             if !valid {
                 return Err(format!("invalid factory {name} entry"));
             }
-            if !merged.lines().any(|old| line_name(old) == line_name(line)) {
-                append_line(&mut merged, line);
+            // Existing display names may contain arbitrary non-UTF-8 bytes.
+            let key = line_name(line).as_bytes();
+            if !merged
+                .split(|&b| b == b'\n')
+                .any(|old| old.split(|&b| b == b':').next() == Some(key))
+            {
+                if !merged.is_empty() && !merged.ends_with(b"\n") {
+                    merged.push(b'\n');
+                }
+                merged.extend_from_slice(line.as_bytes());
+                merged.push(b'\n');
             }
         }
-        if present.as_deref() != Some(&merged) {
-            replace(root, name, merged.as_bytes(), mode, checkpoint)?;
+        if present.as_ref() != Some(&merged) {
+            replace(root, name, &merged, mode, checkpoint)?;
         }
     }
     Ok(())

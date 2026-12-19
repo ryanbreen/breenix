@@ -154,6 +154,10 @@ without a shadow line cannot log in.
 | `chage -l` | `/usr/bin`, 0755 | Listing live aging data requires root even for the caller's own account. The binary has no set-ID privilege and shadow is mode 0600. |
 | `useradd [-u] [-g] [-G] [-s] [-d] [-m] name` | `/usr/sbin`, 0755 | Root only. Regular useradd and groupadd allocate above the highest ID in the configured range (minimum 1000 by default). New users get a same-named group and a locked hash; `-m` makes the home 0700 from `/etc/skel`. |
 | `userdel [-r]`, `usermod [-G -a -s -L -U -e]`, `groupadd`, `groupdel` | `/usr/sbin`, 0755 | userdel refuses while the user has processes, and `-r` removes only a home the user owns. |
+| `chsh`, `chfn` | `/usr/bin`, 4755 root | Authenticate the caller and restrict changes to their own profile unless root. |
+| `gpasswd` | `/usr/bin`, 4755 root | Root assigns administrators. Group administrators manage individual members and the group password. |
+| `newgrp` | `/usr/bin`, 4755 root | Check membership or the group password and drop all root IDs before exec. `sg` is an unprivileged front end. |
+| `chpasswd`, `vipw`, `vigr`, `adduser` | `/usr/sbin`, 0755 | Only root may administer the live database. |
 | `passwd [name]` | `/usr/bin`, 4755 root | Your own password after the old one; root may set anyone's. At least 8 characters. |
 | `su [-] [name]` | `/bin`, 4755 root | The target's password unless the caller is root. Becoming uid 0 is limited to `wheel`. `-` gives a login environment. |
 | `crontab [-u user]` | `/usr/bin`, 4755 root | Only root can select an account. Access the private root spool with privilege. Read files, validate tables, and run editors as the caller. The multi-call executable stays unprivileged. |
@@ -323,7 +327,7 @@ desktop still runs as root; a graphical login is later main-path work.
 | `umask` | `umask-file`, `umask-dir`, `umask-fork`, `umask-threads` |
 | `layout` | `fhs-paths` (each table row's owner and mode), `shadow-0600`, `sudo-policy-0440`, `setuid-set` (no set-ID inode outside the design table), `run-cleared` |
 | `accounts` | `useradd-entries`, `useradd-home-0700`, `useradd-duplicate-refused`, `userdel-removes`, `usermod-groups`, `lock-serializes` (two concurrent useradds keep both), `interrupted-write-intact`, `passwd-own`, `passwd-other-refused`, `id-output` |
-| `su` | `setuid-set` (su, passwd, sudo, and crontab set-user-ID root, plus wall and write set-group-ID tty), `su-wrong-password-refused`, `su-root-ok`, `su-nonwheel-refused`, `su-dash-env`, `su-logged` |
+| `su` | `setuid-set` (su, passwd, chsh, chfn, newgrp, gpasswd, sudo, and crontab set-user-ID root, plus wall and write set-group-ID tty), `su-wrong-password-refused`, `su-root-ok`, `su-nonwheel-refused`, `su-dash-env`, `su-logged` |
 | `sudo` | `sudo-wheel-ok`, `sudo-nonwheel-refused`, `sudo-wrong-password`, `sudo-env-reset`, `sudo-bad-policy-mode-refused`, `sudo-first-match` (two overlapping rules, each order), `sudo-argv-no-shell`, `sudo-logged` |
 | `login` | `login-user` (IDs, groups, HOME, cwd, shell), `login-root-refused`, `login-locked-refused`, `login-expired-refused`, `login-tty-owned`, `login-umask`, `logout-tty-restored`, `logout-revokes-terminal` |
 | `ssh` | `openssh-operator`, `openssh-root-refused` (the boot host's OpenSSH on the R240), `ssh-identity`, `ssh-root-refused`, `ssh-groups`, `ssh-pty-owner`, `ssh-bad-key-mode-refused` |

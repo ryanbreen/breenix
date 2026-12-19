@@ -21,6 +21,8 @@ gzip gunzip uncompress zcat
 hexdump hd
 id groups logname whoami
 last lastb
+newgrp sg
+vipw vigr
 ls dir vdir
 mknod mkfifo
 mkfs-fat mkfs-vfat mkdosfs mkfs.fat mkfs.vfat
