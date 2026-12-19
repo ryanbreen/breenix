@@ -1153,11 +1153,12 @@ impl LoginAccount {
         };
         let shells = std::fs::read("/etc/shells").map_err(|e| format!("read shells: {e}"))?;
         let account = Self { passwd, shadow, shells, password: credentials.password.clone() };
+        // No last-change day: shadow(5) makes day 0 a password that must be changed at the next login.
         let (passwd, shadow) = if root {
-            ("root:x:0:0:root:/root:/usr/bin/console-login-shell\n".to_string(), format!("root:{}:0:0:99999:7:::\n", credentials.hash))
+            ("root:x:0:0:root:/root:/usr/bin/console-login-shell\n".to_string(), format!("root:{}::0:99999:7:::\n", credentials.hash))
         } else {
             (format!("root:x:0:0:root:/root:/bin/bsh\n{LOGIN_NAME}:x:2010:2010:Console suite:/:/usr/bin/console-login-shell\n"),
-                format!("root:!:::::::\n{LOGIN_NAME}:{}:0:0:99999:7:::\n", credentials.hash))
+                format!("root:!:::::::\n{LOGIN_NAME}:{}::0:99999:7:::\n", credentials.hash))
         };
         std::fs::write("/etc/passwd", passwd).map_err(|e| e.to_string())?;
         std::fs::write("/etc/shadow", shadow).map_err(|e| e.to_string())?;
