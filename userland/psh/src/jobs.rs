@@ -142,9 +142,15 @@ impl Job {
             state: State::Running,
         });
     }
-    /// The process whose number `$!` has.
+    /// The process whose number `$!` has after `bg`, and after `&` without job
+    /// control.
     fn last(&self) -> i32 {
         self.processes.last().map_or(0, |process| process.pid)
+    }
+    /// The process whose number `$!` has after `&`. With job control it leads
+    /// the group, so that a script can signal the whole job.
+    fn id(&self) -> i32 {
+        self.group.unwrap_or(self.last())
     }
     fn leader(&self) -> i32 {
         self.processes.first().map_or(0, |process| process.pid)
@@ -634,7 +640,7 @@ impl Shell {
 
     /// Let a started job run beside the shell.
     pub fn finish_background(&mut self, job: Job) {
-        let pid = job.last();
+        let pid = job.id();
         let number = self.jobs.add(job);
         self.background = Some(pid);
         self.status = 0;
@@ -937,9 +943,10 @@ pub fn wait(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
             if index.is_none() {
                 shell.error(format!("wait: pid {pid} is not a child of this shell").as_bytes());
             }
-            // The last process stands for the job.
-            let last = index.is_some_and(|i| shell.jobs.list[i].last() == pid);
-            (index, (!last).then_some(pid))
+            // Each number that `$!` can have stands for the job.
+            let jobs = &shell.jobs.list;
+            let whole = index.is_some_and(|i| [jobs[i].id(), jobs[i].last()].contains(&pid));
+            (index, (!whole).then_some(pid))
         };
         let Some(index) = index else {
             status = NOT_FOUND.into();
