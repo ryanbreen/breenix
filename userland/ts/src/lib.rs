@@ -85,6 +85,25 @@ fn stamp(out: &mut impl Write, zone: &Zone, t: Timestamp, format: &[u8]) -> io::
 }
 
 fn run(p: Parsed) -> io::Result<u8> {
+    let start = Instant::now();
+    let epoch = SystemTime::now();
+    let monotonic = p.options.iter().any(|o| o.name == "monotonic");
+    timestamp_lines(p, bu_sys::stdin()?, io::stdout().lock(), epoch, || {
+        if monotonic {
+            epoch + start.elapsed()
+        } else {
+            SystemTime::now()
+        }
+    })
+}
+
+fn timestamp_lines(
+    p: Parsed,
+    mut input: impl BufRead,
+    mut out: impl Write,
+    epoch: SystemTime,
+    mut clock: impl FnMut() -> SystemTime,
+) -> io::Result<u8> {
     let has = |name| p.options.iter().any(|o| o.name == name);
     let incremental = has("increment");
     let relative = incremental || has("since");
@@ -100,8 +119,6 @@ fn run(p: Parsed) -> io::Result<u8> {
         } else {
             b"%b %d %H:%M:%S"
         });
-    let start = Instant::now();
-    let epoch = SystemTime::now();
     let zone = if relative {
         Zone::utc()
     } else {
@@ -109,15 +126,9 @@ fn run(p: Parsed) -> io::Result<u8> {
             .map_err(|_| io::Error::other("invalid time zone"))?
     };
     let mut prior = epoch;
-    let mut input = bu_sys::stdin()?;
-    let mut out = io::stdout().lock();
     let mut buf = Vec::new();
     while input.read_until(b'\n', &mut buf)? > 0 {
-        let now = if has("monotonic") {
-            epoch + start.elapsed()
-        } else {
-            SystemTime::now()
-        };
+        let now = clock();
         let origin = if relative {
             prior
         } else {
@@ -136,4 +147,20 @@ fn run(p: Parsed) -> io::Result<u8> {
         buf.clear();
     }
     Ok(0)
+}
+
+#[test]
+fn increment_uses_the_previous_line_as_origin() {
+    let epoch = SystemTime::UNIX_EPOCH;
+    for (flag, second) in [("-i", "03"), ("-s", "05")] {
+        let args = [OsString::from(flag), OsString::from("%S")];
+        let parsed = bu_opt::getopt_native(OPTIONS, &args).unwrap();
+        let mut times = [2, 5].into_iter();
+        let mut out = Vec::new();
+        timestamp_lines(parsed, &b"a\nb\n"[..], &mut out, epoch, || {
+            epoch + std::time::Duration::from_secs(times.next().unwrap())
+        })
+        .unwrap();
+        assert_eq!(out, format!("02 a\n{second} b\n").as_bytes());
+    }
 }
