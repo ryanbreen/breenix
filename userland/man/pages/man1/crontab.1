@@ -2,9 +2,9 @@
 .SH NAME
 crontab \- install or edit a personal schedule
 .SH SYNOPSIS
-.B crontab [\-u USER] [\-e | \-l | \-r | [\-n] FILE]
+.B crontab [\-u USER] [\-e | \-l | \-r | [FILE] | \-n FILE]
 .SH DESCRIPTION
-Read a replacement from FILE or \- for standard input. \-n checks without installing. \-l prints the table, \-r removes it, and \-e edits a private copy using VISUAL, EDITOR, or vi. Only root can select a user with \-u.
+Read a replacement from FILE. Omit FILE or use \- to install from standard input. \-n checks without installing. \-l prints the table, \-r removes it, and \-e edits a private copy using VISUAL, EDITOR, or vi. Only root can select a user with \-u.
 .PP
 Use five fields for minute, hour, day of month, month, and day of week, then a shell command. Lists, ranges, steps, and three\-letter names are supported. Use @reboot or @daily in place of the fields. End each entry with a newline. A percent sign separates the command from input. Escape it with a backslash for a literal percent.
 .PP

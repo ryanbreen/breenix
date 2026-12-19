@@ -16,7 +16,7 @@ const OPTIONS: &[Spec] = &[
     Spec::new("help", Some('h'), Arg::Flag),
     Spec::new("version", Some('V'), Arg::Flag),
 ];
-const HELP:&str="Usage: crontab [-u USER] [-e | -l | -r | [-n] FILE]\nInstall a personal schedule from FILE or - for stdin. -n checks syntax only.\n-e opens VISUAL or EDITOR, -l lists the table, and -r removes it.\n-c DIR operates without installed privileges on a private scratch spool.";
+const HELP:&str="Usage: crontab [-u USER] [-e | -l | -r | [-n] [FILE]]\nInstall a personal schedule from FILE, defaulting to stdin. -n checks syntax only.\n-e opens VISUAL or EDITOR, -l lists the table, and -r removes it.\n-c DIR operates without installed privileges on a private scratch spool.";
 fn bad(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, s.to_owned())
 }
@@ -184,7 +184,9 @@ fn manage(p: Parsed<'_>, saved: &mut Option<PathBuf>) -> io::Result<u8> {
             _ => return Err(bad("conflicting actions")),
         }
     }
-    if p.operands.len() != usize::from(matches!(mode, "install" | "dry-run")) {
+    if p.operands.len() > usize::from(matches!(mode, "install" | "dry-run"))
+        || (mode == "dry-run" && p.operands.is_empty())
+    {
         return Err(bad("wrong number of files"));
     }
     bu_sys::replace_umask(0o077);
@@ -242,7 +244,7 @@ fn manage(p: Parsed<'_>, saved: &mut Option<PathBuf>) -> io::Result<u8> {
     }
     let data = if mode == "edit" {
         edit(uid, &old, saved)?
-    } else if p.operands[0] == "-" {
+    } else if p.operands.is_empty() || p.operands[0] == "-" {
         spool::bounded(io::stdin().lock())?
     } else {
         spool::bounded(File::open(p.operands[0])?)?
