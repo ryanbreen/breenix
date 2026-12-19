@@ -59,7 +59,6 @@ fn disks_and_partitions_have_distinct_names_inodes_and_numbers() {
             let rdev = disks::rdev(major, minor);
             assert_eq!(((rdev >> 8) as u32 & 0xfff, (rdev as u32 & 0xff) | (rdev >> 12) as u32 & 0xfff00), (major, minor));
             assert!(numbers.insert(rdev), "{name} shares device number {rdev:#x}");
-            assert_eq!(disks::Node::numbered(rdev), Some(node));
         }
     }
     // Disk numbers stay as they were: major 8 and the disk as the minor.
@@ -69,12 +68,9 @@ fn disks_and_partitions_have_distinct_names_inodes_and_numbers() {
 }
 
 #[test]
-fn only_the_exact_names_and_numbers_find_a_disk_node() {
+fn only_the_exact_name_finds_a_disk_node() {
     for name in ["disk", "disk01", "disk256", "disk1p", "disk1p0", "disk1p01", "disk1p256", "disk1p1p1", "diskp1", "disk+1", "disk1p+1", "1p1", "null"] {
         assert_eq!(disks::Node::named(name), None, "{name}");
-    }
-    for rdev in [0x103, 0x1_0000_0803, disks::rdev(8, 256), disks::rdev(259, 0x1_0001), disks::rdev(259, 0x100), disks::rdev(9, 0)] {
-        assert_eq!(disks::Node::numbered(rdev), None, "{rdev:#x}");
     }
 }
 

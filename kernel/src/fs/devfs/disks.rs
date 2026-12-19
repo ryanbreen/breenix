@@ -62,17 +62,6 @@ impl Node {
             part => (PARTITION_MAJOR, u32::from(self.disk) << 8 | u32::from(part)),
         }
     }
-
-    pub fn numbered(rdev_number: u64) -> Option<Self> {
-        let minor = (rdev_number & 0xff) | (rdev_number >> 12 & 0xf_ff00);
-        let node = match (rdev_number >> 8 & 0xfff) as u32 {
-            DISK_MAJOR => Self { disk: u8::try_from(minor).ok()?, part: 0 },
-            PARTITION_MAJOR => Self { disk: u8::try_from(minor >> 8).ok()?, part: minor as u8 },
-            _ => return None,
-        };
-        let (major, minor) = node.numbers();
-        (rdev(major, minor) == rdev_number).then_some(node)
-    }
 }
 
 /// The device number stat(2) reports. The minor's low 8 bits and the rest of it
@@ -251,10 +240,6 @@ mod hardware {
         find(wanted)
     }
 
-    pub fn lookup_by_rdev(rdev: u64) -> Option<DeviceNode> {
-        find(Node::numbered(rdev)?)
-    }
-
     /// BLKRRPART on the whole disk `disk`.
     pub fn read_table_again(disk: &dyn BlockDevice) -> Result<(), u64> {
         table::read_again(disk).map_err(table_errno)
@@ -270,4 +255,4 @@ mod hardware {
 }
 
 #[cfg(not(test))]
-pub use hardware::{claimed, device, holds_install, list, lookup, lookup_by_inode, lookup_by_rdev, mark_read_only, read_table_again, table_errno};
+pub use hardware::{claimed, device, holds_install, list, lookup, lookup_by_inode, mark_read_only, read_table_again, table_errno};

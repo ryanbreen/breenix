@@ -297,7 +297,8 @@ pub fn lookup(name: &str) -> Option<DeviceNode> {
     disks::lookup(name)
 }
 
-/// Resolve a native device inode through the registered driver table.
+/// The character device a native device inode numbers. Disks are block devices,
+/// so a character inode with a disk's numbers is none of them.
 pub fn lookup_by_rdev(rdev: u64) -> Option<DeviceNode> {
     DEVFS
         .lock()
@@ -305,7 +306,6 @@ pub fn lookup_by_rdev(rdev: u64) -> Option<DeviceNode> {
         .iter()
         .find(|device| device.rdev() == rdev)
         .cloned()
-        .or_else(|| disks::lookup_by_rdev(rdev))
 }
 
 /// Look up a device by inode number
