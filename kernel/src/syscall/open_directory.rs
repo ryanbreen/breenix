@@ -45,10 +45,11 @@ pub(crate) enum DirectoryOpen {
 }
 
 pub(crate) fn prepare(
-    open: OpenFile,
+    mut open: OpenFile,
     namespace_mount: usize,
 ) -> Result<Arc<SpinLock<DirectoryFile>>, Errno> {
     let mount_pin = mount::pin(namespace_mount)?;
+    open.node = open.fs.hold_directory(open.node)?;
     Arc::try_new(SpinLock::new(DirectoryFile {
         inode_num: open.node.ino,
         open,

@@ -515,6 +515,18 @@ pub fn write(fd: Fd, buf: &[u8]) -> Result<usize, Error> {
     Error::from_syscall(ret).map(|n| n as usize)
 }
 
+// fallocate(2) modes. BreenFS refuses COLLAPSE_RANGE and INSERT_RANGE.
+pub const FALLOC_FL_KEEP_SIZE: u32 = 0x01;
+pub const FALLOC_FL_PUNCH_HOLE: u32 = 0x02;
+pub const FALLOC_FL_COLLAPSE_RANGE: u32 = 0x08;
+pub const FALLOC_FL_ZERO_RANGE: u32 = 0x10;
+pub const FALLOC_FL_INSERT_RANGE: u32 = 0x20;
+
+pub fn fallocate(fd: Fd, mode: u32, offset: i64, len: i64) -> Result<(), Error> {
+    let ret = unsafe { raw::syscall4(nr::FALLOCATE, fd.raw(), mode.into(), offset as u64, len as u64) };
+    Error::from_syscall(ret as i64).map(drop)
+}
+
 // Directory entry file type constants (d_type values)
 /// Unknown file type
 pub const DT_UNKNOWN: u8 = 0;

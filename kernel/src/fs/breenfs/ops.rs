@@ -3609,7 +3609,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     // num_blocks. Each bookend needs its own reference; txn::delete releases
     // the old one.
     // Returns the blocks it unmapped.
-    fn remove_range(&mut self, ino: u64, start: u64, end: u64) -> Result<u64, Error> {
+    pub(super) fn remove_range(&mut self, ino: u64, start: u64, end: u64) -> Result<u64, Error> {
         if start >= end {
             return Ok(0);
         }
