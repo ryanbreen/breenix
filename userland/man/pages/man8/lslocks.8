@@ -1,0 +1,27 @@
+.TH LSLOCKS 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+lslocks \- list local file locks
+.SH SYNOPSIS
+.B lslocks [\-binru] [\-p PID] [\-o LIST] [\-\-output\-all]
+.SH DESCRIPTION
+Read /proc/locks. Use \-p or \-\-pid to select a process.
+Use \-o or \-\-output with a comma-separated list of columns.
+A leading + appends to the default columns.
+LSLOCKS_COLUMNS sets the initial selection.
+.PP
+The default columns are COMMAND, PID, TYPE, SIZE, MODE, M, START, END,
+and PATH. M is 1 for a mandatory lock. A star marks a waiting request.
+An END of 0 can indicate a lock to the end of the file.
+Use \-\-output\-all to include INODE, MAJ:MIN, and BLOCKER.
+The Breenix report contains held locks only. It cannot identify
+individual descriptors sharing ownership, so HOLDERS is unavailable.
+.PP
+Use \-b for bytes, \-n to omit headings, and \-r for space-separated
+fields. Paths are untruncated even without \-u. If the owner descriptor
+cannot be resolved, the size is blank and the path is the mount point
+when known, followed by three dots. Use \-i to omit such entries.
+.SH LIMITS
+Lock and mount snapshots are limited to 1 MiB each, command names to
+4096 bytes, and reports to 64 columns and an 8 MiB cell budget.
+.SH SEE ALSO
+flock(1), proc_locks(5)

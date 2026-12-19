@@ -77,6 +77,8 @@ const COMMANDS: &[Command] = &[
     ("expand", "expand", Pipe::Default, expand::main),
     ("expr", "expr", Pipe::Default, expr::main),
     ("factor", "factor", Pipe::Default, factor::main),
+    #[cfg(target_os = "breenix")]
+    ("fallocate", "fallocate", Pipe::Ignore, fallocate::main),
     ("false", "false", Pipe::Default, r#false::main),
     #[cfg(target_os = "breenix")]
     ("fbset", "fbset", Pipe::Ignore, fbset::main),
@@ -161,6 +163,8 @@ const COMMANDS: &[Command] = &[
     ("lsfd", "lsfd", Pipe::Ignore, lsfd::main),
     #[cfg(target_os = "breenix")]
     ("lsipc", "lsipc", Pipe::Ignore, lsipc::main),
+    #[cfg(target_os = "breenix")]
+    ("lslocks", "lslocks", Pipe::Ignore, lslocks::main),
     #[cfg(target_os = "breenix")]
     ("lsof", "lsof", Pipe::Default, lsof::main),
     #[cfg(target_os = "breenix")]
@@ -274,6 +278,8 @@ const COMMANDS: &[Command] = &[
     ("shuf", "shuf", Pipe::Default, shuf::main),
     #[cfg(target_os = "breenix")]
     ("skill", "skill", Pipe::Ignore, skill::main),
+    #[cfg(target_os = "breenix")]
+    ("slabtop", "slabtop", Pipe::Ignore, slabtop::main),
     ("sleep", "sleep", Pipe::Default, sleep::main),
     #[cfg(target_os = "breenix")]
     ("snice", "skill", Pipe::Ignore, snice::main),
