@@ -8,3 +8,10 @@ fn binary_roundtrip() {
         assert!(decode(&file[..cut]).is_err());
     }
 }
+
+#[test]
+fn env_escapes() {
+    let file = compile(b"#env\nA = \\e[1;31m\nB = ^[[0m\n").unwrap();
+    assert!(file.windows(7).any(|w| w == b"\x1b[1;31m"));
+    assert!(file.windows(4).any(|w| w == b"\x1b[0m"));
+}

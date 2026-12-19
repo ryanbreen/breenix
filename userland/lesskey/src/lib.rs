@@ -179,7 +179,7 @@ fn compile(source: &[u8]) -> io::Result<Vec<u8>> {
                     dst.extend([0, 129]);
                     previous = name;
                 }
-                dst.extend(value);
+                dst.extend(expand(value)?);
                 dst.push(0)
             }
             text => {
