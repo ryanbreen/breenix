@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use std::{
     ffi::OsString,
     io::{self, Write},

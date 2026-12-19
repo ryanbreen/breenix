@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "program": "passwd",
+  "binary": "passwd",
+  "cases": [
+    {
+      "id": "status",
+      "argv": [
+        "-P",
+        "db",
+        "-S",
+        "test"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    },
+    {
+      "id": "expire",
+      "argv": [
+        "-P",
+        "db",
+        "-qe",
+        "test"
+      ],
+      "fixture": "accounts",
+      "source": "gnu",
+      "tree": [
+        "db/etc/shadow"
+      ]
+    }
+  ],
+  "provenance": "bcapture --linux uses /work/db for the relative db prefix in the guest scratch directory."
+}

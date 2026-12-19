@@ -1,0 +1,16 @@
+Usage: passwd [OPTIONS] [LOGIN]
+Change a password or inspect its status.
+  -l, --lock  Disable password authentication.
+  -u, --unlock  Remove one password lock.
+  -d, --delete  Clear the stored password.
+  -e, --expire  Require a change at the next login.
+  -S, --status  Show the state and aging fields.
+  -a, --all  With -S, report every account.
+  -n, --mindays DAYS  Set the minimum age.
+  -x, --maxdays DAYS  Set the maximum age.
+  -i, --inactive DAYS  Set the grace period.
+  -w, --warndays DAYS  Set the warning interval.
+  -q, --quiet  Omit the success message.
+  -P, --prefix DIR  Read and update account files below DIR.
+  -h, --help  Show usage.
+  -R, --root DIR  Use an offline account tree owned by the caller.

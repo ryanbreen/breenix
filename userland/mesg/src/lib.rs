@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_opt::{Arg::Flag, Spec};
 use std::{
     ffi::OsString,

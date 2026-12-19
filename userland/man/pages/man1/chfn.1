@@ -1,0 +1,33 @@
+.TH CHFN 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+chfn \- Change the public profile fields
+.SH SYNOPSIS
+.B chfn [OPTIONS] [LOGIN]
+.SH DESCRIPTION
+Authenticate to update your own entry. CHFN_RESTRICT in login.defs controls allowed fields.
+Without this setting, only root may change the profile.
+The login, password placeholder, profile, home, and shell must fit in
+1024 bytes including their terminating NULs.
+Database files are limited to 1 MiB. Only a process without elevated IDs may select an offline tree.
+.SH OPTIONS
+.TP
+.B \-f, \-\-full\-name NAME
+Set the display name.
+.TP
+.B \-o, \-\-office ROOM
+Set the office (also -r).
+.TP
+.B \-p, \-\-office\-phone NUMBER
+Set the work number (also -w).
+.TP
+.B \-h, \-\-home\-phone NUMBER
+Set the home number.
+.TP
+.B \-V, \-\-version
+Print the program version.
+.TP
+.B \-u, \-\-help
+Show usage.
+.TP
+.B \-R, \-\-root DIR
+Use an offline account tree owned by the caller.

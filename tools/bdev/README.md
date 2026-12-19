@@ -61,14 +61,29 @@ The driver reports CPU use during sync. Workspace manifest, lockfile
 and bu-sys changes select the full set of available suites. With no selected suites,
 the command exits successfully without connecting. Both forms require a local
 `userland/Cargo.toml`. The explicit form requires a local suite for each requested
-package and sends the packages in one btest invocation.
+package. It sends up to 25 packages in one btest invocation, because the box's
+shell refuses a command of 64 or more words. A longer list, such as the core
+suites, runs in batches over the same connection:
+
+```sh
+BTEST_ALLOW_ROOT=chroot,hostname \
+  bdev --host arm64-dev test $(grep -v '^#' userland/core.tsv | grep -v /)
+```
+
+`chroot` and `hostname` have privileged suites, which fail without that
+[approval](../../userland/btest/README.md).
+
+The batches give one summary, with the box's own report for each under `paths`.
+If a batch returns no summary, the run stops and fails. The saved summary then
+has an `error` that names the suites left, and `release_records.py` refuses it.
+When that is the first batch, the run does not save a summary.
 
 The test command holds a local workspace lock and uses a single SSH
 ControlMaster for bsync, stamp publication and btest. It mirrors
 deletions inside the listed roots, streams JSON case lines and the final
 summary, and saves the summary to
 `~/Library/Caches/breenix-devbox/runs/<utc-seconds>-<nanoseconds>.json`.
-The exit status comes from btest. Cargo builds and cases run on the box.
+The exit status comes from btest, and is the highest of a batched run's. Cargo builds and cases run on the box.
 
 For standalone source sync and self-host builds on a host without a
 configuration, specify the SSH login, the absolute source directory on the box and a separate remote cache.

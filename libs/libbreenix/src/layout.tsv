@@ -331,6 +331,15 @@ bin getty bin 0755 0
 bin login bin 0755 0
 bin su bin 4755 0
 bin passwd usr/bin 4755 0
+bin chsh usr/bin 4755 0
+bin chfn usr/bin 4755 0
+bin newgrp usr/bin 4755 0
+bin gpasswd usr/bin 4755 0
+bin sg usr/bin 0755 0
+bin chpasswd usr/sbin 0755 0
+bin vipw usr/sbin 0755 0
+bin vigr usr/sbin 0755 0
+bin adduser usr/sbin 0755 0
 bin sudo usr/bin 4755 0
 bin crontab usr/bin 4755 0
 bin crond usr/sbin 0755 0
@@ -375,6 +384,7 @@ bin * usr/bin 0755 0
 links usr/libexec/breenix/bu bu fdisk sfdisk mkfs-fat mkfs-vfat mkdosfs mke2fs mkfs-ext2 e2fsck mkfs.fat mkfs.vfat mkfs.ext2
 links usr/libexec/breenix/bu bu blkid fsck fsck-minix mkfs mkfs-minix mountpoint umount wipefs mkfs.minix fsck.minix
 links usr/libexec/breenix/bu bu mkpasswd useradd userdel usermod groupadd groupdel groupmod pwck grpck chage
+links usr/libexec/breenix/bu bu passwd chpasswd chsh chfn gpasswd newgrp sg vipw vigr adduser
 links usr/libexec/breenix/bu bu [ adjtimex ar arch awk b2sum base32 base64 basename basenc bc
 links usr/libexec/breenix/bu bu bracket btest bunzip2 bzcat bzip2 cal cat chgrp chmod chown chroot
 links usr/libexec/breenix/bu bu chrt chvt cksum clear cmp column comm cp cpio cut date dc dd

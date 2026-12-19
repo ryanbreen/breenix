@@ -1,7 +1,9 @@
-//! Non-set-ID account administration. Reads and updates share the
+//! Account administration. Reads and updates share the
 //! lckpwdf record lock, including operations on an offline prefix.
 mod age;
 mod cleanup;
+mod command_options;
+mod commands;
 mod edit;
 mod options;
 mod store;
@@ -101,6 +103,20 @@ fn run(tool: &str, args: &Args, root: &Path, target: &[u8], live: bool) -> Resul
 }
 
 fn execute(tool: &str, argv: &[OsString]) -> Result<()> {
+    if let Some((help, specs)) = command_options::options(tool) {
+        let a = Args(
+            bu_opt::getopt_native(specs, argv).map_err(|_| "invalid option or missing value")?,
+        );
+        if a.has("help") {
+            print!("{help}");
+            return Ok(());
+        }
+        if a.has("version") {
+            println!("{tool} (Wonderland) {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        return commands::execute(tool, &a);
+    }
     let (help, options) = options::options(tool);
     let args =
         Args(bu_opt::getopt_native(options, argv).map_err(|_| "invalid option or missing value")?);
@@ -169,6 +185,17 @@ pub fn main(tool: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
 }
 
 fn exit_status(tool: &str, error: &str) -> u8 {
+    if tool == "passwd" {
+        return match error {
+            "unlock would leave a passwordless account" => 3,
+            "password file busy" => 5,
+            "invalid option or missing value"
+            | "expected one name"
+            | "invalid number"
+            | "incompatible options" => 6,
+            _ => 1,
+        };
+    }
     match error {
         "invalid option or missing value"
         | "expected one name"

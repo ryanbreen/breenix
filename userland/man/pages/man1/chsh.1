@@ -1,0 +1,24 @@
+.TH CHSH 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+chsh \- Select a login shell
+.SH SYNOPSIS
+.B chsh [OPTIONS] [LOGIN]
+.SH DESCRIPTION
+Ordinary callers must authenticate and both shells must appear in /etc/shells.
+Database files are limited to 1 MiB. Only a process without elevated IDs may select an offline tree.
+.SH OPTIONS
+.TP
+.B \-s, \-\-shell PATH
+Use an absolute executable path.
+.TP
+.B \-l, \-\-list\-shells
+Print the permitted shells.
+.TP
+.B \-V, \-\-version
+Print the program version.
+.TP
+.B \-h, \-\-help
+Show usage.
+.TP
+.B \-R, \-\-root DIR
+Use an offline account tree owned by the caller.

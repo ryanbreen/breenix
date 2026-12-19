@@ -1,0 +1,45 @@
+.TH ADDUSER 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+adduser \- Create a local user or group, or enroll an existing user
+.SH SYNOPSIS
+.B adduser [OPTIONS] NAME [GROUP]
+.SH DESCRIPTION
+Service accounts default to /nonexistent and /usr/sbin/nologin. With two names, enroll the user in the group. Ordinary accounts prompt for a password unless disabled.
+Database files are limited to 1 MiB. Only a process without elevated IDs may select an offline tree.
+.SH OPTIONS
+.TP
+.B \-\-system
+Create a locked service account.
+.TP
+.B \-\-group
+Create a group or give a service its own group.
+.TP
+.B \-\-home DIR
+Choose a home path.
+.TP
+.B \-\-shell PATH
+Choose the login shell.
+.TP
+.B \-\-disabled\-password
+Leave password authentication locked.
+.TP
+.B \-\-no\-create\-home
+Skip directory creation.
+.TP
+.B \-\-comment TEXT
+Set the public profile.
+.TP
+.B \-\-ingroup GROUP
+Select an existing primary group.
+.TP
+.B \-\-uid ID
+Choose a user ID.
+.TP
+.B \-\-gid ID
+Choose a group ID.
+.TP
+.B \-h, \-\-help
+Show usage.
+.TP
+.B \-R, \-\-root DIR
+Use an offline account tree owned by the caller.
