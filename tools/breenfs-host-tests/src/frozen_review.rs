@@ -2694,3 +2694,18 @@ fn ks2_keep_size_excludes_shared_stores_past_eof_on_remount() {
     assert_eq!(&bytes[..3], b"abC");
     assert_eq!(bytes[100], 0);
 }
+
+#[test]
+fn ks2_checker_accepts_a_zero_reservation_beyond_eof() {
+    let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_172_000);
+    enable_deferred_metadata(&fs);
+    fs.create(ROOT_DIR, b"tail", regular()).unwrap();
+    let node = open(&fs, b"tail");
+    write_at(&fs, &node, 0, b"abc").unwrap();
+    fs.fsync(&node, false).unwrap();
+    publish_open(&fs);
+    fs.fallocate(&node, 1, 0, 8192, false).unwrap();
+    fs.fsync(&node, false).unwrap();
+    publish_open(&fs);
+    check_image(&disk.image(), "ks2-reservation");
+}
