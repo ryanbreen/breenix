@@ -5,7 +5,7 @@ use std::{
     fs,
     io::{self, Write},
     net::{IpAddr, Ipv4Addr as Ip},
-    os::unix::ffi::OsStrExt,
+    os::{fd::AsFd, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
@@ -365,7 +365,7 @@ fn run(n: &mut Net, a: Args, up: bool, cmd: &str) -> Result<()> {
             .truncate(false)
             .write(true)
             .open(dir.join(".ifstate.lock"))?;
-        lock.try_lock().map_err(io::Error::from)?;
+        bu_sys::lock_exclusive(lock.as_fd())?;
         Some(lock)
     } else {
         None
