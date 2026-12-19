@@ -27,6 +27,19 @@ with tempfile.TemporaryDirectory(dir=".") as temp:
     put("passwd", b"a:x:1000:1000::/home/a:/bin/sh\nb:x:1001:1000::/:/bin/sh\n")
     put("shadow", b"a:!:1:0:99999:7:::\nb:!:1:0:99999:7:::\n", 0o600)
     put("group", b"staff:x:1000:\nwheel:x:10:\n")
+    # Recreate the links left by a writer and cleaner that both exited.
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    assert child.wait() == 0
+    stale = etc / f".account-edit-{child.pid}"
+    stale.mkdir(mode=0o700)
+    marker = stale / "pid"
+    marker.write_text(f"{child.pid}\n")
+    marker.chmod(0o600)
+    for name in ("passwd", "shadow", "group", "gshadow"):
+        os.link(marker, etc / (name + ".lock"))
+    run("chfn", "-f", "After", "a")
+    assert not stale.exists() and not (etc / "passwd.lock").exists()
+
     run("chfn", "-f", b"A\xff", "-r", "9", "-w", "123", "a")
     before = (etc / "passwd").read_bytes()
     assert b":A\xff,9,123,:" in before

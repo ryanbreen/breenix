@@ -32,12 +32,45 @@ fn release(etc: &Path, dir: &Path) -> Result<()> {
     }
 }
 
+// Under .pwd.lock, reclaim only our own abandoned hard links. A foreign
+// lock (even one containing a dead PID) has no matching private marker.
+fn reclaim(etc: &Path) -> Result<()> {
+    for name in NAMES {
+        let path = etc.join(name);
+        let Ok(lock) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !lock.is_file() || lock.len() > 11 || lock.nlink() < 2 {
+            continue;
+        }
+        let Some(pid) = fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| s.strip_suffix('\n')?.parse::<i32>().ok())
+            .filter(|&pid| pid > 0)
+        else {
+            continue;
+        };
+        if pid as u32 != std::process::id() && !bu_sys::process_gone(pid) {
+            continue;
+        }
+        let dir = etc.join(format!(".account-edit-{pid}"));
+        if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
+            && fs::symlink_metadata(dir.join("pid"))
+                .is_ok_and(|m| (m.dev(), m.ino()) == (lock.dev(), lock.ino()))
+        {
+            release(etc, &dir)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn write(root: &Path, old: &Db, op: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let etc = root.join("etc");
     let pid = std::process::id();
     let dir = etc.join(format!(".account-edit-{pid}"));
     let operate = || {
         let _lock = ac::Lock::acquire_prefix(root)?;
+        reclaim(&etc)?;
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&dir)
