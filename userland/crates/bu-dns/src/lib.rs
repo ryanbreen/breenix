@@ -245,6 +245,26 @@ pub struct Client {
     pub edns: bool,
 }
 impl Client {
+    pub fn ask_servers(
+        &mut self,
+        servers: &[SocketAddr],
+        name: &[u8],
+        ty: u16,
+        rd: bool,
+    ) -> Result<Message> {
+        let mut last = io::Error::other("no delegation");
+        for _ in 0..3 {
+            for &server in servers {
+                self.server = server;
+                match self.ask(name, ty, rd) {
+                    Ok(m) => return Ok(m),
+                    Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(e),
+                    Err(e) => last = e,
+                }
+            }
+        }
+        Err(last)
+    }
     pub fn ask(&self, name: &[u8], ty: u16, rd: bool) -> Result<Message> {
         use std::hash::{BuildHasher, RandomState};
         let id = RandomState::new().hash_one((name, ty)) as u16;
@@ -275,7 +295,7 @@ impl Client {
 }
 #[derive(Default)]
 pub struct Resolver {
-    pub server: Option<SocketAddr>,
+    pub servers: Vec<SocketAddr>,
     pub search: Vec<Vec<u8>>,
 }
 impl Resolver {
@@ -286,11 +306,10 @@ impl Resolver {
                 for line in data.split(|b| *b == 10) {
                     let mut f = bu_inet::fields(line);
                     match f.next() {
-                        Some(b"nameserver") if r.server.is_none() => {
-                            r.server = f
-                                .next()
-                                .and_then(bu_inet::parse_ip)
-                                .map(|ip| SocketAddr::new(ip, port))
+                        Some(b"nameserver") if r.servers.len() < 3 => {
+                            if let Some(ip) = f.next().and_then(bu_inet::parse_ip) {
+                                r.servers.push(SocketAddr::new(ip, port));
+                            }
                         }
                         Some(b"search" | b"domain") => {
                             r.search = f.take(6).map(Vec::from).collect()
@@ -299,7 +318,7 @@ impl Resolver {
                     }
                 }
             }
-            if r.server.is_some() {
+            if !r.servers.is_empty() {
                 break;
             }
         }

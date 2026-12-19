@@ -234,12 +234,15 @@ impl Options {
         } else {
             Resolver::default()
         };
-        let server = match &self.server {
-            Some(s) => bu_inet::endpoint(s, self.port)?,
-            None => config.server.unwrap_or_else(|| {
-                SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), self.port)
-            }),
+        let mut servers = match &self.server {
+            Some(s) => bu_inet::endpoints(s, self.port)?,
+            None if config.servers.is_empty() => vec![SocketAddr::new(
+                std::net::Ipv4Addr::LOCALHOST.into(),
+                self.port,
+            )],
+            None => config.servers,
         };
+        let server = servers[0];
         let mut c = Client {
             server,
             tcp: self.tcp,
@@ -280,7 +283,7 @@ impl Options {
             let mut qname = &b"."[..];
             let mut ty = 2;
             for level in 0..32 {
-                let m = c.ask(qname, ty, level == 0)?;
+                let m = c.ask_servers(&servers, qname, ty, level == 0)?;
                 self.print(&mut out, qname, ty, &m, c.server)?;
                 if level != 0
                     && (m.flags & 0x400 != 0
@@ -289,32 +292,33 @@ impl Options {
                 {
                     return Ok(());
                 }
-                let mut ns = m.records.iter().filter(|r| r.ty == 2 && r.section != 2);
-                let mut next = None;
-                for rr in ns.clone() {
-                    if let Some(ip) = m
+                servers.clear();
+                for rr in m
+                    .records
+                    .iter()
+                    .filter(|r| r.ty == 2 && r.section != 2)
+                    .take(16)
+                {
+                    let before = servers.len();
+                    for ip in m
                         .records
                         .iter()
                         .filter(|a| {
                             a.section == 2
-                                && a.name.eq_ignore_ascii_case(&rr.data)
                                 && matches!(a.ty, 1 | 28)
+                                && a.name.eq_ignore_ascii_case(&rr.data)
                         })
-                        .find_map(|a| bu_inet::parse_ip(&a.data))
+                        .filter_map(|a| bu_inet::parse_ip(&a.data))
+                        .take(16)
                     {
-                        next = Some(SocketAddr::new(ip, self.port));
-                        break;
+                        servers.push(SocketAddr::new(ip, self.port));
+                    }
+                    if servers.len() == before {
+                        if let Ok(addrs) = bu_inet::endpoints(&rr.data, self.port) {
+                            servers.extend(addrs.into_iter().take(16));
+                        }
                     }
                 }
-                c.server = match next {
-                    Some(addr) => addr,
-                    None => bu_inet::endpoint(
-                        &ns.next()
-                            .ok_or_else(|| io::Error::other("no delegation"))?
-                            .data,
-                        self.port,
-                    )?,
-                };
                 qname = &name;
                 ty = types[0];
             }
@@ -325,7 +329,7 @@ impl Options {
             if i == 0 && self.search && !name.contains(&b'.') {
                 for suffix in &config.search {
                     let candidate = [&name[..], b".", suffix].concat();
-                    let m = c.ask(&candidate, ty, self.rd)?;
+                    let m = c.ask_servers(&servers, &candidate, ty, self.rd)?;
                     if m.flags & 15 != 3 {
                         name = candidate;
                         response = Some(m);
@@ -335,9 +339,9 @@ impl Options {
             }
             let message = match response {
                 Some(m) => m,
-                None => c.ask(&name, ty, self.rd)?,
+                None => c.ask_servers(&servers, &name, ty, self.rd)?,
             };
-            self.print(&mut out, &name, ty, &message, server)?;
+            self.print(&mut out, &name, ty, &message, c.server)?;
         }
         Ok(())
     }
