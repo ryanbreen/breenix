@@ -1,0 +1,4 @@
+echo keep >f
+(set -n; : >f; echo no); echo $?; cat f
+(set -n && >f; { : >f; }; : >f &); echo $?; cat f
+(for i in 1 2; do set -n; : >f; done; : >f); echo $?; cat f

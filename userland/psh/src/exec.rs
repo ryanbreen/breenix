@@ -57,10 +57,7 @@ impl Shell {
             match command {
                 Ok(None) => break,
                 Ok(Some(list)) => {
-                    if self.option(Opt::NoExec) && !self.interactive {
-                        continue;
-                    }
-                    if list.0.is_empty() {
+                    if self.skips() || list.0.is_empty() {
                         continue;
                     }
                     ran = true;
@@ -103,10 +100,19 @@ impl Shell {
         self.error_text(&text);
     }
 
+    /// Whether `set -n` is in effect, also for commands that were already read.
+    /// An interactive shell ignores it, and so do its subshells.
+    fn skips(&self) -> bool {
+        self.option(Opt::NoExec) && !self.session
+    }
+
     /// Run a list. With `tail`, the process ends after it.
     pub fn list(&mut self, list: &List, tail: bool) -> Flow {
         let last = list.0.len().wrapping_sub(1);
         for (i, item) in list.0.iter().enumerate() {
+            if self.skips() {
+                break;
+            }
             if item.background {
                 self.run_background(&item.and_or)?;
             } else {
@@ -123,6 +129,9 @@ impl Shell {
         // `set -e` watches only the last pipeline.
         self.guard(|shell| shell.pipeline(&list.first, false))?;
         for (i, (and, pipeline)) in list.rest.iter().enumerate() {
+            if self.skips() {
+                break;
+            }
             if (self.status == 0) != *and {
                 continue;
             }
@@ -533,7 +542,8 @@ impl Shell {
     /// Run part of a loop and report whether the loop ends.
     fn iteration_of(&mut self, run: impl FnOnce(&mut Self) -> Flow) -> Flow<bool> {
         match run(self) {
-            Ok(()) | Err(Unwind::Continue(1)) => Ok(false),
+            // No later command could end the loop.
+            Ok(()) | Err(Unwind::Continue(1)) => Ok(self.skips()),
             Err(Unwind::Break(1)) => Ok(true),
             Err(Unwind::Continue(n)) => Err(Unwind::Continue(n - 1)),
             Err(Unwind::Break(n)) => Err(Unwind::Break(n - 1)),

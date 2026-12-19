@@ -49,6 +49,7 @@
     {"id": "ignoreeof", "argv": ["-o", "ignoreeof", "-o", "nolog", "-c", "echo a"], "source": "gnu"},
     {"id": "noexec", "argv": ["-nc", "echo no; >made; (exit 3)"], "source": "gnu"},
     {"id": "noexec-syntax", "argv": ["-nc", "echo no\nif true; fi"], "source": "gnu"},
+    {"id": "noexec-setting", "argv": [], "source": "gnu"},
     {"id": "verbose", "argv": ["-vc", "echo a\necho b # note\n  echo c"], "source": "gnu"},
     {"id": "verbose-input", "argv": ["-v"], "source": "gnu"},
     {"id": "xtrace", "argv": ["-xc", "x=1 y='a b'; echo $x \"$y\" '' \"it's\" '*' 'a;b'; for i in 1 2; do :; done; case a in a) ;; esac; z=$(echo sub); echo \"$z\" >f; (echo in); [ a = a ]; ! true; v=1 true"], "source": "gnu"},
@@ -131,6 +132,7 @@
     {"id": "refused-vi", "source": "manual", "argv": ["-o", "vi", "-c", "echo no"]},
     {"id": "refused-jobs", "source": "manual", "argv": ["-c", "jobs; echo $?; fg; echo $?"]},
     {"id": "set-usage", "source": "manual", "argv": ["-c", "set -Z; echo no"]},
+    {"id": "noexec-loop", "argv": ["-c", "while :; do set -n; done; echo no"], "source": "manual"},
     {"id": "interactive", "source": "manual", "argv": ["-i"], "env": {"PS1": "$x>\n", "PS2": "more>\n", "ENV": "${PWD}/set.sh"}, "fixture": "files"},
     {"id": "terminal", "source": "manual", "argv": ["-i"], "env": {"TERM": "xterm", "PS1": "$(echo ready >>/dev/tty)\n"}, "steps": [{"wait": "ready", "row": 1, "col": 1}, {"send": "cat && echo no\r"}, {"send": "line\r"}, {"wait": "line", "row": 4, "col": 1}, {"send": "\u0003"}, {"wait": "ready", "row": 5, "col": 3}, {"send": "echo s=$?\r"}, {"wait": "ready", "row": 8, "col": 1}, {"send": "read x; echo \"[$x]\"\r"}, {"send": "a word\r"}, {"wait": "ready", "row": 12, "col": 1}, {"send": "exit\r"}, {"exit": true}]},
     {"id": "interactive-exec", "argv": ["-ic", "exec kill -TERM $$"], "source": "manual"}
