@@ -4,7 +4,7 @@ T [[ -v BASH_REMATCH[$i] && -v BASH_REMATCH["$i"] && -v BASH_REMATCH[i+1] ]]
 T [[ -v BASH_REMATCH[@] && -v BASH_REMATCH ]]
 1 [[ x =~ y || -v BASH_REMATCH[0] || -v BASH_REMATCH[*] ]]
 T [[ v12 =~ ^v([0-9]+)$ && BASH_REMATCH[1] -gt 10 && BASH_REMATCH[-1]+1 -eq 13 ]]
-2 [[ BASH_REMATCH[5] -eq 0 && BASH_REMATCH[ 2 - i ]-2 -eq 10 ]]
+T [[ BASH_REMATCH[5] -eq 0 && "BASH_REMATCH[ 2 - i ]-2" -eq 10 ]]
 24 0
 12 12 2 none
 1

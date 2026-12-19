@@ -274,7 +274,7 @@ fn expression(text: &Text) -> Bytes {
     out
 }
 
-/// Whether an operator such as `*` has nothing before it to repeat. POSIX
+/// Whether an operator such as `*` comes first, where it cannot repeat. POSIX
 /// leaves the meaning open, and the library takes it as a character.
 fn repeats_nothing(expression: &[u8]) -> bool {
     let mut first = true;
