@@ -1,5 +1,7 @@
 //! Process and I/O support for Breenix userland commands.
 
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+pub mod utmpx;
 pub mod configuration;
 pub mod cpu;
 pub mod errno;

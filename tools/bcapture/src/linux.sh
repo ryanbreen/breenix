@@ -1,4 +1,14 @@
 set -eu
+case "$1" in
+    last|lastb|lastlog|mesg|utmpdump)
+        if [ -x "/opt/records/$1" ]; then
+            package=util-linux
+            if [ "$1" = lastlog ]; then package=login; fi
+            printf '/opt/records/%s\t' "$1"
+            grep "^$package " /opt/records/versions
+            exit
+        fi ;;
+esac
 path=/usr/bin/$1
 if [ ! -x "$path" ]; then path=/usr/sbin/$1; fi
 test -f "$path" && test -x "$path" || exit 125

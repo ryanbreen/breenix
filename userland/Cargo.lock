@@ -598,6 +598,14 @@ name = "bu-time"
 version = "0.1.0"
 
 [[package]]
+name = "bu-utmp"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "bu-vt"
 version = "0.1.0"
 dependencies = [

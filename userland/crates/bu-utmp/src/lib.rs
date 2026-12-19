@@ -1,0 +1,302 @@
+//! utmp(5) files are fixed-width byte records. The time and session
+//! widths differ between the arm64 ABI and the x86 compatibility ABI.
+use std::{
+    ffi::OsStr,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
+    os::{
+        fd::AsFd,
+        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    },
+    path::Path,
+};
+
+pub const LIVE: &str = "/run/utmp";
+pub const HISTORY: &str = "/var/log/wtmp";
+pub const FAILED: &str = "/var/log/btmp";
+pub const LASTLOG: &str = "/var/log/lastlog";
+pub const RUN_LEVEL: i16 = 1;
+pub const BOOT: i16 = 2;
+pub const NEW_TIME: i16 = 3;
+pub const OLD_TIME: i16 = 4;
+pub const INIT: i16 = 5;
+pub const LOGIN: i16 = 6;
+pub const USER: i16 = 7;
+pub const DEAD: i16 = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    Compat,
+    Wide,
+}
+impl Layout {
+    pub fn native() -> Self {
+        if cfg!(target_arch = "aarch64") {
+            Self::Wide
+        } else {
+            Self::Compat
+        }
+    }
+    pub fn size(self) -> usize {
+        match self {
+            Self::Compat => 384,
+            Self::Wide => 400,
+        }
+    }
+    fn word(self) -> usize {
+        match self {
+            Self::Compat => 4,
+            Self::Wide => 8,
+        }
+    }
+    fn detect(data: &[u8]) -> io::Result<Self> {
+        let mut choices = [
+            Self::native(),
+            if Self::native() == Self::Wide {
+                Self::Compat
+            } else {
+                Self::Wide
+            },
+        ];
+        // At common multiples prefer the stride whose type fields are plausible.
+        choices.sort_by_key(|layout| {
+            data.chunks_exact(layout.size())
+                .filter(|r| r[0] > 9 || r[1] != 0)
+                .count()
+        });
+        choices
+            .into_iter()
+            .find(|l| data.len().is_multiple_of(l.size()))
+            .ok_or_else(invalid)
+    }
+}
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid login record")
+}
+fn field(data: &[u8]) -> Vec<u8> {
+    data.split(|&b| b == 0).next().unwrap_or_default().to_vec()
+}
+fn put(dst: &mut [u8], src: &[u8]) -> io::Result<()> {
+    dst.get_mut(..src.len())
+        .ok_or_else(invalid)?
+        .copy_from_slice(src);
+    Ok(())
+}
+fn word(b: &[u8]) -> i64 {
+    if b.len() == 4 {
+        i32::from_le_bytes(b.try_into().unwrap()).into()
+    } else {
+        i64::from_le_bytes(b.try_into().unwrap())
+    }
+}
+fn store_word(b: &mut [u8], n: i64) -> io::Result<()> {
+    if b.len() == 4 {
+        put(b, &i32::try_from(n).map_err(|_| invalid())?.to_le_bytes())
+    } else {
+        put(b, &n.to_le_bytes())
+    }
+}
+
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    pub kind: i16,
+    pub pid: i32,
+    pub line: Vec<u8>,
+    pub id: [u8; 4],
+    pub user: Vec<u8>,
+    pub host: Vec<u8>,
+    pub termination: i16,
+    pub exit: i16,
+    pub session: i64,
+    pub seconds: i64,
+    pub micros: i64,
+    pub address: [u8; 16],
+}
+impl Record {
+    fn decode(b: &[u8], layout: Layout) -> Self {
+        let w = layout.word();
+        let addr = 336 + 3 * w;
+        Self {
+            kind: i16::from_le_bytes(b[..2].try_into().unwrap()),
+            pid: i32::from_le_bytes(b[4..8].try_into().unwrap()),
+            line: field(&b[8..40]),
+            id: b[40..44].try_into().unwrap(),
+            user: field(&b[44..76]),
+            host: field(&b[76..332]),
+            termination: i16::from_le_bytes(b[332..334].try_into().unwrap()),
+            exit: i16::from_le_bytes(b[334..336].try_into().unwrap()),
+            session: word(&b[336..336 + w]),
+            seconds: word(&b[336 + w..336 + 2 * w]),
+            micros: word(&b[336 + 2 * w..addr]),
+            address: b[addr..addr + 16].try_into().unwrap(),
+        }
+    }
+    pub fn encode(&self, layout: Layout) -> io::Result<Vec<u8>> {
+        let mut b = vec![0; layout.size()];
+        put(&mut b, &self.kind.to_le_bytes())?;
+        put(&mut b[4..], &self.pid.to_le_bytes())?;
+        put(&mut b[8..40], &self.line)?;
+        put(&mut b[40..44], &self.id)?;
+        put(&mut b[44..76], &self.user)?;
+        put(&mut b[76..332], &self.host)?;
+        put(&mut b[332..], &self.termination.to_le_bytes())?;
+        put(&mut b[334..], &self.exit.to_le_bytes())?;
+        let w = layout.word();
+        for (part, n) in b[336..]
+            .chunks_exact_mut(w)
+            .zip([self.session, self.seconds, self.micros])
+        {
+            store_word(part, n)?;
+        }
+        put(&mut b[336 + 3 * w..], &self.address)?;
+        Ok(b)
+    }
+    pub fn active(&self) -> bool {
+        self.kind == USER && !self.user.is_empty()
+    }
+    pub fn ip(&self) -> std::net::IpAddr {
+        if self.address[4..].iter().all(|&x| x == 0) {
+            std::net::Ipv4Addr::new(
+                self.address[0],
+                self.address[1],
+                self.address[2],
+                self.address[3],
+            )
+            .into()
+        } else {
+            self.address.into()
+        }
+    }
+    pub fn tty(&self) -> Option<fs::Metadata> {
+        let name = Path::new(OsStr::from_bytes(&self.line));
+        if name.as_os_str().is_empty()
+            || name
+                .components()
+                .any(|p| !matches!(p, std::path::Component::Normal(_)))
+        {
+            return None;
+        }
+        fs::metadata(Path::new("/dev").join(name)).ok()
+    }
+}
+pub fn read(data: &[u8]) -> io::Result<Vec<Record>> {
+    let layout = Layout::detect(data)?;
+    Ok(data
+        .chunks_exact(layout.size())
+        .map(|b| Record::decode(b, layout))
+        .collect())
+}
+pub fn current(file: Option<&OsStr>) -> io::Result<Vec<Record>> {
+    if let Some(path) = file {
+        return read(&fs::read(path)?);
+    }
+    #[cfg(any(target_os = "freebsd", target_os = "macos"))]
+    return Ok(bu_sys::utmpx::sessions()
+        .into_iter()
+        .map(|s| Record {
+            kind: s.kind,
+            seconds: s.seconds,
+            pid: s.pid,
+            user: s.user,
+            line: s.line,
+            host: s.host,
+            ..Default::default()
+        })
+        .collect());
+    #[cfg(not(any(target_os = "freebsd", target_os = "macos")))]
+    match fs::read(LIVE) {
+        Ok(b) => read(&b),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+fn locked(path: &Path) -> io::Result<File> {
+    let f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)?;
+    bu_sys::process::flock(f.as_fd(), bu_sys::process::LOCK_EX)?;
+    Ok(f)
+}
+pub fn append(path: &Path, record: &Record) -> io::Result<()> {
+    let mut f = locked(path)?;
+    let len = f.seek(SeekFrom::End(0))?;
+    let layout = Layout::native();
+    if !len.is_multiple_of(layout.size() as u64) {
+        return Err(invalid());
+    }
+    f.write_all(&record.encode(layout)?)
+}
+/// Replace the slot for this four-byte id, or create it under the same lock.
+pub fn update(path: &Path, record: &Record) -> io::Result<()> {
+    let mut file = locked(path)?;
+    let mut data = Vec::new();
+    file.read_to_end(&mut data)?;
+    let layout = Layout::detect(&data)?;
+    if let Some(index) = data
+        .chunks_exact(layout.size())
+        .position(|b| b[40..44] == record.id)
+    {
+        file.seek(SeekFrom::Start((index * layout.size()) as u64))?;
+    }
+    file.write_all(&record.encode(layout)?)
+}
+
+/// Sparse lastlog table indexed by uid. Widths verified with lastlog -u.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct LastLogin {
+    pub seconds: i64,
+    pub line: Vec<u8>,
+    pub host: Vec<u8>,
+}
+impl LastLogin {
+    pub fn load(file: &mut File, uid: u32) -> io::Result<Self> {
+        let w = Layout::native().word();
+        let mut b = vec![0; w + 288];
+        let at = u64::from(uid) * b.len() as u64;
+        if file.metadata()?.len() <= at {
+            return Ok(Self::default());
+        }
+        file.seek(SeekFrom::Start(at))?;
+        file.read_exact(&mut b)?;
+        Ok(Self {
+            seconds: word(&b[..w]),
+            line: field(&b[w..w + 32]),
+            host: field(&b[w + 32..]),
+        })
+    }
+    pub fn store(&self, path: &Path, uid: u32) -> io::Result<()> {
+        let w = Layout::native().word();
+        let mut b = vec![0; w + 288];
+        store_word(&mut b[..w], self.seconds)?;
+        put(&mut b[w..w + 32], &self.line)?;
+        put(&mut b[w + 32..], &self.host)?;
+        let mut file = locked(path)?;
+        file.seek(SeekFrom::Start(u64::from(uid) * b.len() as u64))?;
+        file.write_all(&b)
+    }
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+pub fn zone() -> bu_time::Zone {
+    bu_time::Zone::load(std::env::var("TZ").ok().as_deref())
+        .unwrap_or_else(|_| bu_time::Zone::utc())
+}
+pub fn date(zone: &bu_time::Zone, seconds: i64, fmt: &str) -> String {
+    bu_time::Timestamp::new(seconds, 0)
+        .and_then(|t| zone.format(t, fmt))
+        .unwrap_or_else(|_| "?".into())
+}
+/// Pad raw login fields without interpreting their encoding.
+pub fn column(out: &mut Vec<u8>, field: &[u8], width: usize) {
+    out.extend_from_slice(field);
+    out.resize(out.len() + width.saturating_sub(field.len()), b' ');
+}

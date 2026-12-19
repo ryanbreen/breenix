@@ -192,5 +192,6 @@ crates/bu-run
 crates/bu-screen
 crates/bu-sys
 crates/bu-time
+crates/bu-utmp
 crates/bu-walk
 crates/bu-xz
