@@ -294,6 +294,43 @@ class ReleasePageTest(unittest.TestCase):
         for source in sorted((ROOT / "userland" / page["UNSAFE_PACKAGE"]).rglob("*.rs")):
             self.assertEqual(undocumented(source.read_text()), [], source.relative_to(ROOT))
 
+    def test_known_issue_explains_both_forms(self):
+        issues = {"commit": COMMIT, "issues": [
+            {"case": "echo/new-case", "host": "macos", "arch": "aarch64",
+             "forms": ["individual", "bu"], "reason": "The release refuses -x.", "fix": "abcdef12"}
+        ]}
+        (self.base / "known-issues.json").write_text(json.dumps(issues))
+        run, page, summary = self.generate()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("| echo/new-case | macOS ARM64 | individual binaries and bu links | "
+                      "The release refuses -x. | abcdef12 |", summary)
+        self.assertIn("<h2>Known issues</h2>", page)
+        self.assertIn("<td>The release refuses -x.</td><td>abcdef12</td>", page)
+
+    def test_extra_case_is_not_a_gap_or_a_substitute(self):
+        def extend(record):
+            record["cases"].append({"id": "new-case", "status": "fail", "detail": None})
+            record["failed"] += 1
+        self.edit("macos/echo.json", extend)
+        self.edit("macos/gzip.json", lambda r: r["cases"][0].update(id="replacement"))
+        run, page, summary = self.generate()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertNotIn("0 cases missing", summary)
+        self.assertIn("1 case missing, 1 undeclared", summary)
+        self.assertIn("2/1/0 failed", page)
+        self.assertIn("| macOS ARM64, bu links | echo | 1 undeclared | failed |", summary)
+        self.assertNotIn("new-case", summary)
+
+    def test_extra_unsupported_case_without_reason_names_suite(self):
+        def extend(record):
+            record["cases"].append({"id": "private-id", "status": "unsupported", "detail": None})
+            record["unsupported"] += 1
+        self.edit("macos/echo.json", extend)
+        run, page, summary = self.generate()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("| macOS ARM64, bu links | echo | 1 undeclared | unsupported (no recorded reason) |", summary)
+        self.assertNotIn("private-id", page)
+
     def test_truncated_record_fails_its_suite(self):
         # The totals agree with the remaining cases, so only the manifest shows the gap.
         def truncate(record):
