@@ -20,7 +20,7 @@ pub(crate) enum Attempt {
 }
 
 pub(crate) struct LockTable<T> {
-    holders: Vec<(Weak<T>, Mode)>,
+    holders: Vec<(Weak<T>, Mode, u64)>,
 }
 
 impl<T> LockTable<T> {
@@ -28,8 +28,14 @@ impl<T> LockTable<T> {
         Self { holders: Vec::new() }
     }
 
+    /// Report the acquiring process, even after dup or fork (proc_locks(5)).
+    pub(crate) fn holders(&self) -> impl Iterator<Item = (Mode, u64)> + '_ {
+        self.holders.iter().filter(|(owner, _, _)| owner.strong_count() != 0)
+            .map(|(_, mode, pid)| (*mode, *pid))
+    }
+
     pub(crate) fn unlock(&mut self, owner: *const T) -> bool {
-        let Some(index) = self.holders.iter().position(|(held, _)| held.as_ptr() == owner) else {
+        let Some(index) = self.holders.iter().position(|(held, _, _)| held.as_ptr() == owner) else {
             return false;
         };
         self.holders.swap_remove(index);
@@ -41,10 +47,11 @@ impl<T> LockTable<T> {
         owner: &Weak<T>,
         mode: Mode,
         nonblocking: bool,
+        pid: u64,
     ) -> Result<Attempt, i32> {
         // A final drop can be on its way to the table. Its lock is no longer live.
-        self.holders.retain(|(held, _)| held.strong_count() != 0);
-        if let Some(index) = self.holders.iter().position(|(held, _)| held.ptr_eq(owner)) {
+        self.holders.retain(|(held, _, _)| held.strong_count() != 0);
+        if let Some(index) = self.holders.iter().position(|(held, _, _)| held.ptr_eq(owner)) {
             if self.holders[index].1 == mode {
                 return Ok(Attempt::Acquired);
             }
@@ -55,7 +62,7 @@ impl<T> LockTable<T> {
             return if nonblocking { Err(EWOULDBLOCK) } else { Ok(Attempt::Blocked) };
         }
         self.holders.try_reserve(1).map_err(|_| ENOLCK)?;
-        self.holders.push((owner.clone(), mode));
+        self.holders.push((owner.clone(), mode, pid));
         Ok(Attempt::Acquired)
     }
 
@@ -63,8 +70,8 @@ impl<T> LockTable<T> {
     /// a lock can make progress without sleeping (including by converting).
     pub(crate) fn should_wait(&self, owner: &Weak<T>, mode: Mode) -> bool {
         owner.strong_count() != 0
-            && !self.holders.iter().any(|(held, _)| held.ptr_eq(owner))
-            && self.holders.iter().any(|(held, held_mode)| {
+            && !self.holders.iter().any(|(held, _, _)| held.ptr_eq(owner))
+            && self.holders.iter().any(|(held, held_mode, _)| {
                 held.strong_count() != 0 && (mode == Mode::Exclusive || *held_mode == Mode::Exclusive)
             })
     }

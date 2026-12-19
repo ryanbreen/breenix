@@ -544,8 +544,13 @@ impl Sshd {
     fn start() -> Result<Sshd, String> { Sshd::start_on(SSH_PORT) }
 
     fn start_on(port: u16) -> Result<Sshd, String> {
+        Self::launch(port, || Ok(()))
+    }
+
+    fn launch(port: u16, prepare: fn() -> Result<(), libbreenix::error::Error>) -> Result<Sshd, String> {
         let pid = match process::fork().map_err(|e| format!("fork: {e}"))? {
             ForkResult::Child => {
+                if prepare().is_err() { process::exit(126); }
                 let argv = [cpath("/usr/sbin/bsshd"), cpath(&port.to_string())];
                 let _ = ses::exec("/usr/sbin/bsshd", &argv, &[]);
                 process::exit(127)
@@ -612,6 +617,59 @@ fn bssh(name: &str, command: Option<&str>) -> Result<Run, String> {
     let _ = io::close(hold_w);
     let status = wait(child)?;
     Ok(Run { output: String::from_utf8_lossy(&output).into_owned(), status })
+}
+
+/// Run the original vi/hangup script and compare all its goldens via
+/// btest's unprivileged supervisor. The guest's test root is disposable.
+fn ssh_vi_hangup() -> CaseResult {
+    use std::os::unix::fs::symlink;
+    let user = User::named("btest", &[], "/bin/sh")?;
+    authorize(&user, 0o600)?;
+    let stage = format!("/tmp/vi-hangup-{}", pid());
+    let work = "/var/lib/btest/work";
+    let stage_files = || -> std::io::Result<()> {
+        fs::create_dir(&stage)?;
+        for dir in ["bin", "suite/golden", "suite/fixtures"] {
+            fs::create_dir_all(format!("{stage}/{dir}"))?;
+        }
+        fs::create_dir_all(work)?;
+        symlink("/bin/vi", format!("{stage}/bin/vi"))?;
+        let mut manifest: serde_json::Value = serde_json::from_str(
+            include_str!("../../../userland/vi/suite/manifest.json")).expect("vi manifest");
+        let cases = manifest["cases"].as_array_mut().unwrap();
+        cases.retain(|case| case["id"] == "hangup");
+        assert_eq!(cases.len(), 1);
+        fs::write(format!("{stage}/suite/manifest.json"), manifest.to_string())?;
+        for (path, bytes) in [
+            ("fixtures/lines.json", include_bytes!("../../../userland/vi/suite/fixtures/lines.json").as_slice()),
+            ("golden/hangup.out", include_bytes!("../../../userland/vi/suite/golden/hangup.out").as_slice()),
+            ("golden/hangup.err", include_bytes!("../../../userland/vi/suite/golden/hangup.err").as_slice()),
+            ("golden/hangup.status", include_bytes!("../../../userland/vi/suite/golden/hangup.status").as_slice()),
+        ] {
+            fs::write(format!("{stage}/suite/{path}"), bytes)?;
+        }
+        Ok(())
+    };
+    stage_files().map_err(|e| e.to_string())?;
+    ok("chown work", chown(work, user.uid, user.gid))?;
+    let result = (|| -> Checked {
+        let _sshd = Sshd::launch(SSH_PORT, || {
+            // Reproduce init's detach_console before exec of the real daemon.
+            use libbreenix::signal::{self, Sigaction};
+            let ignored = Sigaction { handler: signal::SIG_IGN, ..Sigaction::default() };
+            signal::sigaction(signal::SIGHUP, Some(&ignored), None)
+        })?;
+        let cmd = format!("/usr/bin/btest __case-supervisor {stage} hangup");
+        let run = bssh(&user.name, Some(&cmd))?;
+        run.exited(0)?;
+        let pass = run.output.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .any(|report| report["passed"] == 1 && report["failed"] == 0
+                && report["cases"][0]["id"] == "hangup" && report["cases"][0]["status"] == "pass");
+        want(pass, run.tail())
+    })();
+    fs::remove_dir_all(stage).map_err(|e| e.to_string())?;
+    fs::remove_dir(work).map_err(|e| e.to_string())?;
+    Ok(result?)
 }
 
 fn ssh_identity() -> CaseResult {

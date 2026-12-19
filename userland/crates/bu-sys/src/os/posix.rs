@@ -271,6 +271,20 @@ pub fn isatty_fd(fd: u32) -> bool {
     unsafe { terminal_fd(fd as i32) == 1 }
 }
 
+/// Host load averages without requiring a procfs mount.
+pub fn load_averages() -> io::Result<[f64; 3]> {
+    extern "C" {
+        fn getloadavg(load: *mut f64, count: i32) -> i32;
+    }
+    let mut load = [0.; 3];
+    // SAFETY: getloadavg(3) writes at most count doubles into this array.
+    if unsafe { getloadavg(load.as_mut_ptr(), 3) } == 3 {
+        Ok(load)
+    } else {
+        Err(io::Error::other("load averages unavailable"))
+    }
+}
+
 pub fn wait_interval(ns: u64) -> io::Result<()> {
     std::thread::sleep(std::time::Duration::from_nanos(ns));
     Ok(())

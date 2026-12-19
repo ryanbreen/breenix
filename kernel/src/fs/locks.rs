@@ -339,6 +339,18 @@ fn with_table<R>(f: impl FnOnce(&mut LockTable) -> R) -> R {
     crate::arch_without_interrupts(|| f(&mut TABLE.lock()))
 }
 
+/// proc_locks(5) reports held ranges, with inclusive ends.
+pub(super) fn snapshot() -> Result<Vec<(FileKey, Conflict)>, i32> {
+    with_table(|table| {
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(table.locks.len()).map_err(|_| crate::syscall::errno::ENOMEM)?;
+        rows.extend(table.locks.iter().map(|l| (l.key, Conflict {
+            kind: l.kind, range: l.range, owner: l.owner,
+        })));
+        Ok(rows)
+    })
+}
+
 /// Wake `F_SETLKW` sleepers after the table changed. A caller holding the
 /// process-manager lock must not take the scheduler lock, so it wakes through
 /// the deferred path.

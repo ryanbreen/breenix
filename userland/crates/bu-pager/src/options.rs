@@ -308,6 +308,19 @@ impl Options {
             secure: env::var_os("LESSSECURE").is_some_and(|s| !s.is_empty()),
             ..Self::default()
         };
+        if !more && !opt.secure {
+            if let Some(home) = env::var_os("HOME").filter(|s| !s.is_empty()) {
+                let path = std::path::PathBuf::from(home).join(".less");
+                if path.is_file() {
+                    if let Ok(text) = std::fs::read(path).and_then(|b| lesskey::decode(&b)) {
+                        let mut keys = Bindings::default();
+                        if keys.load(&text, false).is_ok() {
+                            opt.keys = keys;
+                        }
+                    }
+                }
+            }
+        }
         let env_args = env::var_os(if more { "MORE" } else { "LESS" }).unwrap_or_default();
         let mut args = defaults(env_args.as_bytes(), more).chain(argv.skip(1));
         while let Some(arg) = args.next() {
@@ -451,11 +464,6 @@ impl Options {
                     self.ignore = flag == b'I'
                 }
                 b'J' => self.status = true,
-                b'k' => {
-                    return Err(io::Error::other(
-                        "-k: compiled lesskey format is undocumented",
-                    ))
-                }
                 b'K' => self.quit_intr = true,
                 b'L' => self.no_open = true,
                 b'm' | b'M' => self.style = flag,
@@ -485,8 +493,8 @@ impl Options {
                     self.window = Amount::parse(&[&[flag][..], flags].concat())?;
                     return Ok(());
                 }
-                b'b' | b'D' | b'h' | b'j' | b'p' | b'P' | b't' | b'T' | b'x' | b'y' | b'z'
-                | b'"' | b'#' => {
+                b'b' | b'D' | b'h' | b'j' | b'k' | b'p' | b'P' | b't' | b'T' | b'x' | b'y'
+                | b'z' | b'"' | b'#' => {
                     let s = if let Some(v) = value.take() {
                         v
                     } else if flags.is_empty() {
@@ -555,6 +563,19 @@ impl Options {
                 }
             }
             b"#" => self.shift = Amount::parse(v)?,
+            b"k" => {
+                if self.secure {
+                    return Err(io::Error::other("lesskey disabled in secure mode"));
+                }
+                let bytes = std::fs::read(OsStr::from_bytes(v)).map_err(|e| {
+                    if e.kind() == io::ErrorKind::NotFound {
+                        io::Error::other("-k: compiled lesskey format is undocumented")
+                    } else {
+                        e
+                    }
+                })?;
+                self.keys.load(&lesskey::decode(&bytes)?, false)?;
+            }
             b"lesskey-src" | b"lesskey-content" => {
                 if self.secure {
                     return Err(io::Error::other("lesskey disabled in secure mode"));

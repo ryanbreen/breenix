@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "path": "input",
+      "kind": "file",
+      "text": "#command\n^A goto-line\nx forw-search fox\\n\n#stop\n#line-edit\n^B left\n#env\nLESS = -i\n"
+    }
+  ]
+}

@@ -93,6 +93,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "beep"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
+
+[[package]]
 name = "bracket"
 version = "0.1.4"
 dependencies = [
@@ -141,6 +148,7 @@ dependencies = [
  "basename",
  "basenc",
  "bc",
+ "beep",
  "bracket",
  "btest",
  "bu-archive",
@@ -212,6 +220,7 @@ dependencies = [
  "hd",
  "head",
  "hexdump",
+ "hexedit",
  "hostid",
  "hostname",
  "hwclock",
@@ -229,6 +238,7 @@ dependencies = [
  "lastb",
  "lastlog",
  "less",
+ "lesskey",
  "link",
  "ln",
  "loadkeys",
@@ -237,6 +247,8 @@ dependencies = [
  "look",
  "ls",
  "lscpu",
+ "lsfd",
+ "lsipc",
  "lsof",
  "lspci",
  "lsusb",
@@ -251,6 +263,7 @@ dependencies = [
  "mknod",
  "mktemp",
  "more",
+ "mpstat",
  "mv",
  "namei",
  "nice",
@@ -307,7 +320,9 @@ dependencies = [
  "showkey",
  "shred",
  "shuf",
+ "skill",
  "sleep",
+ "snice",
  "sort",
  "split",
  "stat",
@@ -325,6 +340,7 @@ dependencies = [
  "test",
  "time",
  "timeout",
+ "tload",
  "touch",
  "tput",
  "tr",
@@ -571,6 +587,7 @@ dependencies = [
  "bu-regex",
  "bu-screen",
  "bu-sys",
+ "lesskey",
 ]
 
 [[package]]
@@ -1372,6 +1389,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hexedit"
+version = "0.1.0"
+dependencies = [
+ "bu-screen",
+ "bu-sys",
+]
+
+[[package]]
 name = "hostid"
 version = "0.1.0"
 dependencies = [
@@ -1532,6 +1557,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "lesskey"
+version = "0.1.0"
+
+[[package]]
 name = "libbreenix"
 version = "0.1.0"
 dependencies = [
@@ -1632,6 +1661,24 @@ dependencies = [
  "bu-machine",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "lsfd"
+version = "0.1.0"
+dependencies = [
+ "bu-holds",
+ "bu-proc",
+ "bu-regex",
+]
+
+[[package]]
+name = "lsipc"
+version = "0.1.0"
+dependencies = [
+ "bu-machine",
+ "bu-proc",
+ "bu-time",
 ]
 
 [[package]]
@@ -1757,6 +1804,15 @@ name = "more"
 version = "0.1.4"
 dependencies = [
  "bu-pager",
+]
+
+[[package]]
+name = "mpstat"
+version = "0.1.0"
+dependencies = [
+ "bu-proc",
+ "bu-sys",
+ "bu-time",
 ]
 
 [[package]]
@@ -2296,6 +2352,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "skill"
+version = "0.1.0"
+dependencies = [
+ "bu-holds",
+ "bu-proc",
+ "bu-sys",
+]
+
+[[package]]
 name = "sleep"
 version = "0.1.4"
 dependencies = [
@@ -2304,6 +2369,13 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "snice"
+version = "0.1.0"
+dependencies = [
+ "skill",
 ]
 
 [[package]]
@@ -2477,6 +2549,14 @@ name = "timeout"
 version = "0.1.4"
 dependencies = [
  "bu-run",
+ "bu-sys",
+]
+
+[[package]]
+name = "tload"
+version = "0.1.0"
+dependencies = [
+ "bu-screen",
  "bu-sys",
 ]
 

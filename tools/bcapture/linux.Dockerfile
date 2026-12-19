@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends util-linux logi
 FROM debian:stable-slim@sha256:a64d9dbf633e2a2503afac76be521dc25d9b5765150b30d31a3914d4ae969cab
 COPY --from=records /records /opt/records
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    coreutils grep sed gawk diffutils findutils bc procps psmisc util-linux util-linux-extra uuid-runtime \
+    coreutils grep sed gawk diffutils findutils bc procps psmisc sysstat hexedit beep util-linux util-linux-extra uuid-runtime \
     lsof time pciutils usbutils adjtimex ncurses-bin tree openssh-client openssl rustc \
     moreutils pv locate ipcalc-ng \
     less ed vim man-db groff-base kbd xterm fbset bsdextrautils \

@@ -278,6 +278,7 @@ fn virtual_entry(path: &str) -> Option<bool> {
         return Some(node.directory());
     }
     if let Some(device) = path.strip_prefix("/dev/") {
+        if crate::fs::devfs::links::lookup(path).is_some() { return Some(false); }
         return crate::fs::devfs::lookup(device).map(|_| false);
     }
     crate::fs::procfs::lookup_by_path(path).map(|entry| entry.entry_type.is_directory())
@@ -885,7 +886,8 @@ fn walk_in(
                                 held: Some(held),
                             }));
                         }
-                        crate::fs::procfs::link_target(path)
+                        crate::fs::devfs::links::target(path)
+                            .or_else(|| crate::fs::procfs::link_target(path))
                     }
                     _ => None,
                 };

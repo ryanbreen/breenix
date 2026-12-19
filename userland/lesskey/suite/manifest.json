@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "program": "lesskey",
+  "binary": "lesskey",
+  "cases": [
+    {
+      "id": "compile",
+      "argv": [
+        "-o",
+        "keys",
+        "--",
+        "bindings"
+      ],
+      "source": "gnu",
+      "fixture": "bindings",
+      "tree": [
+        "keys"
+      ]
+    },
+    {
+      "id": "sections",
+      "argv": [
+        "--output=keys",
+        "input"
+      ],
+      "source": "gnu",
+      "fixture": "input",
+      "tree": [
+        "keys"
+      ]
+    }
+  ]
+}

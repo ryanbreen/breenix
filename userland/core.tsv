@@ -66,6 +66,7 @@ gzip
 hd
 head
 hexdump
+hexedit
 hostid
 hostname
 id
@@ -74,6 +75,7 @@ ipcalc
 join
 kill
 less
+lesskey
 link
 ln
 locate
@@ -147,6 +149,7 @@ tee
 test
 time
 timeout
+tload
 touch
 tput
 tr
