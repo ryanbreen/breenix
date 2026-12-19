@@ -4,7 +4,11 @@ vipw \- Edit the password database under the password lock
 .SH SYNOPSIS
 .B vipw [OPTIONS]
 .SH DESCRIPTION
-VISUAL or EDITOR names an executable. The default is vi. A failed editor or inconsistent database cancels publication.
+VISUAL or EDITOR names an executable. The default is vi. A failed editor changes nothing.
+.PP
+passwd and shadow are one edit, under the locks of both. After a change to the first file, vipw offers the other one. To add, delete, or rename an entry, answer y and make the same change there. vipw writes the files only when every entry is in both, and names each entry that is in only one. It then offers another attempt, which keeps the edited copies. Any other answer, or the end of the input, means no.
+.PP
+Removing or renaming a user leaves the old name in the group files. vipw names each such group, and vigr changes it.
 Database files are limited to 1 MiB. Only a process without elevated IDs may select an offline tree.
 .SH OPTIONS
 .TP
@@ -18,7 +22,7 @@ Choose group records.
 Choose user records.
 .TP
 .B \-q, \-\-quiet
-Suppress the unchanged message.
+Suppress the unchanged message, and offer the other file only when the two do not match.
 .TP
 .B \-h, \-\-help
 Show usage.

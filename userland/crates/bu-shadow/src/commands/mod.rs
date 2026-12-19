@@ -151,17 +151,33 @@ pub fn renew(login: &str, old: &Secret, new: &Secret) -> Result<()> {
 }
 
 fn publish(root: &Path, old: &Db, db: &Db) -> Result<()> {
+    publish_at(root, old, db, &mut || Ok(()))
+}
+
+/// Run under `guarded`. Until the journal is removed, the cleanup process
+/// answers the loss of this one by restoring `old`.
+fn publish_at(
+    root: &Path,
+    old: &Db,
+    db: &Db,
+    checkpoint: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
     db.preflight()?;
+    let journal = locks::journal(root, std::process::id());
+    fs::write(&journal, b"").map_err(ioerr)?;
+    checkpoint()?;
     if old.secrets.is_none() && db.secrets.is_some() {
         // First use on systems without gshadow. Install a locked mirror
         // before applying the requested mutation, including on rollback.
         let mut baseline = old.clone();
         let bytes = encode(groups::protected(&mut baseline), "gshadow")?;
         ac::replace(root, "gshadow", &bytes, 0o600, &mut || Ok(()))?;
-        db.publish(root, &baseline)
+        checkpoint()?;
+        db.publish(root, &baseline, checkpoint)?;
     } else {
-        db.publish(root, old)
+        db.publish(root, old, checkpoint)?;
     }
+    fs::remove_file(&journal).map_err(ioerr)
 }
 
 fn guarded(root: &Path, old: &Db, op: impl FnOnce(&Path) -> Result<()>) -> Result<()> {

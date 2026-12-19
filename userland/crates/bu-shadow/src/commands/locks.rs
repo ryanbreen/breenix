@@ -6,6 +6,28 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 
 const NAMES: [&str; 4] = ["passwd.lock", "shadow.lock", "group.lock", "gshadow.lock"];
 
+const PRIVATE: &str = ".account-edit-";
+
+fn private(etc: &Path, pid: u32) -> PathBuf {
+    etc.join(format!("{PRIVATE}{pid}"))
+}
+
+/// Present in the writer's private directory while its set is incomplete.
+pub(super) fn journal(root: &Path, pid: u32) -> PathBuf {
+    private(&root.join("etc"), pid).join("publishing")
+}
+
+/// Put back the tables that differ from those the writer started with.
+fn restore(root: &Path, old: &Db) -> Result<()> {
+    let current = Db::load(root)?;
+    let mut original = old.clone();
+    if current.secrets.is_some() {
+        // A gshadow that the writer created stays as the old groups' mirror.
+        groups::protected(&mut original);
+    }
+    original.publish(root, &current, &mut || Ok(()))
+}
+
 fn release(etc: &Path, dir: &Path) -> Result<()> {
     let marker = dir.join("pid");
     match fs::symlink_metadata(&marker) {
@@ -28,8 +50,30 @@ fn release(etc: &Path, dir: &Path) -> Result<()> {
     match fs::remove_dir_all(dir) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        // rmdir(2) refuses a directory that another process has open, such as
+        // a listing of /etc. It is empty by then, and a later writer sweeps it.
+        Err(e) if e.kind() == io::ErrorKind::ResourceBusy && empty(dir) => Ok(()),
         Err(e) => Err(ioerr(e)),
     }
+}
+
+fn empty(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none())
+}
+
+/// Under .pwd.lock, remove the empty directories of writers that are gone.
+fn sweep(etc: &Path) -> Result<()> {
+    for entry in fs::read_dir(etc).map_err(ioerr)? {
+        let name = entry.map_err(ioerr)?.file_name();
+        let pid = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(PRIVATE)?.parse::<i32>().ok());
+        if pid.is_some_and(|p| p as u32 == std::process::id() || p > 0 && bu_sys::process_gone(p)) {
+            // This removes an empty directory only, and may find it busy again.
+            let _ = fs::remove_dir(etc.join(name));
+        }
+    }
+    Ok(())
 }
 
 // Under .pwd.lock, reclaim only our own abandoned hard links. A foreign
@@ -53,7 +97,7 @@ fn reclaim(etc: &Path) -> Result<()> {
         if pid as u32 != std::process::id() && !bu_sys::process_gone(pid) {
             continue;
         }
-        let dir = etc.join(format!(".account-edit-{pid}"));
+        let dir = private(etc, pid as u32);
         if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
             && fs::symlink_metadata(dir.join("pid"))
                 .is_ok_and(|m| (m.dev(), m.ino()) == (lock.dev(), lock.ino()))
@@ -67,10 +111,11 @@ fn reclaim(etc: &Path) -> Result<()> {
 pub(super) fn write(root: &Path, old: &Db, op: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let etc = root.join("etc");
     let pid = std::process::id();
-    let dir = etc.join(format!(".account-edit-{pid}"));
+    let dir = private(&etc, pid);
     let operate = || {
         let _lock = ac::Lock::acquire_prefix(root)?;
         reclaim(&etc)?;
+        sweep(&etc)?;
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&dir)
@@ -101,17 +146,12 @@ pub(super) fn write(root: &Path, old: &Db, op: impl FnOnce(&Path) -> Result<()>)
         result
     };
     let recover = || {
-        // A death between the gshadow and group renames can leave two
-        // individually complete files that disagree. Restore the old
-        // protected table if the public file is still the old one.
+        // A death between two renames leaves complete files that disagree.
         let repair = || {
             if fs::symlink_metadata(dir.join("pid")).is_ok_and(|m| m.nlink() == 5) {
                 cleanup::scratch(root)?;
-                let current = Db::load(root)?;
-                if current.groups == old.groups && current.validate_edit().is_err() {
-                    let mut original = old.clone();
-                    let bytes = encode(groups::protected(&mut original), "gshadow")?;
-                    ac::replace(root, "gshadow", &bytes, 0o600, &mut || Ok(()))?;
+                if journal(root, pid).try_exists().map_err(ioerr)? {
+                    restore(root, old)?;
                 }
             }
             Ok(())

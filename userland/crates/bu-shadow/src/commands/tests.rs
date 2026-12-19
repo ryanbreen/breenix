@@ -41,3 +41,125 @@ fn a_group_admin_cannot_delegate_or_change_another_login() {
     assert!(passwords::change(&mut db, &lock, 1001, b"ann").is_err());
     assert_eq!(db.passwords[0][1], b"!");
 }
+
+/// The child kills itself at one step of a publication that adds, deletes,
+/// and renames entries. Its cleaner then leaves both files old or both new.
+#[test]
+fn a_killed_publication_leaves_a_whole_pair() {
+    use std::{os::unix::process::ExitStatusExt, process::Command};
+    const STEP: &str = "BU_SHADOW_KILL_STEP";
+    const ROOT: &str = "BU_SHADOW_KILL_ROOT";
+    let edited = |old: &Db, group: bool| {
+        let mut db = old.clone();
+        if group {
+            db.groups = decode(b"staff:x:10:\nnext:x:11:\nnew:x:13:\n", "group").unwrap();
+            db.secrets = Some(decode(b"staff:!::\nnext:!::\nnew:!::\n", "gshadow").unwrap());
+        } else {
+            let rows = b"ann:x:1:10::/:/bin/sh\nnext:x:2:10::/:/bin/sh\nnew:x:4:10::/:/bin/sh\n";
+            db.users = decode(rows, "passwd").unwrap();
+            db.passwords =
+                decode(b"ann:!:1::::::\nnext:!:1::::::\nnew:!:1::::::\n", "shadow").unwrap();
+        }
+        db
+    };
+    if let (Some(root), Ok(plan)) = (std::env::var_os(ROOT), std::env::var(STEP)) {
+        let (pair, stop) = plan.split_once(' ').unwrap();
+        let (root, stop) = (PathBuf::from(root), stop.parse::<usize>().unwrap());
+        let old = snapshot(&root).unwrap();
+        let mut at = 0;
+        let mut step = || {
+            if at == stop {
+                bu_sys::signal::kill(std::process::id() as i32, 9).unwrap();
+                // The test runner has two threads, and this one must not go on.
+                loop {
+                    std::thread::park()
+                }
+            }
+            at += 1;
+            Ok(())
+        };
+        let result = guarded(&root, &old, |_| {
+            publish_at(&root, &old, &edited(&old, pair == "group"), &mut step)?;
+            step()
+        });
+        return result.unwrap();
+    }
+    let root = std::env::current_dir()
+        .unwrap()
+        .join(format!("test-killed-{}", std::process::id()));
+    let etc = root.join("etc");
+    for pair in ["passwd", "group", "first gshadow"] {
+        let mut outcomes = Vec::new();
+        for stop in 0.. {
+            let mode = |n| std::os::unix::fs::PermissionsExt::from_mode(n);
+            fs::create_dir_all(&etc).unwrap();
+            fs::set_permissions(&etc, mode(0o755)).unwrap();
+            for (name, bits, data) in [
+                (
+                    "passwd",
+                    0o644,
+                    &b"ann:x:1:10::/:/bin/sh\nbob:x:2:10::/:/bin/sh\ncat:x:3:10::/:/bin/sh\n"[..],
+                ),
+                (
+                    "shadow",
+                    0o600,
+                    b"ann:!:1::::::\nbob:!:1::::::\ncat:!:1::::::\n",
+                ),
+                ("group", 0o644, b"staff:x:10:\nteam:x:11:\nwheel:x:12:\n"),
+                ("gshadow", 0o600, b"staff:!::\nteam:!::\nwheel:!::\n"),
+            ] {
+                if name != "gshadow" || pair != "first gshadow" {
+                    fs::write(etc.join(name), data).unwrap();
+                    fs::set_permissions(etc.join(name), mode(bits)).unwrap();
+                }
+            }
+            let mut old = Db::load(&root).unwrap();
+            let group = pair != "passwd";
+            let new = edited(&old, group);
+            // The cleaner holds the output pipe until it has finished.
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "commands::tests::a_killed_publication_leaves_a_whole_pair",
+                ])
+                .env(ROOT, &root)
+                .env(
+                    STEP,
+                    format!("{} {stop}", if group { "group" } else { "passwd" }),
+                )
+                .output()
+                .unwrap();
+            let now = Db::load(&root).unwrap();
+            if now.secrets.is_some() {
+                groups::protected(&mut old);
+            }
+            assert!(now == old || now == new, "{pair}, step {stop}");
+            now.validate_edit().unwrap();
+            for entry in fs::read_dir(&etc).unwrap() {
+                let name = entry.unwrap().file_name().into_string().unwrap();
+                let known = ["passwd", "shadow", "group", "gshadow", ".pwd.lock"];
+                assert!(
+                    known.contains(&name.as_str()),
+                    "{pair}, step {stop}: {name}"
+                );
+            }
+            outcomes.push(now == new);
+            fs::remove_dir_all(&root).unwrap();
+            if child.status.success() {
+                break;
+            }
+            assert_eq!(
+                child.status.signal(),
+                Some(9),
+                "{pair}, step {stop}: {child:?}"
+            );
+        }
+        // Each rename and sync is a step. Only the commit itself keeps the edit.
+        assert!(outcomes.len() > 20, "{pair}: {outcomes:?}");
+        assert_eq!(
+            outcomes.iter().filter(|new| **new).count(),
+            2,
+            "{pair}: {outcomes:?}"
+        );
+    }
+}

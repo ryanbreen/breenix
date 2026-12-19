@@ -85,9 +85,23 @@ password and verifies the real, effective, and saved IDs before exec.
 The profile, password, group, editor, and adduser commands take the shared
 record lock and link a PID file into the four database lock names on
 publication. They remove only links to that inode. The editor holds the locks
-throughout the edit and works on a 0600 copy in a private directory.
+throughout the edit and works on 0600 copies in a private directory.
 The cleanup child removes that directory on premature EOF. When gshadow
 is absent, the first protected group edit initializes a locked mirror.
+BreenFS refuses to remove a directory that another process has open. The
+writer then leaves its private directory empty, and a later writer removes it.
+
+vipw edits passwd and shadow as one change, and vigr does the same for group
+and gshadow. After a change to the first file it offers the other. It waits to
+publish until each entry is in both files, and it names an entry that is in
+only one. A refused pair can be edited again from the same copies. A group edit
+may keep the name of a user who has no account, and may not add one.
+
+While these commands publish, a `publishing` file in the private directory
+marks the set as incomplete. If the writer dies before it removes that file,
+the cleanup child restores the four files from the writer's first reading.
+If both processes are lost, or the power fails between two renames, each file
+is still old or new, but the two can disagree.
 The Debian-style service account default uses the local name for GID 65534
 when nogroup is absent. The image provides /usr/sbin/nologin via /bin/nologin.
 
@@ -101,7 +115,10 @@ and imports because session authentication requires SHA512. Existing
 SHA256 records survive unrelated edits.
 The host fixture in `userland/crates/bu-shadow/tests/account_commands.py`
 takes the directory of standalone binaries and checks publication, lock
-contention, and cleanup when the editor's parent is killed.
+contention, and cleanup when the editor's parent is killed. `paired_edits.py`
+in the same directory adds, deletes, and renames entries with vipw and vigr,
+and ends them with a signal at each prompt and editor. A bu-shadow unit test
+kills a publication at each of its steps.
 Account tools and password changes append sanitized records to the 0640
 authentication log, fsync it, and send the record to the root-only `/dev/kmsg`
 audit sink. Records contain action and result fields, omitting passwords and hashes.

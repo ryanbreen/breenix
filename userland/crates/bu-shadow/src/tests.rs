@@ -196,7 +196,7 @@ fn failed_second_rename_restores_shadow() {
         ("shadow", 0o600, b"changed".to_vec(), original.clone()),
         ("passwd", 0o644, b"new".to_vec(), vec![]),
     ];
-    assert!(ac::replace_set(&f.0, &writes).is_err());
+    assert!(ac::replace_set(&f.0, &writes, &mut || Ok(())).is_err());
     assert_eq!(fs::read(shadow).unwrap(), original);
     assert!(!f.0.join("etc/passwd+").exists());
 }

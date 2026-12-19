@@ -410,17 +410,28 @@ impl Drop for Scratch {
 
 /// Hold the writer lock throughout. Stage every file before publishing,
 /// and restore the original bytes on a reported rename or sync failure.
-pub fn replace_set(root: &Path, writes: &[(&str, u32, Vec<u8>, Vec<u8>)]) -> Result<()> {
+pub fn replace_set(
+    root: &Path,
+    writes: &[(&str, u32, Vec<u8>, Vec<u8>)],
+    checkpoint: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
     let etc = root.join("etc");
     let mut staged = Vec::new();
     for (name, mode, bytes, original) in writes {
-        let scratch = stage(root, name, bytes, *mode, &mut || Ok(()))?;
+        let scratch = stage(root, name, bytes, *mode, checkpoint)?;
         staged.push((scratch, original));
     }
     for (i, (scratch, _)) in staged.iter().enumerate() {
-        let renamed = io(fs::rename(&scratch.0, etc.join(writes[i].0)));
-        let count = i + usize::from(renamed.is_ok());
-        if let Err(error) = renamed.and_then(|_| sync_dir(&etc)) {
+        let mut count = i;
+        let mut publish = || {
+            checkpoint()?;
+            io(fs::rename(&scratch.0, etc.join(writes[i].0)))?;
+            count += 1;
+            checkpoint()?;
+            sync_dir(&etc)?;
+            checkpoint()
+        };
+        if let Err(error) = publish() {
             let mut failures = vec![error];
             for j in (0..count).rev() {
                 let (name, mode, ..) = writes[j];

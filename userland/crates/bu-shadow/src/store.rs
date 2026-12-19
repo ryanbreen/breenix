@@ -219,7 +219,12 @@ impl Db {
         }
         Ok(())
     }
-    pub fn publish(&self, root: &Path, old: &Db) -> Result<()> {
+    pub fn publish(
+        &self,
+        root: &Path,
+        old: &Db,
+        checkpoint: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
         self.validate_edit()?;
         let mut writes = Vec::new();
         let mut queue = |name, mode, before: &Table, after: &Table| -> Result<()> {
@@ -235,6 +240,6 @@ impl Db {
         }
         queue("group", 0o644, &old.groups, &self.groups)?;
         queue("passwd", 0o644, &old.users, &self.users)?;
-        ac::replace_set(root, &writes)
+        ac::replace_set(root, &writes, checkpoint)
     }
 }
