@@ -439,7 +439,7 @@ pub fn user(db: &mut Db, tool: &str, a: &Args, root: &Path, user: &[u8], live: b
     let uid = number(&db.users[i][2])?;
     let home = db.users[i][5].clone();
     let deleting = tool == "userdel";
-    if deleting && uid < 1000 {
+    if deleting && uid == 0 {
         return Err("protected system account".into());
     }
     if live

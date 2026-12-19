@@ -89,3 +89,11 @@ fn pwck_reports_all() {
         "{message}"
     );
 }
+
+#[test]
+fn system_round_trip() {
+    let f = Fixture::new("system");
+    f.cmd("useradd", &[b"-r", b"svc"]).unwrap();
+    f.cmd("userdel", &[b"svc"]).unwrap();
+    assert!(index(&Db::load(&f.0).unwrap().users, b"svc").is_none());
+}
