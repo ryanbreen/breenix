@@ -85,7 +85,13 @@ pub(super) fn write(root: &Path, old: &Db, op: impl FnOnce(&Path) -> Result<()>)
         writeln!(f, "{pid}").map_err(ioerr)?;
         drop(f);
         for name in NAMES {
-            fs::hard_link(&marker, etc.join(name)).map_err(|_| format!("cannot acquire {name}"))?;
+            fs::hard_link(&marker, etc.join(name)).map_err(|e| {
+                if e.kind() == io::ErrorKind::AlreadyExists {
+                    "password file busy".to_owned()
+                } else {
+                    format!("cannot acquire {name}: {e}")
+                }
+            })?;
         }
         if Db::load(root)? != *old {
             return Err("account database changed".into());

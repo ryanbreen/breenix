@@ -44,6 +44,17 @@ with tempfile.TemporaryDirectory(dir=".") as temp:
     run("chfn", "-f", "x" * 600, "-r", "y" * 420, "a", success=False)
     assert (etc / "passwd").read_bytes() == before
 
+    def passwd_status(*args):
+        return subprocess.run([bins / "passwd", "--root", etc.parent, *args],
+                              capture_output=True, check=False).returncode
+
+    codes = [passwd_status("-S", "absent"), passwd_status("-n", "abc", "a"),
+             passwd_status("--unknown"), passwd_status("-u", "a")]
+    put("shadow.lock", f"{os.getpid()}\n".encode(), 0o600)
+    codes.append(passwd_status("-e", "a"))
+    assert codes == [1, 6, 6, 3, 5], codes
+    (etc / "shadow.lock").unlink()
+
     run("chfn", "-f", b"A\xff", "-r", "9", "-w", "123", "a")
     before = (etc / "passwd").read_bytes()
     assert b":A\xff,9,123,:" in before

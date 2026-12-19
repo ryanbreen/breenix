@@ -185,6 +185,17 @@ pub fn main(tool: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
 }
 
 fn exit_status(tool: &str, error: &str) -> u8 {
+    if tool == "passwd" {
+        return match error {
+            "unlock would leave a passwordless account" => 3,
+            "password file busy" => 5,
+            "invalid option or missing value"
+            | "expected one name"
+            | "invalid number"
+            | "incompatible options" => 6,
+            _ => 1,
+        };
+    }
     match error {
         "invalid option or missing value"
         | "expected one name"
