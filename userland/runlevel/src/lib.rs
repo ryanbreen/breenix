@@ -12,9 +12,7 @@ use std::{
 mod tests;
 
 fn fallback(bytes: &[u8]) -> Option<[u8; 2]> {
-    let mut levels = bytes.iter().copied().filter(|c| !c.is_ascii_whitespace());
-    let pair = [levels.next()?, levels.next()?];
-    (levels.next().is_none() && pair.iter().all(u8::is_ascii_alphanumeric)).then_some(pair)
+    Some([b'N', *bytes.first()?])
 }
 
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {

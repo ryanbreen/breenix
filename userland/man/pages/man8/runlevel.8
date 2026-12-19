@@ -7,7 +7,8 @@ runlevel \- report the last run level change
 Read the run level record from UTMP or the live login database.
 Print the previous level, a space, and the current level.
 N in the first position means no previous level was recorded.
-If the live record is unavailable, try /var/run/runlevel.
+If the live record is unavailable, use the first byte of /var/run/runlevel
+as the current level and print N for the previous level.
 .SH EXIT STATUS
 Return zero for a pair of levels. Print unknown and return one
 when the levels cannot be determined.
