@@ -116,6 +116,9 @@ impl Seed {
                 "$(printf '%s\\n' \"$x\")",
                 "$(printf '\\377')",
                 "$(printf '%s' \"$(printf %s \"$1\")\")",
+                "`printf '%s\\n\\n' \"$x\"`",
+                "`printf '\\377'`",
+                "`printf %s \\`printf %s \"$1\"\\``",
                 "$((2 + $#))",
             ]),
             &["a", "$x", "$1"],
@@ -177,6 +180,59 @@ impl Seed {
         )
     }
 
+    // 2.7.1-3 and 2.7.7. Read the file back so that append, truncation,
+    // and an overwrite at the start give distinguishable output.
+    fn file(&mut self) -> Form {
+        form(
+            "printf '%s\\n' ~0 >data\n~1\n~2",
+            &["printf '%s\\n' ~0 >data\n~2", "printf x >data\n~1", "~1"],
+            vec![
+                self.value(),
+                form(
+                    self.pick(&[
+                        "printf '%s\\n' ~0 >>data",
+                        "printf '%s\\n' ~0 >data",
+                        "(set -C; printf '%s\\n' ~0 >|data)",
+                        "printf x 1<>data",
+                    ]),
+                    &[
+                        "printf x >data",
+                        "printf x 1<>data",
+                        "printf x >>data",
+                        "printf x >|data",
+                    ],
+                    vec![self.value()],
+                ),
+                form(
+                    "while IFS= read -r v; do printf '<%s>' \"$v\"; done ~0",
+                    &["read v ~0", "read v ~0\nprintf %s \"$v\""],
+                    vec![leaf(self.pick(&["<data", "<>data"]), &["<data"])],
+                ),
+            ],
+        )
+    }
+
+    // Keep the action and sender paired, including during reduction.
+    fn signal_trap(&mut self) -> Form {
+        form(
+            "trap '~0' ~1\nkill -s ~1 \"$$\"\nprintf '%s:%s' \"$?\" \"$x\"",
+            &["trap '~0' ~1\nkill -s ~1 \"$$\"", "trap '~0' ~1"],
+            vec![
+                leaf(
+                    self.pick(&[
+                        "printf %s \"$?\"",
+                        "printf %s \"$x\" >&2",
+                        "x=caught",
+                        "exit 3",
+                        "false",
+                    ]),
+                    &["printf x", ":"],
+                ),
+                leaf(self.pick(&["USR1", "USR2", "HUP", "TERM"]), &["HUP"]),
+            ],
+        )
+    }
+
     fn command(&mut self, family: u64) -> Form {
         match family {
             0 => self.print(),
@@ -201,6 +257,7 @@ impl Seed {
                     ),
                 ],
             ),
+            3 if self.index(2) == 0 => self.file(),
             // 2.7.6. Left-to-right duplication and restoration.
             3 => form(
                 "{ ~0; printf e >&2; } ~1\nprintf r",
@@ -372,12 +429,18 @@ impl Seed {
 
 pub fn generate(seed: u64) -> Form {
     let mut rng = Seed(seed);
-    let mut cmd = rng.command(seed % 12);
+    let signal = seed % 12 == 4 && rng.index(2) == 0;
+    let mut cmd = if signal {
+        rng.signal_trap()
+    } else {
+        rng.command(seed % 12)
+    };
     // Newlines around a list keep a here-document terminator on its own line.
     for _ in 0..rng.index(3) {
         cmd = form(
             rng.pick(&[
-                "(\n~0\n)",
+                // 2.5.2: $$ still names the outer shell in a subshell.
+                if signal { "{\n~0\n}" } else { "(\n~0\n)" },
                 "{\n~0\n} >&2",
                 "if :; then\n~0\nfi",
                 "set -e\n~0",

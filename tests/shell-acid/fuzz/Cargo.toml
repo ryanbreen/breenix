@@ -1,0 +1,16 @@
+[package]
+name = "shell-acid-fuzz"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[bin]]
+name = "fuzz"
+path = "fuzz.rs"
+
+[dependencies]
+bu-hash = { path = "../../../userland/crates/bu-hash" }
+bu-sys = { path = "../../../userland/crates/bu-sys" }
+
+[workspace]
