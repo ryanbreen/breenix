@@ -1,0 +1,4 @@
+{prog}: zecho: command not found
+{prog}: fc: no command found
+{prog}: fc: no command found
+exit

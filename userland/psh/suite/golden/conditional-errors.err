@@ -1,0 +1,41 @@
+{prog}: eval: line 1: conditional binary operator expected
+{prog}: eval: line 1: syntax error near `b'
+{prog}: eval: line 1: `[[ a b ]]'
+{prog}: eval: line 2: syntax error near `]]'
+{prog}: eval: line 2: `[[ ]]'
+{prog}: eval: line 3: conditional binary operator expected
+{prog}: eval: line 3: syntax error near `]'
+{prog}: eval: line 3: `[[ a ]'
+{prog}: eval: line 4: unexpected argument `]]' to conditional binary operator
+{prog}: eval: line 4: syntax error near `]]'
+{prog}: eval: line 4: `[[ a = ]]'
+{prog}: eval: line 5: unexpected argument `]]' to conditional unary operator
+{prog}: eval: line 5: syntax error near `]]'
+{prog}: eval: line 5: `[[ -f ]]'
+{prog}: eval: line 6: conditional binary operator expected
+{prog}: eval: line 6: syntax error near `-a'
+{prog}: eval: line 6: `[[ a -a b ]]'
+{prog}: eval: line 7: conditional binary operator expected
+{prog}: eval: line 7: syntax error near `5'
+{prog}: eval: line 7: `[[ -eq 5 ]]'
+{prog}: eval: line 8: syntax error in conditional expression
+{prog}: eval: line 8: syntax error near `b'
+{prog}: eval: line 8: `[[ a = a b ]]'
+{prog}: eval: line 9: syntax error in conditional expression
+{prog}: eval: line 9: syntax error near `-n'
+{prog}: eval: line 9: `[[ -n = -n ]]'
+{prog}: eval: line 10: syntax error near `]]'
+{prog}: eval: line 10: `[[ a && ]]'
+{prog}: eval: line 11: unexpected token `]]', expected `)'
+{prog}: eval: line 11: syntax error near `]]'
+{prog}: eval: line 11: `[[ ( a ]]'
+{prog}: eval: line 12: unexpected token `;', conditional binary operator expected
+{prog}: eval: line 12: syntax error near `;'
+{prog}: eval: line 12: `[[ a ; b ]]'
+{prog}: eval: line 13: syntax error near unexpected token `]]'
+{prog}: eval: line 13: `[[ a ]] ]]'
+{prog}: eval: line 14: syntax error near unexpected token `[['
+{prog}: eval: line 14: `[[ a ]] [[ b ]]'
+{prog}: eval: line 15: conditional binary operator expected
+{prog}: eval: line 15: syntax error near `b'
+{prog}: eval: line 15: `x=1; [[ a b ]]; echo no'

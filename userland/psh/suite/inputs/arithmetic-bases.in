@@ -1,0 +1,13 @@
+t() { if command eval "$1"; then echo "T $1"; else echo "$? $1"; fi; }
+d=08 v=10#09
+t '[[ 10#$d -eq 8 && v+1 -eq 10 && -10#08 -eq -8 ]]'
+t '[[ 2#101 -eq 5 && 16#fF -eq 255 && 36#Z -eq 35 ]]'
+t '[[ 37#a -eq 10 && 37#A -eq 36 && 64#@ -eq 62 && 64#_ -eq 63 ]]'
+command eval '[[ 1#0 -eq 0 ]]'; echo $?
+command eval '[[ 65#0 -eq 0 ]]'; echo $?
+command eval '[[ 10# -eq 0 ]]'; echo $?
+command eval '[[ 2#3 -eq 0 ]]'; echo $?
+command eval '[[ 010#9 -eq 9 ]]'; echo $?
+command eval '[[ 10#8#1 -eq 0 ]]'; echo $?
+command eval '[[ 8_ -eq 8 ]]'; echo $?
+echo $((10#$d + 1)) $((v * 2)) $((16#ff))

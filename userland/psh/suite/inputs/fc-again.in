@@ -1,0 +1,21 @@
+echo one two one
+fc -s
+fc -s one=three
+fc -s two=x=y echo
+fc -s 1
+fc -s =z 1
+fc -s no; echo $?
+fc -s 99; echo $?
+fc -l
+echo "[$V]"
+V=v fc -s
+(exit 3)
+fc -s -- -1; echo $?
+set -v; fc -s 1 >o 2>&1; set +v; cat o; fc -s 1 2>o; cat o
+if true
+then echo if
+fi
+fc -e - if
+(fc -s 1)
+fc -l 12
+cat h

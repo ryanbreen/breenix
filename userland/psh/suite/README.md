@@ -60,6 +60,26 @@ leave out or avoid.
   such a job gives 127.
 - vi mode writes a control character as `^X`, also a tab, and a malformed byte
   in octal. Control-W removes one word and the blanks after it.
-- The history file has one line for each line of a command. A command of
-  several lines is several entries when a later shell reads them.
-- Arrays, `+=`, and the other extensions of the reference are absent.
+- In the history file, each line of a command after its first starts with a
+  NUL, so a later shell reads the command as one. The reference writes the
+  lines as they are, and then reads each one as a command.
+- `fc` does not run a here-document that has no end. The reference runs it
+  with the text up to there, as it does in a script.
+- The history, and the lists of `fc`, keep a command of several lines as it
+  was typed. The reference joins the lines with `;`.
+- `fc -s old=new` changes the first `old` only, as POSIX says. The reference
+  changes each one. A second `old=new` is an operand, and so an error.
+- The argument of `fc -e` is the name of one utility, as POSIX says, so it
+  can have blanks. The reference reads it as shell text. `FCEDIT` is shell
+  text in both.
+- `fc` writes the commands that it runs only with `set -v`, since POSIX keeps
+  its standard error for diagnostics. The reference writes them each time.
+- `fc -r` with a `first` that is newer than `last` lists from old to new.
+- A number that is out of range names the nearest command in `fc -l` and in
+  an edit. For `fc -s`, and for an edit of one command, it is an error.
+- A `)` in a command substitution inside `$((` does not end the expression.
+  The reference takes `$(( $(case a in a) echo 2;; esac) + 1 ))` for a command.
+- In `[[`, the reference names an operator or a newline in another way after
+  `syntax error near`, and writes one more line when the input ends.
+- `BASH_REMATCH` is the only name that takes a subscript. Arrays, `+=`, and
+  the other extensions of the reference are absent.

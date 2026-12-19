@@ -72,7 +72,8 @@ fn mtime(file: &Metadata) -> (i64, i64) {
     (file.mtime(), file.mtime_nsec())
 }
 
-fn file_pair(a: &[u8], op: &[u8], b: &[u8]) -> bool {
+/// Compare two files with `-ef`, `-nt`, or `-ot`.
+pub fn file_pair(a: &[u8], op: &[u8], b: &[u8]) -> bool {
     let left = fs::metadata(OsStr::from_bytes(a)).ok();
     let right = fs::metadata(OsStr::from_bytes(b)).ok();
     match op {
@@ -85,7 +86,8 @@ fn file_pair(a: &[u8], op: &[u8], b: &[u8]) -> bool {
     }
 }
 
-fn unary(op: &[u8], arg: &[u8]) -> Condition {
+/// Apply a unary operator such as `-f`. The error says why it cannot be.
+pub fn unary(op: &[u8], arg: &[u8]) -> Condition {
     match op {
         b"-n" => return Ok(!arg.is_empty()),
         b"-z" => return Ok(arg.is_empty()),
