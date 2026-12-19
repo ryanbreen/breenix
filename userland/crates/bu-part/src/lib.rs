@@ -187,6 +187,13 @@ impl Table {
             if m[450] != 238 || m[462..510].iter().any(|&v| v != 0) {
                 return Err(invalid());
             }
+            // Validate both copies against the geometry recorded before growth.
+            let end = quad(&h, 32);
+            if end < 67 || end >= sectors {
+                return Err(invalid());
+            }
+            let sectors = end + 1;
+            t.sectors = sectors;
             let backup = read(f, (sectors - 1) * 512, 512)?;
             let entries = read(f, 1024, 16384)?;
             if entries != read(f, (sectors - 33) * 512, 16384)? || h[40..72] != backup[40..72] {

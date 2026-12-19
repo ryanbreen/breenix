@@ -589,6 +589,12 @@ fn process(path: &OsStr, action: &str, quiet: bool, out: &mut impl Write) -> Res
     let mut f = bu_probe::image(Path::new(path), action.is_empty())?;
     let len = f.metadata()?.len() as usize;
     let table = Table::load(&mut f)?;
+    if table.as_ref().is_some_and(|t| t.sectors != len / 512) {
+        if action.is_empty() {
+            return Err(Error::other("cannot edit a displaced GPT backup"));
+        }
+        writeln!(io::stderr(), "GPT backup is not at the end of the image")?;
+    }
     let path = path.as_bytes();
     match action {
         "list" => list(out, path, len, table.as_ref()),

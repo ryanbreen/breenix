@@ -270,6 +270,12 @@ fn run(p: &Parsed<'_>, out: &mut impl Write, _name: &str) -> Result<u8> {
         let mut f = bu_probe::image(Path::new(path), !list)?;
         let len = f.metadata()?.len() as usize;
         let t = Table::load(&mut f)?;
+        if t.as_ref().is_some_and(|t| t.sectors != len / 512) {
+            if !list {
+                return Err(Error::other("cannot edit a displaced GPT backup"));
+            }
+            writeln!(io::stderr(), "GPT backup is not at the end of the image")?;
+        }
         if list {
             sfdisk::list(out, path.as_bytes(), len, t.as_ref())?
         } else {
