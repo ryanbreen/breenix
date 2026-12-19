@@ -121,6 +121,7 @@
     {"id": "trap-exit", "source": "gnu", "argv": []},
     {"id": "trap-actions", "source": "gnu", "argv": []},
     {"id": "trap-list", "source": "gnu", "argv": []},
+    {"id": "trap-nested", "source": "manual", "argv": []},
     {"id": "trap-wait", "source": "gnu", "argv": []},
     {"id": "trap-child", "source": "gnu", "argv": []},
     {"id": "trap-ignored-child", "source": "gnu", "argv": []},

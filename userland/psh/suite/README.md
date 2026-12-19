@@ -49,6 +49,9 @@ leave out or avoid.
   before the inversion.
 - A signal that was ignored when a script started stays ignored, and `trap`
   does not list it.
+- `trap` in a subshell lists the actions from just before that subshell, as
+  2.15 says. In a subshell of a subshell, and in `(trap) | cat`, those are only
+  the ignored signals. The reference lists the actions of the main shell.
 - SIGQUIT keeps its default action in a script.
 - `kill` accepts signal names in either case, and with a `SIG` prefix. It has
   no names for real-time signals.

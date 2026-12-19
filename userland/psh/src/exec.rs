@@ -370,6 +370,7 @@ impl Shell {
             Kind::Brace(list) => self.list(list, tail),
             Kind::Subshell(list) => {
                 if tail && !self.stays() {
+                    self.traps.nest();
                     self.jobs.inherited = true;
                     self.loops = 0;
                     return self.list(list, true).or(Err(Unwind::Exit));

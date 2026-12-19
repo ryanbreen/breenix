@@ -240,7 +240,7 @@ impl Traps {
         let own = std::mem::take(&mut self.actions);
         let ignored = own.iter().filter(|(_, action)| action.is_empty());
         self.actions = ignored.map(|(&n, _)| (n, Bytes::new())).collect();
-        self.inherited.get_or_insert(own);
+        self.inherited = Some(own);
         self.session = Session::default();
         self.children = false;
         self.exiting = false;
@@ -255,6 +255,12 @@ impl Traps {
                 .filter(|&n| self.states[n as usize].now.is_some())
                 .collect::<Vec<_>>(),
         );
+    }
+
+    /// Begin a subshell that this process runs in its own place. It has no
+    /// actions to reset then, only signals that it ignores.
+    pub fn nest(&mut self) {
+        self.inherited = Some(self.actions.clone());
     }
 
     /// Set the action of a condition, or go back to the default without one.
