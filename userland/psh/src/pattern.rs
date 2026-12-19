@@ -312,7 +312,17 @@ fn set(chars: &[Char]) -> Option<(Token, usize)> {
         if let Some((kind, name, len)) = bracketed(&chars[i..]) {
             i += len;
             if kind == ':' {
-                items.push(Element::Class(class(&name)?));
+                // The two names that POSIX does not have.
+                match &name[..] {
+                    "word" => {
+                        items.push(Element::Class(Class::Alnum));
+                        items.push(Element::Range(Unit::Scalar('_'), Unit::Scalar('_')));
+                    }
+                    "ascii" => {
+                        items.push(Element::Range(Unit::Scalar('\0'), Unit::Scalar('\x7f')));
+                    }
+                    _ => items.push(Element::Class(class(&name)?)),
+                }
                 continue;
             }
             let mut name = name.chars();
