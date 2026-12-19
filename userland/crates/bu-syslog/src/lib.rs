@@ -180,6 +180,8 @@ impl Rule {
             for m in slots {
                 if exclude {
                     *m &= !mask
+                } else if exact {
+                    *m |= mask
                 } else {
                     *m = mask
                 }

@@ -1,5 +1,13 @@
 use bu_cron::parse;
 #[test]
+fn clock_changes() {
+    let j = parse(b"CRON_TZ=UTC\n30 1 * * * fixed\n30 * * * * hourly\n").unwrap();
+    assert!(j[0].scheduled(&[3600, 7200]).unwrap());
+    assert!(!j[0].scheduled(&[7100, 3600, 5400]).unwrap());
+    assert!(j[1].scheduled(&[7100, 3600, 5400]).unwrap());
+    assert!(j[0].scheduled(&[91800, 5400]).unwrap());
+}
+#[test]
 fn calendar_and_environment() {
     let jobs=parse(b"CRON_TZ=UTC\nMAILTO=\"\"\n@reboot echo \xff\n0 0 13 jan tue-thu/2 cat%a%b\\%c\nMAILTO=b\n@daily next\n").unwrap();
     assert!(jobs[0].reboot());

@@ -188,7 +188,9 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
         fs::remove_file(path)?;
         return Ok(0);
     }
-    sigaction(SIGHUP, Some(&Sigaction::counted()), None)?;
+    let mut hup = Sigaction::counted();
+    hup.flags = bu_sys::signal::SA_RESTART;
+    sigaction(SIGHUP, Some(&hup), None)?;
     let (tx, rx) = std::sync::mpsc::sync_channel(64);
     if has("inet") {
         let port = value("bind-port")

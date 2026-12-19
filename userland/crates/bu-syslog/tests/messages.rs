@@ -1,5 +1,10 @@
 use bu_syslog::*;
 #[test]
+fn exact_levels_share_a_destination() {
+    let r = rules(b"*.=info;*.=notice /log").unwrap();
+    assert!(r[0].matches(14) && r[0].matches(13) && !r[0].matches(12));
+}
+#[test]
 fn priorities_and_exclusions() {
     let rules = rules(b"*.info;mail.none;local3.!=warning /log\xff\n").unwrap();
     let r = &rules[0];

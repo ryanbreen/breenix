@@ -37,7 +37,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             let _ = out.write_all(e.as_bytes());
             let _ = writeln!(out);
 
-            return ExitCode::from(2);
+            return ExitCode::from(3);
         }
     };
     for o in &parsed.options {
@@ -60,7 +60,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         Ok(n) => ExitCode::from(n),
         Err(e) => {
             let _ = writeln!(io::stderr(), "start-stop-daemon: {e}");
-            ExitCode::from(2)
+            ExitCode::from(3)
         }
     }
 }

@@ -156,23 +156,35 @@ fn execute(job: Job, level: u8, scratch: bool) -> io::Result<bool> {
     }
     Ok(success)
 }
-fn jobs(data: &[u8], at: Option<i64>, level: u8, scratch: bool) -> io::Result<u8> {
+fn jobs(data: &[u8], times: &[i64], level: u8, scratch: bool, wait: bool) -> io::Result<u8> {
     let mut tasks = Vec::new();
+    let mut failed = false;
     for job in bu_cron::parse(data)? {
-        if match at {
-            None => job.reboot(),
-            Some(t) => job.due(t)?,
-        } {
-            tasks.push(std::thread::Builder::new().spawn(move || execute(job, level, scratch))?);
+        if !job.scheduled(times)? {
+            continue;
+        }
+        match std::thread::Builder::new().spawn(move || match execute(job, level, scratch) {
+            Ok(success) => success,
+            Err(e) => {
+                log(e.to_string().as_bytes());
+                false
+            }
+        }) {
+            Ok(handle) => tasks.push(handle),
+            Err(e) => {
+                failed = true;
+                log(e.to_string().as_bytes())
+            }
         }
     }
-    let mut failed = false;
-    for task in tasks {
-        failed |= !task.join().map_err(|_| bad("job failed"))??
+    if wait {
+        for task in tasks {
+            failed |= !task.join().unwrap_or(false)
+        }
     }
     Ok(u8::from(failed))
 }
-fn dispatch(name: &OsStr, at: Option<i64>, level: u8) -> io::Result<u8> {
+fn dispatch(name: &OsStr, times: &[i64], level: u8) -> io::Result<u8> {
     use bu_sys::process::{setgroups, setresgid, setresuid};
     if bu_sys::user_ids() != (0, 0) {
         return Err(spool::denied());
@@ -191,7 +203,7 @@ fn dispatch(name: &OsStr, at: Option<i64>, level: u8) -> io::Result<u8> {
     if bu_sys::user_ids() != (uid, uid) {
         return Err(spool::denied());
     }
-    jobs(&data, at, level, false)
+    jobs(&data, times, level, false, true)
 }
 fn now() -> io::Result<u64> {
     Ok(SystemTime::now()
@@ -215,16 +227,16 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
         .filter(|x| *x <= 15)
         .ok_or_else(|| bad("invalid log level"))?;
     if let Some(name) = value("dispatch") {
-        let at = p
+        let times = p
             .operands
-            .first()
+            .iter()
             .map(|s| {
                 s.to_str()
                     .and_then(|t| t.parse().ok())
                     .ok_or_else(|| bad("invalid minute"))
             })
-            .transpose()?;
-        return dispatch(name, at, level);
+            .collect::<io::Result<Vec<i64>>>()?;
+        return dispatch(name, &times, level);
     }
     let scratch = value("spool").map(Path::new);
     if !p.operands.is_empty() || has("once") && scratch.is_none() {
@@ -235,12 +247,18 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
         return Ok(0);
     }
     let mut children = Vec::<Child>::new();
-    let mut at = None;
+    let mut times = Vec::<i64>::new();
     loop {
         if let Some(dir) = scratch {
             let uid = bu_sys::user_ids().0;
             spool::directory(dir, uid)?;
-            let status = jobs(&spool::read(&dir.join("crontab"), uid)?, at, level, true)?;
+            let status = jobs(
+                &spool::read(&dir.join("crontab"), uid)?,
+                &times,
+                level,
+                true,
+                has("once"),
+            )?;
             if has("once") {
                 return Ok(status);
             }
@@ -263,17 +281,22 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
                     .arg(level.to_string())
                     .arg("--dispatch")
                     .arg(name);
-                if let Some(t) = at {
-                    worker.arg(t.to_string());
+                worker.args(times.iter().map(i64::to_string));
+                match worker.spawn() {
+                    Ok(child) => children.push(child),
+                    Err(e) => log(e.to_string().as_bytes()),
                 }
-                children.push(worker.spawn()?);
             }
         }
-        let next = (now()? / 60 + 1) * 60;
-        while now()? < next {
-            bu_sys::screen::poll_input(None, Duration::from_secs(next.saturating_sub(now()?)))?;
+        let start = now()?;
+        if times.is_empty() {
+            times.push(start as i64);
         }
-        at = Some(now()? as i64);
+        bu_sys::screen::poll_input(None, Duration::from_secs(60 - start % 60))?;
+        if times.len() == 181 {
+            times.remove(0);
+        }
+        times.push(now()? as i64);
     }
 }
 fn detach() -> io::Result<()> {

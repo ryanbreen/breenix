@@ -13,6 +13,7 @@ pub struct Job {
 struct Calendar {
     bits: [u64; 5],
     either: bool,
+    fixed: bool,
 }
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid crontab")
@@ -117,8 +118,12 @@ fn entry(mut line: &[u8], env: &Env) -> Option<Job> {
     } else {
         let mut bits = [0; 5];
         let mut either = true;
+        let mut fixed = true;
         for (i, slot) in bits.iter_mut().enumerate() {
             let word = token(&mut spec)?;
+            if i < 2 && word.contains(&b'*') {
+                fixed = false
+            }
             if (i == 2 || i == 4) && word.starts_with(b"*") {
                 either = false
             }
@@ -127,7 +132,11 @@ fn entry(mut line: &[u8], env: &Env) -> Option<Job> {
         if !special {
             line = spec
         }
-        Some(Calendar { bits, either })
+        Some(Calendar {
+            bits,
+            either,
+            fixed,
+        })
     };
     let (command, input) = command(line);
     if command.is_empty() || command.iter().all(u8::is_ascii_whitespace) {
@@ -135,7 +144,7 @@ fn entry(mut line: &[u8], env: &Env) -> Option<Job> {
     }
     let zone = match env.get(b"CRON_TZ".as_slice()) {
         Some(tz) => Zone::load(Some(std::str::from_utf8(tz).ok()?)),
-        None => Zone::load(None),
+        None => Zone::load(std::env::var("TZ").ok().as_deref()),
     }
     .ok()?;
     Some(Job {
@@ -183,15 +192,55 @@ pub fn parse(data: &[u8]) -> io::Result<Vec<Job>> {
     Ok(jobs)
 }
 impl Job {
+    // cron(8) treats a wall-clock change under three hours specially
+    // for fixed hours and minutes. An empty history is daemon startup.
+    pub fn scheduled(&self, times: &[i64]) -> io::Result<bool> {
+        let Some((&now, past)) = times.split_last() else {
+            return Ok(self.reboot());
+        };
+        if past.is_empty() || !self.calendar.as_ref().is_some_and(|c| c.fixed) {
+            return self.due(now);
+        }
+        let mut high = None::<i64>;
+        for &t in past {
+            let minute = self.local_minute(t)?;
+            high = Some(match high {
+                Some(last) if minute.abs_diff(last) < 180 => minute.max(last),
+                _ => minute,
+            });
+        }
+        let current = self.local_minute(now)?;
+        let last = high.ok_or_else(invalid)?;
+        if current.abs_diff(last) >= 180 {
+            return self.due(now);
+        }
+        let utc = Zone::utc();
+        for minute in last + 1..=current {
+            if self.matches(&utc, minute * 60)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    fn local_minute(&self, t: i64) -> io::Result<i64> {
+        let offset = self
+            .zone
+            .format(Timestamp::new(t, 0).map_err(|_| invalid())?, "%z")
+            .map_err(|_| invalid())?;
+        let n = offset.parse::<i64>().map_err(|_| invalid())?;
+        Ok(t.div_euclid(60) + (n / 100) * 60 + n % 100)
+    }
     pub fn reboot(&self) -> bool {
         self.calendar.is_none()
     }
     pub fn due(&self, seconds: i64) -> io::Result<bool> {
+        self.matches(&self.zone, seconds)
+    }
+    fn matches(&self, zone: &Zone, seconds: i64) -> io::Result<bool> {
         let Some(c) = &self.calendar else {
             return Ok(false);
         };
-        let date = self
-            .zone
+        let date = zone
             .format(
                 Timestamp::new(seconds, 0).map_err(|_| invalid())?,
                 "%M %H %d %m %w",

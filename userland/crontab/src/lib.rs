@@ -108,7 +108,7 @@ fn publish(path: &Path, data: &[u8]) -> io::Result<()> {
     }
     result
 }
-fn edit(uid: u32, old: &[u8]) -> io::Result<Vec<u8>> {
+fn edit(uid: u32, old: &[u8], saved: &mut Option<PathBuf>) -> io::Result<Vec<u8>> {
     let dir = random(Path::new("/tmp"))?;
     fs::DirBuilder::new().mode(0o700).create(&dir)?;
     let path = dir.join("table");
@@ -124,17 +124,52 @@ fn edit(uid: u32, old: &[u8]) -> io::Result<Vec<u8>> {
             .filter_map(std::env::var_os)
             .find(|x| !x.is_empty())
             .unwrap_or_else(|| "vi".into());
-        let status = Command::new(editor).arg(&path).status()?;
+        use bu_sys::signal::{sigaction, Sigaction, SIGINT, SIGQUIT};
+        // A caught disposition resets on exec, so the editor handles its own terminal signals.
+        for sig in [SIGINT, SIGQUIT] {
+            sigaction(sig, Some(&Sigaction::counted()), None)?;
+        }
+        *saved = Some(path.clone());
+        let mut line = editor;
+        line.push(" \"$1\"");
+        let status = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(line)
+            .arg("crontab")
+            .arg(&path)
+            .status()?;
         if !status.success() {
             return Err(bad("editor failed"));
         }
         spool::read(&path, uid)
     })();
-    let _ = fs::remove_file(path);
-    let _ = fs::remove_dir(dir);
+    if saved.is_none() {
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(dir);
+    }
     result
 }
 fn run(p: Parsed<'_>) -> io::Result<u8> {
+    let mut saved = None;
+    let result = manage(p, &mut saved);
+    if let Some(path) = saved {
+        // Never access the caller's temporary tree with the spool identity.
+        let (uid, euid) = bu_sys::user_ids();
+        if uid != euid {
+            bu_sys::process::setresuid(uid, uid, uid)?;
+        }
+        if result.is_ok() {
+            let _ = fs::remove_file(&path);
+            if let Some(dir) = path.parent() {
+                let _ = fs::remove_dir(dir);
+            }
+        } else {
+            let _ = writeln!(io::stderr(), "crontab: edits saved in {}", path.display());
+        }
+    }
+    result
+}
+fn manage(p: Parsed<'_>, saved: &mut Option<PathBuf>) -> io::Result<u8> {
     use bu_sys::process::setresuid;
     let (uid, euid) = bu_sys::user_ids();
     let mut mode = "install";
@@ -206,21 +241,21 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
         return Err(denied());
     }
     let data = if mode == "edit" {
-        edit(uid, &old)?
+        edit(uid, &old, saved)?
     } else if p.operands[0] == "-" {
         spool::bounded(io::stdin().lock())?
     } else {
         spool::bounded(File::open(p.operands[0])?)?
     };
+    if mode == "edit" && data == old {
+        return Ok(0);
+    }
     bu_cron::parse(&data)?;
     if mode == "dry-run" {
         writeln!(
             io::stderr(),
             "The syntax of the crontab file was successfully checked."
         )?;
-        return Ok(0);
-    }
-    if mode == "edit" && data == old {
         return Ok(0);
     }
     if elevate {

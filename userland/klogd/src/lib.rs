@@ -118,11 +118,19 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
         let mut dev = File::open("/dev/kmsg")?;
         let mut buf = [0; 8192];
         loop {
-            let n = dev.read(&mut buf)?;
+            let n = match dev.read(&mut buf) {
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => continue, // overwritten record
+                r => r?,
+            };
             if n == 0 {
                 break;
             }
-            forward(&buf[..n])?
+            if let Err(e) = forward(&buf[..n]) {
+                if value("file").is_some() {
+                    return Err(e);
+                }
+                eprintln!("klogd: {e}")
+            }
         }
     }
     Ok(0)

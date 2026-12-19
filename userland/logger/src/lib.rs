@@ -130,6 +130,9 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
             _ => (),
         }
     }
+    if pri < 8 {
+        pri += 8;
+    }
     let hostname = if host {
         bu_sys::system_fields()?[1].clone()
     } else {
@@ -138,7 +141,9 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
     let socket = UnixDatagram::unbound()?;
     let connected = match socket.connect(path) {
         Ok(()) => true,
-        Err(e) if errors.unwrap_or(true) => {
+        Err(e)
+            if errors.unwrap_or_else(|| std::path::Path::new("/run/systemd/system").is_dir()) =>
+        {
             let mut out = io::stderr().lock();
             out.write_all(b"logger: socket ")?;
             out.write_all(path.as_bytes())?;
