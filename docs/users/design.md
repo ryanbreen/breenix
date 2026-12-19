@@ -156,6 +156,8 @@ without a shadow line cannot log in.
 | `passwd [name]` | `/usr/bin`, 4755 root | Your own password after the old one; root may set anyone's. At least 8 characters. |
 | `su [-] [name]` | `/bin`, 4755 root | The target's password unless the caller is root. Becoming uid 0 is limited to `wheel`. `-` gives a login environment. |
 | `sudo [-u user] [-i] [-n] cmd` | `/usr/bin`, 4755 root | The policy below. |
+| `write user [tty]` | `/usr/bin`, 2755 root:tty | Send a message to a login terminal that permits messages. |
+| `wall [-n] [message or file]` | `/usr/bin`, 2755 root:tty | Broadcast to writable login terminals. A non-root caller cannot read a file using the installed tty privilege. |
 
 **sudo-style admin.** The command is named `sudo` for the operator's habit; the policy grammar is ours and claims
 no sudoers compatibility.
@@ -318,7 +320,7 @@ desktop still runs as root; a graphical login is later main-path work.
 | `umask` | `umask-file`, `umask-dir`, `umask-fork`, `umask-threads` |
 | `layout` | `fhs-paths` (each table row's owner and mode), `shadow-0600`, `sudo-policy-0440`, `setuid-set` (no set-ID inode outside the design table), `run-cleared` |
 | `accounts` | `useradd-entries`, `useradd-home-0700`, `useradd-duplicate-refused`, `userdel-removes`, `usermod-groups`, `lock-serializes` (two concurrent useradds keep both), `interrupted-write-intact`, `passwd-own`, `passwd-other-refused`, `id-output` |
-| `su` | `setuid-set` (exactly su, passwd and sudo set-user-ID root; S11), `su-wrong-password-refused`, `su-root-ok`, `su-nonwheel-refused`, `su-dash-env`, `su-logged` |
+| `su` | `setuid-set` (su, passwd, and sudo set-user-ID root, plus wall and write set-group-ID tty), `su-wrong-password-refused`, `su-root-ok`, `su-nonwheel-refused`, `su-dash-env`, `su-logged` |
 | `sudo` | `sudo-wheel-ok`, `sudo-nonwheel-refused`, `sudo-wrong-password`, `sudo-env-reset`, `sudo-bad-policy-mode-refused`, `sudo-first-match` (two overlapping rules, each order), `sudo-argv-no-shell`, `sudo-logged` |
 | `login` | `login-user` (IDs, groups, HOME, cwd, shell), `login-root-refused`, `login-locked-refused`, `login-expired-refused`, `login-tty-owned`, `login-umask`, `logout-tty-restored`, `logout-revokes-terminal` |
 | `ssh` | `openssh-operator`, `openssh-root-refused` (the boot host's OpenSSH on the R240), `ssh-identity`, `ssh-root-refused`, `ssh-groups`, `ssh-pty-owner`, `ssh-bad-key-mode-refused` |

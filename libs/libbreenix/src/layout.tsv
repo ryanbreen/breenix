@@ -161,6 +161,9 @@ bin pinky bin 0755 0
 bin users bin 0755 0
 bin utmpdump bin 0755 0
 bin w bin 0755 0
+bin runlevel usr/bin 0755 0
+bin wall usr/bin 2755 5
+bin write usr/bin 2755 5
 bin who bin 0755 0
 bin tty bin 0755 0
 bin stty bin 0755 0
@@ -314,7 +317,7 @@ links usr/libexec/breenix/bu bu pmap printenv printf ps pstree pwd pwdx readlink
 links usr/libexec/breenix/bu bu reset resize rev rm rmdir script scriptreplay sed seq setconsole
 links usr/libexec/breenix/bu bu setfont setkeycodes setlogcons setsid sha1sum sha224sum sha256sum
 links usr/libexec/breenix/bu bu sha384sum sha512sum showkey shuf sleep sort split stat stdbuf
-links usr/libexec/breenix/bu bu last lastb lastlog mesg nologin pinky users utmpdump w who
+links usr/libexec/breenix/bu bu last lastb lastlog mesg nologin pinky runlevel users utmpdump w wall who write
 links usr/libexec/breenix/bu bu strings stty sync sysctl tac tail tar taskset tee test time timeout
 links usr/libexec/breenix/bu bu touch tput tr tree true truncate tset tty uname uncompress unexpand
 links usr/libexec/breenix/bu bu uniq unix2dos unlink unlzma unxz unzip uptime uudecode uuencode vdir

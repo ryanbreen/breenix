@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "program": "write",
+  "binary": "write",
+  "cases": [
+    {
+      "id": "missing",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "no-terminal",
+      "argv": [
+        "absent-login"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "explicit",
+      "argv": [
+        "absent-login",
+        "pts/42"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "session",
+      "argv": [
+        "absent-login"
+      ],
+      "source": "gnu",
+      "steps": [
+        {
+          "exit": true
+        }
+      ]
+    }
+  ]
+}

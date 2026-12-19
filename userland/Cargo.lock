@@ -276,6 +276,7 @@ dependencies = [
  "rev",
  "rm",
  "rmdir",
+ "runlevel",
  "script",
  "scriptreplay",
  "sed",
@@ -339,11 +340,13 @@ dependencies = [
  "view",
  "vmstat",
  "w",
+ "wall",
  "watch",
  "wc",
  "which",
  "who",
  "whoami",
+ "write",
  "xargs",
  "xxd",
  "xz",
@@ -1957,6 +1960,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "runlevel"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-utmp",
+]
+
+[[package]]
 name = "script"
 version = "0.1.4"
 dependencies = [
@@ -2575,6 +2587,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wall"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-locale",
+ "bu-opt",
+ "bu-sys",
+ "bu-utmp",
+ "libbreenix",
+]
+
+[[package]]
 name = "watch"
 version = "0.1.4"
 dependencies = [
@@ -2622,6 +2646,15 @@ name = "whoami"
 version = "0.1.4"
 dependencies = [
  "id",
+]
+
+[[package]]
+name = "write"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-utmp",
 ]
 
 [[package]]

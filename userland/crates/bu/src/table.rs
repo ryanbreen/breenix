@@ -178,6 +178,8 @@ const COMMANDS: &[Command] = &[
     ("rev", "rev", Pipe::Default, rev::main),
     ("rm", "rm", Pipe::Default, rm::main),
     ("rmdir", "rmdir", Pipe::Default, rmdir::main),
+    #[cfg(target_os = "breenix")]
+    ("runlevel", "runlevel", Pipe::Ignore, runlevel::main),
     ("script", "script", Pipe::Ignore, script::main),
     ("scriptreplay", "scriptreplay", Pipe::Ignore, scriptreplay::main),
     ("sed", "sed", Pipe::Default, sed::main),
@@ -252,11 +254,13 @@ const COMMANDS: &[Command] = &[
     ("vmstat", "vmstat", Pipe::Default, vmstat::main),
     #[cfg(target_os = "breenix")]
     ("w", "w", Pipe::Ignore, w::main),
+    ("wall", "wall", Pipe::Ignore, wall::main),
     ("watch", "watch", Pipe::Ignore, watch::main),
     ("wc", "wc", Pipe::Default, wc::main),
     ("which", "which", Pipe::Default, which::main),
     ("who", "who", Pipe::Ignore, who::main),
     ("whoami", "id", Pipe::Default, whoami::main),
+    ("write", "write", Pipe::Ignore, write::main),
     ("xargs", "xargs", Pipe::Ignore, xargs::main),
     ("xxd", "xxd", Pipe::Ignore, xxd::main),
     ("xz", "xz", Pipe::Ignore, xz::main),
