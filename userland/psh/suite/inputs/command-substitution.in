@@ -1,0 +1,18 @@
+show() { printf '<%s>' "$@"; echo; }
+show $(echo a; echo b) "$(echo a; echo b)" `echo c \`echo d\``
+show "`echo "e f"`" $(echo "$(echo "x  y")") "$(echo "$(echo "x  y")")"
+show $( (echo sub) ) $( case a in a) echo case;; esac ) "$(echo ')')" $(# comment )
+echo hash)
+x=$(printf 'a\n\n\n'); show "$x"
+show "$(printf ' a \n b \n')"
+show "$(case x in x) echo "in ) paren";; esac)" "$(echo "a \"quoted\" b")"
+x=$(exit 3); echo $?
+x=$(false) y=1; echo $?
+$(exit 4); echo $?
+x=1 $(exit 5); echo $?
+v=out; w=$(v=in; echo $v); show $v $w
+show "$(cat <<E
+in subst
+E
+)"
+echo $(echo x $(echo y $(echo z)))

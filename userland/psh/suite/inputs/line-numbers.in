@@ -1,0 +1,12 @@
+echo $LINENO
+f() {
+echo $LINENO
+}
+f; echo $LINENO
+echo \
+b
+cat <<E
+x
+E
+nope_cmd
+echo $LINENO

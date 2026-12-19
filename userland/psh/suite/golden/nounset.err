@@ -1,0 +1,4 @@
+{prog}: line 3: x: unbound variable
+{prog}: line 4: x: unbound variable
+{prog}: line 5: $1: unbound variable
+{prog}: line 6: x: unbound variable

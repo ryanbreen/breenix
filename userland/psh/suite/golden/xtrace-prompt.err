@@ -1,0 +1,5 @@
++5 echo a
++5 x=6
++6 f b
++6 echo b
++6 set +x

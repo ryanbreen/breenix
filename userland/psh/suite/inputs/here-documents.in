@@ -1,0 +1,55 @@
+p=val
+cat <<A; cat <<'B'; cat <<-C
+$p $((1+1)) $(echo cmd) \$p \a \\ "q" 'q' `echo bq`
+A
+$p $(no) \$p
+B
+	tabbed
+		two
+	C
+cat <<A | cat; cat <<"E O"
+one
+A
+two\
+three
+E O
+cat <<A
+joined \
+line
+A
+cat <<E
+${x:-"a b"} ${x:-'q'} \" \$ ${p#v}
+E
+f() { cat <<X
+in f $1
+X
+}
+f 1; f 2
+while read l; do cat <<Y
+$l!
+Y
+done <<Z
+p
+q
+Z
+cat <<EOF
+here $(cat <<IN
+inner
+IN
+) done
+EOF
+cat <<E <<F
+first
+E
+second
+F
+cat <<E && echo after
+E
+cat 0<<E-1
+by number
+E-1
+x=$(printf '%5000s' y); x=$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x
+y=$(cat <<E
+$x
+E
+); echo ${#y}

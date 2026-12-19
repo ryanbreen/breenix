@@ -1,0 +1,12 @@
+pick() { env >e; for n in a b; do while read -r l; do case $l in $n=*) echo "$l";; esac; done <e; done; }
+export a=1 b; pick
+b=2; pick
+a=3; pick
+unset a; pick
+x='q r'; export z=$x; echo "$z"
+y=x; export $y; export -p >e; while read -r l; do case $l in *' x='*) echo "$l";; esac; done <e
+readonly c=3 d; readonly -p >e; while read -r l; do case $l in *' c='*|*' d') echo "$l";; esac; done <e
+(c=4; echo no); echo $?
+(command unset c; echo $?)
+(readonly c=5; echo no) 2>/dev/null; echo $?
+echo $c

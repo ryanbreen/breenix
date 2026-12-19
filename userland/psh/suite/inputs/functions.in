@@ -1,0 +1,19 @@
+f() { echo "f:$#:$1"; return 7; }; f a b; echo $?; f
+g() if true; then echo g; fi; g
+foo () (
+ echo sub; x=lost; exit 2
+)
+foo || echo $?; echo "[$x]"
+x=out; h() { x=in; echo "$x"; }; h; echo $x
+k() { echo to-k; } >k.out; k; cat k.out
+r() { [ $1 -le 0 ] && return 0; echo $1; r $(($1-1)); }; r 3
+set -- keep; p() { set -- new args; echo "$*"; shift; echo $#; }; p a; echo "$*"
+a() { b "$@"; }; b() { for x do printf '[%s]' "$x"; done; echo; }; a 1 "2 3" ''
+f() { return; }; false; f; echo $?
+f() { (return 4); echo $?; return 2; echo no; }; f; echo $?
+once() { unset -f once; echo once; }; once; once 2>/dev/null; echo $?
+f() { echo old; }; f() { echo new; }; f
+f() { f() { echo inner; }; echo outer; }; f; f
+echo() { printf 'mine:%s\n' "$*"; }; echo hi; command echo hi; unset -f echo; echo hi
+v=1; s() { printf '%s\n' "$v"; }; v=2 s
+w() { cat; }; printf 'in\n' | w

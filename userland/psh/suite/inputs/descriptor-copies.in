@@ -1,0 +1,4 @@
+ulimit -n 10; exec 3>&- 4>&-
+echo data >log >&4; echo "$?"
+{ echo one >&4; echo "$?"; } >log
+read x <log; echo "$x"

@@ -1,4 +1,5 @@
 # commands	daily names	full groups (comma joins aliases, : required per spelling, ? optional per spelling, @ operand form)
+# psh is measured by its language, so its daily names include traps, job control, and [[ ]].
 # Section 4.1 families, restricted to shared command implementations in core.tsv.
 # Each #alias row gives the command, family, local mode, witness case, and exact argv.
 # vdir's long case forces long output with -g. The defaults case lists two empty directories. Their totals
@@ -54,6 +55,7 @@
 #witness	getopt	-n	name	-n	demo	-o	a	--	-z
 #witness	install	-g	group-denied	-d	-g	1	new
 #witness	install	-o	owner-denied	-o	0	src/f	new
+#witness	psh	-e	errexit-option	-ec	echo a; false; echo no
 #witness	readlink	-s	silent	-vs	file
 #witness	realpath	-e	existing	-e	absent
 ar	-v -r -c -s -t -x -d	-v -r -c -s -t -x -d -q -m -p -O -a -b,-i -D -U -u -f -P -N -o -S -T,--thin -l:,--record-libdeps: --output: --plugin: --target:
@@ -138,6 +140,7 @@ patch	-p -R -N -i --dry-run -b -E --merge	--merge? --posix -Y:,--basename-prefix
 pinky	-l -s	-l -s -b -h -p -f -w -i -q
 printenv	-0	-0,--null
 printf	@format	@format
+psh	-c -s @trap @job-control @conditional	-c -i -s -a -b -C -e -f -h -m -n -u -v -x @ignoreeof @nolog @pipefail @vi @trap @job-control @conditional
 pwd	-P -L	-L,--logical -P,--physical
 readlink	-f -s -e -m	-f,--canonicalize -e,--canonicalize-existing -m,--canonicalize-missing -n,--no-newline -s,--silent,-q,--quiet -v,--verbose -z,--zero
 realpath	-s -e -m --relative-to --relative-base	-e,--canonicalize-existing -m,--canonicalize-missing -E,--canonicalize -L,--logical -P,--physical -s,--strip,--no-symlinks --relative-to: --relative-base: -q,--quiet -z,--zero

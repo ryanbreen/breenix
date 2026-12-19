@@ -1,0 +1,5 @@
+{prog}: line 5: bin1/plain: Permission denied
+{prog}: line 6: ./d: Is a directory
+{prog}: line 7: nope_cmd: command not found
+{prog}: line 8: ./nope_cmd: No such file or directory
+{prog}: line 14: zz: command not found

@@ -1,0 +1,11 @@
+cd is a shell builtin
+: is a special shell builtin
+if is a shell keyword
+ll is aliased to `ls -l'
+1
+cd is a shell builtin
+if is a shell keyword
+ll is aliased to `ls -l'
+1
+zz is top/bin1/zz
+top/bin1/zz

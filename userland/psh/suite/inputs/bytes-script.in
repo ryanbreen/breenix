@@ -1,0 +1,9 @@
+printf 'echo "\377" \200\nx=\351; echo ${#x}$x\n' >s
+. ./s
+printf 'x\377y:\200\n' >d
+IFS=: read a b <d; echo "$a|$b|${#a}"
+eval "$(cat s)"
+v=$(cat d); echo "$v"
+cat <<E
+$a $(cat d)
+E

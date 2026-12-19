@@ -1,0 +1,19 @@
+set -e
+false || echo a
+false && echo no
+! true
+if false; then :; fi
+while false; do :; done
+{ false && true; }
+f() { false; echo in; }; f || echo no
+if f; then echo cond; fi
+x=$(false; echo sub); echo "[$x]"
+echo $(false) b
+false | true
+(set +e; false; echo c)
+echo "$(set +e; false; echo rc=$?)"
+export y=$(false); echo d
+(false; echo no) || echo no
+echo e
+x=$(echo f; false)
+echo no

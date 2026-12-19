@@ -1,0 +1,18 @@
+val 2 cmd $p \a \ "q" 'q' bq
+$p $(no) \$p
+tabbed
+two
+one
+two\
+three
+joined line
+a b 'q' \" $ al
+in f 1
+in f 2
+p!
+q!
+here inner done
+second
+after
+by number
+80000

@@ -1,0 +1,6 @@
+HOME=/h; echo ~ ~/y "~" \~ a~ ~/"x y" '~/x'
+t=~/z:~; echo $t
+p=x:~/bin:y; echo $p
+echo t=~
+HOME='/a b'; printf '<%s>' ~ ~/c; echo
+echo ${u-~} "${u-~}"

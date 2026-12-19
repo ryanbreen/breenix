@@ -1,0 +1,9 @@
+exec 4>f; echo four >&4; exec 4>&-; cat f
+(exec cat f; echo no)
+(exec 3<nofile; echo no); echo $?
+command exec 3<nofile; echo "on $?"
+(exec ./nofile; echo no) 2>/dev/null; echo $?
+(exec nofile; echo no); echo $?
+(x=1 exec env >e); while read -r l; do case $l in x=*) echo $l;; esac; done <e
+echo last >f; x=2 exec cat f
+echo no

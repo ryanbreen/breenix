@@ -77,6 +77,7 @@ od	7	7	18	23	Aliases -S=--strings -e=-F -h=-x -X=-H -I=-l -L=-l -o=-B. 30 prior 
 paste	3	3	4	3	Full roster -d -s -z
 patch	6	8	6	28	Distinct daily forms -p -R -N -i --dry-run -b -E --merge. Aliases --quiet=-s. 29 prior named groups
 printenv	1	1	2	1	Full roster -0
+psh	2	5	2	21	Daily forms -c -s and the language's traps, job control, and [[ ]]. Added -i, the settings of set, and those three
 readlink	3	4	10	7	Daily forms -f -s -e -m. Full roster -f -e -m -n -s -v -z
 realpath	3	5	10	10	Distinct daily forms -s -e -m --relative-to --relative-base. Aliases --no-symlinks=-s
 reset	1	1	1	13	Added @terminal @no-args. 11 prior named groups

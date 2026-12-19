@@ -1,0 +1,11 @@
+(exit 5) & p=$!; wait $p; echo $?
+wait $p 2>/dev/null; echo $?
+(exit 6) & (exit 7) & wait; echo $?
+wait 99999 2>/dev/null; echo $?
+echo a >f & wait; cat f
+cat & wait; echo "no input"
+{ read x <&3; echo "got $x"; } 3<<E & wait
+line
+E
+x=1; { x=2; } & wait; echo $x
+(exit 3) & a=$!; (exit 4) & b=$!; wait $a $b; echo $?

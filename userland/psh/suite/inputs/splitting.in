@@ -1,0 +1,15 @@
+# XCU 2.6.5: field splitting by white space and by other characters.
+show() { printf '<%s>' "$@"; echo; }
+x=" a  b "
+show $x "$x" pre$x"post" ""$x"" $x$x
+IFS=:; y=":a::b:"; show $y "$y" x$y
+IFS=": "; z=" a : b  c:: d "; show $z
+unset IFS; show $z
+IFS=; show $x
+IFS=,; e=; show $e; show "$e" $e; n=,; show $n; n=,,; show $n
+IFS='
+'; l='one two
+three'; show $l
+IFS=o; show $(echo foobar) "$(echo foobar)"
+IFS=x; show axb "axb" $(echo axb)
+v=1x2; show $((11)) ${v} ${nope-3x4}

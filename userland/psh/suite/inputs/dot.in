@@ -1,0 +1,7 @@
+. ./set.sh; echo "$? $v"
+. ./args.sh; set -- orig; . ./args.sh; echo $1
+. ./return.sh; echo $?
+PATH=$PATH:lib; . found.sh
+f() { . ./return.sh; echo "in f $?"; }; f
+. /dev/null; echo $?
+command . ./nofile; echo "on $?"

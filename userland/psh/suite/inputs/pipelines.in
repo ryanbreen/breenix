@@ -1,0 +1,15 @@
+{ echo a; echo b; } | { read l; echo "got $l"; cat; }
+(echo s; exit 3) | cat; echo $?
+echo a | (cat; exit 4); echo $?
+! true; echo $?; ! false; echo $?; ! true | false; echo $?
+echo p | read v; echo "[$v]"
+echo a | cat | cat | cat | cat
+echo x |
+
+cat
+false | true; echo $?
+echo e >&2 2>&1 | cat
+for i in 1 2 3; do echo $i; done | while read l; do [ "$l" = 2 ] && break; echo "l$l"; done
+echo a | while read x; do exit 4; done; echo $?
+i=0; while [ $i -lt 2000 ]; do echo 1234567890123456789012345678901234567890123456789; i=$((i+1)); done |
+{ n=0; while read l; do n=$((n+1)); done; echo $n; }

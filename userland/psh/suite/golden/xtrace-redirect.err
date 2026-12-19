@@ -1,0 +1,7 @@
++ v=1
++ true
++ v=2
++ cat nofile
++ v=3
++ :
++ set +x

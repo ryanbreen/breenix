@@ -1,0 +1,13 @@
+a=1 b=2; echo $a$b
+x=a\ b y="c d"e; echo "$x$y"
+x=1; x=2 y=$x; echo $y
+z= w=1; echo "[$z]$w"
+a=$(echo 1) b=$(false); echo $?
+q='*'; v=$q; echo "$v"
+a=3 env | cat >e1; while read -r l; do case $l in a=*) echo "$l";; esac; done <e1; echo $a
+A=1 eval 'echo $A'
+v=1 :; echo $v
+v=7; v=8 true; echo $v
+echo a=b c=d
+a=b=c; echo $a
+n=1; n=$n$n n=$n$n; echo $n

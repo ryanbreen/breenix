@@ -1,0 +1,2 @@
+unset dst; >"${dst:=report}"; echo "${dst-unset}" r*
+n=1; v=2 >"f$((n = 5))"; echo "$n $v" f*

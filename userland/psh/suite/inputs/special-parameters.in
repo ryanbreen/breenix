@@ -1,0 +1,14 @@
+show() { printf '<%s>' "$@"; echo; }
+set -- "a b" "" c
+show "$@"; show "$*"; show "x$@y"; show "$#" "${#}"
+show $@
+for i; do show "$i"; done
+set --; show "$@"; show "a$@"; show "$*"; show ""$@; show $#
+set -- 1 2 3 4 5 6 7 8 9 ten eleven
+show $10 ${10} "${11}" "${12-none}"
+(exit 7); show $?; show $?
+false; show "$?"
+test "$$" = "$(echo $$)" && echo same
+: & test -n "$!" && wait "$!" && echo waited
+IFS=-; set -- a b; show "$*"; IFS=; show "$*"; unset IFS; show "$*"
+v="$@"; show "$v"; v=$*; show "$v"

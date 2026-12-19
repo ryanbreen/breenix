@@ -1,0 +1,5 @@
+f() { :; }; alias ll='ls -l'
+type cd : if ll nope_cmd; echo $?
+command -V cd; command -V if; command -V ll; command -V nope_cmd; echo $?
+PATH=bin1; type zz >o; read a b c <o; echo "$a $b top${c#"$PWD"}"
+c=$(command -v zz); echo "top${c#"$PWD"}"
