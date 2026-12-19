@@ -11,8 +11,8 @@ use bu_sys::{
     set_terminal_attributes,
     shell::{self as sys, Fork},
     signal::{
-        kill as send, signame, Signal, REAL_TIME, SIGCONT, SIGHUP, SIGINT, SIGKILL, SIGTERM,
-        SIGTSTP, SIGTTIN,
+        self, kill as send, signame, Signal, SIGCONT, SIGHUP, SIGINT, SIGKILL, SIGTERM, SIGTSTP,
+        SIGTTIN,
     },
     terminal::TCSADRAIN,
     terminal_attributes, Termios,
@@ -74,9 +74,9 @@ impl State {
 /// How a signal ended a command, in words.
 fn death(status: ExitStatus) -> String {
     let signal = status.signal().and_then(Signal::from_number);
-    let real_time = status.signal().filter(|n| REAL_TIME.contains(n));
-    if let Some(number) = real_time {
-        return format!("Real-time signal {}", number - REAL_TIME.start());
+    let range = signal::real_time();
+    if let Some(number) = status.signal().filter(|n| range.contains(n)) {
+        return format!("Real-time signal {}", number - range.start());
     }
     let name = match signal {
         Some(Signal::HUP) => "Hangup",

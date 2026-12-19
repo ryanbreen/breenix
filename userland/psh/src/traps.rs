@@ -10,9 +10,9 @@ use bu_diag::TROUBLE;
 use bu_sys::{
     handlers::caught,
     signal::{
-        kill, sigaction, signame, Sigaction, Signal, SignalSet, REAL_TIME, SIGABRT, SIGALRM,
-        SIGCHLD, SIGHUP, SIGINT, SIGIO, SIGKILL, SIGPIPE, SIGQUIT, SIGSTOP, SIGTERM, SIGTSTP,
-        SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, SIG_IGN,
+        self, kill, sigaction, signame, Sigaction, Signal, SignalSet, SIGABRT, SIGALRM, SIGCHLD,
+        SIGHUP, SIGINT, SIGIO, SIGKILL, SIGPIPE, SIGQUIT, SIGSTOP, SIGTERM, SIGTSTP, SIGTTIN,
+        SIGTTOU, SIGUSR1, SIGUSR2, SIG_IGN,
     },
 };
 use std::{borrow::Cow, collections::BTreeMap, ops::RangeInclusive};
@@ -77,11 +77,12 @@ pub struct Traps {
 /// The name of a condition without its prefix. A real-time signal is named
 /// from the nearer end of their range, and a signal without a name is its number.
 pub fn name(number: i32) -> Cow<'static, str> {
-    let (first, last) = (*REAL_TIME.start(), *REAL_TIME.end());
+    let range = signal::real_time();
+    let (first, last) = (*range.start(), *range.end());
     if number == EXIT {
         return "EXIT".into();
     }
-    if REAL_TIME.contains(&number) {
+    if range.contains(&number) {
         return match (number - first, last - number) {
             (0, _) => "RTMIN".into(),
             (_, 0) => "RTMAX".into(),
@@ -98,17 +99,18 @@ pub fn name(number: i32) -> Cow<'static, str> {
 
 /// The signals that have names here, in order.
 pub fn named() -> impl Iterator<Item = i32> {
-    SIGNALS.filter(|&n| {
-        REAL_TIME.contains(&n)
-            || Signal::from_number(n).is_some() && !signame(n).ends_with("UNKNOWN")
+    let range = signal::real_time();
+    SIGNALS.filter(move |&n| {
+        range.contains(&n) || Signal::from_number(n).is_some() && !signame(n).ends_with("UNKNOWN")
     })
 }
 
 /// A real-time signal from its distance to either end of their range.
 fn real_time(name: &[u8]) -> Option<i32> {
+    let range = signal::real_time();
     let (base, sign, distance) = match (name.strip_prefix(b"RTMIN"), name.strip_prefix(b"RTMAX")) {
-        (Some(rest), _) => (*REAL_TIME.start(), b'+', rest),
-        (_, Some(rest)) => (*REAL_TIME.end(), b'-', rest),
+        (Some(rest), _) => (*range.start(), b'+', rest),
+        (_, Some(rest)) => (*range.end(), b'-', rest),
         _ => return None,
     };
     let distance = match distance.split_first() {
@@ -123,7 +125,7 @@ fn real_time(name: &[u8]) -> Option<i32> {
     } else {
         base.checked_sub(distance)?
     };
-    REAL_TIME.contains(&number).then_some(number)
+    range.contains(&number).then_some(number)
 }
 
 /// Whether the C library keeps the signal for itself. The kernel refuses an
@@ -557,12 +559,12 @@ pub fn trap(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     } else {
         (Some(&words[0][..]).filter(|a| *a != b"-"), &words[1..])
     };
-    let mut status = 0;
-    for word in conditions {
     if conditions.is_empty() {
         usage(shell, "trap", SYNOPSIS);
         return Err(failed(shell, TROUBLE));
     }
+    let mut status = 0;
+    for word in conditions {
         match parse(word) {
             Some(number) if action.is_some() && reserved(number) => {
                 shell.error_about(&[b"trap: ", &word[..]].concat(), "cannot be trapped");

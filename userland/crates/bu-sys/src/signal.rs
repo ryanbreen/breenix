@@ -52,13 +52,24 @@ names! {
 
 pub use self::SIGSYS as LAST_NAMED;
 
-/// SIGRTMIN to SIGRTMAX, as the programs of the host count them. signal(7)
-/// gives 34 for Linux, where the threading runtime has the two before it.
+/// SIGRTMIN to SIGRTMAX. The linked C library keeps the signals before them
+/// for its threads, and how many there are depends on the library.
 #[cfg(target_os = "linux")]
-pub const REAL_TIME: std::ops::RangeInclusive<i32> = 34..=64;
+pub fn real_time() -> std::ops::RangeInclusive<i32> {
+    // The Linux Standard Base defines both for SIGRTMIN and SIGRTMAX.
+    extern "C" {
+        fn __libc_current_sigrtmin() -> i32;
+        fn __libc_current_sigrtmax() -> i32;
+    }
+    // SAFETY: both calls only return an integer and cannot fail. Std has no
+    // real-time signals.
+    unsafe { __libc_current_sigrtmin()..=__libc_current_sigrtmax() }
+}
 /// The C library of Breenix has signal 32 for itself.
 #[cfg(target_os = "breenix")]
-pub const REAL_TIME: std::ops::RangeInclusive<i32> = 33..=64;
+pub fn real_time() -> std::ops::RangeInclusive<i32> {
+    33..=64
+}
 
 impl Signal {
     pub fn from_number(number: i32) -> Option<Self> {
