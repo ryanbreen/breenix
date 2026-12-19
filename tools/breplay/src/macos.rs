@@ -148,7 +148,7 @@ pub fn command(
     }
     if let ("mesg", Some(slave)) = (program, slave) {
         // mesg(1) changes the mode of its own terminal. Only the slave opened
-        // for this case is named, so every other terminal keeps its mode.
+        // for this case is named, so other terminals keep their modes.
         // mesg_terminal is the recorded probe for both halves.
         let mut tty = OsString::from("TTY=");
         tty.push(

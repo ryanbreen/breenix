@@ -110,7 +110,7 @@ fn stopped_terminals_delay_neither_the_others_nor_each_other() {
             }
         })
         .collect();
-    // Nothing reads the first two, so they stop accepting output.
+    // The first two have no reader, so they stop accepting output.
     for record in &records[..2] {
         let (mut file, _) = tty::terminal(record, true).unwrap();
         while file.write(&[b'x'; 64]).is_ok() {}

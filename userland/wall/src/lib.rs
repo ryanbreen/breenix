@@ -199,7 +199,7 @@ fn send(mut file: File, mut bytes: &[u8], timeout: Duration) -> io::Result<()> {
     Ok(())
 }
 
-/// Serve every terminal that is ready, then wait for the others together.
+/// Serve the terminals that are ready, then wait for the others together.
 fn broadcast(files: Vec<File>, bytes: &[u8], timeout: Duration) -> Vec<io::Error> {
     let mut errors = vec![];
     let mut stopped = vec![];

@@ -83,7 +83,7 @@ fn halve(a: &mut [u64], high: bool) {
         above = low;
     }
 }
-/// Remove every factor of two from a nonzero number and count them.
+/// Shift a nonzero number right until it is odd, and count the shifts.
 pub fn strip_twos(a: &mut [u64]) -> usize {
     let mut count = 0;
     while a[0] & 1 == 0 {
@@ -94,7 +94,7 @@ pub fn strip_twos(a: &mut [u64]) -> usize {
 }
 
 /// Arithmetic for one odd modulus. Operands and results are residues below
-/// the modulus, all scaled by the same power of two.
+/// the modulus, scaled by the same power of two.
 pub struct Modulus<T> {
     n: T,
     /// The negated inverse of n modulo 2^64.
@@ -232,7 +232,7 @@ impl<T: Limbs> Modulus<T> {
                 Ordering::Less => std::mem::swap(&mut u, &mut v),
                 Ordering::Greater => (),
             }
-            // Both are odd, so the difference is even and not zero.
+            // Both are odd and they differ, so u - v is even and positive.
             subtract(u.limbs_mut(), v.limbs());
         }
     }

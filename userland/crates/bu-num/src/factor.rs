@@ -57,7 +57,7 @@ fn to_nat(mut limbs: Vec<u64>) -> Nat {
     }
     Nat::new(digits)
 }
-/// Divide in place, drop leading zero limbs, and return the remainder.
+/// Divide in place, trim the top limbs, and return the remainder.
 fn divide(limbs: &mut Vec<u64>, divisor: u32) -> u32 {
     let divisor = u64::from(divisor);
     let mut rest = 0;
@@ -115,7 +115,7 @@ fn split(n: Nat) -> Vec<Nat> {
     factors
 }
 
-/// A proper divisor, or None for a prime. The number is odd, above 1, and
+/// A proper divisor, if the number is composite. The number is odd, above 1, and
 /// free of factors below the trial limit.
 fn divisor(n: &[u64]) -> Option<Vec<u64>> {
     if n.len() == 1 && n[0] < u64::from(TRIAL).pow(2) {
@@ -142,7 +142,7 @@ fn proper<T: Limbs>(n: &[u64]) -> Option<Vec<u64>> {
 }
 
 const BASES: [u32; 13] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41];
-/// The first composite that passes the strong test to all of these bases:
+/// The first composite that passes the strong test to these 13 bases:
 /// J. Sorenson and J. Webster, "Strong Pseudoprimes to Twelve Prime Bases"
 /// (Math. Comp. 86, 2017).
 const PROVEN: u128 = 3_317_044_064_679_887_385_961_981;
@@ -217,7 +217,7 @@ fn lucas<T: Limbs>(n: &Modulus<T>) -> bool {
         return false;
     }
     let mut size = 5;
-    // Every D here is 1 modulo 4, so reciprocity gives (D/n) = (n/|D|).
+    // D is 1 modulo 4 here, so reciprocity gives (D/n) = (n/|D|).
     while jacobi(remainder(limbs, size), size) != -1 {
         size += 2;
     }

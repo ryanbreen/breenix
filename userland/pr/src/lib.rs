@@ -179,7 +179,7 @@ fn run(args: &[OsString]) -> Result<ExitCode, ExitCode> {
     let result = bu_io::stdout(|out| {
         for group in files.chunks(if style.merge { files.len() } else { 1 }) {
             let mut inputs = Vec::new();
-            // Every dash takes its lines from the same standard input.
+            // Repeated dashes take their lines from the same standard input.
             let mut columns = Vec::new();
             let mut stdin = None;
             for &path in group {
@@ -242,7 +242,7 @@ struct Source {
     lines: usize,
     limit: usize,
     /// The page ended at its line limit, so the next one can start with a
-    /// form feed that changes nothing.
+    /// form feed that does not add a page.
     full: bool,
     feed: bool,
     ended: bool,

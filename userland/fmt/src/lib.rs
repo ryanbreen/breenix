@@ -293,7 +293,7 @@ impl Paragraph {
 
     // Work backwards so each candidate break can use the best cost of its
     // entire suffix. Leave the last line ragged and discourage isolated
-    // sentence endings. A single oversize word always gets its own line.
+    // sentence endings. A single oversize word gets its own line.
     // With more set, a line break and another line follow the last word.
     fn breaks(&self, opts: &Options, more: bool) -> Vec<usize> {
         let n = self.words.len();

@@ -1,5 +1,5 @@
 //! Decode on one thread and hand the plain bytes to the caller through a
-//! bounded queue, so the size of the decoded data never matters.
+//! bounded queue, so memory does not grow with the size of the data.
 use bu_flate::{Format, Work};
 use std::{
     fs::File,

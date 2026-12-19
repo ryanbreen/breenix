@@ -224,7 +224,7 @@ pub fn ipc_ctl(kind: Ipc, id: i32, query: Query) -> Result<(u64, [u64; 16])> {
 pub fn ipc_create(kind: Ipc, size: u64, mode: u32) -> Result<i32> {
     const IPC_PRIVATE: u64 = 0;
     let mode = u64::from(mode & 0o777);
-    // SAFETY: all three calls take scalar arguments only.
+    // SAFETY: these calls take scalar arguments only.
     let id = result(unsafe {
         match kind {
             Ipc::Queue => syscall3(nr::MSGGET, IPC_PRIVATE, mode, 0),

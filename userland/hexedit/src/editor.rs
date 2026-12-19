@@ -19,7 +19,7 @@ pub(super) struct Editor {
     /// not report a size.
     saved: u64,
     len: u64,
-    /// New bytes by position. Every position past the saved length has one.
+    /// New bytes by position. Positions past the saved length have one each.
     changes: BTreeMap<u64, u8>,
     /// Bytes of the file, where they start, and how many were wanted.
     piece: Vec<u8>,
@@ -73,7 +73,7 @@ impl Editor {
         editor.bytes(0, 1)?;
         Ok(editor)
     }
-    /// None for a device that does not report a size.
+    /// The length, unless this is a device that does not report a size.
     pub(super) fn size(&self) -> Option<u64> {
         (self.len != i64::MAX as u64).then_some(self.len)
     }
@@ -169,7 +169,7 @@ impl Editor {
         self.len = self.saved;
         self.seek(self.pos);
     }
-    /// Keep the original inode and never rewrite unedited ranges.
+    /// Keep the original inode, and write only the edited ranges.
     pub(super) fn save(&mut self) -> io::Result<()> {
         if self.changes.is_empty() {
             return Ok(());
