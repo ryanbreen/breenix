@@ -549,7 +549,7 @@ fn command(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     };
     if standard && find(name).is_none() {
         let found = exec::search(name, STANDARD_PATH);
-        shell.external(words, &[], &mut Vec::new(), found, false)?;
+        shell.external(words, &[], found, false)?;
         return Ok(shell.status);
     }
     let is_special = find(name).is_some_and(|b| b.special);

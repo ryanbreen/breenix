@@ -1,12 +1,12 @@
 //! Process and I/O support for Breenix userland commands.
 
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+pub mod utmpx;
 pub mod configuration;
 pub mod cpu;
 pub mod errno;
 mod file_status;
 pub mod handlers;
-#[cfg(any(target_os = "macos", target_os = "freebsd"))]
-pub mod utmpx;
 #[cfg(any(target_os = "breenix", target_os = "linux"))]
 pub use file_status::mounts;
 pub use file_status::Mount;

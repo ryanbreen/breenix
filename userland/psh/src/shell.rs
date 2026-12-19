@@ -105,6 +105,9 @@ pub struct Shell {
     /// Remembered command paths and their use counts.
     pub hashed: BTreeMap<Bytes, (Bytes, usize)>,
     pub saved: Vec<Saved>,
+    /// Where in `saved` a command's own redirections start, while its
+    /// assignments are traced to the standard error from before them.
+    pub trace_scope: Option<usize>,
     /// `exec` without a command makes its redirections permanent.
     pub keeps_redirects: bool,
     pub loops: usize,
@@ -158,6 +161,7 @@ impl Shell {
             substituted: None,
             hashed: BTreeMap::new(),
             saved: Vec::new(),
+            trace_scope: None,
             keeps_redirects: false,
             loops: 0,
             returns: 0,
@@ -363,7 +367,12 @@ impl Shell {
         }
         text.extend(words);
         text.push(b'\n');
-        self.error_text(&text);
+        let own = self.trace_scope.and_then(|scope| self.saved.get(scope..));
+        match own.and_then(|own| own.iter().find(|saved| saved.fd == 2)) {
+            // As in `error_text`, a failure cannot be reported.
+            Some(Saved { copy, .. }) => drop(copy.map(|copy| write_all(copy, &text))),
+            None => self.error_text(&text),
+        }
         Ok(())
     }
 
@@ -386,6 +395,7 @@ impl Shell {
                 sys::close(copy);
             }
         }
+        self.trace_scope = None;
         if self.interactive {
             self.interactive = false;
             self.inherited.restore();

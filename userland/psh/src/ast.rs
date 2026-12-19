@@ -144,6 +144,27 @@ pub struct Redirect {
     pub target: Target,
 }
 
+impl Redirect {
+    /// Whether expanding the target cannot fail or change the shell.
+    pub fn is_plain(&self) -> bool {
+        fn plain(parts: &[Part]) -> bool {
+            parts.iter().all(|part| match part {
+                Part::Lit(_) | Part::Quoted(_) | Part::Tilde(_) => true,
+                Part::Double(parts) => plain(parts),
+                Part::Param(_) | Part::Command(_) | Part::Arith(_) => false,
+            })
+        }
+        match &self.target {
+            Target::Read(word)
+            | Target::Write { word, .. }
+            | Target::Append(word)
+            | Target::ReadWrite(word)
+            | Target::Duplicate { word, .. } => plain(&word.0),
+            Target::Here(body) => body.get().is_none_or(|word| plain(&word.0)),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum Target {
     Read(Word),

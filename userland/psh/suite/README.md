@@ -22,6 +22,10 @@ leave out or avoid.
   The reference gives 127 after `-c`.
 - A command substitution leaves `$?` alone, as POSIX.1-2024 2.5.2 says. In the
   reference, a later word of the same command sees the substitution's status.
+- The redirections of an ordinary command come before its assignments are
+  expanded, and an expansion error in one ends the script, as 2.9.1.1 and
+  2.8.1 say. The reference expands in the other order, and for an external
+  command in the child.
 - An unquoted `$*` drops empty parameters whatever `IFS` is.
 - `cd ""` is an error, as POSIX.1-2024 requires.
 - `unset` refuses a name that is not valid.

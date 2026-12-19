@@ -599,38 +599,38 @@ impl Shell {
     ) -> Flow {
         let scope = self.saved.len();
         let builtin = builtins::find(&words[0]);
-        let mut outer: Outer = assignments
-            .iter()
-            .map(|a| (a.name.clone(), self.variables.get(&a.name).cloned()))
-            .collect();
-        if let Some(builtin) = builtin.filter(|b| b.special && lookup == Lookup::All) {
-            // Its assignments stay, and its errors end a script. `exec` and
-            // `eval` can pass them to other programs.
-            self.assign_all(assignments)?;
-            for assignment in assignments {
-                self.variable(&assignment.name).export = true;
-            }
-            self.trace_command(&words)?;
-            if !self.redirect_outside(redirects, &mut outer)? {
-                self.status = FAILURE.into();
-                return Err(Unwind::Abort);
-            }
-            self.status = (builtin.run)(self, &words)?;
-            if std::mem::take(&mut self.keeps_redirects) {
-                self.keep(scope);
-            }
-            return Ok(());
-        }
+        let special = builtin.is_some_and(|b| b.special) && lookup == Lookup::All;
         let function = self
             .functions
             .get(&words[0])
-            .filter(|_| lookup == Lookup::All)
+            .filter(|_| lookup == Lookup::All && !special)
             .cloned();
         let run = match function {
             Some(body) => Run::Function(body),
             None => builtin.map_or(Run::File, Run::Builtin),
         };
-        let result = self.run_with(words, assignments, redirects, &mut outer, run, tail);
+        if assignments.is_empty() {
+            self.trace_command(&words)?;
+        }
+        // The keyboard can interrupt a child that waits to open a FIFO, but
+        // not an interactive shell.
+        let in_child = self.interactive
+            && matches!(run, Run::File)
+            && assignments.is_empty()
+            && redirects.iter().all(Redirect::is_plain);
+        let (own, later) = redirects.split_at(if in_child { 0 } else { redirects.len() });
+        // The redirections come first. They do not see the assignments, whose
+        // expansions do not run if a redirection fails.
+        if !self.redirect(own)? {
+            self.status = FAILURE.into();
+            return if special { Err(Unwind::Abort) } else { Ok(()) };
+        }
+        let outer: Outer = assignments
+            .iter()
+            .filter(|_| !special)
+            .map(|a| (a.name.clone(), self.variables.get(&a.name).cloned()))
+            .collect();
+        let result = self.run_with(&words, assignments, scope, run, later, tail);
         // For `command exec` the redirections belong to `command`.
         if lookup == Lookup::All && std::mem::take(&mut self.keeps_redirects) {
             self.keep(scope);
@@ -641,57 +641,38 @@ impl Shell {
         result
     }
 
-    /// Run a command whose assignments last only as long as it does.
+    /// Run a command after its redirections from `scope` on. `later` holds
+    /// those that its own process makes.
     fn run_with(
         &mut self,
-        words: Vec<Bytes>,
+        words: &[Bytes],
         assignments: &[Assignment],
-        redirects: &[Redirect],
-        outer: &mut Outer,
+        scope: usize,
         run: Run,
+        later: &[Redirect],
         tail: bool,
     ) -> Flow {
-        self.assign_all(assignments)?;
+        if !assignments.is_empty() {
+            let outer = self.trace_scope.replace(scope);
+            let result = self
+                .assign_all(assignments)
+                .and_then(|()| self.trace_command(words));
+            self.trace_scope = outer;
+            result?;
+        }
         for assignment in assignments {
             self.variable(&assignment.name).export = true;
         }
-        self.trace_command(&words)?;
-        if matches!(run, Run::File) {
-            let found = self.look_up(&words[0]);
-            return self.external(&words, redirects, outer, found, tail);
-        }
-        if !self.redirect_outside(redirects, outer)? {
-            self.status = FAILURE.into();
-            return Ok(());
-        }
         match run {
-            Run::Function(body) => return self.call(&body, words),
-            Run::Builtin(builtin) => self.status = (builtin.run)(self, &words)?,
-            Run::File => {}
-        }
-        Ok(())
-    }
-
-    /// Redirect a command with the variables as they were before its own
-    /// assignments, which its redirections do not see.
-    fn redirect_outside(&mut self, redirects: &[Redirect], outer: &mut Outer) -> Flow<bool> {
-        if redirects.is_empty() || outer.is_empty() {
-            return self.redirect(redirects);
-        }
-        for (name, variable) in outer.iter_mut() {
-            self.swap_variable(name, variable);
-        }
-        let result = self.redirect(redirects);
-        for (name, variable) in outer.iter_mut().rev() {
-            self.swap_variable(name, variable);
-        }
-        result
-    }
-
-    fn swap_variable(&mut self, name: &[u8], variable: &mut Option<Variable>) {
-        let current = self.variables.remove(name);
-        if let Some(value) = std::mem::replace(variable, current) {
-            self.variables.insert(name.to_vec(), value);
+            Run::Function(body) => self.call(&body, words.to_vec()),
+            Run::Builtin(builtin) => {
+                self.status = (builtin.run)(self, words)?;
+                Ok(())
+            }
+            Run::File => {
+                let found = self.look_up(&words[0]);
+                self.external(words, later, found, tail)
+            }
         }
     }
 
@@ -736,7 +717,6 @@ impl Shell {
         &mut self,
         words: &[Bytes],
         redirects: &[Redirect],
-        outer: &mut Outer,
         found: Found,
         tail: bool,
     ) -> Flow {
@@ -748,7 +728,7 @@ impl Shell {
             self.enter_child();
         }
         self.finish_child(|shell| {
-            if !shell.redirect_outside(redirects, outer)? {
+            if !shell.redirect(redirects)? {
                 shell.status = FAILURE.into();
                 return Ok(());
             }
