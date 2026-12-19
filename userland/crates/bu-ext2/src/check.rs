@@ -299,6 +299,9 @@ pub fn check(
                 continue;
             }
             if mode == 0 {
+                if no >= 11 && read(f, addr, isize)?.iter().all(|&v| v == 0) {
+                    continue;
+                }
                 return Err(bad());
             }
             addresses[no] = addr;
@@ -325,17 +328,39 @@ pub fn check(
     }
     scan.parents[2] = 2;
     order.push_front(2);
+    let mut approve = |msg: &str| {
+        if mode != Mode::Ask && !matches!(msg, "Create /lost+found" | "Fix free blocks count") {
+            report.problems.push(msg.to_owned());
+        }
+        match mode {
+            Mode::Read => Ok(false),
+            Mode::Ask => ask(msg),
+            _ => Ok(true),
+        }
+    };
     let mut edits: Vec<(usize, Vec<u8>)> = Vec::new();
     // Traverse directories parent first. Each directory can enter the queue once.
     while let Some(no) = order.pop_front() {
         let addr = addresses[no];
         let node = read(f, addr, 128)?;
         let kind = word(&node, 0) & 0xf000;
-        if long(&node, 104) != 0 || long(&node, 32) & 0x80000 != 0 {
+        let ea = long(&node, 104);
+        if ea != 0 {
+            scan.claim(ea)?;
+            let h = read(f, ea * size, 12)?;
+            if long(&sb, 92) & 8 == 0
+                || long(&h, 0) != 0xea020000
+                || long(&h, 4) != 1
+                || long(&h, 8) != 1
+            {
+                return Err(bad());
+            }
+        }
+        if long(&node, 32) & 0x80000 != 0 {
             return Err(bad());
         }
         if !matches!(kind, 0x4000 | 0x8000 | 0xa000) || kind == 0xa000 && long(&node, 4) <= 60 {
-            if long(&node, 28) != 0 {
+            if long(&node, 28) != usize::from(ea != 0) * size / 512 {
                 return Err(bad());
             }
             continue;
@@ -347,27 +372,25 @@ pub fn check(
         }
         scan.dots = 0;
         let mut last = None;
-        let mut count = 0;
+        let mut count = usize::from(ea != 0);
         for i in 0usize..15 {
             let block = long(&node, 40 + i * 4);
             count += scan.walk(f, no, block, i.saturating_sub(11), &mut last)?;
         }
-        if long(&node, 28) != count * size / 512 {
-            return Err(bad());
+        let sectors = count * size / 512;
+        if long(&node, 28) != sectors {
+            if approve(&format!(
+                "Inode {no} i_blocks is {}, should be {sectors}.  Fix",
+                long(&node, 28)
+            ))? {
+                edits.push((addr + 28, (sectors as u32).to_le_bytes().to_vec()))
+            } else {
+                report.errors = true
+            }
         }
         order.append(&mut scan.children);
     }
     report.fragmented = scan.fragmented;
-    let mut approve = |msg: &str| {
-        if mode != Mode::Ask && !matches!(msg, "Create /lost+found" | "Fix free blocks count") {
-            report.problems.push(msg.to_owned());
-        }
-        match mode {
-            Mode::Read => Ok(false),
-            Mode::Ask => ask(msg),
-            _ => Ok(true),
-        }
-    };
     for (no, &addr) in addresses.iter().enumerate() {
         if no < 11 && no != 2 {
             continue;
@@ -376,6 +399,18 @@ pub fn check(
             return Err(bad());
         }
         if addr == 0 {
+            let group = &mut all[(no - 1) / ipg];
+            let i = (no - 1) % ipg;
+            if bit(&group.nodes, i) {
+                if approve(&format!(
+                    "Inode {no} is empty and unreferenced.  Clear bitmap bit"
+                ))? {
+                    group.nodes[i / 8] &= !(1 << (i % 8));
+                    edits.push((group.im * size + i / 8, vec![group.nodes[i / 8]]));
+                } else {
+                    report.errors = true
+                }
+            }
             continue;
         }
         let before = word(&read(f, addr + 26, 2)?, 0);
