@@ -77,6 +77,37 @@ fn size(s: &OsStr) -> io::Result<u64> {
             return Ok(v);
         }
     }
+    if let Some((whole, tail)) = s.to_str().and_then(|v| v.split_once('.')) {
+        let end = tail
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(tail.len());
+        let (fraction, suffix) = tail.split_at(end);
+        if !fraction.is_empty() && whole.bytes().all(|b| b.is_ascii_digit()) {
+            let power = match suffix.to_ascii_uppercase().as_str() {
+                "K" => 1,
+                "M" => 2,
+                "G" => 3,
+                "T" => 4,
+                "P" => 5,
+                "E" => 6,
+                _ => return Err(io::Error::other("invalid size")),
+            };
+            let scale = 1024u64.pow(power);
+            // Work right to left so even long fractions need no large denominator.
+            let part = fraction
+                .bytes()
+                .rev()
+                .fold(0, |n, digit| (n + u64::from(digit - b'0') * scale) / 10);
+            if let Some(n) = whole
+                .parse::<u64>()
+                .ok()
+                .and_then(|n| n.checked_mul(scale))
+                .and_then(|n| n.checked_add(part))
+            {
+                return Ok(n);
+            }
+        }
+    }
     Err(io::Error::other("invalid size"))
 }
 
