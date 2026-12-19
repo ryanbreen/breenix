@@ -102,25 +102,55 @@ entry. The first would leave an account that the other commands refuse.
 
 Before these commands publish, they copy the four files and the new contents
 into the private directory, and a `publishing` file there then marks the set as
-incomplete. If the writer dies before it removes that file, the cleanup child
-puts the original bytes back. If another command or the boot-time merge of
-factory accounts gets the record lock first, it does the same before it reads
-the files. `Lock` in libbreenix runs the undo, so it covers the account functions
-there too. The writer's process ID does not matter for this. A dead writer may
-not be reaped yet, and its number may belong to another process by now. A failed
-undo keeps the copies and the locks, and the next command tries again.
+incomplete. The copies, that file, and the directory are synced before the first
+database changes. The journal has one invariant:
 
-The undo writes only the files that the lost edit replaced. An editor that
-ignores the record lock, or a C program that takes it with `lckpwdf`, can change
-one of them before the undo. The undo then leaves the databases alone. Account
-commands fail and name that file and the private directory, which keeps the
-journal and the `original-` copies. To go back to the files from before the lost edit, copy
-`original-` over the named file and run any account command. To keep the present
-files, first make the pair consistent, and then remove one of the four lock
-files. The copies then count as out of date, and the next command deletes them.
+> The recovery copies are deleted only after a restore or a commit has been
+> verified by reading the published files back. Every other outcome keeps every
+> copy, takes no destructive step, and fails with a message that names the
+> journal directory. That holds for any error, for an unknown state of the
+> writer, and for unexpected file content. Recovery may refuse. It may never
+> guess. <!-- claim-lint:ok: normative rule; userland/crates/bu-shadow/src/commands/tests.rs injects the errors and the states. -->
 
-If the power fails between two renames, each file is still old or new, but the
-two can disagree.
+A commit reads the four files back and compares them with what the writer
+intended. It then renames `publishing` to `settled`, and only a directory with
+that file loses its copies. The locks go first, then the copies, and `settled`
+last, so an interrupted release continues from where it stopped.
+
+If the writer dies before the commit, its cleanup child puts the original bytes
+back. If another command or the boot-time merge of factory accounts gets the
+record lock first, it does the same before it reads the files. `Lock` in
+libbreenix does this, so it covers the account functions there too. It looks for
+the private directories themselves and not for the lock files, and the writer's
+process ID does not matter. The holder of the record lock knows that the writer
+of any such directory has stopped.
+
+Recovery reads the four files and their copies before its first change. Each
+file must have its original contents, or the new contents that the copies record
+for it, and the four lock files must still be there. After it has put the
+originals back, it reads the four files again, and then settles the journal in
+the same way. A directory without `publishing` and `settled` belongs to a writer
+that had not replaced a database. Its copies can be cut short, and they are
+deleted only if each is the start of its file.
+
+Recovery refuses any other state. An editor that ignores the record lock, or a C
+program that takes it with `lckpwdf`, can change a file before the recovery, or
+someone can remove a lock file by hand. A command that needs the record lock
+then fails and names the private directory, until an administrator decides:
+
+- To go back to the files from before the lost edit, copy each `original-` file
+  in that directory over the database of that name, and run any account command.
+  It checks the files and removes the directory and the locks.
+- To keep the present files, first make the pairs consistent. Then move the
+  directory to a name that does not start with `.account-edit-`, and remove
+  `passwd.lock`, `shadow.lock`, `group.lock`, and `gshadow.lock`.
+
+An error from the disk is also a refusal. The next command tries again.
+
+If the power fails between two renames, each file is still old or new, and the
+two can disagree until the boot-time merge or the next command finds the
+journal. No test cuts the power.
+
 The Debian-style service account default uses the local name for GID 65534
 when nogroup is absent. The image provides /usr/sbin/nologin via /bin/nologin.
 
@@ -138,7 +168,9 @@ contention, and cleanup when the editor's parent is killed. `paired_edits.py`
 in the same directory adds, deletes, and renames entries with vipw and vigr,
 and ends them with a signal at each prompt and editor. The bu-shadow unit tests
 kill a publication at each of its steps, and check that a change made after a
-lost edit survives the undo.
+lost edit survives the recovery. They also return an I/O error from each step of
+the recovery, the commit, and the release, and check that no record and no saved
+copy is lost.
 Account tools and password changes append sanitized records to the 0640
 authentication log, fsync it, and send the record to the root-only `/dev/kmsg`
 audit sink. Records contain action and result fields, omitting passwords and hashes.

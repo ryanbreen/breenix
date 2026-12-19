@@ -1,15 +1,46 @@
-//! The undo of an account edit whose writer died while it published. The writer
-//! keeps its PID file, copies of the databases, and the journal in a private
-//! directory under etc. `Lock` finishes the undo before its holder reads a file.
+//! The journal of an account edit, and the recovery of an edit whose writer
+//! stopped before the end.
+//!
+//! # The invariant
+//!
+//! The recovery copies are deleted only after a restore or a commit has been
+//! verified by reading the published files back. Every other outcome keeps
+//! every copy, takes no destructive step, and fails with a message that names
+//! the journal directory. That holds for any error, for an unknown state of the
+//! writer, and for unexpected file content. Recovery may refuse. It may never
+//! guess. (claim-lint:ok: normative rule; userland/crates/bu-shadow/src/commands/tests.rs)
+//!
+//! # The states
+//!
+//! A writer keeps its journal in a private directory under etc. It holds
+//! `.pwd.lock` from before it creates that directory until after it removes it.
+//! The holder of that lock therefore knows that the writer of any such directory
+//! has stopped, and `reclaim` is the only code that ends a journal:
+//!
+//! | In the directory | Meaning | Recovery |
+//! |---|---|---|
+//! | `publishing` | The writer may have replaced a database. | Put the originals back, verify them, and rename the file to `settled`. |
+//! | `settled` | A commit or a restore was verified. | Delete the copies, and this file last. |
+//! | neither | The writer had not replaced a database. | Check that each copy is the start of its database, and delete the copies. |
 use super::store::MAX_DATABASE;
 use super::{replace_set, Result};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 extern "C" {
     fn geteuid() -> u32;
+}
+
+/// Runs before each file operation, and again after one that changes a
+/// directory. Tests use it to stop the writer or to return an I/O error.
+pub type Hook<'a> = &'a mut dyn FnMut(&'static str) -> io::Result<()>;
+
+/// The hook outside the tests.
+pub fn no_hook(_: &'static str) -> io::Result<()> {
+    Ok(())
 }
 
 fn failure(e: io::Error) -> String {
@@ -17,14 +48,10 @@ fn failure(e: io::Error) -> String {
 }
 
 /// Each is a link to the PID file of the writer that holds it.
-pub const LOCKS: [&str; 4] = ["passwd.lock", "shadow.lock", "group.lock", "gshadow.lock"];
-
-pub const PRIVATE: &str = ".account-edit-";
-
-/// The private directory of writer `pid`.
-pub fn private(etc: &Path, pid: u32) -> PathBuf {
-    etc.join(format!("{PRIVATE}{pid}"))
-}
+const LOCKS: [&str; 4] = ["passwd.lock", "shadow.lock", "group.lock", "gshadow.lock"];
+const PRIVATE: &str = ".account-edit-";
+const PENDING: &str = "publishing";
+const SETTLED: &str = "settled";
 
 const TABLES: [(&str, u32); 4] = [
     ("shadow", 0o600),
@@ -33,185 +60,328 @@ const TABLES: [(&str, u32); 4] = [
     ("passwd", 0o644),
 ];
 
-/// Present in the writer's private directory while its set is incomplete.
-fn journal(root: &Path, pid: u32) -> PathBuf {
-    private(&root.join("etc"), pid).join("publishing")
+/// The private directory of this process.
+fn own(root: &Path) -> PathBuf {
+    root.join("etc")
+        .join(format!("{PRIVATE}{}", std::process::id()))
 }
 
-/// The copy of a database from before the set, as a name under etc.
-fn saved(pid: u32, name: &str) -> String {
-    format!("{PRIVATE}{pid}/original-{name}")
+/// The copy of a database from before the set.
+fn original(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("original-{name}"))
 }
 
-/// The new contents of a database that the set replaces, also under etc.
-fn replacement(pid: u32, name: &str) -> String {
-    format!("{PRIVATE}{pid}/replacement-{name}")
+/// The new contents of a database that the set replaces.
+fn replacement(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("replacement-{name}"))
 }
 
-fn sync(dir: &Path) -> Result<()> {
-    fs::File::open(dir)
-        .and_then(|f| f.sync_all())
-        .map_err(failure)
-}
-
-/// Call before the first rename of a set. The copies are complete before the
-/// journal names them.
-pub fn begin(root: &Path, writes: &[(&str, u32, Vec<u8>, Vec<u8>)]) -> Result<()> {
-    let (etc, pid) = (root.join("etc"), std::process::id());
-    let root_owned = unsafe { geteuid() } == 0;
-    let create = |path: PathBuf, bytes: &[u8]| {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(failure)?;
-        if root_owned {
-            // A set-user-ID command has its caller's group, and `read` would
-            // refuse the copies at the undo.
-            fchown(&f, Some(0), Some(0)).map_err(failure)?;
-        }
-        f.write_all(bytes)
-            .and_then(|()| f.sync_all())
-            .map_err(failure)
-    };
-    for (name, mode) in TABLES {
-        if let Some(bytes) = read(root, name, mode)? {
-            create(etc.join(saved(pid, name)), &bytes)?
-        }
-    }
-    for (name, _, bytes, _) in writes {
-        create(etc.join(replacement(pid, name)), bytes)?
-    }
-    sync(&private(&etc, pid))?;
-    create(journal(root, pid), b"")
-}
-
-/// The set is complete, or undone.
-pub fn commit(root: &Path, pid: u32) -> Result<()> {
-    fs::remove_file(journal(root, pid)).map_err(failure)?;
-    sync(&private(&root.join("etc"), pid))
-}
-
-/// Put back the bytes of each database that the writer replaced. An editor that
-/// ignores the record lock may have changed one of them since. Then this does not
-/// write, and the journal and the copies stay for the administrator.
-fn restore(root: &Path, pid: u32) -> Result<()> {
-    let mut writes = Vec::new();
-    for (name, mode) in TABLES {
-        let Some(replacement) = read(root, &replacement(pid, name), 0o600)? else {
-            continue;
-        };
-        let original = read(root, &saved(pid, name), 0o600)?;
-        let current = read(root, name, mode)?;
-        let (Some(original), Some(current)) = (original, current) else {
-            return Err(format!("cannot restore {name}"));
-        };
-        if current == original {
-            continue;
-        }
-        if current != replacement {
-            let dir = private(&root.join("etc"), pid);
-            return Err(format!(
-                "{name} changed after a lost edit; the files from before it are in {}",
-                dir.display()
-            ));
-        }
-        writes.push((name, mode, original, current));
-    }
-    replace_set(root, &writes, &mut || Ok(()))
-}
-
-/// Under .pwd.lock, undo what writer `pid` left unfinished. After an error its
-/// locks and its private directory stay. If one of the four locks is gone,
-/// other writers may have gone on, and the copies are out of date.
-pub fn recover(root: &Path, pid: u32) -> Result<()> {
-    let etc = root.join("etc");
-    let dir = private(&etc, pid);
-    if fs::symlink_metadata(dir.join("pid")).is_ok_and(|m| m.nlink() == 5) {
-        scratch(root)?;
-        if journal(root, pid).try_exists().map_err(failure)? {
-            restore(root, pid)?;
-            commit(root, pid)?;
-        }
-    }
-    release(&etc, &dir)
-}
-
-/// Remove the writer's links, and then its private directory.
-pub fn release(etc: &Path, dir: &Path) -> Result<()> {
-    let marker = dir.join("pid");
-    match fs::symlink_metadata(&marker) {
-        Ok(owner) => {
-            for name in LOCKS {
-                let path = etc.join(name);
-                match fs::symlink_metadata(&path) {
-                    Ok(m) if (m.dev(), m.ino()) == (owner.dev(), owner.ino()) => {
-                        fs::remove_file(path).map_err(failure)?
-                    }
-                    Ok(_) => {}
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(failure(e)),
-                }
-            }
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(failure(e)),
-    }
-    match fs::remove_dir_all(dir) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        // rmdir(2) refuses a directory that another process has open, such as
-        // a listing of /etc. It is empty by then, and a later writer sweeps it.
-        Err(e) if e.kind() == io::ErrorKind::ResourceBusy && empty(dir) => Ok(()),
+fn lookup(path: &Path, hook: Hook) -> Result<Option<fs::Metadata>> {
+    match hook("look up").and_then(|()| fs::symlink_metadata(path)) {
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(failure(e)),
     }
 }
 
-fn empty(dir: &Path) -> bool {
-    fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none())
+fn list(dir: &Path, hook: Hook) -> Result<Vec<OsString>> {
+    hook("list")
+        .and_then(|()| fs::read_dir(dir))
+        .and_then(|entries| entries.map(|e| e.map(|e| e.file_name())).collect())
+        .map_err(failure)
 }
 
-/// Under .pwd.lock, and before a read of the databases. A writer holds that
-/// lock until it has released its hard links, so links that are here now are
-/// abandoned. Its process ID cannot show that: a dead writer keeps it until it
-/// is reaped, and another process may have it since. A foreign lock has no
-/// matching private marker, and stays.
-pub(super) fn reclaim(root: &Path) -> Result<()> {
-    let etc = root.join("etc");
-    for name in LOCKS {
-        let path = etc.join(name);
-        let Ok(lock) = fs::symlink_metadata(&path) else {
-            continue;
+fn sync(path: &Path, hook: Hook) -> Result<()> {
+    hook("sync")
+        .and_then(|()| File::open(path)?.sync_all())
+        .map_err(failure)
+}
+
+/// Remove a file that may be absent.
+fn unlink(path: &Path, hook: Hook) -> Result<()> {
+    match hook("unlink").and_then(|()| fs::remove_file(path)) {
+        Ok(()) => hook("unlink").map_err(failure),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(failure(e)),
+    }
+}
+
+/// A saved copy. Its directory is open to its owner only, so this does not check
+/// who owns it: a set-user-ID command creates files in the group of its caller.
+fn copy(path: &Path, hook: Hook) -> Result<Option<Vec<u8>>> {
+    match lookup(path, hook)? {
+        None => Ok(None),
+        Some(m) if m.is_file() && m.len() <= MAX_DATABASE => hook("read")
+            .and_then(|()| fs::read(path))
+            .map(Some)
+            .map_err(failure),
+        Some(_) => Err("a saved copy is not a file of at most 1 MiB".into()),
+    }
+}
+
+fn published(root: &Path, name: &str, mode: u32, hook: Hook) -> Result<Option<Vec<u8>>> {
+    hook("read").map_err(failure)?;
+    read(root, name, mode)
+}
+
+struct Table {
+    name: &'static str,
+    mode: u32,
+    now: Option<Vec<u8>>,
+    original: Option<Vec<u8>>,
+    replacement: Option<Vec<u8>>,
+}
+
+/// Read the databases and both copies of each, once `publishing` exists. Only
+/// gshadow can be absent.
+fn survey(root: &Path, dir: &Path, hook: Hook) -> Result<Vec<Table>> {
+    let mut tables = Vec::new();
+    for (name, mode) in TABLES {
+        let table = Table {
+            name,
+            mode,
+            now: published(root, name, mode, hook)?,
+            original: copy(&original(dir, name), hook)?,
+            replacement: copy(&replacement(dir, name), hook)?,
         };
-        if !lock.is_file() || lock.len() > 11 || lock.nlink() < 2 {
+        if table.original.is_none() && (name != "gshadow" || table.replacement.is_some()) {
+            return Err(format!("the saved copy of {name} is missing"));
+        }
+        tables.push(table);
+    }
+    Ok(tables)
+}
+
+/// Create the private directory of this process, and take the four database
+/// locks. The caller holds .pwd.lock, and calls `reclaim` before it lets go.
+pub fn open(root: &Path, hook: Hook) -> Result<PathBuf> {
+    let (etc, dir) = (root.join("etc"), own(root));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .map_err(failure)?;
+    let marker = dir.join("pid");
+    create(
+        &marker,
+        format!("{}\n", std::process::id()).as_bytes(),
+        hook,
+    )?;
+    for name in LOCKS {
+        fs::hard_link(&marker, etc.join(name)).map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                "password file busy".to_owned()
+            } else {
+                format!("cannot acquire {name}: {e}")
+            }
+        })?;
+    }
+    Ok(dir)
+}
+
+fn create(path: &Path, bytes: &[u8], hook: Hook) -> Result<()> {
+    hook("create").map_err(failure)?;
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(failure)?;
+    f.write_all(bytes)
+        .and_then(|()| f.sync_all())
+        .map_err(failure)
+}
+
+/// Save the databases and the new contents before the first rename of a set.
+/// The copies are on the disk before `publishing` is, and that file and the
+/// directory are there before any database changes.
+pub fn begin(root: &Path, writes: &[(&str, u32, Vec<u8>, Vec<u8>)], hook: Hook) -> Result<()> {
+    let dir = own(root);
+    for (name, mode) in TABLES {
+        match published(root, name, mode, hook)? {
+            Some(bytes) => create(&original(&dir, name), &bytes, hook)?,
+            None if name == "gshadow" => {}
+            None => return Err(format!("missing {name}")),
+        }
+    }
+    for (name, _, bytes, _) in writes {
+        create(&replacement(&dir, name), bytes, hook)?
+    }
+    sync(&dir, hook)?;
+    create(&dir.join(PENDING), b"", hook)?;
+    sync(&dir, hook)?;
+    sync(&root.join("etc"), hook)
+}
+
+/// Keep the published set, if the databases read back as intended. Before this
+/// returns, the loss of the writer leads to the original files.
+pub fn commit(root: &Path, hook: Hook) -> Result<()> {
+    let dir = own(root);
+    for t in survey(root, &dir, hook)? {
+        if t.now != t.replacement.or(t.original) {
+            return Err(format!("{} is not as it was written", t.name));
+        }
+    }
+    settle(&dir, hook)
+}
+
+/// Only for a commit or a restore that was just verified. One rename decides it.
+fn settle(dir: &Path, hook: Hook) -> Result<()> {
+    hook("rename")
+        .and_then(|()| fs::rename(dir.join(PENDING), dir.join(SETTLED)))
+        .and_then(|()| hook("rename"))
+        .map_err(failure)
+}
+
+/// Whether the four lock files are still links to the PID file. If one is not,
+/// someone removed it, or another program has that lock and the staged files.
+fn holds_locks(dir: &Path, hook: Hook) -> Result<bool> {
+    let marker = lookup(&dir.join("pid"), hook)?;
+    Ok(marker.is_some_and(|m| m.nlink() == 1 + LOCKS.len() as u64))
+}
+
+/// Put back the databases that a lost writer replaced. Anything that this does
+/// not account for is a refusal, before the first change.
+fn restore(root: &Path, dir: &Path, hook: Hook) -> Result<()> {
+    let mut writes = Vec::new();
+    for t in survey(root, dir, hook)? {
+        if t.now == t.original {
             continue;
         }
-        let Some(pid) = fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| s.strip_suffix('\n')?.parse::<u32>().ok())
-        else {
+        match (t.now, t.original, t.replacement) {
+            (Some(now), Some(original), Some(new)) if now == new => {
+                writes.push((t.name, t.mode, original, now))
+            }
+            _ => return Err(format!("{} changed after a lost edit", t.name)),
+        }
+    }
+    if holds_locks(dir, hook)? {
+        scratch(root, hook)?;
+    } else if !writes.is_empty() {
+        return Err("a lock file of a lost edit is missing".into());
+    }
+    replace_set(root, &writes, &mut || hook("publish").map_err(failure))?;
+    for t in survey(root, dir, hook)? {
+        if t.now != t.original {
+            return Err(format!("{} is not as it was restored", t.name));
+        }
+        if t.now.is_some() {
+            // An administrator, or an earlier attempt, may have put it back.
+            sync(&root.join("etc").join(t.name), hook)?;
+        }
+    }
+    sync(&root.join("etc"), hook)?;
+    settle(dir, hook)
+}
+
+/// Without `publishing`, the writer had not replaced a database. The copies can
+/// be cut short, and each must be the start of its database.
+fn unused(root: &Path, dir: &Path, hook: Hook) -> Result<()> {
+    for (name, mode) in TABLES {
+        if let Some(saved) = copy(&original(dir, name), hook)? {
+            let now = published(root, name, mode, hook)?;
+            if !now.is_some_and(|now| now.starts_with(&saved)) {
+                return Err(format!("{name} changed after a lost edit"));
+            }
+        }
+    }
+    if holds_locks(dir, hook)? {
+        scratch(root, hook)?;
+    }
+    Ok(())
+}
+
+/// Delete a journal that `reclaim` found to be settled or unused.
+fn discard(root: &Path, dir: &Path, hook: Hook) -> Result<()> {
+    let etc = root.join("etc");
+    sync(dir, hook)?;
+    if let Some(owner) = lookup(&dir.join("pid"), hook)? {
+        for name in LOCKS {
+            let path = etc.join(name);
+            let held = lookup(&path, hook)?;
+            if held.is_some_and(|m| (m.dev(), m.ino()) == (owner.dev(), owner.ino())) {
+                unlink(&path, hook)?
+            }
+        }
+        sync(&etc, hook)?;
+    }
+    for name in list(dir, hook)? {
+        let path = dir.join(&name);
+        if name == SETTLED {
             continue;
-        };
-        let dir = private(&etc, pid);
-        if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
-            && fs::symlink_metadata(dir.join("pid"))
-                .is_ok_and(|m| (m.dev(), m.ino()) == (lock.dev(), lock.ino()))
-        {
-            recover(root, pid)?;
+        }
+        // An editor can leave a directory.
+        if lookup(&path, hook)?.is_some_and(|m| m.is_dir()) {
+            hook("unlink")
+                .and_then(|()| fs::remove_dir_all(&path))
+                .map_err(failure)?
+        } else {
+            unlink(&path, hook)?
+        }
+    }
+    sync(dir, hook)?;
+    unlink(&dir.join(SETTLED), hook)?;
+    remove_empty(dir, hook)
+}
+
+fn remove_empty(dir: &Path, hook: Hook) -> Result<()> {
+    match hook("unlink").and_then(|()| fs::remove_dir(dir)) {
+        Ok(()) => Ok(()),
+        // BreenFS refuses a directory that another process has open, such as a
+        // listing of /etc. It stays empty, and a later writer removes it.
+        Err(e) if e.kind() == io::ErrorKind::ResourceBusy && list(dir, hook)?.is_empty() => Ok(()),
+        Err(e) => Err(failure(e)),
+    }
+}
+
+fn recover(root: &Path, dir: &Path, hook: Hook) -> Result<()> {
+    if !lookup(dir, hook)?.is_some_and(|m| m.is_dir()) {
+        return Err("the account journal is not a directory".into());
+    }
+    if list(dir, hook)?.is_empty() {
+        return remove_empty(dir, hook);
+    }
+    if lookup(&dir.join(PENDING), hook)?.is_some() {
+        restore(root, dir, hook)?;
+    } else if lookup(&dir.join(SETTLED), hook)?.is_none() {
+        unused(root, dir, hook)?;
+    }
+    discard(root, dir, hook)
+}
+
+/// Under .pwd.lock, end the journal of each writer that stopped. `Lock` calls
+/// this before its holder reads a database. After an error the caller must not
+/// edit one. A later call starts again from the state on the disk.
+pub fn reclaim(root: &Path, hook: Hook) -> Result<()> {
+    let etc = root.join("etc");
+    let context = |dir: &Path, e| {
+        let dir = dir.as_os_str();
+        match dir.to_str() {
+            Some(dir) => format!("{e}; the account journal is in {dir}"),
+            None => {
+                let dir = dir.as_encoded_bytes().escape_ascii();
+                format!("{e}; the account journal is in {dir}")
+            }
+        }
+    };
+    let names = list(&etc, hook).map_err(|e| context(&etc.join(format!("{PRIVATE}*")), e))?;
+    for name in names {
+        // Another spelling of a number is not a name that a writer uses.
+        let ours = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(PRIVATE))
+            .is_some_and(|pid| pid.parse::<u32>().is_ok_and(|n| n.to_string() == pid));
+        if ours {
+            let dir = etc.join(name);
+            recover(root, &dir, hook).map_err(|e| context(&dir, e))?;
         }
     }
     Ok(())
 }
 
 /// Under .pwd.lock, remove the staged files of a lost writer.
-pub fn scratch(root: &Path) -> Result<()> {
-    for name in ["shadow+", "gshadow+", "group+", "passwd+"] {
-        match fs::remove_file(root.join("etc").join(name)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(failure(e)),
-        }
+pub fn scratch(root: &Path, hook: Hook) -> Result<()> {
+    for (name, _) in TABLES {
+        unlink(&root.join("etc").join(format!("{name}+")), hook)?
     }
     Ok(())
 }

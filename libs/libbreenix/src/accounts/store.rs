@@ -102,7 +102,7 @@ fn sync_dir(path: &Path) -> Result<()> {
 }
 
 /// Held across the initial read, database publication and home operations.
-/// The holder finds no lost edit: acquisition undoes one, or fails.
+/// The holder finds no lost edit: acquisition restores the files from before it, or fails.
 /// POSIX locks are released by close or process exit; a crash leaves no stale lock.
 pub struct Lock {
     file: File,
@@ -143,7 +143,7 @@ impl Lock {
             file,
             _thread: thread,
         };
-        super::journal::reclaim(root)?;
+        super::journal::reclaim(root, &mut super::journal::no_hook)?;
         Ok(lock)
     }
 }

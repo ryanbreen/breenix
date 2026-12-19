@@ -180,7 +180,10 @@ def other_edits(temp):
 
 
 def swept(temp):
-    """A writer removes the empty directory that a finished one had to leave."""
+    """A writer removes the empty directory that a finished one had to leave.
+
+    The holder of the record lock does not care whose process ID is in its name.
+    """
     tree = Tree(temp)
     done = subprocess.Popen([sys.executable, "-c", "pass"])
     done.wait()
@@ -190,8 +193,6 @@ def swept(temp):
     passwd = BASE["passwd"].replace(b"/home/a", b"/home/b")
     tree.new(passwd=passwd)
     assert tree.run("vipw")[0] == 0
-    assert live.is_dir()
-    live.rmdir()
     tree.check(passwd=passwd)
 
 

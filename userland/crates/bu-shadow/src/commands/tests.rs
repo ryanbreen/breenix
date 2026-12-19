@@ -81,7 +81,7 @@ fn a_writer_that_kills_itself() {
     let (root, stop) = (PathBuf::from(root), stop.parse::<usize>().unwrap());
     let old = snapshot(&root).unwrap();
     let mut at = 0;
-    let mut step = || {
+    let mut step = |_: &'static str| {
         if at == stop {
             bu_sys::signal::kill(std::process::id() as i32, 9).unwrap();
             // The test runner has two threads, and this one must not go on.
@@ -94,7 +94,7 @@ fn a_writer_that_kills_itself() {
     };
     guarded(&root, &old, |_| {
         publish_at(&root, &old, &edited(&old, pair == "group"), &mut step)?;
-        step()
+        step("end").map_err(ioerr)
     })
     .unwrap()
 }
@@ -177,11 +177,13 @@ fn a_killed_publication_leaves_a_whole_pair() {
                 break;
             }
         }
-        // Each rename and sync is a step. Only the commit itself keeps the edit.
+        // Each rename and sync is a step. Only the rename that ends the commit
+        // keeps the edit: the step after it, the end, and a run without a kill.
         assert!(outcomes.len() > 20, "{pair}: {outcomes:?}");
+        assert!(outcomes.is_sorted(), "{pair}: {outcomes:?}");
         assert_eq!(
             outcomes.iter().filter(|new| **new).count(),
-            2,
+            3,
             "{pair}: {outcomes:?}"
         );
     }
@@ -431,7 +433,8 @@ fn a_conflict_keeps_the_journal_and_the_original_files() {
             let error = String::from_utf8_lossy(&done.stdout);
             assert!(!done.status.success(), "{n}, {tool}");
             assert!(
-                error.contains("shadow changed after a lost edit"),
+                error.contains("shadow changed after a lost edit")
+                    && error.contains(private.to_str().unwrap()),
                 "{n}, {tool}: {error}"
             );
         }
@@ -454,4 +457,261 @@ fn a_conflict_keeps_the_journal_and_the_original_files() {
         assert!(names(root).is_empty(), "{n}");
     });
     assert!(pending > 10, "{pending}");
+}
+
+/// Where a writer of passwd and shadow stopped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stopped {
+    /// A copy is cut short, and no database is replaced.
+    Copying,
+    Half,
+    Whole,
+    Committed,
+    /// The release has deleted some of the copies.
+    Released,
+}
+
+/// The state that a lost writer leaves, with the files that recovery must give.
+fn stopped(label: &str, at: Stopped) -> (PathBuf, Vec<Vec<u8>>) {
+    use Stopped::*;
+    let none = &mut ac::journal::no_hook;
+    let root = tree(label, true);
+    let etc = root.join("etc");
+    let old = Db::load(&root).unwrap();
+    let writes = edited(&old, false).writes(&root, &old).unwrap();
+    let private = ac::journal::open(&root, none).unwrap();
+    ac::journal::begin(&root, &writes, none).unwrap();
+    let replaced = match at {
+        Copying => 0,
+        Half => 1,
+        Whole | Committed | Released => 2,
+    };
+    for (name, _, bytes, _) in &writes[..replaced] {
+        fs::write(etc.join(name), bytes).unwrap();
+    }
+    if at == Copying {
+        fs::remove_file(private.join("publishing")).unwrap();
+        fs::write(private.join("original-shadow"), b"ann:!").unwrap();
+    }
+    if matches!(at, Committed | Released) {
+        ac::journal::commit(&root, none).unwrap();
+    }
+    if at == Released {
+        fs::remove_file(etc.join("group.lock")).unwrap();
+        fs::remove_file(private.join("original-shadow")).unwrap();
+    }
+    if matches!(at, Committed | Released) {
+        (root.clone(), databases(&root))
+    } else {
+        (root, TABLES.map(|(_, _, data)| data.to_vec()).into())
+    }
+}
+
+fn databases(root: &Path) -> Vec<Vec<u8>> {
+    TABLES
+        .iter()
+        .map(|(name, ..)| fs::read(root.join("etc").join(name)).unwrap())
+        .collect()
+}
+
+/// Return EIO from one step, or from that step and each one after it.
+fn failing<'a>(
+    stop: usize,
+    lasting: bool,
+    at: &'a mut usize,
+    failed: &'a mut std::collections::BTreeSet<&'static str>,
+) -> impl FnMut(&'static str) -> io::Result<()> + 'a {
+    move |step| {
+        *at += 1;
+        if *at == stop || lasting && *at > stop {
+            failed.insert(step);
+            return Err(io::Error::from_raw_os_error(5));
+        }
+        Ok(())
+    }
+}
+
+/// After a failure, the databases are right, or the four originals are still
+/// saved and the journal still says so.
+fn recoverable(root: &Path, want: &[Vec<u8>], context: &str) {
+    if databases(root) == want {
+        return;
+    }
+    let private = names(root)
+        .into_iter()
+        .find(|name| name.starts_with(".account-edit-"));
+    let private = private.unwrap_or_else(|| panic!("{context}: the saved copies are lost"));
+    let private = root.join("etc").join(private);
+    assert!(private.join("publishing").exists(), "{context}");
+    for (name, _, data) in TABLES {
+        let saved = fs::read(private.join(format!("original-{name}"))).unwrap();
+        assert!(saved == data, "{context}: saved {name}");
+    }
+}
+
+/// The review's case is a failed lookup of the writer's PID file. This fails
+/// each step of recovery and release, once and from there on.
+#[test]
+fn an_error_at_any_step_of_recovery_loses_nothing() {
+    use Stopped::*;
+    let mut failed = std::collections::BTreeSet::new();
+    let mut lost = Vec::new();
+    for state in [Copying, Half, Committed, Released] {
+        for lasting in [false, true] {
+            for stop in 1.. {
+                let (root, want) = stopped("error", state);
+                let context = format!("{state:?}, step {stop}, lasting {lasting}");
+                let mut at = 0;
+                let done =
+                    ac::journal::reclaim(&root, &mut failing(stop, lasting, &mut at, &mut failed));
+                let finished = at < stop;
+                let check = std::panic::catch_unwind(|| {
+                    if finished {
+                        done.unwrap();
+                    } else {
+                        recoverable(&root, &want, &context);
+                        let why = done.expect_err(&context);
+                        assert!(why.contains("etc/.account-edit-"), "{context}: {why}");
+                        ac::journal::reclaim(&root, &mut ac::journal::no_hook).unwrap();
+                    }
+                    assert!(databases(&root) == want, "{context}");
+                    assert!(names(&root).is_empty(), "{context}: {:?}", names(&root));
+                });
+                if check.is_err() {
+                    lost.push(context);
+                }
+                fs::remove_dir_all(&root).unwrap();
+                if finished {
+                    break;
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{} of the steps: {lost:#?}", lost.len());
+    let kinds = [
+        "list", "look up", "publish", "read", "rename", "sync", "unlink",
+    ];
+    assert_eq!(failed.into_iter().collect::<Vec<_>>(), kinds);
+}
+
+/// A commit that cannot read the files back does not keep the set, and it
+/// leaves the files and the journal as they are.
+#[test]
+fn an_error_at_any_step_of_the_commit_loses_nothing() {
+    for lasting in [false, true] {
+        for stop in 1.. {
+            let (root, original) = stopped("commit", Stopped::Whole);
+            let new = databases(&root);
+            let (mut at, mut failed) = (0, Default::default());
+            let done =
+                ac::journal::commit(&root, &mut failing(stop, lasting, &mut at, &mut failed));
+            let finished = at < stop;
+            assert_eq!(done.is_ok(), finished, "step {stop}");
+            assert!(databases(&root) == new, "step {stop}");
+            ac::journal::reclaim(&root, &mut ac::journal::no_hook).unwrap();
+            // The last step follows the rename that decides the commit.
+            let now = databases(&root);
+            assert!(now == new || now == original && !finished, "step {stop}");
+            assert!(names(&root).is_empty(), "step {stop}");
+            fs::remove_dir_all(&root).unwrap();
+            if finished {
+                break;
+            }
+        }
+    }
+}
+
+/// Each path under `dir`, with the bytes of the files.
+fn contents(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(contents(&path));
+            found.push((path, Vec::new()));
+        } else if !path.ends_with(".pwd.lock") {
+            let bytes = fs::read(&path).unwrap();
+            found.push((path, bytes));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Recovery refuses a state that it cannot account for, and leaves it alone.
+#[test]
+fn an_unexpected_state_is_refused_and_left_as_it_is() {
+    type Change = fn(&Path, &Path);
+    let changes: [(&str, Stopped, Change); 11] = [
+        ("a lock is gone", Stopped::Half, |etc, _| {
+            fs::remove_file(etc.join("group.lock")).unwrap()
+        }),
+        ("every lock is gone", Stopped::Half, |etc, _| {
+            for name in ["passwd", "shadow", "group", "gshadow"] {
+                fs::remove_file(etc.join(format!("{name}.lock"))).unwrap()
+            }
+        }),
+        ("the PID file is gone", Stopped::Half, |_, private| {
+            fs::remove_file(private.join("pid")).unwrap()
+        }),
+        ("the journal is gone", Stopped::Half, |_, private| {
+            fs::remove_file(private.join("publishing")).unwrap()
+        }),
+        ("a saved copy is gone", Stopped::Half, |_, private| {
+            fs::remove_file(private.join("original-shadow")).unwrap()
+        }),
+        ("the new contents are gone", Stopped::Half, |_, private| {
+            fs::remove_file(private.join("replacement-shadow")).unwrap()
+        }),
+        ("a file of the set changed", Stopped::Half, |etc, _| {
+            fs::write(etc.join("passwd"), b"hand:x:9:10::/:/bin/sh\n").unwrap()
+        }),
+        ("another file changed", Stopped::Half, |etc, _| {
+            fs::write(etc.join("group"), b"staff:x:10:\n").unwrap()
+        }),
+        ("a file is gone", Stopped::Half, |etc, _| {
+            fs::remove_file(etc.join("gshadow")).unwrap()
+        }),
+        ("a change after the copies", Stopped::Copying, |etc, _| {
+            fs::write(etc.join("shadow"), b"hand:!:1::::::\n").unwrap()
+        }),
+        (
+            "a whole set and no PID file",
+            Stopped::Whole,
+            |_, private| fs::remove_file(private.join("pid")).unwrap(),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, state, change) in changes {
+        let (root, _) = stopped("refused", state);
+        let etc = root.join("etc");
+        let private = etc.join(format!(".account-edit-{}", std::process::id()));
+        change(&etc, &private);
+        let before = contents(&etc);
+        for tool in ["chage -M 30 ann", "vipw"] {
+            let done = attempt(&root, tool);
+            let error = String::from_utf8_lossy(&done.stdout);
+            if done.status.success()
+                || !error.contains(private.to_str().unwrap())
+                || contents(&etc) != before
+            {
+                wrong.push(format!("{what}, {tool}"));
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// An editor that ignores the locks can change a file before the commit.
+#[test]
+fn a_commit_refuses_files_that_do_not_read_back() {
+    let (root, _) = stopped("unread", Stopped::Whole);
+    let etc = root.join("etc");
+    fs::write(etc.join("passwd"), b"hand:x:9:10::/:/bin/sh\n").unwrap();
+    let before = contents(&etc);
+    assert!(ac::journal::commit(&root, &mut ac::journal::no_hook).is_err());
+    assert!(ac::journal::reclaim(&root, &mut ac::journal::no_hook).is_err());
+    assert!(contents(&etc) == before);
+    fs::remove_dir_all(&root).unwrap();
 }
