@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "program": "vlock",
+  "binary": "vlock",
+  "cases": [
+    {
+      "id": "root-only-all",
+      "argv": [
+        "-a"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "sysrq-without-all",
+      "argv": [
+        "-s"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "bad-timeout",
+      "argv": [
+        "-t",
+        "x"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "no-terminal",
+      "argv": [],
+      "source": "manual"
+    }
+  ],
+  "provenance": "No reference vlock is in the capture image. Unlocking needs a password, so bu-login/tests/sessions.py covers it."
+}

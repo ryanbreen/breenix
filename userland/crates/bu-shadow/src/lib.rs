@@ -15,6 +15,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
+pub use commands::renew;
 use store::*;
 
 fn ioerr(e: std::io::Error) -> String {
@@ -102,6 +103,19 @@ fn run(tool: &str, args: &Args, root: &Path, target: &[u8], live: bool) -> Resul
     result
 }
 
+/// The signals that can be blocked, held off through a commit and its audit.
+fn deferred() -> Result<bu_sys::SignalSet> {
+    let mut blocked = bu_sys::SignalSet::default();
+    for n in 1..=bu_sys::signal::LAST_NAMED {
+        if let Some(s) = bu_sys::Signal::from_number(n) {
+            if !matches!(s, bu_sys::Signal::KILL | bu_sys::Signal::STOP) {
+                blocked.insert(s)
+            }
+        }
+    }
+    blocked.block().map_err(ioerr)
+}
+
 fn execute(tool: &str, argv: &[OsString]) -> Result<()> {
     if let Some((help, specs)) = command_options::options(tool) {
         let a = Args(
@@ -141,15 +155,7 @@ fn execute(tool: &str, argv: &[OsString]) -> Result<()> {
     trusted(&root)?;
     // Defer termination through the commit, directory sync, lock release,
     // and audit. The kernel releases the POSIX lock even on abrupt exit.
-    let mut blocked = bu_sys::SignalSet::default();
-    for n in 1..=bu_sys::signal::LAST_NAMED {
-        if let Some(s) = bu_sys::Signal::from_number(n) {
-            if !matches!(s, bu_sys::Signal::KILL | bu_sys::Signal::STOP) {
-                blocked.insert(s)
-            }
-        }
-    }
-    let previous = blocked.block().map_err(ioerr)?;
+    let previous = deferred()?;
     let operation = || run(tool, &args, &root, target, live);
     let result = if matches!(tool, "pwck" | "grpck") && !args.has("sort")
         || tool == "chage" && args.has("list")
@@ -170,6 +176,15 @@ fn execute(tool: &str, argv: &[OsString]) -> Result<()> {
     };
     previous.restore().map_err(ioerr)?;
     result.and(audit)
+}
+
+/// deluser, addgroup, and delgroup, which have the exit values of their manuals.
+pub fn debian(
+    tool: &str,
+    version: &str,
+    argv: impl Iterator<Item = OsString>,
+) -> ExitCode {
+    commands::deluser::main(tool, version, &argv.skip(1).collect::<Vec<_>>())
 }
 
 pub fn main(tool: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {

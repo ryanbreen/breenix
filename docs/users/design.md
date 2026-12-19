@@ -157,8 +157,10 @@ without a shadow line cannot log in.
 | `chsh`, `chfn` | `/usr/bin`, 4755 root | Authenticate the caller and restrict changes to their own profile unless root. |
 | `gpasswd` | `/usr/bin`, 4755 root | Root assigns administrators. Group administrators manage individual members and the group password. |
 | `newgrp` | `/usr/bin`, 4755 root | Check membership or the group password and drop all root IDs before exec. `sg` is an unprivileged front end. |
-| `chpasswd`, `vipw`, `vigr`, `adduser` | `/usr/sbin`, 0755 | Only root may administer the live database. |
+| `chpasswd`, `vipw`, `vigr`, `adduser`, `addgroup`, `deluser`, `delgroup` | `/usr/sbin`, 0755 | Only root may administer the live database. |
 | `passwd [name]` | `/usr/bin`, 4755 root | Your own password after the old one; root may set anyone's. At least 8 characters. |
+| `runuser`, `sulogin`, `agetty` | `/sbin`, 0755 | Root only, with no set-ID bit. [Logins](login.md) describes them. |
+| `vlock` | `/usr/bin`, 0755 | su checks the password of a caller other than root. |
 | `su [-] [name]` | `/bin`, 4755 root | The target's password unless the caller is root. Becoming uid 0 is limited to `wheel`. `-` gives a login environment. |
 | `crontab [-u user]` | `/usr/bin`, 4755 root | Only root can select an account. Access the private root spool with privilege. Read files, validate tables, and run editors as the caller. The multi-call executable stays unprivileged. |
 | `sudo [-u user] [-i] [-n] cmd` | `/usr/bin`, 4755 root | The policy below. |

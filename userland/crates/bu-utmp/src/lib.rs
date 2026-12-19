@@ -7,13 +7,18 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     os::{
         fd::AsFd,
-        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+        unix::{
+            ffi::OsStrExt,
+            fs::{OpenOptionsExt, PermissionsExt},
+        },
     },
     path::Path,
+    time::{Duration, Instant},
 };
 
 pub mod cli;
 pub mod message;
+pub mod session;
 pub const LIVE: &str = "/run/utmp";
 pub const HISTORY: &str = "/var/log/wtmp";
 pub const FAILED: &str = "/var/log/btmp";
@@ -232,44 +237,66 @@ pub fn current(file: Option<&OsStr>) -> io::Result<Vec<Record>> {
     }
 }
 fn writable(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
+    let f = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .open(path)
-}
-
-// PID 1 must keep serving requests while another process holds the lock.
-fn locked(path: &Path) -> io::Result<File> {
-    let f = writable(path)?;
-    bu_sys::lock_exclusive(f.as_fd())?;
+        .open(path)?;
+    // utmp(5) and wtmp(5) are public. btmp(5) holds what people typed at a
+    // login prompt. Set the mode on a new file whatever the caller's umask is.
+    if f.metadata()?.len() == 0 {
+        let private = path.file_name() == Path::new(FAILED).file_name();
+        let mode = if private { 0o600 } else { 0o644 };
+        f.set_permissions(fs::Permissions::from_mode(mode))?;
+    }
     Ok(f)
 }
 
-fn lock_lastlog(path: &Path) -> io::Result<File> {
+/// PID 1 must keep serving requests while another process holds the lock.
+const NO_WAIT: Duration = Duration::ZERO;
+/// Writers hold the lock for one record, so this is long enough for them. A
+/// limit is needed because whoever can read a file can hold its lock, and that
+/// must not stop logins.
+const LOGIN_WAIT: Duration = Duration::from_secs(2);
+
+/// Open a record file and lock it, or fail with `WouldBlock` after `wait`.
+fn locked(path: &Path, wait: Duration) -> io::Result<File> {
     let f = writable(path)?;
-    // Breenix uses the flock(2) operation numbers from the Linux ABI.
-    #[cfg(target_os = "breenix")]
-    const LOCK_EX: i32 = 2;
-    #[cfg(not(target_os = "breenix"))]
-    use bu_sys::process::LOCK_EX;
-    bu_sys::process::flock(f.as_fd(), LOCK_EX)?;
-    Ok(f)
+    let deadline = Instant::now() + wait;
+    loop {
+        match bu_sys::lock_exclusive(f.as_fd()) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            done => return done.map(|()| f),
+        }
+    }
 }
 pub fn append(path: &Path, record: &Record) -> io::Result<()> {
-    let mut f = locked(path)?;
+    append_within(path, record, NO_WAIT)
+}
+fn append_within(path: &Path, record: &Record, wait: Duration) -> io::Result<()> {
+    let mut f = locked(path, wait)?;
     let len = f.seek(SeekFrom::End(0))?;
     let layout = Layout::native();
     if !len.is_multiple_of(layout.size() as u64) {
         return Err(invalid());
     }
-    f.write_all(&record.encode(layout)?)
+    let written = f.write_all(&record.encode(layout)?);
+    if written.is_err() {
+        // A short write on a full disk would misalign the records after it.
+        f.set_len(len)?;
+    }
+    written
 }
 /// Replace the slot for this four-byte id, or create it under the same lock.
 pub fn update(path: &Path, record: &Record) -> io::Result<()> {
-    let mut file = locked(path)?;
+    update_within(path, record, NO_WAIT)
+}
+fn update_within(path: &Path, record: &Record, wait: Duration) -> io::Result<()> {
+    let mut file = locked(path, wait)?;
     let layout = Layout::for_file(&mut file)?;
     let mut slot = vec![0; layout.size()];
     for _ in 0..file.metadata()?.len() / layout.size() as u64 {
@@ -282,16 +309,29 @@ pub fn update(path: &Path, record: &Record) -> io::Result<()> {
     file.write_all(&record.encode(layout)?)
 }
 
-/// Hold the login writers' lock across the liveness check and replacement.
-/// This prevents replacing a new login based on an obsolete PID.
+/// Close the rows whose process is gone.
 pub fn sweep(live: &Path, history: &Path, gone: impl Fn(i32) -> bool) -> io::Result<()> {
-    let mut file = locked(live)?;
+    close(live, history, NO_WAIT, |row| {
+        matches!(row.kind, INIT | LOGIN | USER) && row.pid > 0 && gone(row.pid)
+    })
+}
+
+/// Hold the login writers' lock across the check and the replacement. This
+/// prevents replacing a new login based on an obsolete PID, and recording one
+/// logout twice.
+fn close(
+    live: &Path,
+    history: &Path,
+    wait: Duration,
+    over: impl Fn(&Record) -> bool,
+) -> io::Result<()> {
+    let mut file = locked(live, wait)?;
     let layout = Layout::for_file(&mut file)?;
     let mut slot = vec![0; layout.size()];
     for _ in 0..file.metadata()?.len() / layout.size() as u64 {
         file.read_exact(&mut slot)?;
         let mut row = Record::decode(&slot, layout);
-        if matches!(row.kind, INIT | LOGIN | USER) && row.pid > 0 && gone(row.pid) {
+        if over(&row) {
             row.kind = DEAD;
             row.user.clear();
             row.host.clear();
@@ -299,7 +339,7 @@ pub fn sweep(live: &Path, history: &Path, gone: impl Fn(i32) -> bool) -> io::Res
             row.seconds = now();
             row.micros = 0;
             // Leave the live slot retryable if history is locked.
-            append(history, &row)?;
+            append_within(history, &row, wait)?;
             file.seek(SeekFrom::Current(-(layout.size() as i64)))?;
             file.write_all(&row.encode(layout)?)?;
         }
@@ -339,7 +379,7 @@ impl LastLogin {
         })
     }
     pub fn store(&self, path: &Path, uid: u32) -> io::Result<()> {
-        let mut file = lock_lastlog(path)?;
+        let mut file = locked(path, LOGIN_WAIT)?;
         let w = Self::width(file.metadata()?.len());
         let mut b = vec![0; w + 288];
         store_word(&mut b[..w], self.seconds)?;

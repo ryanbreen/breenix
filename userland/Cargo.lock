@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "addgroup"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
 name = "adduser"
 version = "0.1.0"
 dependencies = [
@@ -15,6 +22,13 @@ version = "0.1.4"
 dependencies = [
  "bu-diag",
  "bu-machine",
+]
+
+[[package]]
+name = "agetty"
+version = "0.1.0"
+dependencies = [
+ "bu-login",
 ]
 
 [[package]]
@@ -150,6 +164,7 @@ version = "0.1.0"
 name = "bsshd"
 version = "0.1.1"
 dependencies = [
+ "bu-utmp",
  "libbreenix",
 ]
 
@@ -174,8 +189,10 @@ dependencies = [
 name = "bu"
 version = "0.1.4"
 dependencies = [
+ "addgroup",
  "adduser",
  "adjtimex",
+ "agetty",
  "ar",
  "arch",
  "arp",
@@ -226,6 +243,8 @@ dependencies = [
  "dc",
  "dd",
  "deallocvt",
+ "delgroup",
+ "deluser",
  "df",
  "diff",
  "diff3",
@@ -269,6 +288,7 @@ dependencies = [
  "gawk",
  "getconf",
  "getopt",
+ "getty",
  "gpasswd",
  "grep",
  "groupadd",
@@ -315,6 +335,7 @@ dependencies = [
  "loadkeys",
  "locate",
  "logger",
+ "login",
  "logname",
  "look",
  "ls",
@@ -399,6 +420,7 @@ dependencies = [
  "route",
  "run-parts",
  "runlevel",
+ "runuser",
  "script",
  "scriptreplay",
  "sdiff",
@@ -433,6 +455,8 @@ dependencies = [
  "stdbuf",
  "strings",
  "stty",
+ "su",
+ "sulogin",
  "sum",
  "sync",
  "sysctl",
@@ -485,6 +509,7 @@ dependencies = [
  "view",
  "vigr",
  "vipw",
+ "vlock",
  "vmstat",
  "w",
  "wall",
@@ -717,6 +742,21 @@ name = "bu-locale"
 version = "0.1.0"
 
 [[package]]
+name = "bu-login"
+version = "0.1.0"
+dependencies = [
+ "bu-crypt",
+ "bu-diag",
+ "bu-opt",
+ "bu-shadow",
+ "bu-sys",
+ "bu-time",
+ "bu-utmp",
+ "bu-vt",
+ "libbreenix",
+]
+
+[[package]]
 name = "bu-lzw"
 version = "0.1.0"
 
@@ -853,6 +893,7 @@ name = "bu-shadow"
 version = "0.1.0"
 dependencies = [
  "bu-crypt",
+ "bu-diag",
  "bu-opt",
  "bu-sys",
  "bu-time",
@@ -1237,6 +1278,20 @@ version = "0.1.4"
 dependencies = [
  "bu-diag",
  "bu-vt",
+]
+
+[[package]]
+name = "delgroup"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
+name = "deluser"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]
@@ -1685,6 +1740,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "getty"
+version = "0.1.0"
+dependencies = [
+ "bu-login",
+]
+
+[[package]]
 name = "gpasswd"
 version = "0.1.0"
 dependencies = [
@@ -2127,6 +2189,13 @@ dependencies = [
  "bu-opt",
  "bu-sys",
  "bu-syslog",
+]
+
+[[package]]
+name = "login"
+version = "0.1.0"
+dependencies = [
+ "bu-login",
 ]
 
 [[package]]
@@ -2934,6 +3003,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "runuser"
+version = "0.1.0"
+dependencies = [
+ "bu-login",
+]
+
+[[package]]
 name = "script"
 version = "0.1.4"
 dependencies = [
@@ -3260,6 +3336,20 @@ dependencies = [
  "bu-diag",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "su"
+version = "0.1.0"
+dependencies = [
+ "bu-login",
+]
+
+[[package]]
+name = "sulogin"
+version = "0.1.0"
+dependencies = [
+ "bu-login",
 ]
 
 [[package]]
@@ -3768,6 +3858,13 @@ name = "vipw"
 version = "0.1.0"
 dependencies = [
  "bu-shadow",
+]
+
+[[package]]
+name = "vlock"
+version = "0.1.0"
+dependencies = [
+ "bu-login",
 ]
 
 [[package]]

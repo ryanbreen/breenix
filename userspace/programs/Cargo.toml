@@ -893,18 +893,6 @@ name = "gpu-exec-probe"
 path = "src/gpu_exec_probe.rs"
 
 [[bin]]
-name = "getty"
-path = "src/getty.rs"
-
-[[bin]]
-name = "login"
-path = "src/login.rs"
-
-[[bin]]
-name = "su"
-path = "src/su.rs"
-
-[[bin]]
 name = "sudo"
 path = "src/sudo.rs"
 

@@ -292,6 +292,16 @@ passwd = { path = "../../passwd" }
 sg = { path = "../../sg" }
 vigr = { path = "../../vigr" }
 vipw = { path = "../../vipw" }
+agetty = { path = "../../agetty" }
+getty = { path = "../../getty" }
+login = { path = "../../login" }
+su = { path = "../../su" }
+runuser = { path = "../../runuser" }
+sulogin = { path = "../../sulogin" }
+vlock = { path = "../../vlock" }
+deluser = { path = "../../deluser" }
+addgroup = { path = "../../addgroup" }
+delgroup = { path = "../../delgroup" }
 crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
 klogd = { path = "../../klogd" }
