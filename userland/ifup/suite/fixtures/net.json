@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "proc"
+    },
+    {
+      "kind": "directory",
+      "path": "proc/net"
+    },
+    {
+      "kind": "file",
+      "path": "interfaces",
+      "text": "auto test0\niface test0 inet manual\n    up echo start\n    down echo stop\n"
+    },
+    {
+      "kind": "file",
+      "path": "ifstate",
+      "text": ""
+    }
+  ]
+}

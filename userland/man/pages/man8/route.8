@@ -1,0 +1,16 @@
+.TH ROUTE 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+route \- display or change IPv4 routes
+.SH SYNOPSIS
+.B route [\-n] [\-e]
+.br
+.B route add|del DEST [netmask MASK] [gw ADDRESS] [metric N] [dev IFACE]
+.SH DESCRIPTION
+Read the IPv4 route table. Use \-n for numeric output and \-e for the
+netstat columns. DEST accepts default, a host address, or a network
+prefix. Use gw to specify the next hop. A route change requires network
+administration privileges.
+.SH LIMITS
+Input files are limited to 1 MiB each and network tables to 4096 rows.
+.SH SEE ALSO
+ip(8), proc_pid_net(5)

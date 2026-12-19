@@ -8,6 +8,8 @@ const COMMANDS: &[Command] = &[
     ("adjtimex", "adjtimex", Pipe::Ignore, adjtimex::main),
     ("ar", "ar", Pipe::Ignore, ar::main),
     ("arch", "uname", Pipe::Default, arch::main),
+    #[cfg(target_os = "breenix")]
+    ("arp", "arp", Pipe::Ignore, arp::main),
     ("awk", "gawk", Pipe::Default, awk::main),
     ("b2sum", "cksum", Pipe::Default, b2sum::main),
     ("base32", "basenc", Pipe::Ignore, base32::main),
@@ -145,10 +147,18 @@ const COMMANDS: &[Command] = &[
     ("hwclock", "hwclock", Pipe::Inherit, hwclock::main),
     ("id", "id", Pipe::Default, id::main),
     #[cfg(target_os = "breenix")]
+    ("ifconfig", "ifconfig", Pipe::Ignore, ifconfig::main),
+    #[cfg(target_os = "breenix")]
+    ("ifdown", "ifup", Pipe::Ignore, ifdown::main),
+    #[cfg(target_os = "breenix")]
+    ("ifup", "ifup", Pipe::Ignore, ifup::main),
+    #[cfg(target_os = "breenix")]
     ("init", "init", Pipe::Ignore, init::main),
     ("install", "cp", Pipe::Default, install::main),
     #[cfg(target_os = "breenix")]
     ("ionice", "ionice", Pipe::Inherit, ionice::main),
+    #[cfg(target_os = "breenix")]
+    ("ip", "ip", Pipe::Ignore, ip::main),
     ("ipcalc", "ipcalc", Pipe::Default, ipcalc::main),
     #[cfg(target_os = "breenix")]
     ("ipcrm", "ipcrm", Pipe::Inherit, ipcrm::main),
@@ -229,6 +239,8 @@ const COMMANDS: &[Command] = &[
     ("namei", "namei", Pipe::Default, namei::main),
     ("nc", "nc", Pipe::Ignore, nc::main),
     #[cfg(target_os = "breenix")]
+    ("netstat", "netstat", Pipe::Ignore, netstat::main),
+    #[cfg(target_os = "breenix")]
     ("newgrp", "newgrp", Pipe::Ignore, newgrp::main),
     ("nice", "nice", Pipe::Inherit, nice::main),
     ("nl", "nl", Pipe::Default, nl::main),
@@ -287,6 +299,8 @@ const COMMANDS: &[Command] = &[
     ("rev", "rev", Pipe::Default, rev::main),
     ("rm", "rm", Pipe::Default, rm::main),
     ("rmdir", "rmdir", Pipe::Default, rmdir::main),
+    #[cfg(target_os = "breenix")]
+    ("route", "route", Pipe::Ignore, route::main),
     ("run-parts", "run-parts", Pipe::Ignore, run_parts::main),
     #[cfg(target_os = "breenix")]
     ("runlevel", "runlevel", Pipe::Ignore, runlevel::main),

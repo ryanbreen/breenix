@@ -1,0 +1,17 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "proc"
+    },
+    {
+      "kind": "directory",
+      "path": "proc/net"
+    },
+    {
+      "kind": "file",
+      "path": "proc/net/arp",
+      "text": "IP address HW type Flags HW address Mask Device\n"
+    }
+  ]
+}

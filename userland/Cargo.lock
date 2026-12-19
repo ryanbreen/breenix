@@ -32,6 +32,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "arp"
+version = "0.1.0"
+dependencies = [
+ "bu-netcfg",
+ "libbreenix",
+]
+
+[[package]]
 name = "awk"
 version = "0.1.4"
 dependencies = [
@@ -170,6 +178,7 @@ dependencies = [
  "adjtimex",
  "ar",
  "arch",
+ "arp",
  "awk",
  "b2sum",
  "base32",
@@ -279,9 +288,13 @@ dependencies = [
  "hostname",
  "hwclock",
  "id",
+ "ifconfig",
+ "ifdown",
+ "ifup",
  "init",
  "install",
  "ionice",
+ "ip",
  "ipcalc",
  "ipcrm",
  "ipcs",
@@ -337,6 +350,7 @@ dependencies = [
  "mv",
  "namei",
  "nc",
+ "netstat",
  "newgrp",
  "nice",
  "nl",
@@ -381,6 +395,7 @@ dependencies = [
  "rev",
  "rm",
  "rmdir",
+ "route",
  "run-parts",
  "runlevel",
  "script",
@@ -713,6 +728,14 @@ name = "bu-mount"
 version = "0.1.0"
 dependencies = [
  "bu-sys",
+]
+
+[[package]]
+name = "bu-netcfg"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "libbreenix",
 ]
 
 [[package]]
@@ -1830,6 +1853,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "ifconfig"
+version = "0.1.0"
+dependencies = [
+ "bu-case",
+ "bu-inet",
+ "bu-netcfg",
+ "libbreenix",
+]
+
+[[package]]
+name = "ifdown"
+version = "0.1.0"
+dependencies = [
+ "ifup",
+ "libbreenix",
+]
+
+[[package]]
+name = "ifup"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-netcfg",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
 name = "init"
 version = "0.1.0"
 dependencies = [
@@ -1857,6 +1908,15 @@ dependencies = [
  "bu-machine",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "ip"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-netcfg",
+ "libbreenix",
 ]
 
 [[package]]
@@ -2392,6 +2452,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "netstat"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-netcfg",
+ "bu-proc",
+ "libbreenix",
+]
+
+[[package]]
 name = "newgrp"
 version = "0.1.0"
 dependencies = [
@@ -2816,6 +2886,14 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "route"
+version = "0.1.0"
+dependencies = [
+ "bu-netcfg",
+ "libbreenix",
 ]
 
 [[package]]

@@ -19,7 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     debianutils dpkg sysvinit-utils watchdog cron inetutils-syslogd musl whois passwd adduser login \
     coreutils grep sed gawk diffutils findutils bc procps psmisc sysstat hexedit beep util-linux util-linux-extra uuid-runtime \
     lsof time pciutils usbutils adjtimex ncurses-bin tree openssh-client openssl rustc \
-    iproute2 hostname netcat-openbsd bind9-dnsutils bind9-host rdate tftp-hpa inetutils-telnet \
+    iproute2 net-tools ifupdown hostname netcat-openbsd bind9-dnsutils bind9-host rdate tftp-hpa inetutils-telnet \
     moreutils pv locate ipcalc-ng fdisk dosfstools e2fsprogs mount parted \
     less ed vim man-db groff-base kbd xterm fbset bsdextrautils \
     gzip bzip2 xz-utils tar cpio binutils sharutils unzip zip ncompress lzip \
