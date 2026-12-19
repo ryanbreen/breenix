@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 const HELP: &str = "Usage: od [OPTION]... [FILE]...
 Show input in blocks. -A d|o|x|n selects offsets. -t acdfoux accepts numeric sizes and z adds text.
 -j N skips bytes, -N N limits bytes, -w[N] sets row size, -v keeps duplicates.

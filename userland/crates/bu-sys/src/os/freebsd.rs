@@ -243,6 +243,7 @@ table! {
         PRIO_USER: i32 = 2;
     }
     "sigaction(2), siginterrupt(3)" => launcher_signals { SA_RESTART: u64 = 2; }
+    "sigaction(2)" => reused_handler { SA_SIGINFO: u64 = 0x40; }
     "setitimer(2)" => lock_timer { ITIMER_REAL: i32 = 0; }
     "flock(2)" => lock_operations {
         LOCK_SH: i32 = 1;
@@ -331,8 +332,7 @@ table! {
         SIGXFSZ: i32 = 25;
     }
     "signal(3)" => scratch_cleanup {
-        SIG_DFL: usize = 0;
+        SIG_DFL: u64 = 0;
         SIG_IGN: u64 = 1;
-        SIG_ERR: usize = usize::MAX;
     }
 }

@@ -1,5 +1,6 @@
 //! A tree-walking awk interpreter. Scalars retain their provenance because
 //! comparison of a numeric input field differs from a quoted literal.
+#![forbid(unsafe_code)]
 mod builtins;
 mod cli;
 mod eval;

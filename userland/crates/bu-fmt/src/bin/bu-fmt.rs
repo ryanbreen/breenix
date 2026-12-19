@@ -1,4 +1,5 @@
 //! Suite probe for numfmt, du and printf.
+#![forbid(unsafe_code)]
 use bu_fmt::{number, BlockSize, Scale};
 fn main() {
     let mut args = std::env::args().skip(1);

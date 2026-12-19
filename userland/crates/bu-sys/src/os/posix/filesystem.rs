@@ -66,7 +66,8 @@ impl Location<'_> {
             .find(|row| row.0 == "NAME_MAX")
             .and_then(|row| row.2)
             .expect("macOS NAME_MAX selector");
-        // SAFETY: both calls borrow the same live inputs as statvfs.
+        // SAFETY: pathconf(2) only reads the terminated path, which self keeps
+        // alive, and fpathconf(2) takes two integers. Std has no path limits.
         let limit = unsafe {
             match self {
                 Self::Path(p) => pathconf(p.as_ptr().cast(), selector),
@@ -82,15 +83,19 @@ impl Location<'_> {
 
     fn native(&self) -> io::Result<abi::StatFs> {
         let mut buf = MaybeUninit::zeroed();
-        // SAFETY: the terminated path or borrowed descriptor lives through
-        // the call. The native record contains only integers and byte arrays.
-        unsafe {
-            checked(match self {
+        // SAFETY: the call reads the terminated path or a borrowed descriptor
+        // and writes one record of the host's layout to the private buffer.
+        // Std does not report filesystem status.
+        checked(unsafe {
+            match self {
                 Self::Path(p) => path_status(p.as_ptr(), buf.as_mut_ptr()),
                 Self::Fd(fd) => fd_status(fd.as_raw_fd(), buf.as_mut_ptr()),
-            })?;
-            Ok(buf.assume_init())
-        }
+            }
+        })?;
+        // SAFETY: StatFs holds only integers and byte arrays, so the zeroed
+        // record was valid before the call filled it. Core has no safe
+        // zeroed value.
+        Ok(unsafe { buf.assume_init() })
     }
 
     fn status(&self) -> io::Result<FsStatus> {
@@ -98,15 +103,19 @@ impl Location<'_> {
         #[cfg(not(target_os = "freebsd"))]
         let sizes = {
             let mut buf = MaybeUninit::zeroed();
-            // SAFETY: same live inputs as native(), with the host statvfs
-            // output record instead. No output is consumed on error.
-            unsafe {
-                checked(match self {
+            // SAFETY: the call reads the terminated path or a borrowed
+            // descriptor and writes one record of the host's layout to the
+            // private buffer. Std does not report filesystem status.
+            checked(unsafe {
+                match self {
                     Self::Path(p) => statvfs(p.as_ptr(), buf.as_mut_ptr()),
                     Self::Fd(fd) => fstatvfs(fd.as_raw_fd(), buf.as_mut_ptr()),
-                })?;
-                buf.assume_init()
-            }
+                }
+            })?;
+            // SAFETY: Vfs holds only integers, so the zeroed record was valid
+            // before the call filled it. Core has no safe zeroed value.
+            let sizes: abi::Vfs = unsafe { buf.assume_init() };
+            sizes
         };
         #[cfg(target_os = "freebsd")]
         let sizes = &native;
@@ -185,12 +194,16 @@ pub fn mounts() -> io::Result<Vec<crate::Mount>> {
         fn free(ptr: *mut std::ffi::c_void);
     }
     let mut ptr = std::ptr::null_mut();
-    // SAFETY: getmntinfo writes the array pointer and returns its length.
+    // SAFETY: the call writes one pointer to the exclusive slot. Std does not
+    // list mounts.
     let count = unsafe { getmntinfo(&mut ptr, abi::MNT_NOWAIT) };
     if count <= 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: the array stays live and exclusive until the copy completes.
+    // SAFETY: a positive count is the number of records the call initialized at
+    // ptr. They stay allocated and unchanged until the copy below: macOS
+    // returns our own allocation, and FreeBSD's is under LOCK. Core views
+    // foreign memory as a slice only through this call.
     let records = unsafe { std::slice::from_raw_parts(ptr, count as usize) };
     let mounts = records
         .iter()
@@ -200,8 +213,9 @@ pub fn mounts() -> io::Result<Vec<crate::Mount>> {
             kind: field(&m.name).to_owned(),
         })
         .collect();
+    // SAFETY: getmntinfo_r_np gave this process the allocation, and the last
+    // borrow of it ended with the copy. Std cannot free C memory.
     #[cfg(target_os = "macos")]
-    // SAFETY: getmntinfo_r_np transfers this allocation to the caller.
     unsafe {
         free(ptr.cast())
     };

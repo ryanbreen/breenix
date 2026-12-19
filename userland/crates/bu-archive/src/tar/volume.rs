@@ -10,11 +10,8 @@ use std::{
     fs::{File, OpenOptions},
     io::{BufRead, Seek},
     os::{
-        fd::AsRawFd,
-        unix::{
-            fs::{MetadataExt, PermissionsExt},
-            process::CommandExt,
-        },
+        fd::{AsFd, AsRawFd},
+        unix::fs::{MetadataExt, PermissionsExt},
     },
     process::Command,
 };
@@ -483,11 +480,8 @@ impl<'a> Media<'a> {
             .env("TAR_SUBCOMMAND", format!("-{}", self.o.op as char))
             .env("TAR_FORMAT", self.format)
             .env("TAR_FD", fd.to_string());
-        // SAFETY: only fcntl on a live descriptor between fork and exec.
         // The parent drops its copy after spawn so a silent script gives EOF.
-        unsafe {
-            cmd.pre_exec(move || bu_sys::launch::inherit(fd, false));
-        }
+        bu_sys::launch::share_descriptor(&mut cmd, w.as_fd());
         let mut child = cmd.spawn()?;
         drop(w);
         let mut name = Vec::new();

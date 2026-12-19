@@ -1,10 +1,11 @@
 //! script(1) on a private controlling PTY. The parent alone writes logs.
 use crate::{log::Logs, options::Options, platform};
-use bu_sys::{launch, signal::*, terminal::*};
+use bu_sys::{handlers::caught, launch, signal::*, terminal::*};
 use std::{
     ffi::OsString,
     fs::File,
     io::{self, Read, Write},
+    mem::replace,
     os::{
         fd::AsFd,
         unix::{
@@ -13,20 +14,9 @@ use std::{
         },
     },
     process::{Child, Command, ExitCode, ExitStatus},
-    sync::atomic::{AtomicBool, Ordering},
 };
 
-static RESIZE: AtomicBool = AtomicBool::new(false);
-static FLUSH: AtomicBool = AtomicBool::new(false);
-static STOP: AtomicBool = AtomicBool::new(false);
-extern "C" fn notify(sig: i32) {
-    match sig {
-        SIGWINCH => &RESIZE,
-        SIGUSR1 => &FLUSH,
-        _ => &STOP,
-    }
-    .store(true, Ordering::Relaxed);
-}
+const STOP: [i32; 4] = [SIGINT, SIGTERM, SIGHUP, SIGQUIT];
 
 struct Raw(Termios);
 impl Raw {
@@ -77,14 +67,15 @@ fn pump(
     let mut exited = None;
     let mut ended = false;
     let mut stdout = io::stdout().lock();
+    let (mut flushed, mut resized) = (0, 0);
     loop {
-        if STOP.load(Ordering::Relaxed) || logs.exceeded() {
+        if STOP.iter().any(|&sig| caught(sig) != 0) || logs.exceeded() {
             return Ok(None);
         }
-        if FLUSH.swap(false, Ordering::Relaxed) {
+        if replace(&mut flushed, caught(SIGUSR1)) != flushed {
             logs.flush()?;
         }
-        if RESIZE.swap(false, Ordering::Relaxed) {
+        if replace(&mut resized, caught(SIGWINCH)) != resized {
             if let Ok(w) = window_size(io::stdin().as_fd()) {
                 set_window_size(master.as_fd(), &w)?;
                 logs.resize(w)?;
@@ -192,8 +183,8 @@ fn run(o: Options<'_>, mut logs: Logs) -> io::Result<u8> {
         .stderr(slave);
     launch::new_session(&mut command, false);
     launch::controlling_stdout(&mut command);
-    for sig in [SIGUSR1, SIGWINCH, SIGINT, SIGTERM, SIGHUP, SIGQUIT] {
-        sigaction(sig, Some(&Sigaction::new(notify)), None)?;
+    for sig in [SIGUSR1, SIGWINCH].into_iter().chain(STOP) {
+        sigaction(sig, Some(&Sigaction::counted()), None)?;
     }
     logs.begin(&o, &shell, size)?;
     let raw = outer.map(Raw::enter).transpose()?;

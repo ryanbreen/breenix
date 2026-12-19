@@ -135,6 +135,7 @@ publish = false
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
 """)
     (stub / "src/lib.rs").write_text("""#![no_std]
+#![forbid(unsafe_code)]
 #[cfg(target_os = "breenix")]
 compile_error!("Build for Breenix from the full Breenix tree.");
 """)
@@ -142,7 +143,7 @@ compile_error!("Build for Breenix from the full Breenix tree.");
 
 def project(root, split, source, commit):
     manifest = git(root, "show", f"{split}:Cargo.toml")
-    # Cargo also makes path dependencies such as time/wait implicit members.
+    # Cargo also makes path dependencies implicit members.
     # Inspect the split itself, including packages omitted from workspace.members.
     files = git(root, "ls-tree", "-r", "--name-only", split).splitlines()
     packages = {path.removesuffix("/Cargo.toml") for path in files if path.endswith("/Cargo.toml")}

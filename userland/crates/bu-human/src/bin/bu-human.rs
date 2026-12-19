@@ -1,4 +1,5 @@
 //! Compare apparent sizes alone so filesystem allocation cannot affect results.
+#![forbid(unsafe_code)]
 use bu_human::{parse, BlockSize, Display, Scale};
 
 fn rules() {

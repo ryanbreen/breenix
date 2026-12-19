@@ -31,13 +31,6 @@ fn inspect(dir: &File, name: &CStr) -> Result<Old> {
 
 fn overwrite(dir: &File, leaf: &CStr) -> Result<Option<File>> {
     // Defer truncation until fstat confirms the type and link count.
-    #[cfg(target_os = "breenix")]
-    let file = open(
-        dir,
-        leaf,
-        1 | (bu_sys::OpenFlags::NOFOLLOW | bu_sys::OpenFlags::NONBLOCK) as i32,
-    )?;
-    #[cfg(not(target_os = "breenix"))]
     let file = entry(dir, leaf).open_write_nofollow()?;
     let m = file.metadata()?;
     // Another link can point outside the destination. Replace this name

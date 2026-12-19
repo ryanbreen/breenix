@@ -1,4 +1,5 @@
 //! Replay the operations in each oracle input directly against the library.
+#![forbid(unsafe_code)]
 use bu_num::Number;
 use std::io::{self, Read};
 

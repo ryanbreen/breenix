@@ -1,7 +1,6 @@
 //! Descriptor-only listxattr(2), getxattr(2), setxattr(2), and removexattr(2).
 //! A zero flags argument creates or replaces the value.
 use super::*;
-use std::os::fd::AsRawFd;
 
 #[cfg(all(test, not(target_os = "breenix")))]
 #[test]
@@ -50,6 +49,7 @@ fn descriptor_attributes() -> Result<()> {
 mod native {
     use super::*;
     use libbreenix::{error::Error, fs, types::Fd};
+    use std::os::fd::AsRawFd;
 
     fn error(Error::Os(errno): Error) -> io::Error {
         io::Error::from_raw_os_error(errno as i32)
@@ -72,111 +72,8 @@ mod native {
     }
 }
 
-#[cfg(target_os = "freebsd")]
-#[path = "freebsd.rs"]
-mod native;
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-mod native {
-    use super::*;
-    use std::ffi::{c_char, CString};
-
-    // Darwin's xattr(2) interfaces add options and a resource fork position.
-    extern "C" {
-        fn flistxattr(
-            fd: i32,
-            buf: *mut u8,
-            size: usize,
-            #[cfg(target_os = "macos")] options: i32,
-        ) -> isize;
-        fn fgetxattr(
-            fd: i32,
-            name: *const c_char,
-            buf: *mut u8,
-            size: usize,
-            #[cfg(target_os = "macos")] position: u32,
-            #[cfg(target_os = "macos")] options: i32,
-        ) -> isize;
-        fn fsetxattr(
-            fd: i32,
-            name: *const c_char,
-            buf: *const u8,
-            size: usize,
-            #[cfg(target_os = "macos")] position: u32,
-            flags: i32,
-        ) -> i32;
-        fn fremovexattr(
-            fd: i32,
-            name: *const c_char,
-            #[cfg(target_os = "macos")] options: i32,
-        ) -> i32;
-    }
-
-    fn count(n: isize) -> Result<usize> {
-        usize::try_from(n).map_err(|_| io::Error::last_os_error())
-    }
-
-    pub fn list(file: &File, names: &mut [u8]) -> Result<usize> {
-        // SAFETY: the live descriptor and writable slice span the call.
-        count(unsafe {
-            flistxattr(
-                file.as_raw_fd(),
-                names.as_mut_ptr(),
-                names.len(),
-                #[cfg(target_os = "macos")]
-                0,
-            )
-        })
-    }
-
-    pub fn get(file: &File, name: &[u8], value: &mut [u8]) -> Result<usize> {
-        let name = CString::new(name)?;
-        // SAFETY: terminated name, live fd, and the exact writable extent.
-        count(unsafe {
-            fgetxattr(
-                file.as_raw_fd(),
-                name.as_ptr(),
-                value.as_mut_ptr(),
-                value.len(),
-                #[cfg(target_os = "macos")]
-                0,
-                #[cfg(target_os = "macos")]
-                0,
-            )
-        })
-    }
-
-    pub fn set(file: &File, name: &[u8], value: &[u8]) -> Result<()> {
-        let name = CString::new(name)?;
-        // SAFETY: the name is terminated and the input remains live for its stated size.
-        count(unsafe {
-            fsetxattr(
-                file.as_raw_fd(),
-                name.as_ptr(),
-                value.as_ptr(),
-                value.len(),
-                #[cfg(target_os = "macos")]
-                0,
-                0,
-            )
-        } as isize)
-        .map(|_| ())
-    }
-
-    pub fn remove(file: &File, name: &[u8]) -> Result<()> {
-        let name = CString::new(name)?;
-        // SAFETY: the descriptor and terminated name remain live through the call.
-        count(unsafe {
-            fremovexattr(
-                file.as_raw_fd(),
-                name.as_ptr(),
-                #[cfg(target_os = "macos")]
-                0,
-            )
-        } as isize)
-        .map(|_| ())
-    }
-}
+#[cfg(not(target_os = "breenix"))]
+use bu_sys::xattr as native;
 
 pub(super) use native::{get, remove, set};
 

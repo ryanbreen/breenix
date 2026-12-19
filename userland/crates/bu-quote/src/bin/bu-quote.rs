@@ -1,4 +1,5 @@
 //! ls -1 probe. Apply ls control masking after quoting.
+#![forbid(unsafe_code)]
 use bu_bytes::{ByteSlice, ByteString, Unit};
 use bu_quote::Style;
 use std::io::Write;

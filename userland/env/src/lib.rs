@@ -1,4 +1,5 @@
 //! Run a program with an edited environment or print the resulting records.
+#![forbid(unsafe_code)]
 mod signals;
 mod split;
 

@@ -1,5 +1,6 @@
 //! gzip's zgrep(1) and the GNU grep manual, Command-line Options.
 //! Parse only the wrapper boundary. Matching and output belong to grep.
+#![forbid(unsafe_code)]
 use std::{
     env,
     ffi::{OsStr, OsString},

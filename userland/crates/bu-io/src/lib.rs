@@ -1,5 +1,6 @@
 //! Byte-oriented standard streams. Finish explicitly so a deferred I/O
 //! error (including EPIPE) reaches the command before it chooses its status.
+#![forbid(unsafe_code)]
 mod streams;
 use std::io::{self, BufWriter, Read, Write};
 use std::os::fd::AsFd;

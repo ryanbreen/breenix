@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_diag::{Diagnostics, TROUBLE};
 use std::{io, process::ExitCode};
 fn main() -> ExitCode {

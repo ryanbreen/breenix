@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_copy::{
     Backup, Engine, Follow, Operation, Options, Overwrite, OwnershipError, Preserve, Sparse,
 };

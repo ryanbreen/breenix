@@ -1,5 +1,6 @@
 //! GNU gzip zdiff(1) and zcmp(1). The child owns the comparison and
 //! its output. Only the input side of each pipe belongs to this wrapper.
+#![forbid(unsafe_code)]
 use std::{
     ffi::{OsStr, OsString},
     io::{self, Write},

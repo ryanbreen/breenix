@@ -1,4 +1,5 @@
 //! GNU command diagnostics. Commands choose their documented failure status.
+#![forbid(unsafe_code)]
 use std::{
     ffi::OsStr,
     fmt::Display,

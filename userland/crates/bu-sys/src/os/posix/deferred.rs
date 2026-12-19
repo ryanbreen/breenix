@@ -6,7 +6,9 @@ pub(super) fn unsupported<T>() -> io::Result<T> {
     Err(io::ErrorKind::Unsupported.into())
 }
 pub(super) fn refuse_spawn(cmd: &mut Command) {
-    // SAFETY: construct only the inline error kind between fork and exec.
+    // SAFETY: the callback returns a constant error kind, so it neither
+    // allocates nor takes a lock after the fork. Std has no safe hook
+    // between fork and exec.
     unsafe {
         cmd.pre_exec(unsupported);
     }
@@ -36,8 +38,10 @@ pub mod signal {
     };
     pub use crate::os::abi::{
         SIGALRM, SIGCHLD, SIGHUP, SIGINT, SIGKILL, SIGPIPE, SIGQUIT, SIGTERM, SIGXCPU, SIGXFSZ,
-        SIG_IGN,
     };
+    use crate::Handler;
+    pub const SIG_DFL: Handler = Handler::named(crate::os::abi::SIG_DFL);
+    pub const SIG_IGN: Handler = Handler::named(crate::os::abi::SIG_IGN);
     #[cfg(target_os = "freebsd")]
     use std::io;
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -132,20 +136,17 @@ pub mod signal {
     }
     #[derive(Clone, Copy, Debug, Default)]
     pub struct Sigaction {
-        pub handler: u64,
+        pub handler: Handler,
         pub flags: u64,
-        pub restorer: u64,
         pub mask: u64,
     }
     impl Sigaction {
-        pub fn new(handler: extern "C" fn(i32)) -> Self {
+        /// Count deliveries for `handlers::caught`, and interrupt a wait.
+        pub fn counted() -> Self {
             Self {
-                handler: handler as *const () as u64,
+                handler: Handler::call(crate::handlers::count),
                 ..Self::default()
             }
-        }
-        pub fn new_without_restorer(handler: extern "C" fn(i32)) -> Self {
-            Self::new(handler)
         }
         pub fn ignore() -> Self {
             Self {

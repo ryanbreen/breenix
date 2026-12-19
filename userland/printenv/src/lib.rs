@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_diag::{Diagnostics, TROUBLE};
 use bu_opt::{Arg, Spec};
 use std::env;

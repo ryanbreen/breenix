@@ -74,7 +74,8 @@ extern "C" {
 
 pub fn terminal_attributes(fd: BorrowedFd<'_>) -> io::Result<Termios> {
     let mut t = Attributes::default();
-    // SAFETY: get writes only to the live native record.
+    // SAFETY: tcgetattr(3) writes one record of the host's layout to the
+    // exclusive local. Std has no terminal modes.
     checked(unsafe { get(fd.as_raw_fd(), &mut t) })?;
     Ok(t.into())
 }
@@ -84,20 +85,23 @@ pub fn set_terminal_attributes(fd: BorrowedFd<'_>, action: i32, attrs: &Termios)
 }
 
 pub(crate) fn set_number(fd: i32, action: i32, attrs: &Termios) -> io::Result<()> {
-    // SAFETY: the converted record lives through the call.
+    // SAFETY: tcsetattr(3) only reads the converted record, which lives until
+    // the end of the statement. Std has no terminal modes.
     checked(unsafe { set(fd, action, &attrs.into()) })
 }
 
 pub fn cfmakeraw(t: &mut Termios) {
     let mut attrs = Attributes::from(&*t);
-    // SAFETY: only the private copy is mutated.
+    // SAFETY: cfmakeraw(3) updates one initialized record of the host's
+    // layout. Std has no terminal modes.
     unsafe { raw(&mut attrs) };
     *t = attrs.into();
 }
 
 pub fn window_size(fd: BorrowedFd<'_>) -> io::Result<Winsize> {
     let mut size: Size = [0; 4];
-    // SAFETY: the ioctl writes one size into the live array.
+    // SAFETY: TIOCGWINSZ writes four 16-bit words to the exclusive array. Std
+    // does not report a terminal's size.
     checked(unsafe { ioctl(fd.as_raw_fd(), TIOCGWINSZ, &mut size as *mut Size) })?;
     let [ws_row, ws_col, ws_xpixel, ws_ypixel] = size;
     Ok(Winsize {
@@ -109,37 +113,44 @@ pub fn window_size(fd: BorrowedFd<'_>) -> io::Result<Winsize> {
 }
 pub fn set_window_size(fd: BorrowedFd<'_>, w: &Winsize) -> io::Result<()> {
     let size = [w.ws_row, w.ws_col, w.ws_xpixel, w.ws_ypixel];
-    // SAFETY: the ioctl reads one size from the live array.
+    // SAFETY: TIOCSWINSZ only reads four 16-bit words of the live array. Std
+    // cannot set a terminal's size.
     checked(unsafe { ioctl(fd.as_raw_fd(), TIOCSWINSZ, &size as *const Size) })
 }
 
 pub fn terminal_pair() -> io::Result<(File, File)> {
     let (mut master, mut slave) = (-1, -1);
-    // SAFETY: openpty(3) returns two fresh descriptors. No name buffer.
-    let pair = unsafe {
-        checked(openpty(
+    // SAFETY: openpty(3) writes two numbers to separate locals and reads one
+    // live size. The null pointers omit the name and the modes. Std has no
+    // terminals.
+    checked(unsafe {
+        openpty(
             &mut master,
             &mut slave,
             ptr::null_mut(),
             ptr::null(),
             &[24, 80, 0, 0],
-        ))?;
-        (File::from_raw_fd(master), File::from_raw_fd(slave))
-    };
+        )
+    })?;
+    // SAFETY: the call succeeded, so both are new descriptors with no other
+    // owner. Std takes ownership of a number only through this call.
+    let pair = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
     inherit(master, true)?;
     inherit(slave, true)?;
     Ok(pair)
 }
 
 pub fn start_session() -> io::Result<u64> {
-    // SAFETY: setsid(2) takes no arguments.
+    // SAFETY: setsid(2) only returns an integer. Std cannot start a session
+    // in the running process.
     let id = unsafe { setsid() };
     checked(id)?;
     Ok(id as u64)
 }
 
 fn controlling(fd: i32, takeover: bool) -> io::Result<()> {
-    // SAFETY: TIOCSCTTY(2const) takes a scalar, no pointer.
+    // SAFETY: TIOCSCTTY(2const) takes an integer, not a pointer. Std cannot
+    // set a controlling terminal.
     checked(unsafe { ioctl(fd, TIOCSCTTY, i32::from(takeover)) })
 }
 pub fn session(ctty: bool) -> io::Result<()> {
@@ -150,17 +161,13 @@ pub fn session(ctty: bool) -> io::Result<()> {
     Ok(())
 }
 pub fn controlling_stdout(cmd: &mut Command) {
-    // SAFETY: only ioctl and raw error conversion after fork.
-    unsafe {
-        cmd.pre_exec(|| controlling(1, false));
-    }
+    // SAFETY: the callback captures no state and makes one ioctl system call,
+    // so it neither allocates nor takes a lock after the fork. Std cannot set a
+    // child's terminal.
+    unsafe { cmd.pre_exec(|| controlling(1, false)) };
 }
 
 // poll(2), tested by recorder_io on a pipe and a PTY.
-extern "C" {
-    fn poll(fds: *mut PollFd, count: usize, timeout: i32) -> i32;
-}
-
 #[repr(C)]
 struct PollFd {
     fd: i32,
@@ -188,8 +195,7 @@ pub fn poll_terminal(
             revents: 0,
         },
     ];
-    // SAFETY: the slice and its borrowed descriptors live through poll.
-    checked(unsafe { poll(fds.as_mut_ptr(), fds.len(), timeout_ms) })?;
+    wait_ready(&mut fds, timeout_ms)?;
     Ok((
         fds[0].revents & !POLLOUT != 0,
         fds[0].revents & POLLOUT != 0,
@@ -202,6 +208,16 @@ pub fn pty_closed(error: &io::Error) -> bool {
 }
 
 pub(crate) fn poll_empty(timeout: i32) -> io::Result<()> {
-    // SAFETY: poll(2) accepts a null array when nfds is 0.
-    checked(unsafe { poll(std::ptr::null_mut(), 0, timeout) })
+    wait_ready(&mut [], timeout)
+}
+
+/// Wait for an event. poll(2) skips an entry with a negative descriptor.
+fn wait_ready(fds: &mut [PollFd], timeout: i32) -> io::Result<()> {
+    extern "C" {
+        fn poll(fds: *mut PollFd, count: usize, timeout: i32) -> i32;
+    }
+    // SAFETY: poll(2) reads and updates fds.len() records of the exclusive
+    // slice, and a signal handler cannot reach them. Std cannot wait for a
+    // descriptor.
+    checked(unsafe { poll(fds.as_mut_ptr(), fds.len(), timeout) })
 }

@@ -1,4 +1,5 @@
 //! renice(1), getpriority(2). Nice is recorded but not yet weighted by the scheduler.
+#![forbid(unsafe_code)]
 use bu_sys::process::{getpriority, setpriority, Scope};
 use std::{ffi::OsStr, io::Write, process::ExitCode};
 fn user_id(s: &OsStr) -> Option<u32> {

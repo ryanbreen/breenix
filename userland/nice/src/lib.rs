@@ -1,4 +1,5 @@
 //! nice(1), getpriority(2). Breenix stores niceness but does not yet weight CPU time.
+#![forbid(unsafe_code)]
 use bu_sys::process::{getpriority, setpriority, Scope::Process};
 use std::{
     io::{self, Write},

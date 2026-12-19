@@ -91,7 +91,7 @@ class ReleasePageTest(unittest.TestCase):
 
         class Core:
             commands, cases, root = ["renice"], {"renice": ["user", "rest"]}, self.base / "userland"
-            host_data = staticmethod(dict)
+            host_data, unsafe = staticmethod(dict), {}
         data = {"commit": COMMIT, "mirror": None, "runs": [mac, linux, guest], "speed": [], "artifacts": []}
         table, = [t for t in page["tables"](data, Core()) if t.title == "Privileged options on macOS"]
         self.assertTrue(table.summary)
@@ -201,6 +201,98 @@ class ReleasePageTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stdout, "6 of 7 criteria met, 1 open.\n")
         self.assertEqual(self.state(summary, "3. Options")[0], "open")
+
+    def test_unsafe_outside_bu_sys_opens_binaries(self):
+        self.complete()
+        _, page, summary = self.generate()
+        state, rest = self.state(summary, "5. Binaries")
+        self.assertEqual(state, "met")
+        self.assertIn("Uses of unsafe: 3 in crates/bu-sys and 0 in the other 4 packages.", rest)
+        self.assertIn("<tr><td>crates/bu-sys</td><td>3</td></tr>", page)
+        self.assertIn("<tr><td>echo</td><td>0</td></tr>", page)
+        # Tests count too. A nested package answers for itself.
+        userland = self.base / "userland"
+        (userland / "echo/tests").mkdir()
+        (userland / "echo/tests/raw.rs").write_text("fn f() { unsafe { g() } }\n")
+        (userland / "gzip/nested").mkdir()
+        (userland / "gzip/nested/Cargo.toml").write_text("[package]\n")
+        (userland / "gzip/nested/lib.rs").write_text("unsafe extern \"C\" {}\n")
+        (userland / "uname/src/lib.rs").unlink()
+        _, page, summary = self.generate()
+        state, rest = self.state(summary, "5. Binaries")
+        self.assertEqual(state, "open")
+        self.assertIn("echo: 1 use of unsafe", rest)
+        self.assertIn("No source for uname", rest)
+        self.assertNotIn("gzip: ", rest)
+        self.assertIn("<tr><td>echo</td><td>1</td></tr>", page)
+
+    def test_core_crates_forbid_unsafe_code(self):
+        import runpy
+        import tomllib
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.pop, 0)
+        page = runpy.run_path(str(ROOT / "scripts/release-page.py"))
+        userland = ROOT / "userland"
+        uses = page["Core"](userland).unsafe
+        allowed = page["UNSAFE_PACKAGE"]
+        self.assertGreater(uses[allowed], 0)
+        self.assertEqual({p: n for p, n in uses.items() if n != 0}, {allowed: uses[allowed]})
+
+        def lints(path):
+            return tomllib.loads(path.read_text())
+        shared = lints(userland / "Cargo.toml")["workspace"]["lints"]
+        self.assertEqual(shared["rust"].pop("unsafe_code"), "forbid")
+        self.assertEqual(shared["rust"]["unsafe_op_in_unsafe_fn"], "deny")
+        self.assertEqual(shared["clippy"], {"undocumented_unsafe_blocks": "deny", "missing_safety_doc": "deny"})
+        # Cargo cannot override one inherited lint, so bu-sys repeats the rest.
+        self.assertEqual(lints(userland / allowed / "Cargo.toml")["lints"], shared)
+        for package in set(uses) - {allowed}:
+            manifest = lints(userland / package / "Cargo.toml")
+            self.assertEqual(manifest.get("lints"), {"workspace": True}, package)
+            roots = {userland / package / "src" / name for name in ("lib.rs", "main.rs")}
+            roots |= set((userland / package / "src/bin").glob("*.rs"))
+            roots |= {userland / package / row["path"]
+                      for row in [manifest.get("lib", {}), *manifest.get("bin", [])] if "path" in row}
+            roots = [r for r in roots if r.is_file()]
+            self.assertTrue(roots, package)
+            for root in roots:
+                self.assertIn("\n#![forbid(unsafe_code)]\n", "\n" + root.read_text(), root.relative_to(ROOT))
+
+    def test_unsafe_code_states_its_safety(self):
+        # Clippy sees one target at a time, and no check runs it. This reads the source, Breenix code included.
+        import runpy
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.pop, 0)
+        page = runpy.run_path(str(ROOT / "scripts/release-page.py"))
+
+        def undocumented(source):
+            """Lines whose unsafe keyword has no SAFETY comment, or no Safety section for a function."""
+            lines, uses = source.splitlines(), []
+            page["unsafe_uses"](source, uses)
+            found = []
+            for at in uses:
+                number = source.count("\n", 0, at)
+                marker = "# Safety" if re.match(r"unsafe\s+(extern\s+\"C\"\s+)?fn\b", source[at:]) else "SAFETY:"
+                above = number - 1
+                # Climb to the start of the statement, but not into the one before it.
+                while above >= 0 and re.search(r"[^;{}\s]\s*$", lines[above]) \
+                        and not lines[above].lstrip().startswith("//") and "unsafe" not in lines[above]:
+                    above -= 1
+                comment = []
+                while above >= 0 and lines[above].lstrip().startswith("//"):
+                    comment.append(lines[above])
+                    above -= 1
+                if marker not in "\n".join(comment):
+                    found.append(number + 1)
+            return found
+
+        bare = "pub fn f(p: &u8) -> u8 {\n    unsafe { *(p as *const u8) }\n}\n"
+        self.assertEqual(undocumented(bare), [2])
+        self.assertEqual(undocumented(bare.replace("    unsafe", "    // SAFETY: p is live.\n    unsafe")), [])
+        self.assertEqual(undocumented("/// Read it.\npub unsafe fn f() {}\n"), [2])
+        self.assertEqual(undocumented("/// # Safety\n/// Call it once.\npub unsafe fn f() {}\n"), [])
+        for source in sorted((ROOT / "userland" / page["UNSAFE_PACKAGE"]).rglob("*.rs")):
+            self.assertEqual(undocumented(source.read_text()), [], source.relative_to(ROOT))
 
     def test_truncated_record_fails_its_suite(self):
         # The totals agree with the remaining cases, so only the manifest shows the gap.

@@ -1,4 +1,5 @@
 //! hostname(1). Query the UTS node independently of DNS and the NIS domain.
+#![forbid(unsafe_code)]
 mod lookup;
 
 use bu_diag::Diagnostics;

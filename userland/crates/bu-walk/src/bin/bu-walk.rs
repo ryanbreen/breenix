@@ -1,4 +1,5 @@
 //! Recursive ls probe and a deterministic two-device topology.
+#![forbid(unsafe_code)]
 use bu_walk::{walk, Disk, Event, FileSystem, Follow, Node, Options};
 use std::{
     io,

@@ -1,91 +1,22 @@
 use bu_sys::{
+    handlers::guard,
     isatty,
     screen::{self, ECHO, ECHOCTL, ECHOE, ECHONL, ICANON, ICRNL, ISIG, ONLCR, OPOST, VMIN, VTIME},
     set_terminal_attributes,
     signal::*,
-    terminal::{cc, window_size, Termios, TCSANOW},
+    terminal::{window_size, Termios, TCSANOW},
     terminal_attributes,
 };
 use std::{
     fs::File,
     io,
-    os::fd::{AsFd, AsRawFd, BorrowedFd},
-    sync::{
-        atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering},
-        OnceLock,
-    },
+    os::fd::{AsFd, BorrowedFd},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
-static RESIZED: AtomicBool = AtomicBool::new(false);
-static SUSPEND: AtomicBool = AtomicBool::new(false);
-static STOP: AtomicI32 = AtomicI32::new(0);
-// Single owner. Publish a complete TCGETS snapshot before entering raw
-// mode. No locks, allocation or borrowed Rust pointers in signal context.
+// The guard holds one terminal.
 static OWNED: AtomicBool = AtomicBool::new(false);
-static FD: AtomicI32 = AtomicI32::new(-1);
-static FLAGS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
-static SPEEDS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
-static LINE: AtomicU8 = AtomicU8::new(0);
-static CC: [AtomicU8; cc::NCCS] = [const { AtomicU8::new(0) }; cc::NCCS];
-static EXIT: OnceLock<bool> = OnceLock::new();
-
-fn publish(fd: BorrowedFd<'_>, t: Termios) {
-    SPEEDS[0].store(t.c_ispeed, Ordering::Relaxed);
-    SPEEDS[1].store(t.c_ospeed, Ordering::Relaxed);
-    for (word, value) in FLAGS
-        .iter()
-        .zip([t.c_iflag, t.c_oflag, t.c_cflag, t.c_lflag])
-    {
-        word.store(value, Ordering::Relaxed);
-    }
-    LINE.store(t.c_line, Ordering::Relaxed);
-    for (slot, c) in CC.iter().zip(t.c_cc) {
-        slot.store(c, Ordering::Relaxed);
-    }
-    FD.store(fd.as_raw_fd(), Ordering::Release);
-}
-
-extern "C" fn restore() {
-    let fd = FD.load(Ordering::Acquire);
-    if fd < 0 {
-        return;
-    }
-    let [c_iflag, c_oflag, c_cflag, c_lflag] = FLAGS.each_ref().map(|a| a.load(Ordering::Relaxed));
-    let t = Termios {
-        c_iflag,
-        c_oflag,
-        c_cflag,
-        c_lflag,
-        c_line: LINE.load(Ordering::Relaxed),
-        c_cc: CC.each_ref().map(|a| a.load(Ordering::Relaxed)),
-        c_ispeed: SPEEDS[0].load(Ordering::Relaxed),
-        c_ospeed: SPEEDS[1].load(Ordering::Relaxed),
-    };
-    screen::restore_foreground(fd, &t);
-}
-
-extern "C" fn notify(sig: i32) {
-    if sig == SIGWINCH {
-        RESIZED.store(true, Ordering::Relaxed)
-    } else {
-        restore();
-        match sig {
-            SIGTSTP | SIGTTIN => SUSPEND.store(true, Ordering::Relaxed),
-            SIGINT | SIGQUIT => {
-                // A later interrupt must not hide a pending hangup.
-                let _ = STOP.compare_exchange(0, sig, Ordering::Relaxed, Ordering::Relaxed);
-            }
-            SIGTERM | SIGHUP => STOP.store(sig, Ordering::Relaxed),
-            _ => {
-                // A synchronous fault cannot safely return to the event loop.
-                // The signal is blocked until sigreturn, then takes its default action.
-                let _ = sigaction(sig, Some(&Sigaction::default_action()), None);
-                screen::reraise(sig);
-            }
-        }
-    }
-}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
@@ -163,13 +94,7 @@ impl Terminal {
             actions: Vec::new(),
             eof: false,
         };
-        RESIZED.store(false, Ordering::Relaxed);
-        SUSPEND.store(false, Ordering::Relaxed);
-        STOP.store(0, Ordering::Relaxed);
-        let action = Sigaction {
-            mask: tty.change_mask,
-            ..Sigaction::new(notify)
-        };
+        let action = guard::action(tty.change_mask);
         if let InputMode::Line { catch_term } = mode {
             // POSIX ed/ex Asynchronous Events. Keep the caller's settings
             // and leave the snapshot slot empty in canonical mode.
@@ -182,9 +107,7 @@ impl Terminal {
             return Ok(tty);
         }
         tty.saved = terminal_attributes(tty.fd())?;
-        if !*EXIT.get_or_init(|| bu_sys::launch::on_exit(restore).is_ok()) {
-            return Err(io::Error::other("cannot register terminal cleanup"));
-        }
+        guard::restore_at_exit()?;
         // Leave reserved signals, ignored notifications, and
         // continuation alone. No handler can catch SIGSTOP or SIGKILL.
         for sig in 1..=64 {
@@ -201,7 +124,7 @@ impl Terminal {
             };
             tty.install(sig, handler)?;
         }
-        publish(tty.fd(), tty.saved);
+        guard::publish(tty.fd(), tty.saved);
         tty.raw()?;
         Ok(tty)
     }
@@ -257,7 +180,7 @@ impl Terminal {
         // mode behind the handler's back.
         let mut mask = 0;
         sigprocmask(SIG_SETMASK, Some(&self.change_mask), Some(&mut mask))?;
-        let result = if self.stopping() || SUSPEND.load(Ordering::Relaxed) {
+        let result = if self.stopping() || guard::suspending() {
             Ok(())
         } else {
             set_terminal_attributes(self.fd(), TCSANOW, &attrs)
@@ -266,10 +189,10 @@ impl Terminal {
         result
     }
     pub fn suspend_requested(&self) -> bool {
-        SUSPEND.swap(false, Ordering::Relaxed)
+        guard::take_suspend()
     }
     pub fn suspend(&self) -> io::Result<()> {
-        // notify already restored the foreground terminal before requesting suspension.
+        // The guard already restored the foreground terminal before requesting suspension.
         // SIGCONT resumes execution here, outside the signal handler.
         kill(std::process::id() as i32, SIGSTOP)?;
         self.raw()
@@ -297,12 +220,11 @@ impl Terminal {
         (dimension("LINES", height), dimension("COLUMNS", width))
     }
     pub fn stopping(&self) -> bool {
-        STOP.load(Ordering::Relaxed) != 0
+        guard::stopping()
     }
     /// Consume the termination request while servicing a command's pipe.
     pub fn take_signal(&self) -> Option<i32> {
-        let sig = STOP.swap(0, Ordering::Relaxed);
-        (sig != 0).then_some(sig)
+        guard::take_stop()
     }
     /// Keep signal handling responsive even when a child holds a silent pipe.
     pub fn readable(&self, pipe: &io::PipeReader) -> io::Result<bool> {
@@ -335,7 +257,7 @@ impl Terminal {
             if self.suspend_requested() {
                 return Ok(Event::Suspend);
             }
-            if RESIZED.swap(false, Ordering::Relaxed) {
+            if guard::take_resize() {
                 return Ok(Event::Resize);
             }
             let active = (!self.eof).then(|| self.fd());
@@ -384,8 +306,7 @@ impl io::Read for &Terminal {
 }
 impl Drop for Terminal {
     fn drop(&mut self) {
-        restore();
-        FD.store(-1, Ordering::Release);
+        guard::release();
         for (sig, old) in &self.actions {
             let _ = sigaction(*sig, Some(old), None);
         }

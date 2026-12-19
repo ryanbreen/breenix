@@ -1,4 +1,5 @@
 //! Single-owner terminal input and line-oriented xterm output.
+#![forbid(unsafe_code)]
 mod capabilities;
 mod input;
 mod keys;

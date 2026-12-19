@@ -1,5 +1,6 @@
 //! Streaming file checksums. Each engine keeps fixed-size state between updates.
 //! MD5 and SHA-1 are for compatibility with existing checksums.
+#![forbid(unsafe_code)]
 mod blake2b;
 mod crc;
 mod md5;

@@ -170,7 +170,8 @@ fn process_and_descriptors() -> io::Result<()> {
         extern "C" {
             fn close(fd: i32) -> i32;
         }
-        // SAFETY: -1 cannot designate an open file.
+        // SAFETY: -1 is not a valid descriptor, so no owner loses a descriptor.
+        // Std cannot close a number.
         assert_eq!(unsafe { close(-1) }, -1);
         assert_eq!(
             error.raw_os_error(),
@@ -183,7 +184,9 @@ fn process_and_descriptors() -> io::Result<()> {
     closed
         .env("BU_CLOSED", "1")
         .args(["--exact", "process_and_descriptors"]);
-    // SAFETY: close only the child's stdout between fork and exec.
+    // SAFETY: the callback makes one close system call in the child, where no
+    // Rust object uses the descriptor before exec. Std cannot start a child
+    // with a closed stdout.
     unsafe {
         closed.pre_exec(|| {
             extern "C" {

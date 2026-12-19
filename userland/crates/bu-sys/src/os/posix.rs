@@ -1,8 +1,6 @@
 //! Shared command edges on Linux, macOS, and FreeBSD. The C calls below use the
 //! POSIX interfaces. Native records stay on this side of the boundary.
 use super::abi;
-#[cfg(target_os = "linux")]
-use crate::process;
 use crate::Timespec;
 use std::{
     ffi::{c_char, CStr, CString},
@@ -45,16 +43,11 @@ pub use notifications::wait_for_child;
 #[cfg(target_os = "freebsd")]
 pub fn wait_for_child<T>(mut scan: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
     use signal::{sigaction, sigmask, Sigaction, Signal, SignalSet, SIGCHLD};
-    extern "C" fn child_exited(_: i32) {}
     let mut mask = SignalSet::default();
     mask.insert(Signal::CHLD);
     let old = mask.block()?;
     let mut prior = Sigaction::default();
-    if let Err(e) = sigaction(
-        SIGCHLD,
-        Some(&Sigaction::new(child_exited)),
-        Some(&mut prior),
-    ) {
+    if let Err(e) = sigaction(SIGCHLD, Some(&Sigaction::counted()), Some(&mut prior)) {
         old.restore()?;
         return Err(e);
     }
@@ -101,8 +94,6 @@ extern "C" {
     fn fchdir(fd: i32) -> i32;
     #[link_name = "isatty"]
     fn terminal_fd(fd: i32) -> i32;
-    #[cfg(not(target_os = "linux"))]
-    fn getgid() -> u32;
     fn dup2(from: i32, to: i32) -> i32;
 }
 
@@ -114,6 +105,15 @@ pub(crate) fn checked(result: i32) -> io::Result<()> {
     }
 }
 
+pub(crate) fn kill(pid: i32, signal: i32) -> io::Result<()> {
+    extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    // SAFETY: kill(2) takes two integers and checks both. Std can only kill
+    // its own child.
+    checked(unsafe { kill(pid, signal) })
+}
+
 pub fn random_bytes(buf: &mut [u8]) -> io::Result<usize> {
     // random(4). An interrupted or short read cannot become a partial seed.
     File::open("/dev/urandom")?.read_exact(buf)?;
@@ -122,7 +122,8 @@ pub fn random_bytes(buf: &mut [u8]) -> io::Result<usize> {
 
 pub fn check_access(path: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
     let path = CString::new(path.as_ref())?;
-    // SAFETY: the terminated path lives through access(2).
+    // SAFETY: access(2) only reads the terminated path, which outlives the
+    // call. Std has no access check.
     checked(unsafe { path_access(path.as_ptr(), mode as i32) })
 }
 
@@ -130,8 +131,9 @@ pub fn make_node(path: &Path, mode: u32, device: u64) -> io::Result<()> {
     let path = CString::new(path.as_os_str().as_bytes())?;
     #[cfg(not(target_os = "linux"))]
     if mode & abi::S_IFMT == abi::S_IFIFO {
-        // SAFETY: mkfifo takes permissions and a terminated path. macOS
-        // reserves mknod for privileged callers even for a pipe.
+        // macOS reserves mknod for privileged callers even for a pipe.
+        // SAFETY: mkfifo(2) only reads the terminated path, which outlives
+        // the call. Std has only an unstable equivalent.
         return checked(unsafe { mkfifo(path.as_ptr(), (mode & 0o7777) as abi::Mode) });
     }
     #[cfg(target_os = "macos")]
@@ -144,13 +146,15 @@ pub fn make_node(path: &Path, mode: u32, device: u64) -> io::Result<()> {
         }
         native
     };
-    // SAFETY: the path lives through the call, and the scalar types match the host.
+    // SAFETY: mknod(2) only reads the terminated path, which outlives the
+    // call. Std cannot create special nodes.
     checked(unsafe { mknod(path.as_ptr(), mode as abi::Mode, device) })
 }
 
 /// Changes the process-wide mask. Use only in a single-threaded command.
 pub fn replace_umask(mask: u32) -> u32 {
-    // SAFETY: only permission bits are passed to umask(2).
+    // SAFETY: umask(2) takes one integer and cannot fail. Std has no file
+    // mode mask.
     unsafe { umask((mask & 0o777) as abi::Mode) as u32 }
 }
 
@@ -173,7 +177,9 @@ fn set_times(dir: i32, path: &CStr, values: [abi::Time; 2], no_follow: bool) -> 
     } else {
         0
     };
-    // SAFETY: the name and two native timestamps remain live during utimensat.
+    // SAFETY: utimensat(2) only reads the terminated name and two native
+    // timestamps, which outlive the call. Std sets times only through an
+    // open file, and without the two markers.
     checked(unsafe { utimensat(dir, path.as_ptr(), values.as_ptr(), flags) })
 }
 
@@ -201,7 +207,8 @@ pub fn sync_storage() {
     extern "C" {
         fn sync();
     }
-    // SAFETY: sync does not borrow any caller storage.
+    // SAFETY: sync(2) takes no arguments and cannot fail. Std syncs only one
+    // file.
     unsafe { sync() }
 }
 
@@ -217,7 +224,8 @@ pub fn set_clock_time(clock: u32, stamp: &Timespec) -> io::Result<()> {
         sec: stamp.tv_sec,
         nsec: stamp.tv_nsec,
     };
-    // SAFETY: the native timestamp remains readable until clock_settime returns.
+    // SAFETY: clock_settime(2) only reads the live native timestamp. Std
+    // cannot set a clock.
     checked(unsafe { clock_settime(abi::CLOCK_REALTIME, &time) })
 }
 
@@ -237,7 +245,8 @@ pub mod datetime {
             fn clock_getres(id: i32, time: *mut abi::Time) -> i32;
         }
         let mut time = abi::Time { sec: 0, nsec: 0 };
-        // SAFETY: the native timestamp is writable for the duration of the call.
+        // SAFETY: clock_getres(2) writes one native timestamp to the
+        // exclusive record. Std does not report a clock's resolution.
         checked(unsafe { clock_getres(abi::CLOCK_REALTIME, &mut time) })?;
         Ok(Timespec {
             tv_sec: time.sec,
@@ -247,7 +256,8 @@ pub mod datetime {
 
     pub fn set_fd_times(fd: i32, accessed: (i64, i64), modified: (i64, i64)) -> io::Result<()> {
         let values = times([accessed, modified]);
-        // SAFETY: futimens checks the raw descriptor. No Rust borrow is forged.
+        // SAFETY: futimens(2) checks the number and only reads two live
+        // native timestamps. Std's set_times lacks the two markers.
         checked(unsafe { futimens(fd, values.as_ptr()) })
     }
 }
@@ -256,14 +266,9 @@ pub fn isatty(fd: BorrowedFd<'_>) -> bool {
     fd.is_terminal()
 }
 pub fn isatty_fd(fd: u32) -> bool {
-    // SAFETY: isatty(3) checks even closed descriptors.
+    // SAFETY: isatty(3) takes one integer and checks it. Std asks only about
+    // a descriptor it can borrow, and this one may be closed.
     unsafe { terminal_fd(fd as i32) == 1 }
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn real_gid() -> u32 {
-    // SAFETY: getgid(2) has no arguments.
-    unsafe { getgid() }
 }
 
 pub fn wait_interval(ns: u64) -> io::Result<()> {
@@ -271,18 +276,19 @@ pub fn wait_interval(ns: u64) -> io::Result<()> {
     Ok(())
 }
 pub fn process_gone(pid: i32) -> bool {
-    process::kill(pid, 0).is_err_and(|e| e.raw_os_error() == Some(abi::ESRCH))
+    kill(pid, 0).is_err_and(|e| e.raw_os_error() == Some(abi::ESRCH))
 }
 
 pub fn change_directory(dir: BorrowedFd<'_>) -> io::Result<()> {
-    // SAFETY: fchdir borrows the live descriptor for this call.
+    // SAFETY: fchdir(2) takes the number of a live descriptor. Std changes
+    // directory only by path, which a rename can redirect.
     checked(unsafe { fchdir(dir.as_raw_fd()) })
 }
 pub fn child_directory(cmd: &mut Command, dir: File) {
-    // SAFETY: only fchdir and raw errno conversion after fork.
-    unsafe {
-        cmd.pre_exec(move || change_directory(dir.as_fd()));
-    }
+    // SAFETY: the callback owns the open directory and calls only fchdir(2),
+    // which is async-signal-safe. Std's current_dir takes a path, which a
+    // rename can redirect.
+    unsafe { cmd.pre_exec(move || change_directory(dir.as_fd())) };
 }
 
 pub fn errno_name(error: &io::Error) -> String {
@@ -298,8 +304,7 @@ pub fn errno_name(error: &io::Error) -> String {
 pub mod process {
     use super::*;
     pub fn kill(pid: i32, signal: i32) -> io::Result<()> {
-        // SAFETY: kill(2) takes two signed scalar arguments.
-        checked(unsafe { crate::kill(pid, signal) })
+        super::kill(pid, signal)
     }
     pub use super::jobs::{
         flock, getpriority, reap, setpriority, Scope, Usage, LOCK_EX, LOCK_NB, LOCK_SH, LOCK_UN,
@@ -323,17 +328,20 @@ pub mod process {
             ) -> i32;
         }
         let (mut master, mut slave) = (-1, -1);
-        // SAFETY: openpty fills two live slots with owned fds on success.
-        let (master, slave) = unsafe {
-            checked(openpty(
+        // SAFETY: openpty(3) writes two numbers to separate locals, and the
+        // null pointers omit the optional arguments. Std has no terminals.
+        checked(unsafe {
+            openpty(
                 &mut master,
                 &mut slave,
                 std::ptr::null_mut(),
                 std::ptr::null(),
                 std::ptr::null(),
-            ))?;
-            (File::from_raw_fd(master), File::from_raw_fd(slave))
-        };
+            )
+        })?;
+        // SAFETY: the call succeeded, so both are new descriptors with no other
+        // owner. Std takes ownership only through this call.
+        let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
         // Return close-on-exec duplicates.
         Ok((master.try_clone()?, slave.try_clone()?))
     }
@@ -341,7 +349,8 @@ pub mod process {
         extern "C" {
             fn setsid() -> i32;
         }
-        // SAFETY: setsid(2) takes no arguments.
+        // SAFETY: setsid(2) only returns an integer. Std cannot start a
+        // session in the running process.
         let sid = unsafe { setsid() };
         checked(sid)?;
         Ok(sid as u64)
@@ -359,12 +368,16 @@ pub mod launch {
     use super::*;
 
     pub fn redirect(from: &impl AsFd, to: u32) -> io::Result<()> {
-        // SAFETY: dup2 validates the destination and borrows the source.
+        // A higher number could belong to a File elsewhere in the process.
+        if to > 2 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        // SAFETY: dup2(2) takes a live descriptor and a standard stream, which
+        // std keeps open. Std cannot replace an open descriptor.
         checked(unsafe { dup2(from.as_fd().as_raw_fd(), to as i32) })
     }
     pub fn lock_number(number: i32, op: i32) -> io::Result<()> {
-        // SAFETY: flock(2) checks a numeric descriptor without a Rust borrow.
-        let result = checked(unsafe { crate::flock(number, op) });
+        let result = crate::lock_descriptor(number, op);
         #[cfg(target_os = "macos")]
         if op & !abi::LOCK_NB == abi::LOCK_UN
             && result
@@ -382,13 +395,9 @@ pub mod launch {
         use crate::signal::{sigaction, Sigaction, SIGHUP};
         sigaction(SIGHUP, Some(&Sigaction::ignore()), None)
     }
-    pub use crate::pager::{on_exit, with_pager_signals};
+    pub use crate::pager::{share_descriptor, spawn_shielded, with_pager_signals};
     pub fn group_leader() -> io::Result<bool> {
-        extern "C" {
-            fn getpgrp() -> i32;
-        }
-        // SAFETY: getpgrp(2) takes no arguments.
-        Ok(unsafe { getpgrp() } as u32 == std::process::id())
+        Ok(super::jobs::own_group() as u32 == std::process::id())
     }
     #[cfg(not(target_os = "linux"))]
     pub fn session(ctty: bool) -> io::Result<()> {
@@ -399,10 +408,10 @@ pub mod launch {
         Ok(())
     }
     pub fn new_session(cmd: &mut Command, ctty: bool) {
-        // SAFETY: setsid, an optional ioctl, and scalar error handling.
-        unsafe {
-            cmd.pre_exec(move || session(ctty));
-        }
+        // SAFETY: the callback owns a bool and makes only the setsid and ioctl
+        // system calls, so it neither allocates nor takes a lock after the
+        // fork. Std can start a child's group but not its session.
+        unsafe { cmd.pre_exec(move || session(ctty)) };
     }
     #[cfg(target_os = "freebsd")]
     pub use super::abi::signals::wait_signal;
@@ -410,9 +419,9 @@ pub mod launch {
     pub use super::notifications::wait_signal;
     #[cfg(not(target_os = "linux"))]
     pub fn controlling_stdout(cmd: &mut Command) {
-        // SAFETY: only ioctl and errno conversion between fork and exec.
-        unsafe {
-            cmd.pre_exec(|| terminal::controlling(1));
-        }
+        // SAFETY: the callback captures no state and makes one ioctl system
+        // call, so it neither allocates nor takes a lock after the fork. Std
+        // cannot set a child's terminal.
+        unsafe { cmd.pre_exec(|| terminal::controlling(1)) };
     }
 }

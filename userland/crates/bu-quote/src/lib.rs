@@ -1,5 +1,6 @@
 //! GNU-style file name quoting. Callers supply QUOTING_STYLE and tty state.
 //! Display policies such as ls -q apply separately to the result.
+#![forbid(unsafe_code)]
 use bu_bytes::{ByteSlice, Unit};
 use bu_locale::Class;
 use std::{ffi::OsStr, io::Write, os::unix::ffi::OsStrExt};

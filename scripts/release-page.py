@@ -44,6 +44,10 @@ SPEED_BAR = 1.20
 LICENSES = ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE")
 COUNT_FIELDS = ["command", "passed", "failed", "unsupported"]
 DISAGREE = "counts disagree with the cases"
+# The one core package that may hold unsafe code.
+UNSAFE_PACKAGE = "crates/bu-sys"
+RUST = re.compile(r'''//[^\n]*|/\*|\b[bc]?r(#*)"(?s:.*?)"\1|"(?s:\\.|[^"\\])*"'''
+                  r"""|'(?:\\[^u]|\\u\{[^}]*\}|[^\\'])'|\b(?P<unsafe>unsafe)\b""")
 
 
 def target_name(target):
@@ -78,6 +82,25 @@ def count(value):
     if type(value) is not int or value < 0:
         raise ValueError("expected a count")
     return value
+
+
+def unsafe_uses(source, offsets=None):
+    """Uses of Rust's unsafe keyword, leaving out comments, strings, and characters."""
+    found, at = 0, 0
+    while token := RUST.search(source, at):
+        at = token.end()
+        found += token["unsafe"] is not None
+        if token["unsafe"] and offsets is not None:
+            offsets.append(token.start())
+        # Block comments nest.
+        depth = int(token[0] == "/*")
+        while depth:
+            mark = re.compile(r"/\*|\*/").search(source, at)
+            if not mark:
+                raise ValueError("unterminated comment")
+            at = mark.end()
+            depth += 1 if mark[0] == "/*" else -1
+    return found
 
 
 @dataclass
@@ -130,8 +153,17 @@ class Core:
         self.root = root
         # Nested members are the dispatcher and support packages.
         lines = (root / "core.tsv").read_text().splitlines()
-        self.commands = [s for s in lines if s and not s.startswith("#") and "/" not in s]
+        packages = [s for s in lines if s and not s.startswith("#")]
+        self.commands = [s for s in packages if "/" not in s]
         self.cases = {c: self.declared(c) for c in self.commands}
+        self.unsafe = {p: self.unsafe_count(p) for p in packages}
+
+    def unsafe_count(self, package):
+        """Uses of unsafe in a package's sources and tests, or None without a source."""
+        base = self.root / package
+        nested = {m.parent for m in base.rglob("Cargo.toml")} - {base}
+        sources = [s for s in base.rglob("*.rs") if not nested & set(s.parents)]
+        return sum(unsafe_uses(s.read_text()) for s in sources) if sources else None
 
     def declared(self, command):
         path = self.root / command / "suite/manifest.json"
@@ -547,7 +579,19 @@ def criteria(data, core):
         gaps.append(f"{plural(crates, 'third-party crate')} in the lock file")
     gaps += [f"No {name} file" for name in LICENSES if not (core.root / name).is_file()]
     crate_text = "The lock file has no third-party crate." if crates == 0 else ""
-    rows.append(("5. Binaries", f"{plural(good, 'clean run')} by binary form. {crate_text}".strip(), gaps))
+    inside = core.unsafe.get(UNSAFE_PACKAGE)
+    others = {p: n for p, n in core.unsafe.items() if p != UNSAFE_PACKAGE}
+    if inside is None:
+        gaps.append(f"No source for {UNSAFE_PACKAGE}")
+    for package, uses in others.items():
+        if uses is None:
+            gaps.append(f"No source for {package}")
+        elif uses:
+            gaps.append(f"{package}: {plural(uses, 'use')} of unsafe")
+    unsafe_text = (f"Uses of unsafe: {inside or 0} in {UNSAFE_PACKAGE} and "
+                   f"{sum(n or 0 for n in others.values())} in the other {plural(len(others), 'package')}.")
+    rows.append(("5. Binaries", " ".join(filter(None, (
+        f"{plural(good, 'clean run')} by binary form.", crate_text, unsafe_text))), gaps))
 
     gaps = []
     commits = {r.commit for r in runs} | {s["commit"] for s in data["speed"]} | {a["commit"] for a in data["artifacts"]}
@@ -688,6 +732,12 @@ def tables(data, core):
                      f"{100 * bu / total:.1f}%" if bu and total else "—", a["commit"][:12]])
     yield Table("Artifact sizes", "File lengths in bytes, as built.",
                 ["Host", "bu", "Individual binaries", "Their total", "bu as a share", "Commit"], rows, summary=True)
+
+    yield Table("Unsafe code by package",
+                "Uses of the unsafe keyword in each package's Rust sources and tests. "
+                f"Only {UNSAFE_PACKAGE} may have any.",
+                ["Package", "Uses of unsafe"],
+                [[p, "missing" if n is None else str(n)] for p, n in core.unsafe.items()], folded=True)
 
     yield Table("Commands by host", "Each cell gives cases passed/failed/unsupported.",
                 ["Command", *(r.name for r in runs)],

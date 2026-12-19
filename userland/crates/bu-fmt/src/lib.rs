@@ -1,5 +1,6 @@
 //! Coreutils block counts, human sizes and individual numeric printf fields.
 //! The fixed locale has no grouping separator.
+#![forbid(unsafe_code)]
 pub mod escape;
 pub mod tabs;
 

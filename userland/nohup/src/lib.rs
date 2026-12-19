@@ -1,4 +1,5 @@
 //! nohup(1). A terminal input becomes a write-only descriptor.
+#![forbid(unsafe_code)]
 use bu_run::*;
 use std::{
     fs::{File, OpenOptions},

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 mod options;
 use bu_diag::Diagnostics;
 use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
