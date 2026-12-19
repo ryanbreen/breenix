@@ -458,6 +458,17 @@ pub fn check(
         mark(&mut group.nodes, no - 1);
         mark(&mut group.blocks, b - first);
         group.dirs += 1;
+        // Account for the approved allocation before checking for pre-existing drift.
+        for p in [12, 14, 16] {
+            let old = word(&desc, p);
+            let value = if p == 16 {
+                old.saturating_add(1).min(u16::MAX as usize)
+            } else {
+                old.saturating_sub(1)
+            };
+            put(&mut desc, p, value);
+            edits.push(((first + 1) * size + p, desc[p..p + 2].to_vec()));
+        }
         edits.push((group.im * size, group.nodes.clone()));
         edits.push((group.bm * size, group.blocks.clone()));
         for p in [12, 16] {
