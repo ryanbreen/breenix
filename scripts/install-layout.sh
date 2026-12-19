@@ -63,9 +63,9 @@ if [ -f "$binaries/bracket.elf" ]; then
 fi
 # Cargo package stems use hyphens. Keep the public dotted spellings
 # attached to the individual binaries across atomic btest replacements.
-for tool in mkfs fsck; do
-    if [ -f "$root/usr/sbin/$tool-minix" ]; then
-        ln -s "$tool-minix" "$root/usr/sbin/$tool.minix"
+for name in mkfs-minix fsck-minix mkfs-fat mkfs-vfat mkfs-ext2 fsck-ext2; do
+    if [ -f "$root/usr/sbin/$name" ]; then
+        ln -s "$name" "$root/usr/sbin/${name%-*}.${name#*-}"
     fi
 done
 # The multi-call binary picks a command from the name it is run as. Relative
@@ -83,6 +83,9 @@ fi
 # Preserve legacy callers across atomic replacements of the /bin programs.
 if [ -f "$binaries/userland-sync.elf" ] || [ -f "$binaries/sync.elf" ]; then
     ln -s ../../bin/sync "$root/usr/bin/sync"
+fi
+if [ -f "$binaries/nologin.elf" ]; then
+    ln -s ../../bin/nologin "$root/usr/sbin/nologin"
 fi
 for name in true false; do
     if [ -f "$binaries/$name.elf" ]; then
@@ -123,7 +126,7 @@ for fixture in ua:2001 ub:2002 uw:2003; do
     chmod 0700 "$root/etc/breenix/test-users/$name"
 done
 printf 'permit %%wheel as root nopass\n' > "$root/etc/sudo.policy"
-printf 'UMASK 022\nROOT_LOGIN no\nFAIL_DELAY 2\n' > "$root/etc/login.defs"
+printf 'UMASK 022\nROOT_LOGIN no\nFAIL_DELAY 2\nLOGIN_RETRIES 1\n' > "$root/etc/login.defs"
 printf '/bin/sh\n/bin/bsh\n' > "$root/etc/shells"
 cat >> "$root/etc/group" <<'GROUPS'
 adm:x:4:

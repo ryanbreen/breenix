@@ -142,6 +142,9 @@ pub const EAFNOSUPPORT: i32 = 97;
 /// Address already in use
 pub const EADDRINUSE: i32 = 98;
 
+/// Network is down
+pub const ENETDOWN: i32 = 100;
+
 /// Network is unreachable (part of network API)
 #[allow(dead_code)]
 pub const ENETUNREACH: i32 = 101;

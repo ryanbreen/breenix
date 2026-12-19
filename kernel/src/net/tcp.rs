@@ -63,6 +63,7 @@ mod stream;
 pub use aggregate::RxBatch;
 use buckets::Buckets;
 
+use super::counters::{self, Mib};
 use super::icmp::TcpMtuQuote;
 use super::ipv4::{Ipv4Packet, PROTOCOL_TCP};
 use super::packet::{Fragments, Frame, FramePool, FramePoolBuilder, Head, FRAME_SIZE, MAX_FRAGMENTS};
@@ -106,8 +107,8 @@ pub(crate) fn provision_packet_frames() {
 }
 use crate::socket::object::Socket;
 use crate::syscall::errno::{
-    EADDRINUSE, EADDRNOTAVAIL, EAGAIN, ECONNREFUSED, ECONNRESET, EINVAL, ENOBUFS, ENOMEM, ENOTCONN,
-    EPIPE, ETIMEDOUT,
+    EADDRINUSE, EADDRNOTAVAIL, EAGAIN, ECONNREFUSED, ECONNRESET, EINVAL, ENETUNREACH, ENOBUFS, ENOMEM,
+    ENOTCONN, EPIPE, ETIMEDOUT,
 };
 
 static TCP_WAKE_REJECTED: AtomicU64 = AtomicU64::new(0);
@@ -890,6 +891,17 @@ fn checksum_fragments(seed: u16, chunks: impl Iterator<Item = impl AsRef<[u8]>>)
 /// Hand `seg` to IP output. False when it was not sent: no memory for it, or IP
 /// output refused it.
 fn transmit(seg: &Segment, options: &[u8], parts: [&[u8]; 2]) -> bool {
+    let sent = output_segment(seg, options, parts);
+    if sent {
+        counters::count(Mib::TcpSegmentsSent);
+        if seg.flags.rst {
+            counters::count(Mib::TcpOutRsts);
+        }
+    }
+    sent
+}
+
+fn output_segment(seg: &Segment, options: &[u8], parts: [&[u8]; 2]) -> bool {
     if parts.iter().all(|piece| piece.is_empty()) {
         let mut head = Head::new();
         let header = head.prepend(TCP_HEADER_MIN_SIZE + options.len());
@@ -949,11 +961,16 @@ fn window_shift(capacity: usize) -> u8 {
 /// The MSS this host offers for a connection with `remote_ip`.
 fn local_mss(remote_ip: [u8; 4]) -> u16 {
     let config = super::config();
-    if remote_ip[0] == 127 || remote_ip == config.ip_addr {
+    if super::is_local_addr_in(&config, remote_ip) {
         LOOPBACK_MSS
     } else {
-        ETHERNET_MSS
+        ethernet_mss(config.mtu)
     }
+}
+
+/// The TCP data one packet of an `mtu`-byte interface carries.
+fn ethernet_mss(mtu: u16) -> u16 {
+    ETHERNET_MSS.min(mtu - (super::ipv4::IPV4_HEADER_MIN_SIZE + TCP_HEADER_MIN_SIZE) as u16)
 }
 
 /// TCP connection state (RFC 793)
@@ -1429,7 +1446,8 @@ impl TcpConnection {
     fn try_send_ack(&mut self) -> bool {
         let seg = self.segment(self.send_next, TcpFlags::ack());
         let mut stack = [0; 36];
-        let options = if self.sack_permitted {
+        // With the smallest MTUs the option would not fit beside the headers.
+        let options = if self.sack_permitted && usize::from(self.mss) >= stack.len() {
             self.pending_rx.sack_option(&mut stack)
         } else {
             &[]
@@ -1616,6 +1634,21 @@ impl TcpConnection {
     }
 
     fn transmit_data(
+        &self,
+        seg: &Segment,
+        offset: usize,
+        len: usize,
+        mss: Option<u16>,
+    ) -> Result<(), super::BatchError> {
+        let sent = self.output_data(seg, offset, len, mss);
+        if sent.is_ok() {
+            let segments = mss.map_or(1, |mss| len.div_ceil(usize::from(mss)));
+            counters::add(Mib::TcpSegmentsSent, segments as u64);
+        }
+        sent
+    }
+
+    fn output_data(
         &self,
         seg: &Segment,
         offset: usize,
@@ -1868,6 +1901,11 @@ impl TcpConnection {
 
     /// Enter CLOSED, dropping whatever was waiting to be sent.
     fn close_now(&mut self) {
+        match self.state {
+            TcpState::SynSent | TcpState::SynReceived => counters::count(Mib::TcpAttemptFails),
+            TcpState::Established | TcpState::CloseWait => counters::count(Mib::TcpEstabResets),
+            _ => {}
+        }
         self.state = TcpState::Closed;
         self.pending_rx.clear();
         self.ack_deadline_ms = None;
@@ -1891,6 +1929,19 @@ impl TcpConnection {
             self.cc.on_handshake_loss(u32::from(self.mss));
         }
         self.retries = 0;
+    }
+
+    /// Send the outstanding data again in segments of at most `mss` bytes.
+    /// `send_max` stays, so ACKs for already sent data remain valid; output
+    /// restarts from the oldest byte when the receive path drains.
+    fn resegment(&mut self, mss: u16) {
+        self.mss = mss;
+        self.send_next = self.send_unack;
+        self.tx_sent = 0;
+        self.resend = Some(Resend::Other);
+        self.rtt_probe = None;
+        self.restart_retransmit();
+        TX_RETRY.store(true, Ordering::Release);
     }
 
     fn enter_time_wait(&mut self) {
@@ -1951,7 +2002,8 @@ impl TcpConnection {
         }
         self.sack_permitted = header.sack_permitted;
         self.take_peer_window(header);
-        self.mss = self.recv_mss.min(header.mss_option.unwrap_or(DEFAULT_PEER_MSS)).max(1);
+        // Still `recv_mss`, unless `limit_mss` has lowered it since our SYN.
+        self.mss = self.mss.min(header.mss_option.unwrap_or(DEFAULT_PEER_MSS)).max(1);
         // The SMSS is known: the congestion window starts at the initial
         // window for it (RFC 5681 3.1).
         self.cc.start(u32::from(self.mss));
@@ -3203,16 +3255,44 @@ pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) {
             return;
         };
 
-        // Preserve send_max so ACKs for already sent data remain valid.
-        // Retry from the oldest byte, using the smaller segments after RX drains.
-        conn.mss = mss;
-        conn.send_next = conn.send_unack;
-        conn.tx_sent = 0;
-        conn.resend = Some(Resend::Other);
-        conn.rtt_probe = None;
-        conn.restart_retransmit();
-        TX_RETRY.store(true, Ordering::Release);
+        conn.resegment(mss);
     });
+}
+
+/// Cut what connections send to fit an interface whose MTU is now `mtu`.
+pub(crate) fn limit_mss(mtu: u16) {
+    let config = super::config();
+    let mss = ethernet_mss(mtu);
+    with_tcp_connections(|connections| {
+        for conn in connections.values_mut() {
+            if conn.mss <= mss || super::is_local_addr_in(&config, conn.id.remote_ip) {
+                continue;
+            }
+            let sent = conn.send_max.wrapping_sub(conn.send_unack) as usize;
+            if conn.tx_buffer.len().min(sent) == 0 {
+                conn.mss = mss;
+            } else {
+                conn.resegment(mss);
+            }
+        }
+    });
+    drain_deferred_tx();
+}
+
+/// The counters /proc/net/snmp takes from TCP's own state.
+pub(crate) fn snmp_counters() -> counters::Tcp {
+    let established = with_tcp_connections(|connections| {
+        let current = |conn: &&TcpConnection| {
+            matches!(conn.state, TcpState::Established | TcpState::CloseWait)
+        };
+        connections.values().filter(current).count()
+    });
+    counters::Tcp {
+        rto_min_ms: RTO_MIN_MS,
+        rto_max_ms: RTO_MAX_MS,
+        established: established as u64,
+        retransmitted: TX_RETRANSMITTED_SEGMENTS.load(Ordering::Relaxed),
+    }
 }
 
 /// A driver's borrowed byte slice must be copied before it can enter TCP's
@@ -3338,10 +3418,20 @@ pub fn handle_tcp<'a>(ip: &Ipv4Packet, data: impl Into<TcpInput<'a>>) {
 /// Check a segment's checksum (RFC 9293 3.1) and parse its header. A segment
 /// carrying data counts as one off the wire.
 fn parse_input<'a>(ip: &Ipv4Packet, data: TcpInput<'a>) -> Option<(TcpHeader, Inbound<'a>)> {
+    counters::count(Mib::TcpInSegs);
+    let parsed = check_input(ip, data);
+    if parsed.is_none() {
+        counters::count(Mib::TcpInErrs);
+    }
+    parsed
+}
+
+fn check_input<'a>(ip: &Ipv4Packet, data: TcpInput<'a>) -> Option<(TcpHeader, Inbound<'a>)> {
     let (header, payload) = match data {
         TcpInput::Borrowed(data) => {
             if tcp_checksum(ip.src_ip, ip.dst_ip, data) != 0 {
                 RX_CHECKSUM_REJECTED.fetch_add(1, Ordering::Relaxed);
+                counters::count(Mib::TcpInCsumErrors);
                 return None;
             }
             let (header, payload) = TcpHeader::parse(data)?;
@@ -3361,6 +3451,7 @@ fn parse_input<'a>(ip: &Ipv4Packet, data: TcpInput<'a>) -> Option<(TcpHeader, In
             let seed = pseudo_header_sum(ip.src_ip, ip.dst_ip, len);
             if checksum_fragments(seed, first.into_iter().chain(chunks)) != 0 {
                 RX_CHECKSUM_REJECTED.fetch_add(1, Ordering::Relaxed);
+                counters::count(Mib::TcpInCsumErrors);
                 return None;
             }
             // The first buffer fits a TCP header of up to 60 bytes.
@@ -3815,6 +3906,8 @@ fn handle_syn_for_listener(
         RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
         return;
     }
+    counters::count(Mib::TcpSegmentsSent);
+    counters::count(Mib::TcpPassiveOpens);
     // The table lock also covers output. An ACK cannot see the indexes before
     // this reserved insertion, and allocation failure leaves no child behind.
     tables.conns.insert_reserved(child);
@@ -3914,6 +4007,9 @@ fn connect(
 ) -> Result<ConnectionId, i32> {
     ensure_timer_thread()?;
     let config = super::config();
+    if !super::reaches_in(&config, remote_ip) {
+        return Err(ENETUNREACH);
+    }
 
     // A connection to the loopback network is made from 127.0.0.1, so its
     // peer sees 127.0.0.1. The peer replies from the address the SYN was sent
@@ -3962,6 +4058,7 @@ fn connect(
         connections.unbind(bind_addr, local_port);
         Ok(())
     })?;
+    counters::count(Mib::TcpActiveOpens);
 
     // Send SYN. One lost here is sent again by the retransmission timer.
     let mut stack = [0; SYN_OPTION_CAPACITY];

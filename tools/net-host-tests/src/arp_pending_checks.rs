@@ -4,7 +4,7 @@
 //! leaves the loopback queue's byte charge alone.
 use super::arp_checks::serial;
 use super::arp_pending::{counted_drops, enqueue_arp_pending_packet, flush_arp_pending_packets};
-use super::{DURING_SEND, LOOPBACK_QUEUE_BYTES, TRANSMITTED};
+use super::{DURING_SEND, LOOPBACK_QUEUE_BYTES, MTU, TRANSMITTED};
 use core::sync::atomic::Ordering;
 
 const HOP: [u8; 4] = [10, 0, 2, 30];
@@ -73,6 +73,22 @@ fn e1_16_refused_replay_frame_is_counted_not_left_queued() {
     assert_eq!(counted_drops(), drops + 1, "the refused packet was not counted");
     flush_arp_pending_packets(&HOP, &HOP_MAC);
     assert_eq!(sent(), before, "the refused packet stayed queued");
+}
+
+/// The MTU may fall while a packet waits: one too long for it now is dropped
+/// and counted, and one that fits still goes.
+#[test]
+fn a_replay_keeps_to_an_mtu_lowered_meanwhile() {
+    let _serial = serial();
+    let _fresh = Fresh::start();
+    for len in [1028, 576] {
+        enqueue_arp_pending_packet(HOP, vec![0x45; len]).unwrap();
+    }
+    let (before, drops) = (sent(), counted_drops());
+    MTU.store(576, Ordering::Relaxed);
+    flush_arp_pending_packets(&HOP, &HOP_MAC);
+    MTU.store(1500, Ordering::Relaxed);
+    assert_eq!((sent(), counted_drops()), (before + 1, drops + 1));
 }
 
 /// Another context fills the queue while a reply replays it; what cannot go

@@ -1,0 +1,6 @@
+(exit 3) & a=$!; (exit 4) & b=$!
+wait $b; echo $?; wait $a; echo $?; (exit 3) & a=$!; (exit 4) & wait $a $!; echo $?
+wait; echo $?; wait 99999 2>/dev/null; echo $?
+(exit 5) & wait %1; echo $?; wait %nope 2>/dev/null; echo $?
+sleep 30 & kill $!; wait $!; echo $?
+true | (exit 6) & wait $!; echo $?

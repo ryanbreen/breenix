@@ -76,60 +76,6 @@ pub(super) fn copy_from_user(user_ptr: u64, len: usize) -> Result<Vec<u8>, u64> 
     Ok(buffer)
 }
 
-#[cfg(target_arch = "x86_64")]
-fn copy_string_from_user(user_ptr: u64, max_len: usize) -> Result<Vec<u8>, u64> {
-    use super::errno::{EFAULT, ENOMEM};
-    if user_ptr == 0 {
-        return Err(EFAULT as u64);
-    }
-
-    // Validate the worst-case [user_ptr, user_ptr + max_len) range up front
-    // against the closed allow-list of legitimate userspace regions
-    // (code/data, mmap, stack) -- see copy_from_user's comment above and
-    // memory::layout::is_valid_user_range's doc comment for the full
-    // rationale. This function used to make this same check with
-    // userptr::validate_user_buffer's broad canonical-half bound, which also
-    // admits the kernel's own mapped PIE image and heap on x86_64 --
-    // #729 review finding B4 confirmed this was a live, userspace-reachable
-    // kernel-memory disclosure through sys_spawn's argv, not merely a
-    // theoretical widening. #729's original heap-address concern does not
-    // require a separate arm here: a process's brk-extended heap stays under
-    // USERSPACE_CODE_DATA_END and is already covered by the code/data
-    // region (#729 review finding M4). The actual string may be shorter
-    // than max_len (we stop at the first NUL byte below); validating the
-    // full worst-case length up front is still correct because a shorter
-    // valid string is always a subset of an accepted range.
-    if !crate::memory::layout::is_valid_user_range(user_ptr, max_len) {
-        return Err(EFAULT as u64);
-    }
-
-    // Each byte is read through the fault-handling user copy, which returns
-    // EFAULT for an unmapped byte; the tables are not walked in software,
-    // since a fork of this address space may be lowering their descriptors
-    // without the lock (`memory::fork_copy`).
-    let mut buffer = Vec::new();
-
-    for offset in 0..max_len {
-        let addr = user_ptr
-            .checked_add(offset as u64)
-            .ok_or(EFAULT as u64)?;
-
-        let mut byte = 0u8;
-        super::userptr::read_user_bytes(&mut byte, addr, 1)?;
-        buffer.try_reserve(1).map_err(|_| ENOMEM as u64)?;
-        let len = buffer.len();
-        buffer.spare_capacity_mut()[0].write(byte);
-        // SAFETY: the first spare byte was initialized above.
-        unsafe { buffer.set_len(len + 1) };
-
-        if byte == 0 {
-            break;
-        }
-    }
-
-    Ok(buffer)
-}
-
 /// Copy data to userspace memory
 ///
 /// CRITICAL: Like copy_from_user, this now works WITHOUT switching CR3.
@@ -715,30 +661,6 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                 }
             }
             match device_type {
-                DeviceType::Random | DeviceType::Urandom | DeviceType::Watchdog =>
-                    match crate::fs::devfs::device_write(device_type, &buffer) {
-                        Ok(n) => SyscallResult::Ok(n as u64),
-                        Err(e) => SyscallResult::Err(e as u64),
-                    },
-                DeviceType::Kmsg => match crate::fs::devfs::audit_write(&buffer) {
-                    Ok(n) => SyscallResult::Ok(n as u64),
-                    Err(e) => SyscallResult::Err(e as u64),
-                },
-                DeviceType::ScreenEvidence => match crate::fs::devfs::screen_evidence_write(&buffer) {
-                    Ok(n) => SyscallResult::Ok(n as u64),
-                    Err(e) => SyscallResult::Err(e as u64),
-                },
-                DeviceType::ConsoleSerial => match crate::fs::devfs::console_serial_write(&buffer) {
-                    Ok(n) => SyscallResult::Ok(n as u64),
-                    Err(e) => SyscallResult::Err(e as u64),
-                },
-                DeviceType::Rtc => SyscallResult::Err(13),
-                DeviceType::Disk(_) => SyscallResult::Err(super::errno::ENXIO as u64),
-                DeviceType::Ptmx => SyscallResult::Err(6), // ENXIO: open gives a master.
-                DeviceType::Null | DeviceType::Zero => {
-                    // /dev/null, /dev/zero - discard all data
-                    SyscallResult::Ok(buffer.len() as u64)
-                }
                 DeviceType::Console | DeviceType::Tty => {
                     // Write to console/tty
                     write_to_stdio(fd, &buffer)
@@ -754,8 +676,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                         None => SyscallResult::Err(6), // ENXIO
                     }
                 }
-                // The screens are read-only.
-                DeviceType::Vcs(_) | DeviceType::Vcsa(_) | DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => SyscallResult::Err(22),
+                device => super::iovec::transfer_result(super::device_io::write(device, &buffer)),
             }
         }
         WriteOperation::RegularFile {
@@ -1151,42 +1072,15 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
     };
 
     if let FdKind::Device(device) = &fd_entry.kind {
-        if let Some(len) = device.random_limit(count) {
-            if !fd_entry.readable() { return SyscallResult::Err(9); }
-            let wait = *device == crate::fs::devfs::DeviceType::Random;
+        if !device.is_terminal() {
+            let device = *device;
+            let entry = match fd_entry.try_snapshot() {
+                Ok(entry) => entry,
+                Err(error) => return SyscallResult::Err(error as u64),
+            };
             drop(manager_guard);
-            return super::random::read_device(buf_ptr, len, wait);
+            return super::iovec::transfer_result(super::device_io::read(&entry, device, buf_ptr, count));
         }
-    }
-    // Do not log reads of the log itself. A diagnostic per read would
-    // keep a reader permanently ready on debug builds.
-    if let FdKind::Device(crate::fs::devfs::DeviceType::Kmsg) = &fd_entry.kind {
-        use crate::fs::devfs::kmsg;
-        let description = fd_entry.open_description();
-        let nonblocking = fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0;
-        // Log producers cannot wake a queue from arbitrary contexts.
-        // Use poll's timed, signal-interruptible rescan for this device.
-        let mut wait = super::multiplex::WaitSet::new(thread_id);
-        if let Err(error) = wait.watch(fd_entry, crate::ipc::poll::events::POLLIN) {
-            return SyscallResult::Err(error);
-        }
-        drop(manager_guard);
-        // A single record fits in the existing read staging budget.
-        let Ok(mut dst) = regular_read::zeroed((count as usize).min(regular_read::CHUNK)) else {
-            return SyscallResult::Err(super::errno::ENOMEM as u64);
-        };
-        let cursor = &description.stream_cursor;
-        return match kmsg::read_with_status(cursor, &mut dst, nonblocking, || {
-            wait.park(u64::MAX, || kmsg::ready(cursor))
-        }) {
-            Ok(n) => {
-                if copy_to_user(buf_ptr, dst.as_ptr() as u64, n).is_err() {
-                    return SyscallResult::Err(super::errno::EFAULT as u64);
-                }
-                SyscallResult::Ok(n as u64)
-            }
-            Err(error) => SyscallResult::Err(error),
-        };
     }
 
     match &fd_entry.kind {
@@ -1483,7 +1377,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             SyscallResult::Err(super::errno::EISDIR as u64)
         }
         FdKind::Device(device_type) => {
-            // Read from devfs device (/dev/null, /dev/zero, /dev/console, /dev/tty)
+            // Read from devfs device: a terminal, as the others went to device_io
             let device_type = *device_type;
             let is_nonblocking =
                 (fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK) != 0;
@@ -1493,9 +1387,6 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             let _description = fd_entry.open_description();
             let terminal = device_type.terminal();
             drop(manager_guard);
-            if device_type == crate::fs::devfs::DeviceType::Null {
-                return SyscallResult::Ok(0);
-            }
             // A revoked terminal reads as end of file, also once a blocked
             // read is woken by the revocation (`tty::revoke`).
             let live = || {
@@ -1513,12 +1404,11 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
                 }
                 // A virtual terminal reads its own input queue; /dev/tty0 the
                 // foreground terminal's at the time of the read.
-                crate::fs::devfs::DeviceType::Tty0 | crate::fs::devfs::DeviceType::Vt(_) => {
+                _ => {
                     let Some(n) = terminal else { return SyscallResult::Err(super::errno::ENXIO as u64) };
                     super::blocking_io::read_terminal(crate::fs::devfs::DeviceType::Vt(n as u8),
                         &mut user_buf, is_nonblocking, &live).map_err(|e| -e)
                 }
-                _ => crate::fs::devfs::device_read(device_type, &mut user_buf),
             };
             match result {
                 Ok(n) => {
@@ -2505,61 +2395,11 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
     };
     let program_path = program_path.as_str();
 
-    // Spawn retains its separate 64-argument, 4096-byte per-string budget.
-    const MAX_ARGS: usize = 64;
-    let mut argv_vec: Vec<Vec<u8>> = Vec::new();
-    if argv_vec.try_reserve_exact(if argv_ptr != 0 { MAX_ARGS } else { 1 }).is_err() {
-        return SyscallResult::Err(ENOMEM as u64);
-    }
-    if argv_ptr != 0 {
-        const MAX_ARG_LEN: usize = 4096;
-
-        for i in 0..MAX_ARGS {
-            let ptr_addr = match argv_ptr.checked_add((i * 8) as u64) {
-                Some(addr) => addr,
-                None => return SyscallResult::Err(EFAULT as u64),
-            };
-            let arg_ptr_bytes = match copy_from_user(ptr_addr, 8) {
-                Ok(bytes) => bytes,
-                Err(errno) => return SyscallResult::Err(errno),
-            };
-            let arg_ptr = u64::from_le_bytes([
-                arg_ptr_bytes[0],
-                arg_ptr_bytes[1],
-                arg_ptr_bytes[2],
-                arg_ptr_bytes[3],
-                arg_ptr_bytes[4],
-                arg_ptr_bytes[5],
-                arg_ptr_bytes[6],
-                arg_ptr_bytes[7],
-            ]);
-
-            if arg_ptr == 0 {
-                break;
-            }
-
-            let mut arg = match copy_string_from_user(arg_ptr, MAX_ARG_LEN) {
-                Ok(bytes) => bytes,
-                Err(errno) => return SyscallResult::Err(errno),
-            };
-            let arg_len = arg.iter().position(|&b| b == 0).unwrap_or(arg.len());
-            arg.truncate(arg_len);
-            if arg.try_reserve(1).is_err() {
-                return SyscallResult::Err(ENOMEM as u64);
-            }
-            super::staging::push_reserved(&mut arg, 0);
-            super::staging::push_reserved(&mut argv_vec, arg);
-        }
-    }
-    if argv_vec.is_empty() {
-        let mut arg = Vec::new();
-        if arg.try_reserve_exact(program_path.len() + 1).is_err() {
-            return SyscallResult::Err(ENOMEM as u64);
-        }
-        super::staging::append_bytes(&mut arg, program_path.as_bytes());
-        super::staging::push_reserved(&mut arg, 0);
-        super::staging::push_reserved(&mut argv_vec, arg);
-    }
+    // execve(2)'s limit: a list over ARG_MAX is E2BIG.
+    let arguments = match super::exec::Arguments::for_spawn(program_path, argv_ptr) {
+        Ok(arguments) => arguments,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
 
     // Resolve the /bin/ prefix inline (mirrors sys_spawn_aarch64's own inline
     // resolution) and load via the production-safe, zero-feature ext2 reader.
@@ -2617,13 +2457,10 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
         Ok(name) => name,
         Err(errno) => return SyscallResult::Err(errno),
     };
-    let mut argv_slices = Vec::new();
-    if argv_slices.try_reserve_exact(argv_vec.len()).is_err() {
-        return SyscallResult::Err(ENOMEM as u64);
-    }
-    for arg in &argv_vec {
-        super::staging::push_reserved(&mut argv_slices, arg.as_slice());
-    }
+    let (argv_slices, _) = match arguments.slices() {
+        Ok(slices) => slices,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
     // Everything admitting the child's thread allocates, and its thread-index
     // slot, before any of the child is published (DEV-68(2)).
     let admission = match crate::task::scheduler::reserve_admission(
@@ -2660,7 +2497,7 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
         Ok(child) => child,
         Err("Process limit exceeded") => return SyscallResult::Err(super::errno::EAGAIN as u64),
         Err("Parent process not found") => return SyscallResult::Err(ESRCH as u64),
-        Err(_) => return SyscallResult::Err(ENOMEM as u64),
+        Err(error) => return SyscallResult::Err(super::exec::manager_errno(error)),
     };
 
     // Window 3: publish the child's main thread to the scheduler, into the
@@ -3917,8 +3754,10 @@ fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
             return match file.pread(buf_ptr, count as usize, offset as u64) { Ok(n) => SyscallResult::Ok(n), Err(e) => SyscallResult::Err(e) };
         }
     }
+    if let Some(device) = super::device_io::Target::of(&entry) {
+        return super::iovec::transfer_result(device.pread(&entry, offset, buf_ptr, count));
+    }
     drop(entry);
-
 
     if buf_ptr == 0 || count == 0 {
         // Linux checks the descriptor before honouring a degenerate transfer
@@ -4023,6 +3862,10 @@ fn do_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult 
             if offset < 0 { return SyscallResult::Err(super::errno::EINVAL as u64); }
             return match file.pwrite(buf_ptr, count as usize, offset as u64, entry.status_flags() & crate::ipc::fd::status_flags::O_APPEND != 0) { Ok(n) => SyscallResult::Ok(n), Err(e) => SyscallResult::Err(e) };
         }
+    }
+
+    if let Some(device) = super::device_io::Target::of(&entry) {
+        return super::iovec::transfer_result(device.pwrite(&entry, offset, buf_ptr, count));
     }
 
     if buf_ptr == 0 || count == 0 {

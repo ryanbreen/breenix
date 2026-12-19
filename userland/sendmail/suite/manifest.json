@@ -1,0 +1,48 @@
+{
+  "format": 1,
+  "program": "sendmail",
+  "binary": "sendmail",
+  "cases": [
+    {
+      "id": "headers",
+      "argv": [
+        "-t",
+        "-f",
+        "return@example.invalid",
+        "-oi"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1",
+        "SMTPPORT": "49366"
+      }
+    },
+    {
+      "id": "keep",
+      "argv": [
+        "-i",
+        "-f",
+        "return@example.invalid",
+        "one@example.invalid"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1",
+        "SMTPPORT": "49367"
+      }
+    },
+    {
+      "id": "stop",
+      "argv": [
+        "-f",
+        "return@example.invalid",
+        "one@example.invalid"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1",
+        "SMTPPORT": "49368"
+      }
+    }
+  ]
+}

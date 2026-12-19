@@ -1,0 +1,8 @@
+.TH SS 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+ss \- inspect Internet sockets
+.SH SYNOPSIS
+.B ss
+[\-tulpnasH46] [state STATE] [sport = :PORT]
+.SH DESCRIPTION
+Read TCP and UDP endpoints, queues, and states from procfs. Each row is limited to 8192 bytes. Select TCP with \-t, UDP with \-u, listening sockets with \-l, or all states with \-a. Use \-n for numeric ports, \-p for visible processes and descriptors (at most 65536), \-s for totals, and \-H to suppress headings. Use state established to select active connections.

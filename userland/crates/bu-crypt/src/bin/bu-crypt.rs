@@ -1,4 +1,5 @@
 //! Exercise modular settings directly against the mkpasswd captures.
+#![forbid(unsafe_code)]
 use std::os::unix::ffi::OsStrExt;
 fn main() -> Result<(), &'static str> {
     let args: Vec<_> = std::env::args_os().collect();

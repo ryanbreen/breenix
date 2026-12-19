@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, fs::File, io::Read, os::unix::fs::MetadataExt};
 const LIMIT: usize = 1 << 20;
 pub type Row = Vec<Vec<u8>>;
 pub type Table = Vec<Row>;
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Db {
     pub users: Table,
     pub passwords: Table,
@@ -67,7 +67,7 @@ pub fn read(root: &Path, name: &str, mode: u32) -> Result<Option<Vec<u8>>> {
     }
     Ok(Some(bytes))
 }
-fn decode(bytes: &[u8], name: &str) -> Result<Table> {
+pub(super) fn decode(bytes: &[u8], name: &str) -> Result<Table> {
     let mut rows = Table::new();
     let mut names = BTreeSet::new();
     let mut ids = BTreeSet::new();
@@ -108,7 +108,7 @@ fn decode(bytes: &[u8], name: &str) -> Result<Table> {
     }
     Ok(rows)
 }
-fn encode(rows: &Table, name: &str) -> Result<Vec<u8>> {
+pub(super) fn encode(rows: &Table, name: &str) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     for row in rows {
         if row

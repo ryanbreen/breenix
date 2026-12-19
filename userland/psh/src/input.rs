@@ -43,6 +43,8 @@ pub struct Input {
     eof: bool,
     /// Why the input ended, if that was not its end.
     pub failed: Option<io::Error>,
+    /// Whether a command from here has run.
+    pub ran: bool,
     /// Text that the shell has shown for `set -v` already.
     seen: bool,
     aliases: Vec<Active>,
@@ -60,6 +62,7 @@ impl Input {
             line,
             eof: false,
             failed: None,
+            ran: false,
             seen: false,
             aliases: Vec::new(),
             next_alias: None,
@@ -108,6 +111,13 @@ impl Input {
     /// Drop the rest of the current line after an error.
     pub fn discard_line(&mut self) {
         self.pos = self.buf.len();
+    }
+
+    /// Go on after a signal interrupted a command that was being read.
+    pub fn resume(&mut self) {
+        self.failed = None;
+        self.eof = false;
+        self.discard_line();
     }
 
     fn refill(&mut self, host: &mut dyn Host) -> bool {

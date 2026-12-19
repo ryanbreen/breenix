@@ -117,6 +117,10 @@ table! {
         O_CREAT: u32 = 0x40;
         O_EXCL: u32 = 0x80;
     }
+    "open(2)" => shell_opens {
+        O_TRUNC: u32 = 0x200;
+        O_APPEND: u32 = 0x400;
+    }
     "stat(2)" => archive_output { S_IFSOCK: u32 = 0o140000; }
     "open(2)" => archive_reads { O_NOATIME: u32 = 0x40000; }
     "lseek(2)" => archive_reads {
@@ -415,4 +419,19 @@ pub fn prepare_case_child(command: &mut Command, caps: &[(Resource, u64)]) {
     // calls on its stack, so it neither allocates nor takes a lock after the
     // fork. Std has no safe hook between fork and exec.
     unsafe { command.pre_exec(cap_limits) };
+}
+
+/// Apply fallocate(2) flags to an open file range.
+pub fn fallocate(file: &std::fs::File, mode: u32, start: u64, len: u64) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    extern "C" {
+        fn fallocate(fd: i32, mode: i32, offset: i64, len: i64) -> i32;
+    }
+    // SAFETY: std lacks range allocation flags. The call takes only
+    // scalar arguments and a live file descriptor.
+    if unsafe { fallocate(file.as_raw_fd(), mode as i32, start as i64, len as i64) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }

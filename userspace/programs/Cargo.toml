@@ -24,6 +24,7 @@ dynamic = ["breenix-suite/dynamic"]
 ui-suite-artifacts = ["libuitest/suite-artifacts"]
 
 [dependencies]
+init-client = { package = "init", path = "../../userland/init" }
 libcollab = { path = "../../libs/libcollab", features = ["net"] }
 smbfs = { path = "../../libs/smbfs" }
 libsmb = { path = "../../libs/libsmb" }
@@ -892,24 +893,8 @@ name = "gpu-exec-probe"
 path = "src/gpu_exec_probe.rs"
 
 [[bin]]
-name = "getty"
-path = "src/getty.rs"
-
-[[bin]]
-name = "login"
-path = "src/login.rs"
-
-[[bin]]
-name = "su"
-path = "src/su.rs"
-
-[[bin]]
 name = "sudo"
 path = "src/sudo.rs"
-
-[[bin]]
-name = "passwd"
-path = "src/passwd.rs"
 
 [[bin]]
 name = "users-login-probe_test"
@@ -926,18 +911,6 @@ path = "src/gpu_fault_acceptance.rs"
 [[bin]]
 name = "etc-reconcile"
 path = "src/etc_reconcile.rs"
-
-[[bin]]
-name = "reboot"
-path = "src/reboot.rs"
-test = false
-bench = false
-
-[[bin]]
-name = "poweroff"
-path = "src/poweroff.rs"
-test = false
-bench = false
 
 [[bin]]
 name = "ui-runner-fixture_test"
@@ -976,10 +949,6 @@ path = "src/suite_network_shares.rs"
 [[bin]]
 name = "memfsd_test"
 path = "src/memfsd_test.rs"
-
-[[bin]]
-name = "mount"
-path = "src/mount.rs"
 
 [[bin]]
 name = "smbfsd"

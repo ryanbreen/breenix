@@ -1,0 +1,15 @@
+1
+[1] + Stopped (SIGSTOP) (kill -STOP 0; echo resumed; exit 4)
+(kill -STOP 0; echo resumed; exit 4)
+resumed
+fg 4
+[1] (kill -STOP 0; echo again; exit 5)
+again
+bg 5
+[1] - Running sleep 30 | sleep 31
+[2] + Running sleep 32
+[1] - Running sleep 30 | sleep 31
+[1] - Running sleep 30 | sleep 31
+143
+0
+1

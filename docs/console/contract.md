@@ -661,6 +661,12 @@ byte, kill-line permits a fresh line, and newline delivers the retained line.
 The next line starts normally. This is Breenix's canonical overflow policy;
 it does not impose a line length on an application reading a noncanonical byte stream.
 
+With ISIG set, INTR, QUIT, and SUSP send their signal, and with ECHO set the terminal
+echoes `^C`, `^\`, or `^Z` without a newline: the cursor stays after the two characters.
+[termios(3)](https://man7.org/linux/man-pages/man3/termios.3.html) gives ECHO the typed character and does
+not describe a newline for either flag. NOFLSH decides only whether the unread input is kept. A shell that wants its prompt
+on a new line writes the newline itself when a foreground job ends by SIGINT or SIGQUIT.
+
 A console read waiting for input is interruptible. SIGKILL terminates its process;
 SIGTERM follows the process's disposition: default termination, ignore, a handler
 ending the read with EINTR, or a handler with SA_RESTART resuming it. These follow
@@ -1124,7 +1130,8 @@ but supplies no motion (the launcher records this limitation beside its
 - **`chvt N`** (V4u): opens `/dev/tty0`, calls `VT_ACTIVATE(N)` then `VT_WAITACTIVE(N)`, and exits 0. It exits
   1 with `chvt: <error>` on stderr when a call fails or `N` is not a number.
 - **`getty <tty>`** (V4u): `getty tty3` opens `/dev/tty3`, calls `setsid` and `TIOCSCTTY`, and runs C4's
-  prompt and checks. Without an argument it uses `/dev/tty1`.
+  prompt and checks. Without an argument it uses `/dev/tty1`. It is agetty under its older name, from
+  `userland/crates/bu-login`, with agetty's options.
 - **`init console`** starts a getty on tty1 through tty6, each respawned independently with
   C4's rate limit. **`init shell`** keeps bsh on tty1 and starts no process on tty2 to tty6, so `VT_OPENQRY`
   answers 2. **`init` (default mode)** issues `KDSETMODE(KD_TEXT)` on tty1 as section 7 says.

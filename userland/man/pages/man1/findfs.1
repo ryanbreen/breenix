@@ -1,0 +1,21 @@
+.TH FINDFS 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+findfs \- locate a filesystem by label or UUID
+.SH SYNOPSIS
+.B findfs [\-\-sysroot DIR] UUID=value | LABEL=value
+.SH DESCRIPTION
+Print the first matching device path.
+Search in /proc/partitions order. An alternate root uses its own
+proc/partitions and dev directories and may contain regular images.
+Device reads require kernel support (KI-2).
+The table limit is 1 MiB or 4096 devices. Labels are compared byte for byte.
+.SH OPTIONS
+.TP
+.B \-\-sysroot DIR
+Look under an alternate proc and device tree
+.TP
+.B \-h, \-\-help
+Show this guide
+.TP
+.B \-V, \-\-version
+Show the version

@@ -455,8 +455,8 @@ pub fn is_valid_user_address(addr: u64) -> bool {
 /// single valid userspace region (code/data, mmap, or stack).
 ///
 /// This is the range form of [`is_valid_user_address`]. It is what
-/// `copy_from_user`/`copy_string_from_user`
-/// (`kernel/src/syscall/handlers.rs`) use instead of
+/// `copy_from_user` (`kernel/src/syscall/handlers.rs`) and the copies in
+/// `syscall::userptr` use instead of
 /// `syscall::userptr::validate_user_buffer`'s broad canonical-half bound
 /// check: on x86_64 that bound (`[0, 0x0000_8000_0000_0000)`) also contains
 /// the kernel's own mapped PIE image and heap.
@@ -467,6 +467,7 @@ pub fn is_valid_user_address(addr: u64) -> bool {
 /// still succeeds. A userspace-supplied pointer into either region must
 /// therefore be refused by address CLASS, not merely bounds-checked against
 /// "somewhere in the low canonical half" (#729 review finding B4).
+/// claim-lint:ok: #729 review finding B4; the assertions below check the range.
 ///
 /// This function is a closed allow-list of the three real user regions, so
 /// it structurally cannot admit a kernel address regardless of where the
@@ -528,8 +529,9 @@ const fn is_valid_user_stack_range(addr: u64, last: u64) -> bool {
 // Proves -- on every build, both architectures, not just at review time --
 // that `is_valid_user_range` refuses kernel-mapped addresses and accepts a
 // real user address. This is the exact function `copy_from_user` and
-// `copy_string_from_user` call, so this is a proof about the shipped path,
+// `read_user_bytes` call, so this is a proof about the shipped path,
 // not a standalone unit test of the predicate in isolation.
+// claim-lint:ok: #729 review finding B4; the assertions that follow are the check.
 //
 // x86_64: kernel PIE image. `ProcessPageTable::new` copies PML4[1]
 // (0x0000_0080_0000_0000) and PML4[2] (0x0000_0100_0000_0000) -- the two

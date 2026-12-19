@@ -1,0 +1,27 @@
+.TH DELGROUP 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+delgroup \- Remove a group
+.SH SYNOPSIS
+.B delgroup [OPTION]... GROUP
+.SH DESCRIPTION
+delgroup removes GROUP from the group files. The exit values are those of
+.BR deluser (8).
+.SH OPTIONS
+.TP
+.B \-\-system
+Remove only a system group, and accept that it does not exist.
+.TP
+.B \-\-only\-if\-empty
+Keep a group that has members.
+.TP
+.B \-\-quiet, \-\-verbose, \-\-debug, \-\-group, \-\-remove\-home
+Accepted without effect.
+.TP
+.B \-R, \-\-root DIR
+Use an offline account tree owned by the caller.
+.TP
+.B \-h, \-\-help
+Show this help and exit.
+.TP
+.B \-\-version
+Show version information and exit.

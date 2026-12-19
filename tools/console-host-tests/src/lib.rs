@@ -46,7 +46,7 @@ mod grid_tests {
 
     /// getty's first prompt as the bytes it writes (`FIRST_PROMPT` in getty.rs).
     fn getty_first_prompt() -> Vec<u8> {
-        let source = include_str!("../../../userspace/programs/src/getty.rs");
+        let source = include_str!("../../../userland/crates/bu-login/src/getty.rs");
         let literal = source.split("const FIRST_PROMPT: &[u8] = b\"").nth(1).expect("FIRST_PROMPT")
             .split("\";").next().expect("FIRST_PROMPT literal");
         let mut bytes = Vec::new();

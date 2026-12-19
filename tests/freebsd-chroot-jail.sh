@@ -1,8 +1,27 @@
 #!/bin/sh
-# Exercise just the EXIT trap with shell functions in place of guest tools.
+# Exercise the form selection and the EXIT trap with shell functions in place
+# of guest tools.
 set -eu
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+
+# The bundle's contents select the binary that the jail replays.
+sed -n '/^env -i .*\/rescue\/tar/,$p' scripts/freebsd-chroot-jail.sh > "$tmp/replay-steps"
+mkdir -p "$tmp/jail/replay"
+: > "$tmp/jail/bundle"
+: > "$tmp/jail/replay/chroot"
+replayed() (
+    # shellcheck disable=SC2034
+    root=$tmp/jail jid=37
+    # shellcheck disable=SC2329
+    env() { echo "$*"; }
+    # shellcheck disable=SC1091
+    . "$tmp/replay-steps"
+)
+replayed | grep -qF './breplay ./chroot userland/chroot/suite work'
+: > "$tmp/jail/replay/bu"
+replayed | grep -qF './breplay --package bu ./bu userland/chroot/suite work'
+
 sed -n '/^cleanup() {/,/^}/p' scripts/freebsd-chroot-jail.sh > "$tmp/cleanup"
 # shellcheck disable=SC1091
 . "$tmp/cleanup"

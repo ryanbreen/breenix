@@ -1,0 +1,1 @@
+{prog}: options --{shell,fast,command,session-command,login} and --user are mutually exclusive

@@ -1,8 +1,9 @@
 // Breenix and Linux exports. Included at crate root.
+pub mod disk;
 mod unmount;
 pub use unmount::unmount;
 #[cfg(target_os = "linux")]
-pub use os::abi::seek_extent;
+pub use os::abi::{fallocate, seek_extent};
 #[cfg(target_os = "linux")]
 pub use os::abi::{prepare_case_child, set_terminal_attributes, terminal_attributes, Resource};
 #[cfg(target_os = "linux")]
@@ -23,7 +24,7 @@ pub mod terminal;
 
 mod system;
 #[cfg(target_os = "linux")]
-pub use os::posix::{datetime, processor_count, set_clock_time, sync_storage};
+pub use os::posix::{datetime, processor_count, set_clock_time, sync_filesystem, sync_storage};
 #[cfg(target_os = "breenix")]
 pub mod launch;
 #[cfg(target_os = "linux")]

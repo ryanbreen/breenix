@@ -146,6 +146,9 @@ impl Drop for File {
 }
 
 impl crate::ipc::object::IpcFile for File {
+    fn takes_offset(&self) -> bool {
+        true
+    }
     fn as_any(&self) -> &dyn core::any::Any { self }
 
     fn fill_stat(&self, st: &mut crate::syscall::fs::Stat) {

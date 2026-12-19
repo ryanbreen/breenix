@@ -1,4 +1,5 @@
 //! fstab(5), proc_pid_mountinfo(5), and the six-column /proc/mounts fallback.
+#![forbid(unsafe_code)]
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, File},
@@ -9,6 +10,7 @@ use std::{
     },
     path::Path,
 };
+pub mod columns;
 pub struct Mount {
     pub id: Option<u64>,
     pub parent: Option<u64>,
@@ -18,6 +20,9 @@ pub struct Mount {
     pub target: OsString,
     pub kind: OsString,
     pub options: OsString,
+    pub vfs: OsString,
+    pub super_options: OsString,
+    pub propagation: &'static str,
     pub pass: u32,
 }
 fn field(mut s: &[u8]) -> OsString {
@@ -46,20 +51,38 @@ fn number(n: &[u8]) -> io::Result<u64> {
         .ok_or_else(invalid)
 }
 pub fn parse(data: &[u8], info: bool) -> io::Result<Vec<Mount>> {
+    parse_rows(data, info, false)
+}
+fn parse_rows(data: &[u8], info: bool, fstab: bool) -> io::Result<Vec<Mount>> {
     if data.len() > LIMIT as usize {
         return Err(invalid());
     }
     let mut out = Vec::new();
-    for line in data.split(|&c| c == 10) {
-        let f: Vec<_> = line
+    for (index, line) in data.split(|&c| c == 10).enumerate() {
+        let mut f: Vec<_> = line
             .split(u8::is_ascii_whitespace)
             .filter(|s| !s.is_empty())
-            .take_while(|s| !s.starts_with(b"#"))
+            .take_while(|s| info || !s.starts_with(b"#"))
+            .take(1025)
             .collect();
         if f.is_empty() {
             continue;
         }
-        if out.len() == 16384 || f.len() < 4 {
+        if fstab {
+            if f.len() == 3 {
+                f.push(b"defaults");
+            }
+            if f.len() < 4
+                || f.iter()
+                    .skip(4)
+                    .take(2)
+                    .any(|s| number(s).ok().and_then(|n| u32::try_from(n).ok()).is_none())
+            {
+                eprintln!("mount: parse error at line {} -- ignored", index + 1);
+                continue;
+            }
+        }
+        if out.len() == 16384 || f.len() < 4 || f.len() > 1024 {
             return Err(invalid());
         }
         let row = if info {
@@ -70,13 +93,41 @@ pub fn parse(data: &[u8], info: bool) -> io::Result<Vec<Mount>> {
             let mut dev = f[2].split(|&b| b == b':');
             let major = number(dev.next().ok_or_else(invalid)?)?;
             let minor = number(dev.next().ok_or_else(invalid)?)?;
+            if dev.next().is_some() {
+                return Err(invalid());
+            }
+            let tags = &f[6..sep];
+            let propagation = match (
+                tags.iter().any(|t| t.starts_with(b"shared:")),
+                tags.iter().any(|t| t.starts_with(b"master:")),
+            ) {
+                (true, true) => "shared,slave",
+                (true, false) => "shared",
+                (false, true) => "private,slave",
+                _ if tags.contains(&&b"unbindable"[..]) => "private,unbindable",
+                _ => "private",
+            };
+            let mut options = f[5].to_vec();
+            for opt in f[sep + 3].split(|&b| b == b',') {
+                match opt {
+                    b"ro" if options.starts_with(b"rw") => options[1] = b'o',
+                    b"rw" | b"ro" | b"" => (),
+                    _ => {
+                        options.push(b',');
+                        options.extend_from_slice(opt);
+                    }
+                }
+            }
             Mount {
                 id: Some(number(f[0])?),
                 parent: Some(number(f[1])?),
                 device: Some((major, minor)),
                 root: field(f[3]),
                 target: field(f[4]),
-                options: field(f[5]),
+                options: field(&options),
+                vfs: field(f[5]),
+                super_options: field(f[sep + 3]),
+                propagation,
                 kind: field(f[sep + 1]),
                 source: field(f[sep + 2]),
                 pass: 0,
@@ -91,6 +142,9 @@ pub fn parse(data: &[u8], info: bool) -> io::Result<Vec<Mount>> {
                 target: field(f[1]),
                 kind: field(f[2]),
                 options: field(f[3]),
+                vfs: field(f[3]),
+                super_options: OsString::new(),
+                propagation: "",
                 pass: f
                     .get(5)
                     .map(|s| number(s))
@@ -105,6 +159,11 @@ pub fn parse(data: &[u8], info: bool) -> io::Result<Vec<Mount>> {
     Ok(out)
 }
 const LIMIT: u64 = 1024 * 1024;
+pub fn read_fstab(path: &OsStr) -> io::Result<Vec<Mount>> {
+    let mut data = Vec::new();
+    File::open(path)?.take(LIMIT + 1).read_to_end(&mut data)?;
+    parse_rows(&data, false, true)
+}
 pub fn read(path: &OsStr, info: bool) -> io::Result<Vec<Mount>> {
     let mut data = Vec::new();
     File::open(path)?.take(LIMIT + 1).read_to_end(&mut data)?;

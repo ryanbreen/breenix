@@ -2,12 +2,12 @@ set -eu
 case "$1" in
     klogd) printf '/opt/records/klogd\tsysklogd 1.5.1-r5\n'; exit ;;
     crond) set -- cron ;;
-    last|lastb|lastlog|mesg|utmpdump|write|runlevel)
+    last|lastb|lastlog|mesg|utmpdump|write|runlevel|init|shutdown|halt|reboot|poweroff)
         if [ -x "/opt/records/$1" ]; then
             package=util-linux
             if [ "$1" = lastlog ]; then package=login; fi
             if [ "$1" = write ]; then package=bsdextrautils; fi
-            if [ "$1" = runlevel ]; then package=sysvinit-core; fi
+            case "$1" in runlevel|init|shutdown|halt|reboot|poweroff) package=sysvinit-core ;; esac
             printf '/opt/records/%s\t' "$1"
             grep "^$package " /opt/records/versions
             exit

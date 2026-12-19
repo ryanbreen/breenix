@@ -1,0 +1,22 @@
+before 24x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+during 24x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+during 24x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+during 24x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+during 24x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+during 24x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+after 24x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+screen 24x80 cursor 15 1 visible true
+1|exec 2>/dev/tty
+2|% (read x; echo "got $x"; read y; echo "[$y]"; exit 4)
+3|one
+4|got one
+5|^Z
+6|[1] + Stopped (read x; echo "got $x"; read y; echo "[$y]"; exit 4)
+7|% jobs; fg
+8|[1] + Stopped (read x; echo "got $x"; read y; echo "[$y]"; exit 4)
+9|(read x; echo "got $x"; read y; echo "[$y]"; exit 4)
+10|two
+11|[two]
+12|% echo s=$?; exit
+13|s=4
+14|exit

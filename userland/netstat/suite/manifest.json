@@ -1,0 +1,63 @@
+{
+  "format": 1,
+  "program": "netstat",
+  "binary": "netstat",
+  "cases": [
+    {
+      "id": "listeners",
+      "argv": [
+        "-tulpn"
+      ],
+      "source": "gnu",
+      "fixture": "net",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "routes",
+      "argv": [
+        "-rn"
+      ],
+      "source": "gnu",
+      "fixture": "net",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "interfaces",
+      "argv": [
+        "-i"
+      ],
+      "source": "gnu",
+      "fixture": "net",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "counters",
+      "argv": [
+        "-s"
+      ],
+      "source": "manual",
+      "fixture": "counters",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "bound",
+      "argv": [
+        "-tulpn"
+      ],
+      "source": "manual",
+      "fixture": "bound",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    }
+  ]
+}

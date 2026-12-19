@@ -1057,11 +1057,7 @@ STD_BINARIES=(
 
     # Services
     "init"
-    "getty"
-    "login"
-    "su"
     "sudo"
-    "passwd"
     "probe"
     "persistent-install"
     "persistent-migrate"
@@ -1096,7 +1092,6 @@ STD_BINARIES=(
     "suite-gui-apps"
     "suite-network-shares"
     "memfsd_test"
-    "mount"
     "smbfsd"
     "ui-runner-fixture_test"
     "wm-client_test"
@@ -1120,8 +1115,6 @@ STD_BINARIES=(
     "blogd"
     "ntp_client"
     "svc"
-    "reboot"
-    "poweroff"
 
     # Diagnostics
     "btrace"

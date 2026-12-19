@@ -1,0 +1,8 @@
+.TH TFTP 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+tftp \- transfer files over TFTP
+.SH SYNOPSIS
+.B tftp
+[\-m MODE] [HOST [PORT]] [\-c COMMAND ...]
+.SH DESCRIPTION
+Use \-m binary for unchanged bytes or \-m ascii for network text. Enter get REMOTE [LOCAL] or put LOCAL [REMOTE] at the prompt or after \-c. Use connect HOST [PORT] to change the peer and quit to finish. Interactive lines are limited to 4096 bytes. Transfers use 512\-byte data blocks.

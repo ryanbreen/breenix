@@ -1,0 +1,41 @@
+.TH VLOCK 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+vlock \- Lock a terminal
+.SH SYNOPSIS
+.B vlock [\-acns] [\-t SECONDS]
+.SH DESCRIPTION
+vlock hides the keyboard from other programs until a password is typed. Press Enter for the prompt. Interrupt, quit, and suspend keys have no effect.
+.PP
+A user other than root unlocks with that user's own password, which su checks. With \-\-all, the keys and programs that switch virtual consoles have no effect until the lock ends. This needs root, and the lock ends with vlock itself.
+.SH OPTIONS
+.TP
+.B \-c, \-\-current
+Lock this terminal only (the default).
+.TP
+.B \-a, \-\-all
+Also stop switching between virtual consoles (root only).
+.TP
+.B \-n, \-\-new
+Like \-a, on an unused virtual console.
+.TP
+.B \-s, \-\-disable\-sysrq
+Accepted with \-a; Breenix has no SysRq keys.
+.TP
+.B \-t, \-\-timeout=SECONDS
+Accepted; there are no screen savers to start.
+.TP
+.B \-h, \-\-help
+Show this help and exit.
+.TP
+.B \-v, \-\-version
+Show version information and exit.
+.SH ENVIRONMENT
+.TP
+.B USER
+With root as the caller, the user whose password unlocks. Root's password does too.
+.TP
+.B VLOCK_MESSAGE, VLOCK_ALL_MESSAGE, VLOCK_CURRENT_MESSAGE
+Text to show in place of the usual message.
+.TP
+.B VLOCK_PROMPT_TIMEOUT
+Seconds to wait for a password before going back to the message.

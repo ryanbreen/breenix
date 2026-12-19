@@ -12,6 +12,8 @@ use std::{ffi::OsString, io::Write, os::fd::OwnedFd, os::unix::ffi::OsStringExt}
 
 #[path = "compare.rs"]
 mod compare;
+#[path = "h2.rs"]
+mod h2;
 #[path = "mount_fixture.rs"]
 mod mount_fixture;
 #[path = "scratch.rs"]
@@ -175,6 +177,38 @@ fn run_case(
     let input = suite.join("inputs").join(format!("{}.in", case.input_id()));
     let tree = Tree::start(case, scratch).map_err(|e| format!("process fixture: {e}"))?;
     let mut args = case.argv.clone();
+    if binary.ends_with("fallocate") && case.id == "mixed" {
+        use std::io::{Seek, SeekFrom};
+        let mut file = File::options()
+            .write(true)
+            .open(scratch.join("data"))
+            .map_err(|e| e.to_string())?;
+        file.write_all(b"X")
+            .and_then(|_| file.seek(SeekFrom::End(-1)))
+            .and_then(|_| file.write_all(b"Y"))
+            .map_err(|e| e.to_string())?;
+    }
+    let mut held = None;
+    if binary.ends_with("lslocks") && matches!(case.id.as_str(), "held" | "excluded") {
+        let path = scratch.join(OsString::from_vec(b"lock\xff".to_vec()));
+        let file = File::create_new(&path).map_err(|e| e.to_string())?;
+        file.set_len(4097).map_err(|e| e.to_string())?;
+        if let Some(prefix) = goldens.out.strip_suffix(b"{path}\n") {
+            goldens.out = [
+                prefix,
+                scratch.as_os_str().as_encoded_bytes(),
+                b"/lock\\xff\n",
+            ]
+            .concat();
+        }
+        bu_sys::lock_exclusive(file.as_fd()).map_err(|e| e.to_string())?;
+        held = Some(file);
+        for arg in &mut args {
+            if arg == "{owner}" {
+                *arg = std::process::id().to_string().into();
+            }
+        }
+    }
     let routing = crate::console::Console::prepare(case, binary, &mut args, scratch, &mut goldens)
         .map_err(|e| format!("console fixture: {e}"))?;
     if let Some(clock) = clock {
@@ -297,6 +331,11 @@ fn run_case(
     } else {
         None
     };
+    let peer = crate::peer::Peer::start(
+        binary.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+        &case.id,
+    )
+    .map_err(|e| e.to_string())?;
     let result = if let Some(console) = routing {
         console.run(|| {
             execute(
@@ -343,6 +382,7 @@ fn run_case(
             budget,
         )
     };
+    peer.finish().map_err(|e| e.to_string())?;
     if let Some(mount) = mount {
         mount.verify().map_err(|e| format!("mount state: {e}"))?;
     }
@@ -356,6 +396,13 @@ fn run_case(
     let check = log.finish();
     log.restore().map_err(|e| format!("restore console: {e}"))?;
     let (status, mut out, err) = result?;
+    drop(held);
+    if binary.ends_with("fallocate") && status.success() {
+        h2::allocation(&case.id, scratch)?;
+    }
+    if binary.ends_with("slabtop") && case.id == "names" {
+        out = h2::slab_rows(&out).map_err(|e| e.to_string())?;
+    }
     if let Some(object) = &object {
         out = object
             .normalize(&out)

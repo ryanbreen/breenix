@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "program": "bu-dns",
+  "binary": "bu-dns",
+  "cases": [
+    {
+      "id": "wire",
+      "argv": [],
+      "source": "manual"
+    }
+  ]
+}

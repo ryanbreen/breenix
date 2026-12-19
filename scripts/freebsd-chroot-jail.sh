@@ -69,5 +69,11 @@ done
 jid=$(jail -ic path="$root" persist ip4=disable ip6=disable mount.devfs devfs_ruleset=4)
 umask 022
 env -i /usr/sbin/jexec "$jid" /rescue/tar -xf - -C /replay < "$root/bundle"
+# The caller passes no arguments, so the signed bundle selects the form.
+# One that holds bu replays chroot and its helpers as links to bu.
+set -- ./chroot
+if test -f "$root/replay/bu"; then
+    set -- --package bu ./bu
+fi
 env -i /usr/sbin/jexec -d /replay "$jid" /usr/bin/nice -n 15 \
-    ./breplay ./chroot userland/chroot/suite work < /dev/null
+    ./breplay "$@" userland/chroot/suite work < /dev/null

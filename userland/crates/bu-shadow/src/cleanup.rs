@@ -5,13 +5,24 @@ use super::*;
 use bu_sys::shell::{self, Fork};
 use std::io::{self, Read, Write};
 
-fn watch(root: &Path, mut reader: io::PipeReader) -> Result<()> {
+fn watch(
+    root: &Path,
+    mut reader: io::PipeReader,
+    recover: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     if reader.read(&mut [0]).map_err(ioerr)? != 0 {
         return Ok(());
     }
     // Writer exited without disarming. Serialize with any subsequent writer
     // before touching its scratch names. Leave the record-lock inode in place.
     let _lock = ac::Lock::acquire_prefix(root)?;
+    recover()?;
+    fs::File::open(root.join("etc"))
+        .and_then(|f| f.sync_all())
+        .map_err(ioerr)
+}
+
+pub(super) fn scratch(root: &Path) -> Result<()> {
     for name in ["shadow+", "gshadow+", "group+", "passwd+"] {
         match fs::remove_file(root.join("etc").join(name)) {
             Ok(()) => {}
@@ -19,16 +30,22 @@ fn watch(root: &Path, mut reader: io::PipeReader) -> Result<()> {
             Err(e) => return Err(ioerr(e)),
         }
     }
-    fs::File::open(root.join("etc"))
-        .and_then(|f| f.sync_all())
-        .map_err(ioerr)
+    Ok(())
 }
 pub fn guarded(root: &Path, operation: impl FnOnce() -> Result<()>) -> Result<()> {
+    with_recovery(root, operation, || scratch(root))
+}
+
+pub(super) fn with_recovery(
+    root: &Path,
+    operation: impl FnOnce() -> Result<()>,
+    recover: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     let (reader, mut writer) = io::pipe().map_err(ioerr)?;
     let pid = match shell::fork().map_err(ioerr)? {
         Fork::Child => {
             drop(writer);
-            std::process::exit(i32::from(watch(root, reader).is_err()))
+            std::process::exit(i32::from(watch(root, reader, recover).is_err()))
         }
         Fork::Parent(pid) => pid,
     };
@@ -44,7 +61,7 @@ pub fn guarded(root: &Path, operation: impl FnOnce() -> Result<()>) -> Result<()
         let _ = writer.write_all(b".");
     }
     drop(writer);
-    let (_, status) = shell::wait(pid, true)
+    let (_, status) = shell::wait(pid, true, false)
         .map_err(ioerr)?
         .ok_or("missing account cleanup status")?;
     if !status.success() {

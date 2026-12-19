@@ -1,4 +1,5 @@
 //! Exercise namespace parsing and both name encodings on captured input.
+#![forbid(unsafe_code)]
 use std::os::unix::ffi::OsStrExt;
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();

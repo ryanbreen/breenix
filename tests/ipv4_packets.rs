@@ -30,6 +30,9 @@ pub fn config() -> Config {
         gateway: [10, 0, 2, 2],
     }
 }
+pub fn is_local_addr_in(config: &Config, addr: [u8; 4]) -> bool {
+    addr[0] == 127 || addr == config.ip_addr
+}
 pub fn is_broadcast_addr(addr: [u8; 4]) -> bool {
     addr == [255; 4] || addr == [10, 0, 2, 255]
 }
@@ -65,6 +68,8 @@ pub mod dhcp {
         unreachable!("wire tests never deliver UDP")
     }
 }
+#[path = "../kernel/src/net/counters.rs"]
+pub mod counters;
 #[path = "../kernel/src/net/ethernet.rs"]
 pub mod ethernet;
 #[path = "../kernel/src/net/icmp.rs"]

@@ -127,7 +127,7 @@ fn gather(vectors: &[IoVec], len: usize, allow_prefix: bool) -> Result<Vec<u8>, 
     Ok(data)
 }
 
-fn scatter(vectors: &[IoVec], data: &[u8]) -> Result<u64, u64> {
+pub(super) fn scatter(vectors: &[IoVec], data: &[u8]) -> Result<u64, u64> {
     for (addr, span) in vector_prefix(vectors, data.len()) {
         let bytes = &data[span.clone()];
         let copied = write_user_prefix(addr, bytes.as_ptr(), bytes.len());
@@ -195,7 +195,7 @@ pub fn sys_pwritev(fd: i32, ptr: u64, count: i32, offset: i64) -> SyscallResult 
     transfer_result(transfer_at(fd, ptr, count, offset, true))
 }
 
-fn transfer_result(result: Result<u64, u64>) -> SyscallResult {
+pub(super) fn transfer_result(result: Result<u64, u64>) -> SyscallResult {
     match result {
         Ok(count) => SyscallResult::Ok(count),
         Err(error) => SyscallResult::Err(error),
@@ -205,6 +205,17 @@ fn transfer_result(result: Result<u64, u64>) -> SyscallResult {
 fn transfer_at(fd: i32, ptr: u64, count: i32, offset: i64, write: bool) -> Result<u64, u64> {
     let offset = positioned_offset(offset, count)?;
     let entry = super::metadata::io_entry(fd)?;
+    if let Some(device) = super::device_io::Target::of(&entry) {
+        device.access(offset as i64, if write { entry.writable() } else { entry.readable() })?;
+        let (vectors, len) = user_vectors(ptr, count as u64)?;
+        return if len == 0 {
+            Ok(0)
+        } else if write {
+            device.write(len, |allowed| gather(&vectors, allowed, false))
+        } else {
+            device.read(&entry, offset, &vectors, len)
+        };
+    }
     let open = match &entry.kind {
         FdKind::RegularFile(file) => Some((file.open.fs.clone(), file.open.node.clone())),
         _ => None,

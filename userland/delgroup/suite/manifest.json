@@ -1,0 +1,74 @@
+{
+  "format": 1,
+  "program": "delgroup",
+  "binary": "delgroup",
+  "cases": [
+    {
+      "id": "group",
+      "argv": [
+        "-R",
+        "db",
+        "spare"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow",
+        "db/etc/passwd",
+        "db/etc/shadow"
+      ]
+    },
+    {
+      "id": "only-if-empty",
+      "argv": [
+        "-R",
+        "db",
+        "--only-if-empty",
+        "team"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow",
+        "db/etc/passwd",
+        "db/etc/shadow"
+      ]
+    },
+    {
+      "id": "primary",
+      "argv": [
+        "-R",
+        "db",
+        "ann"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow",
+        "db/etc/passwd",
+        "db/etc/shadow"
+      ]
+    },
+    {
+      "id": "absent-system",
+      "argv": [
+        "-R",
+        "db",
+        "--system",
+        "nobody-here"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow",
+        "db/etc/passwd",
+        "db/etc/shadow"
+      ]
+    }
+  ],
+  "provenance": "A fixture root avoids root privileges. Exit values are those of deluser(8)."
+}

@@ -139,6 +139,9 @@ bin beep usr/bin 0755 0
 bin hexedit usr/bin 0755 0
 bin lesskey usr/bin 0755 0
 bin lsfd usr/bin 0755 0
+bin fallocate usr/bin 0755 0
+bin lslocks usr/bin 0755 0
+bin slabtop usr/bin 0755 0
 bin lsipc usr/bin 0755 0
 bin mpstat usr/bin 0755 0
 bin skill usr/bin 0755 0
@@ -204,6 +207,24 @@ bin man usr/bin 0755 0
 bin less usr/bin 0755 0
 bin more bin 0755 0
 bin hostname bin 0755 0
+bin dig usr/bin 0755 0
+bin dnsdomainname bin 0755 0
+bin host usr/bin 0755 0
+bin nc usr/bin 0755 0
+bin nslookup usr/bin 0755 0
+bin rdate usr/bin 0755 0
+bin ss usr/bin 0755 0
+bin arp usr/sbin 0755 0
+bin ifconfig usr/sbin 0755 0
+bin ifdown usr/sbin 0755 0
+bin ifup usr/sbin 0755 0
+bin ip usr/bin 0755 0
+bin netstat usr/bin 0755 0
+bin route usr/sbin 0755 0
+bin ftp usr/bin 0755 0
+bin sendmail usr/sbin 0755 0
+bin telnet usr/bin 0755 0
+bin tftp usr/bin 0755 0
 bin uudecode usr/bin 0755 0
 bin uuencode usr/bin 0755 0
 bin uname bin 0755 0
@@ -238,6 +259,20 @@ bin hostid usr/bin 0755 0
 bin look usr/bin 0755 0
 bin blkid usr/sbin 0755 0
 bin fsck usr/sbin 0755 0
+bin blockdev usr/sbin 0755 0
+bin findfs usr/sbin 0755 0
+bin findmnt usr/bin 0755 0
+bin fsck-ext2 usr/sbin 0755 0
+bin lsblk usr/bin 0755 0
+bin partprobe usr/sbin 0755 0
+bin e2fsck usr/sbin 0755 0
+bin fdisk usr/sbin 0755 0
+bin mkdosfs usr/sbin 0755 0
+bin mke2fs usr/sbin 0755 0
+bin mkfs-ext2 usr/sbin 0755 0
+bin mkfs-fat usr/sbin 0755 0
+bin mkfs-vfat usr/sbin 0755 0
+bin sfdisk usr/sbin 0755 0
 bin fsck-minix usr/sbin 0755 0
 bin mkfs usr/sbin 0755 0
 bin mkfs-minix usr/sbin 0755 0
@@ -311,9 +346,25 @@ bin tput usr/bin 0755 0
 bin tset usr/bin 0755 0
 bin bsh bin 0755 0
 bin getty bin 0755 0
+bin agetty sbin 0755 0
+bin sulogin sbin 0755 0
 bin login bin 0755 0
 bin su bin 4755 0
+bin runuser sbin 0755 0
+bin vlock usr/bin 0755 0
 bin passwd usr/bin 4755 0
+bin chsh usr/bin 4755 0
+bin chfn usr/bin 4755 0
+bin newgrp usr/bin 4755 0
+bin gpasswd usr/bin 4755 0
+bin sg usr/bin 0755 0
+bin chpasswd usr/sbin 0755 0
+bin vipw usr/sbin 0755 0
+bin vigr usr/sbin 0755 0
+bin adduser usr/sbin 0755 0
+bin addgroup usr/sbin 0755 0
+bin deluser usr/sbin 0755 0
+bin delgroup usr/sbin 0755 0
 bin sudo usr/bin 4755 0
 bin crontab usr/bin 4755 0
 bin crond usr/sbin 0755 0
@@ -322,6 +373,10 @@ bin run-parts usr/bin 0755 0
 bin start-stop-daemon usr/sbin 0755 0
 bin syslogd usr/sbin 0755 0
 bin klogd usr/sbin 0755 0
+bin shutdown sbin 0755 0
+bin halt sbin 0755 0
+bin killall5 sbin 0755 0
+bin watchdog usr/sbin 0755 0
 bin reboot sbin 0755 0
 bin poweroff sbin 0755 0
 bin init sbin 0755 0
@@ -355,8 +410,11 @@ bin * usr/bin 0755 0
 # links DIRECTORY TARGET NAME... Relative symlinks to one file in the same directory.
 # These are the names in userland/crates/bu/src/table.rs, kept off PATH. The programs
 # above stay the installed commands.
+links usr/libexec/breenix/bu bu blockdev findfs findmnt fsck-ext2 lsblk mount partprobe fsck.ext2
+links usr/libexec/breenix/bu bu fdisk sfdisk mkfs-fat mkfs-vfat mkdosfs mke2fs mkfs-ext2 e2fsck mkfs.fat mkfs.vfat mkfs.ext2
 links usr/libexec/breenix/bu bu blkid fsck fsck-minix mkfs mkfs-minix mountpoint umount wipefs mkfs.minix fsck.minix
 links usr/libexec/breenix/bu bu mkpasswd useradd userdel usermod groupadd groupdel groupmod pwck grpck chage
+links usr/libexec/breenix/bu bu passwd chpasswd chsh chfn gpasswd newgrp sg vipw vigr adduser
 links usr/libexec/breenix/bu bu [ adjtimex ar arch awk b2sum base32 base64 basename basenc bc
 links usr/libexec/breenix/bu bu bracket btest bunzip2 bzcat bzip2 cal cat chgrp chmod chown chroot
 links usr/libexec/breenix/bu bu chrt chvt cksum clear cmp column comm cp cpio cut date dc dd
@@ -371,8 +429,13 @@ links usr/libexec/breenix/bu bu pmap printenv printf ps psh pstree pwd pwdx read
 links usr/libexec/breenix/bu bu renice reset resize rev rm rmdir script scriptreplay sed seq setconsole
 links usr/libexec/breenix/bu bu setfont setkeycodes setlogcons setsid sha1sum sha224sum sha256sum
 links usr/libexec/breenix/bu bu sha384sum sha512sum showkey shuf sleep sort split stat stdbuf
+links usr/libexec/breenix/bu bu dig dnsdomainname ftp host nc nslookup rdate sendmail ss telnet tftp
+links usr/libexec/breenix/bu bu init shutdown reboot halt poweroff killall5 watchdog
 links usr/libexec/breenix/bu bu crond crontab klogd logger run-parts start-stop-daemon syslogd
+links usr/libexec/breenix/bu bu arp ifconfig ifdown ifup ip netstat route
+links usr/libexec/breenix/bu bu fallocate lslocks slabtop
 links usr/libexec/breenix/bu bu beep hexedit lesskey lsfd lsipc mpstat skill snice tload
+links usr/libexec/breenix/bu bu addgroup agetty delgroup deluser getty login runuser su sulogin vlock
 links usr/libexec/breenix/bu bu last lastb lastlog mesg nologin pinky runlevel users utmpdump w wall who write
 links usr/libexec/breenix/bu bu strings stty sync sysctl tac tail tar taskset tee test time timeout
 links usr/libexec/breenix/bu bu touch tput tr tree true truncate tset tty uname uncompress unexpand

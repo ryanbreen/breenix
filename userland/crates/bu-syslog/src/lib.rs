@@ -1,4 +1,5 @@
 //! RFC 3164, RFC 5424, and inetutils syslog.conf(5).
+#![forbid(unsafe_code)]
 use bu_time::{Timestamp, Zone};
 use std::{
     io,

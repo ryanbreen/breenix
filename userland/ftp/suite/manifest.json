@@ -1,0 +1,70 @@
+{
+  "format": 1,
+  "program": "ftp",
+  "binary": "ftp",
+  "cases": [
+    {
+      "id": "files",
+      "argv": [
+        "-n",
+        "-p",
+        "-i",
+        {
+          "hex": "3132372e302e302e31"
+        },
+        "49363"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "raw",
+        "a.dat",
+        "b.dat"
+      ]
+    },
+    {
+      "id": "verbose",
+      "argv": [
+        "-n",
+        "-v",
+        {
+          "hex": "3132372e302e302e31"
+        },
+        "49364"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "prompt",
+      "argv": [
+        "-n",
+        {
+          "hex": "3132372e302e302e31"
+        },
+        "49365"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "steps": [
+        {
+          "wait": "ftp>",
+          "row": 4,
+          "any_col": true
+        },
+        {
+          "send": "quit\r"
+        },
+        {
+          "exit": true
+        }
+      ]
+    }
+  ]
+}

@@ -42,14 +42,17 @@ fn a_shell_setting_without_an_effect_earns_no_credit() {
     let map = option_map("psh");
     assert!(map.contains(r#""accepted-settings":["-c"]"#), "{map}");
     assert!(map.contains(r#""ignoreeof":["-i","@ignoreeof"]"#), "{map}");
-    for name in [
-        "-b",
-        "-h",
-        "@nolog",
-        "@trap",
-        "@job-control",
-        "@conditional",
+    for evidence in [
+        r#""terminal-notify":["-b","-i"]"#,
+        r#""vi-history":["-i","@nolog","@vi"]"#,
+        r#""trap-usage":["-c"]"#,
+        r#""trap-option":["-c","@trap"]"#,
+        r#""jobs-errors":["-c"]"#,
+        r#""jobs-option":["-c","-m","@job-control"]"#,
     ] {
+        assert!(map.contains(evidence), "{evidence} {map}");
+    }
+    for name in ["-h", "@conditional"] {
         assert!(!map.contains(&format!("\"{name}\"")), "{name} {map}");
     }
 }

@@ -836,7 +836,7 @@ fn every_cross_context_net_static_is_guarded_or_declared_thread_only() {
     const DISCOVERY_FLOOR: &[&str] = &[
         "TCP_CONNECTIONS",
         "ARP_CACHE",
-        "NET_CONFIG",
+        "INTERFACES",
         "LOOPBACK_QUEUE",
         "ARP_PENDING_QUEUE",
         "CURRENT_PACKET_SRC_MAC",

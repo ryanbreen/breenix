@@ -16,7 +16,7 @@ ARTIFACTS = runpy.run_path(str(ROOT / 'scripts/vm-artifacts.py'))
 class BsshdReceipt(unittest.TestCase):
     def test_cutover_finds_readiness_after_getty_prompt(self):
         init = (ROOT / 'userspace/programs/src/init_services.rs').read_text()
-        getty = (ROOT / 'userspace/programs/src/getty.rs').read_text()
+        getty = (ROOT / 'userland/crates/bu-login/src/getty.rs').read_text()
         # The first prompt as getty writes it: the screen clear, then the unterminated prompt.
         prompt = getty.split('const FIRST_PROMPT: &[u8] = ', 1)[1].split(';', 1)[0]
         forward = item(item(init, 'fn drain_logs('), '|line| {')

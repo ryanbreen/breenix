@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "program": "vipw",
+  "binary": "vipw",
+  "cases": [
+    {
+      "id": "protected",
+      "argv": [
+        "-R",
+        "db",
+        "-s"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "env": {
+        "EDITOR": "../../../edit"
+      },
+      "tree": [
+        "db/etc/shadow"
+      ]
+    }
+  ],
+  "provenance": "The fixture editor checks its argument before replacing the protected file."
+}

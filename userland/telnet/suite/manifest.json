@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "program": "telnet",
+  "binary": "telnet",
+  "cases": [
+    {
+      "id": "escape",
+      "argv": [
+        {
+          "hex": "3132372e302e302e31"
+        },
+        "49360"
+      ],
+      "source": "gnu",
+      "steps": [
+        {
+          "wait": "welcome",
+          "row": 4,
+          "any_col": true
+        },
+        {
+          "send": "\u001d"
+        },
+        {
+          "wait": "telnet>",
+          "row": 6,
+          "any_col": true
+        },
+        {
+          "send": "quit\r"
+        },
+        {
+          "exit": true
+        }
+      ],
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    }
+  ]
+}

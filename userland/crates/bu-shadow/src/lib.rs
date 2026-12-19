@@ -1,7 +1,9 @@
-//! Non-set-ID account administration. Reads and updates share the
+//! Account administration. Reads and updates share the
 //! lckpwdf record lock, including operations on an offline prefix.
 mod age;
 mod cleanup;
+mod command_options;
+mod commands;
 mod edit;
 mod options;
 mod store;
@@ -13,6 +15,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
+pub use commands::renew;
 use store::*;
 
 fn ioerr(e: std::io::Error) -> String {
@@ -100,7 +103,34 @@ fn run(tool: &str, args: &Args, root: &Path, target: &[u8], live: bool) -> Resul
     result
 }
 
+/// The signals that can be blocked, held off through a commit and its audit.
+fn deferred() -> Result<bu_sys::SignalSet> {
+    let mut blocked = bu_sys::SignalSet::default();
+    for n in 1..=bu_sys::signal::LAST_NAMED {
+        if let Some(s) = bu_sys::Signal::from_number(n) {
+            if !matches!(s, bu_sys::Signal::KILL | bu_sys::Signal::STOP) {
+                blocked.insert(s)
+            }
+        }
+    }
+    blocked.block().map_err(ioerr)
+}
+
 fn execute(tool: &str, argv: &[OsString]) -> Result<()> {
+    if let Some((help, specs)) = command_options::options(tool) {
+        let a = Args(
+            bu_opt::getopt_native(specs, argv).map_err(|_| "invalid option or missing value")?,
+        );
+        if a.has("help") {
+            print!("{help}");
+            return Ok(());
+        }
+        if a.has("version") {
+            println!("{tool} (Wonderland) {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        return commands::execute(tool, &a);
+    }
     let (help, options) = options::options(tool);
     let args =
         Args(bu_opt::getopt_native(options, argv).map_err(|_| "invalid option or missing value")?);
@@ -125,15 +155,7 @@ fn execute(tool: &str, argv: &[OsString]) -> Result<()> {
     trusted(&root)?;
     // Defer termination through the commit, directory sync, lock release,
     // and audit. The kernel releases the POSIX lock even on abrupt exit.
-    let mut blocked = bu_sys::SignalSet::default();
-    for n in 1..=bu_sys::signal::LAST_NAMED {
-        if let Some(s) = bu_sys::Signal::from_number(n) {
-            if !matches!(s, bu_sys::Signal::KILL | bu_sys::Signal::STOP) {
-                blocked.insert(s)
-            }
-        }
-    }
-    let previous = blocked.block().map_err(ioerr)?;
+    let previous = deferred()?;
     let operation = || run(tool, &args, &root, target, live);
     let result = if matches!(tool, "pwck" | "grpck") && !args.has("sort")
         || tool == "chage" && args.has("list")
@@ -156,6 +178,15 @@ fn execute(tool: &str, argv: &[OsString]) -> Result<()> {
     result.and(audit)
 }
 
+/// deluser, addgroup, and delgroup, which have the exit values of their manuals.
+pub fn debian(
+    tool: &str,
+    version: &str,
+    argv: impl Iterator<Item = OsString>,
+) -> ExitCode {
+    commands::deluser::main(tool, version, &argv.skip(1).collect::<Vec<_>>())
+}
+
 pub fn main(tool: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     match execute(tool, &argv.skip(1).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
@@ -169,6 +200,17 @@ pub fn main(tool: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
 }
 
 fn exit_status(tool: &str, error: &str) -> u8 {
+    if tool == "passwd" {
+        return match error {
+            "unlock would leave a passwordless account" => 3,
+            "password file busy" => 5,
+            "invalid option or missing value"
+            | "expected one name"
+            | "invalid number"
+            | "incompatible options" => 6,
+            _ => 1,
+        };
+    }
     match error {
         "invalid option or missing value"
         | "expected one name"

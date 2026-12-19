@@ -1,4 +1,5 @@
 //! util-linux wall(1).
+#![forbid(unsafe_code)]
 use bu_bytes::ByteSlice;
 use bu_opt::{
     Arg::{Flag, Required},

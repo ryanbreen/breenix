@@ -19,6 +19,23 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+tftp = { path = "../../tftp" }
+telnet = { path = "../../telnet" }
+rdate = { path = "../../rdate" }
+nslookup = { path = "../../nslookup" }
+nc = { path = "../../nc" }
+host = { path = "../../host" }
+dnsdomainname = { path = "../../dnsdomainname" }
+dig = { path = "../../dig" }
+fdisk = { path = "../../fdisk" }
+sfdisk = { path = "../../sfdisk" }
+mkfs-fat = { path = "../../mkfs-fat" }
+mkfs-vfat = { path = "../../mkfs-vfat" }
+mkdosfs = { path = "../../mkdosfs" }
+mke2fs = { path = "../../mke2fs" }
+mkfs-ext2 = { path = "../../mkfs-ext2" }
+fsck-ext2 = { path = "../../fsck-ext2" }
+e2fsck = { path = "../../e2fsck" }
 blkid = { path = "../../blkid" }
 fsck = { path = "../../fsck" }
 fsck-minix = { path = "../../fsck-minix" }
@@ -93,6 +110,7 @@ fgrep = { path = "../../fgrep" }
 find = { path = "../../find" }
 flock = { path = "../../flock" }
 fold = { path = "../../fold" }
+ftp = { path = "../../ftp" }
 gawk = { path = "../../gawk" }
 getconf = { path = "../../getconf" }
 getopt = { path = "../../getopt" }
@@ -151,6 +169,7 @@ rmdir = { path = "../../rmdir" }
 script = { path = "../../script" }
 scriptreplay = { path = "../../scriptreplay" }
 sed = { path = "../../sed" }
+sendmail = { path = "../../sendmail" }
 seq = { path = "../../seq" }
 setsid = { path = "../../setsid" }
 sha1sum = { path = "../../sha1sum" }
@@ -239,6 +258,20 @@ znew = { path = "../../znew" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
+ss = { path = "../../ss" }
+arp = { path = "../../arp" }
+ifconfig = { path = "../../ifconfig" }
+ifdown = { path = "../../ifdown" }
+ifup = { path = "../../ifup" }
+ip = { path = "../../ip" }
+netstat = { path = "../../netstat" }
+route = { path = "../../route" }
+blockdev = { path = "../../blockdev" }
+findfs = { path = "../../findfs" }
+findmnt = { path = "../../findmnt" }
+lsblk = { path = "../../lsblk" }
+mount = { path = "../../mount" }
+partprobe = { path = "../../partprobe" }
 umount = { path = "../../umount" }
 useradd = { path = "../../useradd" }
 userdel = { path = "../../userdel" }
@@ -249,10 +282,33 @@ groupmod = { path = "../../groupmod" }
 pwck = { path = "../../pwck" }
 grpck = { path = "../../grpck" }
 chage = { path = "../../chage" }
+adduser = { path = "../../adduser" }
+chfn = { path = "../../chfn" }
+chpasswd = { path = "../../chpasswd" }
+chsh = { path = "../../chsh" }
+gpasswd = { path = "../../gpasswd" }
+newgrp = { path = "../../newgrp" }
+passwd = { path = "../../passwd" }
+sg = { path = "../../sg" }
+vigr = { path = "../../vigr" }
+vipw = { path = "../../vipw" }
+agetty = { path = "../../agetty" }
+getty = { path = "../../getty" }
+login = { path = "../../login" }
+su = { path = "../../su" }
+runuser = { path = "../../runuser" }
+sulogin = { path = "../../sulogin" }
+vlock = { path = "../../vlock" }
+deluser = { path = "../../deluser" }
+addgroup = { path = "../../addgroup" }
+delgroup = { path = "../../delgroup" }
 crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
 klogd = { path = "../../klogd" }
 start-stop-daemon = { path = "../../start-stop-daemon" }
+fallocate = { path = "../../fallocate" }
+lslocks = { path = "../../lslocks" }
+slabtop = { path = "../../slabtop" }
 beep = { path = "../../beep" }
 lsipc = { path = "../../lsipc" }
 lsfd = { path = "../../lsfd" }
@@ -261,6 +317,13 @@ snice = { path = "../../snice" }
 skill = { path = "../../skill" }
 last = { path = "../../last" }
 lastb = { path = "../../lastb" }
+init = { path = "../../init" }
+shutdown = { path = "../../shutdown" }
+reboot = { path = "../../reboot" }
+halt = { path = "../../halt" }
+poweroff = { path = "../../poweroff" }
+killall5 = { path = "../../killall5" }
+watchdog = { path = "../../watchdog" }
 runlevel = { path = "../../runlevel" }
 lastlog = { path = "../../lastlog" }
 w = { path = "../../w" }

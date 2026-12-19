@@ -1,0 +1,15 @@
+.TH SG 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+sg \- Run a command under a selected group through newgrp
+.SH SYNOPSIS
+.B sg [-] GROUP [[-c] COMMAND]
+.SH DESCRIPTION
+The command runs under /bin/sh after newgrp has checked group access and installed the caller's identity.
+Database files are limited to 1 MiB. Only a process without elevated IDs may select an offline tree.
+.SH OPTIONS
+.TP
+.B \-c, \-\-command TEXT
+Execute TEXT with /bin/sh.
+.TP
+.B \-h, \-\-help
+Show usage.

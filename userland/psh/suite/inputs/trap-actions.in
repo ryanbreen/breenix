@@ -1,0 +1,14 @@
+trap 'echo caught $?' TERM
+(exit 3); kill -TERM $$; echo "after $?"
+kill -TERM $$ && echo and; if kill -TERM $$; then echo then; fi
+f() { trap 'echo in; return' TERM; (exit 6); kill -TERM $$; echo no; }; f; echo "f $?"
+g() { trap 'return 5' TERM; kill -TERM $$; echo no; }; g; echo "g $?"
+trap 'break' TERM; for i in 1 2; do echo $i; kill -TERM $$; echo no; done; echo "loop $?"
+trap 'echo next; continue' TERM; for i in 1 2; do echo $i; kill -TERM $$; echo no; done
+trap 'x=$((x+1)); cd /; set -- new' TERM; x=1; kill -TERM $$; echo $x $PWD $1
+trap 'echo out; kill -HUP $$; echo end' TERM; trap 'echo nested' HUP; kill -TERM $$
+trap 'echo once; trap - TERM' TERM; kill -TERM $$; trap
+trap 'if' TERM; kill -TERM $$ 2>/dev/null; echo "bad $?"
+eval 'trap "echo in; false" TERM; kill -TERM $$; echo $?'
+trap 'exit' TERM; (exit 7)
+kill -TERM $$; echo no

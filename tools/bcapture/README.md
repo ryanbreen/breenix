@@ -29,6 +29,15 @@ and then run them, so for bash alone the scratch copy permits execution.
 psh follows POSIX where bash differs, and those cases are manual. See the
 [suite's README](../../userland/psh/suite/README.md).
 
+## Loopback fixtures
+
+Build the btest example `bcapture-peer` like the PTY example below, and set
+`BCAPTURE_PEER` to its absolute path. Cases with `LOOPBACK_PEER=1` run the
+driver inside the isolated container. It binds before launching the reference,
+checks the exchange, and joins the worker. The guest and host use the same
+fixture. The recorder writes the loopback and wildcard addresses as tokens.
+Comparison expands them to their exact numeric values.
+
 ## Archives and compressors
 
 For output files, use the [tree field](../../userland/btest/README.md#outputs-and-decoder-cases).

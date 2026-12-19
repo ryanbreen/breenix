@@ -179,6 +179,18 @@ impl Defaults {
         result.ok_or_else(|| "ID range exhausted".into())
     }
 }
+pub(super) fn insert_group(db: &mut Db, group: &[u8], gid: u32) -> Result<()> {
+    if gid == 0
+        || db
+            .groups
+            .iter()
+            .any(|r| r[0] == group || parse::id(&r[2]) == Some(gid))
+    {
+        return Err("group or ID in use".into());
+    }
+    add_group(db, group, gid);
+    Ok(())
+}
 fn add_group(db: &mut Db, group: &[u8], gid: u32) {
     db.groups.push(vec![
         group.to_vec(),
@@ -190,7 +202,7 @@ fn add_group(db: &mut Db, group: &[u8], gid: u32) {
         rows.push(vec![group.to_vec(), b"!".to_vec(), vec![], vec![]]);
     }
 }
-fn remove_group(db: &mut Db, i: usize) {
+pub(super) fn remove_group(db: &mut Db, i: usize) {
     let row = db.groups.remove(i);
     if let Some(rows) = &mut db.secrets {
         rows.retain(|r| r[0] != row[0]);
@@ -418,7 +430,13 @@ fn warning(tool: &str, pieces: &[&[u8]]) {
     }
     let _ = writeln!(err);
 }
-fn remove_files(root: &Path, user: &[u8], home: &[u8], uid: u32) -> Result<()> {
+pub(super) fn remove_files(
+    tool: &str,
+    root: &Path,
+    user: &[u8],
+    home: &[u8],
+    uid: u32,
+) -> Result<()> {
     let base = root.as_os_str().as_bytes();
     let mail = [b"/var/mail/".as_slice(), user].concat();
     let spool = root.join(path(&mail[1..]));
@@ -431,7 +449,7 @@ fn remove_files(root: &Path, user: &[u8], home: &[u8], uid: u32) -> Result<()> {
         fs::remove_file(checked).map_err(ioerr)?;
     } else {
         warning(
-            "userdel",
+            tool,
             &[user, b" mail spool (", base, b"/", &mail, b") not found"],
         )
     }
@@ -439,7 +457,7 @@ fn remove_files(root: &Path, user: &[u8], home: &[u8], uid: u32) -> Result<()> {
         ac::remove_home(root, path(home), uid)?;
     } else {
         warning(
-            "userdel",
+            tool,
             &[user, b" home directory (", base, b"/", home, b") not found"],
         )
     }
@@ -481,7 +499,7 @@ pub fn user(db: &mut Db, tool: &str, a: &Args, root: &Path, user: &[u8], live: b
             if db.users.iter().any(|u| u[5] == home) {
                 return Err("shared home".into());
             }
-            remove_files(root, user, &home, uid)?;
+            remove_files(tool, root, user, &home, uid)?;
         }
         return Ok(());
     }

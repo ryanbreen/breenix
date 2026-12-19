@@ -118,6 +118,11 @@ pub fn switch(fd: &File, n: u8) -> io::Result<()> {
     Ok(())
 }
 
+/// Turn console switching off, or on again. Only root may (contract 4.4).
+pub fn lock_switch(fd: &File, lock: bool) -> io::Result<()> {
+    request(fd, if lock { 0x560b } else { 0x560c }, 0).map(drop) // VT_LOCKSWITCH
+}
+
 pub fn release(fd: &File, n: u8) -> io::Result<()> {
     request(fd, 0x5608, n.into()).map(drop) // VT_DISALLOCATE
 }

@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "program": "reboot",
+  "binary": "reboot",
+  "cases": [
+    {
+      "id": "no-record",
+      "argv": [
+        "-wdfp"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

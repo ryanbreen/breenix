@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "program": "nslookup",
+  "binary": "nslookup",
+  "cases": [
+    {
+      "id": "mail",
+      "argv": [
+        "-type=MX",
+        "-port=49354",
+        ".",
+        {
+          "hex": "3132372e302e302e31"
+        }
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    }
+  ]
+}

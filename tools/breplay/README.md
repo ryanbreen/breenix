@@ -238,8 +238,14 @@ kill(2) returns EPERM for a group with only exiting members, and for an
 emptied group that the kernel has not released (#4054). Cleanup then accepts the
 group if sysctl(3) lists no member that can still run. Child limits
 cover CPU time, file size, process count, and address space where supported.
-The Mac process allowance accounts for the invoking account's existing
-processes. Some Mac systems reject the address-space limit with EINVAL.
+The process allowances on the Mac and Linux account for the invoking account's
+existing processes. Linux counts them per user ID across the host, including
+those in other containers (#4130). The runner finds the count before each case by
+looking for the lowest limit that still permits a fork, then lets the case
+add 14 processes. If no limit permits a fork, the account or the container is
+full, and the case gets a limit of 14 for the whole account. A burst of other
+processes under the same ID during a case can still use up that room. Some Mac
+systems reject the address-space limit with EINVAL.
 
 Linux requires Landlock ABI 3 or later. For the musl baseline use the pinned
 bcapture Linux image with a non-root UID, read-only inputs, an executable

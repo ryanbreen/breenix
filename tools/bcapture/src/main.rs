@@ -117,6 +117,11 @@ impl Oracle {
             "bracket" => "[",
             "psh" => "bash",
             "mkfs-minix" => "mkfs.minix",
+            "mkfs-fat" => "mkfs.fat",
+            "fsck-fat" => "fsck.fat",
+            "mkfs-vfat" => "mkfs.vfat",
+            "mkfs-ext2" => "mkfs.ext2",
+            "fsck-ext2" => "fsck.ext2",
             "fsck-minix" => "fsck.minix",
             _ => binary,
         };
@@ -260,6 +265,10 @@ impl Oracle {
             Self::Debian(path) | Self::Linux { path, .. } => {
                 // A shell's cases also run the scripts in their fixtures.
                 let mut cmd = container(matches!(self.name(), "bash" | "run-parts"));
+                // Both daemons lock their pid file, including in no-action mode.
+                if matches!(path.as_str(), "/usr/sbin/watchdog" | "/opt/records/shutdown") {
+                    cmd.arg("--tmpfs=/run:mode=0755,size=1m");
+                }
                 // ISC cron creates its validation temporary even for -n.
                 if path == "/usr/bin/crontab" {
                     cmd.arg("--tmpfs=/var/spool/cron:mode=0700,size=2m");
@@ -304,11 +313,20 @@ impl Oracle {
                 };
                 // mandb(8) as root tries to change ownership of the manpath.
                 // Use the unprivileged UID/GID from Debian Policy §9.2.2.
-                // locate also drops group privileges when invoked as root.
+                // locate and sendmail drop group privileges when invoked as root.
                 if (path == "/usr/bin/man" && scratch.join("whatis").is_file())
-                    || path == "/usr/bin/locate"
+                    || matches!(path, "/usr/bin/locate" | "/usr/sbin/sendmail")
                 {
                     cmd.args(["--user", "65534:65534"]);
+                }
+                let peer = case.filter(|c| c.env.contains_key("LOOPBACK_PEER"));
+                if peer.is_some() {
+                    let driver = std::env::var_os("BCAPTURE_PEER")
+                        .ok_or("set BCAPTURE_PEER to the Linux peer driver")?;
+                    cmd.arg("--mount").arg(format!(
+                        "type=bind,src={},dst=/peer,readonly",
+                        Path::new(&driver).canonicalize()?.display()
+                    ));
                 }
                 let script = case.and_then(|c| c.script.as_ref());
                 if script.is_some() {
@@ -344,6 +362,9 @@ impl Oracle {
                 if let Some(case) = case {
                     if !matches!(case.stdout, Stdout::Capture) {
                         return Err("pipe-specific cases require Homebrew".into());
+                    }
+                    if let Some(peer) = peer {
+                        cmd.arg("/peer").arg(self.name()).arg(&peer.id);
                     }
                     if let Some(script) = script {
                         cmd.arg("/pty")
@@ -816,7 +837,22 @@ fn run() -> Result<()> {
         } else if !case.tree.is_empty() {
             return Err(format!("{id}: missing output tree").into());
         }
-        stage(format!("{id}.out"), &result.out)?;
+        let mut stdout = result.out;
+        if case.env.contains_key("LOOPBACK_PEER") {
+            for (key, address) in [
+                ("{loopback}", std::net::Ipv4Addr::LOCALHOST),
+                ("{wildcard}", std::net::Ipv4Addr::UNSPECIFIED),
+            ] {
+                let value = address.to_string();
+                while let Some(i) = stdout
+                    .windows(value.len())
+                    .position(|s| s == value.as_bytes())
+                {
+                    stdout.splice(i..i + value.len(), key.bytes());
+                }
+            }
+        }
+        stage(format!("{id}.out"), &stdout)?;
         stage(format!("{id}.err"), &result.err)?;
         stage(
             format!("{id}.status"),

@@ -14,9 +14,11 @@ pub use file_status::Mount;
 pub use file_status::{fstatfs, statfs};
 mod mode;
 mod os;
+mod tcp;
 mod types;
 #[cfg(target_os = "macos")]
 pub use os::abi::disable_atime_updates;
+pub use tcp::connect_bound;
 #[cfg(not(target_os = "breenix"))]
 pub type Mode = os::abi::Mode;
 pub use mode::mode_string;
@@ -211,4 +213,56 @@ fn lock_descriptor(fd: i32, operation: i32) -> io::Result<()> {
 pub fn lock_exclusive(fd: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     lock_descriptor(fd.as_raw_fd(), os::LOCK_EX | os::LOCK_NB)
+}
+
+/// Return the raw privilege check result without requesting a reboot.
+#[cfg(target_os = "breenix")]
+pub fn reboot_probe() -> i64 {
+    #[cfg(target_arch = "x86_64")]
+    let number = 169;
+    #[cfg(target_arch = "aarch64")]
+    let number = 142;
+    // SAFETY: invalid magic words make this a privilege probe only. No
+    // pointer is passed, and the kernel validates privilege before magic.
+    (unsafe { libbreenix::syscall::raw::syscall3(number, 0, 0, 0) }) as i64
+}
+
+/// Set the watchdog timeout and return the negotiated value, or feed it
+/// when no timeout is supplied. Neither request is exposed by std.
+pub fn watchdog_ioctl(fd: std::os::fd::BorrowedFd<'_>, timeout: Option<i32>) -> io::Result<i32> {
+    use std::os::fd::AsRawFd;
+    let mut seconds = timeout.unwrap_or_default();
+    let request: u64 = if timeout.is_some() { 0xc0045706 } else { 0x80045705 };
+    #[cfg(target_os = "breenix")]
+    {
+        use libbreenix::syscall::{nr, raw};
+        // SAFETY: the descriptor is live, and both watchdog requests take
+        // at most one writable int, retained until the syscall returns.
+        let rc = unsafe {
+            raw::syscall3(
+                nr::IOCTL,
+                fd.as_raw_fd() as u64,
+                request,
+                &mut seconds as *mut i32 as u64,
+            )
+        } as i64;
+        if rc < 0 {
+            return Err(io::Error::from_raw_os_error(-rc as i32));
+        }
+    }
+    #[cfg(not(target_os = "breenix"))]
+    {
+        extern "C" {
+            #[cfg(target_os = "linux")]
+            fn ioctl(fd: i32, request: usize, ...) -> i32;
+            #[cfg(not(target_os = "linux"))]
+            fn ioctl(fd: i32, request: u64, ...) -> i32;
+        }
+        // SAFETY: the Linux watchdog API takes an int pointer. The file
+        // and the pointed-to integer are live throughout the synchronous call.
+        if unsafe { ioctl(fd.as_raw_fd(), request as _, &mut seconds as *mut i32) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(seconds)
 }

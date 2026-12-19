@@ -23,7 +23,7 @@ struct Witness {
 /// hostname(1) answers one query. A later query replaces an earlier one.
 fn credit(program: &str, found: &mut BTreeSet<&'static str>, name: &'static str) {
     const QUERIES: [&str; 7] = ["-s", "-f", "-d", "-a", "-i", "-I", "-A"];
-    if program == "hostname" && QUERIES.contains(&name) {
+    if matches!(program, "hostname" | "dnsdomainname") && QUERIES.contains(&name) {
         found.retain(|n| !QUERIES.contains(n));
     }
     found.insert(name);
@@ -147,10 +147,47 @@ impl Inventory {
                 }
             }
         }
+        if matches!(program, "dig" | "host") {
+            for word in &case.argv {
+                match word.as_bytes() {
+                    b"+short" => {
+                        found.insert("+short");
+                    }
+                    b"+trace" => {
+                        found.insert("+trace");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if program == "nslookup"
+            && case
+                .argv
+                .iter()
+                .any(|s| s.as_bytes().starts_with(b"-type="))
+        {
+            found.insert("-type");
+        }
+        if program == "telnet" && case.argv.len() == 2 {
+            found.insert("@host-port");
+            if case.script.as_ref().is_some_and(|script| {
+                script
+                    .steps
+                    .iter()
+                    .any(|s| matches!(s,Step::Send(b) if b==&[29]))
+            }) {
+                found.insert("@escape");
+            }
+        }
         let first = case.argv.first().map(|s| s.as_bytes()).unwrap_or_default();
         let plain = !first.starts_with(b"-") || first == b"-";
         for &form in &self.forms {
             let matched = match form {
+                "@level" => {
+                    program == "init"
+                        && case.argv.len() == 1
+                        && matches!(first, [b'0'..=b'6' | b's' | b'S' | b'q' | b'Q'])
+                }
                 "@no-args" => case.argv.is_empty(),
                 "@source-dest" => plain && case.argv.len() == 2,
                 "@file" | "@terminal" => plain && case.argv.len() == 1,
@@ -241,6 +278,11 @@ impl Inventory {
                     operand = args.next().map(|arg| (arg, args.len()));
                 }
                 break;
+            }
+            // The fixture root selects input data and is outside the tag inventory.
+            if program == "findfs" && word == b"--sysroot" {
+                args.next();
+                continue;
             }
             if program == "find" && matches!(word, b"-exec" | b"-execdir" | b"-ok" | b"-okdir") {
                 if let Some(option) = self.spellings.get(word) {
@@ -385,6 +427,9 @@ impl Inventory {
             let explicit = remaining > 0 && !found.contains("--reference");
             for &form in &self.forms {
                 let matched = match form {
+                    "@tag" if program == "findfs" => [b"UUID=", b"LABEL=" as &[u8]]
+                        .iter()
+                        .any(|tag| word.strip_prefix(*tag).is_some_and(|s| !s.is_empty())),
                     "@format" if program == "date" => word.starts_with(b"+"),
                     "@script" if program == "sed" => !found.contains("-e") && !found.contains("-f"),
                     "@fd" => {
@@ -412,10 +457,35 @@ impl Inventory {
             }
         }
         if program == "psh" {
-            // psh accepts these, but they change only what `$-` and `set -o`
-            // show. It remembers commands without -h, -b waits for job control,
-            // and nolog for command history.
-            found.retain(|name| !matches!(*name, "-b" | "-h" | "@nolog"));
+            // psh remembers commands without -h too. The others change only
+            // what a terminal shows.
+            found.retain(|name| match *name {
+                "-h" => false,
+                "-b" | "@nolog" | "@vi" => case.script.is_some(),
+                _ => true,
+            });
+            // Match complete reviewed scripts.
+            found.extend(match (case.id.as_str(), operand) {
+                ("trap-option", Some((b"trap 'echo bye $?' EXIT; (exit 3); true", 0))) => {
+                    Some("@trap")
+                }
+                ("jobs-option", Some((script, 0)))
+                    if script.starts_with(b"f() { (kill -STOP 0; echo resumed; exit 4);")
+                        && found.contains("-m") =>
+                {
+                    Some("@job-control")
+                }
+                _ => None,
+            });
+        }
+        // Record-only requests never reach the supervisor. A successful
+        // no-action run cannot distinguish the feeder from a fork parent.
+        if matches!(program, "halt" | "poweroff" | "reboot") && found.contains("-w") {
+            found.remove("-f");
+            found.remove("-p");
+        }
+        if program == "watchdog" && case.id == "noact" {
+            found.remove("-F");
         }
         found
     }

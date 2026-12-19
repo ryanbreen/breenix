@@ -110,6 +110,10 @@ table! {
         O_CREAT: u32 = 0x200;
         O_EXCL: u32 = 0x800;
     }
+    "open(2)" => shell_opens {
+        O_TRUNC: u32 = 0x400;
+        O_APPEND: u32 = 8;
+    }
     "stat(2)" => archive_output { S_IFSOCK: u32 = 0o140000; }
     "signal(3)" => archive_signals {
         SIGUSR1: i32 = 30;

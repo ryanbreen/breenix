@@ -32,6 +32,9 @@ pub enum Operation {
     RaiseHardLimit,
     /// Binding a TCP or UDP port below 1024.
     LowPort,
+    /// Changing an interface, a route, or the ARP cache (netdevice(7), arp(7)),
+    /// or asking for a DHCP release or renewal.
+    NetAdmin,
     /// Creating a character or block device node (mknod).
     DeviceNode,
     /// Reading the kernel's retained output: `/proc/kmsg` and the console's

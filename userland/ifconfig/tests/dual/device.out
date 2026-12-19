@@ -1,0 +1,9 @@
+lo: flags=73<UP,LOOPBACK,RUNNING>  mtu 65536
+        inet {loopback}  netmask {loopmask}
+        inet6 {loop6}  prefixlen 128  scopeid 0x10<host>
+        loop  txqueuelen 1000  (Local Loopback)
+        RX packets 0  bytes 0 (0.0 B)
+        RX errors 0  dropped 0  overruns 0  frame 0
+        TX packets 0  bytes 0 (0.0 B)
+        TX errors 0  dropped 0 overruns 0  carrier 0  collisions 0
+

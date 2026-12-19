@@ -1,0 +1,7 @@
+test0: flags=66<BROADCAST,RUNNING>  mtu 1400
+        ether 02:00:00:00:00:03  txqueuelen 1000  (Ethernet)
+        RX packets 1  bytes 7 (7.0 B)
+        RX errors 0  dropped 0  overruns 0  frame 0
+        TX packets 3  bytes 17 (17.0 B)
+        TX errors 0  dropped 0 overruns 0  carrier 0  collisions 0
+
