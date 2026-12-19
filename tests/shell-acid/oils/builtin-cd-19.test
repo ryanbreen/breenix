@@ -1,0 +1,8 @@
+dir=$TMP/cd-nonexistent
+mkdir -p $dir
+cd $dir
+rmdir $dir
+cd $TMP
+echo $(basename $OLDPWD)
+echo status=$?
+

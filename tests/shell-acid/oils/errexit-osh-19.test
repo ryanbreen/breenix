@@ -1,0 +1,9 @@
+set -o errexit
+f() {
+  echo good
+  local x=$(echo one; false)
+  echo status=$?
+  echo $x
+}
+f
+

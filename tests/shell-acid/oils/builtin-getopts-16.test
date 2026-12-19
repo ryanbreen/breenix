@@ -1,0 +1,29 @@
+FLAG_a=
+FLAG_b=
+FLAG_c=
+FLAG_d=
+FLAG_e=
+set -- -a
+while getopts "ab:" opt; do
+  case $opt in
+    a) FLAG_a=1 ;;
+    b) FLAG_b="$OPTARG" ;;
+  esac
+done
+# Bash doesn't reset OPTIND!  It skips over c!  mksh at least warns about this!
+# You have to reset OPTIND yourself.
+
+set -- -c -d -e E
+while getopts "cde:" opt; do
+  case $opt in
+    c) FLAG_c=1 ;;
+    d) FLAG_d=1 ;;
+    e) FLAG_e="$OPTARG" ;;
+  esac
+done
+
+echo a=$FLAG_a b=$FLAG_b c=$FLAG_c d=$FLAG_d e=$FLAG_e
+
+
+
+

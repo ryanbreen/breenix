@@ -1,0 +1,6 @@
+# https://landley.net/notes-2020.html#20-06-2020
+
+readonly abc=123
+abc=def
+echo status=$?
+

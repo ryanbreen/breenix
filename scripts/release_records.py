@@ -13,6 +13,9 @@ CACHE = Path.home() / "Library/Caches/breenix-wonderland/records"
 COMMIT = r"[0-9a-f]{40}"
 REASONS = ("privileged", "keyboard", "clock", "console", "host lacks the facility")
 CASE_FIELDS = ["command", "case", "status", "reason", "origin"]
+# The shell acid battery's suites, in the order that the page shows them.
+ACID_SUITES = ("smoosh", "oils", "fuzz")
+ACID_STREAMS = ("stdout", "stderr", "status")
 
 
 @dataclass(frozen=True)
@@ -217,6 +220,52 @@ def save_guest(commit, suites, arch, binary):
         passed = sum(row["status"] == "pass" for row in rows)
         save(dict(host="breenix", arch=arch, **form, program=command, cases=rows, options=options,
                   passed=passed, failed=len(rows) - passed, unsupported=0), commit)
+
+
+def tally_acid(cases):
+    """A suite's counts. Only an exact match passes, and an unspecified difference is not a failure."""
+    results = [row["result"] for row in cases.values()]
+    return {"passed": results.count("pass"), "failed": results.count("fail"),
+            "unspecified": results.count("unspecified"),
+            "unrecorded": sum("unrecorded" in row for row in cases.values())}
+
+
+def check_acid(record):
+    """Refuse a shell acid record whose counts or rows could mislead."""
+    directory(record["commit"], record["host"], record["arch"], "individual")
+    if record["format"] != 1 or record["shell"] != "psh" or not re.fullmatch(r"[0-9a-f]{64}", record["binary"]):
+        raise ValueError("invalid shell acid record")
+    suites = record["suites"]
+    if not suites or not set(suites) <= set(ACID_SUITES):
+        raise ValueError("unknown shell acid suite")
+    for name, suite in suites.items():
+        for case, row in suite["cases"].items():
+            result, differs = row["result"], row.get("differs", [])
+            shape = {"pass": {"result"}, "fail": {"result", "differs"},
+                     "unspecified": {"result", "differs", "section"}}[result]
+            optional = {"pass": {"unasserted"}, "fail": {"unrecorded"}, "unspecified": set()}[result]
+            if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", case)
+                    or not shape <= row.keys() <= shape | optional
+                    or not set(differs) | set(row.get("unasserted", [])) <= set(ACID_STREAMS)
+                    or (result == "pass") == bool(differs)
+                    or result == "unspecified" and not re.fullmatch(r"X[A-Z]+ [\w.,; ()]+", row["section"])):
+                raise ValueError(f"invalid shell acid row {name}/{case}")
+        if not suite["cases"] or {key: suite[key] for key in tally_acid({})} != tally_acid(suite["cases"]):
+            raise ValueError(f"{name}'s counts disagree with its cases")
+    return record
+
+
+def save_acid(record):
+    """Put one run's score beside the release's other published records."""
+    check_acid(record)
+    dest = (ROOT / "docs/portable/releases" / record["commit"][:8] / "shell-acid"
+            / f"{record['host']}-{record['arch']}.json")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    # Keep a second run from silently replacing the first.
+    with dest.open("x") as stream:
+        json.dump(record, stream, sort_keys=True, indent=1)
+        stream.write("\n")
+    return dest
 
 
 def main():

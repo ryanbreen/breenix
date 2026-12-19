@@ -1,0 +1,23 @@
+set -o errexit
+shopt -s strict_errexit || true
+
+myfunc() {
+  echo 'failing'
+  false
+  echo 'should not get here'
+}
+
+if true && ! myfunc; then
+  echo B
+fi
+
+if ! myfunc; then
+  echo A
+fi
+
+
+# POSIX shell behavior:
+
+
+
+

@@ -1,0 +1,11 @@
+
+# Causes 'grep -e' check to infinite loop.
+# Reduced from a configure script.
+
+as_fn_arith() {
+  as_val=$(( $* ))
+}
+
+as_fn_arith 0 + 1
+echo as_val=$as_val
+

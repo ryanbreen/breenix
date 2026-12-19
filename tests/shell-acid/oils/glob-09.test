@@ -1,0 +1,5 @@
+touch _tmp/a.A _tmp/aa.A _tmp/b.B
+f="_tmp/*.A"
+g="$f _tmp/*.B"
+echo $g
+

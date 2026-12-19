@@ -1,0 +1,7 @@
+printf '[%f]\n' 3.14159
+printf '[%.2f]\n' 3.14159
+printf '[%8.2f]\n' 3.14159
+printf '[%-8.2f]\n' 3.14159
+printf '[%-f]\n' 3.14159
+printf '[%-f]\n' 3.14
+

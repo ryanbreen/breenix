@@ -23,8 +23,8 @@ import re
 import subprocess
 import sys
 
-from release_records import (ALIASES, CASE_FIELDS, COMMIT, LOCAL, OPTIONS, REASONS, WITNESSES,
-                             build_matcher, coverage, directory)
+from release_records import (ACID_SUITES, ALIASES, CASE_FIELDS, COMMIT, LOCAL, OPTIONS, REASONS, WITNESSES,
+                             build_matcher, check_acid, coverage, directory)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/speedbench"))
@@ -408,6 +408,23 @@ def known_issues(path, commit):
     return rows
 
 
+def load_acid(path):
+    """Scores of the shell acid battery, one record per host."""
+    rows, seen = [], set()
+    for file in sorted(path.glob("*.json")):
+        record = check_acid(json.loads(file.read_text()))
+        target = choice(record, "host", SYSTEMS), choice(record, "arch", ARCHES)
+        if target in seen:
+            raise ValueError("two shell acid records for one host")
+        seen.add(target)
+        for name in ACID_SUITES:
+            if suite := record["suites"].get(name):
+                rows.append([target_name(target), name.capitalize(),
+                             f"{suite['passed']} of {len(suite['cases'])}", str(suite["failed"]),
+                             str(suite["unrecorded"]), str(suite["unspecified"]), record["commit"][:12]])
+    return rows
+
+
 def load(path, core):
     manifest = json.loads(path.read_text())
     if manifest.get("format") != 1:
@@ -417,6 +434,7 @@ def load(path, core):
     data = {
         "commit": checked(manifest, "commit", COMMIT),
         "issues": known_issues(base / "known-issues.json", manifest["commit"]),
+        "acid": load_acid(base / manifest.get("shell_acid", "shell-acid")),
         "mirror": checked(manifest, "mirror", COMMIT, optional=True),
         "runs": [load_run(r, base, core) for r in manifest.get("runs", [])],
         "speed": [s for r in manifest.get("speed", []) for s in load_speed(r, base, seen)],
@@ -747,6 +765,15 @@ def tables(data, core):
     if data.get("issues"):
         yield Table("Known issues", "Cases added after release count in replay totals but do not make a suite incomplete.",
                     ["Case", "Host", "Form", "Reason", "Fixed on main"], data["issues"], summary=True)
+
+    if data.get("acid"):
+        yield Table("Shell acid battery",
+                    "psh runs each suite as sh. A case passes when its output, diagnostics, and exit status all match "
+                    "what the suite records. A failure that differs only in a stream the suite has no file for is "
+                    "also counted in its own column. An unspecified case differs where POSIX.1-2024 leaves the "
+                    "result open, and it is neither passed nor failed.",
+                    ["Host", "Suite", "Passed", "Failed", "Of those, only in an unrecorded stream", "Unspecified",
+                     "Commit"], data["acid"], summary=True)
 
     rows = []
     for s in data["speed"]:

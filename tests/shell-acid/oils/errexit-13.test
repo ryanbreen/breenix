@@ -1,0 +1,4 @@
+set -o errexit
+time false
+echo status=$?
+

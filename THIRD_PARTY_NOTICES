@@ -82,6 +82,8 @@ literal tables, with no published glyphs or tables, as documented in
 records the original procedural icon artwork. They are not additional
 third-party font distributions. Embedded DejaVu TTFs in library and userspace
 programs are covered by the DejaVu entry above.
+| `tests/shell-acid/smoosh/` | [Smoosh](https://github.com/mgree/smoosh) `tests/shell`, unmodified; commit in `tests/shell-acid/smoosh/COMMIT` | Copyright (c) 2018 Michael Greenberg | MIT; [license text](tests/shell-acid/smoosh/LICENSE) retained from the same commit. |
+| `tests/shell-acid/oils/` | [Oils](https://github.com/oils-for-unix/oils) `spec/*.test.sh`, selected and converted by `tests/shell-acid/import_oils.py`; commit in `tests/shell-acid/oils/COMMIT` | The Oils project's contributors | Apache-2.0; [license text](tests/shell-acid/oils/LICENSE.txt) retained from the same commit, which has no NOTICE file. |
 
 ## Linux reference artifacts
 

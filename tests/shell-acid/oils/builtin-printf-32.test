@@ -1,0 +1,8 @@
+printf '[%e]\n' 3.14
+printf '[%E]\n' 3.14
+printf '[%f]\n' 3.14
+# bash is the only one that implements %F?  Is it a synonym?
+#printf '[%F]\n' 3.14
+printf '[%g]\n' 3.14
+printf '[%G]\n' 3.14
+

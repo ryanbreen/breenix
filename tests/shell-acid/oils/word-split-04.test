@@ -1,0 +1,9 @@
+a="1 2"
+b="3 4"
+c="5 6"
+d="7 8"
+argv.py $a"$b"$c"$d"
+
+# Has tests on differences between  $*  "$*"  $@  "$@"
+# http://stackoverflow.com/questions/448407/bash-script-to-receive-and-repass-quoted-parameters
+

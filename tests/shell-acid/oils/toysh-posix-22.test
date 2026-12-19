@@ -1,0 +1,10 @@
+# http://landley.net/notes.html#28-01-2020
+
+echo $(if true)
+echo $?
+echo $(false)
+echo $?
+
+
+
+

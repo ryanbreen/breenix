@@ -1,0 +1,5 @@
+[global,tempenv1,tempenv2,tempenv3] v: tempenv3
+[global,tempenv1,tempenv2,tempenv3] v: (unset) (unset 1)
+[global,tempenv1,tempenv2,tempenv3] v: (unset) (unset 2)
+[global,tempenv1,tempenv2,tempenv3] v: (unset) (unset 3)
+[global,tempenv1,tempenv2,tempenv3] v: (unset) (unset 4)

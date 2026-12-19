@@ -1,0 +1,10 @@
+# Same with $$, etc.  OSH won't do this because $? is a single token.
+echo $\
+?
+
+#
+# Bad quotes
+#
+
+# TODO: Also test unterminated quotes inside ${} and $()
+

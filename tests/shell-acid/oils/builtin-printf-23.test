@@ -1,0 +1,11 @@
+
+for big in $(( 1 << 32 )) $(( (1 << 63) - 1 )); do
+  printf '[%u]\n' $big
+  printf '[%o]\n' $big
+  printf '[%x]\n' $big
+  printf '[%X]\n' $big
+  echo
+done
+
+
+

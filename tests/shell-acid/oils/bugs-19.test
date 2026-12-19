@@ -1,0 +1,9 @@
+
+as_fn_arith ()
+{
+    as_val=$(( $* ))
+}
+as_fn_arith 1 + 1
+echo $as_val
+
+

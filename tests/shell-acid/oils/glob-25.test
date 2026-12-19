@@ -1,0 +1,4 @@
+var='\z'
+set -f
+echo $var
+

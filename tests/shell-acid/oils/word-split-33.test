@@ -1,0 +1,3 @@
+IFS=o
+echo hi
+
