@@ -1,0 +1,25 @@
+.TH COL 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+col \- reorder lines after reverse cursor motion
+.SH SYNOPSIS
+.B col [OPTION]...
+.SH DESCRIPTION
+Read standard input and write rows in forward order, preserving overstrikes.
+.TP
+.B \-b, \-\-no\-backspaces
+Keep only the last glyph at each position.
+.TP
+.B \-x, \-\-spaces
+Fill gaps with spaces.
+.TP
+.B \-h, \-\-tabs
+Use tabs where possible.
+.TP
+.B \-f, \-\-fine
+Retain half\-line positions.
+.TP
+.B \-l, \-\-lines N
+Buffer at least N lines for reverse motion.
+.TP
+.B \-p, \-\-pass
+Preserve unrecognized control sequences.

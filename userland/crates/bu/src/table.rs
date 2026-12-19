@@ -32,6 +32,8 @@ const COMMANDS: &[Command] = &[
     ("cksum", "cksum", Pipe::Default, cksum::main),
     ("clear", "clear", Pipe::Ignore, clear::main),
     ("cmp", "cmp", Pipe::Default, cmp::main),
+    ("col", "col", Pipe::Default, col::main),
+    ("colrm", "colrm", Pipe::Default, colrm::main),
     ("column", "column", Pipe::Default, column::main),
     ("comm", "comm", Pipe::Default, comm::main),
     ("cp", "cp", Pipe::Default, cp::main),
@@ -60,6 +62,7 @@ const COMMANDS: &[Command] = &[
     ("ex", "vi", Pipe::Ignore, ex::main),
     ("expand", "expand", Pipe::Default, expand::main),
     ("expr", "expr", Pipe::Default, expr::main),
+    ("factor", "factor", Pipe::Default, factor::main),
     ("false", "false", Pipe::Default, r#false::main),
     #[cfg(target_os = "breenix")]
     ("fbset", "fbset", Pipe::Ignore, fbset::main),
@@ -79,10 +82,12 @@ const COMMANDS: &[Command] = &[
     ("grep", "grep", Pipe::Default, grep::main),
     ("groups", "id", Pipe::Default, groups::main),
     ("gunzip", "gzip", Pipe::Default, gunzip::main),
+    ("gzexe", "gzexe", Pipe::Default, gzexe::main),
     ("gzip", "gzip", Pipe::Default, gzip::main),
     ("hd", "hexdump", Pipe::Ignore, hd::main),
     ("head", "head", Pipe::Default, head::main),
     ("hexdump", "hexdump", Pipe::Ignore, hexdump::main),
+    ("hostid", "hostid", Pipe::Default, hostid::main),
     ("hostname", "hostname", Pipe::Ignore, hostname::main),
     #[cfg(target_os = "breenix")]
     ("hwclock", "hwclock", Pipe::Inherit, hwclock::main),
@@ -106,6 +111,7 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("loadkeys", "loadkeys", Pipe::Ignore, loadkeys::main),
     ("logname", "id", Pipe::Default, logname::main),
+    ("look", "look", Pipe::Default, look::main),
     ("ls", "ls", Pipe::Default, ls::main),
     #[cfg(target_os = "breenix")]
     ("lscpu", "lscpu", Pipe::Inherit, lscpu::main),
@@ -118,6 +124,7 @@ const COMMANDS: &[Command] = &[
     ("lzcat", "xz", Pipe::Ignore, lzcat::main),
     ("lzma", "xz", Pipe::Ignore, lzma::main),
     ("man", "man", Pipe::Ignore, man::main),
+    ("mcookie", "mcookie", Pipe::Default, mcookie::main),
     ("md5sum", "cksum", Pipe::Default, md5sum::main),
     ("mkdir", "mkdir", Pipe::Default, mkdir::main),
     ("mkfifo", "mknod", Pipe::Default, mkfifo::main),
@@ -134,6 +141,7 @@ const COMMANDS: &[Command] = &[
     ("openvt", "openvt", Pipe::Ignore, openvt::main),
     ("paste", "paste", Pipe::Default, paste::main),
     ("patch", "patch", Pipe::Default, patch::main),
+    ("pathchk", "pathchk", Pipe::Default, pathchk::main),
     #[cfg(target_os = "breenix")]
     ("pgrep", "pgrep", Pipe::Ignore, pgrep::main),
     #[cfg(target_os = "breenix")]
@@ -190,6 +198,7 @@ const COMMANDS: &[Command] = &[
     ("stdbuf", "stdbuf", Pipe::Inherit, stdbuf::main),
     ("strings", "strings", Pipe::Ignore, strings::main),
     ("stty", "stty", Pipe::Ignore, stty::main),
+    ("sum", "sum", Pipe::Default, sum::main),
     ("sync", "sync", Pipe::Default, sync::main),
     #[cfg(target_os = "breenix")]
     ("sysctl", "sysctl", Pipe::Inherit, sysctl::main),
@@ -209,7 +218,9 @@ const COMMANDS: &[Command] = &[
     ("true", "true", Pipe::Default, r#true::main),
     ("truncate", "truncate", Pipe::Default, truncate::main),
     ("tset", "tset", Pipe::Default, tset::main),
+    ("tsort", "tsort", Pipe::Default, tsort::main),
     ("tty", "tty", Pipe::Default, tty::main),
+    ("ul", "ul", Pipe::Default, ul::main),
     ("uname", "uname", Pipe::Default, uname::main),
     ("uncompress", "gzip", Pipe::Default, uncompress::main),
     ("unexpand", "unexpand", Pipe::Default, unexpand::main),
@@ -242,7 +253,9 @@ const COMMANDS: &[Command] = &[
     ("zdiff", "zdiff", Pipe::Ignore, zdiff::main),
     ("zegrep", "zgrep", Pipe::Ignore, zegrep::main),
     ("zfgrep", "zgrep", Pipe::Ignore, zfgrep::main),
+    ("zforce", "zforce", Pipe::Default, zforce::main),
     ("zgrep", "zgrep", Pipe::Ignore, zgrep::main),
     ("zless", "zless", Pipe::Ignore, zless::main),
     ("zmore", "zless", Pipe::Ignore, zmore::main),
+    ("znew", "znew", Pipe::Default, znew::main),
 ];

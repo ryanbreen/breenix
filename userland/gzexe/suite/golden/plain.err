@@ -1,0 +1,3 @@
+
+gzip: stdin: unexpected end of file
+{prog}: run probably not in gzexe format, file unchanged.

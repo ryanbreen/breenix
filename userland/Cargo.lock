@@ -160,6 +160,8 @@ dependencies = [
  "cksum",
  "clear",
  "cmp",
+ "col",
+ "colrm",
  "column",
  "comm",
  "cp",
@@ -185,6 +187,7 @@ dependencies = [
  "ex",
  "expand",
  "expr",
+ "factor",
  "false",
  "fbset",
  "fgconsole",
@@ -200,10 +203,12 @@ dependencies = [
  "grep",
  "groups",
  "gunzip",
+ "gzexe",
  "gzip",
  "hd",
  "head",
  "hexdump",
+ "hostid",
  "hostname",
  "hwclock",
  "id",
@@ -220,6 +225,7 @@ dependencies = [
  "ln",
  "loadkeys",
  "logname",
+ "look",
  "ls",
  "lscpu",
  "lsof",
@@ -228,6 +234,7 @@ dependencies = [
  "lzcat",
  "lzma",
  "man",
+ "mcookie",
  "md5sum",
  "mkdir",
  "mkfifo",
@@ -243,6 +250,7 @@ dependencies = [
  "openvt",
  "paste",
  "patch",
+ "pathchk",
  "pgrep",
  "pidof",
  "pidwait",
@@ -285,6 +293,7 @@ dependencies = [
  "stdbuf",
  "strings",
  "stty",
+ "sum",
  "sync",
  "sysctl",
  "tac",
@@ -302,7 +311,9 @@ dependencies = [
  "true",
  "truncate",
  "tset",
+ "tsort",
  "tty",
+ "ul",
  "uname",
  "uncompress",
  "unexpand",
@@ -333,9 +344,11 @@ dependencies = [
  "zdiff",
  "zegrep",
  "zfgrep",
+ "zforce",
  "zgrep",
  "zless",
  "zmore",
+ "znew",
 ]
 
 [[package]]
@@ -751,6 +764,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "col"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-screen",
+ "bu-sys",
+]
+
+[[package]]
+name = "colrm"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-screen",
+ "bu-sys",
+]
+
+[[package]]
 name = "column"
 version = "0.1.4"
 dependencies = [
@@ -1020,6 +1057,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "factor"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-num",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
 name = "false"
 version = "0.1.4"
 dependencies = [
@@ -1177,6 +1226,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gzexe"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-flate",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "gzip"
 version = "0.1.4"
 dependencies = [
@@ -1214,6 +1273,17 @@ dependencies = [
  "bu-fmt",
  "bu-io",
  "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "hostid"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
  "bu-sys",
 ]
 
@@ -1385,6 +1455,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "look"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "ls"
 version = "0.1.4"
 dependencies = [
@@ -1463,6 +1544,17 @@ dependencies = [
  "bu-opt",
  "bu-regex",
  "bu-roff",
+ "bu-sys",
+]
+
+[[package]]
+name = "mcookie"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-hash",
+ "bu-io",
+ "bu-opt",
  "bu-sys",
 ]
 
@@ -1605,6 +1697,17 @@ dependencies = [
  "bu-opt",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "pathchk"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
 ]
 
 [[package]]
@@ -2008,6 +2111,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sum"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "sync"
 version = "0.1.4"
 dependencies = [
@@ -2193,6 +2306,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsort"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
 name = "tty"
 version = "0.1.4"
 dependencies = [
@@ -2200,6 +2324,18 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "ul"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-screen",
  "bu-sys",
 ]
 
@@ -2471,6 +2607,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "zforce"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "zgrep"
 version = "0.1.4"
 dependencies = [
@@ -2494,4 +2640,15 @@ name = "zmore"
 version = "0.1.4"
 dependencies = [
  "zless",
+]
+
+[[package]]
+name = "znew"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-flate",
+ "bu-lzw",
+ "bu-opt",
+ "bu-sys",
 ]
