@@ -104,7 +104,9 @@
         "db/etc/group",
         "db/etc/group.lock",
         "db/etc/gshadow",
-        "db/etc/gshadow.lock"
+        "db/etc/gshadow.lock",
+        "two/etc/group",
+        "two/etc/gshadow"
       ]
     },
     {
