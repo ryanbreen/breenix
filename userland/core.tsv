@@ -21,6 +21,8 @@ chroot
 cksum
 clear
 cmp
+col
+colrm
 column
 comm
 cp
@@ -43,6 +45,7 @@ env
 ex
 expand
 expr
+factor
 false
 fgrep
 find
@@ -54,10 +57,12 @@ getopt
 grep
 groups
 gunzip
+gzexe
 gzip
 hd
 head
 hexdump
+hostid
 hostname
 id
 install
@@ -67,10 +72,12 @@ less
 link
 ln
 logname
+look
 ls
 lzcat
 lzma
 man
+mcookie
 md5sum
 mesg
 mkdir
@@ -87,6 +94,7 @@ nproc
 od
 paste
 patch
+pathchk
 pinky
 printenv
 printf
@@ -116,6 +124,7 @@ split
 stat
 strings
 stty
+sum
 sync
 tac
 tail
@@ -131,7 +140,9 @@ tree
 true
 truncate
 tset
+tsort
 tty
+ul
 uname
 uncompress
 unexpand
@@ -163,9 +174,11 @@ zcmp
 zdiff
 zegrep
 zfgrep
+zforce
 zgrep
 zless
 zmore
+znew
 # Dispatcher and support packages
 crates/bu
 crates/bu-ar

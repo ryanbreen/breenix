@@ -1,0 +1,9 @@
+.TH COLRM 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+colrm \- remove a range of text columns
+.SH SYNOPSIS
+.B colrm [FIRST [LAST]]
+.SH DESCRIPTION
+Copy standard input, omitting columns FIRST through LAST inclusive.
+Number columns from one. With FIRST alone discard the rest of each line.
+Without arguments copy the entire input. Tabs advance to eight\-column stops.

@@ -1,0 +1,16 @@
+.TH PATHCHK 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+pathchk \- check path names and portability
+.SH SYNOPSIS
+.B pathchk [OPTION]... NAME...
+.SH DESCRIPTION
+Check each name against the local file system unless portable limits are requested.
+.TP
+.B \-p
+Require portable characters, 14\-byte components, and paths shorter than 256 bytes.
+.TP
+.B \-P
+Reject empty names and components starting with a dash.
+.TP
+.B \-\-portability
+Apply both sets of portable checks.

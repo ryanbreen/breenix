@@ -1,0 +1,9 @@
+.TH TSORT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+tsort \- order items by their dependencies
+.SH SYNOPSIS
+.B tsort [FILE]
+.SH DESCRIPTION
+Read pairs of words from FILE or standard input. Print each word once,
+before its successors. A repeated word in a pair declares a single item.
+Report loops on standard error and continue with the remaining edges.

@@ -48,6 +48,8 @@ chroot = { path = "../../chroot" }
 cksum = { path = "../../cksum" }
 clear = { path = "../../clear" }
 cmp = { path = "../../cmp" }
+col = { path = "../../col" }
+colrm = { path = "../../colrm" }
 column = { path = "../../column" }
 comm = { path = "../../comm" }
 cp = { path = "../../cp" }
@@ -70,6 +72,7 @@ env = { path = "../../env" }
 ex = { path = "../../ex" }
 expand = { path = "../../expand" }
 expr = { path = "../../expr" }
+factor = { path = "../../factor" }
 false = { path = "../../false" }
 fgrep = { path = "../../fgrep" }
 find = { path = "../../find" }
@@ -81,10 +84,12 @@ getopt = { path = "../../getopt" }
 grep = { path = "../../grep" }
 groups = { path = "../../groups" }
 gunzip = { path = "../../gunzip" }
+gzexe = { path = "../../gzexe" }
 gzip = { path = "../../gzip" }
 hd = { path = "../../hd" }
 head = { path = "../../head" }
 hexdump = { path = "../../hexdump" }
+hostid = { path = "../../hostid" }
 hostname = { path = "../../hostname" }
 id = { path = "../../id" }
 install = { path = "../../install" }
@@ -94,10 +99,12 @@ less = { path = "../../less" }
 link = { path = "../../link" }
 ln = { path = "../../ln" }
 logname = { path = "../../logname" }
+look = { path = "../../look" }
 ls = { path = "../../ls" }
 lzcat = { path = "../../lzcat" }
 lzma = { path = "../../lzma" }
 man = { path = "../../man" }
+mcookie = { path = "../../mcookie" }
 md5sum = { path = "../../md5sum" }
 mkdir = { path = "../../mkdir" }
 mkfifo = { path = "../../mkfifo" }
@@ -112,6 +119,7 @@ nproc = { path = "../../nproc" }
 od = { path = "../../od" }
 paste = { path = "../../paste" }
 patch = { path = "../../patch" }
+pathchk = { path = "../../pathchk" }
 printenv = { path = "../../printenv" }
 printf = { path = "../../printf" }
 pwd = { path = "../../pwd" }
@@ -140,6 +148,7 @@ split = { path = "../../split" }
 stat = { path = "../../stat" }
 strings = { path = "../../strings" }
 stty = { path = "../../stty" }
+sum = { path = "../../sum" }
 sync = { path = "../../sync" }
 tac = { path = "../../tac" }
 tail = { path = "../../tail" }
@@ -155,7 +164,9 @@ tree = { path = "../../tree" }
 true = { path = "../../true" }
 truncate = { path = "../../truncate" }
 tset = { path = "../../tset" }
+tsort = { path = "../../tsort" }
 tty = { path = "../../tty" }
+ul = { path = "../../ul" }
 uname = { path = "../../uname" }
 uncompress = { path = "../../uncompress" }
 unexpand = { path = "../../unexpand" }
@@ -184,9 +195,11 @@ zcmp = { path = "../../zcmp" }
 zdiff = { path = "../../zdiff" }
 zegrep = { path = "../../zegrep" }
 zfgrep = { path = "../../zfgrep" }
+zforce = { path = "../../zforce" }
 zgrep = { path = "../../zgrep" }
 zless = { path = "../../zless" }
 zmore = { path = "../../zmore" }
+znew = { path = "../../znew" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]

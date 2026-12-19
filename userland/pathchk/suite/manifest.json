@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "program": "pathchk",
+  "binary": "pathchk",
+  "cases": [
+    {
+      "id": "portable",
+      "argv": [
+        "--portability",
+        "ab_5",
+        "dir/-file",
+        "bad name",
+        "123456789012345",
+        ""
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "posix",
+      "argv": [
+        "-p",
+        "--",
+        "-ok",
+        "a:b"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "native",
+      "argv": [
+        "-P",
+        "name with spaces",
+        "a/-b"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "program": "colrm",
+  "binary": "colrm",
+  "cases": [
+    {
+      "id": "range",
+      "argv": [
+        "3",
+        "6"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "tail",
+      "argv": [
+        "2"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

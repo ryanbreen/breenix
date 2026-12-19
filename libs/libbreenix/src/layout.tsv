@@ -214,6 +214,19 @@ bin tac bin 0755 0
 bin grep bin 0755 0
 bin egrep bin 0755 0
 bin fgrep bin 0755 0
+bin col usr/bin 0755 0
+bin colrm usr/bin 0755 0
+bin factor usr/bin 0755 0
+bin gzexe usr/bin 0755 0
+bin hostid usr/bin 0755 0
+bin look usr/bin 0755 0
+bin mcookie usr/bin 0755 0
+bin pathchk usr/bin 0755 0
+bin sum usr/bin 0755 0
+bin tsort usr/bin 0755 0
+bin ul usr/bin 0755 0
+bin zforce usr/bin 0755 0
+bin znew usr/bin 0755 0
 bin rev bin 0755 0
 bin column usr/bin 0755 0
 bin tail bin 0755 0
@@ -307,3 +320,5 @@ links usr/libexec/breenix/bu bu touch tput tr tree true truncate tset tty uname 
 links usr/libexec/breenix/bu bu uniq unix2dos unlink unlzma unxz unzip uptime uudecode uuencode vdir
 links usr/libexec/breenix/bu bu vi view vmstat watch wc which whoami xargs xxd xz xzcat yes zcat
 links usr/libexec/breenix/bu bu zcmp zdiff zegrep zfgrep zgrep zless zmore
+links usr/libexec/breenix/bu bu col colrm factor gzexe hostid look mcookie
+links usr/libexec/breenix/bu bu pathchk sum tsort ul zforce znew
