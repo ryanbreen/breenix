@@ -7,6 +7,29 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+/// Require a non-loopback gateway from the guest's active IPv4 default route.
+pub fn gateway() -> io::Result<std::net::Ipv4Addr> {
+    let mut routes = String::new();
+    fs::File::open("/proc/net/route")?
+        .take(65536)
+        .read_to_string(&mut routes)?;
+    for line in routes.lines().skip(1) {
+        let row: Vec<_> = line.split_ascii_whitespace().collect();
+        if row.len() == 11
+            && row[1] == "00000000"
+            && row[7] == "00000000"
+            && u32::from_str_radix(row[3], 16).is_ok_and(|flags| flags & 3 == 3)
+        {
+            let n = u32::from_str_radix(row[2], 16).map_err(io::Error::other)?;
+            let ip = std::net::Ipv4Addr::from(n.to_le_bytes());
+            if !ip.is_unspecified() && !ip.is_loopback() {
+                return Ok(ip);
+            }
+        }
+    }
+    Err(io::Error::other("no IPv4 gateway"))
+}
+
 pub fn privileged(suite: &Suite) -> Result<bool, String> {
     let count = suite
         .cases
@@ -24,6 +47,44 @@ pub fn privileged(suite: &Suite) -> Result<bool, String> {
         return Err("BTEST_ROOT=1 must cover the entire privileged suite".into());
     }
     Ok(true)
+}
+
+/// Identify loopback independently of hostname's flags lookup.
+/// Breenix names the loopback interface lo and its aliases lo:LABEL.
+pub fn interface_list() -> io::Result<Vec<u8>> {
+    use libbreenix::{
+        netdev::{self, InterfaceRequest},
+        types::Fd,
+    };
+    use std::{
+        net::{Ipv4Addr, UdpSocket},
+        os::fd::AsRawFd,
+    };
+
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    let mut rows = [InterfaceRequest::new(""); 16];
+    let fd = Fd::from_raw(socket.as_raw_fd() as u64);
+    let count = netdev::configured(fd, &mut rows).map_err(|e| io::Error::other(e.to_string()))?;
+    if count >= rows.len() {
+        return Err(io::Error::other("truncated interface fixture"));
+    }
+    let mut expected = Vec::new();
+    for row in &rows[..count] {
+        if row.name() != "lo" && !row.name().starts_with("lo:") {
+            let mut flags = *row;
+            netdev::interface(fd, netdev::SIOCGIFFLAGS, &mut flags)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            if flags.half() & netdev::IFF_UP != 0 {
+                write!(expected, "{} ", Ipv4Addr::from(row.ip()))?;
+            }
+        }
+    }
+    if expected.is_empty() {
+        return Err(io::Error::other(
+            "address case requires a configured network",
+        ));
+    }
+    Ok(expected)
 }
 
 /// Hold the snapshot outside the case process group. Check the kernel through

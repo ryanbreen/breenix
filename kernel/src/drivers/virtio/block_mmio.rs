@@ -1651,7 +1651,7 @@ pub fn start_write(
             if notify {
                 state.device.notify_queue(0);
             }
-            Ok(Some(crate::block::WriteTicket { slot, token: u64::from(token), record }))
+            Ok(Some(crate::block::WriteTicket { slot, token: u64::from(token), record, bytes: buffer.len() }))
         }
         failed => {
             drop(guard);
@@ -1672,7 +1672,7 @@ pub fn start_write(
 /// with the device wedged.
 pub fn finish_write(device_index: usize, ticket: crate::block::WriteTicket) -> Result<(), &'static str> {
     let state = block_device_state(device_index)?;
-    let crate::block::WriteTicket { slot, token, record } = ticket;
+    let crate::block::WriteTicket { slot, token, record, .. } = ticket;
     let completions = &COMPLETIONS[device_index];
     let gate = &REQUEST_GATES[device_index];
     let waited = completions.slots.get(slot).ok_or("Invalid started write")?

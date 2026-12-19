@@ -226,7 +226,7 @@ fn a_checkpoint_checksums_each_started_data_block_once() {
                 self.disk.write_block(start + i as u64, block)?;
             }
             self.started.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-            Ok(Some(crate::block::WriteTicket { slot: 0, token: 0, record: 0 }))
+            Ok(Some(crate::block::WriteTicket { slot: 0, token: 0, record: 0, bytes: bytes.len() }))
         }
         fn finish_write(&self, _: crate::block::WriteTicket) -> Result<(), BlockError> { Ok(()) }
     }

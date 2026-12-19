@@ -25,10 +25,7 @@ pub use spin_raw::{
 #[path = "../../ext2-host-tests/src/block.rs"]
 pub mod block;
 use block::{BlockDevice, BlockError, HardwareDisk};
-#[path = "../../../kernel/src/block/gpt.rs"]
-pub mod gpt;
-#[path = "../../../kernel/src/block/partition.rs"]
-pub mod partition;
+pub use block::{gpt, partition};
 #[path = "../../../kernel/src/boot/intent.rs"]
 pub mod intent;
 #[path = "../../ext2-host-tests/src/ext2.rs"]
@@ -221,6 +218,8 @@ mod breenfs_boot_probe;
 
 #[path = "../tests/writable_owner.rs"]
 mod writable_owner;
+#[path = "../tests/disk_claims.rs"]
+mod disk_claims;
 
 #[path = "../tests/superblock_slots.rs"]
 mod superblock_slots;

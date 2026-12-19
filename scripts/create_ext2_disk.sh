@@ -496,9 +496,6 @@ HOTKEYS
 // Keep launch non-blocking; timer sleeps during early single-CPU Parallels boot
 // can delay the visible desktop behind background tasks.
 
-// Network service
-spawn("/usr/sbin/telnetd");
-
 // Window compositor (must start before GUI apps)
 spawn("/usr/bin/bwm");
 
@@ -802,9 +799,6 @@ HOTKEYS
 // Keep launch non-blocking; timer sleeps during early single-CPU Parallels boot
 // can delay the visible desktop behind background tasks.
 
-// Network service
-spawn("/usr/sbin/telnetd");
-
 // Window compositor (must start before GUI apps)
 spawn("/usr/bin/bwm");
 
@@ -900,7 +894,7 @@ if [[ -f "$OUTPUT_FILE" ]]; then
     echo "  /sbin/{true,false} - BusyBox hardlinks"
     echo "  /bin/* - Other userspace binaries (demos)"
     echo "  /usr/libexec/breenix/* - Test binaries (*_test, test_*)"
-    echo "  /usr/sbin/telnetd - telnet daemon (started on ARM64 only)"
+    echo "  /usr/sbin/telnetd - telnet daemon (disabled by default)"
     echo "  /etc/breenix/test-ssh/id_ed25519 - this image's test-only SSH key"
     echo "  /hello.txt - test file (1 line)"
     echo "  /lines.txt - multi-line test file (15 lines) for head/tail/wc"

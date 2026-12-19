@@ -5,6 +5,7 @@ pub mod cpu;
 pub mod errno;
 mod file_status;
 pub mod handlers;
+pub mod icmp;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 pub mod utmpx;
 #[cfg(any(target_os = "breenix", target_os = "linux"))]

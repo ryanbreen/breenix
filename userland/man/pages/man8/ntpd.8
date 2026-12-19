@@ -1,0 +1,60 @@
+.TH NTPD 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+ntpd \- synchronize the system clock with NTPv4 servers
+.SH SYNOPSIS
+.B ntpd
+.RB [ \-qgn ]
+.RB [ \-c
+.IR file ]
+.SH DESCRIPTION
+Query unicast time servers over UDP. Check the source of each reply, its
+timestamps, its synchronization status, and its distance from the reference
+clock. When several servers reply, require an overlapping majority of the
+valid samples and weight the survivors by inverse distance.
+.PP
+The client normally starts a new session and polls every 64 seconds.
+After the first update, corrections over 128 milliseconds must persist
+for 900 seconds of successful polls before the clock changes.
+It steps the realtime clock using
+.BR clock_settime (2).
+This requires permission to change system time. A correction can move
+the clock backwards. Use trusted servers on a trusted network. The client
+accepts the basic 48-byte NTPv4 packet without authentication.
+.SH OPTIONS
+.TP
+.BR \-c ", " \-\-configfile " FILE"
+Read FILE instead of /etc/ntp.conf.
+.TP
+.BR \-g ", " \-\-panicgate
+Permit a correction larger than 1000 seconds on the first clock update.
+Otherwise such a correction causes an error and stops the client.
+.TP
+.BR \-n ", " \-\-nofork
+Stay in the foreground.
+.TP
+.BR \-q ", " \-\-quit
+Synchronize once in the foreground. Exit with an error if no suitable
+source replies in the initial poll.
+.SH CONFIGURATION
+Use one
+.B server
+or
+.B pool
+directive per line followed by an address or name.
+A server uses the first resolved address. A pool uses all resolved
+addresses. Address resolution occurs at startup.
+The client accepts up to 64 KiB of configuration, 16 directives, and
+16 distinct server addresses.
+.PP
+Append
+.B iburst
+to collect up to six initial samples at two-second intervals from
+a responsive server and use the closest sample.
+The optional extension
+.BI "port " number
+selects a destination port other than 123.
+.SH REFERENCES
+RFC 5905, sections 6, 7, 8, and 11.
+.SH SEE ALSO
+.BR adjtimex (8),
+.BR rdate (8)

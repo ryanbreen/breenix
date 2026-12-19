@@ -491,7 +491,7 @@ impl Caller {
 
 /// The account rules for a caller who typed a password. A failure takes the
 /// time of one password check and gets the same answer.
-pub(crate) fn check(found: Result<Status, String>, secret: &Secret) -> Result<Status, String> {
+pub fn check(found: Result<Status, String>, secret: &Secret) -> Result<Status, String> {
     let status = match found {
         Ok(status) if !status.entry.password_locked() => status,
         other => {

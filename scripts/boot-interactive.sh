@@ -13,6 +13,8 @@
 #                        via -fw_cfg name=opt/breenix/mode (see "Boot modes" in docs/boot-path.md);
 #                        desktop's window manager composes through the GPU core, so it needs --gpu-gl
 #   --program PATH       for --mode program: the absolute guest path /sbin/probe runs (probe --run PATH)
+#   --scratch-disk FILE  for --mode program: attach FILE, made by scripts/disk-write-scratch.sh, as a
+#                        second disk the guest may write
 #   --collab-host [PORT] forward LAN TCP PORT to guest collaboration port 7890 (default 7890;
 #                        desktop and program modes only)
 #   BREENIX_COLLAB_HOST_BIND=127.0.0.1 limits that forward to this host for collab-pair.py;
@@ -83,6 +85,7 @@ CPU=max
 MODE=tests
 ROOT_FS=ext2
 PROGRAM=
+SCRATCH_DISK=
 SUITE=
 MILESTONE=
 TRANSFER_ARTIFACT=
@@ -102,7 +105,7 @@ COLLAB_HOST_BIND=${BREENIX_COLLAB_HOST_BIND:-0.0.0.0}
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --mode|--root-fs|--program|--suite|--milestone|--transfer-artifact|--case|--screen-capture|--screen-checkpoints|--pace|--serial-log|--power-cut-after|--power-cut-window|--idle-exit|--gate-timeout|--qmp|--accel|--cpus|--cpu)
+        --mode|--root-fs|--program|--scratch-disk|--suite|--milestone|--transfer-artifact|--case|--screen-capture|--screen-checkpoints|--pace|--serial-log|--power-cut-after|--power-cut-window|--idle-exit|--gate-timeout|--qmp|--accel|--cpus|--cpu)
             [ "$#" -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; } ;;
     esac
     case "$1" in
@@ -111,6 +114,7 @@ while [ "$#" -gt 0 ]; do
         --accel) export BREENIX_ARM64_QEMU_ACCEL="$2"; shift 2 ;;
         --cpu) CPU="$2"; shift 2 ;;
         --program) PROGRAM="$2"; shift 2 ;;
+        --scratch-disk) SCRATCH_DISK="$2"; shift 2 ;;
         --collab-host)
             COLLAB_HOST=1; COLLAB_HOST_PORT=7890; shift
             if [ "$#" -gt 0 ] && [[ "$1" != --* ]]; then COLLAB_HOST_PORT="$1"; shift; fi ;;
@@ -210,6 +214,11 @@ if [ "$MODE" = program ]; then
     esac
 elif [ -n "$PROGRAM" ]; then
     echo "--program is only for --mode program" >&2; exit 2
+fi
+if [ -n "$SCRATCH_DISK" ]; then
+    [ "$MODE" = program ] || { echo "--scratch-disk is only for --mode program" >&2; exit 2; }
+    [ "$(head -n 1 "$SCRATCH_DISK" 2>/dev/null | head -c 31)" = "BREENIX DISK WRITE TEST SCRATCH" ] ||
+        { echo "--scratch-disk needs an image from scripts/disk-write-scratch.sh" >&2; exit 2; }
 fi
 GUEST_MEMORY_MIB=512
 if [ "$MODE" = suite ]; then
@@ -700,6 +709,10 @@ if [ "$MODE" = suite ] && [[ ",$SUITE," == *,users,* ]] && { [ -z "$ONLY" ] || [
     NETDEV+=",hostfwd=tcp:127.0.0.1:$USERS_SSH_PORT-:22"
 fi
 FIXTURE_ARGS=()
+if [ -n "$SCRATCH_DISK" ]; then
+    # Before the root, as below.
+    FIXTURE_ARGS=(-device virtio-blk-device,drive=scratch -drive "if=none,id=scratch,format=raw,file=$SCRATCH_DISK")
+fi
 if [ "$MODE" = tests ]; then
     echo "==> Preparing the read-only ext2 fixture"
     FIXTURE="$(dirname "$SERIAL_LOG")/ext2-readonly.img"

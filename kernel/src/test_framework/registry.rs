@@ -2210,7 +2210,9 @@ fn test_directory_list() -> TestResult {
     }
 
     // List all devices
-    let devices = devfs::list_devices();
+    let Ok(devices) = devfs::list_devices() else {
+        return TestResult::Fail("no memory to list /dev");
+    };
 
     if devices.is_empty() {
         return TestResult::Fail("no devices in /dev");

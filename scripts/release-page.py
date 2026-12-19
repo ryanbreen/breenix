@@ -301,7 +301,9 @@ def check_suite(suite, declared):
         return DISAGREE
     missing = len(set(declared) - set(suite.cases))
     extra = len(set(suite.cases) - set(declared))
-    return f"{plural(missing, 'case')} missing, {extra} undeclared" if missing or extra else None
+    # Newer replay tools can add cases. Keep their recorded outcomes, but
+    # only a missing declaration makes an otherwise consistent run incomplete.
+    return f"{plural(missing, 'case')} missing, {extra} undeclared" if missing else None
 
 
 def load_run(row, base, core):
@@ -387,6 +389,25 @@ def load_artifacts(row, base, core):
             "commit": checked(row, "commit", COMMIT), "files": files}
 
 
+def known_issues(path, commit):
+    if not path.exists():
+        return []
+    data = json.loads(path.read_text())
+    if data["commit"] != commit:
+        raise ValueError("known issues belong to another release")
+    rows = []
+    for issue in data["issues"]:
+        target = choice(issue, "host", SYSTEMS), choice(issue, "arch", ARCHES)
+        forms = issue["forms"]
+        if not isinstance(forms, list) or not forms or not set(forms) <= FORMS.keys() or len(set(forms)) != len(forms):
+            raise ValueError("invalid known issue forms")
+        rows.append([checked(issue, "case", r"[\w.+-]+/[\w.+-]+"), target_name(target),
+                     " and ".join(FORMS[f] for f in forms),
+                     checked(issue, "reason", r"[\w .,'():+-]+"),
+                     checked(issue, "fix", r"[0-9a-f]{8,40}")])
+    return rows
+
+
 def load(path, core):
     manifest = json.loads(path.read_text())
     if manifest.get("format") != 1:
@@ -395,6 +416,7 @@ def load(path, core):
     seen = set()
     data = {
         "commit": checked(manifest, "commit", COMMIT),
+        "issues": known_issues(base / "known-issues.json", manifest["commit"]),
         "mirror": checked(manifest, "mirror", COMMIT, optional=True),
         "runs": [load_run(r, base, core) for r in manifest.get("runs", [])],
         "speed": [s for r in manifest.get("speed", []) for s in load_speed(r, base, seen)],
@@ -704,12 +726,27 @@ def tables(data, core):
                 rows.append([run.name, command, "—", suite.problem])
             if suite.cases is None and suite.counts[1]:
                 rows.append([run.name, command, f"{suite.counts[1]} not named", "failed"])
-            for case in core.cases[command] or []:
-                if (suite.cases or {}).get(case, ("",))[0] == "fail":
+            declared = core.cases[command] or []
+            cases = suite.cases or {}
+            for case in declared:
+                if cases.get(case, ("",))[0] == "fail":
                     rows.append([run.name, command, case, "failed"])
+            # Only publish case names from the release manifest.
+            extra = cases.keys() - set(declared)
+            failed = sum(cases[key][0] == "fail" for key in extra)
+            unexplained = sum(cases[key][0] == "unsupported" and cases[key][1] not in REASONS
+                              for key in extra)
+            if failed:
+                rows.append([run.name, command, f"{failed} undeclared", "failed"])
+            if unexplained:
+                rows.append([run.name, command, f"{unexplained} undeclared", f"unsupported ({UNEXPLAINED})"])
     yield Table("Failed and incomplete suites",
                 "The raw record holds the failure text, which can name local paths.",
                 ["Run", "Command", "Case", "Result"], rows, summary=True)
+
+    if data.get("issues"):
+        yield Table("Known issues", "Cases added after release count in replay totals but do not make a suite incomplete.",
+                    ["Case", "Host", "Form", "Reason", "Fixed on main"], data["issues"], summary=True)
 
     rows = []
     for s in data["speed"]:

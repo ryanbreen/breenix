@@ -12,29 +12,14 @@ use {
 };
 
 #[cfg(any(target_arch = "x86_64", test))]
-pub const BREENFS_SYSTEM_TYPE: gpt::Guid = gpt::guid(
-    0xfad521d2,
-    0x3783,
-    0x43cc,
-    [0xbe, 0x73, 0x60, 0xed, 0x52, 0x84, 0x54, 0xc9],
-);
-#[cfg(any(target_arch = "x86_64", test))]
-pub const BREENFS_HOME_TYPE: gpt::Guid = gpt::guid(
-    0xf93914ad,
-    0x57e7,
-    0x4feb,
-    [0xa5, 0x2e, 0x29, 0x5a, 0x07, 0xfd, 0x7e, 0x35],
-);
-
-#[cfg(any(target_arch = "x86_64", test))]
 pub fn partition_types(path: &str) -> &'static [gpt::Guid] {
     match path {
-        "/" => &[gpt::TEST_ROOT_TYPE, gpt::SYSTEM_TYPE, BREENFS_SYSTEM_TYPE],
-        "/home" => &[gpt::HOME_TYPE, BREENFS_HOME_TYPE],
+        "/" => &[gpt::TEST_ROOT_TYPE, gpt::SYSTEM_TYPE, gpt::BREENFS_SYSTEM_TYPE],
+        "/home" => &[gpt::HOME_TYPE, gpt::BREENFS_HOME_TYPE],
         "/migrate/ext2-system" => &[gpt::SYSTEM_TYPE],
         "/migrate/ext2-home" => &[gpt::HOME_TYPE],
-        "/migrate/system" => &[BREENFS_SYSTEM_TYPE],
-        "/migrate/home" => &[BREENFS_HOME_TYPE],
+        "/migrate/system" => &[gpt::BREENFS_SYSTEM_TYPE],
+        "/migrate/home" => &[gpt::BREENFS_HOME_TYPE],
         _ => &[],
     }
 }
@@ -96,7 +81,7 @@ pub fn grant_write(
     writable: bool,
 ) -> Result<(), &'static str> {
     if writable {
-        if !matches!(entry.type_guid, BREENFS_SYSTEM_TYPE | BREENFS_HOME_TYPE) {
+        if !matches!(entry.type_guid, gpt::BREENFS_SYSTEM_TYPE | gpt::BREENFS_HOME_TYPE) {
             return Err("only BreenFS system and home partitions may receive a format-3 write grant");
         }
         fence.add(disk, entry.first, entry.last)?;

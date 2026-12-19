@@ -1,0 +1,12 @@
+Usage: umount [-flRqv] TARGET... | -a [-t TYPES]
+  -l, --lazy        Detach now and release held resources later
+  -f, --force       Ask the kernel to force removal
+  -R, --recursive   Remove children before their parent
+  -a, --all         Process the mount table in reverse
+  -t, --types LIST  Filter by comma-separated types, with no for exclusions
+  -q, --quiet       Omit missing mount diagnostics
+  -v, --verbose     Report successful detachments
+  -c, --no-canonicalize  Use literal target paths
+  --fake            Resolve targets without detaching
+  -h, --help     Show this guide
+  -V, --version  Show the version

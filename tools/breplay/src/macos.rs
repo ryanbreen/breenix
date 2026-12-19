@@ -124,6 +124,13 @@ pub fn command(
     if crate::shell(program, case) {
         profile.push_str(r#"(allow file-read-data (literal "/bin/sh"))"#);
     }
+    if matches!(program, "ping" | "traceroute") && case.env.contains_key("LOOPBACK_PEER") {
+        profile.push_str(r#"(allow network-outbound (remote ip "localhost:*"))
+            (allow network-inbound (local ip "localhost:*"))"#);
+        if program == "traceroute" && case.id == "udp" {
+            profile.push_str(r#"(allow network-bind (local udp "*:*"))"#);
+        }
+    }
     if let Some(port) = crate::peer::port(program, &case.id) {
         // The sandbox accepts only its reserved loopback selector or a wildcard.
         profile.push_str(&format!(
@@ -147,6 +154,16 @@ pub fn command(
                 ));
             }
         }
+        if program == "wget" && case.id == "binary" {
+            profile.push_str(r#"(allow network-outbound (remote tcp "localhost:49408"))"#);
+        }
+    }
+    if program == "inetd" && case.id == "dispatch" {
+        profile.push_str(r#"(allow network-bind network-inbound (local tcp "localhost:*"))"#);
+    }
+    if program == "tftpd" && case.id == "download" {
+        profile.push_str(r#"(allow network-bind network-inbound (local udp "localhost:*"))"#);
+        profile.push_str(r#"(allow network-outbound (remote udp "localhost:*"))"#);
     }
     if program == "syslogd" && case.id == "route" {
         // The fixture sends to its own pathname inside the case directory.

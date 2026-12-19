@@ -580,10 +580,6 @@ name = "tcp_cloexec_exec_test"
 path = "src/tcp_cloexec_exec_test.rs"
 
 [[bin]]
-name = "telnetd"
-path = "src/telnetd.rs"
-
-[[bin]]
 name = "test_mmap"
 path = "src/test_mmap.rs"
 
@@ -782,6 +778,10 @@ path = "src/suite_transfer_fixture.rs"
 [[bin]]
 name = "suite-toolchain"
 path = "src/suite_toolchain.rs"
+
+[[bin]]
+name = "disk-write_test"
+path = "src/disk_write_test.rs"
 
 [[bin]]
 name = "users-exec_test"

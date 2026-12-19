@@ -1,0 +1,16 @@
+Usage: mount [-t TYPE] [-o OPTIONS] [SOURCE] [TARGET]
+With no operands, list mounted filesystems.
+  -a, --all          Attach automatic entries from fstab
+  -T, --fstab FILE   Read this configuration instead
+  -t, --types LIST   Set the type or filter the table
+  -o, --options LIST  Set comma-separated flags and filesystem options
+  -B, --bind         Attach an existing file or directory elsewhere
+  -M, --move         Relocate a mount
+  -r, --read-only    Request read-only access
+  -w, --rw           Request writable access
+  -c, --no-canonicalize  Keep operand paths as given
+  -f, --fake         Plan without changing the mount table
+  -n, --no-mtab      Leave the userspace mount table alone
+  -v, --verbose      Describe each action
+  -h, --help       Show this guide
+  -V, --version    Show the version

@@ -1,0 +1,461 @@
+//! AES-128 block encryption (FIPS 197), bitsliced and constant-time.
+//!
+//! A byte-oriented AES looks up its S-box by state and key bytes, so which
+//! cache lines it touches depends on secrets. Here memory is indexed only
+//! by loop positions, not by data. Four blocks are processed together as eight
+//! 64-bit bit-planes: plane `i` holds bit `i` of the 64 bytes, and byte `k`
+//! of the four blocks is bit `k` of each plane. SubBytes is then a Boolean
+//! circuit evaluated on whole planes (the 113-gate circuit of Boyar and
+//! Peralta, "A depth-16 circuit for the AES S-box", 2012), and ShiftRows
+//! and MixColumns are fixed masks and shifts.
+//!
+//! # Column-major state layout
+//!
+//! ```text
+//! state[0]  state[4]  state[8]  state[12]
+//! state[1]  state[5]  state[9]  state[13]
+//! state[2]  state[6]  state[10] state[14]
+//! state[3]  state[7]  state[11] state[15]
+//! ```
+//!
+//! Within a block, byte `r + 4c` is row `r` of column `c`, so in a plane a
+//! block owns 16 bits, each column owns 4 of them and the row is the bit's
+//! position within its group of 4.
+//!
+/// Eight bit-planes of four blocks.
+type Planes = [u64; 8];
+
+/// Round constants for key expansion (FIPS 197, Section 5.2). Index 0 is unused.
+const RCON: [u8; 11] = [
+    0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36,
+];
+
+/// A 16-bit pattern repeated in each of the four blocks.
+const fn lanes(pattern: u64) -> u64 {
+    pattern * 0x0001_0001_0001_0001
+}
+
+/// Transpose an 8x8 bit matrix: bit `8 * row + col` moves to `8 * col + row`.
+fn transpose8(mut x: u64) -> u64 {
+    let t = (x ^ (x >> 7)) & 0x00aa_00aa_00aa_00aa;
+    x ^= t ^ (t << 7);
+    let t = (x ^ (x >> 14)) & 0x0000_cccc_0000_cccc;
+    x ^= t ^ (t << 14);
+    let t = (x ^ (x >> 28)) & 0x0000_0000_f0f0_f0f0;
+    x ^= t ^ (t << 28);
+    x
+}
+
+fn pack(bytes: &[u8; 64]) -> Planes {
+    let mut planes = [0u64; 8];
+    for (group, chunk) in bytes.chunks_exact(8).enumerate() {
+        // Byte i of the transposed word holds bit i of each of the 8 bytes.
+        let transposed = transpose8(u64::from_le_bytes(chunk.try_into().unwrap()));
+        for (bit, plane) in planes.iter_mut().enumerate() {
+            *plane |= ((transposed >> (8 * bit)) & 0xff) << (8 * group);
+        }
+    }
+    planes
+}
+
+fn unpack(planes: &Planes) -> [u8; 64] {
+    let mut bytes = [0u8; 64];
+    for (group, chunk) in bytes.chunks_exact_mut(8).enumerate() {
+        let mut transposed = 0;
+        for (bit, plane) in planes.iter().enumerate() {
+            transposed |= ((plane >> (8 * group)) & 0xff) << (8 * bit);
+        }
+        chunk.copy_from_slice(&transpose8(transposed).to_le_bytes());
+    }
+    bytes
+}
+
+/// SubBytes on each byte of the planes. U0 and S0 are the most
+/// significant bits, as in the circuit's description.
+fn sub_bytes(planes: &mut Planes) {
+    let [u7, u6, u5, u4, u3, u2, u1, u0] = *planes;
+
+    // Top linear transformation.
+    let t1 = u0 ^ u3;
+    let t2 = u0 ^ u5;
+    let t3 = u0 ^ u6;
+    let t4 = u3 ^ u5;
+    let t5 = u4 ^ u6;
+    let t6 = t1 ^ t5;
+    let t7 = u1 ^ u2;
+    let t8 = u7 ^ t6;
+    let t9 = u7 ^ t7;
+    let t10 = t6 ^ t7;
+    let t11 = u1 ^ u5;
+    let t12 = u2 ^ u5;
+    let t13 = t3 ^ t4;
+    let t14 = t6 ^ t11;
+    let t15 = t5 ^ t11;
+    let t16 = t5 ^ t12;
+    let t17 = t9 ^ t16;
+    let t18 = u3 ^ u7;
+    let t19 = t7 ^ t18;
+    let t20 = t1 ^ t19;
+    let t21 = u6 ^ u7;
+    let t22 = t7 ^ t21;
+    let t23 = t2 ^ t22;
+    let t24 = t2 ^ t10;
+    let t25 = t20 ^ t17;
+    let t26 = t3 ^ t16;
+    let t27 = t1 ^ t12;
+
+    // Shared non-linear middle: the inversion in GF(2^8).
+    let m1 = t13 & t6;
+    let m2 = t23 & t8;
+    let m3 = t14 ^ m1;
+    let m4 = t19 & u7;
+    let m5 = m4 ^ m1;
+    let m6 = t3 & t16;
+    let m7 = t22 & t9;
+    let m8 = t26 ^ m6;
+    let m9 = t20 & t17;
+    let m10 = m9 ^ m6;
+    let m11 = t1 & t15;
+    let m12 = t4 & t27;
+    let m13 = m12 ^ m11;
+    let m14 = t2 & t10;
+    let m15 = m14 ^ m11;
+    let m16 = m3 ^ m2;
+    let m17 = m5 ^ t24;
+    let m18 = m8 ^ m7;
+    let m19 = m10 ^ m15;
+    let m20 = m16 ^ m13;
+    let m21 = m17 ^ m15;
+    let m22 = m18 ^ m13;
+    let m23 = m19 ^ t25;
+    let m24 = m22 ^ m23;
+    let m25 = m22 & m20;
+    let m26 = m21 ^ m25;
+    let m27 = m20 ^ m21;
+    let m28 = m23 ^ m25;
+    let m29 = m28 & m27;
+    let m30 = m26 & m24;
+    let m31 = m20 & m23;
+    let m32 = m27 & m31;
+    let m33 = m27 ^ m25;
+    let m34 = m21 & m22;
+    let m35 = m24 & m34;
+    let m36 = m24 ^ m25;
+    let m37 = m21 ^ m29;
+    let m38 = m32 ^ m33;
+    let m39 = m23 ^ m30;
+    let m40 = m35 ^ m36;
+    let m41 = m38 ^ m40;
+    let m42 = m37 ^ m39;
+    let m43 = m37 ^ m38;
+    let m44 = m39 ^ m40;
+    let m45 = m42 ^ m41;
+    let m46 = m44 & t6;
+    let m47 = m40 & t8;
+    let m48 = m39 & u7;
+    let m49 = m43 & t16;
+    let m50 = m38 & t9;
+    let m51 = m37 & t17;
+    let m52 = m42 & t15;
+    let m53 = m45 & t27;
+    let m54 = m41 & t10;
+    let m55 = m44 & t13;
+    let m56 = m40 & t23;
+    let m57 = m39 & t19;
+    let m58 = m43 & t3;
+    let m59 = m38 & t22;
+    let m60 = m37 & t20;
+    let m61 = m42 & t1;
+    let m62 = m45 & t4;
+    let m63 = m41 & t2;
+
+    // Bottom linear transformation, including the affine constant.
+    let l0 = m61 ^ m62;
+    let l1 = m50 ^ m56;
+    let l2 = m46 ^ m48;
+    let l3 = m47 ^ m55;
+    let l4 = m54 ^ m58;
+    let l5 = m49 ^ m61;
+    let l6 = m62 ^ l5;
+    let l7 = m46 ^ l3;
+    let l8 = m51 ^ m59;
+    let l9 = m52 ^ m53;
+    let l10 = m53 ^ l4;
+    let l11 = m60 ^ l2;
+    let l12 = m48 ^ m51;
+    let l13 = m50 ^ l0;
+    let l14 = m52 ^ m61;
+    let l15 = m55 ^ l1;
+    let l16 = m56 ^ l0;
+    let l17 = m57 ^ l1;
+    let l18 = m58 ^ l8;
+    let l19 = m63 ^ l4;
+    let l20 = l0 ^ l1;
+    let l21 = l1 ^ l7;
+    let l22 = l3 ^ l12;
+    let l23 = l18 ^ l2;
+    let l24 = l15 ^ l9;
+    let l25 = l6 ^ l10;
+    let l26 = l7 ^ l9;
+    let l27 = l8 ^ l10;
+    let l28 = l11 ^ l14;
+    let l29 = l11 ^ l17;
+    let s0 = l6 ^ l24;
+    let s1 = !(l16 ^ l26);
+    let s2 = !(l19 ^ l28);
+    let s3 = l6 ^ l21;
+    let s4 = l20 ^ l22;
+    let s5 = l25 ^ l29;
+    let s6 = !(l13 ^ l27);
+    let s7 = !(l6 ^ l23);
+
+    *planes = [s7, s6, s5, s4, s3, s2, s1, s0];
+}
+
+/// ShiftRows: row `r` of each block rotates left by `r` columns.
+fn shift_rows(planes: &mut Planes) {
+    for plane in planes.iter_mut() {
+        let x = *plane;
+        *plane = (x & lanes(0x1111))
+            | ((x & lanes(0x2220)) >> 4)
+            | ((x & lanes(0x0002)) << 12)
+            | ((x & lanes(0x4400)) >> 8)
+            | ((x & lanes(0x0044)) << 8)
+            | ((x & lanes(0x8000)) >> 12)
+            | ((x & lanes(0x0888)) << 4);
+    }
+}
+
+/// Row `r` of each column takes the value of row `r + 1`.
+fn rotate_rows1(x: u64) -> u64 {
+    ((x >> 1) & lanes(0x7777)) | ((x << 3) & lanes(0x8888))
+}
+
+/// Row `r` of each column takes the value of row `r + 2`.
+fn rotate_rows2(x: u64) -> u64 {
+    ((x >> 2) & lanes(0x3333)) | ((x << 2) & lanes(0xcccc))
+}
+
+/// MixColumns. With t[r] = s[r] ^ s[r+1], each output row is
+/// {02}t[r] ^ s[r+1] ^ t[r+2], which equals
+/// {02}s[r] ^ {03}s[r+1] ^ s[r+2] ^ s[r+3] (FIPS 197, Section 5.1.3).
+fn mix_columns(planes: &mut Planes) {
+    let s = *planes;
+    let mut t = [0u64; 8];
+    for i in 0..8 {
+        t[i] = s[i] ^ rotate_rows1(s[i]);
+    }
+    // Multiplication by {02}: shift up one bit and reduce by x^8 = x^4 + x^3 + x + 1.
+    let doubled = [
+        t[7],
+        t[0] ^ t[7],
+        t[1],
+        t[2] ^ t[7],
+        t[3] ^ t[7],
+        t[4],
+        t[5],
+        t[6],
+    ];
+    for i in 0..8 {
+        planes[i] = doubled[i] ^ rotate_rows1(s[i]) ^ rotate_rows2(t[i]);
+    }
+}
+
+fn add_round_key(planes: &mut Planes, round_key: &Planes) {
+    for (plane, key) in planes.iter_mut().zip(round_key) {
+        *plane ^= key;
+    }
+}
+
+/// Apply the S-box to each byte of a key-schedule word.
+pub fn sub_word(word: u32) -> u32 {
+    let mut bytes = [0u8; 64];
+    bytes[..4].copy_from_slice(&word.to_le_bytes());
+    let mut planes = pack(&bytes);
+    sub_bytes(&mut planes);
+    u32::from_le_bytes(unpack(&planes)[..4].try_into().unwrap())
+}
+
+/// FIPS 197 Section 5.2 for Nk key words, giving `ROUNDS + 1` round keys.
+fn expand_key<const NK: usize, const KEYS: usize>(key: &[u8]) -> [[u8; 16]; KEYS] {
+    let total = 4 * KEYS;
+    let mut words = [0u32; 60];
+    for (word, chunk) in words.iter_mut().zip(key.chunks_exact(4)) {
+        *word = u32::from_le_bytes(chunk.try_into().unwrap());
+    }
+    for i in NK..total {
+        let mut temp = words[i - 1];
+        if i % NK == 0 {
+            // RotWord moves byte 0 to byte 3; bytes are little-endian here.
+            temp = sub_word(temp.rotate_right(8)) ^ RCON[i / NK] as u32;
+        } else if NK > 6 && i % NK == 4 {
+            temp = sub_word(temp);
+        }
+        words[i] = words[i - NK] ^ temp;
+    }
+    let mut round_keys = [[0u8; 16]; KEYS];
+    for (round, round_key) in round_keys.iter_mut().enumerate() {
+        for (column, chunk) in round_key.chunks_exact_mut(4).enumerate() {
+            chunk.copy_from_slice(&words[4 * round + column].to_le_bytes());
+        }
+    }
+    round_keys
+}
+
+/// Expand a 128-bit key into 11 round keys (FIPS 197, Section 5.2).
+pub fn aes128_expand_key(key: &[u8; 16]) -> [[u8; 16]; 11] {
+    expand_key::<4, 11>(key)
+}
+
+/// Each round key repeated in the four block positions.
+fn round_key_planes<const KEYS: usize>(round_keys: &[[u8; 16]; KEYS]) -> [Planes; KEYS] {
+    let mut planes = [[0u64; 8]; KEYS];
+    for (planes, round_key) in planes.iter_mut().zip(round_keys) {
+        let mut bytes = [0u8; 64];
+        for block in bytes.chunks_exact_mut(16) {
+            block.copy_from_slice(round_key);
+        }
+        *planes = pack(&bytes);
+    }
+    planes
+}
+
+/// Encrypt four blocks in place with the given round keys.
+fn encrypt4(round_keys: &[Planes], blocks: &mut [u8; 64]) {
+    let rounds = round_keys.len() - 1;
+    let mut state = pack(blocks);
+    add_round_key(&mut state, &round_keys[0]);
+    for round_key in &round_keys[1..rounds] {
+        sub_bytes(&mut state);
+        shift_rows(&mut state);
+        mix_columns(&mut state);
+        add_round_key(&mut state, round_key);
+    }
+    sub_bytes(&mut state);
+    shift_rows(&mut state);
+    add_round_key(&mut state, &round_keys[rounds]);
+    *blocks = unpack(&state);
+}
+
+/// Encrypt any number of blocks, four at a time.
+fn encrypt_many(round_keys: &[Planes], blocks: &mut [[u8; 16]]) {
+    for group in blocks.chunks_mut(4) {
+        let mut bytes = [0u8; 64];
+        for (slot, block) in bytes.chunks_exact_mut(16).zip(group.iter()) {
+            slot.copy_from_slice(block);
+        }
+        encrypt4(round_keys, &mut bytes);
+        for (block, slot) in group.iter_mut().zip(bytes.chunks_exact(16)) {
+            block.copy_from_slice(slot);
+        }
+    }
+}
+
+/// AES-128 block cipher (encryption only; CTR, GCM, CCM, and CMAC need no
+/// inverse cipher).
+pub struct Aes128 {
+    round_keys: [Planes; 11],
+}
+
+impl Aes128 {
+    /// Create a new AES-128 cipher instance from a 128-bit (16-byte) key.
+    pub fn new(key: &[u8; 16]) -> Self {
+        Self {
+            round_keys: round_key_planes(&aes128_expand_key(key)),
+        }
+    }
+
+    /// Encrypt a single 16-byte block in place.
+    pub fn encrypt_block(&self, block: &mut [u8; 16]) {
+        encrypt_many(&self.round_keys, core::slice::from_mut(block));
+    }
+
+    /// Encrypt several independent blocks in place, four per pass.
+    pub fn encrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
+        encrypt_many(&self.round_keys, blocks);
+    }
+}
+
+/// Reduction polynomial for GF(2^128): x^128 + x^7 + x^2 + x + 1.
+/// Represented as the high byte 0xe1 in big-endian (MSB-first) format.
+const R: u128 = 0xe1 << 120;
+
+/// Multiply two elements in GF(2^128) using bit-by-bit schoolbook multiplication.
+///
+/// The field uses the reduction polynomial x^128 + x^7 + x^2 + x + 1.
+/// Both inputs and the output are 128-bit values in big-endian (MSB-first) byte order.
+pub fn ghash_multiply(x: &[u8; 16], h: &[u8; 16]) -> [u8; 16] {
+    let mut x = u128::from_be_bytes(*x);
+    let mut v = u128::from_be_bytes(*h);
+    let mut product = 0;
+
+    // Walk the bits in the order specified by SP 800-38D. Each mask is
+    // either all zeros or all ones, so the loop has no data-dependent branches.
+    for _ in 0..128 {
+        let select = 0u128.wrapping_sub(x >> 127);
+        product ^= v & select;
+        x <<= 1;
+
+        let reduce = 0u128.wrapping_sub(v & 1);
+        v = (v >> 1) ^ (R & reduce);
+    }
+    product.to_be_bytes()
+}
+
+/// XOR a 16-byte block into an accumulator in place.
+fn xor_block(acc: &mut [u8; 16], block: &[u8; 16]) {
+    for i in 0..16 {
+        acc[i] ^= block[i];
+    }
+}
+
+/// Compute GHASH over associated data and ciphertext.
+///
+/// GHASH is defined as:
+///   1. Process AAD in 16-byte blocks (zero-padded to block boundary)
+///   2. Process ciphertext in 16-byte blocks (zero-padded to block boundary)
+///   3. Process a final block containing the bit lengths of AAD and ciphertext
+///      as 64-bit big-endian integers.
+///
+/// Each step: XOR the block into the accumulator, then multiply by H.
+pub fn ghash(h: &[u8; 16], aad: &[u8], ciphertext: &[u8]) -> [u8; 16] {
+    let mut acc = [0u8; 16];
+
+    // Process AAD blocks
+    let mut offset = 0;
+    while offset < aad.len() {
+        let mut block = [0u8; 16];
+        let remaining = aad.len() - offset;
+        let copy_len = if remaining >= 16 { 16 } else { remaining };
+        block[..copy_len].copy_from_slice(&aad[offset..offset + copy_len]);
+        // Remaining bytes stay zero (padding)
+
+        xor_block(&mut acc, &block);
+        acc = ghash_multiply(&acc, h);
+        offset += 16;
+    }
+
+    // Process ciphertext blocks
+    offset = 0;
+    while offset < ciphertext.len() {
+        let mut block = [0u8; 16];
+        let remaining = ciphertext.len() - offset;
+        let copy_len = if remaining >= 16 { 16 } else { remaining };
+        block[..copy_len].copy_from_slice(&ciphertext[offset..offset + copy_len]);
+
+        xor_block(&mut acc, &block);
+        acc = ghash_multiply(&acc, h);
+        offset += 16;
+    }
+
+    xor_block(&mut acc, &length_block(aad.len(), ciphertext.len()));
+    ghash_multiply(&acc, h)
+}
+
+/// Final GHASH block: 64-bit big-endian bit lengths.
+fn length_block(aad: usize, ciphertext: usize) -> [u8; 16] {
+    let mut block = [0u8; 16];
+    block[..8].copy_from_slice(&((aad as u64) * 8).to_be_bytes());
+    block[8..].copy_from_slice(&((ciphertext as u64) * 8).to_be_bytes());
+    block
+}

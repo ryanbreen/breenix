@@ -6,6 +6,7 @@ use std::process::{Command, ExitCode};
 type Entry = fn(std::vec::IntoIter<OsString>) -> ExitCode;
 
 const ENTRIES: &[(&str, Entry)] = &[
+    ("wget", wget::main),
     ("hexedit", hexedit::main),
     ("tload", tload::main),
     ("lesskey", lesskey::main),

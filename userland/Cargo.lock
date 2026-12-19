@@ -180,6 +180,8 @@ dependencies = [
  "bu-proc",
  "bu-screen",
  "bu-sys",
+ "bu-tls",
+ "bu-utmp",
  "bu-vt",
  "libbreenix",
  "libvt",
@@ -284,6 +286,7 @@ dependencies = [
  "fsck-ext2",
  "fsck-minix",
  "ftp",
+ "ftpd",
  "fuser",
  "gawk",
  "getconf",
@@ -312,6 +315,7 @@ dependencies = [
  "ifconfig",
  "ifdown",
  "ifup",
+ "inetd",
  "init",
  "install",
  "ionice",
@@ -380,6 +384,7 @@ dependencies = [
  "nologin",
  "nproc",
  "nslookup",
+ "ntpd",
  "numfmt",
  "od",
  "openvt",
@@ -391,6 +396,7 @@ dependencies = [
  "pgrep",
  "pidof",
  "pidwait",
+ "ping",
  "pinky",
  "pkill",
  "pmap",
@@ -467,14 +473,17 @@ dependencies = [
  "taskset",
  "tee",
  "telnet",
+ "telnetd",
  "test",
  "tftp",
+ "tftpd",
  "time",
  "timeout",
  "tload",
  "touch",
  "tput",
  "tr",
+ "traceroute",
  "tree",
  "true",
  "truncate",
@@ -516,6 +525,7 @@ dependencies = [
  "watch",
  "watchdog",
  "wc",
+ "wget",
  "whereis",
  "which",
  "who",
@@ -693,6 +703,10 @@ version = "0.1.0"
 dependencies = [
  "bu-proc",
 ]
+
+[[package]]
+name = "bu-http"
+version = "0.1.0"
 
 [[package]]
 name = "bu-human"
@@ -929,6 +943,14 @@ dependencies = [
 [[package]]
 name = "bu-time"
 version = "0.1.0"
+
+[[package]]
+name = "bu-tls"
+version = "0.1.0"
+dependencies = [
+ "bu-hash",
+ "bu-sys",
+]
 
 [[package]]
 name = "bu-utmp"
@@ -1695,6 +1717,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ftpd"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-ftp",
+ "bu-inet",
+ "bu-login",
+ "bu-opt",
+ "bu-sys",
+ "bu-syslog",
+ "bu-time",
+ "bu-utmp",
+ "bu-walk",
+ "libbreenix",
+]
+
+[[package]]
 name = "fuser"
 version = "0.1.4"
 dependencies = [
@@ -1958,6 +1997,18 @@ dependencies = [
  "bu-inet",
  "bu-netcfg",
  "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
+name = "inetd"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-opt",
+ "bu-sys",
+ "bu-syslog",
+ "bu-time",
  "libbreenix",
 ]
 
@@ -2607,6 +2658,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ntpd"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-opt",
+ "bu-sys",
+ "bu-syslog",
+ "libbreenix",
+]
+
+[[package]]
 name = "numfmt"
 version = "0.1.0"
 dependencies = [
@@ -2720,6 +2782,16 @@ name = "pidwait"
 version = "0.1.4"
 dependencies = [
  "pgrep",
+]
+
+[[package]]
+name = "ping"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-opt",
+ "bu-sys",
+ "libbreenix",
 ]
 
 [[package]]
@@ -3455,6 +3527,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "telnetd"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-telnet",
+ "bu-utmp",
+ "libbreenix",
+]
+
+[[package]]
 name = "test"
 version = "0.1.4"
 dependencies = [
@@ -3471,6 +3554,15 @@ dependencies = [
  "bu-inet",
  "bu-tftp",
  "libbreenix",
+]
+
+[[package]]
+name = "tftpd"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-tftp",
 ]
 
 [[package]]
@@ -3544,6 +3636,16 @@ dependencies = [
  "bu-locale",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "traceroute"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-opt",
+ "bu-sys",
+ "libbreenix",
 ]
 
 [[package]]
@@ -3930,6 +4032,19 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "wget"
+version = "0.1.0"
+dependencies = [
+ "bu-ftp",
+ "bu-http",
+ "bu-inet",
+ "bu-sys",
+ "bu-time",
+ "bu-tls",
+ "libbreenix",
 ]
 
 [[package]]

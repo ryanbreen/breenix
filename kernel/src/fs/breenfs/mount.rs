@@ -22,6 +22,8 @@ use crate::fs::{namei::Target, vfs::{mount_table::InodeKey, FileSystem}};
 use crate::syscall::errno::*;
 #[cfg(not(test))]
 use crate::syscall::userptr;
+#[cfg(not(test))]
+use alloc::boxed::Box;
 use alloc::{sync::Arc, vec::Vec};
 
 #[cfg(not(test))]
@@ -41,13 +43,17 @@ pub fn mount(source: u64, target: u64, options: MountFlags, data: u64, cred: &Cr
         let custody: Arc<dyn Send + Sync> = Arc::try_new(point).map_err(|_| ENOMEM as u64)?;
         return mount_root_volume(name, flags, path, cover, parent, custody);
     }
-    let device: Arc<dyn BlockDevice> = if source == b"boot" {
+    // The node's claim lasts until the filesystem has its own.
+    let (device, _claim): (Box<dyn BlockDevice>, _) = if source == b"boot" {
         let path = core::str::from_utf8(&raw).map_err(|_| EINVAL as u64)?;
-        crate::block::provisioning_device(path).map_err(|_| ENODEV as u64)?
+        (crate::block::provisioning_device(path).map_err(|_| ENODEV as u64)?, None)
     } else {
-        let disk = mount_args::parse(cred.euid, flags, &source)?;
-        crate::fs::devfs::disk_device(disk).ok_or(ENXIO as u64)?
-    }.into();
+        use crate::{block::claims::Claim, fs::devfs::disks};
+        let (disk, part) = mount_args::parse(cred.euid, flags, &source)?;
+        let (device, claim) = disks::claimed(disks::Node { disk, part }, Claim::mount)?;
+        (device, Some(claim))
+    };
+    let device: Arc<dyn BlockDevice> = device.into();
     if !probe(device.as_ref()).map_err(|e| e.0 as u64)? {
         return Err(EINVAL as u64);
     }

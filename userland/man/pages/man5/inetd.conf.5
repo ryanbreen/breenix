@@ -1,0 +1,31 @@
+.TH INETD.CONF 5 "December 2026" "Breenix Wonderland" "File Formats"
+.SH NAME
+inetd.conf \- network service definitions
+.SH DESCRIPTION
+Each record uses whitespace between fields. A line beginning with
+whitespace continues the previous service. A number sign starts a comment.
+.PP
+.nf
+[address:]service type protocol mode identity program argv0 [args ...]
+.fi
+.PP
+Give a service name from /etc/services or a decimal port.
+Addresses may be a comma-separated list. A line containing only an address
+and a trailing colon sets the default for subsequent services in the file.
+An omitted address initially binds all local interfaces.
+.PP
+Use stream with tcp or dgram with udp. A protocol suffix of 4 or 6
+selects the family where available. Datagram services require wait.
+Stream services accept wait or nowait. Append a period and a positive
+integer to the mode to change the launch limit per minute from 40.
+.PP
+The identity is a login name or numeric ID, optionally followed by a
+colon or period and a group. Supply the program path, its argument zero,
+and further arguments. The service receives the arguments without shell
+expansion.
+.PP
+For echo, discard, daytime, chargen, and time on their standard ports,
+use internal as the program and omit the arguments or give internal again.
+Raw sockets, sequenced packets, and TCP multiplexing are unsupported.
+.SH SEE ALSO
+inetd(8)

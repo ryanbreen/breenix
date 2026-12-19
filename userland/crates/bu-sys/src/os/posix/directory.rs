@@ -127,6 +127,11 @@ impl Entry<'_> {
         self.output(abi::O_CREAT | abi::O_EXCL, mode)
     }
 
+    /// Open relative to the pinned parent without following links or waiting on a FIFO.
+    pub fn open_read_nofollow(&self) -> io::Result<File> {
+        self.open(abi::O_NOFOLLOW | abi::O_NONBLOCK, 0)
+    }
+
     /// Inspect the opened file before truncating. A substituted FIFO must not block.
     pub fn open_write_nofollow(&self) -> io::Result<File> {
         self.output(abi::O_NONBLOCK, 0)

@@ -117,7 +117,22 @@ pub(crate) fn prepare_mounts<'a>(
     Ok(Some(mounts))
 }
 
+/// Keep device-node writers off the disks of a persistent boot until shutdown,
+/// so also once a volume is unmounted. An ARM64 install's volumes are whole
+/// disks, with no partition type to show what they are.
+pub(crate) fn keep_from_writers<'a>(devices: impl IntoIterator<Item = &'a dyn BlockDevice>) -> Result<(), Errno> {
+    use crate::block::claims::{keep, Refused};
+    devices.into_iter().try_for_each(|device| keep(device.extent())).map_err(|refused| Errno(match refused {
+        Refused::Busy => EBUSY,
+        Refused::NoMemory => ENOMEM,
+    }))
+}
+
 impl<'a> MountLine<'a> {
+    pub(crate) fn device(&self) -> &dyn BlockDevice {
+        self.device.as_ref()
+    }
+
     pub(crate) fn point(
         &self,
         id: usize,
@@ -408,6 +423,9 @@ fn mount_explicit() -> Result<(), Errno> {
         Errno(EIO)
     })?;
 
+    keep_from_writers(plan.iter().map(MountLine::device)).inspect_err(|error| {
+        root_mount_receipt(None, format_args!("stage=boot-mount-claim errno={}", error.0));
+    })?;
     for line in plan {
         let (path, guid) = (line.path, line.guid);
         let mounted = (|| {
@@ -545,11 +563,12 @@ pub fn mount_home() -> Result<(), Errno> {
     let device = device.or_else(|| {
         Some(Box::new(crate::block::testing_fixture::ReadOnlyFixture) as Box<dyn BlockDevice>)
     });
-    probe_mount(
-        crate::fs::FORMATS,
-        device.ok_or(Errno(ENODEV))?,
-        BootMount::Home,
-    )?;
+    let device = device.ok_or(Errno(ENODEV))?;
+    // The boots that are not test boots are those of the persistent install.
+    if crate::boot::intent::captured().is_some_and(|intent| !intent.test_root_only()) {
+        keep_from_writers([device.as_ref()])?;
+    }
+    probe_mount(crate::fs::FORMATS, device, BootMount::Home)?;
     Ok(())
 }
 

@@ -265,6 +265,20 @@ impl Oracle {
             Self::Debian(path) | Self::Linux { path, .. } => {
                 // A shell's cases also run the scripts in their fixtures.
                 let mut cmd = container(matches!(self.name(), "bash" | "run-parts"));
+                // GNU traceroute listens for UDP errors on a raw ICMP socket.
+                // Keep this capture in the private loopback-only namespace.
+                if path == "/usr/bin/traceroute"
+                    && case.is_some_and(|c| {
+                        c.id == "udp"
+                            && c.env.contains_key("LOOPBACK_PEER")
+                            && c.argv.last().is_some_and(|s| {
+                                s.to_str().and_then(|v| v.parse().ok())
+                                    == Some(std::net::Ipv4Addr::LOCALHOST)
+                            })
+                    })
+                {
+                    cmd.arg("--cap-add=NET_RAW");
+                }
                 // Both daemons lock their pid file, including in no-action mode.
                 if matches!(path.as_str(), "/usr/sbin/watchdog" | "/opt/records/shutdown") {
                     cmd.arg("--tmpfs=/run:mode=0755,size=1m");
@@ -627,7 +641,23 @@ fn capture(
             }
             // Docker serializes argv as JSON. Encode malformed arguments
             // before crossing that boundary. The wrapper restores each word.
-            for arg in &case.argv {
+            // Inetutils ping is IPv4-only, and traceroute prints numeric
+            // addresses by default. The board also asks for Linux's explicit
+            // spellings. Replay passes them through to our commands.
+            let mut args = case.argv.as_slice();
+            if case.env.contains_key("LOOPBACK_PEER")
+                && matches!(
+                    (
+                        oracle.name(),
+                        case.id.as_str(),
+                        args.first().and_then(|a| a.to_str())
+                    ),
+                    ("ping", "small", Some("-4")) | ("traceroute", "gateway", Some("-n"))
+                )
+            {
+                args = &args[1..];
+            }
+            for arg in args {
                 if let Some(text) = arg.to_str() {
                     cmd.arg(format!("s{text}"));
                 } else {

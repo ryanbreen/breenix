@@ -4,6 +4,8 @@ mod backlog;
 mod capture;
 #[path = "../../../userland/btest/src/compare.rs"]
 mod compare;
+#[path = "../../../userland/btest/src/daemon.rs"]
+mod daemon;
 #[cfg(target_os = "freebsd")]
 #[path = "freebsd.rs"]
 mod host;
@@ -149,6 +151,7 @@ fn helpers(program: &str, case: &Case) -> Vec<&'static str> {
         }
     }
     match (program, case.id.as_str()) {
+        ("inetd", "dispatch") => names.push("cat"),
         ("ed", "shell") | ("tar", "command" | "child-ignore" | "child-reset") => names.push("cat"),
         ("sed", "mode" | "permissions") => names.push("stat"),
         ("tar", "check-link") => names.push("ln"),
@@ -474,6 +477,9 @@ fn run_case(
     let mut goldens = variant
         .goldens(suite, case)
         .map_err(|e| format!("load goldens: {e}"))?;
+    if matches!(program, "ping" | "traceroute") && case.id == "gateway" {
+        compare::gateway(&mut goldens.out, std::net::Ipv4Addr::LOCALHOST);
+    }
     DirBuilder::new()
         .mode(0o700)
         .create(dir)
@@ -668,6 +674,7 @@ fn run_case(
         )
         .into());
     }
+    let client = daemon::Client::prepare(&mut cmd, program, &case.id)?;
     let peer = peer::Peer::start(program, &case.id)?;
     let prefix = variant.prefix(case, &goldens.out);
     #[cfg(target_os = "linux")]
@@ -686,6 +693,7 @@ fn run_case(
         deadline,
         budget,
     )?;
+    client.finish()?;
     peer.finish()?;
     if let Some(target) = target {
         target.finish()?;

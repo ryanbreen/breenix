@@ -19,6 +19,9 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+wget = { path = "../../wget" }
+inetd = { path = "../../inetd" }
+tftpd = { path = "../../tftpd" }
 tftp = { path = "../../tftp" }
 telnet = { path = "../../telnet" }
 rdate = { path = "../../rdate" }
@@ -54,6 +57,7 @@ wall = { path = "../../wall" }
 write = { path = "../../write" }
 mesg = { path = "../../mesg" }
 nologin = { path = "../../nologin" }
+ping = { path = "../../ping" }
 pinky = { path = "../../pinky" }
 users = { path = "../../users" }
 utmpdump = { path = "../../utmpdump" }
@@ -196,6 +200,7 @@ timeout = { path = "../../timeout" }
 touch = { path = "../../touch" }
 tput = { path = "../../tput" }
 tr = { path = "../../tr" }
+traceroute = { path = "../../traceroute" }
 tree = { path = "../../tree" }
 true = { path = "../../true" }
 truncate = { path = "../../truncate" }
@@ -258,6 +263,7 @@ znew = { path = "../../znew" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
+ntpd = { path = "../../ntpd" }
 ss = { path = "../../ss" }
 arp = { path = "../../arp" }
 ifconfig = { path = "../../ifconfig" }
@@ -294,6 +300,8 @@ vigr = { path = "../../vigr" }
 vipw = { path = "../../vipw" }
 agetty = { path = "../../agetty" }
 getty = { path = "../../getty" }
+telnetd = { path = "../../telnetd" }
+ftpd = { path = "../../ftpd" }
 login = { path = "../../login" }
 su = { path = "../../su" }
 runuser = { path = "../../runuser" }
