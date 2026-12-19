@@ -3,9 +3,17 @@
 #[path = "../kernel/src/drivers/i6300esb.rs"]
 mod i6300esb;
 #[path = "../kernel/src/drivers/watchdog_round.rs"]
-mod watchdog_round;
+pub mod watchdog_round;
 
 use i6300esb::{Bus, Watchdog};
+
+#[test]
+fn reload_never_extends_either_deadline() {
+    assert_eq!(i6300esb::preloads(120_000, None, 0), Some([61035, 61036]));
+    assert_eq!(i6300esb::preloads(120_000, Some(4000), 3000), Some([509, 509]));
+    assert_eq!(i6300esb::preloads(4000, Some(8000), 3000), Some([509, 509]));
+    assert_eq!(i6300esb::preloads(4000, Some(8000), 4000), None);
+}
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Debug, PartialEq)]
@@ -134,6 +142,20 @@ impl Bus for FakeBus {
 fn device(expired: bool) -> (Watchdog<FakeBus>, Rc<RefCell<Device>>) {
     let d = Rc::new(RefCell::new(Device::new(expired)));
     (Watchdog::new(FakeBus(d.clone())), d)
+}
+
+#[test]
+fn dedicated_watchdog_can_disarm_after_magic_close() {
+    let (mut watchdog, d) = device(false);
+    watchdog.reload(Some(91_000), 1_000);
+    assert_eq!(d.borrow().lock, 2);
+    assert!((90_000_000_000..90_001_000_000).contains(&d.borrow().timeout_ns()));
+    watchdog.reload(Some(6_000), 5_000);
+    assert_eq!(d.borrow().preload, [509, 509]);
+    assert_eq!(d.borrow().reloads, 2);
+    watchdog.reload(None, 5_500);
+    assert_eq!(d.borrow().lock, 0);
+    assert_eq!(d.borrow().reloads, 2);
 }
 
 #[test]

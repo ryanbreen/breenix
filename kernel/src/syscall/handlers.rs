@@ -715,6 +715,11 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                 }
             }
             match device_type {
+                DeviceType::Random | DeviceType::Urandom | DeviceType::Watchdog =>
+                    match crate::fs::devfs::device_write(device_type, &buffer) {
+                        Ok(n) => SyscallResult::Ok(n as u64),
+                        Err(e) => SyscallResult::Err(e as u64),
+                    },
                 DeviceType::Kmsg => match crate::fs::devfs::audit_write(&buffer) {
                     Ok(n) => SyscallResult::Ok(n as u64),
                     Err(e) => SyscallResult::Err(e as u64),
@@ -1145,6 +1150,14 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
         }
     };
 
+    if let FdKind::Device(device) = &fd_entry.kind {
+        if let Some(len) = device.random_limit(count) {
+            if !fd_entry.readable() { return SyscallResult::Err(9); }
+            let wait = *device == crate::fs::devfs::DeviceType::Random;
+            drop(manager_guard);
+            return super::random::read_device(buf_ptr, len, wait);
+        }
+    }
     // Do not log reads of the log itself. A diagnostic per read would
     // keep a reader permanently ready on debug builds.
     if let FdKind::Device(crate::fs::devfs::DeviceType::Kmsg) = &fd_entry.kind {

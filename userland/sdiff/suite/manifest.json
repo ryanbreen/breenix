@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "program": "sdiff",
+  "binary": "sdiff",
+  "cases": [
+    {
+      "id": "left",
+      "argv": [
+        "-lw40",
+        "mine",
+        "theirs"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "changes",
+      "argv": [
+        "-sw30",
+        "mine",
+        "theirs"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "choose",
+      "argv": [
+        "-w40",
+        "-o",
+        "result",
+        "mine",
+        "theirs"
+      ],
+      "source": "gnu",
+      "tree": [
+        "result"
+      ],
+      "fixture": "sample"
+    }
+  ]
+}

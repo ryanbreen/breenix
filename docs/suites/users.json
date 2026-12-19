@@ -209,6 +209,30 @@
       "title": "/proc, device nodes and privileged ports by owner and mode",
       "cases": [
         {
+          "id": "locks",
+          "title": "Both advisory lock classes identify the held file and range"
+        },
+        {
+          "id": "slabinfo",
+          "title": "Slab cache statistics use the version 2.1 layout"
+        },
+        {
+          "id": "tpgid",
+          "title": "Process stat agrees with the controlling terminal foreground group"
+        },
+        {
+          "id": "fd-links",
+          "title": "Descriptor links reopen the redirected standard input"
+        },
+        {
+          "id": "random",
+          "title": "Random devices return bytes within their documented read limits"
+        },
+        {
+          "id": "watchdog",
+          "title": "Exclusive watchdog open, timeout, keepalive, and magic close"
+        },
+        {
           "id": "proc-fd-other",
           "title": "Refuse descriptor and private process access across users"
         },
@@ -509,6 +533,10 @@
         {
           "id": "openssh-root-refused",
           "title": "The boot host's OpenSSH is refused root with the operator's key, and the same key logs in as the operator account"
+        },
+        {
+          "id": "vi-hangup",
+          "title": "An SSH session terminates vi by SIGHUP after init ignored it"
         },
         {
           "id": "ssh-identity",

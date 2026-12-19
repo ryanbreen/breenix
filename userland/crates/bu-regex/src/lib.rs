@@ -419,3 +419,30 @@ impl Prog {
         }
     }
 }
+
+/// Translate locate and updatedb patterns to basic regex syntax. Grouping and alternation use
+/// BRE escapes, but + and ? repeat unless quoted or in a bracket set.
+pub fn emacs(pattern: &[u8]) -> Vec<u8> {
+    let mut result = Vec::new();
+    let mut input = pattern.iter().copied();
+    let mut set = false;
+    while let Some(c) = input.next() {
+        if !set && c == b'\\' {
+            if let Some(next) = input.next() {
+                if !matches!(next, b'+' | b'?') {
+                    result.push(c)
+                }
+                result.push(next);
+                continue;
+            }
+        }
+        match c {
+            b'[' => set = true,
+            b']' => set = false,
+            b'+' | b'?' if !set => result.push(b'\\'),
+            _ => (),
+        }
+        result.push(c)
+    }
+    result
+}

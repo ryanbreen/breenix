@@ -1,0 +1,44 @@
+{
+  "format": 1,
+  "program": "pv",
+  "binary": "pv",
+  "cases": [
+    {
+      "id": "copy",
+      "argv": [
+        "-pter",
+        "-s",
+        "1K",
+        "a",
+        "-",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "stdin",
+      "argv": [],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "meter",
+      "argv": [
+        "-fp",
+        "-s",
+        "2"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "timer",
+      "argv": [
+        "-fte",
+        "-s",
+        "2"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

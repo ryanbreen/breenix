@@ -1,0 +1,6 @@
+limit	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 locate	locate 4.10.0-3
+regex	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 locate	locate 4.10.0-3
+exists	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 locate	locate 4.10.0-3
+none	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 locate	locate 4.10.0-3
+plus	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 locate	locate 4.10.0-3
+byte	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 locate	locate 4.10.0-3

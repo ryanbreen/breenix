@@ -1,0 +1,20 @@
+.TH UUIDPARSE 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+uuidparse \- inspect UUID variants, generation methods, and timestamps
+.SH SYNOPSIS
+.B uuidparse
+[OPTION]... [UUID]...
+.SH DESCRIPTION
+Read space-separated values from standard input when no operands
+are given. Invalid values retain their input spelling. Versions 1,
+6, and 7 include a time, shown in the local time zone.
+.SH OPTIONS
+.TP
+.B \-n, \-\-noheadings
+Omit column titles.
+.TP
+.B \-o, \-\-output LIST
+Select UUID, VARIANT, TYPE, or TIME in comma-separated order.
+.TP
+.B \-r, \-\-raw
+Separate fields with a single space and escape whitespace.

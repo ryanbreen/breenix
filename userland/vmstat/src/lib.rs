@@ -220,10 +220,12 @@ fn columns(out: &mut dyn Write, cells: &[String], wide: bool) -> io::Result<()> 
     Ok(())
 }
 fn slabs(proc: &Proc, out: &mut dyn Write) -> io::Result<()> {
-    // Breenix procfs::generate_slabinfo emits active/free/total/objsize/pct.
-    // The allocator does not publish objects per slab.
+    let report = fs::read(proc.procfs().join("slabinfo"))?;
+    let rows = report
+        .strip_prefix(b"slabinfo - version: 2.1\n")
+        .ok_or_else(|| io::Error::other("unsupported slabinfo version"))?;
     writeln!(out, "Cache                       Num  Total   Size  Pages")?;
-    for row in fs::read(proc.procfs().join("slabinfo"))?.split(|&v| v == b'\n') {
+    for row in rows.split(|&v| v == b'\n') {
         if row.is_empty() || row.starts_with(b"#") {
             continue;
         }
@@ -231,18 +233,24 @@ fn slabs(proc: &Proc, out: &mut dyn Write) -> io::Result<()> {
             .split(u8::is_ascii_whitespace)
             .filter(|v| !v.is_empty())
             .collect::<Vec<_>>();
-        if fields.len() != 6 {
+        if fields.len() != 16 {
             return Err(io::Error::other("malformed slabinfo"));
         }
         out.write_all(fields[0])?;
-        for (i, width) in [(1, 31usize.saturating_sub(fields[0].len())), (3, 7), (4, 7)] {
+        // Active objects, total objects, object size, and pages per slab.
+        for (i, width) in [
+            (1, 31usize.saturating_sub(fields[0].len())),
+            (2, 7),
+            (3, 7),
+            (5, 7),
+        ] {
             let value = std::str::from_utf8(fields[i])
                 .ok()
                 .and_then(|v| v.parse::<u64>().ok())
                 .ok_or_else(|| io::Error::other("invalid slab count"))?;
             write!(out, "{value:>width$}")?
         }
-        writeln!(out, "      -")?
+        writeln!(out)?
     }
     Ok(())
 }

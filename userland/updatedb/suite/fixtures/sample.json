@@ -1,0 +1,36 @@
+{
+  "entries": [
+    {
+      "path": "src",
+      "kind": "directory"
+    },
+    {
+      "path": "src/Alpha",
+      "kind": "file",
+      "hex": ""
+    },
+    {
+      "path": "src/alpha2",
+      "kind": "file",
+      "hex": ""
+    },
+    {
+      "path": "src/skip",
+      "kind": "directory"
+    },
+    {
+      "path": "src/skip/file",
+      "kind": "file",
+      "hex": ""
+    },
+    {
+      "path": "other",
+      "kind": "directory"
+    },
+    {
+      "path": "other/leaf",
+      "kind": "file",
+      "hex": ""
+    }
+  ]
+}

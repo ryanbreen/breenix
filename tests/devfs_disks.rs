@@ -17,10 +17,18 @@ use device_type::DeviceType;
 #[path = "../kernel/src/fs/devfs/disks.rs"]
 mod disks;
 
+#[test]
+fn random_read_limits() {
+    assert_eq!(DeviceType::Random.random_limit(513), Some(512));
+    assert_eq!(DeviceType::Urandom.random_limit(64), Some(64));
+    assert_eq!(DeviceType::Urandom.random_limit(u64::MAX), Some(32 * 1024 * 1024));
+    assert_eq!(DeviceType::Zero.random_limit(8), None);
+}
+
 fn existing_devices() -> Vec<DeviceType> {
     use DeviceType::*;
     let mut devices = vec![Null, InputEvents, Uinput, Ufs, Kmsg, ScreenEvidence, ConsoleSerial,
-        Zero, Console, Tty, Rtc, Ptmx, Tty0];
+        Random, Urandom, Watchdog, Zero, Console, Tty, Rtc, Ptmx, Tty0];
     devices.extend((1..=6).map(Vt));
     devices.extend((0..=6).map(Vcs));
     devices.extend((0..=6).map(Vcsa));

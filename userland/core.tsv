@@ -34,6 +34,7 @@ dc
 dd
 df
 diff
+diff3
 dir
 dircolors
 dirname
@@ -49,6 +50,7 @@ expr
 factor
 false
 fgrep
+fincore
 find
 flock
 fmt
@@ -69,12 +71,14 @@ hostid
 hostname
 id
 install
+ipcalc
 join
 kill
 less
 lesskey
 link
 ln
+locate
 logger
 logname
 look
@@ -107,6 +111,7 @@ pr
 printenv
 printf
 ptx
+pv
 pwd
 readlink
 realpath
@@ -120,6 +125,7 @@ rmdir
 run-parts
 script
 scriptreplay
+sdiff
 sed
 seq
 setsid
@@ -153,6 +159,7 @@ tr
 tree
 true
 truncate
+ts
 tset
 tsort
 tty
@@ -166,11 +173,13 @@ unlink
 unlzma
 unxz
 unzip
+updatedb
 users
 utmpdump
 uudecode
 uuencode
 uuidgen
+uuidparse
 vdir
 vi
 view

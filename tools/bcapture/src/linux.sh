@@ -14,6 +14,8 @@ case "$1" in
         fi ;;
 esac
 path=/usr/bin/$1
+if [ "$1" = ipcalc ]; then path=/usr/bin/ipcalc-ng; fi
+if [ "$1" = updatedb ]; then path=/usr/bin/updatedb.findutils; fi
 if [ "$1" = rename ] && [ -x /usr/bin/rename.ul ]; then path=/usr/bin/rename.ul; fi
 if [ ! -x "$path" ]; then path=/usr/sbin/$1; fi
 test -f "$path" && test -x "$path" || exit 125

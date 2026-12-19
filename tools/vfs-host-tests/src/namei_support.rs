@@ -19,7 +19,10 @@ pub mod ipc {
     }
 }
 
+#[path = "../../../kernel/src/fs/devfs/links.rs"]
+pub mod links;
 pub mod devfs {
+    pub use super::links;
     pub fn lookup(_: &str) -> Option<()> {
         None
     }

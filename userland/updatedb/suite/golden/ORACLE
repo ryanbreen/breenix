@@ -1,0 +1,3 @@
+prune	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 updatedb.findutils	locate 4.10.0-3
+absolute	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 updatedb.findutils	locate 4.10.0-3
+pruned	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 updatedb.findutils	locate 4.10.0-3
