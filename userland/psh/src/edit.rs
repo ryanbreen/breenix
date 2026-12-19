@@ -266,7 +266,10 @@ impl Shell {
         }
         match text {
             Ok(mut text) => {
-                text.truncate(text.trim_ascii_end().len());
+                // Only the newline that ends the file is not the user's.
+                if text.ends_with(b"\n") {
+                    text.pop();
+                }
                 self.error_text(&[&text[..], b"\n"].concat());
                 Ok(Some(text))
             }
