@@ -56,13 +56,30 @@ fn limited(reply: Response, mut input: impl BufRead, limit: u64) -> Result<Vec<u
     Ok(out.0)
 }
 
-fn robots(base: &Url, opt: &Options) -> Result<Vec<u8>> {
-    let (reply, input) = exchange(&base.resolve(b"/robots.txt")?, opt, 0, None, false)?;
-    match reply.status {
-        200 => limited(reply, input, 512 * 1024),
-        400..=499 => Ok(Vec::new()),
-        _ => Err(io::Error::other("unable to retrieve robots.txt")),
+pub(super) fn robots(base: &Url, opt: &Options) -> Result<Vec<u8>> {
+    let mut url = base.resolve(b"/robots.txt")?;
+    for _ in 0..=5 {
+        let (reply, input) = exchange(&url, opt, 0, None, false)?;
+        match reply.status {
+            200 => return limited(reply, input, 512 * 1024),
+            301 | 302 | 303 | 307 | 308 => url = redirect(&url, &reply)?,
+            400..=499 => return Ok(Vec::new()),
+            _ => break,
+        }
     }
+    Err(io::Error::other("unable to retrieve robots.txt"))
+}
+
+fn redirect(url: &Url, reply: &Response) -> Result<Url> {
+    let next = url.resolve(
+        reply
+            .header(b"location")
+            .ok_or_else(|| io::Error::new(InvalidData, "missing Location"))?,
+    )?;
+    if next.scheme == Scheme::Ftp || url.scheme == Scheme::Https && next.scheme != Scheme::Https {
+        return Err(io::Error::new(InvalidData, "unsafe redirect"));
+    }
+    Ok(next)
 }
 
 // A 304 applies only to the document. Its links still need timestamp checks.
@@ -106,17 +123,7 @@ pub(super) fn get(
         let partial = reply.status == 206;
         match reply.status {
             301 | 302 | 303 | 307 | 308 => {
-                let next = url.resolve(
-                    reply
-                        .header(b"location")
-                        .ok_or_else(|| io::Error::new(InvalidData, "missing Location"))?,
-                )?;
-                if next.scheme == Scheme::Ftp
-                    || url.scheme == Scheme::Https && next.scheme != Scheme::Https
-                {
-                    return Err(io::Error::new(InvalidData, "unsafe redirect"));
-                }
-                url = next;
+                url = redirect(&url, &reply)?;
                 continue;
             }
             304 if since.is_some() && target.offset == 0 => {

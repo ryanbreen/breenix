@@ -114,6 +114,11 @@ impl Walk {
     }
 }
 fn blocked(rules: &[u8], path: &[u8]) -> bool {
+    let specific = rules.split(|b| *b == 10).any(|line| {
+        let (key, value) = split(split(line, b'#').0, b':');
+        key.trim_ascii().eq_ignore_ascii_case(b"user-agent")
+            && value.trim_ascii().eq_ignore_ascii_case(b"Wget")
+    });
     let mut active = false;
     let mut directives = false;
     let mut longest = 0;
@@ -127,7 +132,7 @@ fn blocked(rules: &[u8], path: &[u8]) -> bool {
                 active = false;
                 directives = false
             }
-            active |= value == b"*" || value.eq_ignore_ascii_case(b"Wget");
+            active |= !specific && value == b"*" || value.eq_ignore_ascii_case(b"Wget");
         } else if active
             && (key.eq_ignore_ascii_case(b"allow") || key.eq_ignore_ascii_case(b"disallow"))
         {

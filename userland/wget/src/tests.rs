@@ -198,3 +198,26 @@ fn resume_complete() -> Result<()> {
     assert!(walk.pending.iter().any(|(url, _)| url.path() == b"/child"));
     Ok(())
 }
+
+#[test]
+fn robots_redirect() -> Result<()> {
+    let url = peer(vec![
+        b"HTTP/1.1 302 Found\r\nLocation: /rules\r\n\r\n".to_vec(),
+        b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc".to_vec(),
+    ])?;
+    assert_eq!(web::robots(&url, &Options::default())?, b"abc");
+    Ok(())
+}
+#[test]
+fn robots_specific() -> Result<()> {
+    let url = Url::parse(b"https://a/")?;
+    let mut walk = spider::Walk::new(url.clone());
+    walk.robots =
+        Some(b"User-agent: *\nDisallow: /\nUser-agent: Wget\nDisallow: /private\n".to_vec());
+    for link in [b"public".as_slice(), b"private"] {
+        walk.enqueue(url.resolve(link)?, 0, &Options::default())?;
+    }
+    assert_eq!(walk.pending.len(), 2);
+    assert_eq!(walk.pending.back().unwrap().0.path(), b"/public");
+    Ok(())
+}
