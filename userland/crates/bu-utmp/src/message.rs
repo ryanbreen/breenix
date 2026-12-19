@@ -69,7 +69,7 @@ pub fn printable(bytes: &[u8]) -> Vec<u8> {
     for chunk in bytes.utf8_chunks() {
         for c in chunk.valid().chars() {
             match c {
-                '\n' | '\t' => out.push(c as u8),
+                '\n' | '\t' | '\x07' => out.push(c as u8),
                 '\0'..='\x1f' | '\x7f' => out.extend([b'^', c as u8 ^ 64]),
                 '\u{80}'..='\u{9f}' => write!(out, "\\302\\{:03o}", c as u8).unwrap(),
                 _ => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),

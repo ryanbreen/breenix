@@ -45,6 +45,11 @@ fn private_terminal_obeys_mesg_and_receives_bytes() {
 }
 
 #[test]
+fn alert_rings_the_recipient_terminal() {
+    assert_eq!(message::printable(b"b\x07c"), b"b\x07c");
+}
+
+#[test]
 fn chooses_most_recent_of_writable_logins() {
     let mut records = [Record::default(), Record::default()];
     for (r, line) in records.iter_mut().zip([b"tty1", b"tty2"]) {
