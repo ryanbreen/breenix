@@ -17,17 +17,31 @@ use std::{
 #[test]
 fn full_account_still_runs_a_command() {
     // A hard limit of one stops this child from forking, and exec(2) still
-    // works. The test account is not root, which the limit exempts.
+    // works. getrlimit(2) exempts root and two capabilities, so check that
+    // the fork fails with EAGAIN before trusting the result.
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.arg("--list").stdout(std::process::Stdio::null());
     unsafe extern "C" {
         fn setrlimit(which: i32, pair: *const [u64; 2]) -> i32;
+        fn fork() -> i32;
+        fn _exit(status: i32) -> !;
     }
     // SAFETY: only system calls on live stack storage between fork and exec.
     unsafe {
         command.pre_exec(|| {
             if setrlimit(6, &[1, 1]) < 0 {
                 return Err(io::Error::last_os_error());
+            }
+            match fork() {
+                0 => _exit(0),
+                // EPERM: the limit exempts this account.
+                pid if pid > 0 => return Err(io::Error::from_raw_os_error(1)),
+                _ => {
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() != Some(11) {
+                        return Err(error);
+                    }
+                }
             }
             limit_processes()
         });
