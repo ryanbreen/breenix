@@ -1,0 +1,103 @@
+#![forbid(unsafe_code)]
+use std::{
+    ffi::OsString,
+    io::{self, Write},
+    process::ExitCode,
+};
+
+use bu_diag::Diagnostics;
+const HELP:&str="Usage: mkfs [-V] [-t TYPE] [OPTIONS] IMAGE [BLOCKS]\n  -t, --type TYPE  Select mkfs.TYPE (default ext2)\n  -V, --verbose    Show the command. Twice prints it without running it.\nFilesystem options follow the type. Only regular image files are accepted.\n  -h, --help     Show this guide\n      --version  Show the version\n";
+pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let diag = Diagnostics("mkfs");
+    if let Err(e) = bu_sys::default_sigpipe() {
+        return diag.error(e, 1);
+    }
+    let args: Vec<_> = argv.skip(1).collect();
+    match args.first().map(|s| s.as_encoded_bytes()) {
+        Some(b"--help" | b"-h") => return diag.help(HELP, 0),
+        Some(b"--version") => return diag.version(env!("CARGO_PKG_VERSION"), 0),
+        _ => {}
+    }
+    let mut out = io::stdout().lock();
+    match run(&args, &mut out).and_then(|code| {
+        out.flush()?;
+        Ok(code)
+    }) {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => diag.error(e, 1),
+    }
+}
+
+use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path, process::Command};
+fn run(args: &[OsString], out: &mut impl Write) -> io::Result<u8> {
+    let mut kind = OsStr::new("ext2");
+    let mut verbose = 0;
+    let mut words = args.iter().peekable();
+    while let Some(word) = words.peek() {
+        match word.as_bytes() {
+            b"-t" | b"--type" => {
+                words.next();
+                kind = words
+                    .next()
+                    .ok_or_else(|| io::Error::other("missing filesystem type"))?
+            }
+            b"-V" | b"--verbose" => {
+                verbose += 1;
+                words.next();
+            }
+            b"-VV" => {
+                verbose += 2;
+                words.next();
+            }
+            b"--" => {
+                words.next();
+                break;
+            }
+            s if s.starts_with(b"-t") || s.starts_with(b"--type=") => {
+                kind = OsStr::from_bytes(&s[if s[1] == b't' { 2 } else { 7 }..]);
+                words.next();
+            }
+            _ => break,
+        }
+    }
+    if !matches!(kind.as_bytes(), b"minix" | b"ext2" | b"fat" | b"vfat") {
+        return Err(io::Error::other("unsupported filesystem type"));
+    }
+    let mut tool = OsString::from("mkfs.");
+    tool.push(kind);
+    let rest = words.cloned().collect::<Vec<_>>();
+    if rest.is_empty() {
+        return Err(io::Error::other("missing image"));
+    }
+    if verbose != 0 {
+        writeln!(out, "mkfs from Wonderland {}", env!("CARGO_PKG_VERSION"))?;
+        for word in std::iter::once(&tool).chain(&rest) {
+            out.write_all(word.as_bytes())?;
+            out.write_all(b" ")?
+        }
+        writeln!(out)?;
+        out.flush()?;
+        if verbose > 1 {
+            return Ok(0);
+        }
+    }
+    if kind == "minix" {
+        return Ok(
+            if mkfs_minix::main(std::iter::once(tool).chain(rest)) == ExitCode::SUCCESS {
+                0
+            } else {
+                8
+            },
+        );
+    }
+    let [path] = rest.as_slice() else {
+        return Err(io::Error::other("expected one image"));
+    };
+    bu_probe::image(Path::new(path), false)?;
+    Ok(Command::new(tool)
+        .arg("--")
+        .arg(path)
+        .status()?
+        .code()
+        .unwrap_or(1) as u8)
+}

@@ -8,6 +8,7 @@ base64
 basename
 basenc
 bc
+blkid
 bracket
 bunzip2
 bzcat
@@ -55,6 +56,8 @@ find
 flock
 fmt
 fold
+fsck
+fsck-minix
 gawk
 getconf
 getopt
@@ -91,9 +94,12 @@ md5sum
 mesg
 mkdir
 mkfifo
+mkfs
+mkfs-minix
 mknod
 mktemp
 more
+mountpoint
 mv
 namei
 nice
@@ -191,6 +197,7 @@ whereis
 which
 who
 whoami
+wipefs
 write
 xargs
 xxd

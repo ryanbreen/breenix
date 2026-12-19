@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "program": "wipefs",
+  "binary": "wipefs",
+  "cases": [
+    {
+      "id": "preview",
+      "argv": [
+        "-an",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "ext",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "erase",
+      "argv": [
+        "-a",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "ext",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "list",
+      "argv": [
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "ext"
+    }
+  ]
+}

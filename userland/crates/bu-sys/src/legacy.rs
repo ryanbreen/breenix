@@ -1,4 +1,6 @@
 // Breenix and Linux exports. Included at crate root.
+mod unmount;
+pub use unmount::unmount;
 #[cfg(target_os = "linux")]
 pub use os::abi::seek_extent;
 #[cfg(target_os = "linux")]

@@ -1,0 +1,27 @@
+.TH MOUNTPOINT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+mountpoint \- test a mount boundary
+.SH SYNOPSIS
+.B mountpoint [-qdx] [--nofollow] PATH
+.SH DESCRIPTION
+Test whether PATH starts a mounted filesystem.
+.TP
+.B \-q, \-\-quiet
+Suppress messages
+.TP
+.B \-d, \-\-fs\-devno
+Print the mounted major and minor numbers
+.TP
+.B \-x, \-\-devno
+Print the device number of a block node
+.TP
+.B \-\-nofollow
+Reject a final symbolic link
+.TP
+.B \-h, \-\-help
+Show this guide
+.TP
+.B \-V, \-\-version
+Show the version
+.SH LIMITS
+Mount and filesystem tables are limited to 1 MiB and 16384 entries.

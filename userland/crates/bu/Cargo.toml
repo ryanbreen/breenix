@@ -19,6 +19,13 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+blkid = { path = "../../blkid" }
+fsck = { path = "../../fsck" }
+fsck-minix = { path = "../../fsck-minix" }
+mkfs = { path = "../../mkfs" }
+mkfs-minix = { path = "../../mkfs-minix" }
+mountpoint = { path = "../../mountpoint" }
+wipefs = { path = "../../wipefs" }
 logger = { path = "../../logger" }
 run-parts = { path = "../../run-parts" }
 syslogd = { path = "../../syslogd" }
@@ -231,6 +238,7 @@ znew = { path = "../../znew" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
+umount = { path = "../../umount" }
 crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
 klogd = { path = "../../klogd" }
