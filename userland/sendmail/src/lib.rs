@@ -175,9 +175,18 @@ fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
             addresses(bytes, &mut recipients)?;
         }
     }
-    let sender = sender
-        .or_else(|| std::env::var_os("USER").map(|s| s.as_bytes().to_vec()))
-        .unwrap_or_default();
+    let sender = match sender {
+        Some(address) => address,
+        None => {
+            let account = bu_sys::owner_name(bu_sys::user_ids().0).ok_or_else(invalid)?;
+            let host = bu_sys::system_fields()?;
+            let name = host[1].as_bytes();
+            if account.is_empty() || name.is_empty() {
+                return Err(invalid());
+            }
+            [account.as_bytes(), b"@", name].concat()
+        }
+    };
     let mut paths = Vec::new();
     addresses(&sender, &mut paths)?;
     if paths.len() != 1 && !sender.is_empty() && sender != b"<>" {
