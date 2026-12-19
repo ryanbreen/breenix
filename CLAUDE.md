@@ -377,8 +377,9 @@ Breenix will not port, vendor or link musl, glibc, newlib, bionic or any other e
 - Linux syscall numbers and struct layouts are interface facts and may come from the published ABI headers
   or kernel documentation; implementations may not.
 - `libs/libbreenix-libc` is the seed. Rust std on Breenix and the SDK will sit on this library.
-- The Shell & POSIX utilities image builder installs BusyBox built against clean-room
-  `libbreenix-libc` in `/bin` and `/sbin`. The musl stand-in is retired by this effort;
+- `/bin/sh` and `/bin/ash` are psh, and the commands come from `userland/`. The image builder installs
+  BusyBox built against clean-room `libbreenix-libc` only in `/usr/libexec/breenix/libc/bin`, off PATH, as
+  the libc suite's test corpus. The musl stand-in is retired by this effort;
   no new work may take a dependency on musl or glibc.
 - Acceptance includes BusyBox (operator, 2026-10-07): the libc suite's `busybox` category (the libc effort's
   "BusyBox built on our libc" milestone) compiles BusyBox applets against Breenix's own libc and runs a usage

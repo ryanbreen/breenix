@@ -217,7 +217,7 @@ def every_invoked_tool_is_in_the_sealed_bundle(directory, bundles, host_tools):
             image = Path(installed)
             subprocess.run([ROOT / "scripts/install-libc-busybox.sh", image_dir,
                             ROOT / VENDOR / "required-applets", image], check=True, timeout=5)
-            missing[arch] = unresolved_tools(staged, image / "bin", *calls)
+            missing[arch] = unresolved_tools(staged, image / "usr/local/libc/bin", *calls)
     assert not any(missing.values()), f"unresolved BusyBox commands: {missing}"
 
 

@@ -69,7 +69,11 @@ impl Paths {
                 "/usr/libexec/breenix/libc/bin/sh",
                 "/usr/libexec/breenix/libc/bin",
             ),
-            Suite::Utilities => ("/bin/busybox", "/bin/sh", "/bin:/usr/bin"),
+            Suite::Utilities => (
+                "/usr/libexec/breenix/libc/bin/busybox",
+                "/bin/sh",
+                "/bin:/usr/bin",
+            ),
         };
         Self {
             busybox: busybox.into(),
@@ -200,7 +204,7 @@ mod under_test {
 
         let utilities = Paths::load(&fixture.record(), Suite::Utilities).unwrap();
         assert!(!utilities.selected);
-        assert_eq!(utilities.busybox, "/bin/busybox");
+        assert_eq!(utilities.busybox, libc.busybox);
         assert_eq!(utilities.sh, "/bin/sh");
         assert_eq!(utilities.path, "/bin:/usr/bin");
     }

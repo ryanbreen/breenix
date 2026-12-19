@@ -3,7 +3,7 @@
 # compile/link results in the build's applets.json. Missing applets
 # fail the build. The build digest includes the patches applied after extraction.
 # Outputs are libc-busybox.elf and
-# libc-busybox.links, installed in /bin and /usr/local/libc/bin as hard links.
+# libc-busybox.links, installed as hard links in the libc suite's own directory.
 # Usage: scripts/build-libc-busybox.sh --arch aarch64|x86_64 [--workload-reference]
 # --workload-reference writes its build and applet list in target/libc-busybox-reference.
 set -euo pipefail

@@ -11,8 +11,8 @@
 //! Breenix's libc and installed, each of its cases fails saying so.
 //!
 //! By default the busybox cases run applets of a BusyBox built against Breenix's libc, installed as
-//! /usr/libexec/breenix/libc/bin/busybox with its applets linked beside it. The /bin BusyBox is the same
-//! clean-room-libc build; the suite uses its own applet-link directory on PATH.
+//! /usr/libexec/breenix/libc/bin/busybox with its applets linked beside it. That directory is the suite's
+//! whole PATH, and no other directory of the image has a BusyBox name.
 //! Until that BusyBox is installed, each busybox case fails saying so; an applet the
 //! build left out fails with what BusyBox printed.
 //! The under-test record can select a different BusyBox, shell and applet PATH.

@@ -61,6 +61,12 @@ if [ -f "$binaries/bracket.elf" ]; then
     rm -f "$root/bin/["
     ln -s ../usr/libexec/breenix/bracket "$root/bin/["
 fi
+# psh is the system shell. The links follow an update of that one file.
+if [ -f "$binaries/psh.elf" ]; then
+    for name in sh ash; do
+        ln -s ../usr/bin/psh "$root/bin/$name"
+    done
+fi
 # Cargo package stems use hyphens. Keep the public dotted spellings
 # attached to the individual binaries across atomic btest replacements.
 for name in mkfs-minix fsck-minix mkfs-fat mkfs-vfat mkfs-ext2 fsck-ext2; do
@@ -88,7 +94,7 @@ if [ -f "$binaries/nologin.elf" ]; then
     ln -s ../../bin/nologin "$root/usr/sbin/nologin"
 fi
 for name in true false; do
-    if [ -f "$binaries/$name.elf" ]; then
+    if [ -f "$binaries/userland-$name.elf" ] || [ -f "$binaries/$name.elf" ]; then
         ln -s "../bin/$name" "$root/sbin/$name"
     fi
 done

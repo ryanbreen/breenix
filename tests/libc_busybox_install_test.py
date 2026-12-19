@@ -26,16 +26,16 @@ class BusyboxInstallTests(unittest.TestCase):
                                str(self.binaries), str(self.required), str(self.image)],
                               capture_output=True, text=True)
 
-    def test_all_paths_share_one_executable_inode(self):
+    def test_corpus_shares_one_executable_inode_off_path(self):
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
-        busybox = self.image / 'bin/busybox'
+        corpus = Path('usr/local/libc/bin')
+        busybox = self.image / corpus / 'busybox'
         self.assertEqual(busybox.stat().st_mode & 0o777, 0o755)
-        paths = ['bin/sh', 'bin/[', 'bin/cat', 'bin/true', 'bin/false',
-                 'sbin/true', 'sbin/false', 'usr/local/libc/bin/busybox',
-                 'usr/local/libc/bin/sh', 'usr/local/libc/bin/[']
-        for path in paths:
-            self.assertEqual((self.image / path).stat().st_ino, busybox.stat().st_ino)
+        files = [path for path in self.image.rglob('*') if not path.is_dir()]
+        self.assertEqual({path.relative_to(self.image) for path in files},
+                         {corpus / name for name in ('busybox', 'sh', '[', 'true', 'false', 'cat')})
+        self.assertEqual({path.stat().st_ino for path in files}, {busybox.stat().st_ino})
 
     def test_missing_required_applet_fails_before_image_creation(self):
         (self.binaries / 'libc-busybox.links').write_text('true\nfalse\n')
@@ -87,7 +87,7 @@ class BusyboxInstallTests(unittest.TestCase):
         # The incomplete fixture applet list makes the real installer fail.
         result = subprocess.run(['bash', '-euc',
             'mount() { :; }\numount() { printf "%s" "$1" > "$MARKER"; }\n'
-            'remove_test_ssh_temp() { :; }\n' + source[start:end]],
+            'remove_image_temps() { :; }\n' + source[start:end]],
             env=environment, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Required BusyBox applet not built:", result.stderr)

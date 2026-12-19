@@ -23,7 +23,7 @@ mode 0755 and owner root:root. Reinstalling replaces an existing SDK-managed reg
 are refused. Existing directory ownership and permissions are preserved.
 
 The tool reads back installed bytes and metadata before publishing the edit.
-It derives the disk's architecture from `/bin/busybox` and refuses a non-ELF,
+It derives the disk's architecture from `/sbin/init` and refuses a non-ELF,
 wrong-architecture ELF, ET_DYN image or executable containing `PT_INTERP` without changing
 the image. ARM64 programs work on ARM64 QEMU, Parallels and VMware images;
 x86-64 programs need an x86-64 image.

@@ -16,11 +16,11 @@ def check(image, arch):
     tool = next((p for p in candidates if p and os.access(p, os.X_OK)), None)
     if tool is None:
         raise ValueError('debugfs is required to check the image architecture')
-    result = subprocess.run([tool, '-R', 'cat /bin/busybox', str(image)], capture_output=True)
+    result = subprocess.run([tool, '-R', 'cat /sbin/init', str(image)], capture_output=True)
     errors = [line for line in result.stderr.splitlines() if not line.startswith(b'debugfs ')]
     data = result.stdout
     if result.returncode or errors or len(data) < 64 or data[:7] != b'\x7fELF\x02\x01\x01':
-        raise ValueError('cannot read an ELF64 /bin/busybox from the image')
+        raise ValueError('cannot read an ELF64 /sbin/init from the image')
     machine = struct.unpack_from('<H', data, 18)[0]
     expected = 183 if arch in ('arm64', 'aarch64') else 62
     if machine != expected:

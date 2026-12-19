@@ -13,13 +13,14 @@ binaries=$(cd "${2:-$root/userspace/programs/aarch64}" && pwd)
 image=$(mktemp -d)
 trap 'rm -r -- "$image"' EXIT
 mkdir "$image/empty"
+corpus=$image/usr/local/libc/bin
 "$root/scripts/install-libc-busybox.sh" "$binaries" "$root/vendor/busybox/required-applets" "$image"
 
 container=(docker run --rm --pull never --platform linux/arm64 --network none --read-only
            --tmpfs /tmp:rw,exec,size=64m --volume "$tests:/checks:ro")
-"${container[@]}" --volume "$image/bin:/image:ro" alpine:latest \
+"${container[@]}" --volume "$corpus:/image:ro" alpine:latest \
     sh /checks/check_receipts.sh /image/sha256sum
-"${container[@]}" --volume "$image/bin:/bin:ro" \
+"${container[@]}" --volume "$corpus:/bin:ro" \
     --volume "$image/empty:/usr/bin:ro" --volume "$image/empty:/sbin:ro" \
     --volume "$image/empty:/usr/sbin:ro" \
     --volume "$bundle/usr/share/breenix/toolchain/busybox:/fixture:ro" \

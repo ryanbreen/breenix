@@ -186,7 +186,7 @@ def operate(args):
                 print(installed)
             return
         if data is not None:
-            disk_machine = elf_machine(disk.read('/bin/busybox'), program=False)
+            disk_machine = elf_machine(disk.read('/sbin/init'), program=False)
             if machine != disk_machine:
                 raise ImageError('wrong architecture: program is ' + MACHINES[machine]
                                  + ', image is ' + MACHINES[disk_machine])
