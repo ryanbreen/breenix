@@ -194,6 +194,14 @@ table! {
         EBADF: i32 = 9;
     }
     "kill(2)" => process_and_descriptors { ESRCH: i32 = 3; }
+    "fcntl(2)" => shell_descriptors { F_DUPFD_CLOEXEC: i32 = 1030; }
+    "getrlimit(2)" => shell_limits {
+        RLIMIT_DATA: i32 = 2;
+        RLIMIT_STACK: i32 = 3;
+        RLIMIT_CORE: i32 = 4;
+        RLIMIT_NOFILE: i32 = 7;
+        RLIM_INFINITY: u64 = u64::MAX;
+    }
     "getpriority(2), setpriority(2)" => priority_selectors {
         PRIO_PROCESS: i32 = 0;
         PRIO_PGRP: i32 = 1;

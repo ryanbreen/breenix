@@ -1,0 +1,7 @@
+set -C
+echo one >f; echo $?
+echo two >f; echo $?
+echo three >|f; cat f
+echo four >>f; cat f
+echo five >/dev/null; echo $?
+set +C; echo six >f; cat f

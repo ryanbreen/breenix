@@ -1,0 +1,254 @@
+//! Script text, read one line at a time so that a command runs before the
+//! shell reads the next one.
+use crate::ast::Bytes;
+use std::io;
+
+/// What the parser needs from the shell.
+pub trait Host {
+    fn alias(&self, name: &[u8]) -> Option<Bytes>;
+    /// Read the next line of standard input. `first` is false inside a
+    /// command, for the secondary prompt.
+    fn read_line(&mut self, first: bool) -> io::Result<Option<Bytes>>;
+    /// Read the next line of the script file that is running.
+    fn read_script(&mut self) -> io::Result<Option<Bytes>>;
+    /// Show each line of input for `set -v`.
+    fn line_read(&mut self, line: &[u8]);
+    fn warn(&mut self, line: usize, message: &[u8]);
+    /// Whether another level of nesting fits on the stack.
+    fn deep(&self) -> bool;
+}
+
+enum Source {
+    Text {
+        data: Bytes,
+        next: usize,
+    },
+    /// Text that is not lines, as a prompt.
+    Fragment(Option<Bytes>),
+    Stdin,
+    Script,
+}
+
+/// An alias whose replacement the parser is still reading.
+struct Active {
+    name: Bytes,
+    end: usize,
+}
+
+pub struct Input {
+    source: Source,
+    buf: Bytes,
+    pub pos: usize,
+    pub line: usize,
+    eof: bool,
+    /// Why the input ended, if that was not its end.
+    pub failed: Option<io::Error>,
+    /// Text that the shell has shown for `set -v` already.
+    seen: bool,
+    aliases: Vec<Active>,
+    /// Where an alias value ending in a blank ends. The word there can be an
+    /// alias too.
+    next_alias: Option<usize>,
+}
+
+impl Input {
+    fn new(source: Source, line: usize) -> Self {
+        Self {
+            source,
+            buf: Vec::new(),
+            pos: 0,
+            line,
+            eof: false,
+            failed: None,
+            seen: false,
+            aliases: Vec::new(),
+            next_alias: None,
+        }
+    }
+    pub fn text(data: Bytes, line: usize) -> Self {
+        Self::new(Source::Text { data, next: 0 }, line)
+    }
+    /// Part of other input, such as a here-document.
+    pub fn inner(data: Bytes, line: usize) -> Self {
+        Self {
+            seen: true,
+            ..Self::text(data, line)
+        }
+    }
+    pub fn fragment(data: Bytes, line: usize) -> Self {
+        Self::new(Source::Fragment(Some(data)), line)
+    }
+    pub fn stdin() -> Self {
+        Self::new(Source::Stdin, 1)
+    }
+    pub fn script() -> Self {
+        Self::new(Source::Script, 1)
+    }
+    pub fn is_stdin(&self) -> bool {
+        matches!(self.source, Source::Stdin)
+    }
+
+    /// Forget the previous command's text.
+    pub fn start_command(&mut self) {
+        self.buf.drain(..self.pos);
+        self.pos = 0;
+        self.aliases.clear();
+        self.next_alias = None;
+    }
+
+    /// Whether the text read so far is the last.
+    pub fn ended(&self) -> bool {
+        self.pos == self.buf.len()
+            && match &self.source {
+                Source::Text { data, next } => *next == data.len(),
+                Source::Fragment(_) | Source::Stdin | Source::Script => self.eof,
+            }
+    }
+
+    /// Drop the rest of the current line after an error.
+    pub fn discard_line(&mut self) {
+        self.pos = self.buf.len();
+    }
+
+    fn refill(&mut self, host: &mut dyn Host) -> bool {
+        if self.eof {
+            return false;
+        }
+        let line = match &mut self.source {
+            Source::Text { data, next } => {
+                let rest = &data[*next..];
+                let len = rest
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .map_or(rest.len(), |i| i + 1);
+                *next += len;
+                Ok((len > 0).then(|| rest[..len].to_vec()))
+            }
+            Source::Fragment(data) => {
+                self.eof = true;
+                self.buf = data.take().unwrap_or_default();
+                return !self.buf.is_empty();
+            }
+            Source::Stdin => host.read_line(self.buf.is_empty()),
+            Source::Script => host.read_script(),
+        };
+        let line = line.unwrap_or_else(|error| {
+            self.failed = Some(error);
+            None
+        });
+        let Some(mut line) = line else {
+            self.eof = true;
+            return false;
+        };
+        // The last line can lack its newline, unless that would continue it.
+        if !line.ends_with(b"\n") && !line.ends_with(b"\\") {
+            line.push(b'\n');
+        }
+        if !self.seen {
+            host.line_read(&line);
+        }
+        line.retain(|&b| b != 0);
+        self.buf.extend_from_slice(&line);
+        true
+    }
+
+    /// The byte `n` past the current one, taken as it is.
+    pub fn raw(&mut self, host: &mut dyn Host, n: usize) -> Option<u8> {
+        while self.buf.len() <= self.pos + n {
+            if !self.refill(host) {
+                return None;
+            }
+        }
+        Some(self.buf[self.pos + n])
+    }
+
+    /// The byte `n` past the current one, with line continuations removed.
+    /// No byte before it may be a backslash.
+    pub fn at(&mut self, host: &mut dyn Host, n: usize) -> Option<u8> {
+        for i in 0..=n {
+            while self.raw(host, i) == Some(b'\\') && self.raw(host, i + 1) == Some(b'\n') {
+                let at = self.pos + i;
+                self.splice(at, at + 2, &[]);
+                self.line += 1;
+            }
+        }
+        self.raw(host, n)
+    }
+
+    pub fn advance(&mut self, count: usize) {
+        let end = self.pos + count;
+        // A newline in an alias is not one of the script's.
+        let own = self.aliases.iter().map(|alias| alias.end).max();
+        let start = own.unwrap_or(0).clamp(self.pos, end);
+        let passed = &self.buf[start..end];
+        self.line += passed.iter().filter(|&&b| b == b'\n').count();
+        self.pos = end;
+    }
+
+    /// Take the rest of the current line, with its newline.
+    pub fn take_line(&mut self, host: &mut dyn Host) -> Option<Bytes> {
+        self.raw(host, 0)?;
+        let rest = &self.buf[self.pos..];
+        let len = rest
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(rest.len(), |i| i + 1);
+        let line = rest[..len].to_vec();
+        self.advance(len);
+        Some(line)
+    }
+
+    pub fn slice(&self, start: usize) -> &[u8] {
+        &self.buf[start..self.pos]
+    }
+
+    /// The line that holds an offset, for a syntax error.
+    pub fn line_around(&self, pos: usize) -> &[u8] {
+        let start = self.buf[..pos]
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |i| i + 1);
+        let rest = &self.buf[start..];
+        &rest[..rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len())]
+    }
+
+    fn splice(&mut self, start: usize, end: usize, text: &[u8]) {
+        self.buf.splice(start..end, text.iter().copied());
+        let moved = |mark: usize| {
+            if mark >= end {
+                mark - (end - start) + text.len()
+            } else {
+                mark
+            }
+        };
+        for alias in &mut self.aliases {
+            alias.end = moved(alias.end);
+        }
+        self.next_alias = self.next_alias.map(moved);
+    }
+
+    /// Replace a name at the current position with its alias.
+    pub fn expand_alias(&mut self, host: &mut dyn Host, len: usize) -> bool {
+        let name = self.buf[self.pos..self.pos + len].to_vec();
+        let pos = self.pos;
+        if self.aliases.iter().any(|a| a.end > pos && a.name == name) {
+            return false;
+        }
+        let Some(value) = host.alias(&name) else {
+            return false;
+        };
+        self.splice(pos, pos + len, &value);
+        let end = pos + value.len();
+        self.aliases.push(Active { name, end });
+        if matches!(value.last(), Some(b' ' | b'\t')) {
+            self.next_alias = Some(end);
+        }
+        true
+    }
+
+    /// Whether this word follows an alias value that ends in a blank.
+    pub fn after_alias(&mut self) -> bool {
+        let pos = self.pos;
+        self.next_alias.take_if(|end| pos >= *end).is_some()
+    }
+}

@@ -1,0 +1,5 @@
+umask 022; umask; umask -S
+umask u=rwx,g=rx,o=; umask
+umask 077; umask -S; umask a+r; umask; umask go-w,a+x; umask
+umask 22; umask; umask 0; umask
+umask 8 2>/dev/null; echo $?; umask

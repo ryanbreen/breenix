@@ -1,0 +1,2 @@
+{prog}: -c: line 2: syntax error near unexpected token `)'
+{prog}: -c: line 2: `echo )'

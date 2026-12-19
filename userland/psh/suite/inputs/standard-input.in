@@ -1,0 +1,5 @@
+echo "$1 $2 $#"
+read l; echo "[$l]"
+data line
+cat
+to cat

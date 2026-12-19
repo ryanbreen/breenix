@@ -1,0 +1,6 @@
+echo 'echo "$missing"; echo no' >unbound
+(set -u; command eval 'echo "$missing"'; echo no); echo "$?"
+(set -u; command . ./unbound; echo no); echo "$?"
+(command eval ': </nodir/x'; echo no); echo "$?"
+command eval 'if' 2>/dev/null; echo a
+command . ./nofile 2>/dev/null; echo b

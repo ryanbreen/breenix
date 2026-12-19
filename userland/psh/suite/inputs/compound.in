@@ -1,0 +1,26 @@
+if true; then echo a; fi
+if false; then echo a; elif true; then echo b; else echo c; fi
+if false; then :; fi; echo $?
+if (exit 3); then :; else echo "else $?"; fi
+if
+true
+then
+echo t
+fi
+i=0; while [ $i -lt 3 ]; do i=$((i+1)); [ $i = 2 ] && continue; echo w$i; done
+until [ $i = 0 ]; do i=$((i-1)); done; echo $i
+while false; do :; done; echo $?
+for i in a "b c" d; do echo "$i"; done; echo "after $i"
+for i in; do echo no; done; echo $?
+set -- x y; for i do echo $i; done; for i
+do echo $i; done
+for do in do; do echo $do; done
+for a in 1 2
+do echo $a; done; case a in
+ b) echo b ;;
+ a|c) echo a-or-c
+esac
+(x=sub; echo $x); echo "[$x]"
+{ x=brace; echo $x; }; echo $x
+if true; then if false; then :; else for i in 1; do while :; do case 1 in 1) break;; esac; done; echo deep; done; fi; fi
+((echo nested); echo paren)

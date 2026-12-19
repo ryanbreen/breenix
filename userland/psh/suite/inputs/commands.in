@@ -1,0 +1,14 @@
+PATH=$PATH:bin1:bin2
+zz; hash -r
+second; echo $?
+./bin2/zz a 'b c'
+bin1/plain; echo $?
+./d; echo $?
+nope_cmd; echo $?
+./nope_cmd; echo $?
+"" 2>/dev/null; echo $?
+$nope; echo $?
+command zz; command -- echo a
+command -v cd if nope_cmd; echo $?
+f() { :; }; command -v f :; alias ll='ls -l'; command -v ll
+PATH=/nope; zz; echo $?; command echo builtin

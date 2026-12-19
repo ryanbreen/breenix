@@ -1,0 +1,6 @@
+cat <<$'END'
+END
+echo after
+cat <<a$'\x62'c
+$x
+abc

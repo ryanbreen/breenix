@@ -1,0 +1,8 @@
+readonly r=1
+(unset r; echo no); echo "$?"
+(unset bad-name a; echo no); echo "$?"
+(export bad-name=value; echo no); echo "$?"
+(readonly bad-name; echo no); echo "$?"
+command unset r; echo "went on $?"
+export bad-name a=1
+echo no

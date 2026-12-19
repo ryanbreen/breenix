@@ -1,0 +1,42 @@
+# Pieces of real scripts.
+set -eu
+usage() {
+    cat >&2 <<-EOF
+	how to: prog [-n] file...
+	  indented $(echo "subst")
+	EOF
+}
+usage 2>&1
+die() { printf '%s: %s\n' prog "$*" >&2; return 1; }
+die "a b" c 2>&1 || :
+n=0 files= level=
+while getopts nv:f: opt -n -v 3 -ffoo bar; do
+    case $opt in
+    n) n=$((n + 1)) ;;
+    v | V) level=$OPTARG ;;
+    f) files="$files $OPTARG" ;;
+    \?) usage; exit 2 ;;
+    esac
+done
+echo "$n $level$files $OPTIND"
+: "${EDITOR:=vi}"; echo $EDITOR
+path=/a/b/c.tar.gz; dir=${path%/*} base=${path##*/}; echo "$dir $base ${base%%.*} ${base#*.}"
+oldifs=$IFS; IFS=:; set -- /bin:/usr/bin::x; IFS=$oldifs; echo "$#"
+p=/bin:/usr/bin; IFS=:; set -- $p; IFS=$oldifs; echo "$# $1"
+list="one two
+three"; for w in $list; do printf '%s,' "$w"; done; echo
+printf '%s\n' "$list" | while IFS= read -r line; do echo "<$line>"; done
+i=10; while [ "$i" -gt 7 ]; do printf '%d ' "$i"; i=$((i - 1)); done; echo
+result=$(set +e; false; echo "rc=$?"); echo "$result"
+if ! out=$(nope_cmd 2>&1); then echo "failed"; fi
+exec 3>&1; r=$( { { echo data; echo st=5 >&4; } | cat >&3; } 4>&1 ); echo "$r"; exec 3>&-
+case "$-" in *i*) echo inter;; *) echo script;; esac
+for i in 1 2 3; do
+  echo $i
+done | (
+  read a
+  echo "first $a"
+  cat
+) &&
+echo end
+a=$((1)) b=${a}2 c="$b"'3'; echo $c$a

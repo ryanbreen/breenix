@@ -1,0 +1,9 @@
+show() { printf '<%s>' "$@"; echo; }
+show d/*; show d/*/*; show d/*.c; show 'd'/*.[ab]; show d/[!a].c; show d/.h*
+show "d/*"; show d/\*; show d/"a"*; show d/[a-b].c; show d/nope*; show d/?.c; show d/[[:alpha:]].c
+q='d/*.c'; show $q "$q"; v=$q; show "$v"
+set -f; show d/*; set +f
+cd d; show */; show *; show .[!.]*; show 'f'/*
+for i in *.c; do echo "i=$i"; done
+x=*.c; echo "$x" $x
+echo a > *.c; show *

@@ -1,0 +1,4 @@
+x=1; unset x; echo "[${x-gone}]"
+f() { :; }; unset -f f; f 2>/dev/null; echo $?
+x=1; x() { echo fn; }; unset x; x; echo "[$x]"
+unset -v nope; echo $?; unset -f nope; echo $?

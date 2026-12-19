@@ -1,0 +1,2 @@
+set -- -ab; getopts ab o; OPTIND=1; getopts ab o; echo "$o $OPTIND"
+OPTIND=1; getopts abc o -ab; OPTIND=1; getopts abc o -c; echo "$o $OPTIND"

@@ -1,0 +1,4 @@
+ulimit -S -n 50; ulimit -n; ulimit -S -n
+(ulimit -f 100; ulimit -f; ulimit -H -f)
+(ulimit -c 0; ulimit -c; ulimit -Sc)
+ulimit -n zz 2>/dev/null; echo $?

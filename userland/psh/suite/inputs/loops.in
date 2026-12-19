@@ -1,0 +1,9 @@
+for i in 1 2 3; do for j in a b; do [ $j = b ] && continue 2; echo $i$j; [ $i = 2 ] && break 2; done; done; echo $?
+while :; do while :; do break 5; done; echo no; done; echo out
+for i in a b; do for j in 1 2; do continue 2; done; echo no; done; echo $i$j
+for i in 1 2; do eval break; echo no; done; echo $i
+for i in 1 2; do (break); echo $i; done
+i=0; while i=$((i+1)); [ $i -lt 4 ]; do :; done; echo $i
+for i in 1 2; do false; continue; done; echo $?
+f() { for i in 1 2; do return $i; done; }; f; echo $?
+while true; do case x in x) break ;; esac; done; echo broke

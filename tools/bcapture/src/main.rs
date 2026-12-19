@@ -24,7 +24,8 @@ enum Oracle {
     },
 }
 
-fn container(scripts: bool) -> Command {
+/// docker(1) mounts tmpfs with noexec unless told otherwise.
+fn container(exec: bool) -> Command {
     let mut cmd = Command::new("docker");
     cmd.args([
         "run",
@@ -35,12 +36,12 @@ fn container(scripts: bool) -> Command {
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "--pids-limit=16",
-        if scripts {
-            "--tmpfs=/work:exec,size=64m"
+        "--tmpfs=/tmp",
+        if exec {
+            "--tmpfs=/work:size=64m,exec"
         } else {
             "--tmpfs=/work:size=64m"
         },
-        "--tmpfs=/tmp",
     ]);
     cmd
 }
@@ -114,6 +115,7 @@ impl Oracle {
         let name = match binary {
             "awk" => "gawk",
             "bracket" => "[",
+            "psh" => "bash",
             _ => binary,
         };
         // Resolve the actual file (including administrative tools) and its
@@ -250,8 +252,8 @@ impl Oracle {
                 Ok(cmd)
             }
             Self::Debian(path) | Self::Linux { path, .. } => {
-                // Only run-parts needs to execute its scripts in scratch.
-                let mut cmd = container(path == "/usr/bin/run-parts");
+                // A shell's cases also run the scripts in their fixtures.
+                let mut cmd = container(matches!(self.name(), "bash" | "run-parts"));
                 // ISC cron creates its validation temporary even for -n.
                 if path == "/usr/bin/crontab" {
                     cmd.arg("--tmpfs=/var/spool/cron:mode=0700,size=2m");
@@ -591,6 +593,10 @@ fn capture(
                         "stty"
                     },
                 );
+            }
+            if oracle.name() == "bash" {
+                // bash(1): follow POSIX where the default behavior differs.
+                cmd.arg("s--posix");
             }
             // Docker serializes argv as JSON. Encode malformed arguments
             // before crossing that boundary. The wrapper restores each word.

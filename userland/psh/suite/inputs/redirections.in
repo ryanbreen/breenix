@@ -1,0 +1,22 @@
+echo out 2>&1 >/dev/null
+{ echo err >&2; } 2>&1 | cat
+echo app >o; echo app2 >>o; cat <o; cat 0<o
+echo a >o; echo b 1<>o; cat o
+exec 3>f; echo hi >&3; echo two >&3; exec 3>&-; cat f
+exec 3<f; read l <&3; echo $l; read l <&3; echo $l; exec 3<&-
+read l <&3; echo $?
+{ echo data; echo st=5 >&4; } 4>g | cat; cat g
+echo c 2>&- ; echo $?
+f() { echo to-f; echo e >&2; } >h 2>&1; f; cat h
+while read a <&3; do echo "r:$a"; done 3<h
+x=name; echo n >$x; cat name; echo q >"sp ace"; cat "sp ace"
+>empty; cat empty; echo $?
+<nofile; echo $?
+cat <nofile; echo $?
+{ echo no; } <nofile; echo $?
+for i in 1; do echo no; done <nofile; echo $?
+echo x >/nodir/x; echo $?
+echo hi 9>k >&9; cat k
+exec 5>m 6>&5 5>&-; echo six >&6; exec 6>&-; cat m
+cat <f >n; cat n
+(exec >o; echo sub); echo main; cat o

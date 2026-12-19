@@ -1,0 +1,5 @@
+(echo $((1/0)); echo no); echo "s=$?"
+(echo $((5 % (2 - 2))); echo no); echo "s=$?"
+(readonly q=1; echo $((q=2)); echo no) 2>/dev/null; echo "s=$?"
+(set -u; echo $((zz+1)); echo no); echo "s=$?"
+echo end

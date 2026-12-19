@@ -1,0 +1,12 @@
+top=$PWD
+here() { case $PWD in "$top"*) echo "top${PWD#"$top"}";; *) echo "$PWD";; esac; }
+cd d; here; cd f; here; cd ..; here; cd ../d/./f/..; here
+cd - >/dev/null; here; echo "top${OLDPWD#"$top"}"
+cd "$top/link"; here; cd ..; here
+cd link; cd -P .; here; cd "$top"
+cd nodir; echo $?; here; cd set.sh; echo $?
+CDPATH=d; cd f >o; here; cd "$top"; unset CDPATH
+HOME=$top/d; cd; here
+(unset HOME; cd; echo $?)
+[ "$(pwd)" = "$PWD" ] && echo same; [ "$(pwd -P)" = "$PWD" ] && echo physical
+cd /; pwd; cd //; cd /usr/../; pwd

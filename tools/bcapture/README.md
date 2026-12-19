@@ -24,6 +24,11 @@ without a version flag. Keep the built image to replay that exact build.
 The same read-only mounts, network isolation and scratch copy described
 below apply to both Docker modes.
 
+`psh` suites run `bash --posix` from the image. Their scripts write files
+and then run them, so for bash alone the scratch copy permits execution.
+psh follows POSIX where bash differs, and those cases are manual. See the
+[suite's README](../../userland/psh/suite/README.md).
+
 ## Archives and compressors
 
 For output files, use the [tree field](../../userland/btest/README.md#outputs-and-decoder-cases).
