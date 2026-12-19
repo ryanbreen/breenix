@@ -47,6 +47,15 @@ impl Walk {
         Ok(())
     }
     pub fn scan(&mut self, base: &Url, mut page: &[u8], depth: usize, opt: &Options) -> Result<()> {
+        if depth == 0
+            && self.root.scheme == Scheme::Http
+            && base.scheme == Scheme::Https
+            && self.root.host == base.host
+        {
+            self.root.scheme = base.scheme;
+            self.root.port = base.port;
+            self.seen.insert(base.clone());
+        }
         // Common HTML links and embedded CSS url(...) references. Preserve octets.
         while !page.is_empty() {
             let start = page;

@@ -146,3 +146,16 @@ fn large_mirror() -> Result<()> {
     assert!(walk.pending.iter().any(|(u, _)| u.path() == b"/child"));
     Ok(())
 }
+
+#[test]
+fn upgrade_root() -> Result<()> {
+    let root = Url::parse(b"http://a/")?;
+    let mut walk = spider::Walk::new(root);
+    let base = Url::parse(b"https://a/")?;
+    walk.scan(&base, b"<a href='page'>", 0, &Options::default())?;
+    assert!(walk
+        .pending
+        .iter()
+        .any(|(url, _)| url.path() == b"/page" && url.scheme == Scheme::Https));
+    Ok(())
+}
