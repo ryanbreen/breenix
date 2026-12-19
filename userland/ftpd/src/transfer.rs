@@ -135,6 +135,14 @@ fn facts(meta: &Metadata, name: &[u8], out: &mut impl Write) -> io::Result<()> {
     out.write_all(b"\r\n")
 }
 fn list(path: &Path, verb: &[u8], mut out: TcpStream) -> io::Result<()> {
+    let mut path = path;
+    if verb == b"LIST" {
+        let bytes = path.as_os_str().as_bytes();
+        let mut args = bytes.splitn(2, |&b| b == b' ');
+        if matches!(args.next(), Some(b"-l" | b"-a" | b"-la" | b"-al")) {
+            path = Path::new(OsStr::from_bytes(args.next().unwrap_or(b".")));
+        }
+    }
     let mut show = |entry: &Path, name: &[u8]| {
         // A path containing a line delimiter cannot be sent on its own line.
         if name.iter().any(|&b| matches!(b, 10 | 13)) {
@@ -163,6 +171,33 @@ fn list(path: &Path, verb: &[u8], mut out: TcpStream) -> io::Result<()> {
         for item in fs::read_dir(path)? {
             let item = item?;
             show(&item.path(), item.file_name().as_bytes())?;
+        }
+        Ok(())
+    } else if let Some(pattern) = path
+        .file_name()
+        .filter(|p| verb != b"MLSD" && p.as_bytes().iter().any(|b| b"*?[".contains(b)))
+    {
+        let parent = path.parent().unwrap();
+        let dir = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        let mut found = false;
+        for item in fs::read_dir(dir)? {
+            let item = item?;
+            let name = item.file_name();
+            if name.as_bytes().starts_with(b".") && !pattern.as_bytes().starts_with(b".") {
+                continue;
+            }
+            if bu_walk::matches(pattern, &name) {
+                let entry = parent.join(name);
+                show(&entry, entry.as_os_str().as_bytes())?;
+                found = true;
+            }
+        }
+        if !found {
+            return Err(io::ErrorKind::NotFound.into());
         }
         Ok(())
     } else if verb != b"MLSD" && path.exists() {

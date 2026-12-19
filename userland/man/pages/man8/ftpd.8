@@ -42,7 +42,9 @@ unprivileged ports. EPSV ALL disables the other setup commands.
 .PP
 Use RETR, STOR, or APPE to transfer files, and LIST, NLST, or MLSD for
 directories. REST accepts a byte offset for the next binary RETR or STOR.
-SIZE, MDTM, and MLST report metadata. FEAT lists supported extensions.
+LIST and NLST match *, ?, and bracket patterns in the final component.
+LIST accepts -a, -l, -al, and -la. Brace and tilde expansion are unsupported.
+STAT reports session or path status. SIZE, MDTM, and MLST report metadata. FEAT lists supported extensions.
 .SH LIMITS
 Control lines can contain up to 4096 bytes including the line ending.
 Control reads time out after 15 minutes of inactivity. Data connections

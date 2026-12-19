@@ -98,3 +98,25 @@ fn failed_fork_does_not_end_daemon() {
     assert_ne!(first.local_addr().unwrap(), accepted.peer_addr().unwrap());
     assert_eq!(second.local_addr().unwrap(), accepted.peer_addr().unwrap());
 }
+
+#[test]
+fn list_flags_and_remote_patterns() {
+    let (mut ftp, server) = control();
+    for (verb, arg, name) in [
+        (
+            b"NLST",
+            b"src/t*.rs".as_slice(),
+            b"src/transfer.rs".as_slice(),
+        ),
+        (b"LIST", b"-la", b"Cargo.toml"),
+    ] {
+        let mut result = Vec::new();
+        ftp.transfer(verb, Some(arg), |mut stream| {
+            stream.read_to_end(&mut result)
+        })
+        .unwrap();
+        assert!(result.windows(name.len()).any(|s| s == name));
+    }
+    ftp.expect(b"QUIT", None, b'2').unwrap();
+    server.join().unwrap();
+}

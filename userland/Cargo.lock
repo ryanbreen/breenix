@@ -1712,6 +1712,7 @@ dependencies = [
  "bu-syslog",
  "bu-time",
  "bu-utmp",
+ "bu-walk",
  "libbreenix",
 ]
 
