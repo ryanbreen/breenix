@@ -92,6 +92,7 @@ mesg
 mkdir
 mkfifo
 mknod
+mkpasswd
 mktemp
 more
 mv

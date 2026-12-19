@@ -24,27 +24,49 @@ POSIX record locks belong to the process. libc's lckpwdf and ulckpwdf lock the
 same inode, with a bounded 15-second wait for lckpwdf. Closing the descriptor
 or exiting releases the lock; there is no stale lock-file removal protocol.
 
-Changed databases are published in shadow, group, passwd order. For each,
+Wonderland's account tools use this same lock for offline roots. They check
+the kind, ownership, mode, and link count of each database. A prefix owned
+by the caller can be edited without privilege. The tools refuse mismatched
+real and effective IDs. Each database or configuration file is limited to
+1 MiB, each process status to 64 KiB, and skeleton traversal to 64 levels.
+
+Changed databases are published in shadow, gshadow (when present), group,
+and passwd order. For each,
 the writer creates `<file>+` with `create_new(true)`, sets the final owner and mode, writes
 the buffer with `write_all`, fsyncs the file, renames it over the database and fsyncs `/etc`.
-An abandoned scratch file is unlinked under the lock before the next attempt;
-the next attempt does not open it for writing. Databases and the lock must have their
+An error drops the scratch file. The commands block catchable termination
+signals while editing. Before locking, a writer forks a cleanup process
+that waits on a pipe. The writer signals completion only after releasing
+the lock. On premature EOF the helper takes the lock, removes abandoned
+scratch files, and syncs the directory. If both processes are lost, an
+abandoned scratch file is unlinked under the lock before the next attempt.
+The next attempt does not open it for writing. Databases and the lock must have their
 specified owner and mode and be regular files with one link. Each file is old
-or new after an interrupted operation; the three-file set is not one atomic
+or new after an interrupted operation. The file set is not one atomic
 transaction. In particular a new passwd entry cannot precede its shadow entry.
 This protocol addresses operation boundaries; torn writes on ext2 remain outside its model.
 
-The installed tools are `/usr/sbin/useradd`, `userdel`, `usermod`, `groupadd`
-and `groupdel`, with mode 0755 and an effective-root requirement. Without `-g`, useradd
+The administration tools in `/usr/sbin` are `useradd`, `userdel`, `usermod`,
+`groupadd`, `groupdel`, `groupmod`, `pwck`, and `grpck`. The commands
+`chage` and `mkpasswd` live in `/usr/bin`. All use mode 0755. Editing
+the live database requires root. Without `-g`, useradd normally
 creates a private group. The default UID is the first unused ID at or above
 1000, the home `/home/<name>` and the shell `/bin/bsh`. `-m` creates the home
 0700 and copies regular files and directories from `/etc/skel`, preserving
 ordinary permission bits and setting ownership to the account. Skeleton links
 and special files are refused. Automatic home operations require trusted,
 root-owned parents; userdel -r additionally requires the account to own the
-home. userdel refuses system accounts and an account with running processes.
-Group deletion refuses a group used as a primary group. BusyBox's groups,
-id and whoami use the shared libc parsers.
+home. userdel refuses system accounts and requires an explicit force
+option for an account with running processes. Group deletion refuses
+a group used as a primary group. A group ID change also updates the
+primary group field of every affected account. Existing gshadow records
+retain their passwords and track membership and administrator renames.
+
+The portable `mkpasswd` supports the SHA-256 and SHA-512 settings from
+[crypt(5)](https://manpages.debian.org/bookworm/libcrypt-dev/crypt.5.en.html)
+and [Drepper's SHA-crypt specification](https://www.akkadia.org/drepper/SHA-crypt.txt).
+It accepts passwords up to 1024 bytes. The password tools on the live
+system continue to use their existing SHA-512 policy.
 
 The passwd library operation reads the real caller ID from the kernel, requires
 effective root, checks the old password for a non-root caller changing their
