@@ -4,7 +4,7 @@
 //! received request nor the request an unresolved send relies on.
 use super::arp::{self, ArpPacket, ARP_OP_REPLY, ARP_OP_REQUEST};
 use super::ethernet::{EthernetFrame, BROADCAST_MAC, ETHERTYPE_ARP};
-use super::{HOST_IP, HOST_MAC, TRANSMITTED};
+use super::{ALIAS_IP, HOST_IP, HOST_MAC, TRANSMITTED};
 
 const PEER_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 7];
 const PEER_IP: [u8; 4] = [10, 0, 2, 7];
@@ -13,6 +13,56 @@ const PEER_IP: [u8; 4] = [10, 0, 2, 7];
 pub(super) fn serial() -> std::sync::MutexGuard<'static, ()> {
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
     SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn receive(operation: u16, sender: ([u8; 6], [u8; 4]), target: [u8; 4]) {
+    let packet = ArpPacket::build(operation, &sender.0, &sender.1, &[0; 6], &target);
+    let frame = EthernetFrame {
+        dst_mac: BROADCAST_MAC,
+        src_mac: sender.0,
+        ethertype: ETHERTYPE_ARP,
+        payload: &packet,
+    };
+    arp::handle_arp(&frame, &ArpPacket::parse(&packet).unwrap());
+}
+
+#[test]
+fn every_address_of_the_interface_is_answered_for_and_asked_from() {
+    let _serial = serial();
+    let (before, _) = transmitted();
+    receive(ARP_OP_REQUEST, (PEER_MAC, PEER_IP), ALIAS_IP);
+    let (count, sent) = transmitted();
+    assert_eq!(count, before + 1, "the alias went unanswered");
+    assert_eq!(sent[28..32], ALIAS_IP, "the reply is the alias's");
+    receive(ARP_OP_REQUEST, (PEER_MAC, PEER_IP), [10, 0, 2, 99]);
+    assert_eq!(transmitted().0, count, "answered for another host");
+
+    arp::request(&[198, 51, 100, 9]).unwrap();
+    assert_eq!(transmitted().1[28..32], ALIAS_IP, "asked from the address on that network");
+}
+
+#[test]
+fn a_permanent_entry_outlasts_learning_eviction_and_a_lost_lease() {
+    let _serial = serial();
+    let fixed = [10, 0, 2, 50];
+    arp::flush();
+    arp::set(&fixed, &[2, 0, 0, 0, 0, 50], true).unwrap();
+    receive(ARP_OP_REPLY, ([2, 0, 0, 0, 0, 99], fixed), HOST_IP);
+    for host in 100..140 {
+        receive(ARP_OP_REPLY, ([2, 0, 0, 0, 0, host], [10, 0, 2, host]), HOST_IP);
+    }
+    assert_eq!(arp::lookup(&fixed), Some([2, 0, 0, 0, 0, 50]));
+    assert!(arp::lookup(&[10, 0, 2, 139]).is_some(), "the last neighbor was not learned");
+    assert_eq!(arp::entry(&fixed).unwrap().flags(), 6);
+    arp::clear();
+    assert_eq!(arp::entries().iter().flatten().count(), 1);
+
+    // Half the cache may be permanent, so the other half is left to learn in.
+    let set = |host: u8| arp::set(&[10, 0, 2, host], &PEER_MAC, true);
+    assert_eq!((1..=8).map(set).filter(|result| result.is_err()).count(), 1);
+    assert!(arp::remove(&fixed) && !arp::remove(&fixed));
+    arp::flush();
+    assert_eq!(arp::lookup(&[10, 0, 2, 1]), None);
 }
 
 fn transmitted() -> (usize, [u8; 64]) {

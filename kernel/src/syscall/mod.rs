@@ -55,6 +55,7 @@ pub mod window;
 pub mod handlers;
 pub mod resource;
 pub mod ioctl;
+mod net_ioctl;
 pub mod iovec;
 mod iovec_range;
 pub mod metadata;

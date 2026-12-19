@@ -50,6 +50,14 @@ pub mod time {
     }
 }
 
+/// The errnos the interface table and the ARP cache return.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/syscall/errno.rs"]
+pub mod errno;
+pub mod syscall {
+    pub use crate::errno;
+}
+
 pub mod memory {
     pub use virtio_net_host_tests::memory::dma;
 }

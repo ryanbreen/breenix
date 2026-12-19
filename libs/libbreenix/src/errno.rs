@@ -94,8 +94,14 @@ pub enum Errno {
     EADDRINUSE = 98,
     /// Cannot assign requested address
     EADDRNOTAVAIL = 99,
+    /// Network is down
+    ENETDOWN = 100,
+    /// Network is unreachable
+    ENETUNREACH = 101,
     /// Connection reset by peer
     ECONNRESET = 104,
+    /// No buffer space available
+    ENOBUFS = 105,
     /// Transport endpoint is already connected
     EISCONN = 106,
     /// Transport endpoint is not connected
@@ -173,7 +179,10 @@ impl Errno {
             97 => Errno::EAFNOSUPPORT,
             98 => Errno::EADDRINUSE,
             99 => Errno::EADDRNOTAVAIL,
+            100 => Errno::ENETDOWN,
+            101 => Errno::ENETUNREACH,
             104 => Errno::ECONNRESET,
+            105 => Errno::ENOBUFS,
             106 => Errno::EISCONN,
             107 => Errno::ENOTCONN,
             110 => Errno::ETIMEDOUT,

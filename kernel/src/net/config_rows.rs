@@ -1,0 +1,116 @@
+//! /proc/net/dev, /proc/net/route, and /proc/net/arp: proc_pid_net(5), with
+//! the column widths, tabs, and padding observed on Linux.
+use alloc::string::String;
+use core::fmt::{self, Write};
+
+use super::interface::Route;
+
+const ENOMEM: i32 = 12;
+
+pub const DEV: &str = "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n";
+pub const ARP: &str =
+    "IP address       HW type     Flags       HW address            Mask     Device\n";
+const ROUTE: &str =
+    "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT";
+/// Each line of /proc/net/route is padded with spaces to this length.
+const ROUTE_WIDTH: usize = 127;
+
+/// One interface's columns of /proc/net/dev. The stack does not compress
+/// frames, and its Ethernet links are full duplex, so it has no collisions.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Traffic {
+    pub rx_bytes: u64,
+    pub rx_packets: u64,
+    pub rx_errors: u64,
+    pub rx_dropped: u64,
+    pub rx_fifo: u64,
+    pub rx_frame: u64,
+    pub multicast: u64,
+    pub tx_bytes: u64,
+    pub tx_packets: u64,
+    pub tx_errors: u64,
+    pub tx_dropped: u64,
+    pub tx_carrier: u64,
+}
+
+/// Append what `write` prints, with room for `size` bytes reserved first.
+fn append(
+    out: &mut String,
+    size: usize,
+    write: impl FnOnce(&mut String) -> fmt::Result,
+) -> Result<(), i32> {
+    out.try_reserve(size).map_err(|_| ENOMEM)?;
+    write(out).map_err(|_| ENOMEM)
+}
+
+pub fn dev_row(out: &mut String, name: &str, t: &Traffic) -> Result<(), i32> {
+    // Sixteen counters of at most 20 digits with their separators.
+    append(out, 384, |out| {
+        writeln!(
+            out,
+            "{name:>6}: {:7} {:7} {:4} {:4} {:4} {:5} {:10} {:9} {:8} {:7} {:4} {:4} {:4} {:5} {:7} {:10}",
+            t.rx_bytes, t.rx_packets, t.rx_errors, t.rx_dropped, t.rx_fifo, t.rx_frame, 0,
+            t.multicast, t.tx_bytes, t.tx_packets, t.tx_errors, t.tx_dropped, 0, 0, t.tx_carrier, 0
+        )
+    })
+}
+
+fn route_line(
+    out: &mut String,
+    write: impl FnOnce(&mut String) -> fmt::Result,
+) -> Result<(), i32> {
+    let start = out.len();
+    append(out, ROUTE_WIDTH + 1, write)?;
+    let width = (ROUTE_WIDTH + start).saturating_sub(out.len());
+    append(out, width + 1, |out| writeln!(out, "{:width$}", ""))
+}
+
+/// The whole of /proc/net/route, in destination order. The reference and use
+/// counts are Linux's historical zeros; no route here sets a metric of TCP's.
+pub fn routes(out: &mut String, routes: &[Route]) -> Result<(), i32> {
+    route_line(out, |out| out.write_str(ROUTE))?;
+    // The table is short, so print its routes by repeatedly taking the next
+    // in (destination, prefix, position) order.
+    let key = |at: usize| {
+        let route = &routes[at];
+        (u32::from_be_bytes(route.dst), u32::from_be_bytes(route.mask), at)
+    };
+    let mut last = None;
+    while let Some(next) = (0..routes.len()).map(key).filter(|key| Some(*key) > last).min() {
+        last = Some(next);
+        let route = &routes[next.2];
+        route_line(out, |out| {
+            write!(
+                out,
+                "{}\t{:08X}\t{:08X}\t{:04X}\t0\t0\t{}\t{:08X}\t0\t0\t0",
+                route.link.map_or("*", |link| link.name()),
+                u32::from_le_bytes(route.dst),
+                u32::from_le_bytes(route.gateway),
+                route.flags(),
+                route.metric,
+                u32::from_le_bytes(route.mask)
+            )
+        })?;
+    }
+    Ok(())
+}
+
+pub fn arp_row(
+    out: &mut String,
+    ip: [u8; 4],
+    mac: [u8; 6],
+    flags: i32,
+    device: &str,
+) -> Result<(), i32> {
+    let [a, b, c, d] = ip;
+    append(out, 96, |out| {
+        let start = out.len();
+        write!(out, "{a}.{b}.{c}.{d}")?;
+        let pad = 17usize.saturating_sub(out.len() - start);
+        write!(out, "{:pad$}0x{:<10x}0x{:<10x}", "", 1, flags)?;
+        for (at, byte) in mac.iter().enumerate() {
+            write!(out, "{}{byte:02x}", if at == 0 { "" } else { ":" })?;
+        }
+        writeln!(out, "     *        {device}")
+    })
+}

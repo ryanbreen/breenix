@@ -233,6 +233,13 @@ impl Flow {
         Self::open_to(local_port, PEER_IP, SMSS as u16, false, true)
     }
 
+    /// As `connect`, with `meanwhile` run between the SYN and its answer.
+    pub fn connect_while(local_port: u16, meanwhile: impl FnOnce()) -> Flow {
+        let id = Self::start(local_port, PEER_IP).expect("connect");
+        meanwhile();
+        Self::complete_open(id, SMSS as u16, false, false)
+    }
+
     pub fn loopback(local_port: u16) -> Flow {
         Self::open_to(local_port, LOOPBACK_IP, tcp::LOOPBACK_MSS, false, false)
     }
@@ -251,8 +258,9 @@ impl Flow {
         Self::complete_open(id, SMSS as u16, false, false)
     }
 
-    fn open_to(local_port: u16, peer_ip: [u8; 4], mss: u16, lose_syn: bool, sack: bool) -> Flow {
-        let id = tcp::tcp_connect(
+    /// connect() from `local_port`, with no answer yet.
+    pub fn start(local_port: u16, peer_ip: [u8; 4]) -> Result<ConnectionId, i32> {
+        tcp::tcp_connect(
             [0; 4],
             local_port,
             peer_ip,
@@ -261,7 +269,10 @@ impl Flow {
             64,
             tcp::DEFAULT_RCVBUF,
         )
-        .expect("connect");
+    }
+
+    fn open_to(local_port: u16, peer_ip: [u8; 4], mss: u16, lose_syn: bool, sack: bool) -> Flow {
+        let id = Self::start(local_port, peer_ip).expect("connect");
         Self::complete_open(id, mss, lose_syn, sack)
     }
 
