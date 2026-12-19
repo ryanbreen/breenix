@@ -4,7 +4,7 @@ use std::{fs, io, os::unix::fs::MetadataExt, path::Path};
 pub(super) fn allocation(id: &str, dir: &Path) -> Result<(), String> {
     let sectors = match id {
         "allocate" => 8,
-        "dig" | "punch" => 16,
+        "dig" | "mixed" | "punch" => 16,
         "keep" => 32,
         "zero" => 24,
         _ => return Ok(()),
@@ -20,7 +20,7 @@ pub(super) fn allocation(id: &str, dir: &Path) -> Result<(), String> {
         return Err(format!("expected {sectors} sectors, found {actual}"));
     }
     #[cfg(target_os = "breenix")]
-    if id == "dig" {
+    if matches!(id, "dig" | "mixed") {
         use libbreenix::{
             fs::{lseek, SEEK_HOLE},
             Fd,

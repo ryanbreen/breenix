@@ -177,6 +177,17 @@ fn run_case(
     let input = suite.join("inputs").join(format!("{}.in", case.input_id()));
     let tree = Tree::start(case, scratch).map_err(|e| format!("process fixture: {e}"))?;
     let mut args = case.argv.clone();
+    if binary.ends_with("fallocate") && case.id == "mixed" {
+        use std::io::{Seek, SeekFrom};
+        let mut file = File::options()
+            .write(true)
+            .open(scratch.join("data"))
+            .map_err(|e| e.to_string())?;
+        file.write_all(b"X")
+            .and_then(|_| file.seek(SeekFrom::End(-1)))
+            .and_then(|_| file.write_all(b"Y"))
+            .map_err(|e| e.to_string())?;
+    }
     let mut held = None;
     if binary.ends_with("lslocks") && matches!(case.id.as_str(), "held" | "excluded") {
         let path = scratch.join(OsString::from_vec(b"lock\xff".to_vec()));
