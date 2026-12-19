@@ -41,6 +41,11 @@ umask 077
 log=$(mktemp /var/run/breplay-seed.XXXXXXXX)
 exec >"$log" 2>&1
 trap 'echo "Seed status $?"; cat "$log" > /dev/ttyu0' EXIT
+if ! grep -q '^root:[*]LOCKED[*]' /etc/master.passwd; then
+    pw lock root
+fi
+grep -q '^root:[*]LOCKED[*]' /etc/master.passwd
+echo 'Root console password locked'
 if pw usershow freebsd >/dev/null 2>&1; then pw lock freebsd; fi
 ssh-keygen -A
 cat /etc/ssh/ssh_host_ed25519_key.pub
