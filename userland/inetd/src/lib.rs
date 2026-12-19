@@ -48,7 +48,9 @@ impl Socket {
         if s.udp {
             UdpSocket::bind(s.address).map(Self::Udp)
         } else {
-            TcpListener::bind(s.address).map(Self::Tcp)
+            let listener = TcpListener::bind(s.address)?;
+            listener.set_nonblocking(!s.wait)?;
+            Ok(Self::Tcp(listener))
         }
     }
     fn addr(&self) -> io::Result<SocketAddr> {
@@ -59,7 +61,11 @@ impl Socket {
     }
     fn start(&self, s: &Service) -> io::Result<Child> {
         let (fd, kind) = match self {
-            Self::Tcp(listener) if !s.wait => (OwnedFd::from(listener.accept()?.0), "connected"),
+            Self::Tcp(listener) if !s.wait => {
+                let stream = listener.accept()?.0;
+                stream.set_nonblocking(false)?;
+                (OwnedFd::from(stream), "connected")
+            }
             Self::Tcp(_) => (self.as_fd().try_clone_to_owned()?, "accept"),
             Self::Udp(_) => (self.as_fd().try_clone_to_owned()?, "udp"),
         };
@@ -105,6 +111,15 @@ fn reload(paths: &[&OsStr], active: &mut Vec<Listener>, debug: bool) -> io::Resu
                 window: Instant::now(),
                 starts: 0,
             });
+        }
+    }
+    for l in active.iter() {
+        if let Socket::Tcp(listener) = &l.socket {
+            if let Some(s) = services.iter().find(|s| l.key() == (s.address, s.udp)) {
+                if s.wait != l.config.wait {
+                    listener.set_nonblocking(!s.wait)?;
+                }
+            }
         }
     }
     active.append(&mut added);
@@ -180,6 +195,7 @@ fn serve(paths: &[&OsStr], debug: bool, once: bool) -> io::Result<()> {
                     }
                 }
                 Ok(child) => children.push((l.key(), child)),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => l.starts -= 1,
                 Err(e) if once => return Err(e),
                 Err(e) => eprintln!("inetd: dispatch: {e}"),
             }
@@ -243,4 +259,32 @@ fn detach(args: &[OsString], paths: &[&OsStr]) -> io::Result<()> {
         .stderr(Stdio::null());
     bu_sys::launch::new_session(&mut c, false);
     c.spawn().map(|_| ())
+}
+
+#[test]
+fn stale_readiness_does_not_block_dispatch() {
+    let service = Service {
+        address: (Ipv4Addr::LOCALHOST, 0).into(),
+        udp: false,
+        wait: false,
+        limit: 40,
+        user: "0".into(),
+        program: "internal".into(),
+        args: vec![],
+    };
+    let socket = Socket::bind(&service).unwrap();
+    let address = socket.addr().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let Socket::Tcp(listener) = socket else {
+            unreachable!()
+        };
+        let _ = tx.send(listener.accept().err().map(|e| e.kind()));
+    });
+    let result = rx.recv_timeout(Duration::from_secs(2));
+    if result.is_err() {
+        let _ = std::net::TcpStream::connect(address);
+    }
+    thread.join().unwrap();
+    assert_eq!(result.unwrap(), Some(io::ErrorKind::WouldBlock));
 }
