@@ -4,6 +4,31 @@ Each command in `userland/` has its own version. `COMMAND --version` prints the
 version in that command's `Cargo.toml`. The version goes up only when the
 command changes, so it tells you whether a box runs the bytes you expect.
 
+## Commands that do not print a version
+
+Six packages have a version in `Cargo.toml` that the installed command does not
+print:
+
+| Command | What `--version` does |
+| --- | --- |
+| `test` | Returns 0 without output. The word is an operand, and a lone nonempty string is true. `[ --version` prints the version of `bracket`, which is its own package. |
+| `adjtimex`, `fbset`, `setfont`, and `unzip` | Reports an unknown option. They have no version option. |
+| `btest` | Prints its usage. It is the suite runner, with subcommands instead of options. |
+
+Their arguments keep that meaning, so do not look for the version string in
+these binaries. To find the version of an installed one, read the commit that
+the box's userland is at, and then the manifest at that commit:
+
+```sh
+bdev --host arm64-dev sync-userland --status
+git show COMMIT:userland/unzip/Cargo.toml
+```
+
+The commit covers the whole userland. After `sync-userland --only NAME`, the
+named command is newer than it. The box's `/var/lib/btest/userland-sync.json`
+lists that sync with the commit it installed from and the file's SHA-256. On
+another host, compare the binary's SHA-256 with the release page's artifact list.
+
 ## Raise the versions
 
 `scripts/bump-versions.py [BASE] [TARGET]` compares two commits. `BASE` is the
