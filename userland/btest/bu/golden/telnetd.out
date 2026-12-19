@@ -1,0 +1,8 @@
+Usage: telnetd [-h] [-a MODE] [-D[WHAT]]
+Serve one Telnet connection passed by inetd. Passwords travel in clear text.
+
+  -a, --authmode=MODE  use login for verification (none or off)
+  -D, --debug[=WHAT]   report options, report, auth, encr, netdata, or ptydata
+  -h, --no-hostinfo    omit the server name from the login prompt
+  -?, --help           show this information
+  -V, --version        show the version

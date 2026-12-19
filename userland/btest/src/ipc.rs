@@ -38,15 +38,13 @@ impl Object {
     }
     /// Keep the heading and this object's row, with one space between fields.
     /// Name the values that differ between runs, after checking each one.
-    pub fn normalize(&self, out: &[u8]) -> io::Result<Vec<u8>> {
+    pub fn normalize(&self, out: &[u8], command: &[String]) -> io::Result<Vec<u8>> {
         let values = Values {
             id: self.id,
             pid: std::process::id(),
             owner: bu_proc::Proc::new("/").user(bu_sys::user_ids().1)?,
             times: self.times.clone(),
-            command: std::env::args_os()
-                .map(|arg| arg.to_string_lossy().into_owned())
-                .collect(),
+            command: command.to_vec(),
         };
         Ok(normalize(out, &values))
     }

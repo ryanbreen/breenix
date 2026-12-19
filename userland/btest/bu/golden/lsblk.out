@@ -1,0 +1,14 @@
+Usage: lsblk [OPTIONS] [DEVICE ...]
+List disks and partitions.
+  -f, --fs          Show filesystem identity, usage, and mount points
+  -o, --output LIST  Select NAME,MAJ:MIN,RM,SIZE,RO,TYPE,MOUNTPOINT,MOUNTPOINTS,FSTYPE,FSVER,LABEL,UUID,FSAVAIL,FSUSE%,PATH,KNAME,PKNAME
+  -p, --paths       Prefix names with /dev/
+  -n, --noheadings  Hide the column labels
+  -l, --list        Print a flat list
+  -b, --bytes       Show sizes in bytes
+  -r, --raw         Escape separators and omit alignment
+  -d, --nodeps      Omit dependent devices
+  -i, --ascii       Use ASCII tree branches
+  --sysroot DIR     Read an alternate system tree
+  -h, --help       Show this guide
+  -V, --version    Show the version

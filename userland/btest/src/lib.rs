@@ -38,12 +38,16 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         return ExitCode::from(u8::from(terminal::job(argv.into_iter().skip(2)).is_err()));
     }
     // The management CLI expects UTF-8, including the name.
-    let args: Vec<_> = argv
+    let Ok(command) = argv
         .into_iter()
-        .map(|arg| arg.into_string().unwrap())
-        .skip(1)
-        .collect();
-    match args.as_slice() {
+        .map(OsString::into_string)
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        eprintln!("btest: expected UTF-8 management arguments");
+        return ExitCode::FAILURE;
+    };
+    let args = command.get(1..).unwrap_or_default();
+    match args {
         [action] if action == "__fixture" => ExitCode::from(u8::from(fixture::worker().is_err())),
         [action, number] if action == "__vt-restore" => {
             ExitCode::from(u8::from(vt::restore(number).is_err()))
@@ -88,7 +92,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                 && identifier(id)
                 && (options.is_empty() || options == ["--json"]) =>
         {
-            match cases::supervisor(Path::new(stage), id, !options.is_empty()) {
+            match cases::supervisor(Path::new(stage), id, !options.is_empty(), &command) {
                 Ok(result) => {
                     println!("{result}");
                     ExitCode::SUCCESS

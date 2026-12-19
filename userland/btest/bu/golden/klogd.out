@@ -1,0 +1,3 @@
+Usage: klogd [-n] [-c LEVEL] [-f FILE]
+Forward kernel records to the local log socket. Stay attached with -n.
+-c sets the console level (1 through 8). Use -f - for stdout and --input - for saved device records.

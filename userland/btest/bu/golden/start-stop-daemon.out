@@ -1,0 +1,4 @@
+Usage: start-stop-daemon -S|-K [MATCHES] [OPTIONS] [-- ARGS ...]
+Require every specified match. Use -p PIDFILE, -x EXECUTABLE, -u USER, or -n NAME.
+-S starts a missing service. -K sends TERM. -b detaches, and -m writes the PID.
+-a specifies a separate start program. -t previews, -q quiets, and -o accepts no action.

@@ -263,7 +263,7 @@ pub fn interface_addresses() -> io::Result<Vec<IpAddr>> {
 
 /// A loopback interface can carry addresses outside 127/8, so ask its flag.
 fn listed(flags: u32, address: &IpAddr) -> bool {
-    flags & abi::IFF_LOOPBACK == 0
+    flags & (abi::IFF_UP | abi::IFF_LOOPBACK) == abi::IFF_UP
         && !matches!(address, IpAddr::V6(v6) if v6.is_unicast_link_local())
 }
 
@@ -271,6 +271,7 @@ fn listed(flags: u32, address: &IpAddr) -> bool {
 fn loopback_interfaces_are_not_listed() {
     let address = IpAddr::from([192, 0, 2, 7]);
     assert!(listed(0x1, &address));
+    assert!(!listed(0, &address));
     assert!(!listed(0x1 | abi::IFF_LOOPBACK, &address));
     assert!(!listed(0x1, &"fe80::1".parse().unwrap()));
 }
