@@ -135,13 +135,14 @@ impl Table {
             } else if p.start.max(p.size) > u32::MAX as usize
                 || matches!(
                     u8::from_str_radix(&p.kind, 16),
-                    Err(_) | Ok(0 | 5 | 15 | 0x85 | 0xee)
+                    Err(_) | Ok(0 | 15 | 0x85 | 0xee)
                 )
             {
                 return Err(invalid());
             }
             for (_, q) in self.parts().take_while(|(j, _)| *j < i) {
-                if (self.gpt && p.uuid == q.uuid)
+                if (!self.gpt && p.kind == "5" && q.kind == "5")
+                    || (self.gpt && p.uuid == q.uuid)
                     || (q.start < p.start + p.size && p.start < q.start + q.size)
                 {
                     return Err(Error::other("overlapping partitions or duplicate UUID"));
@@ -242,6 +243,12 @@ impl Table {
             }
         }
         t.validate()?;
+        // Never expose an incomplete logical partition list to an editor.
+        for (_, p) in t.parts().filter(|(_, p)| p.kind == "5") {
+            if read(f, p.start * 512 + 446, 64)?.iter().any(|&v| v != 0) {
+                return Err(invalid());
+            }
+        }
         Ok(Some(t))
     }
     pub fn save(&self, f: &mut File) -> Result<()> {
@@ -303,6 +310,13 @@ impl Table {
                 e[5..8].copy_from_slice(&chs(p.start + p.size - 1));
                 put32(e, 8, p.start);
                 put32(e, 12, p.size)
+            }
+            for (_, p) in self.parts().filter(|(_, p)| p.kind == "5") {
+                let offset = p.start * 512;
+                if read(f, offset + 446, 64)?.iter().any(|&v| v != 0) {
+                    return Err(invalid());
+                }
+                write(f, offset + 510, &[85, 170])?;
             }
             if read(f, 512, 8)? == b"EFI PART" {
                 write(f, (n - 1) * 512, &[0; 8])?;

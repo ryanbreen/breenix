@@ -98,6 +98,9 @@ const TYPES: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 pub fn kind(gpt: bool, s: &str) -> Result<String> {
+    if !gpt && matches!(s, "E" | "extended") {
+        return Ok("5".into());
+    }
     let s = match s {
         "" | "-" | "linux" => "L",
         "swap" => "S",
@@ -129,6 +132,7 @@ fn description(s: &str) -> &'static str {
         "b" => "W95 FAT32",
         "c" => "W95 FAT32 (LBA)",
         "6" => "FAT16",
+        "5" => "Extended",
         "ef" => "EFI (FAT-12/16/32)",
         _ => TYPES
             .iter()
