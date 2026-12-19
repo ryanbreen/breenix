@@ -13,7 +13,7 @@ F2 writes modified bytes to the open file. Ctrl-X prompts before leaving
 with pending edits. Ctrl-C discards unsaved edits.
 .PP
 The file is read a piece at a time, so it can be larger than memory, and it can
-be a device. Only the edits stay in memory until they are written. A device
-cannot grow. The bottom line omits the size of a device that does not report one.
+be a device that allows reads at a position. Breenix devices do not allow them
+yet. Only the edits stay in memory until they are written. A device cannot grow. The bottom line omits the size of a device that does not report one.
 .SH SEE ALSO
 hexdump(1), xxd(1)
