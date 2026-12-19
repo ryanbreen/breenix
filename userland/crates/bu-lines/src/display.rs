@@ -195,7 +195,7 @@ impl Display {
         loop {
             let count = self.fit(&cells[first..]);
             let end = first + count;
-            // The cell at the cursor shows too, unless none fits.
+            // The cell at the cursor shows too, if there is room for a cell.
             if *index < end || end == cells.len() || count == 0 {
                 cells.truncate(end);
                 break;

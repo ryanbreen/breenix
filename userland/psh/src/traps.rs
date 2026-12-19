@@ -226,7 +226,7 @@ impl Traps {
     }
 
     /// Pass an ignored SIGCHLD on to the program that takes the shell's
-    /// place, or take it back if there is none.
+    /// place, or take it back after that failed.
     pub fn leave(&mut self, leaving: bool) {
         if self.actions.contains_key(&SIGCHLD) {
             self.leaving = leaving;
