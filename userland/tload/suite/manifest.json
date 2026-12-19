@@ -41,6 +41,11 @@
           "any_col": true
         },
         {
+          "wait": ", ",
+          "row": 1,
+          "any_col": true
+        },
+        {
           "signal": 15
         },
         {
