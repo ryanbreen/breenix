@@ -391,6 +391,56 @@ pub fn replace(
     mode: u32,
     checkpoint: &mut dyn FnMut() -> Result<()>,
 ) -> Result<()> {
+    let scratch = stage(root, name, bytes, mode, checkpoint)?;
+    let etc = root.join("etc");
+    checkpoint()?;
+    io(fs::rename(&scratch.0, etc.join(name)))?;
+    checkpoint()?; // after rename
+    checkpoint()?; // before directory sync
+    sync_dir(&etc)?;
+    checkpoint()
+}
+
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Hold the writer lock throughout. Stage every file before publishing,
+/// and restore the original bytes on a reported rename or sync failure.
+pub fn replace_set(root: &Path, writes: &[(&str, u32, Vec<u8>, Vec<u8>)]) -> Result<()> {
+    let etc = root.join("etc");
+    let mut staged = Vec::new();
+    for (name, mode, bytes, original) in writes {
+        let scratch = stage(root, name, bytes, *mode, &mut || Ok(()))?;
+        staged.push((scratch, original));
+    }
+    for (i, (scratch, _)) in staged.iter().enumerate() {
+        let renamed = io(fs::rename(&scratch.0, etc.join(writes[i].0)));
+        let count = i + usize::from(renamed.is_ok());
+        if let Err(error) = renamed.and_then(|_| sync_dir(&etc)) {
+            let mut failures = vec![error];
+            for j in (0..count).rev() {
+                let (name, mode, ..) = writes[j];
+                if let Err(e) = replace(root, name, staged[j].1, mode, &mut || Ok(())) {
+                    failures.push(format!("failed to restore {name}: {e}"));
+                }
+            }
+            return Err(failures.join(", "));
+        }
+    }
+    Ok(())
+}
+
+fn stage(
+    root: &Path,
+    name: &str,
+    bytes: &[u8],
+    mode: u32,
+    checkpoint: &mut dyn FnMut() -> Result<()>,
+) -> Result<Scratch> {
     if !matches!(
         (name, mode),
         ("passwd" | "group", 0o644) | ("shadow" | "gshadow", 0o600) | ("sudo.policy", 0o440)
@@ -417,13 +467,7 @@ pub fn replace(
         .create_new(true)
         .mode(0o600)
         .open(&scratch))?;
-    struct Scratch<'a>(&'a Path);
-    impl Drop for Scratch<'_> {
-        fn drop(&mut self) {
-            let _ = fs::remove_file(self.0);
-        }
-    }
-    let _cleanup = Scratch(&scratch);
+    let cleanup = Scratch(scratch);
     checkpoint()?;
     step(checkpoint, &mut || {
         if unsafe { geteuid() } == 0 {
@@ -435,8 +479,7 @@ pub fn replace(
     step(checkpoint, &mut || io(f.write_all(bytes)))?;
     step(checkpoint, &mut || io(f.sync_all()))?;
     drop(f);
-    step(checkpoint, &mut || io(fs::rename(&scratch, etc.join(name))))?;
-    step(checkpoint, &mut || sync_dir(&etc))
+    Ok(cleanup)
 }
 fn append_line(text: &mut String, line: &str) {
     if !text.is_empty() && !text.ends_with('\n') {

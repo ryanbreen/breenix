@@ -197,7 +197,8 @@ impl Db {
         let mut writes = Vec::new();
         let mut queue = |name, mode, before: &Table, after: &Table| -> Result<()> {
             if before != after {
-                writes.push((name, mode, encode(after, name)?))
+                let original = read(root, name, mode)?.ok_or("missing original database")?;
+                writes.push((name, mode, encode(after, name)?, original))
             }
             Ok(())
         };
@@ -207,9 +208,6 @@ impl Db {
         }
         queue("group", 0o644, &old.groups, &self.groups)?;
         queue("passwd", 0o644, &old.users, &self.users)?;
-        for (name, mode, bytes) in writes {
-            ac::replace(root, name, &bytes, mode, &mut || Ok(()))?
-        }
-        Ok(())
+        ac::replace_set(root, &writes)
     }
 }

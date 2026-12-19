@@ -51,3 +51,14 @@ fn byte_comment() {
     assert!(fs::read(f.0.join("etc/passwd")).unwrap().contains(&0xe9));
     ac::session::validate(&f.0, "a").unwrap();
 }
+
+#[test]
+fn late_write() {
+    let f = Fixture::new("write");
+    let shadow = f.0.join("etc/shadow");
+    let before = fs::read(&shadow).unwrap();
+    fs::create_dir(f.0.join("etc/passwd+")).unwrap();
+    assert!(f.cmd("usermod", &[b"-l", b"renamed", b"a"]).is_err());
+    assert_eq!(fs::read(shadow).unwrap(), before);
+    assert!(!f.0.join("etc/shadow+").exists());
+}
