@@ -109,14 +109,15 @@ fn interface_addresses() {
     {
         let output = Command::new("/sbin/ifconfig").arg("-a").output().unwrap();
         assert!(output.status.success());
-        let mut loopback = false;
+        let mut listed = false;
         for line in String::from_utf8(output.stdout).unwrap().lines() {
             if !line.starts_with(char::is_whitespace) {
-                loopback = line.contains("LOOPBACK");
+                listed = line.split(['<', ',', '>']).any(|flag| flag == "UP")
+                    && !line.contains("LOOPBACK");
                 continue;
             }
             let mut words = line.split_ascii_whitespace();
-            if loopback || !matches!(words.next(), Some("inet" | "inet6")) {
+            if !listed || !matches!(words.next(), Some("inet" | "inet6")) {
                 continue;
             }
             let word = words.next().unwrap().split('%').next().unwrap();

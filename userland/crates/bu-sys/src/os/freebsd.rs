@@ -290,7 +290,7 @@ table! {
     }
     // The FreeBSD Handbook, section 7.3, shows ifconfig(8) printing
     // flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> for lo0 and 8863 for em0.
-    "getifaddrs(3)" => interface_addresses { IFF_LOOPBACK: u32 = 0x8; }
+    "getifaddrs(3)" => interface_addresses { IFF_UP: u32 = 0x1; IFF_LOOPBACK: u32 = 0x8; }
     "intro(2)" => errno_files {
         EPERM: i32 = 1;
         ENXIO: i32 = 6;
