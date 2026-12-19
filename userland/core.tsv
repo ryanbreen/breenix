@@ -75,6 +75,7 @@ less
 lesskey
 link
 ln
+logger
 logname
 look
 ls
@@ -116,6 +117,7 @@ resize
 rev
 rm
 rmdir
+run-parts
 script
 scriptreplay
 sed
@@ -136,6 +138,7 @@ strings
 stty
 sum
 sync
+syslogd
 tac
 tail
 tar

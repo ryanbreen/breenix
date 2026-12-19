@@ -1,0 +1,291 @@
+//! crond
+use bu_opt::{Arg, Parsed, Spec};
+use std::{
+    ffi::{OsStr, OsString},
+    io::{self, Write},
+    os::unix::ffi::OsStrExt,
+    process::ExitCode,
+};
+const OPTIONS: &[Spec] = &[
+    Spec::new("foreground", Some('f'), Arg::Flag),
+    Spec::new("loglevel", Some('L'), Arg::Required),
+    Spec::new("spool", Some('c'), Arg::Required),
+    Spec::new("once", None, Arg::Flag),
+    Spec::new("dispatch", None, Arg::Required),
+    Spec::new("help", Some('h'), Arg::Flag),
+    Spec::new("version", Some('V'), Arg::Flag),
+];
+const HELP:&str="Usage: crond [-f] [-L MASK] [-c DIR] [--once]\nRun personal schedules. -f keeps the daemon attached. Add log bits 1 for start, 2 for end, 4 for failure, and 8 for PID.\n-c DIR reads DIR/crontab as the invoking account. --once runs its startup jobs and exits.";
+fn bad(s: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, s.to_owned())
+}
+pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let args: Vec<_> = argv.skip(1).collect();
+    let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
+        Ok(p) => p,
+        Err(e) => {
+            let mut out = io::stderr().lock();
+            let _ = out.write_all(b"crond: ");
+            let _ = out.write_all(e.as_bytes());
+            let _ = writeln!(out);
+
+            return ExitCode::from(1);
+        }
+    };
+    for o in &parsed.options {
+        match o.name {
+            "help" => return bu_sys::finish("crond", writeln!(io::stdout(), "{HELP}")),
+            "version" => {
+                return bu_sys::finish(
+                    "crond",
+                    writeln!(io::stdout(), "crond {}", env!("CARGO_PKG_VERSION")),
+                )
+            }
+            _ => (),
+        }
+    }
+    match run(parsed) {
+        Ok(n) => ExitCode::from(n),
+        Err(e) => {
+            let _ = writeln!(io::stderr(), "crond: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+use bu_cron::{spool, Job};
+use std::{
+    fs,
+    path::Path,
+    process::{Child, Command, Stdio},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+fn log(message: &[u8]) {
+    if bu_syslog::local(78, b"CRON", message).is_err() {
+        let _ = io::stderr().write_all(message);
+        let _ = writeln!(io::stderr());
+    }
+}
+fn execute(job: Job, level: u8, scratch: bool) -> io::Result<bool> {
+    let user = bu_sys::identity::session::account_by_uid(Path::new("/"), bu_sys::user_ids().0);
+    let var = |name: &[u8]| job.env.get(name).map(|x| OsStr::from_bytes(x));
+    let shell = var(b"SHELL").unwrap_or(OsStr::new("/bin/sh"));
+    let mut c = Command::new(shell);
+    c.env_clear()
+        .env("SHELL", shell)
+        .env("PATH", "/usr/bin:/bin");
+    for (key, value) in &job.env {
+        c.env(OsStr::from_bytes(key), OsStr::from_bytes(value));
+    }
+    let mut recipient = OsString::new();
+    if let Some(a) = user {
+        let home = OsStr::new(&a.home);
+        let home = var(b"HOME").unwrap_or(home);
+        recipient = OsStr::new(&a.name).to_owned();
+        c.env("HOME", home)
+            .env("LOGNAME", &recipient)
+            .env("USER", &recipient);
+        if !scratch {
+            c.current_dir(home);
+        }
+    } else if !scratch {
+        return Err(spool::denied());
+    }
+    if let Some(mail) = var(b"MAILTO") {
+        recipient = mail.to_owned()
+    }
+    let mail = !scratch && !recipient.is_empty();
+    if mail {
+        c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    } else if !scratch {
+        c.stdout(Stdio::null()).stderr(Stdio::null());
+    }
+    let mut child = c
+        .arg("-c")
+        .arg(OsStr::from_bytes(&job.command))
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let id = child.id();
+    let label = if level & 8 != 0 {
+        format!("[{id}] ")
+    } else {
+        String::new()
+    };
+    if level & 1 != 0 {
+        log(&[label.as_bytes(), b"START ", &job.command].concat())
+    }
+    let mut pipe = child.stdin.take().unwrap();
+    let output = std::thread::scope(|s| {
+        let writer = s.spawn(|| {
+            let result = pipe.write_all(&job.input);
+            drop(pipe);
+            result
+        });
+        let result = child.wait_with_output();
+        if let Err(e) = writer.join().unwrap() {
+            if e.kind() != io::ErrorKind::BrokenPipe {
+                return Err(e);
+            }
+        }
+        result
+    })?;
+    let success = output.status.success();
+    if level & 2 != 0 || (!success && level & 4 != 0) {
+        log(&[
+            label.as_bytes(),
+            format!("END {} ", output.status).as_bytes(),
+            &job.command,
+        ]
+        .concat())
+    }
+    if mail && (!output.stdout.is_empty() || !output.stderr.is_empty()) {
+        let mut sender = Command::new("/usr/sbin/sendmail")
+            .env_clear()
+            .arg("--")
+            .arg(recipient)
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let mut msg = sender.stdin.take().unwrap();
+        msg.write_all(b"Subject: Cron job output\n\n")?;
+        msg.write_all(&output.stdout)?;
+        msg.write_all(&output.stderr)?;
+        drop(msg);
+        if !sender.wait()?.success() {
+            return Err(bad("mail delivery failed"));
+        }
+    }
+    Ok(success)
+}
+fn jobs(data: &[u8], at: Option<i64>, level: u8, scratch: bool) -> io::Result<u8> {
+    let mut tasks = Vec::new();
+    for job in bu_cron::parse(data)? {
+        if match at {
+            None => job.reboot(),
+            Some(t) => job.due(t)?,
+        } {
+            tasks.push(std::thread::Builder::new().spawn(move || execute(job, level, scratch))?);
+        }
+    }
+    let mut failed = false;
+    for task in tasks {
+        failed |= !task.join().map_err(|_| bad("job failed"))??
+    }
+    Ok(u8::from(failed))
+}
+fn dispatch(name: &OsStr, at: Option<i64>, level: u8) -> io::Result<u8> {
+    use bu_sys::process::{setgroups, setresgid, setresuid};
+    if bu_sys::user_ids() != (0, 0) {
+        return Err(spool::denied());
+    }
+    spool::directory(Path::new(spool::ROOT), 0)?;
+    let (path, uid) = spool::account(Some(name), 0)?;
+    let data = spool::read(&path, 0)?;
+    let user =
+        bu_sys::identity::session::account_by_uid(Path::new("/"), uid).ok_or_else(spool::denied)?;
+    if OsStr::new(&user.name) != name {
+        return Err(spool::denied());
+    }
+    setgroups(&user.groups)?;
+    setresgid(user.gid, user.gid, user.gid)?;
+    setresuid(uid, uid, uid)?;
+    if bu_sys::user_ids() != (uid, uid) {
+        return Err(spool::denied());
+    }
+    jobs(&data, at, level, false)
+}
+fn now() -> io::Result<u64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_secs())
+}
+fn run(p: Parsed<'_>) -> io::Result<u8> {
+    let has = |key| p.options.iter().any(|o| o.name == key);
+    let value = |key| {
+        p.options
+            .iter()
+            .rev()
+            .find(|o| o.name == key)
+            .and_then(|o| o.value)
+    };
+    let level = value("loglevel")
+        .unwrap_or(OsStr::new("1"))
+        .to_str()
+        .and_then(|v| v.parse::<u8>().ok())
+        .filter(|x| *x <= 15)
+        .ok_or_else(|| bad("invalid log level"))?;
+    if let Some(name) = value("dispatch") {
+        let at = p
+            .operands
+            .first()
+            .map(|s| {
+                s.to_str()
+                    .and_then(|t| t.parse().ok())
+                    .ok_or_else(|| bad("invalid minute"))
+            })
+            .transpose()?;
+        return dispatch(name, at, level);
+    }
+    let scratch = value("spool").map(Path::new);
+    if !p.operands.is_empty() || has("once") && scratch.is_none() {
+        return Err(bad("expected a private spool"));
+    }
+    if !has("foreground") && !has("once") {
+        detach()?;
+        return Ok(0);
+    }
+    let mut children = Vec::<Child>::new();
+    let mut at = None;
+    loop {
+        if let Some(dir) = scratch {
+            let uid = bu_sys::user_ids().0;
+            spool::directory(dir, uid)?;
+            let status = jobs(&spool::read(&dir.join("crontab"), uid)?, at, level, true)?;
+            if has("once") {
+                return Ok(status);
+            }
+        } else {
+            spool::directory(Path::new(spool::ROOT), 0)?;
+            children.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+            for item in fs::read_dir(spool::ROOT)? {
+                let name = item?.file_name();
+                if !bu_sys::identity::parse::valid_name(name.as_bytes()) {
+                    continue;
+                }
+                // One worker per account drops all credentials before parsing the
+                // user's calendar, environment, timezone, or shell command.
+                use std::os::unix::process::CommandExt;
+                let mut worker = Command::new(std::env::current_exe()?);
+                worker
+                    .arg0("crond")
+                    .env_clear()
+                    .arg("-L")
+                    .arg(level.to_string())
+                    .arg("--dispatch")
+                    .arg(name);
+                if let Some(t) = at {
+                    worker.arg(t.to_string());
+                }
+                children.push(worker.spawn()?);
+            }
+        }
+        let next = (now()? / 60 + 1) * 60;
+        while now()? < next {
+            bu_sys::screen::poll_input(None, Duration::from_secs(next.saturating_sub(now()?)))?;
+        }
+        at = Some(now()? as i64);
+    }
+}
+fn detach() -> io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let mut c = Command::new(std::env::current_exe()?);
+    c.arg0("crond")
+        .arg("-f")
+        .args(std::env::args_os().skip(1))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    bu_sys::launch::new_session(&mut c, false);
+    c.spawn().map(|_| ())
+}

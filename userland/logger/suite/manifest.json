@@ -1,0 +1,52 @@
+{
+  "format": 1,
+  "program": "logger",
+  "binary": "logger",
+  "cases": [
+    {
+      "id": "structured",
+      "argv": [
+        "--no-act",
+        "--socket-errors=off",
+        "-s",
+        "-t",
+        "batch",
+        "-p",
+        "local3.warning",
+        "--rfc5424=notime,nohost,notq",
+        "a",
+        "b"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "stream",
+      "argv": [
+        "-u",
+        "scratch.sock",
+        "--no-act",
+        "--socket-errors=off",
+        "-s",
+        "-t",
+        "job",
+        "--id=42",
+        "--rfc5424=notime,nohost"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pid",
+      "argv": [
+        "-i",
+        "-u",
+        "scratch.sock",
+        "--no-act",
+        "--socket-errors=off",
+        "-t",
+        "job",
+        "ok"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

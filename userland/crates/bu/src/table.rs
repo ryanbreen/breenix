@@ -40,6 +40,10 @@ const COMMANDS: &[Command] = &[
     ("comm", "comm", Pipe::Default, comm::main),
     ("cp", "cp", Pipe::Default, cp::main),
     ("cpio", "cpio", Pipe::Ignore, cpio::main),
+    #[cfg(target_os = "breenix")]
+    ("crond", "crond", Pipe::Ignore, crond::main),
+    #[cfg(target_os = "breenix")]
+    ("crontab", "crontab", Pipe::Ignore, crontab::main),
     ("csplit", "csplit", Pipe::Default, csplit::main),
     ("cut", "cut", Pipe::Default, cut::main),
     ("date", "date", Pipe::Default, date::main),
@@ -111,6 +115,8 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("killall", "pgrep", Pipe::Ignore, killall::main),
     #[cfg(target_os = "breenix")]
+    ("klogd", "klogd", Pipe::Ignore, klogd::main),
+    #[cfg(target_os = "breenix")]
     ("last", "last", Pipe::Ignore, last::main),
     #[cfg(target_os = "breenix")]
     ("lastb", "last", Pipe::Ignore, lastb::main),
@@ -122,6 +128,7 @@ const COMMANDS: &[Command] = &[
     ("ln", "ln", Pipe::Default, ln::main),
     #[cfg(target_os = "breenix")]
     ("loadkeys", "loadkeys", Pipe::Ignore, loadkeys::main),
+    ("logger", "logger", Pipe::Ignore, logger::main),
     ("logname", "id", Pipe::Default, logname::main),
     ("look", "look", Pipe::Default, look::main),
     ("ls", "ls", Pipe::Default, ls::main),
@@ -195,6 +202,7 @@ const COMMANDS: &[Command] = &[
     ("rev", "rev", Pipe::Default, rev::main),
     ("rm", "rm", Pipe::Default, rm::main),
     ("rmdir", "rmdir", Pipe::Default, rmdir::main),
+    ("run-parts", "run-parts", Pipe::Ignore, run_parts::main),
     #[cfg(target_os = "breenix")]
     ("runlevel", "runlevel", Pipe::Ignore, runlevel::main),
     ("script", "script", Pipe::Ignore, script::main),
@@ -226,6 +234,8 @@ const COMMANDS: &[Command] = &[
     ("snice", "skill", Pipe::Ignore, snice::main),
     ("sort", "sort", Pipe::Default, sort::main),
     ("split", "split", Pipe::Default, split::main),
+    #[cfg(target_os = "breenix")]
+    ("start-stop-daemon", "start-stop-daemon", Pipe::Ignore, start_stop_daemon::main),
     ("stat", "stat", Pipe::Default, stat::main),
     #[cfg(target_os = "breenix")]
     ("stdbuf", "stdbuf", Pipe::Inherit, stdbuf::main),
@@ -235,6 +245,7 @@ const COMMANDS: &[Command] = &[
     ("sync", "sync", Pipe::Default, sync::main),
     #[cfg(target_os = "breenix")]
     ("sysctl", "sysctl", Pipe::Inherit, sysctl::main),
+    ("syslogd", "syslogd", Pipe::Ignore, syslogd::main),
     ("tac", "tac", Pipe::Default, tac::main),
     ("tail", "tail", Pipe::Default, tail::main),
     ("tar", "tar", Pipe::Ignore, tar::main),

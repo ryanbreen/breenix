@@ -174,6 +174,8 @@ dependencies = [
  "comm",
  "cp",
  "cpio",
+ "crond",
+ "crontab",
  "csplit",
  "cut",
  "date",
@@ -231,6 +233,7 @@ dependencies = [
  "kbd_mode",
  "kill",
  "killall",
+ "klogd",
  "last",
  "lastb",
  "lastlog",
@@ -239,6 +242,7 @@ dependencies = [
  "link",
  "ln",
  "loadkeys",
+ "logger",
  "logname",
  "look",
  "ls",
@@ -296,6 +300,7 @@ dependencies = [
  "rev",
  "rm",
  "rmdir",
+ "run-parts",
  "runlevel",
  "script",
  "scriptreplay",
@@ -319,6 +324,7 @@ dependencies = [
  "snice",
  "sort",
  "split",
+ "start-stop-daemon",
  "stat",
  "stdbuf",
  "strings",
@@ -326,6 +332,7 @@ dependencies = [
  "sum",
  "sync",
  "sysctl",
+ "syslogd",
  "tac",
  "tail",
  "tar",
@@ -465,6 +472,7 @@ dependencies = [
 name = "bu-cron"
 version = "0.1.0"
 dependencies = [
+ "bu-sys",
  "bu-time",
 ]
 
@@ -904,6 +912,25 @@ name = "cpio"
 version = "0.1.4"
 dependencies = [
  "bu-archive",
+]
+
+[[package]]
+name = "crond"
+version = "0.1.0"
+dependencies = [
+ "bu-cron",
+ "bu-opt",
+ "bu-sys",
+ "bu-syslog",
+]
+
+[[package]]
+name = "crontab"
+version = "0.1.0"
+dependencies = [
+ "bu-cron",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1502,6 +1529,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "klogd"
+version = "0.1.0"
+dependencies = [
+ "bu-machine",
+ "bu-opt",
+ "bu-sys",
+ "bu-syslog",
+]
+
+[[package]]
 name = "last"
 version = "0.1.0"
 dependencies = [
@@ -1579,6 +1616,15 @@ name = "loadkeys"
 version = "0.1.4"
 dependencies = [
  "bu-keyboard",
+]
+
+[[package]]
+name = "logger"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-syslog",
 ]
 
 [[package]]
@@ -2134,6 +2180,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "run-parts"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-regex",
+ "bu-sys",
+]
+
+[[package]]
 name = "runlevel"
 version = "0.1.0"
 dependencies = [
@@ -2348,6 +2403,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "start-stop-daemon"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-proc",
+ "bu-sys",
+]
+
+[[package]]
 name = "stat"
 version = "0.1.4"
 dependencies = [
@@ -2416,6 +2480,16 @@ dependencies = [
  "bu-opt",
  "bu-regex",
  "bu-sys",
+]
+
+[[package]]
+name = "syslogd"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-syslog",
+ "bu-utmp",
 ]
 
 [[package]]

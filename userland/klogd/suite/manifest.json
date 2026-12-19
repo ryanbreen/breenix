@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "program": "klogd",
+  "binary": "klogd",
+  "cases": [
+    {
+      "id": "records",
+      "argv": [
+        "-n",
+        "--input",
+        "-",
+        "-f",
+        "-"
+      ],
+      "source": "manual"
+    }
+  ]
+}

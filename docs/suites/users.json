@@ -382,7 +382,7 @@
       "cases": [
         {
           "id": "setuid-set",
-          "title": "Exactly su, passwd and sudo are installed set-user-ID root"
+          "title": "Exactly su, passwd, sudo, and crontab are installed set-user-ID root"
         },
         {
           "id": "su-wrong-password-refused",

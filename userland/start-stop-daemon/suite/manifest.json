@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "program": "start-stop-daemon",
+  "binary": "start-stop-daemon",
+  "cases": [
+    {
+      "id": "missing",
+      "argv": [
+        "-K",
+        "-p",
+        "absent.pid",
+        "-x",
+        "/bin/sh",
+        "-n",
+        "sh",
+        "-u",
+        "0",
+        "-q"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "test",
+      "argv": [
+        "-Sbm",
+        "-p",
+        "job.pid",
+        "-x",
+        "/bin/sh",
+        "--test",
+        "-q",
+        "--",
+        "-c",
+        "exit 1"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

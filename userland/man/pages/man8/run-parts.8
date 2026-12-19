@@ -1,0 +1,11 @@
+.TH RUN-PARTS 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+run-parts \- run executable files from a directory
+.SH SYNOPSIS
+.B run-parts [OPTIONS] DIRECTORY
+.SH DESCRIPTION
+Run files in byte order. Names may contain ASCII letters, digits, underscores, and hyphens. \-\-regex ERE replaces the name rule. \-\-reverse reverses the order.
+.PP
+\-\-test lists executable matches without running them. \-\-list includes non\-executable matches. \-\-report identifies scripts that produce output on the stream where output begins. \-v announces each launch.
+.PP
+Repeat \-a ARG to pass arguments. \-u MASK sets the octal umask. \-\-new\-session creates a session per process. \-\-exit\-on\-error stops at the first failure.

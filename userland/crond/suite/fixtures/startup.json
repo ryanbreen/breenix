@@ -1,0 +1,15 @@
+{
+  "entries": [
+    {
+      "path": "spool",
+      "kind": "directory",
+      "mode": "0700"
+    },
+    {
+      "path": "spool/crontab",
+      "kind": "file",
+      "mode": "0600",
+      "text": "MAILTO=\"\"\n@reboot echo now\n@daily echo later\n"
+    }
+  ]
+}

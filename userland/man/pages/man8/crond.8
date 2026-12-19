@@ -1,0 +1,11 @@
+.TH CROND 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+crond \- schedule personal cron jobs
+.SH SYNOPSIS
+.B crond [\-f] [\-L MASK] [\-c DIR] [\-\-once]
+.SH DESCRIPTION
+Run @reboot entries at startup and check personal schedules at minute boundaries. Run jobs as the account named by each table. \-f leaves the daemon in the foreground.
+.PP
+\-L takes a sum of 1 for starts, 2 for completions, 4 for failures, and 8 for process IDs. The default is 1.
+.PP
+\-c DIR reads the private file DIR/crontab as the invoking account. \-\-once with \-c runs only the startup entries, forwards output, and exits.

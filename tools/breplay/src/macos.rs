@@ -118,6 +118,10 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
     if crate::shell(program, case) {
         profile.push_str(r#"(allow file-read-data (literal "/bin/sh"))"#);
     }
+    if program == "syslogd" && case.id == "route" {
+        // The fixture sends to its own pathname inside the case directory.
+        profile.push_str(r#"(allow network-bind network-outbound (subpath (param "CASE")))"#);
+    }
     if program == "hostname" {
         // getaddrinfo(3) asks the system resolver, mDNSResponder(8).
         profile.push_str(
