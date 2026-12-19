@@ -1,0 +1,22 @@
+.TH MKFS 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+mkfs \- make a filesystem image
+.SH SYNOPSIS
+.B mkfs [-V] [-t TYPE] [OPTIONS] IMAGE [BLOCKS]
+.SH DESCRIPTION
+.TP
+.B \-t, \-\-type TYPE
+Select mkfs.TYPE (default ext2)
+.TP
+.B \-V, \-\-verbose
+Show the command. Twice prints it without running it.
+Filesystem options follow the type. Only regular image files are accepted.
+.TP
+.B \-h, \-\-help
+Show this guide
+.TP
+.B \-\-version
+Show the version
+.SH LIMITS
+MINIX images use 1 KiB blocks and zones, at most 1 GiB and 65535 inodes. Only regular files are accepted. Structural damage can require manual recovery.
+The MINIX backend is built in. Other formats require the corresponding helper on PATH.

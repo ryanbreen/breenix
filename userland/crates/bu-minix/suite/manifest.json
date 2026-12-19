@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "program": "bu-minix",
+  "binary": "bu-minix",
+  "provenance": "Recheck both directory formats on clean images",
+  "cases": [
+    {
+      "id": "layout",
+      "source": "manual",
+      "argv": []
+    }
+  ]
+}
