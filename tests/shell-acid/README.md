@@ -12,7 +12,8 @@ Breenix. Each suite is a directory here.
 Each vendored suite holds its license and a `COMMIT` file with the upstream
 commit. Only Smoosh's `tests/shell` files and README, and only Oils'
 `spec/*.test.sh` files and its documentation of that format, were read. The Oils
-repository has no NOTICE file at its root. Smoosh ships
+repository has no NOTICE file at its root, so `oils/COPYRIGHT` gives the
+attribution. Smoosh ships
 `semantics.command.path.ec` without a case, and it is kept here unused.
 
 ## Layout
@@ -103,6 +104,11 @@ Two kinds of case are counted but not excused.
 - `LC_ALL=C.UTF-8` (`C` for fuzz cases), `TZ=UTC`, umask 022, default signal
   actions, an empty standard input, and no other variables beyond `LOGNAME`,
   `PATH`, and `TEST_UTIL`
+
+Some Oils cases write to `/tmp/oil-spec-test`, `/tmp/spam`, and `/tmp/eggs`. The
+runner creates the ones that the planned cases name and removes them at the end.
+If one exists already, the run stops before its first case. An interrupted run
+can leave them behind.
 
 Smoosh and fuzz cases run as a script file. Oils cases are read from standard
 input, as that format describes. They use the host's own utilities, so a
