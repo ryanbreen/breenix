@@ -476,14 +476,16 @@ pub fn disk(index: usize) -> Option<alloc::boxed::Box<dyn BlockDevice>> {
 
 /// A write a device started and has not been waited for
 /// (`BlockDevice::start_write`); only that device's `finish_write` ends it.
-/// The fields are the device's own: a virtio chain's slot, completion token
-/// and admission record.
+/// The first three fields are the device's own: a virtio chain's slot,
+/// completion token and admission record.
 #[must_use]
 #[derive(Debug)]
 pub struct WriteTicket {
     pub slot: usize,
     pub token: u64,
     pub record: usize,
+    /// The write's length.
+    pub bytes: usize,
 }
 
 /// Generic block device interface

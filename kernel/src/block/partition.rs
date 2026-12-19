@@ -136,13 +136,14 @@ impl BlockDevice for Partition {
         let at = self.span(start, buf.len() / size)?;
         let request = Request::begin(self.stats, Kind::Write);
         let ticket = self.disk.start_write(at, buf)?;
-        if ticket.is_some() { request.started(buf.len()) } else { request.completed(buf.len()) }
+        if ticket.is_some() { request.started() } else { request.completed(buf.len()) }
         Ok(ticket)
     }
 
     fn finish_write(&self, ticket: crate::block::WriteTicket) -> Result<(), BlockError> {
+        let bytes = ticket.bytes;
         let result = self.disk.finish_write(ticket);
-        stats::finish_started(self.stats, result.is_ok());
+        stats::finish_started(self.stats, bytes, result.is_ok());
         result
     }
 

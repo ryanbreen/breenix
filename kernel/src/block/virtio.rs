@@ -310,14 +310,15 @@ impl BlockDevice for VirtioBlockWrapper {
         }
         let request = Request::begin(self.stats, Kind::Write);
         let ticket = block_driver::start_write(self.device_index, start_block, buf).map_err(|_| BlockError::IoError)?;
-        if ticket.is_some() { request.started(buf.len()) } else { request.completed(buf.len()) }
+        if ticket.is_some() { request.started() } else { request.completed(buf.len()) }
         crate::task::usage::io(true, buf.len());
         Ok(ticket)
     }
 
     fn finish_write(&self, ticket: crate::block::WriteTicket) -> Result<(), BlockError> {
+        let bytes = ticket.bytes;
         let result = block_driver::finish_write(self.device_index, ticket).map_err(|_| BlockError::IoError);
-        stats::finish_started(self.stats, result.is_ok());
+        stats::finish_started(self.stats, bytes, result.is_ok());
         result
     }
 

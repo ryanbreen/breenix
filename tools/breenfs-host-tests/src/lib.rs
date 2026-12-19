@@ -92,6 +92,7 @@ pub mod block {
         pub slot: usize,
         pub token: u64,
         pub record: usize,
+        pub bytes: usize,
     }
     pub trait BlockDevice: Send + Sync {
         /// As the kernel trait: a device is writable unless it says otherwise.

@@ -151,10 +151,8 @@ impl Request {
 
     /// `start_write` left the write on the device: it stays in progress until
     /// `finish_started`.
-    pub fn started(mut self, bytes: usize) {
-        if let Some(stats) = self.stats.take() {
-            stats.transferred(self.kind, bytes);
-        }
+    pub fn started(mut self) {
+        self.stats = None;
     }
 }
 
@@ -166,10 +164,12 @@ impl Drop for Request {
     }
 }
 
-/// Count the end of a write that `started` left in progress.
-pub fn finish_started(stats: Option<&'static Stats>, completed: bool) {
-    if let Some(stats) = stats {
-        stats.end(Kind::Write, completed);
+/// The request of `bytes` bytes that `started` left in progress, to end as any
+/// other does.
+pub fn finish_started(stats: Option<&'static Stats>, bytes: usize, completed: bool) {
+    let request = Request { stats, kind: Kind::Write };
+    if completed {
+        request.completed(bytes);
     }
 }
 
@@ -218,9 +218,13 @@ mod tests {
             let fields = stats.unwrap().fields();
             (fields[4], fields[6], fields[8])
         };
-        Request::begin(stats, Kind::Write).started(4096);
-        assert_eq!(counts(), (0, 8, 1));
-        finish_started(stats, true);
+        // Field 7 counts the sectors written, so a write that fails adds none.
+        Request::begin(stats, Kind::Write).started();
+        assert_eq!(counts(), (0, 0, 1));
+        finish_started(stats, 4096, false);
+        assert_eq!(counts(), (0, 0, 0));
+        Request::begin(stats, Kind::Write).started();
+        finish_started(stats, 4096, true);
         assert_eq!(counts(), (1, 8, 0));
         Request::begin(stats, Kind::Write).completed(512);
         assert_eq!(counts(), (2, 9, 0));

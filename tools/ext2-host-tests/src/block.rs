@@ -9,6 +9,7 @@ pub struct WriteTicket {
     pub slot: usize,
     pub token: u64,
     pub record: usize,
+    pub bytes: usize,
 }
 /// Generic block device interface
 ///
