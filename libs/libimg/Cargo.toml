@@ -14,3 +14,6 @@ libpixcheck = { path = "../libpixcheck" }
 
 [dev-dependencies]
 libimg-encode = { path = "../libimg-encode" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
