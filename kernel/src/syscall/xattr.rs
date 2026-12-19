@@ -27,7 +27,7 @@ fn target(nr: u64, arg: u64, cred: &Credentials) -> Result<(Arc<VNode>, bool), u
             (_, FdKind::Directory(dir)) => dir.lock().open.node.clone(),
             _ => return Err(EOPNOTSUPP as u64),
         };
-        return Ok((node, entry.mount_flags.read_only));
+        return Ok((node, entry.mount_flags().read_only));
     }
     let path = userptr::copy_path_bytes_from_user(arg)?;
     if path.is_empty() {
@@ -43,7 +43,7 @@ fn target(nr: u64, arg: u64, cred: &Credentials) -> Result<(Arc<VNode>, bool), u
             let flags = resolved
                 .held
                 .as_ref()
-                .map(|fd| fd.mount_flags)
+                .map(|fd| fd.mount_flags())
                 .or_else(|| vfs::mount::flags_on(mount.0))
                 .ok_or(ENOENT as u64)?;
             Ok((node, flags.read_only))

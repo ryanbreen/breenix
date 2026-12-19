@@ -105,7 +105,7 @@ fn with_image<T>(
     let _bindings = node.map.block_mapping_bindings().map_err(Errno)?;
     let flags = resolved.held.as_ref().map_or_else(
         || super::mount::flags_at(&resolved.path),
-        |fd| fd.mount_flags,
+        |fd| fd.mount_flags(),
     );
     let source = crate::exec_elf::Source { node: &node, file: &*transfer };
     let (image, identity) = read_image(fs.as_ref(), &node, flags, cred, killed, require_read,

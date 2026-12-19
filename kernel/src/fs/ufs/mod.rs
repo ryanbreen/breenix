@@ -12,6 +12,7 @@ mod node_gates;
 pub mod path;
 pub mod table;
 
+use crate::fs::vfs::{mount_ops, mount_request};
 use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
 use crate::syscall::{errno::*, userptr, SyscallResult};
@@ -116,7 +117,7 @@ pub fn get(id: u64) -> Result<Arc<Mount>, u64> {
 }
 
 /// One open user file description, shared by dup/fork with its IpcFile.
-pub struct FileLease { mount: Arc<Mount>, _reference: Arc<()> }
+pub struct FileLease { mount: Arc<Mount>, _reference: crate::fs::vfs::mount_table::MountPin }
 
 pub fn open_file(id: u64) -> Result<FileLease, u64> {
     let mount = get(id)?;
@@ -394,12 +395,22 @@ pub fn wake_deferred() {
 fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result<(), u64> {
     let cred = crate::fs::permissions::Credentials::current(false)?;
     args::require_root(cred.euid)?;
-    let fstype = userptr::copy_path_bytes_from_user(fstype)?;
-    if fstype == b"breenfs" {
-        return crate::fs::breenfs::mount::mount(source, target, flags, data, &cred);
+    let request = mount_request::parse(flags)?;
+    if request.operation != mount_request::Operation::New {
+        return mount_ops::call(request, source, target, data, &cred);
     }
-    // Validate type/flags before touching the filesystem-specific pointer.
-    if fstype != b"ufs" || flags != 0 {
+    let fstype = userptr::copy_path_bytes_from_user(fstype)?;
+    let flags = request.flags;
+    match &fstype[..] {
+        b"breenfs" => return crate::fs::breenfs::mount::mount(source, target, flags, data, &cred),
+        b"tmpfs" => return mount_ops::tmpfs(source, target, flags, data, &cred),
+        b"ufs" => {}
+        // mount(2): "filesystemtype not configured in the kernel".
+        _ => return Err(ENODEV as u64),
+    }
+    // Validate the flags before touching the filesystem-specific pointer.
+    let flags = flags.statvfs_bits();
+    if flags != 0 {
         return Err(EINVAL as u64);
     }
     let fd = userptr::copy_from_user::<u32>(data as *const u32)?;
@@ -508,6 +519,9 @@ fn umount(target: u64, flags: u64) -> Result<(), u64> {
     let target =
         crate::syscall::metadata::resolve_at(crate::syscall::at_path::AT_FDCWD, &raw, true, &cred)?
             .target;
+    if let Some(result) = mount_ops::detach(&target, flags) {
+        return result;
+    }
     if let Some(result) = crate::fs::breenfs::mount::unmount(&target, flags) {
         return result?.map_or(Ok(()), |staging| staging.finish());
     }

@@ -390,7 +390,7 @@ pub(crate) fn lookup_held_directory(
     name: &[u8],
     start: &WorkingDir,
     cred: &super::permissions::Credentials,
-) -> Option<(Arc<VNode>, Mount, NodeAttrs, mounts::MountFlags)> {
+) -> Option<(Arc<VNode>, Mount, NodeAttrs)> {
     let WorkingDir::Fs { mount, dir } = start else { return None };
     if ROOT_CHANGED.load(Ordering::Acquire) || name.is_empty() || name.len() > NAME_MAX
         || name.contains(&b'/') || matches!(name, b"." | b"..")
@@ -409,7 +409,7 @@ pub(crate) fn lookup_held_directory(
     {
         return None;
     }
-    Some((node, *mount, attrs, mount_view.flags))
+    Some((node, *mount, attrs))
 }
 
 pub(crate) fn resolve_attrs_from(
@@ -586,6 +586,12 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
 type TerminalUnlink<'a> =
     dyn Fn(&VNode, &[u8]) -> Option<Result<(), crate::fs::errno::Errno>> + 'a;
 
+/// Whether the walk may edit through `mount`. A read-only one refuses in the
+/// system call, which puts the other errors first (mount(2), MS_RDONLY).
+fn may_unlink(mount: Mount) -> bool {
+    mounts::may_write(mount.0).is_ok()
+}
+
 /// For plain unlink, let native storage authorize and edit the terminal
 /// entry in one lookup. Existing directory, mount and virtual handling
 /// remains the fallback when the backend cannot complete the unlink.
@@ -683,9 +689,9 @@ fn walk_in(
             return edit.map(|()| None);
         }
     }
-    if let (Some(unlink), Some(WorkingDir::Fs { dir, .. })) = (unlink, start) {
+    if let (Some(unlink), Some(WorkingDir::Fs { mount, dir })) = (unlink, start) {
         if mode == Mode::Entry {
-            if let Some(edit) = unlink_held_name(view, dir, path, cred, unlink) {
+            if let Some(edit) = unlink_held_name(view, (*mount, dir), path, cred, unlink) {
                 *edited = true;
                 return edit.map(|()| None);
             }
@@ -942,7 +948,7 @@ fn walk_in(
                     }
                     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                     entry_piece(crate::profile::WORK_UW_LENGTH, crate::profile::WORK_UW_LENGTH);
-                    let answered = unlink(&parent_node, &name);
+                    let answered = may_unlink(mount).then(|| unlink(&parent_node, &name)).flatten();
                     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                     entry_piece(crate::profile::WORK_UW_BACKEND, crate::profile::WORK_UW_BACKEND);
                     if let Some(result) = answered {
@@ -1131,7 +1137,7 @@ fn unlink_cached_prefix(
 ) -> Option<Result<(), u64>> {
     let (parent, name) = path_prefix::parent(view, path, cred)?;
     let (mount, _) = view.root();
-    if !search_cached_parent(view, mount, &parent, name, cred) || view.stale() {
+    if !search_cached_parent(view, mount, &parent, name, cred) || view.stale() || !may_unlink(Mount(mount)) {
         return None;
     }
     unlink(&parent, name).map(|result| result.map_err(Into::into))
@@ -1149,7 +1155,7 @@ fn unlink_cached_prefix(
 /// returns to the full walk.
 fn unlink_held_name(
     view: &mounts::NamespaceView,
-    dir: &Arc<VNode>,
+    (mount, dir): (Mount, &Arc<VNode>),
     name: &[u8],
     cred: &super::permissions::Credentials,
     unlink: &TerminalUnlink<'_>,
@@ -1168,7 +1174,7 @@ fn unlink_held_name(
         return Some(Err(error));
     }
     // Edit only on the table as it still is, as the full walk does.
-    if view.stale() {
+    if view.stale() || !may_unlink(mount) {
         return None;
     }
     unlink(dir, name).map(|result| result.map_err(Into::into))
@@ -1406,6 +1412,15 @@ impl SharedWorkingDir {
         }
     }
 
+    /// Whether the working or the root directory is on mount `id`.
+    pub fn on_mount(&self, id: usize) -> bool {
+        let on = |dir: &WorkingDir| matches!(dir, WorkingDir::Fs { mount, .. } if mount.0 == id);
+        self.0.as_ref().is_some_and(|dirs| {
+            let dirs = dirs.lock();
+            on(&dirs.cwd) || on(&dirs.root)
+        })
+    }
+
     /// Give up this row's share of its working directory, for an exiting
     /// row. The share is returned so the caller can drop it after the
     /// process manager; a `CLONE_FS` thread still running keeps its own.
@@ -1560,7 +1575,12 @@ pub(crate) fn working_dir_path_bytes(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
 
 /// The pathname proc_pid_fd(5) and proc_pid_cwd(5) show for a held directory.
 pub(crate) fn shown_dir(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
-    Ok(shown_path(join(&frames(dir)?)?).0)
+    Ok(shown_path(physical_path(dir)?).0)
+}
+
+/// The physical pathname, from the root of the mount tree.
+pub(crate) fn physical_path(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
+    join(&frames(dir)?)
 }
 
 /// A physical pathname as the calling process names it from its root

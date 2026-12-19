@@ -1,0 +1,93 @@
+//! One line of `/proc/<pid>/mountinfo`, as proc_pid_mountinfo(5) lays it out.
+use crate::fs::errno::Errno;
+use crate::syscall::errno::ENOMEM;
+use alloc::vec::Vec;
+
+/// The fields in the page's order. There are no optional fields (7): this
+/// kernel has one mount namespace and no propagation.
+pub struct Line<'a> {
+    /// (1) mount ID.
+    pub id: usize,
+    /// (2) parent ID, or the mount's own for the root of the tree.
+    pub parent: usize,
+    /// (3) st_dev's major and minor numbers for files on this filesystem.
+    pub device: (u64, u64),
+    /// (4) the directory in the filesystem which forms the root of this mount.
+    pub root: &'a [u8],
+    /// (5) the mount point relative to the process's root directory.
+    pub point: &'a [u8],
+    /// (6) per-mount options.
+    pub options: &'a str,
+    /// (9) filesystem type.
+    pub kind: &'a str,
+    /// (10) mount source. `push_line` prints a placeholder for an empty one.
+    pub source: &'a [u8],
+    /// (11) per-superblock options.
+    pub super_options: &'a str,
+}
+
+pub fn push_line(out: &mut Vec<u8>, line: &Line<'_>) -> Result<(), Errno> {
+    number(out, line.id as u64)?;
+    text(out, b" ")?;
+    number(out, line.parent as u64)?;
+    text(out, b" ")?;
+    number(out, line.device.0)?;
+    text(out, b":")?;
+    number(out, line.device.1)?;
+    text(out, b" ")?;
+    escaped(out, line.root)?;
+    text(out, b" ")?;
+    escaped(out, line.point)?;
+    text(out, b" ")?;
+    text(out, line.options.as_bytes())?;
+    // (8) a single hyphen ends the (absent) optional fields.
+    text(out, b" - ")?;
+    text(out, line.kind.as_bytes())?;
+    text(out, b" ")?;
+    escaped(out, if line.source.is_empty() { b"none" } else { line.source })?;
+    text(out, b" ")?;
+    text(out, line.super_options.as_bytes())?;
+    text(out, b"\n")
+}
+
+/// `st_dev`'s major and minor numbers (makedev(3)), in the encoding stat(2)
+/// callers already decode it with.
+pub const fn device_numbers(dev: u64) -> (u64, u64) {
+    (
+        (dev >> 8) & 0xfff | (dev >> 32) & 0xffff_f000,
+        dev & 0xff | (dev >> 12) & 0xffff_ff00,
+    )
+}
+
+fn text(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Errno> {
+    out.try_reserve(bytes.len()).map_err(|_| Errno(ENOMEM))?;
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+/// A field with the octal escapes fstab(5) and getmntent(3) give a space, a
+/// tab, a newline, and a backslash, since fields are separated by spaces.
+fn escaped(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Errno> {
+    for &byte in bytes {
+        match byte {
+            b' ' | b'\t' | b'\n' | b'\\' => {
+                text(out, &[b'\\', b'0' + (byte >> 6), b'0' + (byte >> 3 & 7), b'0' + (byte & 7)])?
+            }
+            _ => text(out, &[byte])?,
+        }
+    }
+    Ok(())
+}
+
+fn number(out: &mut Vec<u8>, mut value: u64) -> Result<(), Errno> {
+    let mut digits = [0u8; 20];
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            return text(out, &digits[at..]);
+        }
+    }
+}

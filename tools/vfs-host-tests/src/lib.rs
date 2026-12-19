@@ -67,7 +67,7 @@ pub mod ext2 {
     }
 }
 pub mod fs {
-    pub use crate::{attrs, breenfs, errno, ext2, permissions};
+    pub use crate::{attrs, breenfs, errno, ext2, permissions, tmpfs};
     pub use crate::namei_support::{devfs, devptsfs, procfs, ufs};
     pub use crate::statfs_support::namei;
 
@@ -115,6 +115,16 @@ pub mod memory {
 pub use vfs::mount_table;
 #[path = "../tests/mount_table_tests.rs"]
 mod mount_table_tests;
+#[path = "../tests/mount_request.rs"]
+mod mount_request;
+#[path = "../../../kernel/src/fs/tmpfs/mod.rs"]
+pub mod tmpfs;
+#[path = "../tests/tmpfs_tests.rs"]
+mod tmpfs_tests;
+#[path = "../../../kernel/src/fs/vfs/mount_ops.rs"]
+pub mod mount_ops;
+#[path = "../tests/mount_ops_tests.rs"]
+mod mount_ops_tests;
 
 #[path = "../../../kernel/src/fs/permissions.rs"]
 pub mod permissions;

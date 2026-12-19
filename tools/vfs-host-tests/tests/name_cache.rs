@@ -1859,10 +1859,9 @@ fn held_directory_open_skips_ancestry_and_checks_mount_covers() {
     let cred = Credentials::kernel();
     // Drive the same fallback as openat if the held lookup declines.
     let (ino, acquisitions) = mount::acquisition_test::count(|| {
-        if let Some((node, mount, attrs, flags)) = lookup_held_directory(b"child", &start, &cred) {
+        if let Some((node, mount, attrs)) = lookup_held_directory(b"child", &start, &cred) {
             assert_eq!(attrs.ino, child);
             assert_eq!(mount.0, root.id);
-            assert_eq!(flags, MountFlags::default());
             node.ino
         } else {
             resolve_directory_open_from(b"child", true, Some(start.clone()), &cred)
@@ -1913,14 +1912,14 @@ fn held_directory_open_retains_the_bind_mount_across_renames() {
     let topology = crate::vfs::path_cache::topology();
     let result = open_directory::resolve(b"child", O_RDONLY, Some(start), &cred, topology);
     assert_eq!(mount::acquisition_test::views_left(), 0);
-    assert!(matches!(result, Ok(DirectoryOpen::FromDescriptor { node, mount: MountId(id), flags: got })
-        if node.ino == child && node.mount == root.id && id == bound.id && got == flags));
+    assert!(matches!(result, Ok(DirectoryOpen::FromDescriptor { node, mount: MountId(id) })
+        if node.ino == child && node.mount == root.id && id == bound.id && mount::flags_on(id) == Some(flags)));
 
     // The source and bind share a VNode. Only the descriptor's mount selects flags.
     let start = working_dir(&walk(b"/source/parent", &cred).unwrap()).unwrap();
     let result = open_directory::resolve(b"child", O_RDONLY, Some(start), &cred, topology);
-    assert!(matches!(result, Ok(DirectoryOpen::FromDescriptor { mount: MountId(id), flags, .. })
-        if id == root.id && flags == MountFlags::default()));
+    assert!(matches!(result, Ok(DirectoryOpen::FromDescriptor { mount: MountId(id), .. })
+        if id == root.id && mount::flags_on(id) == Some(MountFlags::default())));
 }
 
 #[test]
@@ -1944,7 +1943,35 @@ fn held_directory_open_checks_covers_beyond_the_snapshot_capacity() {
     assert!(matches!(open(b"plain"), Ok(DirectoryOpen::FromDescriptor { node, .. }) if node.ino == plain));
     let Ok(DirectoryOpen::Walked(covered)) = open(b"child-16") else { panic!("missed the cover beyond the snapshot"); };
     assert_eq!(covered.mount().unwrap().0, covers[16].id);
-    assert_eq!(open_directory::mount_flags(Some(covers[16].id), &covered.path), flags);
+    assert_eq!(mount::flags_on(covered.mount().unwrap().0), Some(flags));
+}
+
+// mount(2), MS_RDONLY: no unlink path edits through a read-only mount, and
+// each still edits the same file through a writable one.
+#[test]
+fn unlink_never_edits_through_a_read_only_mount() {
+    use crate::fs::native_namei::{unlink_from, Mount as MountId, Target};
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"dir");
+    let alias = root.dir(root.root, b"alias");
+    let file = root.file(dir, b"file");
+    let read_only = MountFlags { read_only: true, ..MountFlags::default() };
+    let bound = root.bind(b"/alias", dir, alias, root.root, read_only);
+    let cred = Credentials::kernel();
+    let held = |mount| Some(WorkingDir::Fs { mount: MountId(mount), dir: root.fs.open(dir).unwrap() });
+    let unlink = |path: &[u8], start| {
+        unlink_from(path, start, &cred, &|parent, name| parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(())))
+            .map(|rest| rest.map(|resolved| match resolved.target {
+                Target::Inode { ino, .. } => ino,
+                _ => panic!("not an inode"),
+            }))
+    };
+    assert_eq!(unlink(b"/alias/file", None), Ok(Some(file)));
+    assert_eq!(unlink(b"file", held(bound.id)), Ok(Some(file)));
+    mount::set_flags(root.id, read_only).unwrap();
+    assert_eq!(unlink(b"/dir/file", None), Ok(Some(file)));
+    mount::set_flags(root.id, MountFlags::default()).unwrap();
+    assert_eq!(unlink(b"file", held(root.id)), Ok(None));
 }
 
 #[test]
@@ -2029,7 +2056,7 @@ fn held_directory_open_dispatch_keeps_access_flags_and_topology_checks() {
     let result = open(b"child", O_RDONLY);
     assert_eq!(mount::acquisition_test::views_left(), 0);
     assert!(matches!(result, Ok(DirectoryOpen::Walked(resolved))
-        if open_directory::mount_flags(Some(root_id), &resolved.path).read_only));
+        if mount::flags_on(resolved.mount().unwrap().0).unwrap().read_only));
 }
 
 // The stat tail (docs/plans/walk-stat-2-20261208.md): two files whose names

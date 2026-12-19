@@ -26,5 +26,6 @@ pub mod locks;
 pub mod namei;
 pub(crate) mod permissions;
 pub mod procfs;
+pub mod tmpfs;
 pub mod ufs;
 pub mod vfs;

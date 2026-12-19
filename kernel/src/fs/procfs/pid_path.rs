@@ -38,10 +38,12 @@ pub enum Hold {
     Io,
     Maps,
     Smaps,
+    /// proc_pid_mountinfo(5). Anyone may read it, as /proc/mounts.
+    Mountinfo,
 }
 impl Hold {
-    pub const NAMES: [&'static str; 11] = [
-        "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits", "statm", "io", "maps", "smaps",
+    pub const NAMES: [&'static str; 12] = [
+        "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits", "statm", "io", "maps", "smaps", "mountinfo",
     ];
     pub fn parse(name: &str) -> Option<Self> {
         use Hold::*;
@@ -57,6 +59,7 @@ impl Hold {
             "io" => Io,
             "maps" => Maps,
             "smaps" => Smaps,
+            "mountinfo" => Mountinfo,
             _ => {
                 let (dir, n) = name.split_once('/')?;
                 let fd = i32::try_from(number(n)?).ok()?;
@@ -69,7 +72,7 @@ impl Hold {
         })
     }
     pub fn private(self) -> bool {
-        !matches!(self, Self::Comm | Self::Limits | Self::Statm)
+        !matches!(self, Self::Comm | Self::Limits | Self::Statm | Self::Mountinfo)
     }
     pub fn link(self) -> bool {
         matches!(self, Self::Cwd | Self::Root | Self::Link(_))
@@ -88,6 +91,7 @@ impl Hold {
             Io => 8,
             Maps => 9,
             Smaps => 10,
+            Mountinfo => 11,
             Link(n) => 12 + 2 * n as usize,
             Info(n) => 13 + 2 * n as usize,
         }
@@ -101,7 +105,7 @@ fn descriptor_and_process_visibility() {
     for (i, name) in Hold::NAMES.into_iter().enumerate() {
         let h = Hold::parse(name).unwrap();
         assert_eq!(h.slot(), i);
-        assert_eq!(h.private(), !matches!(name, "comm" | "limits" | "statm"));
+        assert_eq!(h.private(), !matches!(name, "comm" | "limits" | "statm" | "mountinfo"));
         assert_eq!(h.link(), matches!(name, "cwd" | "root"));
     }
     assert_eq!(Hold::parse("fd/0"), Some(Hold::Link(0)));

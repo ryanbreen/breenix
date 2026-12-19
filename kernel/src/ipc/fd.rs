@@ -88,7 +88,7 @@ pub struct DirectoryFile {
     pub namespace_mount: usize,
     pub position: u64, // getdents64 cookie: byte offset of the next record
     /// Keep the namespace mount busy until the last reference to this description closes.
-    pub(crate) _mount_pin: Arc<()>,
+    pub(crate) mount_pin: crate::fs::vfs::mount_table::MountPin,
 }
 
 /// Types of file descriptors
@@ -270,8 +270,8 @@ impl core::fmt::Debug for FdKind {
     }
 }
 
-/// A device node's inode and the options of the mount it was opened through.
-pub type MountedNode = (Arc<crate::fs::vfs::VNode>, crate::fs::attrs::MountFlags);
+/// A device node's inode and the hold on the mount it was opened through.
+pub type MountedNode = (Arc<crate::fs::vfs::VNode>, crate::fs::vfs::mount_table::MountHold);
 
 /// Contract 4.1 counts descriptions, including references in a rights
 /// message or a running syscall. Only the last release decrements the count.
@@ -309,6 +309,9 @@ pub(crate) struct OpenFileDescription {
     /// A regular file opened with write access counts in its file's writers
     /// until its last descriptor closes (ETXTBSY, docs/plans/e3-page-cache.md 10.3).
     writer: spin::Once<crate::memory::file_map::WriteOpen>,
+    /// The mount the file was opened through, busy until the last descriptor
+    /// closes (umount(2), EBUSY). A directory's is in its `DirectoryFile`.
+    mount: spin::Once<crate::fs::vfs::mount_table::MountHold>,
 }
 
 impl OpenFileDescription {
@@ -319,11 +322,19 @@ impl OpenFileDescription {
             stream_cursor: AtomicU64::new(0),
             flock: spin::Once::new(),
             writer: spin::Once::new(),
+            mount: spin::Once::new(),
         }
     }
 
     pub(crate) fn status_flags(&self) -> u32 {
         self.status.load(Ordering::Acquire)
+    }
+
+    /// Whether a read stamps the file's access time: not with O_NOATIME
+    /// (open(2)), and not through a read-only mount (mount(2), MS_RDONLY).
+    pub(crate) fn updates_atime(&self) -> bool {
+        self.status_flags() & crate::syscall::fs::O_NOATIME == 0
+            && !self.mount.get().is_some_and(|held| held.flags().read_only)
     }
 }
 
@@ -346,8 +357,6 @@ pub struct FileDescriptor {
     description: Arc<OpenFileDescription>,
     /// Mounted inode metadata retained when the stream is served by a driver.
     pub(crate) namespace_node: Option<Arc<crate::fs::vfs::VNode>>,
-    /// The options of the mount the file was opened through (fstatvfs `f_flag`).
-    pub(crate) mount_flags: crate::fs::attrs::MountFlags,
     /// The open clock when the description was created; a terminal revoked
     /// later (`tty::revoke`) no longer serves it.
     opened: u64,
@@ -455,10 +464,12 @@ impl FileDescriptor {
     }
 
     /// This entry on an open file description of its own, so a path-only
-    /// handle keeps no flock, write-open count or epoll watch alive.
+    /// handle keeps no flock, write-open count or epoll watch alive. It still
+    /// holds the mount.
     pub(crate) fn detached(mut self) -> Result<Self, u64> {
+        let mount = self.mount().map(|held| held.again());
         self.description = Arc::try_new(OpenFileDescription::new(self.status_flags())).map_err(|_| 12u64)?;
-        Ok(self)
+        Ok(self.on_mount(mount))
     }
 
     pub(crate) fn open_description(&self) -> Arc<OpenFileDescription> {
@@ -531,19 +542,39 @@ impl FileDescriptor {
         }
     }
 
-    /// Record the options of the mount the file was opened through.
-    pub fn on_mount(mut self, mount_flags: crate::fs::attrs::MountFlags) -> Self {
-        self.mount_flags = mount_flags;
+    /// Keep the mount the file was opened through with this new description.
+    pub(crate) fn on_mount(self, held: Option<crate::fs::vfs::mount_table::MountHold>) -> Self {
+        if let Some(held) = held {
+            self.description.mount.call_once(|| held);
+        }
         self
+    }
+
+    /// The hold on the mount the file was opened through. A directory has its
+    /// own pin instead, and a pipe or a socket has no mount.
+    pub(crate) fn mount(&self) -> Option<&crate::fs::vfs::mount_table::MountHold> {
+        self.description.mount.get()
+    }
+
+    /// The flags that mount has now (fstatvfs `f_flag`): a remount reaches
+    /// files already open.
+    pub(crate) fn mount_flags(&self) -> crate::fs::attrs::MountFlags {
+        match (self.mount(), &self.kind) {
+            (Some(held), _) => held.flags(),
+            (None, FdKind::Directory(directory)) => directory.lock().mount_pin.flags(),
+            (None, _) => Default::default(),
+        }
+    }
+
+    pub(crate) fn updates_atime(&self) -> bool {
+        self.description.updates_atime()
     }
 
     /// Attach the namespace VNode without changing driver operations.
     pub fn with_inode(mut self, inode: Option<MountedNode>) -> Self {
-        if let Some((handle, mount_flags)) = inode {
-            self.namespace_node = Some(handle);
-            self.mount_flags = mount_flags;
-        }
-        self
+        let Some((handle, held)) = inode else { return self };
+        self.namespace_node = Some(handle);
+        self.on_mount(Some(held))
     }
 
     /// The open file description's flags word (F_GETFL): access mode and
@@ -627,7 +658,6 @@ impl PreparedOpen {
             flags: self.flags,
             description: self.description,
             namespace_node: None,
-            mount_flags: Default::default(),
             opened: crate::tty::revoke::now(),
         }
     }
@@ -648,7 +678,6 @@ impl PreparedDescriptor<'_> {
             flags: source.flags,
             description: source.description.clone(),
             namespace_node: source.namespace_node.clone(),
-            mount_flags: source.mount_flags,
             opened: source.opened,
         }
     }

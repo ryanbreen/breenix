@@ -672,9 +672,9 @@ pub fn task_inode(tid: u64, slot: u64) -> u64 {
 }
 
 /// The names in a process directory, in listing order.
-pub const PID_DIR_ENTRIES: [&str; 16] = [
+pub const PID_DIR_ENTRIES: [&str; 17] = [
     "status", "stat", "cmdline", "exe", "task", "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits",
-    "statm", "io", "maps", "smaps",
+    "statm", "io", "maps", "smaps", "mountinfo",
 ];
 
 /// A procfs entry node

@@ -259,6 +259,15 @@ pub(super) fn read(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
                 h == Hold::Smaps,
             )
         }
+        // proc_pid_mountinfo(5): the mounts as named from the process's root.
+        Hold::Mountinfo => {
+            let root = {
+                let guard = crate::process::manager();
+                let process = guard.as_ref().and_then(|m| m.get_process(id));
+                process.filter(|p| !p.is_terminated()).ok_or(2u64)?.cwd.root_dir()
+            };
+            crate::fs::vfs::mount_ops::info(&namei::physical_path(&root)?).map_err(|e| e.0 as u64)
+        }
         // proc_pid_statm(5), in pages. lib and dt are obsolete.
         Hold::Statm => {
             let space = crate::memory::address_space::space_of(pid).ok_or(2u64)?;

@@ -47,12 +47,16 @@ pub enum Report { Allocation, State }
 #[cfg(not(test))]
 pub mod exec;
 pub mod file;
+pub mod mount_request;
 pub mod mount_table;
+pub mod mountinfo;
 pub mod names;
 pub mod open_retries;
 pub mod path_cache;
 #[cfg(not(test))]
 pub mod mount;
+#[cfg(not(test))]
+pub mod mount_ops;
 #[cfg(not(test))]
 pub use mount::*;
 
@@ -147,6 +151,31 @@ impl VNode {
             backend_pin: pin,
             readahead_windows: AtomicBool::new(false),
         })
+    }
+
+    /// A VNode of an inode whose filesystem keeps the size and cache that
+    /// the opens of one incarnation share. Makes no allocation.
+    pub fn shared(
+        mount: usize,
+        ino: u64,
+        incarnation: u64,
+        size: Arc<AtomicU64>,
+        times: NodeTimes,
+        filesystem: Arc<dyn FileSystem>,
+        map: MapState,
+        pin: Arc<dyn Any + Send + Sync>,
+    ) -> Self {
+        Self {
+            mount,
+            ino,
+            incarnation,
+            size,
+            map,
+            filesystem,
+            times: Mutex::new(times),
+            backend_pin: pin,
+            readahead_windows: AtomicBool::new(false),
+        }
     }
 
     /// Retain the backend observer while sharing the incarnation's cache.
@@ -528,6 +557,22 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     /// First latched backend failure, read without the mount-table lock.
     fn failure(&self) -> Option<(&'static str, i32)> { None }
     fn read_only(&self) -> Result<bool, Errno>;
+    /// Change the filesystem's own options for mount(2)'s MS_REMOUNT, after
+    /// the caller found no file open for writing if `read_only`. By default a
+    /// filesystem has no options: the mount's flags make it read-only,
+    /// and one whose storage cannot be written stays so (mount(2), EROFS).
+    fn remount(&self, read_only: bool, data: &[u8]) -> Result<(), Errno> {
+        if !data.is_empty() {
+            return Err(Errno(crate::syscall::errno::EINVAL));
+        }
+        if !read_only && self.read_only()? {
+            return Err(Errno(crate::syscall::errno::EROFS));
+        }
+        Ok(())
+    }
+    /// The options after "rw" or "ro" in proc_pid_mountinfo(5)'s super
+    /// options, each with its leading comma.
+    fn super_options(&self, _out: &mut dyn core::fmt::Write) -> core::fmt::Result { Ok(()) }
     fn max_file_size(&self) -> Result<u64, Errno>;
     /// Backend controls on a retained node. Implementations validate user
     /// pointers through userptr before copying request-specific arguments.

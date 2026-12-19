@@ -2256,6 +2256,108 @@
    ]
   },
   {
+   "file": "kernel/src/fs/tmpfs/dir.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the file, name, or mount is published",
+   "functions": [
+    "Dir::insert",
+    "Dir::reserve"
+   ],
+   "status": "converted",
+   "reason": "reserve makes room for the entry and its index slot, and fills the new index within that capacity. insert runs only after it."
+  },
+  {
+   "file": "kernel/src/fs/tmpfs/mod.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the file, name, or mount is published",
+   "functions": [
+    "State::add_name",
+    "State::create",
+    "State::release",
+    "Tmpfs::handle_mut",
+    "Tmpfs::rename",
+    "Tmpfs::service",
+    "Transfer::read",
+    "owned"
+   ],
+   "status": "converted",
+   "reason": "create reserves the inode slot and a slot for it in the free and orphan lists, so release pushes within capacity. add_name and rename call Dir::insert after Dir::reserve. handle_mut fills an Option. service, Transfer::read, and owned reserve what they add."
+  },
+  {
+   "file": "kernel/src/fs/tmpfs/pages.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "a refused page leaves the file with a hole there",
+   "functions": [
+    "Pages::allocate"
+   ],
+   "status": "converted",
+   "reason": "The run's slots and its place in the list are reserved before it is inserted, and the frame is fallible."
+  },
+  {
+   "file": "kernel/src/fs/tmpfs/service.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the mount is published",
+   "functions": [
+    "kernel::register"
+   ],
+   "status": "converted",
+   "reason": "The push follows a try_reserve of one entry."
+  },
+  {
+   "file": "kernel/src/fs/vfs/mount.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the table changes",
+   "functions": [
+    "bind_source",
+    "info_rows",
+    "relocate"
+   ],
+   "status": "converted",
+   "reason": "Each copy reserves its exact length, and info_rows reserves a row for every entry under the table's lock."
+  },
+  {
+   "file": "kernel/src/fs/vfs/mount_ops.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the table changes, or discard the unpublished text",
+   "functions": [
+    "Text::write_str",
+    "climb",
+    "entry::cover",
+    "entry::place",
+    "move_mount"
+   ],
+   "status": "converted",
+   "reason": "Every append follows a reservation of its length."
+  },
+  {
+   "file": "kernel/src/fs/vfs/mount_table.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before any entry's path changes",
+   "functions": [
+    "MountTable::relocate"
+   ],
+   "status": "converted",
+   "reason": "The new paths are built in full, each in a reserved buffer, before the first is stored."
+  },
+  {
+   "file": "kernel/src/fs/vfs/mountinfo.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished text",
+   "functions": [
+    "text"
+   ],
+   "status": "converted",
+   "reason": "The append follows a reservation of its length."
+  },
+  {
    "file": "kernel/src/gdt.rs",
    "owner": "E1-13",
    "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",

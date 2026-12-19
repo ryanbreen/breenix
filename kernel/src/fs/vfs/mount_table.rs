@@ -1,25 +1,89 @@
 //! Mount identity and traversal, independent of the kernel's locking and backends.
 use crate::fs::{attrs::MountFlags, errno::Errno};
-use crate::syscall::errno::{EBUSY, EINVAL, ENOENT, ENOMEM, ENOSPC};
+use crate::syscall::errno::{EBUSY, EINVAL, ELOOP, ENOENT, ENOMEM, ENOSPC};
 use alloc::{sync::Arc, vec::Vec};
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 pub type InodeKey = (usize, u64);
+
+/// A mount's live flags and its regular files open for writing. The table
+/// shares it with the mount's open files, so a remount reaches files that are
+/// already open. The flags change, and a writer is counted, under the table's
+/// lock.
+#[derive(Debug)]
+pub struct MountState {
+    flags: AtomicU8,
+    writers: AtomicUsize,
+}
+
+/// A reference that keeps its mount busy (`MountTable::remove`).
+pub type MountPin = Arc<MountState>;
+
+impl MountState {
+    fn pack(flags: MountFlags) -> u8 {
+        flags.statvfs_bits() as u8
+    }
+
+    pub fn flags(&self) -> MountFlags {
+        let bits = self.flags.load(Ordering::Acquire);
+        MountFlags {
+            read_only: bits & 1 != 0,
+            nosuid: bits & 2 != 0,
+            nodev: bits & 4 != 0,
+            noexec: bits & 8 != 0,
+        }
+    }
+}
+
+/// An open file's hold on the mount it was opened through. A writer's hold
+/// refuses a read-only remount until it is dropped (mount(2), EBUSY).
+#[derive(Debug)]
+pub struct MountHold {
+    state: MountPin,
+    writer: bool,
+}
+
+impl MountHold {
+    pub fn flags(&self) -> MountFlags {
+        self.state.flags()
+    }
+
+    /// Whether this counts as a writer: the open asked to write, and the
+    /// mount was writable when it was held.
+    pub fn writes(&self) -> bool {
+        self.writer
+    }
+
+    /// Another hold on the same mount, not counted as a writer.
+    pub fn again(&self) -> Self {
+        MountHold { state: self.state.clone(), writer: false }
+    }
+}
+
+impl Drop for MountHold {
+    fn drop(&mut self) {
+        if self.writer {
+            self.state.writers.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
 
 pub struct Entry<B> {
     pub id: usize,
     pub device_id: u64,
     pub path: Vec<u8>,
     pub kind: &'static str,
-    pub flags: MountFlags,
     pub backend: B,
     pub root: u64,
     pub cover: Option<InodeKey>,
     pub parent: Option<InodeKey>,
     pub bind: Option<InodeKey>,
+    /// Made by mount(2)'s MS_BIND, so unmounting it only removes this entry.
+    pub subtree: bool,
     pub source: Vec<u8>,
     /// Namespace custody is released after removal, outside the table lock.
     pub custody: Option<Arc<dyn Send + Sync>>,
-    references: Arc<()>,
+    state: MountPin,
 }
 
 impl<B> Entry<B> {
@@ -38,16 +102,23 @@ impl<B> Entry<B> {
             device_id: id as u64,
             path,
             kind,
-            flags,
             backend,
             root,
             cover,
             parent,
             bind: None,
+            subtree: false,
             source: Vec::new(),
             custody: None,
-            references: Arc::new(()),
+            state: Arc::new(MountState {
+                flags: AtomicU8::new(MountState::pack(flags)),
+                writers: AtomicUsize::new(0),
+            }),
         }
+    }
+
+    pub fn flags(&self) -> MountFlags {
+        self.state.flags()
     }
 }
 
@@ -104,8 +175,105 @@ impl<B> MountTable<B> {
         self.entries.iter_mut().find(|m| m.id == id)
     }
 
-    pub fn pin(&self, id: usize) -> Result<Arc<()>, Errno> {
-        Ok(self.get(id).ok_or(Errno(ENOENT))?.references.clone())
+    pub fn pin(&self, id: usize) -> Result<MountPin, Errno> {
+        Ok(self.get(id).ok_or(Errno(ENOENT))?.state.clone())
+    }
+
+    /// Hold mount `id` for an open file. One opened for writing counts as a
+    /// writer unless the mount is read-only, when its caller refuses the open.
+    pub fn hold(&self, id: usize, writes: bool) -> Result<MountHold, Errno> {
+        Ok(Self::held(self.pin(id)?, writes))
+    }
+
+    /// Hold the mount `held` holds, which may have left the table, for
+    /// another open of its file.
+    pub fn hold_again(&self, held: &MountHold, writes: bool) -> MountHold {
+        Self::held(held.state.clone(), writes)
+    }
+
+    fn held(state: MountPin, writes: bool) -> MountHold {
+        let writer = writes && !state.flags().read_only;
+        if writer {
+            state.writers.fetch_add(1, Ordering::AcqRel);
+        }
+        MountHold { state, writer }
+    }
+
+    /// Replace the mount's flags (mount(2), MS_REMOUNT). "source cannot be
+    /// remounted read-only, because it still holds files open for writing"
+    /// is EBUSY.
+    pub fn set_flags(&mut self, id: usize, flags: MountFlags) -> Result<(), Errno> {
+        let state = &self.get(id).ok_or(Errno(ENOENT))?.state;
+        if flags.read_only && state.writers.load(Ordering::Acquire) != 0 {
+            return Err(Errno(EBUSY));
+        }
+        state.flags.store(MountState::pack(flags), Ordering::Release);
+        Ok(())
+    }
+
+    /// The backend can take no more writes: the mount becomes read-only
+    /// whatever is open through it. Whether that changed its flags.
+    pub fn force_read_only(&mut self, id: usize) -> Option<bool> {
+        let state = &self.get(id)?.state;
+        Some(state.flags.fetch_or(1, Ordering::AcqRel) & 1 == 0)
+    }
+
+    /// Files open for writing through the mount.
+    pub fn writers(&self, id: usize) -> usize {
+        self.get(id).map_or(0, |entry| entry.state.writers.load(Ordering::Acquire))
+    }
+
+    /// Move mount `id`, and the mounts below it, to `path` (mount(2),
+    /// MS_MOVE). A refusal leaves the table as it was. Returns the custody of the
+    /// directory the mount covered before, for release outside the lock.
+    pub fn relocate(
+        &mut self,
+        id: usize,
+        path: Vec<u8>,
+        cover: InodeKey,
+        parent: InodeKey,
+        custody: Option<Arc<dyn Send + Sync>>,
+    ) -> Result<Option<Arc<dyn Send + Sync>>, Errno> {
+        let moving = self.get(id).ok_or(Errno(ENOENT))?;
+        // "source was not a mount, or was '/'": only a mount that covers a
+        // directory can leave it.
+        if moving.cover.is_none() {
+            return Err(Errno(EINVAL));
+        }
+        // "target is a descendant of source": follow the mounts that contain
+        // the target up to the namespace root.
+        let mut above = Some(cover.0);
+        while let Some(at) = above {
+            if at == id {
+                return Err(Errno(ELOOP));
+            }
+            above = self.get(at).and_then(|entry| entry.parent).map(|key| key.0).filter(|next| *next != at);
+        }
+        if self.entries.iter().any(|m| m.cover == Some(cover) || m.path == path) {
+            return Err(Errno(EBUSY));
+        }
+        let old = moving.path.len();
+        let mut moved: Vec<(usize, Vec<u8>)> = Vec::new();
+        for (at, entry) in self.entries.iter().enumerate() {
+            if entry.id == id || !within(&entry.path, &moving.path) {
+                continue;
+            }
+            let mut name = Vec::new();
+            let below = &entry.path[old..];
+            name.try_reserve_exact(path.len() + below.len()).map_err(|_| Errno(ENOMEM))?;
+            name.extend_from_slice(&path);
+            name.extend_from_slice(below);
+            moved.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
+            moved.push((at, name));
+        }
+        for (at, name) in moved {
+            self.entries[at].path = name;
+        }
+        let entry = self.get_mut(id).ok_or(Errno(ENOENT))?;
+        entry.path = path;
+        entry.cover = Some(cover);
+        entry.parent = Some(parent);
+        Ok(core::mem::replace(&mut entry.custody, custody))
     }
 
     pub fn set_bind(&mut self, id: usize, target: InodeKey) -> Result<(), Errno> {
@@ -134,7 +302,7 @@ impl<B> MountTable<B> {
         let children = self.entries.iter().any(|m| {
             m.id != id && (m.cover.is_some_and(|k| k.0 == id) || m.bind.is_some_and(|k| k.0 == id))
         });
-        if children || !force && Arc::strong_count(&self.entries[at].references) != 1 {
+        if children || !force && Arc::strong_count(&self.entries[at].state) != 1 {
             return Err(Errno(EBUSY));
         }
         Ok(self.entries.remove(at))
@@ -151,7 +319,7 @@ impl<B> MountTable<B> {
     pub fn flags_at(&self, path: &[u8]) -> MountFlags {
         self.find_mount(path)
             .and_then(|id| self.get(id))
-            .map(|m| m.flags)
+            .map(|m| m.flags())
             .unwrap_or_default()
     }
 }

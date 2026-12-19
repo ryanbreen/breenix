@@ -1,11 +1,12 @@
 //! Pure validation for explicit breenfs disk mounts.
 use crate::syscall::errno::{EINVAL, EPERM};
 
+/// `flags` holds mount(2)'s MS_RDONLY, MS_NOSUID, MS_NODEV, and MS_NOEXEC.
 pub fn validate(euid: u32, flags: u64) -> Result<(), u64> {
     if euid != 0 {
         return Err(EPERM as u64);
     }
-    if flags & !1 != 0 {
+    if flags & !0xf != 0 {
         return Err(EINVAL as u64);
     }
     Ok(())

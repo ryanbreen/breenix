@@ -1310,7 +1310,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
         FdKind::RegularFile(file_ref) => {
             // Keep the open description alive and release PM before waiting
             // for its cursor or doing I/O.
-            let atime = fd_entry.status_flags() & super::fs::O_NOATIME == 0;
+            let atime = fd_entry.updates_atime();
             let file = file_ref.clone();
             drop(manager_guard);
             let mut position = match file.position.enter() {
@@ -3788,7 +3788,7 @@ fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
                                 return Err(super::errno::EBADF as u64);
                             }
                             FdKind::RegularFile(file) => {
-                                let atime = fd_entry.status_flags() & super::fs::O_NOATIME == 0;
+                                let atime = fd_entry.updates_atime();
                                 return Ok((file.open.fs.clone(), file.open.node.clone(), atime));
                             }
                             FdKind::PipeRead(_) | FdKind::PipeWrite(_) => {

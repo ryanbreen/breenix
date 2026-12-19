@@ -58,6 +58,25 @@ impl CPath {
     }
 }
 
+// mount(2)'s mountflags. The names and meanings are the page's; the values are
+// the Linux system call ABI's.
+/// Mount the filesystem read-only.
+pub const MS_RDONLY: u64 = 1;
+/// Ignore set-user-ID and set-group-ID bits when running programs.
+pub const MS_NOSUID: u64 = 2;
+/// Allow no access to device special files.
+pub const MS_NODEV: u64 = 4;
+/// Allow no program to run.
+pub const MS_NOEXEC: u64 = 8;
+/// Change the flags and data of an existing mount.
+pub const MS_REMOUNT: u64 = 0x20;
+/// Make a directory subtree visible at another point.
+pub const MS_BIND: u64 = 0x1000;
+/// Move an existing mount.
+pub const MS_MOVE: u64 = 0x2000;
+/// umount2(2): detach now, and clean up once the mount is no longer busy.
+pub const MNT_DETACH: u32 = 2;
+
 /// Mount a filesystem using the Linux-compatible mount ABI.
 ///
 /// # Safety
