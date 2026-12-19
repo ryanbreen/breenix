@@ -1,0 +1,5 @@
+1
+[1] + Stopped (SIGSTOP) "$0" -c 'kill -STOP $$; echo resumed' | cat
+"$0" -c 'kill -STOP $$; echo resumed' | cat
+resumed
+0

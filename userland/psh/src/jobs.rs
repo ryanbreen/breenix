@@ -124,8 +124,9 @@ pub struct Job {
 impl Job {
     fn state(&self) -> State {
         let states = || self.processes.iter().map(|process| process.state);
+        // One process that stops suspends the job, also if others still run.
         let stopped = states().rfind(|state| matches!(state, State::Stopped(_)));
-        if let Some(state) = states().find(|state| *state == State::Running).or(stopped) {
+        if let Some(state) = stopped.or(states().find(|state| *state == State::Running)) {
             return state;
         }
         let last = states().next_back().unwrap_or(State::Ended(None));
@@ -166,6 +167,15 @@ impl Job {
             .filter(|process| !matches!(process.state, State::Ended(_)));
         let sent: Vec<_> = running.map(|process| send(process.pid, signal)).collect();
         sent.into_iter().collect()
+    }
+    fn running(&self) -> Vec<i32> {
+        let running = self.processes.iter().filter(|p| p.state == State::Running);
+        running.map(|process| process.pid).collect()
+    }
+    fn note(&mut self, pid: i32, state: State) {
+        for process in self.processes.iter_mut().filter(|p| p.pid == pid) {
+            process.state = state;
+        }
     }
     fn resume(&mut self) -> io::Result<()> {
         self.signal(SIGCONT)?;
@@ -507,55 +517,55 @@ impl Shell {
         Ok(job)
     }
 
-    /// Wait until a child ends, or with `changes` until it stops. There is no
-    /// result if `wakes` finds a signal first.
+    /// Wait until one of these children ends, or with `changes` until it
+    /// stops. There is no result if `wakes` finds a signal first.
     fn await_child(
         &mut self,
-        pid: i32,
+        pids: &[i32],
         changes: bool,
         wakes: fn(&Traps) -> Option<i32>,
-    ) -> io::Result<Option<State>> {
-        if !self.traps.handles_any() {
+    ) -> Option<(i32, State)> {
+        let look = |pid: i32, hang: bool| match sys::wait(pid, hang, changes) {
+            Ok(status) => status.map(|(_, status)| (pid, State::new(status))),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => None,
+            Err(_) => Some((pid, State::Ended(None))),
+        };
+        if let ([pid], false) = (pids, self.traps.handles_any()) {
             loop {
-                match sys::wait(pid, true, changes) {
-                    Ok(Some((_, status))) => return Ok(Some(State::new(status))),
-                    Ok(None) => {}
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    Err(error) => return Err(error),
+                if let Some(found) = look(*pid, true) {
+                    return Some(found);
                 }
             }
         }
         // A blocked signal cannot arrive between the look and the wait.
         self.traps.watch_children();
         let handled = self.traps.handled();
-        let old = handled.block()?;
+        let old = handled.block().ok()?;
         let result = loop {
             // The signal comes before the child whose end it can report.
             if wakes(&self.traps).is_some() {
-                break Ok(None);
+                break None;
             }
-            match sys::wait(pid, false, changes) {
-                Ok(Some((_, status))) => break Ok(Some(State::new(status))),
-                Ok(None) => {}
-                Err(error) => break Err(error),
+            let found = pids.iter().find_map(|&pid| look(pid, false));
+            if found.is_some() {
+                break found;
             }
             // Its one result is the error of an interrupted call.
             let _ = old.suspend_without(handled);
         };
-        old.restore()?;
+        let _ = old.restore();
         result
     }
 
     /// Wait for a process of the shell that is not a job.
     pub fn wait_child(&mut self, pid: i32) -> Flow<i32> {
         loop {
-            match self.await_child(pid, false, Traps::ending) {
-                Ok(Some(state)) => {
+            match self.await_child(&[pid], false, Traps::ending) {
+                Some((_, state)) => {
                     self.report_death(state);
                     return Ok(state.status());
                 }
-                Ok(None) => self.run_traps()?,
-                Err(_) => return Ok(NOT_FOUND.into()),
+                None => self.run_traps()?,
             }
         }
     }
@@ -578,16 +588,18 @@ impl Shell {
 
     /// Wait for the job that has the shell's place, and set the status.
     pub fn finish_foreground(&mut self, mut job: Job) -> Flow {
-        for process in &mut job.processes {
-            while process.state == State::Running {
-                match self.await_child(process.pid, job.group.is_some(), Traps::ending) {
-                    Ok(Some(state)) => {
-                        self.report_death(state);
-                        process.state = state;
-                    }
-                    Ok(None) => self.run_traps()?,
-                    Err(_) => process.state = State::Ended(None),
+        let control = job.group.is_some();
+        while job.state() == State::Running {
+            let mut pids = job.running();
+            if !control {
+                pids.truncate(1);
+            }
+            match self.await_child(&pids, control, Traps::ending) {
+                Some((pid, state)) => {
+                    self.report_death(state);
+                    job.note(pid, state);
                 }
+                None => self.run_traps()?,
             }
         }
         self.take_terminal(&mut job);
@@ -895,10 +907,8 @@ impl Shell {
                 return Ok(one.map_or(job.state(), |p| p.state).status());
             };
             let (child, control) = (job.processes[process].pid, job.group.is_some());
-            let state = match self.await_child(child, control, Traps::ending_wait) {
-                Ok(Some(state)) => state,
-                Ok(None) => return Err(self.traps.ending_wait().unwrap_or(0)),
-                Err(_) => State::Ended(None),
+            let Some((_, state)) = self.await_child(&[child], control, Traps::ending_wait) else {
+                return Err(self.traps.ending_wait().unwrap_or(0));
             };
             // Ending a background command with SIGTERM is routine.
             if !matches!(state, State::Ended(Some(s)) if s.signal() == Some(SIGTERM)) {
