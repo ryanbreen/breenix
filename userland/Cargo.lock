@@ -198,10 +198,12 @@ dependencies = [
  "df",
  "diff",
  "diff3",
+ "dig",
  "dir",
  "dircolors",
  "dirname",
  "dmesg",
+ "dnsdomainname",
  "dos2unix",
  "du",
  "dumpkeys",
@@ -244,6 +246,7 @@ dependencies = [
  "head",
  "hexdump",
  "hexedit",
+ "host",
  "hostid",
  "hostname",
  "hwclock",
@@ -300,11 +303,13 @@ dependencies = [
  "mpstat",
  "mv",
  "namei",
+ "nc",
  "nice",
  "nl",
  "nohup",
  "nologin",
  "nproc",
+ "nslookup",
  "numfmt",
  "od",
  "openvt",
@@ -328,6 +333,7 @@ dependencies = [
  "pwck",
  "pwd",
  "pwdx",
+ "rdate",
  "readlink",
  "realpath",
  "rename",
@@ -363,6 +369,7 @@ dependencies = [
  "snice",
  "sort",
  "split",
+ "ss",
  "start-stop-daemon",
  "stat",
  "stdbuf",
@@ -377,7 +384,9 @@ dependencies = [
  "tar",
  "taskset",
  "tee",
+ "telnet",
  "test",
+ "tftp",
  "time",
  "timeout",
  "tload",
@@ -549,6 +558,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-dns"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-time",
+]
+
+[[package]]
 name = "bu-ext2"
 version = "0.1.0"
 dependencies = [
@@ -594,6 +611,10 @@ dependencies = [
 [[package]]
 name = "bu-inet"
 version = "0.1.0"
+dependencies = [
+ "bu-sys",
+ "libbreenix",
+]
 
 [[package]]
 name = "bu-io"
@@ -774,6 +795,17 @@ name = "bu-syslog"
 version = "0.1.0"
 dependencies = [
  "bu-time",
+]
+
+[[package]]
+name = "bu-telnet"
+version = "0.1.0"
+
+[[package]]
+name = "bu-tftp"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
 ]
 
 [[package]]
@@ -1150,6 +1182,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dig"
+version = "0.1.0"
+dependencies = [
+ "bu-dns",
+ "libbreenix",
+]
+
+[[package]]
 name = "dir"
 version = "0.1.4"
 dependencies = [
@@ -1187,6 +1227,14 @@ dependencies = [
  "bu-screen",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "dnsdomainname"
+version = "0.1.0"
+dependencies = [
+ "hostname",
+ "libbreenix",
 ]
 
 [[package]]
@@ -1611,6 +1659,14 @@ version = "0.1.0"
 dependencies = [
  "bu-screen",
  "bu-sys",
+]
+
+[[package]]
+name = "host"
+version = "0.1.0"
+dependencies = [
+ "bu-dns",
+ "libbreenix",
 ]
 
 [[package]]
@@ -2153,6 +2209,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nc"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
 name = "nice"
 version = "0.1.4"
 dependencies = [
@@ -2192,6 +2257,14 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "nslookup"
+version = "0.1.0"
+dependencies = [
+ "bu-dns",
+ "libbreenix",
 ]
 
 [[package]]
@@ -2432,6 +2505,16 @@ dependencies = [
  "bu-diag",
  "bu-proc",
  "bu-sys",
+]
+
+[[package]]
+name = "rdate"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-sys",
+ "bu-time",
+ "libbreenix",
 ]
 
 [[package]]
@@ -2767,6 +2850,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ss"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-proc",
+ "libbreenix",
+]
+
+[[package]]
 name = "start-stop-daemon"
 version = "0.1.0"
 dependencies = [
@@ -2908,6 +3000,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "telnet"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-sys",
+ "bu-telnet",
+ "libbreenix",
+]
+
+[[package]]
 name = "test"
 version = "0.1.4"
 dependencies = [
@@ -2915,6 +3017,15 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "tftp"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-tftp",
+ "libbreenix",
 ]
 
 [[package]]

@@ -1,0 +1,8 @@
+.TH RDATE 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+rdate \- read the remote clock
+.SH SYNOPSIS
+.B rdate
+[\-ps] [\-o PORT] HOST
+.SH DESCRIPTION
+Read RFC 868 time over TCP and set the system clock. Use \-p to print without setting, \-s to suppress printing, or \-o to change the service port. Only use a time server you trust.

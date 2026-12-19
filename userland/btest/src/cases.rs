@@ -295,6 +295,11 @@ fn run_case(
     } else {
         None
     };
+    let peer = crate::peer::Peer::start(
+        binary.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+        &case.id,
+    )
+    .map_err(|e| e.to_string())?;
     let result = if let Some(console) = routing {
         console.run(|| {
             execute(
@@ -341,6 +346,7 @@ fn run_case(
             budget,
         )
     };
+    peer.finish().map_err(|e| e.to_string())?;
     if let Some(mount) = mount {
         mount.verify().map_err(|e| format!("mount state: {e}"))?;
     }

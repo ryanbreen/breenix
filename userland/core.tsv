@@ -36,9 +36,11 @@ dd
 df
 diff
 diff3
+dig
 dir
 dircolors
 dirname
+dnsdomainname
 dos2unix
 du
 e2fsck
@@ -72,6 +74,7 @@ hd
 head
 hexdump
 hexedit
+host
 hostid
 hostname
 id
@@ -110,11 +113,13 @@ more
 mountpoint
 mv
 namei
+nc
 nice
 nl
 nohup
 nologin
 nproc
+nslookup
 numfmt
 od
 paste
@@ -128,6 +133,7 @@ psh
 ptx
 pv
 pwd
+rdate
 readlink
 realpath
 rename
@@ -165,7 +171,9 @@ tac
 tail
 tar
 tee
+telnet
 test
+tftp
 time
 timeout
 tload
@@ -238,6 +246,7 @@ crates/bu-cron
 crates/bu-crypt
 crates/bu-diag
 crates/bu-diff
+crates/bu-dns
 crates/bu-ext2
 crates/bu-fat
 crates/bu-flate
@@ -264,6 +273,8 @@ crates/bu-run
 crates/bu-screen
 crates/bu-sys
 crates/bu-syslog
+crates/bu-telnet
+crates/bu-tftp
 crates/bu-time
 crates/bu-utmp
 crates/bu-uuid

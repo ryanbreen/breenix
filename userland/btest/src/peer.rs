@@ -1,0 +1,157 @@
+//! The parent binds before launching the client. Every reply stays on loopback.
+use std::{
+    io::{self, Read, Write},
+    net::{Ipv4Addr, TcpListener, UdpSocket},
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+const TIME: Duration = Duration::from_secs(4);
+fn check(ok: bool) -> io::Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(io::Error::other("loopback exchange mismatch"))
+    }
+}
+pub fn port(program: &str, id: &str) -> Option<u16> {
+    Some(match (program, id) {
+        ("dig", "mx") => 49351,
+        ("dig", "reverse") => 49352,
+        ("host", "mail") => 49353,
+        ("nslookup", "mail") => 49354,
+        ("nc", "stream") => 49355,
+        ("nc", "datagram") => 49356,
+        ("rdate", "clock") => 49357,
+        ("tftp", "download") => 49358,
+        ("tftp", "upload") => 49359,
+        ("telnet", "escape") => 49360,
+        ("ss", "bound") => 49361,
+        _ => return None,
+    })
+}
+pub struct Peer {
+    worker: Option<JoinHandle<io::Result<()>>>,
+    listener: Option<TcpListener>,
+    bound: Option<UdpSocket>,
+}
+impl Peer {
+    pub fn start(program: &str, id: &str) -> io::Result<Self> {
+        let mut p = Self {
+            worker: None,
+            listener: None,
+            bound: None,
+        };
+        let Some(port) = port(program, id) else {
+            return Ok(p);
+        };
+        let addr = (Ipv4Addr::LOCALHOST, port);
+        if matches!(port, 49355 | 49357 | 49360) {
+            let listener = TcpListener::bind(addr)?;
+            p.listener = Some(listener.try_clone()?);
+            p.worker = Some(thread::spawn(move || {
+                let (mut stream, source) = listener.accept()?;
+                stream.set_read_timeout(Some(TIME))?;
+                stream.set_write_timeout(Some(TIME))?;
+                match port {
+                    49355 => {
+                        check(source.port() == 49362)?;
+                        let mut bytes = [0; 3];
+                        stream.read_exact(&mut bytes)?;
+                        check(bytes == *b"hi\xff")?;
+                        stream.write_all(b"ok\xff")
+                    }
+                    49357 => stream.write_all(&2208988800u32.to_be_bytes()),
+                    _ => {
+                        stream.write_all(b"\xff\xfb\x01welcome\r\n")?;
+                        let mut data = Vec::new();
+                        stream.take(1024).read_to_end(&mut data)?;
+                        check(data.windows(3).any(|b| b == [255, 253, 1]))
+                    }
+                }
+            }));
+        } else {
+            let socket = UdpSocket::bind(addr)?;
+            if port == 49361 {
+                p.bound = Some(socket)
+            } else {
+                socket.set_read_timeout(Some(TIME))?;
+                p.worker = Some(thread::spawn(move || datagram(socket, port)));
+            }
+        }
+        Ok(p)
+    }
+    pub fn finish(mut self) -> io::Result<()> {
+        self.join()
+    }
+    fn join(&mut self) -> io::Result<()> {
+        if let Some(worker) = self.worker.take() {
+            if let Some(listener) = self.listener.take() {
+                // Wake accept if a client failed before connecting.
+                if !worker.is_finished() {
+                    let _ = std::net::TcpStream::connect(listener.local_addr()?);
+                }
+            }
+            worker
+                .join()
+                .map_err(|_| io::Error::other("fixture panicked"))??;
+        }
+        Ok(())
+    }
+}
+impl Drop for Peer {
+    fn drop(&mut self) {
+        let _ = self.join();
+    }
+}
+fn datagram(s: UdpSocket, port: u16) -> io::Result<()> {
+    let mut packet = [0; 4096];
+    let (n, client) = s.recv_from(&mut packet)?;
+    let q = &packet[..n];
+    if port == 49356 {
+        check(q == b"hi\xff")?;
+        s.send_to(b"ok\xff", client)?;
+    } else if matches!(port, 49358 | 49359) {
+        let put = port == 49359;
+        check(
+            q == if put {
+                b"\0\x02data\0octet\0"
+            } else {
+                b"\0\x01data\0octet\0"
+            },
+        )?;
+        let tid = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        tid.set_read_timeout(Some(TIME))?;
+        let (reply, expected): (&[u8], &[u8]) = if put {
+            (b"\0\x04\0\0", b"\0\x03\0\x01line\n")
+        } else {
+            (b"\0\x03\0\x01a\r\n\xff", b"\0\x04\0\x01")
+        };
+        tid.send_to(reply, client)?;
+        let (n, from) = tid.recv_from(&mut packet)?;
+        check(from == client && &packet[..n] == expected)?;
+        if put {
+            tid.send_to(b"\0\x04\0\x01", client)?;
+        }
+    } else {
+        let mut end = 12;
+        while let Some(&len) = q.get(end) {
+            end += 1;
+            if len == 0 {
+                break;
+            }
+            end += len as usize
+        }
+        let ty = if port == 49352 { 12 } else { 15 };
+        check(q.get(end..end + 4) == Some(&[0, ty, 0, 1]))?;
+        let mut answer = q[..end + 4].to_vec();
+        answer[2..12].copy_from_slice(&[0x85, 0x80, 0, 1, 0, 1, 0, 0, 0, 0]);
+        answer.extend([192, 12, 0, ty, 0, 1, 0, 0, 0, 60, 0]);
+        if ty == 15 {
+            answer.extend([3, 0, 5, 0])
+        } else {
+            answer.extend([1, 0])
+        }
+        s.send_to(&answer, client)?;
+    }
+    Ok(())
+}
