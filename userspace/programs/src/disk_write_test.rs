@@ -192,22 +192,24 @@ impl Drop for Mounted {
     }
 }
 
-/// A mount and an open for writing keep each other out of the same sectors.
+/// A mount and an open for writing keep each other off one disk, whichever of
+/// its partitions each is of.
 fn mounts(path: &str) -> Checked {
     const TARGET: &str = "/tmp/disk-write-test";
     let (plain, volume) = (format!("{path}p1"), format!("{path}p2"));
     ok("mkdir", fs::create_dir_all(TARGET))?;
 
-    let writer = ok("open the volume for writing", writing(&volume))?;
-    let error = Mounted::at(&volume, TARGET).err().ok_or("a volume open for writing was mounted")?;
-    want(error.contains("EBUSY") || error.contains("busy"), &error)?;
-    drop(writer);
+    for node in [&volume, &plain, path] {
+        let _writer = ok("open a node for writing", writing(node))?;
+        let error = Mounted::at(&volume, TARGET).err().ok_or(format!("mounted with {node} open for writing"))?;
+        want(error.contains("EBUSY") || error.contains("busy"), &error)?;
+    }
 
     let mounted = Mounted::at(&volume, TARGET)?;
     ok("write a file on the volume", fs::write(format!("{TARGET}/file"), b"mounted"))?;
     refused("open the mounted partition for writing", writing(&volume), EBUSY)?;
     refused("open its disk for writing", writing(path), EBUSY)?;
-    drop(ok("open its neighbour for writing", writing(&plain))?);
+    refused("open its neighbour for writing", writing(&plain), EBUSY)?;
     let disk = ok("open its disk for reading", reading(path))?;
     drop(ok("open the mounted partition for reading", reading(&volume))?);
     refused("BLKRRPART while a partition is mounted", ioctl(&disk, BLKRRPART, 0), EBUSY)?;

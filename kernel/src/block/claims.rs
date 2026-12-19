@@ -3,10 +3,11 @@
 //!
 //! A filesystem mounted from a disk or a partition claims its sectors for as
 //! long as it holds the device. A device node open for writing claims its own.
-//! The two exclude each other wherever they overlap, so a whole disk cannot be
-//! opened for writing while one of its partitions is mounted, and a partition
-//! cannot be mounted while its disk is open for writing. open(2) and mount(2)
-//! both report that as EBUSY. An open for reading makes no claim.
+//! The two exclude each other anywhere on one disk: while one partition is
+//! mounted, neither its disk nor another partition of it opens for writing, and
+//! while any of them is open for writing, no partition of the disk is mounted.
+//! open(2) and mount(2) both report that as EBUSY. An open for reading makes no
+//! claim.
 //!
 //! Mounts do not exclude mounts (BreenFS decides which of its mounts may share
 //! a device), and writers do not exclude writers, as open(2) has no rule
@@ -67,7 +68,7 @@ impl Claim {
 
     fn take(extent: Extent, role: Role) -> Result<Self, Refused> {
         let mut claims = CLAIMS.lock();
-        if claims.iter().any(|(held, by)| *by != role && held.overlaps(&extent)) {
+        if claims.iter().any(|(held, by)| *by != role && held.disk == extent.disk) {
             return Err(Refused::Busy);
         }
         claims.try_reserve(1).map_err(|_| Refused::NoMemory)?;
@@ -85,15 +86,15 @@ impl Drop for Claim {
     }
 }
 
-/// Whether a filesystem is mounted from any of these sectors.
+/// Whether a filesystem is mounted from the disk these sectors are on.
 pub fn mounted(extent: Extent) -> bool {
-    CLAIMS.lock().iter().any(|(held, role)| *role == Role::Mount && held.overlaps(&extent))
+    CLAIMS.lock().iter().any(|(held, role)| *role == Role::Mount && held.disk == extent.disk)
 }
 
 /// Whether a partition of the disk covered by `whole` is open for writing. A
 /// writer of the whole disk does not count: it is the one changing the table.
 pub fn partition_open_for_writing(whole: Extent) -> bool {
-    CLAIMS.lock().iter().any(|(held, role)| *role == Role::Writer && *held != whole && held.overlaps(&whole))
+    CLAIMS.lock().iter().any(|(held, role)| *role == Role::Writer && *held != whole && held.disk == whole.disk)
 }
 
 #[cfg(test)]
@@ -106,20 +107,23 @@ mod tests {
     }
 
     #[test]
-    fn a_mounted_partition_refuses_writers_of_it_and_of_its_disk() {
+    fn a_mount_and_a_writer_exclude_each_other_anywhere_on_one_disk() {
         const DISK: usize = 0xc1a1_0001;
         let (whole, one, two) = (at(DISK, 0, 1000), at(DISK, 100, 100), at(DISK, 200, 100));
         let mount = Claim::mount(one).unwrap();
-        assert_eq!(Claim::writer(one).unwrap_err(), Refused::Busy);
-        assert_eq!(Claim::writer(whole).unwrap_err(), Refused::Busy);
-        // The partitions either side of it, and another disk, are free.
-        drop(Claim::writer(at(DISK, 0, 100)).unwrap());
-        drop(Claim::writer(two).unwrap());
+        for extent in [one, two, whole] {
+            assert_eq!(Claim::writer(extent).unwrap_err(), Refused::Busy, "{extent:?}");
+            assert!(mounted(extent), "{extent:?}");
+        }
         drop(Claim::writer(at(DISK + 1, 100, 100)).unwrap());
-        assert!(mounted(whole) && mounted(one) && !mounted(two));
         drop(mount);
         assert!(!mounted(whole));
-        drop(Claim::writer(whole).unwrap());
+        let writer = Claim::writer(two).unwrap();
+        for extent in [one, two, whole] {
+            assert_eq!(Claim::mount(extent).unwrap_err(), Refused::Busy, "{extent:?}");
+        }
+        drop(writer);
+        drop(Claim::mount(one).unwrap());
     }
 
     #[test]

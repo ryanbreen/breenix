@@ -2,8 +2,8 @@
 //! by the descriptors that share its open description.
 //!
 //! An open for writing is refused with EBUSY, for root too, while a filesystem
-//! is mounted from any of the same sectors, or while the disk carries the
-//! persistent install. Until it closes, a mount from those sectors is refused
+//! is mounted from any part of the same disk, or while the disk carries the
+//! persistent install. Until it closes, a mount from that disk is refused
 //! (`block::claims`). Root may open for reading at any time.
 
 use super::disks::{self, Node};
@@ -99,8 +99,8 @@ impl DiskFile {
     }
 }
 
-/// Whether a filesystem is mounted from any of these sectors, or the disk they
-/// are on carries the persistent install. A disk whose table cannot be read
+/// Whether a filesystem is mounted from the disk these sectors are on, or the
+/// disk carries the persistent install. A disk whose table cannot be read
 /// might, so it is refused with EIO.
 fn in_use(extent: Extent) -> Result<bool, u64> {
     Ok(claims::mounted(extent) || disks::holds_install(extent).map_err(disks::table_errno)?)
