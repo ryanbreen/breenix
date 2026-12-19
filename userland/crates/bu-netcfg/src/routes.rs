@@ -64,6 +64,7 @@ pub fn routes(n: &Net, numeric: bool, extended: bool, w: &mut dyn Write) -> Resu
     Ok(())
 }
 pub fn route_change(n: &mut Net, add: bool, ip_style: bool, args: Args) -> Result<()> {
+    let network = !ip_style && args.first().copied() == Some(b"-net");
     let args = if !ip_style && matches!(args.first().copied(), Some(b"-net" | b"-host")) {
         &args[1..]
     } else {
@@ -71,6 +72,7 @@ pub fn route_change(n: &mut Net, add: bool, ip_style: bool, args: Args) -> Resul
     };
     let (target, mut args) = args.split_first().ok_or_else(invalid)?;
     let mut dst = prefix(target)?;
+    let mut args_contain_mask = false;
     let (mut gw, mut dev, mut metric) = (None, None, None);
     while let Some((&key, rest)) = args.split_first() {
         if !ip_style && rest.is_empty() && dev.is_none() {
@@ -84,11 +86,18 @@ pub fn route_change(n: &mut Net, add: bool, ip_style: bool, args: Args) -> Resul
             b"dev" if dev.is_none() => dev = Some(name(arg)?),
             b"metric" if metric.is_none() => metric = Some(num(arg)?),
             b"netmask" if !ip_style => {
+                args_contain_mask = true;
                 dst = Cidr::from_netmask(ipv4(target)?, ipv4(arg)?).ok_or_else(invalid)?
             }
             _ => return Err(invalid()),
         }
         args = tail
+    }
+    if network && dst.prefix_len() == 32 && !target.contains(&b'/') && !args_contain_mask {
+        if !dst.address().is_unspecified() {
+            return Err(invalid());
+        }
+        dst = prefix(b"default")?;
     }
     n.route(add, dst, gw, dev, metric)
 }
