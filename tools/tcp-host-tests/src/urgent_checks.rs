@@ -16,6 +16,7 @@ const MSG_PEEK: u32 = 0x2;
 const MSG_TRUNC: u32 = 0x20;
 const MSG_DONTWAIT: u32 = 0x40;
 const MSG_WAITALL: u32 = 0x100;
+const MSG_ERRQUEUE: u32 = 0x2000;
 
 type Read = Result<Vec<u8>, i32>;
 
@@ -113,6 +114,25 @@ fn poll_follows_the_urgent_byte_and_a_newer_one_moves_the_mark() {
     assert_eq!(recvfrom(&sk, 4, MSG_OOB), Ok(b"?".to_vec()));
     assert_eq!(recvfrom(&sk, 4, MSG_DONTWAIT), Ok(b"e".to_vec()));
     assert_eq!(events(&flow), 0);
+}
+
+/// ip(7): TCP has no error queue. That MSG_ERRQUEUE is then EAGAIN, at once and
+/// in each state, was observed on Linux.
+#[test]
+fn reading_the_error_queue_takes_nothing_from_the_stream() {
+    let _serial = harness::lock(5_483_000);
+    let unconnected = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::new())).unwrap();
+    assert_eq!(recvfrom(&unconnected, 4, MSG_ERRQUEUE), Err(EAGAIN));
+    let (flow, sk) = connected(40650);
+    flow.send_urgent_at(flow.peer_next(), b"ab!", 3);
+    for flags in [MSG_ERRQUEUE, MSG_ERRQUEUE | MSG_OOB] {
+        assert_eq!(recvfrom(&sk, 4, flags), Err(EAGAIN));
+    }
+    // Bytes an earlier receive could not copy come first.
+    assert!(sk.common.put_back(b"stash".to_vec(), Vec::new()).is_ok());
+    assert_eq!(recvfrom(&sk, 9, MSG_ERRQUEUE), Err(EAGAIN));
+    let reads = [0, 0, MSG_OOB].map(|flags| recvfrom(&sk, 9, flags | MSG_DONTWAIT).unwrap());
+    assert_eq!(reads, [&b"stash"[..], b"ab", b"!"]);
 }
 
 /// The mark arrives, with bytes after it, while MSG_WAITALL waits for more.

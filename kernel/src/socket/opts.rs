@@ -1,6 +1,6 @@
 //! Socket options: the SOL_SOCKET options the protocols share, tcp(7)'s
-//! TCP_NODELAY and keepalive times, and ip(7)'s IP_TTL for IPv4 sockets and
-//! IP_PKTINFO, IP_RECVERR, and IP_RECVTTL for IPv4 datagram ones.
+//! TCP_NODELAY and keepalive times, and ip(7)'s IP_TTL and IP_RECVERR for IPv4
+//! sockets and IP_PKTINFO and IP_RECVTTL for IPv4 datagram ones.
 //!
 //! The values and errors follow Linux, which fixes what POSIX leaves open: a
 //! buffer size is stored doubled and read back doubled, a timeout is a 16-byte
@@ -299,13 +299,14 @@ fn store(sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<bool, i32> {
         sk.common.with_opts(|o| o.ttl = ttl);
         return Ok(true);
     }
-    if level == IPPROTO_IP && is_inet_datagram(sk) {
+    if level == IPPROTO_IP && sk.family == AF_INET {
         let on = flag_value(val);
+        let datagram = is_inet_datagram(sk);
         let known = sk.common.with_opts(|o| {
             match name {
-                IP_PKTINFO => o.pktinfo = on,
                 IP_RECVERR => o.recverr = on,
-                IP_RECVTTL => o.recvttl = on,
+                IP_PKTINFO if datagram => o.pktinfo = on,
+                IP_RECVTTL if datagram => o.recvttl = on,
                 _ => return false,
             }
             true
@@ -449,11 +450,12 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
         out.put_int(i32::from(sk.common.ttl()));
         return Ok(());
     }
-    if level == IPPROTO_IP && is_inet_datagram(sk) {
+    if level == IPPROTO_IP && sk.family == AF_INET {
+        let datagram = is_inet_datagram(sk);
         let on = sk.common.with_opts(|o| match name {
-            IP_PKTINFO => Some(o.pktinfo),
             IP_RECVERR => Some(o.recverr),
-            IP_RECVTTL => Some(o.recvttl),
+            IP_PKTINFO if datagram => Some(o.pktinfo),
+            IP_RECVTTL if datagram => Some(o.recvttl),
             _ => None,
         });
         if let Some(on) = on {

@@ -11,8 +11,8 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::errno::{
-    EAFNOSUPPORT, EBADF, EFAULT, EINTR, EINVAL, EMFILE, EMSGSIZE, ENOBUFS, ENOMEM, EOPNOTSUPP, EPIPE,
-    EPROTONOSUPPORT, ESOCKTNOSUPPORT, ESRCH,
+    EAFNOSUPPORT, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EMFILE, EMSGSIZE, ENOBUFS, ENOMEM,
+    EOPNOTSUPP, EPIPE, EPROTONOSUPPORT, ESOCKTNOSUPPORT, ESRCH,
 };
 use super::{userptr, SyscallResult};
 use crate::ipc::fd::{flags, status_flags, FdKind, FdTableInner, FileDescriptor};
@@ -635,7 +635,7 @@ fn receive_bytes(
     deliver: &mut dyn FnMut(usize, &[u8]) -> Result<(), i32>,
 ) -> Result<usize, i32> {
     if let SocketProto::Tcp(tcp) = &sk.proto {
-        if msg.flags & MSG_OOB == 0 && !sk.common.has_stash() {
+        if msg.flags & (MSG_OOB | MSG_ERRQUEUE) == 0 && !sk.common.has_stash() {
             return tcp.recv_user(sk, msg.cap, msg.flags, msg.nonblock, deliver);
         }
     }
@@ -650,6 +650,10 @@ fn receive(
     msg: &mut RecvMsg,
     deliver: &mut dyn FnMut(&mut RecvMsg) -> Result<(), i32>,
 ) -> Result<usize, i32> {
+    // TCP has no error queue, so there is never an error in it (ip(7)).
+    if matches!(sk.proto, SocketProto::Tcp(_)) && msg.flags & MSG_ERRQUEUE != 0 {
+        return Err(EAGAIN);
+    }
     if sk.kind == SOCK_STREAM {
         let peek = msg.flags & MSG_PEEK != 0;
         if let Some(part) = sk.common.take_stash(msg.cap, peek) {

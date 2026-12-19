@@ -224,13 +224,16 @@ fn an_interface_binding_limits_listeners_and_connections() {
     assert_eq!(client.ops().connect(&client, &peer, true), Err(ENETUNREACH));
 }
 
-/// ip(7) gives these options to datagram and raw sockets only.
+/// ip(7) gives these options to datagram and raw sockets only, and IP_RECVERR
+/// to stream sockets too.
 #[test]
 fn a_stream_socket_refuses_the_datagram_options() {
     let _clock = harness::lock(1000);
     let sk = socket();
-    for name in [opts::IP_PKTINFO, opts::IP_RECVERR, opts::IP_RECVTTL] {
+    for name in [opts::IP_PKTINFO, opts::IP_RECVTTL] {
         assert_eq!(set(&sk, opts::IPPROTO_IP, name, 1), Err(ENOPROTOOPT));
     }
+    assert_eq!(set(&sk, opts::IPPROTO_IP, opts::IP_RECVERR, 1), Ok(()));
+    assert_eq!(get(&sk, opts::IPPROTO_IP, opts::IP_RECVERR), 1);
     assert_eq!(set(&sk, SOL_SOCKET, opts::SO_TIMESTAMP, 1), Err(ENOPROTOOPT));
 }
