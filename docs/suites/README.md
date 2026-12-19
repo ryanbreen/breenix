@@ -2461,7 +2461,7 @@ cover the fixed performance and stress workloads; other cases retain ten seconds
 
 `users` measures the users effort in `docs/efforts/path.json` against `docs/users/design.md`.
 Its `kernel-checks` milestone's categories have cases: `credentials` (7), `files` (15),
-`sticky` (7), `setid-exec` (8), `signals` (5), `proc-dev` (8) and `umask` (4), 54 cases. The
+`sticky` (7), `setid-exec` (8), `signals` (5), `proc-dev` (22), and `umask` (4), 68 cases. The
 layout category has 5 cases, and accounts has 18 cases covering the library and
 installed administration tools ([account protocol](../users/accounts.md)).
 The login milestone's `login` (9) and `ssh` (7) and the admin milestone's `su` (7) and `sudo`
@@ -2508,6 +2508,9 @@ kernel's `cred-orphan` test point (32) for its own thread. `setid-exec/nosuid-ho
 writes under `/home`, which is the home filesystem where one is mounted and the root
 filesystem's directory otherwise; the kernel gives `/home` its `nosuid,nodev` options in both
 cases, and `proc-dev/home-nodev-device-eacces` makes its device node there.
+`proc-dev/net-alias` and `proc-dev/net-arp` work on the alias `eth0:kg` in a documentation network
+(RFC 5737) and remove it, so the address a target is reached through stays. `proc-dev/net-dhcp` only
+reads the lease. `--case net-config` selects the five `net-` cases and `proc-dev/spawn-arguments`.
 `proc-dev/window-other-eperm` uses the window operations, which only ARM64 has; on x86-64 it
 shows a user's window operations refused (EINVAL): the x86-64 framebuffer call accepts only
 operations 6 and 32.
