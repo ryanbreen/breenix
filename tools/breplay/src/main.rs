@@ -783,6 +783,7 @@ fn replay(
     let mut failed = 0;
     let mut skipped = 0;
     let mut refused_names = 0;
+    let mut missing_facilities = 0;
     let mut records = Vec::new();
     let mut passed_ids = std::collections::BTreeSet::new();
     for case in &suite.cases {
@@ -793,6 +794,7 @@ fn replay(
             remaining: remaining.into(),
         };
         let variant = variants.remove(case.id.as_str()).unwrap_or_default();
+        let missing_on_host = variant.missing_on_host;
         let shared = shared_account(&suite.program, case, host::private_account)
             .op("list the account's processes")?;
         let reason = if shared {
@@ -845,6 +847,9 @@ fn replay(
                 ("fail", excerpt.into())
             }
             Outcome::Unsupported(reason) => {
+                if missing_on_host && reason == Reason::MissingFacility {
+                    missing_facilities += 1;
+                }
                 skipped += 1;
                 ("unsupported", reason.as_str().into())
             }
@@ -859,8 +864,10 @@ fn replay(
             ("detail", detail),
         ]));
     }
-    // A filesystem refusal accounts for a case without granting it a pass.
-    let ok = passed + refused_names == suite.cases.len();
+    // A host declaration alone cannot complete a suite. Inferred skips
+    // and shared-account restrictions still leave it incomplete.
+    let ok = passed + refused_names > 0
+        && passed + refused_names + missing_facilities == suite.cases.len();
     let options = options::Inventory::load(&suite.program)
         .map(|inventory| {
             inventory.record(

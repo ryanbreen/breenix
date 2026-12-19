@@ -119,14 +119,6 @@
       "kind": "file",
       "mode": "0644",
       "text": "f\\377\\376ile\n"
-    },
-    {
-      "path": {
-        "hex": "78ff"
-      },
-      "kind": "file",
-      "mode": "0644",
-      "text": ""
     }
   ]
 }

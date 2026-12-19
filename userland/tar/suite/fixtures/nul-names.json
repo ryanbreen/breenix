@@ -1,0 +1,11 @@
+{
+  "entries": [
+    {"path": "-dash", "kind": "file", "mode": "0644", "text": ""},
+    {"path": "a\nb", "kind": "file", "mode": "0644", "text": ""},
+    {"path": {"hex": "78ff"}, "kind": "file", "mode": "0644", "text": ""},
+    {"path": " spaced ", "kind": "file", "mode": "0644", "text": ""},
+    {"path": "a\\nb", "kind": "file", "mode": "0644", "text": ""},
+    {"path": "normal", "kind": "file", "mode": "0644", "text": "  a  \n"},
+    {"path": "a", "kind": "file", "mode": "0644", "text": ""}
+  ]
+}

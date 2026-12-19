@@ -180,6 +180,13 @@ exit status, modes, timestamps, and a later hard link intact.
 `x-unsupported` archives the procfs directory and its version file.
 Like ext2, procfs lacks an attribute backend. Both members must be written.
 
+On macOS 27.0.1, `/proc/version` was absent. In a private directory,
+`xattr -w none.first abc` and `xattr -w none.empty ''` succeeded on both
+a regular file and a directory. `xattr -l` showed both names on each.
+That filesystem cannot produce the four namespace refusals in `x-refused`.
+These are the two macOS facility declarations in `hosts.tsv`. Its
+`refused-name` rows require a filesystem refusal during setup on each run.
+
 Run `python3 userland/tar/xattrs.py PATH_TO_BUILT_TAR` on a host with
 writable user attributes. The tree format omits xattrs, so these checks
 read back values, inspect the encoded records, and check the destination
