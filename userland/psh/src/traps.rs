@@ -320,9 +320,17 @@ impl Traps {
         })
     }
 
-    /// A signal that interrupts `wait` and `read`.
+    /// A signal that interrupts `read` and the reading of commands.
     pub fn interrupting(&self) -> Option<i32> {
         self.pending().find(|&number| number != SIGCHLD)
+    }
+
+    /// A signal that interrupts `wait`. The end of a child does so only with
+    /// an action of its own.
+    pub fn ending_wait(&self) -> Option<i32> {
+        let action = self.actions.get(&SIGCHLD);
+        let trapped = action.is_some_and(|action| !action.is_empty());
+        self.pending().find(|&number| number != SIGCHLD || trapped)
     }
 
     /// The conditions to list, with their actions.

@@ -524,13 +524,14 @@ impl Shell {
         let handled = self.traps.handled();
         let old = handled.block()?;
         let result = loop {
+            // The signal comes before the child whose end it can report.
+            if wakes(&self.traps).is_some() {
+                break Ok(None);
+            }
             match sys::wait(pid, false, changes) {
                 Ok(Some((_, status))) => break Ok(Some(State::new(status))),
                 Ok(None) => {}
                 Err(error) => break Err(error),
-            }
-            if wakes(&self.traps).is_some() {
-                break Ok(None);
             }
             // Its one result is the error of an interrupted call.
             let _ = old.suspend_without(handled);
@@ -886,9 +887,9 @@ impl Shell {
                 return Ok(one.map_or(job.state(), |p| p.state).status());
             };
             let (child, control) = (job.processes[process].pid, job.group.is_some());
-            let state = match self.await_child(child, control, Traps::interrupting) {
+            let state = match self.await_child(child, control, Traps::ending_wait) {
                 Ok(Some(state)) => state,
-                Ok(None) => return Err(self.traps.interrupting().unwrap_or(0)),
+                Ok(None) => return Err(self.traps.ending_wait().unwrap_or(0)),
                 Err(_) => State::Ended(None),
             };
             // Ending a background command with SIGTERM is routine.
