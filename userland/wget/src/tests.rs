@@ -221,3 +221,18 @@ fn robots_specific() -> Result<()> {
     assert_eq!(walk.pending.back().unwrap().0.path(), b"/public");
     Ok(())
 }
+
+#[test]
+fn document_base() -> Result<()> {
+    let url = Url::parse(b"https://a/")?;
+    let mut walk = spider::Walk::new(url.clone());
+    walk.scan(
+        &url,
+        b"<base href='/sub/'><a href='x.html'>",
+        0,
+        &Options::default(),
+    )?;
+    assert_eq!(walk.pending.len(), 2);
+    assert_eq!(walk.pending.back().unwrap().0.path(), b"/sub/x.html");
+    Ok(())
+}

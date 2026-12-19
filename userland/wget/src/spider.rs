@@ -46,7 +46,7 @@ impl Walk {
         self.pending.push_back((url, depth + 1));
         Ok(())
     }
-    pub fn scan(&mut self, base: &Url, mut page: &[u8], depth: usize, opt: &Options) -> Result<()> {
+    pub fn scan(&mut self, base: &Url, page: &[u8], depth: usize, opt: &Options) -> Result<()> {
         if depth == 0
             && self.root.scheme == Scheme::Http
             && base.scheme == Scheme::Https
@@ -56,8 +56,29 @@ impl Walk {
             self.root.port = base.port;
             self.seen.insert(base.clone());
         }
+        let document = self.references(base, page, depth, opt, true)?;
+        self.references(document.as_ref().unwrap_or(base), page, depth, opt, false)?;
+        Ok(())
+    }
+    fn references(
+        &mut self,
+        base: &Url,
+        mut page: &[u8],
+        depth: usize,
+        opt: &Options,
+        find_base: bool,
+    ) -> Result<Option<Url>> {
+        let mut in_base = false;
         // Common HTML links and embedded CSS url(...) references. Preserve octets.
         while !page.is_empty() {
+            if page[0] == b'<' {
+                in_base = page
+                    .get(1..5)
+                    .is_some_and(|tag| tag.eq_ignore_ascii_case(b"base"))
+                    && page.get(5).is_some_and(u8::is_ascii_whitespace);
+            } else if page[0] == b'>' {
+                in_base = false;
+            }
             let start = page;
             let n = page
                 .iter()
@@ -92,6 +113,9 @@ impl Walk {
                 .unwrap_or(page.len());
             let value = page[..end].trim_ascii();
             page = &page[end..];
+            if find_base != (in_base && key.eq_ignore_ascii_case(b"href")) {
+                continue;
+            }
             if value.is_empty() || value.len() > 8192 || value.starts_with(b"#") {
                 continue;
             }
@@ -106,11 +130,14 @@ impl Walk {
                     rest = &rest[1..]
                 }
             }
+            if find_base {
+                return Ok(base.resolve(&raw).ok());
+            }
             if let Ok(next) = base.resolve(&raw) {
                 self.enqueue(next, depth, opt)?
             }
         }
-        Ok(())
+        Ok(None)
     }
 }
 fn blocked(rules: &[u8], path: &[u8]) -> bool {
