@@ -3,6 +3,7 @@
   "program": "touch",
   "binary": "touch",
   "cases": [
+    {"id": "traditional-number", "source": "gnu", "argv": ["0102030499", "stamp"], "tree": [{"path": "stamp", "mtime": true}, "0102030499"], "env": {"_POSIX2_VERSION": "199209"}},
     {
       "id": "calendar",
       "argv": [

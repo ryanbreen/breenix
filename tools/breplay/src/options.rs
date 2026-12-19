@@ -242,6 +242,62 @@ impl Inventory {
                 args.find(|arg| matches!(*arg, b";" | b"+"));
                 continue;
             }
+            // Match only option words, after -- and required values have
+            // been handled. A modern -n -2 must not prove head -2.
+            let first_word = args.len() + 1 == case.argv.len();
+            let version = case.env.get("_POSIX2_VERSION").and_then(|v| v.to_str());
+            let traditional = matches!(version, Some("199209" | "200809"));
+            for &form in &self.forms {
+                let decimal = |s: &[u8]| !s.is_empty() && s.iter().all(u8::is_ascii_digit);
+                let tail_count = |n: &[u8]| {
+                    let digits = n.iter().take_while(|b| b.is_ascii_digit()).count();
+                    first_word
+                        && case.argv.len() <= 2
+                        && digits != 0
+                        && matches!(
+                            &n[digits..],
+                            b"" | b"f" | b"b" | b"c" | b"l" | b"bf" | b"cf" | b"lf"
+                        )
+                };
+                let matched = match (form, word) {
+                    ("@-NUM", [b'-', n @ ..]) => match program {
+                        "expand" | "unexpand" => n.split(|&b| b == b',').all(decimal),
+                        "head" => {
+                            let digits = n.iter().take_while(|b| b.is_ascii_digit()).count();
+                            first_word
+                                && digits != 0
+                                && n[digits..].iter().all(|b| b"bkmlcqv".contains(b))
+                        }
+                        "tail" => tail_count(n),
+                        _ => decimal(n),
+                    },
+                    ("@+NUM", [b'+', n @ ..]) => match program {
+                        "tail" => tail_count(n) && version != Some("200112"),
+                        "uniq" => decimal(n) && traditional && operand.is_none(),
+                        _ => false,
+                    },
+                    ("@+POS", [b'+', n @ ..]) => {
+                        decimal(n)
+                            && (traditional
+                                || (!posix
+                                    && args.clone().next().is_some_and(|s| {
+                                        s.strip_prefix(b"-").is_some_and(decimal)
+                                    })))
+                    }
+                    ("@+OFFSET", [b'+', n @ ..]) => first_word && args.len() == 0 && decimal(n),
+                    ("@MMDDhhmmYY", n) => {
+                        first_word
+                            && args.len() > 0
+                            && version == Some("199209")
+                            && n.len() == 10
+                            && decimal(n)
+                    }
+                    _ => false,
+                };
+                if matched {
+                    found.insert(form);
+                }
+            }
             let numeric_signal = program == "kill"
                 && args.len() + 1 == case.argv.len()
                 && word.starts_with(b"-")

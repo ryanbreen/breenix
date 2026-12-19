@@ -5,3 +5,5 @@ raw-argument	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
 raw-name	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
 raw-input	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
 raw-option-value	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
+numeric-stops	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
+numeric-interior	Homebrew gunexpand	unexpand (GNU coreutils) 9.12

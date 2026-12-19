@@ -3,6 +3,7 @@ use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use std::{io::Write, process::ExitCode};
 const HELP: &str = r#"Usage: unexpand [OPTION]... [FILE]...
+  -LIST sets comma-separated stops without enabling interior conversion.
 Compress leading blanks into tabs.
   -a, --all  Include interior blanks
   --first-only  Restrict conversion to indentation
@@ -24,14 +25,30 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
         return diag.error(e, 1);
     }
     let mut args: Vec<_> = argv.skip(1).collect();
-    if let Some(arg) = args.first_mut() {
-        if let Some(t) = arg
-            .to_str()
-            .and_then(|s| s.strip_prefix('-'))
+    let mut implicit_all = false;
+    let mut value = false;
+    for arg in &mut args {
+        if value {
+            value = false;
+            continue;
+        }
+        if arg == "--" {
+            break;
+        }
+        let Some(s) = arg.to_str() else { continue };
+        if let Some(t) = s
+            .strip_prefix('-')
             .filter(|t| t.starts_with(|c: char| c.is_ascii_digit()))
         {
             *arg = format!("-t{t}").into();
-            args.insert(0, "--first-only".into());
+        } else if s
+            .strip_prefix("--")
+            .is_some_and(|w| matches!(bu_opt::long_option(OPTIONS, w.as_bytes()), Ok(("tabs", _))))
+            || s.strip_prefix('-')
+                .is_some_and(|w| w.trim_start_matches('a').starts_with('t'))
+        {
+            implicit_all = true;
+            value = s.ends_with('t') || (s.starts_with("--") && !s.contains('='));
         }
     }
     let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
@@ -52,7 +69,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
 
     let mut tabs = Vec::new();
     let mut first_only = false;
-    let mut all = false;
+    let mut all = implicit_all;
     for o in parsed.options {
         match o.name {
             "tabs" => {
@@ -67,7 +84,6 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
                     );
                 };
                 tabs.push(text);
-                all = true;
             }
             "all" => all = true,
             "first-only" => first_only = true,

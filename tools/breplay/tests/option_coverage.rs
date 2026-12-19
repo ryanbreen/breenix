@@ -1,6 +1,16 @@
 use std::{env, fs, process::Command};
 
 #[test]
+fn numeric_forms_exclude_modern_counts() {
+    let head = option_map("head");
+    assert!(head.contains(r#""first":["@-NUM"]"#), "{head}");
+    assert!(head.contains(r#""minus":["-n"]"#), "{head}");
+    let tail = option_map("tail");
+    assert!(tail.contains(r#""numeric-start":["@+NUM"]"#), "{tail}");
+    assert!(tail.contains(r#""start":["-n"]"#), "{tail}");
+}
+
+#[test]
 fn name_defaults_need_a_witness_without_an_override() {
     assert!(option_map("egrep").contains(r#""mode":["-n","@default-E"]"#));
     assert!(option_map("bracket").contains(r#""true":["=","@closing-bracket"]"#));

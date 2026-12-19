@@ -19,3 +19,4 @@ packed-tail-0	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c
 packed-tail-1	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e split	split (GNU coreutils) 9.1
 packed-tail-2	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e split	split (GNU coreutils) 9.1
 packed-tail-3	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e split	split (GNU coreutils) 9.1
+numeric-records	Homebrew gsplit	split (GNU coreutils) 9.12

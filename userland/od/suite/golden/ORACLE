@@ -10,3 +10,5 @@ suffix	Homebrew god	od (GNU coreutils) 9.12
 round-even	Homebrew god	od (GNU coreutils) 9.12
 traditional	Homebrew god	od (GNU coreutils) 9.12
 raw-option-value	Homebrew god	od (GNU coreutils) 9.12
+numeric-offset	Homebrew god	od (GNU coreutils) 9.12
+numeric-label	Homebrew god	od (GNU coreutils) 9.12

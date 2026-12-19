@@ -3,6 +3,7 @@
   "program": "nice",
   "binary": "nice",
   "cases": [
+    {"id": "numeric-increment", "argv": ["-2", "true"], "source": "gnu"},
     {
       "id": "adjust",
       "argv": [
