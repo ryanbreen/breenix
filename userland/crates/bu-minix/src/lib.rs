@@ -133,7 +133,7 @@ pub fn format(
     let imap = (inodes + 1).div_ceil(8192);
     let base = 2 + imap + inodes.div_ceil(per);
     // Each map block removes one data zone and supplies 8192 bits.
-    // Bit zero is reserved, so the last data zone needs a bit of its own.
+    // Bit 0 is reserved, so the last data zone needs a bit of its own.
     let available = zones.checked_sub(base).ok_or_else(invalid)?;
     let zmap = (available + 1).div_ceil(8193);
     let first = base + zmap;
