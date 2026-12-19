@@ -9,18 +9,26 @@ use std::{
     },
 };
 
-fn copy(mut input: impl Read, mut out: impl Write, binary: bool, upload: bool) -> io::Result<()> {
-    if binary {
-        io::copy(&mut input, &mut out)?;
+fn copy(mut input: impl Read, mut out: impl Write, binary: bool, upload: bool) -> io::Result<u64> {
+    let bytes = if binary {
+        io::copy(&mut input, &mut out)?
     } else {
-        bu_ftp::ascii(input, &mut out, upload)?;
-    }
-    out.flush()
+        bu_ftp::ascii(input, &mut out, upload)?
+    };
+    out.flush()?;
+    Ok(bytes)
+}
+
+fn report(start: std::time::Instant, bytes: u64, direction: &str) {
+    let seconds = start.elapsed().as_secs_f64().max(0.000001);
+    let rate = bytes as f64 / 1024.0 / seconds;
+    println!("{bytes} bytes {direction} in {seconds:.6} seconds ({rate:.4} kbytes/s)");
 }
 
 pub fn get(ftp: &mut Session, remote: &[u8], local: &[u8], multiple: bool) -> io::Result<()> {
     let binary = ftp.binary;
-    ftp.transfer(b"RETR", Some(remote), |socket| {
+    let start = std::time::Instant::now();
+    let bytes = ftp.transfer(b"RETR", Some(remote), |socket| {
         if local == b"-" && !multiple {
             return copy(socket, io::stdout().lock(), binary, false);
         }
@@ -43,7 +51,11 @@ pub fn get(ftp: &mut Session, remote: &[u8], local: &[u8], multiple: bool) -> io
             File::create(path)?
         };
         copy(socket, file, binary, false)
-    })
+    })?;
+    if ftp.verbose {
+        report(start, bytes, "received");
+    }
+    Ok(())
 }
 pub fn put(ftp: &mut Session, local: &[u8], remote: &[u8]) -> io::Result<()> {
     let binary = ftp.binary;
@@ -56,17 +68,22 @@ pub fn put(ftp: &mut Session, local: &[u8], remote: &[u8]) -> io::Result<()> {
         }
         Some(file)
     };
-    ftp.transfer(b"STOR", Some(remote), |socket| match file {
+    let start = std::time::Instant::now();
+    let bytes = ftp.transfer(b"STOR", Some(remote), |socket| match file {
         Some(file) => copy(file, socket, binary, true),
         None => copy(io::stdin().lock(), socket, binary, true),
-    })
+    })?;
+    if ftp.verbose {
+        report(start, bytes, "sent");
+    }
+    Ok(())
 }
 
 fn listing(
     ftp: &mut Session,
     verb: &[u8],
     path: Option<&[u8]>,
-    action: impl FnOnce(std::net::TcpStream) -> io::Result<()>,
+    action: impl FnOnce(std::net::TcpStream) -> io::Result<u64>,
 ) -> io::Result<()> {
     let binary = ftp.binary;
     if binary {
@@ -76,7 +93,7 @@ fn listing(
     if binary {
         ftp.set_type(true)?;
     }
-    result
+    result.map(|_| ())
 }
 pub fn list(ftp: &mut Session, path: Option<&[u8]>, local: Option<&[u8]>) -> io::Result<()> {
     listing(ftp, b"LIST", path, |s| match local {

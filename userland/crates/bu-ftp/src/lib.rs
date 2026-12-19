@@ -94,11 +94,17 @@ pub fn passive_port(line: &[u8]) -> io::Result<u16> {
 }
 
 /// Translate between local LF and NVT ASCII, including an isolated CR.
-pub fn ascii(input: impl Read, output: impl Write, sending: bool) -> io::Result<()> {
+pub fn ascii(input: impl Read, output: impl Write, sending: bool) -> io::Result<u64> {
+    let mut bytes = 0;
     let mut out = BufWriter::new(output);
     let mut cr = false;
     for byte in BufReader::new(input).bytes() {
         let b = byte?;
+        bytes += if sending && matches!(b, 10 | 13) {
+            2
+        } else {
+            1
+        };
         if sending {
             match b {
                 b'\r' => out.write_all(b"\r\0")?,
@@ -124,7 +130,8 @@ pub fn ascii(input: impl Read, output: impl Write, sending: bool) -> io::Result<
     if cr {
         out.write_all(b"\r")?;
     }
-    out.flush()
+    out.flush()?;
+    Ok(bytes)
 }
 
 pub struct Session {
@@ -209,12 +216,12 @@ impl Session {
         }
         Ok(listener)
     }
-    pub fn transfer(
+    pub fn transfer<T>(
         &mut self,
         verb: &[u8],
         arg: Option<&[u8]>,
-        action: impl FnOnce(TcpStream) -> io::Result<()>,
-    ) -> io::Result<()> {
+        action: impl FnOnce(TcpStream) -> io::Result<T>,
+    ) -> io::Result<T> {
         let mut peer = self.control.get_ref().peer_addr()?;
         let data = if self.passive {
             let mut line = self.command(b"EPSV", None)?;
@@ -247,10 +254,10 @@ impl Session {
         })();
         // Drop the data socket before reading completion, including on local I/O error.
         let completion = self.receive();
-        result?;
+        let value = result?;
         if completion?[0] != b'2' {
             return Err(io::Error::other("FTP transfer failed"));
         }
-        Ok(())
+        Ok(value)
     }
 }
