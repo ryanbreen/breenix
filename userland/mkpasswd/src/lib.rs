@@ -1,4 +1,5 @@
 //! whois mkpasswd(1), restricted to the two SHA-crypt methods.
+#![forbid(unsafe_code)]
 use bu_opt::{Arg, Spec};
 use std::{
     ffi::OsString,

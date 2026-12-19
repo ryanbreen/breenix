@@ -163,6 +163,14 @@ fn main() {
         let source = dir.join("probe");
         fs::copy(env::current_exe().unwrap(), &source).unwrap();
         fs::copy(&source, dir.join("echo")).unwrap();
+        // Linux counts the process limit per user ID across the host. More
+        // threads than a case may have must not stop it from starting a child.
+        let (_open, closed) = std::sync::mpsc::channel::<()>();
+        let closed = std::sync::Arc::new(std::sync::Mutex::new(closed));
+        for _ in 0..24 {
+            let closed = closed.clone();
+            std::thread::spawn(move || closed.lock().unwrap().recv());
+        }
         for (program, args, expected) in [
             ("find", r#""helper","echo""#, "private helper\n"),
             ("id", r#""accounts""#, ""),

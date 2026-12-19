@@ -43,6 +43,8 @@ pub fn connect_bound(
     port: u16,
     timeout: Option<Duration>,
 ) -> io::Result<TcpStream> {
+    // SAFETY: the signatures follow socket(2), bind(2), and connect(2), with
+    // the address passed as bytes.
     unsafe extern "C" {
         fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
         fn bind(fd: i32, addr: *const u8, len: u32) -> i32;

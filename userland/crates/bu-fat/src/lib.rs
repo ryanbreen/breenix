@@ -1,5 +1,6 @@
 //! Microsoft FAT specification, sections 3 through 6. Offsets start at
 //! the beginning of the image. Clear metadata in 16 KiB chunks.
+#![forbid(unsafe_code)]
 use std::{
     fs::File,
     io::{Error, Result, Seek, SeekFrom, Write},

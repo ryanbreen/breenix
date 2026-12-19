@@ -1,4 +1,5 @@
 //! DNS wire format (RFC 1035 §§3–4, RFC 3596, and RFC 6891).
+#![forbid(unsafe_code)]
 use std::{
     io::{self, Read, Write},
     net::{IpAddr, SocketAddr},

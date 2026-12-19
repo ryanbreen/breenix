@@ -1,5 +1,6 @@
 //! lesskey(1). Wire identifiers and framing observed through bcapture
 //! --linux with less 668, using one binding per documented action.
+#![forbid(unsafe_code)]
 use std::{
     ffi::{OsStr, OsString},
     io::{self, Read},
