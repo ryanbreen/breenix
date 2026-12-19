@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(dir=".") as temp:
 
     put("passwd", b"a:x:1000:1000::/home/a:/bin/sh\nb:x:1001:1000::/:/bin/sh\n")
     put("shadow", b"a:!:1:0:99999:7:::\nb:!:1:0:99999:7:::\n", 0o600)
-    put("group", b"staff:x:1000:\nwheel:x:10:\n")
+    put("group", b"staff:x:1000:\nwheel:x:10:\nusers:x:100:a\n")
     # Recreate the links left by a writer and cleaner that both exited.
     child = subprocess.Popen([sys.executable, "-c", "pass"])
     assert child.wait() == 0
@@ -55,6 +55,9 @@ with tempfile.TemporaryDirectory(dir=".") as temp:
     run("gpasswd", "-d", "b", "wheel")
     assert b"wheel:x:10:a\n" in (etc / "group").read_bytes()
     assert b"wheel:!:a:a\n" in (etc / "gshadow").read_bytes()
+    run("adduser", "--disabled-password", "--no-create-home", "demo")
+    assert b"users:x:100:a,demo\n" in (etc / "group").read_bytes()
+    assert b"users:!::a,demo\n" in (etc / "gshadow").read_bytes()
     run("adduser", "--system", "--home", "/service", "service")
     assert (etc.parent / "service").stat().st_mode & 0o777 == 0o755
 

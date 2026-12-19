@@ -105,6 +105,10 @@ pub(super) fn prepare(db: &mut Db, a: &Args, user: &[u8]) -> Result<()> {
     ];
     if system {
         options.push(option("system", None))
+    } else if let Some(i) = index(&db.groups, b"users") {
+        if gid != b"users" && gid != db.groups[i][2] {
+            options.push(option("groups", Some(b"users")));
+        }
     }
     if let Some(v) = a.get("comment") {
         options.push(option("comment", Some(v)))
