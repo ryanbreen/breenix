@@ -24,16 +24,7 @@ Print the current node name, or change it as root.
   -v, --verbose       Describe the operation on standard error
   -V, --version       Print the release
   -h, --help          Show usage
-";
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
-const INTERFACES: &str = "
-Unavailable until the kernel can list network interfaces (K16):
   -I, --all-ip-addresses  List configured addresses without resolving names
-  -A, --all-fqdns         List names found by reverse lookup of interface addresses
-";
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
-const INTERFACES: &str =
-    "  -I, --all-ip-addresses  List configured addresses without resolving names
 
 Unavailable:
   -A, --all-fqdns         List names found by reverse lookup of interface addresses
@@ -76,6 +67,42 @@ fn from_file(path: &OsStr, boot: bool) -> io::Result<Option<Vec<u8>>> {
     } else {
         Err(io::Error::other("empty hostname file"))
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+use bu_sys::interface_addresses;
+
+#[cfg(target_os = "breenix")]
+fn interface_addresses() -> io::Result<Vec<std::net::IpAddr>> {
+    use libbreenix::{
+        error::Error,
+        netdev::{self, InterfaceRequest},
+        types::Fd,
+    };
+    use std::{
+        net::{Ipv4Addr, UdpSocket},
+        os::fd::AsRawFd,
+    };
+
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    let fd = Fd::from_raw(socket.as_raw_fd() as u64);
+    let os_error = |Error::Os(errno)| io::Error::from_raw_os_error(errno as i32);
+    // SIOCGIFCONF lists every IPv4 alias. Leave a spare row beyond the
+    // kernel's MAX_ADDRESSES so a full buffer cannot silently truncate it.
+    let mut rows = [InterfaceRequest::new(""); 9];
+    let count = netdev::configured(fd, &mut rows).map_err(os_error)?;
+    if count >= rows.len() {
+        return Err(io::Error::other("incomplete interface list"));
+    }
+    let mut addresses = Vec::new();
+    for row in &mut rows[..count] {
+        let ip = row.ip();
+        netdev::interface(fd, netdev::SIOCGIFFLAGS, row).map_err(os_error)?;
+        if row.half() & netdev::IFF_LOOPBACK == 0 {
+            addresses.push(ip.into());
+        }
+    }
+    Ok(addresses)
 }
 
 fn execute(
@@ -133,8 +160,7 @@ fn execute(
             .unwrap_or_default()
             .to_vec(),
         // Debian's hostname ends each address with a space.
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
-        "all-ip-addresses" => bu_sys::interface_addresses()?
+        "all-ip-addresses" => interface_addresses()?
             .iter()
             .flat_map(|address| format!("{address} ").into_bytes())
             .collect(),
@@ -159,7 +185,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let mut verbose = false;
     for opt in parsed.options {
         match opt.name {
-            "help" => return diag.help(&[HELP, INTERFACES].concat(), 0),
+            "help" => return diag.help(HELP, 0),
             "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
             "file" => file = opt.value,
             "boot" => boot = true,
@@ -169,11 +195,8 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     }
     // In bcapture --linux with hostname 3.25, -Is selects short, and
     // --all-fqdns -V prints the version. Check only the final query.
-    match field {
-        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
-        "all-ip-addresses" => return diag.error("-I needs network interface enumeration (K16)", 1),
-        "all-fqdns" => return diag.error("-A needs network interface enumeration (K16)", 1),
-        _ => {}
+    if field == "all-fqdns" {
+        return diag.error("-A needs network interface enumeration (K16)", 1);
     }
     let operand = parsed.operands.first().copied();
     if parsed.operands.len() > 1

@@ -163,6 +163,10 @@ fn run_case(
     let scratch = budget.dir;
     let deadline = deadline.min(Instant::now() + case.timeout);
     let mut goldens = Goldens::for_case(suite, case)?;
+    if binary.ends_with("hostname") && goldens.out == b"{interface-addresses}\n" {
+        goldens.out = fixture::interface_list().map_err(|e| format!("interface fixture: {e}"))?;
+        goldens.out.push(b'\n');
+    }
     compare::system(&mut goldens.out, |field| {
         let fields = bu_sys::system_fields().map_err(|e| format!("uname: {e}"))?;
         let index = "snrvm".find(field).ok_or("unknown uname field")?;

@@ -149,15 +149,15 @@ fn only_the_query_that_answered_counts() {
 }
 
 #[test]
-fn host_answers_count_only_for_a_host() {
+fn interface_queries_count_on_guest_and_hosts() {
     let guest = option_map("hostname");
-    assert!(guest.contains(r#""addresses":[]"#), "{guest}");
+    assert!(guest.contains(r#""addresses":["-I"]"#), "{guest}");
     assert_eq!(host_map("hostname", &["breenix"]), guest);
     for host in ["linux", "macos", "freebsd"] {
         let map = host_map("hostname", &[host]);
         assert!(map.contains(r#""addresses":["-I"]"#), "{map}");
         // The last query wins, so -A had no effect here.
-        assert!(map.contains(r#""names-addresses":[]"#), "{map}");
+        assert!(map.contains(r#""names-addresses":["-I"]"#), "{map}");
     }
 }
 
