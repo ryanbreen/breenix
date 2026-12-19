@@ -1,5 +1,6 @@
 //! GNU ar(1) command mode for the PATH command and the toolchain's bar.
 //! The native spelling of a name stays in bytes, including in diagnostics.
+#![forbid(unsafe_code)]
 mod edit;
 mod elf;
 mod format;

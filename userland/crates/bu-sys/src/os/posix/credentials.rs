@@ -25,7 +25,8 @@ pub fn setgroups(groups: &[u32]) -> io::Result<()> {
         .len()
         .try_into()
         .map_err(|_| io::ErrorKind::InvalidInput)?;
-    // SAFETY: the group slice is readable for the exact count.
+    // SAFETY: setgroups(2) only reads count IDs, the length of the live
+    // slice. Std has only an unstable equivalent.
     checked(unsafe { setgroups(count, groups.as_ptr()) })
 }
 
@@ -33,14 +34,16 @@ pub fn setuid(id: u32) -> io::Result<()> {
     extern "C" {
         fn setuid(id: u32) -> i32;
     }
-    // SAFETY: setuid(2) takes a scalar UID.
+    // SAFETY: setuid(2) takes one integer. Std cannot change the IDs of the
+    // running process.
     checked(unsafe { setuid(id) })
 }
 pub fn setgid(id: u32) -> io::Result<()> {
     extern "C" {
         fn setgid(id: u32) -> i32;
     }
-    // SAFETY: setgid(2) takes a scalar GID.
+    // SAFETY: setgid(2) takes one integer. Std cannot change the IDs of the
+    // running process.
     checked(unsafe { setgid(id) })
 }
 
@@ -49,7 +52,8 @@ pub fn setresuid(real: u32, effective: u32, saved: u32) -> io::Result<()> {
     extern "C" {
         fn setresuid(r: u32, e: u32, s: u32) -> i32;
     }
-    // SAFETY: setresuid(2) takes three scalar UIDs.
+    // SAFETY: setresuid(2) takes three integers. Std cannot change the IDs
+    // of the running process.
     checked(unsafe { setresuid(real, effective, saved) })
 }
 #[cfg(not(target_os = "macos"))]
@@ -57,7 +61,8 @@ pub fn setresgid(real: u32, effective: u32, saved: u32) -> io::Result<()> {
     extern "C" {
         fn setresgid(r: u32, e: u32, s: u32) -> i32;
     }
-    // SAFETY: setresgid(2) takes three scalar GIDs.
+    // SAFETY: setresgid(2) takes three integers. Std cannot change the IDs
+    // of the running process.
     checked(unsafe { setresgid(real, effective, saved) })
 }
 #[cfg(target_os = "macos")]

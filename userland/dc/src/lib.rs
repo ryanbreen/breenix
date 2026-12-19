@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_diag::Diagnostics;
 use bu_num::Number as N;
 use bu_opt::{Arg, Spec};

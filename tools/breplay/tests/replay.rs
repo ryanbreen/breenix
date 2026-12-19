@@ -350,6 +350,23 @@ fn main() {
     }
     fs::write(
         dir.join("hosts.tsv"),
+        format!("here\t{host}-unsupported\thost lacks the facility\n"),
+    )
+    .unwrap();
+    let out = run(
+        r#"{"id":"here","source":"manual","argv":["linked"]},
+        {"id":"elsewhere","source":"manual","argv":["linked"]}"#,
+        0,
+        [1, 0, 1],
+    );
+    assert!(out.contains(r#""detail":"host lacks the facility""#));
+    run(
+        r#"{"id":"here","source":"manual","argv":["linked"]}"#,
+        1,
+        [0, 0, 1],
+    );
+    fs::write(
+        dir.join("hosts.tsv"),
         format!(
             "declared\tunsupported\tconsole\nhere\t{host}-unsupported\tclock\n\
              elsewhere\t{other}-unsupported\tkeyboard\nunneeded\trun\tunprivileged\n"

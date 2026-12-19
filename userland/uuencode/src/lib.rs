@@ -1,4 +1,5 @@
 //! POSIX uuencode(1p) and uudecode(1p), with the sharutils(1) name extension.
+#![forbid(unsafe_code)]
 mod decode;
 
 use bu_diag::Diagnostics;

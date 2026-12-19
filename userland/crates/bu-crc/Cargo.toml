@@ -5,6 +5,8 @@ edition.workspace = true
 license = "MIT OR Apache-2.0"
 publish.workspace = true
 
-# One module calls processor instructions after detecting them.
-[lints.rust]
-unsafe_code = "deny"
+[dependencies]
+bu-sys = { path = "../bu-sys" }
+
+[lints]
+workspace = true

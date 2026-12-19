@@ -1,4 +1,5 @@
 //! chroot(1), passwd(5), group(5). Resolve identities again inside the root.
+#![forbid(unsafe_code)]
 use bu_run::*;
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
 use bu_sys::identity::parse::{Group, Passwd};

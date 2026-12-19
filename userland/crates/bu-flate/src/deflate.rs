@@ -149,6 +149,9 @@ impl Block {
         heads.clear();
         heads.resize(1 << 16, u32::MAX);
         prev.resize(data.len(), u32::MAX);
+        // Slices hold their bounds in registers. Through the Vecs, a store
+        // to a link can force the loop to load both headers again.
+        let (heads, prev) = (&mut heads[..], &mut prev[..]);
         for (i, key) in data.windows(3).enumerate() {
             prev[i] = std::mem::replace(&mut heads[hash(key)], i as u32);
         }

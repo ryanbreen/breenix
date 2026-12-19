@@ -11,30 +11,8 @@ pub(super) enum Version {
     One,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "breenix", target_os = "linux"))]
 use bu_sys::seek_extent as extent;
-
-#[cfg(target_os = "breenix")]
-fn extent(file: &File, start: u64, hole: bool) -> Result<Option<u64>> {
-    use std::os::fd::AsRawFd;
-    unsafe extern "C" {
-        fn lseek(fd: i32, off: i64, whence: i32) -> i64;
-    }
-    // libbreenix::fs, SEEK_DATA and SEEK_HOLE.
-    let whence = if hole { 4 } else { 3 };
-    // SAFETY: borrowed open descriptor, checked offset, and scalar whence.
-    let pos = unsafe { lseek(file.as_raw_fd(), number(start)?, whence) };
-    if pos >= 0 {
-        return Ok(Some(pos as u64));
-    }
-    let e = io::Error::last_os_error();
-    // lseek(2) returns ENXIO for a final hole.
-    if !hole && e.raw_os_error() == Some(bu_sys::errno::ENXIO) {
-        Ok(None)
-    } else {
-        Err(e)
-    }
-}
 
 #[cfg(not(any(target_os = "breenix", target_os = "linux")))]
 fn extent(_: &File, _: u64, _: bool) -> Result<Option<u64>> {

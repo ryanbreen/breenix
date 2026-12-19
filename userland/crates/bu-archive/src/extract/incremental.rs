@@ -3,33 +3,8 @@
 use super::*;
 use tar::dumpdir;
 
-// POSIX renameat(2). Breenix exposes this through the raw syscall ABI.
-#[cfg(not(target_os = "breenix"))]
-extern "C" {
-    fn renameat(
-        from: i32,
-        old: *const std::ffi::c_char,
-        to: i32,
-        new: *const std::ffi::c_char,
-    ) -> i32;
-}
-
 pub(super) fn rename(from: &File, old: &CStr, to: &File, new: &CStr) -> Result<()> {
-    // SAFETY: live directory descriptors and NUL-terminated components.
-    #[cfg(target_os = "breenix")]
-    {
-        syscall_result(unsafe {
-            raw::syscall4(
-                nr::RENAMEAT,
-                from.as_raw_fd() as u64,
-                old.as_ptr() as u64,
-                to.as_raw_fd() as u64,
-                new.as_ptr() as u64,
-            )
-        })
-    }
-    #[cfg(not(target_os = "breenix"))]
-    check(unsafe { renameat(from.as_raw_fd(), old.as_ptr(), to.as_raw_fd(), new.as_ptr()) })
+    entry(from, old).rename(&entry(to, new))
 }
 
 pub(super) fn children(dir: &File, budget: &mut usize) -> Result<Vec<CString>> {
@@ -84,13 +59,13 @@ pub(super) fn children(dir: &File, budget: &mut usize) -> Result<Vec<CString>> {
     Ok(names)
 }
 
-// Iterative postorder removal. A symlink cannot be opened as DIRECTORY,
+// Iterative postorder removal. A symlink cannot be opened as a directory,
 // and unlinkat removes the leaf without resolving its target.
 fn purge(parent: &File, name: CString, budget: &mut usize) -> Result<()> {
     let mut pending = vec![(Rc::new(parent.try_clone()?), name, false)];
     while let Some((parent, name, visited)) = pending.pop() {
         if !visited {
-            match open(&parent, &name, DIRECTORY) {
+            match directory(&parent, &name, false) {
                 Ok(dir) => {
                     if dir.metadata()?.dev() != parent.metadata()?.dev() {
                         return Err(bad("dumpdir crosses filesystem boundary"));
@@ -137,7 +112,7 @@ impl Root {
                 temp.extend_from_slice(format!(".tar-rename-{}", std::process::id()).as_bytes());
                 let (parent, leaf) = self.parent(&temp, false)?;
                 #[cfg(target_os = "breenix")]
-                let existing = open(&parent, &leaf, INSPECT);
+                let existing = entry(&parent, &leaf).pin_nofollow();
                 #[cfg(not(target_os = "breenix"))]
                 let existing = entry(&parent, &leaf).status();
                 match existing {
@@ -189,11 +164,11 @@ impl Root {
                 None => true,
                 Some(b'N') => false,
                 Some(code) => {
-                    let is_dir = match open(&dir, &child, DIRECTORY) {
+                    let is_dir = match directory(&dir, &child, false) {
                         Ok(_) => true,
                         Err(err) if err.kind() == io::ErrorKind::NotADirectory => false,
                         #[cfg(target_os = "breenix")]
-                        Err(_) => open(&dir, &child, INSPECT)?.metadata()?.is_dir(),
+                        Err(_) => entry(&dir, &child).pin_nofollow()?.metadata()?.is_dir(),
                         #[cfg(not(target_os = "breenix"))]
                         Err(_) => entry(&dir, &child).status()?.is_dir(),
                     };

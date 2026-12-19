@@ -116,11 +116,7 @@ mod bsd {
 
     #[test]
     fn masks_and_actions() -> io::Result<()> {
-        use std::sync::atomic::{AtomicI32, Ordering};
-        static CAUGHT: AtomicI32 = AtomicI32::new(0);
-        extern "C" fn catch(n: i32) {
-            CAUGHT.store(n, Ordering::Relaxed);
-        }
+        use bu_sys::handlers::caught;
         extern "C" {
             fn raise(n: i32) -> i32;
         }
@@ -138,14 +134,15 @@ mod bsd {
         let mut old = Sigaction::default();
         let action = Sigaction {
             mask: sigmask(SIGWINCH),
-            ..Sigaction::new(catch)
+            ..Sigaction::counted()
         };
         sigaction(SIGUSR1, Some(&action), Some(&mut old))?;
         let mut readback = Sigaction::default();
         sigaction(SIGUSR1, None, Some(&mut readback))?;
         assert_eq!(readback.mask, action.mask);
         assert_eq!(readback.handler, action.handler);
-        // SAFETY: raise(3) targets this thread with a blocked, caught signal.
+        // This thread blocks and catches the signal.
+        // SAFETY: raise(3) takes one integer. Std cannot send a signal.
         assert_eq!(unsafe { raise(SIGUSR1) }, 0);
         assert_eq!(
             launch::wait_signal(sigmask(SIGUSR1), Some(Duration::ZERO))?,
@@ -155,14 +152,15 @@ mod bsd {
             launch::wait_signal(sigmask(SIGUSR1), Some(Duration::ZERO))?,
             None
         );
-        assert_eq!(CAUGHT.load(Ordering::Relaxed), 0);
-        // SAFETY: deliver the second notification through sigsuspend.
+        assert_eq!(caught(SIGUSR1), 0);
+        // Deliver the second notification through sigsuspend.
+        // SAFETY: raise(3) takes one integer. Std cannot send a signal.
         assert_eq!(unsafe { raise(SIGUSR1) }, 0);
         assert_eq!(
             current.suspend_without(set).unwrap_err().kind(),
             io::ErrorKind::Interrupted
         );
-        assert_eq!(CAUGHT.load(Ordering::Relaxed), SIGUSR1);
+        assert_eq!(caught(SIGUSR1), 1);
         sigaction(SIGUSR1, Some(&old), None)?;
         sigprocmask(SIG_UNBLOCK, Some(&sigmask(SIGUSR1)), None)?;
         assert!(!SignalSet::current()?.contains(Signal::USR1));

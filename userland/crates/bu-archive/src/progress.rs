@@ -3,15 +3,9 @@
 use super::*;
 mod action;
 use action::Action;
+use bu_sys::handlers::caught;
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
-
-static REQUEST: AtomicU64 = AtomicU64::new(0);
-
-extern "C" fn request(sig: i32) {
-    REQUEST.fetch_or(bu_sys::signal::sigmask(sig), Ordering::Relaxed);
-}
 
 #[derive(Default)]
 pub struct Progress {
@@ -19,6 +13,9 @@ pub struct Progress {
     actions: Vec<Action>,
     totals: bool,
     signal: Option<i32>,
+    // How many deliveries a report has answered, and each wait by signal.
+    reported: Cell<u32>,
+    waited: [Cell<u32>; 32],
     start: Option<Instant>,
     pub(super) bytes: Cell<u64>,
     pub skipped: Cell<u64>,
@@ -68,22 +65,16 @@ impl Progress {
 
     pub fn start(&mut self) -> Result<()> {
         if let Some(sig) = self.signal {
-            #[cfg(target_os = "breenix")]
-            {
-                use bu_sys::signal::{sigaction, Sigaction};
-                sigaction(sig, Some(&Sigaction::new(request)), None)
-                    .map_err(|_| bad("Cannot install totals signal handler"))?;
-            }
+            use bu_sys::signal::{sigaction, Sigaction};
+            let action = Sigaction::counted();
+            // Resume a system call the request interrupts, as signal(3) does.
             #[cfg(not(target_os = "breenix"))]
-            {
-                extern "C" {
-                    fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
-                }
-                // SAFETY: static C handler, doing only a lock-free atomic store.
-                if unsafe { signal(sig, request) } == usize::MAX {
-                    return Err(io::Error::last_os_error());
-                }
-            }
+            let action = Sigaction {
+                flags: bu_sys::signal::SA_RESTART,
+                ..action
+            };
+            sigaction(sig, Some(&action), None)
+                .map_err(|_| bad("Cannot install totals signal handler"))?;
         }
         if self.interval != 0 && self.actions.is_empty() {
             self.actions.push(Action::Echo(None));
@@ -97,7 +88,8 @@ impl Progress {
 
     pub fn report(&self, writing: bool, finished: bool) -> Result<()> {
         let requested = self.signal.is_some_and(|sig| {
-            REQUEST.swap(0, Ordering::Relaxed) & bu_sys::signal::sigmask(sig) != 0
+            let count = caught(sig);
+            self.reported.replace(count) != count
         });
         if requested || self.totals && finished {
             self.print_total(writing)?;

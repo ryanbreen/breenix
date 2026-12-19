@@ -1,4 +1,5 @@
 //! xz(1) interface shared by the six invocation names.
+#![forbid(unsafe_code)]
 use bu_xz::{Format, Listing, Meter, Options, MIB};
 use std::{
     env,

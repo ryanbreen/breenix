@@ -1,4 +1,5 @@
 //! Stable keys only. A last-resort line comparison would hide false ties.
+#![forbid(unsafe_code)]
 use bu_collate::{general_numeric, human_numeric, month, version};
 fn main() {
     let mode = std::env::args().nth(2).unwrap();

@@ -1,6 +1,7 @@
 //! One engine per invocation. Pass final destination names (including the
 //! basename when targeting a directory). As with bu-walk, callers must keep
 //! the trees stable against concurrent renames during path-based operations.
+#![forbid(unsafe_code)]
 mod backup;
 mod tree;
 pub use backup::Backup;

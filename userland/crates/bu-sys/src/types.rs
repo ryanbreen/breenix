@@ -25,6 +25,77 @@ impl Timespec {
     }
 }
 
+/// A signal disposition: the default, `SIG_IGN`, or a handler. Safe code
+/// cannot make one from a number, so it cannot install a stray address.
+///
+/// A handler interrupts arbitrary code, and safe Rust cannot check that it
+/// makes only async-signal-safe calls. So handlers belong to this crate, and
+/// safe code cannot install one of its own:
+///
+/// ```compile_fail,E0599
+/// extern "C" fn allocate(_: i32) {
+///     drop(vec![0; 64]);
+/// }
+/// bu_sys::signal::Sigaction::new(allocate);
+/// ```
+///
+/// It remembers whether the code takes three arguments, so `Sigaction::flags`
+/// does not hold `SA_SIGINFO`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Handler {
+    address: u64,
+    siginfo: bool,
+}
+impl Handler {
+    /// `SIG_DFL` or `SIG_IGN`.
+    pub(crate) const fn named(address: u64) -> Self {
+        Self {
+            address,
+            siginfo: false,
+        }
+    }
+    pub(crate) fn call(handler: extern "C" fn(i32)) -> Self {
+        Self::named(handler as *const () as u64)
+    }
+    /// Split an action read from the system into its handler and other flags.
+    pub(crate) fn from_system(address: u64, flags: u64) -> (Self, u64) {
+        let code = ![os::SIG_DFL, os::SIG_IGN].contains(&address);
+        let siginfo = code && flags & os::SA_SIGINFO != 0;
+        (Self { address, siginfo }, flags & !os::SA_SIGINFO)
+    }
+    /// The address and the complete flags to install.
+    pub(crate) fn to_system(self, flags: u64) -> std::io::Result<(u64, u64)> {
+        if flags & os::SA_SIGINFO != 0 {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let siginfo = if self.siginfo { os::SA_SIGINFO } else { 0 };
+        Ok((self.address, flags | siginfo))
+    }
+}
+
+/// Child CPU time in seconds and microseconds, peak RSS in KiB, and the
+/// other counters, in getrusage(2) order.
+#[derive(Default)]
+#[repr(C)]
+pub struct Usage<T = [i64; 2]> {
+    pub user: T,
+    pub system: T,
+    pub maxrss: i64,
+    pub ixrss: i64,
+    pub idrss: i64,
+    pub isrss: i64,
+    pub minflt: i64,
+    pub majflt: i64,
+    pub nswap: i64,
+    pub inblock: i64,
+    pub oublock: i64,
+    pub msgsnd: i64,
+    pub msgrcv: i64,
+    pub nsignals: i64,
+    pub nvcsw: i64,
+    pub nivcsw: i64,
+}
+
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub struct Status {
     pub st_dev: u64,

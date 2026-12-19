@@ -1,6 +1,6 @@
 [package]
 name = "time"
-version = "0.1.2"
+version = "0.1.3"
 edition.workspace = true
 license = "MIT OR Apache-2.0"
 publish.workspace = true
@@ -8,7 +8,6 @@ publish.workspace = true
 [dependencies]
 bu-diag = { path = "../crates/bu-diag" }
 bu-sys = { path = "../crates/bu-sys" }
-time-wait = { path = "wait" }
 bu-opt = { path = "../crates/bu-opt" }
 
 [lints]

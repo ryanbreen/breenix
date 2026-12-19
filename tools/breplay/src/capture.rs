@@ -1,5 +1,5 @@
 use crate::{host, scratch::Scratch, Operation};
-use bu_case::{Case, Stdout, MAX_OUTPUT};
+use bu_case::{Case, MAX_OUTPUT};
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -167,6 +167,7 @@ fn drain(
 pub fn run(
     mut cmd: Command,
     case: &Case,
+    prefix: Option<usize>,
     input: Option<&[u8]>,
     deadline: Instant,
     budget: &Scratch<'_>,
@@ -210,10 +211,6 @@ pub fn run(
     for stream in [&stdout, &stderr, &pipe].into_iter().flatten() {
         host::nonblocking(stream.as_fd()).op("set nonblocking capture fd")?;
     }
-    let prefix = match case.stdout {
-        Stdout::Prefix(n) => Some(n),
-        _ => None,
-    };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut status = None;
     loop {

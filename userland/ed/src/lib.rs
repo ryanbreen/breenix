@@ -1,4 +1,5 @@
 //! GNU ed(1), POSIX.1-2024 ed and the captured GNU ed command streams.
+#![forbid(unsafe_code)]
 use bu_diag::Diagnostics;
 use bu_lines::{Editor, Options};
 use bu_opt::{Arg, Spec};

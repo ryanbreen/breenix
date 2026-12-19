@@ -15,7 +15,7 @@ pub fn disable_atime_updates() -> std::io::Result<()> {
     extern "C" {
         fn setiopolicy_np(kind: i32, scope: i32, policy: i32) -> i32;
     }
-    // SAFETY: The documented policy takes only integer arguments.
+    // SAFETY: setiopolicy_np(3) takes three integers. Std has no I/O policy.
     let result = unsafe {
         setiopolicy_np(
             IOPOL_TYPE_VFS_ATIME_UPDATES,
@@ -112,10 +112,15 @@ pub(crate) fn is_pipe(fd: i32) -> bool {
         fn fstat(fd: i32, out: *mut Stat) -> i32;
     }
     let mut stat = std::mem::MaybeUninit::<Stat>::zeroed();
-    // SAFETY: fstat validates fd and initializes the mode on success.
-    unsafe {
-        fstat(fd, stat.as_mut_ptr()) == 0 && u32::from(stat.assume_init().mode) & S_IFMT == S_IFIFO
+    // SAFETY: fstat(2) checks the number and writes one record no larger than
+    // Stat to the private buffer. Std asks only about a File it owns.
+    if unsafe { fstat(fd, stat.as_mut_ptr()) } != 0 {
+        return false;
     }
+    // SAFETY: Stat holds only integers, so the zeroed record was valid before
+    // the call filled it. Core has no safe zeroed value.
+    let stat = unsafe { stat.assume_init() };
+    u32::from(stat.mode) & S_IFMT == S_IFIFO
 }
 
 // statvfs(3), volume_fields. On / and /dev the call wrote 64 bytes.
@@ -204,8 +209,6 @@ table! {
         UTIME_NOW: i64 = -1;
         UTIME_OMIT: i64 = -2;
     }
-    // sysconf(4) returned 16, matching getconf NGROUPS_MAX.
-    "sysconf(3), setgroups(2)" => credential_group_limit { SC_NGROUPS_MAX: i32 = 4; }
     "uname(3)" => system_names {
         UTS_WIDTH: usize = 256;
         UTS_COUNT: usize = 5;
@@ -404,6 +407,7 @@ table! {
         PRIO_USER: i32 = 2;
     }
     "sigaction(2), siginterrupt(3)" => launcher_signals { SA_RESTART: u64 = 2; }
+    "sigaction(2)" => reused_handler { SA_SIGINFO: u64 = 0x40; }
     "setitimer(2)" => lock_timer { ITIMER_REAL: i32 = 0; }
     "flock(2)" => lock_operations {
         LOCK_SH: i32 = 1;
@@ -426,8 +430,7 @@ table! {
         SIGXFSZ: i32 = 25;
     }
     "signal(3)" => scratch_cleanup {
-        SIG_DFL: usize = 0;
+        SIG_DFL: u64 = 0;
         SIG_IGN: u64 = 1;
-        SIG_ERR: usize = usize::MAX;
     }
 }

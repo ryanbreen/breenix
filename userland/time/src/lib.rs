@@ -1,4 +1,6 @@
 //! GNU time(1), wait4(2) and getrusage(2). Formats and argv stay bytes.
+#![forbid(unsafe_code)]
+use bu_sys::process::{reap, Usage};
 use std::{
     ffi::OsString,
     fs::OpenOptions,
@@ -6,7 +8,6 @@ use std::{
     process::Command,
     time::{Duration, Instant},
 };
-use time_wait::{reap, Usage};
 
 struct Report<'a> {
     args: &'a [OsString],
@@ -172,7 +173,7 @@ fn run(parsed: bu_opt::Parsed<'_>) -> io::Result<u8> {
         Box::new(io::stderr())
     };
     let start = Instant::now();
-    let child = match time_wait::spawn(
+    let child = match bu_sys::launch::spawn_shielded(
         bu_sys::preserve_sigpipe(&mut Command::new(program)).args(&args[1..]),
     ) {
         Ok(c) => c,

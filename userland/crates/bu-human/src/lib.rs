@@ -1,5 +1,6 @@
 //! Display units for file utilities. Callers supply the environment and apply
 //! explicit options last. The fixed locale has no thousands separator.
+#![forbid(unsafe_code)]
 pub use bu_fmt::{BlockSize, Scale};
 
 /// Parse a --block-size operand. Preserve a bare unit as a display label.

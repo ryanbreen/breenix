@@ -1,6 +1,7 @@
 //! Streaming bzip2. Section numbers throughout refer to Joe Tsai,
 //! *BZIP2: Format Specification*, revision 2016-03-17.
 //! https://raw.githubusercontent.com/dsnet/compress/master/doc/bzip2-format.pdf
+#![forbid(unsafe_code)]
 mod decode;
 mod encode;
 mod mtf;

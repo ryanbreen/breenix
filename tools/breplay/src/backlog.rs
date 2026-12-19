@@ -290,7 +290,8 @@ fn random_names_must_replace_the_template() {
 fn shared_accounts_keep_their_priority() {
     let (_, suite) = suite("renice");
     for case in &suite.cases {
-        assert_eq!(shared_account("renice", case, 2), case.id == "user");
-        assert!(!shared_account("renice", case, 1));
+        let shared = |private| shared_account("renice", case, || Ok(private)).unwrap();
+        assert_eq!(shared(false), case.id == "user");
+        assert!(!shared(true));
     }
 }

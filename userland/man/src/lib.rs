@@ -1,5 +1,6 @@
 //! man(1), manpath(5), apropos(1) and whatis(1). Only uncompressed pages
 //! and the image builder's tab-separated NAME index are installed here.
+#![forbid(unsafe_code)]
 mod pager;
 
 use bu_diag::Diagnostics;

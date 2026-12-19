@@ -4,6 +4,7 @@ use super::{
     checked,
     signal::{sigmask, Sigaction, SignalSet, SIGCHLD, SIG_BLOCK, SIG_SETMASK},
 };
+use crate::Handler;
 use std::{
     io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
@@ -36,14 +37,13 @@ fn native(mask: u64) -> io::Result<u32> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut set = 0;
-    // SAFETY: sigsetops(3) initializes one set before adding valid signals.
-    unsafe {
-        checked(sigemptyset(&mut set))?;
-        for n in 1..=31 {
-            if mask & sigmask(n) != 0 {
-                checked(sigaddset(&mut set, n))?;
-            }
-        }
+    // SAFETY: sigemptyset(3) writes one 32-bit sigset_t to the exclusive
+    // word. Std has no signal sets.
+    checked(unsafe { sigemptyset(&mut set) })?;
+    for n in (1..=31).filter(|&n| mask & sigmask(n) != 0) {
+        // SAFETY: sigaddset(3) updates the same initialized word and checks
+        // the number. Std has no signal sets.
+        checked(unsafe { sigaddset(&mut set, n) })?;
     }
     Ok(set)
 }
@@ -59,7 +59,8 @@ fn error_number(code: i32) -> io::Result<()> {
 pub fn sigprocmask(how: i32, set: Option<&u64>, old: Option<&mut u64>) -> io::Result<()> {
     let set = set.copied().map(native).transpose()?;
     let mut previous = 0;
-    // SAFETY: pthread_sigmask(3) takes a nullable input and independent output.
+    // SAFETY: pthread_sigmask(3) reads a live set or null and writes one set
+    // to a separate local. Std has no signal masks.
     error_number(unsafe {
         pthread_sigmask(
             how,
@@ -88,7 +89,8 @@ impl SignalSet {
     }
     pub fn suspend_without(self, notifications: Self) -> io::Result<()> {
         let set = native(self.0 & !notifications.0)?;
-        // SAFETY: sigsuspend(2) borrows the temporary set through delivery.
+        // SAFETY: sigsuspend(2) only reads the live set. Std cannot wait for a
+        // signal.
         checked(unsafe { sigsuspend(&set) })
     }
 }
@@ -96,19 +98,21 @@ impl SignalSet {
 pub fn sigaction(n: i32, new: Option<&Sigaction>, old: Option<&mut Sigaction>) -> io::Result<()> {
     let record = new
         .map(|a| -> io::Result<Action> {
-            if a.restorer != 0 || a.flags > u32::MAX as u64 {
+            let (address, flags) = a.handler.to_system(a.flags)?;
+            if flags > u32::MAX as u64 {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             Ok(Action {
-                handler: a.handler as usize,
+                handler: address as usize,
                 mask: native(a.mask)?,
-                flags: a.flags as i32,
+                flags: flags as i32,
             })
         })
         .transpose()?;
     let mut saved = Action::default();
-    // SAFETY: sigaction(2) uses disjoint records. Handlers supplied by
-    // Sigaction::new have static lifetime and the C handler ABI.
+    // SAFETY: sigaction(2) reads record or null and writes saved. They are
+    // separate locals with the host's layout. A Handler names live code and
+    // supplies the flag for its arguments. Std has no signal actions.
     checked(unsafe {
         action(
             n,
@@ -117,11 +121,12 @@ pub fn sigaction(n: i32, new: Option<&Sigaction>, old: Option<&mut Sigaction>) -
         )
     })?;
     if let Some(out) = old {
+        let flags = saved.flags as u32 as u64;
+        let (handler, flags) = Handler::from_system(saved.handler as u64, flags);
         *out = Sigaction {
-            handler: saved.handler as u64,
+            handler,
             mask: saved.mask.into(),
-            flags: saved.flags as u32 as u64,
-            restorer: 0,
+            flags,
         };
     }
     Ok(())
@@ -130,9 +135,11 @@ pub fn sigaction(n: i32, new: Option<&Sigaction>, old: Option<&mut Sigaction>) -
 struct Queue(OwnedFd);
 impl Queue {
     fn watch(set: u32) -> io::Result<Self> {
-        // SAFETY: kqueue(2) returns a new descriptor on success.
+        // SAFETY: kqueue(2) takes no arguments. Std has no event queues.
         let fd = unsafe { kqueue() };
         checked(fd)?;
+        // SAFETY: the call succeeded, so fd is a new descriptor with no other
+        // owner. Std takes ownership of a number only through this call.
         let queue = Self(unsafe { OwnedFd::from_raw_fd(fd) });
         let changes: Vec<_> = (1..=31)
             .filter(|&n| set & (1 << (n - 1)) != 0)
@@ -143,8 +150,10 @@ impl Queue {
                 ..Default::default()
             })
             .collect();
-        // SAFETY: register before inspecting pending state. With no output
-        // slots kevent reports registration errors directly and returns.
+        // Register before inspecting pending state. With no output slots
+        // kevent reports registration errors directly and returns.
+        // SAFETY: kevent(2) only reads changes.len() live records. Null with
+        // no capacity requests no events. Std has no event queues.
         checked(unsafe {
             kevent(
                 fd,
@@ -164,7 +173,8 @@ impl Queue {
             nsec: d.subsec_nanos().into(),
         });
         let mut event = Event::default();
-        // SAFETY: one writable event and an optional live timeout.
+        // SAFETY: kevent(2) reads a live timeout or null and writes at most
+        // one record to event. Std has no event queues.
         let n = unsafe {
             kevent(
                 self.0.as_raw_fd(),
@@ -198,7 +208,8 @@ fn wait_registered(
     let mut notified = None;
     let ready = loop {
         let mut bits = 0;
-        // SAFETY: sigpending(2) writes one native set.
+        // SAFETY: sigpending(2) writes one 32-bit set to the exclusive word.
+        // Std has no signal sets.
         checked(unsafe { sigpending(&mut bits) })?;
         if let Some(n) = notified {
             // macOS can discard even a blocked WINCH. Report its event
@@ -222,7 +233,10 @@ fn wait_registered(
         }
     };
     let mut n = 0;
-    // SAFETY: the selected set is pending and the launcher is the only waiter.
+    // The signal is pending and the launcher is the only waiter, so this
+    // does not block.
+    // SAFETY: sigwait(2) reads one live set and writes one number to a
+    // separate local. Std cannot wait for a signal.
     error_number(unsafe { sigwait(&ready, &mut n) })?;
     Ok(Some(n))
 }

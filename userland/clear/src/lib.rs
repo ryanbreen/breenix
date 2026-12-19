@@ -1,4 +1,5 @@
 //! Clear the display and, unless -x is given, scrollback.
+#![forbid(unsafe_code)]
 
 use std::io::{self, Write};
 

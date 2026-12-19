@@ -1,4 +1,5 @@
 //! Exercise buffering with deterministic sink behavior.
+#![forbid(unsafe_code)]
 use std::io::{self, Write};
 use std::process::ExitCode;
 

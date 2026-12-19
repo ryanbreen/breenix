@@ -1,4 +1,5 @@
 //! Suite adapter only. Reproduce the labels of the captured fixture invocations.
+#![forbid(unsafe_code)]
 use std::{env, fs::File, io::Read};
 
 fn hex(bytes: &[u8]) -> String {

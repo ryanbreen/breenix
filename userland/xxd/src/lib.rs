@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 const HELP: &str =
     "Usage: xxd [-rpiubCe] [-c COLS] [-g GROUP] [-l LENGTH] [-s OFFSET] [INPUT [OUTPUT]]
 Dump bytes as grouped hex, plain hex (-p), bits (-b) or a C array (-i).

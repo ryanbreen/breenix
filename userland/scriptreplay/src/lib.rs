@@ -1,4 +1,5 @@
 //! scriptreplay(1) and script(1), classic and advanced timing formats.
+#![forbid(unsafe_code)]
 use bu_opt::{
     getopt_native,
     Arg::{Flag, Required},

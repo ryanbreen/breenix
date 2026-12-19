@@ -1,4 +1,5 @@
 //! Shared driver for cksum and the single-algorithm commands.
+#![forbid(unsafe_code)]
 mod check;
 mod options;
 

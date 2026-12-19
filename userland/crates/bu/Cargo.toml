@@ -1,6 +1,6 @@
 [package]
 name = "bu"
-version = "0.1.2"
+version = "0.1.3"
 edition.workspace = true
 license = "MIT OR Apache-2.0"
 publish.workspace = true
@@ -11,9 +11,8 @@ publish.workspace = true
 name = "bu"
 path = "src/bin/bu.rs"
 
-[lints.rust]
-unsafe_code = "forbid"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
+[lints]
+workspace = true
 
 [dev-dependencies]
 bu-archive = { path = "../bu-archive" }

@@ -1,6 +1,7 @@
 //! UTF-8 pattern matching for grep -P. Syntax follows pcre2pattern and
 //! pcre2syntax, with grep's ASCII \d and Unicode word boundaries.
 //! Match offsets are bytes. Reuse a compiled pattern across records.
+#![forbid(unsafe_code)]
 use bu_bytes::ByteSlice;
 use std::{fmt, ops::Range};
 

@@ -26,6 +26,22 @@ mod guest {
     pub const ESRCH: i32 = Errno::ESRCH as i32;
 }
 
+/// Clear errno before a call that reports failure only through it.
+pub(crate) fn clear() {
+    extern "C" {
+        #[cfg_attr(
+            any(target_os = "breenix", target_os = "linux"),
+            link_name = "__errno_location"
+        )]
+        #[cfg_attr(any(target_os = "macos", target_os = "freebsd"), link_name = "__error")]
+        fn slot() -> *mut i32;
+    }
+    // SAFETY: the C library returns the calling thread's own aligned errno,
+    // which lives as long as the thread and which no reference covers. Std
+    // can read errno but not clear it.
+    unsafe { *slot() = 0 }
+}
+
 pub fn directory_not_empty(error: &io::Error) -> bool {
     #[cfg(target_os = "breenix")]
     if error.raw_os_error() == Some(libbreenix::Errno::ENOTEMPTY as i32) {

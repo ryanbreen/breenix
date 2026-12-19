@@ -1,4 +1,5 @@
 //! One UTF-8 locale. Collation has no normalization or language tailoring.
+#![forbid(unsafe_code)]
 #![no_std]
 mod width;
 use core::cmp::Ordering;

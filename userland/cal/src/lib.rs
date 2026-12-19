@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 const HELP: &str = "Usage: cal [OPTIONS] [[DAY] MONTH] [YEAR]
 Print a calendar. -1 or -3 selects one or three months, -n N selects N,
 -S centers the range, -y shows the year and -Y spans twelve months.

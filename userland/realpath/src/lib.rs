@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 const LINK_HELP: &str = "Usage: readlink [OPTION]... FILE...
 Print the target text of each symbolic link.
   -f --canonicalize  Resolve through a possibly missing leaf

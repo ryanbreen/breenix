@@ -3,33 +3,8 @@
 //! Neither an archive-provided link nor a kernel-followed link can redirect it.
 use super::*;
 
-#[cfg(not(target_os = "breenix"))]
-extern "C" {
-    // POSIX readlinkat(2).
-    fn readlinkat(fd: i32, name: *const std::ffi::c_char, data: *mut u8, len: usize) -> isize;
-}
-
 fn target(dir: &File, name: &CStr) -> Result<Vec<u8>> {
-    let mut buf = vec![0; PATH_LIMIT + 1];
-    // SAFETY: the descriptor and name are live, and the buffer is writable
-    // for the supplied length. readlinkat returns a byte count without NUL.
-    #[cfg(target_os = "breenix")]
-    let n = unsafe {
-        raw::syscall4(
-            nr::READLINKAT,
-            dir.as_raw_fd() as u64,
-            name.as_ptr() as u64,
-            buf.as_mut_ptr() as u64,
-            buf.len() as u64,
-        )
-    };
-    #[cfg(target_os = "breenix")]
-    syscall_result(n)?;
-    #[cfg(not(target_os = "breenix"))]
-    let n = unsafe { readlinkat(dir.as_raw_fd(), name.as_ptr(), buf.as_mut_ptr(), buf.len()) };
-    #[cfg(not(target_os = "breenix"))]
-    check(n as i32)?;
-    buf.truncate(n as usize);
+    let buf = entry(dir, name).read_link(PATH_LIMIT + 1)?;
     if buf.starts_with(b"/") || buf.is_empty() || buf.len() > PATH_LIMIT {
         return Err(bad("unsafe directory link target"));
     }

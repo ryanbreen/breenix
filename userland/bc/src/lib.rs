@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 mod math;
 mod parser;
 use bu_diag::Diagnostics;

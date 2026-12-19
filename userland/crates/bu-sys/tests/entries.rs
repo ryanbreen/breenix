@@ -175,6 +175,7 @@ fn pinned_entries() -> io::Result<()> {
         fn fcntl(fd: i32, command: i32, ...) -> i32;
     }
     // fcntl(2), F_GETFD as in process_and_descriptors. Compare with std.
+    // SAFETY: F_GETFD takes no pointer. Std has no descriptor flags.
     let flags = |dir: &File| unsafe { fcntl(dir.as_raw_fd(), 1) };
     assert_eq!(flags(&parent), flags(&File::open(&original)?));
     assert!(flags(&parent) > 0);

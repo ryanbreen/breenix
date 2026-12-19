@@ -1,4 +1,4 @@
-//! Run one unprivileged suite against a verified, prebuilt command.
+//! Run one suite against a verified, prebuilt command.
 #[cfg(test)]
 mod backlog;
 mod capture;
@@ -24,7 +24,7 @@ mod terminal;
 mod variants;
 
 use bu_case::{json::Json, Case, Fixture, Stdout, Suite};
-use bu_sys::signal;
+use bu_sys::{process, signal};
 use scratch::{remove_scratch, Scratch, SCRATCH_LIMIT};
 use std::{
     env,
@@ -606,7 +606,14 @@ fn run_case(
         }
         let (old, maximum) = host::priority().op("getpriority")?;
         let new = (old + delta).min(maximum);
-        goldens.out = line(&id, old, new);
+        // The login session can have a lower nice value than the runner, and
+        // getpriority(2) reports the lowest in the account.
+        let shown = if kind == "user ID" {
+            process::getpriority(process::Scope::User, 0).op("getpriority")?
+        } else {
+            old
+        };
+        goldens.out = line(&id, shown, new);
         if !relative {
             absolute = Some(new.to_string());
         }
@@ -638,14 +645,15 @@ fn run_case(
         )
         .into());
     }
+    let prefix = variant.prefix(case, &goldens.out);
     #[cfg(target_os = "linux")]
     let result = if let Some(script) = &case.script {
         terminal::run(&mut cmd, script, deadline, bytes.as_deref()).op("run Linux PTY script")?
     } else {
-        capture::run(cmd, case, bytes.as_deref(), deadline, budget)?
+        capture::run(cmd, case, prefix, bytes.as_deref(), deadline, budget)?
     };
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-    let result = capture::run(cmd, case, bytes.as_deref(), deadline, budget)?;
+    let result = capture::run(cmd, case, prefix, bytes.as_deref(), deadline, budget)?;
     if let Some(target) = target {
         target.finish()?;
     }
@@ -704,10 +712,49 @@ fn stage(program: &str, binary: &Path, exe: &Path) -> Result<()> {
 }
 
 // renice -u reaches the account's other processes that the caller can see.
-// As process 1 the runner has a PID namespace of its own (pid_namespaces(7)),
-// so only then are the suite's processes the whole account.
-fn shared_account(program: &str, case: &Case, runner: u32) -> bool {
-    program == "renice" && case.argv.iter().any(|a| a == "-u" || a == "--user") && runner != 1
+// Run it only where the host shows that the suite has the account to itself.
+fn shared_account(
+    program: &str,
+    case: &Case,
+    private: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<bool> {
+    Ok(program == "renice" && case.argv.iter().any(|a| a == "-u" || a == "--user") && !private()?)
+}
+
+fn root_suite(suite: &Suite, package: Option<&str>) -> Result<()> {
+    if suite.program != "chroot"
+        || suite.binary != "chroot"
+        || !matches!(package, None | Some("chroot" | "bu"))
+        || !suite
+            .cases
+            .iter()
+            .all(|case| case.env.get("BTEST_ROOT").is_some_and(|v| v == "1"))
+    {
+        return Err("root requires the chroot suite with BTEST_ROOT=1 on each case".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn root_gate_suite() {
+    let mut suite =
+        Suite::parse(include_str!("../../../userland/chroot/suite/manifest.json")).unwrap();
+    assert!(root_suite(&suite, None).is_ok());
+    suite.program = "renice".into();
+    assert!(root_suite(&suite, None).is_err());
+    suite.program = "chroot".into();
+    suite.cases[0].env.remove("BTEST_ROOT");
+    assert!(root_suite(&suite, None).is_err());
+}
+
+#[test]
+fn root_gate_artifact() {
+    let mut suite =
+        Suite::parse(include_str!("../../../userland/chroot/suite/manifest.json")).unwrap();
+    assert!(root_suite(&suite, Some("bu")).is_ok());
+    assert!(root_suite(&suite, Some("renice")).is_err());
+    suite.binary = "renice".into();
+    assert!(root_suite(&suite, Some("bu")).is_err());
 }
 
 fn replay(
@@ -719,9 +766,6 @@ fn replay(
     root: &Path,
     aliases: impl Iterator<Item = OsString>,
 ) -> Result<(Json, bool)> {
-    if rooted && suite.program != "chroot" {
-        return Err("only the chroot suite runs as root".into());
-    }
     let mut variants = variants::load(path, &suite)?;
     let answered = variants::answered(&suite, &variants);
     let bin = root.join("bin");
@@ -772,6 +816,7 @@ fn replay(
     let mut failed = 0;
     let mut skipped = 0;
     let mut refused_names = 0;
+    let mut missing_facilities = 0;
     let mut records = Vec::new();
     let mut passed_ids = std::collections::BTreeSet::new();
     for case in &suite.cases {
@@ -782,7 +827,10 @@ fn replay(
             remaining: remaining.into(),
         };
         let variant = variants.remove(case.id.as_str()).unwrap_or_default();
-        let reason = if shared_account(&suite.program, case, std::process::id()) {
+        let missing_on_host = variant.missing_on_host;
+        let shared = shared_account(&suite.program, case, host::private_account)
+            .op("list the account's processes")?;
+        let reason = if shared {
             Some(Reason::Privileged)
         } else {
             unsupported(&suite.program, case, &variant)
@@ -832,6 +880,9 @@ fn replay(
                 ("fail", excerpt.into())
             }
             Outcome::Unsupported(reason) => {
+                if missing_on_host && reason == Reason::MissingFacility {
+                    missing_facilities += 1;
+                }
                 skipped += 1;
                 ("unsupported", reason.as_str().into())
             }
@@ -846,8 +897,10 @@ fn replay(
             ("detail", detail),
         ]));
     }
-    // A filesystem refusal accounts for a case without granting it a pass.
-    let ok = passed + refused_names == suite.cases.len();
+    // A host declaration alone cannot complete a suite. Inferred skips
+    // and shared-account restrictions still leave it incomplete.
+    let ok = passed + refused_names > 0
+        && passed + refused_names + missing_facilities == suite.cases.len();
     let options = options::Inventory::load(&suite.program)
         .map(|inventory| {
             inventory.record(
@@ -899,6 +952,9 @@ fn run() -> Result<bool> {
     const USAGE: &str = "Usage: breplay [--package NAME] BINARY SUITE NEW_WORK_ROOT [ALIAS ...]";
     let first = args.next().ok_or(USAGE)?;
     if first == "--option-map" {
+        if rooted {
+            return Err("option mapping requires an unprivileged account".into());
+        }
         let path = PathBuf::from(args.next().ok_or(USAGE)?);
         let system = args.next();
         if args.next().is_some() {
@@ -929,6 +985,9 @@ fn run() -> Result<bool> {
         (None, first)
     };
     let binary = PathBuf::from(binary);
+    if rooted && binary == Path::new("__pty-job") {
+        return Err("PTY supervision requires an unprivileged account".into());
+    }
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     if binary == Path::new("__pty-job") {
         job::supervise()?;
@@ -948,6 +1007,9 @@ fn run() -> Result<bool> {
         .op("resolve suite path")?;
     let root = PathBuf::from(args.next().ok_or(USAGE)?);
     let suite = Suite::parse(&fs::read_to_string(path.join("manifest.json")).op("read manifest")?)?;
+    if rooted {
+        root_suite(&suite, package.as_deref())?;
+    }
     DirBuilder::new()
         .mode(0o700)
         .create(&root)

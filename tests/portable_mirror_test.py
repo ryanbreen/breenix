@@ -101,7 +101,7 @@ doctest = false
 
     def test_split_history_and_standalone_workspace(self):
         self.write("closed_stdio.py", "# upstream test helper\n")
-        # Like time/wait, a path dependency can be an implicit workspace member.
+        # A path dependency can be an implicit workspace member.
         self.write("tool/helper/Cargo.toml", """[package]
 name = "helper"
 version = "0.1.0"

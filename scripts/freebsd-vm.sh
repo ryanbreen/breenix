@@ -1,7 +1,10 @@
 #!/bin/sh
 # Preserve stdout for binary transfers, keeping lock notices on stderr.
 set -eu
+# The private assignments live outside the checkout.
+# shellcheck source=/dev/null
 . "${FREEBSD_VM_CONFIG:-$HOME/.config/breenix/freebsd-vm}"
+: "${instance:?}" "${lock:?}" "${jump:?}"
 case "$instance" in *[!a-z0-9-]*|freebsd-) exit 2 ;; freebsd-*) ;; *) exit 2 ;; esac
 test "$instance" != "${gate:?}"
 case "$lock" in ''|*[!a-zA-Z0-9._-]*) exit 2 ;; esac
@@ -25,7 +28,9 @@ case "$1" in
         exec ssh "$jump" incus stop "$instance" --timeout 90 ;;
     ssh)
         shift
+        : "${identity:?}" "${guest:?}"
         exec ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            -o UserKnownHostsFile="$HOME/.config/breenix/freebsd-known-hosts" -o PreferredAuthentications=publickey \
+            -o UserKnownHostsFile="${known_hosts:-$HOME/.config/breenix/freebsd-known-hosts}" \
+            -o PreferredAuthentications=publickey \
             -o IdentitiesOnly=yes -i "$identity" -o "ProxyCommand=ssh -S none $jump -W %h:%p" "$guest" "$@" ;;
 esac

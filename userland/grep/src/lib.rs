@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 mod literals;
 mod options;
 mod output;

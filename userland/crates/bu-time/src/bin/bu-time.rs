@@ -1,4 +1,5 @@
 //! Suite-only adapter. No command is installed.
+#![forbid(unsafe_code)]
 use bu_time::{TimeStyle, Timestamp, Zone};
 fn main() {
     let a: Vec<_> = std::env::args().skip(1).collect();

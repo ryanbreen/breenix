@@ -1,7 +1,8 @@
 # Replay a userland suite on a host
 
 `breplay [--package NAME] BINARY SUITE NEW_WORK_ROOT [ALIAS ...]` runs the cases in
-`SUITE/manifest.json` as the invoking, unprivileged account. It requires
+`SUITE/manifest.json` as the invoking account. Use an unprivileged account
+except for chroot on Linux and FreeBSD as described below. It requires
 a trusted, prebuilt command for the host and a trusted suite. It does no
 installation or guest setup. On macOS, the guard checks the suite program's
 Cargo tree and refuses a dependency on libbreenix. It compares the staged
@@ -99,8 +100,11 @@ private child PID and host priority range. At nice 15, `change` requests
 absolute priority 19, and `relative` adds 2 to reach 17. The `group` case
 names group 0, which setpriority(2) reads as the caller's own group. Its
 `user` case names user 0, the caller's own account, and so also changes the
-account's other processes in the same PID namespace. It runs only when the
-runner is process 1 of a container, not on a shared account.
+account's other processes in the same PID namespace. On Linux it runs only
+when the runner is process 1 of a container. On FreeBSD it runs only when
+ps(1) lists no process of the account except the runner and its ancestors.
+It stays unsupported on macOS and on a shared account. The old priority in
+its output is the account's lowest nice value, from getpriority(2).
 
 The `script` suite sets `SHELL=/bin/sh` for cases that record a command.
 Those cases need a second PTY inside the supervisor's sandbox. Linux uses
@@ -149,6 +153,8 @@ fails if the host name changed. It reads the name and does not set it.
 A `query` row compares with hostname(1) on the host, run with the same
 arguments. On macOS and FreeBSD `-I` is checked against ifconfig(8), because
 hostname(1) lacks it there. On macOS `-f` is checked against dscacheutil(1).
+On FreeBSD `-f` and `-d` are checked against getent(1), because hostname(1)
+there prints and trims the node name.
 Apple's `-f` prints the node name, and Debian's prints the resolver's name.
 The macOS profile lets this suite read `/etc/hosts` and reach the system
 resolver. On Linux it can read `/etc/hosts`.
@@ -165,7 +171,9 @@ Use `stdout` for host data such as signal lists from `kill -l`, system
 information from `uname`, and filesystem types from `stat -f` and `df`.
 The OS field accepts `linux`, `macos`, or `freebsd`. The shared goldens
 remain required. A stdout declaration keeps stderr, status, and output
-trees shared. A `stderr` row shares everything but stderr. Use it where
+trees shared. When the case sets `stdout_prefix_bytes`, the runner reads as
+many bytes as the host's file holds, so that file must reach as far into the
+output as the shared golden does. A `stderr` row shares everything but stderr. Use it where
 Breenix keeps its own words and the hosts follow the reference tool.
 For scripted stty cases, use the host name in the `stty` row and the
 corresponding `macos-stty-save` or `freebsd-stty-save` field for restore.
@@ -205,8 +213,12 @@ The matcher recognizes exact names, grouped short flags, attached values,
 and separate required arguments. It stops at `--`. It does not expand long
 abbreviations or infer options from input, shell strings, or environment data.
 
-Exit 0 requires a nonempty suite accounted for by passes and refused file
-names. Exit 1 means a failure or another unsupported case, such as a guest
+Exit 0 requires a pass or a measured filename refusal. Remaining cases
+must pass, encounter a declared filename refusal, or have a host-specific
+`host lacks the facility` declaration. Those declarations still count as
+unsupported and earn no option coverage. An inferred reason or an
+unqualified `unsupported` row cannot complete a suite.
+Exit 1 means a failure or another unsupported case, such as a guest
 fixture. Exit 2 means a setup error.
 Missing goldens, timeouts, and comparison differences fail. The diagnostic
 excerpt is limited to 4,096 characters after comparison.
@@ -233,7 +245,11 @@ Two suites need different container options.
 - `chroot` needs root for chroot(2). Drop the default capabilities, add back
   SETGID, SETUID, and SYS_CHROOT, and use `--user=0:0`. The runner accepts
   root only with exactly that bounding set, and only for this suite. Its
-  privileged cases then run. On macOS and FreeBSD they stay unsupported.
+  privileged cases then run. FreeBSD uses a
+  [temporary guest jail](../../docs/portable/freebsd-vm.md#chroot-in-a-temporary-jail)
+  and checks `security.jail.jailed` before accepting root. Both hosts
+  require the chroot program and binary with `BTEST_ROOT=1` on each case.
+  macOS refuses root and reports the privileged cases as unsupported.
 - `hostname` needs a name that resolves and an address to list. Give the
   container `--hostname=node.example.test` and a private network made with
   `docker network create --internal --ipv6 NAME`.

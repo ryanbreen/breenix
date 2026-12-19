@@ -25,8 +25,10 @@ fn priority_selectors() -> io::Result<()> {
         let next = (getpriority(Process, 0)? + 1).min(19);
         let mut cmd = child("priority_selectors", &next.to_string())?;
         launch::new_session(&mut cmd, false);
-        // SAFETY: change only the child's nice value before exec. The Linux
-        // test harness creates a worker thread with that inherited value.
+        // The Linux test harness creates a worker thread with the inherited
+        // nice value.
+        // SAFETY: the callback owns an integer and makes one setpriority
+        // system call. Std cannot set a child's priority.
         unsafe {
             cmd.pre_exec(move || setpriority(Process, 0, next));
         }
@@ -126,13 +128,107 @@ fn launcher_signals() -> io::Result<()> {
     let mut saved = Sigaction::default();
     sigaction(SIGUSR2, None, Some(&mut saved))?;
     for flag in [0, 1] {
-        // SAFETY: siginterrupt(3) takes two integers and changes only USR2.
+        // SAFETY: siginterrupt(3) takes two integers. Std has no signal
+        // actions.
         assert_eq!(unsafe { siginterrupt(SIGUSR2, flag) }, 0);
         let mut action = Sigaction::default();
         sigaction(SIGUSR2, None, Some(&mut action))?;
         assert_eq!(action.flags & SA_RESTART != 0, flag == 0);
     }
     sigaction(SIGUSR2, Some(&saved), None)
+}
+
+#[test]
+fn reused_handler() -> io::Result<()> {
+    const SA_SIGINFO: u64 = if cfg!(target_os = "linux") { 4 } else { 0x40 };
+    // Std installs a three-argument SIGSEGV handler before main. It resets
+    // the action of a signal that is not a guard-page fault and returns.
+    if std::env::var_os("PROCESS_STAGE").is_none() {
+        assert!(child("reused_handler", "deliver")?.status()?.success());
+        return Ok(());
+    }
+    let mut old = Sigaction::default();
+    sigaction(SIGSEGV, None, Some(&mut old))?;
+    assert_ne!(old.handler, SIG_DFL);
+    // The argument count belongs to the handler, so it is not a flag here.
+    assert_eq!(old.flags & SA_SIGINFO, 0);
+    let wrong = Sigaction {
+        flags: SA_SIGINFO,
+        ..Sigaction::default()
+    };
+    let error = sigaction(SIGUSR2, Some(&wrong), None).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    let reused = Sigaction {
+        handler: old.handler,
+        ..Sigaction::default()
+    };
+    sigaction(SIGUSR2, Some(&reused), None)?;
+    let mut installed = Sigaction::default();
+    sigaction(SIGUSR2, None, Some(&mut installed))?;
+    assert_eq!(installed.handler, old.handler);
+    // Restoring the pager's previous handler keeps its arguments too.
+    sigaction(SIGINT, Some(&reused), None)?;
+    launch::with_pager_signals(|| Ok(()))?;
+    extern "C" {
+        fn raise(number: i32) -> i32;
+    }
+    for number in [SIGUSR2, SIGINT] {
+        // The handler runs before raise returns, so a bad call ends the child.
+        // SAFETY: raise(3) takes one integer. Std cannot send a signal.
+        assert_eq!(unsafe { raise(number) }, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn shielded_child() -> io::Result<()> {
+    use std::os::unix::process::ExitStatusExt;
+    // Dispositions are process-wide, so change them in a process of our own.
+    if std::env::var_os("PROCESS_STAGE").is_none() {
+        assert!(child("shielded_child", "parent")?.status()?.success());
+        return Ok(());
+    }
+    sigaction(SIGINT, Some(&Sigaction::default()), None)?;
+    sigaction(SIGQUIT, Some(&Sigaction::ignore()), None)?;
+    let mut shell = Command::new("/bin/sh");
+    // The shell survives QUIT, which its caller ignored, and dies of INT.
+    shell.args(["-c", "kill -QUIT $$; kill -INT $$; exit 3"]);
+    let status = launch::spawn_shielded(&mut shell)?.wait()?;
+    assert_eq!(status.signal(), Some(SIGINT));
+    for number in [SIGINT, SIGQUIT] {
+        let mut own = Sigaction::default();
+        sigaction(number, None, Some(&mut own))?;
+        assert_eq!(own.handler, SIG_IGN);
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_descriptor() -> io::Result<()> {
+    use std::io::Read;
+    let (mut reader, writer) = io::pipe()?;
+    let script = format!("echo shared >&{}", writer.as_raw_fd());
+    let shell = || {
+        let mut shell = Command::new("/bin/sh");
+        shell
+            .args(["-c", &script])
+            .stderr(std::process::Stdio::null());
+        shell
+    };
+    assert!(!shell().status()?.success());
+    let mut sharing = shell();
+    launch::share_descriptor(&mut sharing, writer.as_fd());
+    assert!(sharing.status()?.success());
+    // The flag changes only in the child.
+    assert!(!shell().status()?.success());
+    drop(writer);
+    let mut text = String::new();
+    reader.read_to_string(&mut text)?;
+    assert_eq!(text, "shared\n");
+    // Only a standard stream can be replaced.
+    let error = launch::redirect(&reader, 3).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    Ok(())
 }
 
 #[test]
@@ -286,7 +382,8 @@ fn monitor_terminal() -> io::Result<()> {
     extern "C" {
         fn tcgetpgrp(fd: i32) -> i32;
     }
-    // SAFETY: stdin is the private slave in both sessions.
+    // Standard input is the private slave in both sessions.
+    // SAFETY: tcgetpgrp(3) takes one integer. Std has no job control.
     let foreground = || unsafe { tcgetpgrp(0) };
     match std::env::var("PROCESS_STAGE").as_deref() {
         Ok("supervisor") => {

@@ -1,5 +1,6 @@
 //! Shared less(1) and more(1) pager. Positions pair byte offsets with wrapped rows.
 //! Keys, options and prompts follow the manuals and the adjacent captures.
+#![forbid(unsafe_code)]
 mod display;
 mod files;
 mod input;

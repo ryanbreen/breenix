@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 mod modes;
 
 use bu_diag::{file_error, Diagnostics};

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_bytes::ByteString;
 mod execute;
 mod replace;

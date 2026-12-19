@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 const HELP: &str = "Usage: getopt -o SHORT [-l LONG,...] [OPTIONS] -- ARG...
 Normalize options for a shell. Append : for a value or :: for an optional value.
 -a allows single-dash long names, -n names diagnostics, -q suppresses errors,
