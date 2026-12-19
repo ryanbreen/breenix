@@ -230,6 +230,8 @@ crates/bu-cron
 crates/bu-crypt
 crates/bu-diag
 crates/bu-diff
+crates/bu-ext2
+crates/bu-fat
 crates/bu-flate
 crates/bu-fmt
 crates/bu-hash
@@ -244,6 +246,7 @@ crates/bu-mount
 crates/bu-num
 crates/bu-opt
 crates/bu-pager
+crates/bu-part
 crates/bu-pcre
 crates/bu-probe
 crates/bu-quote

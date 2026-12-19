@@ -541,6 +541,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-ext2"
+version = "0.1.0"
+dependencies = [
+ "bu-uuid",
+]
+
+[[package]]
+name = "bu-fat"
+version = "0.1.0"
+
+[[package]]
 name = "bu-flate"
 version = "0.1.0"
 dependencies = [
@@ -652,6 +663,15 @@ dependencies = [
  "bu-screen",
  "bu-sys",
  "lesskey",
+]
+
+[[package]]
+name = "bu-part"
+version = "0.1.0"
+dependencies = [
+ "bu-crc",
+ "bu-sys",
+ "bu-uuid",
 ]
 
 [[package]]
