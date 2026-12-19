@@ -1,6 +1,7 @@
 //! Classic ext2. Layout from the kernel.org ext2 documentation and
 //! Card, Ts'o, and Tweedie, Design and Implementation of the Second
 //! Extended Filesystem. Limit images to 4 GiB and 262144 inodes.
+#![forbid(unsafe_code)]
 use bu_uuid::Uuid;
 use std::{
     fs::File,

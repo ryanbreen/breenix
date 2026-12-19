@@ -52,6 +52,13 @@ pub fn sync_storage() {
     unsafe { libbreenix::syscall::raw::syscall0(libbreenix::syscall::nr::SYNC) };
 }
 
+/// Breenix lacks syncfs(2), so this is sync(2).
+#[cfg(target_os = "breenix")]
+pub fn sync_filesystem(_file: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
+    sync_storage();
+    Ok(())
+}
+
 #[cfg(target_os = "breenix")]
 pub fn processor_count(all: bool) -> usize {
     if !all {

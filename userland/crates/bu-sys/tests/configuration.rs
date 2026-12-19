@@ -122,8 +122,32 @@ extern "C" fn sync() {
     SYNC_CALLED.store(true, Ordering::Relaxed);
 }
 
+#[cfg(target_os = "linux")]
+static SYNCED_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+#[cfg(target_os = "linux")]
+#[no_mangle]
+extern "C" fn syncfs(fd: i32) -> i32 {
+    SYNCED_FD.store(fd, Ordering::Relaxed);
+    0
+}
+
+// One test, because both calls can reach the same symbol.
 #[test]
 fn storage() {
+    use std::os::fd::AsFd;
+    let file = std::fs::File::open("/dev/null").unwrap();
+    bu_sys::sync_filesystem(file.as_fd()).unwrap();
+    // syncfs(2) flushes one file system. sync(2) also waits for the
+    // writes of other programs on the host (#4132).
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        assert_eq!(SYNCED_FD.load(Ordering::Relaxed), file.as_raw_fd());
+        assert!(!SYNC_CALLED.load(Ordering::Relaxed));
+    }
+    #[cfg(not(target_os = "linux"))]
+    assert!(SYNC_CALLED.swap(false, Ordering::Relaxed));
     bu_sys::sync_storage();
     assert!(SYNC_CALLED.load(Ordering::Relaxed));
 }

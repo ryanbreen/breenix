@@ -212,6 +212,26 @@ pub fn sync_storage() {
     unsafe { sync() }
 }
 
+/// Flush the file system that holds an open file. macOS and FreeBSD lack
+/// syncfs(2), so there this is sync(2).
+pub fn sync_filesystem(file: BorrowedFd<'_>) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        extern "C" {
+            fn syncfs(fd: i32) -> i32;
+        }
+        // SAFETY: syncfs(2) only reads the open descriptor. Std syncs only
+        // one file.
+        checked(unsafe { syncfs(file.as_raw_fd()) })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = file;
+        sync_storage();
+        Ok(())
+    }
+}
+
 pub fn set_clock_time(clock: u32, stamp: &Timespec) -> io::Result<()> {
     extern "C" {
         fn clock_settime(id: i32, time: *const abi::Time) -> i32;

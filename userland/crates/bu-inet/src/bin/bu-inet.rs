@@ -1,4 +1,5 @@
 //! Private btest probe. Check each mask against its individual bits on the guest.
+#![forbid(unsafe_code)]
 use bu_inet::{parse_socket, socket_from_octets, Cidr};
 use std::net::{IpAddr, Ipv4Addr};
 

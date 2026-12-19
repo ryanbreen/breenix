@@ -168,7 +168,7 @@ other daily option stays a gap there, whatever reason its case gives.
 FreeBSD gets no such credit. `renice -u` passes there, because the guest
 keeps an account for replay. Run chroot in the
 [FreeBSD guest jail](freebsd-vm.md#chroot-in-a-temporary-jail) for its three
-privileged options. An unprivileged FreeBSD record leaves them open on
+privileged options, once for each form that the page lists. An unprivileged FreeBSD record leaves them open on
 both FreeBSD and macOS.
 
 Names beginning with `@` describe usage. The matcher checks positional
