@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "program": "skill",
+  "binary": "skill",
+  "cases": [
+    {
+      "id": "missing",
+      "argv": [
+        "-n",
+        "-u",
+        "65534",
+        "-t",
+        "pts/9999",
+        "-p",
+        "99999999"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "select",
+      "argv": [
+        "-9",
+        "-n",
+        "-c",
+        "{name}",
+        "-p",
+        "{pid}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
+    },
+    {
+      "id": "signal",
+      "argv": [
+        "-9",
+        "-p",
+        "{pid}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "9"
+      }
+    }
+  ]
+}

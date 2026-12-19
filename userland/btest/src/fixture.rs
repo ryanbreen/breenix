@@ -179,6 +179,17 @@ impl Tree {
         }
         result
     }
+    pub fn check_nice(&self, expected: i32) -> io::Result<()> {
+        use bu_sys::process::{getpriority, Scope};
+        let actual = getpriority(Scope::Process, self.first.child.id())?;
+        let peer = getpriority(Scope::Process, self.peer.child.id())?;
+        if actual != expected || peer == expected {
+            return Err(io::Error::other(format!(
+                "expected nice {expected} on selected worker only, got {actual} and {peer}"
+            )));
+        }
+        Ok(())
+    }
     pub fn finish(mut self) -> io::Result<()> {
         self.first.finish(self.expected)?;
         self.peer.finish(None)

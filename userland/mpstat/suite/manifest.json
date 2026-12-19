@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "program": "mpstat",
+  "binary": "mpstat",
+  "cases": [
+    {
+      "id": "cpus",
+      "argv": [
+        "-P",
+        "ALL",
+        "1",
+        "1"
+      ],
+      "source": "gnu",
+      "steps": [
+        {"resize": true, "rows": 512, "cols": 80},
+        {
+          "wait": "%idle",
+          "row": 4,
+          "any_col": true
+        },
+        {
+          "wait": "all",
+          "row": 5,
+          "any_col": true
+        },
+        {
+          "wait": "0",
+          "row": 7,
+          "any_col": true
+        },
+        {
+          "exit": true,
+          "terminal_only": true
+        }
+      ],
+      "env": {
+        "TERM": "xterm"
+      }
+    }
+  ]
+}

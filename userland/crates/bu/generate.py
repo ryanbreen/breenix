@@ -25,6 +25,7 @@ ls dir vdir
 mknod mkfifo
 pgrep killall pidwait pkill
 realpath readlink
+skill snice
 test bracket [
 uname arch
 uuencode uudecode
