@@ -73,7 +73,7 @@ impl<'a> Arguments<'a> {
         let Some(bytes) = self.get(index) else {
             return "0".into();
         };
-        if self.shell && matches!(bytes, b"" | b"'" | b"\"") {
+        if self.shell && matches!(bytes, b"'" | b"\"") {
             return "0".into();
         }
         let chunk = bytes.utf8_chunks().next();
@@ -371,8 +371,8 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
 }
 
 /// The built-in of a shell. The GNU command refuses flags that a conversion
-/// of text does not use, a width or a precision for `%b`, and an empty number,
-/// and it warns about text that it leaves out.
+/// of text does not use, a width or a precision for `%b`, and a quote alone as
+/// a number, and it warns about text that it leaves out.
 pub fn builtin(argv: impl Iterator<Item = OsString>) -> ExitCode {
     run(argv, true)
 }

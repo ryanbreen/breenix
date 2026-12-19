@@ -125,6 +125,7 @@
     {"id": "line-numbers", "argv": [], "source": "gnu"},
     {"id": "bytes-values", "argv": ["-c", "x=$1; echo \"$x\" ${#x} \"${x#?}\" \"${x%?}\" \"${x#a}\"; printf '%s\\n' \"$x\" $x", "n", {"hex": "61806220ff"}], "source": "gnu"},
     {"id": "printf-builtin", "argv": [], "source": "gnu"},
+    {"id": "printf-empty", "argv": [], "source": "manual"},
     {"id": "test-groups", "argv": [], "source": "gnu"},
     {"id": "bytes-patterns", "argv": ["-c", "case $1 in a?b) echo one;; *) echo other;; esac; case $1 in a[!z]b) echo set;; esac; case $1 in *[[:print:]]b) echo print;; esac; case $1 in \"$1\") echo same;; esac; case \"$1\" in a*) echo star;; esac", "n", {"hex": "61ff62"}], "source": "gnu"},
     {"id": "bytes-conditional", "argv": [], "source": "gnu"},

@@ -101,7 +101,8 @@ leave out or avoid.
   `syntax error near`, and writes one more line when the input ends.
 - The built-in `printf` follows the shells, and the command `printf` follows
   GNU. Only the built-in pads `%b` and `%q`, ignores a flag that has no use,
-  and takes an empty number as 0.
+  and takes a quote alone as 0. Neither takes an empty operand as a number,
+  since POSIX wants a diagnostic for it. The reference takes it as 0.
 - `local` without a name has no output. The reference lists the names with
   `declare`, which psh does not have.
 - `read` has the options `-d`, `-n`, `-p`, `-r`, `-s`, `-t`, and `-u`. The
