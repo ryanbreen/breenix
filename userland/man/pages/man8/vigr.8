@@ -6,7 +6,7 @@ vigr \- Edit the group database under the password lock
 .SH DESCRIPTION
 VISUAL or EDITOR names an executable. The default is vi. A failed editor changes nothing.
 .PP
-group and gshadow are one edit, under the locks of both. After a change to the first file, vigr offers the other one. To add, delete, or rename an entry, answer y and make the same change there. vigr writes the files only when every entry is in both, and names each entry that is in only one. It then offers another attempt, which keeps the edited copies. Any other answer, or the end of the input, means no.
+group and gshadow are one edit, under the locks of both. After a change to the first file, vigr offers the other one. To add, delete, or rename an entry, answer y and make the same change there. vigr writes the files only when every entry is in both, and names each entry that is in only one. It then offers another attempt, which keeps the edited copies. Any other answer, or the end of the input, means no. Two separate runs, vigr and then vigr \-s, cannot make such a change.
 .PP
 An edit of one group file carries its member lists over to the other. When both are edited, the lists must agree. A new member needs an account.
 Database files are limited to 1 MiB. Only a process without elevated IDs may select an offline tree.

@@ -97,11 +97,18 @@ publish until each entry is in both files, and it names an entry that is in
 only one. A refused pair can be edited again from the same copies. A group edit
 may keep the name of a user who has no account, and may not add one.
 
-While these commands publish, a `publishing` file in the private directory
-marks the set as incomplete. If the writer dies before it removes that file,
-the cleanup child restores the four files from the writer's first reading.
-If both processes are lost, or the power fails between two renames, each file
-is still old or new, but the two can disagree.
+Two separate runs, vipw and then vipw -s, cannot add, delete, or rename an
+entry. The first would leave an account that the other commands refuse.
+
+Before these commands publish, they copy the four files into the private
+directory, and a `publishing` file there then marks the set as incomplete. If
+the writer dies before it removes that file, the cleanup child puts the
+original bytes back. An account command that gets the record lock first does
+the same before it reads the files. A failed undo keeps the copies and the
+locks, and the next command tries again. If one of the four lock files was
+removed by hand, the copies count as out of date and are not used. If the
+power fails between two renames, each file is still old or new, but the two
+can disagree.
 The Debian-style service account default uses the local name for GID 65534
 when nogroup is absent. The image provides /usr/sbin/nologin via /bin/nologin.
 
