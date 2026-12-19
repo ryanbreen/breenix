@@ -61,8 +61,16 @@ fn allowed(root: &Path, uid: u32) -> Result<Vec<u8>> {
             });
         }
     }
-    Ok(b"rwh".to_vec())
+    Ok(Vec::new())
 }
+
+#[test]
+fn absent_restriction_leaves_profile_read_only() {
+    let root = Path::new("missing-profile-prefix");
+    assert!(allowed(root, 1000).unwrap().is_empty());
+    assert_eq!(allowed(root, 0).unwrap(), b"frwh");
+}
+
 pub(super) fn change(
     root: &Path,
     db: &mut Db,
@@ -105,6 +113,9 @@ pub(super) fn change(
     ];
     let interactive = fields.iter().all(Option::is_none);
     let valid = allowed(root, uid)?;
+    if valid.is_empty() {
+        return Err("field change restricted".into());
+    }
     let mut profile: Vec<_> = row[4]
         .splitn(5, |b| *b == b',')
         .map(<[u8]>::to_vec)
