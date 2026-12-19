@@ -98,7 +98,7 @@ fn interface_addresses() -> io::Result<Vec<std::net::IpAddr>> {
     for row in &mut rows[..count] {
         let ip = row.ip();
         netdev::interface(fd, netdev::SIOCGIFFLAGS, row).map_err(os_error)?;
-        if row.half() & netdev::IFF_LOOPBACK == 0 {
+        if row.half() & (netdev::IFF_UP | netdev::IFF_LOOPBACK) == netdev::IFF_UP {
             addresses.push(ip.into());
         }
     }

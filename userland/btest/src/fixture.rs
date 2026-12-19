@@ -49,7 +49,7 @@ pub fn privileged(suite: &Suite) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Check the live address list independently of hostname's flags lookup.
+/// Identify loopback independently of hostname's flags lookup.
 /// Breenix names the loopback interface lo and its aliases lo:LABEL.
 pub fn interface_list() -> io::Result<Vec<u8>> {
     use libbreenix::{
@@ -63,15 +63,20 @@ pub fn interface_list() -> io::Result<Vec<u8>> {
 
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
     let mut rows = [InterfaceRequest::new(""); 16];
-    let count = netdev::configured(Fd::from_raw(socket.as_raw_fd() as u64), &mut rows)
-        .map_err(|e| io::Error::other(e.to_string()))?;
+    let fd = Fd::from_raw(socket.as_raw_fd() as u64);
+    let count = netdev::configured(fd, &mut rows).map_err(|e| io::Error::other(e.to_string()))?;
     if count >= rows.len() {
         return Err(io::Error::other("truncated interface fixture"));
     }
     let mut expected = Vec::new();
     for row in &rows[..count] {
         if row.name() != "lo" && !row.name().starts_with("lo:") {
-            write!(expected, "{} ", Ipv4Addr::from(row.ip()))?;
+            let mut flags = *row;
+            netdev::interface(fd, netdev::SIOCGIFFLAGS, &mut flags)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            if flags.half() & netdev::IFF_UP != 0 {
+                write!(expected, "{} ", Ipv4Addr::from(row.ip()))?;
+            }
         }
     }
     if expected.is_empty() {

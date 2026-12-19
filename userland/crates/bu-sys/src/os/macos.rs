@@ -223,7 +223,7 @@ table! {
         NI_NUMERICHOST: i32 = 2;
     }
     // ifconfig(8) prints flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> for lo0.
-    "getifaddrs(3)" => interface_addresses { IFF_LOOPBACK: u32 = 0x8; }
+    "getifaddrs(3)" => interface_addresses { IFF_UP: u32 = 0x1; IFF_LOOPBACK: u32 = 0x8; }
     "intro(2)" => errno_files {
         EPERM: i32 = 1;
         ENXIO: i32 = 6;
