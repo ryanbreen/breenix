@@ -130,7 +130,7 @@
     {"id": "wait-status", "source": "gnu", "argv": []},
     {"id": "kill-utility", "source": "gnu", "argv": []},
     {"id": "trap-option", "source": "manual", "argv": ["-c", "trap 'echo bye $?' EXIT; (exit 3); true"]},
-    {"id": "trap-usage", "source": "manual", "argv": ["-c", "trap -Z; echo $?; trap x; echo $?; command trap -Z; echo no"]},
+    {"id": "trap-usage", "source": "manual", "argv": ["-c", "(trap -Z; echo no); echo $?; (trap x; echo no); echo $?; command trap -Z; echo $?"]},
     {"id": "jobs-option", "source": "manual", "argv": ["-m", "-c", "f() { (kill -STOP 0; echo resumed; exit 4); echo no; }\nfor i in 1 2; do f; done; echo no\necho $(($? > 128)); jobs; fg; echo \"fg $?\"\n(kill -STOP 0; echo again; exit 5)\nbg; wait %1; echo \"bg $?\"\nsleep 30 | sleep 31 & sleep 32 & jobs; jobs %-; jobs %?31; kill %- %+; wait %sleep\\ 30 ; echo $?; wait; jobs\n(exit 3) & p=$!; wait; [ \"$(jobs -p)\" = \"\" ]; echo $?\n\"$0\" -m -c 'trap \"kill -KILL %1\" EXIT; (kill -STOP 0); echo no'; echo $(($? > 128))\n"]},
     {"id": "jobs-leader", "source": "manual", "argv": ["-m", "-c", "sleep 0.2 | (sleep 0.4; exit 5) & p=$!\n[ \"$(jobs -p)\" = $p ]; echo $?\nkill -0 -- -$p; echo $?\nwait $p; echo $?\nsleep 30 | sleep 31 & kill -- -$!; wait $!; echo $?"]},
     {"id": "jobs-partial-stop", "source": "manual", "argv": ["-m", "-c", "\"$0\" -c 'kill -STOP $$; echo resumed' | cat\necho $(($? > 128)); jobs; fg; echo $?"]},
