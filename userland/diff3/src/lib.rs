@@ -63,13 +63,16 @@ use std::{ffi::OsStr, io::Read, ops::Range, os::unix::ffi::OsStrExt};
 type Lines<'a> = Vec<&'a [u8]>;
 type Hunk = [Range<usize>; 3];
 
-// Project both edit scripts onto the third file. Edits sharing even
+// Align reports on theirs, but merge and script edits on the base. Edits sharing even
 // an endpoint have no unchanged line between them and form one hunk.
 
-fn hunks(files: &[Vec<u8>; 3]) -> Vec<Hunk> {
+fn hunks(files: &[Vec<u8>; 3], anchor: usize) -> Vec<Hunk> {
     let mut edits = Vec::new();
-    for (i, data) in files[..2].iter().enumerate() {
-        let diff = bu_diff::compare(&files[2], data, &Default::default());
+    for (i, data) in files.iter().enumerate() {
+        if i == anchor {
+            continue;
+        }
+        let diff = bu_diff::compare(&files[anchor], data, &Default::default());
         edits.extend(diff.edits().map(|(a, b)| (a, b, i)));
     }
     edits.sort_by_key(|(a, _, _)| a.start);
@@ -77,10 +80,10 @@ fn hunks(files: &[Vec<u8>; 3]) -> Vec<Hunk> {
     let mut cursor = [0; 3];
     let mut iter = edits.into_iter().peekable();
     while let Some((first, _, _)) = iter.peek() {
-        let start = cursor.map(|n| n + (first.start - cursor[2]));
+        let start = cursor.map(|n| n + (first.start - cursor[anchor]));
         let mut end = start;
-        while let Some((a, b, i)) = iter.next_if(|(a, _, _)| a.start <= end[2]) {
-            let extra = a.end.saturating_sub(end[2]);
+        while let Some((a, b, i)) = iter.next_if(|(a, _, _)| a.start <= end[anchor]) {
+            let extra = a.end.saturating_sub(end[anchor]);
             end = end.map(|n| n + extra);
             end[i] = end[i] - a.len() + b.len();
         }
@@ -202,7 +205,7 @@ fn run(p: Parsed) -> io::Result<u8> {
     let lines: [Lines; 3] = files
         .each_ref()
         .map(|d| d.split_inclusive(|&c| c == b'\n').collect());
-    let mut changes = hunks(&files);
+    let mut changes = hunks(&files, if mode == "report" { 2 } else { 1 });
     let script = !merge && mode != "report";
     if script {
         changes.reverse()
