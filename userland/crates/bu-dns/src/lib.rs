@@ -129,7 +129,11 @@ impl<'a> Reader<'a> {
                     if matches!(b, b'.' | b'\\') {
                         out.push(b'\\');
                     }
-                    out.push(b);
+                    if b.is_ascii_graphic() {
+                        out.push(b)
+                    } else {
+                        write!(out, "\\{b:03}")?
+                    }
                 }
                 out.push(b'.')
             }
@@ -179,7 +183,11 @@ impl<'a> Reader<'a> {
                         if matches!(b, b'"' | b'\\') {
                             data.push(b'\\')
                         }
-                        data.push(b)
+                        if b.is_ascii_graphic() || b == b' ' {
+                            data.push(b)
+                        } else {
+                            write!(data, "\\{b:03}")?
+                        }
                     }
                     data.push(b'"')
                 }
