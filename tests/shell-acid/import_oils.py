@@ -170,6 +170,8 @@ def write(files, commit):
             unasserted = [key for key in STREAMS if key not in result]
             index.append("\t".join((stem, name, str(case.line), label or "-",
                                     ",".join(unasserted) or "-", case.directory, case.title)))
+    held = sorted(p.name for p in out.iterdir() if p.suffix in (".test", ".out", ".err", ".ec"))
+    (out / "files.tsv").write_text("\n".join(["#file", *held]) + "\n")
     (out / "cases.tsv").write_text("\n".join(index) + "\n")
     (out / "selection.tsv").write_text("\n".join(table) + "\n")
     (out / "COMMIT").write_text(commit + "\n")

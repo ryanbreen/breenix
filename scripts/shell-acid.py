@@ -36,6 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BATTERY = ROOT / "tests/shell-acid"
 RUNNER = BATTERY / "runner"
 SUFFIX = {"stdout": ".out", "stderr": ".err"}
+DATA = (".test", ".ec", *SUFFIX.values())
 # The image that psh's own expected output and the fuzz suite come from.
 IMAGE = "sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a"
 # What the score depends on. A record names the commit, so these must match it.
@@ -86,6 +87,12 @@ def load(name, battery=BATTERY):
     suite = Suite(name)
     if (root / "COMMIT").is_file():
         suite.upstream = (root / "COMMIT").read_text().strip()
+    if name != "fuzz":
+        # The vendored suites do not grow, so a lost case must not shorten the score.
+        listed = set(table(root / "files.tsv", 1))
+        held = {path.name for path in root.glob("*") if path.suffix in DATA}
+        if not listed or listed != held:
+            raise ValueError(f"{name}/files.tsv disagrees with the suite's files: {sorted(listed ^ held)}")
     index = table(root / "cases.tsv", 7)
     unspecified = table(root / "unspecified.tsv", 4)
     for path in sorted(root.glob("*.test")):

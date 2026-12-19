@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import re
 import runpy
+import shutil
 import sys
 import tempfile
 import unittest
@@ -73,6 +74,17 @@ class VendoredTest(unittest.TestCase):
             (Path(directory) / "spec").mkdir()
             (Path(directory) / "spec/some.test.sh").write_bytes(SPEC)
             [(name, total, chosen, dropped)] = oils["convert"](Path(directory))
+    def test_a_missing_file_is_named(self):
+        for suite, file in (("smoosh", "benchmark.while.test"), ("smoosh", "benchmark.while.out"),
+                            ("oils", "builtin-cd-10.test")):
+            with tempfile.TemporaryDirectory() as directory:
+                shutil.copytree(BATTERY / suite, Path(directory) / suite)
+                (Path(directory) / suite / file).unlink()
+                with self.assertRaisesRegex(ValueError, re.escape(file)):
+                    acid["load"](suite, Path(directory))
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(ValueError):
+            acid["load"]("smoosh", Path(directory))
+
         self.assertEqual((name, total), ("some.test.sh", 4))
         self.assertEqual(dropped, {"disagree": 1, "not-implemented": 1})
         self.assertEqual([stem for stem, _ in chosen], ["some-01", "some-04"])

@@ -25,6 +25,10 @@ A case is `SUITE/NAME.test` with up to three files for the result.
 | `NAME.err` | standard error | empty |
 | `NAME.ec` | the exit status | 0 |
 
+Each vendored suite lists these files in `files.tsv`. A run stops and names the
+difference if a listed file is missing or an unlisted one is present, so a lost
+case cannot shorten the score.
+
 A suite can also have `unspecified.tsv`, which is described below. The Oils suite
 has two more tables, which `import_oils.py` writes.
 
