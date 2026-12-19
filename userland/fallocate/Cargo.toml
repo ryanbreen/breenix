@@ -6,17 +6,12 @@ license = "MIT OR Apache-2.0"
 publish.workspace = true
 
 [dependencies]
+bu-sys = { path = "../crates/bu-sys" }
 bu-diag = { path = "../crates/bu-diag" }
 bu-opt = { path = "../crates/bu-opt" }
 
 [target.'cfg(target_os = "breenix")'.dependencies]
 libbreenix.workspace = true
 
-# Only the private Linux fallocate(2) binding needs unsafe.
-[lints.rust]
-unsafe_op_in_unsafe_fn = "deny"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
-
-[lints.clippy]
-undocumented_unsafe_blocks = "deny"
-missing_safety_doc = "deny"
+[lints]
+workspace = true

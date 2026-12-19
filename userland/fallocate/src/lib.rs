@@ -15,7 +15,7 @@ const ZERO: u32 = 16;
 const INSERT: u32 = 32;
 
 fn allocate(file: &File, mode: u32, start: u64, len: u64) -> io::Result<()> {
-    #[cfg(any(target_os = "breenix", target_os = "linux"))]
+    #[cfg(target_os = "breenix")]
     use std::os::fd::AsRawFd;
     #[cfg(target_os = "breenix")]
     {
@@ -30,15 +30,7 @@ fn allocate(file: &File, mode: u32, start: u64, len: u64) -> io::Result<()> {
     }
     #[cfg(target_os = "linux")]
     {
-        extern "C" {
-            fn fallocate(fd: i32, mode: i32, offset: i64, len: i64) -> i32;
-        }
-        // SAFETY: fallocate(2) takes scalar arguments and a live file descriptor.
-        if unsafe { fallocate(file.as_raw_fd(), mode as i32, start as i64, len as i64) } == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
+        bu_sys::fallocate(file, mode, start, len)
     }
     #[cfg(not(any(target_os = "breenix", target_os = "linux")))]
     {
