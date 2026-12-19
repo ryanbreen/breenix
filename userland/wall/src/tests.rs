@@ -91,3 +91,39 @@ fn elevated_file_access_is_refused() {
         [b"\xff ".as_slice(), path.as_bytes()].concat()
     );
 }
+
+#[test]
+fn stopped_terminals_delay_neither_the_others_nor_each_other() {
+    use std::os::fd::AsRawFd;
+    let pairs: Vec<_> = (0..3)
+        .map(|_| bu_sys::process::terminal_pair().unwrap())
+        .collect();
+    let records: Vec<_> = pairs
+        .iter()
+        .map(|(_, slave)| {
+            let line = bu_sys::identity::session::terminal_name(slave.as_raw_fd()).unwrap();
+            db::Record {
+                kind: db::USER,
+                user: b"fixture".to_vec(),
+                line: OsStr::new(&line).as_bytes().to_vec(),
+                ..Default::default()
+            }
+        })
+        .collect();
+    // Nothing reads the first two, so they stop accepting output.
+    for record in &records[..2] {
+        let (mut file, _) = tty::terminal(record, true).unwrap();
+        while file.write(&[b'x'; 64]).is_ok() {}
+    }
+    let start = Instant::now();
+    let wall = std::thread::spawn(move || {
+        let args = ["-n", "-t", "2", "announcement"].map(OsString::from);
+        run(&args, io::empty(), true, false, || Ok(records))
+    });
+    let ready = bu_sys::terminal::poll_terminal(pairs[2].0.as_fd(), None, false, 1000);
+    assert!(ready.unwrap().0);
+    assert_eq!(wall.join().unwrap(), ExitCode::SUCCESS);
+    // Each has its own two seconds, and they pass together.
+    let elapsed = start.elapsed();
+    assert!((2..4).contains(&elapsed.as_secs()), "{elapsed:?}");
+}

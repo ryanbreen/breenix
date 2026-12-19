@@ -171,6 +171,19 @@ fn writable(file: &File, remaining: Duration) -> io::Result<bool> {
     }
 }
 
+/// Write what the terminal accepts without waiting, and return the rest.
+fn send_now<'a>(file: &mut File, mut bytes: &'a [u8]) -> io::Result<&'a [u8]> {
+    while !bytes.is_empty() {
+        match file.write(bytes) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(bytes)
+}
+
 fn send(mut file: File, mut bytes: &[u8], timeout: Duration) -> io::Result<()> {
     let start = Instant::now();
     while !bytes.is_empty() {
@@ -178,18 +191,35 @@ fn send(mut file: File, mut bytes: &[u8], timeout: Duration) -> io::Result<()> {
         if remaining.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        match file.write(bytes) {
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(n) => bytes = &bytes[n..],
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                if !writable(&file, remaining)? {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-            }
-            Err(e) => return Err(e),
+        bytes = send_now(&mut file, bytes)?;
+        if !bytes.is_empty() && !writable(&file, remaining)? {
+            return Err(io::ErrorKind::TimedOut.into());
         }
     }
     Ok(())
+}
+
+/// Serve every terminal that is ready, then wait for the others together.
+fn broadcast(files: Vec<File>, bytes: &[u8], timeout: Duration) -> Vec<io::Error> {
+    let mut errors = vec![];
+    let mut stopped = vec![];
+    for mut file in files {
+        match send_now(&mut file, bytes) {
+            Ok([]) => (),
+            Ok(rest) => stopped.push((file, rest)),
+            Err(e) => errors.push(e),
+        }
+    }
+    std::thread::scope(|scope| {
+        let waits: Vec<_> = stopped
+            .into_iter()
+            .map(|(file, rest)| scope.spawn(move || send(file, rest, timeout)))
+            .collect();
+        for wait in waits {
+            errors.extend(wait.join().expect("a write does not panic").err());
+        }
+    });
+    errors
 }
 
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
@@ -255,15 +285,17 @@ fn run(
             }
             let body = message(&args.operands, elevated, input)?;
             let bytes = render(&body, quiet, root);
+            let mut files = vec![];
             for record in records()?.iter().filter(|r| r.active()) {
                 if !groups.is_empty() && !groups.iter().any(|&g| member(&record.user, g)) {
                     continue;
                 }
                 if let Ok((file, _)) = tty::terminal(record, true) {
-                    if let Err(e) = send(file, &bytes, Duration::from_secs(seconds.into())) {
-                        writeln!(io::stderr(), "wall: {e}")?;
-                    }
+                    files.push(file);
                 }
+            }
+            for e in broadcast(files, &bytes, Duration::from_secs(seconds.into())) {
+                writeln!(io::stderr(), "wall: {e}")?;
             }
             Ok(())
         },

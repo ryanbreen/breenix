@@ -18,6 +18,8 @@ Omit the heading for a broadcast from root. Other callers retain the heading.
 .TP
 .B \-t, \-\-timeout SECONDS
 Allow this many seconds per terminal. Use a positive integer. The default is 300.
+A terminal that has stopped its output does not delay the others. The command
+returns when each terminal has the notice or its time is over.
 .TP
 .B \-g, \-\-group GROUP
 Address logins belonging to a group given by name or number.
