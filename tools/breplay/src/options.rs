@@ -183,6 +183,11 @@ impl Inventory {
         let plain = !first.starts_with(b"-") || first == b"-";
         for &form in &self.forms {
             let matched = match form {
+                "@level" => {
+                    program == "init"
+                        && case.argv.len() == 1
+                        && matches!(first, [b'0'..=b'6' | b's' | b'S' | b'q' | b'Q'])
+                }
                 "@no-args" => case.argv.is_empty(),
                 "@source-dest" => plain && case.argv.len() == 2,
                 "@file" | "@terminal" => plain && case.argv.len() == 1,
@@ -472,6 +477,15 @@ impl Inventory {
                 }
                 _ => None,
             });
+        }
+        // Record-only requests never reach the supervisor. A successful
+        // no-action run cannot distinguish the feeder from a fork parent.
+        if matches!(program, "halt" | "poweroff" | "reboot") && found.contains("-w") {
+            found.remove("-f");
+            found.remove("-p");
+        }
+        if program == "watchdog" && case.id == "noact" {
+            found.remove("-F");
         }
         found
     }

@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends util-linux logi
     && apt-get download sysvinit-core && dpkg-deb -x sysvinit-core_*.deb /init-tools \
     && mkdir /records \
     && cp /usr/bin/last /usr/bin/lastb /usr/bin/lastlog /usr/bin/mesg /usr/bin/utmpdump /records/ \
-    && cp /usr/bin/write /init-tools/sbin/runlevel /records/ \
+    && cp /usr/bin/write /init-tools/sbin/runlevel /init-tools/sbin/init /init-tools/sbin/shutdown /init-tools/sbin/halt /init-tools/sbin/reboot /init-tools/sbin/poweroff /records/ \
     && dpkg-query -W -f='${Package} ${Version}\n' util-linux login bsdextrautils > /records/versions \
     && printf 'sysvinit-core %s\n' "$(dpkg-deb -f sysvinit-core_*.deb Version)" >> /records/versions
 
@@ -16,7 +16,7 @@ FROM debian:stable-slim@sha256:a64d9dbf633e2a2503afac76be521dc25d9b5765150b30d31
 COPY --from=records /records /opt/records
 COPY --from=kernel-log /klogd /opt/records/klogd
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    debianutils dpkg cron inetutils-syslogd musl whois passwd adduser login \
+    debianutils dpkg sysvinit-utils watchdog cron inetutils-syslogd musl whois passwd adduser login \
     coreutils grep sed gawk diffutils findutils bc procps psmisc sysstat hexedit beep util-linux util-linux-extra uuid-runtime \
     lsof time pciutils usbutils adjtimex ncurses-bin tree openssh-client openssl rustc \
     iproute2 net-tools ifupdown hostname netcat-openbsd bind9-dnsutils bind9-host rdate tftp-hpa inetutils-telnet \

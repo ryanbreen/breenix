@@ -305,6 +305,13 @@ snice = { path = "../../snice" }
 skill = { path = "../../skill" }
 last = { path = "../../last" }
 lastb = { path = "../../lastb" }
+init = { path = "../../init" }
+shutdown = { path = "../../shutdown" }
+reboot = { path = "../../reboot" }
+halt = { path = "../../halt" }
+poweroff = { path = "../../poweroff" }
+killall5 = { path = "../../killall5" }
+watchdog = { path = "../../watchdog" }
 runlevel = { path = "../../runlevel" }
 lastlog = { path = "../../lastlog" }
 w = { path = "../../w" }

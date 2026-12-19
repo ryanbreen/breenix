@@ -1,0 +1,21 @@
+.TH INIT 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+init \- ask PID 1 for a service level
+.SH SYNOPSIS
+.B init LEVEL
+.SH DESCRIPTION
+Only PID 1 performs boot work. A command invocation sends one request
+to the supervisor, which checks the peer's credentials.
+Use Q or q to reread the Breenix service table.
+.PP
+Level 0 halts and level 6 restarts.
+Levels 1, S, and s select maintenance with only the console login service.
+Levels 2 through 5 share the multi-user service table of the boot mode.
+The initial service level is 5 on a supervised desktop and 3 otherwise.
+.PP
+PID 1 records boot, level changes, and dead sessions in the login
+databases. A successful command means the supervisor accepted the request.
+.SH FILES
+/etc/breenix/services, /run/utmp, and /var/log/wtmp
+.SH SEE ALSO
+svc(1), runlevel(8), and shutdown(8)

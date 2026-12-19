@@ -285,6 +285,9 @@ pub struct Supervisor {
     boot_id: String,
     shutdown_nonce_ready: bool,
     notices: Notices,
+    sweep_pending: bool,
+    level: u8,
+    shutdown_record: bool,
     shutdown: Option<(u64, u8, u64)>,
     shutdown_restart: Vec<String>,
 }
@@ -442,10 +445,16 @@ impl Supervisor {
             boot_id: String::new(),
             shutdown_nonce_ready: false,
             notices: Notices { console_owned: false, log: None },
+            sweep_pending: false,
+            level: if scope == Scope::Desktop { b'5' } else { b'3' },
+            shutdown_record: true,
             shutdown: None,
             shutdown_restart: Vec::new(),
         };
         if publish {
+            if let Err(error) = init_client::records().level(0, supervisor.level) {
+                eprintln!("[init] run level accounting: {error}");
+            }
             supervisor.listener = match open_control() {
                 Ok(listener) => Some(listener),
                 Err(why) => {
@@ -489,7 +498,7 @@ impl Supervisor {
         if self.shutdown.is_some() {
             self.shutdown_tick(now);
         } else {
-            self.recover_desktop(now);
+            if self.level != b'S' { self.recover_desktop(now); }
             self.conditions(now);
             self.start_due(now);
             self.mark_stable(now);
@@ -503,7 +512,7 @@ impl Supervisor {
 
     /// Finish a desktop suite through the same ordered shutdown as the poweroff command.
     pub fn poweroff(&mut self) {
-        self.begin_shutdown(0x4321fedc);
+        self.begin_shutdown(0x4321fedc, false, true);
     }
 
     /// Quiesce PID 1's services and shares for an exec hand-off, without rebooting.
@@ -592,11 +601,14 @@ impl Supervisor {
         Ok((now, empty))
     }
 
-    fn begin_shutdown(&mut self, command: u64) {
+    fn begin_shutdown(&mut self, command: u64, force: bool, record: bool) {
+        self.shutdown_record = record;
         self.shutdown_restart = self.entries.iter()
             .filter(|e| matches!(e.state, State::Running | State::Waiting | State::Backoff | State::CrashLoop))
             .map(|e| e.def.name.clone()).collect();
-        self.shutdown = Some((command, 0, now_ms()));
+        // Even a forced transition must satisfy reboot(2)'s last-process
+        // rule. Skip service stops and TERM, then use the usual KILL and reap.
+        self.shutdown = Some((command, u8::from(force), now_ms()));
         self.changed = true;
     }
 
@@ -721,6 +733,13 @@ impl Supervisor {
             }
             self.write_state();
             self.notices.alert("[shutdown] services stopped and processes reaped");
+            let final_level = if command == 0x01234567 { b'6' } else { b'0' };
+            if self.shutdown_record {
+                let records = init_client::records();
+                if let Err(error) = records.level(self.level, final_level).and_then(|_| records.shutdown()) {
+                    self.notices.alert(&format!("[shutdown] accounting: {error}"));
+                }
+            }
             use libbreenix::syscall::raw;
             #[cfg(target_arch = "x86_64")]
             let number = 169;
@@ -728,6 +747,11 @@ impl Supervisor {
             let number = 142;
             let result = unsafe { raw::syscall3(number, 0xfee1dead, 672274793, command) } as i64;
             self.notices.alert(&format!("[shutdown] kernel refused transition: {}", result));
+            if self.shutdown_record {
+                if let Err(error) = init_client::records().level(final_level, self.level) {
+                    self.notices.alert(&format!("[shutdown] resume accounting: {error}"));
+                }
+            }
             self.resume_after_refusal(now);
         }
     }
@@ -843,6 +867,15 @@ impl Supervisor {
             if !self.needs_hold(index) {
                 continue;
             }
+            if self.level == b'S' && login_terminal(&entry.def) == Some(None) {
+                // Reload stops the compositor asynchronously. Give tty1 to
+                // the console login only after the compositor has exited.
+                if self.entries.iter().any(|e| e.def.name == "bwm" && e.state.is_live()) {
+                    continue;
+                }
+                crate::console_text_mode();
+                crate::detach_console();
+            }
             self.start(index, now);
         }
     }
@@ -948,7 +981,11 @@ impl Supervisor {
     }
 
     fn reap(&mut self, watched: Option<i32>) -> Option<i32> {
-        self.reap_children(watched).0
+        let status = self.reap_children(watched).0;
+        if self.sweep_pending {
+            self.sweep_pending = crate::sweep_logins();
+        }
+        status
     }
 
     /// The boolean is true only after waitpid reports ECHILD, not on other errors.
@@ -963,6 +1000,7 @@ impl Supervisor {
                 Err(libbreenix::error::Error::Os(libbreenix::Errno::EINTR)) => continue,
                 Err(e) => return (watched_status, Err(e)),
             };
+            self.sweep_pending = self.publish;
             if watched == Some(pid) {
                 watched_status = Some(status);
                 continue;
@@ -1119,11 +1157,30 @@ impl Supervisor {
     fn request(&mut self, mut stream: UnixStream, uid: u32, line: &str, now: u64) {
         let words: Vec<&str> = line.split_whitespace().collect();
         let reply = match words.as_slice() {
-            ["shutdown", "reboot" | "poweroff"] if uid != 0 => Err("permission denied: shutdown needs root".to_string()),
+            ["shutdown" | "runlevel", ..] if uid != 0 => Err("permission denied: shutdown needs root".to_string()),
             _ if self.shutdown.is_some() => Err("shutdown is in progress".to_string()),
-            ["shutdown", action @ ("reboot" | "poweroff")] if self.scope == Scope::All && self.publish => {
-                let command = if *action == "reboot" { 0x01234567 } else { 0x4321fedc };
-                self.begin_shutdown(command);
+            ["runlevel", target @ ("S" | "2" | "3" | "4" | "5")] if self.publish => {
+                let level = target.as_bytes()[0];
+                if level != self.level {
+                    let previous = self.level;
+                    self.level = level;
+                    if previous == b'S' || level == b'S' {
+                        self.reload(now);
+                    }
+                    if let Err(error) = init_client::records().level(previous, level) {
+                        self.notices.alert(&format!("[init] run level accounting: {error}"));
+                    }
+                }
+                Ok(Some(format!("runlevel {target} accepted")))
+            }
+            ["shutdown", action @ ("halt" | "reboot" | "poweroff"), flags @ ..]
+                if self.publish && matches!(flags, [] | ["force"] | ["no-wtmp"] | ["force", "no-wtmp"]) => {
+                let command = match *action {
+                    "reboot" => 0x01234567,
+                    "halt" => 0xcdef0123,
+                    _ => 0x4321fedc,
+                };
+                self.begin_shutdown(command, flags.contains(&"force"), !flags.contains(&"no-wtmp"));
                 self.notices.alert(&format!("[init] shutdown requested: {}", action));
                 Ok(Some(format!("shutdown {} accepted", action)))
             }
@@ -1234,7 +1291,9 @@ impl Supervisor {
         for problem in &problems {
             self.notices.say(&format!("[init] service table: {}", problem));
         }
-        let definitions: Vec<Service> = definitions.into_iter().filter(|s| in_scope(self.scope, s)).collect();
+        let definitions: Vec<Service> = definitions.into_iter().filter(|s| {
+            if self.level == b'S' { login_terminal(s) == Some(None) } else { in_scope(self.scope, s) }
+        }).collect();
         let (mut added, mut changed, mut removed) = (0, 0, 0);
         let mut index = 0;
         while index < self.entries.len() {
@@ -1258,6 +1317,10 @@ impl Supervisor {
         }
         for def in definitions {
             match self.entries.iter_mut().find(|e| e.def.name == def.name) {
+                Some(entry) if entry.state == State::Stopping && matches!(entry.after_stop, AfterStop::Remove) => {
+                    entry.replacement = Some(def);
+                    entry.after_stop = AfterStop::Start;
+                }
                 Some(entry) if entry.def != def => {
                     changed += 1;
                     if entry.state.is_live() {
