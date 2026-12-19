@@ -16,7 +16,7 @@ root=$base/root
 cleanup() {
     status=$?
     trap - EXIT
-    trap '' HUP INT TERM PIPE
+    trap '' HUP INT QUIT TERM PIPE
     attempt() {
         "$@" || {
             # A disconnected client must not interrupt the remaining steps.
@@ -38,7 +38,7 @@ cleanup() {
 jid=
 mounted=
 trap cleanup EXIT
-trap 'exit 1' HUP INT TERM PIPE
+trap 'exit 1' HUP INT QUIT TERM PIPE
 mkdir "$root"
 mount -t tmpfs -o nosuid,size=256m tmpfs "$root"
 mounted=yes

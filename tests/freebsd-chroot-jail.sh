@@ -50,3 +50,21 @@ exec 3>&-
 printf '%s\n' "$root" "$root" "$base" > "$tmp/expected"
 diff -u "$tmp/expected" "$tmp/log"
 test "$result" = 1
+
+# Use a fresh shell so $$ targets the jail script. A second QUIT during
+# unmount must not prevent either directory removal.
+result=0
+sh -eu -c '
+    ulimit -c 0
+    base=/test
+    root=$base/root
+    jid=
+    umount() { echo "$*"; kill -s QUIT "$$"; }
+    rmdir() { echo "$*"; }
+    . "$1/cleanup"
+    . "$1/setup"
+    kill -s QUIT "$$"
+    exit 2
+' sh "$tmp" > "$tmp/log" || result=$?
+diff -u "$tmp/expected" "$tmp/log"
+test "$result" = 1
