@@ -374,8 +374,14 @@ fn recorder_shell_fixture() {
 // POSIX exec keeps ignored signals ignored and the signal mask in place.
 // Under nohup or a background shell, a case would inherit both and survive
 // the signal it expects. The captures started with default actions.
-fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Result<Command> {
-    let mut cmd = host::command(binary, dir, case, program)?;
+fn command(
+    binary: &Path,
+    dir: &Path,
+    case: &Case,
+    program: &str,
+    slave: Option<&File>,
+) -> io::Result<Command> {
+    let mut cmd = host::command(binary, dir, case, program, slave)?;
     let signals = bu_sys::screen::signal_mask().op("list signals")?;
     // FreeBSD signal(3) assigns 32 to SIGTHR, which sigaction rejects.
     #[cfg(target_os = "freebsd")]
@@ -413,7 +419,7 @@ impl Target {
             b"9" => Some(9),
             _ => return Err("invalid process fixture".into()),
         };
-        let child = command(&binary.with_file_name("cat"), dir, case, "cat")
+        let child = command(&binary.with_file_name("cat"), dir, case, "cat", None)
             .op("prepare process fixture")?
             .current_dir(dir)
             .env_clear()
@@ -522,7 +528,17 @@ fn run_case(
     }
     let input = suite.join("inputs").join(format!("{}.in", case.input_id()));
     let command_start = Instant::now();
-    let mut cmd = command(binary, dir, case, program).op("prepare case command")?;
+    // The command's sandbox can name the terminal, so open it first.
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    let terminal = match case.script {
+        Some(_) => Some(host::pair(false).op("open PTY")?),
+        None => None,
+    };
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    let slave = terminal.as_ref().map(|(_, slave)| slave);
+    #[cfg(target_os = "linux")]
+    let slave = None;
+    let mut cmd = command(binary, dir, case, program, slave).op("prepare case command")?;
     let io_start = Instant::now();
     cmd.current_dir(dir).env_clear();
     // Spill files belong under the case's write policy and scratch budget.
@@ -661,7 +677,15 @@ fn run_case(
         capture::run(cmd, case, prefix, bytes.as_deref(), deadline, budget)?
     };
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-    let result = capture::run(cmd, case, prefix, bytes.as_deref(), deadline, budget)?;
+    let result = capture::run(
+        cmd,
+        terminal,
+        case,
+        prefix,
+        bytes.as_deref(),
+        deadline,
+        budget,
+    )?;
     peer.finish()?;
     if let Some(target) = target {
         target.finish()?;

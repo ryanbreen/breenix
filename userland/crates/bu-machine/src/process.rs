@@ -219,6 +219,21 @@ pub fn ipc_ctl(kind: Ipc, id: i32, query: Query) -> Result<(u64, [u64; 16])> {
     };
     Ok((result(value)?, record))
 }
+/// shmget(2), msgget(2), or semget(2) with IPC_PRIVATE. The size is in bytes
+/// for a segment, the number of semaphores for a set, and unused for a queue.
+pub fn ipc_create(kind: Ipc, size: u64, mode: u32) -> Result<i32> {
+    const IPC_PRIVATE: u64 = 0;
+    let mode = u64::from(mode & 0o777);
+    // SAFETY: these calls take scalar arguments only.
+    let id = result(unsafe {
+        match kind {
+            Ipc::Queue => syscall3(nr::MSGGET, IPC_PRIVATE, mode, 0),
+            Ipc::Semaphore => syscall3(nr::SEMGET, IPC_PRIVATE, size, mode),
+            Ipc::Memory => syscall3(nr::SHMGET, IPC_PRIVATE, size, mode),
+        }
+    })?;
+    Ok(id as i32)
+}
 /// semctl(2) GETVAL, GETNCNT, GETZCNT, and GETPID for one semaphore.
 pub fn semaphore_status(id: i32, index: u64) -> Result<[u64; 4]> {
     let get = |op| {

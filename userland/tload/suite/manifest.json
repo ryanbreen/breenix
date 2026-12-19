@@ -36,9 +36,44 @@
       "source": "gnu",
       "steps": [
         {
-          "wait": ".",
-          "row": 1,
-          "any_col": true
+          "resize": true,
+          "rows": 256,
+          "cols": 80
+        },
+        {
+          "wait": "--",
+          "row": 3,
+          "col": 1
+        },
+        {
+          "wait": "  ",
+          "row": 4,
+          "col": 1
+        },
+        {
+          "wait": "--",
+          "row": 5,
+          "col": 1
+        },
+        {
+          "resize": true,
+          "rows": 255,
+          "cols": 80
+        },
+        {
+          "wait": "-",
+          "row": 4,
+          "col": 1
+        },
+        {
+          "wait": " ",
+          "row": 5,
+          "col": 1
+        },
+        {
+          "wait": "-",
+          "row": 6,
+          "col": 1
         },
         {
           "wait": ", ",

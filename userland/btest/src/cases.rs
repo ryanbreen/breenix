@@ -281,6 +281,7 @@ fn run_case(
                     | "BTEST_ROOT"
                     | "BTEST_HOST_INITIAL"
                     | "BTEST_HOST_EXPECT"
+                    | "BTEST_IPC"
                     | "BTEST_PROCESS"
                     | "BTEST_TIME"
                     | "BTEST_TERMINAL"
@@ -316,6 +317,7 @@ fn run_case(
     } else {
         None
     };
+    let object = crate::ipc::Object::create(case).map_err(|e| format!("IPC fixture: {e}"))?;
     let mut log = crate::kmsg::Log::prepare(case).map_err(|e| format!("log fixture: {e}"))?;
     let mut keyboard = crate::keyboard::Fixture::prepare(case, binary, &mut command)
         .map_err(|e| format!("keyboard setup: {e}"))?;
@@ -393,16 +395,19 @@ fn run_case(
     }
     let check = log.finish();
     log.restore().map_err(|e| format!("restore console: {e}"))?;
-    let (status, out, err) = result?;
+    let (status, mut out, err) = result?;
     drop(held);
     if binary.ends_with("fallocate") && status.success() {
         h2::allocation(&case.id, scratch)?;
     }
-    let out = if binary.ends_with("slabtop") && case.id == "names" {
-        h2::slab_rows(&out).map_err(|e| e.to_string())?
-    } else {
-        out
-    };
+    if binary.ends_with("slabtop") && case.id == "names" {
+        out = h2::slab_rows(&out).map_err(|e| e.to_string())?;
+    }
+    if let Some(object) = &object {
+        out = object
+            .normalize(&out)
+            .map_err(|e| format!("IPC fixture: {e}"))?;
+    }
     check.map_err(|e| format!("log fixture: {e}"))?;
     if let Some(t) = tree {
         if binary.ends_with("snice") && case.id == "change" {

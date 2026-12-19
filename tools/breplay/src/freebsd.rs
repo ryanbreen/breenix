@@ -209,7 +209,13 @@ pub fn invalid_name(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::InvalidFilename
 }
 
-pub fn command(binary: &Path, _dir: &Path, case: &Case, program: &str) -> io::Result<Command> {
+pub fn command(
+    binary: &Path,
+    _dir: &Path,
+    case: &Case,
+    program: &str,
+    _slave: Option<&File>,
+) -> io::Result<Command> {
     if crate::shell(program, case) && !Path::new("/bin/sh").is_file() {
         return Err(io::ErrorKind::Unsupported.into());
     }

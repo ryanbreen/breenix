@@ -14,6 +14,44 @@ const OPTIONS: &[Spec] = &[
     Spec::new("help", None, Arg::Flag),
     Spec::new("version", None, Arg::Flag),
 ];
+
+/// The longest number, in bytes.
+const LIMIT: usize = 64 * 1024;
+
+/// Pass on each word of the input. Keep one byte more than the limit from a
+/// longer word, and only part of a longer run of leading zeroes.
+fn tokens(
+    mut input: impl BufRead,
+    mut print: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut token = Vec::new();
+    let mut zeroes = true;
+    loop {
+        let buf = input.fill_buf()?;
+        if buf.is_empty() {
+            if !token.is_empty() {
+                print(&token)?;
+            }
+            return Ok(());
+        }
+        for &byte in buf {
+            if !byte.is_ascii_whitespace() {
+                zeroes &= byte == b'0' || token.is_empty() && byte == b'+';
+                // Leave room for the digits that can follow the zeroes.
+                if token.len() <= if zeroes { LIMIT / 2 } else { LIMIT } {
+                    token.push(byte);
+                }
+            } else if !token.is_empty() {
+                print(&token)?;
+                token.clear();
+                zeroes = true;
+            }
+        }
+        let used = buf.len();
+        input.consume(used);
+    }
+}
+
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let diag = Diagnostics("factor");
     if let Err(e) = bu_sys::default_sigpipe() {
@@ -36,6 +74,11 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let mut failed = false;
     let result = bu_io::stdout(|out| {
         let mut print = |token: &[u8]| -> io::Result<()> {
+            if token.len() > LIMIT {
+                failed = true;
+                diag.error(format_args!("a number is longer than {LIMIT} bytes"), 1);
+                return Ok(());
+            }
             let digits = token.strip_prefix(b"+").unwrap_or(token);
             let number = std::str::from_utf8(digits)
                 .ok()
@@ -65,27 +108,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
             writeln!(out)
         };
         if parsed.operands.is_empty() {
-            let mut input = bu_io::stdin()?;
-            let mut token = Vec::new();
-            loop {
-                let buf = input.fill_buf()?;
-                if buf.is_empty() {
-                    if !token.is_empty() {
-                        print(&token)?;
-                    }
-                    break;
-                }
-                for &byte in buf {
-                    if !byte.is_ascii_whitespace() {
-                        token.push(byte);
-                    } else if !token.is_empty() {
-                        print(&token)?;
-                        token.clear();
-                    }
-                }
-                let used = buf.len();
-                input.consume(used);
-            }
+            tokens(bu_io::stdin()?, print)?;
         } else {
             for n in parsed.operands {
                 print(n.as_bytes())?;
@@ -97,6 +120,34 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
 }
 use std::{
     ffi::OsStr,
-    io::{self, Write},
+    io::{self, BufRead, Write},
     os::unix::ffi::OsStrExt,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufReader, Read};
+
+    #[test]
+    fn a_long_token_is_not_kept_whole() {
+        const LONG: u64 = 65 * 1024 * 1024;
+        let zeroes = io::repeat(b'0').take(LONG).chain(&b"21 "[..]);
+        let digits = io::repeat(b'7').take(LONG).chain(&b"\n00015 6x"[..]);
+        let mut sizes = Vec::new();
+        let mut short = Vec::new();
+        tokens(BufReader::new(zeroes.chain(digits)), |token| {
+            sizes.push(token.len());
+            if token.len() < 10 {
+                short.push(token.to_vec());
+            } else {
+                let value = token.iter().skip_while(|&&b| b == b'0');
+                short.push(value.take(3).copied().collect());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(short, [&b"21"[..], b"777", b"00015", b"6x"]);
+        assert!(sizes.iter().all(|&n| n <= LIMIT + 1), "{sizes:?}");
+    }
+}

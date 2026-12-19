@@ -179,9 +179,22 @@ fn run(args: &[OsString]) -> Result<ExitCode, ExitCode> {
     let result = bu_io::stdout(|out| {
         for group in files.chunks(if style.merge { files.len() } else { 1 }) {
             let mut inputs = Vec::new();
+            // Repeated dashes take their lines from the same standard input.
+            let mut columns = Vec::new();
+            let mut stdin = None;
             for &path in group {
+                if let (true, Some(index)) = (path == "-", stdin) {
+                    columns.push(index);
+                    continue;
+                }
                 match bu_io::input(path) {
-                    Ok(input) => inputs.push(input),
+                    Ok(input) => {
+                        if path == "-" {
+                            stdin = Some(inputs.len());
+                        }
+                        columns.push(inputs.len());
+                        inputs.push(input);
+                    }
                     Err(e) => {
                         failed = true;
                         if !quiet {
@@ -191,7 +204,7 @@ fn run(args: &[OsString]) -> Result<ExitCode, ExitCode> {
                 }
             }
             if !inputs.is_empty() {
-                style.print(&mut inputs, group[0], out)?;
+                style.print(inputs, &columns, group[0], out)?;
             }
         }
         Ok(())
@@ -222,48 +235,140 @@ fn date(file: Option<&OsStr>, fmt: &[u8]) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
-// A form feed terminates a partial line and can be followed by one newline.
-#[derive(Default)]
-struct Page {
-    lines: Vec<Vec<u8>>,
-    feed: bool,
+/// A file, or standard input for one or more dashes.
+type Input = Box<dyn BufRead>;
+
+fn form_feed(input: &mut Input) -> io::Result<()> {
+    input.consume(1);
+    if input.fill_buf()?.first() == Some(&b'\n') {
+        input.consume(1)
+    }
+    Ok(())
 }
-fn read_page(input: &mut dyn BufRead, limit: usize, after_page: bool) -> io::Result<Page> {
-    let mut page = Page::default();
-    let mut line = Vec::new();
-    let mut skip_break = after_page;
-    while page.lines.len() < limit {
-        let bytes = input.fill_buf()?;
-        if bytes.is_empty() {
-            if !line.is_empty() {
-                page.lines.push(line)
-            }
-            break;
+
+/// The lines that one file gives, a page at a time. A form feed ends a
+/// partial line and the page, and can be followed by one newline. Repeated
+/// dashes share an input, but each ends its own page.
+struct Source {
+    input: usize,
+    lines: usize,
+    limit: usize,
+    /// The page ended at its line limit, so the next one can start with a
+    /// form feed that does not add a page.
+    full: bool,
+    feed: bool,
+    ended: bool,
+}
+impl Source {
+    fn new(input: usize, limit: usize) -> Self {
+        Self {
+            input,
+            lines: 0,
+            limit,
+            full: false,
+            feed: false,
+            ended: false,
         }
-        let n = bytes
-            .iter()
-            .position(|&c| c == b'\n' || c == 12)
-            .unwrap_or(bytes.len());
-        let delimiter = bytes.get(n).copied();
-        line.extend_from_slice(&bytes[..n]);
-        input.consume(n + usize::from(delimiter.is_some()));
-        if delimiter == Some(12) {
-            if input.fill_buf()?.first() == Some(&b'\n') {
-                input.consume(1)
-            }
-            if !skip_break || !line.is_empty() {
-                if !line.is_empty() {
-                    page.lines.push(line)
-                }
-                page.feed = true;
+    }
+    fn next_page(&mut self) {
+        self.full = self.lines == self.limit;
+        self.lines = 0;
+        self.feed = false;
+        self.ended = false;
+    }
+    /// Whether another line starts on this page.
+    fn line(&mut self, inputs: &mut [Input]) -> io::Result<bool> {
+        let input = &mut inputs[self.input];
+        while !self.ended {
+            if self.lines == self.limit {
+                self.ended = true;
                 break;
             }
-        } else if delimiter.is_some() {
-            page.lines.push(std::mem::take(&mut line))
+            match input.fill_buf()?.first() {
+                None => self.ended = true,
+                Some(12) => {
+                    form_feed(input)?;
+                    self.ended = self.lines != 0 || !self.full;
+                    self.feed = self.ended;
+                    self.full = false;
+                }
+                Some(_) => break,
+            }
         }
-        skip_break = false;
+        Ok(!self.ended)
     }
-    Ok(page)
+    /// Pass on the line in pieces as they arrive.
+    fn read(
+        &mut self,
+        inputs: &mut [Input],
+        mut take: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let input = &mut inputs[self.input];
+        self.lines += 1;
+        loop {
+            let bytes = input.fill_buf()?;
+            let end = bytes.iter().position(|&c| c == b'\n' || c == 12);
+            let (n, delimiter) = match end {
+                Some(n) => (n, Some(bytes[n])),
+                None => (bytes.len(), None),
+            };
+            if n == 0 && delimiter.is_none() {
+                return Ok(());
+            }
+            take(&bytes[..n])?;
+            input.consume(n);
+            match delimiter {
+                None => (),
+                Some(12) => {
+                    self.feed = true;
+                    self.ended = true;
+                    return form_feed(input);
+                }
+                Some(_) => {
+                    input.consume(1);
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+/// The length of a trailing character that needs more bytes.
+fn unfinished(bytes: &[u8]) -> usize {
+    (1..=bytes.len().min(3))
+        .find(|n| {
+            std::str::from_utf8(&bytes[bytes.len() - n..])
+                .is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none())
+        })
+        .unwrap_or(0)
+}
+
+/// Join a piece to the character that the last one left unfinished.
+fn whole(partial: &mut Vec<u8>, piece: &[u8], last: bool) -> Vec<u8> {
+    let mut bytes = std::mem::take(partial);
+    bytes.extend_from_slice(piece);
+    if !last {
+        *partial = bytes.split_off(bytes.len() - unfinished(&bytes));
+    }
+    bytes
+}
+
+/// The columns a character takes when this many of its cell are in use.
+fn advance(c: Option<char>, raw: &[u8], used: usize) -> usize {
+    match c {
+        Some('\t') => 8 - used % 8,
+        Some('\x08') => 0,
+        _ => bu_screen::columns(raw),
+    }
+}
+
+/// The part of a row that one line can fill. The line arrives in pieces.
+struct Cell {
+    start: usize,
+    width: usize,
+    /// The start of a character that the last piece did not finish.
+    partial: Vec<u8>,
+    full: bool,
 }
 
 // Defer spaces so that a run crossing a column boundary can become a tab.
@@ -305,24 +410,32 @@ impl<W: Write> Row<'_, W> {
         }
         Ok(())
     }
-    fn text(&mut self, bytes: &[u8], width: usize) -> io::Result<()> {
+    fn cell(&mut self, width: usize) -> io::Result<Cell> {
         self.spaces()?;
-        if !self.tabs && width == usize::MAX {
-            return self.out.write_all(bytes);
+        Ok(Cell {
+            start: self.pos,
+            width,
+            partial: Vec::new(),
+            full: false,
+        })
+    }
+    fn text(&mut self, cell: &mut Cell, piece: &[u8], last: bool) -> io::Result<()> {
+        if !self.tabs && cell.width == usize::MAX {
+            return self.out.write_all(piece);
         }
-        let start = self.pos;
+        if cell.full {
+            return Ok(());
+        }
+        let bytes = whole(&mut cell.partial, piece, last);
         for (i, u) in bytes.unit_indices() {
             let raw = &bytes[i..i + u.width()];
-            let n = match u.scalar() {
-                Some('\t') => 8 - self.pos.saturating_sub(start) % 8,
-                Some('\x08') => {
-                    self.pos = self.pos.saturating_sub(1);
-                    self.sent = self.sent.min(self.pos);
-                    0
-                }
-                _ => bu_screen::columns(raw),
-            };
-            if self.pos.saturating_sub(start) + n > width {
+            let n = advance(u.scalar(), raw, self.pos.saturating_sub(cell.start));
+            if u.scalar() == Some('\x08') {
+                self.pos = self.pos.saturating_sub(1);
+                self.sent = self.sent.min(self.pos);
+            }
+            if self.pos.saturating_sub(cell.start) + n > cell.width {
+                cell.full = true;
                 break;
             }
             if self.tabs && matches!(u.scalar(), Some(' ' | '\t')) {
@@ -336,12 +449,74 @@ impl<W: Write> Row<'_, W> {
         }
         Ok(())
     }
+    /// Copy a line from its source without holding it.
+    fn line(&mut self, source: &mut Source, inputs: &mut [Input], width: usize) -> io::Result<()> {
+        let mut cell = self.cell(width)?;
+        source.read(inputs, |piece| self.text(&mut cell, piece, false))?;
+        self.text(&mut cell, &[], true)
+    }
+}
+
+/// The most memory that the lines of a held page can use.
+const PAGE: usize = 16 * 1024 * 1024;
+
+/// The lines of one page, each cut where it leaves its cell.
+#[derive(Default)]
+struct Page {
+    text: Vec<u8>,
+    /// Where each line ends in the text.
+    ends: Vec<u32>,
+}
+impl Page {
+    fn line(&self, i: usize) -> &[u8] {
+        let start = i.checked_sub(1).map_or(0, |i| self.ends[i]);
+        &self.text[start as usize..self.ends[i] as usize]
+    }
+    fn check(&self) -> io::Result<()> {
+        if self.text.len() + size_of_val(&self.ends[..]) > PAGE {
+            return Err(io::Error::other("page too long to hold in columns"));
+        }
+        Ok(())
+    }
+    fn hold(&mut self, source: &mut Source, inputs: &mut [Input], width: usize) -> io::Result<()> {
+        // A backspace in the cell's first column can leave it.
+        let mut col = 0isize;
+        let mut partial = Vec::new();
+        let mut full = false;
+        let mut fit = |piece: &[u8], last| {
+            if full {
+                return Ok(());
+            }
+            let bytes = whole(&mut partial, piece, last);
+            for (i, u) in bytes.unit_indices() {
+                let raw = &bytes[i..i + u.width()];
+                let used = col.max(0) as usize;
+                let n = advance(u.scalar(), raw, used);
+                if used + n > width {
+                    full = true;
+                    break;
+                }
+                col += if u.scalar() == Some('\x08') {
+                    -1
+                } else {
+                    n as isize
+                };
+                self.text.extend_from_slice(raw);
+            }
+            self.check()
+        };
+        source.read(inputs, |piece| fit(piece, false))?;
+        fit(&[], true)?;
+        self.ends.push(self.text.len() as u32);
+        self.check()
+    }
 }
 
 impl Style<'_> {
     fn print(
         &self,
-        inputs: &mut [Box<dyn BufRead>],
+        mut inputs: Vec<Input>,
+        files: &[usize],
         name: &OsStr,
         out: &mut impl Write,
     ) -> io::Result<()> {
@@ -361,7 +536,7 @@ impl Style<'_> {
             self.length
         };
         let count = if self.merge {
-            inputs.len()
+            files.len()
         } else {
             self.columns
         };
@@ -374,18 +549,20 @@ impl Style<'_> {
             return Err(io::Error::other("page width too narrow"));
         }
         let limit = if self.merge { height } else { height * count };
-        let mut previous = vec![false; inputs.len()];
+        let mut sources: Vec<_> = files.iter().map(|&i| Source::new(i, limit)).collect();
+        let text_width = if self.clip {
+            cell.saturating_sub(num_width - left).max(1)
+        } else {
+            usize::MAX
+        };
         let mut first = self.start;
         for page in 1usize.. {
-            let mut sources = Vec::new();
-            for (input, full) in inputs.iter_mut().zip(&mut previous) {
-                let data = read_page(input, limit, *full)?;
-                *full = data.lines.len() == limit;
-                sources.push(data);
+            let mut started = false;
+            for source in &mut sources {
+                source.next_page();
+                started |= source.line(&mut inputs)? || source.feed;
             }
-            let feed = sources.iter().any(|p| p.feed);
-            let n = sources.iter().map(|p| p.lines.len()).max().unwrap_or(0);
-            if n == 0 && !feed {
+            if !started {
                 break;
             }
             if self.margins {
@@ -403,8 +580,33 @@ impl Style<'_> {
                 bu_io::pad(out, b' ', spaces - spaces / 2)?;
                 writeln!(out, "{label}\n\n")?;
             }
-            let rows = if self.merge { n } else { n.div_ceil(count) };
-            for y in 0..rows {
+            // Only columns that run down the page have to wait for its last
+            // line, which decides how many rows there are.
+            let held = if self.merge || self.across || count == 1 {
+                None
+            } else {
+                let mut page = Page::default();
+                while sources[0].line(&mut inputs)? {
+                    page.hold(&mut sources[0], &mut inputs, text_width)?;
+                }
+                Some(page)
+            };
+            let mut rows = 0;
+            let mut n = 0;
+            loop {
+                let more = match &held {
+                    Some(page) => rows < page.ends.len().div_ceil(count),
+                    None => {
+                        let mut more = false;
+                        for source in &mut sources {
+                            more |= source.line(&mut inputs)?;
+                        }
+                        more
+                    }
+                };
+                if !more {
+                    break;
+                }
                 let mut row = Row {
                     out,
                     pos: 0,
@@ -412,42 +614,43 @@ impl Style<'_> {
                     tabs: count > 1 || self.merge,
                 };
                 if let (true, Some(num)) = (self.merge, self.number) {
-                    row.number(first + y, num)?
+                    row.number(first + rows, num)?
                 }
                 for x in 0..count {
-                    // Balance the last page by giving the first n % count columns one extra line.
-                    let idx = if self.merge {
-                        y
-                    } else if self.across {
-                        y * count + x
-                    } else {
-                        if y >= n / count + usize::from(x < n % count) {
+                    let mut line = None;
+                    let mut idx = n;
+                    if let Some(page) = &held {
+                        // Balance the last page by giving the first columns one extra line.
+                        let lines = page.ends.len();
+                        let (short, extra) = (lines / count, lines % count);
+                        if rows >= short + usize::from(x < extra) {
                             break;
                         }
-                        x * (n / count) + x.min(n % count) + y
-                    };
-                    if idx >= n {
+                        idx = x * short + x.min(extra) + rows;
+                        line = Some(page.line(idx));
+                    } else if !self.merge && !sources[0].line(&mut inputs)? {
                         break;
                     }
                     row.pos = row.pos.max(left + x * (cell + 1));
                     if let (false, Some(num)) = (self.merge, self.number) {
                         row.number(first + idx, num)?
                     }
-                    let width = if self.clip {
-                        cell.saturating_sub(num_width - left).max(1)
-                    } else {
-                        usize::MAX
-                    };
-                    let source = if self.merge { x } else { 0 };
-                    if let Some(line) = sources[source].lines.get(idx) {
-                        row.text(line, width)?
+                    let source = &mut sources[if self.merge { x } else { 0 }];
+                    if let Some(line) = line {
+                        let mut cell = row.cell(text_width)?;
+                        row.text(&mut cell, line, true)?
+                    } else if source.line(&mut inputs)? {
+                        row.line(source, &mut inputs, text_width)?
                     } else {
                         row.spaces()?
                     }
+                    n += usize::from(!self.merge);
                 }
                 writeln!(row.out)?;
+                rows += 1;
             }
-            first += n;
+            first += if self.merge { rows } else { n };
+            let feed = sources.iter().any(|source| source.feed);
             if self.margins && !self.feed {
                 bu_io::pad(out, b'\n', height - rows + 5)?
             } else if (self.margins || feed) && !self.discard {
@@ -455,5 +658,67 @@ impl Style<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pages(
+        options: &[&str],
+        files: &[usize],
+        input: impl BufRead + 'static,
+    ) -> io::Result<Vec<u8>> {
+        let number = |name: &str, default| {
+            let value = options.iter().find_map(|s| s.strip_prefix(name));
+            value.map_or(default, |s| s.parse().unwrap())
+        };
+        let style = Style {
+            length: number("-l", 66),
+            width: number("-w", 72),
+            columns: number("-c", 1),
+            merge: options.contains(&"-m"),
+            across: false,
+            header: None,
+            date: b"",
+            margins: false,
+            discard: false,
+            feed: false,
+            clip: true,
+            number: None,
+            start: 1,
+        };
+        let mut out = Vec::new();
+        style.print(vec![Box::new(input)], files, OsStr::new("-"), &mut out)?;
+        Ok(out)
+    }
+
+    // Expected bytes are from GNU pr 9.7 with LC_ALL=C.
+    #[test]
+    fn a_form_feed_ends_only_its_own_column() {
+        let input = io::Cursor::new("a\x0cb\nc\nd\n");
+        let out = pages(&["-m", "-w9", "-l2"], &[0, 0], input).unwrap();
+        assert_eq!(
+            out.escape_ascii().to_string(),
+            r"a    b\n     c\n\x0cd    \n"
+        );
+    }
+
+    #[test]
+    fn a_held_line_keeps_the_text_after_marks_without_width() {
+        let input = [b"A", &[0; 5000][..], b"B\nC\n"].concat();
+        let out = pages(&["-c2", "-w20"], &[0], io::Cursor::new(input)).unwrap();
+        assert_eq!(out.len(), 5007);
+        assert!(out.contains(&b'B'));
+    }
+
+    #[test]
+    fn a_page_too_large_to_hold_is_an_error() {
+        // Neither input ends, so only the limit can stop the reading.
+        for byte in [b"\n", b"\0"] {
+            let input = io::BufReader::new(io::repeat(byte[0]));
+            assert!(pages(&["-c2", "-l2000000000"], &[0], input).is_err());
+        }
     }
 }

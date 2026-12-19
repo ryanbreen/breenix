@@ -113,6 +113,9 @@ the SHA-256 that the run measured. The cached JSON keeps that digest as `binary`
 ## Option evidence
 
 [options.tsv](../../tools/breplay/options.tsv) supplies both denominators.
+Each command in `core.tsv` needs a row. Any other command that the userland
+workspace builds can have one, which this page does not score. A row that
+names no built command fails `tests/release_records_test.py`.
 The [reconciliation](option-totals.tsv) compares the December 18
 `gnu-userland` board snapshot with the counts of distinct names. It records
 only commands whose totals moved. The snapshot is historical and has no

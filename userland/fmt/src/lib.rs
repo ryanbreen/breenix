@@ -4,7 +4,7 @@
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use std::ffi::{OsStr, OsString};
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 
@@ -142,6 +142,44 @@ fn column(mut col: usize, bytes: &[u8]) -> usize {
     col
 }
 
+/// Hand over the leading bytes that match, as they arrive. Stop before the
+/// first byte that does not match, or at the end of input.
+fn take_while(
+    input: &mut impl BufRead,
+    matches: impl Fn(&u8) -> bool,
+    mut take: impl FnMut(&[u8]),
+) -> io::Result<()> {
+    loop {
+        let bytes = input.fill_buf()?;
+        let n = bytes.iter().position(|b| !matches(b));
+        let found = n.is_some() || bytes.is_empty();
+        let n = n.unwrap_or(bytes.len());
+        take(&bytes[..n]);
+        input.consume(n);
+        if found {
+            return Ok(());
+        }
+    }
+}
+fn line_end(input: &mut impl BufRead) -> io::Result<bool> {
+    Ok(matches!(input.fill_buf()?.first(), None | Some(b'\n')))
+}
+/// Step past the end of a line, which the last line can lack.
+fn next_line(input: &mut impl BufRead) -> io::Result<()> {
+    let n = input.fill_buf()?.len().min(1);
+    input.consume(n);
+    Ok(())
+}
+
+/// A paragraph or a word longer than this many bytes is handled in parts. The
+/// longest line has 2500 columns.
+const LIMIT: usize = 64 * 1024;
+
+/// The most indentation to keep while looking for a prefix. A line without
+/// the prefix is copied byte for byte, so its blanks have to wait for the
+/// answer.
+const INDENT: usize = 8 * 1024 * 1024;
+
 struct Word {
     text: Vec<u8>,
     gap: usize,
@@ -151,6 +189,10 @@ struct Word {
 #[derive(Default)]
 struct Paragraph {
     words: Vec<Word>,
+    /// Bytes of text in words, counting one more for each word.
+    size: usize,
+    /// Whether the last word already printed ended a sentence.
+    printed: Option<bool>,
     first: usize,
     rest: usize,
     leading: usize,
@@ -159,41 +201,95 @@ struct Paragraph {
 }
 
 impl Paragraph {
-    fn add(&mut self, mut line: &[u8], margin: usize, uniform: bool) {
+    /// Add the rest of an input line, which starts at a word.
+    fn add(
+        &mut self,
+        input: &mut impl BufRead,
+        margin: usize,
+        opts: &Options,
+        out: &mut impl Write,
+    ) -> io::Result<()> {
         self.lines += 1;
         if self.lines == 1 {
             self.first = margin;
         }
         self.rest = margin;
         let mut col = margin;
-        while !line.is_empty() {
-            let n = line.iter().position(blank).unwrap_or(line.len());
-            let (text, tail) = line.split_at(n);
-            let blanks = tail.iter().take_while(|b| blank(b)).count();
-            line = &tail[blanks..];
-            col += n;
-            let next = column(col, &tail[..blanks]);
-            let punctuation = text
-                .iter()
-                .rev()
-                .find(|b| !matches!(b, b')' | b']' | b'\'' | b'"'));
-            let final_word = matches!(punctuation, Some(b'.' | b'?' | b'!'))
-                && (next - col > 1 || line.is_empty());
-            let gap = if uniform || line.is_empty() {
+        let mut last = false;
+        while !last {
+            let mut text = Vec::new();
+            let mut punctuation = None;
+            let mut long = false;
+            loop {
+                let bytes = input.fill_buf()?;
+                let n = bytes.iter().position(|b| blank(b) || *b == b'\n');
+                let ended = n.is_some() || bytes.is_empty();
+                let n = n.unwrap_or(bytes.len());
+                text.extend_from_slice(&bytes[..n]);
+                punctuation = bytes[..n]
+                    .iter()
+                    .rev()
+                    .find(|b| !matches!(b, b')' | b']' | b'\'' | b'"'))
+                    .copied()
+                    .or(punctuation);
+                input.consume(n);
+                col += n;
+                if ended {
+                    break;
+                }
+                if text.len() > LIMIT {
+                    if !long {
+                        self.print(opts, out, true, usize::MAX)?;
+                        self.start(opts, out, self.margin(0))?;
+                        long = true;
+                    }
+                    out.write_all(&text)?;
+                    text.clear();
+                }
+            }
+            let mut next = col;
+            let mut tabs = false;
+            take_while(input, blank, |blanks| {
+                next = column(next, blanks);
+                tabs |= blanks.contains(&b'\t');
+            })?;
+            self.tabs |= tabs;
+            last = line_end(input)?;
+            let final_word =
+                matches!(punctuation, Some(b'.' | b'?' | b'!')) && (next - col > 1 || last);
+            let gap = if opts.uniform || last {
                 1 + usize::from(final_word)
             } else {
                 next - col
             };
+            col = next;
+            if long {
+                out.write_all(&text)?;
+                out.write_all(b"\n")?;
+                self.printed = Some(final_word);
+                continue;
+            }
+            self.size += text.len() + 1;
             self.words.push(Word {
-                text: text.to_vec(),
+                text,
                 gap,
                 final_word,
             });
-            col = next;
+            if self.size > LIMIT {
+                self.print(opts, out, false, LIMIT / 2)?;
+            }
+        }
+        next_line(input)
+    }
+    /// The state of the word before this one, unless it starts the paragraph.
+    fn before(&self, i: usize) -> Option<bool> {
+        match i.checked_sub(1) {
+            Some(i) => Some(self.words[i].final_word),
+            None => self.printed,
         }
     }
     fn margin(&self, start: usize) -> usize {
-        if start == 0 {
+        if self.before(start).is_none() {
             self.first
         } else {
             self.rest
@@ -202,12 +298,14 @@ impl Paragraph {
 
     // Work backwards so each candidate break can use the best cost of its
     // entire suffix. Leave the last line ragged and discourage isolated
-    // sentence endings. A single oversize word always gets its own line.
-    fn breaks(&self, opts: &Options) -> Vec<usize> {
+    // sentence endings. A single oversize word gets its own line.
+    // With more set, a line break and another line follow the last word.
+    fn breaks(&self, opts: &Options, more: bool) -> Vec<usize> {
         let n = self.words.len();
         let mut costs = vec![0u64; n + 1];
         let mut next = vec![0; n];
         for i in (0..n).rev() {
+            let before = self.before(i);
             let mut col = self.margin(i);
             let mut best = u64::MAX;
             for (j, w) in self.words.iter().enumerate().skip(i) {
@@ -215,18 +313,18 @@ impl Paragraph {
                 if j > i && col >= opts.width {
                     break;
                 }
-                let last = j + 1 == n;
+                let last = !more && j + 1 == n;
                 let mut cost = costs[j + 1];
                 if !last {
                     let deviation = col.abs_diff(opts.goal).min(1_000_000) as u64;
                     // A sentence break is worth three columns of deviation.
                     let line_cost = if w.final_word { 91 } else { 100 };
                     cost = cost.saturating_add(deviation * deviation + line_cost);
-                    if i == j && i != 0 && self.words[i - 1].final_word {
+                    if i == j && before == Some(true) {
                         cost = cost.saturating_add(30);
                     }
                 }
-                if i == j && i != 0 && (last || w.final_word) && !self.words[i - 1].final_word {
+                if i == j && (last || w.final_word) && before == Some(false) {
                     cost = cost.saturating_add(160 / w.text.len() as u64);
                 }
                 if cost <= best {
@@ -251,18 +349,31 @@ impl Paragraph {
         bu_io::pad(out, b' ', end - col)
     }
 
-    fn flush(&mut self, opts: &Options, out: &mut impl Write) -> io::Result<()> {
-        let next = self.breaks(opts);
+    /// Write what precedes the first word of a line.
+    fn start(&self, opts: &Options, out: &mut impl Write, margin: usize) -> io::Result<()> {
+        self.spaces(out, 0, self.leading)?;
+        out.write_all(opts.prefix)?;
+        self.spaces(out, column(self.leading, opts.prefix), margin)
+    }
+    /// Write lines until they hold this many bytes, and keep the other words.
+    fn print(
+        &mut self,
+        opts: &Options,
+        out: &mut impl Write,
+        more: bool,
+        size: usize,
+    ) -> io::Result<()> {
+        let next = self.breaks(opts, more);
         let mut i = 0;
-        while i < self.words.len() {
+        let mut printed = 0;
+        while i < self.words.len() && printed < size {
             let mut col = self.margin(i);
-            self.spaces(out, 0, self.leading)?;
-            out.write_all(opts.prefix)?;
-            self.spaces(out, column(self.leading, opts.prefix), col)?;
+            self.start(opts, out, col)?;
             let end = next[i];
             for w in &self.words[i..end] {
                 out.write_all(&w.text)?;
                 col += w.text.len();
+                printed += w.text.len() + 1;
                 i += 1;
                 if i < end {
                     self.spaces(out, col, col + w.gap)?;
@@ -271,53 +382,138 @@ impl Paragraph {
             }
             out.write_all(b"\n")?;
         }
+        self.printed = self.before(i);
+        self.words.drain(..i);
+        self.size -= printed;
+        Ok(())
+    }
+    fn flush(&mut self, opts: &Options, out: &mut impl Write) -> io::Result<()> {
+        self.print(opts, out, false, usize::MAX)?;
         *self = Self::default();
         Ok(())
     }
 }
 
 impl Options<'_> {
-    fn fill(&self, input: impl BufRead, out: &mut impl Write) -> io::Result<()> {
+    fn fill(&self, mut input: impl BufRead, out: &mut impl Write) -> io::Result<()> {
         let mut p = Paragraph::default();
-        for line in input.split(b'\n') {
-            let line = line?;
-            let indent = line.iter().take_while(|b| blank(b)).count();
-            let matched = (0..=indent)
-                .rev()
-                .find(|&n| line[n..].starts_with(self.prefix));
-            let Some(pos) = matched else {
-                p.flush(self, out)?;
-                out.write_all(&line)?;
-                out.write_all(b"\n")?;
-                continue;
-            };
-            let start = pos + self.prefix.len();
-            let content = start + line[start..].iter().take_while(|b| blank(b)).count();
-            if content == line.len() {
-                p.flush(self, out)?;
-                let end = line.iter().rposition(|b| !blank(b)).map_or(0, |n| n + 1);
-                out.write_all(&line[..end])?;
-                out.write_all(b"\n")?;
+        while !input.fill_buf()?.is_empty() {
+            let mut head = Vec::new();
+            if let Some(pos) = self.find_prefix(&mut input, &mut head)? {
+                let text = head.split_off(pos + self.prefix.len());
+                let mut line = text.as_slice().chain(&mut input);
+                self.line(&mut p, &mut line, &head, pos, out)?;
                 continue;
             }
-            let margin = column(0, &line[..content]);
-            let leading = if self.prefix.is_empty() {
-                0
-            } else {
-                column(0, &line[..pos])
-            };
-            let new_margin = if p.lines == 1 && (self.crown || self.tagged) {
-                self.tagged && margin == p.first
-            } else {
-                margin != p.rest
-            };
-            if p.lines > 0 && (self.split || new_margin || p.leading != leading) {
-                p.flush(self, out)?;
+            p.flush(self, out)?;
+            out.write_all(&head)?;
+            while !line_end(&mut input)? {
+                let bytes = input.fill_buf()?;
+                let n = bytes.iter().position(|&b| b == b'\n');
+                let n = n.unwrap_or(bytes.len());
+                out.write_all(&bytes[..n])?;
+                input.consume(n);
             }
-            p.leading = leading;
-            p.tabs |= line.contains(&b'\t');
-            p.add(&line[content..], margin, self.uniform);
+            out.write_all(b"\n")?;
+            next_line(&mut input)?;
         }
         p.flush(self, out)
+    }
+    /// Read the indentation and as many more bytes as the prefix has, and
+    /// return the last position of the prefix among them.
+    fn find_prefix(
+        &self,
+        input: &mut impl BufRead,
+        head: &mut Vec<u8>,
+    ) -> io::Result<Option<usize>> {
+        if self.prefix.is_empty() {
+            return Ok(Some(0));
+        }
+        take_while(&mut input.take(INDENT as u64 + 1), blank, |blanks| {
+            head.extend_from_slice(blanks);
+        })?;
+        let indent = head.len();
+        if indent > INDENT {
+            return Ok(None);
+        }
+        while head.len() < indent + self.prefix.len() && !line_end(input)? {
+            head.push(input.fill_buf()?[0]);
+            input.consume(1);
+        }
+        Ok((0..=indent)
+            .rev()
+            .find(|&n| head[n..].starts_with(self.prefix)))
+    }
+    /// Read what follows the prefix. The head ends with it, at this position.
+    fn line(
+        &self,
+        p: &mut Paragraph,
+        input: &mut impl BufRead,
+        head: &[u8],
+        pos: usize,
+        out: &mut impl Write,
+    ) -> io::Result<()> {
+        let leading = column(0, &head[..pos]);
+        let mut margin = column(0, head);
+        let mut tabs = head.contains(&b'\t');
+        take_while(input, blank, |blanks| {
+            margin = column(margin, blanks);
+            tabs |= blanks.contains(&b'\t');
+        })?;
+        if line_end(input)? {
+            p.flush(self, out)?;
+            let end = head.iter().rposition(|b| !blank(b)).map_or(0, |n| n + 1);
+            out.write_all(&head[..end])?;
+            out.write_all(b"\n")?;
+            return next_line(input);
+        }
+        let new_margin = if p.lines == 1 && (self.crown || self.tagged) {
+            self.tagged && margin == p.first
+        } else {
+            margin != p.rest
+        };
+        if p.lines > 0 && (self.split || new_margin || p.leading != leading) {
+            p.flush(self, out)?;
+        }
+        p.leading = leading;
+        p.tabs |= tabs;
+        p.add(input, margin, self, out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_word_longer_than_the_buffer_has_its_own_line() {
+        let long = "x".repeat(3 * LIMIT);
+        let opts = Options {
+            width: 75,
+            goal: 69,
+            prefix: b"> ",
+            ..Options::default()
+        };
+        let mut out = Vec::new();
+        let input = format!("> one two\n> three {long}. four\n> five\n{long}\n");
+        opts.fill(input.as_bytes(), &mut out).unwrap();
+        let expected = format!("> one two three\n> {long}.\n> four five\n{long}\n");
+        assert!(out == expected.as_bytes());
+    }
+    // GNU fmt 9.7 writes these 131084 bytes.
+    #[test]
+    fn a_prefix_is_found_after_long_indentation() {
+        let opts = Options {
+            width: 75,
+            goal: 69,
+            prefix: b">",
+            uniform: true,
+            ..Options::default()
+        };
+        let indent = " ".repeat(LIMIT + 1);
+        let mut out = Vec::new();
+        opts.fill(format!("{indent}>  a   b\n").as_bytes(), &mut out)
+            .unwrap();
+        assert!(out == format!("{indent}>  a\n{indent}>  b\n").as_bytes());
     }
 }

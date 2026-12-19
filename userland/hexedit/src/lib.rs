@@ -2,22 +2,17 @@
 #![forbid(unsafe_code)]
 use bu_screen::{Decoder, Input, InputMode, Key, Prompt, Screen, Terminal};
 use std::{
-    collections::BTreeMap,
     ffi::OsString,
     fs::File,
-    io::{self, Read, Seek, SeekFrom, Write},
+    io,
     os::fd::AsFd,
     process::ExitCode,
-    time::Duration,
+    time::{Duration, Instant},
 };
-struct Editor {
-    saved_len: usize,
-    bytes: Vec<u8>,
-    changes: BTreeMap<usize, u8>,
-    pos: usize,
-    low: bool,
-    ascii: bool,
-}
+
+mod editor;
+use editor::{Editor, Progress, Search};
+
 fn digits(s: &[u8]) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return None;
@@ -26,88 +21,30 @@ fn digits(s: &[u8]) -> Option<Vec<u8>> {
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
         .collect()
 }
-impl Editor {
-    fn new(bytes: Vec<u8>) -> Self {
-        Self {
-            saved_len: bytes.len(),
-            bytes,
-            changes: BTreeMap::new(),
-            pos: 0,
-            low: false,
-            ascii: false,
-        }
-    }
-    fn seek(&mut self, n: usize) {
-        self.pos = n.min(self.bytes.len());
-        self.low = false
-    }
-    fn find(&mut self, needle: &[u8], reverse: bool) -> bool {
-        if needle.is_empty() || self.bytes.is_empty() {
-            return false;
-        }
-        let found = if reverse {
-            self.bytes
-                .windows(needle.len())
-                .take(self.pos)
-                .rposition(|s| s == needle)
-        } else {
-            let start = (self.pos + 1).min(self.bytes.len());
-            self.bytes[start..]
-                .windows(needle.len())
-                .position(|s| s == needle)
-                .map(|n| n + start)
-        };
-        if let Some(n) = found {
-            self.seek(n);
-            true
-        } else {
-            false
-        }
-    }
-    fn put(&mut self, b: u8) {
-        if self.pos == self.bytes.len() {
-            self.bytes.push(b);
-            self.changes.insert(self.pos, 0);
-        } else if let Some(byte) = self.bytes.get_mut(self.pos) {
-            let old = *self.changes.entry(self.pos).or_insert(*byte);
-            *byte = b;
-            if self.pos < self.saved_len && b == old {
-                self.changes.remove(&self.pos);
-            }
-        }
-    }
-    fn save(&mut self, file: &mut File) -> io::Result<()> {
-        // Keep the original inode and never rewrite unedited ranges.
-        if self.changes.is_empty() {
-            return Ok(());
-        }
-        let len = file.metadata()?.len();
-        if len < self.saved_len as u64
-            || (len > self.saved_len as u64 && self.bytes.len() > self.saved_len)
-        {
-            return Err(io::Error::other("file length changed"));
-        }
-        for &i in self.changes.keys() {
-            file.seek(SeekFrom::Start(i as u64))?;
-            file.write_all(&[self.bytes[i]])?;
-        }
-        file.flush()?;
-        self.saved_len = self.bytes.len();
-        self.changes.clear();
-        Ok(())
-    }
-    fn line(&self, start: usize, width: usize) -> Vec<u8> {
-        let mut line = format!("{start:08X}   ").into_bytes();
+/// Hexadecimal digits in an offset on this screen, at least eight.
+fn offset_digits(last: u64) -> usize {
+    ((64 - last.leading_zeros()).div_ceil(4) as usize).max(8)
+}
+fn lines(ed: &mut Editor, start: u64, rows: usize, width: usize) -> io::Result<Vec<Vec<u8>>> {
+    let bytes = ed.bytes(start, rows * width)?;
+    let digits = offset_digits(start + (rows * width) as u64 - 1);
+    let mut lines = Vec::with_capacity(rows);
+    for row in 0..rows {
+        let at = row * width;
+        let mut line = format!("{:0digits$X}   ", start + at as u64).into_bytes();
+        let cells = bytes.get(at..).unwrap_or_default();
+        let cells = &cells[..cells.len().min(width)];
         for i in 0..width {
             if i > 0 && i % 4 == 0 {
                 line.push(b' ')
             }
-            if let Some(b) = self.bytes.get(start + i) {
-                if self.changes.contains_key(&(start + i)) {
+            if let Some(b) = cells.get(i) {
+                let changed = ed.changed(start + (at + i) as u64);
+                if changed {
                     line.extend(b"\x1b[1m")
                 }
                 line.extend(format!("{b:02X} ").bytes());
-                if self.changes.contains_key(&(start + i)) {
+                if changed {
                     line.extend(b"\x1b[0m")
                 }
             } else {
@@ -115,26 +52,59 @@ impl Editor {
             }
         }
         line.push(b' ');
-        line.extend(self.bytes.iter().skip(start).take(width).map(|&b| {
-            if (32..127).contains(&b) {
-                b
-            } else {
-                b'.'
-            }
-        }));
-        line
+        line.extend(
+            cells
+                .iter()
+                .map(|&b| if (32..127).contains(&b) { b } else { b'.' }),
+        );
+        lines.push(line);
     }
+    Ok(lines)
+}
+/// A position in hexadecimal, with or without 0x.
+fn position(text: &[u8]) -> Option<u64> {
+    let text = std::str::from_utf8(text).ok()?.trim();
+    let digits = text.strip_prefix("0x").or(text.strip_prefix("0X"));
+    let digits = digits.unwrap_or(text);
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u64::from_str_radix(digits, 16).ok()
 }
 enum Dialog {
     Search(bool, bool, Prompt),
+    Goto(Prompt),
     Save(bool),
     Notice(&'static str),
-    SaveError(io::Error),
+    Failed(&'static str, io::Error),
 }
-fn session(mut file: File, path: &[u8], readonly: bool) -> io::Result<()> {
-    let mut data = Vec::new();
-    file.read_to_end(&mut data)?;
-    let mut ed = Editor::new(data);
+/// Search for a moment. Return the search if it has further to go.
+fn advance(ed: &mut Editor, mut search: Search) -> (Option<Search>, Option<Dialog>) {
+    let start = Instant::now();
+    loop {
+        match ed.find(&mut search) {
+            Ok(Progress::Found) => return (None, None),
+            Ok(Progress::Missing) => return (None, Some(Dialog::Notice("not found"))),
+            Ok(Progress::Unfinished) if start.elapsed() < Duration::from_millis(100) => (),
+            Ok(Progress::Unfinished) => {
+                let text = "searching, press any key to stop";
+                return (Some(search), Some(Dialog::Notice(text)));
+            }
+            Err(e) => return (None, Some(Dialog::Failed("Read", e))),
+        }
+    }
+}
+const DEVICE_END: &str = "end of device";
+/// Change the byte here and move past it.
+fn enter(ed: &mut Editor, b: u8) -> io::Result<Option<Dialog>> {
+    if !ed.put(b)? {
+        return Ok(Some(Dialog::Notice(DEVICE_END)));
+    }
+    ed.seek(ed.pos + 1);
+    Ok(None)
+}
+fn session(file: File, path: &[u8], readonly: bool) -> io::Result<()> {
+    let mut ed = Editor::new(file)?;
     let mut tty = Terminal::open_in(InputMode::Editor)?;
     // hexedit uses raw input and keeps the terminal's erase feedback bit.
     let input = io::stdin();
@@ -145,24 +115,38 @@ fn session(mut file: File, path: &[u8], readonly: bool) -> io::Result<()> {
     let mut keys = Decoder::default();
     let mut dialog = None;
     let mut quote = false;
+    let mut search = None;
+    let mut shown = 0;
     loop {
         let (rows, cols) = tty.window();
         if rows < 3 || cols < 20 || rows * cols > 4_194_304 {
             return Err(io::Error::other("terminal size out of range"));
         }
-        let width = match cols {
+        let size_digits = offset_digits(ed.size().unwrap_or(ed.pos).saturating_sub(1));
+        // Sixteen bytes fit in 80 columns with offsets of up to nine digits.
+        let width = match cols.saturating_sub(size_digits.saturating_sub(9)) {
             80.. => 16,
             48.. => 8,
             32.. => 4,
             _ => 1,
         };
-        let start = ed.pos / (width * (rows - 1)) * (width * (rows - 1));
-        let mut lines: Vec<_> = (0..rows - 1)
-            .map(|r| ed.line(start + r * width, width))
-            .collect();
+        let page = (width * (rows - 1)) as u64;
+        let start = ed.pos / page * page;
+        let mut lines = match lines(&mut ed, start, rows - 1, width) {
+            Ok(lines) => lines,
+            // Go back to what could be read, and keep the edits.
+            Err(e) if ed.pos != shown => {
+                ed.seek(shown);
+                search = None;
+                dialog = Some(Dialog::Failed("Read", e));
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        shown = ed.pos;
         let state = if readonly {
             "-%%"
-        } else if ed.changes.is_empty() {
+        } else if !ed.modified() {
             "---"
         } else {
             "-**"
@@ -174,16 +158,22 @@ fn session(mut file: File, path: &[u8], readonly: bool) -> io::Result<()> {
                 .filter(|c| !c.is_ascii_control())
                 .take(cols.saturating_sub(30)),
         );
-        status.extend(format!("  --0x{:x}/0x{:x}--", ed.pos, ed.bytes.len()).bytes());
+        status.extend(format!("  --0x{:x}", ed.pos).bytes());
+        if let Some(size) = ed.size() {
+            status.extend(format!("/0x{size:x}").bytes());
+        }
+        status.extend(b"--");
         status.truncate(cols);
         lines.push(status);
-        let x = ed.pos % width;
-        let mut col = if ed.ascii {
-            13 + 3 * width + (width - 1) / 4 + x
-        } else {
-            12 + 3 * x + x / 4 + usize::from(ed.low)
-        };
-        let mut row = 1 + (ed.pos - start) / width;
+        let x = (ed.pos % width as u64) as usize;
+        let extra = offset_digits(start + page - 1) - 8;
+        let mut col = extra
+            + if ed.ascii {
+                13 + 3 * width + (width - 1) / 4 + x
+            } else {
+                12 + 3 * x + x / 4 + usize::from(ed.low)
+            };
+        let mut row = 1 + (ed.pos - start) as usize / width;
         if let Some(d) = &dialog {
             let mut msg = match d {
                 Dialog::Search(_, ascii, prompt) => {
@@ -202,7 +192,12 @@ fn session(mut file: File, path: &[u8], readonly: bool) -> io::Result<()> {
                     msg
                 }
                 Dialog::Save(_) => b"Save changes (Yes/No/Cancel) ?".to_vec(),
-                Dialog::SaveError(e) => format!("Save failed: {e}").into_bytes(),
+                Dialog::Goto(prompt) => {
+                    let mut msg = b"New position ? 0x".to_vec();
+                    msg.extend(prompt.line().iter().filter(|c| !c.is_ascii_control()));
+                    msg
+                }
+                Dialog::Failed(what, e) => format!("{what} failed: {e}").into_bytes(),
                 Dialog::Notice(s) => s.as_bytes().to_vec(),
             };
             row = rows / 2;
@@ -211,7 +206,16 @@ fn session(mut file: File, path: &[u8], readonly: bool) -> io::Result<()> {
             lines[row - 1] = msg
         }
         screen.draw_at(rows, cols, &lines, row, col.min(cols))?;
-        let key = match keys.read(&mut tty, Duration::from_secs(3600))? {
+        let wait = Duration::from_secs(if search.is_some() { 0 } else { 3600 });
+        let key = match keys.read(&mut tty, wait)? {
+            Input::Key(_) if search.take().is_some() => {
+                dialog = Some(Dialog::Notice("search stopped"));
+                continue;
+            }
+            Input::Timeout if search.is_some() => {
+                (search, dialog) = advance(&mut ed, search.take().unwrap());
+                continue;
+            }
             Input::Key(k) => k,
             Input::Eof | Input::Signal(_) => break,
             Input::Suspend => {
@@ -233,18 +237,35 @@ fn session(mut file: File, path: &[u8], readonly: bool) -> io::Result<()> {
                         ascii = !ascii
                     } else if let Some(line) = prompt.edit(key) {
                         let needle = if ascii { Some(line) } else { digits(&line) };
-                        if !needle.is_some_and(|v| ed.find(&v, reverse)) {
-                            dialog = Some(Dialog::Notice("not found"))
-                        }
+                        (search, dialog) = match needle {
+                            Some(needle) => {
+                                let search = ed.search(needle, reverse);
+                                advance(&mut ed, search)
+                            }
+                            None => (None, Some(Dialog::Notice("not found"))),
+                        };
                         continue;
                     }
                     dialog = Some(Dialog::Search(reverse, ascii, prompt))
                 }
+                Dialog::Goto(mut prompt) => {
+                    if key == Key::Escape {
+                        continue;
+                    }
+                    let Some(line) = prompt.edit(key) else {
+                        dialog = Some(Dialog::Goto(prompt));
+                        continue;
+                    };
+                    match position(&line) {
+                        Some(n) if n <= ed.size().unwrap_or(i64::MAX as u64) => ed.seek(n),
+                        _ => dialog = Some(Dialog::Notice("no such position")),
+                    }
+                }
                 Dialog::Save(quit) => {
                     match key {
                         Key::Byte(b'y' | b'Y') => {
-                            if let Err(e) = ed.save(&mut file) {
-                                dialog = Some(Dialog::SaveError(e));
+                            if let Err(e) = ed.save() {
+                                dialog = Some(Dialog::Failed("Save", e));
                                 continue;
                             }
                         }
@@ -256,7 +277,7 @@ fn session(mut file: File, path: &[u8], readonly: bool) -> io::Result<()> {
                     }
                     dialog = Some(Dialog::Search(false, ed.ascii, Prompt::default()))
                 }
-                Dialog::SaveError(_) | Dialog::Notice(_) => (),
+                Dialog::Failed(..) | Dialog::Notice(_) => (),
             }
             continue;
         }
@@ -269,21 +290,20 @@ fn session(mut file: File, path: &[u8], readonly: bool) -> io::Result<()> {
                 Key::Backspace => Some(127),
                 _ => None,
             } {
-                ed.put(b);
-                ed.seek(ed.pos + 1)
+                dialog = enter(&mut ed, b)?;
             }
             continue;
         }
         match key {
             Key::Function(10) | Key::Byte(24) => {
-                if ed.changes.is_empty() {
+                if !ed.modified() {
                     break;
                 }
                 dialog = Some(Dialog::Save(true))
             }
             Key::Function(2) | Key::Byte(23) => {
-                if let Err(e) = ed.save(&mut file) {
-                    dialog = Some(Dialog::SaveError(e));
+                if let Err(e) = ed.save() {
+                    dialog = Some(Dialog::Failed("Save", e));
                     continue;
                 }
             }
@@ -292,52 +312,36 @@ fn session(mut file: File, path: &[u8], readonly: bool) -> io::Result<()> {
                 ed.low = false
             }
             Key::Byte(19 | 18 | b'/') => {
-                dialog = Some(if ed.changes.is_empty() {
+                dialog = Some(if !ed.modified() {
                     Dialog::Search(key == Key::Byte(18), ed.ascii, Prompt::default())
                 } else {
                     Dialog::Save(false)
                 })
             }
+            Key::Enter => dialog = Some(Dialog::Goto(Prompt::default())),
             Key::Left | Key::Byte(2) => ed.seek(ed.pos.saturating_sub(1)),
             Key::Right | Key::Byte(6) => ed.seek(ed.pos + 1),
-            Key::Up | Key::Byte(16) => ed.seek(ed.pos.saturating_sub(width)),
-            Key::Down | Key::Byte(14) => ed.seek(ed.pos + width),
-            Key::Home | Key::Byte(1) => ed.seek(ed.pos - x),
-            Key::End | Key::Byte(5) => ed.seek(ed.pos - x + width - 1),
-            Key::PageDown => ed.seek(ed.pos + width * (rows - 1)),
-            Key::PageUp => ed.seek(ed.pos.saturating_sub(width * (rows - 1))),
+            Key::Up | Key::Byte(16) => ed.seek(ed.pos.saturating_sub(width as u64)),
+            Key::Down | Key::Byte(14) => ed.seek(ed.pos + width as u64),
+            Key::Home | Key::Byte(1) => ed.seek(ed.pos - x as u64),
+            Key::End | Key::Byte(5) => ed.seek(ed.pos - x as u64 + width as u64 - 1),
+            Key::PageDown => ed.seek(ed.pos + page),
+            Key::PageUp => ed.seek(ed.pos.saturating_sub(page)),
             Key::Byte(12) => screen.invalidate(),
-            Key::Byte(21) => {
-                for (i, b) in std::mem::take(&mut ed.changes) {
-                    ed.bytes[i] = b
-                }
-                ed.bytes.truncate(ed.saved_len);
-                ed.seek(ed.pos);
-            }
-            Key::Backspace => {
-                ed.seek(ed.pos.saturating_sub(usize::from(!ed.low)));
-                if ed.pos >= ed.saved_len {
-                    ed.bytes.truncate(ed.pos);
-                    ed.changes.split_off(&ed.pos);
-                } else if let Some(b) = ed.changes.remove(&ed.pos) {
-                    ed.bytes[ed.pos] = b
-                }
-            }
+            Key::Byte(21) => ed.undo_all(),
+            Key::Backspace => ed.undo(),
             Key::Byte(_) if readonly => dialog = Some(Dialog::Notice("File is read-only")),
             Key::Byte(17) => quote = true,
-            Key::Byte(b) if ed.ascii => {
-                ed.put(b);
-                ed.seek(ed.pos + 1)
-            }
+            Key::Byte(b) if ed.ascii => dialog = enter(&mut ed, b)?,
             Key::Byte(b) if b.is_ascii_hexdigit() => {
                 let n = (b as char).to_digit(16).unwrap() as u8;
-                let byte = ed.bytes.get(ed.pos).copied().unwrap_or(0);
+                let byte = ed.bytes(ed.pos, 1)?.first().copied().unwrap_or(0);
                 if ed.low {
-                    ed.put((byte & 240) | n);
-                    ed.seek(ed.pos + 1)
-                } else {
-                    ed.put(byte & 15 | n << 4);
+                    dialog = enter(&mut ed, (byte & 240) | n)?;
+                } else if ed.put((byte & 15) | (n << 4))? {
                     ed.low = true
+                } else {
+                    dialog = Some(Dialog::Notice(DEVICE_END))
                 }
             }
             _ => screen.bell(),
@@ -350,7 +354,7 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
     let mut file = args.next();
     match file.as_deref().map(|s| s.as_encoded_bytes()) {
         Some(b"--help" | b"-h") => {
-            println!("Usage: hexedit FILE\nUse arrows to move, Tab to switch columns, / to search, F2 to write, and Ctrl-X to quit. Ctrl-C discards unsaved edits.");
+            println!("Usage: hexedit FILE\nUse arrows to move, Tab to switch columns, / to search, Enter to go to a position, F2 to write, and Ctrl-X to quit. Ctrl-C discards unsaved edits.");
             return Ok(());
         }
         Some(b"--version" | b"-V") => {
@@ -367,9 +371,6 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
         Ok(f) => (f, false),
         Err(_) => (File::open(&path)?, true),
     };
-    if !f.metadata()?.is_file() {
-        return Err(io::Error::other("expected a regular file"));
-    }
     session(f, path.as_encoded_bytes(), ro)
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {

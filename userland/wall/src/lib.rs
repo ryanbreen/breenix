@@ -8,7 +8,7 @@ use bu_opt::{
 use bu_utmp::{self as db, message as tty};
 use std::{
     ffi::{OsStr, OsString},
-    fs::{self, File},
+    fs::File,
     io::{self, Read, Write},
     os::{fd::AsFd, unix::ffi::OsStrExt},
     path::Path,
@@ -19,6 +19,10 @@ use std::{
 #[cfg(test)]
 mod tests;
 
+/// The longest message from a file or standard input. Each byte of it can
+/// become a row of 81 bytes, and the rows stay in memory until the end.
+const LIMIT: u64 = 64 * 1024;
+
 const HELP: &str = "[OPTION]... [MESSAGE... | FILE]
 Send a notice to logged-in terminals. With no operands, read standard input.
   -n, --nobanner       Omit the sender heading when running as root
@@ -26,20 +30,25 @@ Send a notice to logged-in terminals. With no operands, read standard input.
   -t, --timeout SEC    Limit each terminal write to SEC seconds (default 300)
   -h, -V               Show help or the release, respectively";
 
-fn message(words: &[&OsStr], elevated: bool, mut input: impl Read) -> io::Result<Vec<u8>> {
+fn bounded(input: impl Read) -> io::Result<Vec<u8>> {
+    let mut body = vec![];
+    input.take(LIMIT + 1).read_to_end(&mut body)?;
+    if body.len() as u64 > LIMIT {
+        return Err(io::Error::other("the message is longer than 64 KiB"));
+    }
+    Ok(body)
+}
+
+fn message(words: &[&OsStr], elevated: bool, input: impl Read) -> io::Result<Vec<u8>> {
     match words {
-        [] => {
-            let mut body = vec![];
-            input.read_to_end(&mut body)?;
-            Ok(body)
-        }
+        [] => bounded(input),
         [word] if Path::new(word).is_file() => {
             if elevated {
                 return Err(io::Error::other(
                     "cannot read a file with elevated privileges",
                 ));
             }
-            fs::read(word)
+            bounded(File::open(word)?)
         }
         _ => Ok(words
             .iter()
@@ -119,7 +128,7 @@ fn group(text: &OsStr) -> Option<u32> {
     return bu_sys::identity::group_id(text.as_bytes());
     #[cfg(target_os = "breenix")]
     {
-        let data = fs::read("/etc/group").ok()?;
+        let data = std::fs::read("/etc/group").ok()?;
         data.split(|&c| c == b'\n')
             .filter_map(bu_sys::identity::parse::Group::parse)
             .find(|g| g.fields[0] == text.as_bytes())
@@ -135,25 +144,25 @@ fn member(user: &[u8], gid: u32) -> bool {
 #[cfg(target_os = "breenix")]
 fn member(user: &[u8], gid: u32) -> bool {
     use bu_sys::identity::parse::{Group, Passwd};
-    fs::read("/etc/passwd").is_ok_and(|data| {
+    std::fs::read("/etc/passwd").is_ok_and(|data| {
         data.split(|&c| c == b'\n')
             .filter_map(Passwd::parse)
             .any(|p| p.fields[0] == user && p.gid == gid)
-    }) || fs::read("/etc/group").is_ok_and(|data| {
+    }) || std::fs::read("/etc/group").is_ok_and(|data| {
         data.split(|&c| c == b'\n')
             .filter_map(Group::parse)
             .any(|g| g.gid == gid && g.fields[3].split(|&c| c == b',').any(|s| s == user))
     })
 }
 
-fn writable(file: &File, remaining: Duration) -> io::Result<bool> {
+fn writable(file: &impl AsFd, remaining: Duration) -> io::Result<bool> {
     #[cfg(not(target_os = "breenix"))]
     {
         let ms = remaining
             .as_nanos()
             .div_ceil(1_000_000)
             .min(i32::MAX as u128);
-        bu_sys::terminal::poll_terminal(file.as_fd(), None, true, ms as i32).map(|r| r.1)
+        bu_sys::terminal::poll_output(file.as_fd(), ms as i32)
     }
     #[cfg(target_os = "breenix")]
     {
@@ -172,25 +181,86 @@ fn writable(file: &File, remaining: Duration) -> io::Result<bool> {
     }
 }
 
-fn send(mut file: File, mut bytes: &[u8], timeout: Duration) -> io::Result<()> {
-    let start = Instant::now();
-    while !bytes.is_empty() {
-        let remaining = timeout.saturating_sub(start.elapsed());
-        if remaining.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        match file.write(bytes) {
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(n) => bytes = &bytes[n..],
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                if !writable(&file, remaining)? {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
+/// Make one write that does not wait, and return the bytes still to send.
+fn send_now<'a>(file: &mut impl Write, bytes: &'a [u8]) -> io::Result<&'a [u8]> {
+    match file.write(bytes) {
+        Ok(0) if !bytes.is_empty() => Err(io::ErrorKind::WriteZero.into()),
+        Ok(n) => Ok(&bytes[n..]),
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(bytes),
+        Err(e) => Err(e),
+    }
+}
+
+/// What one terminal has not accepted yet, and when its time is over.
+struct Rest<'a, T> {
+    file: T,
+    bytes: &'a [u8],
+    deadline: Instant,
+}
+impl<T: Write + AsFd> Rest<'_, T> {
+    fn send(mut self) -> io::Result<()> {
+        while !self.bytes.is_empty() {
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || !writable(&self.file, remaining)? {
+                return Err(io::ErrorKind::TimedOut.into());
             }
-            Err(e) => return Err(e),
+            self.bytes = send_now(&mut self.file, self.bytes)?;
+        }
+        Ok(())
+    }
+}
+
+/// Send the rest to each terminal at the same time, then close it.
+fn finish<T: Write + AsFd + Send>(rests: Vec<Rest<'_, T>>, errors: &mut Vec<io::Error>) {
+    std::thread::scope(|scope| {
+        let waits: Vec<_> = rests
+            .into_iter()
+            .map(|rest| scope.spawn(move || rest.send()))
+            .collect();
+        for wait in waits {
+            errors.extend(wait.join().expect("a write does not panic").err());
+        }
+    });
+}
+
+/// Give each terminal one write as it opens, so a slow one does not delay the
+/// next. Only those with bytes left stay open. When no descriptor is free,
+/// finish them before opening more.
+fn broadcast<T: Write + AsFd + Send>(
+    records: &[db::Record],
+    mut open: impl FnMut(&db::Record) -> io::Result<T>,
+    bytes: &[u8],
+    timeout: Duration,
+) -> Vec<io::Error> {
+    let full = |e: &io::Error| e.raw_os_error() == Some(bu_sys::errno::EMFILE);
+    let mut errors = vec![];
+    let mut rests = vec![];
+    for record in records {
+        let mut opened = open(record);
+        if !rests.is_empty() && opened.as_ref().is_err_and(full) {
+            finish(std::mem::take(&mut rests), &mut errors);
+            opened = open(record);
+        }
+        let mut file = match opened {
+            Ok(file) => file,
+            Err(e) => {
+                errors.extend(Some(e).filter(full));
+                continue;
+            }
+        };
+        let deadline = Instant::now() + timeout;
+        match send_now(&mut file, bytes) {
+            Ok([]) => (),
+            Ok(bytes) => rests.push(Rest {
+                file,
+                bytes,
+                deadline,
+            }),
+            Err(e) => errors.push(e),
         }
     }
-    Ok(())
+    finish(rests, &mut errors);
+    errors
 }
 
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
@@ -256,15 +326,14 @@ fn run(
             }
             let body = message(&args.operands, elevated, input)?;
             let bytes = render(&body, quiet, root);
-            for record in records()?.iter().filter(|r| r.active()) {
-                if !groups.is_empty() && !groups.iter().any(|&g| member(&record.user, g)) {
-                    continue;
-                }
-                if let Ok((file, _)) = tty::terminal(record, true) {
-                    if let Err(e) = send(file, &bytes, Duration::from_secs(seconds.into())) {
-                        writeln!(io::stderr(), "wall: {e}")?;
-                    }
-                }
+            let mut records = records()?;
+            records.retain(|r| {
+                r.active() && (groups.is_empty() || groups.iter().any(|&g| member(&r.user, g)))
+            });
+            let open = |record: &db::Record| tty::terminal(record, true).map(|(file, _)| file);
+            let timeout = Duration::from_secs(seconds.into());
+            for e in broadcast(&records, open, &bytes, timeout) {
+                writeln!(io::stderr(), "wall: {e}")?;
             }
             Ok(())
         },

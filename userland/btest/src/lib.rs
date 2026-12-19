@@ -4,6 +4,7 @@ mod console;
 mod display;
 mod fixture;
 mod install;
+mod ipc;
 mod keyboard;
 mod kmsg;
 mod links;

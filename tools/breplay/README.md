@@ -114,6 +114,10 @@ the PTY allocator and the slaves that the sandboxed process allocated. It
 refuses other terminals, so suites can run in parallel. Run only trusted
 suites.
 
+A `mesg` case changes the mode of its own terminal. The macOS profile permits
+that for the slave opened for the case, by name. It refuses a mode change on
+other terminals, including the one that started the runner.
+
 The `resize` suite uses the same `SHELL=/bin/sh` value to select output
 syntax. It keeps the ordinary sandbox profile without shell access.
 
@@ -198,7 +202,7 @@ For a core command, `options.by_case` maps case IDs to option names matched
 in the manifest's native argv. The `daily` and `full` arrays under `options`
 are the distinct names exercised by passing comparisons. The matcher reads each
 golden status. It credits status 0 and ordinary exit-one differences or
-false results for cmp, diff, test, bracket, and the grep family. It also
+false results for cmp, diff, diff3, sdiff, test, bracket, and the grep family. It also
 credits comm's `strict` and patch's `forward` refusals by case name, 124 and
 137 for timeout, which stand for the limit and for KILL, and 8 for watch,
 where `-e` stopped it. Other nonzero exits leave the case map empty. The result identifies the
