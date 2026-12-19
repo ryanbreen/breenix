@@ -115,21 +115,39 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
     };
     let header = match kind {
         Ipc::Queue => "KEY ID PERMS OWNER USEDBYTES MSGS LSPID LRPID",
-        Ipc::Memory => "KEY ID PERMS OWNER SIZE NATTCH STATUS CPID LPID",
+        Ipc::Memory => "KEY ID PERMS OWNER SIZE NATTCH STATUS CTIME CPID LPID COMMAND",
         Ipc::Semaphore => "KEY ID PERMS OWNER NSEMS",
     };
     let p = bu_proc::Proc::new("/");
+    let mut rows = Vec::new();
+    let zone = bu_time::Zone::load(std::env::var("TZ").ok().as_deref())
+        .unwrap_or_else(|_| bu_time::Zone::utc());
     for (id, r) in ipc_entries(kind)? {
-        if headings {
-            writeln!(out, "{header}")?;
-            headings = false
-        }
         let uid = (r[0] >> 32) as u32;
         let owner = p.user(uid).unwrap_or_else(|_| uid.to_string().into_bytes());
-        out.write_all(&fields(kind, id, &r, &owner, bytes).join(&b' '))?;
-        writeln!(out)?
+        let mut row = fields(kind, id, &r, &owner, bytes);
+        if matches!(kind, Ipc::Memory) {
+            let time = bu_time::Timestamp::new(r[9] as i64, 0)
+                .and_then(|t| zone.format(t, "%H:%M"))
+                .unwrap_or_default();
+            row.insert(7, time.into_bytes());
+            let mut command = p.cmdline(r[10] as u32).unwrap_or_default().join(&b' ');
+            for byte in &mut command {
+                if byte.is_ascii_control() {
+                    *byte = b'?';
+                }
+            }
+            row.push(command);
+        }
+        rows.push(row)
     }
-    Ok(())
+    bu_proc::write_table(
+        &mut out,
+        &header.split_whitespace().collect::<Vec<_>>(),
+        &rows,
+        headings,
+        &["KEY", "ID", "STATUS", "MSGS", "COMMAND"],
+    )
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(argv) {
