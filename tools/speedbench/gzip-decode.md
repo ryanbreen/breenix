@@ -14,10 +14,12 @@ It stops at the final code. Both are safe code.
 
 For dynamic blocks, the decoder scans the 2,048 first-table entries
 to join adjacent codes if the longest literal or length code exceeds
-11 bits or the declared distance alphabet reaches beyond 8 KiB.
-The second condition catches long streams of hex digits, DNA letters,
-and decimal numbers. Their short codes let one lookup decode two
-symbols, but the code-width test alone skipped the join in #4116.
+11 bits. For shorter codes it also scans when the declared distance
+alphabet reaches beyond 8 KiB and at most 32 literal bytes have codes.
+That many different bytes fit in five bits apiece at equal width, so
+an 11-bit lookup has room for two. The actual Huffman widths vary.
+This catches long streams of hex digits, DNA letters, and decimal
+numbers that the code-width test alone missed in #4116.
 
 Distance is a hint about the history available to the encoder. It
 can overestimate the size of a block that refers to an earlier block,

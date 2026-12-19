@@ -302,9 +302,12 @@ impl Trees {
         }
         self.literal.literals(&lengths[..nl])?;
         // The 2,048-entry join scan can cost more than a small block.
-        // A large stream over a narrow alphabet also has short codes,
-        // but its distance codes often reach beyond 8 KiB.
-        if self.literal.second != 0 || DIST[nd - 1] > 8192 {
+        // For short codes, look for both long distances and an alphabet
+        // narrow enough for two equal-width literals in one lookup.
+        if self.literal.second != 0
+            || (DIST[nd - 1] > 8192
+                && lengths[..256].iter().filter(|&&n| n != 0).count() <= 1 << (LITERAL_BITS / 2))
+        {
             self.literal.join_literals();
         }
         self.distance.distances(&lengths[nl..nl + nd])
