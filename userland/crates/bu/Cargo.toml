@@ -166,6 +166,16 @@ tree = { path = "../../tree" }
 true = { path = "../../true" }
 truncate = { path = "../../truncate" }
 tset = { path = "../../tset" }
+csplit = { path = "../../csplit" }
+fmt = { path = "../../fmt" }
+namei = { path = "../../namei" }
+numfmt = { path = "../../numfmt" }
+pr = { path = "../../pr" }
+ptx = { path = "../../ptx" }
+rename = { path = "../../rename" }
+shred = { path = "../../shred" }
+uuidgen = { path = "../../uuidgen" }
+whereis = { path = "../../whereis" }
 tsort = { path = "../../tsort" }
 tty = { path = "../../tty" }
 ul = { path = "../../ul" }

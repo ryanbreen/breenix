@@ -166,6 +166,7 @@ dependencies = [
  "comm",
  "cp",
  "cpio",
+ "csplit",
  "cut",
  "date",
  "dc",
@@ -194,6 +195,7 @@ dependencies = [
  "fgrep",
  "find",
  "flock",
+ "fmt",
  "fold",
  "free",
  "fuser",
@@ -246,11 +248,13 @@ dependencies = [
  "mktemp",
  "more",
  "mv",
+ "namei",
  "nice",
  "nl",
  "nohup",
  "nologin",
  "nproc",
+ "numfmt",
  "od",
  "openvt",
  "paste",
@@ -262,14 +266,17 @@ dependencies = [
  "pinky",
  "pkill",
  "pmap",
+ "pr",
  "printenv",
  "printf",
  "ps",
  "pstree",
+ "ptx",
  "pwd",
  "pwdx",
  "readlink",
  "realpath",
+ "rename",
  "renice",
  "reset",
  "resize",
@@ -292,6 +299,7 @@ dependencies = [
  "sha384sum",
  "sha512sum",
  "showkey",
+ "shred",
  "shuf",
  "sleep",
  "sort",
@@ -335,6 +343,7 @@ dependencies = [
  "utmpdump",
  "uudecode",
  "uuencode",
+ "uuidgen",
  "vdir",
  "vi",
  "view",
@@ -343,6 +352,7 @@ dependencies = [
  "wall",
  "watch",
  "wc",
+ "whereis",
  "which",
  "who",
  "whoami",
@@ -634,6 +644,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-uuid"
+version = "0.1.0"
+dependencies = [
+ "bu-hash",
+]
+
+[[package]]
 name = "bu-vt"
 version = "0.1.0"
 dependencies = [
@@ -852,6 +869,18 @@ name = "cpio"
 version = "0.1.4"
 dependencies = [
  "bu-archive",
+]
+
+[[package]]
+name = "csplit"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-regex",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1144,6 +1173,17 @@ name = "flock"
 version = "0.1.4"
 dependencies = [
  "bu-run",
+ "bu-sys",
+]
+
+[[package]]
+name = "fmt"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
  "bu-sys",
 ]
 
@@ -1673,6 +1713,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "namei"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "nice"
 version = "0.1.4"
 dependencies = [
@@ -1711,6 +1761,20 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "numfmt"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-human",
+ "bu-io",
+ "bu-num",
+ "bu-opt",
+ "bu-quote",
+ "bu-screen",
  "bu-sys",
 ]
 
@@ -1824,6 +1888,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pr"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-screen",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "printenv"
 version = "0.1.4"
 dependencies = [
@@ -1865,6 +1942,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ptx"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-regex",
+ "bu-sys",
+]
+
+[[package]]
 name = "pwd"
 version = "0.1.4"
 dependencies = [
@@ -1898,6 +1987,17 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "rename"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
  "bu-sys",
 ]
 
@@ -2097,6 +2197,17 @@ version = "0.1.4"
 dependencies = [
  "bu-keyboard",
  "bu-screen",
+]
+
+[[package]]
+name = "shred"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-human",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
 ]
 
 [[package]]
@@ -2540,6 +2651,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "uuidgen"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+ "bu-uuid",
+]
+
+[[package]]
 name = "vdir"
 version = "0.1.4"
 dependencies = [
@@ -2620,6 +2742,16 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "whereis"
+version = "0.1.0"
+dependencies = [
+ "bu-case",
+ "bu-diag",
+ "bu-sys",
+ "bu-walk",
 ]
 
 [[package]]

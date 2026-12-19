@@ -1,0 +1,32 @@
+.TH RENAME 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+rename \- substitute text in file names or link targets
+.SH SYNOPSIS
+.B rename [OPTION]... FROM TO FILE...
+.SH DESCRIPTION
+Replace the first literal FROM in each final component with TO.
+If FROM or TO contains a slash, match against the whole path.
+An empty FROM inserts TO at the start.
+Existing destinations may be overwritten. Preview changes with
+.B \-nv
+before renaming a group of files.
+.TP
+.B \-v, \-\-verbose
+Print the old and new names for each change.
+.TP
+.B \-n, \-\-no\-act
+Perform the checks without changing files.
+.TP
+.B \-s, \-\-symlink
+Apply the substitution to the destination stored in each symbolic link.
+Leave the name of the link and the referenced file alone.
+.TP
+.B \-a, \-\-all
+Change all nonoverlapping matches. With an empty FROM, insert TO at
+each end and between adjacent characters.
+.TP
+.B \-l, \-\-last
+Select the rightmost match instead.
+.SH EXIT STATUS
+Return 0 for success, 1 for failure, 2 for mixed results,
+or 4 if no name changed.

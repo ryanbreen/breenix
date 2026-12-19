@@ -1,0 +1,86 @@
+{
+  "format": 1,
+  "program": "rename",
+  "binary": "rename",
+  "cases": [
+    {
+      "id": "move",
+      "argv": [
+        "-v",
+        "old",
+        "new",
+        "old/old.old"
+      ],
+      "fixture": "sample",
+      "source": "gnu",
+      "tree": [
+        "old"
+      ]
+    },
+    {
+      "id": "preview",
+      "argv": [
+        "-nv",
+        "old/",
+        "other/",
+        "old/old.old"
+      ],
+      "fixture": "sample",
+      "source": "gnu",
+      "tree": [
+        "old"
+      ]
+    },
+    {
+      "id": "retarget",
+      "argv": [
+        "-sv",
+        "old",
+        "new",
+        "ptr"
+      ],
+      "fixture": "sample",
+      "source": "gnu"
+    },
+    {
+      "id": "miss",
+      "argv": [
+        "old",
+        "new",
+        "ptr"
+      ],
+      "fixture": "sample",
+      "source": "gnu"
+    },
+    {
+      "id": "native",
+      "argv": [
+        "-nv",
+        {
+          "hex": "61ff62"
+        },
+        "x",
+        {
+          "hex": "61ff62"
+        }
+      ],
+      "fixture": "sample",
+      "source": "gnu"
+    },
+    {
+      "id": "mixed",
+      "argv": [
+        "-v",
+        "old",
+        "new",
+        "old/old.old",
+        "old-missing"
+      ],
+      "fixture": "sample",
+      "source": "gnu",
+      "tree": [
+        "old"
+      ]
+    }
+  ]
+}
