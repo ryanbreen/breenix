@@ -7,6 +7,7 @@
     {
       "id": "structured",
       "argv": [],
+      "env": {"BTEST_ROOT": "1"},
       "source": "gnu"
     }
   ]
