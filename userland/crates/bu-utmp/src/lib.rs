@@ -219,7 +219,12 @@ fn locked(path: &Path) -> io::Result<File> {
         .truncate(false)
         .mode(0o600)
         .open(path)?;
-    bu_sys::process::flock(f.as_fd(), bu_sys::process::LOCK_EX)?;
+    // Breenix uses the flock(2) operation numbers from the Linux ABI.
+    #[cfg(target_os = "breenix")]
+    const LOCK_EX: i32 = 2;
+    #[cfg(not(target_os = "breenix"))]
+    use bu_sys::process::LOCK_EX;
+    bu_sys::process::flock(f.as_fd(), LOCK_EX)?;
     Ok(f)
 }
 pub fn append(path: &Path, record: &Record) -> io::Result<()> {
