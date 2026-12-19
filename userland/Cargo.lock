@@ -709,6 +709,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-netcfg"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "libbreenix",
+]
+
+[[package]]
 name = "bu-num"
 version = "0.1.0"
 
