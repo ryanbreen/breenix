@@ -56,7 +56,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
 use bu_flate::{Format, Work};
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, BufReader, Read, Seek, SeekFrom, Write},
     os::unix::{
         ffi::OsStrExt,
         fs::{MetadataExt, PermissionsExt},
@@ -96,32 +96,46 @@ fn convert(path: &Path, decode: bool) -> io::Result<()> {
     {
         return Err(io::Error::other("required by the loader"));
     }
-    let data = fs::read(path)?;
-    let gzip = data.windows(3).position(|w| w == [31, 139, 8]);
+    let mut input = BufReader::new(fs::File::open(path)?);
+    let mut prefix = [0; 2];
+    let script = meta.len() >= 2 && {
+        input.read_exact(&mut prefix)?;
+        prefix == *b"#!"
+    };
+    // Scan scripts for a gzip header without retaining the loader or payload.
+    let mut start = None;
+    if script {
+        let mut window = [0, 0, b'#', b'!'];
+        for (i, byte) in input.by_ref().bytes().enumerate() {
+            window.rotate_left(1);
+            window[3] = byte?;
+            if window[1..] == [31, 139, 8] {
+                if !decode {
+                    return Err(io::Error::other("already compressed"));
+                }
+                if window[0] == b'\n' {
+                    start = Some(i as u64);
+                }
+                break;
+            }
+        }
+    }
     let (tmp, mut file) =
         bu_sys::ScratchFile::create(path.with_file_name(format!(".gzexe-{}", std::process::id())))?;
     if decode {
-        let start = gzip
-            .filter(|&n| n > 0 && data.starts_with(b"#!") && data[n - 1] == b'\n')
-            .ok_or(io::ErrorKind::InvalidData)?;
-        bu_flate::decode(
-            &mut &data[start..],
-            &mut file,
-            Format::Gzip,
-            &mut Work::default(),
-        )?;
+        let offset = start.ok_or(io::ErrorKind::InvalidData)?;
+        input.seek(SeekFrom::Start(offset))?;
+        bu_flate::decode(&mut input, &mut file, Format::Gzip, &mut Work::default())?;
     } else {
-        if data.starts_with(b"#!") && gzip.is_some() {
-            return Err(io::Error::other("already compressed"));
-        }
+        input.rewind()?;
         let loader = LOADER.replace("START", &(LOADER.lines().count() + 1).to_string());
         file.write_all(loader.as_bytes())?;
-        let stats = bu_flate::encode(&mut data.as_slice(), &mut file, Format::Gzip, 9, None, 0)?;
+        let stats = bu_flate::encode(&mut input, &mut file, Format::Gzip, 9, None, 0)?;
         let payload = file.metadata()?.len() - loader.len() as u64 - stats.header - 8;
-        let saved = if data.is_empty() {
+        let saved = if stats.size == 0 {
             0.0
         } else {
-            100.0 * (1.0 - payload as f64 / data.len() as f64)
+            100.0 * (1.0 - payload as f64 / stats.size as f64)
         };
         let mut err = io::stderr().lock();
         err.write_all(path.as_os_str().as_bytes())?;
