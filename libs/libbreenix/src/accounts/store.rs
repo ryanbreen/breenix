@@ -12,7 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub type Result<T> = std::result::Result<T, String>;
-const MAX_DATABASE: u64 = 1024 * 1024;
+pub(super) const MAX_DATABASE: u64 = 1024 * 1024;
 static WRITER: Mutex<()> = Mutex::new(());
 extern "C" {
     fn geteuid() -> u32;
@@ -102,6 +102,7 @@ fn sync_dir(path: &Path) -> Result<()> {
 }
 
 /// Held across the initial read, database publication and home operations.
+/// The holder finds no lost edit: acquisition undoes one, or fails.
 /// POSIX locks are released by close or process exit; a crash leaves no stale lock.
 pub struct Lock {
     file: File,
@@ -138,10 +139,12 @@ impl Lock {
             return Err("password lock changed during open".into());
         }
         lock_fd(file.as_raw_fd(), true)?;
-        Ok(Self {
+        let lock = Self {
             file,
             _thread: thread,
-        })
+        };
+        super::journal::reclaim(root)?;
+        Ok(lock)
     }
 }
 impl Drop for Lock {

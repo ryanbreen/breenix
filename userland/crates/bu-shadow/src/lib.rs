@@ -81,7 +81,6 @@ fn root_path(tool: &str, args: &Args) -> Result<PathBuf> {
 
 fn run(tool: &str, args: &Args, root: &Path, target: &[u8], live: bool) -> Result<()> {
     let lock = ac::Lock::acquire_prefix(root)?;
-    commands::locks::reclaim(root)?;
     let old = Db::load(root)?;
     let mut db = old.clone();
     let check = matches!(tool, "pwck" | "grpck");

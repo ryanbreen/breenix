@@ -103,19 +103,24 @@ entry. The first would leave an account that the other commands refuse.
 Before these commands publish, they copy the four files and the new contents
 into the private directory, and a `publishing` file there then marks the set as
 incomplete. If the writer dies before it removes that file, the cleanup child
-puts the original bytes back. An account command that gets the record lock
-first does the same before it reads the files. The writer's process ID does not
-matter for this. A dead writer may not be reaped yet, and its number may belong
-to another process by now. A failed undo keeps the copies and the locks, and
-the next command tries again.
+puts the original bytes back. If another command or the boot-time merge of
+factory accounts gets the record lock first, it does the same before it reads
+the files. `Lock` in libbreenix runs the undo, so it covers the account functions
+there too. The writer's process ID does not matter for this. A dead writer may
+not be reaped yet, and its number may belong to another process by now. A failed
+undo keeps the copies and the locks, and the next command tries again.
 
-The undo writes only the files that the lost edit replaced. The account
-functions of libbreenix and the boot-time merge of factory accounts do not read
-the `publishing` file. If one of those files no longer has the lost edit's
-contents, someone changed it later, and the undo does not write to the set. If
-one of the four lock files was removed by hand, the copies count as out of date
-and are not used. If the power fails between two renames, each file is still
-old or new, but the two can disagree.
+The undo writes only the files that the lost edit replaced. An editor that
+ignores the record lock, or a C program that takes it with `lckpwdf`, can change
+one of them before the undo. The undo then leaves the databases alone. Account
+commands fail and name that file and the private directory, which keeps the
+journal and the `original-` copies. To go back to the files from before the lost edit, copy
+`original-` over the named file and run any account command. To keep the present
+files, first make the pair consistent, and then remove one of the four lock
+files. The copies then count as out of date, and the next command deletes them.
+
+If the power fails between two renames, each file is still old or new, but the
+two can disagree.
 The Debian-style service account default uses the local name for GID 65534
 when nogroup is absent. The image provides /usr/sbin/nologin via /bin/nologin.
 

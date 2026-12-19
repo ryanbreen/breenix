@@ -26,6 +26,8 @@ impl PasswordLock {
 }
 
 #[cfg(feature = "std")]
+pub mod journal;
+#[cfg(feature = "std")]
 mod store;
 #[cfg(feature = "std")]
 pub use store::*;

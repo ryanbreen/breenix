@@ -22,18 +22,8 @@ fn watch(
         .map_err(ioerr)
 }
 
-pub(super) fn scratch(root: &Path) -> Result<()> {
-    for name in ["shadow+", "gshadow+", "group+", "passwd+"] {
-        match fs::remove_file(root.join("etc").join(name)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(ioerr(e)),
-        }
-    }
-    Ok(())
-}
 pub fn guarded(root: &Path, operation: impl FnOnce() -> Result<()>) -> Result<()> {
-    with_recovery(root, operation, || scratch(root))
+    with_recovery(root, operation, || ac::journal::scratch(root))
 }
 
 pub(super) fn with_recovery(
@@ -64,8 +54,10 @@ pub(super) fn with_recovery(
     let (_, status) = shell::wait(pid, true, false)
         .map_err(ioerr)?
         .ok_or("missing account cleanup status")?;
+    // After a failed operation, its own error says more.
+    result?;
     if !status.success() {
         return Err("account cleanup failed".into());
     }
-    result
+    Ok(())
 }

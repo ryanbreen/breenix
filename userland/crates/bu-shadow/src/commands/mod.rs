@@ -7,7 +7,7 @@ mod adduser;
 pub(super) mod deluser;
 mod editor;
 mod groups;
-pub(super) mod locks;
+mod locks;
 mod passwords;
 mod profile;
 #[cfg(test)]
@@ -46,7 +46,6 @@ fn target<'a>(db: &'a Db, a: &Args, uid: u32) -> Result<&'a [u8]> {
 
 fn snapshot(root: &Path) -> Result<Db> {
     let _lock = ac::Lock::acquire_prefix(root)?;
-    locks::reclaim(root)?;
     let db = Db::load(root)?;
     db.validate_edit()?;
     Ok(db)
@@ -172,10 +171,10 @@ fn publish_at(
         ac::replace(root, "gshadow", &bytes, 0o600, checkpoint)?;
     }
     let writes = db.writes(root, &old)?;
-    locks::begin(root, &writes)?;
+    ac::journal::begin(root, &writes)?;
     checkpoint()?;
     ac::replace_set(root, &writes, checkpoint)?;
-    locks::commit(root, std::process::id())
+    ac::journal::commit(root, std::process::id())
 }
 
 fn guarded(root: &Path, old: &Db, op: impl FnOnce(&Path) -> Result<()>) -> Result<()> {

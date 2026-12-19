@@ -1,6 +1,7 @@
 //! Byte records described by passwd(5), shadow(5), group(5), and gshadow(5).
 use super::*;
-use std::{collections::BTreeSet, fs::File, io::Read, os::unix::fs::MetadataExt};
+pub use ac::journal::read;
+use std::{collections::BTreeSet, os::unix::fs::MetadataExt};
 
 const LIMIT: usize = 1 << 20;
 pub type Row = Vec<Vec<u8>>;
@@ -36,38 +37,6 @@ pub fn trusted(root: &Path) -> Result<()> {
         }
     }
     Ok(())
-}
-pub fn read(root: &Path, name: &str, mode: u32) -> Result<Option<Vec<u8>>> {
-    let path = root.join("etc").join(name);
-    let m = match fs::symlink_metadata(&path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(ioerr(e)),
-    };
-    let uid = bu_sys::user_ids().1;
-    if !m.is_file()
-        || m.uid() != uid
-        || (uid == 0 && m.gid() != 0)
-        || m.nlink() != 1
-        || m.mode() & 0o7777 != mode
-    {
-        return Err(format!(
-            "unsafe {name} ownership, type, link count, or mode"
-        ));
-    }
-    let file = File::open(path).map_err(ioerr)?;
-    let opened = file.metadata().map_err(ioerr)?;
-    if (m.dev(), m.ino()) != (opened.dev(), opened.ino()) {
-        return Err("account database changed".into());
-    }
-    let mut bytes = Vec::new();
-    file.take(LIMIT as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(ioerr)?;
-    if bytes.len() > LIMIT {
-        return Err(format!("{name} exceeds 1 MiB"));
-    }
-    Ok(Some(bytes))
 }
 pub(super) fn decode(bytes: &[u8], name: &str) -> Result<Table> {
     let mut rows = Table::new();

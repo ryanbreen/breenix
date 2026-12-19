@@ -248,29 +248,44 @@ fn a_command_in_its_own_process() {
 }
 
 /// Run an account command, with an editor that leaves the file as it is.
-fn command(root: &Path, line: &str) {
-    let done = std::process::Command::new(std::env::current_exe().unwrap())
+fn attempt(root: &Path, line: &str) -> std::process::Output {
+    std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "commands::tests::a_command_in_its_own_process"])
         .env(ROOT, root)
         .env(COMMAND, line)
         .env("VISUAL", "true")
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+fn command(root: &Path, line: &str) {
+    let done = attempt(root, line);
     assert!(done.status.success(), "{line}: {done:?}");
 }
 
 /// Kill a publication at each step, with a cleaner that cannot undo it. `then`
 /// gets the writer, not yet reaped, and its private directory, whenever the
-/// journal is pending and a database has changed. Returns how often.
+/// journal is pending. Returns how often.
 fn lost(
     label: &str,
     group: bool,
+    then: impl FnMut(usize, &Path, &mut std::process::Child, &Path),
+) -> usize {
+    lost_from(label, group, |_| (), then)
+}
+
+/// The same, from files that `prepare` changes in etc first.
+fn lost_from(
+    label: &str,
+    group: bool,
+    prepare: impl Fn(&Path),
     mut then: impl FnMut(usize, &Path, &mut std::process::Child, &Path),
 ) -> usize {
     let mut pending = 0;
     for stop in 0.. {
         let root = tree(label, true);
         let etc = root.join("etc");
+        prepare(&etc);
         let blocked = etc.join(if group { "passwd+" } else { "gshadow+" });
         fs::create_dir(&blocked).unwrap();
         let pair = if group { "group" } else { "passwd" };
@@ -289,7 +304,7 @@ fn lost(
             .find(|name| name.starts_with(".account-edit-"))
             .map(|name| etc.join(name));
         if let Some(private) = private {
-            if private.join("publishing").exists() && !original(&root) {
+            if private.join("publishing").exists() {
                 then(pending, &root, &mut writer, &private);
                 pending += 1;
             }
@@ -349,30 +364,94 @@ fn a_change_after_a_lost_edit_survives_the_undo() {
     }
 }
 
-/// The account functions of libbreenix take the record lock and do not know
-/// the journal. The undo must not replace what they wrote.
+/// The boot-time merge of factory accounts publishes without a journal. It
+/// must undo a lost edit first. Otherwise a later undo takes its accounts for
+/// those of the lost edit, or finds other contents than it expects.
 #[test]
-fn an_undo_leaves_a_later_change_alone() {
-    for group in [true, false] {
-        let pending = lost("foreign", group, |n, root, _, _| {
-            let file = |name: &str| fs::read(root.join("etc").join(name)).unwrap();
-            let shadow = limited(&file("shadow"));
-            let lock = ac::Lock::acquire_prefix(root).unwrap();
-            ac::replace(root, "shadow", &shadow, 0o600, &mut || Ok(())).unwrap();
-            drop(lock);
-            let passwd = file("passwd");
-            // The half of a user edit that stays may be refused here.
-            let read = snapshot(root);
-            assert!(file("shadow") == shadow, "group {group}, {n}");
-            if group {
-                read.unwrap();
-                for (name, _, data) in TABLES.iter().filter(|t| t.0 != "shadow") {
-                    assert!(file(name) == *data, "{n}, {name}");
-                }
+fn a_factory_merge_after_a_lost_edit_keeps_every_account() {
+    // With `next` there already, the merge writes what the lost edit would have.
+    let same = [
+        (
+            "passwd",
+            "ann:x:1:10::/:/bin/sh\nnext:x:2:10::/:/bin/sh\n",
+            "new:x:4:10::/:/bin/sh\n",
+        ),
+        (
+            "shadow",
+            "ann:!:1::::::\nnext:!:1::::::\n",
+            "new:!:1::::::\n",
+        ),
+    ];
+    let users = std::str::from_utf8(TABLES[0].2).unwrap();
+    let other = [
+        ("passwd", users, "svc:x:5:10::/:/bin/sh\n"),
+        (
+            "shadow",
+            "ann:!:1::::::\nbob:!:1::::::\ncat:!:1::::::\n",
+            "svc:!:1::::::\n",
+        ),
+    ];
+    for files in [same, other] {
+        let prepare = |etc: &Path| {
+            for (name, before, _) in files {
+                fs::write(etc.join(name), before).unwrap()
             }
-            assert!(file("passwd") == passwd, "group {group}, {n}");
-            assert!(names(root).is_empty(), "group {group}, {n}");
+        };
+        let pending = lost_from("factory", false, prepare, |n, root, writer, _| {
+            writer.wait().unwrap();
+            let factory = root.join("usr/share/factory/etc");
+            fs::create_dir_all(&factory).unwrap();
+            for (name, _, row) in files {
+                fs::write(factory.join(name), row).unwrap();
+            }
+            ac::reconcile_system(root, &mut || Ok(())).unwrap();
+            command(root, "vipw");
+            for (name, before, row) in files {
+                let now = fs::read_to_string(root.join("etc").join(name)).unwrap();
+                assert_eq!(now, format!("{before}{row}"), "{n}, {name}");
+            }
+            assert!(names(root).is_empty(), "{n}");
         });
-        assert!(pending >= 3, "{pending}");
+        assert!(pending > 10, "{pending}");
     }
+}
+
+/// An editor that ignores the locks can still change a file of the set. The
+/// undo then leaves the files alone, and the next writers name the conflict.
+#[test]
+fn a_conflict_keeps_the_journal_and_the_original_files() {
+    let pending = lost("conflict", false, |n, root, writer, private| {
+        writer.wait().unwrap();
+        let file = |name: &str| root.join("etc").join(name);
+        let passwd = fs::read(file("passwd")).unwrap();
+        fs::write(file("shadow"), b"hand:!:1::::::\n").unwrap();
+        for tool in ["chage -M 30 ann", "vipw"] {
+            let done = attempt(root, tool);
+            // The test runner prints the error of a failed test there.
+            let error = String::from_utf8_lossy(&done.stdout);
+            assert!(!done.status.success(), "{n}, {tool}");
+            assert!(
+                error.contains("shadow changed after a lost edit"),
+                "{n}, {tool}: {error}"
+            );
+        }
+        assert!(ac::reconcile_system(root, &mut || Ok(())).is_err(), "{n}");
+        assert_eq!(
+            fs::read(file("shadow")).unwrap(),
+            b"hand:!:1::::::\n",
+            "{n}"
+        );
+        assert!(fs::read(file("passwd")).unwrap() == passwd, "{n}");
+        assert!(private.join("publishing").exists(), "{n}");
+        for (name, _, data) in TABLES {
+            let saved = fs::read(private.join(format!("original-{name}"))).unwrap();
+            assert_eq!(saved, data, "{n}, {name}");
+        }
+        // The administrator puts the saved file back, and the undo finishes.
+        fs::copy(private.join("original-shadow"), file("shadow")).unwrap();
+        command(root, "vipw");
+        assert!(original(root), "{n}");
+        assert!(names(root).is_empty(), "{n}");
+    });
+    assert!(pending > 10, "{pending}");
 }
