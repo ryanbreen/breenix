@@ -151,6 +151,7 @@ without a shadow line cannot log in.
 
 | Tool | Path, mode | Behaviour |
 |---|---|---|
+| `chage -l` | `/usr/bin`, 0755 | Listing live aging data requires root even for the caller's own account. The binary has no set-ID privilege and shadow is mode 0600. |
 | `useradd [-u] [-g] [-G] [-s] [-d] [-m] name` | `/usr/sbin`, 0755 | Root only. Regular useradd and groupadd allocate above the highest ID in the configured range (minimum 1000 by default). New users get a same-named group and a locked hash; `-m` makes the home 0700 from `/etc/skel`. |
 | `userdel [-r]`, `usermod [-G -a -s -L -U -e]`, `groupadd`, `groupdel` | `/usr/sbin`, 0755 | userdel refuses while the user has processes, and `-r` removes only a home the user owns. |
 | `passwd [name]` | `/usr/bin`, 4755 root | Your own password after the old one; root may set anyone's. At least 8 characters. |

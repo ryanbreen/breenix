@@ -33,8 +33,10 @@ real and effective IDs. Each database or configuration file is limited to
 Changed databases are published in shadow, gshadow (when present), group,
 and passwd order. For each,
 the writer creates `<file>+` with `create_new(true)`, sets the final owner and mode, writes
-the buffer with `write_all`, fsyncs the file, renames it over the database, and fsyncs `/etc`.
-An error drops the scratch file. The commands block catchable termination
+the buffer with `write_all`, and fsyncs the file. All scratch files must succeed
+before the first rename. The writer syncs `/etc` after each rename. If either
+step fails, it attempts to restore the original bytes in reverse order and
+reports any restoration failure. The commands block catchable termination
 signals while editing. Before locking, a writer forks a cleanup process
 that waits on a pipe. The writer signals completion only after releasing
 the lock. On premature EOF the helper takes the lock, removes abandoned
@@ -50,13 +52,14 @@ The administration tools in `/usr/sbin` are `useradd`, `userdel`, `usermod`,
 `groupadd`, `groupdel`, `groupmod`, `pwck`, and `grpck`. The commands
 `chage` and `mkpasswd` live in `/usr/bin`. The layout specifies mode 0755. Editing
 the live database requires root. Without `-g`, useradd normally
-creates a private group. The default UID is the first unused ID at or above
-1000, the home `/home/<name>`, and the shell `/bin/bsh`. `-m` creates the home
+creates a private group. Regular UID and GID allocation starts at 1000 by default
+and advances past the largest ID in range. The default home is `/home/<name>` and the shell is `/bin/bsh`.
+`-m` leaves an existing directory intact. Otherwise it creates the home
 0700 and copies regular files and directories from `/etc/skel`, preserving
 ordinary permission bits and setting ownership to the account. Skeleton links
 and special files are refused. Automatic home operations require trusted,
 root-owned parents. userdel -r additionally requires the account to own the
-home. userdel refuses system accounts and requires an explicit force
+home. userdel protects UID zero and requires an explicit force
 option for an account with running processes. Group deletion refuses
 a group used as a primary group. A group ID change also updates the
 primary group fields that contain the old ID. Existing gshadow records
