@@ -9,6 +9,11 @@ Print each input in order. Read standard input for a dash or no operands.
 By default each page has a date, a title, and a page number.
 The date comes from the input file's modification time, or from the
 current clock when reading standard input or merging files.
+.PP
+Lines are printed as they are read, so neither a long line nor a long page has
+to fit in memory. Columns that run down the page are the exception: pr holds
+one page of them, and keeps at most 16 bytes of a line for each column of its
+width, or 4096 bytes if that is more.
 .SH OPTIONS
 .TP
 .B \-h TEXT
@@ -37,7 +42,8 @@ Fill that many columns down each page. For example, \-3 uses three columns.
 Add \-a to fill rows across the page.
 .TP
 .B \-m
-Print files side by side, sharing one line number per row.
+Print files side by side, sharing one line number per row. Dashes given more
+than once take turns reading lines from standard input.
 .TP
 .B \-w N
 Use width N for headings and multiple columns. The default is 72.
