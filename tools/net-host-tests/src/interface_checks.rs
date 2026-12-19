@@ -198,7 +198,45 @@ fn administrative_changes_always_leave_room_for_a_lease() {
 }
 
 #[test]
-fn down_drops_the_routes_and_up_restores_only_the_connected_ones() {
+fn aliases_leave_a_lease_its_route_slots_too() {
+    let table = &mut Table::new();
+    let slash24 = [255, 255, 255, 0];
+    for at in 0..14 {
+        table.add_route(&route([203, 0, at, 0], slash24)).unwrap();
+    }
+    let alias = [198, 51, 100, 1];
+    assert_eq!(set(table, SIOCSIFADDR, "eth0:1", alias), Err(ENOBUFS));
+    table.delete_route(&route([203, 0, 0, 0], slash24)).unwrap();
+    set(table, SIOCSIFADDR, "eth0:1", alias).unwrap();
+    // The alias takes its one route along to another mask.
+    set(table, SIOCSIFNETMASK, "eth0:1", [255, 255, 255, 240]).unwrap();
+    assert_eq!(table.add_route(&route([203, 0, 0, 0], slash24)), Err(ENOBUFS));
+
+    // Down, the routes are gone, but the alias's slot is kept for its return.
+    set_flags(table, "eth0", 0).unwrap();
+    let reject = |at| RouteRequest { flags: RTF_REJECT, ..route([203, 0, at, 0], slash24) };
+    for at in 0..13 {
+        table.add_route(&reject(at)).unwrap();
+    }
+    assert_eq!(table.add_route(&reject(13)), Err(ENOBUFS));
+    set_flags(table, "eth0", IFF_UP).unwrap();
+    table.set_lease(LEASE, false);
+    assert_eq!(next_hop(table, [198, 51, 100, 9]), Some([198, 51, 100, 9]));
+    assert_eq!(next_hop(table, [10, 0, 2, 9]), Some([10, 0, 2, 9]));
+    assert_eq!(next_hop(table, [8, 8, 8, 8]), Some(LEASE.gateway));
+}
+
+#[test]
+fn a_loopback_alias_leaves_the_ethernet_route_to_its_network() {
+    let table = &mut leased();
+    set(table, SIOCSIFADDR, "lo:1", [10, 0, 2, 5]).unwrap();
+    set(table, SIOCSIFNETMASK, "lo:1", LEASE.mask).unwrap();
+    set_flags(table, "lo:1", 0).unwrap();
+    assert_eq!(next_hop(table, [10, 0, 2, 42]), Some([10, 0, 2, 42]));
+}
+
+#[test]
+fn down_drops_the_routes_and_up_restores_the_connected_and_leased_ones() {
     let table = &mut leased();
     let reject = RouteRequest { flags: RTF_REJECT, ..route([192, 0, 2, 0], [255, 255, 255, 0]) };
     table.add_route(&reject).unwrap();
@@ -211,10 +249,8 @@ fn down_drops_the_routes_and_up_restores_only_the_connected_ones() {
 
     assert_eq!(set_flags(table, "eth0", IFF_UP), Ok(Change::Up));
     assert_eq!(next_hop(table, [10, 0, 2, 9]), Some([10, 0, 2, 9]));
-    assert_eq!(next_hop(table, [8, 8, 8, 8]), None);
-    // Checking the lease again after the link returns brings its default back.
-    table.set_lease(LEASE, true);
     assert_eq!(next_hop(table, [8, 8, 8, 8]), Some(LEASE.gateway));
+    assert_eq!(next_hop(table, [192, 0, 2, 1]), None);
     assert_eq!(set_flags(table, "eth0", IFF_UP | IFF_PROMISC), Err(EOPNOTSUPP));
 }
 

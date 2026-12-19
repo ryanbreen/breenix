@@ -380,6 +380,18 @@ fn a_renew_request_goes_out_ahead_of_t1_and_a_silent_server_keeps_the_schedule()
 }
 
 #[test]
+fn cycling_the_interface_between_polls_keeps_the_default_route() {
+    let _guard = setup();
+    for up in [false, true] {
+        INTERFACES.lock().unwrap().set_up(&interface::name("eth0"), up).unwrap();
+    }
+    dhcp::request(dhcp::Request::Renew);
+    dhcp::maintain(MAC, true);
+    assert_eq!(status("last_result"), "renewed");
+    assert!(config().route([203, 0, 113, 1]).is_some());
+}
+
+#[test]
 fn an_address_set_by_hand_stops_the_client_and_is_not_overwritten() {
     let _guard = setup();
     let by_hand = [198, 51, 100, 7];
@@ -407,7 +419,7 @@ fn bringing_the_interface_up_restores_the_default_route_and_checks_the_lease() {
     dhcp::maintain(MAC, true);
     INTERFACES.lock().unwrap().set_up(&eth0, true).unwrap();
     ETHERNET_UP.store(true, Ordering::Relaxed);
-    assert!(config().route([203, 0, 113, 1]).is_none());
+    assert!(config().route([203, 0, 113, 1]).is_some());
     PEER.lock().unwrap().silent = true;
     dhcp::maintain(MAC, true);
     assert!(config().route([203, 0, 113, 1]).is_some());

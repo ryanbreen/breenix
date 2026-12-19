@@ -292,8 +292,7 @@ fn configure_static(config: &StaticConfig) {
 /// Configure `eth0` from the DHCP client's lease, or take the lease's address
 /// and routes away. False when `lease` is refused because the client was
 /// stopped meanwhile: the administrator released it or set an address.
-/// `link_returned` brings back the lease's routes, which `eth0` loses when it
-/// goes down.
+/// `link_returned` brings back the lease's routes, those deleted by hand too.
 pub(crate) fn configure_lease(lease: Option<&dhcp::Lease>, link_returned: bool) -> bool {
     let _guard = net_lock_guard();
     let mut table = INTERFACES.lock();

@@ -17,8 +17,8 @@ pub type Name = [u8; IFNAMSIZ];
 /// `lo`, `eth0`'s own address, and six more.
 pub const MAX_ADDRESSES: usize = 8;
 pub const MAX_ROUTES: usize = 16;
-/// Route slots an administrator's routes leave free, for the connected and
-/// default routes a DHCP lease installs.
+/// Route slots that routes added by hand and aliases leave free, for the route
+/// to the network of `eth0`'s own address and a DHCP lease's default route.
 const LEASE_ROUTES: usize = 2;
 
 /// The smallest interface MTU: the datagram RFC 791 requires an internet
@@ -173,6 +173,18 @@ impl Address {
         broadcast: ANY,
         leased: false,
     };
+
+    /// True for an interface's own address, as opposed to an alias's.
+    fn own(&self) -> bool {
+        self.label == name(self.link.name())
+    }
+
+    /// The network `eth0` has a route to because of this address. The stack
+    /// delivers `lo`'s itself, and a /32 holds only the address.
+    fn network(&self) -> Option<([u8; 4], [u8; 4])> {
+        let routed = self.link == Link::Ethernet && self.mask != ALL_ONES;
+        routed.then(|| (masked(self.ip, self.mask), self.mask))
+    }
 }
 
 /// One IPv4 route.
@@ -466,7 +478,6 @@ impl Table {
         if at.is_none() && self.addresses.len + spare >= MAX_ADDRESSES {
             return Err(ENOBUFS);
         }
-        self.room_for_routes(1)?;
         let mask = class_mask(ip);
         let address = Address {
             link,
@@ -476,6 +487,7 @@ impl Table {
             broadcast: broadcast_of(link, ip, mask),
             leased: false,
         };
+        self.room_for_address(&address, at)?;
         let slot = match at {
             Some(at) => {
                 self.remove_address(at);
@@ -499,7 +511,7 @@ impl Table {
             return Ok(());
         }
         let at = self.position(name).ok_or(EADDRNOTAVAIL)?;
-        self.room_for_routes(1)?;
+        self.room_for_address(&Address { mask, ..address }, Some(at))?;
         let derived = address.broadcast == broadcast_of(address.link, address.ip, address.mask);
         self.addresses.remove(at);
         self.disconnect(address);
@@ -523,7 +535,7 @@ impl Table {
 
     /// netdevice(7)'s IFF_UP. Taking an alias down removes its address; taking
     /// an interface down removes its routes, and bringing it up restores only
-    /// those to its own networks.
+    /// those to its own networks and the lease's default route.
     pub fn set_up(&mut self, name: &Name, up: bool) -> Result<(), i32> {
         let link = Link::of(name)?;
         if label(name) != self::name(link.name()) {
@@ -546,6 +558,9 @@ impl Table {
             let addresses = self.addresses;
             for address in addresses.as_slice().iter().filter(|address| address.link == link) {
                 self.connect(*address);
+            }
+            if link == Link::Ethernet {
+                self.add_lease_gateway();
             }
         } else {
             self.routes.retain(|route| route.link != Some(link));
@@ -607,7 +622,7 @@ impl Table {
         if self.routes().iter().any(|old| Route { leased: false, ..*old } == route) {
             return Err(EEXIST);
         }
-        self.room_for_routes(1 + LEASE_ROUTES)?;
+        self.room_for_route(None)?;
         self.insert_route(route);
         self.refresh();
         Ok(())
@@ -668,7 +683,16 @@ impl Table {
         };
         self.routes.retain(|route| !(route.leased && route.gateway != ANY));
         self.connect(address);
-        if lease.gateway != ANY && self.up && self.routes.len < MAX_ROUTES {
+        self.add_lease_gateway();
+        self.refresh();
+    }
+
+    /// Add the lease's default route, unless `eth0` is down or it has none.
+    fn add_lease_gateway(&mut self) {
+        let Some(lease) = self.lease.filter(|lease| lease.gateway != ANY && self.up) else {
+            return;
+        };
+        if self.routes.len < MAX_ROUTES {
             self.insert_route(Route {
                 gateway: lease.gateway,
                 link: Some(Link::Ethernet),
@@ -676,7 +700,6 @@ impl Table {
                 ..Route::EMPTY
             });
         }
-        self.refresh();
     }
 
     /// Remove the lease's address and routes.
@@ -716,8 +739,30 @@ impl Table {
         first.unwrap_or(self.addresses.len)
     }
 
-    fn room_for_routes(&self, count: usize) -> Result<(), i32> {
-        if self.routes.len + count > MAX_ROUTES {
+    /// Whether the route to the network of `address`, in place of the one at
+    /// `replacing`, fits. `eth0`'s own address has a slot kept for it.
+    fn room_for_address(&self, address: &Address, replacing: Option<usize>) -> Result<(), i32> {
+        if address.own() || address.network().is_none() {
+            return Ok(());
+        }
+        self.room_for_route(replacing)
+    }
+
+    /// ENOBUFS unless one more route leaves `LEASE_ROUTES` slots free. Counted
+    /// are the routes added by hand, and one for each alias, whose route comes
+    /// back when the interface does; the alias at `replacing` is on its way out.
+    fn room_for_route(&self, replacing: Option<usize>) -> Result<(), i32> {
+        let connected = |route: &Route| {
+            route.gateway == ANY
+                && route.metric == 0
+                && route.link == Some(Link::Ethernet)
+                && self.addresses().iter().any(|a| a.network() == Some((route.dst, route.mask)))
+        };
+        let by_hand = self.routes().iter().filter(|route| !route.leased && !connected(route));
+        let aliases = self.addresses().iter().enumerate().filter(|(at, address)| {
+            !address.own() && address.network().is_some() && Some(*at) != replacing
+        });
+        if by_hand.count() + aliases.count() + 1 > MAX_ROUTES - LEASE_ROUTES {
             return Err(ENOBUFS);
         }
         Ok(())
@@ -728,17 +773,16 @@ impl Table {
         self.routes.place(at.unwrap_or(self.routes.len), route);
     }
 
-    /// Add the route to `address`'s own network, unless the interface is down,
-    /// the prefix holds only the address, or another address brought it.
+    /// Add the route to `address`'s own network, unless the interface is down
+    /// or another address brought it.
     fn connect(&mut self, address: Address) {
-        let dst = masked(address.ip, address.mask);
-        if address.link == Link::Loopback || !self.up || address.mask == ALL_ONES {
+        let Some((dst, mask)) = address.network().filter(|_| self.up) else {
             return;
-        }
-        if self.connected(dst, address.mask).is_none() && self.routes.len < MAX_ROUTES {
+        };
+        if self.connected(dst, mask).is_none() && self.routes.len < MAX_ROUTES {
             self.insert_route(Route {
                 dst,
-                mask: address.mask,
+                mask,
                 link: Some(Link::Ethernet),
                 leased: address.leased,
                 ..Route::EMPTY
@@ -756,15 +800,13 @@ impl Table {
     /// Undo `connect` for an address already out of the table, unless another
     /// address is on the same network.
     fn disconnect(&mut self, address: Address) {
-        let dst = masked(address.ip, address.mask);
-        let Some(at) = self.connected(dst, address.mask) else {
+        let Some((dst, mask)) = address.network() else {
             return;
         };
-        let other = self.addresses().iter().find(|other| {
-            other.link == address.link
-                && other.mask == address.mask
-                && masked(other.ip, other.mask) == dst
-        });
+        let Some(at) = self.connected(dst, mask) else {
+            return;
+        };
+        let other = self.addresses().iter().find(|other| other.network() == Some((dst, mask)));
         match other.map(|other| other.leased) {
             Some(leased) => self.routes.items[at].leased = leased,
             None => {
