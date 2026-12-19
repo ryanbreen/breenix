@@ -1,5 +1,20 @@
 use super::*;
 
+#[cfg(target_os = "macos")]
+#[test]
+fn udp_error_with_native_quoted_length() {
+    // Local UDP fixture, including the checksum from the wire.
+    let mut report = [
+        3, 3, 0xd6, 0xc2, 0, 0, 0, 0, 0x45, 0, 30, 0, 0x91, 0x98, 0, 0, 1, 17, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0xcd, 0xca, 0x82, 0x9a, 0, 10, 0, 0,
+    ];
+    report[20..24].copy_from_slice(&Ipv4Addr::LOCALHOST.octets());
+    report[24..28].copy_from_slice(&Ipv4Addr::LOCALHOST.octets());
+    assert!(valid_error(&report));
+    report[29] ^= 1;
+    assert!(!valid_error(&report));
+}
+
 #[test]
 fn odd_echo_checks_wire_bytes_identity_and_sequence() {
     let mut packet = request(0x1234, 7, 1);

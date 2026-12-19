@@ -70,6 +70,18 @@ fn ipv4_body(ip: &[u8], protocol: u8) -> Option<&[u8]> {
     ip.get(start..)
 }
 
+fn valid_error(icmp: &[u8]) -> bool {
+    // macOS delivers the quoted IP length in native order. Reconstruct
+    // that field before checking the ICMP checksum over the wire bytes.
+    #[cfg(target_os = "macos")]
+    if icmp.len() >= 28 {
+        let mut wire = icmp.to_vec();
+        wire[10..12].copy_from_slice(&u16::from_ne_bytes([icmp[10], icmp[11]]).to_be_bytes());
+        return checksum(&wire) == 0;
+    }
+    checksum(icmp) == 0
+}
+
 fn quoted(ip: &[u8], dest: SocketAddrV4, id: u16, seq: u16) -> bool {
     let echo = dest.port() == 0;
     let Some(h) = ipv4_body(ip, if echo { 1 } else { 17 }) else {
@@ -200,7 +212,7 @@ impl Probe {
             return None;
         }
         if matches!(icmp[0], 3 | 11 | 12)
-            && checksum(icmp) == 0
+            && valid_error(icmp)
             && quoted(&icmp[8..], self.target, self.id, self.sequence)
         {
             return Some(Answer {
