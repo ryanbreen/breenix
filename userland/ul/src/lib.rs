@@ -45,6 +45,17 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
         .unwrap_or(&env)
         .to_str()
         .unwrap_or("dumb");
+    if bu_screen::entry(term).is_none()
+        && !matches!(
+            term,
+            "vt220" | "vt102" | "rxvt" | "rxvt-unicode" | "cygwin" | "pcansi"
+        )
+    {
+        diag.error(
+            format_args!("terminal `{term}' is not known, defaulting to `dumb'"),
+            0,
+        );
+    }
     let mut files = parsed.operands;
     if files.is_empty() {
         files.push(std::ffi::OsStr::new("-"));
@@ -125,7 +136,17 @@ fn render(out: &mut impl Write, line: &[u8], term: &str, indicated: bool) -> io:
     let cap = |out: &mut dyn Write, key: &str| -> io::Result<()> {
         if !indicated {
             if let Some((_, _, base)) = bu_screen::capability(key, b"") {
-                if let Some(seq) = bu_screen::template(term, key, base) {
+                let seq = match (term, key) {
+                    ("vt102" | "pcansi", "rmul") => Some(b"\x1b[m".as_slice()),
+                    ("vt220" | "rxvt-unicode", "sgr0") => Some(b"\x1b[m\x1b(B".as_slice()),
+                    ("cygwin" | "pcansi", "sgr0") => Some(b"\x1b[0;10m".as_slice()),
+                    ("vt102" | "rxvt", "sgr0") => Some(b"\x1b[m\x0f".as_slice()),
+                    ("vt220" | "vt102" | "rxvt" | "rxvt-unicode" | "cygwin" | "pcansi", _) => {
+                        Some(base)
+                    }
+                    _ => bu_screen::template(term, key, base),
+                };
+                if let Some(seq) = seq {
                     out.write_all(seq)?;
                 }
             }
