@@ -15,7 +15,7 @@ fn active_store_and_passive_retrieve_binary_path() {
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         (&stream).write_all(b"220 test\r\n").unwrap();
-        super::transfer::serve(std::io::BufReader::new(stream), false).unwrap();
+        super::transfer::serve(std::io::BufReader::new(stream), false, false).unwrap();
     });
     let mut ftp = bu_ftp::Session::open(ctl, false, false).unwrap();
     ftp.set_type(true).unwrap();
@@ -44,7 +44,7 @@ fn control() -> (bu_ftp::Session, std::thread::JoinHandle<()>) {
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         (&stream).write_all(b"220 test\r\n").unwrap();
-        super::transfer::serve(std::io::BufReader::new(stream), false).unwrap();
+        super::transfer::serve(std::io::BufReader::new(stream), false, false).unwrap();
     });
     (bu_ftp::Session::open(ctl, false, false).unwrap(), server)
 }
@@ -53,7 +53,8 @@ fn control() -> (bu_ftp::Session, std::thread::JoinHandle<()>) {
 fn missing_retr_refused_before_preliminary_reply() {
     let (mut ftp, server) = control();
     ftp.expect(b"EPSV", None, b'2').unwrap();
-    ftp.expect(b"RETR", Some(b"Cargo.toml/missing"), b'5').unwrap();
+    ftp.expect(b"RETR", Some(b"Cargo.toml/missing"), b'5')
+        .unwrap();
     ftp.expect(b"QUIT", None, b'2').unwrap();
     server.join().unwrap();
 }
@@ -63,7 +64,18 @@ fn status_uses_control_connection() {
     let (mut ftp, server) = control();
     ftp.expect(b"STAT", None, b'2').unwrap();
     ftp.expect(b"STAT", Some(b"Cargo.toml"), b'2').unwrap();
-    ftp.expect(b"STAT", Some(b"Cargo.toml/missing"), b'5').unwrap();
+    ftp.expect(b"STAT", Some(b"Cargo.toml/missing"), b'5')
+        .unwrap();
     ftp.expect(b"QUIT", None, b'2').unwrap();
     server.join().unwrap();
+}
+
+#[test]
+fn binary_type_before_login() {
+    let mut binary = false;
+    assert_eq!(
+        super::transfer::common(b"TYPE", b"I", &mut binary),
+        Some(b"200 Binary\r\n".as_slice())
+    );
+    assert!(binary);
 }

@@ -38,8 +38,17 @@ pub(super) fn split(bytes: &[u8]) -> (Vec<u8>, &[u8]) {
         words.next().unwrap_or_default(),
     )
 }
-pub(super) fn common(verb: &[u8]) -> Option<&'static [u8]> {
+pub(super) fn common(verb: &[u8], arg: &[u8], binary: &mut bool) -> Option<&'static [u8]> {
     Some(match verb {
+            b"TYPE" if arg.eq_ignore_ascii_case(b"I") || arg.eq_ignore_ascii_case(b"L 8") => {
+                *binary = true;
+                b"200 Binary\r\n"
+            }
+            b"TYPE" if arg.eq_ignore_ascii_case(b"A") || arg.eq_ignore_ascii_case(b"A N") => {
+                *binary = false;
+                b"200 ASCII\r\n"
+            }
+        b"TYPE" => b"504 Unsupported parameter\r\n",
         b"FEAT"=>FEAT,
         b"SYST"=>b"215 UNIX Type: L8\r\n",
         b"NOOP"=>b"200 OK\r\n",
@@ -279,24 +288,16 @@ impl State {
     fn command(&mut self, mut control: &TcpStream, verb: &[u8], arg: &[u8]) -> io::Result<Vec<u8>> {
         let restart = self.restart.take();
         let rename = self.rename.take();
-        if let Some(answer) = common(verb) {
+        if let Some(answer) = common(verb, arg, &mut self.binary) {
             return Ok(answer.to_vec());
         }
         let file = path(arg);
         let target = if arg.is_empty() { Path::new(".") } else { file };
         let reply: &[u8] = match verb {
             b"USER" | b"PASS" => b"503 Already logged in\r\n",
-            b"TYPE" if arg.eq_ignore_ascii_case(b"I") || arg.eq_ignore_ascii_case(b"L 8") => {
-                self.binary = true;
-                b"200 Binary\r\n"
-            }
-            b"TYPE" if arg.eq_ignore_ascii_case(b"A") || arg.eq_ignore_ascii_case(b"A N") => {
-                self.binary = false;
-                b"200 ASCII\r\n"
-            }
             b"MODE" if arg.eq_ignore_ascii_case(b"S") => b"200 Stream\r\n",
             b"STRU" if arg.eq_ignore_ascii_case(b"F") => b"200 File\r\n",
-            b"TYPE" | b"MODE" | b"STRU" => b"504 Unsupported parameter\r\n",
+            b"MODE" | b"STRU" => b"504 Unsupported parameter\r\n",
             b"ALLO" | b"ACCT" => b"202 Not needed\r\n",
             b"ABOR" => {
                 self.channel = None;
@@ -403,11 +404,7 @@ impl State {
                 } else {
                     file
                 };
-                let position = if verb == b"STOR" {
-                    restart
-                } else {
-                    None
-                };
+                let position = if verb == b"STOR" { restart } else { None };
                 if transfer(verb, src, self.binary, position, download, data).is_ok() {
                     b"226 Transfer complete\r\n"
                 } else {
@@ -420,8 +417,15 @@ impl State {
     }
 }
 
-pub(super) fn serve(mut input: BufReader<TcpStream>, log_files: bool) -> io::Result<()> {
-    let mut state = State::default();
+pub(super) fn serve(
+    mut input: BufReader<TcpStream>,
+    log_files: bool,
+    binary: bool,
+) -> io::Result<()> {
+    let mut state = State {
+        binary,
+        ..State::default()
+    };
     let mut bytes = Vec::new();
     while line(&mut input, &mut bytes)? {
         let (verb, arg) = split(&bytes);

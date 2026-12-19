@@ -174,6 +174,7 @@ fn login(stream: TcpStream, opts: Options) -> io::Result<()> {
     let mut input = BufReader::new(stream);
     input.get_mut().write_all(b"220 FTP service ready\r\n")?;
     let mut user = None;
+    let mut binary = false;
     loop {
         let mut command = Secret(Vec::with_capacity(4097));
         if !transfer::line(&mut input, &mut command.0)? {
@@ -199,7 +200,7 @@ fn login(stream: TcpStream, opts: Options) -> io::Result<()> {
                 drop(command);
                 let shown = match result {
                     Ok(accepted) => {
-                        return supervise(input, accepted, &defs, &origin, opts.logging)
+                        return supervise(input, accepted, &defs, &origin, opts.logging, binary)
                     }
                     Err(shown) => shown,
                 };
@@ -208,7 +209,7 @@ fn login(stream: TcpStream, opts: Options) -> io::Result<()> {
                 defs.fail_wait();
                 b"530 Login incorrect\r\n"
             }
-            _ => transfer::common(&verb).unwrap_or(b"530 Login required\r\n"),
+            _ => transfer::common(&verb, arg, &mut binary).unwrap_or(b"530 Login required\r\n"),
         };
         input.get_mut().write_all(response)?;
     }
@@ -220,6 +221,7 @@ fn supervise(
     defs: &LoginDefs,
     origin: &Origin<'_>,
     logging: usize,
+    binary: bool,
 ) -> io::Result<()> {
     let (mut ready, mut notify) = io::pipe()?;
     let account = &login.account;
@@ -237,7 +239,7 @@ fn supervise(
             notify.write_all(&[1])?;
             drop(notify);
             input.get_mut().write_all(b"230 Logged in\r\n")?;
-            return transfer::serve(input, logging > 1);
+            return transfer::serve(input, logging > 1, binary);
         }
         Fork::Parent(pid) => pid,
     };
