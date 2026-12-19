@@ -60,6 +60,12 @@ several reduce to one script or no scripts are saved. For an unspecified
 seed, `differs` compares the two references. For a failure, it compares
 psh with their consensus. A timeout differs on status.
 
+The [10,000-seed baseline](scores/ef3598c3/linux-aarch64.json) is the
+writer's output for commit `ef3598c3`. To display this snapshot from a
+manifest under `docs/portable/releases/COMMIT/`, set `shell_acid` to
+`../../../../tests/shell-acid/fuzz/scores/ef3598c3`. This selects the
+fuzz measurement for that page. The page accepts one record per host.
+
 Run the focused host checks with
 
 ```sh
