@@ -256,8 +256,8 @@ fn add(t: &mut Table, slot: Option<usize>, line: &str) -> Result<()> {
     t.slots[i] = Some(p);
     t.validate()
 }
-fn script(n: usize, path: &[u8], input: impl BufRead) -> Result<Table> {
-    let mut t = Table::new(n, false)?;
+fn script(n: usize, gpt: bool, path: &[u8], input: impl BufRead) -> Result<Table> {
+    let mut t = Table::new(n, gpt)?;
     let mut total = 0;
     let mut seen = false;
     for line in io::Read::take(input, 65537).split(b'\n') {
@@ -554,7 +554,12 @@ fn process(path: &OsStr, action: &str, quiet: bool, out: &mut impl Write) -> Res
             action == "json",
         ),
         _ => {
-            let t = script(len / 512, path, io::stdin().lock())?;
+            let t = script(
+                len / 512,
+                table.is_some_and(|t| t.gpt),
+                path,
+                io::stdin().lock(),
+            )?;
             t.save(&mut f)?;
             if !quiet {
                 list(out, path, len, Some(&t))?;
