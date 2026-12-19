@@ -351,6 +351,25 @@ def test_runuser():
     assert refused.returncode == 1 and refused.stdout == b"", refused
 
 
+def test_default_environment():
+    """su(1): USER and LOGNAME change unless the target is root. runuser -u
+    sets them too, and leaves the caller's SHELL and PATH."""
+    caller = {"HOME": "/h", "SHELL": "/bin/ash", "USER": "caller", "LOGNAME": "caller", "PATH": "/bin:/usr/bin"}
+    show = 'echo "$HOME $SHELL $USER $LOGNAME $PATH"'
+    own = "/bin:/usr/bin"
+    fixed = "/usr/sbin:/usr/bin:/sbin:/bin"
+    for argv, want in (
+        (("runuser", "-u", "ua", "--", "/bin/sh", "-c", show), f"/home/ua /bin/ash ua ua {own}"),
+        (("runuser", "-u", "root", "--", "/bin/sh", "-c", show), f"/root /bin/ash caller caller {own}"),
+        (("runuser", "-p", "-u", "ua", "--", "/bin/sh", "-c", show), f"/h /bin/ash caller caller {own}"),
+        (("runuser", "ua", "-c", show), f"/home/ua /bin/sh ua ua {own}"),
+        (("runuser", "root", "-c", show), f"/root /bin/sh caller caller {fixed}"),
+        (("su", "root", "-c", show), f"/root /bin/sh caller caller {fixed}"),
+    ):
+        done = subprocess.run([BINS / argv[0], *argv[1:]], env=caller, capture_output=True, stdin=subprocess.DEVNULL)
+        assert done.stdout.decode() == want + "\n", (argv, want, done)
+
+
 def test_getty():
     put("/etc/issue", "line \\l\n")
     t = Terminal(BINS / "agetty", "@line", attach=False)

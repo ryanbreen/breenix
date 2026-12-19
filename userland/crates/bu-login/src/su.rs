@@ -460,22 +460,26 @@ impl Caller {
             return env;
         }
         let mut env: Env = std::env::vars_os().collect();
-        if request.preserve || request.direct {
+        if request.preserve {
             return env;
         }
-        for (key, value) in [
-            ("HOME", OsStr::new(&account.home)),
-            ("SHELL", shell),
-            ("USER", OsStr::new(&account.name)),
-            ("LOGNAME", OsStr::new(&account.name)),
-        ] {
-            env.insert(key.into(), value.to_owned());
+        env.insert("HOME".into(), OsString::from(&account.home));
+        // runuser -u starts no shell, so SHELL stays the caller's.
+        if !request.direct {
+            env.insert("SHELL".into(), shell.to_owned());
+        }
+        // su(1) and runuser(1) leave these two alone when the target is root.
+        if account.uid != 0 {
+            for key in ["USER", "LOGNAME"] {
+                env.insert(key.into(), OsString::from(&account.name));
+            }
         }
         // A root shell does not search directories its caller chose.
         let configured = config
             .path(launch::path_items(account))
             .filter(|_| config.yes("ALWAYS_SET_PATH", false));
-        let fixed = (account.uid == 0).then_some(session::SECURE_PATH.as_bytes());
+        let fixed =
+            (account.uid == 0 && !request.direct).then_some(session::SECURE_PATH.as_bytes());
         if let Some(path) = configured.or(fixed) {
             env.insert("PATH".into(), OsStr::from_bytes(path).to_owned());
         }

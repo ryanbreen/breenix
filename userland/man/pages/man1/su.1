@@ -6,7 +6,7 @@ su \- Run a shell or a command as another user
 .SH DESCRIPTION
 su asks for USER's password and runs a shell with USER's identity. Root is not asked. Becoming root also needs membership in group wheel.
 .PP
-Without \-\-login the caller's directory and environment stay, apart from HOME, SHELL, USER, and LOGNAME. A root shell gets a fixed PATH unless login.defs sets one. With \-\-login, the shell starts in USER's home with a fresh environment.
+Without \-\-login the caller's directory and environment stay, apart from HOME, SHELL, USER, and LOGNAME. USER and LOGNAME also stay when USER is root. A root shell gets a fixed PATH unless login.defs sets one. With \-\-login, the shell starts in USER's home with a fresh environment.
 .PP
 A command from \-c runs in a session of its own, without a terminal to send input to. \-\-session-command keeps the caller's session. \-\-pty gives the command a terminal of its own.
 .PP

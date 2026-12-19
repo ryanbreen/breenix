@@ -8,7 +8,7 @@ runuser \- Run a shell or a command as another user without a password
 .SH DESCRIPTION
 runuser is for scripts and services that run as root. It does not ask for a password and no other user may run it.
 .PP
-With \-u, the words after the user are the command and its arguments, and no shell reads them. Without \-u it works as su does. See
+With \-u, the words after the user are the command and its arguments, and no shell reads them. HOME, USER, and LOGNAME become the user's, except that USER and LOGNAME stay when the user is root. SHELL and PATH stay the caller's. Without \-u it works as su does. See
 .BR su (1).
 .SH OPTIONS
 .TP
