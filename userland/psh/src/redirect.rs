@@ -146,7 +146,14 @@ impl Shell {
             self.error_about(name, "ambiguous redirect");
             return false;
         };
-        if let Err(error) = sys::access(from) {
+        // A script cannot see our own copies. To it, their numbers are closed.
+        let open = if self.saved.iter().any(|saved| saved.copy == Some(from)) {
+            const EBADF: i32 = 9;
+            Err(io::Error::from_raw_os_error(EBADF))
+        } else {
+            sys::access(from)
+        };
+        if let Err(error) = open {
             self.error_about(name, &file_error(&error));
             return false;
         }

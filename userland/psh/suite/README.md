@@ -29,6 +29,8 @@ leave out or avoid.
 - An unquoted `$*` drops empty parameters whatever `IFS` is.
 - `cd ""` is an error, as POSIX.1-2024 requires.
 - `unset` refuses a name that is not valid.
+- An operand that `export`, `readonly`, or `unset` refuses ends the script,
+  as 2.8.1 says.
 - `umask` accepts `u`, `g`, and `o` as permissions, as in `umask g=u`.
 - A command found through a relative directory in `PATH` is not remembered,
   since `cd` would change its meaning.

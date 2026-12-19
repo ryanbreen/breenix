@@ -138,6 +138,8 @@
     {"id": "fatal-redirect-word", "argv": [], "source": "manual"},
     {"id": "redirect-first", "argv": [], "source": "manual"},
     {"id": "redirect-alone", "argv": [], "source": "manual"},
+    {"id": "descriptor-copies", "argv": [], "source": "manual"},
+    {"id": "special-operands", "argv": [], "source": "manual"},
     {"id": "interactive", "source": "manual", "argv": ["-i"], "env": {"PS1": "$x>\n", "PS2": "more>\n", "ENV": "${PWD}/set.sh"}, "fixture": "files"},
     {"id": "terminal", "source": "manual", "argv": ["-i"], "env": {"TERM": "xterm", "PS1": "$(echo ready >>/dev/tty)\n"}, "steps": [{"wait": "ready", "row": 1, "col": 1}, {"send": "cat && echo no\r"}, {"send": "line\r"}, {"wait": "line", "row": 4, "col": 1}, {"send": "\u0003"}, {"wait": "ready", "row": 5, "col": 3}, {"send": "echo s=$?\r"}, {"wait": "ready", "row": 8, "col": 1}, {"send": "read x; echo \"[$x]\"\r"}, {"send": "a word\r"}, {"wait": "ready", "row": 12, "col": 1}, {"send": "exit\r"}, {"exit": true}]},
     {"id": "interactive-exec", "argv": ["-ic", "exec kill -TERM $$"], "source": "manual"}

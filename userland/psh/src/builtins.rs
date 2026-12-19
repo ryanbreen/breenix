@@ -109,6 +109,16 @@ fn failed(shell: &mut Shell, status: u8) -> Unwind {
     Unwind::Abort
 }
 
+/// The result of a special built-in that tried each operand. One that was not
+/// valid is an error of the utility, which ends a script.
+fn all_valid(shell: &mut Shell, valid: bool) -> Flow<i32> {
+    if valid {
+        Ok(0)
+    } else {
+        Err(failed(shell, 1))
+    }
+}
+
 fn refuse(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     shell.error_about(&args[0], "job control is not supported yet");
     Ok(1)
@@ -369,7 +379,7 @@ fn attribute(shell: &mut Shell, args: &[Bytes], readonly: bool) -> Flow<i32> {
         }
         return write_out(shell, &args[0], &text);
     }
-    let mut status = 0;
+    let mut valid = true;
     for word in names {
         let end = word.iter().position(|&b| b == b'=');
         let name = &word[..end.unwrap_or(word.len())];
@@ -377,7 +387,7 @@ fn attribute(shell: &mut Shell, args: &[Bytes], readonly: bool) -> Flow<i32> {
             let mut command = String::from_utf8_lossy(&args[0]).into_owned();
             command.push_str(": ");
             shell.error(&[command.as_bytes(), b"`", word, b"': not a valid identifier"].concat());
-            status = 1;
+            valid = false;
             continue;
         }
         if let Some(end) = end {
@@ -390,28 +400,28 @@ fn attribute(shell: &mut Shell, args: &[Bytes], readonly: bool) -> Flow<i32> {
             variable.export = !letters.contains(&b'n');
         }
     }
-    Ok(status)
+    all_valid(shell, valid)
 }
 
 fn unset(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     let Ok((letters, names)) = letters(shell, args, b"fv", "[-f] [-v] [name ...]") else {
         return Err(failed(shell, TROUBLE));
     };
-    let mut status = 0;
+    let mut valid = true;
     for name in names {
         if letters.contains(&b'f') {
             shell.functions.remove(name);
             continue;
         }
         if !shell.check_name("unset", name) {
-            status = 1;
+            valid = false;
             continue;
         }
         match shell.variables.get(name) {
             Some(variable) if variable.readonly => {
                 let subject = [b"unset: ", &name[..]].concat();
                 shell.error_about(&subject, "cannot unset: readonly variable");
-                status = 1;
+                valid = false;
             }
             Some(_) => {
                 shell.variables.remove(name);
@@ -424,7 +434,7 @@ fn unset(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
             None => {}
         }
     }
-    Ok(status)
+    all_valid(shell, valid)
 }
 
 fn times(shell: &mut Shell, _: &[Bytes]) -> Flow<i32> {
