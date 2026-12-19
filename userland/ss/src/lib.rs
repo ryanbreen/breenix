@@ -123,6 +123,8 @@ fn run(mut argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                 println!("{HELP}");
                 return Ok(());
             }
+            b"--summary" => flags.push(b's'),
+            b"--all" => flags.push(b'a'),
             b"state" => {
                 let s = argv.next().ok_or_else(error)?;
                 let s = s.to_str().ok_or_else(error)?;
@@ -164,11 +166,13 @@ fn run(mut argv: impl Iterator<Item = OsString>) -> io::Result<()> {
     let mut out = io::stdout().lock();
     let mut count = [0usize; 4];
     let mut established = 0;
+    let mut waiting = 0;
     if !summary && !has(b'H') {
         writeln!(
             out,
-            "{}State  Recv-Q Send-Q Local Address:Port Peer Address:Port{}",
+            "{}{}Recv-Q Send-Q Local Address:Port Peer Address:Port{}",
             if tcp && udp { "Netid " } else { "" },
+            if state.is_none() { "State  " } else { "" },
             if has(b'p') { " Process" } else { "" }
         )?
     }
@@ -212,12 +216,19 @@ fn run(mut argv: impl Iterator<Item = OsString>) -> io::Result<()> {
             let code =
                 usize::from_str_radix(f.next().ok_or_else(error)?, 16).map_err(|_| error())?;
             let label = STATES.get(code).ok_or_else(error)?;
-            count[idx] += 1;
+            if is_tcp && code == 6 {
+                waiting += 1;
+            } else {
+                count[idx] += 1;
+            }
             established += usize::from(is_tcp && code == 1);
             let passive = code == if is_tcp { 10 } else { 7 };
             if summary
                 || sport.is_some_and(|p| p != lp)
-                || state.map_or(!has(b'a') && passive != has(b'l'), |s| s != code)
+                || state.map_or(
+                    !has(b'a') && (passive != has(b'l') || is_tcp && code == 6),
+                    |s| s != code,
+                )
             {
                 continue;
             }
@@ -231,9 +242,12 @@ fn run(mut argv: impl Iterator<Item = OsString>) -> io::Result<()> {
             if tcp && udp {
                 write!(out, "{proto:<6}")?
             }
+            if state.is_none() {
+                write!(out, "{label:<6} ")?;
+            }
             write!(
                 out,
-                "{label:<6} {:<6} {:<6} {} {}",
+                "{:<6} {:<6} {} {}",
                 queue(rx)?,
                 queue(tx)?,
                 portname(local, lp, proto, &services),
@@ -252,7 +266,44 @@ fn run(mut argv: impl Iterator<Item = OsString>) -> io::Result<()> {
         }
     }
     if summary {
-        writeln!(out,"Total: {}\nTCP:   {} (estab {established})\n\nTransport Total IP IPv6\nUDP       {} {} {}\nTCP       {} {} {}",count.iter().sum::<usize>(),count[0]+count[1],count[2]+count[3],count[2],count[3],count[0]+count[1],count[0],count[1])?
+        let v4 = bu_inet::config("/proc/net/sockstat").unwrap_or_default();
+        let v6 = bu_inet::config("/proc/net/sockstat6").unwrap_or_default();
+        let stat = |data: &[u8], row: &str, key: &str| -> Option<usize> {
+            let mut fields = std::str::from_utf8(data)
+                .ok()?
+                .lines()
+                .find(|l| l.starts_with(row))?
+                .split_ascii_whitespace();
+            fields.find(|&v| v == key)?;
+            fields.next()?.parse().ok()
+        };
+        let tcp4 = stat(&v4, "TCP:", "inuse").unwrap_or(count[0]);
+        let tcp6 = stat(&v6, "TCP6:", "inuse").unwrap_or(count[1]);
+        let udp4 = stat(&v4, "UDP:", "inuse").unwrap_or(count[2]);
+        let udp6 = stat(&v6, "UDP6:", "inuse").unwrap_or(count[3]);
+        let raw4 = stat(&v4, "RAW:", "inuse").unwrap_or_default();
+        let raw6 = stat(&v6, "RAW6:", "inuse").unwrap_or_default();
+        let inet4 = tcp4 + udp4 + raw4;
+        let inet6 = tcp6 + udp6 + raw6;
+        let total = stat(&v4, "sockets:", "used").unwrap_or(inet4 + inet6);
+        let waiting = stat(&v4, "TCP:", "tw").unwrap_or(waiting);
+        let orphan = stat(&v4, "TCP:", "orphan").unwrap_or_default();
+        let allocated = stat(&v4, "TCP:", "alloc").unwrap_or(tcp4 + tcp6) + waiting;
+        let closed = allocated.saturating_sub(tcp4 + tcp6);
+        writeln!(out,"Total: {total}\nTCP:   {allocated} (estab {established}, closed {closed}, orphaned {orphan}, timewait {waiting})\n\nTransport Total     IP        IPv6")?;
+        for (label, ip, ip6) in [
+            ("RAW", raw4, raw6),
+            ("UDP", udp4, udp6),
+            ("TCP", tcp4, tcp6),
+            ("INET", inet4, inet6),
+            (
+                "FRAG",
+                stat(&v4, "FRAG:", "inuse").unwrap_or_default(),
+                stat(&v6, "FRAG6:", "inuse").unwrap_or_default(),
+            ),
+        ] {
+            writeln!(out, "{label}\t  {:<10}{ip:<10}{ip6}", ip + ip6)?;
+        }
     }
     Ok(())
 }
