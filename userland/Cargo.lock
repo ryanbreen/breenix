@@ -549,6 +549,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-dns"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+]
+
+[[package]]
 name = "bu-ext2"
 version = "0.1.0"
 dependencies = [
@@ -594,6 +601,10 @@ dependencies = [
 [[package]]
 name = "bu-inet"
 version = "0.1.0"
+dependencies = [
+ "bu-sys",
+ "libbreenix",
+]
 
 [[package]]
 name = "bu-io"
@@ -774,6 +785,17 @@ name = "bu-syslog"
 version = "0.1.0"
 dependencies = [
  "bu-time",
+]
+
+[[package]]
+name = "bu-telnet"
+version = "0.1.0"
+
+[[package]]
+name = "bu-tftp"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
 ]
 
 [[package]]

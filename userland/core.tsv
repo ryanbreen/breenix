@@ -238,6 +238,7 @@ crates/bu-cron
 crates/bu-crypt
 crates/bu-diag
 crates/bu-diff
+crates/bu-dns
 crates/bu-ext2
 crates/bu-fat
 crates/bu-flate
@@ -264,6 +265,8 @@ crates/bu-run
 crates/bu-screen
 crates/bu-sys
 crates/bu-syslog
+crates/bu-telnet
+crates/bu-tftp
 crates/bu-time
 crates/bu-utmp
 crates/bu-uuid

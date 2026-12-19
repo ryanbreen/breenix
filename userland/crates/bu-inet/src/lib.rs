@@ -2,6 +2,10 @@
 //!
 //! The standard address types parse RFC 4291 text and use RFC 5952 spelling
 //! for IPv6 on display. Parsing never consults a resolver.
+mod endpoint;
+pub use endpoint::*;
+// Numeric scope IDs belong to socket endpoints. Plain addresses and CIDR
+// prefixes have no zone field, so their parsers reject a zone suffix.
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::str;
