@@ -1,0 +1,6 @@
+{prog}: line 23: [[: 1/0: division by 0 (error token is "0")
+{prog}: line 24: [[: 1/0: division by 0 (error token is "0")
+{prog}: line 46: [[: command not found
+{prog}: line 47: [[: command not found
+{prog}: line 52: /nosuch/x: No such file or directory
+{prog}: line 56: zzz: unbound variable

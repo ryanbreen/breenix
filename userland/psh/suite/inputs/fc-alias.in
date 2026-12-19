@@ -1,0 +1,19 @@
+export HISTFILE="$PWD/h" PS1= PS2=
+echo saved text >report
+printf 'alias save="cat >instructions <<END"\nsave\n: >report\nEND\n' | "$0" -i
+cat instructions report
+for command in 'fc -s save' 'fc -e true save' "fc -s 'save=save ' save" "alias save='echo )'; fc -s save" \
+    "alias save='cat <<OTHER'; fc -e true save"; do
+    printf '%s\n' "$command" 'echo $?' | "$0" -i
+    cat report
+done
+printf 'alias save="cat <<END"\nfc -s save\necho $?\n' | "$0" -i
+printf 'fc -l 3 4\n' | "$0" -i
+HISTFILE=$PWD/h2
+printf 'alias x=:\nx\ncat <<A\nEND\n: >report\nA\n' | "$0" -i
+printf 'alias x="cat <<END"\nfc -e true x cat\necho $?\n' | "$0" -i
+cat report
+HISTFILE=$PWD/h3
+printf 'alias x="echo a\ncat <<END"\nx\n: >report\nEND\nfc -s x\nfc -l\n' | "$0" -i
+printf 'fc -s :\necho $?\nalias y="echo b\nfc -s echo"\ny\nfc -l 7\n' | "$0" -i
+cat report

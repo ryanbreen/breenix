@@ -198,10 +198,36 @@ impl CommandLine {
 
     /// Add a command to the history, which keeps at most `limit`.
     pub fn remember(&mut self, command: &[u8], limit: usize) {
+        let edits = self.place == self.history.len();
         self.history.push_back(command.into());
+        self.place += usize::from(edits);
+        self.shorten(limit);
+    }
+
+    /// Drop the oldest commands over a limit.
+    pub fn shorten(&mut self, limit: usize) {
         let extra = self.history.len().saturating_sub(limit);
         self.history.drain(..extra);
         self.dropped += extra;
+        self.place = self.place.saturating_sub(extra);
+    }
+
+    /// Take back the newest command.
+    pub fn forget(&mut self) -> Option<Text> {
+        let command = self.history.pop_back();
+        self.place = self.place.min(self.history.len());
+        command
+    }
+
+    /// The numbers of the commands in the history. They do not change while
+    /// older commands go.
+    pub fn numbers(&self) -> Range<usize> {
+        self.dropped + 1..self.dropped + 1 + self.history.len()
+    }
+
+    pub fn command_at(&self, number: usize) -> Option<&[u8]> {
+        let place = number.checked_sub(self.dropped + 1)?;
+        self.history.get(place).map(|command| &command[..])
     }
 
     /// Take a byte that the user typed.
@@ -1389,6 +1415,24 @@ mod tests {
         typed(&mut editor, b"\x1bG");
         assert_eq!(shown(&mut editor), "^ls");
         assert_eq!(typed(&mut editor, b"5v"), Step::Visual(b"new".into()));
+    }
+
+    #[test]
+    fn numbers_stay_while_commands_go() {
+        let mut editor = editor();
+        assert_eq!(editor.numbers(), 1..4);
+        assert_eq!(editor.command_at(3), Some(&b"ls"[..]));
+        assert_eq!(editor.forget(), Some(b"ls"[..].into()));
+        typed(&mut editor, b"\x1bk");
+        assert_eq!(shown(&mut editor), "^cat two three");
+        begin(&mut editor);
+        editor.remember(b"pwd", 2);
+        assert_eq!(editor.numbers(), 2..4);
+        assert_eq!(editor.command_at(1), None);
+        assert_eq!(editor.command_at(2), Some(&b"cat two three"[..]));
+        assert_eq!(editor.command_at(4), None);
+        typed(&mut editor, b"\x1bk");
+        assert_eq!(shown(&mut editor), "^pwd");
     }
 
     #[test]

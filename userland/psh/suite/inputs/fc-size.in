@@ -1,0 +1,13 @@
+echo a
+echo b
+echo c
+fc -l 1
+fc -s 1; echo $?
+fc -s 4
+fc -l
+HISTSIZE=1
+echo d
+fc -s
+fc -l
+HISTSIZE=0
+fc -s; echo $?

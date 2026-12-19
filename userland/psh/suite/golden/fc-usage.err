@@ -1,0 +1,6 @@
+{prog}: line 1: fc: -z: invalid option
+fc: usage: fc [-r] [-e editor] [first [last]] or fc -l [-nr] [first [last]] or fc -s [old=new] [first]
+{prog}: line 2: fc: -e: option requires an argument
+fc: usage: fc [-r] [-e editor] [first [last]] or fc -l [-nr] [first [last]] or fc -s [old=new] [first]
+fc: usage: fc [-r] [-e editor] [first [last]] or fc -l [-nr] [first [last]] or fc -s [old=new] [first]
+fc: usage: fc [-r] [-e editor] [first [last]] or fc -l [-nr] [first [last]] or fc -s [old=new] [first]
