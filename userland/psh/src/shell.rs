@@ -662,8 +662,9 @@ pub fn read_part(
         if let Some(deadline) = deadline {
             let left = deadline.saturating_duration_since(Instant::now());
             match poll_input(Some(io::stdin().as_fd()), left) {
+                // The clock decides, also while there is more input.
+                Ok(_) if Instant::now() >= deadline => return Ok((line, End::Time)),
                 Ok(true) => {}
-                Ok(false) if left.is_zero() => return Ok((line, End::Time)),
                 Ok(false) => continue,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted && !stops() => continue,
                 Err(error) => return Err(error),

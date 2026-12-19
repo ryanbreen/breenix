@@ -62,3 +62,20 @@ fn a_substitution_needs_memory() {
     assert!(output.stdout.is_empty());
     assert!(error.contains("command substitution: "), "{error}");
 }
+
+/// `read` stops at its time, also while there is more input.
+#[test]
+fn a_timeout_ends_a_read_with_more_to_come() {
+    let (input, mut full) = std::io::pipe().unwrap();
+    let mut line = vec![b'a'; 8191];
+    line.push(b'\n');
+    full.write_all(&line).unwrap();
+    drop(full);
+    let output = Command::new(env!("CARGO_BIN_EXE_psh"))
+        .args(["-c", "read -t 0.001 x; echo \"$? $((${#x} < 8191))\""])
+        .stdin(input)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "142 1\n");
+    assert!(output.stderr.is_empty());
+}
