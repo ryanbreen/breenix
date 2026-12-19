@@ -94,7 +94,7 @@ fn parse(data: &[u8], implicit: bool) -> Result<Config<'_>> {
                 current = Some(d);
             }
             b"source" | b"source-directory" | b"mapping" => {
-                return Err(io::Error::other("unsupported interfaces directive"))
+                return Err(io::Error::other("unsupported interfaces directive"));
             }
             _ => {
                 let Some(d) = current else { continue };
@@ -131,6 +131,15 @@ struct Plan<'a> {
     cmd: &'a str,
 }
 impl Plan<'_> {
+    fn step(&self, result: Result<()>) -> Result<()> {
+        match result {
+            Err(e) if !self.up && e.raw_os_error().is_some() => {
+                eprintln!("{}: {e}", self.cmd);
+                Ok(())
+            }
+            other => other,
+        }
+    }
     fn trace(&self, s: &[u8]) -> Result<()> {
         if self.dry || self.verbose {
             let mut err = io::stderr().lock();
@@ -161,7 +170,7 @@ impl Plan<'_> {
             p.env("IFACE", OsStr::from_bytes(dev))
                 .env("PHASE", phase)
                 .env("MODE", if self.up { "start" } else { "stop" });
-            if !p.arg(path).status()?.success() {
+            if !p.arg(path).status()?.success() && self.up {
                 return Err(io::Error::other("interface scripts failed"));
             }
         }
@@ -187,6 +196,7 @@ impl Plan<'_> {
                     .env("IFACE", OsStr::from_bytes(dev))
                     .status()?
                     .success()
+                && self.up
             {
                 return Err(io::Error::other("interface hook failed"));
             }
@@ -234,9 +244,9 @@ impl Plan<'_> {
         if self.up {
             self.hooks(n, s, dev, true)?
         }
-        self.scripts(n, true, dev)?;
+        self.step(self.scripts(n, true, dev))?;
         if !self.up {
-            self.hooks(n, s, dev, true)?
+            self.step(self.hooks(n, s, dev, true))?
         }
         let action = |a: &[u8], b: &[u8]| self.trace(&[a, dev, b].concat());
         if self.up {
@@ -277,7 +287,7 @@ impl Plan<'_> {
                 b"",
             )?;
             if !self.dry {
-                n.dhcp(dev, self.up)?
+                self.step(n.dhcp(dev, self.up))?
             }
         }
         if let Some(gw) = s.gateway {
@@ -288,23 +298,23 @@ impl Plan<'_> {
                 suffix.as_bytes(),
             )?;
             if !self.dry {
-                n.route(self.up, prefix(b"default")?, Some(gw), Some(dev), s.metric)?
+                self.step(n.route(self.up, prefix(b"default")?, Some(gw), Some(dev), s.metric))?
             }
         }
         if !self.up {
             if s.method != b"loopback" {
                 action(b"ip -4 addr flush dev ", b" 2>/dev/null || true")?;
                 if !self.dry {
-                    n.set_address(dev, Ip::UNSPECIFIED, None)?
+                    self.step(n.set_address(dev, Ip::UNSPECIFIED, None))?
                 }
             }
             action(b"ip link set dev ", b" down 2>/dev/null || true")?;
             if !self.dry {
-                n.up(dev, false)?
+                self.step(n.up(dev, false))?
             }
         }
-        self.hooks(n, s, dev, false)?;
-        self.scripts(n, false, dev)?;
+        self.step(self.hooks(n, s, dev, false))?;
+        self.step(self.scripts(n, false, dev))?;
         if !self.up {
             self.trace(b"")?
         }
