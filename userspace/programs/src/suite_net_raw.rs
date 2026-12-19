@@ -462,9 +462,11 @@ pub(super) fn icmp_errors() -> CaseResult {
     let closed = Sock::bound(SOCK_DGRAM, LOCALHOST)?.name()?;
     udp.send(b"closed", closed)?;
     let got = udp.recv("port unreachable", MSG_ERRQUEUE, SOON, |_| true)?;
+    // No payload comes back: our port unreachable quotes the header and the
+    // 64 bits RFC 792 asks for, which here are the UDP header.
     want(
-        got.error()? == (ECONNREFUSED, [2, UNREACHABLE, 3], LOCALHOST) && got.from == closed && got.data == b"closed",
-        format!("a closed port's error is {:?}, {:?}", got.error()?, got.data),
+        got.error()? == (ECONNREFUSED, [2, UNREACHABLE, 3], LOCALHOST) && got.from == closed,
+        format!("a closed port's error is {:?}, about a packet to {:?}", got.error()?, got.from),
     )?;
     raw.recv("the port unreachable", 0, SOON, |got| quotes(got, UNREACHABLE, 17, 0, &port))?;
 
