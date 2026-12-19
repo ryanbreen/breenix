@@ -210,3 +210,13 @@ zdiff	-u -L -i -w -q	-l,--paginate --palette: --normal -q,--brief -s,--report-id
 zegrep,zfgrep,zgrep	-e -f -H -h -i -n -c -l -q	-E,--extended-regexp -F,--fixed-strings -G,--basic-regexp -P,--perl-regexp -e:,--regexp: -f:,--file: -i,--ignore-case,-y,--y --no-ignore-case -v,--invert-match -w,--word-regexp -x,--line-regexp -c,--count --color?,--colour? -L,--files-without-match -l,--files-with-matches -m:,--max-count: -o,--only-matching -q,--quiet,--silent -s,--no-messages -b,--byte-offset -H,--with-filename -h,--no-filename --label: -n,--line-number -T,--initial-tab -Z,--null -z,--null-data -A:,--after-context: -B:,--before-context: -C:,--context: --group-separator: --no-group-separator -a,--text --binary-files: -I,--I -D:,--devices: -d:,--directories: -r,--recursive -R,--dereference-recursive --include: --exclude: --exclude-dir: --exclude-from: --line-buffered -U,--binary
 zless	@input	-R -S -N -F -X -i +G +F -m -M -P: -J -s -~ -#: -x: -r -u -U -e -E -K -I -a -A -g -G -p: -j: -t: -T: --lesskey-src: --header: --wordwrap --incsearch @input
 zmore	@input	-n: -s -l -f -d -e -p -c -u @input
+mkpasswd	-m -S -s	-m:,--method: -S:,--salt: -s,--stdin
+useradd	-m -s -G -u -d -r -c	-b:,--base-dir: -c:,--comment: -d:,--home-dir: -D,--defaults -e:,--expiredate: -f:,--inactive: -g:,--gid: -G:,--groups: -k:,--skel: -K:,--key: -l,--no-log-init -m,--create-home -M,--no-create-home -N,--no-user-group -o,--non-unique -p:,--password: -r,--system -R:,--root: -P:,--prefix: -s:,--shell: -u:,--uid: -U,--user-group -Z:,--selinux-user: --badname -F,--add-subids-for-system
+userdel	-r -f	-r,--remove -f,--force -R:,--root: -P:,--prefix: -Z,--selinux-user
+usermod	-G -s -l -L -U -d -m	-a,--append -b,--badname -c:,--comment: -d:,--home: -e:,--expiredate: -f:,--inactive: -g:,--gid: -G:,--groups: -l:,--login: -L,--lock -m,--move-home -o,--non-unique -p:,--password: -r,--remove -R:,--root: -P:,--prefix: -s:,--shell: -u:,--uid: -U,--unlock -v:,--add-subuids: -V:,--del-subuids: -w:,--add-subgids: -W:,--del-subgids: -Z:,--selinux-user: --selinux-range:
+groupadd	-g -r	-f,--force -g:,--gid: -K:,--key: -o,--non-unique -p:,--password: -r,--system -R:,--root: -P:,--prefix:
+groupdel	@group	@group -R:,--root: -P:,--prefix:
+groupmod	-n -g	-g:,--gid: -n:,--new-name: -o,--non-unique -p:,--password: -R:,--root: -P:,--prefix:
+pwck	-r -s	-r,--read-only -s,--sort -R:,--root: -q,--quiet
+grpck	-r -s	-r,--read-only -s,--sort -R:,--root: -S,--silence-warnings
+chage	-l -M -E -d	-l,--list -M:,--maxdays: -E:,--expiredate: -d:,--lastday: -i,--iso8601 -m:,--mindays: -I:,--inactive: -W:,--warndays: -R:,--root: -P:,--prefix:

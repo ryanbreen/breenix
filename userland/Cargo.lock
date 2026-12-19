@@ -171,6 +171,7 @@ dependencies = [
  "bzip2",
  "cal",
  "cat",
+ "chage",
  "chgrp",
  "chmod",
  "chown",
@@ -229,7 +230,11 @@ dependencies = [
  "getconf",
  "getopt",
  "grep",
+ "groupadd",
+ "groupdel",
+ "groupmod",
  "groups",
+ "grpck",
  "gunzip",
  "gzexe",
  "gzip",
@@ -281,6 +286,7 @@ dependencies = [
  "mkfs",
  "mkfs-minix",
  "mknod",
+ "mkpasswd",
  "mktemp",
  "more",
  "mountpoint",
@@ -312,6 +318,7 @@ dependencies = [
  "pstree",
  "ptx",
  "pv",
+ "pwck",
  "pwd",
  "pwdx",
  "readlink",
@@ -389,6 +396,9 @@ dependencies = [
  "unzip",
  "updatedb",
  "uptime",
+ "useradd",
+ "userdel",
+ "usermod",
  "users",
  "utmpdump",
  "uudecode",
@@ -503,6 +513,14 @@ version = "0.1.0"
 dependencies = [
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "bu-crypt"
+version = "0.1.0"
+dependencies = [
+ "bu-hash",
+ "bu-sys",
 ]
 
 [[package]]
@@ -705,6 +723,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-shadow"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
+ "libbreenix",
+]
+
+[[package]]
 name = "bu-sys"
 version = "0.1.0"
 dependencies = [
@@ -808,6 +836,13 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "chage"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]
@@ -1426,10 +1461,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "groupadd"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
+name = "groupdel"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
+name = "groupmod"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
 name = "groups"
 version = "0.1.4"
 dependencies = [
  "id",
+]
+
+[[package]]
+name = "grpck"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]
@@ -1931,6 +1994,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mkpasswd"
+version = "0.1.0"
+dependencies = [
+ "bu-crypt",
+ "bu-opt",
+ "bu-screen",
+]
+
+[[package]]
 name = "mktemp"
 version = "0.1.4"
 dependencies = [
@@ -2236,6 +2308,13 @@ dependencies = [
  "bu-human",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "pwck"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]
@@ -2993,6 +3072,27 @@ dependencies = [
  "bu-proc",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "useradd"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
+name = "userdel"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
+name = "usermod"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]

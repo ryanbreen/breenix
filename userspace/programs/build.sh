@@ -1067,11 +1067,6 @@ STD_BINARIES=(
     "persistent-migrate"
 
     # Effort suites, installed as /sbin/suite-<id>
-    "useradd"
-    "userdel"
-    "usermod"
-    "groupadd"
-    "groupdel"
     "etc-reconcile"
     "suite-smoke"
     "suite-crypto"

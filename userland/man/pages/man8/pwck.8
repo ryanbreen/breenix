@@ -1,0 +1,20 @@
+.TH PWCK 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+pwck \- check account records or sort by user ID
+.SH SYNOPSIS
+.B pwck [OPTIONS] [PASSWD SHADOW]
+.SH DESCRIPTION
+The live database requires root. Database and configuration files are limited to 1 MiB each. Updates use the shared password lock and publish each file atomically.
+The two file operands must name the standard pair under the same etc directory. The default check reports errors without deleting entries.
+.TP
+.B \-r, \-\-read\-only
+Report problems without modifying records.
+.TP
+.B \-s, \-\-sort
+Sort both files by numeric ID.
+.TP
+.B \-R, \-\-root DIR
+Resolve account paths under DIR.
+.TP
+.B \-q, \-\-quiet
+Suppress warnings.

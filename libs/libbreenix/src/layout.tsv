@@ -335,6 +335,11 @@ bin bsshd usr/sbin 0755 0
 bin blogd usr/sbin 0755 0
 bin ntp_client usr/sbin 0755 0
 bin telnetd usr/sbin 0755 0
+bin chage usr/bin 0755 0
+bin mkpasswd usr/bin 0755 0
+bin pwck usr/sbin 0755 0
+bin grpck usr/sbin 0755 0
+bin groupmod usr/sbin 0755 0
 bin useradd usr/sbin 0755 0
 bin userdel usr/sbin 0755 0
 bin usermod usr/sbin 0755 0
@@ -351,6 +356,7 @@ bin * usr/bin 0755 0
 # These are the names in userland/crates/bu/src/table.rs, kept off PATH. The programs
 # above stay the installed commands.
 links usr/libexec/breenix/bu bu blkid fsck fsck-minix mkfs mkfs-minix mountpoint umount wipefs mkfs.minix fsck.minix
+links usr/libexec/breenix/bu bu mkpasswd useradd userdel usermod groupadd groupdel groupmod pwck grpck chage
 links usr/libexec/breenix/bu bu [ adjtimex ar arch awk b2sum base32 base64 basename basenc bc
 links usr/libexec/breenix/bu bu bracket btest bunzip2 bzcat bzip2 cal cat chgrp chmod chown chroot
 links usr/libexec/breenix/bu bu chrt chvt cksum clear cmp column comm cp cpio cut date dc dd

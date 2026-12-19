@@ -169,7 +169,7 @@ fn run() -> Result<std::convert::Infallible, String> {
     };
     let cmd = std::iter::once(program.clone()).chain(request.command.iter().skip(1).cloned()).collect::<Vec<_>>().join(" ");
     if caller_uid != 0 {
-        let db = accounts::Database::read(root).unwrap_or_else(|e| {
+        let db = accounts::Database::read_for_login(root).unwrap_or_else(|e| {
             refuse(&caller_name, &target.name, &tty, &cmd, "accounts", &e)
         });
         let caller_account = db.account(&caller_name).filter(|a| a.uid == caller_uid).unwrap_or_else(|| {

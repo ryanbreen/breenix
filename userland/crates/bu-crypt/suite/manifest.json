@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "program": "bu-crypt",
+  "binary": "bu-crypt",
+  "provenance": "The mkpasswd suite captures from bcapture --linux.",
+  "cases": [
+    {
+      "id": "sha512",
+      "argv": [
+        "$6$saltstring",
+        "Hello world!"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "sha256",
+      "argv": [
+        "$5$rounds=1200$abcdefgh",
+        {
+          "hex": "6279746573ff787878787878787878787878787878787878787878787878787878787878787878787878"
+        }
+      ],
+      "source": "gnu"
+    }
+  ]
+}
