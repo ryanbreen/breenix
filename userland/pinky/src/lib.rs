@@ -98,6 +98,7 @@ fn run(p: Parsed<'_>) -> io::Result<()> {
         }
         return Ok(());
     }
+    let fmt = db::login_time_format();
     let remote = !has("quiet") && !has("local");
     let names = remote && !has("omit-name");
     let idle = !has("quiet");
@@ -113,7 +114,13 @@ fn run(p: Parsed<'_>) -> io::Result<()> {
         writeln!(
             out,
             "When{}",
-            if remote { "             Where" } else { "" }
+            if remote && fmt.starts_with("%b") {
+                "         Where"
+            } else if remote {
+                "             Where"
+            } else {
+                ""
+            }
         )?;
     }
     let zone = db::zone();
@@ -147,7 +154,7 @@ fn run(p: Parsed<'_>) -> io::Result<()> {
             };
             write!(buf, "{text:5}  ")?;
         }
-        buf.extend(db::date(&zone, r.seconds, "%Y-%m-%d %H:%M").as_bytes());
+        buf.extend(db::date(&zone, r.seconds, fmt).as_bytes());
         if remote && !r.host.is_empty() {
             buf.push(b' ');
             buf.extend(&r.host);

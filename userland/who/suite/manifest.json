@@ -64,6 +64,18 @@
       ],
       "source": "gnu",
       "fixture": "mix"
+    },
+    {
+      "id": "posix",
+      "argv": [
+        "-aH",
+        "mix"
+      ],
+      "source": "gnu",
+      "fixture": "mix",
+      "env": {
+        "LC_ALL": "C"
+      }
     }
   ]
 }

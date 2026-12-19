@@ -86,11 +86,17 @@ fn run(p: Parsed<'_>) -> io::Result<()> {
     let users = has("short") || !types.iter().any(|k| has(k));
     let zone = db::zone();
     let now = db::now();
+    let fmt = db::login_time_format();
     if has("heading") {
         write!(
             stdout,
-            "NAME     {}LINE         TIME            ",
-            if mark { "  " } else { "" }
+            "NAME     {}LINE         TIME{}",
+            if mark { "  " } else { "" },
+            if fmt.starts_with("%b") {
+                "        "
+            } else {
+                "            "
+            }
         )?;
         if idle {
             write!(stdout, " IDLE  ")?;
@@ -143,7 +149,7 @@ fn run(p: Parsed<'_>) -> io::Result<()> {
             _ => r.line.clone(),
         };
         column(&mut line, &label, 12);
-        write!(line, " {}", db::date(&zone, r.seconds, "%Y-%m-%d %H:%M"))?;
+        write!(line, " {}", db::date(&zone, r.seconds, fmt))?;
         if matches!(r.kind, db::USER | db::LOGIN | db::INIT | db::DEAD) {
             if idle {
                 let value = if !r.active() {

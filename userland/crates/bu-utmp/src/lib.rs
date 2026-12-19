@@ -314,3 +314,14 @@ pub fn column(out: &mut Vec<u8>, field: &[u8], width: usize) {
     out.extend_from_slice(field);
     out.resize(out.len() + width.saturating_sub(field.len()), b' ');
 }
+
+pub fn login_time_format() -> &'static str {
+    let locale = ["LC_ALL", "LC_TIME", "LANG"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|value| !value.is_empty());
+    match locale.as_deref() {
+        None | Some("C" | "POSIX") => "%b %e %H:%M",
+        _ => "%Y-%m-%d %H:%M",
+    }
+}
