@@ -451,6 +451,67 @@ fn test_checks_the_configured_btest_path_before_connecting() {
     );
 }
 
+/// The box's shell refuses a command of 64 or more words (#4133).
+#[test]
+fn test_names_the_whole_core_set_in_batches() {
+    let files = tempfile::tempdir().unwrap();
+    let script = files.path().join("ssh");
+    // Stand in for btest: one suite per name, a failure in the second batch,
+    // and no summary when asked for the suite called lost.
+    fs::write(
+        &script,
+        "#!/bin/sh\nfor request do :; done\neval \"set -- $request\"\n\
+         [ $# -lt 64 ] || { echo 'argument list too long' >&2; exit 1; }\n\
+         shift 4\nnames= suites= status=0\n\
+         for name do\n\
+         case $name in --json) continue ;; lost) exit 0 ;; s30) status=1 ;; esac\n\
+         names=\"$names${names:+,}\\\"$name\\\"\"\n\
+         suites=\"$suites${suites:+,}{\\\"pkg\\\":\\\"$name\\\"}\"\ndone\n\
+         echo \"{\\\"kind\\\":\\\"summary\\\",\\\"selection\\\":[$names],\\\"unknown\\\":[],\\\"suites\\\":[$suites],\
+         \\\"tree\\\":{\\\"commit\\\":\\\"c\\\"},\\\"toolchain\\\":\\\"t\\\",\\\"wallMs\\\":2}\"\nexit $status\n",
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let remote = BoxPaths {
+        host: "devbox",
+        source: "/work/src/breenix",
+        cache: "/unused",
+        ssh_program: &script,
+        ssh_args: &[],
+    };
+    let run = |names: &[String], receipt: &str| {
+        let receipt = files.path().join(receipt);
+        let mut output = Vec::new();
+        let status =
+            crate::testing::run_btest(&remote, "btest", None, names, None, &receipt, &mut output)
+                .unwrap();
+        let saved = fs::read(receipt).unwrap();
+        // The stream ends with the one summary that was saved.
+        assert!(output.ends_with(&saved));
+        assert_eq!(output.iter().filter(|&&b| b == b'\n').count(), 1);
+        let summary: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        (status, summary)
+    };
+    let mut names: Vec<String> = (0..161).map(|n| format!("s{n}")).collect();
+    let (status, summary) = run(&names, "core.json");
+    assert_eq!(status, ExitCode::from(1));
+    assert_eq!(summary["selection"], serde_json::json!(names));
+    let suites: Vec<_> = summary["suites"].as_array().unwrap().iter().collect();
+    assert_eq!(suites.len(), 161);
+    assert!(suites.iter().zip(&names).all(|(s, n)| s["pkg"] == **n));
+    assert_eq!(summary["tree"]["commit"], "c");
+    assert_eq!(summary["wallMs"], 14);
+    assert!(summary.get("error").is_none());
+
+    // A batch without a summary marks the record and fails the run.
+    names[60] = "lost".into();
+    names[30] = "passes".into();
+    let (status, summary) = run(&names, "lost.json");
+    assert_eq!(status, ExitCode::from(1));
+    assert_eq!(summary["suites"].as_array().unwrap().len(), 50);
+    assert!(summary["error"].as_str().unwrap().contains("lost"));
+}
+
 #[test]
 fn test_keeps_the_summary_and_returns_the_runner_status() {
     let files = tempfile::tempdir().unwrap();

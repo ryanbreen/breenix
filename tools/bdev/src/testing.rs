@@ -373,6 +373,10 @@ pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<E
     )
 }
 
+/// The box's shell refuses a command of 64 or more words, and btest passes
+/// Cargo two words for each package. The release sweep ran batches of 25.
+const BATCH: usize = 25;
+
 pub(super) fn run_btest(
     remote: &BoxPaths<'_>,
     runner: &str,
@@ -402,60 +406,139 @@ pub(super) fn run_btest(
     if let Some(dir) = links {
         words.extend(["--links", dir]);
     }
-    let stdin = if let Some(paths) = paths {
-        words.extend(["--changed", "-"]);
+    let mut code = 0;
+    let mut report = if let Some(paths) = paths {
+        words.extend(["--changed", "-", "--json"]);
         let mut input = tempfile::tempfile()?;
         for path in paths {
             writeln!(input, "{path}")?;
         }
         input.rewind()?;
-        Stdio::from(input)
+        run_batch(remote, &words, input.into(), output, &mut code)
     } else {
-        words.extend(programs.iter().map(String::as_str));
-        Stdio::null()
+        let mut summaries = Vec::new();
+        let mut result = Ok(());
+        let mut left = programs;
+        while !left.is_empty() {
+            let (names, rest) = left.split_at(left.len().min(BATCH));
+            let mut words = words.clone();
+            words.extend(names.iter().map(String::as_str));
+            words.push("--json");
+            match run_batch(remote, &words, Stdio::null(), output, &mut code) {
+                Ok(summary) => summaries.push(summary),
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
+            left = rest;
+        }
+        match result {
+            Err(error) if summaries.is_empty() => Err(error),
+            result => {
+                let error = result.err().map(|error| {
+                    code = code.max(1);
+                    format!("{error}. Not run to the end: {}", left.join(", "))
+                });
+                merge(summaries, error)
+            }
+        }
     };
-    words.push("--json");
+    if let Ok(bytes) = &report {
+        if let Err(error) = output.write_all(bytes).and_then(|()| output.flush()) {
+            eprintln!("bdev: could not stream btest output: {error}");
+        }
+    }
+    report = report.and_then(|bytes| {
+        let mut file =
+            tempfile::NamedTempFile::new_in(receipt.parent().ok_or("missing run directory")?)?;
+        file.write_all(&bytes)?;
+        file.persist_noclobber(receipt)?;
+        Ok(bytes)
+    });
+    match report {
+        Ok(_) => eprintln!("Saved {}", receipt.display()),
+        Err(error) if code == 0 => return Err(error),
+        Err(error) => eprintln!("bdev: could not save the btest summary: {error}"),
+    }
+    Ok(ExitCode::from(code))
+}
+
+/// Run btest once. Keep the highest exit status in `code`.
+fn run_batch(
+    remote: &BoxPaths<'_>,
+    words: &[&str],
+    stdin: Stdio,
+    output: &mut impl Write,
+    code: &mut u8,
+) -> Result<Vec<u8>> {
     let mut child = remote
-        .ssh(&words)
+        .ssh(words)
         .stdin(stdin)
         .stdout(Stdio::piped())
         .spawn()?;
     let stdout = BufReader::new(child.stdout.take().unwrap());
     let report = collect_summary(stdout, output);
     let status = child.wait()?;
-    let code = ExitCode::from(
-        status
-            .code()
-            .and_then(|code| u8::try_from(code).ok())
-            .unwrap_or(1),
-    );
-    let prepared = report.and_then(|bytes| {
-        let mut file =
-            tempfile::NamedTempFile::new_in(receipt.parent().ok_or("missing run directory")?)?;
-        file.write_all(&bytes)?;
-        file.persist_noclobber(receipt)?;
-        Ok(())
-    });
-    match prepared {
-        Ok(()) => eprintln!("Saved {}", receipt.display()),
-        Err(error) if status.success() => return Err(error),
-        Err(error) => eprintln!("bdev: could not save the btest summary: {error}"),
-    }
-    Ok(code)
+    let status = status
+        .code()
+        .and_then(|code| u8::try_from(code).ok())
+        .unwrap_or(1);
+    *code = status.max(*code);
+    report
 }
 
+/// Join the batches' summaries into the one that a single run would give.
+/// `error` marks a run that stopped early, which release_records.py refuses.
+fn merge(mut summaries: Vec<Vec<u8>>, error: Option<String>) -> Result<Vec<u8>> {
+    if summaries.len() == 1 && error.is_none() {
+        return Ok(summaries.remove(0));
+    }
+    let mut merged = serde_json::Map::new();
+    let mut paths = Vec::new();
+    for bytes in &summaries {
+        let mut next: serde_json::Map<String, Value> = serde_json::from_slice(bytes)?;
+        paths.extend(next.remove("path"));
+        for (key, value) in next {
+            let Some(old) = merged.get_mut(&key) else {
+                merged.insert(key, value);
+                continue;
+            };
+            match (key.as_str(), old, value) {
+                ("selection" | "unknown" | "suites", Value::Array(old), Value::Array(value)) => {
+                    old.extend(value);
+                }
+                ("wallMs", old, value) => {
+                    *old = (old.as_u64().unwrap_or(0) + value.as_u64().unwrap_or(0)).into();
+                }
+                // The first batch's start is the run's, and one error is enough.
+                ("startedAtUnixMs" | "error" | "reportError", ..) => {}
+                (_, old, value) if *old == value => {}
+                _ => return Err(format!("the box's {key} changed between batches").into()),
+            }
+        }
+    }
+    merged.insert("paths".into(), paths.into());
+    if let Some(error) = error {
+        merged.insert("error".into(), error.into());
+    }
+    let mut bytes = serde_json::to_vec(&merged)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Pass the case lines through, and return the summary instead of printing it.
 fn collect_summary(mut stdout: impl BufRead, output: &mut impl Write) -> Result<Vec<u8>> {
     let mut summary = None;
     let mut stream_error = None;
     let mut line = Vec::new();
     while stdout.read_until(b'\n', &mut line)? != 0 {
-        if let Err(error) = output.write_all(&line).and_then(|()| output.flush()) {
-            stream_error.get_or_insert(error);
-        }
         if serde_json::from_slice::<Value>(&line)
             .is_ok_and(|record| record.get("kind").and_then(Value::as_str) == Some("summary"))
         {
             summary = Some(std::mem::take(&mut line));
+        } else if let Err(error) = output.write_all(&line).and_then(|()| output.flush()) {
+            stream_error.get_or_insert(error);
         }
         line.clear();
     }
