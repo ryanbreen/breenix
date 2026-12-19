@@ -1,4 +1,5 @@
 """Host checks for the development VM wrapper; no VM is started."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -163,6 +164,21 @@ class DevVmTest(unittest.TestCase):
         # kernel/src/fs/vfs/boot.rs refuses a writable /home to a desktop target.
         self.assertEqual(devvm.boot_intent({'breenfs-system': system, 'breenfs-home': home}).decode().splitlines(),
                          ['BREENIX-BOOT 3', 'target persistent', f'mount {system} / rw', f'mount {home} /home rw'])
+
+    def test_bdev_runs_the_btest_that_userland_syncs_refresh(self):
+        hosts = self.vm.base / 'hosts/arm64-dev.json'
+        devvm.write_host_config(self.vm, 'dev', hosts)
+        written = json.loads(hosts.read_text())
+        self.assertEqual(written['btest_path'], '/usr/bin/btest')
+        # A configuration from before this change names the copy kept in /home.
+        hosts.write_text(json.dumps({**written, 'btest_path': '/home/dev/bin/btest', 'jump': 'bastion'}))
+        devvm.write_host_config(self.vm, 'dev', hosts)
+        self.assertEqual(json.loads(hosts.read_text()), {**written, 'jump': 'bastion'})
+        # Any other runner was chosen by hand.
+        chosen = json.dumps({**written, 'btest_path': '/home/dev/trial/btest'})
+        hosts.write_text(chosen)
+        devvm.write_host_config(self.vm, 'dev', hosts)
+        self.assertEqual(hosts.read_text(), chosen)
 
     def test_build_never_replaces_an_existing_vm(self):
         (self.vm.run / 'home.img').write_bytes(b'work')
