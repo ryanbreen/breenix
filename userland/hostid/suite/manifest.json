@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "program": "hostid",
+  "binary": "hostid",
+  "cases": [
+    {
+      "id": "numeric",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "operand",
+      "argv": [
+        "extra"
+      ],
+      "source": "gnu"
+    }
+  ],
+  "provenance": "bcapture --linux. Mask the machine-dependent or random digits at their captured width."
+}

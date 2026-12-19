@@ -1,0 +1,23 @@
+.TH ZNEW 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+znew \- convert compress files to gzip
+.SH SYNOPSIS
+.B znew [OPTION]... FILE.Z...
+.SH DESCRIPTION
+Replace each .Z stream with a .gz file. A gzip stream renamed to .Z can
+also be recompressed. Conversion uses no uncompressed temporary file.
+.TP
+.B \-f
+Replace an existing destination after conversion succeeds.
+.TP
+.B \-t
+Verify the new stream before removing the source.
+.TP
+.B \-K
+Verify and retain the original instead if it uses fewer disk blocks.
+.TP
+.B \-9
+Use the highest compression level.
+.TP
+.B \-v
+Report the change in size.

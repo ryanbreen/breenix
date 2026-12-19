@@ -1,0 +1,12 @@
+.TH GZEXE 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+gzexe \- compress executables in place
+.SH SYNOPSIS
+.B gzexe [\-d] FILE...
+.SH DESCRIPTION
+Save each original under its name with a trailing tilde. The replacement
+uses sh, mktemp, tail, gzip, chmod, and rm to run a private copy on demand.
+Use a trusted PATH. Do not compress those dependencies or privileged files.
+.TP
+.B \-d
+Restore the executable from the embedded gzip stream.

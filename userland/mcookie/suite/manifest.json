@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "program": "mcookie",
+  "binary": "mcookie",
+  "cases": [
+    {
+      "id": "cookie",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "extra",
+      "argv": [
+        "-v",
+        "-m",
+        "3",
+        "-f",
+        "-"
+      ],
+      "source": "gnu"
+    }
+  ],
+  "provenance": "bcapture --linux. Mask the machine-dependent or random digits at their captured width."
+}

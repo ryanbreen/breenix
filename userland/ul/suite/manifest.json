@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "program": "ul",
+  "binary": "ul",
+  "cases": [
+    {
+      "id": "mark",
+      "argv": [
+        "-i",
+        "-t",
+        "xterm"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "terminal",
+      "argv": [
+        "-t",
+        "xterm"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "dumb",
+      "argv": [
+        "-t",
+        "dumb"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

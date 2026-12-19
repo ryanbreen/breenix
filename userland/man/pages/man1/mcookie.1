@@ -1,0 +1,17 @@
+.TH MCOOKIE 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+mcookie \- generate a random X authority cookie
+.SH SYNOPSIS
+.B mcookie [OPTION]...
+.SH DESCRIPTION
+Print 128 random bits in lowercase hexadecimal. Additional input is mixed
+with the system random source and never replaces it.
+.TP
+.B \-f, \-\-file FILE
+Mix in bytes from FILE or use a dash for standard input.
+.TP
+.B \-m, \-\-max\-size N
+Limit each extra source to N bytes. K and KiB multiply by 1024, and KB by 1000.
+.TP
+.B \-v, \-\-verbose
+Report source sizes to standard error.

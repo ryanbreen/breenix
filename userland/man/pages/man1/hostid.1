@@ -1,0 +1,9 @@
+.TH HOSTID 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+hostid \- display the numeric host identifier
+.SH SYNOPSIS
+.B hostid [OPTION]
+.SH DESCRIPTION
+Print the local identifier as eight hexadecimal digits. Use the native
+four\-byte value in /etc/hostid when available, then the IPv4 address of
+the local node. An unresolved node has identifier zero.

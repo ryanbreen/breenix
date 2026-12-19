@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "program": "look",
+  "binary": "look",
+  "cases": [
+    {
+      "id": "prefix",
+      "argv": [
+        "-df",
+        "foo",
+        "words"
+      ],
+      "source": "gnu",
+      "fixture": "prefix"
+    },
+    {
+      "id": "miss",
+      "argv": [
+        "-f",
+        "q",
+        "words"
+      ],
+      "source": "gnu",
+      "fixture": "miss"
+    },
+    {
+      "id": "term",
+      "argv": [
+        "-t:",
+        "a:1",
+        "words"
+      ],
+      "source": "gnu",
+      "fixture": "term"
+    }
+  ]
+}

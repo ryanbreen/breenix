@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "x.Z",
+      "hex": "1f8b0800000000000003cbc8fccf050033e421eb04000000",
+      "mode": "0644"
+    },
+    {
+      "kind": "file",
+      "path": "x.gz",
+      "hex": "6f6c64",
+      "mode": "0644"
+    }
+  ]
+}
