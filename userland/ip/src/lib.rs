@@ -183,7 +183,7 @@ impl View<'_> {
                 }
                 write!(w, "\"ifname\":")?;
                 quoted(w, d)?;
-                if !self.brief {
+                if !self.brief || !addr {
                     write!(w, ",\"flags\":[")?;
                     for (i, s) in flags.iter().enumerate() {
                         if i > 0 {
@@ -191,13 +191,25 @@ impl View<'_> {
                         }
                         quoted(w, s.as_bytes())?
                     }
-                    write!(w, "],\"mtu\":{},\"qdisc\":\"{qdisc}\"", l.mtu)?;
+                    write!(w, "]")?;
+                }
+                if !self.brief {
+                    write!(w, ",\"mtu\":{},\"qdisc\":\"{qdisc}\"", l.mtu)?;
                 }
                 write!(w, ",\"operstate\":\"{state}\"")?;
                 if !self.brief {
-                    write!(w, ",\"group\":\"default\",\"txqlen\":{}", l.queue)?
+                    if !addr {
+                        write!(w, ",\"linkmode\":\"DEFAULT\"")?
+                    }
+                    write!(w, ",\"group\":\"default\"")?;
+                    if l.queue != 0 {
+                        write!(w, ",\"txqlen\":{}", l.queue)?
+                    }
                 }
-                if !addr || !self.v4 && !self.brief {
+                if !addr && self.brief {
+                    write!(w, ",\"address\":")?;
+                    quoted(w, &l.mac)?
+                } else if !self.brief && (!addr || !self.v4) {
                     write!(w, ",\"link_type\":\"{kind}\",\"address\":")?;
                     quoted(w, &l.mac)?;
                     write!(w, ",\"broadcast\":\"{brd}\"")?;
@@ -232,7 +244,14 @@ impl View<'_> {
                 } else {
                     self.paint(w, if state == "UP" { 32 } else { 31 }, state.as_bytes())?
                 }
-                writeln!(w, " group default qlen {}", l.queue)?;
+                if !addr {
+                    write!(w, " mode DEFAULT")?
+                }
+                write!(w, " group default")?;
+                if l.queue != 0 {
+                    write!(w, " qlen {}", l.queue)?
+                }
+                writeln!(w)?;
                 if !addr || !self.v4 {
                     write!(w, "    link/{kind} ")?;
                     self.paint(w, 33, &l.mac)?;
@@ -315,6 +334,18 @@ impl View<'_> {
             if self.dev.is_some_and(|d| d != r.dev) {
                 continue;
             }
+            // proc lacks provenance. Infer a connected route only on an exact subnet match.
+            let source = if r.gateway.is_unspecified() && r.dest.prefix_len() != 0 {
+                n.link(r.dev)
+                    .ok()
+                    .and_then(|l| l.address)
+                    .filter(|a| {
+                        a.network() == r.dest.address() && a.prefix_len() == r.dest.prefix_len()
+                    })
+                    .map(|a| a.address())
+            } else {
+                None
+            };
             let dst = match r.dest.prefix_len() {
                 0 => "default".into(),
                 32 => r.dest.address().to_string(),
@@ -328,6 +359,12 @@ impl View<'_> {
                 }
                 write!(w, ",\"dev\":")?;
                 quoted(w, r.dev)?;
+                if let Some(ip) = source {
+                    write!(
+                        w,
+                        ",\"protocol\":\"kernel\",\"scope\":\"link\",\"prefsrc\":\"{ip}\""
+                    )?
+                }
                 if r.metric != 0 {
                     write!(w, ",\"metric\":{}", r.metric)?
                 }
@@ -344,6 +381,10 @@ impl View<'_> {
                 }
                 write!(w, " dev ")?;
                 self.paint(w, 36, r.dev)?;
+                if let Some(ip) = source {
+                    write!(w, " proto kernel scope link src ")?;
+                    self.paint(w, 35, ip.to_string().as_bytes())?
+                }
                 if r.metric != 0 {
                     write!(w, " metric {}", r.metric)?
                 }
