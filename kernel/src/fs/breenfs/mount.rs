@@ -13,20 +13,20 @@ use crate::block::cache_kernel::KernelWait as SystemWait;
 use crate::block::cache_kernel::HostWait as SystemWait;
 #[cfg(not(test))]
 use crate::fs::{
-    namei,
     permissions::Credentials,
-    vfs::{mount as registry, MountFlags},
+    vfs::{mount as registry, mount_ops::cover, MountFlags},
 };
 #[cfg(test)]
 use crate::statfs_support::mount as registry;
 use crate::fs::{namei::Target, vfs::{mount_table::InodeKey, FileSystem}};
 use crate::syscall::errno::*;
 #[cfg(not(test))]
-use crate::syscall::{at_path::AT_FDCWD, metadata::resolve_at, userptr};
+use crate::syscall::userptr;
 use alloc::{sync::Arc, vec::Vec};
 
 #[cfg(not(test))]
-pub fn mount(source: u64, target: u64, flags: u64, data: u64, cred: &Credentials) -> Result<(), u64> {
+pub fn mount(source: u64, target: u64, options: MountFlags, data: u64, cred: &Credentials) -> Result<(), u64> {
+    let flags = options.statvfs_bits();
     mount_args::validate(cred.euid, flags)?;
     let data = if data == 0 { None } else {
         Some(userptr::copy_path_bytes_from_user(data)?)
@@ -36,7 +36,7 @@ pub fn mount(source: u64, target: u64, flags: u64, data: u64, cred: &Credentials
     let raw = userptr::copy_path_bytes_from_user(target)?;
     if source == b"root-volume" {
         let name = mount_args::parse_root(data.as_deref())?.ok_or(EINVAL as u64)?;
-        let (point, cover, parent) = resolve_cover(raw, cred)?;
+        let (point, cover, parent) = cover(raw, cred)?;
         let path = point.path.clone();
         let custody: Arc<dyn Send + Sync> = Arc::try_new(point).map_err(|_| ENOMEM as u64)?;
         return mount_root_volume(name, flags, path, cover, parent, custody);
@@ -52,10 +52,10 @@ pub fn mount(source: u64, target: u64, flags: u64, data: u64, cred: &Credentials
         return Err(EINVAL as u64);
     }
 
-    let (point, cover, parent) = resolve_cover(raw, cred)?;
+    let (point, cover, parent) = cover(raw, cred)?;
     let id = registry::allocate_id().map_err(|e| e.0 as u64)?;
     let cache = crate::block::cache_kernel::system_cache();
-    let fs = BreenFs::mount_named_cached(device, cache, id, data.as_deref(), flags == 0)
+    let fs = BreenFs::mount_named_cached(device, cache, id, data.as_deref(), !options.read_only)
     .map_err(|e| e.0 as u64)?;
     let root = fs.root().map_err(|e| e.0 as u64)?;
     let mut entry = registry::MountPoint::new(
@@ -64,7 +64,7 @@ pub fn mount(source: u64, target: u64, flags: u64, data: u64, cred: &Credentials
         "breenfs",
         MountFlags {
             read_only: fs.read_only().map_err(|e| e.0 as u64)?,
-            ..MountFlags::default()
+            ..options
         },
         registry::Backend::Fs(fs.clone()),
         root,
@@ -81,42 +81,6 @@ pub fn mount(source: u64, target: u64, flags: u64, data: u64, cred: &Credentials
         return Err(error.0 as u64);
     }
     Ok(())
-}
-
-/// Resolve a mount point that is a directory and not already a mount, and
-/// its parent. The walk is retained as the mount's custody.
-#[cfg(not(test))]
-fn resolve_cover(
-    raw: Vec<u8>,
-    cred: &Credentials,
-) -> Result<(namei::Resolved<Vec<u8>>, InodeKey, InodeKey), u64> {
-    let point = resolve_at(AT_FDCWD, &raw, true, cred)?;
-    let Target::Inode {
-        mount: covered_mount,
-        ino: covered_ino,
-        ..
-    } = point.target
-    else {
-        return Err(EBUSY as u64);
-    };
-    if point.is_mount_point() || registry::path_is_mount(&point.path) {
-        return Err(EBUSY as u64);
-    }
-    // Verify a directory and retain the resolved walk until after publication.
-    namei::working_dir(&point)?;
-    let mut parent_path = raw;
-    parent_path.try_reserve(3).map_err(|_| ENOMEM as u64)?;
-    parent_path.extend_from_slice(b"/..");
-    let parent = resolve_at(AT_FDCWD, &parent_path, true, cred)?;
-    let Target::Inode {
-        mount: parent_mount,
-        ino: parent_ino,
-        ..
-    } = parent.target
-    else {
-        return Err(EBUSY as u64);
-    };
-    Ok((point, (covered_mount.0, covered_ino), (parent_mount.0, parent_ino)))
 }
 
 /// `mount("root-volume", dir, "breenfs", 0, "root=<name>")`: serve writable

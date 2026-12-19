@@ -9,7 +9,7 @@ use alloc::string::String;
 use super::held_open::{self, PathOnly};
 use super::open_directory::{self, check_open_access, DirectoryOpen};
 use crate::ipc::fd_flags::{O_CLOEXEC, O_PATH};
-use crate::fs::vfs::held_names::{self, HeldName};
+use crate::fs::vfs::{held_names::{self, HeldName}, mount_table::MountHold};
 use super::SyscallResult;
 use crate::fs::vfs::RenameMode;
 use crate::ipc::fd::FdKind;
@@ -291,7 +291,7 @@ fn sys_open_create(
     flags: u32,
     mode: u32,
     cred: &FileCredentials,
-    mount_flags: crate::fs::attrs::MountFlags,
+    mut hold: Option<MountHold>,
 ) -> Result<crate::ipc::fd::FileDescriptor, crate::fs::errno::Errno> {
     use crate::fs::{attrs::InodeAttrs, errno::Errno, vfs::file::OpenFile};
     let parent = resolved.lookup_parent().ok_or(Errno(super::errno::ENOENT))?;
@@ -304,7 +304,7 @@ fn sys_open_create(
         let mode = super::fifo_policy::creation_mode(mode, cred, gid, false);
         Ok(InodeAttrs::new(mode.into(), cred.euid, gid))
     }, &mut |node| {
-        entry = Some(prepare_open_descriptor(OpenFile::new(fs.clone(), node.clone()), open_name(resolved,node.ino)?, None, flags, mount_flags)?);
+        entry = Some(prepare_open_descriptor(OpenFile::new(fs.clone(), node.clone()), open_name(resolved,node.ino)?, None, flags, hold.take())?);
         Ok(())
     })?;
     // create_open's successful contract calls prepare exactly once.
@@ -324,7 +324,7 @@ fn prepare_open_descriptor(
     name: Option<alloc::sync::Arc<HeldName>>,
     directory_mount: Option<usize>,
     flags: u32,
-    mount_flags: crate::fs::attrs::MountFlags,
+    hold: Option<MountHold>,
 ) -> Result<crate::ipc::fd::FileDescriptor, crate::fs::errno::Errno> {
     use crate::fs::errno::Errno;
     use crate::ipc::fd::{FileDescriptor, RegularFile};
@@ -352,7 +352,7 @@ fn prepare_open_descriptor(
             readahead: crate::sync::SpinLock::new(crate::memory::readahead::Readahead::new()),
         }).map_err(|_| Errno(super::errno::ENOMEM))?)
     };
-    let entry = FileDescriptor::try_opened(kind, flags).map(|entry| entry.on_mount(mount_flags))
+    let entry = FileDescriptor::try_opened(kind, flags).map(|entry| entry.on_mount(hold))
         .map_err(|e| Errno(e as i32))?;
     if let Some(writer) = writer {
         entry.hold_writer(writer);
@@ -480,7 +480,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
     // filesystem's exclusion; after an EEXIST it resolves with a full lookup.
     let mut probe = want_creat && !want_excl && flags & O_DIRECTORY == 0;
     loop {
-        // The mount table this attempt's walk and flags_at must both see.
+        // The mount table this attempt's walk and its hold must both see.
         let topology = crate::fs::vfs::path_cache::topology();
         let resolved = if !want_creat && flags & O_DIRECTORY != 0 {
             let start = match super::metadata::directory_open_start_at(dirfd, &raw) {
@@ -488,9 +488,9 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
                 Err(error) => return SyscallResult::Err(error),
             };
             match open_directory::resolve(&raw, flags, start, &cred, topology) {
-                Ok(DirectoryOpen::FromDescriptor { node, mount, flags: mount_flags }) => {
+                Ok(DirectoryOpen::FromDescriptor { node, mount }) => {
                     let open = OpenFile::new(node.filesystem.clone(), node);
-                    return match prepare_open_descriptor(open, None, Some(mount.0), flags, mount_flags) {
+                    return match prepare_open_descriptor(open, None, Some(mount.0), flags, None) {
                         Ok(entry) => sys_open_install(None, entry),
                         Err(error) => SyscallResult::Err(error.into()),
                     };
@@ -530,7 +530,12 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             Target::Inode { mount, file_type: NodeKind::Directory, .. } => Some(mount.0),
             _ => None,
         };
-        let mount_flags = open_directory::mount_flags(directory_mount, &resolved.path);
+        // A regular file opened for writing is a writer of its mount, and any
+        // open file keeps the mount busy. A directory's open pins it itself.
+        let special = matches!(resolved.target, Target::Inode { file_type, .. } if file_type != NodeKind::Regular);
+        let writes = !special && (flags & 3 != O_RDONLY || flags & O_TRUNC != 0);
+        let hold = resolved.mount().filter(|_| directory_mount.is_none())
+            .map(|mount| crate::fs::vfs::mount::hold(mount.0, writes));
         // A mount edit since the walk began could pair the walk's target with
         // another revision of the table; resolve again before acting.
         // These retries have their own budget, and once it is spent the
@@ -540,6 +545,12 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         if retries.retry_topology(crate::fs::vfs::path_cache::topology() != topology) {
             continue;
         }
+        let hold = match hold.transpose() {
+            Ok(hold) => hold,
+            Err(error) => return SyscallResult::Err(error.into()),
+        };
+        // mount(2), MS_RDONLY.
+        let refuses_writes = hold.as_ref().is_some_and(|held| held.flags().read_only || writes && !held.writes());
 
         log::debug!(
             "sys_open: path={}, flags={:#x}, mode={:#o}",
@@ -634,7 +645,11 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             if !want_creat { return SyscallResult::Err(ENOENT as u64); }
             if resolved.trailing_slash { return SyscallResult::Err(EISDIR as u64); }
             if flags & O_DIRECTORY != 0 { return SyscallResult::Err(ENOTDIR as u64); }
-            let entry = match sys_open_create(&resolved, flags, mode, &cred, mount_flags) {
+            let created = match refuses_writes {
+                true => Err(Errno(super::errno::EROFS)),
+                false => sys_open_create(&resolved, flags, mode, &cred, hold),
+            };
+            let entry = match created {
                 Ok(entry) => entry,
                 // The probe's absent name may exist: look it up
                 // (OpenRetries::retry_probe says when).
@@ -663,15 +678,15 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             if flags & O_DIRECTORY != 0 { return SyscallResult::Err(ENOTDIR as u64); }
             // Keep the VNode for live fstat without opening a FIFO or device.
             let file = PathFile { kind: 0, path: String::new(), node: virtual_node::SyntheticNode::Named };
-            return install_path(file, flags, Some((node, mount_flags)));
+            return install_path(file, flags, hold.map(|held| (node, held)));
         }
         if attrs.kind == NodeKind::Symlink { return SyscallResult::Err(ELOOP as u64); }
         if is_dir && flags & 3 != O_RDONLY { return SyscallResult::Err(EISDIR as u64); }
         if !is_dir && flags & O_DIRECTORY != 0 { return SyscallResult::Err(ENOTDIR as u64); }
         if is_reg && (flags & 3 != O_RDONLY || flags & O_TRUNC != 0) {
             match fs.read_only() {
-                Ok(false) => {},
-                Ok(true) => return SyscallResult::Err(super::errno::EROFS as u64),
+                Ok(false) if !refuses_writes => {},
+                Ok(_) => return SyscallResult::Err(super::errno::EROFS as u64),
                 Err(error) => return SyscallResult::Err(error.into()),
             }
         }
@@ -683,14 +698,17 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
                 Ok(entry) => entry,
                 Err(error) => return SyscallResult::Err(error as u64),
             };
-            return handle_fifo_open(path, flags, entry, mount_flags, reserved);
+            return handle_fifo_open(path, flags, entry, hold, reserved);
         }
         if matches!(attrs.kind, NodeKind::CharDevice | NodeKind::BlockDevice | NodeKind::Socket) {
+            // mount(2), MS_NODEV; open(2), EACCES.
+            if attrs.kind != NodeKind::Socket && hold.as_ref().is_some_and(|held| held.flags().nodev) {
+                return SyscallResult::Err(EACCES as u64);
+            }
             if attrs.kind != NodeKind::CharDevice { return SyscallResult::Err(6); }
-            if mount_flags.nodev { return SyscallResult::Err(EACCES as u64); }
             return match crate::fs::devfs::lookup_by_rdev(attrs.rdev) {
                 Some(device) => handle_devfs_open(device.device_type.name(), flags,
-                    resolved.handle().cloned().map(|h| (h, mount_flags)), reserved),
+                    resolved.handle().cloned().zip(hold), reserved),
                 None => SyscallResult::Err(6),
             };
         }
@@ -709,7 +727,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             name,
             directory_mount,
             flags,
-            mount_flags,
+            hold,
         ) {
             Ok(entry) => entry,
             Err(error) => return SyscallResult::Err(error.into()),
@@ -799,9 +817,9 @@ fn reopen_held(
             let fs = &file.open.fs;
             let attrs = fs.getattr(file.inode_num)?;
             check_open_access(attrs.attrs, flags, cred)?;
-            if (flags & 3 != O_RDONLY || flags & O_TRUNC != 0)
-                && (fd.mount_flags.read_only || fs.read_only()?)
-            {
+            let writes = flags & 3 != O_RDONLY || flags & O_TRUNC != 0;
+            let hold = fd.mount().map(|held| crate::fs::vfs::mount::hold_again(held, writes));
+            if writes && (hold.as_ref().is_some_and(|held| !held.writes()) || fs.read_only()?) {
                 return Err(30);
             }
             let entry = prepare_open_descriptor(
@@ -809,7 +827,7 @@ fn reopen_held(
                 file.name.clone(),
                 None,
                 flags,
-                fd.mount_flags,
+                hold,
             )?;
             if flags & O_TRUNC != 0 {
                 FileSystem::resize(fs.as_ref(), &file.open.node, 0, cred.euid != 0, &|_| Ok(()))?;
@@ -830,7 +848,7 @@ fn reopen_held(
                 None,
                 Some(mount),
                 flags,
-                fd.mount_flags,
+                None,
             )?)
         }
         _ => held_open::open(fd, flags, cred, &|device| {
@@ -1574,7 +1592,9 @@ fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
         }
         Target::Absent { .. } => return SyscallResult::Err(ENOENT as u64),
         Target::Virtual => return SyscallResult::Err(EPERM as u64),
-        Target::Inode { .. } => {},
+        Target::Inode { mount, .. } => {
+            if let Err(errno) = crate::fs::vfs::mount::may_write(mount.0) { return SyscallResult::Err(errno.into()); }
+        }
     }
 
     let unlink_result = remove_entry(&resolved, false, &cred);
@@ -1716,6 +1736,7 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
     if new.mount() != Some(mount) {
         return SyscallResult::Err(EXDEV as u64);
     }
+    if let Err(errno) = crate::fs::vfs::mount::may_write(mount.0) { return SyscallResult::Err(errno.into()); }
     let cred = match current_file_credentials() {
         Ok(cred) => cred,
         Err(errno) => return SyscallResult::Err(errno),
@@ -1806,7 +1827,9 @@ fn sys_rmdir_from(dirfd: i32, pathname: u64) -> SyscallResult {
         }
         Target::Absent { .. } => return SyscallResult::Err(ENOENT as u64),
         Target::Virtual => return SyscallResult::Err(ENOTDIR as u64),
-        Target::Inode { .. } => {},
+        Target::Inode { mount, .. } => {
+            if let Err(errno) = crate::fs::vfs::mount::may_write(mount.0) { return SyscallResult::Err(errno.into()); }
+        }
     }
 
     let cred = match current_file_credentials() {
@@ -1901,6 +1924,7 @@ fn sys_link_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64) -> Sy
             return SyscallResult::Err(EXDEV as u64);
         }
     }
+    if let Err(errno) = crate::fs::vfs::mount::may_write(mount.0) { return SyscallResult::Err(errno.into()); }
 
     let cred = match current_file_credentials() {
         Ok(cred) => cred,
@@ -1994,7 +2018,9 @@ fn sys_mkdir_from(dirfd: i32, pathname: u64, mode: u32) -> SyscallResult {
         Target::Inode { .. } => return SyscallResult::Err(EEXIST as u64),
         Target::Virtual if resolved.is_mount_point() => return SyscallResult::Err(EEXIST as u64),
         Target::Virtual => return SyscallResult::Err(EPERM as u64),
-        Target::Absent { .. } => {},
+        Target::Absent { mount, .. } => {
+            if let Err(errno) = crate::fs::vfs::mount::may_write(mount.0) { return SyscallResult::Err(errno.into()); }
+        }
     };
 
     // Create the directory on the correct filesystem
@@ -2092,7 +2118,9 @@ fn sys_symlink_from(target: u64, dirfd: i32, linkpath: u64) -> SyscallResult {
         Target::Virtual => return SyscallResult::Err(EPERM as u64),
         // Only a directory is created at a name ending in `/`.
         Target::Absent { .. } if link.trailing_slash => return SyscallResult::Err(ENOENT as u64),
-        Target::Absent { .. } => {},
+        Target::Absent { mount, .. } => {
+            if let Err(errno) = crate::fs::vfs::mount::may_write(mount.0) { return SyscallResult::Err(errno.into()); }
+        }
     };
 
     let cred = match current_file_credentials() {
@@ -2311,11 +2339,22 @@ fn access_resolved(
     let Some((_, attrs)) = resolved.terminal_attrs else {
         return SyscallResult::Err(super::errno::EIO as u64);
     };
-    if cred.may(attrs.attrs, mode) {
-        SyscallResult::Ok(0)
-    } else {
-        SyscallResult::Err(EACCES as u64)
+    if !cred.may(attrs.attrs, mode) {
+        return SyscallResult::Err(EACCES as u64);
     }
+    // access(2), EROFS: "Write permission was requested for a file on a
+    // read-only filesystem." A device, FIFO, or socket is written elsewhere.
+    use crate::fs::vfs::NodeKind;
+    if mode & 2 != 0 && matches!(attrs.kind, NodeKind::Regular | NodeKind::Directory | NodeKind::Symlink) {
+        let mount = resolved.mount().map_or(Ok(()), |mount| crate::fs::vfs::mount::may_write(mount.0));
+        let read_only = resolved.handle().map_or(Ok(false), |node| node.filesystem.read_only());
+        match mount.and(read_only) {
+            Ok(false) => {}
+            Ok(true) => return SyscallResult::Err(super::errno::EROFS as u64),
+            Err(error) => return SyscallResult::Err(error.into()),
+        }
+    }
+    SyscallResult::Ok(0)
 }
 
 /// Handle opening a device file from /dev/*
@@ -3586,7 +3625,7 @@ fn handle_fifo_open(
     path: &str,
     flags: u32,
     entry: alloc::sync::Arc<spin::Mutex<crate::ipc::fifo::FifoEntry>>,
-    mount_flags: crate::fs::attrs::MountFlags,
+    hold: Option<MountHold>,
     reserved: Option<ReservedSlot>,
 ) -> SyscallResult {
     use super::errno::EINTR;
@@ -3661,7 +3700,7 @@ fn handle_fifo_open(
                 entry,
                 for_write,
             };
-            let result = install_fifo_descriptor(path, flags, open, buffer, false, mount_flags, slot, prepared);
+            let result = install_fifo_descriptor(path, flags, open, buffer, false, hold, slot, prepared);
             drop(custody);
             result
         }
@@ -3830,7 +3869,7 @@ fn handle_fifo_open(
                 entry,
                 for_write,
             };
-            install_fifo_descriptor(path, flags, open, buffer, true, mount_flags, slot, prepared)
+            install_fifo_descriptor(path, flags, open, buffer, true, hold, slot, prepared)
         }
         FifoOpenResult::Error(errno) => {
             // Refused before taking a reference.
@@ -3892,7 +3931,7 @@ fn install_fifo_descriptor(
     open: crate::ipc::fifo::PendingFifoOpen,
     buffer: alloc::sync::Arc<spin::Mutex<crate::ipc::pipe::PipeBuffer>>,
     recorded: bool,
-    mount_flags: crate::fs::attrs::MountFlags,
+    hold: Option<MountHold>,
     slot: ReservedSlot,
     prepared: crate::ipc::fd::PreparedOpen,
 ) -> SyscallResult {
@@ -3927,7 +3966,7 @@ fn install_fifo_descriptor(
     } else {
         FdKind::FifoRead(String::new(), buffer, open.entry.clone())
     };
-    let fd_entry = prepared.finish(kind).on_mount(mount_flags);
+    let fd_entry = prepared.finish(kind).on_mount(hold);
     let mut slot = Some(slot);
 
     let outcome = crate::process::with_process_manager(|manager| {
@@ -4390,6 +4429,9 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: u64, times_ptr: u64, flags: u32) -> S
             Ok(entry) => entry,
             Err(error) => return SyscallResult::Err(error),
         };
+        if entry.mount_flags().read_only {
+            return SyscallResult::Err(super::errno::EROFS as u64);
+        }
         let target = if let Some(handle) = &entry.namespace_node {
             crate::fs::vfs::names::held(handle)
         } else {
@@ -4423,9 +4465,10 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: u64, times_ptr: u64, flags: u32) -> S
         let times = match user_times { Ok(times) => times, Err(e) => return SyscallResult::Err(e) };
         return ufs_status(crate::fs::ufs::path::utimens(mount, node, times, access == TimesAccess::Owner, &cred));
     }
-    if !matches!(resolved.target, crate::fs::namei::Target::Inode { .. }) {
+    let crate::fs::namei::Target::Inode { mount, .. } = resolved.target else {
         return SyscallResult::Err(super::errno::ENOENT as u64);
-    }
+    };
+    if let Err(errno) = crate::fs::vfs::mount::may_write(mount.0) { return SyscallResult::Err(errno.into()); }
     match crate::fs::vfs::names::target(&resolved) {
         Ok((fs, node)) => update_inode_timestamps(fs.as_ref(), node.ino, set_atime, set_mtime, &cred, access),
         Err(error) => SyscallResult::Err(error.into()),
@@ -4563,7 +4606,8 @@ fn resolved_statfs(resolved: &crate::fs::namei::Resolved<alloc::vec::Vec<u8>>) -
         // The mount's options join the filesystem's own read-only flag.
         Target::Inode { mount, .. } => {
             let fs = crate::fs::vfs::mount::filesystem(mount.0).map_err(u64::from)?;
-            filesystem_statfs(mount.0, fs.as_ref(), crate::fs::vfs::mount::flags_at(&resolved.path))
+            let flags = crate::fs::vfs::mount::flags_on(mount.0).ok_or(super::errno::ENOENT as u64)?;
+            filesystem_statfs(mount.0, fs.as_ref(), flags)
         },
         Target::Absent { .. } => Err(super::errno::ENOENT as u64),
         Target::Virtual if resolved.virtual_absent => Err(super::errno::ENOENT as u64),
@@ -4620,7 +4664,7 @@ pub fn sys_fstatfs(fd: i32, buf: u64) -> SyscallResult {
             .map(|e| PathOnly::held(&e.kind).unwrap_or(e));
         match entry {
             Some(e) => match e.kind.try_snapshot() {
-                Ok(kind) => (e.namespace_node.clone(), kind, e.mount_flags),
+                Ok(kind) => (e.namespace_node.clone(), kind, e.mount_flags()),
                 Err(error) => return SyscallResult::Err(error as u64),
             },
             None => return SyscallResult::Err(9),
@@ -4846,12 +4890,20 @@ pub fn sys_truncate(pathname: u64, length: i64) -> SyscallResult {
         Ok(r) => r,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    let writer;
     match resolved.target {
         Target::User { mount, node, .. } => {
             let cred = match current_file_credentials() { Ok(c) => c, Err(e) => return SyscallResult::Err(e) };
             return ufs_status(crate::fs::ufs::path::truncate(mount, node, length as u64, &cred));
         }
-        Target::Inode { .. } => {},
+        Target::Inode { mount, .. } => {
+            // A writer of the mount until the truncation is done.
+            writer = match crate::fs::vfs::mount::hold(mount.0, true) {
+                Ok(held) if held.writes() => Some(held),
+                Ok(_) => return SyscallResult::Err(super::errno::EROFS as u64),
+                Err(error) => return SyscallResult::Err(error.into()),
+            };
+        }
         Target::Absent { .. } => return SyscallResult::Err(ENOENT as u64),
         Target::Virtual if resolved.is_mount_point() => {
             return SyscallResult::Err(super::errno::EISDIR as u64)
@@ -4904,6 +4956,7 @@ pub fn sys_truncate(pathname: u64, length: i64) -> SyscallResult {
         Ok(())
     };
     let result = crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, length, !cred.privileged(), &check);
+    drop(writer);
     if exceeded.get() { super::resource::signal_fsize(); }
     match result {
         Ok(()) => SyscallResult::Ok(0),

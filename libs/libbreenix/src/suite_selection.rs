@@ -31,6 +31,12 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
     if suite == "users" && only == Some("net-raw-errors") {
         return Some(&["proc-dev/icmp-errors", "proc-dev/tcp-urgent"]);
     }
+    if suite == "users" && only == Some("mounts") {
+        return Some(&[
+            "proc-dev/mount-flags", "proc-dev/mount-remount", "proc-dev/mount-bind",
+            "proc-dev/mount-info", "proc-dev/mount-tmpfs",
+        ]);
+    }
     if suite == "filesystem" && only == Some("archive-metadata") {
         return Some(&[
             "test-root/seek-holes", "test-root/xattr-root", "test-root/xattr-user", "test-root/noatime",

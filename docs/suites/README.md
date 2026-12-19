@@ -2516,6 +2516,8 @@ reads the lease. `--case net-config` selects the five `net-` cases and `proc-dev
 `icmp-raw` sends an echo request to the default gateway, and `icmp-errors` sends probes to a
 documentation address (RFC 5737) with a time to live of 1, which the gateway must report.
 `icmp-datagram` and `icmp-errors` set `ping_group_range` and put back what it was.
+`--case mounts` selects the five `mount-` cases. Each mounts tmpfs on a scratch directory under
+`/tmp` and unmounts it, so no mount outlives its case.
 `proc-dev/window-other-eperm` uses the window operations, which only ARM64 has; on x86-64 it
 shows a user's window operations refused (EINVAL): the x86-64 framebuffer call accepts only
 operations 6 and 32.

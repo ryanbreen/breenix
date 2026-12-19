@@ -149,12 +149,13 @@ fn create_path(bytes: &[u8]) -> Result<Key, i32> {
     if resolved.last != Last::Name || matches!(resolved.target, Target::Inode { .. }) {
         return Err(EADDRINUSE);
     }
-    let Target::Absent { .. } = resolved.target else {
+    let Target::Absent { mount, .. } = resolved.target else {
         return Err(EPERM);
     };
     if resolved.trailing_slash {
         return Err(ENOENT);
     }
+    mount::may_write(mount.0).map_err(|e| e.0)?;
     let (fs, parent, _) = names::entry_dir(&resolved).map_err(|e| e.0)?;
     let mut key = None;
     fs.create_open(parent.ino, resolved.final_name(), NodeKind::Socket, &|parent| {

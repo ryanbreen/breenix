@@ -1,12 +1,13 @@
 //! Kernel mount registry. Backends and covers share one identity space.
 use super::{
-    mount_table::{Entry, InodeKey, MountTable},
+    mount_table::{Entry, InodeKey, MountHold, MountPin, MountTable},
     FileSystem,
 };
 pub use crate::fs::attrs::MountFlags;
 use crate::fs::errno::Errno;
 use crate::fs::vfs::path_cache;
 use alloc::{string::String, sync::Arc, vec::Vec};
+use core::sync::atomic::{AtomicUsize, Ordering};
 use spin::Mutex;
 
 pub enum Backend {
@@ -129,7 +130,7 @@ pub fn register(entry: MountPoint) -> Result<(), Errno> {
     let mut table = mount_table();
     table.insert(entry)?;
     attach_virtual_parents(&mut table);
-    path_cache::topology_changed();
+    changed(&table);
     Ok(())
 }
 
@@ -138,7 +139,7 @@ pub fn register(entry: MountPoint) -> Result<(), Errno> {
 pub fn register_with(register: impl FnOnce(&mut MountTable<Backend>) -> Result<(), Errno>) -> Result<(), Errno> {
     let mut table = mount_table();
     let result = register(&mut table);
-    path_cache::topology_changed();
+    changed(&table);
     result?;
     attach_virtual_parents(&mut table);
     Ok(())
@@ -179,7 +180,7 @@ pub(crate) fn register_volatile_mounts(tmp: MountPoint, mut run: MountPoint) -> 
                 let Some(current) = table.iter().find(|entry| entry.path == new.path) else {
                     continue;
                 };
-                if !current.flags.read_only || current.bind != new.cover
+                if !current.flags().read_only || current.bind != new.cover
                     || current.cover != new.cover || current.parent != new.parent
                 {
                     return Err(Errno(EBUSY));
@@ -238,7 +239,7 @@ pub fn mount(path: &str, kind: &'static str) -> usize {
         .insert(entry)
         .expect("virtual mount registration");
     attach_virtual_parents(&mut table);
-    path_cache::topology_changed();
+    changed(&table);
     id
 }
 
@@ -314,11 +315,9 @@ const VIEW_NAME: usize = 16;
 /// A question the view does not hold (another mount's filesystem, a daemon
 /// mount's parent, anything an incomplete view is asked) reads the live table.
 /// The view is `stale` once the topology has moved since the copy:
-/// register, register_with, mount, bind_home_if_unmounted and unmount (5 of 5
-/// entry edits here) advance it holding the table. A walk that finds its view
-/// not stale answered from the table as it still is, including any live read
-/// it made, so the syscall acts on the mounts that table selects. Remounting
-/// read-only also advances the generation to invalidate open options.
+/// a change of the table's entries or flags ends in `changed`, which advances
+/// it holding the table. A walk that finds its view not stale answered from the table as it still is, including any live read
+/// it made, so the syscall acts on the mounts that table selects.
 ///
 /// The `live` view (`NamespaceView::live`) copies no entry: it reads each
 /// question, the namespace root included, from the table when it is asked,
@@ -532,19 +531,14 @@ pub fn bind_home_if_unmounted() {
     table
         .set_bind(id, (native, home))
         .expect("home bind target");
-    path_cache::topology_changed();
-}
-
-pub fn flags_at(path: &[u8]) -> MountFlags {
-    mount_table().flags_at(path)
+    changed(&table);
 }
 
 pub(crate) fn flags_on(mount: usize) -> Option<MountFlags> {
-    Some(mount_table().get(mount)?.flags)
+    Some(mount_table().get(mount)?.flags())
 }
 
 pub(crate) struct HeldDirectoryMount {
-    pub flags: MountFlags,
     covers: Option<[Option<u64>; VIEW_COVERS]>,
 }
 
@@ -557,7 +551,7 @@ impl HeldDirectoryMount {
     }
 }
 
-/// Snapshot the held namespace mount's options and possible child covers.
+/// Snapshot the held namespace mount's possible child covers.
 /// A native cover follows its inode, including a rename through a bind alias.
 /// The caller rechecks topology after looking up the child.
 pub(crate) fn held_directory_mount(
@@ -588,11 +582,10 @@ pub(crate) fn held_directory_mount(
             }
         }
     }
-    let flags = held.flags;
     drop(table);
     #[cfg(test)]
     acquisition_test::viewed();
-    Some(HeldDirectoryMount { flags, covers: complete.then_some(covers) })
+    Some(HeldDirectoryMount { covers: complete.then_some(covers) })
 }
 
 pub fn find_mount(path: &str) -> Option<usize> {
@@ -617,19 +610,210 @@ pub fn list_mounts() -> Vec<(usize, String, &'static str, MountFlags)> {
                 m.id,
                 String::from_utf8_lossy(&m.path).into_owned(),
                 m.kind,
-                m.flags,
+                m.flags(),
             )
         })
         .collect()
 }
-pub fn pin(id: usize) -> Result<Arc<()>, Errno> {
+pub fn pin(id: usize) -> Result<MountPin, Errno> {
     mount_table().pin(id)
 }
+
+/// Hold mount `id` for an open file (`MountTable::hold`).
+pub fn hold(id: usize, writes: bool) -> Result<MountHold, Errno> {
+    mount_table().hold(id, writes)
+}
+
+/// `hold` for another open of the file that `held` was opened for.
+pub fn hold_again(held: &MountHold, writes: bool) -> MountHold {
+    mount_table().hold_again(held, writes)
+}
+
+/// How many entries are read-only. The mutation paths take the table's lock
+/// only when there is one.
+static READ_ONLY: AtomicUsize = AtomicUsize::new(0);
+
+/// After each change of the table's entries or flags, under its lock.
+fn changed(table: &MountTable<Backend>) {
+    let read_only = table.iter().filter(|entry| entry.flags().read_only).count();
+    READ_ONLY.store(read_only, Ordering::Release);
+    path_cache::topology_changed();
+}
+
+/// EROFS for a change of the filesystem through read-only mount `id`
+/// (mount(2), MS_RDONLY). The caller asks after the errors POSIX puts first,
+/// such as EEXIST.
+pub fn may_write(id: usize) -> Result<(), Errno> {
+    if READ_ONLY.load(Ordering::Acquire) != 0 && flags_on(id).is_some_and(|flags| flags.read_only) {
+        return Err(Errno(crate::syscall::errno::EROFS));
+    }
+    Ok(())
+}
+
+/// Replace mount `id`'s per-mount flags (mount(2), MS_REMOUNT).
+pub fn set_flags(id: usize, flags: MountFlags) -> Result<(), Errno> {
+    let mut table = mount_table();
+    table.set_flags(id, flags)?;
+    changed(&table);
+    Ok(())
+}
+
+/// The files open for writing on the mounts of the filesystem that mount `id`
+/// shows. It can become read-only at 0 (mount(2), EBUSY).
+pub fn filesystem_writers(id: usize) -> usize {
+    let table = mount_table();
+    let storage = |entry: &MountPoint| entry.bind.map_or(entry.id, |(storage, _)| storage);
+    let Some(of) = table.get(id).map(storage) else { return 0 };
+    table.iter().filter(|entry| storage(entry) == of).map(|entry| table.writers(entry.id)).sum()
+}
+
+/// Where mount `id` is mounted now, named from the directory it covers: a
+/// rename above a mount point, or a move of a mount above it, changes the
+/// name and not the mount. `/` and the virtual filesystems cover no directory
+/// and keep the name they were registered with. The answer is empty for a
+/// mount that has gone, or that a rename put out of reach of a pathname.
+pub fn mount_point(id: usize) -> Result<Option<Vec<u8>>, Errno> {
+    use crate::syscall::errno::{ENOENT, ENOMEM};
+    let mut path: Vec<u8> = Vec::new();
+    let mut at = id;
+    loop {
+        // The filesystem that names the directory is asked outside the lock.
+        let (mut above, next) = {
+            let table = mount_table();
+            let Some(entry) = table.get(at) else { return Ok(None) };
+            match entry.cover {
+                Some(cover) => (Vec::new(), Some(cover)),
+                None => {
+                    let mut name = Vec::new();
+                    name.try_reserve_exact(entry.path.len()).map_err(|_| Errno(ENOMEM))?;
+                    name.extend_from_slice(&entry.path);
+                    (name, None)
+                }
+            }
+        };
+        if let Some((on, ino)) = next {
+            let (Ok(fs), Some(root)) = (filesystem(on), root_inode(on)) else { return Ok(None) };
+            match fs.open(ino).and_then(|node| crate::fs::vfs::names::path_from(root, &node)) {
+                Ok((name, true)) => above = name,
+                Ok((_, false)) | Err(Errno(ENOENT)) => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        } else if above == b"/" && !path.is_empty() {
+            above.clear();
+        }
+        above.try_reserve(path.len()).map_err(|_| Errno(ENOMEM))?;
+        above.extend_from_slice(&path);
+        path = above;
+        let Some((on, _)) = next else { return Ok(Some(path)) };
+        at = on;
+    }
+}
+
+/// Move mount `id` to `path` (mount(2), MS_MOVE).
+pub fn relocate(
+    id: usize,
+    path: Vec<u8>,
+    cover: InodeKey,
+    parent: InodeKey,
+    custody: Option<Arc<dyn Send + Sync>>,
+) -> Result<(), Errno> {
+    let released = {
+        let mut table = mount_table();
+        let released = table.relocate(id, path, cover, parent, custody)?;
+        changed(&table);
+        released
+    };
+    // The directory it covered before is released outside the table lock.
+    drop(released);
+    Ok(())
+}
+
+/// The mount a bind of mount `id` copies: its storage identity, its
+/// filesystem, kind, flags, and source.
+pub struct BindSource {
+    pub storage: usize,
+    pub fs: Arc<dyn FileSystem>,
+    pub kind: &'static str,
+    pub flags: MountFlags,
+    pub source: Vec<u8>,
+    pub device_id: u64,
+}
+
+pub fn bind_source(id: usize) -> Result<BindSource, Errno> {
+    use crate::syscall::errno::{EINVAL, ENOENT, ENOMEM};
+    let table = mount_table();
+    let entry = table.get(id).ok_or(Errno(ENOENT))?;
+    let Backend::Fs(fs) = &entry.backend else { return Err(Errno(EINVAL)) };
+    let mut source = Vec::new();
+    source.try_reserve_exact(entry.source.len()).map_err(|_| Errno(ENOMEM))?;
+    source.extend_from_slice(&entry.source);
+    Ok(BindSource {
+        storage: entry.bind.map_or(entry.id, |(storage, _)| storage),
+        fs: fs.clone(),
+        kind: entry.kind,
+        flags: entry.flags(),
+        source,
+        device_id: entry.device_id,
+    })
+}
+
+/// One mount as `/proc/<pid>/mountinfo` needs it, copied out of the table.
+pub struct InfoRow {
+    pub id: usize,
+    pub parent: usize,
+    pub kind: &'static str,
+    pub flags: MountFlags,
+    pub source: Vec<u8>,
+    pub root: u64,
+    pub device_id: u64,
+    pub fs: Option<Arc<dyn FileSystem>>,
+    pub user: bool,
+}
+
+pub fn info_rows() -> Result<Vec<InfoRow>, Errno> {
+    let no_memory = |_| Errno(crate::syscall::errno::ENOMEM);
+    let copy = |bytes: &[u8]| {
+        let mut out = Vec::new();
+        out.try_reserve_exact(bytes.len()).map_err(no_memory)?;
+        out.extend_from_slice(bytes);
+        Ok::<_, Errno>(out)
+    };
+    let table = mount_table();
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(table.iter().count()).map_err(no_memory)?;
+    for entry in table.iter() {
+        rows.push(InfoRow {
+            id: entry.id,
+            parent: entry.parent.map_or(entry.id, |(parent, _)| parent),
+            kind: entry.kind,
+            flags: entry.flags(),
+            source: copy(&entry.source)?,
+            root: entry.root,
+            device_id: entry.device_id,
+            fs: match &entry.backend {
+                Backend::Fs(fs) => Some(fs.clone()),
+                Backend::User(_) | Backend::Virtual => None,
+            },
+            user: matches!(entry.backend, Backend::User(_)),
+        });
+    }
+    Ok(rows)
+}
+
+/// Whether `ino` is the root directory of mount `id`, and its unmount needs
+/// only the table's entry removed: a tmpfs, whose contents go with it, or a
+/// bind.
+pub fn unmounts_alone(id: usize, ino: u64) -> bool {
+    mount_table().get(id).is_some_and(|entry| {
+        entry.root == ino && entry.cover.is_some() && (entry.subtree || entry.kind == "tmpfs")
+    })
+}
+
 pub fn unmount(id: usize, force: bool) -> Result<(), Errno> {
     let removed = {
         let mut table = mount_table();
         let entry = table.remove(id, force)?;
-        path_cache::topology_changed();
+        changed(&table);
         entry
     };
     if let Backend::Fs(fs) = &removed.backend {
@@ -660,13 +844,16 @@ pub fn mounts_text() -> Vec<u8> {
         .map(|m| {
             let source = if m.path == b"/" { m.source.clone() } else { Vec::new() };
             let fs = match &m.backend { Backend::Fs(fs) => Some(fs.clone()), _ => None };
-            (source, m.path.clone(), m.kind, m.flags, fs)
+            (m.id, source, m.path.clone(), m.kind, m.flags(), fs)
         }).collect();
     let mut out = Vec::new();
     let users: Vec<_> = table.iter().filter(|m| matches!(m.backend, Backend::User(_)))
-        .map(|m| crate::fs::ufs::mounts_line::format_mount_line(&m.source, &m.path)).collect();
+        .map(|m| (m.id, m.source.clone(), m.path.clone())).collect();
     drop(table);
-    for (source, path, kind, mut flags, fs) in native {
+    // A mount point that cannot be named now keeps the name it was given.
+    let now = |id, given| mount_point(id).ok().flatten().unwrap_or(given);
+    for (id, source, path, kind, mut flags, fs) in native {
+        let path = now(id, path);
         let failure = fs.as_ref().and_then(|fs| fs.failure());
         if failure.is_some() { flags.read_only = true; }
         let mut options = flags.options();
@@ -677,15 +864,15 @@ pub fn mounts_text() -> Vec<u8> {
         out.extend_from_slice(format!("{} {} {} {} 0 0\n",
             source, String::from_utf8_lossy(&path), kind, options).as_bytes());
     }
-    for line in users { out.extend_from_slice(&line); }
+    for (id, source, path) in users {
+        out.extend_from_slice(&crate::fs::ufs::mounts_line::format_mount_line(&source, &now(id, path)));
+    }
     out
 }
 pub fn remount_read_only(id: usize) -> Result<(), &'static str> {
     let mut table = mount_table();
-    let flags = &mut table.get_mut(id).ok_or("Mount disappeared")?.flags;
-    if !flags.read_only {
-        flags.read_only = true;
-        path_cache::topology_changed();
+    if table.force_read_only(id).ok_or("Mount disappeared")? {
+        changed(&table);
     }
     Ok(())
 }

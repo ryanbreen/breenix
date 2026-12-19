@@ -90,9 +90,12 @@ pub(crate) fn open(
         FdKind::PtyMaster(_) => return refused,
         _ => return Err(ENXIO as u64), // Sockets and other objects without an owner.
     }
-    let node = fd.namespace_node.clone().map(|node| (node, fd.mount_flags));
+    let node = fd.namespace_node.clone();
+    let mount = fd.mount().map(|held| held.again());
     if path_only {
-        return Ok(FileDescriptor::try_opened(PathOnly::new(fd)?, flags)?.with_inode(node));
+        let mut entry = FileDescriptor::try_opened(PathOnly::new(fd)?, flags)?.on_mount(mount);
+        entry.namespace_node = node;
+        return Ok(entry);
     }
     match &fd.kind {
         FdKind::PipeRead(pipe) | FdKind::PipeWrite(pipe) => {
@@ -131,7 +134,7 @@ pub(crate) fn open(
         }
         _ => return refused,
     }
-    if let Some((node, _)) = &node {
+    if let Some(node) = &node {
         check(node.filesystem.getattr(node.ino)?.attrs, flags, cred)?;
     }
     // A detached path does not pin a spare. Recheck the original stamp
@@ -169,7 +172,8 @@ pub(crate) fn open(
         },
         (kind, _) => kind,
     };
-    let entry = FileDescriptor::try_opened(kind, flags)?.on_mount(fd.mount_flags);
+    let mut entry = FileDescriptor::try_opened(kind, flags)?.on_mount(mount);
     add_reference(&entry.kind);
-    Ok(entry.with_inode(node))
+    entry.namespace_node = node;
+    Ok(entry)
 }

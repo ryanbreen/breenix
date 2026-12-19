@@ -129,6 +129,11 @@ pub mod syscall_held_open;
 #[allow(dead_code)]
 #[path = "../../../kernel/src/fs/vfs/held_names.rs"]
 pub mod held_names;
+// The production mount state an open description holds (`FileDescriptor::mount`);
+// the table's lookups have their own tests in vfs-host-tests.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/fs/vfs/mount_table.rs"]
+pub mod mount_table;
 // The production procfs content a descriptor holds (`FdKind::ProcfsFile`);
 // the descriptor tests open no report, so its slots go unused here.
 #[allow(dead_code)]
@@ -186,7 +191,7 @@ pub mod fs {
         pub fn release_closed(_: u64, _: &crate::fd::FdKind) {}
     }
     pub mod vfs {
-        pub use crate::held_names;
+        pub use crate::{held_names, mount_table};
         pub mod file {
             pub struct OpenFile;
         }

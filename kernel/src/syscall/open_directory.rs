@@ -5,7 +5,7 @@ use crate::fs::namei;
 #[cfg(test)]
 use crate::fs::native_namei as namei;
 use crate::fs::{
-    attrs::{InodeAttrs, MountFlags},
+    attrs::InodeAttrs,
     errno::Errno,
     permissions::Credentials,
     vfs::{file::OpenFile, mount, path_cache, VNode},
@@ -40,7 +40,7 @@ pub(crate) fn follows_final(flags: u32) -> bool {
 }
 
 pub(crate) enum DirectoryOpen {
-    FromDescriptor { node: Arc<VNode>, mount: Mount, flags: MountFlags },
+    FromDescriptor { node: Arc<VNode>, mount: Mount },
     Walked(Resolved<Vec<u8>>),
 }
 
@@ -55,7 +55,7 @@ pub(crate) fn prepare(
         open,
         namespace_mount,
         position: 0,
-        _mount_pin: mount_pin,
+        mount_pin,
     }))
     .map_err(|_| Errno(ENOMEM))
 }
@@ -69,21 +69,14 @@ pub(crate) fn resolve(
 ) -> Result<DirectoryOpen, u64> {
     if flags & (3 | O_TRUNC) == O_RDONLY {
         let held = start.as_ref().and_then(|start| namei::lookup_held_directory(name, start, cred));
-        if let Some((node, mount, attrs, mount_flags)) = held {
+        if let Some((node, mount, attrs)) = held {
             if path_cache::topology() == topology {
                 check_open_access(attrs.attrs, flags, cred)?;
-                return Ok(DirectoryOpen::FromDescriptor { node, mount, flags: mount_flags });
+                return Ok(DirectoryOpen::FromDescriptor { node, mount });
             }
         }
     }
     namei::resolve_directory_open_from(name, follows_final(flags), start, cred).map(DirectoryOpen::Walked)
-}
-
-pub(crate) fn mount_flags(directory_mount: Option<usize>, path: &[u8]) -> MountFlags {
-    match directory_mount {
-        Some(id) => mount::flags_on(id).unwrap_or_default(),
-        None => mount::flags_at(path),
-    }
 }
 
 /// The caller needs read/write access as requested, including write for truncation.
