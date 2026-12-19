@@ -88,9 +88,12 @@ pub fn move_mount(id: usize, place: Place) -> Result<(), Errno> {
     let mut to = Vec::new();
     to.try_reserve_exact(place.path.len()).map_err(out_of_memory)?;
     to.extend_from_slice(&place.path);
-    let from = registry::relocate(id, place.path, place.cover, place.parent, Some(place.custody))?;
+    let from = registry::mount_point(id)?;
+    registry::relocate(id, place.path, place.cover, place.parent, Some(place.custody))?;
     // The names proc_pid_fd(5) shows for files open below it.
-    held_names::renamed(id, 0, true, &from, &to);
+    if let Some(from) = from {
+        held_names::renamed(id, 0, true, &from, &to);
+    }
     Ok(())
 }
 
@@ -127,7 +130,8 @@ pub fn unmount(id: usize, ino: u64, force: bool) -> Option<Result<(), Errno>> {
 pub fn info(within: &[u8]) -> Result<Vec<u8>, Errno> {
     let mut out = Vec::new();
     for row in registry::info_rows()? {
-        let Some(point) = below(&row.path, within) else { continue };
+        let Some(path) = registry::mount_point(row.id)? else { continue };
+        let Some(point) = below(&path, within) else { continue };
         let mut root = Vec::new();
         let mut read_only = row.flags.read_only;
         let mut device = row.device_id;
@@ -137,7 +141,7 @@ pub fn info(within: &[u8]) -> Result<Vec<u8>, Errno> {
                 let node = fs.open(row.root)?;
                 // stat(2)'s st_dev for a file here.
                 device = node.mount as u64 + 1;
-                root = path_in(fs.as_ref(), node)?;
+                (root, _) = names::path_from(fs.root()?, &node)?;
                 read_only = fs.failure().is_some() || fs.read_only()?;
                 fs.super_options(&mut options).map_err(out_of_memory)?;
             }
@@ -179,33 +183,6 @@ fn below<'a>(path: &'a [u8], within: &[u8]) -> Option<&'a [u8]> {
     }
 }
 
-/// The pathname of `node` inside its filesystem, empty for the root. A
-/// rename during the climb can hide a name, so it starts again a few times.
-fn path_in(fs: &dyn FileSystem, node: Arc<VNode>) -> Result<Vec<u8>, Errno> {
-    let root = fs.root()?;
-    let mut tries = 0;
-    loop {
-        match climb(fs, root, node.clone()) {
-            Err(Errno(ENOENT)) if tries < 16 => tries += 1,
-            result => return result,
-        }
-    }
-}
-
-fn climb(fs: &dyn FileSystem, root: u64, mut node: Arc<VNode>) -> Result<Vec<u8>, Errno> {
-    let mut path: Vec<u8> = Vec::new();
-    while node.ino != root && fs.parent(node.ino)? != node.ino {
-        let (parent, name) = names::parent_name(&node)?;
-        path.try_reserve(name.len() + 1).map_err(out_of_memory)?;
-        // Built backwards, then turned around: each step is one append.
-        path.extend(name.iter().rev());
-        path.push(b'/');
-        node = parent;
-    }
-    path.reverse();
-    Ok(path)
-}
-
 /// Text that reports a failed allocation as an error.
 struct Text(Vec<u8>);
 
@@ -241,7 +218,7 @@ mod entry {
         let Target::Inode { mount: covered_mount, ino: covered_ino, .. } = point.target else {
             return Err(EBUSY as u64);
         };
-        if point.is_mount_point() || registry::path_is_mount(&point.path) {
+        if point.is_mount_point() {
             return Err(EBUSY as u64);
         }
         // Verify a directory and retain the resolved walk until after publication.

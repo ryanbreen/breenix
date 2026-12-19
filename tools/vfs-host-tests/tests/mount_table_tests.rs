@@ -304,10 +304,8 @@ fn a_move_takes_the_mounts_below_it_along() {
     let inner = add(&mut table, b"/mnt/a/sub/b", flags, 1, Some((outer, 5)), Some((outer, 4)));
     let beside = add(&mut table, b"/mnt/ab", flags, 1, Some((root, 11)), Some((root, 9)));
     table.relocate(outer, b"/srv".to_vec(), (root, 20), (root, 2), None).unwrap();
-    let path = |id| table.get(id).unwrap().path.clone();
-    assert_eq!(path(outer), b"/srv");
-    assert_eq!(path(inner), b"/srv/sub/b");
-    assert_eq!(path(beside), b"/mnt/ab");
+    assert_eq!(table.get(outer).unwrap().path, b"/srv");
+    assert_eq!(table.enter((root, 11)), Some((beside, 1)));
     assert_eq!(table.enter((root, 20)), Some((outer, 1)));
     assert_eq!(table.enter((root, 10)), None);
     assert_eq!(table.enter((outer, 5)), Some((inner, 1)));

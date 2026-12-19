@@ -68,8 +68,8 @@ impl Drop for Tree {
 }
 
 fn at(path: &[u8]) -> usize {
-    let path = std::str::from_utf8(path).unwrap();
-    registry::list_mounts().into_iter().find(|(_, at, ..)| at == path).expect("mounted").0
+    let mut ids = registry::list_mounts().into_iter().map(|(id, ..)| id);
+    ids.find(|id| registry::mount_point(*id).unwrap().as_deref() == Some(path)).expect("mounted")
 }
 
 fn directory(fs: &dyn FileSystem, parent: u64, name: &[u8]) -> u64 {
@@ -173,6 +173,56 @@ fn a_move_keeps_the_mount_and_the_mounts_below_it() {
     let left = tree.fs.lookup(tree.fs.root().unwrap(), b"a").unwrap();
     assert!(registry::enter((tree.root, left)).is_none());
     tree.tmpfs(b"a", RW, b"");
+}
+
+/// Each mount's ID and its mount point in mountinfo (proc_pid_mountinfo(5),
+/// fields 1 and 5).
+fn points() -> Vec<(usize, String)> {
+    let text = String::from_utf8(mount_ops::info(b"/").unwrap()).unwrap();
+    let words = text.lines().map(|line| line.split(' ').collect::<Vec<_>>());
+    words.map(|word| (word[0].parse().unwrap(), word[4].to_string())).collect()
+}
+
+// proc_pid_mountinfo(5), field 5: "the pathname of the mount point".
+#[test]
+fn mount_points_follow_a_rename_above_them() {
+    let tree = Tree::new();
+    let top = tree.fs.root().unwrap();
+    let a = tree.fs.lookup(top, b"a").unwrap();
+    directory(tree.fs.as_ref(), a, b"media");
+    mount_ops::new_tmpfs(tree.place(tree.root, a, b"media", b"/a/media"), b"usb".to_vec(), RW, b"").unwrap();
+    let media = at(b"/a/media");
+    tree.fs.rename(top, b"a", top, b"z", crate::vfs::RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    // A mount made below it since then is stored under the new name.
+    let (fs, node) = root_of(media);
+    directory(fs.as_ref(), node.ino, b"sub");
+    mount_ops::new_tmpfs(tree.place(media, node.ino, b"sub", b"/z/media/sub"), b"in".to_vec(), RW, b"").unwrap();
+    let inner = at(b"/z/media/sub");
+    let named = |id, path: &str| (id, path.to_string());
+    assert_eq!(points(), [named(tree.root, "/"), named(media, "/z/media"), named(inner, "/z/media/sub")]);
+    let mounts = String::from_utf8(registry::mounts_text()).unwrap();
+    assert!(mounts.contains(" /z/media tmpfs "), "{mounts}");
+
+    // The name it was mounted with is free for another mount.
+    let again = directory(tree.fs.as_ref(), top, b"a");
+    directory(tree.fs.as_ref(), again, b"media");
+    mount_ops::new_tmpfs(tree.place(tree.root, again, b"media", b"/a/media"), b"new".to_vec(), RW, b"").unwrap();
+    assert_eq!(points()[3].1, "/a/media");
+
+    mount_ops::move_mount(media, tree.at_root(b"b")).unwrap();
+    assert_eq!(points()[1..3], [named(media, "/b"), named(inner, "/b/sub")]);
+}
+
+#[test]
+fn a_move_leaves_the_mount_hidden_below_it() {
+    let tree = Tree::new();
+    let a = tree.fs.lookup(tree.fs.root().unwrap(), b"a").unwrap();
+    directory(tree.fs.as_ref(), a, b"x");
+    mount_ops::new_tmpfs(tree.place(tree.root, a, b"x", b"/a/x"), b"hidden".to_vec(), RW, b"").unwrap();
+    let hidden = at(b"/a/x");
+    let id = tree.tmpfs(b"a", RW, b"");
+    mount_ops::move_mount(id, tree.at_root(b"b")).unwrap();
+    assert_eq!(points()[1..], [(hidden, "/a/x".to_string()), (id, "/b".to_string())]);
 }
 
 #[test]

@@ -454,12 +454,6 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
             e
         }
     })?;
-    if crate::fs::vfs::mount::list_mounts()
-        .iter()
-        .any(|(_, path, _, _)| path.as_bytes() == point.path)
-    {
-        return Err(EBUSY as u64);
-    }
     let mut parent_path = raw;
     parent_path.try_reserve(3).map_err(|_| ENOMEM as u64)?;
     parent_path.extend_from_slice(b"/..");

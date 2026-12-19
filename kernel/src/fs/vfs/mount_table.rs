@@ -71,6 +71,9 @@ impl Drop for MountHold {
 pub struct Entry<B> {
     pub id: usize,
     pub device_id: u64,
+    /// The pathname the mount was made at, or last moved to. A rename above a
+    /// mount point leaves it behind: a mount that covers a directory is found
+    /// by `cover`, and named by `mount::mount_point`.
     pub path: Vec<u8>,
     pub kind: &'static str,
     pub backend: B,
@@ -142,17 +145,22 @@ impl<B> MountTable<B> {
     }
 
     pub fn insert(&mut self, entry: Entry<B>) -> Result<(), Errno> {
-        if self.entries.iter().any(|m| {
-            m.id == entry.id
-                || m.path == entry.path
-                || entry.cover.is_some() && m.cover == entry.cover
-        }) {
+        if self.entries.iter().any(|m| m.id == entry.id) || self.taken(&entry.path, entry.cover) {
             return Err(Errno(EBUSY));
         }
         self.entries.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
         self.next_id = self.next_id.max(entry.id.checked_add(1).ok_or(Errno(ENOSPC))?);
         self.entries.push(entry);
         Ok(())
+    }
+
+    /// Whether something is mounted there already: on the directory `cover`,
+    /// or at the same name when either mount covers no directory.
+    fn taken(&self, path: &[u8], cover: Option<InodeKey>) -> bool {
+        self.entries.iter().any(|m| match (m.cover, cover) {
+            (Some(theirs), Some(ours)) => theirs == ours,
+            _ => m.path == path,
+        })
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Entry<B>> {
@@ -223,9 +231,10 @@ impl<B> MountTable<B> {
         self.get(id).map_or(0, |entry| entry.state.writers.load(Ordering::Acquire))
     }
 
-    /// Move mount `id`, and the mounts below it, to `path` (mount(2),
-    /// MS_MOVE). A refusal leaves the table as it was. Returns the custody of the
-    /// directory the mount covered before, for release outside the lock.
+    /// Move mount `id` to `path` (mount(2), MS_MOVE). The mounts below it cover
+    /// its directories, so they go along. A refusal leaves the table as it was.
+    /// Returns the custody of the directory the mount covered before, for
+    /// release outside the lock.
     pub fn relocate(
         &mut self,
         id: usize,
@@ -249,25 +258,8 @@ impl<B> MountTable<B> {
             }
             above = self.get(at).and_then(|entry| entry.parent).map(|key| key.0).filter(|next| *next != at);
         }
-        if self.entries.iter().any(|m| m.cover == Some(cover) || m.path == path) {
+        if self.taken(&path, Some(cover)) {
             return Err(Errno(EBUSY));
-        }
-        let old = moving.path.len();
-        let mut moved: Vec<(usize, Vec<u8>)> = Vec::new();
-        for (at, entry) in self.entries.iter().enumerate() {
-            if entry.id == id || !within(&entry.path, &moving.path) {
-                continue;
-            }
-            let mut name = Vec::new();
-            let below = &entry.path[old..];
-            name.try_reserve_exact(path.len() + below.len()).map_err(|_| Errno(ENOMEM))?;
-            name.extend_from_slice(&path);
-            name.extend_from_slice(below);
-            moved.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
-            moved.push((at, name));
-        }
-        for (at, name) in moved {
-            self.entries[at].path = name;
         }
         let entry = self.get_mut(id).ok_or(Errno(ENOENT))?;
         entry.path = path;

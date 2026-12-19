@@ -667,27 +667,65 @@ pub fn filesystem_writers(id: usize) -> usize {
     table.iter().filter(|entry| storage(entry) == of).map(|entry| table.writers(entry.id)).sum()
 }
 
-/// Move mount `id` to `path` (mount(2), MS_MOVE). Returns the path it left.
+/// Where mount `id` is mounted now, named from the directory it covers: a
+/// rename above a mount point, or a move of a mount above it, changes the
+/// name and not the mount. `/` and the virtual filesystems cover no directory
+/// and keep the name they were registered with. The answer is empty for a
+/// mount that has gone, or that a rename put out of reach of a pathname.
+pub fn mount_point(id: usize) -> Result<Option<Vec<u8>>, Errno> {
+    use crate::syscall::errno::{ENOENT, ENOMEM};
+    let mut path: Vec<u8> = Vec::new();
+    let mut at = id;
+    loop {
+        // The filesystem that names the directory is asked outside the lock.
+        let (mut above, next) = {
+            let table = mount_table();
+            let Some(entry) = table.get(at) else { return Ok(None) };
+            match entry.cover {
+                Some(cover) => (Vec::new(), Some(cover)),
+                None => {
+                    let mut name = Vec::new();
+                    name.try_reserve_exact(entry.path.len()).map_err(|_| Errno(ENOMEM))?;
+                    name.extend_from_slice(&entry.path);
+                    (name, None)
+                }
+            }
+        };
+        if let Some((on, ino)) = next {
+            let (Ok(fs), Some(root)) = (filesystem(on), root_inode(on)) else { return Ok(None) };
+            match fs.open(ino).and_then(|node| crate::fs::vfs::names::path_from(root, &node)) {
+                Ok((name, true)) => above = name,
+                Ok((_, false)) | Err(Errno(ENOENT)) => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        } else if above == b"/" && !path.is_empty() {
+            above.clear();
+        }
+        above.try_reserve(path.len()).map_err(|_| Errno(ENOMEM))?;
+        above.extend_from_slice(&path);
+        path = above;
+        let Some((on, _)) = next else { return Ok(Some(path)) };
+        at = on;
+    }
+}
+
+/// Move mount `id` to `path` (mount(2), MS_MOVE).
 pub fn relocate(
     id: usize,
     path: Vec<u8>,
     cover: InodeKey,
     parent: InodeKey,
     custody: Option<Arc<dyn Send + Sync>>,
-) -> Result<Vec<u8>, Errno> {
-    let (released, old) = {
+) -> Result<(), Errno> {
+    let released = {
         let mut table = mount_table();
-        let entry = table.get(id).ok_or(Errno(crate::syscall::errno::EINVAL))?;
-        let mut old = Vec::new();
-        old.try_reserve_exact(entry.path.len()).map_err(|_| Errno(crate::syscall::errno::ENOMEM))?;
-        old.extend_from_slice(&entry.path);
         let released = table.relocate(id, path, cover, parent, custody)?;
         changed(&table);
-        (released, old)
+        released
     };
     // The directory it covered before is released outside the table lock.
     drop(released);
-    Ok(old)
+    Ok(())
 }
 
 /// The mount a bind of mount `id` copies: its storage identity, its
@@ -723,7 +761,6 @@ pub fn bind_source(id: usize) -> Result<BindSource, Errno> {
 pub struct InfoRow {
     pub id: usize,
     pub parent: usize,
-    pub path: Vec<u8>,
     pub kind: &'static str,
     pub flags: MountFlags,
     pub source: Vec<u8>,
@@ -748,7 +785,6 @@ pub fn info_rows() -> Result<Vec<InfoRow>, Errno> {
         rows.push(InfoRow {
             id: entry.id,
             parent: entry.parent.map_or(entry.id, |(parent, _)| parent),
-            path: copy(&entry.path)?,
             kind: entry.kind,
             flags: entry.flags(),
             source: copy(&entry.source)?,
@@ -808,13 +844,16 @@ pub fn mounts_text() -> Vec<u8> {
         .map(|m| {
             let source = if m.path == b"/" { m.source.clone() } else { Vec::new() };
             let fs = match &m.backend { Backend::Fs(fs) => Some(fs.clone()), _ => None };
-            (source, m.path.clone(), m.kind, m.flags(), fs)
+            (m.id, source, m.path.clone(), m.kind, m.flags(), fs)
         }).collect();
     let mut out = Vec::new();
     let users: Vec<_> = table.iter().filter(|m| matches!(m.backend, Backend::User(_)))
-        .map(|m| crate::fs::ufs::mounts_line::format_mount_line(&m.source, &m.path)).collect();
+        .map(|m| (m.id, m.source.clone(), m.path.clone())).collect();
     drop(table);
-    for (source, path, kind, mut flags, fs) in native {
+    // A mount point that cannot be named now keeps the name it was given.
+    let now = |id, given| mount_point(id).ok().flatten().unwrap_or(given);
+    for (id, source, path, kind, mut flags, fs) in native {
+        let path = now(id, path);
         let failure = fs.as_ref().and_then(|fs| fs.failure());
         if failure.is_some() { flags.read_only = true; }
         let mut options = flags.options();
@@ -825,7 +864,9 @@ pub fn mounts_text() -> Vec<u8> {
         out.extend_from_slice(format!("{} {} {} {} 0 0\n",
             source, String::from_utf8_lossy(&path), kind, options).as_bytes());
     }
-    for line in users { out.extend_from_slice(&line); }
+    for (id, source, path) in users {
+        out.extend_from_slice(&crate::fs::ufs::mounts_line::format_mount_line(&source, &now(id, path)));
+    }
     out
 }
 pub fn remount_read_only(id: usize) -> Result<(), &'static str> {

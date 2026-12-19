@@ -5,7 +5,7 @@ use super::{FileSystem, VNode};
 use crate::fs::errno::Errno;
 #[cfg(not(test))]
 use crate::fs::namei::Resolved;
-use crate::syscall::errno::ENOENT;
+use crate::syscall::errno::{ENOENT, ENOMEM};
 use alloc::{sync::Arc, vec::Vec};
 
 /// Name one directory by its parent's current entry, using byte names.
@@ -49,6 +49,34 @@ pub fn parent_name(node: &VNode) -> Result<(Arc<VNode>, Vec<u8>), Errno> {
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_ANC_RECHECK);
     Ok((parent, name))
+}
+
+/// The pathname from directory `root` down to `node`, empty for `root` itself,
+/// and whether `node` is below `root`: if not, the pathname starts at the
+/// filesystem's top. A rename during the climb can hide a name, so it starts
+/// again a few times.
+pub fn path_from(root: u64, node: &Arc<VNode>) -> Result<(Vec<u8>, bool), Errno> {
+    let mut tries = 0;
+    loop {
+        match climb(root, node.clone()) {
+            Err(Errno(ENOENT)) if tries < 16 => tries += 1,
+            result => return result,
+        }
+    }
+}
+
+fn climb(root: u64, mut node: Arc<VNode>) -> Result<(Vec<u8>, bool), Errno> {
+    let mut path: Vec<u8> = Vec::new();
+    while node.ino != root && node.filesystem.parent(node.ino)? != node.ino {
+        let (parent, name) = parent_name(&node)?;
+        path.try_reserve(name.len() + 1).map_err(|_| Errno(ENOMEM))?;
+        // Built backwards, then turned around: each step is one append.
+        path.extend(name.iter().rev());
+        path.push(b'/');
+        node = parent;
+    }
+    path.reverse();
+    Ok((path, node.ino == root))
 }
 
 #[cfg(not(test))]
