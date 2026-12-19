@@ -36,6 +36,11 @@
       "source": "gnu",
       "steps": [
         {
+          "resize": true,
+          "rows": 256,
+          "cols": 80
+        },
+        {
           "wait": "-",
           "row": 3,
           "col": 1
