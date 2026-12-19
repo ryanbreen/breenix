@@ -15,6 +15,27 @@ use std::{
 };
 
 #[test]
+fn full_account_still_runs_a_command() {
+    // A hard limit of one stops this child from forking, and exec(2) still
+    // works. The test account is not root, which the limit exempts.
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.arg("--list").stdout(std::process::Stdio::null());
+    unsafe extern "C" {
+        fn setrlimit(which: i32, pair: *const [u64; 2]) -> i32;
+    }
+    // SAFETY: only system calls on live stack storage between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            if setrlimit(6, &[1, 1]) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            limit_processes()
+        });
+    }
+    assert!(command.status().unwrap().success());
+}
+
+#[test]
 fn unencodable_character_errno() {
     // POSIX wcrtomb(3) sets EILSEQ for an unrepresentable character.
     unsafe extern "C" {
@@ -137,7 +158,11 @@ fn add_rule(rules: &OwnedFd, parent_fd: i32, access: u64) -> io::Result<()> {
 /// covers the host, so a fixed 16 left no room where other containers ran 28
 /// threads under the same ID (#4130). The container's /proc omits them, so
 /// find the lowest limit that still permits a fork. Real user ID 0 is
-/// exempt and gets the bare 14.
+/// exempt and gets the bare 14. An account with no room left keeps its own
+/// limit, since a command that starts no child can still run.
+///
+/// The count is a sample. Other processes of the account that start or exit
+/// later change the room by as many.
 ///
 /// Call it between fork and exec. Each probe is reaped before the next, so
 /// the count leaves them out.
@@ -181,9 +206,12 @@ fn limit_processes() -> io::Result<()> {
                     _ => Err(error),
                 };
             }
-            while waitpid(pid, std::ptr::null_mut(), 0) < 0
-                && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
-            {}
+            while waitpid(pid, std::ptr::null_mut(), 0) < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
         }
         Ok(true)
     };
@@ -191,7 +219,7 @@ fn limit_processes() -> io::Result<()> {
     let (mut count, mut free) = (0, hard.min(16));
     while !permits(free)? {
         if free == hard {
-            return Err(io::Error::from_raw_os_error(EAGAIN));
+            return set([soft, soft]);
         }
         count = free;
         free = free.saturating_mul(2).min(hard);

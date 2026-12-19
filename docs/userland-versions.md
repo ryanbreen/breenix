@@ -25,9 +25,10 @@ git show COMMIT:userland/unzip/Cargo.toml
 ```
 
 The commit covers the whole userland. After `sync-userland --only NAME`, the
-named command is newer than it. The box's `/var/lib/btest/userland-sync.json`
-lists that sync with the commit it installed from and the file's SHA-256. On
-another host, compare the binary's SHA-256 with the release page's artifact list.
+named command can come from another commit, older or newer. The box's
+`/var/lib/btest/userland-sync.json` lists that sync with the commit it installed
+from and the file's SHA-256. On another host, the release page's artifact list
+has the SHA-256 of `bu` and of each core command.
 
 ## Raise the versions
 

@@ -416,6 +416,11 @@ pub(super) fn run_btest(
         input.rewind()?;
         run_batch(remote, &words, input.into(), output, &mut code)
     } else {
+        // btest refuses a repeated name, but it sees only its own batch.
+        let mut seen = BTreeSet::new();
+        if let Some(name) = programs.iter().find(|name| !seen.insert(*name)) {
+            return Err(format!("repeated package {name}").into());
+        }
         let mut summaries = Vec::new();
         let mut result = Ok(());
         let mut left = programs;

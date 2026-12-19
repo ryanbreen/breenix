@@ -510,6 +510,17 @@ fn test_names_the_whole_core_set_in_batches() {
     assert_eq!(status, ExitCode::from(1));
     assert_eq!(summary["suites"].as_array().unwrap().len(), 50);
     assert!(summary["error"].as_str().unwrap().contains("lost"));
+
+    // btest refuses a repeated name, but it sees only its own batch.
+    names[60] = "s0".into();
+    names[30] = "s0".into();
+    let receipt = files.path().join("repeated.json");
+    let mut output = Vec::new();
+    let error =
+        crate::testing::run_btest(&remote, "btest", None, &names, None, &receipt, &mut output)
+            .unwrap_err();
+    assert!(error.to_string().contains("repeated package s0"));
+    assert!(!receipt.exists() && output.is_empty());
 }
 
 #[test]

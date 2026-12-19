@@ -62,16 +62,21 @@ and bu-sys changes select the full set of available suites. With no selected sui
 the command exits successfully without connecting. Both forms require a local
 `userland/Cargo.toml`. The explicit form requires a local suite for each requested
 package. It sends up to 25 packages in one btest invocation, because the box's
-shell refuses a command of 64 or more words. A longer list, such as the 161
-core suites, runs in batches over the same connection:
+shell refuses a command of 64 or more words. A longer list, such as the core
+suites, runs in batches over the same connection:
 
 ```sh
-bdev --host arm64-dev test $(grep -v '^#' userland/core.tsv | grep -v /)
+BTEST_ALLOW_ROOT=chroot,hostname \
+  bdev --host arm64-dev test $(grep -v '^#' userland/core.tsv | grep -v /)
 ```
 
+`chroot` and `hostname` have privileged suites, which fail without that
+[approval](../../userland/btest/README.md).
+
 The batches give one summary, with the box's own report for each under `paths`.
-If a batch returns no summary, the run stops. The saved summary then has an
-`error` that names the suites left, and `release_records.py` refuses it.
+If a batch returns no summary, the run stops and fails. The saved summary then
+has an `error` that names the suites left, and `release_records.py` refuses it.
+When that is the first batch, the run does not save a summary.
 
 The test command holds a local workspace lock and uses a single SSH
 ControlMaster for bsync, stamp publication and btest. It mirrors
