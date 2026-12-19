@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use std::io::{self, Read};
 fn main() -> io::Result<()> {
     let mut data = Vec::new();

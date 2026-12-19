@@ -1,4 +1,5 @@
 //! hexedit(1). Keep edits in memory until an explicit save.
+#![forbid(unsafe_code)]
 use bu_screen::{Decoder, Input, InputMode, Key, Prompt, Screen, Terminal};
 use std::{
     collections::BTreeMap,

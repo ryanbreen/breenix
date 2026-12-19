@@ -1,4 +1,5 @@
 //! Interactive RFC 854 terminal.
+#![forbid(unsafe_code)]
 use bu_sys::terminal::{cc, iflag, lflag, oflag, TCSANOW};
 use std::{
     ffi::OsString,

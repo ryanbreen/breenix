@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_dns::{decode, query};
 fn main() {
     let mut q = query(7, b"m.", 15, true, false).unwrap();

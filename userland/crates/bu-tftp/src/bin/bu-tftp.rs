@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_tftp::{decode, encode, request};
 fn main() {
     assert_eq!(request(false, b"f", true).unwrap(), b"\0\x01f\0octet\0");

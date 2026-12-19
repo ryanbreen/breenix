@@ -1,4 +1,5 @@
 //! POSIX write and util-linux write(1).
+#![forbid(unsafe_code)]
 use bu_opt::{Arg::Flag, Spec};
 use bu_sys::{
     handlers::caught,

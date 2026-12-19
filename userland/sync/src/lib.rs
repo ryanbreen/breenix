@@ -3,8 +3,11 @@ use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use std::process::ExitCode;
 
-// Only the guest's help names its system.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+// Only Linux can flush one file system, and only the guest's help names its
+// system.
+#[cfg(target_os = "linux")]
+const ALL_MOUNTS: &str = "those that hold each FILE";
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
 const ALL_MOUNTS: &str = "all mounts";
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
 const ALL_MOUNTS: &str = "all mounts on Breenix";
@@ -46,7 +49,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
         }
     }
     let operands = parsed.operands;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::{fd::AsFd, unix::fs::OpenOptionsExt};
     let data = parsed.options.iter().any(|o| o.name == "data");
     let filesystem = parsed.options.iter().any(|o| o.name == "file-system");
     if data && filesystem {
@@ -55,7 +58,6 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     if data && operands.is_empty() {
         return diag.error("--data needs at least one argument", 1);
     }
-    // Like GNU on a system without syncfs, flush all mounts for -f.
     if operands.is_empty() {
         bu_sys::sync_storage();
         return ExitCode::SUCCESS;
@@ -71,11 +73,10 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
                 .open(path)
         };
         let result = match open(true).or_else(|first| open(false).map_err(|_| first)) {
-            Ok(_) if filesystem => {
-                bu_sys::sync_storage();
-                Ok(())
-            }
-            Ok(file) => (if data {
+            Ok(file) => (if filesystem {
+                // On a system without syncfs(2) this is sync(2), as in GNU.
+                bu_sys::sync_filesystem(file.as_fd())
+            } else if data {
                 file.sync_data()
             } else {
                 file.sync_all()

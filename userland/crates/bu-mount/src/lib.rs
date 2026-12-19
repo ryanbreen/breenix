@@ -1,4 +1,5 @@
 //! fstab(5), proc_pid_mountinfo(5), and the six-column /proc/mounts fallback.
+#![forbid(unsafe_code)]
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, File},

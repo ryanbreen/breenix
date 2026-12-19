@@ -1,5 +1,6 @@
 //! UEFI 2.10 chapter 5. Classic four-slot MBR and mirrored GPT with
 //! 128 entries. Validate both copies before editing. Sectors are 512 bytes.
+#![forbid(unsafe_code)]
 use bu_crc::crc32;
 use bu_uuid::Uuid;
 use std::{

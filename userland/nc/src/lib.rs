@@ -1,4 +1,5 @@
 //! One TCP stream or UDP conversation at a time.
+#![forbid(unsafe_code)]
 use std::{
     ffi::OsString,
     fs::File,
