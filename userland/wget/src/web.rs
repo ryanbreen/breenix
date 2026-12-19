@@ -32,7 +32,8 @@ fn exchange(
     Ok((reply, input))
 }
 
-struct Limited<W>(W, u64);
+const SCAN: usize = 4 * 1024 * 1024;
+struct Limited<W>(W, u64, Option<Vec<u8>>);
 impl<W: Write> Write for Limited<W> {
     fn write(&mut self, buf: &[u8]) -> Result<usize> {
         if buf.len() as u64 > self.1 {
@@ -40,6 +41,9 @@ impl<W: Write> Write for Limited<W> {
         }
         self.1 -= buf.len() as u64;
         self.0.write_all(buf)?;
+        if let Some(page) = &mut self.2 {
+            page.extend_from_slice(&buf[..buf.len().min(SCAN - page.len())]);
+        }
         Ok(buf.len())
     }
     fn flush(&mut self) -> Result<()> {
@@ -47,7 +51,7 @@ impl<W: Write> Write for Limited<W> {
     }
 }
 fn limited(reply: Response, mut input: impl BufRead, limit: u64) -> Result<Vec<u8>> {
-    let mut out = Limited(Vec::new(), limit);
+    let mut out = Limited(Vec::new(), limit, None);
     reply.copy_body(&mut input, &mut out)?;
     Ok(out.0)
 }
@@ -80,10 +84,7 @@ fn cached(target: &Target, walk: &mut Walk, url: &Url, depth: usize, opt: &Optio
         return Err(io::Error::other("local file changed"));
     }
     let mut page = Vec::new();
-    file.take(4 * 1024 * 1024 + 1).read_to_end(&mut page)?;
-    if page.len() > 4 * 1024 * 1024 {
-        return Err(io::Error::other("recursive document too large"));
-    }
+    file.take(SCAN as u64).read_to_end(&mut page)?;
     if walk.robots.is_none() {
         walk.robots = Some(robots(url, opt)?)
     }
@@ -176,20 +177,16 @@ pub(super) fn get(
                 b"text/html" | b"application/xhtml+xml" | b"text/css"
             );
         let mut writer = target.writer(job, partial)?;
-        let mut page = None;
-        if scan && !partial {
-            let bytes = limited(reply, input, 4 * 1024 * 1024)?;
-            writer.write_all(&bytes)?;
-            page = Some(bytes);
-        } else {
-            let n = reply.copy_body(
-                &mut input,
-                Limited(&mut writer, expected.unwrap_or(u64::MAX)),
-            )?;
-            if expected.is_some_and(|len| len != n) {
-                return Err(io::Error::new(InvalidData, "incomplete partial response"));
-            }
+        let mut out = Limited(
+            &mut writer,
+            expected.unwrap_or(u64::MAX),
+            (scan && !partial).then(Vec::new),
+        );
+        let n = reply.copy_body(&mut input, &mut out)?;
+        if expected.is_some_and(|len| len != n) {
+            return Err(io::Error::new(InvalidData, "incomplete partial response"));
         }
+        let page = out.2;
         writer.flush()?;
         drop(writer);
         target.timestamp(time)?;

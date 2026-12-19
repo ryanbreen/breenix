@@ -66,8 +66,9 @@ File data streams to the destination. Each URL and request target can
 hold 8192 bytes. HTTP headers and trailers each have a 64 KiB budget.
 A download follows at most 20 redirects.
 For each starting URL, recursion visits at most 4096 URLs and admits
-up to 4 MiB of additional URL data. Link scanning accepts documents
-up to 4 MiB, robots.txt up to 512 KiB, and FTP listings up to 1 MiB.
+up to 4 MiB of additional URL data. Link scanning reads the first
+4 MiB of each document. Limits for robots.txt and FTP listings are
+512 KiB and 1 MiB, respectively.
 HTTPS uses TLS 1.3 with X25519 and AES-128-GCM or ChaCha20-Poly1305.
 The handshake accepts up to 1 MiB and twelve certificates.
 The trust store reader considers up to 4096 entries, 8 MiB, and 2048 roots.

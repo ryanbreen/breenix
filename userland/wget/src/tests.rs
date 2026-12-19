@@ -80,3 +80,69 @@ fn wrong_resume() {
         assert!(range(bad, 3).is_err());
     }
 }
+
+fn peer(responses: Vec<Vec<u8>>) -> Result<Url> {
+    use std::net::{Ipv4Addr, TcpListener};
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let url = Url::parse(format!("http://{}/index.html", listener.local_addr()?).as_bytes())?;
+    std::thread::spawn(move || -> Result<()> {
+        for response in responses {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let mut reader = BufReader::new(&stream);
+            let mut line = Vec::new();
+            while reader.read_until(10, &mut line)? > 2 {
+                line.clear();
+            }
+            stream.write_all(&response)?;
+        }
+        Ok(())
+    });
+    Ok(url)
+}
+
+#[test]
+fn large_mirror() -> Result<()> {
+    let mut page = b"<a href='child'>".to_vec();
+    page.resize(5 * 1024 * 1024, b' ');
+    let url = peer(vec![[
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n".as_slice(),
+        &page,
+    ]
+    .concat()])?;
+    let opt = Options {
+        recursive: true,
+        mirror: true,
+        timestamp: true,
+        ..Default::default()
+    };
+    let mut walk = spider::Walk::new(url.clone());
+    walk.robots = Some(vec![]);
+    let name = OsString::from(format!("large-{}.html", std::process::id()));
+    let mut file = File::create_new(&name)?;
+    file.write_all(b"previous")?;
+    let mut target = Target {
+        parent: None,
+        name: name.clone(),
+        file: Some(file),
+        modified: Some(UNIX_EPOCH),
+        offset: 0,
+    };
+    let result = web::get(
+        &mut Job {
+            opt: &opt,
+            output: None,
+            status: 0,
+        },
+        &url,
+        &mut target,
+        &mut walk,
+        0,
+    );
+    let saved = std::fs::read(&name)?;
+    std::fs::remove_file(name)?;
+    result?;
+    assert!(saved == page);
+    assert!(walk.pending.iter().any(|(u, _)| u.path() == b"/child"));
+    Ok(())
+}
