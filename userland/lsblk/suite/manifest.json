@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "program": "lsblk",
+  "binary": "lsblk",
+  "cases": [
+    {
+      "id": "paths",
+      "argv": [
+        "--sysroot",
+        "root",
+        "-pn",
+        "-o",
+        "NAME,SIZE,MOUNTPOINT"
+      ],
+      "fixture": "disk",
+      "source": "gnu"
+    },
+    {
+      "id": "fs",
+      "argv": [
+        "--sysroot",
+        "root",
+        "-f"
+      ],
+      "fixture": "disk",
+      "source": "gnu"
+    },
+    {
+      "id": "names",
+      "argv": [
+        "--sysroot",
+        "root",
+        "-o",
+        "NAME,MAJ:MIN,RO,TYPE"
+      ],
+      "fixture": "disk",
+      "source": "gnu"
+    }
+  ]
+}

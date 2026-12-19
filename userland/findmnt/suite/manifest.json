@@ -1,0 +1,70 @@
+{
+  "format": 1,
+  "program": "findmnt",
+  "binary": "findmnt",
+  "cases": [
+    {
+      "id": "table",
+      "argv": [
+        "-F",
+        "mountinfo",
+        "-l",
+        "-o",
+        "TARGET,FSTYPE,OPTIONS"
+      ],
+      "fixture": "disk",
+      "source": "gnu"
+    },
+    {
+      "id": "target",
+      "argv": [
+        "-F",
+        "mountinfo",
+        "-T",
+        "/tmp",
+        "-n",
+        "-o",
+        "ID,PARENT,MAJ:MIN,FSROOT,PROPAGATION"
+      ],
+      "fixture": "disk",
+      "source": "gnu"
+    },
+    {
+      "id": "types",
+      "argv": [
+        "-F",
+        "mountinfo",
+        "-t",
+        "notmpfs",
+        "-ln",
+        "-o",
+        "SOURCE"
+      ],
+      "fixture": "disk",
+      "source": "gnu"
+    },
+    {
+      "id": "tree",
+      "argv": [
+        "-F",
+        "mountinfo",
+        "-o",
+        "TARGET"
+      ],
+      "fixture": "disk",
+      "source": "gnu"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "-F",
+        "mountinfo",
+        "-t",
+        "btrfs",
+        "-n"
+      ],
+      "fixture": "disk",
+      "source": "gnu"
+    }
+  ]
+}

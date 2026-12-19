@@ -1,0 +1,1 @@
+{prog}: ioctl error on BLKGETSIZE64: Inappropriate ioctl for device

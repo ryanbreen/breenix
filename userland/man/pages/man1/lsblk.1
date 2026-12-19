@@ -1,0 +1,50 @@
+.TH LSBLK 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+lsblk \- display block device information
+.SH SYNOPSIS
+.B lsblk [OPTIONS] [DEVICE ...]
+.SH DESCRIPTION
+List disks and partitions.
+Read /proc/partitions, sysfs attributes, and the mount table. With an
+alternate root, device files may hold ID_FS_ properties or images.
+Free space comes from mounted filesystems on the running system.
+Device enumeration requires kernel support (KI-2).
+Tables accept 1 MiB of input, 4096 device entries, 32 output columns,
+and 8 MiB of buffered cells. Property files are limited to 64 KiB.
+.SH OPTIONS
+.TP
+.B \-f, \-\-fs
+Show filesystem identity, usage, and mount points
+.TP
+.B \-o, \-\-output LIST
+Select NAME,MAJ:MIN,RM,SIZE,RO,TYPE,MOUNTPOINT,MOUNTPOINTS,FSTYPE,FSVER,LABEL,UUID,FSAVAIL,FSUSE%,PATH,KNAME,PKNAME
+.TP
+.B \-p, \-\-paths
+Prefix names with /dev/
+.TP
+.B \-n, \-\-noheadings
+Hide the column labels
+.TP
+.B \-l, \-\-list
+Print a flat list
+.TP
+.B \-b, \-\-bytes
+Show sizes in bytes
+.TP
+.B \-r, \-\-raw
+Escape separators and omit alignment
+.TP
+.B \-d, \-\-nodeps
+Omit dependent devices
+.TP
+.B \-i, \-\-ascii
+Use ASCII tree branches
+.TP
+.B \-\-sysroot DIR
+Read an alternate system tree
+.TP
+.B \-h, \-\-help
+Show this guide
+.TP
+.B \-V, \-\-version
+Show the version

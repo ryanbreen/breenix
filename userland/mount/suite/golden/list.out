@@ -1,0 +1,2 @@
+/dev/vda1 on / type ext2 (rw,relatime,errors=continue)
+/dev/vda2 on /tmp/a b type ext2 (ro)

@@ -9,6 +9,7 @@ use std::{
     },
     path::Path,
 };
+pub mod columns;
 pub struct Mount {
     pub id: Option<u64>,
     pub parent: Option<u64>,
@@ -18,6 +19,9 @@ pub struct Mount {
     pub target: OsString,
     pub kind: OsString,
     pub options: OsString,
+    pub vfs: OsString,
+    pub super_options: OsString,
+    pub propagation: &'static str,
     pub pass: u32,
 }
 fn field(mut s: &[u8]) -> OsString {
@@ -54,12 +58,13 @@ pub fn parse(data: &[u8], info: bool) -> io::Result<Vec<Mount>> {
         let f: Vec<_> = line
             .split(u8::is_ascii_whitespace)
             .filter(|s| !s.is_empty())
-            .take_while(|s| !s.starts_with(b"#"))
+            .take_while(|s| info || !s.starts_with(b"#"))
+            .take(1025)
             .collect();
         if f.is_empty() {
             continue;
         }
-        if out.len() == 16384 || f.len() < 4 {
+        if out.len() == 16384 || f.len() < 4 || f.len() > 1024 {
             return Err(invalid());
         }
         let row = if info {
@@ -70,13 +75,41 @@ pub fn parse(data: &[u8], info: bool) -> io::Result<Vec<Mount>> {
             let mut dev = f[2].split(|&b| b == b':');
             let major = number(dev.next().ok_or_else(invalid)?)?;
             let minor = number(dev.next().ok_or_else(invalid)?)?;
+            if dev.next().is_some() {
+                return Err(invalid());
+            }
+            let tags = &f[6..sep];
+            let propagation = match (
+                tags.iter().any(|t| t.starts_with(b"shared:")),
+                tags.iter().any(|t| t.starts_with(b"master:")),
+            ) {
+                (true, true) => "shared,slave",
+                (true, false) => "shared",
+                (false, true) => "slave",
+                _ if tags.contains(&&b"unbindable"[..]) => "unbindable",
+                _ => "private",
+            };
+            let mut options = f[5].to_vec();
+            for opt in f[sep + 3].split(|&b| b == b',') {
+                match opt {
+                    b"ro" if options.starts_with(b"rw") => options[1] = b'o',
+                    b"rw" | b"ro" | b"" => (),
+                    _ => {
+                        options.push(b',');
+                        options.extend_from_slice(opt);
+                    }
+                }
+            }
             Mount {
                 id: Some(number(f[0])?),
                 parent: Some(number(f[1])?),
                 device: Some((major, minor)),
                 root: field(f[3]),
                 target: field(f[4]),
-                options: field(f[5]),
+                options: field(&options),
+                vfs: field(f[5]),
+                super_options: field(f[sep + 3]),
+                propagation,
                 kind: field(f[sep + 1]),
                 source: field(f[sep + 2]),
                 pass: 0,
@@ -91,6 +124,9 @@ pub fn parse(data: &[u8], info: bool) -> io::Result<Vec<Mount>> {
                 target: field(f[1]),
                 kind: field(f[2]),
                 options: field(f[3]),
+                vfs: field(f[3]),
+                super_options: OsString::new(),
+                propagation: "",
                 pass: f
                     .get(5)
                     .map(|s| number(s))

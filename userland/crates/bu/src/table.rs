@@ -16,6 +16,8 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("beep", "beep", Pipe::Ignore, beep::main),
     ("blkid", "blkid", Pipe::Default, blkid::main),
+    #[cfg(target_os = "breenix")]
+    ("blockdev", "blockdev", Pipe::Default, blockdev::main),
     ("bracket", "test", Pipe::Default, bracket::main),
     #[cfg(target_os = "breenix")]
     ("btest", "btest", Pipe::Ignore, btest::main),
@@ -86,13 +88,19 @@ const COMMANDS: &[Command] = &[
     ("fgrep", "grep", Pipe::Default, fgrep::main),
     ("fincore", "fincore", Pipe::Default, fincore::main),
     ("find", "find", Pipe::Default, find::main),
+    #[cfg(target_os = "breenix")]
+    ("findfs", "findfs", Pipe::Default, findfs::main),
+    #[cfg(target_os = "breenix")]
+    ("findmnt", "findmnt", Pipe::Default, findmnt::main),
     ("flock", "flock", Pipe::Inherit, flock::main),
     ("fmt", "fmt", Pipe::Default, fmt::main),
     ("fold", "fold", Pipe::Default, fold::main),
     #[cfg(target_os = "breenix")]
     ("free", "free", Pipe::Default, free::main),
     ("fsck", "fsck", Pipe::Default, fsck::main),
+    ("fsck-ext2", "e2fsck", Pipe::Default, fsck_ext2::main),
     ("fsck-minix", "fsck-minix", Pipe::Default, fsck_minix::main),
+    ("fsck.ext2", "e2fsck", Pipe::Default, fsck_ext2::main),
     ("fsck.minix", "fsck-minix", Pipe::Default, fsck_minix::main),
     #[cfg(target_os = "breenix")]
     ("fuser", "fuser", Pipe::Default, fuser::main),
@@ -156,6 +164,8 @@ const COMMANDS: &[Command] = &[
     ("look", "look", Pipe::Default, look::main),
     ("ls", "ls", Pipe::Default, ls::main),
     #[cfg(target_os = "breenix")]
+    ("lsblk", "lsblk", Pipe::Default, lsblk::main),
+    #[cfg(target_os = "breenix")]
     ("lscpu", "lscpu", Pipe::Inherit, lscpu::main),
     #[cfg(target_os = "breenix")]
     ("lsfd", "lsfd", Pipe::Ignore, lsfd::main),
@@ -190,6 +200,8 @@ const COMMANDS: &[Command] = &[
     ("mkpasswd", "mkpasswd", Pipe::Ignore, mkpasswd::main),
     ("mktemp", "mktemp", Pipe::Default, mktemp::main),
     ("more", "more", Pipe::Ignore, more::main),
+    #[cfg(target_os = "breenix")]
+    ("mount", "mount", Pipe::Default, mount::main),
     ("mountpoint", "mountpoint", Pipe::Default, mountpoint::main),
     #[cfg(target_os = "breenix")]
     ("mpstat", "mpstat", Pipe::Ignore, mpstat::main),
@@ -206,6 +218,8 @@ const COMMANDS: &[Command] = &[
     ("od", "od", Pipe::Ignore, od::main),
     #[cfg(target_os = "breenix")]
     ("openvt", "openvt", Pipe::Ignore, openvt::main),
+    #[cfg(target_os = "breenix")]
+    ("partprobe", "partprobe", Pipe::Default, partprobe::main),
     ("paste", "paste", Pipe::Default, paste::main),
     ("patch", "patch", Pipe::Default, patch::main),
     ("pathchk", "pathchk", Pipe::Default, pathchk::main),

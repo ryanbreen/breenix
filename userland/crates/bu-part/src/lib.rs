@@ -152,7 +152,18 @@ impl Table {
         Ok(())
     }
     pub fn load(f: &mut File) -> Result<Option<Self>> {
-        let sectors = (f.metadata()?.len() / 512) as usize;
+        let meta = f.metadata()?;
+        let bytes = meta.len();
+        #[cfg(any(target_os = "breenix", target_os = "linux"))]
+        let bytes = {
+            use std::os::{fd::AsFd, unix::fs::FileTypeExt};
+            if meta.file_type().is_block_device() {
+                bu_sys::disk::Block::Size.apply(f.as_fd())?
+            } else {
+                bytes
+            }
+        };
+        let sectors = (bytes / 512) as usize;
         if sectors < 2 {
             return Err(invalid());
         }
