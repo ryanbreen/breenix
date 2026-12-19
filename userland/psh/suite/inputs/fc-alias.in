@@ -13,3 +13,7 @@ HISTFILE=$PWD/h2
 printf 'alias x=:\nx\ncat <<A\nEND\n: >report\nA\n' | "$0" -i
 printf 'alias x="cat <<END"\nfc -e true x cat\necho $?\n' | "$0" -i
 cat report
+HISTFILE=$PWD/h3
+printf 'alias x="echo a\ncat <<END"\nx\n: >report\nEND\nfc -s x\nfc -l\n' | "$0" -i
+printf 'fc -s :\necho $?\nalias y="echo b\nfc -s echo"\ny\nfc -l 7\n' | "$0" -i
+cat report

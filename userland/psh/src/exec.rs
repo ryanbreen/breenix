@@ -57,9 +57,12 @@ impl Shell {
     /// Read and run commands to the end of the input.
     pub fn run(&mut self, input: &mut Input, label: &str) -> Flow {
         let kept = self.interactive && (input.is_stdin() || input.again);
+        // How much of the entry the history has.
+        let mut recorded = 0;
         loop {
-            if kept {
+            if kept && input.at_line() {
                 self.settle_history();
+                recorded = 0;
             }
             let command = Parser::new(input, self).complete_command();
             if let Some(unwind) = self.unwind.take() {
@@ -76,7 +79,11 @@ impl Shell {
             if command.is_err() {
                 input.discard_line();
             }
-            if kept {
+            if kept && input.entry.len() > recorded {
+                if recorded > 0 {
+                    self.forget_current();
+                }
+                recorded = input.entry.len();
                 let function = matches!(&command, Ok(Some(list)) if list.defines());
                 self.record(&input.entry, function);
             }

@@ -81,7 +81,8 @@ pub struct Input {
     /// one command again or an error, since the rest of its lines can be the
     /// text of a here-document.
     whole: bool,
-    /// The lines of the command that is being read, for the history.
+    /// The lines of the command that is being read, for the history. An alias
+    /// can make several commands of them.
     pub entry: Bytes,
     aliases: Vec<Active>,
     /// Where an alias value ending in a blank ends. The word there can be an
@@ -158,8 +159,10 @@ impl Input {
     pub fn start_command(&mut self) {
         self.buf.drain(..self.pos);
         self.pos = 0;
-        self.entry.clear();
-        self.whole &= !self.ahead.is_empty();
+        if self.buf.is_empty() {
+            self.entry.clear();
+            self.whole = false;
+        }
         self.aliases.clear();
         self.next_alias = None;
         self.taken = self.buf.len();
@@ -214,10 +217,16 @@ impl Input {
             }
     }
 
+    /// Whether the next command starts with a line of its own, and not in the
+    /// rest of an alias.
+    pub fn at_line(&self) -> bool {
+        self.pos == self.buf.len()
+    }
+
     /// Whether the command that was read ends inside a saved one.
     pub fn is_split(&self) -> bool {
         let saved = self.again || self.whole;
-        saved && self.pos == self.buf.len() && !self.ahead.is_empty()
+        saved && self.at_line() && !self.ahead.is_empty()
     }
 
     /// Drop the rest of the current line after an error, and the lines that

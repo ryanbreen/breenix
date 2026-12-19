@@ -20,3 +20,22 @@ END
 : >report
 2
 saved text
+a
+: >report
+a
+: >report
+1	alias x="echo a
+	cat <<END"
+2	x
+	: >report
+	END
+3	x
+	: >report
+	END
+1
+b
+0
+7	alias y="echo b
+	fc -s echo"
+8	echo $?
+saved text

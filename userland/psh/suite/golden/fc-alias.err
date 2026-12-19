@@ -14,3 +14,6 @@ exit
 exit
 {prog}: syntax error: a command of the history ends before its text does
 exit
+exit
+{prog}: fc: no command found
+exit
