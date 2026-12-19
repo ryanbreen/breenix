@@ -77,7 +77,7 @@ fn position(s: &str, start: bool) -> Option<String> {
 
 fn traditional_keys(args: &mut Vec<std::ffi::OsString>) {
     let posix = std::env::var_os("POSIXLY_CORRECT").is_some();
-    let traditional = bu_sys::configuration::posix2_version() != 200112;
+    let mut traditional = bu_sys::configuration::posix2_version() != 200112;
     let mut i = 0;
     while i < args.len() {
         let word = &args[i];
@@ -89,7 +89,8 @@ fn traditional_keys(args: &mut Vec<std::ffi::OsString>) {
                 .get(i + 1)
                 .and_then(|w| w.to_str())
                 .and_then(|s| position(s, false));
-            if traditional || (!posix && end.is_some()) {
+            traditional |= !posix && end.is_some();
+            if traditional {
                 if let Some(end) = end {
                     key.push(',');
                     key.push_str(&end);

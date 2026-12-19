@@ -1,6 +1,30 @@
 use std::process::Command;
 
 #[test]
+fn paired_key_enables_later_keys() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sort"))
+        .env("_POSIX2_VERSION", "200112")
+        .env_remove("POSIXLY_CORRECT")
+        .args(["+0", "-1", "+2"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"a a z\na b y\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(out.stdout, b"a b y\na a z\n");
+}
+
+#[test]
 fn plus_count_follows_host_and_override() {
     let host = bu_sys::configuration::system(46).unwrap().unwrap();
     for version in [None, Some(200112), Some(202405)] {
