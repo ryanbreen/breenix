@@ -1,0 +1,13 @@
+Usage: chage [OPTIONS] LOGIN
+Display or set account aging dates.
+  -l, --list  Show the current dates and intervals.
+  -M, --maxdays N  Set the maximum password age.
+  -E, --expiredate DATE  Set the expiry day or clear with -1.
+  -d, --lastday DATE  Set the password change day or use 0 to require a change.
+  -i, --iso8601  Display dates as YYYY-MM-DD.
+  -m, --mindays N  Set the minimum password age.
+  -I, --inactive N  Set the grace period after password expiry.
+  -W, --warndays N  Set the expiration warning interval.
+  -R, --root DIR  Resolve account paths under DIR.
+  -P, --prefix DIR  Edit a caller-owned offline database.
+  -h, --help  Show usage.

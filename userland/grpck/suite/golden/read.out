@@ -1,0 +1,5 @@
+group staff: no user test
+delete member 'test'? No
+shadow group staff: no user test
+delete member 'test'? No
+grpck: no changes

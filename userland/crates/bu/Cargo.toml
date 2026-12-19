@@ -117,6 +117,7 @@ md5sum = { path = "../../md5sum" }
 mkdir = { path = "../../mkdir" }
 mkfifo = { path = "../../mkfifo" }
 mknod = { path = "../../mknod" }
+mkpasswd = { path = "../../mkpasswd" }
 mktemp = { path = "../../mktemp" }
 more = { path = "../../more" }
 mv = { path = "../../mv" }
@@ -231,6 +232,15 @@ znew = { path = "../../znew" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
+useradd = { path = "../../useradd" }
+userdel = { path = "../../userdel" }
+usermod = { path = "../../usermod" }
+groupadd = { path = "../../groupadd" }
+groupdel = { path = "../../groupdel" }
+groupmod = { path = "../../groupmod" }
+pwck = { path = "../../pwck" }
+grpck = { path = "../../grpck" }
+chage = { path = "../../chage" }
 crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
 klogd = { path = "../../klogd" }

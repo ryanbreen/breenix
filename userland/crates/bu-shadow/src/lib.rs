@@ -1,0 +1,193 @@
+//! Non-set-ID account administration. Reads and updates share the
+//! lckpwdf record lock, including operations on an offline prefix.
+mod age;
+mod cleanup;
+mod edit;
+mod options;
+mod store;
+use libbreenix::accounts::{self as ac, parse, Result};
+use std::{
+    ffi::{OsStr, OsString},
+    fs,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+use store::*;
+
+fn ioerr(e: std::io::Error) -> String {
+    e.to_string()
+}
+fn path(v: &[u8]) -> &Path {
+    Path::new(OsStr::from_bytes(v))
+}
+fn number(v: &[u8]) -> Result<u32> {
+    parse::id(v).ok_or_else(|| "invalid number".into())
+}
+fn name(v: &[u8]) -> Result<&[u8]> {
+    if parse::valid_name(v) {
+        Ok(v)
+    } else {
+        Err("invalid name".into())
+    }
+}
+struct Args<'a>(bu_opt::Parsed<'a>);
+impl Args<'_> {
+    fn get(&self, key: &str) -> Option<&[u8]> {
+        self.0
+            .options
+            .iter()
+            .rev()
+            .find(|o| o.name == key)?
+            .value
+            .map(OsStrExt::as_bytes)
+    }
+    fn has(&self, key: &str) -> bool {
+        self.0.options.iter().any(|o| o.name == key)
+    }
+}
+fn root_path(tool: &str, args: &Args) -> Result<PathBuf> {
+    if args.has("prefix") && args.has("root") {
+        return Err("choose one root".into());
+    }
+    let root = args.get("prefix").or(args.get("root")).map(path);
+    if matches!(tool, "pwck" | "grpck") && !args.0.operands.is_empty() {
+        let [a, b] = args.0.operands.as_slice() else {
+            return Err("expected both account files".into());
+        };
+        let dir = Path::new(a)
+            .parent()
+            .and_then(Path::parent)
+            .ok_or("expected paths under etc")?;
+        let (first, second) = if tool == "pwck" {
+            ("etc/passwd", "etc/shadow")
+        } else {
+            ("etc/group", "etc/gshadow")
+        };
+        if root.is_some() || dir.join(first) != Path::new(a) || dir.join(second) != Path::new(b) {
+            return Err("expected account files from the same root".into());
+        }
+        return Ok(if dir.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            dir.to_owned()
+        });
+    }
+    Ok(root.unwrap_or(Path::new("/")).to_owned())
+}
+
+fn run(tool: &str, args: &Args, root: &Path, target: &[u8], live: bool) -> Result<()> {
+    let lock = ac::Lock::acquire_prefix(root)?;
+    let old = Db::load(root)?;
+    let mut db = old.clone();
+    let check = matches!(tool, "pwck" | "grpck");
+    if check {
+        if args.has("sort") && args.has("read-only") {
+            return Err("cannot sort in read-only mode".into());
+        }
+        edit::check(&mut db, tool, args, root)?;
+    } else {
+        old.validate_edit()?;
+        let user = name(target)?;
+        match tool {
+            "chage" => age::change(&mut db, args, user)?,
+            "groupadd" | "groupdel" | "groupmod" => edit::group(&mut db, tool, args, root, user)?,
+            _ => edit::user(&mut db, tool, args, root, user, live)?,
+        }
+    }
+    let result = db.publish(root, &old);
+    drop(lock);
+    result
+}
+
+fn execute(tool: &str, argv: &[OsString]) -> Result<()> {
+    let (help, options) = options::options(tool);
+    let args =
+        Args(bu_opt::getopt_native(options, argv).map_err(|_| "invalid option or missing value")?);
+    if args.has("help") {
+        print!("{help}");
+        return Ok(());
+    }
+    let root = root_path(tool, &args)?;
+    let live = fs::canonicalize(&root).map_err(ioerr)? == Path::new("/");
+    let (real, effective) = bu_sys::user_ids();
+    if real != effective || (live && effective != 0) {
+        return Err("root required".into());
+    }
+    let target = if matches!(tool, "pwck" | "grpck") {
+        b"-".as_slice()
+    } else {
+        let [login] = args.0.operands.as_slice() else {
+            return Err("expected one name".into());
+        };
+        login.as_bytes()
+    };
+    trusted(&root)?;
+    // Defer termination through the commit, directory sync, lock release,
+    // and audit. The kernel releases the POSIX lock even on abrupt exit.
+    let mut blocked = bu_sys::SignalSet::default();
+    for n in 1..=bu_sys::signal::LAST_NAMED {
+        if let Some(s) = bu_sys::Signal::from_number(n) {
+            if !matches!(s, bu_sys::Signal::KILL | bu_sys::Signal::STOP) {
+                blocked.insert(s)
+            }
+        }
+    }
+    let previous = blocked.block().map_err(ioerr)?;
+    let operation = || run(tool, &args, &root, target, live);
+    let result = if matches!(tool, "pwck" | "grpck") && !args.has("sort")
+        || tool == "chage" && args.has("list")
+    {
+        operation()
+    } else {
+        cleanup::guarded(&root, operation)
+    };
+    let audit = if live {
+        let label = if parse::valid_name(target) {
+            std::str::from_utf8(target).map_err(|_| "invalid name")?
+        } else {
+            "-"
+        };
+        ac::audit(Path::new("/"), tool, label, result.is_ok())
+    } else {
+        Ok(())
+    };
+    previous.restore().map_err(ioerr)?;
+    result.and(audit)
+}
+
+pub fn main(tool: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+    match execute(tool, &argv.skip(1).collect::<Vec<_>>()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            if !e.is_empty() {
+                eprintln!("{tool}: {e}")
+            }
+            ExitCode::from(exit_status(tool, &e))
+        }
+    }
+}
+
+fn exit_status(tool: &str, error: &str) -> u8 {
+    match error {
+        "invalid option or missing value"
+        | "expected one name"
+        | "incompatible options"
+        | "append requires groups"
+        | "supply a name or ID"
+        | "choose one root" => 2,
+        _ if matches!(tool, "pwck" | "grpck") => 2,
+        "invalid number" | "invalid name" | "invalid date" => 3,
+        "ID reserved or already in use" | "group ID in use" => 4,
+        "unknown account or group" | "unknown group" => 6,
+        "primary group is in use" | "user has running processes" => 8,
+        "account already exists"
+        | "group already exists"
+        | "group exists"
+        | "login already in use" => 9,
+        _ => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests;

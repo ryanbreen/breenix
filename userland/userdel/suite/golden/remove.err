@@ -1,0 +1,2 @@
+{prog}: test mail spool (db//var/mail/test) not found
+{prog}: test home directory (db//home/test) not found

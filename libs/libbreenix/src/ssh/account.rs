@@ -61,9 +61,9 @@ pub fn lookup(passwd: &str, group: &str, name: &str) -> Option<Account> {
 
 /// Read the account `name` from `root`'s passwd and group files.
 pub fn read_account(root: &Path, name: &str) -> Result<Account, Refusal> {
-    let passwd = fs::read_to_string(root.join("etc/passwd")).or_else(|e| refuse(format!("/etc/passwd: {}", e)))?;
+    let passwd = fs::read(root.join("etc/passwd")).or_else(|e| refuse(format!("/etc/passwd: {}", e)))?;
     let group = fs::read_to_string(root.join("etc/group")).unwrap_or_default();
-    lookup(&passwd, &group, name).ok_or_else(|| Refusal(format!("no account '{}'", name)))
+    lookup(&crate::accounts::login_passwd(&passwd), &group, name).ok_or_else(|| Refusal(format!("no account '{}'", name)))
 }
 
 /// Whether the account may log in over SSH at all: any account but root's.

@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "program": "pwck",
+  "binary": "pwck",
+  "cases": [
+    {
+      "id": "sort",
+      "argv": [
+        "-s",
+        "db/etc/passwd",
+        "db/etc/shadow"
+      ],
+      "source": "gnu",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/passwd",
+        "db/etc/shadow"
+      ]
+    },
+    {
+      "id": "read",
+      "argv": [
+        "-r",
+        "db/etc/passwd",
+        "db/etc/shadow"
+      ],
+      "source": "gnu",
+      "fixture": "check",
+      "tree": [
+        "db/etc/passwd",
+        "db/etc/shadow"
+      ]
+    }
+  ]
+}
