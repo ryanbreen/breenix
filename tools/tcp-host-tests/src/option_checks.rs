@@ -103,6 +103,30 @@ fn keepalive_options_time_the_probes_of_a_live_connection() {
     assert!(!matches!(tcp::tcp_get_state(&id), Some(TcpState::Established)));
 }
 
+/// tcp(7): TCP_KEEPINTVL separates the probes, also when a shorter TCP_KEEPIDLE
+/// finds the connection idle for longer than all of them would take.
+#[test]
+fn a_shorter_idle_time_leaves_the_probes_their_interval() {
+    let _clock = harness::lock(1000);
+    let sk = socket();
+    connected(&sk, 15305);
+    set(&sk, SOL_SOCKET, SO_KEEPALIVE, 1).unwrap();
+    for (name, value) in [(TCP_KEEPIDLE, 60), (TCP_KEEPINTVL, 5), (TCP_KEEPCNT, 3)] {
+        set(&sk, IPPROTO_TCP, name, value).unwrap();
+    }
+    let probes = |ms| {
+        harness::advance(ms);
+        tcp::run_timers();
+        harness::take_sent(15305).len()
+    };
+    assert_eq!(probes(30_000), 0);
+    set(&sk, IPPROTO_TCP, TCP_KEEPIDLE, 1).unwrap();
+    let sent = [0, 0, 4_999, 1, 5_000, 4_999].map(probes);
+    assert_eq!((sent, sk.common.peek_error()), ([1, 0, 0, 1, 1, 0], 0));
+    assert_eq!(probes(1), 1, "the reset that gives up");
+    assert_eq!(sk.common.take_error(), ETIMEDOUT);
+}
+
 #[test]
 fn an_accepted_connection_inherits_the_keepalive_options() {
     let _clock = harness::lock(1000);

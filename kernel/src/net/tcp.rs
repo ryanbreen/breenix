@@ -1094,6 +1094,8 @@ pub struct TcpConnection {
     last_recv_ms: u64,
     /// Keepalive probes sent without an answer.
     keepalive_probes: u32,
+    /// When the last of them was sent.
+    last_probe_ms: u64,
     /// The owner has finished sending: a FIN follows the queued data.
     fin_queued: bool,
     /// The sequence number our FIN occupies, once it has been sent.
@@ -1335,6 +1337,7 @@ impl TcpConnection {
             nodelay: false,
             last_recv_ms: now_ms(),
             keepalive_probes: 0,
+            last_probe_ms: 0,
             fin_queued: false,
             fin_seq: None,
             fin_acked: false,
@@ -2476,7 +2479,8 @@ impl TcpConnection {
     }
 
     /// When the next keepalive probe is due, while SO_KEEPALIVE is on and the
-    /// connection sits idle with nothing outstanding.
+    /// connection sits idle with nothing outstanding: the first once it has been
+    /// idle long enough, and each later one an interval after the one before it.
     fn keepalive_deadline(&self) -> Option<u64> {
         let times = self.keepalive?;
         if !matches!(self.state, TcpState::Established | TcpState::CloseWait)
@@ -2484,9 +2488,11 @@ impl TcpConnection {
         {
             return None;
         }
-        let silence = u64::from(times.idle)
-            + u64::from(self.keepalive_probes) * u64::from(times.interval);
-        Some(self.last_recv_ms + silence * 1000)
+        let (since, seconds) = match self.keepalive_probes {
+            0 => (self.last_recv_ms, times.idle),
+            _ => (self.last_probe_ms, times.interval),
+        };
+        Some(since + u64::from(seconds) * 1000)
     }
 
     fn keepalive_due(&self, now: u64) -> bool {
@@ -2504,6 +2510,7 @@ impl TcpConnection {
             return;
         }
         self.keepalive_probes += 1;
+        self.last_probe_ms = now_ms();
         let seg = self.segment(self.send_unack.wrapping_sub(1), TcpFlags::ack());
         if transmit(&seg, &[], [&[], &[]]) {
             self.record_window(&seg);
