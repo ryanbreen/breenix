@@ -10,6 +10,7 @@ fn main() {
     assert!(reply(&mut &b"220-open\r\n"[..], &mut std::io::sink()).is_err());
     assert_eq!(passive_port(b"229 data (!!!4321!)").unwrap(), 4321);
     assert_eq!(passive_port(b"227 data (1,2,3,4,5,6)").unwrap(), 1286);
+    assert_eq!(passive_port(b"227 data 1,2,3,4,5,6.").unwrap(), 1286);
     assert!(passive_port(b"227 (1,2,3,4,256,0)").is_err());
     let mut local = vec![];
     ascii(

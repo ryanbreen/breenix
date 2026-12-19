@@ -51,13 +51,13 @@ pub fn reply(mut input: impl BufRead, mut display: impl Write) -> io::Result<Vec
 
 /// The control peer determines the destination, even for a 227 reply.
 pub fn passive_port(line: &[u8]) -> io::Result<u16> {
-    let start = line.iter().position(|b| *b == b'(').ok_or_else(invalid)? + 1;
-    let end = line[start..]
-        .iter()
-        .position(|b| *b == b')')
-        .ok_or_else(invalid)?;
-    let data = &line[start..start + end];
     let port = if line.starts_with(b"229 ") {
+        let start = line.iter().position(|b| *b == b'(').ok_or_else(invalid)? + 1;
+        let end = line[start..]
+            .iter()
+            .position(|b| *b == b')')
+            .ok_or_else(invalid)?;
+        let data = &line[start..start + end];
         if data.len() < 5 || data[..3] != [data[0]; 3] || data.last() != data.first() {
             return Err(invalid());
         }
@@ -70,6 +70,15 @@ pub fn passive_port(line: &[u8]) -> io::Result<u16> {
             .and_then(|s| s.parse::<u16>().ok())
             .ok_or_else(invalid)?
     } else if line.starts_with(b"227 ") {
+        let text = &line[4..];
+        let start = text
+            .iter()
+            .position(u8::is_ascii_digit)
+            .ok_or_else(invalid)?;
+        let data = text[start..]
+            .split(|b| !b.is_ascii_digit() && *b != b',')
+            .next()
+            .unwrap();
         let mut fields = data.split(|b| *b == b',');
         let mut parts = [0; 6];
         for part in &mut parts {
