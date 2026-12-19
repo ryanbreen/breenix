@@ -413,7 +413,7 @@ fn shared_pressure_keeps_a_full_loopback_segment_moving() {
             flow.send(64);
         }
         assert!(matches!(
-            tcp::tcp_recvmsg(&flow.id, tcp::RecvInto::Discard(8192), true, 0),
+            tcp::tcp_recvmsg(&flow.id, tcp::RecvInto::Discard(8192), true, 0, false),
             Ok(tcp::RecvResult::Data(n)) if n == segments * 64
         ));
     }

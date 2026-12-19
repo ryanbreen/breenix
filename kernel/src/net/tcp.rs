@@ -1142,6 +1142,9 @@ pub struct TcpConnection {
     rcv_up: Option<u32>,
     /// The urgent byte, taken out of the stream, until recv(MSG_OOB) reads it.
     oob: Option<u8>,
+    /// The out-of-band data mark (POSIX XSH 2.10.12): how many queued bytes
+    /// come before the place the urgent byte had, until a read goes past it.
+    rx_mark: Option<usize>,
     /// The peer's FIN arrived: after the queued bytes, the stream is at its end.
     peer_fin: bool,
     /// No descriptor refers to the connection any more.
@@ -1191,6 +1194,29 @@ impl TcpConnection {
         let (secs, nanos) = crate::time::get_monotonic_time_ns();
         self.rx_publish_ns = secs.saturating_mul(1_000_000_000).saturating_add(nanos);
         take
+    }
+
+    /// How many bytes one read may take: those before the urgent mark, or what
+    /// is queued when the read starts at the mark or the stream has no mark.
+    fn readable(&self) -> usize {
+        match self.rx_mark {
+            Some(before) if before > 0 => before,
+            _ => self.rx_buffer.len(),
+        }
+    }
+
+    /// A read took the first `len` bytes. One that started at the mark has gone
+    /// past it, which gives up an urgent byte not yet read, as on Linux.
+    fn consume_rx(&mut self, len: usize) {
+        self.rx_buffer.consume(len);
+        match &mut self.rx_mark {
+            Some(0) if len > 0 => {
+                self.rx_mark = None;
+                self.oob = None;
+            }
+            Some(before) => *before = before.saturating_sub(len),
+            None => {}
+        }
     }
 
     /// True when the receive buffer holds no bytes. This is the predicate
@@ -1329,6 +1355,7 @@ impl TcpConnection {
             probes: 0,
             snd_up: None,
             rcv_up: None,
+            rx_mark: None,
             oob: None,
             peer_fin: false,
             orphaned: false,
@@ -1956,6 +1983,7 @@ impl TcpConnection {
         if self.orphaned && matches!(self.state, TcpState::FinWait2 | TcpState::TimeWait) {
             self.tx_buffer = Stream::default();
             self.rx_buffer = Stream::default();
+            self.rx_mark = None;
         }
     }
 
@@ -2280,6 +2308,7 @@ impl TcpConnection {
                 let (piece, range) = payload.ranges(offset + at, 1).next().unwrap();
                 self.oob = Some(piece.bytes()[range.start]);
                 self.rcv_up = None;
+                self.rx_mark = Some(self.rx_buffer.len());
                 return at + 1 + self.publish_rx(payload, offset + at + 1, len - at - 1);
             }
         }
@@ -3748,7 +3777,7 @@ fn handle_tcp_for_connection<'a>(
         }
     }
 
-    let urgent_before = (conn.rcv_up, conn.oob);
+    let urgent_before = (conn.rcv_up, conn.oob, conn.rx_mark);
     // The urgent pointer names the byte before it (BSD's reading, which Linux
     // keeps). A newer urgent byte replaces one not yet read.
     if header.flags.urg && header.urgent_ptr != 0 && conn.may_receive_data() {
@@ -3760,6 +3789,7 @@ fn handle_tcp_for_connection<'a>(
         if !seq_lt(urgent, conn.recv_next) && newer {
             conn.rcv_up = Some(urgent);
             conn.oob = None;
+            conn.rx_mark = None;
         }
     }
 
@@ -3806,7 +3836,7 @@ fn handle_tcp_for_connection<'a>(
         }) {
             Ok(advanced) => advanced,
             Err(()) => {
-                (conn.rcv_up, conn.oob) = urgent_before;
+                (conn.rcv_up, conn.oob, conn.rx_mark) = urgent_before;
                 RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
                 if !was_held && conn.receive_held() && !conn.rx_is_empty() {
                     wake_connection_readers(conn);
@@ -4493,6 +4523,8 @@ pub enum RecvResult {
     Data(usize),
     /// End of file: the peer's FIN, or SHUT_RD.
     Eof,
+    /// The urgent mark, where a read that already has bytes ends.
+    Mark,
     /// The connection is closed without a FIN: a reset or a timeout, whose
     /// errno, if still unread, is the socket's SO_ERROR.
     Closed,
@@ -4502,26 +4534,30 @@ pub enum RecvResult {
 
 /// Take up to `into.len()` received bytes, leaving them queued when `peek`, and
 /// only once at least `min` of them are queued or no more can come
-/// (MSG_WAITALL with MSG_PEEK). Never blocks. Bytes come first, then the end of
-/// the stream, then an errno still pending on the connection, as Linux's
+/// (MSG_WAITALL with MSG_PEEK). Does not block. Bytes come first, then the end
+/// of the stream, then an errno still pending on the connection, as Linux's
 /// tcp_recvmsg orders them.
+///
+/// It stops at the urgent mark. `resumed` says the call already has bytes, so
+/// at the mark it ends there where a new call would go past.
 pub fn tcp_recvmsg(
     conn_id: &ConnectionId,
     into: RecvInto<'_>,
     peek: bool,
     min: usize,
+    resumed: bool,
 ) -> Result<RecvResult, i32> {
     with_tcp_connections(|connections| {
         let Some(conn) = connections.get_mut(conn_id) else {
             return Ok(RecvResult::Closed);
         };
-        let result = recv_status(conn, into.len(), min)?;
+        let result = recv_status(conn, into.len(), min, resumed)?;
         if let RecvResult::Data(len) = result {
             if let RecvInto::Copy(buf) = into {
                 conn.rx_buffer.copy_to(0, &mut buf[..len]);
             }
             if !peek {
-                conn.rx_buffer.consume(len);
+                conn.consume_rx(len);
                 update_window(conn);
             }
         }
@@ -4529,12 +4565,23 @@ pub fn tcp_recvmsg(
     })
 }
 
-fn recv_status(conn: &mut TcpConnection, cap: usize, min: usize) -> Result<RecvResult, i32> {
+fn recv_status(
+    conn: &mut TcpConnection,
+    cap: usize,
+    min: usize,
+    resumed: bool,
+) -> Result<RecvResult, i32> {
     if conn.rx_reader != 0 {
         return Ok(RecvResult::Empty);
     }
-    let queued = conn.rx_buffer.len();
-    let ended = conn.peer_fin || conn.recv_shutdown || conn.state == TcpState::Closed;
+    if resumed && conn.rx_mark == Some(0) {
+        return Ok(RecvResult::Mark);
+    }
+    let queued = conn.readable();
+    let ended = conn.peer_fin
+        || conn.recv_shutdown
+        || conn.state == TcpState::Closed
+        || conn.rx_mark.is_some_and(|before| before > 0);
     if queued > 0 && (queued >= min.min(cap) || ended || conn.receive_held()) {
         RX_RECV_READS.fetch_add(1, Ordering::Relaxed);
         return Ok(RecvResult::Data(cap.min(queued)));
@@ -4575,12 +4622,13 @@ pub(crate) fn tcp_reserve_receive(
     cap: usize,
     peek: bool,
     min: usize,
+    resumed: bool,
 ) -> Result<ReceiveReady, i32> {
     with_tcp_connections(|connections| {
         let Some(conn) = connections.get_mut(id) else {
             return Ok(ReceiveReady::Status(RecvResult::Closed));
         };
-        let status = recv_status(conn, cap, min)?;
+        let status = recv_status(conn, cap, min, resumed)?;
         if let RecvResult::Data(len) = status {
             let token = NEXT_READER.fetch_add(1, Ordering::Relaxed);
             conn.rx_reader = token;
@@ -4609,8 +4657,9 @@ impl ReadLease {
                 let conn = connections
                     .get(&self.conn)
                     .filter(|conn| conn.rx_reader == self.token)?;
-                // Drain what arrived during the copy, up to the caller's room.
-                self.len = self.len.max(conn.rx_buffer.len().min(self.cap));
+                // Drain what arrived during the copy, up to the caller's room
+                // or the urgent mark.
+                self.len = self.len.max(conn.readable().min(self.cap));
                 Some(conn.rx_buffer.prefix(self.copied, self.len - self.copied))
             });
             if pieces.as_ref().is_some_and(|pieces| pieces.count() == 0) {
@@ -4646,7 +4695,7 @@ impl Drop for ReadLease {
                 return;
             }
             if !self.peek {
-                conn.rx_buffer.consume(self.copied);
+                conn.consume_rx(self.copied);
                 update_window(conn);
             }
             conn.rx_reader = 0;
@@ -4716,11 +4765,11 @@ pub fn tcp_recv(conn_id: &ConnectionId, buf: &mut [u8]) -> Result<usize, &'stati
     if !exists {
         return Err("Connection not found");
     }
-    match tcp_recvmsg(conn_id, RecvInto::Copy(buf), false, 0) {
+    match tcp_recvmsg(conn_id, RecvInto::Copy(buf), false, 0, false) {
         Ok(RecvResult::Data(n)) => Ok(n),
         Ok(RecvResult::Empty) => Err("No data available"),
         // End of file, and a reset, read as 0 on this path.
-        Ok(RecvResult::Eof | RecvResult::Closed) | Err(_) => Ok(0),
+        Ok(RecvResult::Eof | RecvResult::Mark | RecvResult::Closed) | Err(_) => Ok(0),
     }
 }
 

@@ -178,9 +178,10 @@ impl TcpSock {
             let ready = wait_until(sk, nonblock, deadline, || {
                 let room = cap - received;
                 let status = if discard {
-                    tcp::tcp_recvmsg(&conn, RecvInto::Discard(room), peek, min).map(Status)
+                    tcp::tcp_recvmsg(&conn, RecvInto::Discard(room), peek, min, received > 0)
+                        .map(Status)
                 } else {
-                    tcp::tcp_reserve_receive(&conn, room, peek, min)
+                    tcp::tcp_reserve_receive(&conn, room, peek, min, received > 0)
                 };
                 match status {
                     Ok(Status(RecvResult::Empty)) => None,
@@ -195,7 +196,7 @@ impl TcpSock {
                     result
                 }),
                 Ok(Status(RecvResult::Data(n))) => Ok(n),
-                Ok(Status(RecvResult::Eof)) => Ok(0),
+                Ok(Status(RecvResult::Eof | RecvResult::Mark)) => Ok(0),
                 Ok(Status(RecvResult::Closed)) if received > 0 => Ok(0),
                 Ok(Status(RecvResult::Closed)) => {
                     let error = sk.common.take_error();
@@ -587,9 +588,9 @@ impl ProtoOps for TcpSock {
                 } else {
                     RecvInto::Copy(&mut msg.data[received..])
                 };
-                match tcp::tcp_recvmsg(&conn, into, peek, min) {
+                match tcp::tcp_recvmsg(&conn, into, peek, min, received > 0) {
                     Ok(RecvResult::Data(n)) => Some(Ok(n)),
-                    Ok(RecvResult::Eof) => Some(Ok(0)),
+                    Ok(RecvResult::Eof | RecvResult::Mark) => Some(Ok(0)),
                     // A reset or a timeout closed the connection: its errno is
                     // reported once, after the bytes before it, and the stream
                     // reads as ended after that.

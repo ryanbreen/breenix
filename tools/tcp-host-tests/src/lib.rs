@@ -360,6 +360,7 @@ mod mss_checks;
 mod nagle_checks;
 mod option_checks;
 mod stream_release_checks;
+mod urgent_checks;
 
 mod fail_alloc;
 mod packet_checks;
