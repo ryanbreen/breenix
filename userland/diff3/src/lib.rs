@@ -114,6 +114,14 @@ fn copy(out: &mut impl Write, lines: &[&[u8]]) -> io::Result<()> {
     Ok(())
 }
 
+fn conflict_text(block: &mut Vec<u8>, lines: &[&[u8]], script: bool) -> io::Result<()> {
+    copy(block, lines)?;
+    if script && !block.ends_with(b"\n") {
+        block.push(b'\n');
+    }
+    Ok(())
+}
+
 fn report(
     out: &mut impl Write,
     h: &Hunk,
@@ -266,16 +274,16 @@ fn run(p: Parsed) -> io::Result<u8> {
         let mut after = Vec::new();
         if odd == 2 {
             marker(&mut before, b"<<<<<<< ", labels[1])?;
-            copy(&mut before, parts[1])?;
+            conflict_text(&mut before, parts[1], script)?;
             before.extend(b"=======\n");
         } else {
             marker(&mut before, b"<<<<<<< ", labels[0])?;
             if mode == "show-all" {
                 marker(&mut after, b"||||||| ", labels[1])?;
-                copy(&mut after, parts[1])?
+                conflict_text(&mut after, parts[1], script)?
             }
             after.extend(b"=======\n");
-            copy(&mut after, parts[2])?;
+            conflict_text(&mut after, parts[2], script)?;
         }
         marker(&mut after, b">>>>>>> ", labels[2])?;
         if merge {
