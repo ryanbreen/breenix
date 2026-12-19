@@ -10,7 +10,7 @@ export RAYON_NUM_THREADS=8
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
 nice -n 15 cargo build --locked -j 8 --manifest-path userland/Cargo.toml \
     -p psh --target "$target" --target-dir "$build"
-nice -n 15 cargo build --offline -j 8 --manifest-path "$suite/Cargo.toml" \
-    --target "$target" --target-dir "$build"
+nice -n 15 cargo rustc --offline -j 8 --manifest-path "$suite/Cargo.toml" \
+    --target "$target" --target-dir "$build" -- -Dwarnings
 exec nice -n 15 python3 -B "$suite/score.py" "$image" \
     "$build/$target/debug/psh" "$build/$target/debug/fuzz" "$@"
