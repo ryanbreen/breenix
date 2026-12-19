@@ -99,8 +99,13 @@ impl Transfer {
             }
             if buf[..2] == [0, 5] {
                 return Err(io::Error::other(format!(
-                    "TFTP error {}",
-                    u16::from_be_bytes([buf[2], buf[3]])
+                    "Error code {}: {}",
+                    u16::from_be_bytes([buf[2], buf[3]]),
+                    String::from_utf8_lossy(&buf[4..n])
+                        .split('\0')
+                        .next()
+                        .unwrap_or_default()
+                        .escape_default()
                 )));
             }
             if self.locked

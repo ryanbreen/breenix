@@ -148,8 +148,10 @@ fn run(args: &[OsString]) -> io::Result<()> {
             .split(u8::is_ascii_whitespace)
             .filter(|v| !v.is_empty())
             .collect::<Vec<_>>();
-        if !client.execute(&fields)? {
-            break;
+        match client.execute(&fields) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(e) => eprintln!("tftp: {e}"),
         }
     }
     Ok(())
