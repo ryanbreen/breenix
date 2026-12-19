@@ -47,10 +47,11 @@
         "-t",
         "big.Z"
       ],
-      "source": "gnu",
+      "source": "manual",
       "fixture": "large",
       "tree": [
-        "big.Z"
+        "big.Z",
+        "big.gz"
       ]
     }
   ]
