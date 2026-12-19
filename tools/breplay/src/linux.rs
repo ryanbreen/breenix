@@ -129,6 +129,85 @@ fn add_rule(rules: &OwnedFd, parent_fd: i32, access: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// Let a case add 14 processes to those its account already runs. With the
+/// runner and the case itself, that is 16 on an account of its own.
+///
+/// getrlimit(2) says that RLIMIT_NPROC counts the threads of the real user ID,
+/// and that fork(2) fails with EAGAIN once they reach the limit. The count
+/// covers the host, so a fixed 16 left no room where other containers ran 28
+/// threads under the same ID (#4130). The container's /proc omits them, so
+/// find the lowest limit that still permits a fork. Real user ID 0 is
+/// exempt and gets the bare 14.
+///
+/// Call it between fork and exec. Each probe is reaped before the next, so
+/// the count leaves them out.
+fn limit_processes() -> io::Result<()> {
+    const RLIMIT_NPROC: i32 = 6;
+    const EAGAIN: i32 = 11;
+    const EXTRA: u64 = 14;
+    unsafe extern "C" {
+        fn getrlimit(which: i32, pair: *mut [u64; 2]) -> i32;
+        fn setrlimit(which: i32, pair: *const [u64; 2]) -> i32;
+        fn fork() -> i32;
+        fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+        fn _exit(status: i32) -> !;
+    }
+    let set = |pair: [u64; 2]| {
+        // SAFETY: setrlimit(2) reads two live 64-bit words.
+        if unsafe { setrlimit(RLIMIT_NPROC, &pair) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    let mut limits = [0; 2];
+    // SAFETY: getrlimit(2) writes two 64-bit words to the exclusive array.
+    if unsafe { getrlimit(RLIMIT_NPROC, &mut limits) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let [soft, hard] = limits;
+    let permits = |limit| {
+        set([limit, hard])?;
+        // SAFETY: this process has one thread, and its child only exits.
+        // waitpid(2) takes a null status for a child of this process.
+        unsafe {
+            let pid = fork();
+            if pid == 0 {
+                _exit(0);
+            }
+            if pid < 0 {
+                let error = io::Error::last_os_error();
+                return match error.raw_os_error() {
+                    Some(EAGAIN) => Ok(false),
+                    _ => Err(error),
+                };
+            }
+            while waitpid(pid, std::ptr::null_mut(), 0) < 0
+                && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+            {}
+        }
+        Ok(true)
+    };
+    // A limit of `count` refuses the fork, and `count + 1` permits it.
+    let (mut count, mut free) = (0, hard.min(16));
+    while !permits(free)? {
+        if free == hard {
+            return Err(io::Error::from_raw_os_error(EAGAIN));
+        }
+        count = free;
+        free = free.saturating_mul(2).min(hard);
+    }
+    while free - count > 1 {
+        let middle = count + (free - count) / 2;
+        if permits(middle)? {
+            free = middle;
+        } else {
+            count = middle;
+        }
+    }
+    let limit = count.saturating_add(EXTRA).min(soft);
+    set([limit, limit])
+}
+
 pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Result<Command> {
     let mut cmd = terminal::command(binary.as_os_str(), case.script.as_ref())?;
     if cmd.get_program() != binary {
@@ -143,12 +222,13 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
         staged.args(cmd.get_args());
         cmd = staged;
     }
+    // SAFETY: only system calls and stack storage between fork and exec.
+    unsafe { cmd.pre_exec(limit_processes) };
     bu_sys::prepare_case_child(
         &mut cmd,
         &[
             (Resource::CpuSeconds, 2),
             (Resource::FileSize, 16 << 20),
-            (Resource::ProcessCount, 16),
             (
                 Resource::AddressSpace,
                 case.fuzz.as_ref().map_or(64 << 20, |f| f.memory),
