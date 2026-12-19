@@ -1,0 +1,13 @@
+.TH SUM 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+sum \- compute legacy checksums
+.SH SYNOPSIS
+.B sum [OPTION]... [FILE]...
+.SH DESCRIPTION
+Print the checksum and rounded block count. A dash or no files reads standard input.
+.TP
+.B \-r
+Rotate the BSD checksum and use 1024\-byte blocks (default).
+.TP
+.B \-s, \-\-sysv
+Fold the byte sum and count 512\-byte blocks.

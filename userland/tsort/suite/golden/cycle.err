@@ -1,0 +1,4 @@
+{prog}: -: input contains a loop:
+{prog}: a
+{prog}: b
+{prog}: c
