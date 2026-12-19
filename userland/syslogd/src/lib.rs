@@ -63,7 +63,7 @@ use bu_sys::signal::{sigaction, Sigaction, SIGHUP};
 use std::{
     fs::{self, OpenOptions},
     io::BufRead,
-    net::{Ipv4Addr, UdpSocket},
+    net::{IpAddr, Ipv4Addr, UdpSocket},
     os::unix::{
         fs::{FileTypeExt, OpenOptionsExt, PermissionsExt},
         net::UnixDatagram,
@@ -80,9 +80,6 @@ fn config(file: Option<&OsStr>) -> io::Result<Vec<bu_syslog::Rule>> {
     }
 }
 fn deliver(action: &[u8], wire: &[u8], record: &[u8], remote: bool, sync: bool) -> io::Result<()> {
-    if action == b"-" {
-        return io::stdout().write_all(record);
-    }
     if let Some(name) = action.strip_prefix(b"@") {
         if !remote {
             UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?.send_to(
@@ -125,7 +122,39 @@ fn deliver(action: &[u8], wire: &[u8], record: &[u8], remote: bool, sync: bool) 
     }
     Ok(())
 }
-fn route(rules: &[bu_syslog::Rule], wire: &[u8], remote: bool, sync: bool) -> io::Result<()> {
+fn stamped(msg: &[u8]) -> bool {
+    msg.len() >= 16
+        && matches!(
+            &msg[..3],
+            b"Jan"
+                | b"Feb"
+                | b"Mar"
+                | b"Apr"
+                | b"May"
+                | b"Jun"
+                | b"Jul"
+                | b"Aug"
+                | b"Sep"
+                | b"Oct"
+                | b"Nov"
+                | b"Dec"
+        )
+        && msg[3] == b' '
+        && msg[6] == b' '
+        && msg[15] == b' '
+        && msg[9] == b':'
+        && msg[12] == b':'
+        && (msg[4] == b' ' || msg[4].is_ascii_digit())
+        && [5, 7, 8, 10, 11, 13, 14]
+            .iter()
+            .all(|&i| msg[i].is_ascii_digit())
+}
+fn route(
+    rules: &[bu_syslog::Rule],
+    wire: &[u8],
+    peer: Option<IpAddr>,
+    sync: bool,
+) -> io::Result<()> {
     let (pri, msg) = bu_syslog::decode(wire);
     let mut record = msg
         .strip_suffix(b"\0")
@@ -139,9 +168,28 @@ fn route(rules: &[bu_syslog::Rule], wire: &[u8], remote: bool, sync: bool) -> io
         }
     }
     record.push(b'\n');
+    let host = match peer {
+        None => bu_sys::system_fields()?[1].clone(),
+        Some(ip) if ip.is_loopback() => OsString::from("localhost"),
+        Some(ip) => OsString::from(ip.to_string()),
+    };
+    let now;
+    let (stamp, body) = if stamped(&record) {
+        (&record[..15], &record[16..])
+    } else {
+        now = bu_syslog::stamp(false)?;
+        (now.as_bytes(), record.as_slice())
+    };
+    let line = [stamp, b" ", host.as_bytes(), b" ", body].concat();
     let mut result = Ok(());
     for rule in rules.iter().filter(|r| r.matches(pri)) {
-        if let Err(e) = deliver(&rule.action, wire, &record, remote, sync) {
+        let sent = if rule.action == b"-" {
+            // The stdout preview exposes the selected input without local metadata.
+            io::stdout().write_all(&record)
+        } else {
+            deliver(&rule.action, wire, &line, peer.is_some(), sync)
+        };
+        if let Err(e) = sent {
             result = Err(e)
         }
     }
@@ -183,7 +231,7 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
         for row in io::stdin().lock().split(b'\n') {
             bu_syslog::send(path, &row?)?;
             let n = local.recv(&mut buf)?;
-            route(&rules, &buf[..n], false, sync)?;
+            route(&rules, &buf[..n], None, sync)?;
         }
         fs::remove_file(path)?;
         return Ok(0);
@@ -207,8 +255,8 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
         let remote = tx.clone();
         std::thread::spawn(move || {
             let mut data = [0; 65536];
-            while let Ok(n) = udp.recv(&mut data) {
-                if remote.send((true, data[..n].to_vec())).is_err() {
+            while let Ok((n, peer)) = udp.recv_from(&mut data) {
+                if remote.send((Some(peer.ip()), data[..n].to_vec())).is_err() {
                     break;
                 }
             }
@@ -216,7 +264,7 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
     }
     std::thread::spawn(move || {
         while let Ok(n) = local.recv(&mut buf) {
-            if tx.send((false, buf[..n].to_vec())).is_err() {
+            if tx.send((None, buf[..n].to_vec())).is_err() {
                 break;
             }
         }
