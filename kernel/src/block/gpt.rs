@@ -1,8 +1,9 @@
 //! The GUID partition table (UEFI 2.10 section 5.3), read to find the partitions a boot intent names
 //! (docs/metal/README.md, "Boot intents and root selection").
 //!
-//! Only the primary table is read: its header must have the `EFI PART` signature, revision 1.0, a header size of 92
-//! to the logical sector size, its own LBA 1, and a matching header CRC32.
+//! Boot selection reads only the primary table. `block::table` also asks the backup whether a disk has an install.
+//! A header must have the `EFI PART` signature, revision 1.0, a header size of 92 to the logical sector size, its own
+//! LBA, and a matching header CRC32.
 //! Entries are 128 bytes or a larger power of two and match the entry-array CRC32.
 //! A partition is named by its unique GUID in on-disk (mixed-endian) byte order.
 //! The parser reads one logical sector at a time using a fixed buffer.
@@ -10,6 +11,7 @@
 pub const SECTOR: usize = 512;
 pub const MAX_SECTOR: usize = 4096;
 pub type Guid = [u8; 16];
+pub const SIGNATURE: &[u8] = b"EFI PART";
 
 /// The partition roles of a Breenix disk, by their type GUIDs.
 pub const TEST_ROOT_TYPE: Guid = guid(0xdac951c3, 0x27df, 0x4e3d, [0x8b, 0x9e, 0x48, 0x79, 0x06, 0xac, 0x2c, 0x81]);
@@ -119,7 +121,7 @@ impl Partition {
     }
 }
 
-/// The primary header's fields this module uses.
+/// The header fields this module uses.
 #[derive(Clone, Copy, Debug)]
 pub struct Header {
     sector_size: usize,
@@ -144,36 +146,41 @@ fn u64_at(bytes: &[u8], at: usize) -> u64 {
 
 /// The primary header from LBA 1 of a disk of `sectors` sectors.
 pub fn header(lba1: &[u8], sectors: u64) -> Result<Header, &'static str> {
-    let sector_size = lba1.len();
-    if !matches!(sector_size, SECTOR | MAX_SECTOR) || &lba1[..8] != b"EFI PART" {
-        return Err("no GPT header in LBA 1");
+    header_at(lba1, 1, sectors)
+}
+
+/// The header in sector `lba`: the primary one is in LBA 1, and the backup in the disk's last sector.
+pub fn header_at(bytes: &[u8], lba: u64, sectors: u64) -> Result<Header, &'static str> {
+    let sector_size = bytes.len();
+    if !matches!(sector_size, SECTOR | MAX_SECTOR) || &bytes[..8] != SIGNATURE {
+        return Err("the sector holds no GPT header");
     }
-    if u32_at(lba1, 8) != 0x0001_0000 {
+    if u32_at(bytes, 8) != 0x0001_0000 {
         return Err("the GPT header revision is not 1.0");
     }
-    let size = u32_at(lba1, 12) as usize;
+    let size = u32_at(bytes, 12) as usize;
     if !(92..=sector_size).contains(&size) {
         return Err("the GPT header size is out of range");
     }
     let mut crc = Crc32::new();
-    crc.update(&lba1[..16]);
+    crc.update(&bytes[..16]);
     crc.update(&[0; 4]);
-    crc.update(&lba1[20..size]);
-    if crc.finish() != u32_at(lba1, 16) {
+    crc.update(&bytes[20..size]);
+    if crc.finish() != u32_at(bytes, 16) {
         return Err("the GPT header CRC32 does not match");
     }
-    if u64_at(lba1, 24) != 1 {
-        return Err("the GPT header is not the primary one");
+    if u64_at(bytes, 24) != lba {
+        return Err("the GPT header names another sector as its own");
     }
     let header = Header {
         sector_size,
-        first_usable: u64_at(lba1, 40),
-        last_usable: u64_at(lba1, 48),
-        disk_guid: lba1[56..72].try_into().unwrap(),
-        entries_lba: u64_at(lba1, 72),
-        entries: u32_at(lba1, 80),
-        entry_size: u32_at(lba1, 84),
-        entries_crc: u32_at(lba1, 88),
+        first_usable: u64_at(bytes, 40),
+        last_usable: u64_at(bytes, 48),
+        disk_guid: bytes[56..72].try_into().unwrap(),
+        entries_lba: u64_at(bytes, 72),
+        entries: u32_at(bytes, 80),
+        entry_size: u32_at(bytes, 84),
+        entries_crc: u32_at(bytes, 88),
     };
     let entry_size = header.entry_size as usize;
     if entry_size < 128 || !entry_size.is_power_of_two() || entry_size > sector_size {

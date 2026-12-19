@@ -7,6 +7,12 @@ use super::{gpt, BlockDevice, BlockError};
 use crate::sync::SpinLock;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::cell::Cell;
+
+/// Where a master boot record keeps its four records, and the type of the one
+/// that stands for a GPT (UEFI 2.10 section 5.2.3).
+const RECORDS: core::ops::Range<usize> = 446..510;
+const PROTECTIVE: u8 = 0xee;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -14,8 +20,6 @@ pub struct Entry {
     pub number: u8,
     pub first: u64,
     pub sectors: u64,
-    /// The persistent install's system or home, by type GUID.
-    pub persistent: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,53 +30,65 @@ pub enum Error {
 
 /// Read the table. A disk with no table, or a damaged one, has no partitions.
 pub fn read(disk: &dyn BlockDevice) -> Result<Vec<Entry>, Error> {
-    let size = disk.block_size();
     let mut entries = Vec::new();
-    if !matches!(size, gpt::SECTOR | gpt::MAX_SECTOR) || disk.num_blocks() < 2 {
-        return Ok(entries);
-    }
-    let mut sector = Vec::new();
-    sector.try_reserve_exact(size).map_err(|_| Error::NoMemory)?;
-    sector.resize(size, 0);
+    let Some(mut sector) = sector(disk)? else { return Ok(entries) };
     disk.read_block(1, &mut sector).map_err(unreadable)?;
     if let Ok(header) = gpt::header(&sector, disk.num_blocks()) {
-        let mut failure = None;
-        let whole = gpt::entries(
-            &header,
-            |lba, out| {
-                disk.read_block(lba, out).map_err(|error| {
-                    failure = Some(unreadable(error));
-                    "a partition table sector is unreadable"
-                })
-            },
-            |index, found| {
-                // Device numbers hold partitions 1 to 255.
-                let Some(number) = u8::try_from(index + 1).ok().filter(|_| header.holds(&found)) else {
-                    return Ok(());
-                };
-                entries.try_reserve(1).map_err(|_| "no memory for the partitions")?;
-                entries.push(Entry {
-                    number,
-                    first: found.first,
-                    sectors: found.sectors(),
-                    persistent: gpt::PERSISTENT_TYPES.contains(&found.type_guid),
-                });
-                Ok(())
-            },
-        );
-        return match (whole, failure) {
-            (Ok(()), _) => Ok(entries),
-            (Err(_), Some(error)) => Err(error),
-            (Err("no memory for the partitions"), None) => Err(Error::NoMemory),
-            (Err(_), None) => Ok(Vec::new()),
-        };
+        let whole = walk(disk, &header, |index, found| {
+            // Device numbers hold partitions 1 to 255.
+            let Some(number) = u8::try_from(index + 1).ok().filter(|_| header.holds(&found)) else {
+                return Ok(());
+            };
+            entries.try_reserve(1).map_err(|_| Error::NoMemory)?;
+            entries.push(Entry { number, first: found.first, sectors: found.sectors() });
+            Ok(())
+        })?;
+        if !whole {
+            entries.clear();
+        }
+        return Ok(entries);
     }
     disk.read_block(0, &mut sector).map_err(unreadable)?;
     for (number, first, sectors) in legacy(&sector, disk.num_blocks()).into_iter().flatten() {
         entries.try_reserve(1).map_err(|_| Error::NoMemory)?;
-        entries.push(Entry { number, first, sectors, persistent: false });
+        entries.push(Entry { number, first, sectors });
     }
     Ok(entries)
+}
+
+/// A buffer for one of the disk's sectors, or none when it cannot have a table.
+fn sector(disk: &dyn BlockDevice) -> Result<Option<Vec<u8>>, Error> {
+    let size = disk.block_size();
+    if !matches!(size, gpt::SECTOR | gpt::MAX_SECTOR) || disk.num_blocks() < 2 {
+        return Ok(None);
+    }
+    let mut sector = Vec::new();
+    sector.try_reserve_exact(size).map_err(|_| Error::NoMemory)?;
+    sector.resize(size, 0);
+    Ok(Some(sector))
+}
+
+/// Give `each` a GPT's used entries with their indexes from 0. False when the
+/// entries are damaged, and the caller discards what it was given.
+fn walk(
+    disk: &dyn BlockDevice,
+    header: &gpt::Header,
+    mut each: impl FnMut(u32, gpt::Partition) -> Result<(), Error>,
+) -> Result<bool, Error> {
+    let failure = Cell::new(None);
+    let stop = |error| {
+        failure.set(Some(error));
+        "the walk of the partition table stopped"
+    };
+    let walked = gpt::entries(
+        header,
+        |lba, out| disk.read_block(lba, out).map_err(|error| stop(unreadable(error))),
+        |index, found| each(index, found).map_err(&stop),
+    );
+    match failure.get() {
+        Some(error) => Err(error),
+        None => Ok(walked.is_ok()),
+    }
 }
 
 fn unreadable(error: BlockError) -> Error {
@@ -82,13 +98,11 @@ fn unreadable(error: BlockError) -> Error {
 /// The used records of a master boot record. A boot sector's code can sit where
 /// the records would, so one record that is not valid refuses the four.
 fn legacy(sector: &[u8], blocks: u64) -> [Option<(u8, u64, u64)>; 4] {
-    const RECORDS: usize = 446;
-    const PROTECTIVE: u8 = 0xee;
     let mut found = [None; 4];
     if sector[510..512] != [0x55, 0xaa] {
         return found;
     }
-    for (index, record) in sector[RECORDS..510].chunks_exact(16).enumerate() {
+    for (index, record) in sector[RECORDS].chunks_exact(16).enumerate() {
         let word = |at: usize| u64::from(u32::from_le_bytes([record[at], record[at + 1], record[at + 2], record[at + 3]]));
         let (kind, first, sectors) = (record[4], word(8), word(12));
         if kind == 0 || sectors == 0 {
@@ -137,11 +151,32 @@ pub fn read_again(disk: &dyn BlockDevice) -> Result<(), Error> {
     Ok(())
 }
 
-/// Whether the disk carries the persistent install, as its table reads now. A
-/// table that cannot be read is an error, so a caller that must not write to
-/// the install can refuse.
+/// Whether the disk carries the persistent install, as its table reads now. All
+/// of the table's slots count, also those no node is given for. A primary table
+/// that is damaged or gone leaves the backup, whose header is in the last sector
+/// (UEFI 2.10 section 5.3.2). A sector that cannot be read is an error, and so
+/// is a disk with the signs of a GPT and no good copy of it, so a caller that
+/// must not write to the install can refuse.
 pub fn holds_install(disk: &dyn BlockDevice) -> Result<bool, Error> {
-    Ok(read(disk)?.iter().any(|entry| entry.persistent))
+    let Some(mut sector) = sector(disk)? else { return Ok(false) };
+    let mut damaged = false;
+    for lba in [1, disk.num_blocks() - 1] {
+        disk.read_block(lba, &mut sector).map_err(unreadable)?;
+        if let Ok(header) = gpt::header_at(&sector, lba, disk.num_blocks()) {
+            let mut install = false;
+            let whole = walk(disk, &header, |_, found| {
+                install |= gpt::PERSISTENT_TYPES.contains(&found.type_guid);
+                Ok(())
+            })?;
+            if whole {
+                return Ok(install);
+            }
+        }
+        damaged |= sector.starts_with(gpt::SIGNATURE);
+    }
+    disk.read_block(0, &mut sector).map_err(unreadable)?;
+    damaged |= sector[510..512] == [0x55, 0xaa] && sector[RECORDS].chunks_exact(16).any(|record| record[4] == PROTECTIVE);
+    if damaged { Err(Error::Unreadable) } else { Ok(false) }
 }
 
 #[cfg(test)]
@@ -186,8 +221,8 @@ mod tests {
         let outside = part(PLAIN, 4, 300, 399);
         let found = disk(gpt::tests::disk(400, &[part(PLAIN, 1, 100, 199), unused, part(PLAIN, 3, 200, 219), outside]));
         assert_eq!(read(&found), Ok(vec![
-            Entry { number: 1, first: 100, sectors: 100, persistent: false },
-            Entry { number: 3, first: 200, sectors: 20, persistent: false },
+            Entry { number: 1, first: 100, sectors: 100 },
+            Entry { number: 3, first: 200, sectors: 20 },
         ]));
         assert_eq!(holds_install(&found), Ok(false));
     }
@@ -215,6 +250,68 @@ mod tests {
         assert_eq!(read(&disk(vec![0; 400 * 512])), Ok(vec![]));
     }
 
+    /// Give the disk the backup of its table: the same entries before a header
+    /// in the last sector (UEFI 2.10 section 5.3.2).
+    fn back_up(bytes: &mut [u8]) {
+        let last = bytes.len() / 512 - 1;
+        bytes.copy_within(2 * 512..34 * 512, (last - 32) * 512);
+        bytes.copy_within(512..1024, last * 512);
+        let header = &mut bytes[last * 512..];
+        header[16..20].fill(0);
+        header[24..32].copy_from_slice(&(last as u64).to_le_bytes());
+        header[32..40].copy_from_slice(&1u64.to_le_bytes());
+        header[72..80].copy_from_slice(&(last as u64 - 32).to_le_bytes());
+        let crc = gpt::crc32(&header[..92]);
+        header[16..20].copy_from_slice(&crc.to_le_bytes());
+    }
+
+    #[test]
+    fn a_damaged_table_answers_from_its_backup_or_not_at_all() {
+        for (kind, install) in [(gpt::SYSTEM_TYPE, true), (PLAIN, false)] {
+            let bytes = gpt::tests::disk(400, &[part(kind, 1, 100, 199)]);
+            // The header, and then an entry.
+            for at in [512 + 40, 2 * 512 + 40] {
+                let (mut alone, mut backed) = (bytes.clone(), bytes.clone());
+                back_up(&mut backed);
+                alone[at] ^= 1;
+                backed[at] ^= 1;
+                assert_eq!(holds_install(&disk(alone)), Err(Error::Unreadable), "byte {at}");
+                assert_eq!(holds_install(&disk(backed)), Ok(install), "byte {at}");
+            }
+            let mut erased = bytes.clone();
+            back_up(&mut erased);
+            erased[..34 * 512].fill(0);
+            assert_eq!(holds_install(&disk(erased)), Ok(install));
+        }
+        // A protective record promises a table, and there is none.
+        let mut bytes = vec![0; 400 * 512];
+        record(&mut bytes, 0, 0, 0xee, 1, 399);
+        assert_eq!(holds_install(&disk(bytes)), Err(Error::Unreadable));
+        assert_eq!(holds_install(&disk(vec![0; 400 * 512])), Ok(false));
+    }
+
+    #[test]
+    fn an_install_is_found_in_a_slot_no_node_has() {
+        // Slot 300 of 1,024, in a range no node would be given either.
+        let mut bytes = vec![0; 1000 * 512];
+        bytes[..400 * 512].copy_from_slice(&gpt::tests::disk(400, &[]));
+        let at = 2 * 512 + 299 * 128;
+        bytes[at..at + 16].copy_from_slice(&gpt::HOME_TYPE);
+        bytes[at + 16] = 1;
+        bytes[at + 32..at + 40].copy_from_slice(&300u64.to_le_bytes());
+        bytes[at + 40..at + 48].copy_from_slice(&399u64.to_le_bytes());
+        let entries = gpt::crc32(&bytes[2 * 512..][..1024 * 128]);
+        let header = &mut bytes[512..1024];
+        header[16..20].fill(0);
+        header[80..84].copy_from_slice(&1024u32.to_le_bytes());
+        header[88..92].copy_from_slice(&entries.to_le_bytes());
+        let crc = gpt::crc32(&header[..92]);
+        header[16..20].copy_from_slice(&crc.to_le_bytes());
+        let found = disk(bytes);
+        assert_eq!(read(&found), Ok(vec![]));
+        assert_eq!(holds_install(&found), Ok(true));
+    }
+
     fn record(bytes: &mut [u8], index: usize, status: u8, kind: u8, first: u32, sectors: u32) {
         let record = &mut bytes[446 + 16 * index..][..16];
         record[0] = status;
@@ -230,8 +327,8 @@ mod tests {
         record(&mut bytes, 0, 0x80, 0x0c, 63, 100);
         record(&mut bytes, 2, 0, 0x83, 200, 200);
         assert_eq!(read(&disk(bytes.clone())), Ok(vec![
-            Entry { number: 1, first: 63, sectors: 100, persistent: false },
-            Entry { number: 3, first: 200, sectors: 200, persistent: false },
+            Entry { number: 1, first: 63, sectors: 100 },
+            Entry { number: 3, first: 200, sectors: 200 },
         ]));
         // A FAT boot sector has the signature and code where the records go.
         for (status, kind, first, sectors) in [(0x33, 0x83, 1, 1), (0, 0x83, 390, 11), (0, 0xee, 1, 399), (0, 0x83, 0, 8)] {

@@ -262,7 +262,8 @@
    "rollback": "the private list is dropped and the known table stays",
    "functions": [
     "known",
-    "read"
+    "read",
+    "sector"
    ],
    "status": "converted",
    "reason": "Each push follows a try_reserve of one entry, and the sector buffer is reserved before its resize."
