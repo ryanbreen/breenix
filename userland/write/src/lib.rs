@@ -68,14 +68,28 @@ fn select_terminal<'a>(
 
 fn copy_message(tty: &mut File, mut input: impl Read) -> io::Result<()> {
     let mut buf = [0; 4096];
+    let mut pending = 0;
     while caught(SIGINT) == 0 {
-        match input.read(&mut buf) {
+        match input.read(&mut buf[pending..]) {
             Ok(0) => break,
-            Ok(n) => tty.write_all(&message::printable(&buf[..n]))?,
+            Ok(n) => {
+                let end = pending + n;
+                // Only an incomplete trailing scalar can span reads.
+                let split = (end.saturating_sub(3)..end)
+                    .find(|&i| {
+                        std::str::from_utf8(&buf[i..end])
+                            .is_err_and(|e| e.error_len().is_none() && e.valid_up_to() == 0)
+                    })
+                    .unwrap_or(end);
+                tty.write_all(&message::printable(&buf[..split]))?;
+                buf.copy_within(split..end, 0);
+                pending = end - split;
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted && caught(SIGINT) != 0 => break,
             Err(e) => return Err(e),
         }
     }
+    tty.write_all(&message::printable(&buf[..pending]))?;
     tty.write_all(b"EOF\n")
 }
 

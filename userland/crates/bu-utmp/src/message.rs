@@ -62,14 +62,21 @@ pub fn sender() -> (Vec<u8>, Vec<u8>) {
     (printable(&from), printable(&line))
 }
 
-/// Quote terminal control bytes without decoding the surrounding text.
+/// Quote invalid bytes and C1 controls byte by byte in octal.
 pub fn printable(bytes: &[u8]) -> Vec<u8> {
+    use io::Write;
     let mut out = Vec::with_capacity(bytes.len());
-    for &c in bytes {
-        match c {
-            b'\n' | b'\t' => out.push(c),
-            0..=31 | 127 => out.extend([b'^', c ^ 64]),
-            _ => out.push(c),
+    for chunk in bytes.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            match c {
+                '\n' | '\t' => out.push(c as u8),
+                '\0'..='\x1f' | '\x7f' => out.extend([b'^', c as u8 ^ 64]),
+                '\u{80}'..='\u{9f}' => write!(out, "\\302\\{:03o}", c as u8).unwrap(),
+                _ => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+            }
+        }
+        for b in chunk.invalid() {
+            write!(out, "\\{b:03o}").unwrap();
         }
     }
     out

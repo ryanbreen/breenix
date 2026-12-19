@@ -27,7 +27,8 @@ fn private_terminal_obeys_mesg_and_receives_bytes() {
         .unwrap();
     assert!(select(Some(b"../tty")).is_err());
     let (mut tty, _, _) = select(Some(&target.line)).unwrap();
-    copy_message(&mut tty, &b"a\xff\x1b[31m\n"[..]).unwrap();
+    let input = (&b"a\xff\x1b[31m\x9b\xc2\x9b\xe7"[..]).chain(&b"\x95\x8c\n"[..]);
+    copy_message(&mut tty, input).unwrap();
     // A PTY can discard unread output when the last slave closes.
     bu_sys::nonblocking(master.as_fd()).unwrap();
     let mut buf = [0; 128];
@@ -40,7 +41,7 @@ fn private_terminal_obeys_mesg_and_receives_bytes() {
             Err(e) => panic!("{e}"),
         }
     }
-    assert_eq!(bytes, b"a\xff^[[31m\r\nEOF\r\n");
+    assert_eq!(bytes, b"a\\377^[[31m\\233\\302\\233\xe7\x95\x8c\r\nEOF\r\n");
 }
 
 #[test]

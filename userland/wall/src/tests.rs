@@ -29,8 +29,8 @@ fn banner_privilege_and_terminal_lines() {
         .filter(|s| !s.is_empty())
         .collect();
     assert!(rows.iter().all(|s| s.len() == 80 && s[79] == b'\r'));
-    assert!(rows.iter().any(|s| s[78] == 255));
-    assert!(rows.iter().any(|s| s.starts_with(b"b ")));
+    assert!(rows.iter().any(|s| s[78] == b'\\'));
+    assert!(rows.iter().any(|s| s.starts_with(b"377b ")));
     assert!(rows.iter().any(|s| s.starts_with(b"^[ ")));
     assert!(render(b"x", true, false)
         .windows(9)
