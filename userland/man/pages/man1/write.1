@@ -1,0 +1,24 @@
+.TH WRITE 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+write \- send input to a logged-in user
+.SH SYNOPSIS
+.B write USER [TTY]
+.SH DESCRIPTION
+Choose an active login for USER. Supply a terminal such as pts/2 to select
+a particular session, or omit TTY to use the permitted terminal with the
+most recent access time.
+.PP
+The recipient sees a heading naming the sender, the sending terminal, and
+the time. Input follows as it arrives. An interrupt or end of input
+ends the conversation with an EOF notice.
+.PP
+Except for root, the sender needs a terminal that accepts messages.
+The standalone program runs with group tty.
+.SH EXIT STATUS
+Zero on successful delivery. One on failure.
+.SH EXAMPLE
+.EX
+write recipient pts/2
+.EE
+.SH SEE ALSO
+mesg(1), wall(1), who(1)

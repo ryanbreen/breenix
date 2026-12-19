@@ -1,0 +1,3 @@
+transition	sha256:e831b457e31477b128370c167e3deea03c2b017bc5b5c25a91ec20d2a5268505 runlevel	sysvinit-core 3.06-4
+first	sha256:e831b457e31477b128370c167e3deea03c2b017bc5b5c25a91ec20d2a5268505 runlevel	sysvinit-core 3.06-4
+absent	sha256:e831b457e31477b128370c167e3deea03c2b017bc5b5c25a91ec20d2a5268505 runlevel	sysvinit-core 3.06-4
