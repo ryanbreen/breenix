@@ -13,7 +13,9 @@
 //! a device), and writers do not exclude writers, as open(2) has no rule
 //! against two.
 
+use crate::block::BlockDevice;
 use crate::irq_safe_mutex::IrqSafeMutex;
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 /// A run of sectors of one disk. `disk` is the whole disk's
@@ -83,6 +85,24 @@ impl Drop for Claim {
         if let Some(index) = claims.iter().position(|held| *held == (self.extent, self.role)) {
             claims.swap_remove(index);
         }
+    }
+}
+
+/// Find a device and claim its sectors. Between the two, BLKRRPART may give the
+/// device's node other sectors, so it is found again once it is claimed, and the
+/// claim stands only when it is of the sectors found then.
+pub fn find_claimed(
+    find: impl Fn() -> Option<Box<dyn BlockDevice>>,
+    take: fn(Extent) -> Result<Claim, Refused>,
+) -> Result<Option<(Box<dyn BlockDevice>, Claim)>, Refused> {
+    let Some(mut device) = find() else { return Ok(None) };
+    loop {
+        let claim = take(device.extent())?;
+        let Some(again) = find() else { return Ok(None) };
+        if again.extent() == claim.extent {
+            return Ok(Some((again, claim)));
+        }
+        device = again;
     }
 }
 

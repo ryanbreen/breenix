@@ -89,10 +89,10 @@ pub fn attrs() -> InodeAttrs {
 #[cfg(not(test))]
 mod hardware {
     use super::{Node, DISK_INODES, PARTITION_INODES};
-    use crate::block::{claims::Extent, partition::Partition, read_only, stats, table, BlockDevice};
+    use crate::block::{claims::{self, Claim, Extent, Refused}, partition::Partition, read_only, stats, table, BlockDevice};
     use crate::fs::devfs::DeviceNode;
     use crate::sync::SpinLock;
-    use crate::syscall::errno::{EIO, ENOMEM};
+    use crate::syscall::errno::{EBUSY, EIO, ENOMEM, ENXIO};
     use alloc::boxed::Box;
     use alloc::vec::Vec;
 
@@ -160,7 +160,17 @@ mod hardware {
         Some(Box::try_new(partition).ok()?)
     }
 
-    /// The disk or partition a node names, for mount(2) and open(2).
+    /// The disk or partition a node names, claimed for mount(2) or for an open
+    /// for writing.
+    pub fn claimed(node: Node, take: fn(Extent) -> Result<Claim, Refused>) -> Result<(Box<dyn BlockDevice>, Claim), u64> {
+        match claims::find_claimed(|| device(node), take) {
+            Ok(found) => found.ok_or(ENXIO as u64),
+            Err(Refused::Busy) => Err(EBUSY as u64),
+            Err(Refused::NoMemory) => Err(ENOMEM as u64),
+        }
+    }
+
+    /// The disk or partition a node names.
     pub fn device(node: Node) -> Option<Box<dyn BlockDevice>> {
         let disk = devices().into_iter().nth(usize::from(node.disk))?;
         let device = if node.part == 0 {
@@ -206,7 +216,7 @@ mod hardware {
             let table = match partitions(disk.as_ref()) {
                 Ok(table) => table,
                 Err(table::Error::NoMemory) => return Err(ENOMEM as u64),
-                Err(table::Error::Unreadable) => Default::default(),
+                Err(_) => Default::default(),
             };
             let Extent { disk: identity, first, .. } = disk.extent();
             let block = disk.block_size() as u64;
@@ -254,9 +264,10 @@ mod hardware {
         match error {
             table::Error::NoMemory => ENOMEM as u64,
             table::Error::Unreadable => EIO as u64,
+            table::Error::Busy => EBUSY as u64,
         }
     }
 }
 
 #[cfg(not(test))]
-pub use hardware::{device, holds_install, list, lookup, lookup_by_inode, lookup_by_rdev, mark_read_only, read_table_again, table_errno};
+pub use hardware::{claimed, device, holds_install, list, lookup, lookup_by_inode, lookup_by_rdev, mark_read_only, read_table_again, table_errno};

@@ -8,7 +8,7 @@
 
 use super::disks::{self, Node};
 use super::DeviceType;
-use crate::block::claims::{self, Claim, Extent, Refused};
+use crate::block::claims::{self, Claim, Extent};
 use crate::block::{bytes, BlockDevice};
 use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::sleep_mutex::SleepMutex;
@@ -41,15 +41,14 @@ impl DiskFile {
     /// only for a block device: EBUSY when the system is using it.
     pub fn open(device_type: DeviceType, writes: bool, exclusive: bool) -> Result<Arc<Self>, u64> {
         let node = Node::of(device_type).ok_or(ENXIO as u64)?;
-        let device = disks::device(node).ok_or(ENXIO as u64)?;
-        let extent = device.extent();
         // Claimed before the install is looked for, so no mount comes between.
-        let claim = match writes.then(|| Claim::writer(extent)).transpose() {
-            Ok(claim) => claim,
-            Err(Refused::Busy) => return Err(EBUSY as u64),
-            Err(Refused::NoMemory) => return Err(ENOMEM as u64),
+        let (device, claim) = if writes {
+            let (device, claim) = disks::claimed(node, Claim::writer)?;
+            (device, Some(claim))
+        } else {
+            (disks::device(node).ok_or(ENXIO as u64)?, None)
         };
-        if (writes || exclusive) && in_use(extent)? {
+        if (writes || exclusive) && in_use(device.extent())? {
             return Err(EBUSY as u64);
         }
         if writes && device.is_read_only() {
@@ -83,7 +82,7 @@ impl DiskFile {
                 if extent.disk != self.device.identity() {
                     return Err(EINVAL as u64);
                 }
-                if claims::partition_open_for_writing(extent) || in_use(extent)? {
+                if in_use(extent)? {
                     return Err(EBUSY as u64);
                 }
                 disks::read_table_again(self.device.as_ref())?;

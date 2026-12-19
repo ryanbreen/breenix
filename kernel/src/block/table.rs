@@ -3,7 +3,7 @@
 //! record (section 5.2.1). The logical partitions inside an extended one are
 //! not read.
 
-use super::{gpt, BlockDevice, BlockError};
+use super::{claims, gpt, BlockDevice, BlockError};
 use crate::sync::SpinLock;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -26,6 +26,8 @@ pub struct Entry {
 pub enum Error {
     Unreadable,
     NoMemory,
+    /// The table is not replaced while a partition it names is in use.
+    Busy,
 }
 
 /// Read the table. A disk with no table, or a damaged one, has no partitions.
@@ -149,11 +151,16 @@ pub fn known(disk: &dyn BlockDevice) -> Result<Table, Error> {
     Ok(table)
 }
 
-/// BLKRRPART: read the table again.
+/// BLKRRPART: read the table again. A partition may have been opened or mounted
+/// while it was read. One claimed after the check below finds its sectors in
+/// the new table (`claims::find_claimed`), as that takes the tables' lock.
 pub fn read_again(disk: &dyn BlockDevice) -> Result<(), Error> {
     known(disk)?;
     let table = Arc::try_new(read(disk)?).map_err(|_| Error::NoMemory)?;
     let mut tables = TABLES.lock();
+    if claims::mounted(disk.extent()) || claims::partition_open_for_writing(disk.extent()) {
+        return Err(Error::Busy);
+    }
     let known = tables.iter_mut().find(|(known, _)| *known == disk.identity());
     let previous = known.map(|(_, known)| core::mem::replace(known, table));
     drop(tables);
@@ -192,17 +199,25 @@ pub fn holds_install(disk: &dyn BlockDevice) -> Result<bool, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block::claims::{Claim, Extent};
+    use alloc::boxed::Box;
     use alloc::vec;
 
     struct Disk {
         bytes: SpinLock<Vec<u8>>,
         unreadable: Option<u64>,
+        /// An open for writing to make during the next read of the table.
+        opens: SpinLock<Option<Extent>>,
+        opened: SpinLock<Option<Claim>>,
     }
 
     impl BlockDevice for Disk {
         fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
             if self.unreadable == Some(block) {
                 return Err(BlockError::IoError);
+            }
+            if let Some(extent) = self.opens.lock().take() {
+                *self.opened.lock() = Some(Claim::writer(extent).unwrap());
             }
             let at = block as usize * 512;
             buf.copy_from_slice(&self.bytes.lock()[at..at + 512]);
@@ -215,7 +230,7 @@ mod tests {
     }
 
     fn disk(bytes: Vec<u8>) -> Disk {
-        Disk { bytes: SpinLock::new(bytes), unreadable: None }
+        Disk { bytes: SpinLock::new(bytes), unreadable: None, opens: SpinLock::new(None), opened: SpinLock::new(None) }
     }
 
     fn part(type_guid: gpt::Guid, number: u8, first: u64, last: u64) -> gpt::Partition {
@@ -251,7 +266,7 @@ mod tests {
     fn a_table_that_cannot_be_read_is_an_error_and_a_damaged_one_is_no_table() {
         let bytes = gpt::tests::disk(400, &[part(gpt::SYSTEM_TYPE, 1, 100, 199)]);
         for unreadable in [1, 2, 33] {
-            let failing = Disk { bytes: SpinLock::new(bytes.clone()), unreadable: Some(unreadable) };
+            let failing = Disk { unreadable: Some(unreadable), ..disk(bytes.clone()) };
             assert_eq!(holds_install(&failing), Err(Error::Unreadable), "sector {unreadable}");
         }
         let mut damaged = bytes;
@@ -332,6 +347,38 @@ mod tests {
         record(&mut bytes, 0, 0, 0x83, 100, 100);
         record(&mut bytes, 1, 0, 0x83, 150, 100);
         assert_eq!(read(&disk(bytes)), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_table_is_not_replaced_under_a_partition_opened_while_it_was_read() {
+        let changing = disk(gpt::tests::disk(400, &[part(PLAIN, 1, 100, 199)]));
+        assert_eq!(known(&changing).unwrap()[0].first, 100);
+        *changing.bytes.lock() = gpt::tests::disk(400, &[part(PLAIN, 1, 200, 299)]);
+        let extent = Extent { disk: changing.identity(), first: 100, sectors: 100 };
+        *changing.opens.lock() = Some(extent);
+        assert_eq!(read_again(&changing), Err(Error::Busy));
+        assert!(changing.opened.lock().take().is_some());
+        assert_eq!(known(&changing).unwrap()[0].first, 100);
+        read_again(&changing).unwrap();
+        assert_eq!(known(&changing).unwrap()[0].first, 200);
+    }
+
+    #[test]
+    fn a_claim_is_of_the_sectors_the_table_gives_once_it_is_made() {
+        struct Part(u64);
+        impl BlockDevice for Part {
+            fn extent(&self) -> Extent { Extent { disk: 0xc1a1_0005, first: self.0, sectors: 50 } }
+            fn read_block(&self, _: u64, _: &mut [u8]) -> Result<(), BlockError> { Err(BlockError::IoError) }
+            fn write_block(&self, _: u64, _: &[u8]) -> Result<(), BlockError> { Err(BlockError::IoError) }
+            fn block_size(&self) -> usize { 512 }
+            fn num_blocks(&self) -> u64 { 50 }
+            fn flush(&self) -> Result<(), BlockError> { Ok(()) }
+        }
+        // The table changes between finding the partition and claiming it.
+        let first = Cell::new(100);
+        let find = || -> Option<Box<dyn BlockDevice>> { Some(Box::new(Part(first.replace(200)))) };
+        let (device, _claim) = claims::find_claimed(find, Claim::writer).unwrap().unwrap();
+        assert_eq!(device.extent().first, 200);
     }
 
     fn record(bytes: &mut [u8], index: usize, status: u8, kind: u8, first: u32, sectors: u32) {
