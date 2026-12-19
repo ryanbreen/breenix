@@ -171,9 +171,14 @@ fn next_line(input: &mut impl BufRead) -> io::Result<()> {
     Ok(())
 }
 
-/// A paragraph, a word, or an indentation before a prefix longer than this
-/// many bytes is handled in parts. The longest line has 2500 columns.
+/// A paragraph or a word longer than this many bytes is handled in parts. The
+/// longest line has 2500 columns.
 const LIMIT: usize = 64 * 1024;
+
+/// The most indentation to keep while looking for a prefix. A line without
+/// the prefix is copied byte for byte, so its blanks have to wait for the
+/// answer.
+const INDENT: usize = 8 * 1024 * 1024;
 
 struct Word {
     text: Vec<u8>,
@@ -424,11 +429,11 @@ impl Options<'_> {
         if self.prefix.is_empty() {
             return Ok(Some(0));
         }
-        take_while(&mut input.take(LIMIT as u64 + 1), blank, |blanks| {
+        take_while(&mut input.take(INDENT as u64 + 1), blank, |blanks| {
             head.extend_from_slice(blanks);
         })?;
         let indent = head.len();
-        if indent > LIMIT {
+        if indent > INDENT {
             return Ok(None);
         }
         while head.len() < indent + self.prefix.len() && !line_end(input)? {
@@ -494,5 +499,21 @@ mod tests {
         opts.fill(input.as_bytes(), &mut out).unwrap();
         let expected = format!("> one two three\n> {long}.\n> four five\n{long}\n");
         assert!(out == expected.as_bytes());
+    }
+    // GNU fmt 9.7 writes these 131084 bytes.
+    #[test]
+    fn a_prefix_is_found_after_long_indentation() {
+        let opts = Options {
+            width: 75,
+            goal: 69,
+            prefix: b">",
+            uniform: true,
+            ..Options::default()
+        };
+        let indent = " ".repeat(LIMIT + 1);
+        let mut out = Vec::new();
+        opts.fill(format!("{indent}>  a   b\n").as_bytes(), &mut out)
+            .unwrap();
+        assert!(out == format!("{indent}>  a\n{indent}>  b\n").as_bytes());
     }
 }
