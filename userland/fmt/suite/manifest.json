@@ -53,6 +53,15 @@
         "-w16"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "long",
+      "argv": [
+        "words"
+      ],
+      "source": "gnu",
+      "fixture": "long",
+      "stdout_prefix_bytes": 4900
     }
   ]
 }

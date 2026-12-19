@@ -94,7 +94,13 @@ pub fn kill_process_group(pid: u32) -> io::Result<()> {
 }
 
 // sandbox-exec(1): parameter substitution keeps paths out of profile syntax.
-pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Result<Command> {
+pub fn command(
+    binary: &Path,
+    dir: &Path,
+    case: &Case,
+    program: &str,
+    slave: Option<&File>,
+) -> io::Result<Command> {
     let mut cmd = crate::job::command(Path::new("/usr/bin/sandbox-exec"), case)?;
     let mut root = OsString::from("CASE=");
     root.push(dir);
@@ -139,6 +145,19 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
                 (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))
         "##,
         );
+    }
+    if let ("mesg", Some(slave)) = (program, slave) {
+        // mesg(1) changes the mode of its own terminal. Only the slave opened
+        // for this case is named, so other terminals keep their modes.
+        // mesg_terminal is the recorded probe for both halves.
+        let mut tty = OsString::from("TTY=");
+        tty.push(
+            bu_sys::identity::session::terminal_name(slave.as_raw_fd())
+                .ok_or_else(|| io::Error::other("the PTY slave has no name"))?,
+        );
+        cmd.arg("-D").arg(tty);
+        profile
+            .push_str(r#"(allow file-write-mode (literal (string-append "/dev/" (param "TTY"))))"#);
     }
     cmd.arg("-D")
         .arg(root)
@@ -198,7 +217,7 @@ fn recorder_terminals() -> io::Result<()> {
         .join(format!("breplay-terminal-{}", std::process::id()));
     std::fs::create_dir(&dir)?;
     let run = |program: &str, args: &[OsString], freed: Vec<(File, File)>| {
-        let mut cmd = command(Path::new(program), &dir, &suite.cases[0], "script")?;
+        let mut cmd = command(Path::new(program), &dir, &suite.cases[0], "script", None)?;
         drop(freed);
         cmd.args(args).stdin(std::process::Stdio::null()).output()
     };
@@ -226,6 +245,40 @@ fn recorder_terminals() -> io::Result<()> {
         foreign.stderr.ends_with(b"Operation not permitted\n"),
         "{foreign:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn mesg_terminal() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let suite = bu_case::Suite::parse(
+        r#"{"format":1,"program":"mesg","binary":"mesg","cases":[{"id":"tty","source":"manual","argv":[],"steps":[{"exit":true}]}]}"#,
+    )
+    .unwrap();
+    let dir = std::env::temp_dir().canonicalize()?;
+    // Run chmod on a terminal with the profile for the first of two. macOS
+    // revokes the first when its session ends, so open new ones each time.
+    let chmod = |program: &str, own: bool| {
+        let pairs = [pair(false)?, pair(false)?];
+        let slave = &pairs[0].1;
+        let target = &pairs[usize::from(!own)].1;
+        let name = bu_sys::identity::session::terminal_name(target.as_raw_fd()).unwrap();
+        let path = Path::new("/dev").join(name);
+        let mode = || Ok::<_, io::Error>(std::fs::metadata(&path)?.permissions().mode());
+        let before = mode()?;
+        let chmod = Path::new("/bin/chmod");
+        command(chmod, &dir, &suite.cases[0], program, Some(slave))?
+            .arg("o+r")
+            .arg(&path)
+            .stdin(slave.try_clone()?)
+            .stdout(slave.try_clone()?)
+            .stderr(std::process::Stdio::null())
+            .status()?;
+        Ok::<_, io::Error>(before != mode()?)
+    };
+    assert!(chmod("mesg", true)?);
+    assert!(!chmod("mesg", false)?);
+    assert!(!chmod("other", true)?);
     Ok(())
 }
 

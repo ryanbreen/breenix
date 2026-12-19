@@ -59,6 +59,95 @@
         "TERM": "linux"
       },
       "fixture": "data"
+    },
+    {
+      "id": "save",
+      "argv": [
+        "data"
+      ],
+      "source": "manual",
+      "steps": [
+        {
+          "wait": "61 62",
+          "row": 1,
+          "any_col": true
+        },
+        {
+          "send": "/"
+        },
+        {
+          "wait": "Hexa string to search:",
+          "row": 12,
+          "any_col": true
+        },
+        {
+          "send": "646566\r"
+        },
+        {
+          "wait": "0x3",
+          "row": 24,
+          "any_col": true
+        },
+        {
+          "send": "\tX"
+        },
+        {
+          "wait": "abcXef",
+          "row": 1,
+          "any_col": true
+        },
+        {
+          "send": "\u001b[[B"
+        },
+        {
+          "wait": "---",
+          "row": 24,
+          "col": 1
+        },
+        {
+          "send": "\u0018"
+        },
+        {
+          "exit": true,
+          "terminal_only": true
+        }
+      ],
+      "env": {
+        "TERM": "linux"
+      },
+      "fixture": "data",
+      "tree": [
+        "data"
+      ]
+    },
+    {
+      "id": "device",
+      "argv": [
+        "/dev/zero"
+      ],
+      "source": "gnu",
+      "steps": [
+        {
+          "wait": "00000000   00 00",
+          "row": 1,
+          "col": 1
+        },
+        {
+          "wait": "................",
+          "row": 23,
+          "any_col": true
+        },
+        {
+          "send": "\u0018"
+        },
+        {
+          "exit": true,
+          "terminal_only": true
+        }
+      ],
+      "env": {
+        "TERM": "linux"
+      }
     }
   ]
 }

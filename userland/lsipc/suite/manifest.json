@@ -23,6 +23,36 @@
         "-s"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "segment",
+      "argv": [
+        "-m"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_IPC": "segment"
+      }
+    },
+    {
+      "id": "queue",
+      "argv": [
+        "-q"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_IPC": "queue"
+      }
+    },
+    {
+      "id": "semaphore-set",
+      "argv": [
+        "-s"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_IPC": "semaphores"
+      }
     }
   ]
 }

@@ -223,6 +223,7 @@ table! {
     "intro(2)" => errno_files {
         EPERM: i32 = 1;
         ENXIO: i32 = 6;
+        EMFILE: i32 = 24;
         ENOTTY: i32 = 25;
         ELOOP: i32 = 62;
     }

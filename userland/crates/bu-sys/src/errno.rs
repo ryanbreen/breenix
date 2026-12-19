@@ -6,7 +6,7 @@ pub use crate::os::abi::EIDRM;
 #[cfg(target_os = "macos")]
 pub use crate::os::abi::ENOTSUP;
 #[cfg(not(target_os = "breenix"))]
-pub use crate::os::abi::{EBADF, EIO, ELOOP, ENODEV, ENOTTY, ENXIO, EPERM, ESRCH};
+pub use crate::os::abi::{EBADF, EIO, ELOOP, EMFILE, ENODEV, ENOTTY, ENXIO, EPERM, ESRCH};
 
 #[cfg(target_os = "breenix")]
 pub use guest::*;
@@ -19,6 +19,7 @@ mod guest {
     // Breenix file_error and realpath use the kernel number. The
     // libbreenix enum has no ELOOP and maps unknown values to EINVAL.
     pub const ELOOP: i32 = 40;
+    pub const EMFILE: i32 = Errno::EMFILE as i32;
     pub const ENODEV: i32 = Errno::ENODEV as i32;
     pub const ENOTTY: i32 = Errno::ENOTTY as i32;
     pub const ENXIO: i32 = Errno::ENXIO as i32;

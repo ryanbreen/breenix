@@ -7,6 +7,8 @@ wall \- broadcast a notice to login terminals
 Read standard input with no operands. Otherwise, join the words of the
 message with spaces, or read a single named file. When running with
 elevated group privileges, only root may use a file operand.
+A message from a file or standard input can have 64 KiB. Send nothing and fail
+if it is longer.
 .PP
 Wrap and pad the notice to 79 columns and end each row with a carriage
 return and a newline. Skip terminals that cannot be opened for writing.
@@ -18,6 +20,8 @@ Omit the heading for a broadcast from root. Other callers retain the heading.
 .TP
 .B \-t, \-\-timeout SECONDS
 Allow this many seconds per terminal. Use a positive integer. The default is 300.
+A terminal that has stopped its output does not delay the others. The command
+returns when each terminal has the notice or its time is over.
 .TP
 .B \-g, \-\-group GROUP
 Address logins belonging to a group given by name or number.

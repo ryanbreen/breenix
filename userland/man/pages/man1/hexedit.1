@@ -1,15 +1,19 @@
 .TH HEXEDIT 1 "December 2026" "Breenix Wonderland" "User Commands"
 .SH NAME
-hexedit \- edit bytes in a regular file
+hexedit \- edit bytes in a file or a device
 .SH SYNOPSIS
 .B hexedit FILE
 .SH DESCRIPTION
 Use the arrows to move and Tab to switch between hexadecimal and text.
 Type hexadecimal digits in pairs to change a byte.
 Use / to search forward. In the search prompt, Tab changes the input format.
+Any key stops a long search. Enter asks for a hexadecimal position to go to.
 .PP
 F2 writes modified bytes to the open file. Ctrl-X prompts before leaving
 with pending edits. Ctrl-C discards unsaved edits.
-The file must fit in memory.
+.PP
+The file is read a piece at a time, so it can be larger than memory, and it can
+be a device that allows reads at a position. Breenix devices do not allow them
+yet. Only the edits stay in memory until they are written. A device cannot grow. The bottom line omits the size of a device that does not report one.
 .SH SEE ALSO
 hexdump(1), xxd(1)

@@ -57,6 +57,47 @@
         "-w2"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "page",
+      "argv": [
+        "-mt",
+        "-l1200",
+        "-w12",
+        "lines",
+        "lines",
+        "lines",
+        "lines",
+        "lines",
+        "lines"
+      ],
+      "source": "gnu",
+      "fixture": "page"
+    },
+    {
+      "id": "line",
+      "argv": [
+        "-mt",
+        "-w60",
+        "line",
+        "line",
+        "line",
+        "line",
+        "line",
+        "line"
+      ],
+      "source": "gnu",
+      "fixture": "line"
+    },
+    {
+      "id": "dashes",
+      "argv": [
+        "-mt",
+        "-l3",
+        "-",
+        "-"
+      ],
+      "source": "gnu"
     }
   ]
 }
