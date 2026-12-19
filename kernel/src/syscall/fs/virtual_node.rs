@@ -56,6 +56,14 @@ pub(super) fn lookup(path: &str) -> Result<(Stat, SyntheticNode), u64> {
         }
         _ if path == "/dev/bus" || path.starts_with("/dev/bus/") => fill_proc(&mut st, path)?,
         _ if path.starts_with("/dev/") => {
+            if let Some((ino, target)) = devfs::links::lookup(path) {
+                st.st_dev = 0xffff0002;
+                st.st_ino = ino;
+                st.st_mode = S_IFLNK | 0o777;
+                st.st_size = target.len() as i64;
+                st.st_nlink = 1;
+                return Ok((st, SyntheticNode::Named));
+            }
             let device = devfs::lookup(&path[5..]).ok_or(ENOENT as u64)?;
             fill_device_stat(&mut st, device.device_type.inode(), device.rdev(), device.device_type.attrs());
         }

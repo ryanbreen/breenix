@@ -150,6 +150,15 @@ fn prepare() -> HostKey {
     key
 }
 
+// POSIX exec preserves SIG_IGN. Undo init's ignored SIGHUP in each
+// login child before acquiring a terminal or starting a remote command.
+fn reset_login_signals() {
+    let action = signal::Sigaction::default_action();
+    if signal::sigaction(signal::SIGHUP, Some(&action), None).is_err() {
+        process::exit(1);
+    }
+}
+
 /// In a session's child process: become the account, enter its home and
 /// return its environment. The caller exits instead of running anything when
 /// this fails.
@@ -429,12 +438,8 @@ fn run_shell(session: &mut ServerSession, account: &Account, exec_command: Optio
                 let _ = io::close(output_write);
             }
 
+            reset_login_signals();
             if pty_requested {
-                // Init ignores HUP while detaching its console. A new login
-                // must terminate when its own controlling terminal hangs up.
-                if signal::sigaction(signal::SIGHUP, Some(&signal::Sigaction::default_action()), None).is_err() {
-                    process::exit(1);
-                }
                 // A PTY login owns a new session and its controlling terminal.
                 if process::setsid().is_err() { process::exit(1); }
                 // Open the slave PTY
@@ -647,6 +652,7 @@ fn run_piped_program(
                 }
             }
 
+            reset_login_signals();
             let environment = match enter_account(account, None) {
                 Ok(environment) => environment,
                 Err(why) => {

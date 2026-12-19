@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "program": "beep",
+  "binary": "beep",
+  "cases": [
+    {
+      "id": "frequency",
+      "argv": [
+        "-f",
+        "0"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "repeat",
+      "argv": [
+        "-f",
+        "523.25",
+        "-l",
+        "1",
+        "-r",
+        "3",
+        "-d",
+        "0"
+      ],
+      "source": "manual"
+    }
+  ]
+}

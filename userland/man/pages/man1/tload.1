@@ -1,0 +1,14 @@
+.TH TLOAD 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+tload \- plot load averages
+.SH SYNOPSIS
+.B tload [\-s SCALE] [\-d SECONDS] [TTY]
+.SH DESCRIPTION
+Write a scrolling history of the one-minute load to the selected terminal
+or standard output. The first line gives the one-, five-, and fifteen-minute
+averages. Interrupt the command to stop it.
+.PP
+Use \-s for a fixed number of rows per load unit. Otherwise the graph
+adapts to the visible samples. Use \-d to change the five-second interval.
+.SH SEE ALSO
+uptime(1), proc_loadavg(5)

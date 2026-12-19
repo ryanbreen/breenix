@@ -1,0 +1,20 @@
+.TH LESSKEY 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+lesskey \- compile key bindings for less
+.SH SYNOPSIS
+.B lesskey [\-o FILE] [\-\-] [SOURCE]
+.SH DESCRIPTION
+Read SOURCE, the default .lesskey in the home directory, or standard input
+when SOURCE is a dash. Write compiled bindings to FILE, LESSKEY, or
+the default .less in the home directory, in that order.
+.PP
+Under #command and #line-edit, give a key sequence, an action, and optional
+extra input. Under #env, give one assignment per line.
+Use a caret for a control key and a backslash for octal bytes.
+.SH EXAMPLE
+.EX
+lesskey \-o keys bindings
+less \-k keys document
+.EE
+.SH SEE ALSO
+less(1)

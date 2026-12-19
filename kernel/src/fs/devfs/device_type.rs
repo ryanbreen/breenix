@@ -5,6 +5,9 @@
 pub enum DeviceType {
     /// /dev/null - discards writes, reads return EOF
     Null,
+    Random,
+    Urandom,
+    Watchdog,
     /// A disk named for mount(2); userspace open is refused.
     Disk(u8),
     /// E18 input endpoints, instantiated as shared open descriptions.
@@ -41,12 +44,24 @@ pub enum DeviceType {
 }
 
 impl DeviceType {
+    /// random(4), maximum bytes returned by one read.
+    pub fn random_limit(self, count: u64) -> Option<u64> {
+        match self {
+            Self::Random => Some(count.min(512)),
+            Self::Urandom => Some(count.min(32 * 1024 * 1024)),
+            _ => None,
+        }
+    }
+
     /// Get the inode number for this device
     /// Using fixed inode numbers for devices
     pub fn inode(&self) -> u64 {
         match self {
             DeviceType::Disk(n) => super::disks::INODE_BASE + u64::from(*n),
             DeviceType::Null => 2,
+            DeviceType::Random => 46,
+            DeviceType::Urandom => 47,
+            DeviceType::Watchdog => 48,
             DeviceType::InputEvents => 41,
             DeviceType::Uinput => 42,
             DeviceType::Ufs => 44,

@@ -1554,6 +1554,15 @@
    ]
   },
   {
+   "file": "kernel/src/fs/devfs/links.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "reserve the complete target before copying any link bytes",
+   "functions": [
+    "target"
+   ]
+  },
+  {
    "file": "kernel/src/fs/devfs/mod.rs",
    "owner": "E1-14",
    "error": "ENOMEM",
@@ -1817,6 +1826,15 @@
    ]
   },
   {
+   "file": "kernel/src/fs/flock.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "drop the private registry copy and report rows without changing the held locks",
+   "functions": [
+    "snapshot"
+   ]
+  },
+  {
    "file": "kernel/src/fs/flock_table.rs",
    "owner": "E1-14",
    "error": "ENOMEM",
@@ -1834,6 +1852,15 @@
     "LockOwner::new",
     "LockTable::apply",
     "set"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/locks.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "reserve the report before copying ranges from the read-only table",
+   "functions": [
+    "snapshot"
    ]
   },
   {

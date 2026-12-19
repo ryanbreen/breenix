@@ -99,6 +99,17 @@ impl SlabCache {
         self.allocated.fetch_sub(1, Ordering::Relaxed);
     }
 
+    /// slabinfo(5) geometry. A large allocation is one multi-page span.
+    pub(crate) fn geometry(&self) -> (usize, usize, usize, usize) {
+        match &self.objects {
+            Objects::Slabs(cache) => {
+                let s = cache.stats();
+                (s.per_slab, 1, s.slabs, s.empty)
+            }
+            Objects::Large(_) => (1, self.obj_size.div_ceil(PAGE), self.allocated.load(Ordering::Relaxed), 0),
+        }
+    }
+
     /// Get statistics for this cache.
     pub fn stats(&self) -> SlabStats {
         let allocated = self.allocated.load(Ordering::Relaxed);
@@ -270,7 +281,7 @@ pub static FD_TABLE_SLAB: SlabCache =
 pub static SIGNAL_HANDLERS_SLAB: SlabCache =
     SlabCache::new("signal_handlers", size_of::<SignalTable>(), align_of::<SignalTable>());
 
-fn named() -> [&'static SlabCache; 2] {
+pub(crate) fn named() -> [&'static SlabCache; 2] {
     [&FD_TABLE_SLAB, &SIGNAL_HANDLERS_SLAB]
 }
 

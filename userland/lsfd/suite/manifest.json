@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "program": "lsfd",
+  "binary": "lsfd",
+  "cases": [
+    {
+      "id": "absent",
+      "argv": [
+        "-p",
+        "99999999",
+        "-Q",
+        "FD >= 0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pid",
+      "argv": ["-p", "{pid},{peer_pid}", "-Q", "PID == {pid} and FD == 1", "-rno", "PID"],
+      "source": "manual",
+      "env": {"BTEST_PROCESS": "alive"}
+    },
+    {
+      "id": "descriptor",
+      "argv": [
+        "-p",
+        "{pid},{peer_pid}",
+        "-Q",
+        "PID == {pid}",
+        "-Q",
+        "FD == 1",
+        "-o",
+        "ASSOC,XMODE"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
+    }
+  ]
+}
