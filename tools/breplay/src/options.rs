@@ -213,6 +213,7 @@ impl Inventory {
                     | "watch"
                     | "chroot"
                     | "getopt"
+                    | "psh"
             );
         let mut operand = None;
         let mut args = case.argv.iter().map(|s| s.as_bytes());
@@ -337,6 +338,13 @@ impl Inventory {
                 continue;
             }
             for (index, &flag) in word.iter().enumerate().skip(1) {
+                if program == "psh" && flag == b'o' {
+                    // POSIX sh(1p): the next argument names the setting.
+                    let name = args.next().unwrap_or_default();
+                    let form = |f: &&&str| f[1..].as_bytes() == name;
+                    found.extend(self.forms.iter().find(form));
+                    continue;
+                }
                 let Some(option) = self.spellings.get([b'-', flag].as_slice()) else {
                     break;
                 };

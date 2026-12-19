@@ -1,0 +1,140 @@
+.TH PSH 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+psh \- run shell commands from a script, a string, or a terminal
+.SH SYNOPSIS
+.B psh
+.RI [ option ]...
+.RI [ script " [" argument ]...]
+.br
+.B psh
+.RI [ option ]...
+.BI \-c " commands"
+.RI [ name " [" argument ]...]
+.br
+.B psh
+.RI [ option ]...
+.B \-s
+.RI [ argument ]...
+.SH DESCRIPTION
+The shell language of POSIX.1-2024: quoting, parameter, command, and
+arithmetic expansion, here-documents, pipelines, lists, compound
+commands, functions, and aliases.
+With no script and no
+.BR \-c ,
+read commands from standard input. Prompt for them when standard input
+and standard error are terminals.
+.PP
+Traps, job control, and command-line editing are not supported yet.
+A script that calls
+.B trap
+stops there with status 2, so that it does not go on without its
+cleanup.
+.SH OPTIONS
+.TP
+.B \-c
+Run the commands in the first operand. The next operand becomes $0, and
+the rest become $1, $2, and so on.
+.TP
+.B \-i
+Prompt, and go on after an error in a command.
+.TP
+.B \-s
+Read commands from standard input, and use the operands as $1, $2, and
+so on.
+.SH SETTINGS
+Give these when psh starts, or later with
+.BR set .
+A plus sign in place of the hyphen turns one off.
+.TP
+.BR \-a ", " "\-o allexport"
+Export each variable that is assigned.
+.TP
+.BR \-b ", " "\-o notify"
+Accepted. It takes effect with job control.
+.TP
+.BR \-C ", " "\-o noclobber"
+Refuse to replace a regular file with >. Use >| to replace one anyway.
+.TP
+.BR \-e ", " "\-o errexit"
+Exit when a command fails, except in a condition, before && or ||, or
+after !.
+.TP
+.BR \-f ", " "\-o noglob"
+Keep *, ?, and [ as they are.
+.TP
+.BR \-h ", " "\-o hashall"
+Remember where commands are. This is on from the start.
+.TP
+.BR \-n ", " "\-o noexec"
+Check the syntax only.
+.TP
+.BR \-u ", " "\-o nounset"
+Treat an unset parameter as an error.
+.TP
+.BR \-v ", " "\-o verbose"
+Write the input to standard error as it is read.
+.TP
+.BR \-x ", " "\-o xtrace"
+Write each command to standard error before it runs, after the value of
+.BR PS4 .
+.TP
+.B \-o ignoreeof
+Do not leave an interactive shell at the end of a file.
+.TP
+.B \-o nolog
+Accepted. It takes effect with command history.
+.TP
+.B \-o pipefail
+Give a pipeline the status of its last command that failed.
+.TP
+.B \-o
+Alone, list the settings.
+.B +o
+lists them as commands that restore them.
+.SH BUILT-IN COMMANDS
+Special:
+.BR . ", " : ", " break ", " continue ", " eval ", " exec ", " exit ,
+.BR export ", " readonly ", " return ", " set ", " shift ", " times ,
+and
+.BR unset .
+An error in one of these ends a script. Run it through
+.B command
+to go on.
+.PP
+Regular:
+.BR [ ", " alias ", " cd ", " command ", " echo ", " false ", " getopts ,
+.BR hash ", " printf ", " pwd ", " read ", " test ", " true ", " type ,
+.BR ulimit ", " umask ", " unalias ,
+and
+.BR wait .
+.SH ENVIRONMENT
+.TP
+.B ENV
+An interactive shell first runs the file that this names, after
+parameter expansion.
+.TP
+.BR LC_ALL ", " LC_CTYPE ", " LANG
+The first one that is not empty sets what a character is. In
+.B C
+and
+.B POSIX
+each byte is one. Otherwise text is UTF-8, and a byte that is not valid
+in it counts as one character and stays as it is.
+.TP
+.BR HOME ", " IFS ", " PATH ", " CDPATH ", " PS1 ", " PS2 ", " PS4
+As POSIX describes them.
+.SH EXIT STATUS
+The status of the last command, or of
+.BR exit .
+A syntax error or a wrong option gives 2. A command that was not found
+gives 127, and one that cannot run gives 126. A command that a signal
+ended gives 128 plus the number of the signal.
+.SH EXAMPLE
+Count the lines that three files have together.
+.EX
+psh \-c 'cat "$@" | { n=0; while read \-r l; do n=$((n+1)); done; echo $n; }' psh a b c
+.EE
+.SH SEE ALSO
+.BR env (1),
+.BR printf (1),
+.BR test (1)

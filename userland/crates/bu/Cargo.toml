@@ -108,6 +108,7 @@ paste = { path = "../../paste" }
 patch = { path = "../../patch" }
 printenv = { path = "../../printenv" }
 printf = { path = "../../printf" }
+psh = { path = "../../psh" }
 pwd = { path = "../../pwd" }
 readlink = { path = "../../readlink" }
 realpath = { path = "../../realpath" }

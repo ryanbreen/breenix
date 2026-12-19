@@ -414,3 +414,100 @@ fn monitor_terminal() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn shell_descriptors() -> io::Result<()> {
+    use bu_sys::shell;
+    // Its inheritable numbers would reach the other tests' children.
+    if std::env::var_os("PROCESS_STAGE").is_none() {
+        assert!(child("shell_descriptors", "own")?.status()?.success());
+        return Ok(());
+    }
+    let file = File::open("/dev/null")?;
+    let high = shell::duplicate(file.as_raw_fd(), 70)?;
+    assert!(high >= 70);
+    assert_eq!(shell::access(high)?, (true, false));
+    let reads = |fd: i32| {
+        let script = format!("read line <&{fd}; test $? -eq 1");
+        let mut sh = Command::new("/bin/bash");
+        sh.args(["-c", &script]).stderr(std::process::Stdio::null());
+        sh.status().map(|status| status.success())
+    };
+    // The duplicate closes on exec. A replaced number, even by itself, stays.
+    let open_after_exec = |fd: i32| -> io::Result<bool> {
+        let script = format!("{{ true <&{fd}; }} 2>/dev/null");
+        Ok(Command::new("/bin/bash")
+            .args(["-c", &script])
+            .status()?
+            .success())
+    };
+    assert!(!open_after_exec(high)?);
+    shell::replace(high, high)?;
+    assert!(open_after_exec(high)? && reads(high)?);
+    let higher = shell::duplicate(high, high + 1)?;
+    assert!(higher > high && !open_after_exec(higher)?);
+    shell::replace(high, higher)?;
+    assert!(open_after_exec(higher)?);
+    shell::close(high);
+    shell::close(higher);
+    assert_eq!(
+        shell::access(high).unwrap_err().raw_os_error(),
+        Some(bu_sys::errno::EBADF)
+    );
+    Ok(())
+}
+
+// Bash names each limit by a letter, so it checks our numbers.
+#[test]
+fn shell_limits() -> io::Result<()> {
+    use bu_sys::shell::{limit, set_limit, Limit};
+    let cases = [
+        (Limit::Cpu, 't', 1),
+        (Limit::FileSize, 'f', 1024),
+        (Limit::Data, 'd', 1024),
+        (Limit::Stack, 's', 1024),
+        (Limit::Core, 'c', 1024),
+        (Limit::Processes, 'u', 1),
+        (Limit::Files, 'n', 1),
+        (Limit::AddressSpace, 'v', 1024),
+    ];
+    if std::env::var_os("PROCESS_STAGE").is_none() {
+        assert!(child("shell_limits", "limits")?.status()?.success());
+        return Ok(());
+    }
+    for (index, (which, letter, unit)) in cases.into_iter().enumerate() {
+        let [_, hard] = limit(which)?;
+        let count = match which {
+            Limit::Core => 0,
+            // Above the processes this user may already run.
+            Limit::Processes => 9005,
+            Limit::Files => 206,
+            Limit::Cpu => 1000,
+            _ => (8 << 20) + index as u64,
+        };
+        let value = hard.map_or(count * unit, |hard| hard.min(count * unit));
+        // macOS refuses these two below what it has already mapped, so there
+        // the test only reads them.
+        let mapped =
+            cfg!(target_os = "macos") && matches!(which, Limit::Data | Limit::AddressSpace);
+        let shown = match set_limit(which, [Some(value), hard]) {
+            Ok(()) => {
+                // macOS lowers a hard process limit to its own maximum.
+                let [soft, now] = limit(which)?;
+                assert_eq!(soft, Some(value));
+                assert!(now == hard || cfg!(target_os = "macos") && now < hard);
+                (value / unit).to_string()
+            }
+            Err(_) if mapped => match limit(which)?[0] {
+                Some(soft) => (soft / unit).to_string(),
+                None => "unlimited".into(),
+            },
+            Err(error) => panic!("{which:?}: {error}"),
+        };
+        let output = Command::new("/bin/bash")
+            .args(["-c", &format!("ulimit -S -{letter}")])
+            .output()?;
+        assert_eq!(output.stdout.trim_ascii(), shown.as_bytes(), "{which:?}");
+    }
+    Ok(())
+}

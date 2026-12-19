@@ -251,6 +251,7 @@ dependencies = [
  "printenv",
  "printf",
  "ps",
+ "psh",
  "pstree",
  "pwd",
  "pwdx",
@@ -1682,6 +1683,19 @@ dependencies = [
  "bu-proc",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "psh"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-fmt",
+ "bu-locale",
+ "bu-sys",
+ "printf",
+ "test",
 ]
 
 [[package]]

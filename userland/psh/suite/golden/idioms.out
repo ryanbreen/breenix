@@ -1,0 +1,22 @@
+how to: prog [-n] file...
+  indented subst
+prog: a b c
+1 3 foo 5
+vi
+/a/b c.tar.gz c tar.gz
+1
+2 /bin
+one,two,three,
+<one two>
+<three>
+10 9 8 
+rc=1
+failed
+data
+st=5
+script
+first 1
+2
+3
+end
+1231

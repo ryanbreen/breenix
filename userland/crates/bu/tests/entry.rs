@@ -84,6 +84,7 @@ const ENTRIES: &[(&str, Entry)] = &[
     ("patch", patch::main),
     ("printenv", printenv::main),
     ("printf", printf::main),
+    ("psh", psh::main),
     ("pwd", pwd::main),
     ("readlink", readlink::main),
     ("renice", renice::main),

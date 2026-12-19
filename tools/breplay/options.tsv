@@ -54,6 +54,7 @@
 #witness	getopt	-n	name	-n	demo	-o	a	--	-z
 #witness	install	-g	group-denied	-d	-g	1	new
 #witness	install	-o	owner-denied	-o	0	src/f	new
+#witness	psh	-e	errexit-option	-ec	echo a; false; echo no
 #witness	readlink	-s	silent	-vs	file
 #witness	realpath	-e	existing	-e	absent
 ar	-v -r -c -s -t -x -d	-v -r -c -s -t -x -d -q -m -p -O -a -b,-i -D -U -u -f -P -N -o -S -T,--thin -l:,--record-libdeps: --output: --plugin: --target:
@@ -133,6 +134,7 @@ paste	-d -s -z	-d:,--delimiters: -s,--serial -z,--zero-terminated
 patch	-p -R -N -i --dry-run -b -E --merge	--merge? --posix -Y:,--basename-prefix: -p:,--strip: -R,--reverse -N,--forward -E,--remove-empty-files -b,--backup -B:,--prefix: -V:,--version-control: -z:,--suffix: -o:,--output: -r:,--reject-file: -i:,--input: -d:,--directory: -F:,--fuzz: --dry-run -t,--batch -f,--force -l,--ignore-whitespace -u,--unified -c,--context -e,--ed -n,--normal -s,--silent,--quiet --backup-if-mismatch --no-backup-if-mismatch --binary
 printenv	-0	-0,--null
 printf	@format	@format
+psh	-c -s	-c -i -s -a -b -C -e -f -h -m -n -u -v -x @ignoreeof @nolog @pipefail @vi
 pwd	-P -L	-L,--logical -P,--physical
 readlink	-f -s -e -m	-f,--canonicalize -e,--canonicalize-existing -m,--canonicalize-missing -n,--no-newline -s,--silent,-q,--quiet -v,--verbose -z,--zero
 realpath	-s -e -m --relative-to --relative-base	-e,--canonicalize-existing -m,--canonicalize-missing -E,--canonicalize -L,--logical -P,--physical -s,--strip,--no-symlinks --relative-to: --relative-base: -q,--quiet -z,--zero

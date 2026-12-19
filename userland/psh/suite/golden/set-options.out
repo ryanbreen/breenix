@@ -1,0 +1,9 @@
+none
+on
+off
+*
+.
+restored
+errexit off
+noclobber on
+noglob on

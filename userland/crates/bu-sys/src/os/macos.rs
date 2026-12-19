@@ -401,6 +401,18 @@ table! {
         SIGIO: i32 = 23;
         SIGUSR2: i32 = 31;
     }
+    "fcntl(2)" => shell_descriptors { F_DUPFD_CLOEXEC: i32 = 67; }
+    "getrlimit(2)" => shell_limits {
+        RLIMIT_CPU: i32 = 0;
+        RLIMIT_FSIZE: i32 = 1;
+        RLIMIT_DATA: i32 = 2;
+        RLIMIT_STACK: i32 = 3;
+        RLIMIT_CORE: i32 = 4;
+        RLIMIT_AS: i32 = 5;
+        RLIMIT_NPROC: i32 = 7;
+        RLIMIT_NOFILE: i32 = 8;
+        RLIM_INFINITY: u64 = i64::MAX as u64;
+    }
     "getpriority(2), setpriority(2)" => priority_selectors {
         PRIO_PROCESS: i32 = 0;
         PRIO_PGRP: i32 = 1;

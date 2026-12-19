@@ -138,6 +138,7 @@ bin free usr/bin 0755 0
 bin uptime usr/bin 0755 0
 bin vmstat usr/bin 0755 0
 bin ps bin 0755 0
+bin psh usr/bin 0755 0
 bin pstree usr/bin 0755 0
 bin pwd bin 0755 0
 bin sleep bin 0755 0
@@ -287,8 +288,8 @@ links usr/libexec/breenix/bu bu head hexdump hostname hwclock id install ionice 
 links usr/libexec/breenix/bu bu kbd_mode kill killall less link ln loadkeys logname ls lscpu lsof
 links usr/libexec/breenix/bu bu lspci lsusb lzcat lzma man md5sum mkdir mkfifo mknod mktemp more mv
 links usr/libexec/breenix/bu bu nice nl nohup nproc od openvt paste patch pgrep pidof pidwait pkill
-links usr/libexec/breenix/bu bu pmap printenv printf ps pstree pwd pwdx readlink realpath renice
-links usr/libexec/breenix/bu bu reset resize rev rm rmdir script scriptreplay sed seq setconsole
+links usr/libexec/breenix/bu bu pmap printenv printf ps psh pstree pwd pwdx readlink realpath
+links usr/libexec/breenix/bu bu renice reset resize rev rm rmdir script scriptreplay sed seq setconsole
 links usr/libexec/breenix/bu bu setfont setkeycodes setlogcons setsid sha1sum sha224sum sha256sum
 links usr/libexec/breenix/bu bu sha384sum sha512sum showkey shuf sleep sort split stat stdbuf
 links usr/libexec/breenix/bu bu strings stty sync sysctl tac tail tar taskset tee test time timeout

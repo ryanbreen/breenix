@@ -1,0 +1,15 @@
+true && echo yes || echo no
+false && echo yes || echo no
+true || echo x && echo y
+false || false || echo last
+true &&
+  echo newline
+false ||
+
+  echo two
+echo a; echo b &
+wait; echo c
+(echo s; exit 3) || echo "got $?"
+{ echo g; false; } || echo "g $?"
+! { false; } && echo neg
+echo a&&echo b||echo c

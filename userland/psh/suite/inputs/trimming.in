@@ -1,0 +1,10 @@
+# Removing prefixes and suffixes, with quoted and expanded patterns.
+show() { printf '<%s>' "$@"; echo; }
+p=/usr/local/lib/libfoo.so.1.2
+show ${p##*/} ${p%/*} ${p#*/} ${p%%.*} ${p%.*} "${p##*.}" ${p#/usr/} ${p%"2"}
+s='a*b*c' t='*'
+show "${s#*\*}" "${s##*"$t"}" "${s%"$t"*}" "${s%%\**}" "${s#$t}."
+y=a/b/c
+show "${y%/"c"}" ${y#"a/"} ${y%%"/"*} ${y#nope} "${y#?}" "${y%[a-c]}" "${y##*[!/]}".
+z='x y  '; show "${z%% *}" "${z%${z##*[! ]}}" "${z#x }"
+show "${nope#a}" "${nope%%*}"

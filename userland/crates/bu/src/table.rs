@@ -148,6 +148,7 @@ const COMMANDS: &[Command] = &[
     ("printf", "printf", Pipe::Default, printf::main),
     #[cfg(target_os = "breenix")]
     ("ps", "ps", Pipe::Default, ps::main),
+    ("psh", "psh", Pipe::Inherit, psh::main),
     #[cfg(target_os = "breenix")]
     ("pstree", "pstree", Pipe::Default, pstree::main),
     ("pwd", "pwd", Pipe::Default, pwd::main),

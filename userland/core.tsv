@@ -87,6 +87,7 @@ paste
 patch
 printenv
 printf
+psh
 pwd
 readlink
 realpath
