@@ -54,7 +54,7 @@ struct Transfer {
     locked: bool,
 }
 impl Transfer {
-    fn start(addr: SocketAddr, put: bool, name: &[u8], binary: bool) -> io::Result<Self> {
+    fn start(addr: SocketAddr) -> io::Result<Self> {
         let timeout = Some(Duration::from_secs(5));
         let socket = if addr.ip().is_loopback() {
             // A transfer changes the remote port. Keep the unconnected
@@ -66,47 +66,69 @@ impl Transfer {
         } else {
             bu_inet::udp(addr, timeout)?
         };
-        socket.send_to(&request(put, name, binary)?, addr)?;
         Ok(Self {
             socket,
             addr,
             locked: false,
         })
     }
-    fn next(&mut self, opcode: u8, block: u16) -> io::Result<Vec<u8>> {
+    fn next(&mut self, packet: &[u8], opcode: u8, block: u16) -> io::Result<Vec<u8>> {
         let mut buf = [0; 517];
-        let (n, peer) = self.socket.recv_from(&mut buf)?;
-        if !(4..=516).contains(&n)
-            || peer.ip() != self.addr.ip()
-            || self.locked && peer != self.addr
-        {
-            return Err(invalid());
+        let mut send = true;
+        for _ in 0..5 {
+            if send {
+                self.socket.send_to(packet, self.addr)?;
+            }
+            let (n, peer) = match self.socket.recv_from(&mut buf) {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    send = true;
+                    continue;
+                }
+                other => other?,
+            };
+            if !(4..=516).contains(&n)
+                || peer.ip() != self.addr.ip()
+                || self.locked && peer != self.addr
+            {
+                return Err(invalid());
+            }
+            if buf[..2] == [0, 5] {
+                return Err(io::Error::other(format!(
+                    "TFTP error {}",
+                    u16::from_be_bytes([buf[2], buf[3]])
+                )));
+            }
+            if self.locked
+                && buf[..2] == [0, opcode]
+                && buf[2..4] == block.wrapping_sub(1).to_be_bytes()
+            {
+                // Repeat an ACK for duplicate DATA. Only a timeout retransmits DATA.
+                send = opcode == 3;
+                continue;
+            }
+            if buf[..2] != [0, opcode] || buf[2..4] != block.to_be_bytes() || opcode == 4 && n != 4
+            {
+                return Err(invalid());
+            }
+            self.addr = peer;
+            self.locked = true;
+            return Ok(buf[4..n].to_vec());
         }
-        if buf[..2] == [0, 5] {
-            return Err(io::Error::other(format!(
-                "TFTP error {}",
-                u16::from_be_bytes([buf[2], buf[3]])
-            )));
-        }
-        if buf[..2] != [0, opcode] || buf[2..4] != block.to_be_bytes() || opcode == 4 && n != 4 {
-            return Err(invalid());
-        }
-        self.addr = peer;
-        self.locked = true;
-        Ok(buf[4..n].to_vec())
-    }
-    fn send(&self, opcode: u8, block: u16, data: &[u8]) -> io::Result<()> {
-        let packet = [&[0, opcode][..], &block.to_be_bytes(), data].concat();
-        self.socket.send_to(&packet, self.addr)?;
-        Ok(())
+        Err(io::ErrorKind::TimedOut.into())
     }
 }
 pub fn get(addr: SocketAddr, name: &[u8], binary: bool, mut output: impl Write) -> io::Result<()> {
-    let mut t = Transfer::start(addr, false, name, binary)?;
+    let mut t = Transfer::start(addr)?;
+    let mut packet = request(false, name, binary)?;
     let mut cr = false;
     let mut block = 1u16;
     loop {
-        let data = t.next(3, block)?;
+        let data = t.next(&packet, 3, block)?;
         if binary {
             output.write_all(&data)?
         } else {
@@ -118,17 +140,19 @@ pub fn get(addr: SocketAddr, name: &[u8], binary: bool, mut output: impl Write) 
             }
             output.flush()?
         }
-        t.send(4, block, &[])?;
+        packet = vec![0, 4];
+        packet.extend(block.to_be_bytes());
         if data.len() < 512 {
+            t.socket.send_to(&packet, t.addr)?;
             return Ok(());
         }
         block = block.wrapping_add(1);
     }
 }
 pub fn put(addr: SocketAddr, name: &[u8], binary: bool, mut input: impl Read) -> io::Result<()> {
-    let mut t = Transfer::start(addr, true, name, binary)?;
+    let mut t = Transfer::start(addr)?;
     let mut block = 0u16;
-    t.next(4, 0)?;
+    t.next(&request(true, name, binary)?, 4, 0)?;
     let mut pending = Vec::new();
     let mut buf = [0; 512];
     loop {
@@ -145,8 +169,10 @@ pub fn put(addr: SocketAddr, name: &[u8], binary: bool, mut input: impl Read) ->
         }
         block = block.wrapping_add(1);
         let n = pending.len().min(512);
-        t.send(3, block, &pending[..n])?;
-        t.next(4, block)?;
+        let mut packet = vec![0, 3];
+        packet.extend(block.to_be_bytes());
+        packet.extend(&pending[..n]);
+        t.next(&packet, 4, block)?;
         if n < 512 {
             return Ok(());
         }
