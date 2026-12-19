@@ -728,7 +728,7 @@
     {"id": "volume-none", "argv": ["-t", "-Vother"], "source": "gnu"},
     {"id": "volume-cross", "argv": ["-cMaf", "-", "--no-auto-compress", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "member"], "source": "gnu", "fixture": "archive-member"},
     {"id": "volume-suffix", "argv": ["-a", "--no-auto-compress", "-c", "-b4", "--tape-length=4K", "--numeric-owner", "--owner=0", "--group=0", "--mtime=@946684800", "-fa.gz", "-fb", "--volno-file=num", "member"], "source": "gnu", "fixture": "volume-data", "tree": ["a.gz", "b", "num"]},
-    {"id": "nul-names", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "--null", "-T", "-", "--no-null", "-T", "normal"], "source": "gnu", "fixture": "lists"},
+    {"id": "nul-names", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "--null", "-T", "-", "--no-null", "-T", "normal"], "source": "gnu", "fixture": "nul-names"},
     {"id": "literal-lines", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "--verbatim-files-from", "-T", "literal", "--no-verbatim-files-from", "-T", "normal"], "source": "gnu", "fixture": "lists"},
     {"id": "no-escapes", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "--no-unquote", "-T", "-"], "source": "gnu", "fixture": "lists"},
     {"id": "escaped-name", "argv": ["-xf", "-", "--no-unquote", "--unquote", "-T", "bytes"], "source": "gnu", "fixture": "lists", "tree": [{"hex": "66fffe696c65"}]},

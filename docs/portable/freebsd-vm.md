@@ -1,6 +1,7 @@
 # FreeBSD replay guest
 
-Use the unprivileged account on the private Incus guest for trusted suites.
+Use the unprivileged account on the private Incus guest for trusted suites
+except [chroot](#chroot-in-a-temporary-jail).
 The VM is the isolation boundary. The runner starts a new session, caps CPU
 time, file size, process count, and address space, and gives each case private
 scratch space. It does not confine filesystem access to that directory.
@@ -104,8 +105,9 @@ the expected number from it, and fail without it.
 ### A run for the release page
 
 Set `BREPLAY_PACKAGES` to the names in `core.txt` and stage the 161 checked
-commands in one directory, so that each suite finds its helpers. Replay the
-suites one at a time and save each record under the build's commit, as the
+commands in one directory, so that each suite finds its helpers. Leave
+chroot out of the ordinary replay loop. Replay the other suites one at a
+time and save each record under the build's commit, as the
 [release page](release-page.md#saving-records) describes. For one suite:
 
 ```sh
@@ -119,8 +121,55 @@ run with host `freebsd`, arch `x86_64`, and version `15.2` reads them.
 
 Replay renice over its own connection. Its `user` case raises the nice value
 of the account's processes, which an unprivileged account cannot undo.
-The runner first lists the account's processes with ps(1). It runs the case
-only when they are the runner and the login session above it.
+The runner first lists the account's processes with ps(1). It requires PID,
+PPID, UID, and RUID on each row and runs the case only when the account's
+processes are the runner, its login ancestors, and the probe.
+
+### Chroot in a temporary jail
+
+Use the guarded build above with `BREPLAY_PACKAGES="chroot id touch"` or
+the full core selection. From the same clean checkout, bundle just the
+runner, the three checked executables, the suite, and its package manifest.
+Keep the commit and both SHA-256 digests with the bundle.
+
+```sh
+git rev-parse HEAD
+COPYFILE_DISABLE=1 tar -cf target/chroot.tar userland/chroot/suite userland/chroot/Cargo.toml \
+  -C "$PWD/tools/breplay/target/$target/release" breplay \
+  -C "$out/artifacts/$target/release" chroot id touch
+shasum -a 256 scripts/freebsd-chroot-jail.sh target/chroot.tar
+```
+
+Use the guest administration channel under the same deployment lock.
+Transfer both files to a private administrator directory in the FreeBSD
+guest and verify both digests there with `sha256`. Keep privileged SSH
+disabled and the replay account unprivileged. Run this single provisioning
+and replay step as the **FreeBSD guest administrator** from that directory.
+
+```sh
+sh ./freebsd-chroot-jail.sh < chroot.tar > chroot.json
+```
+
+The script creates a fresh jail(8) with IPv4 and IPv6 disabled, a bounded
+nosuid tmpfs, and jail devfs ruleset 4. It copies the runtime files for
+FreeBSD 15.2, extracts the bundle inside the jail, and asks jexec(8) to run
+the chroot suite there. On exit it removes the jail by its assigned ID and
+unmounts the private filesystems. No access grant survives the run.
+
+breplay checks real and effective IDs. For root it requires a successful
+`/sbin/sysctl -n security.jail.jailed` reporting 1, as documented in
+jail(8). The program and binary must both be chroot, and each case must
+declare `BTEST_ROOT=1`. Run the runner's unit tests outside the jail as
+the replay account. The refusal test uses the guest's actual unjailed
+sysctl result without changing credentials.
+
+Return the JSON to the collecting checkout, keeping the command's exit
+status. Inspect any failures before saving the record. With the checkout
+still at the build commit, use
+
+```sh
+python3 scripts/release_records.py --commit "$(git rev-parse HEAD)" < chroot.json
+```
 
 ## Probe record
 
@@ -169,7 +218,7 @@ observations and earn no credit on the release page.
   options of our command ask the resolver. The runner takes the expected
   name from `getent hosts`, whose canonical name had a domain.
 * chroot(2) needs root. `security.bsd.unprivileged_chroot` was 0, so the
-  `identity`, `groups`, and `directory` cases are unsupported.
+  unprivileged runs reported `identity`, `groups`, and `directory` as unsupported.
 
 ### FreeBSD 15.2 observations for #4049
 

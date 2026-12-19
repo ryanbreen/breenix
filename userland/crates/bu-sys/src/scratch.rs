@@ -41,9 +41,9 @@ extern "C" fn terminate(sig: i32) {
     // A compressor between fork and exec inherits the handler, but must not
     // remove its parent's runs.
     if std::process::id() == OWNER.load(Ordering::Relaxed) {
-        // SAFETY: taking IDLE froze the paths: edit waits while STATE is
-        // positive, so no writer exists until the process ends. A std lock is
-        // not documented as async-signal-safe.
+        // SAFETY: taking IDLE excludes an active editor. While STATE is
+        // positive, edit returns Interrupted before touching PATHS.
+        // A std lock is not documented as async-signal-safe.
         for path in unsafe { &*PATHS.0.get() } {
             // SAFETY: unlink(2) only reads the terminated string, which the
             // frozen vector keeps alive. Std's remove_file can allocate,

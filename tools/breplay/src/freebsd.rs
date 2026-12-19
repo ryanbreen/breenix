@@ -1,4 +1,4 @@
-//! Dedicated, unprivileged FreeBSD guest. Keep case limits below inherited limits.
+//! Dedicated FreeBSD guest. Keep case limits below inherited limits.
 use bu_case::Case;
 pub use bu_sys::{kill_process_group, nonblocking};
 use bu_sys::{launch, process, terminal::*};
@@ -110,10 +110,12 @@ fn sole(table: &str, account: u32, runner: u32, probe: u32) -> io::Result<bool> 
             .split_ascii_whitespace()
             .map(|word| word.parse().map_err(io::Error::other))
             .collect::<io::Result<_>>()?;
-        let [pid, parent, ids @ ..] = row.as_slice() else {
-            return Err(io::Error::other("short ps row"));
+        let [pid, parent, uid, ruid] = row.as_slice() else {
+            return Err(io::Error::other(
+                "expected PID, PPID, UID, and RUID from ps",
+            ));
         };
-        rows.insert(*pid, (*parent, ids.contains(&account)));
+        rows.insert(*pid, (*parent, *uid == account || *ruid == account));
     }
     if !rows.contains_key(&runner) {
         return Err(io::Error::other("ps omitted the runner"));
@@ -125,6 +127,17 @@ fn sole(table: &str, account: u32, runner: u32, probe: u32) -> io::Result<bool> 
     }
     rows.remove(&probe);
     Ok(!rows.values().any(|(_, ours)| *ours))
+}
+
+#[test]
+fn priority_requires_four_columns() {
+    let login = "62 1 1001 1001\n63 62 1001 1001\n";
+    for row in ["70 1", "70 1 1002", "70 1 1002 1002 0"] {
+        assert!(
+            sole(&format!("{login}{row}\n"), 1001, 62, 63).is_err(),
+            "{row}"
+        );
+    }
 }
 
 #[test]
@@ -156,11 +169,41 @@ fn account_is_private() -> io::Result<()> {
 }
 
 pub fn contained_root() -> io::Result<bool> {
-    let (uid, euid) = bu_sys::user_ids();
+    account(bu_sys::user_ids(), jailed)
+}
+
+// FreeBSD jail(8), Sysctl MIB Entries. Ask the base system directly, with
+// neither a PATH lookup nor inherited sysctl(8) formatting options.
+fn jailed() -> io::Result<bool> {
+    let out = Command::new("/sbin/sysctl")
+        .env_clear()
+        .args(["-n", "security.jail.jailed"])
+        .output()?;
+    Ok(out.status.success() && out.stdout == b"1\n")
+}
+
+fn account((uid, euid): (u32, u32), jailed: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
+    if (uid, euid) == (0, 0) && jailed()? {
+        return Ok(true);
+    }
     if uid == 0 || uid != euid {
         return Err(io::Error::other("requires an unprivileged account"));
     }
     Ok(false)
+}
+
+#[test]
+fn root_gate_jail() -> io::Result<()> {
+    assert!(!account((1001, 1001), || panic!())?);
+    for ids in [(1001, 0), (0, 1001)] {
+        assert!(account(ids, || Ok(true)).is_err());
+    }
+    // Run unprivileged outside the jail, like the private-account probe.
+    assert!(!jailed()?);
+    assert!(account((0, 0), jailed).is_err());
+    assert!(account((0, 0), || Err(io::Error::other("no sysctl"))).is_err());
+    assert!(account((0, 0), || Ok(true))?);
+    Ok(())
 }
 pub fn invalid_name(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::InvalidFilename

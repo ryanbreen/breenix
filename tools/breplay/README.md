@@ -1,7 +1,8 @@
 # Replay a userland suite on a host
 
 `breplay [--package NAME] BINARY SUITE NEW_WORK_ROOT [ALIAS ...]` runs the cases in
-`SUITE/manifest.json` as the invoking, unprivileged account. It requires
+`SUITE/manifest.json` as the invoking account. Use an unprivileged account
+except for chroot on Linux and FreeBSD as described below. It requires
 a trusted, prebuilt command for the host and a trusted suite. It does no
 installation or guest setup. On macOS, the guard checks the suite program's
 Cargo tree and refuses a dependency on libbreenix. It compares the staged
@@ -212,8 +213,12 @@ The matcher recognizes exact names, grouped short flags, attached values,
 and separate required arguments. It stops at `--`. It does not expand long
 abbreviations or infer options from input, shell strings, or environment data.
 
-Exit 0 requires a nonempty suite accounted for by passes and refused file
-names. Exit 1 means a failure or another unsupported case, such as a guest
+Exit 0 requires a pass or a measured filename refusal. Remaining cases
+must pass, encounter a declared filename refusal, or have a host-specific
+`host lacks the facility` declaration. Those declarations still count as
+unsupported and earn no option coverage. An inferred reason or an
+unqualified `unsupported` row cannot complete a suite.
+Exit 1 means a failure or another unsupported case, such as a guest
 fixture. Exit 2 means a setup error.
 Missing goldens, timeouts, and comparison differences fail. The diagnostic
 excerpt is limited to 4,096 characters after comparison.
@@ -240,7 +245,11 @@ Two suites need different container options.
 - `chroot` needs root for chroot(2). Drop the default capabilities, add back
   SETGID, SETUID, and SYS_CHROOT, and use `--user=0:0`. The runner accepts
   root only with exactly that bounding set, and only for this suite. Its
-  privileged cases then run. On macOS and FreeBSD they stay unsupported.
+  privileged cases then run. FreeBSD uses a
+  [temporary guest jail](../../docs/portable/freebsd-vm.md#chroot-in-a-temporary-jail)
+  and checks `security.jail.jailed` before accepting root. Both hosts
+  require the chroot program and binary with `BTEST_ROOT=1` on each case.
+  macOS refuses root and reports the privileged cases as unsupported.
 - `hostname` needs a name that resolves and an address to list. Give the
   container `--hostname=node.example.test` and a private network made with
   `docker network create --internal --ipv6 NAME`.
