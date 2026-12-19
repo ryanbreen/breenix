@@ -139,7 +139,8 @@ impl Shell {
         }
     }
 
-    fn duplicate(&mut self, fd: i32, name: &[u8]) -> bool {
+    /// Make a descriptor a copy of the one that `name` gives, or close it.
+    pub fn duplicate(&mut self, fd: i32, name: &[u8]) -> bool {
         if name == b"-" {
             let saved = self.save(fd);
             if saved.is_ok() {

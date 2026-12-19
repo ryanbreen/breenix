@@ -708,7 +708,7 @@ impl<'a> Parser<'a> {
     fn simple(&mut self, line: usize, aliased: bool) -> Parsed<Command> {
         let mut simple = Simple::default();
         let mut redirects = Vec::new();
-        // Whether the command is still `export`, `readonly`, or `command`.
+        // Whether the command is still `export`, `readonly`, `local`, or `command`.
         let mut declares = false;
         loop {
             self.skip_blank();
@@ -752,7 +752,7 @@ impl<'a> Parser<'a> {
                 name.is_some_and(is_name)
             };
             declares = match plain {
-                b"export" | b"readonly" => declares || simple.words.is_empty(),
+                b"export" | b"readonly" | b"local" => declares || simple.words.is_empty(),
                 b"command" => simple.words.is_empty(),
                 _ => declares && is_declaration(&simple.words),
             };
@@ -1511,12 +1511,12 @@ fn single<T>(mut list: Vec<T>) -> Result<T, Vec<T>> {
     }
 }
 
-/// Whether the words so far are `export`, `readonly`, or those after
-/// `command`.
+/// Whether the words so far are `export`, `readonly`, `local`, or those
+/// after `command`.
 fn is_declaration(words: &[Argument]) -> bool {
     words.iter().take(2).any(|argument| {
         matches!(&argument.word.0[..],
-            [Part::Lit(text)] if text == b"export" || text == b"readonly")
+            [Part::Lit(text)] if matches!(&text[..], b"export" | b"readonly" | b"local"))
     })
 }
 

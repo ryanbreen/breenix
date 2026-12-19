@@ -334,6 +334,58 @@
         "BREENIX_TOP_SNAPSHOTS": ".",
         "COLUMNS": "5"
       }
+    },
+    {
+      "id": "inspect-shell",
+      "argv": [
+        "-d",
+        "30"
+      ],
+      "source": "manual",
+      "env": {
+        "TERM": "linux"
+      },
+      "steps": [
+        {
+          "wait": "Tasks:",
+          "row": 2,
+          "col": 1
+        },
+        {
+          "send": "Y"
+        },
+        {
+          "wait": "Inspect PID",
+          "row": 6,
+          "any_col": true
+        },
+        {
+          "send": "1\n"
+        },
+        {
+          "wait": "Shell",
+          "row": 6,
+          "any_col": true
+        },
+        {
+          "send": {
+            "hex": "1b5b421b5b421b5b420a"
+          }
+        },
+        {
+          "wait": "a  b 1",
+          "row": 3,
+          "col": 1
+        },
+        {
+          "send": "qqq"
+        },
+        {
+          "exit": true,
+          "terminal_only": true
+        }
+      ],
+      "fixture": "inspect"
     }
   ]
 }

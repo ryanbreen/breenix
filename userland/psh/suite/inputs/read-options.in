@@ -1,0 +1,26 @@
+# The options of read that POSIX does not have.
+printf 'ab\n' | { read -n 1 c; echo "$? [$c]"; read d; echo "$? [$d]"; }
+printf 'ab\ncd\n' | { read -n5 c; echo "$? [$c]"; read -n 2 c; echo "$? [$c]"; read d; echo "$? [$d]"; }
+printf 'ab' | { read -n 5 c; echo "$? [$c]"; }
+printf 'a b\n' | { read -n 3 c d; echo "$? [$c][$d]"; }
+printf 'a\\bcd\n' | { read -n 3 c; echo "$? [$c]"; read d; echo "[$d]"; }
+printf 'a\\bcd\n' | { read -rn3 c; echo "$? [$c]"; read d; echo "[$d]"; }
+printf 'a\\\nbcd\n' | { read -n 3 c; echo "$? [$c]"; read d; echo "[$d]"; }
+printf 'éàb\n' | { read -n 2 c; echo "$? [$c]"; read d; echo "[$d]"; }
+printf 'ab\n' | { read -n 0 c; echo "$? [$c]"; read d; echo "[$d]"; }
+printf 'a:b\n' | { read -d : -n 3 c; echo "$? [$c]"; }
+printf 'ab\n' | { read -n 1; echo "$? [$REPLY]"; }
+echo abc >f; { read -n 1 c; echo "[$c]"; cat; } <f
+printf 'ab\n' | { read -t 2 c; echo "$? [$c]"; }
+printf 'ab\n' | { read -t .5 c; echo "$? [$c]"; }
+# The process in the background keeps the pipe open.
+{ sleep 9 & printf '%s\na b' $!; } | { read p; read -t 0.2 c d; echo "$? [$c][$d]"; kill $p; }
+printf 'x\nab\n' | { c=old; read x; read -t 0 c; echo "$? [$c]"; read d; echo "[$d]"; }
+{ sleep 9 & echo $!; } | { c=old; read p; read -t 0 c; echo "$? [$c]"; kill $p; }
+read -t 1 c </dev/null; echo "$? [$c]"
+printf 'ab\n' | { read -rp 'prompt: ' c; echo "$? [$c]"; }
+printf 'ab\n' | { read -s c; echo "$? [$c]"; }
+printf 'ab\n' | { read -u 0 c; echo "$? [$c]"; }
+printf 'ab\ncd\n' | { read -u3 c 3<&0; read d; echo "$? [$c][$d]"; }
+{ read -u 9 c; echo "$?"; read -n x c; echo "$?"; read -n -1 c; echo "$?"; } 2>/dev/null
+{ read -t x c; echo "$?"; read -t -1 c; echo "$?"; read -u x c; echo "$?"; read -n; echo "$?"; } 2>/dev/null

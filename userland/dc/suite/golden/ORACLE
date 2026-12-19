@@ -19,3 +19,4 @@ question	Homebrew dc	dc 1.5.2 (GNU bc 1.08.2)
 tail-depth	Homebrew dc	dc 1.5.2 (GNU bc 1.08.2)
 multiline	Homebrew dc	dc 1.5.2 (GNU bc 1.08.2)
 stray	Homebrew dc	dc 1.5.2 (GNU bc 1.08.2)
+shell	sha256:ea15906b8d3c0dff3a0f63aa3d636f90061b3cca0ca058bca1ece3db58090120 dc	dc 1.07.1-4+b1

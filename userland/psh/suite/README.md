@@ -16,6 +16,11 @@ a separate stream in these records, so the screen would not otherwise show
 that the shell is ready for the next key. The other terminal cases begin with
 `exec 2>/dev/tty`, which puts the prompts and the vi-mode line on the screen.
 
+psh is also `/bin/sh` and `/bin/ash`. Each command that starts `/bin/sh` has a
+case in its own suite: chroot, dc, flock, gawk, script, sed, split, top, and
+watch. `../tests/scripts.sh` runs the `#!/bin/sh` test scripts of `userland/`
+with psh as `/bin/sh` in the reference image.
+
 psh differs from the reference on purpose in these places, which the cases
 leave out or avoid.
 
@@ -86,5 +91,14 @@ leave out or avoid.
   The reference takes `$(( $(case a in a) echo 2;; esac) + 1 ))` for a command.
 - In `[[`, the reference names an operator or a newline in another way after
   `syntax error near`, and writes one more line when the input ends.
+- `local` without a name has no output. The reference lists the names with
+  `declare`, which psh does not have.
+- `read` has the options `-d`, `-n`, `-p`, `-r`, `-s`, `-t`, and `-u`. The
+  reference also has `-a`, `-e`, `-i`, and `-N`.
+- `unset` of a name that is local leaves it unset until the function ends,
+  also for the commands that it runs.
+- A login shell (`-l`, or a name that begins with a hyphen) runs
+  `/etc/profile` and `$HOME/.profile`, as bash(1) describes for a shell whose
+  name is `sh`. The reference runs with `--posix`, where it does not.
 - `BASH_REMATCH` is the only name that takes a subscript. Arrays, `+=`, and
   the other extensions of the reference are absent.

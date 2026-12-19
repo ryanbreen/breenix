@@ -1522,7 +1522,7 @@ the manifest's cases in order.
 The busybox cases run applets of a BusyBox built against Breenix's libc, installed as
 `/usr/libexec/breenix/libc/bin/busybox` with its applet links beside it, and compare what the applet
 prints and its exit status with the expected values. `PATH` names only `/usr/libexec/breenix/libc/bin`,
-and `/bin` contains the same Breenix-libc BusyBox. Each applet has a case of its own
+which holds the image's only BusyBox. Each applet has a case of its own
 (the shell has five), so one that does not behave is a recorded failure of its own. The
 builder records each configured applet's compile and link result in `applets.json` and
 fails when any of them fails; image construction requires the names in `required-applets`.
@@ -1567,9 +1567,8 @@ pipeline, a configure-style probe, a make-free build loop, a log rotator, an awk
 a recursive directory walker, here-document templating, getopts argument parsing,
 trap-based cleanup and a script that sources a library.
 
-The suite runs BusyBox built against Breenix's own C library in `/bin`
-(`scripts/build-libc-busybox.sh`), plus the C utilities built from
-`userspace/utilities/*.c` with `breenix-cc`. Each case uses the runner's default 10-second deadline;
+The suite runs the image's own commands: `/bin/sh`, which is psh, the programs of
+`userland/`, and the C utilities built from `userspace/utilities/*.c` with `breenix-cc`. Each case uses the runner's default 10-second deadline;
 the program it starts gets until 1.5 seconds before it, and one still running then is killed
 and the case fails saying it did not finish.
 
@@ -2289,10 +2288,10 @@ programs. Each runs in a scratch directory of the case's own with the environmen
 `PATH=/usr/local/bin:/usr/bin:/bin`, `HOME=/tmp`, `SDK_SUITE_VAR=sdk value`. The case
 compares the exact standard output and exit status, which the test apps' sources fix and
 which they print on Linux and macOS too. A program or record that is not on the disk fails
-its case with the host step's reason, so before the SDK exists every case fails, saying
-which piece is missing; none skips. `install/runs-path` finds programs by bare name through
-BusyBox `env`, and `install/runs-shell` through `sh -c`, both Breenix-libc builds in `/bin`.
-`tests/suite_manifests.rs` checks that every record the harness writes names a manifest
+its case with the host step's reason, so before the SDK exists the cases fail, saying
+which piece is missing, and do not skip. `install/runs-path` finds programs by bare name through
+`env`, and `install/runs-shell` through `sh -c`.
+`tests/suite_manifests.rs` checks that each record the harness writes names a manifest
 case and that the guest reads exactly those records.
 
 The SDK the suite measures:

@@ -11,6 +11,7 @@ use crate::{
     traps::Traps,
 };
 use bu_sys::{
+    handlers::time_limit::TimeLimit,
     shell::{self as sys, Limit},
     signal::SIGINT,
 };
@@ -19,6 +20,7 @@ use std::{
     ffi::CString,
     io::{self, Write},
     rc::Rc,
+    time::Instant,
 };
 
 /// A transfer of control out of the current command. `Shell::status` holds
@@ -47,6 +49,24 @@ pub struct Variable {
     pub export: bool,
     pub readonly: bool,
 }
+
+/// What a function call puts back when it ends.
+#[derive(Default)]
+pub struct Frame {
+    /// Variables that only this command has, as in `x=1 function`.
+    pub given: Vec<Bytes>,
+    /// What each `local` name was before.
+    pub outer: Vec<(Bytes, Option<Variable>)>,
+    /// The place of `getopts`, when `OPTIND` is local.
+    pub getopts: Option<(Bytes, usize)>,
+    /// The settings from before `local -`.
+    pub options: Option<Options>,
+    /// Where this call's part of `Shell::temporary` begins.
+    pub temporary: usize,
+}
+
+/// Whether each of `OPTIONS` is on.
+pub type Options = [bool; OPTIONS.len()];
 
 /// Option letters, with the names `set -o` uses.
 pub const OPTIONS: [(u8, &str); 15] = [
@@ -105,7 +125,7 @@ pub struct Shell {
     pub foreign: Vec<CString>,
     pub functions: HashMap<Bytes, Rc<Command>>,
     pub aliases: BTreeMap<Bytes, Bytes>,
-    options: [bool; OPTIONS.len()],
+    pub options: Options,
     pub status: i32,
     pub pid: u32,
     pub background: Option<i32>,
@@ -140,6 +160,11 @@ pub struct Shell {
     pub loops: usize,
     /// Functions and `.` scripts, where `return` works.
     pub returns: usize,
+    /// The functions that run, the innermost last.
+    pub frames: Vec<Frame>,
+    /// What to put back after the commands that run with assignments of their
+    /// own. `local` takes the entries whose names it makes local.
+    pub temporary: Vec<Option<(Bytes, Option<Variable>)>>,
     /// Whether `set -e` is ignored, as in a condition.
     pub guarded: bool,
     pub interactive: bool,
@@ -201,6 +226,8 @@ impl Shell {
             keeps_redirects: false,
             loops: 0,
             returns: 0,
+            frames: Vec::new(),
+            temporary: Vec::new(),
             guarded: false,
             interactive: false,
             session: false,
@@ -546,7 +573,7 @@ impl Shell {
                 let prompt = self.prompt(first);
                 self.error_text(&prompt);
             }
-            let line = read_until(0, b'\n', || notify || self.traps.interrupting().is_some());
+            let line = read_until(b'\n', || notify || self.traps.interrupting().is_some());
             match line {
                 Ok((line, _)) => return Ok((!line.is_empty()).then_some(line)),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -603,31 +630,61 @@ impl Host for Shell {
     }
 }
 
+/// Why a read ended.
+#[derive(Clone, Copy, PartialEq)]
+pub enum End {
+    Delimiter,
+    File,
+    /// There is no room for more.
+    Full,
+    Time,
+}
+
 /// Read through a delimiter and report whether it was there. A command that
 /// shares the descriptor gets the bytes after it. A signal ends the read if
 /// `stops` says so.
-pub fn read_until(fd: i32, delimiter: u8, stops: impl Fn() -> bool) -> io::Result<(Bytes, bool)> {
+pub fn read_until(delimiter: u8, stops: impl Fn() -> bool) -> io::Result<(Bytes, bool)> {
+    let (line, end) = read_part(delimiter, usize::MAX, None, stops)?;
+    Ok((line, end == End::Delimiter))
+}
+
+/// `read_until` with a limit in bytes and one in time. The read itself ends at
+/// the deadline, since another process can take the input that was there.
+pub fn read_part(
+    delimiter: u8,
+    most: usize,
+    deadline: Option<Instant>,
+    stops: impl Fn() -> bool,
+) -> io::Result<(Bytes, End)> {
     let mut line = Vec::new();
-    let seekable = sys::seek_back(fd, 0).is_ok();
-    loop {
+    let seekable = sys::seek_back(0, 0).is_ok();
+    let limit = deadline.map(TimeLimit::new).transpose()?;
+    let stops = || stops() || limit.as_ref().is_some_and(TimeLimit::interrupted);
+    while line.len() < most {
+        // The clock decides, also while there is more input.
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Ok((line, End::Time));
+        }
         let mut buffer = [0; 512];
         let want = if seekable { buffer.len() } else { 1 };
-        let count = match sys::read(fd, &mut buffer[..want]) {
+        let want = want.min(most - line.len());
+        let count = match sys::read(0, &mut buffer[..want]) {
             Ok(count) => count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted && !stops() => continue,
             Err(error) => return Err(error),
         };
         if count == 0 {
-            return Ok((line, false));
+            return Ok((line, End::File));
         }
         let end = buffer[..count].iter().position(|&b| b == delimiter);
         if let Some(end) = end {
             line.extend(&buffer[..=end]);
             if end + 1 < count {
-                sys::seek_back(fd, count - end - 1)?;
+                sys::seek_back(0, count - end - 1)?;
             }
-            return Ok((line, true));
+            return Ok((line, End::Delimiter));
         }
         line.extend(&buffer[..count]);
     }
+    Ok((line, End::Full))
 }

@@ -1,10 +1,13 @@
 Usage: psh [OPTION]... [SCRIPT [ARG]...]
        psh [OPTION]... -c COMMANDS [NAME [ARG]...]
        psh [OPTION]... -s [ARG]...
+       sh and ash name the same shell.
 Run shell commands from a script, a string, or standard input.
 
   -c  Read the commands from the first operand; NAME becomes $0
   -i  Prompt for commands, as on a terminal
+  -l  Start as a login shell: run /etc/profile and ~/.profile first.
+      So does a name that begins with a hyphen, as login gives it
   -s  Read standard input, and use the operands as $1, $2, ...
 
 Settings, which set can also change. A plus sign turns one off:

@@ -39,6 +39,7 @@ pub fn file_error(error: &io::Error) -> String {
         Some(ENXIO) => "No such device or address",
         Some(EBADF) => "Bad file descriptor",
         Some(ENODEV) => "No such device",
+        Some(ENOTTY) => "Inappropriate ioctl for device",
         Some(ELOOP) => "Too many levels of symbolic links",
         #[cfg(target_os = "macos")]
         Some(ENOTSUP) => "Operation not supported",
@@ -81,6 +82,7 @@ pub fn file_error(error: &io::Error) -> String {
         Some(20) => "Not a directory",
         Some(21) => "Is a directory",
         Some(22) => "Invalid argument",
+        Some(25) => "Inappropriate ioctl for device",
         Some(27) => "File too large",
         Some(28) => "No space left on device",
         Some(30) => "Read-only file system",

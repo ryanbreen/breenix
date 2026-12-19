@@ -1,0 +1,26 @@
+sh
+pattern
+unsplit
+quoted
+regex
+strings
+order
+files
+1
+in
+a b
+127
+name operand
+ash
+pattern
+unsplit
+quoted
+regex
+strings
+order
+files
+1
+in
+a b
+127
+name operand

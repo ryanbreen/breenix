@@ -54,14 +54,28 @@ pub struct Editing {
 struct Raw(Termios);
 
 impl Raw {
-    fn new(normal: Termios) -> io::Result<Self> {
+    /// Turn some of the local modes off.
+    fn new(normal: Termios, off: u32) -> io::Result<Self> {
         let mut modes = normal;
-        modes.c_lflag &= !(lflag::ICANON | lflag::ECHO | lflag::IEXTEN);
+        modes.c_lflag &= !off;
         // A carriage return still becomes a newline. Typed ahead, it can be
         // for a command that reads lines.
-        (modes.c_cc[cc::VMIN], modes.c_cc[cc::VTIME]) = (1, 0);
+        if off & lflag::ICANON != 0 {
+            (modes.c_cc[cc::VMIN], modes.c_cc[cc::VTIME]) = (1, 0);
+        }
         set_terminal_attributes(io::stdin().as_fd(), TCSADRAIN, &modes)?;
         Ok(Self(normal))
+    }
+
+    /// The same from the modes of now. tcsetattr(3) succeeds if it can make
+    /// any one of its changes, so look at the result.
+    fn checked(off: u32) -> io::Result<Self> {
+        let modes = || terminal_attributes(io::stdin().as_fd());
+        let raw = Self::new(modes()?, off)?;
+        if modes()?.c_lflag & off != 0 {
+            return Err(io::Error::other("the terminal kept its modes"));
+        }
+        Ok(raw)
     }
 }
 
@@ -88,6 +102,26 @@ fn size() -> (usize, usize) {
 }
 
 impl Shell {
+    /// Run something with some of the terminal's local modes off, but not if
+    /// they stay on. A signal that ends the shell waits until the old modes
+    /// are back.
+    pub fn with_modes<T>(&mut self, off: u32, run: impl FnOnce(&Self) -> T) -> io::Result<T> {
+        self.traps.hold();
+        let raw = loop {
+            match Raw::checked(off) {
+                Err(error)
+                    if error.kind() == io::ErrorKind::Interrupted
+                        && self.traps.interrupting().is_none() => {}
+                raw => break raw,
+            }
+        };
+        let result = raw.map(|_raw| run(self));
+        if let Some(number) = self.traps.let_go() {
+            self.die(number);
+        }
+        result
+    }
+
     /// Whether this shell edits its command lines.
     pub fn edits(&self) -> bool {
         let terminal = self.value(b"TERM").unwrap_or_default();
@@ -118,7 +152,7 @@ impl Shell {
                 self.notify();
             }
             let prompt = self.prompt(first);
-            let raw = Raw::new(normal)?;
+            let raw = Raw::new(normal, lflag::ICANON | lflag::ECHO | lflag::IEXTEN)?;
             let mut out = Vec::new();
             let mut display = Display::new(&prompt, size(), &mut out);
             // A prompt or a trap can use the history, but not a key.

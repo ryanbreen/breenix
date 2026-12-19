@@ -1,5 +1,7 @@
 #!/bin/sh
-# Shared native/Docker image installation. Validate required names against the compiled applet list.
+# Shared native/Docker image installation of the BusyBox test corpus: the libc suite runs
+# its applets from their own directory, and no directory of PATH holds them.
+# Validate required names against the compiled applet list.
 set -eu
 check_only=0
 if [ "${1:-}" = --check ]; then check_only=1; shift; fi
@@ -15,8 +17,8 @@ while IFS= read -r name; do
     }
 done < "$required"
 [ "$missing" = 0 ] || exit 1
-# Reject collisions before any image file is written. A later cp would truncate
-# the BusyBox inode shared by the applet hard links.
+# Reject collisions before any image file is written. userland-image.py gives a
+# command with an applet's name the userland- prefix; another ELF has no such name.
 for elf in "$binaries"/*.elf; do
     [ -f "$elf" ] || continue
     name=${elf##*/}; name=${name%.elf}
@@ -28,17 +30,13 @@ for elf in "$binaries"/*.elf; do
 done
 [ "$check_only" = 0 ] || exit 0
 image=$3
-mkdir -p "$image/bin" "$image/sbin" "$image/usr/local/libc/bin"
-cp "$binaries/libc-busybox.elf" "$image/bin/busybox"
-chmod 755 "$image/bin/busybox"
-ln "$image/bin/busybox" "$image/usr/local/libc/bin/busybox"
+corpus=$image/usr/local/libc/bin
+mkdir -p "$corpus"
+cp "$binaries/libc-busybox.elf" "$corpus/busybox"
+chmod 755 "$corpus/busybox"
 while IFS= read -r name; do
     [ -n "$name" ] || continue
     case "$name" in */*|.|..) echo "Invalid applet name: $name" >&2; exit 1 ;; esac
-    ln "$image/bin/busybox" "$image/bin/$name"
-    ln "$image/bin/busybox" "$image/usr/local/libc/bin/$name"
-    case "$name" in
-        true|false) ln "$image/bin/busybox" "$image/sbin/$name" ;;
-    esac
+    ln "$corpus/busybox" "$corpus/$name"
 done < "$binaries/libc-busybox.links"
-echo "  Installed libc BusyBox with hard links in /bin and /usr/local/libc/bin"
+echo "  Installed libc BusyBox test corpus in /usr/local/libc/bin"

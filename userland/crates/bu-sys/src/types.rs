@@ -57,6 +57,13 @@ impl Handler {
     pub(crate) fn call(handler: extern "C" fn(i32)) -> Self {
         Self::named(handler as *const () as u64)
     }
+    /// A handler that also gets the signal's siginfo_t and context.
+    pub(crate) fn call_with_info(handler: extern "C" fn(i32, *const i32, *const ())) -> Self {
+        Self {
+            siginfo: true,
+            ..Self::named(handler as *const () as u64)
+        }
+    }
     /// Split an action read from the system into its handler and other flags.
     pub(crate) fn from_system(address: u64, flags: u64) -> (Self, u64) {
         let code = ![os::SIG_DFL, os::SIG_IGN].contains(&address);

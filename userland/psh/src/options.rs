@@ -3,7 +3,7 @@ use crate::{
     ast::Bytes,
     builtins::write_out,
     quote,
-    shell::{Flow, Opt, Shell, Unwind, OPTIONS},
+    shell::{Flow, Opt, Options, Shell, Unwind, OPTIONS},
 };
 use bu_diag::TROUBLE;
 
@@ -18,7 +18,7 @@ pub struct Parsed {
     pub ended: bool,
     /// `-o` or `+o` without a name asks for a list.
     pub list: Option<bool>,
-    /// Letters only the command line has: `c`, `i`, and `s`.
+    /// Letters only the command line has: `c`, `i`, `l`, and `s`.
     pub invocation: Bytes,
     /// The last setting of job control, which then starts or stops.
     pub monitor: Option<bool>,
@@ -142,6 +142,18 @@ pub fn set(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     match parsed.list {
         Some(table) => list(shell, table),
         None => Ok(0),
+    }
+}
+
+/// Go back to earlier settings. Job control starts or stops with its own.
+pub fn restore(shell: &mut Shell, options: Options) {
+    let control = options[Opt::Monitor as usize];
+    let changed = shell.option(Opt::Monitor) != control;
+    shell.options = options;
+    if changed && !control {
+        shell.stop_control();
+    } else if changed && !shell.start_control() {
+        shell.set_option(Opt::Monitor as usize, false);
     }
 }
 

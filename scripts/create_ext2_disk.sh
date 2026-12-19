@@ -3,7 +3,8 @@
 #
 # This script creates an ext2 filesystem image (payload-sized, at least 256MB) with:
 #   - Test files for filesystem testing
-#   - Breenix-libc BusyBox in /bin/busybox with hard links for its applets
+#   - psh as /bin/sh and /bin/ash, and the commands of userland/
+#   - Breenix-libc BusyBox in /usr/libexec/breenix/libc/bin, for the libc suite only
 #   - hello_world binary for exec testing
 #   - Test binaries in /usr/libexec/breenix
 #
@@ -888,11 +889,9 @@ if [[ -f "$OUTPUT_FILE" ]]; then
     echo "  Size: $SIZE"
     echo ""
     echo "Contents:"
-    echo "  /bin/busybox - BusyBox multi-call binary"
-    echo "  /bin/ls - BusyBox ls applet"
-    echo "  /bin/{cat,head,tail,...} - BusyBox hardlinks"
-    echo "  /sbin/{true,false} - BusyBox hardlinks"
-    echo "  /bin/* - Other userspace binaries (demos)"
+    echo "  /bin/{sh,ash} - links to /usr/bin/psh"
+    echo "  /bin/*, /usr/bin/* - commands of userland/ and other programs"
+    echo "  /usr/libexec/breenix/libc/bin/* - BusyBox applets for the libc suite"
     echo "  /usr/libexec/breenix/* - Test binaries (*_test, test_*)"
     echo "  /usr/sbin/telnetd - telnet daemon (disabled by default)"
     echo "  /etc/breenix/test-ssh/id_ed25519 - this image's test-only SSH key"

@@ -70,8 +70,8 @@ the suite's `files` and `sticky` categories supply it.
 - login accepts only `root` (`login.rs:63`), loads no supplementary groups, leaves the terminal's owner and sets
   no umask.
 - Images have 2 accounts, root and nobody (`create_ext2_disk.sh:233`), no `/etc/shadow` and no wheel, tty, adm or
-  users group. There is no useradd, userdel, usermod, passwd, su or sudo; BusyBox supplies id, whoami, chown,
-  chgrp and chmod.
+  users group. There is no useradd, userdel, usermod, passwd, su or sudo; the `userland/` commands supply id,
+  whoami, chown, chgrp, and chmod.
 - `/tmp` is 0755 and not sticky (`create_ext2_disk.sh:264`). There is no `/root`, `/run`, `/var/tmp`, `/opt`,
   `/srv` or `/usr/sbin`, and test fixtures (`/test`, `/deep`) sit at the root.
 
@@ -147,7 +147,7 @@ A change follows these steps:
 shadow is written before passwd under the same lock. A crash leaves each file old or new, and a passwd entry
 without a shadow line cannot log in.
 
-**Tools.** Ours, in Rust. BusyBox keeps id, whoami, chown, chgrp and chmod, and adds its `groups` applet.
+**Tools.** Ours, in Rust. `userland/` has id, whoami, chown, chgrp, chmod, and groups.
 
 | Tool | Path, mode | Behaviour |
 |---|---|---|
@@ -208,7 +208,7 @@ only when the file, `~/.ssh` and the home are owned by the account and not group
 
 | Path | Owner, mode | Contents |
 |---|---|---|
-| `/bin` | root 0755 | BusyBox and its links, sh, bsh, getty, login, su |
+| `/bin` | root 0755 | The commands of userland/, sh and ash (psh), bsh, getty, login, su |
 | `/sbin` | root 0755 | init, persistent-install; `suite-<id>` on test roots, since the manifests name that path |
 | `/usr/bin` | root 0755 | Other Breenix commands: bssh, bterm, bwm, passwd, sudo, later cc, as, ld, make |
 | `/usr/sbin` | root 0755 | bsshd, blogd, ntp_client, the account tools |

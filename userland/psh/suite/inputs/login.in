@@ -1,0 +1,20 @@
+# A login shell reads the profiles. The system's own can write errors here.
+export HOME="$PWD"
+printf '%s\n' 'echo profile; seen=yes' return 'echo no' >.profile
+"$0" -lc 'echo "option $seen"' 2>/dev/null
+env -a -psh "$0" -c 'echo "name $0 $seen"' psh 2>/dev/null
+env -a -psh "$0" 2>/dev/null <<'EOF'
+echo "input $seen"
+EOF
+"$0" -c 'echo "neither <$seen>"'
+echo 'echo "env $seen"' >env.sh
+ENV=./env.sh "$0" -lic 'echo "both $seen"' 2>/dev/null
+printf '%s\n' 'echo leaving' 'exit 4' >.profile
+"$0" -lc 'echo no' 2>/dev/null; echo "$?"
+printf '%s\n' 'nosuch' 'if )' >.profile
+"$0" -lc 'echo "after errors"' 2>/dev/null; echo "$?"
+HOME=$PWD/nosuch "$0" -lc 'echo "no profile"' 2>/dev/null
+echo 'echo kept' >.profile
+"$0" -l -s one 2>/dev/null <<'EOF'
+echo "$1"
+EOF

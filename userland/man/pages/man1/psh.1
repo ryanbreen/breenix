@@ -19,6 +19,8 @@ psh \- run shell commands from a script, a string, or a terminal
 The shell language of POSIX.1-2024: quoting, parameter, command, and
 arithmetic expansion, here-documents, pipelines, lists, compound
 commands, functions, and aliases.
+The names sh and ash start the same shell.
+.PP
 With no script and no
 .BR \-c ,
 read commands from standard input. Prompt for them when standard input
@@ -34,6 +36,13 @@ the rest become $1, $2, and so on.
 .TP
 .B \-i
 Prompt, and go on after an error in a command.
+.TP
+.B \-l
+Start as a login shell. Run /etc/profile and then .profile in the home
+directory, when they exist, before any other command. A name that begins
+with a hyphen, as
+.BR login (1)
+gives it, does the same.
 .TP
 .B \-s
 Read commands from standard input, and use the operands as $1, $2, and
@@ -120,10 +129,29 @@ to go on.
 .PP
 Regular:
 .BR [ ", " alias ", " bg ", " cd ", " command ", " echo ", " false ", " fc ,
-.BR fg ", " getopts ", " hash ", " jobs ", " kill ", " printf ", " pwd ", " read ,
-.BR test ", " true ", " type ", " ulimit ", " umask ", " unalias ,
+.BR fg ", " getopts ", " hash ", " jobs ", " kill ", " local ", " printf ", " pwd ,
+.BR read ", " test ", " true ", " type ", " ulimit ", " umask ", " unalias ,
 and
 .BR wait .
+.PP
+In a function,
+.B local NAME=VALUE
+keeps a variable to the function, and
+.B local \-
+keeps the settings of
+.B set
+to it.
+.PP
+.B read
+takes a backslash as it is with \-r, and ends at another character than a newline
+with \-d CHARACTER. With \-n COUNT it reads at most that many characters, and with
+\-t SECONDS it gives up after that time, with a status above 128. \-t 0 only says
+whether there is input. \-u NUMBER reads another descriptor. On a terminal,
+\-p TEXT shows a prompt, and \-s does not show what is typed.
+If \-n or \-s cannot change the modes of the terminal, it reads nothing and the
+status is 1.
+With \-s, that is also so for a device that is not a terminal, such as
+.BR /dev/null .
 .SH CONDITIONS
 .B [[ CONDITION ]]
 gives 0 when the condition is true, 1 when it is false, and 2 for an error.

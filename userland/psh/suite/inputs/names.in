@@ -1,0 +1,20 @@
+# The names sh and ash are the same shell, with [[ ]].
+for name in sh ash; do
+    env -a "$name" "$0" <<'EOF'
+echo "$0"
+f=report.txt v='a b'
+[[ $f == *.txt && ! $f == *.c ]] && echo pattern
+[[ $v = 'a b' ]] && echo unsplit
+[[ $f == "*.txt" ]] || echo quoted
+[[ $f =~ ^[a-z]+\.(txt|md)$ ]] && echo regex
+[[ -z $unset || -n $v ]] && echo strings
+[[ ( abc < abd && b > a ) && 10 -gt 9 ]] && echo order
+[[ -d . && ! -e nosuch ]] && echo files
+[[ a = b ]]; echo "$?"
+keep() { local v=in; echo "$v"; }
+keep; echo "$v"
+nosuch
+EOF
+    echo "$?"
+    env -a "$name" "$0" -c 'echo "$0 $1"' name operand
+done

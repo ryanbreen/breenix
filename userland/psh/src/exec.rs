@@ -4,10 +4,11 @@ use crate::{
     builtins::{self, Builtin},
     input::Input,
     jobs::Job,
+    options,
     parser::{Parser, SyntaxError},
     quote,
     script::Script,
-    shell::{Flow, Opt, Shell, Unwind, Variable},
+    shell::{Flow, Frame, Opt, Shell, Unwind, Variable},
     traps::Session,
 };
 use bu_diag::{file_error, CANNOT_EXECUTE, FAILURE, NOT_FOUND, TROUBLE};
@@ -34,9 +35,6 @@ pub enum Found {
     Denied(Bytes),
     Nothing,
 }
-
-/// Variables as they were before a command's own assignments.
-type Outer = Vec<(Bytes, Option<Variable>)>;
 
 /// What a command that is not a special built-in runs.
 enum Run {
@@ -623,17 +621,18 @@ impl Shell {
             self.status = FAILURE.into();
             return if special { Err(Unwind::Abort) } else { Ok(()) };
         }
-        let outer: Outer = assignments
-            .iter()
-            .filter(|_| !special)
-            .map(|a| (a.name.clone(), self.variables.get(&a.name).cloned()))
-            .collect();
+        let own = self.temporary.len();
+        for assignment in assignments.iter().filter(|_| !special) {
+            let name = assignment.name.clone();
+            let variable = self.variables.get(&name).cloned();
+            self.temporary.push(Some((name, variable)));
+        }
         let result = self.run_with(&words, assignments, scope, run, later, tail);
         // For `command exec` the redirections belong to `command`.
         if lookup == Lookup::All && std::mem::take(&mut self.keeps_redirects) {
             self.keep(scope);
         }
-        for (name, variable) in outer.into_iter().rev() {
+        for (name, variable) in self.temporary.split_off(own).into_iter().rev().flatten() {
             self.put_back(name, variable);
         }
         result
@@ -662,7 +661,10 @@ impl Shell {
             self.variable(&assignment.name).export = true;
         }
         match run {
-            Run::Function(body) => self.call(&body, words.to_vec()),
+            Run::Function(body) => {
+                let given = assignments.iter().map(|a| a.name.clone()).collect();
+                self.call(&body, words.to_vec(), given)
+            }
             Run::Builtin(builtin) => {
                 self.status = (builtin.run)(self, words)?;
                 Ok(())
@@ -691,7 +693,7 @@ impl Shell {
         Ok(())
     }
 
-    fn call(&mut self, body: &Command, mut words: Vec<Bytes>) -> Flow {
+    fn call(&mut self, body: &Command, mut words: Vec<Bytes>, given: Vec<Bytes>) -> Flow {
         use crate::input::Host;
         if self.deep() {
             self.error_about(&words[0], "functions are nested too deeply");
@@ -701,7 +703,22 @@ impl Shell {
         let parameters = std::mem::replace(&mut self.parameters, words);
         let loops = std::mem::take(&mut self.loops);
         self.returns += 1;
+        self.frames.push(Frame {
+            given,
+            temporary: self.temporary.len(),
+            ..Frame::default()
+        });
         let result = self.command(body, false);
+        let frame = self.frames.pop().unwrap_or_default();
+        for (name, variable) in frame.outer.into_iter().rev() {
+            self.put_back(name, variable);
+        }
+        if let Some(getopts) = frame.getopts {
+            self.getopts = getopts;
+        }
+        if let Some(options) = frame.options {
+            options::restore(self, options);
+        }
         self.returns -= 1;
         self.loops = loops;
         self.parameters = parameters;

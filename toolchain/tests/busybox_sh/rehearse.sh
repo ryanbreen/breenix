@@ -11,6 +11,7 @@ mkdir "$2"
 evidence=$(cd "$2" && pwd)
 image=$evidence/image
 scratch=$evidence/scratch
+corpus=$image/usr/local/libc/bin
 mkdir -p "$image/empty" "$scratch"
 required=$root/vendor/busybox/required-applets
 "$root/scripts/install-libc-busybox.sh" "$binaries" "$required" "$image"
@@ -23,7 +24,7 @@ run=/mnt/breenix-toolchain/$nonce
 mkdir "$scratch/$nonce"
 container=(docker run --rm --pull never --platform linux/arm64 --network none --read-only
     --tmpfs /tmp:rw,exec,size=8m
-    --volume "$image/bin:/bin:ro" --volume "$image/sbin:/sbin:ro"
+    --volume "$corpus:/bin:ro" --volume "$image/empty:/sbin:ro"
     --volume "$image/empty:/usr/bin:ro" --volume "$image/empty:/usr/sbin:ro"
     --volume "$tree$fixture:$fixture:ro" --volume "$tree$bundle:$bundle:ro"
     --volume "$scratch:/mnt/breenix-toolchain:rw" --volume "$required:/required-applets:ro"

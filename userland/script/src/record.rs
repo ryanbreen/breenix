@@ -8,10 +8,7 @@ use std::{
     mem::replace,
     os::{
         fd::AsFd,
-        unix::{
-            ffi::{OsStrExt, OsStringExt},
-            process::ExitStatusExt,
-        },
+        unix::{ffi::OsStrExt, process::ExitStatusExt},
     },
     process::{Child, Command, ExitCode, ExitStatus},
 };
@@ -33,20 +30,9 @@ impl Drop for Raw {
     }
 }
 
+// The account's shell in /etc/passwd plays no part, as in util-linux.
 fn shell() -> OsString {
-    use bu_sys::identity::{parse::Passwd, session::real_uid};
-    std::env::var_os("SHELL")
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            let passwd = std::fs::read("/etc/passwd").ok()?;
-            let uid = real_uid();
-            passwd
-                .split(|&b| b == b'\n')
-                .filter_map(Passwd::parse)
-                .find(|p| p.uid == uid)
-                .map(|p| OsString::from_vec(p.fields[6].to_vec()))
-        })
-        .unwrap_or_else(|| "/bin/sh".into())
+    std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into())
 }
 fn transient(e: &io::Error) -> bool {
     matches!(

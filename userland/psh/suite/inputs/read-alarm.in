@@ -1,0 +1,12 @@
+# The time of read and a SIGALRM for the script. The process in the first part
+# keeps the pipe open.
+{ sleep 9 & echo $! >sleeper; } | {
+    trap 'echo caught; exit 3' ALRM
+    read -t 0.2 x; echo "$? [$x]"
+    : >ready
+    while :; do :; done
+} &
+until [ -e ready ] && [ -s sleeper ]; do :; done
+kill -ALRM $!
+wait $!; echo "$?"
+read p <sleeper; kill $p

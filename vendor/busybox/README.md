@@ -1,5 +1,9 @@
 # BusyBox built with Breenix libc
 
+BusyBox is a test corpus here, not a part of the system. The libc suite runs its
+applets, and the toolchain suite builds it on the box. The shell is psh, and the
+commands come from `userland/`; no directory of PATH has a BusyBox name.
+
 BusyBox 1.37.0 is built by `scripts/build-libc-busybox.sh` using `scripts/breenix-cc`
 and Breenix's own headers and `libc.a`. `userspace/programs/build.sh` builds it on
 both architectures; no prebuilt binary is installed.
@@ -18,11 +22,11 @@ checksum, configuration, patches, headers and library enter the build digest.
 
 Outputs are `libc-busybox.elf`, `libc-busybox.links`, and per-applet compile/link
 results at `target/libc-busybox/<arch>/applets.json`. Configured applets must
-compile and link; `required-applets` lists the legacy command names
-and suite applets. Missing names fail before image creation.
+compile and link; `required-applets` lists the applets that the suites need.
+Missing names fail before image creation.
 
-`scripts/install-libc-busybox.sh` serves both image creation paths. `/bin/busybox`,
-the `/bin` applets, `/sbin/true`, `/sbin/false`, and `/usr/local/libc/bin/busybox`
-and its applet links share one inode. `/bin/ls` is the BusyBox applet on both
-architectures. C utilities under `userspace/utilities/*.c` are built by the same
+`scripts/install-libc-busybox.sh` serves both image creation paths. It installs
+`busybox` and its applet links, which share one inode, in `/usr/local/libc/bin`.
+`scripts/install-layout.sh` then moves that tree to `/usr/libexec/breenix/libc`.
+C utilities under `userspace/utilities/*.c` are built by the same
 C driver and installed in `/bin`.

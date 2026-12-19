@@ -1,0 +1,16 @@
+# Wrong uses of local.
+local x=1
+echo "$? <${x-unset}>"
+f() { local 1x=2 y=3; echo "$? <$y>"; }
+f 2>/dev/null
+readonly r=1
+g() { local r=2; echo "$? $r"; }
+g 2>/dev/null; echo "after $? $r"
+h() { local z=1; readonly z; z=2; echo no; }
+(h) 2>/dev/null; echo "$?"
+k() { local q=1; readonly q; echo "$q"; }
+k; q=2; echo "$q"
+set -u
+m() { local u; echo "$u"; }
+(m) 2>/dev/null; echo "$?"
+local() { echo function; }

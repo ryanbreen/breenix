@@ -7,7 +7,7 @@ use input::Input;
 use options::Parsed;
 use script::Script;
 use shell::{Opt, Shell, Unwind};
-use std::{ffi::OsString, io, os::unix::ffi::OsStringExt, process::ExitCode};
+use std::{ffi::OsString, io, ops::ControlFlow, os::unix::ffi::OsStringExt, process::ExitCode};
 use traps::Session;
 
 mod arith;
@@ -35,10 +35,13 @@ const HELP: &str = "\
 Usage: psh [OPTION]... [SCRIPT [ARG]...]
        psh [OPTION]... -c COMMANDS [NAME [ARG]...]
        psh [OPTION]... -s [ARG]...
+       sh and ash name the same shell.
 Run shell commands from a script, a string, or standard input.
 
   -c  Read the commands from the first operand; NAME becomes $0
   -i  Prompt for commands, as on a terminal
+  -l  Start as a login shell: run /etc/profile and ~/.profile first.
+      So does a name that begins with a hyphen, as login gives it
   -s  Read standard input, and use the operands as $1, $2, ...
 
 Settings, which set can also change. A plus sign turns one off:
@@ -97,7 +100,9 @@ fn complain(shell: &Shell, message: &[u8]) {
 }
 
 fn start(shell: &mut Shell, mut words: Vec<Vec<u8>>) -> i32 {
-    let parsed = match options::parse(shell, &words, b"cis") {
+    // login, su, and sshd mark the shell that begins a session this way.
+    let hyphen = shell.name.starts_with(b"-");
+    let parsed = match options::parse(shell, &words, b"cisl") {
         Ok(parsed) => parsed,
         Err(message) => {
             complain(shell, &message);
@@ -119,7 +124,7 @@ fn start(shell: &mut Shell, mut words: Vec<Vec<u8>>) -> i32 {
     shell.interactive =
         has(b'i') || from_stdin && words.is_empty() && bu_sys::isatty_fd(0) && bu_sys::isatty_fd(2);
     shell.start_environment();
-    let (mut input, label) = if has(b'c') {
+    let (input, label) = if has(b'c') {
         if words.is_empty() {
             complain(shell, b"-c: option requires an argument");
             return TROUBLE.into();
@@ -160,9 +165,23 @@ fn start(shell: &mut Shell, mut words: Vec<Vec<u8>>) -> i32 {
         }
         shell.set_option(Opt::Monitor as usize, on);
     }
-    if shell.interactive {
-        read_env(shell);
+    let mut ended = (hyphen || has(b'l')) && read_profiles(shell).is_break();
+    if !ended && shell.interactive {
+        ended = read_env(shell).is_break();
     }
+    if !ended {
+        read_commands(shell, input, label);
+    }
+    shell.run_exit_trap();
+    if shell.interactive {
+        shell.hang_up();
+    }
+    shell.release_terminal();
+    shell.status
+}
+
+/// Run the commands of the input until it ends or one of them leaves the shell.
+fn read_commands(shell: &mut Shell, mut input: Input, label: &str) {
     loop {
         let result = shell.run(&mut input, label);
         // A script goes on with its next line after a job that stopped.
@@ -186,12 +205,6 @@ fn start(shell: &mut Shell, mut words: Vec<Vec<u8>>) -> i32 {
         shell.error_text(b"exit\n");
         break;
     }
-    shell.run_exit_trap();
-    if shell.interactive {
-        shell.hang_up();
-    }
-    shell.release_terminal();
-    shell.status
 }
 
 /// Open the script file, trying `PATH` for a name that is not found here.
@@ -228,26 +241,51 @@ fn open_script(shell: &mut Shell) -> Result<Script, (String, u8)> {
 
 /// An interactive shell runs the file that `ENV` names, unless its privilege
 /// was raised.
-fn read_env(shell: &mut Shell) {
+fn read_env(shell: &mut Shell) -> ControlFlow<()> {
     if edit::raised() {
-        return;
+        return ControlFlow::Continue(());
     }
     let Some(name) = shell.value(b"ENV").filter(|name| !name.is_empty()) else {
-        return;
+        return ControlFlow::Continue(());
     };
     let Ok(name) = shell.expand_prompt(name) else {
-        return;
+        return ControlFlow::Continue(());
     };
-    match Script::open(&name) {
+    read_file(shell, &name, false)
+}
+
+/// A login shell runs the system's profile, and then the user's own.
+fn read_profiles(shell: &mut Shell) -> ControlFlow<()> {
+    read_file(shell, b"/etc/profile", true)?;
+    let home = shell.value(b"HOME").filter(|home| !home.is_empty());
+    match home {
+        Some(home) if !edit::raised() => {
+            read_file(shell, &[&home[..], b"/.profile"].concat(), true)
+        }
+        _ => ControlFlow::Continue(()),
+    }
+}
+
+/// Run a file before the first command. A failure in it does not end the
+/// session, and `exit` does.
+fn read_file(shell: &mut Shell, name: &[u8], optional: bool) -> ControlFlow<()> {
+    match Script::open(name) {
         Ok(script) => {
             shell.scripts.push(script);
-            // A failure in the file does not end the session.
-            let _ = shell.run(&mut Input::script(), "");
+            // `return` ends the file, as in one that `.` reads.
+            shell.returns += 1;
+            let result = shell.run(&mut Input::script(), "");
+            shell.returns -= 1;
             shell.scripts.pop();
+            if matches!(result, Err(Unwind::Exit)) {
+                return ControlFlow::Break(());
+            }
         }
+        Err(error) if optional && error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => complain(
             shell,
-            &[&name[..], b": ", file_error(&error).as_bytes()].concat(),
+            &[name, b": ", file_error(&error).as_bytes()].concat(),
         ),
     }
+    ControlFlow::Continue(())
 }

@@ -677,6 +677,41 @@ fn a_local_command_with_a_shipped_name_stays() {
 }
 
 #[test]
+fn a_whole_sync_takes_the_old_busybox_name_off_path() {
+    let fixture = Fixture::new();
+    let corpus = "usr/libexec/breenix/libc/bin";
+    fs::create_dir_all(fixture.path("box").join(corpus)).unwrap();
+    // Images before psh was the shell had one file under these four names.
+    fixture.installed("bin/busybox", "box");
+    for name in ["bin/sh", "bin/ash", &format!("{corpus}/busybox")] {
+        let name = fixture.path("box").join(name);
+        fs::hard_link(fixture.path("box/bin/busybox"), name).unwrap();
+    }
+    let wanted = Tree::from([
+        ("/bin/sh".into(), link("../usr/bin/psh")),
+        ("/bin/ash".into(), link("../usr/bin/psh")),
+        fixture.built("usr/bin/psh", "psh", "755"),
+        fixture.built(&format!("{corpus}/busybox"), "box", "755"),
+    ]);
+    let paths = |only: &[String]| -> Vec<String> {
+        let live = fixture.with(|live| live.inventory(&candidates(&wanted)).unwrap());
+        let changes = select(&wanted, &live, only, &Tree::new()).unwrap();
+        changes.into_iter().map(|change| change.path).collect()
+    };
+    let shell = ["/bin/ash", "/bin/sh", "/usr/bin/psh"];
+    assert_eq!(paths(&["sh".into(), "ash".into()]), shell);
+    assert_eq!(paths(&[])[..3], shell);
+    assert_eq!(paths(&[])[3..], ["/bin/busybox"]);
+    let original = (fixture.contents(), fixture.inode("bin/sh"));
+    install_and_roll_back(&fixture, &wanted, &[], None);
+    assert_eq!((fixture.contents(), fixture.inode("bin/busybox")), original);
+    // A file of the box's own stays, even with the same text.
+    fs::remove_file(fixture.path("box/bin/busybox")).unwrap();
+    fixture.installed("bin/busybox", "box");
+    assert_eq!(paths(&[]), shell);
+}
+
+#[test]
 fn a_command_that_is_a_link_brings_the_file_it_runs() {
     let fixture = Fixture::new();
     let directory = entry(

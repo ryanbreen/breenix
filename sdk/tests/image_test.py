@@ -36,8 +36,8 @@ class ImageTests(unittest.TestCase):
         subprocess.run([str(SBIN / 'mke2fs'), '-q', '-t', 'ext2', '-F', str(self.disk)], check=True)
         self.app = self.root / 'hello'
         self.app.write_bytes(elf(payload=b'original'))
-        subprocess.run([DEBUGFS, '-w', '-R', 'mkdir /bin', str(self.disk)], capture_output=True, check=True)
-        subprocess.run([DEBUGFS, '-w', '-R', 'write ' + image_tool.quote(self.app) + ' /bin/busybox',
+        subprocess.run([DEBUGFS, '-w', '-R', 'mkdir /sbin', str(self.disk)], capture_output=True, check=True)
+        subprocess.run([DEBUGFS, '-w', '-R', 'write ' + image_tool.quote(self.app) + ' /sbin/init',
                         str(self.disk)], capture_output=True, check=True)
         self.fsck()
 
@@ -160,7 +160,7 @@ class ImageTests(unittest.TestCase):
 
     def test_symlink_destination_refused_without_changes(self):
         self.run_tool('install', self.app)
-        subprocess.run([DEBUGFS, '-w', '-R', 'symlink /usr/local/bin/link /bin/busybox', str(self.disk)],
+        subprocess.run([DEBUGFS, '-w', '-R', 'symlink /usr/local/bin/link /sbin/init', str(self.disk)],
                        check=True, capture_output=True)
         before = self.digest()
         self.run_tool('install', '--name', 'link', self.app, ok=False)

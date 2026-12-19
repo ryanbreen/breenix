@@ -6,3 +6,4 @@ skip	run	unprivileged
 version	run	unprivileged
 groups	unsupported	privileged
 directory	unsupported	privileged
+shell	unsupported	privileged

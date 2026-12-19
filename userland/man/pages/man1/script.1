@@ -24,6 +24,11 @@ Save a separate record of the delays and byte counts for scriptreplay.
 .PP
 Input logs made with -I or -B can include passwords typed while echo
 was off. Use an output log alone when recording a demonstration.
+.SH ENVIRONMENT
+.TP
+.B SHELL
+The shell to run. Without it, script runs /bin/sh, whatever shell the
+account has in /etc/passwd.
 .SH EXAMPLE
 .EX
 script -q -c 'stty size' -T demo.time demo.out
