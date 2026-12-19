@@ -31,8 +31,9 @@ Select IPv4 or IPv6.
 Use cd DIRECTORY to change the remote directory and ls [PATH [LOCAL]] to
 list it. Use binary for unchanged bytes and ascii for network text.
 get REMOTE [LOCAL] and put LOCAL [REMOTE] transfer a single file.
-mget PATTERN ... expands names on the server and creates new files in the
-current directory using only their last component. It refuses existing files.
+mget PATTERN ... expands names on the server and uses only the last component
+in the current directory. It replaces regular files but refuses symbolic
+links and files with multiple hard links.
 Use size FILE and modtime FILE for server metadata. Close with quit.
 .SH LIMITS
 Command lines and returned names hold up to 4096 bytes each. A reply and

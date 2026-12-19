@@ -3,7 +3,10 @@ use std::{
     ffi::OsStr,
     fs::File,
     io::{self, Read, Write},
-    os::unix::ffi::OsStrExt,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
 };
 
 fn copy(mut input: impl Read, mut out: impl Write, binary: bool, upload: bool) -> io::Result<()> {
@@ -22,10 +25,20 @@ pub fn get(ftp: &mut Session, remote: &[u8], local: &[u8], multiple: bool) -> io
             return copy(socket, io::stdout().lock(), binary, false);
         }
         let path = OsStr::from_bytes(local);
-        // A name supplied by NLST must never overwrite an existing file or
-        // follow a symlink. Explicit get destinations are chosen by the user.
+        // Inspect the opened file before truncating a server-selected name.
         let file = if multiple {
-            File::create_new(path)?
+            let file = File::options()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .custom_flags((bu_sys::OpenFlags::NOFOLLOW | bu_sys::OpenFlags::NONBLOCK) as i32)
+                .open(path)?;
+            let metadata = file.metadata()?;
+            if !metadata.is_file() || metadata.nlink() != 1 {
+                return Err(io::Error::other("unsafe mget destination"));
+            }
+            file.set_len(0)?;
+            file
         } else {
             File::create(path)?
         };
