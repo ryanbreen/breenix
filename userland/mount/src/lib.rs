@@ -84,12 +84,13 @@ struct Options {
     flags: u64,
     data: OsString,
     noauto: bool,
+    nofail: bool,
 }
 impl Options {
     fn add(&mut self, s: &OsStr) {
         for word in s.as_bytes().split(|&b| b == b',') {
             let (mask, set) = match word {
-                b"defaults" | b"" | b"none" | b"nofail" | b"_netdev" => continue,
+                b"defaults" | b"" | b"none" | b"_netdev" => continue,
                 b"user" | b"users" => (2 | 4 | 8, true),
                 b"nouser" => continue,
                 w if w.starts_with(b"x-") || w.starts_with(b"X-") => continue,
@@ -99,6 +100,10 @@ impl Options {
                     (STRICT, true)
                 }
                 b"nostrictatime" => (STRICT, false),
+                b"fail" | b"nofail" => {
+                    self.nofail = word == b"nofail";
+                    continue;
+                }
                 b"auto" | b"noauto" => {
                     self.noauto = word == b"noauto";
                     continue;
@@ -207,7 +212,7 @@ impl Request<'_> {
             || self.source.as_bytes().starts_with(b"LABEL=")
         {
             bu_probe::devices::resolve(Path::new("/"), self.source)?
-                .ok_or_else(|| io::Error::other("unknown filesystem tag"))?
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown filesystem tag"))?
                 .into_os_string()
         } else if flags & (BIND | MOVE) != 0 || Path::new(self.source).is_absolute() {
             resolve(self.source)
@@ -403,6 +408,14 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
             "ignored"
         } else if already_mounted(&active, &key.0, &key.1, req.opts.flags) || done.contains(&key) {
             "already mounted"
+        } else if req.opts.nofail
+            && ((Path::new(&row.source).starts_with("/dev")
+                && !Path::new(&row.source).try_exists()?)
+                || ((row.source.as_bytes().starts_with(b"UUID=")
+                    || row.source.as_bytes().starts_with(b"LABEL="))
+                    && bu_probe::devices::resolve(Path::new("/"), &row.source)?.is_none()))
+        {
+            continue;
         } else if status(req.perform(p, out)) == 0 {
             done.insert(key);
             "successfully mounted"
