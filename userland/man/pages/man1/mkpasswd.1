@@ -1,0 +1,19 @@
+.TH MKPASSWD 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+mkpasswd \- print a salted SHA-crypt password hash
+.SH SYNOPSIS
+.B mkpasswd [OPTIONS] [PASSWORD [SALT]]
+.SH DESCRIPTION
+Use the terminal prompt or standard input to keep the password out of process arguments. Passwords are limited to 1024 bytes. An omitted salt uses 96 random bits.
+.TP
+.B \-m, \-\-method TYPE
+Choose sha-256 or sha-512 (default).
+.TP
+.B \-S, \-\-salt SALT
+Use 8 to 16 crypt characters.
+.TP
+.B \-R, \-\-rounds N
+Use 1000 through 999999999 iterations.
+.TP
+.B \-s, \-\-stdin
+Read a password line from standard input.

@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "program": "groupadd",
+  "binary": "groupadd",
+  "cases": [
+    {
+      "id": "system",
+      "argv": [
+        "-P",
+        "db",
+        "-r",
+        "-g",
+        "422",
+        "build"
+      ],
+      "source": "gnu",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow"
+      ]
+    },
+    {
+      "id": "allocate",
+      "fixture": "accounts",
+      "source": "gnu",
+      "argv": [
+        "-P",
+        "db",
+        "-r",
+        "service"
+      ],
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow"
+      ]
+    }
+  ],
+  "provenance": "bcapture --linux uses /work/db for the relative db prefix in the guest scratch directory."
+}

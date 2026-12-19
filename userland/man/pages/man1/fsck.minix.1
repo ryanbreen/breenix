@@ -1,0 +1,24 @@
+.TH FSCK.MINIX 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+fsck.minix \- check and repair a MINIX image
+.SH SYNOPSIS
+.B fsck.minix [-arf] IMAGE
+.SH DESCRIPTION
+Check MINIX v1 and v2 image files.
+.TP
+.B \-a, \-\-auto
+Apply repairs without prompting
+.TP
+.B \-r, \-\-repair
+Ask before each change on a terminal
+.TP
+.B \-f, \-\-force
+Examine a clean filesystem too
+.TP
+.B \-h, \-\-help
+Show this guide
+.TP
+.B \-V, \-\-version
+Show the version
+.SH LIMITS
+MINIX images use 1 KiB blocks and zones, at most 1 GiB and 65535 inodes. Only regular files are accepted. Structural damage can require manual recovery.

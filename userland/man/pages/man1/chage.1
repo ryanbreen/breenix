@@ -1,0 +1,38 @@
+.TH CHAGE 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+chage \- display or set account aging dates
+.SH SYNOPSIS
+.B chage [OPTIONS] LOGIN
+.SH DESCRIPTION
+The live database requires root. Database and configuration files are limited to 1 MiB each. Updates use the shared password lock and publish each file atomically.
+Dates are UTC calendar dates (YYYY-MM-DD) or day counts since 1970. Use -1 to clear an interval or date.
+.TP
+.B \-l, \-\-list
+Show the current dates and intervals.
+.TP
+.B \-M, \-\-maxdays N
+Set the maximum password age.
+.TP
+.B \-E, \-\-expiredate DATE
+Set the expiry day or clear with -1.
+.TP
+.B \-d, \-\-lastday DATE
+Set the password change day or use 0 to require a change.
+.TP
+.B \-i, \-\-iso8601
+Display dates as YYYY-MM-DD.
+.TP
+.B \-m, \-\-mindays N
+Set the minimum password age.
+.TP
+.B \-I, \-\-inactive N
+Set the grace period after password expiry.
+.TP
+.B \-W, \-\-warndays N
+Set the expiration warning interval.
+.TP
+.B \-R, \-\-root DIR
+Resolve account paths under DIR.
+.TP
+.B \-P, \-\-prefix DIR
+Edit a caller-owned offline database.

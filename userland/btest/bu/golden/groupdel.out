@@ -1,0 +1,5 @@
+Usage: groupdel [OPTIONS] GROUP
+Remove a group without primary users.
+  -R, --root DIR  Resolve account paths under DIR.
+  -P, --prefix DIR  Edit a caller-owned offline database.
+  -h, --help  Show usage.

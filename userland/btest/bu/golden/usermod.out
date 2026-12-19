@@ -1,0 +1,16 @@
+Usage: usermod [OPTIONS] LOGIN
+Change an account.
+  -a, --append  Add groups without removing existing memberships.
+  -G, --groups LIST  Set comma-separated supplementary groups.
+  -s, --shell PATH  Set the login shell.
+  -l, --login NAME  Rename the login and update memberships.
+  -L, --lock  Disable password authentication.
+  -U, --unlock  Remove one password lock without creating an empty password.
+  -d, --home PATH  Set the home path.
+  -m, --move-home  Move the owned home to the new path.
+  -c, --comment TEXT  Set the account comment.
+  -g, --gid GROUP  Select a primary group.
+  -e, --expiredate DATE  Set the expiry day or clear with -1.
+  -R, --root DIR  Resolve account paths under DIR.
+  -P, --prefix DIR  Edit a caller-owned offline database.
+  -h, --help  Show usage.

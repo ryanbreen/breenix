@@ -100,6 +100,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "blkid"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+]
+
+[[package]]
 name = "bracket"
 version = "0.1.4"
 dependencies = [
@@ -149,6 +160,7 @@ dependencies = [
  "basenc",
  "bc",
  "beep",
+ "blkid",
  "bracket",
  "btest",
  "bu-archive",
@@ -159,6 +171,7 @@ dependencies = [
  "bzip2",
  "cal",
  "cat",
+ "chage",
  "chgrp",
  "chmod",
  "chown",
@@ -210,12 +223,18 @@ dependencies = [
  "fmt",
  "fold",
  "free",
+ "fsck",
+ "fsck-minix",
  "fuser",
  "gawk",
  "getconf",
  "getopt",
  "grep",
+ "groupadd",
+ "groupdel",
+ "groupmod",
  "groups",
+ "grpck",
  "gunzip",
  "gzexe",
  "gzip",
@@ -264,9 +283,13 @@ dependencies = [
  "mesg",
  "mkdir",
  "mkfifo",
+ "mkfs",
+ "mkfs-minix",
  "mknod",
+ "mkpasswd",
  "mktemp",
  "more",
+ "mountpoint",
  "mpstat",
  "mv",
  "namei",
@@ -295,6 +318,7 @@ dependencies = [
  "pstree",
  "ptx",
  "pv",
+ "pwck",
  "pwd",
  "pwdx",
  "readlink",
@@ -360,6 +384,7 @@ dependencies = [
  "tsort",
  "tty",
  "ul",
+ "umount",
  "uname",
  "uncompress",
  "unexpand",
@@ -371,6 +396,9 @@ dependencies = [
  "unzip",
  "updatedb",
  "uptime",
+ "useradd",
+ "userdel",
+ "usermod",
  "users",
  "utmpdump",
  "uudecode",
@@ -389,6 +417,7 @@ dependencies = [
  "which",
  "who",
  "whoami",
+ "wipefs",
  "write",
  "xargs",
  "xxd",
@@ -484,6 +513,14 @@ version = "0.1.0"
 dependencies = [
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "bu-crypt"
+version = "0.1.0"
+dependencies = [
+ "bu-hash",
+ "bu-sys",
 ]
 
 [[package]]
@@ -583,6 +620,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-minix"
+version = "0.1.0"
+
+[[package]]
+name = "bu-mount"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
+
+[[package]]
 name = "bu-num"
 version = "0.1.0"
 
@@ -611,6 +659,13 @@ name = "bu-pcre"
 version = "0.1.0"
 dependencies = [
  "bu-bytes",
+]
+
+[[package]]
+name = "bu-probe"
+version = "0.1.0"
+dependencies = [
+ "bu-uuid",
 ]
 
 [[package]]
@@ -665,6 +720,16 @@ version = "0.1.0"
 dependencies = [
  "bu-locale",
  "bu-sys",
+]
+
+[[package]]
+name = "bu-shadow"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
+ "libbreenix",
 ]
 
 [[package]]
@@ -771,6 +836,13 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "chage"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]
@@ -1300,6 +1372,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "fsck"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+ "fsck-minix",
+]
+
+[[package]]
+name = "fsck-minix"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-minix",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+]
+
+[[package]]
 name = "fuser"
 version = "0.1.4"
 dependencies = [
@@ -1366,10 +1461,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "groupadd"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
+name = "groupdel"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
+name = "groupmod"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
 name = "groups"
 version = "0.1.4"
 dependencies = [
  "id",
+]
+
+[[package]]
+name = "grpck"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]
@@ -1840,6 +1963,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "mkfs"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-probe",
+ "bu-sys",
+ "mkfs-minix",
+]
+
+[[package]]
+name = "mkfs-minix"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-minix",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+]
+
+[[package]]
 name = "mknod"
 version = "0.1.4"
 dependencies = [
@@ -1847,6 +1991,15 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "mkpasswd"
+version = "0.1.0"
+dependencies = [
+ "bu-crypt",
+ "bu-opt",
+ "bu-screen",
 ]
 
 [[package]]
@@ -1865,6 +2018,16 @@ name = "more"
 version = "0.1.4"
 dependencies = [
  "bu-pager",
+]
+
+[[package]]
+name = "mountpoint"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -2145,6 +2308,13 @@ dependencies = [
  "bu-human",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "pwck"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]
@@ -2794,6 +2964,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "umount"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "uname"
 version = "0.1.4"
 dependencies = [
@@ -2892,6 +3072,27 @@ dependencies = [
  "bu-proc",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "useradd"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
+name = "userdel"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
+name = "usermod"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]
@@ -3066,6 +3267,17 @@ name = "whoami"
 version = "0.1.4"
 dependencies = [
  "id",
+]
+
+[[package]]
+name = "wipefs"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
 ]
 
 [[package]]

@@ -1,0 +1,2 @@
+{prog}: Warning: missing or non-executable shell '/bin/new'
+{prog}: The previous home directory (db//home/test) does not exist or is inaccessible. Move cannot be completed.

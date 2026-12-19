@@ -52,6 +52,8 @@
 #alias	sha512sum	cksum	@sha512sum	binary	-b	data	empty
 # Each #witness row gives a command, an option, and a reviewed case with its exact argv.
 # The case exits nonzero because the option took effect. Only that option is credited.
+#witness	fsck-minix	-a	auto	-a	disk
+#witness	fsck-minix	-r	repair	-r	disk
 #witness	getopt	-n	name	-n	demo	-o	a	--	-z
 #witness	install	-g	group-denied	-d	-g	1	new
 #witness	install	-o	owner-denied	-o	0	src/f	new
@@ -66,6 +68,7 @@ base32,base64	-d -w	-d,--decode -i,--ignore-garbage -w:,--wrap:
 basename	-s -a -z	-a,--multiple -s:,--suffix: -z,--zero
 basenc	--base64 --base64url --base16 --z85 -d -w	-d,--decode -i,--ignore-garbage -w:,--wrap: --base64 --base64url --base32 --base32hex --base16 --base2msbf --base2lsbf --z85 --base58
 bc	-l -q	-l,--mathlib -q,--quiet -i,--interactive -s,--standard -w,--warn
+blkid	-s -o @export -p	-s:,--match-tag: -o:,--output: @export -p,--probe -t:,--match-token: -n:,--match-types: -l,--list-one -d,--no-encoding -c:,--cache-file: -g,--garbage-collect -L:,--label: -U:,--uuid: -O:,--offset: -S:,--size: -u:,--usages:
 bracket,test	-f -d -e -z -n -eq -nt -ot -ef	-f -d -e -z -n -eq -nt -ot -ef -L,-h -ne -lt -le -gt -ge ! -a -o =,== != < > -b -c -g -G -k -O -p -r -s -S -t -u -w -x
 bunzip2,bzcat,bzip2	-d -k -c -1 -t -9	-d,--decompress -z,--compress -k,--keep -f,--force -c,--stdout -t,--test -v,--verbose -q,--quiet -s,--small -L,--license -1,--fast -2 -3 -4 -5 -6 -7 -8 -9,--best --repetitive-fast --repetitive-best
 cal	-3 -y -m -j	-1,--one -3,--three -n:,--months: -S,--span -s,--sunday -m,--monday -t,--saturday -j,--julian -y,--year -Y,--twelve -c:,--columns: --reform: --iso
@@ -97,6 +100,12 @@ ed	-s -p	-E,--extended-regexp -G,--traditional -l,--loose-exit-status -p:,--prom
 egrep,fgrep,grep	-r -n -i -E -F -P -v -c -l -L -o -w -x -A -B -C -q -s -z --include --exclude --exclude-dir --color @-NUM	-E,--extended-regexp -F,--fixed-strings -G,--basic-regexp -P,--perl-regexp -e:,--regexp: -f:,--file: -i,--ignore-case,-y,--y --no-ignore-case -v,--invert-match -w,--word-regexp -x,--line-regexp -c,--count --color?,--colour? -L,--files-without-match -l,--files-with-matches -m:,--max-count: -o,--only-matching -q,--quiet,--silent -s,--no-messages -b,--byte-offset -H,--with-filename -h,--no-filename --label: -n,--line-number -T,--initial-tab -Z,--null -z,--null-data -A:,--after-context: -B:,--before-context: -C:,--context: --group-separator: --no-group-separator -a,--text --binary-files: -I,--I -D:,--devices: -d:,--directories: -r,--recursive -R,--dereference-recursive --include: --exclude: --exclude-dir: --exclude-from: --line-buffered -U,--binary @-NUM
 env	-i -u -S -C	-i,--ignore-environment -0,--null -u:,--unset: -C:,--chdir: -a:,--argv0: -S:,--split-string: -v,--debug --env0-from: --block-signal? --default-signal? --ignore-signal? --list-signal-handling
 ex	@file @editing @substitution @write-quit @visual	-c: -w:,--window: -t:,--tag: -R -s -v -r @file @editing @substitution @write-quit @visual
+fsck	-A -y -n -t	-A -y -n -t: -N -T -R -s -V -M -P -C?
+fsck-minix,fsck.minix	-a -r -f	-a,--auto -r,--repair -f,--force
+mkfs	-t	-t:,--type: -V,--verbose --version
+mkfs-minix,mkfs.minix	-c -n -v	-c,--check -n:,--namelength: -v,-2
+mountpoint	-q -d	-q,--quiet -d,--fs-devno -x,--devno
+umount	-l -f -R -a -t	-l,--lazy -f,--force -R,--recursive -a,--all -t:,--types: -c,--no-canonicalize -q,--quiet -v,--verbose --fake -A,--all-targets -d,--detach-loop -i,--internal-only -n,--no-mtab -O:,--test-opts: -r,--read-only
 vi,view	@file @editing @substitution @write-quit @visual	-c: -w:,--window: -t:,--tag: -R -r @file @editing @substitution @write-quit @visual
 expand	-t -i @-NUM	-t:,--tabs: -i,--initial @-NUM
 expr	match substr index length + - * / %	match,: substr index length + - * / % = != < <= > >= & |
@@ -191,6 +200,7 @@ watch	-n -d -g -e -c -t	-n:,--interval: -p,--precise -d?,--differences? -g,--chg
 wc	-l -w -c -m -L --files0-from	-l,--lines -w,--words -m,--chars -c,--bytes -L,--max-line-length --files0-from: --total: --debug
 which	-a --skip-dot --show-tilde	-a,--all --skip-dot --show-dot --skip-tilde --show-tilde --tty-only -i,--read-alias --skip-alias --read-functions --skip-functions
 who	-a -b -H -m -q -u	-a,--all -b,--boot -d,--dead -H,--heading -l,--login --lookup -m -p,--process -q,--count -r,--runlevel -s,--short -t,--time -T,-w,--mesg,--message,--writable -u,--users
+wipefs	-a -n	-a,--all -n,--no-act -o:,--offset: -i,--noheadings -q,--quiet -t:,--types: -b?,--backup? -f,--force
 write	@user	@user
 xargs	-0 -n -P -I -r -d -a -t	-0,--null -d:,--delimiter: -a:,--arg-file: -e?,--eof?,-E:,--E: -I:,--I:,-i?,--replace? -l?,--max-lines?,-L:,--L: -n:,--max-args: -s:,--max-chars: -x,--exit -P:,--max-procs: --process-slot-var: -r,--no-run-if-empty -t,--verbose -p,--interactive -o,--open-tty --show-limits
 xxd	-r -p -l -s -c -i	-r,--revert -p,--plain,-P,--postscript -i,--include -c:,--cols: -l:,--len: -s:,--seek: -g:,--groupsize: -o:,--offset: -n:,--name: -C,--capitalize -u,--upper -b,--bits -e,--little
@@ -200,3 +210,13 @@ zdiff	-u -L -i -w -q	-l,--paginate --palette: --normal -q,--brief -s,--report-id
 zegrep,zfgrep,zgrep	-e -f -H -h -i -n -c -l -q	-E,--extended-regexp -F,--fixed-strings -G,--basic-regexp -P,--perl-regexp -e:,--regexp: -f:,--file: -i,--ignore-case,-y,--y --no-ignore-case -v,--invert-match -w,--word-regexp -x,--line-regexp -c,--count --color?,--colour? -L,--files-without-match -l,--files-with-matches -m:,--max-count: -o,--only-matching -q,--quiet,--silent -s,--no-messages -b,--byte-offset -H,--with-filename -h,--no-filename --label: -n,--line-number -T,--initial-tab -Z,--null -z,--null-data -A:,--after-context: -B:,--before-context: -C:,--context: --group-separator: --no-group-separator -a,--text --binary-files: -I,--I -D:,--devices: -d:,--directories: -r,--recursive -R,--dereference-recursive --include: --exclude: --exclude-dir: --exclude-from: --line-buffered -U,--binary
 zless	@input	-R -S -N -F -X -i +G +F -m -M -P: -J -s -~ -#: -x: -r -u -U -e -E -K -I -a -A -g -G -p: -j: -t: -T: --lesskey-src: --header: --wordwrap --incsearch @input
 zmore	@input	-n: -s -l -f -d -e -p -c -u @input
+mkpasswd	-m -S -s	-m:,--method: -S:,--salt: -s,--stdin
+useradd	-m -s -G -u -d -r -c	-b:,--base-dir: -c:,--comment: -d:,--home-dir: -D,--defaults -e:,--expiredate: -f:,--inactive: -g:,--gid: -G:,--groups: -k:,--skel: -K:,--key: -l,--no-log-init -m,--create-home -M,--no-create-home -N,--no-user-group -o,--non-unique -p:,--password: -r,--system -R:,--root: -P:,--prefix: -s:,--shell: -u:,--uid: -U,--user-group -Z:,--selinux-user: --badname -F,--add-subids-for-system
+userdel	-r -f	-r,--remove -f,--force -R:,--root: -P:,--prefix: -Z,--selinux-user
+usermod	-G -s -l -L -U -d -m	-a,--append -b,--badname -c:,--comment: -d:,--home: -e:,--expiredate: -f:,--inactive: -g:,--gid: -G:,--groups: -l:,--login: -L,--lock -m,--move-home -o,--non-unique -p:,--password: -r,--remove -R:,--root: -P:,--prefix: -s:,--shell: -u:,--uid: -U,--unlock -v:,--add-subuids: -V:,--del-subuids: -w:,--add-subgids: -W:,--del-subgids: -Z:,--selinux-user: --selinux-range:
+groupadd	-g -r	-f,--force -g:,--gid: -K:,--key: -o,--non-unique -p:,--password: -r,--system -R:,--root: -P:,--prefix:
+groupdel	@group	@group -R:,--root: -P:,--prefix:
+groupmod	-n -g	-g:,--gid: -n:,--new-name: -o,--non-unique -p:,--password: -R:,--root: -P:,--prefix:
+pwck	-r -s	-r,--read-only -s,--sort -R:,--root: -q,--quiet
+grpck	-r -s	-r,--read-only -s,--sort -R:,--root: -S,--silence-warnings
+chage	-l -M -E -d	-l,--list -M:,--maxdays: -E:,--expiredate: -d:,--lastday: -i,--iso8601 -m:,--mindays: -I:,--inactive: -W:,--warndays: -R:,--root: -P:,--prefix:

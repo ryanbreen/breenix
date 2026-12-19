@@ -8,6 +8,7 @@ base64
 basename
 basenc
 bc
+blkid
 bracket
 bunzip2
 bzcat
@@ -55,6 +56,8 @@ find
 flock
 fmt
 fold
+fsck
+fsck-minix
 gawk
 getconf
 getopt
@@ -91,9 +94,13 @@ md5sum
 mesg
 mkdir
 mkfifo
+mkfs
+mkfs-minix
 mknod
+mkpasswd
 mktemp
 more
+mountpoint
 mv
 namei
 nice
@@ -191,6 +198,7 @@ whereis
 which
 who
 whoami
+wipefs
 write
 xargs
 xxd
@@ -219,6 +227,7 @@ crates/bu-color
 crates/bu-copy
 crates/bu-crc
 crates/bu-cron
+crates/bu-crypt
 crates/bu-diag
 crates/bu-diff
 crates/bu-flate
@@ -230,10 +239,13 @@ crates/bu-io
 crates/bu-lines
 crates/bu-locale
 crates/bu-lzw
+crates/bu-minix
+crates/bu-mount
 crates/bu-num
 crates/bu-opt
 crates/bu-pager
 crates/bu-pcre
+crates/bu-probe
 crates/bu-quote
 crates/bu-regex
 crates/bu-roff
