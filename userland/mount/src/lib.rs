@@ -149,6 +149,36 @@ impl Options {
     }
 }
 
+fn canonical(path: &OsStr) -> OsString {
+    std::fs::canonicalize(path)
+        .map(|p| p.into_os_string())
+        .unwrap_or_else(|_| path.to_owned())
+}
+fn already_mounted(active: &[bu_mount::Mount], source: &OsStr, target: &OsStr, flags: u64) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(m) = active
+        .iter()
+        .rev()
+        .find(|m| Path::new(&m.target) == Path::new(target))
+    else {
+        return false;
+    };
+    if flags & BIND != 0 {
+        return match (std::fs::metadata(source), std::fs::metadata(target)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        };
+    }
+    if m.source == source {
+        return true;
+    }
+    let device = bu_probe::devices::resolve(Path::new("/"), source)
+        .ok()
+        .flatten();
+    let path = device.as_deref().unwrap_or(Path::new(source));
+    path.is_absolute() && canonical(path.as_os_str()) == canonical(&m.source)
+}
+
 struct Request<'a> {
     source: &'a OsStr,
     target: &'a OsStr,
@@ -169,9 +199,7 @@ impl Request<'_> {
             if has("no-canonicalize") {
                 path.to_owned()
             } else {
-                std::fs::canonicalize(path)
-                    .map(|v| v.into_os_string())
-                    .unwrap_or_else(|_| path.to_owned())
+                canonical(path)
             }
         };
         let target = resolve(self.target);
@@ -357,15 +385,13 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
             }
             continue;
         }
-        let key = (&row.source, &row.target);
+        let key = (row.source.clone(), canonical(&row.target));
         let note = if req.opts.noauto || row.kind == "swap" {
             "ignored"
-        } else if active.iter().any(|m| (&m.source, &m.target) == key)
-            || done.contains(&(row.source.clone(), row.target.clone()))
-        {
+        } else if already_mounted(&active, &key.0, &key.1, req.opts.flags) || done.contains(&key) {
             "already mounted"
         } else if status(req.perform(p, out)) == 0 {
-            done.insert((row.source.clone(), row.target.clone()));
+            done.insert(key);
             "successfully mounted"
         } else {
             failed = true;
