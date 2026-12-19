@@ -1,0 +1,14 @@
+.TH USERS 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+users \- list login names
+.SH SYNOPSIS
+.B users [FILE]
+.SH DESCRIPTION
+Read FILE or the current session database. Print one sorted line of names.
+A name occurs once for each active session. An empty database prints nothing.
+.SH EXAMPLE
+.EX
+users /run/utmp
+.EE
+.SH SEE ALSO
+who(1)

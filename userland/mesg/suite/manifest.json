@@ -1,0 +1,50 @@
+{
+  "format": 1,
+  "program": "mesg",
+  "binary": "mesg",
+  "cases": [
+    {
+      "id": "query",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "deny",
+      "argv": [
+        "n"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "allow",
+      "argv": [
+        "y"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "tty-y",
+      "argv": [
+        "y"
+      ],
+      "source": "gnu",
+      "steps": [
+        {
+          "exit": true
+        }
+      ]
+    },
+    {
+      "id": "tty-n",
+      "argv": [
+        "n"
+      ],
+      "source": "gnu",
+      "steps": [
+        {
+          "exit": true
+        }
+      ]
+    }
+  ]
+}

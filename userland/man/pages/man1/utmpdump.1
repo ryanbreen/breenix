@@ -1,0 +1,22 @@
+.TH UTMPDUMP 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+utmpdump \- convert binary login records to and from text
+.SH SYNOPSIS
+.B utmpdump [\-r] [\-o OUTPUT] [FILE]
+.SH DESCRIPTION
+Read FILE or standard input. Each line describes a record's type, process ID,
+identifier, login name, terminal, remote host, address, and UTC timestamp.
+The text does not represent every binary field.
+.SH OPTIONS
+.TP
+.B \-r, \-\-reverse
+Read bracketed text and write native binary records.
+.TP
+.B \-o, \-\-output
+Write to OUTPUT in place of standard output.
+.SH EXAMPLE
+.EX
+utmpdump /var/log/wtmp
+.EE
+.SH SEE ALSO
+who(1), last(1)

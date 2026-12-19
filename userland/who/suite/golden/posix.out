@@ -1,0 +1,12 @@
+NAME       LINE         TIME         IDLE          PID COMMENT  EXIT
+           system boot  Jan  1 00:00
+bob      ? tty91        Jan  1 06:00   ?             0 (remote)
+           clock change Jan  1 07:00
+           tty91        Jan  3 08:00                 0 id=id    term=0 exit=0
+carol    ? tty92        Jan  3 09:00   ?             0
+           run-level 0  Jan  3 10:00                   last=S
+           run-level    Jan  3 11:00
+           system boot  Jan  4 00:00
+dave     ? tty92        Jan  4 01:00   ?             0
+           system boot  Jan  5 00:00
+frank    ? tty93        Jan  5 01:00   ?             0

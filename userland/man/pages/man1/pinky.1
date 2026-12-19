@@ -1,0 +1,30 @@
+.TH PINKY 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+pinky \- display login and account details
+.SH SYNOPSIS
+.B pinky [\-sfwiq] [USER]... | \-l [\-bhp] USER...
+.SH DESCRIPTION
+With no names, list every active session. Otherwise select the named accounts.
+.SH OPTIONS
+.TP
+.B \-s
+List terminals, idle times, login times, and remote systems.
+.TP
+.B \-l
+Show account details for each named user, including .project and .plan if readable.
+.TP
+.B \-b, \-h, \-p
+Suppress the home and shell, project, or plan, respectively.
+.TP
+.B \-f
+Suppress headings.
+.TP
+.B \-w, \-i, \-q
+Hide full names. The second option also hides remote hosts.
+The third hides both fields and the idle time.
+.SH EXAMPLE
+.EX
+pinky -s
+.EE
+.SH SEE ALSO
+who(1), users(1)

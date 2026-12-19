@@ -1,0 +1,3 @@
+pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
+    last::history(true, env!("CARGO_PKG_VERSION"), argv)
+}

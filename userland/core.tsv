@@ -72,6 +72,7 @@ lzcat
 lzma
 man
 md5sum
+mesg
 mkdir
 mkfifo
 mknod
@@ -81,10 +82,12 @@ mv
 nice
 nl
 nohup
+nologin
 nproc
 od
 paste
 patch
+pinky
 printenv
 printf
 pwd
@@ -138,6 +141,8 @@ unlink
 unlzma
 unxz
 unzip
+users
+utmpdump
 uudecode
 uuencode
 vdir
@@ -146,6 +151,7 @@ view
 watch
 wc
 which
+who
 whoami
 xargs
 xxd
@@ -192,5 +198,6 @@ crates/bu-run
 crates/bu-screen
 crates/bu-sys
 crates/bu-time
+crates/bu-utmp
 crates/bu-walk
 crates/bu-xz

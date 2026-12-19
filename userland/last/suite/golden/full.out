@@ -1,0 +1,13 @@
+frank    tty2         Fri Jan  5 01:00:00 2024   gone - no logout
+reboot   system boot  Fri Jan  5 00:00:00 2024   still running
+dave     tty1         Thu Jan  4 01:00:00 2024 - crash                     (23:00)
+reboot   system boot  Thu Jan  4 00:00:00 2024   still running
+shutdown system down  Wed Jan  3 11:00:00 2024 - Thu Jan  4 00:00:00 2024  (13:00)
+runlevel (to lvl 0)   Wed Jan  3 10:00:00 2024 - Wed Jan  3 11:00:00 2024  (01:00)
+carol    tty1         Wed Jan  3 09:00:00 2024 - down                      (01:00)
+date     new time     Mon Jan  1 07:00:00 2024
+date     old time     Mon Jan  1 07:00:00 2024
+bob      pts/0        Mon Jan  1 06:00:00 2024 - Wed Jan  3 08:00:00 2024 (2+02:00)    remote
+reboot   system boot  Mon Jan  1 00:00:00 2024 - Wed Jan  3 10:00:00 2024 (2+10:00)
+
+mix begins Mon Jan  1 00:00:00 2024

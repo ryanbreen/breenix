@@ -20,6 +20,12 @@ bu-pager = { path = "../bu-pager" }
 
 [dependencies]
 bu-sys = { path = "../bu-sys" }
+mesg = { path = "../../mesg" }
+nologin = { path = "../../nologin" }
+pinky = { path = "../../pinky" }
+users = { path = "../../users" }
+utmpdump = { path = "../../utmpdump" }
+who = { path = "../../who" }
 ar = { path = "../../ar" }
 arch = { path = "../../arch" }
 awk = { path = "../../awk" }
@@ -184,6 +190,10 @@ zmore = { path = "../../zmore" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
+last = { path = "../../last" }
+lastb = { path = "../../lastb" }
+lastlog = { path = "../../lastlog" }
+w = { path = "../../w" }
 adjtimex = { path = "../../adjtimex" }
 btest = { path = "../../btest" }
 chrt = { path = "../../chrt" }
