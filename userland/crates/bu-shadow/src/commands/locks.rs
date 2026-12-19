@@ -29,6 +29,11 @@ fn saved(pid: u32, name: &str) -> String {
     format!("{PRIVATE}{pid}/original-{name}")
 }
 
+/// The new contents of a database that the set replaces, also under etc.
+fn replacement(pid: u32, name: &str) -> String {
+    format!("{PRIVATE}{pid}/replacement-{name}")
+}
+
 fn sync(dir: &Path) -> Result<()> {
     fs::File::open(dir)
         .and_then(|f| f.sync_all())
@@ -37,7 +42,7 @@ fn sync(dir: &Path) -> Result<()> {
 
 /// Call before the first rename of a set. The copies are complete before the
 /// journal names them.
-pub(super) fn begin(root: &Path) -> Result<()> {
+pub(super) fn begin(root: &Path, writes: &[Change]) -> Result<()> {
     let (etc, pid) = (root.join("etc"), std::process::id());
     let create = |path: PathBuf, bytes: &[u8]| {
         fs::OpenOptions::new()
@@ -53,6 +58,9 @@ pub(super) fn begin(root: &Path) -> Result<()> {
             create(etc.join(saved(pid, name)), &bytes)?
         }
     }
+    for (name, _, bytes, _) in writes {
+        create(etc.join(replacement(pid, name)), bytes)?
+    }
     sync(&private(&etc, pid))?;
     create(journal(root, pid), b"")
 }
@@ -63,18 +71,28 @@ pub(super) fn commit(root: &Path, pid: u32) -> Result<()> {
     sync(&private(&root.join("etc"), pid))
 }
 
-/// Put back the bytes of each database that the writer replaced.
+/// Put back the bytes of each database that the writer replaced. The account
+/// functions of libbreenix do not know the journal. If one of them, or an
+/// administrator, has changed a file of the set since, the set is no longer
+/// this writer's to undo, and its files stay as they are.
 fn restore(root: &Path, pid: u32) -> Result<()> {
     let mut writes = Vec::new();
     for (name, mode) in TABLES {
+        let Some(replacement) = read(root, &replacement(pid, name), 0o600)? else {
+            continue;
+        };
         let original = read(root, &saved(pid, name), 0o600)?;
         let current = read(root, name, mode)?;
-        if original != current {
-            let (Some(original), Some(current)) = (original, current) else {
-                return Err(format!("cannot restore {name}"));
-            };
-            writes.push((name, mode, original, current));
+        let (Some(original), Some(current)) = (original, current) else {
+            return Err(format!("cannot restore {name}"));
+        };
+        if current == original {
+            continue;
         }
+        if current != replacement {
+            return Ok(());
+        }
+        writes.push((name, mode, original, current));
     }
     ac::replace_set(root, &writes, &mut || Ok(()))
 }
@@ -143,9 +161,11 @@ fn sweep(etc: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Under .pwd.lock, and before a read of the databases. Reclaim only our own
-/// abandoned hard links. A foreign lock (even one containing a dead PID) has
-/// no matching private marker.
+/// Under .pwd.lock, and before a read of the databases. A writer holds that
+/// lock until it has released its hard links, so links that are here now are
+/// abandoned. Its process ID cannot show that: a dead writer keeps it until it
+/// is reaped, and another process may have it since. A foreign lock has no
+/// matching private marker, and stays.
 pub(crate) fn reclaim(root: &Path) -> Result<()> {
     let etc = root.join("etc");
     for name in NAMES {
@@ -158,20 +178,16 @@ pub(crate) fn reclaim(root: &Path) -> Result<()> {
         }
         let Some(pid) = fs::read_to_string(&path)
             .ok()
-            .and_then(|s| s.strip_suffix('\n')?.parse::<i32>().ok())
-            .filter(|&pid| pid > 0)
+            .and_then(|s| s.strip_suffix('\n')?.parse::<u32>().ok())
         else {
             continue;
         };
-        if pid as u32 != std::process::id() && !bu_sys::process_gone(pid) {
-            continue;
-        }
-        let dir = private(&etc, pid as u32);
+        let dir = private(&etc, pid);
         if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
             && fs::symlink_metadata(dir.join("pid"))
                 .is_ok_and(|m| (m.dev(), m.ino()) == (lock.dev(), lock.ino()))
         {
-            recover(root, pid as u32)?;
+            recover(root, pid)?;
         }
     }
     Ok(())

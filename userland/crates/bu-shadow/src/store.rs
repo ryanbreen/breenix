@@ -5,6 +5,8 @@ use std::{collections::BTreeSet, fs::File, io::Read, os::unix::fs::MetadataExt};
 const LIMIT: usize = 1 << 20;
 pub type Row = Vec<Vec<u8>>;
 pub type Table = Vec<Row>;
+/// A database, its mode, its new bytes, and its present bytes.
+pub type Change = (&'static str, u32, Vec<u8>, Vec<u8>);
 #[derive(Clone, PartialEq, Eq)]
 pub struct Db {
     pub users: Table,
@@ -219,12 +221,8 @@ impl Db {
         }
         Ok(())
     }
-    pub fn publish(
-        &self,
-        root: &Path,
-        old: &Db,
-        checkpoint: &mut dyn FnMut() -> Result<()>,
-    ) -> Result<()> {
+    /// The databases that differ from `old`, in the order of publication.
+    pub fn writes(&self, root: &Path, old: &Db) -> Result<Vec<Change>> {
         self.validate_edit()?;
         let mut writes = Vec::new();
         let mut queue = |name, mode, before: &Table, after: &Table| -> Result<()> {
@@ -240,6 +238,6 @@ impl Db {
         }
         queue("group", 0o644, &old.groups, &self.groups)?;
         queue("passwd", 0o644, &old.users, &self.users)?;
-        ac::replace_set(root, &writes, checkpoint)
+        Ok(writes)
     }
 }

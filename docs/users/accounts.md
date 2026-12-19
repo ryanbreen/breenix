@@ -100,15 +100,22 @@ may keep the name of a user who has no account, and may not add one.
 Two separate runs, vipw and then vipw -s, cannot add, delete, or rename an
 entry. The first would leave an account that the other commands refuse.
 
-Before these commands publish, they copy the four files into the private
-directory, and a `publishing` file there then marks the set as incomplete. If
-the writer dies before it removes that file, the cleanup child puts the
-original bytes back. An account command that gets the record lock first does
-the same before it reads the files. A failed undo keeps the copies and the
-locks, and the next command tries again. If one of the four lock files was
-removed by hand, the copies count as out of date and are not used. If the
-power fails between two renames, each file is still old or new, but the two
-can disagree.
+Before these commands publish, they copy the four files and the new contents
+into the private directory, and a `publishing` file there then marks the set as
+incomplete. If the writer dies before it removes that file, the cleanup child
+puts the original bytes back. An account command that gets the record lock
+first does the same before it reads the files. The writer's process ID does not
+matter for this. A dead writer may not be reaped yet, and its number may belong
+to another process by now. A failed undo keeps the copies and the locks, and
+the next command tries again.
+
+The undo writes only the files that the lost edit replaced. The account
+functions of libbreenix and the boot-time merge of factory accounts do not read
+the `publishing` file. If one of those files no longer has the lost edit's
+contents, someone changed it later, and the undo does not write to the set. If
+one of the four lock files was removed by hand, the copies count as out of date
+and are not used. If the power fails between two renames, each file is still
+old or new, but the two can disagree.
 The Debian-style service account default uses the local name for GID 65534
 when nogroup is absent. The image provides /usr/sbin/nologin via /bin/nologin.
 
@@ -124,8 +131,9 @@ The host fixture in `userland/crates/bu-shadow/tests/account_commands.py`
 takes the directory of standalone binaries and checks publication, lock
 contention, and cleanup when the editor's parent is killed. `paired_edits.py`
 in the same directory adds, deletes, and renames entries with vipw and vigr,
-and ends them with a signal at each prompt and editor. A bu-shadow unit test
-kills a publication at each of its steps.
+and ends them with a signal at each prompt and editor. The bu-shadow unit tests
+kill a publication at each of its steps, and check that a change made after a
+lost edit survives the undo.
 Account tools and password changes append sanitized records to the 0640
 authentication log, fsync it, and send the record to the root-only `/dev/kmsg`
 audit sink. Records contain action and result fields, omitting passwords and hashes.

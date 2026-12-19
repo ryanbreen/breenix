@@ -171,9 +171,10 @@ fn publish_at(
         let bytes = encode(groups::protected(&mut old), "gshadow")?;
         ac::replace(root, "gshadow", &bytes, 0o600, checkpoint)?;
     }
-    locks::begin(root)?;
+    let writes = db.writes(root, &old)?;
+    locks::begin(root, &writes)?;
     checkpoint()?;
-    db.publish(root, &old, checkpoint)?;
+    ac::replace_set(root, &writes, checkpoint)?;
     locks::commit(root, std::process::id())
 }
 
