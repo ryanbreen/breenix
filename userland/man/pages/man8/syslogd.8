@@ -4,7 +4,7 @@ syslogd \- route system log datagrams
 .SH SYNOPSIS
 .B syslogd [\-nSr] [\-f FILE] [\-p PATH] [\-b ADDRESS] [\-B PORT]
 .SH DESCRIPTION
-Read local datagrams on the system socket, or on PATH with \-p. The image does not start this service automatically. \-n runs in the foreground. \-r enables UDP reception on port 514. \-b and \-B choose the bind address and port.
+Read local datagrams on the system socket (/run/log on Breenix), or on PATH with \-p. The image does not start this service automatically. \-n runs in the foreground. \-r enables UDP reception on port 514. \-b and \-B choose the bind address and port.
 .PP
 \-f selects a file instead of /etc/syslog.conf. Each line contains a selector and destination. Separate facilities by commas, and successive selectors by semicolons. A level includes more urgent messages. Use = for an exact level, ! for exclusion, and none to disable a facility.
 .PP

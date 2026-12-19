@@ -11,6 +11,8 @@ pub const SOCKET: &str = if cfg!(target_os = "macos") {
     "/var/run/syslog"
 } else if cfg!(target_os = "freebsd") {
     "/var/run/log"
+} else if cfg!(target_os = "breenix") {
+    "/run/log"
 } else {
     "/dev/log"
 };
