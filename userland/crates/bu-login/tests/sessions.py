@@ -513,22 +513,55 @@ def test_account_removal():
         assert "ub" not in text and "extra" not in text, text
     assert os.stat("/etc/shadow").st_mode & 0o777 == 0o600
     assert subprocess.run([BINS / "deluser", "ua"], user=2001, capture_output=True).returncode == 54
-    # A kill at any moment leaves whole files, no secret copies, and no locks.
-    for delay in range(0, 40, 2):
-        before = Path("/etc/passwd").read_text()
-        child = subprocess.Popen([BINS / "addgroup", "kill"], stderr=subprocess.DEVNULL)
-        time.sleep(delay / 1000)
-        child.kill()
-        child.wait()
-        run("addgroup", "after")
-        run("delgroup", "after")
-        subprocess.run([BINS / "delgroup", "--system", "kill"], capture_output=True)
-        subprocess.run([BINS / "delgroup", "kill"], capture_output=True)
-        assert Path("/etc/passwd").read_text() == before
-        left = {p.name for p in Path("/etc").iterdir()}
-        assert not {n for n in left if n.endswith("+") or n.startswith(".account-edit")}, left
-        assert not {n for n in left if n.endswith(".lock")} - {".pwd.lock"}, left
 
+
+def test_interrupted_writer():
+    """A kill at any moment leaves each file whole, and the recovery child
+    leaves the state before or after the edit, no secret copies, and no locks."""
+    names = ("group", "gshadow", "passwd", "shadow")
+    state = lambda: tuple(Path("/etc", name).read_bytes() for name in names)
+    rows = [row.split(":") for row in Path("/etc/group").read_text().splitlines()]
+    put("/etc/gshadow", "".join(f"{row[0]}:!::{row[3]}\n" for row in rows), 0o600)
+
+    def leftovers():
+        found = {p.name for p in Path("/etc").iterdir()}
+        return {n for n in found if n.endswith(("+", ".lock")) or n.startswith(".account-edit")} - {".pwd.lock"}
+
+    def run(tool):
+        subprocess.run([BINS / tool, "kill"], check=True, capture_output=True)
+
+    old = state()
+    start = time.monotonic()
+    run("addgroup")
+    whole = time.monotonic() - start
+    new = state()
+    # The edit changes group and gshadow, and nothing else.
+    assert [a != b for a, b in zip(old, new)] == [True, True, False, False], new
+    run("delgroup")
+    assert state() == old
+    ends = []
+    for step in range(20):
+        child = subprocess.Popen([BINS / "addgroup", "kill"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        time.sleep(whole * step / 16)
+        child.kill()
+        status = child.wait()
+        found = state()
+        # gshadow is renamed before group. The set is not one transaction.
+        assert found in (old, (old[0], *new[1:]), new), (status, found)
+        deadline = time.monotonic() + 10
+        while leftovers():
+            assert time.monotonic() < deadline, leftovers()
+            time.sleep(0.002)
+        found = state()
+        # No later command has run, so this is what the recovery left.
+        assert found in ((new,) if status == 0 else (old, new)), (status, found)
+        assert status in (0, -signal.SIGKILL), (status, child.stdout.read())
+        child.stdout.close()
+        ends.append(status)
+        if found == new:
+            run("delgroup")
+            assert state() == old
+    assert -signal.SIGKILL in ends, ends
 
 install()
 failed = False
