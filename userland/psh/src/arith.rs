@@ -1,12 +1,14 @@
 //! Arithmetic expansion: C's signed integer expressions on 64-bit values,
 //! POSIX.1-2024 XCU 2.6.4.
-use crate::ast::Bytes;
+use crate::{ast::Bytes, condition::MATCHES};
 
 /// The variables an expression reads and assigns.
 pub trait Variables {
     /// The value, or an error when `set -u` rejects an unset name.
     fn value(&mut self, name: &[u8]) -> Result<Option<Bytes>, Bytes>;
     fn assign(&mut self, name: &[u8], value: i64) -> Result<(), Bytes>;
+    /// An element of `BASH_REMATCH`, the one name with subscripts.
+    fn matched(&self, index: i64) -> Option<Bytes>;
     /// Whether another level of nesting no longer fits on the stack.
     fn deep(&self) -> bool;
 }
@@ -292,6 +294,9 @@ impl Reader<'_> {
         if let Some(name) = self.name() {
             self.token = self.pos;
             self.pos += name.len();
+            if name == MATCHES && self.text.get(self.pos) == Some(&b'[') {
+                return self.element(live);
+            }
             for (operator, step) in [("++", 1), ("--", -1)] {
                 if self.take(operator) {
                     let new = self.step(&name, step, live)?;
@@ -311,6 +316,22 @@ impl Reader<'_> {
         }
     }
 
+    /// The value of an element, from its bracket on.
+    fn element(&mut self, live: bool) -> Value {
+        let name = self.token;
+        self.pos += 1;
+        let empty = self.starts("]");
+        let index = if empty { 0 } else { self.comma(live)? };
+        if empty || !self.take("]") {
+            self.token = name;
+            return self.fail("bad array subscript");
+        }
+        match self.variables.matched(index).filter(|_| live) {
+            Some(text) => self.contents(&text),
+            None => Ok(0),
+        }
+    }
+
     fn step(&mut self, name: &[u8], step: i64, live: bool) -> Value {
         if !live {
             return Ok(0);
@@ -321,16 +342,21 @@ impl Reader<'_> {
     }
 
     fn variable(&mut self, name: &[u8]) -> Value {
-        let Some(text) = self.variables.value(name)? else {
-            return Ok(0);
-        };
-        if let Some(number) = std::str::from_utf8(&text).ok().and_then(plain_number) {
+        match self.variables.value(name)? {
+            Some(text) => self.contents(&text),
+            None => Ok(0),
+        }
+    }
+
+    /// The number that the text of a variable stands for.
+    fn contents(&mut self, text: &[u8]) -> Value {
+        if let Some(number) = std::str::from_utf8(text).ok().and_then(plain_number) {
             return Ok(number);
         }
         if self.depth == MAX_DEPTH {
             return self.fail("expression recursion level exceeded");
         }
-        evaluate_at(&text, self.variables, self.depth + 1)
+        evaluate_at(text, self.variables, self.depth + 1)
     }
 
     fn number(&mut self) -> Value {

@@ -164,6 +164,9 @@ impl arith::Variables for Shell {
             .then_some(())
             .ok_or_else(Vec::new)
     }
+    fn matched(&self, index: i64) -> Option<Bytes> {
+        Shell::matched(self, index)
+    }
     fn deep(&self) -> bool {
         crate::input::Host::deep(self)
     }
