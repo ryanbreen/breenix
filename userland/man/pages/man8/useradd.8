@@ -1,0 +1,48 @@
+.TH USERADD 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+useradd \- create a locked account
+.SH SYNOPSIS
+.B useradd [OPTIONS] LOGIN
+.SH DESCRIPTION
+The live database requires root. Database and configuration files are limited to 1 MiB each. Updates use the shared password lock and publish each file atomically.
+Dates are UTC calendar dates (YYYY-MM-DD) or day counts since 1970. Use -1 to clear an interval or date.
+Skeleton directories are limited to 64 levels. Links and special files are refused.
+.TP
+.B \-m, \-\-create\-home
+Populate a private home from the skeleton.
+.TP
+.B \-s, \-\-shell PATH
+Set the login shell.
+.TP
+.B \-G, \-\-groups LIST
+Set comma-separated supplementary groups.
+.TP
+.B \-u, \-\-uid ID
+Select an unused user ID.
+.TP
+.B \-d, \-\-home\-dir PATH
+Set the home path.
+.TP
+.B \-r, \-\-system
+Allocate in the system ID range.
+.TP
+.B \-c, \-\-comment TEXT
+Set the account comment.
+.TP
+.B \-g, \-\-gid GROUP
+Select a primary group.
+.TP
+.B \-e, \-\-expiredate DATE
+Set the expiry day or clear with -1.
+.TP
+.B \-M, \-\-no\-create\-home
+Leave the filesystem unchanged.
+.TP
+.B \-P, \-\-prefix DIR
+Edit a caller-owned offline database.
+.TP
+.B \-U, \-\-user\-group
+Create a same-named private group.
+.TP
+.B \-R, \-\-root DIR
+Resolve account paths under DIR.

@@ -1,0 +1,7 @@
+Usage: groupmod [OPTIONS] GROUP
+Rename a group or change its numeric id.
+  -n, --new-name NAME  Set the new group name.
+  -g, --gid ID  Select an unused group ID.
+  -R, --root DIR  Resolve account paths under DIR.
+  -P, --prefix DIR  Edit a caller-owned offline database.
+  -h, --help  Show usage.

@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "program": "grpck",
+  "binary": "grpck",
+  "cases": [
+    {
+      "id": "sort",
+      "argv": [
+        "-s",
+        "db/etc/group",
+        "db/etc/gshadow"
+      ],
+      "source": "gnu",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow"
+      ]
+    },
+    {
+      "id": "read",
+      "argv": [
+        "-r",
+        "db/etc/group",
+        "db/etc/gshadow"
+      ],
+      "source": "gnu",
+      "fixture": "check",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "program": "bu-shadow",
+  "binary": "bu-shadow",
+  "cases": [
+    {
+      "id": "unsafe",
+      "fixture": "unsafe",
+      "source": "manual",
+      "argv": [
+        "-P",
+        "db",
+        "build"
+      ],
+      "tree": [
+        "db/etc/shadow+"
+      ]
+    }
+  ],
+  "provenance": "Breenix rejects a symlink to a secret database and clears the abandoned scratch file under the lock."
+}
