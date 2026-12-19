@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "adduser"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
 name = "adjtimex"
 version = "0.1.4"
 dependencies = [
@@ -159,6 +166,7 @@ dependencies = [
 name = "bu"
 version = "0.1.4"
 dependencies = [
+ "adduser",
  "adjtimex",
  "ar",
  "arch",
@@ -183,11 +191,14 @@ dependencies = [
  "cal",
  "cat",
  "chage",
+ "chfn",
  "chgrp",
  "chmod",
  "chown",
+ "chpasswd",
  "chroot",
  "chrt",
+ "chsh",
  "chvt",
  "cksum",
  "clear",
@@ -247,6 +258,7 @@ dependencies = [
  "gawk",
  "getconf",
  "getopt",
+ "gpasswd",
  "grep",
  "groupadd",
  "groupdel",
@@ -320,6 +332,7 @@ dependencies = [
  "mv",
  "namei",
  "nc",
+ "newgrp",
  "nice",
  "nl",
  "nohup",
@@ -330,6 +343,7 @@ dependencies = [
  "od",
  "openvt",
  "partprobe",
+ "passwd",
  "paste",
  "patch",
  "pathchk",
@@ -373,6 +387,7 @@ dependencies = [
  "setlogcons",
  "setsid",
  "sfdisk",
+ "sg",
  "sha1sum",
  "sha224sum",
  "sha256sum",
@@ -442,6 +457,8 @@ dependencies = [
  "vdir",
  "vi",
  "view",
+ "vigr",
+ "vipw",
  "vmstat",
  "w",
  "wall",
@@ -793,6 +810,7 @@ dependencies = [
 name = "bu-shadow"
 version = "0.1.0"
 dependencies = [
+ "bu-crypt",
  "bu-opt",
  "bu-sys",
  "bu-time",
@@ -924,6 +942,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "chfn"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
 name = "chgrp"
 version = "0.1.4"
 dependencies = [
@@ -950,6 +975,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "chpasswd"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
 name = "chroot"
 version = "0.1.4"
 dependencies = [
@@ -966,6 +998,13 @@ dependencies = [
  "bu-opt",
  "bu-sched",
  "bu-sys",
+]
+
+[[package]]
+name = "chsh"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]
@@ -1581,6 +1620,13 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "gpasswd"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]
@@ -2292,6 +2338,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "newgrp"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
 name = "nice"
 version = "0.1.4"
 dependencies = [
@@ -2384,6 +2437,13 @@ dependencies = [
  "bu-part",
  "bu-probe",
  "bu-sys",
+]
+
+[[package]]
+name = "passwd"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]
@@ -2815,6 +2875,13 @@ dependencies = [
  "bu-probe",
  "bu-sys",
  "bu-uuid",
+]
+
+[[package]]
+name = "sg"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]
@@ -3493,6 +3560,20 @@ name = "view"
 version = "0.1.4"
 dependencies = [
  "vi",
+]
+
+[[package]]
+name = "vigr"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
+name = "vipw"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]

@@ -1,0 +1,27 @@
+.TH VIPW 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+vipw \- Edit the password database under the password lock
+.SH SYNOPSIS
+.B vipw [OPTIONS]
+.SH DESCRIPTION
+VISUAL or EDITOR names an executable. The default is vi. A failed editor or inconsistent database cancels publication.
+Database files are limited to 1 MiB. Only a process without elevated IDs may select an offline tree.
+.SH OPTIONS
+.TP
+.B \-s, \-\-shadow
+Edit the protected counterpart.
+.TP
+.B \-g, \-\-group
+Choose group records.
+.TP
+.B \-p, \-\-passwd
+Choose user records.
+.TP
+.B \-q, \-\-quiet
+Suppress the unchanged message.
+.TP
+.B \-h, \-\-help
+Show usage.
+.TP
+.B \-R, \-\-root DIR
+Use an offline account tree owned by the caller.

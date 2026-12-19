@@ -249,3 +249,13 @@ rdate	-p -s	-p -s
 ss	-tulpn -s -a @state	-tulpn -s,--summary -a,--all @state -t,--tcp -u,--udp -l,--listening -p,--processes -n,--numeric -H,--no-header -4,--ipv4 -6,--ipv6 -h,--help -V,--version -N:,--net: -O,--oneline -r,--resolve -o,--options -e,--extended -m,--memory -i,--info --inet-sockopt -K,--kill -w,--raw -x,--unix -S,--sctp --vsock --tipc --xdp -d,--dccp -0,--packet -f:,--family: -A:,--query: -D:,--diag: -F:,--filter: -E,--events -Z,--context -z,--contexts --cgroup --bpf
 telnet	@host-port @escape	@host-port @escape -4 -6 -8,--binary -L,--binary-output -e:,--escape: -E,--no-escape -a,--login -c,--no-rc -d,--debug -l:,--user: -n:,--trace: -r,--rlogin -x,--encrypt
 tftp	-m	-m:
+passwd	-l -u -d -e -S	-l,--lock -u,--unlock -d,--delete -e,--expire -S,--status -a,--all -i:,--inactive: -k,--keep-tokens -n:,--mindays: -q,--quiet -r:,--repository: -R:,--root: -P:,--prefix: -w:,--warndays: -x:,--maxdays:
+chpasswd	-e -c	-e,--encrypted -c:,--crypt-method: -m,--md5 -R:,--root: -P:,--prefix: -s:,--sha-rounds:
+chsh	-s -l	-s:,--shell: -l,--list-shells -h,--help -V,--version
+chfn	-f -r -w	-f:,--full-name: -r:,-o:,--office:,--room: -w:,-p:,--office-phone:,--work-phone: -h:,--home-phone: -u,--help -V,--version
+gpasswd	-a -d -A -M	-a:,--add: -d:,--delete: -A:,--administrators: -M:,--members: -r,--remove-password -R,--restrict -Q:,--root: -h,--help
+newgrp	@group	@group
+sg	-c	-c:,--command:
+vipw	-s	-s,--shadow -p,--passwd -g,--group -q,--quiet
+vigr	-s	-s,--shadow -p,--passwd -g,--group -q,--quiet
+adduser	--system --group --home --shell --disabled-password	--system --group --home: --shell: --disabled-password

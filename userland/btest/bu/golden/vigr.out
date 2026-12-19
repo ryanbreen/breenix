@@ -1,0 +1,8 @@
+Usage: vigr [OPTIONS]
+Edit the group database under the password lock.
+  -s, --shadow  Edit the protected counterpart.
+  -g, --group  Choose group records.
+  -p, --passwd  Choose user records.
+  -q, --quiet  Suppress the unchanged message.
+  -h, --help  Show usage.
+  -R, --root DIR  Use an offline account tree owned by the caller.
