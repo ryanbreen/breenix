@@ -7,6 +7,8 @@ wall \- broadcast a notice to login terminals
 Read standard input with no operands. Otherwise, join the words of the
 message with spaces, or read a single named file. When running with
 elevated group privileges, only root may use a file operand.
+A message from a file or standard input can have 64 KiB. Send nothing and fail
+if it is longer.
 .PP
 Wrap and pad the notice to 79 columns and end each row with a carriage
 return and a newline. Skip terminals that cannot be opened for writing.

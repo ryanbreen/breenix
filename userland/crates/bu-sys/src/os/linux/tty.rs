@@ -207,6 +207,18 @@ pub fn pty_closed(error: &io::Error) -> bool {
     error.raw_os_error() == Some(EIO)
 }
 
+/// Wait until a terminal accepts output. Typed input does not end the wait,
+/// as it does in poll_terminal.
+pub fn poll_output(fd: BorrowedFd<'_>, timeout_ms: i32) -> io::Result<bool> {
+    let mut fds = [PollFd {
+        fd: fd.as_raw_fd(),
+        events: POLLOUT,
+        revents: 0,
+    }];
+    wait_ready(&mut fds, timeout_ms)?;
+    Ok(fds[0].revents & POLLOUT != 0)
+}
+
 pub(crate) fn poll_empty(timeout: i32) -> io::Result<()> {
     wait_ready(&mut [], timeout)
 }

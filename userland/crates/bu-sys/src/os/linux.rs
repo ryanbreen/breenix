@@ -158,6 +158,7 @@ table! {
     "open(2), chown(2), tcgetattr(3)" => errno_files {
         EPERM: i32 = 1;
         ENXIO: i32 = 6;
+        EMFILE: i32 = 24;
         ENOTTY: i32 = 25;
         ELOOP: i32 = 40;
     }
