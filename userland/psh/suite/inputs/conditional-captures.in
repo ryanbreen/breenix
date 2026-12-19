@@ -13,3 +13,5 @@ echo $((BASH_REMATCH[i] * 2)) $((0 && BASH_REMATCH[1/0]))
 echo "${BASH_REMATCH["$i"]}" ${BASH_REMATCH["1"]} "${#BASH_REMATCH["$i"]}" "${BASH_REMATCH["9"]-none}"
 echo "${BASH_REMATCH["${BASH_REMATCH["$i"]}"-11]%2}"
 (echo "${BASH_REMATCH["@"]}")
+BASH_REMATCH=new; echo "$BASH_REMATCH ${BASH_REMATCH[1]-gone}"
+unset BASH_REMATCH; BASH_REMATCH=new; echo "${BASH_REMATCH[@]} ${BASH_REMATCH[1]-gone}"

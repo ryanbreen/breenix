@@ -1,6 +1,7 @@
 //! Built-in utilities, POSIX.1-2024 XCU 2.15 and the pages it names.
 use crate::{
     ast::Bytes,
+    condition::MATCHES,
     directory, exec,
     exec::{Found, Lookup},
     fc,
@@ -457,6 +458,9 @@ fn unset(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
                 shell.variables.remove(name);
                 if name == b"PATH" {
                     shell.hashed.clear();
+                }
+                if name == MATCHES {
+                    shell.matches.clear();
                 }
             }
             // Without an option a name can also be a function's.
