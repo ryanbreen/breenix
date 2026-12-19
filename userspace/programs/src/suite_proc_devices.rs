@@ -228,6 +228,14 @@ pub(super) fn offsets() -> CaseResult {
         assert_eq!(call(nr::PWRITE64, reader.as_raw_fd() as u64, at, 0), EBADF, "pwrite {name}, read only");
         assert_eq!(call(nr::PREAD64, writer.as_raw_fd() as u64, at, 0), EBADF, "pread {name}, write only");
     }
+    // random(4) limits a whole call, however many buffers it fills.
+    let (random, mut bytes) = (open("random", true, false), [0u8; 513]);
+    let at = bytes.as_mut_ptr() as u64;
+    let iov = [at, 512, at + 512, 1];
+    let limited = unsafe { raw::syscall4(VECTORS.0, random.as_raw_fd() as u64, iov.as_ptr() as u64, 2, 7) } as i64;
+    // A new uinput names no device yet: EAGAIN is its read, not a refused offset.
+    let unnamed = call(nr::PREAD64, open("uinput", true, true).as_raw_fd() as u64, bytes.as_mut_ptr(), 7);
+    assert_eq!((limited, unnamed), (512, -11), "preadv random, and pread uinput");
     // vcs(4): the screen has a size and offsets, so pread names one cell.
     let mut screen = open("vcsa1", true, false);
     let mut header = [0u8; 2];
@@ -312,5 +320,77 @@ pub(super) fn interrupt_echo() -> CaseResult {
         ],
     );
     assert!(!shown.windows(4).any(|window| window == b"^C\r\n"), "{:?}", String::from_utf8_lossy(&shown));
+    Ok(())
+}
+
+/// One preadv(2) of /dev/ufs takes one request and fills the buffers in order
+/// (docs/fs/ufs.md): a Getattr is all header, and a Lookup goes past it.
+pub(super) fn record_vectors() -> CaseResult {
+    use ufs_abi::{payload::{Attr, ROOT, S_IFDIR}, Op, Reply, Request, MAX_DATA, REQUEST_HEADER};
+    let directory = format!("/tmp/record-vectors-{}", std::process::id());
+    fs::create_dir(&directory).unwrap();
+    let mut device = OpenOptions::new().read(true).write(true).open("/dev/ufs").unwrap();
+    let fd = device.as_raw_fd() as u32;
+    // SAFETY: the mount data is a live u32 descriptor, copied during mount.
+    unsafe { libbreenix::fs::mount("vectors", &directory, "ufs", 0, (&fd as *const u32).cast()) }.unwrap();
+    let root = directory.clone();
+    let client = std::thread::spawn(move || {
+        let found = fs::metadata(&root).map(|attrs| attrs.is_dir());
+        (found.ok(), fs::metadata(format!("{root}/absent")).unwrap_err().raw_os_error())
+    });
+    let mut operations = Vec::new();
+    while operations.last() != Some(&Op::Lookup) {
+        let (mut header, mut payload) = ([0u8; REQUEST_HEADER], vec![0u8; MAX_DATA]);
+        let iov = [header.as_mut_ptr() as u64, header.len() as u64, payload.as_mut_ptr() as u64, payload.len() as u64];
+        let n = unsafe { raw::syscall4(VECTORS.0, fd as u64, iov.as_ptr() as u64, 2, 0) } as i64;
+        assert!(n >= REQUEST_HEADER as i64, "preadv gave {n} after {operations:?}");
+        let mut message = header.to_vec();
+        message.extend_from_slice(&payload[..n as usize - REQUEST_HEADER]);
+        let request = Request::decode(&message).unwrap();
+        let mut attrs = [0u8; Attr::SIZE];
+        let (errno, answer) = if request.op == Op::Getattr {
+            Attr { node: ROOT, size: 0, mode: S_IFDIR | 0o755, nlink: 2, uid: 0, gid: 0, atime_ns: 0, mtime_ns: 0 }
+                .encode(&mut attrs).unwrap();
+            (0, &attrs[..])
+        } else {
+            assert_eq!((request.op, request.payload), (Op::Lookup, &b"\x06\0absent"[..]));
+            (-2, &[][..])
+        };
+        let mut reply = [0u8; 128];
+        let n = Reply { id: request.id, errno, payload: answer }.encode(&mut reply).unwrap();
+        assert_eq!(device.write(&reply[..n]).unwrap(), n);
+        operations.push(request.op);
+    }
+    assert!(operations.contains(&Op::Getattr), "{operations:?}");
+    assert_eq!(client.join().unwrap(), (Some(true), Some(2)));
+    libbreenix::fs::umount2(&directory, 0).unwrap();
+    fs::remove_dir(&directory).unwrap();
+    Ok(())
+}
+
+/// A shell whose foreground job ends or stops by a terminal signal starts its
+/// prompt on a new line of the terminal, wherever standard error goes.
+pub(super) fn prompt_line() -> CaseResult {
+    on_terminal(&["/bin/bsh"], &[("TERM", "xterm")], &[
+        (b"> ", b"run(\"cat\"); void 0\r"),
+        (b"void 0\r\n", b"line\r"),
+        (b"line\r\nline\r\n", b"\x03"),
+        (b"^C\r\nbsh ", b"run(\"cat\"); void 0\r"),
+        (b"void 0\r\n", b"more\r"),
+        (b"more\r\nmore\r\n", b"\x1a"),
+        (b"^Z\r\nbsh ", b"exit\r"),
+    ]);
+    on_terminal(&["/usr/bin/init_shell"], &[("TERM", "xterm")], &[
+        (b"breenix> ", b"cat | cat\r"),
+        (b"cat | cat\r\n", b"line\r"),
+        (b"line\r\nline\r\n", b"\x03"),
+        (b"^C\r\nbreenix> ", b"cat\r"),
+        (b"cat\r\n", b"more\r"),
+        (b"more\r\nmore\r\n", b"\x1a"),
+        (b"^Z\r\n", b"fg\r"),
+        (b"] cat\r\n", b"last\r"),
+        (b"last\r\nlast\r\n", b"\x03"),
+        (b"^C\r\nbreenix> ", b"\x04"),
+    ]);
     Ok(())
 }

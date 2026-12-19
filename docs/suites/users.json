@@ -241,6 +241,14 @@
           "title": "The terminal echoes ^C and leaves the cursor on that line"
         },
         {
+          "id": "record-vectors",
+          "title": "One vectored read of the file system device takes one request"
+        },
+        {
+          "id": "prompt-line",
+          "title": "A shell starts its prompt on a new line after ^C or ^Z ends the wait for a job"
+        },
+        {
           "id": "proc-fd-other",
           "title": "Refuse descriptor and private process access across users"
         },

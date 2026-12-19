@@ -14,7 +14,7 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
         ]);
     }
     if suite == "users" && only == Some("device-offsets") {
-        return Some(&["proc-dev/offsets", "proc-dev/interrupt-echo"]);
+        return Some(&["proc-dev/offsets", "proc-dev/interrupt-echo", "proc-dev/record-vectors", "proc-dev/prompt-line"]);
     }
     if suite == "filesystem" && only == Some("archive-metadata") {
         return Some(&[
