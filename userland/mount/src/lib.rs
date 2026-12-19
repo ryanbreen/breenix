@@ -351,7 +351,7 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
 
     let path = val("fstab").unwrap_or(OsStr::new("/etc/fstab"));
     let remount = !all && Options::parse(p, OsStr::new("")).flags & REMOUNT != 0;
-    let configured = match bu_mount::read(path, false) {
+    let configured = match bu_mount::read_fstab(path) {
         Err(e)
             if (all || remount)
                 && val("fstab").is_none()

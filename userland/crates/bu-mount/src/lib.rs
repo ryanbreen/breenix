@@ -51,12 +51,15 @@ fn number(n: &[u8]) -> io::Result<u64> {
         .ok_or_else(invalid)
 }
 pub fn parse(data: &[u8], info: bool) -> io::Result<Vec<Mount>> {
+    parse_rows(data, info, false)
+}
+fn parse_rows(data: &[u8], info: bool, fstab: bool) -> io::Result<Vec<Mount>> {
     if data.len() > LIMIT as usize {
         return Err(invalid());
     }
     let mut out = Vec::new();
-    for line in data.split(|&c| c == 10) {
-        let f: Vec<_> = line
+    for (index, line) in data.split(|&c| c == 10).enumerate() {
+        let mut f: Vec<_> = line
             .split(u8::is_ascii_whitespace)
             .filter(|s| !s.is_empty())
             .take_while(|s| info || !s.starts_with(b"#"))
@@ -64,6 +67,20 @@ pub fn parse(data: &[u8], info: bool) -> io::Result<Vec<Mount>> {
             .collect();
         if f.is_empty() {
             continue;
+        }
+        if fstab {
+            if f.len() == 3 {
+                f.push(b"defaults");
+            }
+            if f.len() < 4
+                || f.iter()
+                    .skip(4)
+                    .take(2)
+                    .any(|s| number(s).ok().and_then(|n| u32::try_from(n).ok()).is_none())
+            {
+                eprintln!("mount: parse error at line {} -- ignored", index + 1);
+                continue;
+            }
         }
         if out.len() == 16384 || f.len() < 4 || f.len() > 1024 {
             return Err(invalid());
@@ -142,6 +159,11 @@ pub fn parse(data: &[u8], info: bool) -> io::Result<Vec<Mount>> {
     Ok(out)
 }
 const LIMIT: u64 = 1024 * 1024;
+pub fn read_fstab(path: &OsStr) -> io::Result<Vec<Mount>> {
+    let mut data = Vec::new();
+    File::open(path)?.take(LIMIT + 1).read_to_end(&mut data)?;
+    parse_rows(&data, false, true)
+}
 pub fn read(path: &OsStr, info: bool) -> io::Result<Vec<Mount>> {
     let mut data = Vec::new();
     File::open(path)?.take(LIMIT + 1).read_to_end(&mut data)?;
