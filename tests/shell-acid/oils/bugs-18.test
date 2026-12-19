@@ -1,0 +1,32 @@
+
+mysed() {
+  for line in "$@"; do
+    echo "[$line]"
+  done
+}
+
+sedinputs="f1 f2"
+sedscript='my sed command'
+
+# Parsed and evaluated correctly: with word_part.EscapedLiteral \"
+
+x=$(eval "mysed -n \"\$sedscript\" $sedinputs")
+echo '--- $()'
+echo "$x"
+
+# With backticks, the \" gets lost somehow
+
+x=`eval "mysed -n \"\$sedscript\" $sedinputs"`
+echo '--- backticks'
+echo "$x"
+
+
+# Test it in a case statement
+
+case `eval "mysed -n \"\$sedscript\" $sedinputs"` in 
+  (*'[my sed command]'*)
+    echo 'NOT SPLIT'
+    ;;
+esac
+
+

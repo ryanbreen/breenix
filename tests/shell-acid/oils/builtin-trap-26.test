@@ -1,0 +1,3 @@
+trap 'true; exit' EXIT
+exit 3
+

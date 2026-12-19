@@ -1,0 +1,15 @@
+printf '[%u]\n' -42
+echo status=$?
+
+printf '[%o]\n' -42
+echo status=$?
+
+printf '[%x]\n' -42
+echo status=$?
+
+printf '[%X]\n' -42
+echo status=$?
+
+
+# osh DISALLOWS this because the output depends on the machine architecture.
+

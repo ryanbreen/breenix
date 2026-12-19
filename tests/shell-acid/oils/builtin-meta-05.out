@@ -1,0 +1,4 @@
+_tmp/cat
+status=0
+/usr/bin/cat
+status=0

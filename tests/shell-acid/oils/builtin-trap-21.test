@@ -1,0 +1,3 @@
+trap 'echo FAILED; exit 0' EXIT
+for
+

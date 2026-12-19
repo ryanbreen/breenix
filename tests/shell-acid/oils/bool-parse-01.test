@@ -1,0 +1,22 @@
+
+# Minimal repro of sqsh build error
+set -- -o; test $# -ne 0 -a "$1" != "--"
+echo status=$?
+
+# Now hardcode $1
+test $# -ne 0 -a "-o" != "--"
+echo status=$?
+
+# Remove quotes around -o
+test $# -ne 0 -a -o != "--"
+echo status=$?
+
+# How about a different flag?
+set -- -z; test $# -ne 0 -a "$1" != "--"
+echo status=$?
+
+# A non-flag?
+set -- z; test $# -ne 0 -a "$1" != "--"
+echo status=$?
+
+

@@ -1,0 +1,4 @@
+trap -- 'echo test' EXIT
+trap -- 'echo test' INT
+trap -- 'echo test' TERM
+test

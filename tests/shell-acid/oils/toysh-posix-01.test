@@ -1,0 +1,4 @@
+# http://landley.net/notes.html#20-06-2020
+
+abc=${a?bc} echo hello; echo blah
+

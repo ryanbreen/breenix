@@ -1,0 +1,15 @@
+f1() {
+  local v=local1
+  echo "[$1,local1] v: ${v-(unset)}"
+  v=tempenv2 eval '
+    echo "[$1,local1,tempenv2,(eval)] v: ${v-(unset)}"
+    local v=local2
+    echo "[$1,local1,tempenv2,(eval),local2] v: ${v-(unset)}"
+  '
+  echo "[$1,local1] v: ${v-(unset)} (after)"
+}
+v=global
+v=tempenv1 f1 global,tempenv1
+
+
+

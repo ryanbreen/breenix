@@ -1,0 +1,4 @@
+SIGURG
+begin child
+end child
+wait status 0

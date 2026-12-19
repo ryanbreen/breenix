@@ -1,0 +1,4 @@
+command sub
+subshell
+pipeline
+EXIT TRAP

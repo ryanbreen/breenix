@@ -1,0 +1,7 @@
+trap "echo INT" INT
+trap "echo EXIT" 0  # EXIT
+trap
+echo ---
+trap 0
+trap
+

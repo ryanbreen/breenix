@@ -1,0 +1,30 @@
+#case	streams	section	reason
+ble-unset-03	stdout	XCU 2.9.1.4	the results are unspecified when the command name is local, which the table there lists
+bugs-04	status	XCU sh EXIT STATUS	a shell error exits with any value from 1 to 125
+bugs-05	status	XCU sh EXIT STATUS	a shell error exits with any value from 1 to 125
+bugs-07	status	XCU sh EXIT STATUS	a shell error exits with any value from 1 to 125
+bugs-08	status	XCU sh EXIT STATUS	a shell error exits with any value from 1 to 125
+bugs-20	status	XCU sh EXIT STATUS	a shell error exits with any value from 1 to 125
+bugs-21	status	XCU sh EXIT STATUS	a shell error exits with any value from 1 to 125
+builtin-cd-05	stdout	XCU cd OPERANDS	cd - is unspecified when OLDPWD does not start with a slash, and here it is unset
+builtin-cd-18	stdout	XCU cd EXIT STATUS	an error gives any value above 0
+builtin-cd-28	stdout	XCU 2.9.1.4	the results are unspecified when the command name is chdir, which the table there lists
+builtin-getopts-15	stdout	XCU getopts DESCRIPTION	new parameters without setting OPTIND to 1 produce unspecified results
+builtin-getopts-16	stdout	XCU getopts DESCRIPTION	new parameters without setting OPTIND to 1 produce unspecified results
+builtin-getopts-19	stdout	XCU getopts DESCRIPTION	OPTIND is unspecified after an option that takes no option-argument
+builtin-getopts-21	stdout	XCU getopts DESCRIPTION	OPTIND is unspecified after an option that takes no option-argument
+builtin-getopts-22	stdout	XCU getopts DESCRIPTION	OPTIND is unspecified after an option that takes no option-argument
+builtin-meta-01	stdout	XCU command EXIT STATUS	-v gives any value above 0 for an unknown name
+builtin-meta-06	stdout	XCU command OPTIONS	the format of what -V writes is unspecified, and an unknown name gives any value above 0
+builtin-meta-07	stdout	XCU command EXIT STATUS	-V gives any value above 0 for an unknown name
+builtin-special-03	stdout	XCU 2.9.1.2	whether an assignment before a special built-in utility is exported, and stays exported, is unspecified
+builtin-special-04	stdout	XCU 2.9.1.2	whether an assignment before a special built-in utility is exported, and stays exported, is unspecified
+builtin-type-02	stdout	XCU type STDOUT	the format of what type writes is unspecified
+builtin-type-04	stdout	XCU type EXIT STATUS	an error gives any value above 0
+glob-38	stdout	XCU 2.14.3	a pattern may ignore the entries for dot and dot-dot
+known-differences-01	stdout	XCU 2.15 set	set quotes a value appropriately, and bar may appear with or without quotes
+toysh-posix-01	status	XCU sh EXIT STATUS	a shell error exits with any value from 1 to 125
+toysh-posix-02	status	XCU sh EXIT STATUS	a shell error exits with any value from 1 to 125
+toysh-posix-03	status	XCU sh EXIT STATUS	a shell error exits with any value from 1 to 125
+toysh-posix-05	stdout	XCU 2.9.1.1	without a command name, assignments may be expanded before redirections
+word-split-35	stdout	XCU 2.5.2	the expansion of $@ in an assignment is unspecified

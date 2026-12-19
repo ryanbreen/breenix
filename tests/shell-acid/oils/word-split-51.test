@@ -1,0 +1,19 @@
+setopt SH_WORD_SPLIT  # for zsh
+
+IFS=x
+set -- "" "" "" "" ""
+
+argv.py $*
+set -- $*
+argv.py $*
+set -- $*
+argv.py $*
+set -- $*
+argv.py $*
+set -- $*
+argv.py $*
+
+
+
+
+

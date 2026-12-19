@@ -1,0 +1,12 @@
+[package]
+name = "shell-acid-runner"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Built on its own, natively on each host. It has no dependencies.
+[workspace]
+
+[profile.release]
+panic = "abort"

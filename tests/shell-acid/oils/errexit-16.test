@@ -1,0 +1,9 @@
+set -o errexit
+while false; do
+  echo ok
+done
+until false; do
+  echo ok  # do this once then exit loop
+  break
+done
+

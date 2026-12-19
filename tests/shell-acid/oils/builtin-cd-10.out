@@ -1,0 +1,3 @@
+before foo
+/tmp/oil-spec-test/pwd
+after foo

@@ -1,0 +1,2 @@
+OPTIND=2 opt=a OPTARG=
+OPTIND=2 opt=b OPTARG=

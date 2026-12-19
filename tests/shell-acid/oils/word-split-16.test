@@ -1,0 +1,5 @@
+# NOTE: Three delimiters means two empty words in the middle.  No elision.
+IFS='_ '
+s1='a_b _ _ _ c  _d e'
+argv.py $s1
+

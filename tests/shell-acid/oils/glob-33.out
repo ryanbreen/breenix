@@ -1,0 +1,4 @@
+['x/*\\*.txt']
+["x/test.ifs.'.txt"]
+['x/test.ifs.a.txt']
+['x/test.ifs.\\b.txt']

@@ -1,0 +1,8 @@
+printf '[%6.4d]\n' 42
+printf '[%.4d]\n' 42
+printf '[%6.d]\n' 42
+echo --
+printf '[%6.4d]\n' -42
+printf '[%.4d]\n' -42
+printf '[%6.d]\n' -42
+
