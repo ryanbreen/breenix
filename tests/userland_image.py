@@ -25,7 +25,9 @@ DESTINATIONS = dict.fromkeys("""
     tree true truncate tty uname unexpand uniq unlink wc which whoami xargs
     awk bunzip2 bzcat bzip2 chrt dmesg ed fuser hostname hwclock ipcrm ipcs kill
     lscpu lsof more nice pidof pmap ps pwdx renice stty tar taskset top vi watch
+    last lastb lastlog mesg nologin pinky users utmpdump w who
 """.split(), 'bin')
+DESTINATIONS.update(dict.fromkeys(('crond', 'klogd', 'start-stop-daemon', 'syslogd'), 'usr/sbin'))
 DESTINATIONS.update(bracket='usr/libexec/breenix', bsshd='usr/sbin',
                     setconsole='usr/sbin', setlogcons='usr/sbin')
 BU = Path('usr/libexec/breenix/bu')
