@@ -222,18 +222,17 @@ impl Table<LITERALS> {
         // Join a literal with the literal or match length after it when the
         // first lookup holds both codes. The second one has a lower index,
         // so going down reads entries that are still single.
-        for i in (0usize..1 << LITERAL_BITS).rev() {
+        for i in (0..1 << LITERAL_BITS).rev() {
             let entry = self.entries[i];
-            // Compute the candidate even for non-literals to avoid branching
-            // on the mix of literals and matches. Only a literal's shift
-            // (at most 11) and a fitting pair's sum are used.
-            let len = entry & 63;
-            let after = self.entries[i.wrapping_shr(len)];
-            let fits = (entry < SPECIAL)
-                & (after & SPECIAL == 0)
-                & (len + (after >> 6 & 63) <= LITERAL_BITS);
-            let joined = (after & !FIRST | entry & FIRST).wrapping_add(len | len << 6 | 1 << 12);
-            self.entries[i] = if fits { joined } else { entry };
+            if entry < SPECIAL {
+                let len = entry & 63;
+                let after = self.entries[i >> len];
+                if after & SPECIAL == 0 && len + (after >> 6 & 63) <= LITERAL_BITS {
+                    // The low 22 bits already hold both widths, the literal
+                    // count, and the first byte. Drop its duplicate byte.
+                    self.entries[i] = (after & !FIRST) + (entry & ((1 << 22) - 1));
+                }
+            }
         }
     }
 }
