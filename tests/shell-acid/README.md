@@ -6,7 +6,7 @@ Breenix. Each suite is a directory here.
 | Suite | Cases | Source |
 |---|---|---|
 | `smoosh` | 186 of 186 | The cases in [Smoosh](https://github.com/mgree/smoosh)'s `tests/shell`, unmodified, under the MIT license |
-| `oils` | 390 of 3,971 | The [Oils](https://github.com/oils-for-unix/oils) spec cases that `import_oils.py` selects and converts, under the Apache License 2.0 |
+| `oils` | 389 of 3,971 | The [Oils](https://github.com/oils-for-unix/oils) spec cases that `import_oils.py` selects and converts, under the Apache License 2.0 |
 | `fuzz` | 0 so far | Reduced cases from [our differential fuzzer](fuzz/README.md) |
 
 Each vendored suite holds its license and a `COMMIT` file with the upstream
@@ -60,7 +60,7 @@ to replace one. [The release page](../../docs/portable/release-page.md) shows
 those scores.
 
 `linux --reference dash` and `--reference bash` score the image's own shells
-instead and write no record. dash passes 390 of 390 Oils cases, which checks the
+instead and write no record. dash passes 389 of 389 Oils cases, which checks the
 conversion.
 
 ## Scoring
@@ -118,7 +118,7 @@ python3 -I tests/shell-acid/import_oils.py PATH/TO/oils --write
 ```
 
 A case is selected when the file records expectations for both dash and BusyBox
-ash and they agree. The first rule below that applies drops it. The last four go
+ash and they agree. The first rule below that applies drops it. The last five go
 beyond agreement, and `selection.tsv` counts each of them.
 
 | Rule | Dropped | Why |
@@ -129,6 +129,7 @@ beyond agreement, and `selection.tsv` counts each of them.
 | `shell-name` | 6 | The script checks `$SH` for dash or ash, so psh would run other commands. |
 | `other-files` | 9 | The case needs files outside `spec/*.test.sh`. |
 | `python2` | 9 | The script runs `python2`. |
+| `strace` | 1 | `builtin-cd-27` counts the lines that `strace` writes. No host has `strace`, and the shell's "command not found" line gave the expected count of 1. |
 
 Cases whose agreed result upstream labels `BUG` are kept. Their label is in
 `cases.tsv`. Importing again keeps `unspecified.tsv`.

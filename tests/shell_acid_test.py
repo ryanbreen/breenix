@@ -42,38 +42,38 @@ false
 # not output
 oops
 ## END
+
+#### needs a tracer
+strace -- $SH -c pwd 2> err.txt
+wc -l err.txt
+## stdout: 1 err.txt
 """
 
 
 class VendoredTest(unittest.TestCase):
     def test_the_suites_are_whole(self):
         smoosh, spec = (acid["load"](name) for name in ("smoosh", "oils"))
-        self.assertEqual((len(smoosh.cases), len(spec.cases)), (186, 390))
+        self.assertEqual((len(smoosh.cases), len(spec.cases)), (186, 389))
         for suite, license in ((smoosh, "LICENSE"), (spec, "LICENSE.txt")):
             self.assertRegex(suite.upstream, r"^[0-9a-f]{40}$")
             self.assertTrue((BATTERY / suite.name / license).is_file())
+            # A license's own template is not a copyright notice.
+            notices = [line for file in (license, "COPYRIGHT") if (BATTERY / suite.name / file).is_file()
+                       for line in (BATTERY / suite.name / file).read_text().splitlines()
+                       if re.match(r"\s*Copyright \(c\) \d{4}", line)]
+            self.assertEqual(len(notices), 1, suite.name)
         extra = {path.name for suite in (smoosh, spec) for path in (BATTERY / suite.name).iterdir()
                  if path.suffix in (".out", ".err", ".ec") and path.stem not in suite.cases}
         # Upstream has no case for this one.
         self.assertEqual(extra, {"semantics.command.path.ec"})
         # The rules account for the dropped cases.
         with (BATTERY / "oils/selection.tsv").open() as stream:
-            # A license's own template is not a copyright notice.
-            notices = [line for file in (license, "COPYRIGHT") if (BATTERY / suite.name / file).is_file()
-                       for line in (BATTERY / suite.name / file).read_text().splitlines()
-                       if re.match(r"\s*Copyright \(c\) \d{4}", line)]
-            self.assertEqual(len(notices), 1, suite.name)
             rows = list(csv.DictReader(stream, delimiter="\t"))
         for row in rows:
             dropped = sum(int(row[rule]) for rule in oils["RULES"])
             self.assertEqual(int(row["cases"]), int(row["selected"]) + dropped, row["#file"])
         self.assertEqual(sum(int(row["selected"]) for row in rows), len(spec.cases))
 
-    def test_the_importer_selects_agreed_cases(self):
-        with tempfile.TemporaryDirectory() as directory:
-            (Path(directory) / "spec").mkdir()
-            (Path(directory) / "spec/some.test.sh").write_bytes(SPEC)
-            [(name, total, chosen, dropped)] = oils["convert"](Path(directory))
     def test_a_missing_file_is_named(self):
         for suite, file in (("smoosh", "benchmark.while.test"), ("smoosh", "benchmark.while.out"),
                             ("oils", "builtin-cd-10.test")):
@@ -85,8 +85,13 @@ class VendoredTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, self.assertRaises(ValueError):
             acid["load"]("smoosh", Path(directory))
 
-        self.assertEqual((name, total), ("some.test.sh", 4))
-        self.assertEqual(dropped, {"disagree": 1, "not-implemented": 1})
+    def test_the_importer_selects_agreed_cases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "spec").mkdir()
+            (Path(directory) / "spec/some.test.sh").write_bytes(SPEC)
+            [(name, total, chosen, dropped)] = oils["convert"](Path(directory))
+        self.assertEqual((name, total), ("some.test.sh", 5))
+        self.assertEqual(dropped, {"disagree": 1, "not-implemented": 1, "strace": 1})
         self.assertEqual([stem for stem, _ in chosen], ["some-01", "some-04"])
         results = [{key: value for key, (_, value) in case.result("dash").items()} for _, case in chosen]
         self.assertEqual(results, [{"stdout": b"2\n"}, {"status": 1, "stderr": b"oops\n"}])

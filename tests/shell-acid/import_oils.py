@@ -34,6 +34,7 @@ RULES = {
     "shell-name": "the script tests $SH for dash or ash, so psh would run other commands than they did",
     "other-files": "the case needs files outside spec/*.test.sh",
     "python2": "the script runs python2",
+    "strace": "the script counts lines from strace, and a shell without it writes as many",
 }
 
 
@@ -131,6 +132,8 @@ def rejection(shells, case):
         return "other-files"
     if b"python2" in code:
         return "python2"
+    if b"strace" in code:
+        return "strace"
     return None
 
 

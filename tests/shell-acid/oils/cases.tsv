@@ -58,7 +58,6 @@ builtin-cd-21	builtin-cd.test.sh	284	-	stderr	-	cd to symlink with -L and -P
 builtin-cd-22	builtin-cd.test.sh	305	-	stderr	-	cd to relative path with -L and -P
 builtin-cd-23	builtin-cd.test.sh	334	-	stderr	-	unset PWD; cd /tmp is allowed (regression)
 builtin-cd-24	builtin-cd.test.sh	343	-	stderr	-	CDPATH is respected
-builtin-cd-27	builtin-cd.test.sh	467	-	stderr	-	Survey of getcwd() syscall
 builtin-cd-28	builtin-cd.test.sh	488	-	stderr	-	chdir is a synonym for cd - busybox ash
 builtin-cd-29	builtin-cd.test.sh	511	-	stdout,stderr	-	arguments to pwd
 builtin-echo-01	builtin-echo.test.sh	6	-	stderr	-	echo dashes
