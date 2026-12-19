@@ -335,6 +335,13 @@ fn run(name: &str, parsed: &Parsed, logs: &mut Logs) -> Result<(), Vec<u8>> {
         Sigaction::default_action(),
     ))?;
     let mut speed = modes(parsed, &setup, local)?;
+    // agetty(8): with --keep-baud the line's own speed ends the list, so more
+    // BREAKs return to it.
+    if has(parsed, "keep-baud") && !setup.speeds.is_empty() {
+        setup
+            .speeds
+            .extend(speed.filter(|speed| !setup.speeds.contains(speed)));
+    }
     if local_name {
         check(termios::console_input_proof(Fd::STDIN, 0))?;
     }

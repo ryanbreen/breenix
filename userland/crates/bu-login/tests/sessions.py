@@ -402,6 +402,20 @@ def test_getty_issue_operand():
     assert show.stdout == b"\nbanner-text\n", show
 
 
+def test_getty_speeds():
+    """agetty(8), --keep-baud: a BREAK goes on to the listed speeds, and then
+    back to the speed the line had, here the pseudoterminal's 38400."""
+    t = Terminal(BINS / "agetty", "-s", "@line", "9600,1200", attach=False).expect(b"login: ")
+    seen = []
+    for _ in range(4):
+        seen.append(termios.tcgetattr(t.master)[5])
+        # A NUL stands for the BREAK, and Control-D sends it on.
+        t.send(b"\x00\x04").expect(b"login: ")
+    assert seen == [termios.B38400, termios.B9600, termios.B1200, termios.B38400], seen
+    t.child.terminate()
+    t.end()
+
+
 def test_getty():
     put("/etc/issue", "line \\l\n")
     t = Terminal(BINS / "agetty", "@line", attach=False)
