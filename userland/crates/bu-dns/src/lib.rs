@@ -95,6 +95,7 @@ impl<'a> Reader<'a> {
         };
         let mut out = Vec::new();
         let mut jumped = false;
+        let mut expanded = 0;
         // A pointer must go backwards. Bound total work even for pointer chains.
         for _ in 0..256 {
             let start = r.pos;
@@ -119,14 +120,17 @@ impl<'a> Reader<'a> {
                 }
                 r.pos = to;
             } else {
-                if n > 63 || out.len() + n as usize + 1 > 254 {
+                expanded += n as usize + 1;
+                if n > 63 || expanded > 254 {
                     return Err(malformed());
                 }
                 let label = r.take(n as usize)?;
-                if label.contains(&b'.') {
-                    return Err(malformed());
+                for &b in label {
+                    if matches!(b, b'.' | b'\\') {
+                        out.push(b'\\');
+                    }
+                    out.push(b);
                 }
-                out.extend(label);
                 out.push(b'.')
             }
         }
