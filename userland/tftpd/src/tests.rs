@@ -162,3 +162,20 @@ fn inherited_listener_serves_a_second_peer_while_first_is_idle() {
     first.send(b"\0\x04\0\x01");
     first.finish();
 }
+
+#[test]
+fn lost_data_is_retransmitted() {
+    let root = Export::new("retry");
+    let file = root.0.join("data");
+    fs::write(&file, b"x").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let mut c = Client::request(&root.0, &[], b"\0\x01data\0octet\0timeout\x001\0");
+    assert_eq!(c.receive(), b"\0\x06timeout\x001\0");
+    c.send(b"\0\x04\0\0");
+    let data = c.receive();
+    assert_eq!(data, b"\0\x03\0\x01x");
+    c.send(b"\0\x04\0\0");
+    assert_eq!(c.receive(), data);
+    c.send(b"\0\x04\0\x01");
+    c.finish();
+}

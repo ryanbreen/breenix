@@ -42,8 +42,8 @@ Allow uploads to create new files with mode 0666 in writable directories.
 .SH PROTOCOL
 Requests are limited to 512 bytes. Transfers stream octet or netascii data
 in blocks of 512 bytes by default. Negotiated block sizes range from 8 to
-65464 bytes. The per-block timeout defaults to five seconds and accepts
-1 to 5 seconds. Longer valid timeout options are declined. A timed-out transfer ends. The tsize option applies to
+65464 bytes. The initial timeout defaults to one second and accepts
+1 to 5 seconds. Longer valid timeout options are declined. On timeout, resend the packet up to twice, doubling the interval after each retry. The tsize option applies to
 octet transfers.
 .SH SEE ALSO
 .BR tftp (1),

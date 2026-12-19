@@ -44,7 +44,7 @@ fn parse(packet: &[u8]) -> Result<Request<'_>, u8> {
         write: *op == 2,
         binary,
         block: 512,
-        timeout: Duration::from_secs(5),
+        timeout: Duration::from_secs(1),
         options: Vec::new(),
     };
     while let Some(key) = fields.next() {
@@ -136,11 +136,36 @@ impl Transfer {
     // nor packets addressed to an unrelated TID extend the deadline.
     fn next(&self, packet: &[u8], op: u8, block: u16, buf: &mut [u8]) -> Result<usize, u8> {
         self.send(packet).map_err(|_| 0u8)?;
-        let deadline = Instant::now() + self.timeout;
+        let mut interval = self.timeout;
+        let mut deadline = Instant::now() + interval;
         loop {
-            let left = deadline.checked_duration_since(Instant::now()).ok_or(0u8)?;
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                if interval >= self.timeout * 4
+                    || interval > Duration::from_secs(4) && interval > self.timeout
+                {
+                    return Err(0);
+                }
+                self.send(packet).map_err(|_| 0u8)?;
+                interval *= 2;
+                deadline = Instant::now() + interval;
+                continue;
+            }
             self.socket.set_read_timeout(Some(left)).map_err(|_| 0u8)?;
-            let (len, source) = self.socket.recv_from(buf).map_err(|_| 0u8)?;
+            let (len, source) = match self.socket.recv_from(buf) {
+                Ok(received) => received,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::TimedOut
+                            | io::ErrorKind::WouldBlock
+                            | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue
+                }
+                Err(_) => return Err(0),
+            };
             if source != self.peer {
                 error(&self.socket, source, 5);
                 continue;
