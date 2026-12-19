@@ -257,6 +257,28 @@ struct Trees {
     distance: Table<DISTANCES>,
 }
 
+#[test]
+fn wrapped_base32_joins_literal_pairs() {
+    // First dynamic header from level-6 Base32 wrapped at 76 columns.
+    // LF adds a 33rd literal. Skip the three block flags before reading.
+    let header: &[u8] = &[
+        28, 156, 87, 146, 227, 184, 18, 69, 255, 181, 28, 216, 111, 194, 145, 240, 142, 48, 196,
+        254, 23, 210, 89, 29, 241, 98, 226, 77, 79, 73, 34, 128, 204, 155, 231, 176, 168, 246, 155,
+        221, 132, 225, 59, 174, 144, 47, 43, 110,
+    ];
+    let mut bits = Bits {
+        input: &mut &header[1..],
+        low: u64::from(header[0] >> 3),
+        left: 5,
+    };
+    let mut trees = Trees::new();
+    trees.read(&mut bits, &mut Work::default()).unwrap();
+    assert_eq!(trees.literal.second, 0);
+    assert!(trees.literal.entries[..1 << LITERAL_BITS]
+        .iter()
+        .any(|entry| entry >> 12 & 3 == 2));
+}
+
 impl Trees {
     fn new() -> Self {
         Self {
@@ -302,11 +324,10 @@ impl Trees {
         }
         self.literal.literals(&lengths[..nl])?;
         // The 2,048-entry join scan can cost more than a small block.
-        // For short codes, look for both long distances and an alphabet
-        // narrow enough for two equal-width literals in one lookup.
+        // For short codes, require long distances and a narrow alphabet.
+        // Allow up to 40 literals so wrapped Base32 still qualifies with LF.
         if self.literal.second != 0
-            || (DIST[nd - 1] > 8192
-                && lengths[..256].iter().filter(|&&n| n != 0).count() <= 1 << (LITERAL_BITS / 2))
+            || (DIST[nd - 1] > 8192 && lengths[..256].iter().filter(|&&n| n != 0).count() <= 40)
         {
             self.literal.join_literals();
         }
