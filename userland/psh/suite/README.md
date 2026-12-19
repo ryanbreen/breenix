@@ -41,8 +41,8 @@ leave out or avoid.
 - Bytes that are not UTF-8 appear as they are in messages and traces.
 - Job lines have the format of POSIX `jobs`, such as `Stopped (SIGSTOP)` and
   `Done(3)`. The `&` of a background job is not part of its text.
-- A foreground job that stops ends the rest of its command line in an
-  interactive shell. Its status is 128 plus the signal, also for a pipeline.
+- A foreground job that stops ends the rest of its command line, also in a
+  script with `set -m`. Its status is 128 plus the signal, also for a pipeline.
 - In a function that a trap's action calls, `exit` without an operand uses the
   status from before the trap, as 2.15 says, and `return` uses the function's.
 - An action that runs because of a command after `!` sees the status from

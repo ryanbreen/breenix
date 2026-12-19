@@ -164,7 +164,8 @@ fn start(shell: &mut Shell, mut words: Vec<Vec<u8>>) -> i32 {
     }
     loop {
         let result = shell.run(&mut input, label);
-        if matches!(result, Err(Unwind::Interrupt)) && input.is_stdin() {
+        // A script goes on with its next line after a job that stopped.
+        if matches!(result, Err(Unwind::Interrupt)) && (input.is_stdin() || !shell.interactive) {
             input.discard_line();
             continue;
         }

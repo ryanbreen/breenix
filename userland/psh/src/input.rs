@@ -43,6 +43,8 @@ pub struct Input {
     eof: bool,
     /// Why the input ended, if that was not its end.
     pub failed: Option<io::Error>,
+    /// Whether a command from here has run.
+    pub ran: bool,
     /// Text that the shell has shown for `set -v` already.
     seen: bool,
     aliases: Vec<Active>,
@@ -60,6 +62,7 @@ impl Input {
             line,
             eof: false,
             failed: None,
+            ran: false,
             seen: false,
             aliases: Vec::new(),
             next_alias: None,

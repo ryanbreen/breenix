@@ -611,9 +611,11 @@ impl Shell {
                 let job = self.jobs.index(number).map(|i| &self.jobs.list[i]);
                 let line = job.map(|job| self.jobs.line(job, false));
                 self.error_text(&[b"\n", &line.unwrap_or_default()[..]].concat());
-                // The rest of the list does not run without this command.
-                return Err(Unwind::Interrupt);
+            } else {
+                self.check()?;
             }
+            // The rest of the list does not run without this command.
+            return Err(Unwind::Interrupt);
         } else if self.interactive && !self.traps.traps_interrupt() {
             // Without job control the keyboard reached the shell as well.
             self.traps.forget_interrupt();

@@ -56,7 +56,6 @@ pub enum Lookup {
 impl Shell {
     /// Read and run commands to the end of the input.
     pub fn run(&mut self, input: &mut Input, label: &str) -> Flow {
-        let mut ran = false;
         loop {
             let command = Parser::new(input, self).complete_command();
             if let Some(unwind) = self.unwind.take() {
@@ -79,7 +78,7 @@ impl Shell {
                     if self.skips() || list.0.is_empty() {
                         continue;
                     }
-                    ran = true;
+                    input.ran = true;
                     self.jobs.warned = self.jobs.warned.saturating_sub(1);
                     // The last command of `-c` can take the shell's place.
                     let tail = label == "-c" && input.ended();
@@ -101,7 +100,7 @@ impl Shell {
                 }
             }
         }
-        if !ran {
+        if !input.ran {
             self.status = 0;
         }
         Ok(())
@@ -177,7 +176,7 @@ impl Shell {
 
     /// Run the traps that a finished command kept waiting, and then apply
     /// `set -e` to it.
-    fn check(&mut self) -> Flow {
+    pub fn check(&mut self) -> Flow {
         if self.traps.handles_any() {
             self.run_traps()?;
         }

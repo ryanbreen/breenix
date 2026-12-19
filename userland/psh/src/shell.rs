@@ -34,8 +34,8 @@ pub enum Unwind {
     Abort,
     /// The same from inside `eval` or a file, where `command` cannot stop it.
     Fatal,
-    /// The user interrupted or suspended a command of an interactive shell,
-    /// which goes back to its prompt.
+    /// The user interrupted a command of an interactive shell, or a command
+    /// stopped. The shell goes back to its prompt, or to the next line.
     Interrupt,
 }
 
