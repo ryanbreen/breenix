@@ -407,7 +407,7 @@ impl Inventory {
         }
         if program == "psh" {
             // psh accepts these, but they change only what `$-` and `set -o`
-            // show. It always remembers commands, -b waits for job control,
+            // show. It remembers commands without -h, -b waits for job control,
             // and nolog for command history.
             found.retain(|name| !matches!(*name, "-b" | "-h" | "@nolog"));
         }
