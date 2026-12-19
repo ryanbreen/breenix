@@ -8,6 +8,7 @@
     {"id": "trimming", "argv": [], "source": "gnu"},
     {"id": "special-parameters", "argv": [], "source": "gnu"},
     {"id": "splitting", "argv": [], "source": "gnu"},
+    {"id": "splitting-bytes", "argv": [], "source": "gnu"},
     {"id": "arithmetic", "argv": [], "source": "gnu"},
     {"id": "arithmetic-errors", "argv": [], "source": "gnu"},
     {"id": "command-substitution", "argv": [], "source": "gnu"},
@@ -129,6 +130,7 @@
     {"id": "script-directory", "source": "manual", "argv": ["d"], "fixture": "files"},
     {"id": "fatal-exec", "source": "manual", "argv": ["-c", "exec nofile; echo no"]},
     {"id": "bytes-message", "source": "manual", "argv": ["-c", "\"$1\"; echo $?", "n", {"hex": "6eff78"}]},
+    {"id": "bytes-warning", "argv": ["-c", {"hex": "6563686f206f6b203c3cff0a626f64790a"}], "source": "manual"},
     {"id": "refused-trap", "source": "manual", "argv": ["-c", "echo a; trap 'echo no' EXIT; echo no"]},
     {"id": "refused-monitor", "source": "manual", "argv": ["-c", "set -m; echo no"]},
     {"id": "refused-vi", "source": "manual", "argv": ["-o", "vi", "-c", "echo no"]},
@@ -141,6 +143,7 @@
     {"id": "redirect-alone", "argv": [], "source": "manual"},
     {"id": "descriptor-copies", "argv": [], "source": "manual"},
     {"id": "special-operands", "argv": [], "source": "manual"},
+    {"id": "here-delimiter", "argv": [], "source": "manual"},
     {"id": "interactive", "source": "manual", "argv": ["-i"], "env": {"PS1": "$x>\n", "PS2": "more>\n", "ENV": "${PWD}/set.sh"}, "fixture": "files"},
     {"id": "terminal", "source": "manual", "argv": ["-i"], "env": {"TERM": "xterm", "PS1": "$(echo ready >>/dev/tty)\n"}, "steps": [{"wait": "ready", "row": 1, "col": 1}, {"send": "cat && echo no\r"}, {"send": "line\r"}, {"wait": "line", "row": 4, "col": 1}, {"send": "\u0003"}, {"wait": "ready", "row": 5, "col": 3}, {"send": "echo s=$?\r"}, {"wait": "ready", "row": 8, "col": 1}, {"send": "read x; echo \"[$x]\"\r"}, {"send": "a word\r"}, {"wait": "ready", "row": 12, "col": 1}, {"send": "exit\r"}, {"exit": true}]},
     {"id": "interactive-exec", "argv": ["-ic", "exec kill -TERM $$"], "source": "manual"}

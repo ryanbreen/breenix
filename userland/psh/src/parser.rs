@@ -690,6 +690,11 @@ impl<'a> Parser<'a> {
                         }
                     }
                 }
+                b'$' if self.at(0) == Some(b'\'') => {
+                    quoted = true;
+                    self.skip(1);
+                    text.extend(self.ansi_quoted()?);
+                }
                 b'\\' => {
                     quoted = true;
                     if let Some(c) = self.raw(0) {
@@ -716,9 +721,10 @@ impl<'a> Parser<'a> {
                     let mut message = format!(
                         "warning: here-document at line {} delimited by end-of-file (wanted `",
                         pending.line
-                    );
-                    message.push_str(&String::from_utf8_lossy(&pending.delimiter));
-                    message.push_str("')");
+                    )
+                    .into_bytes();
+                    message.extend(&pending.delimiter);
+                    message.extend(b"')");
                     let last = self.input.line.saturating_sub(1);
                     self.host.warn(last.max(pending.line), &message);
                     break;

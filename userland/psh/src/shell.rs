@@ -480,9 +480,9 @@ impl Host for Shell {
         }
     }
 
-    fn warn(&mut self, line: usize, message: &str) {
+    fn warn(&mut self, line: usize, message: &[u8]) {
         let line = std::mem::replace(&mut self.line, line);
-        self.error(message.as_bytes());
+        self.error(message);
         self.line = line;
     }
 

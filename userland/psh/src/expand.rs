@@ -108,18 +108,15 @@ impl Separators {
     }
     /// The length of the separator here that is not white space.
     fn other(&self, text: &Text, i: usize) -> Option<usize> {
-        if text.flags.get(i) != Some(&SPLIT) {
-            return None;
-        }
-        let found = self
-            .other
-            .iter()
-            .find(|s| text.bytes[i..].starts_with(s))?
-            .len();
+        // Quoted bytes cannot complete a separator.
+        let found = self.other.iter().find(|s| {
+            let flags = text.flags[i..].iter().take(s.len());
+            text.bytes[i..].starts_with(s) && flags.into_iter().all(|&f| f == SPLIT)
+        })?;
         // A lone byte in IFS does not match inside a character.
         let whole =
             text.bytes[i].is_ascii() || self.charset == Charset::Bytes || text.bytes.is_boundary(i);
-        whole.then_some(found)
+        whole.then_some(found.len())
     }
 
     fn split(&self, text: &Text, fields: &mut Vec<Text>) {

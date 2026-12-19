@@ -10,7 +10,7 @@ pub trait Host {
     fn read_line(&mut self, first: bool) -> Option<Bytes>;
     /// Show each line of input for `set -v`.
     fn line_read(&mut self, line: &[u8]);
-    fn warn(&mut self, line: usize, message: &str);
+    fn warn(&mut self, line: usize, message: &[u8]);
     /// Whether another level of nesting fits on the stack.
     fn deep(&self) -> bool;
 }

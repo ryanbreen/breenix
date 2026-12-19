@@ -36,5 +36,6 @@ leave out or avoid.
   since `cd` would change its meaning.
 - `continue` in the condition of `until` tests the condition again.
   The reference ends the loop there.
+- A here-document's delimiter can use `$'...'`, as 2.7.4 allows.
 - Bytes that are not UTF-8 appear as they are in messages and traces.
 - Arrays, `+=`, and the other extensions of the reference are absent.

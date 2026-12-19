@@ -3,6 +3,7 @@ parameters	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea
 trimming	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 special-parameters	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 splitting	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+splitting-bytes	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 arithmetic	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 arithmetic-errors	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 command-substitution	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
