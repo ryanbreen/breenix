@@ -4,7 +4,7 @@ use bu_utmp::{self as db, Record, column};
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
-    io::{self, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::IpAddr,
     os::unix::ffi::OsStrExt,
     process::ExitCode,
@@ -104,13 +104,20 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                 return Err(db::cli::extra());
             }
             let rev = p.options.iter().any(|o| o.name == "reverse");
-            let mut data = Vec::new();
-            let path = if let Some(path) = p.operands.first() {
-                File::open(path)?.read_to_end(&mut data)?;
-                *path
+            let path = p
+                .operands
+                .first()
+                .copied()
+                .unwrap_or(OsStr::new("/dev/stdin"));
+            let mut layout = None;
+            let mut input: Box<dyn Read> = if p.operands.is_empty() {
+                Box::new(io::stdin().lock())
             } else {
-                io::stdin().read_to_end(&mut data)?;
-                OsStr::new("/dev/stdin")
+                let mut file = File::open(path)?;
+                if !rev && file.metadata()?.is_file() {
+                    layout = Some(db::Layout::for_file(&mut file)?);
+                }
+                Box::new(file)
             };
             let verb = if rev { "undump" } else { "dump" };
             io::stderr().write_all(
@@ -122,19 +129,46 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                 .concat(),
             )?;
             let mut out: Box<dyn Write> = match p.options.iter().rev().find_map(|o| o.value) {
-                Some(f) => Box::new(File::create(f)?),
+                Some(f) => {
+                    use std::os::unix::fs::MetadataExt;
+                    if let (Ok(src), Ok(dst)) = (std::fs::metadata(path), std::fs::metadata(f)) {
+                        if src.dev() == dst.dev() && src.ino() == dst.ino() {
+                            return Err(io::Error::other("input and output are the same file"));
+                        }
+                    }
+                    Box::new(File::create(f)?)
+                }
                 None => Box::new(io::stdout().lock()),
             };
             if rev {
-                for line in data
-                    .split(|&b| b == b'\n')
-                    .filter(|s| !s.trim_ascii().is_empty())
-                {
-                    out.write_all(&reverse(line)?.encode(db::Layout::native())?)?;
+                for line in BufReader::new(input).split(b'\n') {
+                    let line = line?;
+                    if !line.trim_ascii().is_empty() {
+                        out.write_all(&reverse(&line)?.encode(db::Layout::native())?)?;
+                    }
                 }
             } else {
-                for row in db::read(&data)? {
-                    dump(&row, &mut out)?;
+                let mut block = Vec::with_capacity(db::Layout::BLOCK);
+                loop {
+                    block.clear();
+                    if input
+                        .by_ref()
+                        .take(db::Layout::BLOCK as u64)
+                        .read_to_end(&mut block)?
+                        == 0
+                    {
+                        break;
+                    }
+                    let stride = match layout {
+                        Some(value) => value,
+                        None => *layout.insert(db::Layout::detect(&block)?),
+                    };
+                    if !block.len().is_multiple_of(stride.size()) {
+                        return Err(invalid());
+                    }
+                    for bytes in block.chunks_exact(stride.size()) {
+                        dump(&Record::decode(bytes, stride), &mut out)?;
+                    }
                 }
             }
             out.flush()

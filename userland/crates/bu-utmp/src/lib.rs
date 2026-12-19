@@ -50,7 +50,25 @@ impl Layout {
             Self::Wide => 8,
         }
     }
-    fn detect(data: &[u8]) -> io::Result<Self> {
+    // The smallest block containing whole records of both widths.
+    pub const BLOCK: usize = 9600;
+
+    pub fn for_file(file: &mut File) -> io::Result<Self> {
+        let len = file.metadata()?.len();
+        match (len.is_multiple_of(384), len.is_multiple_of(400)) {
+            (true, false) => Ok(Self::Compat),
+            (false, true) => Ok(Self::Wide),
+            (true, true) if len == 0 => Ok(Self::native()),
+            (true, true) => {
+                let mut sample = [0; Self::BLOCK];
+                file.read_exact(&mut sample)?;
+                file.rewind()?;
+                Self::detect(&sample)
+            }
+            _ => Err(invalid()),
+        }
+    }
+    pub fn detect(data: &[u8]) -> io::Result<Self> {
         let mut choices = [
             Self::native(),
             if Self::native() == Self::Wide {
@@ -114,7 +132,7 @@ pub struct Record {
     pub address: [u8; 16],
 }
 impl Record {
-    fn decode(b: &[u8], layout: Layout) -> Self {
+    pub fn decode(b: &[u8], layout: Layout) -> Self {
         let w = layout.word();
         let addr = 336 + 3 * w;
         Self {
