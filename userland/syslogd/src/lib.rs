@@ -92,6 +92,16 @@ fn deliver(action: &[u8], wire: &[u8], record: &[u8], remote: bool, sync: bool) 
         }
         return Ok(());
     }
+    if let Some(path) = action.strip_prefix(b"|") {
+        let mut out = OpenOptions::new()
+            .write(true)
+            .custom_flags((bu_sys::OpenFlags::NONBLOCK | bu_sys::OpenFlags::NOFOLLOW) as i32)
+            .open(OsStr::from_bytes(path))?;
+        if !out.metadata()?.file_type().is_fifo() {
+            return Err(bad("expected a named pipe"));
+        }
+        return out.write_all(record);
+    }
     if action.starts_with(b"/") || action.starts_with(b"-/") {
         let file = action.strip_prefix(b"-").unwrap_or(action);
         let mut out = OpenOptions::new()

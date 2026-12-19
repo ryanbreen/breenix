@@ -194,7 +194,16 @@ impl Rule {
 }
 pub fn rules(text: &[u8]) -> io::Result<Vec<Rule>> {
     let mut result = Vec::new();
-    for line in text.split(|&b| b == b'\n').map(<[u8]>::trim_ascii) {
+    let mut logical = Vec::new();
+    for physical in text.split(|&b| b == b'\n') {
+        let part = physical.trim_ascii_start();
+        if let Some(prefix) = part.strip_suffix(b"\\") {
+            logical.extend_from_slice(prefix);
+            continue;
+        }
+        logical.extend_from_slice(part);
+        let bytes = std::mem::take(&mut logical);
+        let line = bytes.trim_ascii();
         if line.is_empty() || line.starts_with(b"#") {
             continue;
         }

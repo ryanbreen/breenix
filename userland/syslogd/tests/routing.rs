@@ -92,3 +92,27 @@ fn udp_peer() {
     fs::remove_dir_all(dir).unwrap();
     assert!(result.ends_with(expected), "{result:?}");
 }
+
+#[test]
+fn continued_fifo() {
+    use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt};
+    let dir = scratch("fifo");
+    let fifo = dir.join("pipe");
+    bu_sys::make_node(&fifo, bu_sys::S_IFIFO | 0o600, 0).unwrap();
+    let mut reader = OpenOptions::new()
+        .read(true)
+        .custom_flags(bu_sys::OpenFlags::NONBLOCK as i32)
+        .open(&fifo)
+        .unwrap();
+    fs::write(
+        dir.join("rules"),
+        format!("*.info;\\\n  mail.none |{}\n", fifo.display()),
+    )
+    .unwrap();
+    input(&dir, b"<19>exclude\n<13>include\n");
+    let mut data = Vec::new();
+    reader.read_to_end(&mut data).unwrap();
+    assert!(data.ends_with(b" include\n"));
+    assert!(!data.windows(7).any(|w| w == b"exclude"));
+    fs::remove_dir_all(dir).unwrap();
+}
