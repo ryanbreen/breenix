@@ -158,7 +158,7 @@ fn run(p: &Parsed<'_>, out: &mut impl Write, _name: &str) -> Result<u8> {
                 )?
             }
         }
-        if r.modified && !r.errors {
+        if r.modified {
             writeln!(out)?;
             prefix(out)?;
             writeln!(out, "***** FILE SYSTEM WAS MODIFIED *****")?

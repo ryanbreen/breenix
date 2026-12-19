@@ -497,7 +497,7 @@ pub fn check(
     report.modified |= !edits.is_empty();
     report.stats.free = long(&sb, 12);
     report.stats.unused = long(&sb, 16);
-    if mode != Mode::Read && !report.errors {
+    if mode != Mode::Read && (!report.errors || report.modified) {
         put(&mut sb, 58, 0);
         write(f, 1024, &sb)?;
         f.sync_all()?;
@@ -505,6 +505,10 @@ pub fn check(
             write(f, pos, &b)?
         }
         f.sync_all()?;
+        // Accepted edits persist even when another repair was declined.
+        if report.errors {
+            return Ok(report);
+        }
         put(&mut sb, 58, 1);
         put(&mut sb, 52, 0);
         put32(&mut sb, 48, time);
