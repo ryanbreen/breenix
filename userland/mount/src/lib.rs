@@ -144,6 +144,9 @@ impl Request<'_> {
     fn perform(&self, p: &Parsed<'_>, out: &mut impl Write) -> io::Result<()> {
         let has = |n: &str| p.options.iter().any(|o| o.name == n);
         let flags = self.opts.flags;
+        if self.kind == "smb" && flags != 0 {
+            return Err(io::Error::other("unsupported SMB mount flags"));
+        }
         if flags & MOVE != 0 && flags != MOVE {
             return Err(io::Error::other("incompatible move flags"));
         }
