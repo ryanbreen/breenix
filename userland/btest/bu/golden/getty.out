@@ -1,0 +1,44 @@
+Usage: getty [OPTION]... LINE [BAUD[,BAUD]...] [TERM]
+  or:  getty [OPTION]... BAUD[,BAUD]... LINE [TERM]
+Open the terminal LINE, ask for a login name, and run login.
+LINE is a name under /dev, or - for standard input. getty without a LINE
+serves tty1.
+
+  -8, --8bits                  treat the line as 8-bit clean
+  -a, --autologin=USER         log USER in without asking for a password
+  -c, --noreset                keep the control modes of the line
+  -E, --remote                 pass --host and --nohostname on to login
+  -f, --issue-file=LIST        show these files and directories, separated by
+                                 colons, instead of /etc/issue
+      --show-issue             print the issue text and exit
+  -h, --flow-control           use RTS/CTS flow control
+  -H, --host=HOST              record HOST as where the user comes from
+  -i, --noissue                do not show the issue text
+  -I, --init-string=STRING     send STRING first; \NNN is an octal byte
+  -J, --noclear                do not clear the screen
+  -l, --login-program=FILE     run FILE instead of /bin/login
+  -L, --local-line[=WHEN]      ignore carrier detect: always, never, or auto
+  -m, --extract-baud           read the speed from a modem's CONNECT message
+      --list-speeds            list the supported speeds and exit
+  -n, --skip-login             do not ask for a login name
+  -N, --nonewline              do not print a newline before the issue text
+  -o, --login-options=OPTIONS  pass OPTIONS to login; \u is the login name
+  -p, --login-pause            wait for a key before the login
+  -r, --chroot=DIR             change the root directory to DIR
+  -R, --hangup                 hang the line up first (always done)
+  -s, --keep-baud              try the current speed before BAUD
+  -t, --timeout=SECONDS        give up when no name is typed in this time
+  -U, --detect-case            accept a terminal that has only capitals
+  -w, --wait-cr                wait for a line end before the issue text
+      --nohints                accepted; no hints are printed
+      --nohostname             leave the host name out of the prompt
+      --long-hostname          show the host name with its domain
+      --erase-chars=CHARS      also erase a character at any of CHARS
+      --kill-chars=CHARS       also erase the name at any of CHARS
+      --nologin-message=TEXT   show TEXT while the login program is missing
+      --chdir=DIR              change to DIR before the login
+      --delay=SECONDS          wait before opening the line
+      --nice=NUMBER            run login at this priority
+      --reload                 unsupported: the prompt is not redrawn
+      --help                   show this help and exit
+      --version                show version information and exit

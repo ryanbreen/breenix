@@ -1,0 +1,55 @@
+.TH SU 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+su \- Run a shell or a command as another user
+.SH SYNOPSIS
+.B su [OPTION]... [\-] [USER [ARGUMENT]...]
+.SH DESCRIPTION
+su asks for USER's password and runs a shell with USER's identity. Root is not asked. Becoming root also needs membership in group wheel.
+.PP
+Without \-\-login the caller's directory and environment stay, apart from HOME, SHELL, USER, and LOGNAME. A root shell gets a fixed PATH unless login.defs sets one. With \-\-login, the shell starts in USER's home with a fresh environment.
+.PP
+A command from \-c runs in a session of its own, without a terminal to send input to. \-\-session-command keeps the caller's session. \-\-pty gives the command a terminal of its own.
+.PP
+A refusal is recorded before the delay, so ending su does not hide it.
+.SH OPTIONS
+.TP
+.B \-, \-l, \-\-login
+Start a login shell with a fresh environment.
+.TP
+.B \-c, \-\-command=COMMAND
+Run COMMAND with the shell's \-c option.
+.TP
+.B \-\-session\-command=COMMAND
+Like \-c, but stay in the caller's session.
+.TP
+.B \-s, \-\-shell=SHELL
+Run SHELL instead of the one in the account.
+.TP
+.B \-m, \-p, \-\-preserve\-environment
+Keep HOME, SHELL, USER, LOGNAME, and PATH.
+.TP
+.B \-w, \-\-whitelist\-environment=LIST
+With \-\-login, also keep these variables (names separated by commas).
+.TP
+.B \-f, \-\-fast
+Pass \-f to the shell.
+.TP
+.B \-g, \-\-group=GROUP
+Use this primary group (root only).
+.TP
+.B \-G, \-\-supp\-group=GROUP
+Use this supplementary group (root only, repeatable).
+.TP
+.B \-P, \-\-pty
+Run on a new pseudoterminal.
+.TP
+.B \-T, \-\-no\-pty
+Do not create a pseudoterminal.
+.TP
+.B \-h, \-\-help
+Show this help and exit.
+.TP
+.B \-V, \-\-version
+Show version information and exit.
+.SH EXIT STATUS
+The status of the shell or command, 128 plus the signal number if a signal ended it, 126 if it cannot run, 127 if it does not exist, or 1 if su itself failed.

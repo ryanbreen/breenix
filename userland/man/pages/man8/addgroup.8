@@ -1,0 +1,42 @@
+.TH ADDGROUP 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+addgroup \- Create a group
+.SH SYNOPSIS
+.B addgroup [OPTION]... GROUP
+.SH DESCRIPTION
+addgroup adds GROUP to the group files with the next free ID. A regular group gets an ID from 1000, and a system group one from 100 to 999.
+.SH OPTIONS
+.TP
+.B \-\-system
+Create a system group, or accept an existing one.
+.TP
+.B \-\-gid ID
+Use this group ID.
+.TP
+.B \-\-firstgid ID
+Choose a free ID from here.
+.TP
+.B \-\-lastgid ID
+Up to here.
+.TP
+.B \-\-quiet, \-\-verbose, \-\-debug, \-\-group, \-\-home DIR, \-\-shell PATH, \-\-disabled\-password, \-\-disabled\-login, \-\-allow\-bad\-names
+Accepted without effect.
+.TP
+.B \-R, \-\-root DIR
+Use an offline account tree owned by the caller.
+.TP
+.B \-h, \-\-help
+Show this help and exit.
+.TP
+.B \-\-version
+Show version information and exit.
+.SH EXIT STATUS
+.TP
+.B 11, 13
+The group exists, or is not a system group as --system asks.
+.TP
+.B 21, 22
+The ID is in use, or no ID is free.
+.TP
+.B 31, 51, 54
+The name is not valid, the options are wrong, or the caller is not root.

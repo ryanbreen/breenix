@@ -1,0 +1,56 @@
+.TH DELUSER 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+deluser \- Remove a user, or take one out of a group
+.SH SYNOPSIS
+.B deluser [OPTION]... USER
+.br
+.B deluser \-\-group [OPTION]... GROUP
+.br
+.B deluser [OPTION]... USER GROUP
+.SH DESCRIPTION
+deluser removes USER from the account files. With \-\-group it removes a group, and with two names it takes the user out of the group.
+.PP
+The files change together under the account locks. The home directory is removed after that, and only with \-\-remove-home. Root's account and a user who is logged in stay.
+.PP
+Backups and the removal of files outside the home directory are refused with status 56.
+.SH OPTIONS
+.TP
+.B \-\-group
+Remove a group.
+.TP
+.B \-\-system
+Remove only a system user or group, and accept that it does not exist.
+.TP
+.B \-\-remove\-home
+Also remove the user's home directory and mail.
+.TP
+.B \-\-only\-if\-empty
+With \-\-group, keep a group that has members.
+.TP
+.B \-\-quiet, \-\-verbose, \-\-debug
+Accepted without effect.
+.TP
+.B \-R, \-\-root DIR
+Use an offline account tree owned by the caller.
+.TP
+.B \-h, \-\-help
+Show this help and exit.
+.TP
+.B \-\-version
+Show version information and exit.
+.SH EXIT STATUS
+.TP
+.B 12, 13
+The user or group does not exist, or is not a system one as --system asks.
+.TP
+.B 41, 42, 43
+The group has members, the user is not a member, or the group is the user's primary group.
+.TP
+.B 51, 53
+The options or names are wrong, or conflict.
+.TP
+.B 54, 55
+Only root may do this, or it would remove root's account.
+.TP
+.B 82
+An account file could not be read or changed. The files stay as they were.

@@ -1,0 +1,122 @@
+.TH GETTY 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+getty \- Ask for a login name on a terminal line
+.SH SYNOPSIS
+.B getty [OPTION]... LINE [BAUD[,BAUD]...] [TERM]
+.br
+.B getty [OPTION]... BAUD[,BAUD]... LINE [TERM]
+.SH DESCRIPTION
+getty is agetty under its older name, and takes the same options. Without a LINE it serves tty1. See
+.BR agetty (8).
+.SH OPTIONS
+.TP
+.B \-8, \-\-8bits
+Treat the line as 8\-bit clean.
+.TP
+.B \-a, \-\-autologin=USER
+Log USER in without asking for a password.
+.TP
+.B \-c, \-\-noreset
+Keep the control modes of the line.
+.TP
+.B \-E, \-\-remote
+Pass \-\-host and \-\-nohostname on to login.
+.TP
+.B \-f, \-\-issue\-file=LIST
+Show these files and directories, separated by colons, instead of /etc/issue.
+.TP
+.B \-\-show\-issue
+Print the issue text and exit.
+.TP
+.B \-h, \-\-flow\-control
+Use RTS/CTS flow control.
+.TP
+.B \-H, \-\-host=HOST
+Record HOST as where the user comes from.
+.TP
+.B \-i, \-\-noissue
+Do not show the issue text.
+.TP
+.B \-I, \-\-init\-string=STRING
+Send STRING first; \eNNN is an octal byte.
+.TP
+.B \-J, \-\-noclear
+Do not clear the screen.
+.TP
+.B \-l, \-\-login\-program=FILE
+Run FILE instead of /bin/login.
+.TP
+.B \-L, \-\-local\-line[=WHEN]
+Ignore carrier detect: always, never, or auto.
+.TP
+.B \-m, \-\-extract\-baud
+Read the speed from a modem's CONNECT message.
+.TP
+.B \-\-list\-speeds
+List the supported speeds and exit.
+.TP
+.B \-n, \-\-skip\-login
+Do not ask for a login name.
+.TP
+.B \-N, \-\-nonewline
+Do not print a newline before the issue text.
+.TP
+.B \-o, \-\-login\-options=OPTIONS
+Pass OPTIONS to login; \eu is the login name.
+.TP
+.B \-p, \-\-login\-pause
+Wait for a key before the login.
+.TP
+.B \-r, \-\-chroot=DIR
+Change the root directory to DIR.
+.TP
+.B \-R, \-\-hangup
+Hang the line up first (always done).
+.TP
+.B \-s, \-\-keep\-baud
+Try the current speed before BAUD.
+.TP
+.B \-t, \-\-timeout=SECONDS
+Give up when no name is typed in this time.
+.TP
+.B \-U, \-\-detect\-case
+Accept a terminal that has only capitals.
+.TP
+.B \-w, \-\-wait\-cr
+Wait for a line end before the issue text.
+.TP
+.B \-\-nohints
+Accepted; no hints are printed.
+.TP
+.B \-\-nohostname
+Leave the host name out of the prompt.
+.TP
+.B \-\-long\-hostname
+Show the host name with its domain.
+.TP
+.B \-\-erase\-chars=CHARS
+Also erase a character at any of CHARS.
+.TP
+.B \-\-kill\-chars=CHARS
+Also erase the name at any of CHARS.
+.TP
+.B \-\-nologin\-message=TEXT
+Show TEXT while the login program is missing.
+.TP
+.B \-\-chdir=DIR
+Change to DIR before the login.
+.TP
+.B \-\-delay=SECONDS
+Wait before opening the line.
+.TP
+.B \-\-nice=NUMBER
+Run login at this priority.
+.TP
+.B \-\-reload
+Unsupported: the prompt is not redrawn.
+.TP
+.B \-\-help
+Show this help and exit.
+.TP
+.B \-\-version
+Show version information and exit.

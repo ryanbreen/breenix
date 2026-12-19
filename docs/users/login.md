@@ -30,9 +30,12 @@ shipped file says `ROOT_LOGIN no`, so root logs in on the console only. bsshd re
 
 | Program | Behaviour |
 |---|---|
-| `getty [ttyN \| pts/N]` | Serves the console, a virtual terminal or a pseudo-terminal line. Before the prompt it returns a line that the previous session left owned by an account to root (0620, group tty) and records the logout, so that account cannot open the line again; then it revokes the line from the descriptors still open on it (`vhangup`) and opens it again, so a process left from the previous session cannot read the next login's input or write to its screen. |
-| `/bin/login NAME` | Reads the password with echo off, validates the account, refuses root on a pseudo-terminal line under `ROOT_LOGIN no`, prints `Login incorrect` after the failure delay for each refusal, and records the attempt with its reason. A session then follows the steps above. The kernel's console input-provenance report runs on the console and the virtual terminals only. |
-| `/bin/su [-] [-c command] [name]` | 4755 root. The target is root unless named. A caller other than root types the target's password on `/dev/tty`; becoming uid 0 also needs the caller's account in wheel, checked before any password is asked. `-` gives the target's login environment, umask and home; without it the caller's environment and directory stay, with HOME, SHELL, USER and LOGNAME set to the target's and PATH reset for root. |
+| `agetty LINE [BAUD] [TERM]`, `getty [LINE]` | Serves the console, a virtual terminal or a pseudo-terminal line. Before the prompt it returns a line that the previous session left owned by an account to root (0620, group tty) and records the logout, so that account cannot open the line again; then it revokes the line from the descriptors still open on it (`vhangup`) and opens it again, so a process left from the previous session cannot read the next login's input or write to its screen. |
+| `/bin/login [-p] [-h HOST] [[-f] NAME]` | Root only. Reads the password with echo off, validates the account, refuses root on a pseudo-terminal line under `ROOT_LOGIN no`, prints `Login incorrect` after the failure delay for each refusal, and records the attempt with its reason. A session then follows the steps above. The kernel's console input-provenance report runs on the console and the virtual terminals only. |
+| `/bin/su [-] [-c command] [name]` | 4755 root. A command from `-c` runs in a new session, so it cannot push input into the caller's terminal. The target is root unless named. A caller other than root types the target's password on `/dev/tty`; becoming uid 0 also needs the caller's account in wheel, checked before any password is asked. `-` gives the target's login environment, umask and home; without it the caller's environment and directory stay, with HOME, SHELL, USER and LOGNAME set to the target's and PATH reset for root. |
+| `/sbin/runuser [-u user] [command]` | 0755. Root only, and asks for no password. It shares su's code, and it is not set-user-ID. |
+| `/sbin/sulogin [-e] [tty]` | 0755. Root only. Asks for root's password before a maintenance shell. A locked or unreadable root account gets a shell with `-e` only. |
+| `/usr/bin/vlock [-a]` | 0755, with no privilege of its own. Locks the terminal until su accepts the caller's password. Root checks the password itself, and `-a` (root only) turns off console switching with `VT_LOCKSWITCH` for as long as the lock lasts. |
 | `/usr/bin/sudo [-u user] [-i] [-n] [command]` | 4755 root. Each invocation by a non-root caller reads `/etc/sudo.policy`. The command resolves to an absolute path (through `/usr/sbin:/usr/bin:/sbin:/bin` when it has no `/`) before the policy check and runs with its arguments as given. When a password is required, sudo asks for the caller's own password and remembers a successful authentication for 5 minutes for that session and terminal in `/run/sudo/<uid>/<session>`. Use `-n` to disable prompting. The command gets PATH as above, the target's HOME, USER and LOGNAME, TERM kept, SUDO_USER and SUDO_COMMAND, umask 022 and the target's groups and IDs. The `-i` flag also sets SHELL, starts in the target's home and runs the target's login shell when no command is given. |
 | `/usr/bin/passwd [name]` | 4755 root. Your own password after the current one, typed twice; root may set any account's. The accounts library checks the caller from the kernel's real user ID and writes a fresh 100000-round hash. |
 | `bsshd` | Resolves the account through `session::validate`, refuses uid 0, reads `~/.ssh/authorized_keys` only when the file, `~/.ssh`, the home and each directory above are owned by root or the account and not group- or world-writable, gives an interactive session's PTY to the account (0620, group tty) and returns it to root when the session ends, and becomes the account through `session::become_account`. |
@@ -60,6 +63,28 @@ and the serial capture:
 ```
 
 Each field keeps printable ASCII without `=`, so a record stays one line. No password or hash is written.
+
+## Login records
+
+`userland/crates/bu-utmp` writes the files that `who`, `w`, `last`, `lastb`, and `lastlog` read:
+
+| File | Mode | Written by |
+|---|---|---|
+| `/run/utmp` | 0644 | getty when it waits on a line, login when a session starts, bsshd when a PTY session starts and ends |
+| `/var/log/wtmp` | 0644 | login and bsshd at the start of a session, and the next getty or bsshd at its end |
+| `/var/log/lastlog` | 0644 | login and bsshd |
+| `/var/log/btmp` | 0600 | login, su, sulogin, vlock, and bsshd for a refused attempt |
+
+su and runuser open no session of their own in utmp, as in util-linux. A name that is no account goes to btmp as
+`UNKNOWN`, because people type passwords at the name prompt. su and login write the refusal before the failure
+delay and with signals held off, so ending the program does not hide the attempt.
+
+login reads `LOGIN_RETRIES` (default 3) from `/etc/login.defs`. The shipped file sets 1, so a wrong password
+returns the line to getty. An account whose password has aged out, or whose last change is day 0, must choose a
+new password at login or su. The change takes the same locks and writes the same hash as passwd.
+
+`userland/crates/bu-login/tests/sessions.py` drives these programs on pseudoterminals as root in a container. It
+replaces the account files, so it runs only there.
 
 ## Terminals
 

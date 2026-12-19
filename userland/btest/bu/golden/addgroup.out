@@ -1,0 +1,13 @@
+Usage: addgroup [OPTION]... GROUP
+Create a group with no members.
+
+  --system            create a system group, or accept an existing one
+  --gid ID            use this group ID
+  --firstgid ID       choose a free ID from here
+  --lastgid ID        up to here
+  --quiet, --verbose, --debug, --group, --home DIR, --shell PATH,
+  --disabled-password, --disabled-login, --allow-bad-names
+                      accepted without effect
+  -R, --root DIR      use an offline account tree owned by the caller
+  -h, --help          show this help and exit
+  --version           show version information and exit

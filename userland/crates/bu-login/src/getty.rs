@@ -271,7 +271,7 @@ struct Setup<'a> {
 fn run(name: &str, parsed: &Parsed, logs: &mut Logs) -> Result<(), String> {
     if has(parsed, "list-speeds") {
         for (speed, _) in SPEEDS {
-            check(writeln!(std::io::stdout(), "{speed:>11}"))?;
+            check(writeln!(std::io::stdout(), "{speed:>10}"))?;
         }
         return Ok(());
     }
