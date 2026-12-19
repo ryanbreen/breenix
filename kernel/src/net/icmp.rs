@@ -166,7 +166,10 @@ impl<'a> IcmpPacket<'a> {
     ) -> Result<Vec<u8>, TxError> {
         let size = ICMP_HEADER_SIZE.checked_add(payload.len()).ok_or(TxError::MsgSize)?;
         let mut packet = Vec::new();
-        packet.try_reserve_exact(size).map_err(|_| TxError::NoBufs)?;
+        packet.try_reserve_exact(size).map_err(|_| {
+            counters::icmp_unbuilt();
+            TxError::NoBufs
+        })?;
 
         // Type
         packet.push(icmp_type);
@@ -188,6 +191,12 @@ impl<'a> IcmpPacket<'a> {
 
         Ok(packet)
     }
+}
+
+/// Give `message` to IP output, counted as an attempt to send it.
+pub fn send(src: [u8; 4], dst: [u8; 4], message: &[u8]) -> Result<(), TxError> {
+    counters::icmp_sent(message[0]);
+    super::ip_output(src, dst, PROTOCOL_ICMP, ipv4::DEFAULT_TTL, message)
 }
 
 /// Handle an incoming ICMP packet
@@ -214,13 +223,7 @@ fn handle_message(ip: &Ipv4Packet, icmp: &IcmpPacket) -> Handled {
                 RX_REPLY_DROPS.fetch_add(1, Ordering::Relaxed);
                 return Handled::Done;
             };
-            if let Err(TxError::NoBufs) = super::ip_output(
-                ip.dst_ip,
-                ip.src_ip,
-                PROTOCOL_ICMP,
-                ipv4::DEFAULT_TTL,
-                &reply,
-            ) {
+            if let Err(TxError::NoBufs) = send(ip.dst_ip, ip.src_ip, &reply) {
                 RX_REPLY_DROPS.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -284,13 +287,7 @@ pub fn send_port_unreachable(ip: &Ipv4Packet, l4: &[u8]) {
     packet[len - 8..len].copy_from_slice(&l4[..8]);
     let checksum = ipv4::internet_checksum(&packet[..len]);
     packet[2..4].copy_from_slice(&checksum.to_be_bytes());
-    if let Err(TxError::NoBufs) = super::ip_output(
-        ip.dst_ip,
-        ip.src_ip,
-        PROTOCOL_ICMP,
-        ipv4::DEFAULT_TTL,
-        &packet[..len],
-    ) {
+    if let Err(TxError::NoBufs) = send(ip.dst_ip, ip.src_ip, &packet[..len]) {
         RX_REPLY_DROPS.fetch_add(1, Ordering::Relaxed);
         // The error did not go out, so the next one may use this allowance, unless
         // another error has taken a later one meanwhile.

@@ -1802,9 +1802,6 @@ pub fn ip_output(
         Err(TxError::NoRoute) => counters::count(Mib::IpOutNoRoutes),
         Err(TxError::NoBufs | TxError::MsgSize) => counters::count(Mib::IpOutDiscards),
     }
-    if let (ipv4::PROTOCOL_ICMP, Some(&kind)) = (protocol, payload.first()) {
-        counters::icmp_sent(kind, sent.is_ok());
-    }
     sent
 }
 
@@ -1876,5 +1873,5 @@ fn route_output(
 pub fn ping(dst_ip: [u8; 4]) -> Result<(), &'static str> {
     let icmp_packet =
         icmp::IcmpPacket::try_echo_request(1, 1, b"breenix ping").map_err(TxError::description)?;
-    send_ipv4(dst_ip, ipv4::PROTOCOL_ICMP, &icmp_packet)
+    icmp::send(source_ip_in(&config(), dst_ip), dst_ip, &icmp_packet).map_err(TxError::description)
 }

@@ -443,6 +443,21 @@ fn cycling_the_interface_between_polls_keeps_the_default_route() {
     assert!(config().route([203, 0, 113, 1]).is_some());
 }
 
+/// RFC 2011 ipOutRequests and RFC 2013 udpOutDatagrams count what this host
+/// sends for itself, broadcast or unicast. `ip_output` counts its own.
+#[test]
+fn the_clients_messages_are_counted_as_sent() {
+    use counters::{value, Mib};
+    let _guard = setup();
+    let counts = || (value(Mib::UdpOutDatagrams), value(Mib::IpOutRequests));
+    let (udp, ip) = counts();
+    dhcp::acquire(MAC).unwrap();
+    assert_eq!(counts(), (udp + 2, ip + 2), "a broadcast DISCOVER and REQUEST");
+    dhcp::request(dhcp::Request::Renew);
+    dhcp::maintain(MAC, true);
+    assert_eq!(counts(), (udp + 3, ip + 2), "a unicast renewal");
+}
+
 #[test]
 fn an_address_set_by_hand_stops_the_client_and_is_not_overwritten() {
     let _guard = setup();

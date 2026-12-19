@@ -142,12 +142,9 @@ pub fn icmp_received(kind: u8) {
     });
 }
 
-/// Count an ICMP message IP output took, by its type, or one it refused.
-pub fn icmp_sent(kind: u8, taken: bool) {
-    if !taken {
-        count(Mib::IcmpOutErrors);
-        return;
-    }
+/// Count an ICMP message given to IP output, by its type. RFC 2011 has
+/// icmpOutMsgs count each attempt, whatever IP makes of it.
+pub fn icmp_sent(kind: u8) {
     count(Mib::IcmpOutMsgs);
     match kind {
         0 => count(Mib::IcmpOutEchoReps),
@@ -155,6 +152,13 @@ pub fn icmp_sent(kind: u8, taken: bool) {
         8 => count(Mib::IcmpOutEchos),
         _ => {}
     }
+}
+
+/// Count an ICMP message this host had no memory to build: an attempt, and the
+/// one kind of failure found within ICMP, which is all icmpOutErrors counts.
+pub fn icmp_unbuilt() {
+    count(Mib::IcmpOutMsgs);
+    count(Mib::IcmpOutErrors);
 }
 
 /// What TCP keeps itself and /proc/net/snmp shows.

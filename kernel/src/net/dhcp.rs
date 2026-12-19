@@ -5,6 +5,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use spin::Mutex;
 
+use super::counters::{self, Mib};
 use super::{ethernet, ipv4, udp};
 
 pub(crate) const CLIENT_PORT: u16 = 68;
@@ -358,13 +359,23 @@ fn lease_from_ack(ack: Reply, requested: [u8; 4], server: Option<[u8; 4]>) -> Op
 fn send_message(message: &[u8], src: [u8; 4], dst: [u8; 4]) -> Option<()> {
     let datagram = udp::try_build_udp_packet(src, dst, CLIENT_PORT, SERVER_PORT, message).ok()?;
     if dst == [255; 4] {
-        let packet =
+        // This goes past `ip_output`, which counts what it is given.
+        counters::count(Mib::IpOutRequests);
+        let sent =
             ipv4::Ipv4Packet::try_build(src, dst, ipv4::PROTOCOL_UDP, ipv4::DEFAULT_TTL, &datagram)
-                .ok()?;
-        super::send_ethernet(&ethernet::BROADCAST_MAC, ethernet::ETHERTYPE_IPV4, &packet).ok()?;
+                .ok()
+                .and_then(|packet| {
+                    let to = &ethernet::BROADCAST_MAC;
+                    super::send_ethernet(to, ethernet::ETHERTYPE_IPV4, &packet).ok()
+                });
+        if sent.is_none() {
+            counters::count(Mib::IpOutDiscards);
+        }
+        sent?;
     } else {
         super::ip_output(src, dst, ipv4::PROTOCOL_UDP, ipv4::DEFAULT_TTL, &datagram).ok()?;
     }
+    counters::count(Mib::UdpOutDatagrams);
     Some(())
 }
 

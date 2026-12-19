@@ -292,6 +292,30 @@ mod tests {
         time::TICKS.store(0, Ordering::Relaxed);
     }
 
+    /// RFC 2011: icmpOutMsgs counts each attempt, and icmpOutErrors only those
+    /// that fail within ICMP, not those IP cannot route.
+    #[test]
+    fn icmp_counts_attempts_and_only_its_own_errors() {
+        use net::counters::{value, Mib};
+        let _serial = serial();
+        let echo = net::icmp::IcmpPacket::try_echo_request(7, 1, b"ping").unwrap();
+        let packet = net::ipv4::Ipv4Packet::try_build(
+            [203, 0, 113, 1], [10, 0, 2, 15], net::ipv4::PROTOCOL_ICMP, 64, &echo,
+        )
+        .unwrap();
+        let ip = net::ipv4::Ipv4Packet::parse(&packet).unwrap();
+        let answer = || net::icmp::handle_icmp(&ip, &net::icmp::IcmpPacket::parse(&echo).unwrap());
+        let counts = || (value(Mib::IcmpOutMsgs), value(Mib::IcmpOutErrors));
+        let (messages, errors) = counts();
+        net::NO_DEFAULT_ROUTE.store(true, Ordering::Relaxed);
+        answer();
+        net::NO_DEFAULT_ROUTE.store(false, Ordering::Relaxed);
+        assert_eq!(counts(), (messages + 1, errors), "IP has no route for the reply");
+        let (_, refused) = crate::fail_alloc::fail_nth(0, answer);
+        assert!(refused, "building the reply did not allocate");
+        assert_eq!(counts(), (messages + 2, errors + 1), "ICMP has no memory for the reply");
+    }
+
     #[test]
     fn connecting_without_a_route_leaves_the_socket_unconnected() {
         let _serial = serial();
