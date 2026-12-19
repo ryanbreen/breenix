@@ -261,7 +261,7 @@ impl Style<'_> {
         };
         let half = self.width.saturating_sub(margin) / 2;
         let middle = margin + half;
-        let gap = if margin == 0 { self.gap } else { 0 };
+        let gap = if refs { 0 } else { self.gap };
         let right = half.saturating_sub(2 * self.flag.len() + usize::from(self.traditional));
         let left = right.saturating_sub(if self.traditional { 0 } else { self.gap });
         // The lookback includes room for the longest keyword crossing the edge.

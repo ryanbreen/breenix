@@ -31,3 +31,15 @@ fn wrapped_context_marks_clipped_words() {
         .unwrap()
         .starts_with("   mm nn oo pp qq rr ss tt/ "));
 }
+
+#[test]
+fn right_reference_follows_the_full_gap() {
+    let text = index(
+        &["-A", "-R"],
+        b"The quick brown fox\njumps over the lazy dog\n",
+    );
+    assert_eq!(
+        text.lines().nth(2).unwrap(),
+        "    brown fox jumps over the lazy   dog                        The quick   :2"
+    );
+}
