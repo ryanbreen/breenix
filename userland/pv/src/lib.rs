@@ -181,10 +181,13 @@ fn run(mut p: Parsed) -> io::Result<u8> {
     }
     if total.is_none() {
         total = p.operands.iter().try_fold(0u64, |sum, path| {
-            if *path == "-" {
-                return None;
-            }
-            let m = std::fs::metadata(path).ok()?;
+            let m = if *path == "-" {
+                File::from(io::stdin().as_fd().try_clone_to_owned().ok()?)
+                    .metadata()
+                    .ok()?
+            } else {
+                std::fs::metadata(path).ok()?
+            };
             if m.is_file() {
                 sum.checked_add(m.len())
             } else {
