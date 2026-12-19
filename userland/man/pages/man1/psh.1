@@ -150,6 +150,8 @@ whether there is input. \-u NUMBER reads another descriptor. On a terminal,
 \-p TEXT shows a prompt, and \-s does not show what is typed.
 If \-n or \-s cannot change the modes of the terminal, it reads nothing and the
 status is 1.
+With \-s, that is also so for a device that is not a terminal, such as
+.BR /dev/null .
 .SH CONDITIONS
 .B [[ CONDITION ]]
 gives 0 when the condition is true, 1 when it is false, and 2 for an error.

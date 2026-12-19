@@ -45,6 +45,8 @@ fn a_silent_read_needs_the_modes() {
         ("set", "", "", "Input/output error"),
         ("ignore", "", "", "the terminal kept its modes"),
         ("EIO", "", "", "Input/output error"),
+        ("ENODEV", "", "", "No such device"),
+        ("ENOTTY", "", "", "Inappropriate ioctl for device"),
     ] {
         let (mut master, slave) = terminal_pair().unwrap();
         let before = terminal_attributes(slave.as_fd()).unwrap();

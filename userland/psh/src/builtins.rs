@@ -17,7 +17,6 @@ use crate::{
 use bu_diag::{file_error, NOT_FOUND, TROUBLE};
 use bu_fmt::escape;
 use bu_sys::{
-    errno::{ENODEV, ENOTTY},
     screen::poll_input,
     shell::{self as sys, Limit},
     signal::{Signal, SignalSet, SIGALRM, SIGPIPE},
@@ -979,20 +978,16 @@ fn seconds(text: &[u8]) -> Option<Duration> {
     Duration::try_from_secs_f64(time).ok()
 }
 
-/// Whether standard input is a terminal. A device that does not say could
-/// show what is typed, so that is an error.
+/// Whether standard input is a terminal, which only a character device can be.
+/// One that does not report its modes could show what is typed, whatever the
+/// error is, so that is an error here too.
 fn terminal_input() -> io::Result<bool> {
     let input = io::stdin();
-    let Err(error) = terminal_attributes(input.as_fd()) else {
-        return Ok(true);
-    };
-    let file = input.as_fd().try_clone_to_owned();
-    let kind = file.and_then(|file| File::from(file).metadata());
-    let device = kind.map_or(true, |data| data.file_type().is_char_device());
-    if device && !matches!(error.raw_os_error(), Some(ENOTTY | ENODEV)) {
-        return Err(error);
+    let file = File::from(input.as_fd().try_clone_to_owned()?);
+    if !file.metadata()?.file_type().is_char_device() {
+        return Ok(false);
     }
-    Ok(false)
+    terminal_attributes(input.as_fd()).map(|_| true)
 }
 
 fn read(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
