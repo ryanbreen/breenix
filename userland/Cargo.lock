@@ -702,6 +702,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-http"
+version = "0.1.0"
+
+[[package]]
 name = "bu-human"
 version = "0.1.0"
 dependencies = [
@@ -936,6 +940,14 @@ dependencies = [
 [[package]]
 name = "bu-time"
 version = "0.1.0"
+
+[[package]]
+name = "bu-tls"
+version = "0.1.0"
+dependencies = [
+ "bu-hash",
+ "bu-sys",
+]
 
 [[package]]
 name = "bu-utmp"

@@ -260,6 +260,7 @@ crates/bu-flate
 crates/bu-fmt
 crates/bu-ftp
 crates/bu-hash
+crates/bu-http
 crates/bu-human
 crates/bu-inet
 crates/bu-io
@@ -284,6 +285,7 @@ crates/bu-syslog
 crates/bu-telnet
 crates/bu-tftp
 crates/bu-time
+crates/bu-tls
 crates/bu-utmp
 crates/bu-uuid
 crates/bu-walk
