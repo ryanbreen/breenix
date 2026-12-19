@@ -10,7 +10,7 @@ deluser \- Remove a user, or take one out of a group
 .SH DESCRIPTION
 deluser removes USER from the account files. With \-\-group it removes a group, and with two names it takes the user out of the group.
 .PP
-The files change together under the account locks. The home directory is removed after that, and only with \-\-remove-home. Root's account and a user who is logged in stay.
+The files change together under the account locks. The home directory is removed after that, and only with \-\-remove-home. Root's account stays, and so does a user with running processes.
 .PP
 Backups and the removal of files outside the home directory are refused with status 56.
 .SH OPTIONS
