@@ -248,14 +248,23 @@ impl Walk<'_> {
         let x = self.layout;
         let width = if x.v2 { 4 } else { 2 };
         if zone == 0 {
-            if *remaining != 0 && dir.is_some() {
-                return Err(invalid());
-            }
             *remaining = remaining.saturating_sub(K * (K / width).pow(level as u32));
             return Ok(());
         }
-        if zone < x.first || zone >= x.zones || std::mem::replace(&mut self.zones[zone], true) {
-            return Err(invalid());
+        let fault = if zone < x.first {
+            "points into metadata"
+        } else if zone >= x.zones {
+            "is outside the filesystem"
+        } else if std::mem::replace(&mut self.zones[zone], true) {
+            "is referenced more than once"
+        } else {
+            ""
+        };
+        if !fault.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("zone {zone} {fault}"),
+            ));
         }
         if level > 0 {
             let b = block(f, zone)?;
@@ -277,15 +286,22 @@ impl Walk<'_> {
                         continue;
                     }
                     if child > x.inodes {
-                        return Err(invalid());
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("directory inode {ino} references out-of-range inode {child}"),
+                        ));
                     }
                     let name = e[2..].split(|&c| c == 0).next().unwrap_or_default();
                     if name.is_empty()
-                        || name.contains(&b'/')
                         || (name == b"." && child != ino)
                         || (name == b".." && child != parent)
                     {
-                        return Err(invalid());
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!(
+                                "invalid directory entry in inode {ino} referencing inode {child}"
+                            ),
+                        ));
                     }
                     if child != 1 && self.links[child] == 0 {
                         self.pending.push((child, ino))
@@ -341,7 +357,11 @@ pub fn check(
             } else {
                 word(&b, 14 + i * 2)
             };
-            walk.visit(f, zone, i.saturating_sub(6), dir, &mut size)?;
+            if dir.is_some() && i == 0 && zone == 0 {
+                return Err(invalid());
+            }
+            walk.visit(f, zone, i.saturating_sub(6), dir, &mut size)
+                .map_err(|e| io::Error::new(e.kind(), format!("inode {ino}, pointer {i}: {e}")))?;
         }
         if size != 0 {
             return Err(invalid());

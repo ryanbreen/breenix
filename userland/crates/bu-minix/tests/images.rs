@@ -31,3 +31,15 @@ fn refuses_directory_zone_in_metadata() {
     assert!(check(&mut f, Repair::Auto, &mut Vec::new()).is_err());
     assert_eq!(*f.get_ref(), before);
 }
+
+#[test]
+fn sparse_directory_and_slash_in_stored_name() {
+    let mut f = Cursor::new(vec![0; 65536]);
+    let layout = format(&mut f, 64, false, 30, false, None).unwrap();
+    let b = f.get_mut();
+    b[4100..4104].copy_from_slice(&2048u32.to_le_bytes());
+    let entry = layout.first * 1024 + 64;
+    b[entry..entry + 5].copy_from_slice(b"\x01\0a/b");
+    b[4109] = 3;
+    assert_eq!(check(&mut f, Repair::Never, &mut Vec::new()).unwrap(), 0);
+}
