@@ -21,6 +21,9 @@ pub(super) struct Pins {
 
 struct PinEntry {
     node: Weak<VNode>,
+    // Only a directory descriptor or working directory blocks rmdir. Walks
+    // use the canonical node and can outlive the lookup that found it.
+    directory: Weak<VNode>,
     owner: usize,
 }
 
@@ -30,7 +33,18 @@ impl Pins {
     }
 
     pub(super) fn has_open(&self, key: (u64, u64)) -> bool {
-        self.entries.get(&key).is_some_and(|entry| entry.node.strong_count() != 0)
+        self.entries.get(&key).is_some_and(|entry| entry.directory.strong_count() != 0)
+    }
+
+    pub(super) fn hold_directory(&mut self, node: &Arc<VNode>) -> Result<Arc<VNode>, Errno> {
+        let entry = self.entries.get_mut(&(node.ino, node.incarnation)).ok_or(Errno(ENOENT))?;
+        if let Some(held) = entry.directory.upgrade() { return Ok(held); }
+        // A distinct Arc counts the application holds. Its backend pin keeps
+        // the canonical walk node interned until the last hold goes away.
+        let times = *node.times.lock();
+        let held = Arc::try_new(node.reopen(times, node.clone())).map_err(|_| Errno(ENOMEM))?;
+        entry.directory = Arc::downgrade(&held);
+        Ok(held)
     }
 
     fn key_for(&self, clock: &Arc<TouchedTimes>) -> Option<&(u64, u64)> {
@@ -50,6 +64,7 @@ impl Pins {
         let pin = node.pin::<NodePin<W>>().expect("BreenFS node");
         self.entries.insert_reserved((node.ino, node.incarnation), PinEntry {
             node: Arc::downgrade(node),
+            directory: Weak::new(),
             owner: Arc::as_ptr(&pin.touched) as usize,
         });
         pin.interned.store(true, Ordering::Relaxed);

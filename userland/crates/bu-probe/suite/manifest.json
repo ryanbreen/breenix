@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "program": "bu-probe",
+  "binary": "bu-probe",
+  "provenance": "BreenFS label and signature at the first superblock slot",
+  "cases": [
+    {
+      "id": "layout",
+      "source": "manual",
+      "argv": []
+    }
+  ]
+}

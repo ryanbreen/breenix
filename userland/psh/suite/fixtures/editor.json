@@ -1,0 +1,6 @@
+{
+  "entries": [
+    {"path": "bin", "kind": "directory"},
+    {"path": "bin/vi", "kind": "file", "text": "echo edited\n", "mode": "0755"}
+  ]
+}

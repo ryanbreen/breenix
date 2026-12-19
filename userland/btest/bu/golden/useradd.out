@@ -1,0 +1,16 @@
+Usage: useradd [OPTIONS] LOGIN
+Create a locked account.
+  -m, --create-home  Populate a private home from the skeleton.
+  -s, --shell PATH  Set the login shell.
+  -G, --groups LIST  Set comma-separated supplementary groups.
+  -u, --uid ID  Select an unused user ID.
+  -d, --home-dir PATH  Set the home path.
+  -r, --system  Allocate in the system ID range.
+  -c, --comment TEXT  Set the account comment.
+  -g, --gid GROUP  Select a primary group.
+  -e, --expiredate DATE  Set the expiry day or clear with -1.
+  -M, --no-create-home  Leave the filesystem unchanged.
+  -P, --prefix DIR  Edit a caller-owned offline database.
+  -U, --user-group  Create a same-named private group.
+  -R, --root DIR  Resolve account paths under DIR.
+  -h, --help  Show usage.

@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "program": "bu-fat",
+  "binary": "bu-fat",
+  "provenance": "FAT32 allocation, boot copies, and root volume entry",
+  "cases": [
+    {
+      "id": "layout",
+      "source": "manual",
+      "argv": []
+    }
+  ]
+}

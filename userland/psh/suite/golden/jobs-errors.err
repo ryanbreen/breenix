@@ -1,0 +1,9 @@
+{prog}: line 1: fg: no job control
+{prog}: line 1: bg: no job control
+{prog}: line 1: fg: no job control
+{prog}: line 1: jobs: %9: no such job
+{prog}: line 1: jobs: %sleep: ambiguous job spec
+{prog}: line 1: kill: %9: no such job
+{prog}: line 1: wait: %9: no such job
+{prog}: line 1: jobs: -Z: invalid option
+jobs: usage: jobs [-lp] [job_id ...]

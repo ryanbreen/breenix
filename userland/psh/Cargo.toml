@@ -9,7 +9,9 @@ publish.workspace = true
 bu-bytes = { path = "../crates/bu-bytes" }
 bu-diag = { path = "../crates/bu-diag" }
 bu-fmt = { path = "../crates/bu-fmt" }
+bu-lines = { path = "../crates/bu-lines" }
 bu-locale = { path = "../crates/bu-locale" }
+bu-screen = { path = "../crates/bu-screen" }
 bu-sys = { path = "../crates/bu-sys" }
 printf = { path = "../printf" }
 test-expr = { package = "test", path = "../test" }

@@ -5,11 +5,14 @@
 //! number it closes or replaces here.
 #[cfg(not(target_os = "breenix"))]
 use super::os;
-use super::{flag_word, FlagWord};
+use super::{flag_word, FlagWord, Signal, SignalSet};
 use std::{
     ffi::{c_char, CStr, CString},
     io,
-    os::unix::process::ExitStatusExt,
+    os::{
+        fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+        unix::process::ExitStatusExt,
+    },
     process::ExitStatus,
     ptr,
 };
@@ -35,6 +38,28 @@ mod limits {
 const F_DUPFD_CLOEXEC: i32 = 1030;
 #[cfg(not(target_os = "breenix"))]
 use os::abi::F_DUPFD_CLOEXEC;
+
+/// open(2) flags. Our own kernel uses Linux's numbers.
+#[cfg(target_os = "breenix")]
+mod open_flags {
+    pub const O_CREAT: u32 = 0x40;
+    pub const O_EXCL: u32 = 0x80;
+    pub const O_TRUNC: u32 = 0x200;
+    pub const O_APPEND: u32 = 0x400;
+    pub const O_CLOEXEC: u32 = 0x80000;
+}
+#[cfg(target_os = "breenix")]
+use open_flags::O_CLOEXEC;
+#[cfg(target_os = "breenix")]
+pub use open_flags::{O_APPEND, O_CREAT, O_EXCL, O_TRUNC};
+#[cfg(not(target_os = "breenix"))]
+use os::abi::O_CLOEXEC;
+#[cfg(not(target_os = "breenix"))]
+pub use os::abi::{O_APPEND, O_CREAT, O_EXCL, O_TRUNC};
+/// The access modes are the same everywhere.
+pub const O_RDONLY: u32 = 0;
+pub const O_WRONLY: u32 = 1;
+pub const O_RDWR: u32 = 2;
 
 fn check(result: i32) -> io::Result<i32> {
     if result < 0 {
@@ -92,18 +117,99 @@ pub fn execute(path: &CStr, args: &[CString], env: &[CString]) -> io::Error {
     io::Error::last_os_error()
 }
 
-/// Wait for one child, or for any when `pid` is -1. An empty result means that a child still runs and `hang` was false.
-pub fn wait(pid: i32, hang: bool) -> io::Result<Option<(i32, ExitStatus)>> {
+/// Wait for one child, or for any when `pid` is -1. An empty result means that
+/// a child still runs and `hang` was false. With `changes`, a child that stops
+/// or continues counts too. A status without a code or a signal means that it
+/// continued.
+pub fn wait(pid: i32, hang: bool, changes: bool) -> io::Result<Option<(i32, ExitStatus)>> {
     extern "C" {
         fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
     }
-    // waitpid(2). The four systems share this value.
+    // waitpid(2). The four systems share the first two values.
     const WNOHANG: i32 = 1;
+    const WUNTRACED: i32 = 2;
+    const WCONTINUED: i32 = if cfg!(target_os = "macos") {
+        0x10
+    } else if cfg!(target_os = "freebsd") {
+        4
+    } else {
+        8
+    };
+    let hang = if hang { 0 } else { WNOHANG };
+    let changes = if changes { WUNTRACED | WCONTINUED } else { 0 };
     let mut status = 0;
     // SAFETY: waitpid(2) writes one i32 to the exclusive local. Std waits only
     // for a child it spawned.
-    let pid = check(unsafe { waitpid(pid, &mut status, if hang { 0 } else { WNOHANG }) })?;
+    let pid = check(unsafe { waitpid(pid, &mut status, hang | changes) })?;
     Ok((pid != 0).then(|| (pid, ExitStatus::from_raw(status))))
+}
+
+/// The process group of the caller.
+pub fn own_group() -> i32 {
+    extern "C" {
+        fn getpgrp() -> i32;
+    }
+    // SAFETY: getpgrp(2) only returns an integer and cannot fail. Std does
+    // not report process groups.
+    unsafe { getpgrp() }
+}
+
+/// Move a process, or the caller if `pid` is 0, into a group. The group 0
+/// stands for a new one that the process leads.
+pub fn set_group(pid: i32, group: i32) -> io::Result<()> {
+    extern "C" {
+        fn setpgid(pid: i32, group: i32) -> i32;
+    }
+    // SAFETY: setpgid(2) takes two integers and checks both. Std sets a group
+    // only for a program that it spawns.
+    check(unsafe { setpgid(pid, group) }).map(|_| ())
+}
+
+/// The foreground group of a terminal, or -1 if `fd` is not our terminal.
+pub fn foreground_group(fd: i32) -> i32 {
+    extern "C" {
+        fn tcgetpgrp(fd: i32) -> i32;
+    }
+    // SAFETY: tcgetpgrp(3) takes one integer and checks it. Std has no job
+    // control.
+    unsafe { tcgetpgrp(fd) }
+}
+
+/// Put a group in the foreground. A caller in the background stops, unless it
+/// blocks or ignores SIGTTOU.
+pub(crate) fn set_foreground_group(fd: i32, group: i32) -> io::Result<()> {
+    extern "C" {
+        fn tcsetpgrp(fd: i32, group: i32) -> i32;
+    }
+    // SAFETY: tcsetpgrp(3) takes two integers and checks both. Std has no
+    // job control.
+    check(unsafe { tcsetpgrp(fd, group) }).map(|_| ())
+}
+
+/// Put a group in the foreground, also from the background.
+pub fn give_terminal(fd: i32, group: i32) -> io::Result<()> {
+    let mut stops = SignalSet::default();
+    stops.insert(Signal::TTOU);
+    let old = stops.block()?;
+    let result = set_foreground_group(fd, group);
+    old.restore()?;
+    result
+}
+
+/// Open a file, closed on exec. Unlike std, this returns when a signal
+/// interrupts it, as it can while a FIFO waits for its other end.
+pub fn open(path: &CStr, flags: u32) -> io::Result<OwnedFd> {
+    extern "C" {
+        fn open(path: *const c_char, flags: i32, ...) -> i32;
+    }
+    const MODE: u32 = 0o666;
+    let flags = (flags | O_CLOEXEC) as i32;
+    // SAFETY: open(2) only reads the terminated path, and takes the mode as an
+    // integer. Std retries an interrupted call.
+    let fd = check(unsafe { open(path.as_ptr(), flags, MODE) })?;
+    // SAFETY: the call above returned this new descriptor, so this is its
+    // only owner. Std has no safe way to own a number.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 /// Make `to` another name for `from` that stays open across exec.
@@ -132,6 +238,18 @@ pub fn duplicate(fd: i32, least: i32) -> io::Result<i32> {
     // SAFETY: the command takes an integer, not a pointer, and fcntl(2) checks
     // both numbers. Std cannot choose the new number.
     check(unsafe { fcntl(fd, F_DUPFD_CLOEXEC, least) })
+}
+
+/// Scripts can use the numbers 0 to 9 freely, so a shell keeps its own
+/// descriptors above them.
+pub const FIRST_COPY: i32 = 10;
+
+/// Duplicate a descriptor for the shell itself, out of the way of scripts.
+pub fn duplicate_owned(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
+    let copy = duplicate(fd.as_raw_fd(), FIRST_COPY)?;
+    // SAFETY: the call above returned this new descriptor, so this is its
+    // only owner. Std cannot choose the new number.
+    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
 }
 
 pub fn close(fd: i32) {

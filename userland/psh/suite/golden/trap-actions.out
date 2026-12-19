@@ -1,0 +1,24 @@
+caught 0
+after 0
+caught 0
+and
+caught 0
+then
+in
+f 0
+g 5
+1
+loop 0
+1
+next
+2
+next
+2 / new
+out
+nested
+end
+once
+trap -- 'echo nested' HUP
+bad 0
+in
+0

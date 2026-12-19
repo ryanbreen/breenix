@@ -117,6 +117,10 @@ table! {
         O_CREAT: u32 = 0x40;
         O_EXCL: u32 = 0x80;
     }
+    "open(2)" => shell_opens {
+        O_TRUNC: u32 = 0x200;
+        O_APPEND: u32 = 0x400;
+    }
     "stat(2)" => archive_output { S_IFSOCK: u32 = 0o140000; }
     "open(2)" => archive_reads { O_NOATIME: u32 = 0x40000; }
     "lseek(2)" => archive_reads {

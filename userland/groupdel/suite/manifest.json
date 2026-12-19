@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "program": "groupdel",
+  "binary": "groupdel",
+  "cases": [
+    {
+      "id": "unused",
+      "argv": [
+        "-P",
+        "db",
+        "wheel"
+      ],
+      "source": "gnu",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow"
+      ]
+    }
+  ],
+  "provenance": "bcapture --linux uses /work/db for the relative db prefix in the guest scratch directory."
+}

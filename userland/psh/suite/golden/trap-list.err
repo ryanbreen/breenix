@@ -1,0 +1,3 @@
+{prog}: line 10: trap: NOPE: invalid signal specification
+{prog}: line 10: trap: 99: invalid signal specification
+{prog}: line 10: trap: NOPE: invalid signal specification

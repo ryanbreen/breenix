@@ -1,0 +1,19 @@
+{
+   "partitiontable": {
+      "label": "dos",
+      "id": "0x12345678",
+      "device": "disk",
+      "unit": "sectors",
+      "grain": "512",
+      "sectorsize": 512,
+      "partitions": [
+         {
+            "node": "disk1",
+            "start": 2048,
+            "size": 2048,
+            "type": "83",
+            "bootable": true
+         }
+      ]
+   }
+}

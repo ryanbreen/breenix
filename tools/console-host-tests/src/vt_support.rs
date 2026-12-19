@@ -164,6 +164,26 @@ fn kd_changes_update_the_pending_frame_obligation() {
 }
 
 #[test]
+fn ks2_switch_lock_is_root_only_and_cancels_a_pending_release() {
+    let mut vts = [const { vt::Vt::new() }; vt::VT_COUNT];
+    let mut sw = vt::Switching::new();
+    let mut t = vt::Terminals { vts: &mut vts, sw: &mut sw };
+    let mut e = vt::Effects::default();
+    t.set_mode(0, 9, vt::VT_PROCESS, 10, 12).unwrap();
+    assert_eq!(t.lock_switch(false, true, &mut e), Err(1));
+    t.request(1, vt::Source::Ioctl, &mut e).unwrap();
+    t.lock_switch(true, true, &mut e).unwrap();
+    assert!(t.reldisp(0, 9, 1, &mut e).is_err());
+    assert_eq!(t.lock_switch(false, false, &mut e), Err(1));
+    assert_eq!(t.request(1, vt::Source::Ioctl, &mut e), Err(16));
+    assert_eq!(t.sw.fg, 0);
+    t.lock_switch(true, false, &mut e).unwrap();
+    t.request(1, vt::Source::Ioctl, &mut e).unwrap();
+    t.reldisp(0, 9, 1, &mut e).unwrap();
+    assert_eq!(t.sw.fg, 1);
+}
+
+#[test]
 fn only_the_display_owner_can_consent_to_switching() {
     let mut vts = [const { vt::Vt::new() }; vt::VT_COUNT];
     let mut sw = vt::Switching::new();

@@ -2,22 +2,19 @@
 //! can undo it after a built-in or compound command.
 use crate::{
     ast::{Bytes, Redirect, Target},
-    shell::{Flow, Opt, Saved, Shell},
+    shell::{Flow, Opt, Saved, Shell, Unwind},
 };
 use bu_diag::file_error;
 use bu_sys::shell as sys;
 use std::{
-    ffi::OsStr,
+    ffi::{CString, OsStr},
     fs::{self, File, OpenOptions},
     io::{self, Seek, Write},
     os::{
-        fd::IntoRawFd,
+        fd::{AsFd, AsRawFd, IntoRawFd},
         unix::{ffi::OsStrExt, fs::FileTypeExt},
     },
 };
-
-/// Scripts can use 0 to 9 freely, so copies start above them.
-const FIRST_COPY: i32 = 10;
 
 /// A pipe holds this much without a reader.
 const PIPE_ROOM: usize = 4096;
@@ -60,9 +57,20 @@ impl Shell {
             | Target::Append(word)
             | Target::ReadWrite(word) => {
                 let name = self.expand_text(word)?;
-                match self.open(&redirect.target, &name) {
-                    Ok(file) => Ok(file),
-                    Err(error) => Err((name, error)),
+                loop {
+                    match self.open(&redirect.target, &name) {
+                        // Opening a FIFO can wait for a long time.
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                            let user = self.interactive && self.traps.interrupting().is_some();
+                            if user || self.traps.ending().is_some() {
+                                self.run_traps()?;
+                            }
+                            if user {
+                                return Err(Unwind::Interrupt);
+                            }
+                        }
+                        result => break result.map_err(|error| (name, error)),
+                    }
                 }
             }
         };
@@ -100,19 +108,21 @@ impl Shell {
     }
 
     fn open(&self, target: &Target, name: &[u8]) -> io::Result<File> {
-        let path = OsStr::from_bytes(name);
-        let mut options = OpenOptions::new();
+        use sys::{O_APPEND, O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY};
+        // A name has no NUL, because the input drops them.
+        let path = CString::new(name)?;
+        let open = |flags| sys::open(&path, flags).map(File::from);
         match target {
-            Target::Read(_) => options.read(true),
-            Target::Append(_) => options.append(true).create(true),
-            Target::ReadWrite(_) => options.read(true).write(true).create(true),
+            Target::Read(_) => open(O_RDONLY),
+            Target::Append(_) => open(O_WRONLY | O_APPEND | O_CREAT),
+            Target::ReadWrite(_) => open(O_RDWR | O_CREAT),
             Target::Write { clobber, .. } if !clobber && self.option(Opt::NoClobber) => {
                 // Only a regular file is protected, and only if it exists.
-                match options.write(true).create_new(true).open(path) {
+                match open(O_WRONLY | O_CREAT | O_EXCL) {
                     Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                     result => return result,
                 }
-                let regular = fs::metadata(path).map_or(true, |m| {
+                let regular = fs::metadata(OsStr::from_bytes(name)).map_or(true, |m| {
                     let kind = m.file_type();
                     !(kind.is_char_device()
                         || kind.is_block_device()
@@ -123,11 +133,10 @@ impl Shell {
                 if regular {
                     return Err(io::Error::other("cannot overwrite existing file"));
                 }
-                options.create_new(false)
+                open(O_WRONLY)
             }
-            _ => options.write(true).create(true).truncate(true),
-        };
-        options.open(path)
+            _ => open(O_WRONLY | O_CREAT | O_TRUNC),
+        }
     }
 
     fn duplicate(&mut self, fd: i32, name: &[u8]) -> bool {
@@ -147,7 +156,8 @@ impl Shell {
             return false;
         };
         // To a script, the numbers of our own descriptors are closed.
-        let open = if self.own_descriptors().any(|own| *own == from) {
+        let terminal = self.terminal.file.as_ref().map(File::as_raw_fd);
+        let open = if terminal == Some(from) || self.own_descriptors().any(|own| *own == from) {
             const EBADF: i32 = 9;
             Err(io::Error::from_raw_os_error(EBADF))
         } else {
@@ -167,6 +177,11 @@ impl Shell {
     /// Copy a descriptor before it changes.
     fn save(&mut self, fd: i32) -> io::Result<()> {
         // A script can name a number that the shell uses itself.
+        if let Some(file) = &mut self.terminal.file {
+            if file.as_raw_fd() == fd {
+                *file = sys::duplicate_owned(file.as_fd())?.into();
+            }
+        }
         for own in self.own_descriptors().filter(|own| **own == fd) {
             *own = copy(fd)?;
             sys::close(fd);
@@ -206,7 +221,7 @@ impl Shell {
 /// Copy an open descriptor out of the script's way.
 pub fn copy(fd: i32) -> io::Result<i32> {
     // A low `ulimit -n` can leave only the script's own numbers.
-    sys::duplicate(fd, FIRST_COPY).or_else(|_| sys::duplicate(fd, 3))
+    sys::duplicate(fd, sys::FIRST_COPY).or_else(|_| sys::duplicate(fd, 3))
 }
 
 /// A descriptor that reads the text.

@@ -14,13 +14,14 @@ Settings, which set can also change. A plus sign turns one off:
   -e  Exit when a command fails
   -f  Do not expand pathname patterns
   -h  Remember where commands are
+  -m  Control jobs, which is the default for -i on a terminal
   -n  Check the syntax without running commands
   -u  Treat an unset parameter as an error
   -v  Show the input as it is read
   -x  Show each command before it runs
   -o NAME  Set an option by name: allexport, errexit, hashall, ignoreeof,
-      noclobber, noexec, noglob, nolog, notify, nounset, pipefail,
-      verbose, or xtrace. Alone, list the settings
+      monitor, noclobber, noexec, noglob, nolog, notify, nounset, pipefail,
+      verbose, vi, or xtrace. Alone, list the settings
 
   --help     Show this guide
   --version  Show the version

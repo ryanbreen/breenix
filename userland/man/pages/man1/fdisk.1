@@ -1,0 +1,18 @@
+.TH FDISK 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+fdisk \- edit a partition table in a disk image
+.SH SYNOPSIS
+.B fdisk [\-l] IMAGE
+.SH DESCRIPTION
+Edit a regular file with 512-byte sectors.
+.TP
+.B \-l, \-\-list
+Show image geometry and partitions
+.TP
+.B \-h, \-\-help
+Show this guide
+In the editor, use o or g to replace the table with MBR or GPT.
+Use n to add, d to delete, p to list, and t to change a type.
+Write with w or quit without saving with q.
+.SH LIMITS
+Only regular files with 512-byte sectors are accepted. DOS supports four primary slots. GPT uses two checked copies of 128 entries. An input line may contain up to 4096 bytes. The editor does not move data.

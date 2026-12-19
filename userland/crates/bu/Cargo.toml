@@ -19,6 +19,29 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+tftp = { path = "../../tftp" }
+telnet = { path = "../../telnet" }
+rdate = { path = "../../rdate" }
+nslookup = { path = "../../nslookup" }
+nc = { path = "../../nc" }
+host = { path = "../../host" }
+dnsdomainname = { path = "../../dnsdomainname" }
+dig = { path = "../../dig" }
+fdisk = { path = "../../fdisk" }
+sfdisk = { path = "../../sfdisk" }
+mkfs-fat = { path = "../../mkfs-fat" }
+mkfs-vfat = { path = "../../mkfs-vfat" }
+mkdosfs = { path = "../../mkdosfs" }
+mke2fs = { path = "../../mke2fs" }
+mkfs-ext2 = { path = "../../mkfs-ext2" }
+e2fsck = { path = "../../e2fsck" }
+blkid = { path = "../../blkid" }
+fsck = { path = "../../fsck" }
+fsck-minix = { path = "../../fsck-minix" }
+mkfs = { path = "../../mkfs" }
+mkfs-minix = { path = "../../mkfs-minix" }
+mountpoint = { path = "../../mountpoint" }
+wipefs = { path = "../../wipefs" }
 logger = { path = "../../logger" }
 run-parts = { path = "../../run-parts" }
 syslogd = { path = "../../syslogd" }
@@ -117,6 +140,7 @@ md5sum = { path = "../../md5sum" }
 mkdir = { path = "../../mkdir" }
 mkfifo = { path = "../../mkfifo" }
 mknod = { path = "../../mknod" }
+mkpasswd = { path = "../../mkpasswd" }
 mktemp = { path = "../../mktemp" }
 more = { path = "../../more" }
 mv = { path = "../../mv" }
@@ -231,6 +255,17 @@ znew = { path = "../../znew" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
+ss = { path = "../../ss" }
+umount = { path = "../../umount" }
+useradd = { path = "../../useradd" }
+userdel = { path = "../../userdel" }
+usermod = { path = "../../usermod" }
+groupadd = { path = "../../groupadd" }
+groupdel = { path = "../../groupdel" }
+groupmod = { path = "../../groupmod" }
+pwck = { path = "../../pwck" }
+grpck = { path = "../../grpck" }
+chage = { path = "../../chage" }
 crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
 klogd = { path = "../../klogd" }

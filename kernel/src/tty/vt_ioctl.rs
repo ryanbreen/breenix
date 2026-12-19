@@ -21,6 +21,9 @@ pub const VT_SETMODE: u64 = 0x5602;
 pub const VT_GETSTATE: u64 = 0x5603;
 pub const VT_RELDISP: u64 = 0x5605;
 pub const VT_ACTIVATE: u64 = 0x5606;
+// console_ioctl(2), Breenix console contract section 4.1.
+pub const VT_LOCKSWITCH: u64 = 0x560b;
+pub const VT_UNLOCKSWITCH: u64 = 0x560c;
 pub const VT_WAITACTIVE: u64 = 0x5607;
 pub const KDSETMODE: u64 = 0x4B3A;
 pub const KDGETMODE: u64 = 0x4B3B;
@@ -94,7 +97,7 @@ pub(crate) fn redirected_write(bytes: &[u8], nonblocking: bool) -> Option<crate:
 pub fn handles(request: u64) -> bool {
     font::handles(request) || keyboard::handles(request) || matches!(
         request,
-        VT_DISALLOCATE | TIOCLINUX | VT_OPENQRY | VT_GETMODE | VT_SETMODE | VT_GETSTATE | VT_RELDISP | VT_ACTIVATE | VT_WAITACTIVE | KDSETMODE
+        VT_LOCKSWITCH | VT_UNLOCKSWITCH | VT_DISALLOCATE | TIOCLINUX | VT_OPENQRY | VT_GETMODE | VT_SETMODE | VT_GETSTATE | VT_RELDISP | VT_ACTIVATE | VT_WAITACTIVE | KDSETMODE
             | KDGETMODE | VT_SCROLLVIEW
     )
 }
@@ -228,6 +231,7 @@ pub fn ioctl(vt: usize, request: u64, arg: u64) -> Result<i32, i32> {
             vt::set_mode(vt, caller.pid, bytes[0], relsig, acqsig).map(|()| 0)
         }
         VT_RELDISP => vt::reldisp(vt, caller()?.pid, arg).map(|()| 0),
+        VT_LOCKSWITCH | VT_UNLOCKSWITCH => vt::lock_switch(caller()?.root, request == VT_LOCKSWITCH).map(|()| 0),
         VT_ACTIVATE => {
             let caller = caller()?;
             permit(&caller, vt, false)?;

@@ -121,6 +121,7 @@ pub mod nr {
     pub const FDATASYNC: u64 = 75;
     pub const TRUNCATE: u64 = 76;
     pub const FTRUNCATE: u64 = 77;
+    pub const FALLOCATE: u64 = 285; // fallocate(2), Breenix x86-64 syscall table
     pub const GETCWD: u64 = 79;
     pub const CHDIR: u64 = 80;
     pub const FCHDIR: u64 = 81;
@@ -278,6 +279,7 @@ pub mod nr {
     pub const RENAMEAT2: u64 = 276;
     pub const TRUNCATE: u64 = 45;
     pub const FTRUNCATE: u64 = 46;
+    pub const FALLOCATE: u64 = 47; // fallocate(2), Breenix ARM64 syscall table
     pub const FACCESSAT: u64 = 48;
     pub const FCHMOD: u64 = 52;
     pub const FCHMODAT: u64 = 53;

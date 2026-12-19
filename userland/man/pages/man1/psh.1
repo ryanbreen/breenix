@@ -23,12 +23,9 @@ With no script and no
 .BR \-c ,
 read commands from standard input. Prompt for them when standard input
 and standard error are terminals.
-.PP
-Traps, job control, and command-line editing are not supported yet.
-A script that calls
-.B trap
-stops there with status 2, so that it does not go on without its
-cleanup.
+With
+.B \-o vi
+on a terminal, edit command lines with the commands of vi(1).
 .SH OPTIONS
 .TP
 .B \-c
@@ -50,7 +47,8 @@ A plus sign in place of the hyphen turns one off.
 Export each variable that is assigned.
 .TP
 .BR \-b ", " "\-o notify"
-Accepted. It takes effect with job control.
+Report a background job as soon as it stops or ends, and not only before
+the next prompt.
 .TP
 .BR \-C ", " "\-o noclobber"
 Refuse to replace a regular file with >. Use >| to replace one anyway.
@@ -64,6 +62,14 @@ Keep *, ?, and [ as they are.
 .TP
 .BR \-h ", " "\-o hashall"
 Remember where commands are. This is on from the start.
+.TP
+.BR \-m ", " "\-o monitor"
+Give each job its own process group, and let
+.B fg
+and
+.B bg
+move it. This is on from the start in an interactive shell that has a
+terminal.
 .TP
 .BR \-n ", " "\-o noexec"
 Check the syntax only.
@@ -82,10 +88,15 @@ Write each command to standard error before it runs, after the value of
 Do not leave an interactive shell at the end of a file.
 .TP
 .B \-o nolog
-Accepted. It takes effect with command history.
+Keep function definitions out of the command history.
 .TP
 .B \-o pipefail
 Give a pipeline the status of its last command that failed.
+.TP
+.B \-o vi
+Edit command lines as POSIX describes for sh. A line starts in insert mode,
+and Escape goes to command mode. This needs a terminal that can move its
+cursor.
 .TP
 .B \-o
 Alone, list the settings.
@@ -95,6 +106,7 @@ lists them as commands that restore them.
 Special:
 .BR . ", " : ", " break ", " continue ", " eval ", " exec ", " exit ,
 .BR export ", " readonly ", " return ", " set ", " shift ", " times ,
+.BR trap ,
 and
 .BR unset .
 An error in one of these ends a script. Run it through
@@ -102,11 +114,26 @@ An error in one of these ends a script. Run it through
 to go on.
 .PP
 Regular:
-.BR [ ", " alias ", " cd ", " command ", " echo ", " false ", " getopts ,
-.BR hash ", " printf ", " pwd ", " read ", " test ", " true ", " type ,
-.BR ulimit ", " umask ", " unalias ,
+.BR [ ", " alias ", " bg ", " cd ", " command ", " echo ", " false ", " fg ,
+.BR getopts ", " hash ", " jobs ", " kill ", " printf ", " pwd ", " read ,
+.BR test ", " true ", " type ", " ulimit ", " umask ", " unalias ,
 and
 .BR wait .
+.SH JOBS AND TRAPS
+.BR bg ", " fg ", " jobs ", " kill ,
+and
+.B wait
+take a job as %N, %% for the current one, %\- for the one before it, %TEXT
+for the start of its command, or %?TEXT for any part of it.
+.PP
+.B trap ACTION CONDITION...
+runs ACTION when the shell gets a signal, or for
+.B EXIT
+when it ends. An empty action ignores the signal, and \- restores the
+default. Alone,
+.B trap
+lists the actions as commands that restore them. A signal that was ignored
+when a script started stays ignored.
 .SH ENVIRONMENT
 .TP
 .B ENV
@@ -120,6 +147,15 @@ and
 .B POSIX
 each byte is one. Otherwise text is UTF-8, and a byte that is not valid
 in it counts as one character and stays as it is.
+.TP
+.B HISTFILE
+The file that keeps the command history, .sh_history in
+.B HOME
+unless it is set. The shell adds to it and does not shorten it. At the start
+it reads at most the last MiB.
+.TP
+.B HISTSIZE
+How many commands the history keeps, 500 unless it is set.
 .TP
 .BR HOME ", " IFS ", " PATH ", " CDPATH ", " PS1 ", " PS2 ", " PS4
 As POSIX describes them.
@@ -137,5 +173,7 @@ psh \-c 'cat "$@" | { n=0; while read \-r l; do n=$((n+1)); done; echo $n; }' ps
 .EE
 .SH SEE ALSO
 .BR env (1),
+.BR kill (1),
 .BR printf (1),
-.BR test (1)
+.BR test (1),
+.BR vi (1)

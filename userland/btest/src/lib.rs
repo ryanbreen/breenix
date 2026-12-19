@@ -7,6 +7,7 @@ mod install;
 mod keyboard;
 mod kmsg;
 mod links;
+mod peer;
 mod selection;
 mod terminal;
 mod vt;

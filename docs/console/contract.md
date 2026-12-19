@@ -349,6 +349,8 @@ On a pseudo-terminal or any other device they fail with ENOTTY. "The descriptor'
 | `VT_GETSTATE` | 0x5603 | `struct vt_stat *` | Writes the foreground VT and the open VTs | EFAULT |
 | `VT_RELDISP` | 0x5605 | value | Answers a release or acquisition (section 4.4) | EINVAL, EPERM |
 | `VT_ACTIVATE` | 0x5606 | value: VT number | Requests a switch to that VT and returns (section 4.4) | ENXIO, EPERM, EBUSY |
+| `VT_LOCKSWITCH` | 0x560B | ignored | Root only. Lock the foreground globally (section 4.4). | EPERM |
+| `VT_UNLOCKSWITCH` | 0x560C | ignored | Root only. Allow switching again. | EPERM |
 | `VT_WAITACTIVE` | 0x5607 | value: VT number | Blocks until that VT is active (section 4.5) | ENXIO, EINTR |
 | `KDSETMODE` | 0x4B3A | value: `KD_TEXT` 0 or `KD_GRAPHICS` 1 | Sets the descriptor's VT's KD mode (section 4.3) | EINVAL, EPERM, EBUSY |
 | `KDGETMODE` | 0x4B3B | `int *` | Writes the descriptor's VT's KD mode | EFAULT |
@@ -447,7 +449,14 @@ foreground VT `fg`, whether its acquisition is complete, and at most one pending
 - When the owner exits, the VT returns to `VT_AUTO` (and to `KD_TEXT` if the owner was also its graphics
   owner).
 
-**A switch request** (a key, `VT_ACTIVATE` or `chvt`) to VT `to`:
+**Switch lock** (console_ioctl(2)). Effective UID zero can set or clear the lock
+from any VT. Both operations are idempotent. Locking discards queued switches,
+cancels a pending release, and tells the releasing owner to resume with `acqsig`.
+The current foreground may finish acquiring. After permission and range checks,
+a locked foreground accepts requests for itself, consumes switch keys, and
+refuses a different target with EBUSY. Unlocking never replays a blocked key.
+
+**A switch request** (a key, `VT_ACTIVATE`, or `chvt`) to VT `to`:
 
 1. Permission and range are checked; `VT_ACTIVATE` fails at once with EPERM or ENXIO.
 2. **With no switch pending:**

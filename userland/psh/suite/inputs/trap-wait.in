@@ -1,0 +1,6 @@
+trap 'n=1' TERM
+sleep 30 & long=$!
+while kill -TERM $$; do sleep 0.01; done 2>/dev/null & sender=$!
+wait $long; echo "wait $? $n"
+kill -KILL $sender; wait $sender 2>/dev/null; echo "sender $?"
+kill $long; wait $long; echo "long $?"

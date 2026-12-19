@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "program": "bu-part",
+  "binary": "bu-part",
+  "provenance": "Reject damage in the backup entry array of an otherwise valid GPT",
+  "cases": [
+    {
+      "id": "layout",
+      "source": "manual",
+      "argv": []
+    }
+  ]
+}

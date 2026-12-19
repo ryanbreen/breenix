@@ -1,0 +1,24 @@
+.TH MKFS.VFAT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+mkfs.vfat \- create a FAT filesystem in an image
+.SH SYNOPSIS
+.B mkfs.vfat [\-F BITS] [\-n LABEL] [\-s SECTORS] IMAGE [KIB]
+.SH DESCRIPTION
+Format a regular file with two FAT copies and 512-byte sectors.
+.TP
+.B \-F BITS
+Select FAT12, FAT16, or FAT32 using 12, 16, or 32
+.TP
+.B \-n LABEL
+Set the volume name (up to 11 bytes)
+.TP
+.B \-s SECTORS
+Use a power of two from 1 through 128 per cluster
+.TP
+.B \-i HEX
+Supply the 32\-bit volume identifier
+.TP
+.B \-\-help
+Show this guide
+.SH LIMITS
+Only existing regular files with at most 4294967295 sectors are accepted. An explicit block count is in KiB. Formatting replaces filesystem metadata. A forced FAT32 volume below 65525 clusters may be unreadable on other systems.

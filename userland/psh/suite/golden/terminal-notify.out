@@ -1,0 +1,19 @@
+before 24x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+during 24x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+during 24x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+during 24x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+during 24x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+during 24x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+after 24x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+screen 24x80 cursor 12 1 visible true
+1|exec 2>/dev/tty
+2|% { sleep 1 & } 2>/dev/null
+3|%
+4|[1] + Done sleep 1
+5|% { sleep 0.5 & p=$!; } 2>/dev/null; sleep 1; wait $p; echo $?
+6|[1] + Done sleep 0.5
+7|0
+8|% set +m; { sleep 0.5 & { sleep 1; echo idle; } & } 2>/dev/null
+9|% idle
+10|exit
+11|exit

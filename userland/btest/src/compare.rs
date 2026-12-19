@@ -21,6 +21,18 @@ pub(super) fn check(
         None => err,
     };
     let err = normalize_stderr(diagnostic, binary);
+    if case.env.contains_key("LOOPBACK_PEER") {
+        for (key, address) in [
+            ("{loopback}", std::net::Ipv4Addr::LOCALHOST),
+            ("{wildcard}", std::net::Ipv4Addr::UNSPECIFIED),
+        ] {
+            replace(
+                &mut goldens.out,
+                key.as_bytes(),
+                address.to_string().as_bytes(),
+            );
+        }
+    }
     random(&mut goldens, out)?;
     if case.env.contains_key("BTEST_TIME") {
         goldens.out = times(&goldens.out, out)?;
@@ -45,6 +57,15 @@ pub(super) fn system(
     text: &mut Vec<u8>,
     query: impl Fn(char) -> Result<Vec<u8>, String>,
 ) -> Result<(), String> {
+    let short = b"{uname:short}";
+    if text.windows(short.len()).any(|s| s == short) {
+        let node = query('n')?;
+        replace(
+            text,
+            short,
+            node.split(|b| *b == b'.').next().unwrap_or_default(),
+        );
+    }
     for field in ['s', 'n', 'r', 'v', 'm'] {
         let key = format!("{{uname:{field}}}");
         if text.windows(key.len()).any(|w| w == key.as_bytes()) {

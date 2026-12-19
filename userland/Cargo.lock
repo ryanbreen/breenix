@@ -100,6 +100,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "blkid"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+]
+
+[[package]]
 name = "bracket"
 version = "0.1.4"
 dependencies = [
@@ -149,6 +160,7 @@ dependencies = [
  "basenc",
  "bc",
  "beep",
+ "blkid",
  "bracket",
  "btest",
  "bu-archive",
@@ -159,6 +171,7 @@ dependencies = [
  "bzip2",
  "cal",
  "cat",
+ "chage",
  "chgrp",
  "chmod",
  "chown",
@@ -185,13 +198,16 @@ dependencies = [
  "df",
  "diff",
  "diff3",
+ "dig",
  "dir",
  "dircolors",
  "dirname",
  "dmesg",
+ "dnsdomainname",
  "dos2unix",
  "du",
  "dumpkeys",
+ "e2fsck",
  "echo",
  "ed",
  "egrep",
@@ -202,6 +218,7 @@ dependencies = [
  "factor",
  "false",
  "fbset",
+ "fdisk",
  "fgconsole",
  "fgrep",
  "fincore",
@@ -210,12 +227,18 @@ dependencies = [
  "fmt",
  "fold",
  "free",
+ "fsck",
+ "fsck-minix",
  "fuser",
  "gawk",
  "getconf",
  "getopt",
  "grep",
+ "groupadd",
+ "groupdel",
+ "groupmod",
  "groups",
+ "grpck",
  "gunzip",
  "gzexe",
  "gzip",
@@ -223,6 +246,7 @@ dependencies = [
  "head",
  "hexdump",
  "hexedit",
+ "host",
  "hostid",
  "hostname",
  "hwclock",
@@ -263,18 +287,29 @@ dependencies = [
  "md5sum",
  "mesg",
  "mkdir",
+ "mkdosfs",
+ "mke2fs",
  "mkfifo",
+ "mkfs",
+ "mkfs-ext2",
+ "mkfs-fat",
+ "mkfs-minix",
+ "mkfs-vfat",
  "mknod",
+ "mkpasswd",
  "mktemp",
  "more",
+ "mountpoint",
  "mpstat",
  "mv",
  "namei",
+ "nc",
  "nice",
  "nl",
  "nohup",
  "nologin",
  "nproc",
+ "nslookup",
  "numfmt",
  "od",
  "openvt",
@@ -295,8 +330,10 @@ dependencies = [
  "pstree",
  "ptx",
  "pv",
+ "pwck",
  "pwd",
  "pwdx",
+ "rdate",
  "readlink",
  "realpath",
  "rename",
@@ -318,6 +355,7 @@ dependencies = [
  "setkeycodes",
  "setlogcons",
  "setsid",
+ "sfdisk",
  "sha1sum",
  "sha224sum",
  "sha256sum",
@@ -331,6 +369,7 @@ dependencies = [
  "snice",
  "sort",
  "split",
+ "ss",
  "start-stop-daemon",
  "stat",
  "stdbuf",
@@ -345,7 +384,9 @@ dependencies = [
  "tar",
  "taskset",
  "tee",
+ "telnet",
  "test",
+ "tftp",
  "time",
  "timeout",
  "tload",
@@ -360,6 +401,7 @@ dependencies = [
  "tsort",
  "tty",
  "ul",
+ "umount",
  "uname",
  "uncompress",
  "unexpand",
@@ -371,6 +413,9 @@ dependencies = [
  "unzip",
  "updatedb",
  "uptime",
+ "useradd",
+ "userdel",
+ "usermod",
  "users",
  "utmpdump",
  "uudecode",
@@ -389,6 +434,7 @@ dependencies = [
  "which",
  "who",
  "whoami",
+ "wipefs",
  "write",
  "xargs",
  "xxd",
@@ -487,6 +533,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-crypt"
+version = "0.1.0"
+dependencies = [
+ "bu-hash",
+ "bu-sys",
+]
+
+[[package]]
 name = "bu-diag"
 version = "0.1.0"
 dependencies = [
@@ -502,6 +556,25 @@ version = "0.1.0"
 dependencies = [
  "bu-locale",
 ]
+
+[[package]]
+name = "bu-dns"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-time",
+]
+
+[[package]]
+name = "bu-ext2"
+version = "0.1.0"
+dependencies = [
+ "bu-uuid",
+]
+
+[[package]]
+name = "bu-fat"
+version = "0.1.0"
 
 [[package]]
 name = "bu-flate"
@@ -538,6 +611,10 @@ dependencies = [
 [[package]]
 name = "bu-inet"
 version = "0.1.0"
+dependencies = [
+ "bu-sys",
+ "libbreenix",
+]
 
 [[package]]
 name = "bu-io"
@@ -561,6 +638,7 @@ version = "0.1.0"
 dependencies = [
  "bu-bytes",
  "bu-diag",
+ "bu-locale",
  "bu-regex",
  "bu-screen",
  "bu-sys",
@@ -580,6 +658,17 @@ version = "0.1.0"
 dependencies = [
  "bu-sys",
  "libbreenix",
+]
+
+[[package]]
+name = "bu-minix"
+version = "0.1.0"
+
+[[package]]
+name = "bu-mount"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
 ]
 
 [[package]]
@@ -607,10 +696,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-part"
+version = "0.1.0"
+dependencies = [
+ "bu-crc",
+ "bu-sys",
+ "bu-uuid",
+]
+
+[[package]]
 name = "bu-pcre"
 version = "0.1.0"
 dependencies = [
  "bu-bytes",
+]
+
+[[package]]
+name = "bu-probe"
+version = "0.1.0"
+dependencies = [
+ "bu-uuid",
 ]
 
 [[package]]
@@ -668,6 +773,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-shadow"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
+ "libbreenix",
+]
+
+[[package]]
 name = "bu-sys"
 version = "0.1.0"
 dependencies = [
@@ -680,6 +795,17 @@ name = "bu-syslog"
 version = "0.1.0"
 dependencies = [
  "bu-time",
+]
+
+[[package]]
+name = "bu-telnet"
+version = "0.1.0"
+
+[[package]]
+name = "bu-tftp"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
 ]
 
 [[package]]
@@ -771,6 +897,13 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "chage"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]
@@ -1049,6 +1182,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dig"
+version = "0.1.0"
+dependencies = [
+ "bu-dns",
+ "libbreenix",
+]
+
+[[package]]
 name = "dir"
 version = "0.1.4"
 dependencies = [
@@ -1089,6 +1230,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dnsdomainname"
+version = "0.1.0"
+dependencies = [
+ "hostname",
+ "libbreenix",
+]
+
+[[package]]
 name = "dos2unix"
 version = "0.1.4"
 dependencies = [
@@ -1117,6 +1266,17 @@ name = "dumpkeys"
 version = "0.1.4"
 dependencies = [
  "bu-keyboard",
+]
+
+[[package]]
+name = "e2fsck"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-ext2",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1221,6 +1381,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fdisk"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-part",
+ "bu-probe",
+ "bu-sys",
+ "sfdisk",
+]
+
+[[package]]
 name = "fgconsole"
 version = "0.1.4"
 dependencies = [
@@ -1300,6 +1472,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "fsck"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+ "fsck-minix",
+]
+
+[[package]]
+name = "fsck-minix"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-minix",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+]
+
+[[package]]
 name = "fuser"
 version = "0.1.4"
 dependencies = [
@@ -1366,10 +1561,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "groupadd"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
+name = "groupdel"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
+name = "groupmod"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
 name = "groups"
 version = "0.1.4"
 dependencies = [
  "id",
+]
+
+[[package]]
+name = "grpck"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]
@@ -1436,6 +1659,14 @@ version = "0.1.0"
 dependencies = [
  "bu-screen",
  "bu-sys",
+]
+
+[[package]]
+name = "host"
+version = "0.1.0"
+dependencies = [
+ "bu-dns",
+ "libbreenix",
 ]
 
 [[package]]
@@ -1833,10 +2064,75 @@ dependencies = [
 ]
 
 [[package]]
+name = "mkdosfs"
+version = "0.1.0"
+dependencies = [
+ "mkfs-fat",
+]
+
+[[package]]
+name = "mke2fs"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-ext2",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+ "bu-uuid",
+]
+
+[[package]]
 name = "mkfifo"
 version = "0.1.4"
 dependencies = [
  "mknod",
+]
+
+[[package]]
+name = "mkfs"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-probe",
+ "bu-sys",
+ "mkfs-minix",
+]
+
+[[package]]
+name = "mkfs-ext2"
+version = "0.1.0"
+dependencies = [
+ "mke2fs",
+]
+
+[[package]]
+name = "mkfs-fat"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fat",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+]
+
+[[package]]
+name = "mkfs-minix"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-minix",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+]
+
+[[package]]
+name = "mkfs-vfat"
+version = "0.1.0"
+dependencies = [
+ "mkfs-fat",
 ]
 
 [[package]]
@@ -1847,6 +2143,15 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "mkpasswd"
+version = "0.1.0"
+dependencies = [
+ "bu-crypt",
+ "bu-opt",
+ "bu-screen",
 ]
 
 [[package]]
@@ -1865,6 +2170,16 @@ name = "more"
 version = "0.1.4"
 dependencies = [
  "bu-pager",
+]
+
+[[package]]
+name = "mountpoint"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1891,6 +2206,15 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "nc"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-sys",
+ "libbreenix",
 ]
 
 [[package]]
@@ -1933,6 +2257,14 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "nslookup"
+version = "0.1.0"
+dependencies = [
+ "bu-dns",
+ "libbreenix",
 ]
 
 [[package]]
@@ -2110,7 +2442,9 @@ dependencies = [
  "bu-bytes",
  "bu-diag",
  "bu-fmt",
+ "bu-lines",
  "bu-locale",
+ "bu-screen",
  "bu-sys",
  "printf",
  "test",
@@ -2148,6 +2482,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pwck"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
 name = "pwd"
 version = "0.1.4"
 dependencies = [
@@ -2164,6 +2505,16 @@ dependencies = [
  "bu-diag",
  "bu-proc",
  "bu-sys",
+]
+
+[[package]]
+name = "rdate"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-sys",
+ "bu-time",
+ "libbreenix",
 ]
 
 [[package]]
@@ -2370,6 +2721,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sfdisk"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-part",
+ "bu-probe",
+ "bu-sys",
+ "bu-uuid",
+]
+
+[[package]]
 name = "sha1sum"
 version = "0.1.4"
 dependencies = [
@@ -2484,6 +2847,15 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "ss"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-proc",
+ "libbreenix",
 ]
 
 [[package]]
@@ -2628,6 +3000,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "telnet"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-sys",
+ "bu-telnet",
+ "libbreenix",
+]
+
+[[package]]
 name = "test"
 version = "0.1.4"
 dependencies = [
@@ -2635,6 +3017,15 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "tftp"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-tftp",
+ "libbreenix",
 ]
 
 [[package]]
@@ -2794,6 +3185,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "umount"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "uname"
 version = "0.1.4"
 dependencies = [
@@ -2892,6 +3293,27 @@ dependencies = [
  "bu-proc",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "useradd"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
+name = "userdel"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
+name = "usermod"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]
@@ -3066,6 +3488,17 @@ name = "whoami"
 version = "0.1.4"
 dependencies = [
  "id",
+]
+
+[[package]]
+name = "wipefs"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
 ]
 
 [[package]]
