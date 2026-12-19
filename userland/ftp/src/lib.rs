@@ -59,11 +59,16 @@ fn password() -> io::Result<Vec<u8>> {
     let mut quiet = original;
     quiet.c_lflag &= !bu_sys::terminal::lflag::ECHO;
     let set = |t| bu_sys::set_terminal_attributes(fd, bu_sys::terminal::TCSANOW, t);
-    set(&quiet)?;
-    let result = line(b"Password: ");
-    set(&original)?;
-    println!();
-    result?.ok_or_else(usage)
+    let mut password = None;
+    bu_sys::launch::with_pager_signals(|| {
+        set(&quiet)?;
+        let result = line(b"Password: ");
+        set(&original)?;
+        println!();
+        password = result?;
+        Ok(())
+    })?;
+    password.ok_or_else(usage)
 }
 fn login(ftp: &mut Session, user: &[u8], pass: Option<&[u8]>) -> io::Result<()> {
     let answer = ftp.command(b"USER", Some(user))?;
