@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "program": "runlevel",
+  "binary": "runlevel",
+  "cases": [
+    {
+      "id": "transition",
+      "argv": [
+        "change"
+      ],
+      "source": "gnu",
+      "fixture": "change"
+    },
+    {
+      "id": "first",
+      "argv": [
+        "boot"
+      ],
+      "source": "gnu",
+      "fixture": "boot"
+    },
+    {
+      "id": "absent",
+      "argv": [
+        "missing"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

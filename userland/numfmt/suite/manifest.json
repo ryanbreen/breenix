@@ -1,0 +1,78 @@
+{
+  "format": 1,
+  "program": "numfmt",
+  "binary": "numfmt",
+  "cases": [
+    {
+      "id": "scale",
+      "argv": [
+        "--to=iec",
+        "0",
+        "512",
+        "1023",
+        "1024",
+        "1025",
+        "1536",
+        "10239",
+        "10240",
+        "1048575",
+        "1048576",
+        "500000"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "parse",
+      "argv": [
+        "--from=iec",
+        "--",
+        "1K",
+        "-1.5M",
+        "0.1K",
+        "2.50",
+        "1k",
+        "1G"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "table",
+      "argv": [
+        "--to=iec",
+        "--field=2,4-",
+        "--header",
+        "--padding=6"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "auto",
+      "argv": [
+        "--to=iec",
+        "--field=2"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "raw",
+      "argv": [
+        "--from=auto",
+        "--field=2-",
+        "--header=2",
+        "-d:",
+        "--padding=-7"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad",
+      "argv": [
+        "--from=iec",
+        "1K",
+        "5Gi",
+        "9M"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

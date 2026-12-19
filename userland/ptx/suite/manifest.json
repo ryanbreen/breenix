@@ -1,0 +1,58 @@
+{
+  "format": 1,
+  "program": "ptx",
+  "binary": "ptx",
+  "cases": [
+    {
+      "id": "words",
+      "argv": [
+        "-W",
+        "[A-Z][a-z]+"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "auto",
+      "argv": [
+        "-A",
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "auto"
+    },
+    {
+      "id": "reference",
+      "argv": [
+        "-r"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "trad",
+      "argv": [
+        "-G",
+        "-r"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        "-W",
+        "[^ ]+",
+        "-S",
+        "\\n"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "wrap",
+      "argv": [
+        "-w",
+        "24"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

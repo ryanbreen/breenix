@@ -1,0 +1,80 @@
+{
+  "format": 1,
+  "program": "csplit",
+  "binary": "csplit",
+  "cases": [
+    {
+      "id": "repeat",
+      "argv": [
+        "-zfpart",
+        "-n3",
+        "-",
+        "/^@/",
+        "{*}"
+      ],
+      "source": "gnu",
+      "tree": [
+        "part000",
+        "part001",
+        "part002",
+        "part003"
+      ]
+    },
+    {
+      "id": "lines",
+      "argv": [
+        "-s",
+        "-",
+        "2",
+        "{2}"
+      ],
+      "source": "gnu",
+      "tree": [
+        "xx00",
+        "xx01",
+        "xx02",
+        "xx03"
+      ]
+    },
+    {
+      "id": "cleanup",
+      "argv": [
+        "-",
+        "2",
+        "/Z/"
+      ],
+      "source": "gnu",
+      "tree": [
+        "xx00",
+        "xx01"
+      ]
+    },
+    {
+      "id": "binary",
+      "argv": [
+        "-",
+        "/X/+1",
+        "{*}"
+      ],
+      "source": "gnu",
+      "tree": [
+        "xx00",
+        "xx01",
+        "xx02"
+      ]
+    },
+    {
+      "id": "skip",
+      "argv": [
+        "-",
+        "%start%",
+        "/end/-1"
+      ],
+      "source": "gnu",
+      "tree": [
+        "xx00",
+        "xx01"
+      ]
+    }
+  ]
+}

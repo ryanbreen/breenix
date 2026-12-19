@@ -1,0 +1,62 @@
+{
+  "format": 1,
+  "program": "pr",
+  "binary": "pr",
+  "cases": [
+    {
+      "id": "header",
+      "argv": [
+        "-l",
+        "12",
+        "-w",
+        "34",
+        "-h",
+        "Report",
+        "-D",
+        "DATE"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "columns",
+      "argv": [
+        "-t",
+        "-2",
+        "-w",
+        "23",
+        "-n:2",
+        "-l4"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "merge",
+      "argv": [
+        "-mtn",
+        "-w",
+        "32",
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "merge"
+    },
+    {
+      "id": "breaks",
+      "argv": [
+        "-tn",
+        "-l",
+        "2"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        "-tn.3",
+        "-w2"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

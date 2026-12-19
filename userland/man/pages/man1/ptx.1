@@ -1,0 +1,49 @@
+.TH PTX 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+ptx \- display a sorted index of words in context
+.SH SYNOPSIS
+.B ptx
+[OPTION]... [FILE]...
+.br
+.B ptx \-G
+[OPTION]... [INPUT [OUTPUT]]
+.SH DESCRIPTION
+Index each keyword with text from the surrounding sentence.
+Equal keywords retain their input order. A dash or no input names
+selects standard input.
+.SH OPTIONS
+.TP
+.B \-A
+Show the file and line number of each occurrence.
+.TP
+.B \-r
+Use the first field on each line as a reference and index the remaining
+fields by line. With \-A, discard this field and show automatic references.
+.TP
+.B \-G
+Use whitespace-delimited keywords, one line per context, and roff output.
+A second operand names the output file and replaces its contents.
+.TP
+.B \-W EXPR
+Use matches of EXPR as keywords instead of runs of letters.
+.TP
+.B \-S EXPR
+End contexts at matches of EXPR. An empty expression keeps each file together.
+.TP
+.B \-f
+Ignore ASCII case when sorting.
+.TP
+.B \-w WIDTH
+Set the output width. The default is 72, or 100 with \-t.
+.TP
+.B \-g GAP
+Leave GAP spaces between fields. The default is three.
+.TP
+.B \-F MARK
+Indicate omitted context with MARK in place of a slash.
+.TP
+.B \-R
+Put references on the right.
+.TP
+.B \-O
+Write roff macro calls. Use \-M NAME to select a macro other than xx.

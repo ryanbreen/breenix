@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "program": "uuidgen",
+  "binary": "uuidgen",
+  "cases": [
+    {
+      "id": "random",
+      "argv": [
+        "-r"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "time",
+      "argv": [
+        "-t"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

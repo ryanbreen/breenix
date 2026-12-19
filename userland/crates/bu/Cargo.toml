@@ -20,6 +20,8 @@ bu-pager = { path = "../bu-pager" }
 
 [dependencies]
 bu-sys = { path = "../bu-sys" }
+wall = { path = "../../wall" }
+write = { path = "../../write" }
 mesg = { path = "../../mesg" }
 nologin = { path = "../../nologin" }
 pinky = { path = "../../pinky" }
@@ -164,6 +166,16 @@ tree = { path = "../../tree" }
 true = { path = "../../true" }
 truncate = { path = "../../truncate" }
 tset = { path = "../../tset" }
+csplit = { path = "../../csplit" }
+fmt = { path = "../../fmt" }
+namei = { path = "../../namei" }
+numfmt = { path = "../../numfmt" }
+pr = { path = "../../pr" }
+ptx = { path = "../../ptx" }
+rename = { path = "../../rename" }
+shred = { path = "../../shred" }
+uuidgen = { path = "../../uuidgen" }
+whereis = { path = "../../whereis" }
 tsort = { path = "../../tsort" }
 tty = { path = "../../tty" }
 ul = { path = "../../ul" }
@@ -205,6 +217,7 @@ znew = { path = "../../znew" }
 [target.'cfg(target_os = "breenix")'.dependencies]
 last = { path = "../../last" }
 lastb = { path = "../../lastb" }
+runlevel = { path = "../../runlevel" }
 lastlog = { path = "../../lastlog" }
 w = { path = "../../w" }
 adjtimex = { path = "../../adjtimex" }

@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "program": "bu-uuid",
+  "binary": "bu-uuid",
+  "provenance": "Name-based UUIDs from the uuidgen suite captured by bcapture --linux.",
+  "cases": [
+    {
+      "id": "v3",
+      "argv": [
+        "3",
+        "@dns",
+        "sample"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "v5",
+      "argv": [
+        "5",
+        "6ba7b811-9dad-11d1-80b4-00c04fd430c8",
+        {
+          "hex": "61ff62"
+        }
+      ],
+      "source": "gnu"
+    }
+  ]
+}

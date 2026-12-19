@@ -1,0 +1,4 @@
+missing	sha256:e831b457e31477b128370c167e3deea03c2b017bc5b5c25a91ec20d2a5268505 write	bsdextrautils 2.38.1-5+deb12u4
+no-terminal	sha256:e831b457e31477b128370c167e3deea03c2b017bc5b5c25a91ec20d2a5268505 write	bsdextrautils 2.38.1-5+deb12u4
+explicit	sha256:e831b457e31477b128370c167e3deea03c2b017bc5b5c25a91ec20d2a5268505 write	bsdextrautils 2.38.1-5+deb12u4
+session	sha256:e831b457e31477b128370c167e3deea03c2b017bc5b5c25a91ec20d2a5268505 write	bsdextrautils 2.38.1-5+deb12u4

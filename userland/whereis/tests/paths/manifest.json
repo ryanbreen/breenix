@@ -1,0 +1,63 @@
+{
+  "format": 1,
+  "program": "whereis",
+  "binary": "whereis",
+  "cases": [
+    {
+      "id": "group",
+      "argv": [
+        "-B",
+        "bin",
+        "-M",
+        "manual",
+        "-S",
+        "src",
+        "-f",
+        "-bm",
+        "/else/wonder",
+        "-s",
+        "wonder",
+        "-m",
+        "wonder"
+      ],
+      "fixture": "sample",
+      "source": "gnu"
+    },
+    {
+      "id": "all",
+      "argv": [
+        "-B",
+        "bin",
+        "-M",
+        "manual",
+        "-S",
+        "src",
+        "-f",
+        "wonder",
+        "s.wonder",
+        {
+          "hex": "61ff62"
+        }
+      ],
+      "fixture": "sample",
+      "source": "gnu"
+    },
+    {
+      "id": "unusual",
+      "argv": [
+        "-B",
+        "bin",
+        "-M",
+        "manual",
+        "-S",
+        "src",
+        "-f",
+        "-bu",
+        "wonder",
+        "missing"
+      ],
+      "fixture": "sample",
+      "source": "gnu"
+    }
+  ]
+}

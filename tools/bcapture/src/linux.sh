@@ -1,15 +1,18 @@
 set -eu
 case "$1" in
-    last|lastb|lastlog|mesg|utmpdump)
+    last|lastb|lastlog|mesg|utmpdump|write|runlevel)
         if [ -x "/opt/records/$1" ]; then
             package=util-linux
             if [ "$1" = lastlog ]; then package=login; fi
+            if [ "$1" = write ]; then package=bsdextrautils; fi
+            if [ "$1" = runlevel ]; then package=sysvinit-core; fi
             printf '/opt/records/%s\t' "$1"
             grep "^$package " /opt/records/versions
             exit
         fi ;;
 esac
 path=/usr/bin/$1
+if [ "$1" = rename ] && [ -x /usr/bin/rename.ul ]; then path=/usr/bin/rename.ul; fi
 if [ ! -x "$path" ]; then path=/usr/sbin/$1; fi
 test -f "$path" && test -x "$path" || exit 125
 # Debian alternatives (vi, ex, view) are owned at their destination.

@@ -210,6 +210,9 @@ fn admin_setuid_set() -> CaseResult {
     for path in ["/bin/su", "/usr/bin/passwd", "/usr/bin/sudo"] {
         attrs(Path::new(path), 0o4755, 0, 0, false)?;
     }
+    for path in ["/usr/bin/wall", "/usr/bin/write"] {
+        attrs(Path::new(path), 0o2755, 0, 5, false)?;
+    }
     Ok(())
 }
 fn run_cleared() -> CaseResult {

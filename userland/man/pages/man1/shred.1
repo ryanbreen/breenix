@@ -1,0 +1,40 @@
+.TH SHRED 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+shred \- overwrite files in place
+.SH SYNOPSIS
+.B shred
+[OPTION]... FILE...
+.SH DESCRIPTION
+Write random bytes to each file in three passes by default.
+A dash selects the file attached to standard output.
+Overwriting affects all hard links. Copies can survive in snapshots,
+on copy-on-write filesystems, and on devices that remap writes.
+.SH OPTIONS
+.TP
+.B \-n N
+Set the number of overwrite passes.
+.TP
+.B \-z
+Add a final pass of zero bytes.
+.TP
+.B \-u, \-\-remove[=HOW]
+Truncate and remove the file after successful overwriting.
+Use unlink to remove the entry directly, wipe to shorten its name
+before removal, or wipesync to also synchronize each directory change.
+The default is wipesync.
+.TP
+.B \-v
+Report each pass and removal step on standard error.
+.TP
+.B \-x
+Keep the exact file length. By default the last pass covers the
+entire final block, as do earlier passes.
+.TP
+.B \-s SIZE
+Overwrite the first SIZE bytes. A suffix such as K selects units of 1024.
+.TP
+.B \-f
+Try to grant owner write access if opening fails for lack of permission.
+.TP
+.B \-\-random\-source FILE
+Read the overwrite bytes from FILE.
