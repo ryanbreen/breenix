@@ -3400,6 +3400,30 @@ impl MapState {
         }
     }
 
+    /// fallocate(2) PUNCH_HOLE supersedes earlier stores to whole pages.
+    /// Under the mount and exclusive I/O guards, retire their receipts and
+    /// revoke cache aliases so a later shared store faults and dirties again.
+    /// Private copies and existing sparse Hole entries remain intact.
+    pub(crate) fn commit_punch(&self, first: u64, last: u64) {
+        {
+            let mut inner = self.state.inner.lock();
+            inner.mark_populating(first, last);
+            for index in first..last {
+                inner.pages.set_dirty(index, false);
+            }
+            self.refresh(&inner);
+        }
+        self.revoke(first, last, true);
+        // Zero after revocation so a store through a formerly writable
+        // translation cannot leave bytes in a clean cache frame.
+        let inner = self.state.inner.lock();
+        for (index, page) in inner.pages.range(first, last) {
+            page.zero_from(0);
+            page.set(PG_ICACHE_CLEAN, false);
+            inner.sync_if_executable(index);
+        }
+    }
+
     /// Before a resize from `before` to `length`: reserve the poison room
     /// `invalidate` needs for the boundary page if the resize fails, and for
     /// a growth the Hole room the EOF transition needs.

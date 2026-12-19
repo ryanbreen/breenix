@@ -1505,6 +1505,7 @@ pub fn working_dir<P: AsRef<[u8]>>(resolved: &Resolved<P>) -> Result<WorkingDir,
         } if mount == Mount::root() && ino == mount.root_inode() => Ok(WorkingDir::Root),
         Target::Inode { mount, .. } => {
             let dir = resolved.pin.clone().ok_or(ENOENT as u64)?;
+            let dir = dir.filesystem.hold_directory(dir.clone())?;
             Ok(WorkingDir::Fs { mount, dir })
         }
     }

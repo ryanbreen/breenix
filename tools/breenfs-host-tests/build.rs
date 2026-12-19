@@ -252,6 +252,7 @@ fn main() {
         "    pub(crate) fn cached_page(",
         "    pub(crate) fn mark_populations(",
         "    pub(crate) fn commit_write(",
+        "    pub(crate) fn commit_punch(",
         "    pub(crate) fn prepare_resize(",
         "    pub(crate) fn invalidate(",
         "    pub(crate) fn transition(",

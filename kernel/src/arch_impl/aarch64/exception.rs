@@ -2565,6 +2565,7 @@ fn dispatch_irq_action(irq_id: u32, frame: *const Aarch64ExceptionFrame) {
         // SGIs (0-15) - Inter-processor interrupts
         0..=15 => {
             if irq_id == constants::SGI_WAKE {
+                crate::syscall::reboot::park_if_halting();
                 // Taking the interrupt wakes WFI and reaches the ordinary
                 // return-to-user signal check without setting need_resched.
             } else if irq_id == constants::SGI_RESCHEDULE {
