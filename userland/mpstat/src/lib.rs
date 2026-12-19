@@ -195,27 +195,15 @@ impl Cpus {
         prev: &Sample,
         now: &Sample,
     ) -> io::Result<()> {
-        let columns = [
-            "%usr", "%nice", "%sys", "%iowait", "%irq", "%soft", "%steal", "%guest", "%gnice",
-            "%idle",
-        ];
-        // Reserve five cells for 99.99. The one field that rounds to
-        // 100.00 can grow by one and still fit an 80-column terminal.
-        let widths = columns.map(|name| name.len().max(5));
-        write!(out, "\n{start:<8} CPU")?;
-        for (name, width) in columns.into_iter().zip(widths) {
-            write!(out, " {name:>width$}")?;
-        }
-        writeln!(out)?;
+        writeln!(out,"\n{start:<12} CPU    %usr   %nice    %sys %iowait    %irq   %soft  %steal  %guest  %gnice   %idle")?;
         for (&id, &ticks) in now {
             if !self.includes(id) {
                 continue;
             }
             let cpu = id.map_or_else(|| "all".into(), |n| n.to_string());
-            write!(out, "{end:<8} {cpu:>3}")?;
-            let values = percent(ticks, prev.get(&id).copied().unwrap_or_default());
-            for (v, width) in values.into_iter().zip(widths) {
-                write!(out, " {v:width$.2}")?
+            write!(out, "{end:<12} {cpu:>3}")?;
+            for v in percent(ticks, prev.get(&id).copied().unwrap_or_default()) {
+                write!(out, " {v:7.2}")?
             }
             writeln!(out)?
         }

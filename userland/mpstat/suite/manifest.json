@@ -15,17 +15,17 @@
       "steps": [
         {
           "wait": "%idle",
-          "row": 3,
-          "any_col": true
-        },
-        {
-          "wait": "all",
           "row": 4,
           "any_col": true
         },
         {
-          "wait": "0",
+          "wait": "all",
           "row": 5,
+          "any_col": true
+        },
+        {
+          "wait": "0",
+          "row": 7,
           "any_col": true
         },
         {

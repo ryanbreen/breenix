@@ -1,6 +1,6 @@
 use super::*;
 #[test]
-fn terminal_report_keeps_each_cpu_on_one_line() {
+fn report_uses_sysstat_columns() {
     let mut output = Vec::new();
     let mut data = Sample::new();
     data.insert(None, [0; 10]);
@@ -12,7 +12,8 @@ fn terminal_report_keeps_each_cpu_on_one_line() {
     .report(&mut output, "08:01:23", "08:01:24", &Sample::new(), &data)
     .unwrap();
     let text = std::str::from_utf8(&output).unwrap();
-    assert!(text.lines().all(|line| line.len() <= 80), "{text}");
+    assert_eq!(text.lines().nth(1).unwrap(),"08:01:23     CPU    %usr   %nice    %sys %iowait    %irq   %soft  %steal  %guest  %gnice   %idle");
+    assert_eq!(text.lines().nth(3).unwrap().len(), 96);
     assert!(text.lines().nth(1).unwrap().ends_with("%idle"));
     assert!(text.lines().nth(3).unwrap().ends_with("100.00"));
 }
