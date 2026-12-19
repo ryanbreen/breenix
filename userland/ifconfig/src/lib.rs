@@ -108,7 +108,14 @@ fn configure(n: &mut Net, dev: &[u8], a: Args) -> Result<()> {
             b"inet" => (),
             b"up" | b"down" => up = Some(s == b"up"),
             b"mtu" => mtu = Some(num(args.next().ok_or_else(invalid)?)?),
-            b"netmask" => mask = Some(ipv4(args.next().ok_or_else(invalid)?)?),
+            b"netmask" => {
+                let raw = args.next().ok_or_else(invalid)?;
+                mask = Some(if raw.starts_with(b"0x") {
+                    hex(raw)?.into()
+                } else {
+                    ipv4(raw)?
+                })
+            }
             _ if ip.is_none() && s != b"default" => {
                 let c = prefix(s)?;
                 let (IpAddr::V4(v), IpAddr::V4(m)) = (c.address(), c.netmask()) else {
@@ -128,7 +135,10 @@ fn configure(n: &mut Net, dev: &[u8], a: Args) -> Result<()> {
         }
         n.set_address(dev, v, mask)?;
         up.get_or_insert(true);
-    } else if mask.is_some() || up.is_none() && mtu.is_none() {
+    } else if let Some(m) = mask {
+        bu_inet::Cidr::from_netmask(std::net::Ipv4Addr::UNSPECIFIED, m).ok_or_else(invalid)?;
+        n.set_mask(dev, m)?;
+    } else if up.is_none() && mtu.is_none() {
         return Err(invalid());
     }
     if let Some(m) = mtu {

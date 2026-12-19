@@ -170,10 +170,15 @@ impl Net {
         buf[20..24].copy_from_slice(&ip.octets());
         self.send(0x8916, &mut buf)?;
         if let Some(m) = mask {
-            buf[20..24].copy_from_slice(&m.octets());
-            self.send(0x891c, &mut buf)?;
+            self.set_mask(dev, m)?;
         }
         Ok(())
+    }
+    pub fn set_mask(&mut self, dev: &[u8], mask: Ip) -> Result<()> {
+        let mut buf = ifreq(dev)?;
+        buf[16..18].copy_from_slice(&2u16.to_ne_bytes());
+        buf[20..24].copy_from_slice(&mask.octets());
+        self.send(0x891c, &mut buf)
     }
     pub fn dhcp(&mut self, dev: &[u8], renew: bool) -> Result<()> {
         // K33 device-private requests must never go to another OS.
