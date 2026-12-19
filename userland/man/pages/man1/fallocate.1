@@ -1,0 +1,26 @@
+.TH FALLOCATE 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+fallocate \- reserve file space or discard data in a range
+.SH SYNOPSIS
+.B fallocate [\-c|\-i|\-p|\-z] [\-n] [\-o OFFSET] \-l LENGTH FILE
+.br
+.B fallocate \-d [\-o OFFSET] [\-l LENGTH] FILE
+.SH DESCRIPTION
+Reserve space starting at \-o or \-\-offset (default 0) for \-l or
+\-\-length bytes. K and KiB use powers of 1024. KB uses powers of
+1000. Larger units follow the same convention.
+Use \-n or \-\-keep\-size to reserve space without extending the file.
+.PP
+Use \-p or \-\-punch\-hole to clear a range and free its complete blocks.
+Use \-d or \-\-dig\-holes to free only complete blocks containing zeros.
+Both preserve file length. With no length, digging continues to EOF.
+It reads one filesystem block at a time, up to 1 MiB.
+Keep other writers off the file during this scan.
+.PP
+Use \-z or \-\-zero\-range to clear and reserve the range.
+The operations \-c (collapse) and \-i (insert) shift the following data
+and require filesystem support. BreenFS rejects both.
+.SH EXIT STATUS
+Success returns 0. Errors return 1.
+.SH SEE ALSO
+fallocate(2)

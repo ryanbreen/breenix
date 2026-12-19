@@ -1,0 +1,5 @@
+allocate	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 fallocate	util-linux 2.41.5-0+deb13u1
+punch	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 fallocate	util-linux 2.41.5-0+deb13u1
+dig	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 fallocate	util-linux 2.41.5-0+deb13u1
+keep	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 fallocate	util-linux 2.41.5-0+deb13u1
+invalid	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 fallocate	util-linux 2.41.5-0+deb13u1

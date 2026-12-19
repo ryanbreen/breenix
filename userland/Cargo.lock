@@ -227,6 +227,7 @@ dependencies = [
  "expand",
  "expr",
  "factor",
+ "fallocate",
  "false",
  "fbset",
  "fdisk",
@@ -289,6 +290,7 @@ dependencies = [
  "lscpu",
  "lsfd",
  "lsipc",
+ "lslocks",
  "lsof",
  "lspci",
  "lsusb",
@@ -380,6 +382,7 @@ dependencies = [
  "shred",
  "shuf",
  "skill",
+ "slabtop",
  "sleep",
  "snice",
  "sort",
@@ -1402,6 +1405,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fallocate"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
 name = "false"
 version = "0.1.4"
 dependencies = [
@@ -2017,6 +2030,16 @@ dependencies = [
  "bu-machine",
  "bu-proc",
  "bu-time",
+]
+
+[[package]]
+name = "lslocks"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-proc",
+ "bu-sys",
 ]
 
 [[package]]
@@ -2870,6 +2893,16 @@ version = "0.1.0"
 dependencies = [
  "bu-holds",
  "bu-proc",
+ "bu-sys",
+]
+
+[[package]]
+name = "slabtop"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-screen",
  "bu-sys",
 ]
 
