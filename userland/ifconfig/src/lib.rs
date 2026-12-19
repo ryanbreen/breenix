@@ -17,15 +17,20 @@ fn run(n: &mut Net, a: Args, w: &mut dyn Write) -> Result<()> {
     }
     let mut found = false;
     for d in sorted_devices(&n.table("dev")?)? {
-        if args.first().is_some_and(|&s| s != d.dev) {
+        // Aliases have their own address ioctls but share device counters.
+        let label = args.first().copied().unwrap_or(d.dev);
+        if label.split(|&b| b == b':').next() != Some(d.dev) {
             continue;
         }
-        let l = n.link(d.dev)?;
+        let l = n.link(label)?;
+        if label != d.dev && l.address.is_none() {
+            continue;
+        }
         if !all && args.is_empty() && l.flags & 1 == 0 {
             continue;
         }
         found = true;
-        w.write_all(d.dev)?;
+        w.write_all(label)?;
         writeln!(
             w,
             ": flags={}<{}>  mtu {}",
@@ -40,7 +45,7 @@ fn run(n: &mut Net, a: Args, w: &mut dyn Write) -> Result<()> {
             }
             writeln!(w)?;
         }
-        for (ip, len, scope) in n.v6(d.dev)? {
+        for (ip, len, scope) in n.v6(label)? {
             let tag = match scope {
                 16 => "host",
                 32 => "link",
