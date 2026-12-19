@@ -159,3 +159,42 @@ fn upgrade_root() -> Result<()> {
         .any(|(url, _)| url.path() == b"/page" && url.scheme == Scheme::Https));
     Ok(())
 }
+
+#[test]
+fn resume_complete() -> Result<()> {
+    let url = peer(vec![
+        b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */16\r\n\r\n".to_vec(),
+    ])?;
+    let opt = Options {
+        recursive: true,
+        resume: true,
+        ..Default::default()
+    };
+    let mut walk = spider::Walk::new(url.clone());
+    walk.robots = Some(vec![]);
+    let name = OsString::from(format!("resume-{}.html", std::process::id()));
+    let mut file = File::create_new(&name)?;
+    file.write_all(b"<a href='child'>")?;
+    let mut target = Target {
+        parent: None,
+        name: name.clone(),
+        file: Some(file),
+        modified: None,
+        offset: 16,
+    };
+    let result = web::get(
+        &mut Job {
+            opt: &opt,
+            output: None,
+            status: 0,
+        },
+        &url,
+        &mut target,
+        &mut walk,
+        0,
+    );
+    std::fs::remove_file(name)?;
+    result?;
+    assert!(walk.pending.iter().any(|(url, _)| url.path() == b"/child"));
+    Ok(())
+}

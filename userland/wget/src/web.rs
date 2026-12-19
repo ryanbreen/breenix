@@ -126,7 +126,7 @@ pub(super) fn get(
                 && reply.header(b"Content-Range")
                     == Some(format!("bytes */{}", target.offset).as_bytes()) =>
             {
-                return Ok(())
+                return cached(target, walk, &url, depth, opt)
             }
             200..=299 => {}
             status => {
