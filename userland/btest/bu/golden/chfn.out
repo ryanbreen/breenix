@@ -1,0 +1,9 @@
+Usage: chfn [OPTIONS] [LOGIN]
+Change the public profile fields.
+  -f, --full-name NAME  Set the display name.
+  -o, --office ROOM  Set the office (also -r).
+  -p, --office-phone NUMBER  Set the work number (also -w).
+  -h, --home-phone NUMBER  Set the home number.
+  -V, --version  Print the program version.
+  -u, --help  Show usage.
+  -R, --root DIR  Use an offline account tree owned by the caller.

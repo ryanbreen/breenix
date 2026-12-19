@@ -1,0 +1,33 @@
+.TH GPASSWD 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+gpasswd \- Maintain group access and protected group records
+.SH SYNOPSIS
+.B gpasswd [OPTIONS] GROUP
+.SH DESCRIPTION
+Only root replaces lists. A group administrator may edit individual memberships or set a password of 8 to 1024 bytes.
+Database files are limited to 1 MiB. Only a process without elevated IDs may select an offline tree.
+.SH OPTIONS
+.TP
+.B \-a, \-\-add USER
+Include a member.
+.TP
+.B \-d, \-\-delete USER
+Remove a member.
+.TP
+.B \-A, \-\-administrators LIST
+Replace the comma-separated administrators.
+.TP
+.B \-M, \-\-members LIST
+Replace the comma-separated members.
+.TP
+.B \-r, \-\-remove\-password
+Permit members only.
+.TP
+.B \-R, \-\-restrict
+Lock the group password.
+.TP
+.B \-h, \-\-help
+Show usage.
+.TP
+.B \-Q, \-\-root DIR
+Use an offline account tree owned by the caller.

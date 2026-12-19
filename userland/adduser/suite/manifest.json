@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "program": "adduser",
+  "binary": "adduser",
+  "cases": [
+    {
+      "id": "service",
+      "argv": [
+        "-R",
+        "db",
+        "--system",
+        "--group",
+        "svc"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/group",
+        "db/etc/passwd"
+      ]
+    },
+    {
+      "id": "ordinary",
+      "argv": [
+        "-R",
+        "db",
+        "--disabled-password",
+        "--home",
+        "/srv/demo",
+        "--shell",
+        "/bin/sh",
+        "demo"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/passwd"
+      ]
+    }
+  ],
+  "provenance": "Breenix fixture root. The first free system ID is 100. The first regular ID is 1000."
+}

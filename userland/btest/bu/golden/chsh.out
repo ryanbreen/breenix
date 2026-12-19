@@ -1,0 +1,7 @@
+Usage: chsh [OPTIONS] [LOGIN]
+Select a login shell.
+  -s, --shell PATH  Use an absolute executable path.
+  -l, --list-shells  Print the permitted shells.
+  -V, --version  Print the program version.
+  -h, --help  Show usage.
+  -R, --root DIR  Use an offline account tree owned by the caller.

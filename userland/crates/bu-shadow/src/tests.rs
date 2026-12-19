@@ -50,6 +50,18 @@ fn byte_comment() {
     f.cmd("useradd", &[b"-c", b"Jos\xe9", b"jose"]).unwrap();
     assert!(fs::read(f.0.join("etc/passwd")).unwrap().contains(&0xe9));
     ac::session::validate(&f.0, "a").unwrap();
+    let factory = f.0.join("usr/share/factory/etc");
+    fs::create_dir_all(&factory).unwrap();
+    let system = b"svc:x:101:1000::/:/bin/bsh\n";
+    fs::write(factory.join("passwd"), system).unwrap();
+    ac::reconcile_system(&f.0, &mut || Ok(())).unwrap();
+    let bytes = fs::read(f.0.join("etc/passwd")).unwrap();
+    assert!(bytes.ends_with(system));
+    let row = bytes
+        .split(|&b| b == b'\n')
+        .find(|r| r.starts_with(b"jose:"))
+        .unwrap();
+    assert_eq!(parse::Passwd::parse(row).unwrap().fields[4], b"Jos\xe9");
 }
 
 #[test]
