@@ -978,8 +978,7 @@ pub(super) fn image_tree(image: &Path, files: &Path, path: &OsString) -> Result<
     Ok(tree)
 }
 
-/// Check the commit out where each sync builds. rustc's crate hashes depend on the
-/// source path, so building in one place keeps an unchanged command's bytes unchanged.
+/// Reuse the sync checkout and its Cargo artifacts across builds.
 fn checkout(repo: &Path, source: &Path, commit: &str) -> Result<()> {
     let directory = source.to_str().ok_or("HOME is not UTF-8")?;
     if source.join(".git").exists() {

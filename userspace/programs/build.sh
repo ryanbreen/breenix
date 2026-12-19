@@ -22,6 +22,8 @@
 # Usage:
 #   ./userspace/programs/build.sh                  # x86_64 (default)
 #   ./userspace/programs/build.sh --arch aarch64   # aarch64
+#   ./userspace/programs/build.sh --arch aarch64 --userland-bin NAME
+#     Build one ordinary release command without staging an image.
 #   ./userspace/programs/build.sh --hosted-bin NAME [--features FEATURES]
 #     Build a single bin into target/hosted for the selected architecture.
 #     For E25 self-host, use --hosted-bin suite-self-host --features self-host.
@@ -72,11 +74,12 @@ if [ -z "$INHERITED_BUILD_LOCK" ] || ! [ "$INHERITED_BUILD_LOCK" -ef "$USERSPACE
 fi
 
 usage() {
-    echo "Usage: $0 [--arch x86_64|aarch64] [--hosted-bin NAME [--features FEATURES] | --rust-host | --bunwind | --cxx-runtime | --llvm | --rustc | --rust-link | --cargo-suite | --dynamic | --kd-libc | --kd-loader | --bbench]" >&2
+    echo "Usage: $0 [--arch x86_64|aarch64] [--userland-bin NAME | --hosted-bin NAME [--features FEATURES] | --rust-host | --bunwind | --cxx-runtime | --llvm | --rustc | --rust-link | --cargo-suite | --dynamic | --kd-libc | --kd-loader | --bbench]" >&2
     exit 2
 }
 
 ARCH="x86_64"
+USERLAND_BIN=""
 HOSTED_BIN=""
 HOSTED_FEATURES=()
 RUST_HOST=0
@@ -94,6 +97,11 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --arch)
             ARCH="$2"
+            shift 2
+            ;;
+        --userland-bin)
+            [[ -n "${2:-}" && "$2" != -* ]] || usage
+            USERLAND_BIN="$2"
             shift 2
             ;;
         --hosted-bin)
@@ -155,6 +163,10 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+if [[ -n "$USERLAND_BIN" ]]; then
+    [[ -z "$HOSTED_BIN" && ${#HOSTED_FEATURES[@]} == 0 &&
+       $((RUST_HOST+BUNWIND+CXX_RUNTIME+LLVM+RUSTC_PORT+RUST_LINK+CARGO_SUITE+DYNAMIC+KD_LIBC+KD_LOADER+BBENCH)) == 0 ]] || usage
+fi
 if [[ "$CARGO_SUITE" == 1 ]]; then
     [[ "$RUST_LINK" == 0 && "$RUSTC_PORT" == 0 && "$DYNAMIC" == 0 &&
        "$KD_LIBC" == 0 && "$KD_LOADER" == 0 && "$CXX_RUNTIME" == 0 &&
@@ -234,6 +246,11 @@ if [ "${BREENIX_USERSPACE_REMAP:-0}" = 1 ]; then
     REMAP_FLAGS="--remap-path-prefix=$PROJECT_ROOT=/breenix --remap-path-prefix=$CARGO_HOME=/cargo"
 fi
 
+# Include the wrapper in Cargo's fingerprint so an existing image cache
+# cannot supply objects built with the previous crate IDs.
+IMAGE_WRAPPER="$SCRIPT_DIR/image-rustc.py"
+IMAGE_SEED="-Cmetadata=image_$(shasum -a 256 "$IMAGE_WRAPPER" | cut -d' ' -f1)"
+
 # The unwinder is built independently of libc and the std fork. Use a
 # dedicated target directory before entering any ordinary build or staging.
 if [[ "$BUNWIND" == 1 ]]; then
@@ -241,7 +258,8 @@ if [[ "$BUNWIND" == 1 ]]; then
     (
         cd "$PROJECT_ROOT/libs/bunwind"
         unset CARGO_ENCODED_RUSTFLAGS __CARGO_TESTS_ONLY_SRC_ROOT
-        export RUSTFLAGS="$REMAP_FLAGS -D warnings"
+        export RUSTC_WRAPPER="$IMAGE_WRAPPER"
+        export RUSTFLAGS="$REMAP_FLAGS $IMAGE_SEED -D warnings"
         cargo build --locked --release --lib -Z build-std=core \
             --target "$PROJECT_ROOT/$TARGET_DIR-hosted.json" \
             --target-dir "$SCRIPT_DIR/target/hosted/bunwind"
@@ -624,11 +642,12 @@ build_rust_programs() (
     set -o pipefail
     cd "$SCRIPT_DIR" || exit 1
     unset CARGO_ENCODED_RUSTFLAGS
+    export RUSTC_WRAPPER="$IMAGE_WRAPPER"
 
     if [[ -n "$HOSTED_BIN" ]]; then
         FORK_COMMIT="$(fork_commit "$RUST_HOSTED_LIBRARY")" || exit 1
         export __CARGO_TESTS_ONLY_SRC_ROOT="$RUST_HOSTED_LIBRARY"
-        export RUSTFLAGS="$HOSTED_RUSTFLAGS -C metadata=breenix_std_$FORK_COMMIT"
+        export RUSTFLAGS="$HOSTED_RUSTFLAGS $IMAGE_SEED -C metadata=breenix_std_$FORK_COMMIT"
         extra_link_flags=()
         case "$HOSTED_BIN" in
             suite-dynamic|suite-cargo|suite-d1|suite-self-host)
@@ -653,7 +672,11 @@ build_rust_programs() (
         FORK_COMMIT="$(fork_commit "$RUST_FORK_LIBRARY")" || exit 1
         STD_METADATA_SEED="${BREENIX_STD_METADATA_SEED:-$FORK_COMMIT}"
         export __CARGO_TESTS_ONLY_SRC_ROOT="$RUST_FORK_LIBRARY"
-        export RUSTFLAGS="$STD_RUSTFLAGS -C metadata=breenix_std_$STD_METADATA_SEED"
+        export RUSTFLAGS="$STD_RUSTFLAGS $IMAGE_SEED -C metadata=breenix_std_$STD_METADATA_SEED"
+        if [[ -n "$USERLAND_BIN" ]]; then
+            build_userland_package release "$USERLAND_BIN"
+            exit $?
+        fi
         cargo build --release --target "$TARGET_JSON" "${LEGACY_GRAPHICS_FEATURES[@]}" || exit 1
         for entry in "${USERLAND_BINS[@]}"; do
             build_userland_package release "${entry%%:*}" || exit 1
@@ -710,8 +733,7 @@ fi
 if ! (
     set -o pipefail
     cd "$LIBC_DIR" && \
-    CARGO_ENCODED_RUSTFLAGS= \
-    RUSTFLAGS="$REMAP_FLAGS" \
+    RUSTC_WRAPPER="$IMAGE_WRAPPER" CARGO_ENCODED_RUSTFLAGS="$IMAGE_SEED" \
     cargo build --release --target "$TARGET_JSON" 2>&1 | while read line; do
         echo "  $line"
     done
@@ -733,8 +755,7 @@ if [[ "$ARCH" == "x86_64" ]]; then
     if ! (
         set -o pipefail
         cd "$LIBC_DIR" && \
-        CARGO_ENCODED_RUSTFLAGS= \
-        RUSTFLAGS="$REMAP_FLAGS" \
+        RUSTC_WRAPPER="$IMAGE_WRAPPER" CARGO_ENCODED_RUSTFLAGS="$IMAGE_SEED" \
         cargo build --release --target ../../x86_64-breenix-c.json 2>&1 | while read line; do
             echo "  $line"
         done
@@ -773,6 +794,11 @@ python3 "$PROJECT_ROOT/scripts/libc-symbol-audit.py" --arch "$ARCH"
 python3 "$PROJECT_ROOT/scripts/libc-duplicate-check.py" \
     --archive "$LIBC_RELEASE_DIR/libc.a" --tool-dir "$LIBC_TOOLS"
 echo ""
+
+if [[ -n "$USERLAND_BIN" ]]; then
+    build_rust_programs
+    exit 0
+fi
 
 # Step 1b: C programs built against Breenix's own C library
 echo "[1b/3] Building the libc suite's C programs ($ARCH)..."
