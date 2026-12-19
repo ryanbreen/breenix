@@ -564,8 +564,15 @@ impl Shell {
         let scope = self.saved.len();
         if words.is_empty() {
             self.assign_all(&simple.assignments)?;
+            // These redirections belong to a subshell environment, so what
+            // their expansions assign does not last.
+            let plain = redirects.iter().all(Redirect::is_plain);
+            let outer = (!plain).then(|| (self.variables.clone(), self.getopts.clone()));
             let result = self.redirect(redirects);
             self.restore(scope);
+            if let Some(outer) = outer {
+                (self.variables, self.getopts) = outer;
+            }
             if !result? {
                 self.substituted = Some(FAILURE.into());
             }
