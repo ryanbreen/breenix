@@ -377,6 +377,12 @@ pub fn check(
         }
     }
     if !scan.lost && approve("Create /lost+found")? {
+        // Directory slack can contain the index or belong to a different hash range.
+        if long(&read(f, addresses[2] + 32, 4)?, 0) & 0x1000 != 0 {
+            return Err(Error::other(
+                "cannot insert /lost+found into an indexed root",
+            ));
+        }
         if scan.links[2] >= 65535 || long(&sb, 96) & 2 == 0 {
             return Err(bad());
         }
