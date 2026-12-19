@@ -11,6 +11,10 @@ use std::{
     process::Command,
 };
 pub fn redirect(from: &impl AsFd, to: u32) -> io::Result<()> {
+    // A higher number could belong to a File elsewhere in the process.
+    if to > 2 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     fd::dup2(descriptor(from.as_fd()), Fd::from_raw(to.into()))
         .map(|_| ())
         .map_err(os_error)

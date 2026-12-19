@@ -22,6 +22,7 @@ pub struct Variant<'a> {
     creates: Vec<&'a OsStr>,
     refused: bool,
     pub unsupported: Option<Reason>,
+    pub missing_on_host: bool,
     pub unprivileged: bool,
     pub query: bool,
     pub account: Option<&'static str>,
@@ -183,10 +184,11 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
                 let reason = Reason::parse(reason)
                     .ok_or_else(|| format!("{id}: unknown reason {reason:?}"))?;
                 let os = field.strip_suffix("-unsupported");
-                if os.is_none_or(|os| os == env::consts::OS)
-                    && variant.unsupported.replace(reason).is_some()
-                {
-                    return Err(format!("{id}: more than one reason").into());
+                if os.is_none_or(|os| os == env::consts::OS) {
+                    if variant.unsupported.replace(reason).is_some() {
+                        return Err(format!("{id}: more than one reason").into());
+                    }
+                    variant.missing_on_host = os.is_some() && reason == Reason::MissingFacility;
                 }
             }
             // The manifest marks a whole suite for root. This case ends before

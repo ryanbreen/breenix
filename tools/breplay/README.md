@@ -212,8 +212,12 @@ The matcher recognizes exact names, grouped short flags, attached values,
 and separate required arguments. It stops at `--`. It does not expand long
 abbreviations or infer options from input, shell strings, or environment data.
 
-Exit 0 requires a nonempty suite accounted for by passes and refused file
-names. Exit 1 means a failure or another unsupported case, such as a guest
+Exit 0 requires a pass or a measured filename refusal. Remaining cases
+must pass, encounter a declared filename refusal, or have a host-specific
+`host lacks the facility` declaration. Those declarations still count as
+unsupported and earn no option coverage. An inferred reason or an
+unqualified `unsupported` row cannot complete a suite.
+Exit 1 means a failure or another unsupported case, such as a guest
 fixture. Exit 2 means a setup error.
 Missing goldens, timeouts, and comparison differences fail. The diagnostic
 excerpt is limited to 4,096 characters after comparison.
