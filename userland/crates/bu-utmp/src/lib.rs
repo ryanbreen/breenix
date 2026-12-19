@@ -13,6 +13,7 @@ use std::{
         },
     },
     path::Path,
+    time::{Duration, Instant},
 };
 
 pub mod cli;
@@ -235,7 +236,7 @@ pub fn current(file: Option<&OsStr>) -> io::Result<Vec<Record>> {
         Err(e) => Err(e),
     }
 }
-fn locked(path: &Path) -> io::Result<File> {
+fn writable(path: &Path) -> io::Result<File> {
     let f = OpenOptions::new()
         .read(true)
         .write(true)
@@ -250,16 +251,34 @@ fn locked(path: &Path) -> io::Result<File> {
         let mode = if private { 0o600 } else { 0o644 };
         f.set_permissions(fs::Permissions::from_mode(mode))?;
     }
-    // Breenix uses the flock(2) operation numbers from the Linux ABI.
-    #[cfg(target_os = "breenix")]
-    const LOCK_EX: i32 = 2;
-    #[cfg(not(target_os = "breenix"))]
-    use bu_sys::process::LOCK_EX;
-    bu_sys::process::flock(f.as_fd(), LOCK_EX)?;
     Ok(f)
 }
+
+/// PID 1 must keep serving requests while another process holds the lock.
+const NO_WAIT: Duration = Duration::ZERO;
+/// Writers hold the lock for one record, so this is long enough for them. A
+/// limit is needed because whoever can read a file can hold its lock, and that
+/// must not stop logins.
+const LOGIN_WAIT: Duration = Duration::from_secs(2);
+
+/// Open a record file and lock it, or fail with `WouldBlock` after `wait`.
+fn locked(path: &Path, wait: Duration) -> io::Result<File> {
+    let f = writable(path)?;
+    let deadline = Instant::now() + wait;
+    loop {
+        match bu_sys::lock_exclusive(f.as_fd()) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            done => return done.map(|()| f),
+        }
+    }
+}
 pub fn append(path: &Path, record: &Record) -> io::Result<()> {
-    let mut f = locked(path)?;
+    append_within(path, record, NO_WAIT)
+}
+fn append_within(path: &Path, record: &Record, wait: Duration) -> io::Result<()> {
+    let mut f = locked(path, wait)?;
     let len = f.seek(SeekFrom::End(0))?;
     let layout = Layout::native();
     if !len.is_multiple_of(layout.size() as u64) {
@@ -274,17 +293,58 @@ pub fn append(path: &Path, record: &Record) -> io::Result<()> {
 }
 /// Replace the slot for this four-byte id, or create it under the same lock.
 pub fn update(path: &Path, record: &Record) -> io::Result<()> {
-    let mut file = locked(path)?;
-    let mut data = Vec::new();
-    file.read_to_end(&mut data)?;
-    let layout = Layout::detect(&data)?;
-    if let Some(index) = data
-        .chunks_exact(layout.size())
-        .position(|b| b[40..44] == record.id)
-    {
-        file.seek(SeekFrom::Start((index * layout.size()) as u64))?;
+    update_within(path, record, NO_WAIT)
+}
+fn update_within(path: &Path, record: &Record, wait: Duration) -> io::Result<()> {
+    let mut file = locked(path, wait)?;
+    let layout = Layout::for_file(&mut file)?;
+    let mut slot = vec![0; layout.size()];
+    for _ in 0..file.metadata()?.len() / layout.size() as u64 {
+        file.read_exact(&mut slot)?;
+        if slot[40..44] == record.id {
+            file.seek(SeekFrom::Current(-(layout.size() as i64)))?;
+            break;
+        }
     }
     file.write_all(&record.encode(layout)?)
+}
+
+/// Close the rows whose process is gone.
+pub fn sweep(live: &Path, history: &Path, gone: impl Fn(i32) -> bool) -> io::Result<()> {
+    close(live, history, NO_WAIT, |row| {
+        matches!(row.kind, INIT | LOGIN | USER) && row.pid > 0 && gone(row.pid)
+    })
+}
+
+/// Hold the login writers' lock across the check and the replacement. This
+/// prevents replacing a new login based on an obsolete PID, and recording one
+/// logout twice.
+fn close(
+    live: &Path,
+    history: &Path,
+    wait: Duration,
+    over: impl Fn(&Record) -> bool,
+) -> io::Result<()> {
+    let mut file = locked(live, wait)?;
+    let layout = Layout::for_file(&mut file)?;
+    let mut slot = vec![0; layout.size()];
+    for _ in 0..file.metadata()?.len() / layout.size() as u64 {
+        file.read_exact(&mut slot)?;
+        let mut row = Record::decode(&slot, layout);
+        if over(&row) {
+            row.kind = DEAD;
+            row.user.clear();
+            row.host.clear();
+            row.address = [0; 16];
+            row.seconds = now();
+            row.micros = 0;
+            // Leave the live slot retryable if history is locked.
+            append_within(history, &row, wait)?;
+            file.seek(SeekFrom::Current(-(layout.size() as i64)))?;
+            file.write_all(&row.encode(layout)?)?;
+        }
+    }
+    Ok(())
 }
 
 /// Sparse lastlog table indexed by uid. Widths verified with lastlog -u.
@@ -319,7 +379,7 @@ impl LastLogin {
         })
     }
     pub fn store(&self, path: &Path, uid: u32) -> io::Result<()> {
-        let mut file = locked(path)?;
+        let mut file = locked(path, LOGIN_WAIT)?;
         let w = Self::width(file.metadata()?.len());
         let mut b = vec![0; w + 288];
         store_word(&mut b[..w], self.seconds)?;

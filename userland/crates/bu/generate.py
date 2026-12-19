@@ -21,6 +21,7 @@ grep egrep fgrep
 gzip gunzip uncompress zcat
 hexdump hd
 id groups logname whoami
+ifup ifdown
 last lastb
 newgrp sg
 vipw vigr
@@ -30,6 +31,7 @@ mkfs-fat mkfs-vfat mkdosfs mkfs.fat mkfs.vfat
 e2fsck fsck-ext2 fsck.ext2
 mke2fs mkfs-ext2 mkfs.ext2
 pgrep killall pidwait pkill
+reboot halt poweroff
 realpath readlink
 skill snice
 su runuser

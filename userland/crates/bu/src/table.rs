@@ -12,6 +12,8 @@ const COMMANDS: &[Command] = &[
     ("agetty", "agetty", Pipe::Ignore, agetty::main),
     ("ar", "ar", Pipe::Ignore, ar::main),
     ("arch", "uname", Pipe::Default, arch::main),
+    #[cfg(target_os = "breenix")]
+    ("arp", "arp", Pipe::Ignore, arp::main),
     ("awk", "gawk", Pipe::Default, awk::main),
     ("b2sum", "cksum", Pipe::Default, b2sum::main),
     ("base32", "basenc", Pipe::Ignore, base32::main),
@@ -142,6 +144,8 @@ const COMMANDS: &[Command] = &[
     ("gunzip", "gzip", Pipe::Default, gunzip::main),
     ("gzexe", "gzexe", Pipe::Default, gzexe::main),
     ("gzip", "gzip", Pipe::Default, gzip::main),
+    #[cfg(target_os = "breenix")]
+    ("halt", "reboot", Pipe::Ignore, halt::main),
     ("hd", "hexdump", Pipe::Ignore, hd::main),
     ("head", "head", Pipe::Default, head::main),
     ("hexdump", "hexdump", Pipe::Ignore, hexdump::main),
@@ -152,9 +156,19 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("hwclock", "hwclock", Pipe::Inherit, hwclock::main),
     ("id", "id", Pipe::Default, id::main),
+    #[cfg(target_os = "breenix")]
+    ("ifconfig", "ifconfig", Pipe::Ignore, ifconfig::main),
+    #[cfg(target_os = "breenix")]
+    ("ifdown", "ifup", Pipe::Ignore, ifdown::main),
+    #[cfg(target_os = "breenix")]
+    ("ifup", "ifup", Pipe::Ignore, ifup::main),
+    #[cfg(target_os = "breenix")]
+    ("init", "init", Pipe::Ignore, init::main),
     ("install", "cp", Pipe::Default, install::main),
     #[cfg(target_os = "breenix")]
     ("ionice", "ionice", Pipe::Inherit, ionice::main),
+    #[cfg(target_os = "breenix")]
+    ("ip", "ip", Pipe::Ignore, ip::main),
     ("ipcalc", "ipcalc", Pipe::Default, ipcalc::main),
     #[cfg(target_os = "breenix")]
     ("ipcrm", "ipcrm", Pipe::Inherit, ipcrm::main),
@@ -166,6 +180,8 @@ const COMMANDS: &[Command] = &[
     ("kill", "kill", Pipe::Ignore, kill::main),
     #[cfg(target_os = "breenix")]
     ("killall", "pgrep", Pipe::Ignore, killall::main),
+    #[cfg(target_os = "breenix")]
+    ("killall5", "killall5", Pipe::Ignore, killall5::main),
     #[cfg(target_os = "breenix")]
     ("klogd", "klogd", Pipe::Ignore, klogd::main),
     #[cfg(target_os = "breenix")]
@@ -235,6 +251,8 @@ const COMMANDS: &[Command] = &[
     ("namei", "namei", Pipe::Default, namei::main),
     ("nc", "nc", Pipe::Ignore, nc::main),
     #[cfg(target_os = "breenix")]
+    ("netstat", "netstat", Pipe::Ignore, netstat::main),
+    #[cfg(target_os = "breenix")]
     ("newgrp", "newgrp", Pipe::Ignore, newgrp::main),
     ("nice", "nice", Pipe::Inherit, nice::main),
     ("nl", "nl", Pipe::Default, nl::main),
@@ -264,6 +282,8 @@ const COMMANDS: &[Command] = &[
     ("pkill", "pgrep", Pipe::Ignore, pkill::main),
     #[cfg(target_os = "breenix")]
     ("pmap", "pmap", Pipe::Default, pmap::main),
+    #[cfg(target_os = "breenix")]
+    ("poweroff", "reboot", Pipe::Ignore, poweroff::main),
     ("pr", "pr", Pipe::Default, pr::main),
     ("printenv", "printenv", Pipe::Default, printenv::main),
     ("printf", "printf", Pipe::Default, printf::main),
@@ -282,6 +302,8 @@ const COMMANDS: &[Command] = &[
     ("rdate", "rdate", Pipe::Ignore, rdate::main),
     ("readlink", "realpath", Pipe::Default, readlink::main),
     ("realpath", "realpath", Pipe::Default, realpath::main),
+    #[cfg(target_os = "breenix")]
+    ("reboot", "reboot", Pipe::Ignore, reboot::main),
     ("rename", "rename", Pipe::Ignore, rename::main),
     ("renice", "renice", Pipe::Inherit, renice::main),
     ("reset", "reset", Pipe::Ignore, reset::main),
@@ -289,6 +311,8 @@ const COMMANDS: &[Command] = &[
     ("rev", "rev", Pipe::Default, rev::main),
     ("rm", "rm", Pipe::Default, rm::main),
     ("rmdir", "rmdir", Pipe::Default, rmdir::main),
+    #[cfg(target_os = "breenix")]
+    ("route", "route", Pipe::Ignore, route::main),
     ("run-parts", "run-parts", Pipe::Ignore, run_parts::main),
     #[cfg(target_os = "breenix")]
     ("runlevel", "runlevel", Pipe::Ignore, runlevel::main),
@@ -320,6 +344,8 @@ const COMMANDS: &[Command] = &[
     ("showkey", "showkey", Pipe::Ignore, showkey::main),
     ("shred", "shred", Pipe::Default, shred::main),
     ("shuf", "shuf", Pipe::Default, shuf::main),
+    #[cfg(target_os = "breenix")]
+    ("shutdown", "shutdown", Pipe::Ignore, shutdown::main),
     #[cfg(target_os = "breenix")]
     ("skill", "skill", Pipe::Ignore, skill::main),
     #[cfg(target_os = "breenix")]
@@ -411,6 +437,8 @@ const COMMANDS: &[Command] = &[
     ("w", "w", Pipe::Ignore, w::main),
     ("wall", "wall", Pipe::Ignore, wall::main),
     ("watch", "watch", Pipe::Ignore, watch::main),
+    #[cfg(target_os = "breenix")]
+    ("watchdog", "watchdog", Pipe::Ignore, watchdog::main),
     ("wc", "wc", Pipe::Default, wc::main),
     ("whereis", "whereis", Pipe::Default, whereis::main),
     ("which", "which", Pipe::Default, which::main),

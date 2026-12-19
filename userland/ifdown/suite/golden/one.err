@@ -1,0 +1,6 @@
+run-parts /etc/network/if-down.d
+echo stop
+ip -4 addr flush dev test0 2>/dev/null || true
+ip link set dev test0 down 2>/dev/null || true
+run-parts /etc/network/if-post-down.d
+

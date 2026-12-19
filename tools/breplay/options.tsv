@@ -1,4 +1,12 @@
 # commands	daily names	full groups (comma joins aliases, : required per spelling, ? optional per spelling, @ operand form)
+ip	-br -j -4 -c	-br,-brief -j,-json -4 -c?,-color? -V,-Version -h,-human,-human-readable -s,-statistics -d,-details -r,-resolve -iec -f:,-family: -6 -B -0 -l:,-loops: -o,-oneline -rc:,-rcvbuf: -t,-timestamp -ts,-tshort -n:,-netns: -N,-Numeric -a,-all -p,-pretty -force -b:,-batch: -echo -M -D @addr-show @addr-add @addr-change @addr-replace @addr-del @addr-save @addr-flush @addr-restore @addr-showdump @addr-dev @addr-scope @addr-metric @addr-to @addr-label @addr-up @addr-master @addr-type @addr-vrf @addr-nomaster @addr-proto @addr-peer @addr-broadcast @addr-anycast @addr-valid-lft @addr-preferred-lft @addr-home @addr-mngtmpaddr @addr-nodad @addr-optimistic @addr-noprefixroute @addr-autojoin @addr-temporary @addr-secondary @addr-primary @addr-tentative @addr-deprecated @addr-dadfailed @addr-dynamic @addr-permanent @link-show @link-set @link-add @link-delete @link-property @link-help @link-up @link-down @link-dev @link-group @link-type @link-arp @link-dynamic @link-multicast @link-allmulticast @link-promisc @link-protodown @link-protodown-reason @link-name @link-link @link-txqueuelen @link-address @link-broadcast @link-mtu @link-index @link-numtxqueues @link-numrxqueues @link-gso-max-size @link-gso-ipv4-max-size @link-gso-max-segs @link-gro-max-size @link-gro-ipv4-max-size @link-netns @link-alias @link-vf @link-xdp @link-xdpgeneric @link-xdpdrv @link-xdpoffload @link-master @link-nomaster @link-vrf @link-novrf @link-addrgenmode @link-mode @link-state @link-altname @route-show @route-flush @route-save @route-restore @route-get @route-add @route-del @route-change @route-append @route-replace @route-root @route-match @route-exact @route-table @route-vrf @route-proto @route-type @route-scope @route-tos @route-metric @route-ttl-propagate @route-via @route-dev @route-weight @route-onlink @route-pervasive @route-nexthop @route-nhid @route-encap @route-src @route-realm @route-mtu @route-advmss @route-window @route-rtt @route-rttvar @route-reordering @route-cwnd @route-ssthresh @route-realms @route-rto-min @route-initcwnd @route-initrwnd @route-features @route-quickack @route-congctl @route-pref @route-expires @route-fastopen-no-cookie @route-from @route-iif @route-oif @route-mark @route-ipproto @route-sport @route-dport @route-connected @route-fibmatch @neigh-show @neigh-add @neigh-del @neigh-change @neigh-replace @neigh-flush @neigh-get @neigh-lladdr @neigh-nud @neigh-proxy @neigh-dev @neigh-router @neigh-use @neigh-managed @neigh-extern-learn @neigh-extern-valid @neigh-protocol @neigh-to @neigh-vrf @neigh-nomaster @addr-cacheinfo @addr-multicast @addr-pointopoint @addr-loopback @link-vlan @link-spoofchk @link-trust @link-rate
+ifconfig	@iface @up @down @address-netmask	@iface @up @down @address-netmask -a @mtu -s -v @broadcast @hw
+route	-n	-n @add @del -e -4 -6 -F -C
+arp	-a -n -d	-a,--display -n,--numeric -d:,--delete: -i:,--device: -e -s:,--set: -H:,--hw-type: -v,--verbose -f?,--file? -D,--use-device
+netstat	-tulpn -r -i -s	-tulpn -r,--route -i,--interfaces -s,--statistics -t,--tcp -u,--udp -l,--listening -p,--program -n,--numeric -a,--all -e,--extend -v,--verbose -c,--continuous -g,--groups -M,--masquerade -o,--timers -w,--raw -x,--unix -A:,--protocol: -W,--wide -4,--inet -6,--inet6 --numeric-hosts --numeric-ports --numeric-users
+# The board counts -a and -v. The dry-run modifier is also available as -n or --no-act.
+ifup	-a -v	-a,--all -v,--verbose
+ifdown	-a -v	-a,--all -v,--verbose
 # psh is measured by its language, so its daily names include traps, job control, and [[ ]].
 # Section 4.1 families, restricted to shared command implementations in core.tsv.
 # Each #alias row gives the command, family, local mode, witness case, and exact argv.
@@ -61,6 +69,9 @@ mke2fs,mkfs-ext2,mkfs.ext2	-t -L -m -b -N	-t: -L: -m: -b: -N: -c -C: -d: -D -e: 
 e2fsck,fsck-ext2,fsck.ext2	-f -y -n -p	-f -y -n -p -a -b: -B: -c -C: -d -D -E: -F -j: -k -l: -L: -r -t -v -V -z:
 #witness	fsck-minix	-a	auto	-a	disk
 #witness	fsck-minix	-r	repair	-r	disk
+#witness	init	@level	reload	q
+#witness	shutdown	-c	cancel	-c
+#witness	watchdog	-F	foreground	-F	-c	null.conf
 #witness	getopt	-n	name	-n	demo	-o	a	--	-z
 #witness	install	-g	group-denied	-d	-g	1	new
 #witness	install	-o	owner-denied	-o	0	src/f	new
@@ -268,6 +279,13 @@ vlock	-a -c	-a,--all -c,--current -n,--new -s,--disable-sysrq -t:,--timeout: -h,
 deluser	--system --group	--system --group --remove-home --remove-all-files --backup --backup-to: --backup-suffix: --only-if-empty --quiet --verbose --debug
 addgroup	--system	--system --group --gid: --firstgid: --lastgid: --allow-bad-names --home: --shell: --disabled-password --disabled-login --quiet --verbose --debug
 delgroup	--system	--system --group --only-if-empty --quiet --verbose --debug
+init	@level	@level
+shutdown	-h -r -c -P -k	-a -k -r -h -P -H -f -F -n -c -q -Q -t:
+reboot	-f -p	-f -p -w -d -n -i -h
+halt	-f -p	-f -p -w -d -n -i -h
+poweroff	-f -p	-f -p -w -d -n -i -h
+killall5	-15 -o	-15 -o:
+watchdog	-t -T -F	-t:,--interval: -T:,--watchdog-timeout: -F,--foreground
 lslocks	-p -o	-p:,--pid: -o:,--output: -b,--bytes -i,--noinaccessible -n,--noheadings -r,--raw -u,--notruncate --output-all
 slabtop	-o -s	-o,--once -s:,--sort: -d:,--delay: --human -h,--help -V,--version
 fallocate	-l -d -p -o	-l:,--length: -d,--dig-holes -p,--punch-hole -o:,--offset: -n,--keep-size -z,--zero-range -c,--collapse-range -i,--insert-range

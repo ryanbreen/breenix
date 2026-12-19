@@ -57,43 +57,26 @@ impl Store<'_> {
     /// A getty waits for a name on this line. The previous session there is over.
     pub fn waiting(&self, origin: &Origin<'_>, pid: u32) -> io::Result<()> {
         self.ended(origin)?;
-        update(
-            &self.path(LIVE),
-            &origin.record(LOGIN, pid, b"LOGIN"),
-        )
+        let record = origin.record(LOGIN, pid, b"LOGIN");
+        update_within(&self.path(LIVE), &record, LOGIN_WAIT)
     }
 
     pub fn started(&self, origin: &Origin<'_>, pid: u32, user: &[u8]) -> io::Result<()> {
         let record = origin.record(USER, pid, user);
-        update(&self.path(LIVE), &record)?;
-        append(&self.path(HISTORY), &record)
+        // A busy live file does not keep the login out of the history.
+        let live = update_within(&self.path(LIVE), &record, LOGIN_WAIT);
+        append_within(&self.path(HISTORY), &record, LOGIN_WAIT).and(live)
     }
 
-    /// Record the logout, if the line still shows a session.
+    /// Record the logout, if the line still shows a session. init may have
+    /// recorded it already, when it reaped the session.
     pub fn ended(&self, origin: &Origin<'_>) -> io::Result<()> {
-        let live = self.path(LIVE);
-        let records = match fs::read(&live) {
-            Ok(data) => read(&data)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        let Some(last) = records
-            .iter()
-            .find(|r| r.kind == USER && r.line == origin.line)
-        else {
-            return Ok(());
-        };
-        // wtmp(5): an empty user name on a line marks a logout there.
-        let record = Record {
-            id: last.id,
-            ..origin.record(DEAD, last.pid as u32, b"")
-        };
-        update(&live, &record)?;
-        append(&self.path(HISTORY), &record)
+        let here = |row: &Record| row.kind == USER && row.line == origin.line;
+        close(&self.path(LIVE), &self.path(HISTORY), LOGIN_WAIT, here)
     }
 
     pub fn refused(&self, origin: &Origin<'_>, pid: u32, user: &[u8]) -> io::Result<()> {
-        append(&self.path(FAILED), &origin.record(LOGIN, pid, user))
+        append_within(&self.path(FAILED), &origin.record(LOGIN, pid, user), LOGIN_WAIT)
     }
 
     /// The account's last login, replaced by this one.
@@ -118,6 +101,40 @@ impl Store<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whoever can read utmp can lock it. That delays a login for a limited
+    /// time, and the login is still in the history.
+    #[test]
+    fn a_held_lock_neither_stops_a_login_nor_hides_it() {
+        let dir = std::env::temp_dir().join(format!("bu-utmp-held-{}", std::process::id()));
+        fs::create_dir_all(dir.join("run")).unwrap();
+        fs::create_dir_all(dir.join("var/log")).unwrap();
+        let store = Store(&dir);
+        let line = Origin::local(b"tty2");
+        store.started(&line, 7, b"ua").unwrap();
+        let held = File::open(dir.join("run/utmp")).unwrap();
+        bu_sys::lock_exclusive(held.as_fd()).unwrap();
+        let busy = store.started(&line, 8, b"ub").unwrap_err();
+        assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+        let history = read(&fs::read(dir.join("var/log/wtmp")).unwrap()).unwrap();
+        assert_eq!(history.last().unwrap().user, b"ub");
+
+        // A writer that waits gets the lock when its holder is done.
+        std::thread::scope(|scope| {
+            let login = scope.spawn(|| store.started(&line, 9, b"uc"));
+            std::thread::sleep(Duration::from_millis(50));
+            drop(held);
+            login.join().unwrap().unwrap();
+        });
+
+        // init closes the row first, so the next getty adds no second logout.
+        sweep(&dir.join("run/utmp"), &dir.join("var/log/wtmp"), |pid| pid == 9).unwrap();
+        store.ended(&line).unwrap();
+        let history = read(&fs::read(dir.join("var/log/wtmp")).unwrap()).unwrap();
+        let logouts = history.iter().filter(|row| row.kind == DEAD).count();
+        assert_eq!(logouts, 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_session_is_opened_closed_and_listed() {

@@ -75,8 +75,11 @@ Each field keeps printable ASCII without `=`, so a record stays one line. No pas
 | `/var/log/lastlog` | 0644 | login and bsshd |
 | `/var/log/btmp` | 0600 | login, su, sulogin, vlock, and bsshd for a refused attempt |
 
-su and runuser open no session of their own in utmp, as in util-linux. A name that is no account goes to btmp as
-`UNKNOWN`, because people type passwords at the name prompt. su and login write the refusal before the failure
+The public files can be locked by any user, so a writer waits at most 2 seconds for a lock, and the login goes on
+without that record. init does not wait, and tries again later.
+
+su and runuser open no session of their own in utmp, as in util-linux. At login's prompt, a name that is no account
+goes to btmp as `UNKNOWN`, because people type passwords there. su and bsshd record the name they were given. su and login write the refusal before the failure
 delay and with signals held off, so ending the program does not hide the attempt.
 
 login reads `LOGIN_RETRIES` (default 3) from `/etc/login.defs`. The shipped file sets 1, so a wrong password

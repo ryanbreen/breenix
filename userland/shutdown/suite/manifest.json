@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "program": "shutdown",
+  "binary": "shutdown",
+  "cases": [
+    {
+      "id": "warn",
+      "argv": [
+        "-khP",
+        "now"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "cancel",
+      "argv": [
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "delayed",
+      "argv": [
+        "-kr",
+        "+5"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "modifier",
+      "argv": [
+        "-kP",
+        "now"
+      ],
+      "source": "manual"
+    }
+  ]
+}

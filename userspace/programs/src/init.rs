@@ -126,6 +126,15 @@ fn check_test_controls(pid: u64) {
 }
 
 fn main() {
+    // Keep the existing child roles, including the console suite. Route
+    // command operands to the client before decoding boot-mode strings.
+    if std::process::id() != 1 && !matches!(
+        std::env::args_os().nth(1).as_deref().and_then(|s| s.to_str()),
+        Some("service-io-check" | "bssh-oracle" | "suite" | "shell" | "console" | "desktop" | "full-console" | "default")
+    ) {
+        let result = init_client::main(std::env::args_os());
+        std::process::exit(i32::from(result != std::process::ExitCode::SUCCESS));
+    }
     if std::env::args().nth(1).as_deref() == Some("service-io-check") {
         init_services::check_service_io();
         return;
@@ -156,6 +165,9 @@ fn main() {
         // Boot scripts may start blogd before the service supervisor exists.
         // Publish once, after /run is cleared, for each init mode and architecture.
         publish_log_boot_id(true);
+        if let Err(error) = init_client::records().boot() {
+            eprintln!("[init] boot accounting: {error}");
+        }
     }
     // Suite launches intentionally have test controls; the ordinary desktop still checks absence.
     if !matches!(mode.as_deref(), Some("suite" | "sequence")) {
@@ -263,12 +275,26 @@ fn finish_boot_checks() {
     run_init_group_refusal_probe("quiesce");
 }
 
+// Retry a busy database on the next supervisor pass or blocking reap.
+fn sweep_logins() -> bool {
+    if let Err(error) = init_client::reap() {
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            return true;
+        }
+        eprintln!("[init] login accounting: {error}");
+    }
+    false
+}
+
 /// Boot modes (`init shell`, `init desktop`): reap one child, blocking. Returns its PID,
 /// or None after a one-second pause when waitpid fails (no children yet).
 fn reap_one() -> Option<i32> {
     let mut status: i32 = 0;
     match waitpid(-1, &mut status as *mut i32, 0) {
         Ok(pid) => {
+            if std::process::id() == 1 {
+                sweep_logins();
+            }
             let sig = status & 0x7F;
             let exit_code = (status >> 8) & 0xFF;
             if sig != 0 {

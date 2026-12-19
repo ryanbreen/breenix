@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "program": "halt",
+  "binary": "halt",
+  "cases": [
+    {
+      "id": "no-record",
+      "argv": [
+        "-wdfp"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "record",
+      "argv": [
+        "-w"
+      ],
+      "source": "manual"
+    }
+  ]
+}
