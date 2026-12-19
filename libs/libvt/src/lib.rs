@@ -746,6 +746,18 @@ impl TermEmu {
         else { self.cursor_x += 1; }
     }
 
+    /// RIS (ECMA-48, VT100). Keep the display configuration and replies the
+    /// owner has yet to send, and signal a new screen to observers such as bterm.
+    fn reset(&mut self) {
+        *self = Self {
+            replies: core::mem::take(&mut self.replies),
+            wide_cells: self.wide_cells,
+            screen_generation: self.screen_generation.wrapping_add(1),
+            scroll_generation: self.scroll_generation,
+            ..Self::new(self.cols, self.rows)
+        };
+    }
+
     fn feed_byte(&mut self, byte: u8) {
         if self.ansi_state != AnsiState::Normal && matches!(byte, 0x18 | 0x1a) {
             self.ansi_state = AnsiState::Normal;
@@ -794,16 +806,7 @@ impl TermEmu {
                 0x1b => {}
                 _ => {
                     match byte {
-                        // RIS (ECMA-48, VT100). Keep the display configuration
-                        // and replies the owner has yet to send, and signal a
-                        // new screen to observers such as bterm.
-                        b'c' => *self = Self {
-                            replies: core::mem::take(&mut self.replies),
-                            wide_cells: self.wide_cells,
-                            screen_generation: self.screen_generation.wrapping_add(1),
-                            scroll_generation: self.scroll_generation,
-                            ..Self::new(self.cols, self.rows)
-                        },
+                        b'c' => self.reset(),
                         b'D' => self.index(false),
                         b'M' => self.index(true),
                         b'H' => self.tabs[self.cursor_x] = true,
@@ -814,6 +817,10 @@ impl TermEmu {
                     self.ansi_state = AnsiState::Normal;
                 }
             },
+            // ESC abandons an unfinished control sequence and starts a new one.
+            AnsiState::Csi | AnsiState::CsiParam | AnsiState::CsiDiscard if byte == 0x1b => {
+                self.ansi_state = AnsiState::Escape;
+            }
             AnsiState::Csi | AnsiState::CsiParam => {
                 self.ansi_len += 1;
                 if self.ansi_len >= 256 { self.ansi_state = if (0x40..=0x7e).contains(&byte) { AnsiState::Normal } else { AnsiState::CsiDiscard }; }
@@ -838,6 +845,8 @@ impl TermEmu {
             }
             AnsiState::OscEscape => {
                 if byte == b'\\' || byte == 0x07 { self.finish_osc(); }
+                // A program that stopped inside a title must not block RIS.
+                else if byte == b'c' { self.reset(); }
                 else {
                     self.osc_byte(0x1b);
                     if byte != 0x1b { self.osc_byte(byte); self.ansi_state = AnsiState::OscString; }
