@@ -398,7 +398,9 @@ impl Shell {
                 self.editing.line.remember(command, limit);
             }
         }
-        self.editing.file = (!name.is_empty()).then_some(path);
+        // `cd` must not change which file this is. Without a name, or without
+        // a directory to start from, the history is in memory.
+        self.editing.file = std::path::absolute(path).ok();
     }
 }
 
