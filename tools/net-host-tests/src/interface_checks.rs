@@ -1,0 +1,341 @@
+//! The interface table and its ioctl and /proc/net forms. The errnos, flags,
+//! and rows expected here are what a Linux container returned for the same
+//! requests, made with a Perl script that packs the structures by hand.
+use super::{config_rows, counters};
+use super::interface::{name, Lease, Link, NetConfig, RouteRequest, Table};
+use super::interface::{RTF_GATEWAY, RTF_HOST, RTF_REJECT};
+use super::netdevice::*;
+use crate::syscall::errno::*;
+
+const MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
+const DEVICE: Device = Device { mac: Some(MAC), carrier: true };
+const LEASE: Lease = Lease {
+    ip: [10, 0, 2, 15],
+    mask: [255, 255, 255, 0],
+    gateway: [10, 0, 2, 2],
+    expires_at: 1_000,
+};
+
+fn leased() -> Table {
+    let mut table = Table::new();
+    table.set_lease(LEASE, false);
+    table
+}
+
+fn config(table: &Table) -> NetConfig {
+    table.config(|| 0)
+}
+
+/// One `ifreq` request: `data` goes in after the name and comes back out.
+fn ask(
+    table: &mut Table,
+    request: u64,
+    label: &str,
+    data: &[u8],
+) -> Result<(Change, [u8; 16]), i32> {
+    let mut ifreq = [0; IFREQ_SIZE];
+    ifreq[..16].copy_from_slice(&name(label));
+    ifreq[16..16 + data.len()].copy_from_slice(data);
+    let change = interface_request(table, &DEVICE, request, &mut ifreq)?;
+    Ok((change, ifreq[16..32].try_into().unwrap()))
+}
+
+fn set(table: &mut Table, request: u64, label: &str, ip: [u8; 4]) -> Result<Change, i32> {
+    ask(table, request, label, &sockaddr(ip)).map(|(change, _)| change)
+}
+
+fn get(table: &mut Table, request: u64, label: &str) -> Result<[u8; 4], i32> {
+    ask(table, request, label, &[]).map(|(_, data)| data[4..8].try_into().unwrap())
+}
+
+fn set_flags(table: &mut Table, label: &str, flags: u16) -> Result<Change, i32> {
+    ask(table, SIOCSIFFLAGS, label, &flags.to_ne_bytes()).map(|(change, _)| change)
+}
+
+fn route(dst: [u8; 4], mask: [u8; 4]) -> RouteRequest {
+    RouteRequest { dst, mask, link: Some(Link::Ethernet), ..RouteRequest::default() }
+}
+
+fn via(dst: [u8; 4], mask: [u8; 4], gateway: [u8; 4]) -> RouteRequest {
+    RouteRequest { dst, mask, gateway, flags: RTF_GATEWAY, ..RouteRequest::default() }
+}
+
+fn next_hop(table: &Table, dst: [u8; 4]) -> Option<[u8; 4]> {
+    config(table).route(dst).map(|hop| hop.next_hop(dst))
+}
+
+#[test]
+fn interfaces_answer_the_netdevice_requests() {
+    let table = &mut leased();
+    let flags = |table: &mut Table, label: &str| {
+        ask(table, SIOCGIFFLAGS, label, &[]).map(|(_, data)| u16::from_ne_bytes([data[0], data[1]]))
+    };
+    assert_eq!(flags(table, "lo"), Ok(0x49));
+    assert_eq!(flags(table, "eth0"), Ok(0x1043));
+    // An alias that has no address still answers for its device.
+    assert_eq!(flags(table, "eth0:9"), Ok(0x1043));
+    assert_eq!(get(table, SIOCGIFADDR, "eth0:9"), Err(EADDRNOTAVAIL));
+    assert_eq!(flags(table, "eth7"), Err(ENODEV));
+    assert_eq!(get(table, SIOCGIFADDR, "eth0"), Ok([10, 0, 2, 15]));
+    assert_eq!(get(table, SIOCGIFBRDADDR, "eth0"), Ok([10, 0, 2, 255]));
+    assert_eq!(get(table, SIOCGIFBRDADDR, "lo"), Ok([0; 4]));
+
+    let word = |answer: Result<(Change, [u8; 16]), i32>| {
+        answer.map(|(_, data)| i32::from_ne_bytes(data[..4].try_into().unwrap()))
+    };
+    assert_eq!(word(ask(table, SIOCGIFMTU, "lo", &[])), Ok(65536));
+    assert_eq!(word(ask(table, SIOCGIFMTU, "eth0", &[])), Ok(1500));
+    assert_eq!(word(ask(table, SIOCGIFINDEX, "eth0", &[])), Ok(2));
+    let hardware = ask(table, SIOCGIFHWADDR, "eth0", &[]).unwrap().1;
+    assert_eq!((&hardware[..2], &hardware[2..8]), (&1u16.to_ne_bytes()[..], &MAC[..]));
+    assert_eq!(ask(table, SIOCGIFHWADDR, "lo", &[]).unwrap().1[..2], 772u16.to_ne_bytes());
+
+    let mut ifreq = [0; IFREQ_SIZE];
+    ifreq[16] = 2;
+    interface_request(table, &DEVICE, SIOCGIFNAME, &mut ifreq).unwrap();
+    assert_eq!(ifreq[..16], name("eth0"));
+    ifreq[16] = 9;
+    assert_eq!(interface_request(table, &DEVICE, SIOCGIFNAME, &mut ifreq), Err(ENODEV));
+
+    // Without a network device there is no eth0, by name or in the list.
+    let absent = Device { mac: None, carrier: false };
+    assert_eq!(link(&name("eth0"), &absent), Err(ENODEV));
+    assert_eq!(configured(table, &absent).count(), 1);
+
+    set(table, SIOCSIFADDR, "eth0:1", [198, 51, 100, 7]).unwrap();
+    let rows: Vec<_> = configured(table, &DEVICE).map(ifconf_row).collect();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2][..16], name("eth0:1"));
+    assert_eq!(rows[2][16..32], sockaddr([198, 51, 100, 7]));
+}
+
+#[test]
+fn an_alias_brings_and_takes_its_own_network() {
+    let table = &mut leased();
+    let alias = [198, 51, 100, 7];
+    assert_eq!(set(table, SIOCSIFADDR, "eth0:1", alias), Ok(Change::None));
+    assert_eq!(get(table, SIOCGIFNETMASK, "eth0:1"), Ok([255, 255, 255, 0]));
+    assert_eq!(get(table, SIOCGIFBRDADDR, "eth0:1"), Ok([198, 51, 100, 255]));
+    assert_eq!(next_hop(table, [198, 51, 100, 9]), Some([198, 51, 100, 9]));
+    assert!(config(table).is_local(alias));
+    assert!(config(table).is_broadcast([198, 51, 100, 255]));
+    assert_eq!(config(table).source([198, 51, 100, 9]), alias);
+    assert_eq!(config(table).source([8, 8, 8, 8]), LEASE.ip);
+    assert_eq!(config(table).ip_addr, LEASE.ip);
+
+    // A narrower mask moves the connected route and the computed broadcast.
+    assert_eq!(set(table, SIOCSIFNETMASK, "eth0:1", [255, 255, 0, 255]), Err(EINVAL));
+    set(table, SIOCSIFNETMASK, "eth0:1", [255, 255, 255, 240]).unwrap();
+    assert_eq!(get(table, SIOCGIFBRDADDR, "eth0:1"), Ok([198, 51, 100, 15]));
+    assert_eq!(next_hop(table, [198, 51, 100, 99]), Some(LEASE.gateway));
+    assert_eq!(set(table, SIOCSIFNETMASK, "eth0:9", [255; 4]), Err(EADDRNOTAVAIL));
+
+    assert_eq!(set(table, SIOCSIFADDR, "eth0:1", [224, 0, 0, 1]), Err(EINVAL));
+    assert_eq!(ask(table, SIOCSIFADDR, "eth0:1", &[0; 16]), Err(EINVAL));
+
+    // Taking the alias down removes it, and leaves the lease alone.
+    assert_eq!(set_flags(table, "eth0:1", 0), Ok(Change::None));
+    assert_eq!(get(table, SIOCGIFADDR, "eth0:1"), Err(EADDRNOTAVAIL));
+    assert!(!config(table).is_local(alias));
+    assert_eq!(next_hop(table, [198, 51, 100, 9]), Some(LEASE.gateway));
+    assert_eq!(set_flags(table, "eth0:1", 0), Err(EADDRNOTAVAIL));
+    assert_eq!(get(table, SIOCGIFADDR, "eth0"), Ok(LEASE.ip));
+}
+
+#[test]
+fn routes_are_matched_longest_first_and_refused_as_linux_refuses_them() {
+    let table = &mut leased();
+    let net = [203, 0, 113, 0];
+    let slash24 = [255, 255, 255, 0];
+    table.add_route(&via(net, slash24, [10, 0, 2, 9])).unwrap();
+    assert_eq!(next_hop(table, [203, 0, 113, 5]), Some([10, 0, 2, 9]));
+    assert_eq!(table.add_route(&via(net, slash24, [10, 0, 2, 9])), Err(EEXIST));
+    // Another gateway for the same network goes ahead of the older one.
+    table.add_route(&via(net, slash24, [10, 0, 2, 10])).unwrap();
+    assert_eq!(next_hop(table, [203, 0, 113, 5]), Some([10, 0, 2, 10]));
+    let host = RouteRequest { flags: RTF_HOST, ..route([203, 0, 113, 5], [0; 4]) };
+    table.add_route(&host).unwrap();
+    assert_eq!(next_hop(table, [203, 0, 113, 5]), Some([203, 0, 113, 5]));
+
+    let reject = RouteRequest { flags: RTF_REJECT, link: None, ..route([192, 0, 2, 0], slash24) };
+    table.add_route(&reject).unwrap();
+    assert_eq!(next_hop(table, [192, 0, 2, 1]), None);
+
+    let unreachable = via([192, 88, 99, 0], slash24, [172, 31, 0, 1]);
+    assert_eq!(table.add_route(&unreachable), Err(ENETUNREACH));
+    let no_gateway_flag = RouteRequest { flags: 0, ..unreachable };
+    assert_eq!(table.add_route(&no_gateway_flag), Err(ENETUNREACH));
+    assert_eq!(table.add_route(&route([203, 0, 113, 1], slash24)), Err(EINVAL));
+    assert_eq!(table.add_route(&route(net, [255, 0, 255, 0])), Err(EINVAL));
+    assert_eq!(table.add_route(&route([203, 0, 114, 0], [0; 4])), Err(EINVAL));
+    assert_eq!(table.add_route(&via(net, slash24, [0; 4])), Err(EINVAL));
+    let no_device = RouteRequest { link: None, ..route([203, 0, 114, 0], slash24) };
+    assert_eq!(table.add_route(&no_device), Err(ENODEV));
+
+    // A delete without a gateway takes the first match, and only that.
+    table.delete_route(&route([203, 0, 113, 5], [255; 4])).unwrap();
+    table.delete_route(&route(net, slash24)).unwrap();
+    assert_eq!(next_hop(table, [203, 0, 113, 5]), Some([10, 0, 2, 9]));
+    assert_eq!(table.delete_route(&via(net, slash24, [10, 0, 2, 10])), Err(ESRCH));
+}
+
+#[test]
+fn administrative_changes_always_leave_room_for_a_lease() {
+    let table = &mut Table::new();
+    for at in 0..12 {
+        let _ = set(table, SIOCSIFADDR, &format!("eth0:{at}"), [198, 51, 100 + at, 7]);
+    }
+    assert_eq!(set(table, SIOCSIFADDR, "eth0:99", [192, 0, 2, 7]), Err(ENOBUFS));
+    let mut refused = Ok(());
+    for at in 0..32 {
+        refused = refused.and(table.add_route(&route([203, 0, at, 0], [255, 255, 255, 0])));
+    }
+    assert_eq!(refused, Err(ENOBUFS));
+    table.set_lease(LEASE, false);
+    assert_eq!(config(table).ip_addr, LEASE.ip);
+    assert_eq!(next_hop(table, [10, 0, 2, 9]), Some([10, 0, 2, 9]));
+    assert_eq!(next_hop(table, [8, 8, 8, 8]), Some(LEASE.gateway));
+}
+
+#[test]
+fn down_drops_the_routes_and_up_restores_only_the_connected_ones() {
+    let table = &mut leased();
+    let reject = RouteRequest { flags: RTF_REJECT, ..route([192, 0, 2, 0], [255, 255, 255, 0]) };
+    table.add_route(&reject).unwrap();
+    assert_eq!(set_flags(table, "eth0", 0), Ok(Change::Down));
+    assert_eq!(set_flags(table, "eth0", 0), Ok(Change::None));
+    assert!(!config(table).up);
+    assert_eq!(get(table, SIOCGIFADDR, "eth0"), Ok(LEASE.ip));
+    assert_eq!(table.routes().len(), 1);
+    assert_eq!(table.add_route(&route([203, 0, 113, 0], [255, 255, 255, 0])), Err(ENETDOWN));
+
+    assert_eq!(set_flags(table, "eth0", IFF_UP), Ok(Change::Up));
+    assert_eq!(next_hop(table, [10, 0, 2, 9]), Some([10, 0, 2, 9]));
+    assert_eq!(next_hop(table, [8, 8, 8, 8]), None);
+    // Checking the lease again after the link returns brings its default back.
+    table.set_lease(LEASE, true);
+    assert_eq!(next_hop(table, [8, 8, 8, 8]), Some(LEASE.gateway));
+    assert_eq!(set_flags(table, "eth0", IFF_UP | IFF_PROMISC), Err(EOPNOTSUPP));
+}
+
+#[test]
+fn a_lease_expires_renews_and_yields_to_a_static_address() {
+    let table = &mut leased();
+    set(table, SIOCSIFADDR, "eth0:1", [198, 51, 100, 7]).unwrap();
+    // Past its expiry the address is gone from the packet paths at once.
+    let expired = table.config(|| LEASE.expires_at);
+    assert!(!expired.is_local(LEASE.ip) && expired.is_local([198, 51, 100, 7]));
+    assert!(expired.route([8, 8, 8, 8]).is_none());
+
+    // A renewal leaves a default route the administrator deleted deleted.
+    table.delete_route(&via([0; 4], [0; 4], LEASE.gateway)).unwrap();
+    table.set_lease(Lease { expires_at: 2_000, ..LEASE }, false);
+    assert_eq!(next_hop(table, [8, 8, 8, 8]), None);
+    assert!(table.config(|| LEASE.expires_at).is_local(LEASE.ip));
+
+    table.clear_lease();
+    assert!(!config(table).is_local(LEASE.ip));
+    assert_eq!(config(table).source([8, 8, 8, 8]), [198, 51, 100, 7]);
+
+    table.set_lease(LEASE, false);
+    assert_eq!(set(table, SIOCSIFADDR, "eth0", [192, 0, 2, 1]), Ok(Change::OwnAddress));
+    table.clear_lease();
+    assert_eq!(config(table).ip_addr, [192, 0, 2, 1]);
+}
+
+#[test]
+fn mtu_bounds_and_private_requests() {
+    let table = &mut leased();
+    let mut mtu = |mtu: i32| ask(table, SIOCSIFMTU, "eth0", &mtu.to_ne_bytes()).map(|a| a.0);
+    assert_eq!((mtu(60), mtu(70_000), mtu(-1)), (Err(EINVAL), Err(EINVAL), Err(EINVAL)));
+    assert_eq!(mtu(1400), Ok(Change::Mtu(1400)));
+    assert_eq!(config(table).mtu, 1400);
+    assert!(privileged(SIOCSIFMTU) && privileged(BREENIX_DHCP_RELEASE));
+    assert!(!privileged(SIOCGIFMTU) && !privileged(SIOCGARP));
+    assert!(inet_only(SIOCGIFADDR) && !inet_only(SIOCGIFFLAGS));
+}
+
+#[test]
+fn structures_decode_at_their_published_offsets() {
+    let mut entry = [0; RTENTRY_SIZE];
+    entry[8..24].copy_from_slice(&sockaddr([203, 0, 113, 0]));
+    entry[24..40].copy_from_slice(&sockaddr([10, 0, 2, 9]));
+    entry[56..58].copy_from_slice(&(RTF_GATEWAY | 1).to_ne_bytes());
+    entry[80..82].copy_from_slice(&6i16.to_ne_bytes());
+    // A mask left out reads as 0.0.0.0, which only a host or default route may be.
+    let request = route_request(&entry, None).unwrap();
+    assert_eq!((request.mask, request.gateway), ([0; 4], [10, 0, 2, 9]));
+    assert_eq!(leased().add_route(&request), Err(EINVAL));
+    entry[40..56].copy_from_slice(&sockaddr([255, 255, 255, 0]));
+    let table = &mut leased();
+    table.add_route(&route_request(&entry, None).unwrap()).unwrap();
+    let added = table.routes().iter().find(|route| route.dst == [203, 0, 113, 0]).unwrap();
+    assert_eq!((added.metric, added.flags()), (5, 0x3));
+
+    let mut arpreq = [0; ARPREQ_SIZE];
+    arpreq[..16].copy_from_slice(&sockaddr([10, 0, 2, 9]));
+    arpreq[52..68].copy_from_slice(&name("eth0"));
+    arp_answer(&mut arpreq, MAC, ATF_COM | ATF_PERM);
+    let decoded = arp_request(&arpreq).unwrap();
+    assert_eq!((decoded.ip, decoded.mac, decoded.flags), ([10, 0, 2, 9], MAC, 6));
+    assert_eq!(decoded.device, name("eth0"));
+}
+
+/// The names and their order are those of the observed file.
+#[test]
+fn snmp_pairs_each_observed_name_with_its_count() {
+    counters::count(counters::Mib::UdpNoPorts);
+    counters::icmp_received(8);
+    counters::add(counters::Mib::TcpSegmentsSent, 10);
+    let tcp = counters::Tcp {
+        rto_min_ms: 1000,
+        rto_max_ms: 120_000,
+        established: 2,
+        retransmitted: 3,
+    };
+    let mut text = String::new();
+    counters::snmp(&mut text, 64, &tcp).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 10);
+    assert_eq!(lines[0], "Ip: Forwarding DefaultTTL InReceives InHdrErrors InAddrErrors ForwDatagrams InUnknownProtos InDiscards InDelivers OutRequests OutDiscards OutNoRoutes ReasmTimeout ReasmReqds ReasmOKs ReasmFails FragOKs FragFails FragCreates OutTransmits");
+    assert_eq!(lines[2], "Icmp: InMsgs InErrors InCsumErrors InDestUnreachs InTimeExcds InParmProbs InSrcQuenchs InRedirects InEchos InEchoReps InTimestamps InTimestampReps InAddrMasks InAddrMaskReps OutMsgs OutErrors OutRateLimitGlobal OutRateLimitHost OutDestUnreachs OutTimeExcds OutParmProbs OutSrcQuenchs OutRedirects OutEchos OutEchoReps OutTimestamps OutTimestampReps OutAddrMasks OutAddrMaskReps");
+    assert_eq!(lines[4], "Tcp: RtoAlgorithm RtoMin RtoMax MaxConn ActiveOpens PassiveOpens AttemptFails EstabResets CurrEstab InSegs OutSegs RetransSegs InErrs OutRsts InCsumErrors");
+    assert_eq!(lines[5], "Tcp: 1 1000 120000 -1 0 0 0 0 2 0 7 3 0 0 0");
+    assert_eq!(lines[6], "Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors InCsumErrors IgnoredMulti MemErrors");
+    assert_eq!(lines[7], "Udp: 0 1 0 0 0 0 0 0 0");
+    for pair in lines.chunks(2) {
+        assert_eq!(pair[0].split(' ').count(), pair[1].split(' ').count());
+    }
+}
+
+#[test]
+fn proc_rows_match_the_observed_bytes() {
+    let mut dev = String::from(config_rows::DEV);
+    config_rows::dev_row(&mut dev, "lo", &config_rows::Traffic::default()).unwrap();
+    let zeros = "    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0";
+    assert_eq!(dev.lines().nth(2), Some(zeros));
+
+    let table = &mut leased();
+    let reject = RouteRequest { flags: RTF_REJECT, ..route([192, 0, 2, 0], [255, 255, 255, 0]) };
+    table.add_route(&reject).unwrap();
+    let mut text = String::new();
+    config_rows::routes(&mut text, table.routes()).unwrap();
+    assert!(text.lines().all(|line| line.len() == 127), "{text}");
+    let rows: Vec<_> = text.lines().map(str::trim_end).collect();
+    assert_eq!(
+        rows,
+        [
+            "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT",
+            "eth0\t00000000\t0202000A\t0003\t0\t0\t0\t00000000\t0\t0\t0",
+            "eth0\t0002000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0",
+            "*\t000200C0\t00000000\t0201\t0\t0\t0\t00FFFFFF\t0\t0\t0",
+        ]
+    );
+
+    let mut arp = String::new();
+    config_rows::arp_row(&mut arp, [198, 51, 100, 1], MAC, 6, "eth0").unwrap();
+    assert_eq!(
+        arp,
+        "198.51.100.1     0x1         0x6         02:00:00:00:00:01     *        eth0\n"
+    );
+}

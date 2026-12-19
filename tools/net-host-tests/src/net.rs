@@ -16,19 +16,36 @@ pub mod arp;
 #[path = "../../../kernel/src/net/ethernet.rs"]
 pub mod ethernet;
 
+// The kernel uses the rest of these from its packet paths and ioctls.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/net/interface.rs"]
+pub mod interface;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/net/netdevice.rs"]
+mod netdevice;
+#[allow(dead_code)] // The kernel starts the ARP table with its heading.
+#[path = "../../../kernel/src/net/config_rows.rs"]
+mod config_rows;
+#[allow(dead_code)] // The protocols count through the rest.
+#[path = "../../../kernel/src/net/counters.rs"]
+mod counters;
+#[path = "interface_checks.rs"]
+mod interface_checks;
+
 #[path = "arp_checks.rs"]
 mod arp_checks;
-
-pub struct NetConfig {
-    pub ip_addr: [u8; 4],
-    pub gateway: [u8; 4],
-}
 
 pub const HOST_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
 pub const HOST_IP: [u8; 4] = [10, 0, 2, 15];
 
-pub fn config() -> NetConfig {
-    NetConfig { ip_addr: HOST_IP, gateway: [10, 0, 2, 2] }
+/// A second address, on a network of its own.
+pub const ALIAS_IP: [u8; 4] = [198, 51, 100, 7];
+
+pub fn config() -> interface::NetConfig {
+    let mut table = interface::Table::new();
+    table.set_static(HOST_IP, [255, 255, 255, 0], [10, 0, 2, 2]);
+    table.set_address(&interface::name("eth0:1"), ALIAS_IP).unwrap();
+    table.config(|| 0)
 }
 
 pub fn get_mac_address() -> Option<[u8; 6]> {

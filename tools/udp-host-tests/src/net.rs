@@ -14,17 +14,11 @@ impl TxError {
     }
 }
 pub fn net_lock_guard() {}
-pub struct Config {
-    pub ip_addr: [u8; 4],
-    pub gateway: [u8; 4],
-    pub subnet_mask: [u8; 4],
-}
-pub fn config() -> Config {
-    Config {
-        ip_addr: [10, 0, 2, 15],
-        gateway: [10, 0, 2, 2],
-        subnet_mask: [255, 255, 255, 0],
-    }
+/// The kernel's interface table with one address, as QEMU configures it.
+pub fn config() -> interface::NetConfig {
+    let mut table = interface::Table::new();
+    table.set_static([10, 0, 2, 15], [255, 255, 255, 0], [10, 0, 2, 2]);
+    table.config(|| 0)
 }
 pub fn is_local_addr(addr: [u8; 4]) -> bool {
     is_local_addr_in(&config(), addr)
@@ -32,19 +26,22 @@ pub fn is_local_addr(addr: [u8; 4]) -> bool {
 pub fn is_broadcast_addr(addr: [u8; 4]) -> bool {
     is_broadcast_addr_in(&config(), addr)
 }
-pub fn is_local_addr_in(cfg: &Config, addr: [u8; 4]) -> bool {
-    addr[0] == 127 || addr == cfg.ip_addr
+pub fn is_local_addr_in(cfg: &interface::NetConfig, addr: [u8; 4]) -> bool {
+    cfg.is_local(addr)
 }
-pub fn is_broadcast_addr_in(cfg: &Config, addr: [u8; 4]) -> bool {
-    addr == [255; 4] || (0..4).all(|i| addr[i] == cfg.ip_addr[i] | !cfg.subnet_mask[i])
+pub fn is_broadcast_addr_in(cfg: &interface::NetConfig, addr: [u8; 4]) -> bool {
+    cfg.is_broadcast(addr)
 }
-pub fn source_ip_in(config: &Config, dst: [u8; 4]) -> [u8; 4] {
-    if dst[0] == 127 {
-        [127, 0, 0, 1]
-    } else {
-        config.ip_addr
-    }
+pub fn source_ip_in(config: &interface::NetConfig, dst: [u8; 4]) -> [u8; 4] {
+    config.source(dst)
 }
+pub fn on_link_in(config: &interface::NetConfig, dst: [u8; 4]) -> bool {
+    config.route(dst).is_some_and(interface::Hop::on_link)
+}
+#[path = "../../../kernel/src/net/counters.rs"]
+pub mod counters;
+#[path = "../../../kernel/src/net/interface.rs"]
+pub mod interface;
 #[path = "../../../kernel/src/net/ethernet.rs"]
 pub mod ethernet;
 #[path = "../../../kernel/src/net/icmp.rs"]

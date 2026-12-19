@@ -5,6 +5,7 @@
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use super::counters::{self, Mib};
 use super::ipv4::{self, Handled, Ipv4Packet, PROTOCOL_ICMP};
 use super::TxError;
 
@@ -192,8 +193,19 @@ impl<'a> IcmpPacket<'a> {
 /// Handle an incoming ICMP packet
 pub fn handle_icmp(ip: &Ipv4Packet, icmp: &IcmpPacket) -> Handled {
     if ipv4::internet_checksum(ip.payload) != 0 {
+        counters::count(Mib::IcmpInMsgs);
+        counters::count(Mib::IcmpInErrors);
+        counters::count(Mib::IcmpInCsumErrors);
         return Handled::Done;
     }
+    let handled = handle_message(ip, icmp);
+    if handled == Handled::Done {
+        counters::icmp_received(icmp.icmp_type);
+    }
+    handled
+}
+
+fn handle_message(ip: &Ipv4Packet, icmp: &IcmpPacket) -> Handled {
     match icmp.icmp_type {
         ICMP_ECHO_REQUEST => {
             let Ok(reply) = IcmpPacket::build_echo(

@@ -273,9 +273,9 @@ impl Default for TcpSock {
 }
 
 /// True for an address a socket on this host may bind: INADDR_ANY, the
-/// loopback network or the interface's address.
+/// loopback network, or an interface's address.
 fn is_local_addr(addr: [u8; 4]) -> bool {
-    addr == [0; 4] || addr[0] == 127 || addr == crate::net::config().ip_addr
+    addr == [0; 4] || crate::net::is_local_addr(addr)
 }
 
 /// Apply the socket's options when a connection is made and as they change.

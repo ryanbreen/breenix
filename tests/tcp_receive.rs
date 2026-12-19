@@ -108,8 +108,13 @@ pub mod socket {
         pub struct Socket {
             pub common: Common,
         }
-        pub struct Common;
+        pub struct Common {
+            pub uid: u32,
+        }
         impl Common {
+            pub fn ino(&self) -> u64 {
+                1
+            }
             pub fn notify(&self) {}
             pub fn notify_readable(&self) {}
             pub fn notify_writable(&self) {}
@@ -123,7 +128,11 @@ pub mod time {
         (ms / 1000, ms % 1000 * 1_000_000)
     }
 }
+#[allow(dead_code)] // UDP and Unix rows come from the same module.
+#[path = "../kernel/src/net/socket_rows.rs"]
+pub mod socket_rows;
 pub mod ipv4 {
+    pub const IPV4_HEADER_MIN_SIZE: usize = 20;
     pub const DEFAULT_TTL: u8 = 64;
     pub const PROTOCOL_TCP: u8 = 6;
     pub struct Ipv4Packet {
@@ -171,9 +180,13 @@ pub fn current_packet_src_mac() -> [u8; 6] {
 }
 pub struct Config {
     pub ip_addr: [u8; 4],
+    pub mtu: u16,
 }
 pub fn config() -> Config {
-    Config { ip_addr: LOCAL }
+    Config { ip_addr: LOCAL, mtu: 1500 }
+}
+pub fn is_local_addr_in(config: &Config, addr: [u8; 4]) -> bool {
+    addr == config.ip_addr
 }
 pub fn local_ip_of_inbound(_: &Config, dst: [u8; 4]) -> [u8; 4] {
     dst
@@ -275,6 +288,8 @@ pub mod memory {
 }
 
 #[allow(dead_code)]
+#[path = "../kernel/src/net/counters.rs"]
+pub mod counters;
 #[path = "../kernel/src/net/tcp.rs"]
 pub mod tcp;
 use tcp::{ConnectionId, TcpFlags, TcpHeader};

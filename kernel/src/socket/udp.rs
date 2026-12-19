@@ -8,6 +8,7 @@ use spin::Mutex;
 use super::addr::SockAddr;
 use super::object::{ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
 use super::wait::wait_until;
+use crate::net::counters::{self, Mib};
 use crate::syscall::errno::{
     EACCES, EADDRINUSE, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE,
     ENETUNREACH, ENOBUFS, ENOMEM, ENOTCONN, EOPNOTSUPP, EPIPE,
@@ -214,14 +215,22 @@ impl UdpSock {
     fn enqueue(&self, sk: &Socket, dst: [u8; 4], src: [u8; 4], src_port: u16, data: &[u8]) -> bool {
         let accepted = crate::socket::udp::with_locked_masked(self, |state| {
             let charge = data.len() + DATAGRAM_OVERHEAD;
-            if !state.matches(dst, src, src_port) || state.rx_bytes > sk.common.rcvbuf() {
+            if !state.matches(dst, src, src_port) {
+                return false;
+            }
+            if state.rx_bytes > sk.common.rcvbuf() {
+                counters::count(Mib::UdpInErrors);
+                counters::count(Mib::UdpRcvbufErrors);
                 return false;
             }
             let mut owned = Vec::new();
             if owned.try_reserve_exact(data.len()).is_err() || state.rx.try_reserve(1).is_err() {
                 UDP_RX_ALLOC_DROPS.fetch_add(1, Ordering::Relaxed);
+                counters::count(Mib::UdpInErrors);
+                counters::count(Mib::UdpMemErrors);
                 return false;
             }
+            counters::count(Mib::UdpInDatagrams);
             owned.extend_from_slice(data);
             state.rx.push_back(UdpPacket {
                 src_addr: src,
@@ -533,9 +542,7 @@ impl ProtoOps for UdpSock {
             if msg.flags & MSG_DONTROUTE != 0
                 && !crate::net::is_local_addr_in(&config, dst)
                 && !crate::net::is_broadcast_addr_in(&config, dst)
-                && !(0..4).all(|i| {
-                    dst[i] & config.subnet_mask[i] == config.ip_addr[i] & config.subnet_mask[i]
-                })
+                && !crate::net::on_link_in(&config, dst)
             {
                 return Err(ENETUNREACH); // ENETUNREACH: no directly connected route.
             }
@@ -549,7 +556,7 @@ impl ProtoOps for UdpSock {
             } else {
                 local
             };
-            if src[0] == 127 && dst[0] != 127 && dst != config.ip_addr {
+            if src[0] == 127 && !crate::net::is_local_addr_in(&config, dst) {
                 return Err(EINVAL);
             }
             if s.cork.is_none() && msg.flags & MSG_MORE == 0 {
@@ -641,6 +648,11 @@ impl ProtoOps for UdpSock {
                 )
             })
             .map_err(crate::net::TxError::errno);
+        match result {
+            Ok(()) => counters::count(Mib::UdpOutDatagrams),
+            Err(ENOBUFS) => counters::count(Mib::UdpSndbufErrors),
+            Err(_) => {}
+        }
         if let SendPlan::Flush {
             mut cork,
             prefix_len,

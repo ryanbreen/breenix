@@ -12,8 +12,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 #[path = "../kernel/src/net/dhcp.rs"]
 pub mod dhcp;
+#[path = "../kernel/src/syscall/errno.rs"]
+pub mod errno;
+pub mod syscall {
+    pub use crate::errno;
+}
+#[path = "../kernel/src/net/counters.rs"]
+pub mod counters;
 #[path = "../kernel/src/net/ethernet.rs"]
 pub mod ethernet;
+#[path = "../kernel/src/net/interface.rs"]
+pub mod interface;
 #[path = "../kernel/src/net/ipv4.rs"]
 pub mod ipv4;
 #[path = "../kernel/src/net/udp.rs"]
@@ -86,16 +95,40 @@ pub mod time {
     }
 }
 pub fn net_lock_guard() {}
-pub struct Config {
-    pub ip_addr: [u8; 4],
+/// The kernel's interface table, behind the same two calls as in net/mod.rs.
+static INTERFACES: Mutex<interface::Table> = Mutex::new(interface::Table::new());
+static ETHERNET_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub fn config() -> interface::NetConfig {
+    INTERFACES.lock().unwrap().config(dhcp::now)
 }
-pub fn config() -> Config {
-    Config {
-        ip_addr: dhcp::lease().map(|l| l.ip_addr).unwrap_or([0; 4]),
+pub fn configure_lease(lease: Option<&dhcp::Lease>, link_returned: bool) -> bool {
+    let mut table = INTERFACES.lock().unwrap();
+    match lease {
+        Some(_) if dhcp::held() => return false,
+        Some(lease) => table.set_lease(
+            interface::Lease {
+                ip: lease.ip_addr,
+                mask: lease.subnet_mask,
+                gateway: lease.gateway,
+                expires_at: lease.expires_at,
+            },
+            link_returned,
+        ),
+        None => table.clear_lease(),
     }
+    true
 }
-pub fn is_broadcast_addr_in(_: &Config, ip: [u8; 4]) -> bool {
-    ip == [255; 4]
+pub fn ethernet_up() -> bool {
+    ETHERNET_UP.load(Ordering::Relaxed)
+}
+pub fn resolved(_: [u8; 4]) -> bool {
+    true
+}
+pub fn is_local_addr_in(config: &interface::NetConfig, ip: [u8; 4]) -> bool {
+    config.is_local(ip)
+}
+pub fn is_broadcast_addr_in(config: &interface::NetConfig, ip: [u8; 4]) -> bool {
+    config.is_broadcast(ip)
 }
 const MAC: [u8; 6] = [2, 3, 4, 5, 6, 7];
 const ADDRESS: [u8; 4] = [192, 0, 2, 10];
@@ -169,6 +202,10 @@ fn send(src: [u8; 4], dst: [u8; 4], data: &[u8]) -> Result<(), &'static str> {
     p.sent_at.push(CLOCK.load(Ordering::Relaxed));
     if kind == 4 {
         p.declines += 1;
+        return Ok(());
+    }
+    // A server does not answer a DHCPRELEASE.
+    if kind == 7 {
         return Ok(());
     }
     if p.drop_first_discover
@@ -259,6 +296,7 @@ fn setup() -> MutexGuard<'static, ()> {
     static SERIAL: Mutex<()> = Mutex::new(());
     let guard = SERIAL.lock().unwrap();
     *PEER.lock().unwrap() = Peer::default();
+    ETHERNET_UP.store(true, Ordering::Relaxed);
     CLOCK.store(u64::MAX, Ordering::Relaxed);
     dhcp::maintain(MAC, false);
     CLOCK.store(1_000_000_000, Ordering::Relaxed);
@@ -266,9 +304,115 @@ fn setup() -> MutexGuard<'static, ()> {
     ACK_DELAY.store(0, Ordering::Relaxed);
     REQUEST_TIME.store(0, Ordering::Relaxed);
     dhcp::maintain(MAC, false);
+    // Also restarts a client the last test stopped.
+    dhcp::request(dhcp::Request::Renew);
     dhcp::maintain(MAC, true);
     PEER.lock().unwrap().sent.clear();
     guard
+}
+
+fn status(field: &str) -> String {
+    let text = dhcp::proc_dhcp().unwrap();
+    let value = text.lines().find_map(|line| line.strip_prefix(field)?.strip_prefix(": "));
+    value.unwrap_or_default().to_string()
+}
+
+#[test]
+fn release_gives_the_address_back_and_renew_takes_one_again() {
+    let _guard = setup();
+    assert_eq!((status("state"), status("address")), ("BOUND".into(), "192.0.2.10".into()));
+    assert!(config().route([203, 0, 113, 1]).is_some());
+
+    dhcp::request(dhcp::Request::Release);
+    assert_eq!(status("pending_request"), "release");
+    dhcp::maintain(MAC, true);
+    {
+        // RFC 2131 4.4.6 and table 5.
+        let peer = PEER.lock().unwrap();
+        let (dst, message) = peer.sent.last().unwrap();
+        assert_eq!((*dst, *peer.sources.last().unwrap()), (SERVER, ADDRESS));
+        assert_eq!(message[240..243], [53, 1, 7]);
+        assert_eq!(message[243..250], [54, 4, 192, 0, 2, 1, 255]);
+        assert_eq!((&message[10..12], &message[12..16]), (&[0, 0][..], &ADDRESS[..]));
+    }
+    assert!(dhcp::lease().is_none() && !config().is_local(ADDRESS));
+    assert!(config().route(SERVER).is_none());
+    assert_eq!((status("state"), status("last_result")), ("released".into(), "released".into()));
+
+    // It stays released, however long that is and whatever the cable does.
+    let sent = PEER.lock().unwrap().sent.len();
+    CLOCK.fetch_add(3_600_000_000_000, Ordering::Relaxed);
+    dhcp::maintain(MAC, false);
+    dhcp::maintain(MAC, true);
+    assert_eq!(PEER.lock().unwrap().sent.len(), sent);
+
+    dhcp::request(dhcp::Request::Renew);
+    dhcp::maintain(MAC, true);
+    assert!(config().is_local(ADDRESS));
+    assert_eq!((status("state"), status("last_result")), ("BOUND".into(), "acquired".into()));
+}
+
+#[test]
+fn a_renew_request_goes_out_ahead_of_t1_and_a_silent_server_keeps_the_schedule() {
+    let _guard = setup();
+    let lease = dhcp::acquire(MAC).unwrap();
+    dhcp::request(dhcp::Request::Renew);
+    dhcp::maintain(MAC, true);
+    let renewed = dhcp::lease().unwrap();
+    assert!(renewed.expires_at > lease.expires_at);
+    assert_eq!(PEER.lock().unwrap().sent.last().unwrap().0, SERVER);
+    assert_eq!(status("last_result"), "renewed");
+
+    PEER.lock().unwrap().silent = true;
+    dhcp::request(dhcp::Request::Renew);
+    dhcp::maintain(MAC, true);
+    assert_eq!((status("state"), status("last_result")), ("BOUND".into(), "unanswered".into()));
+    let sent = PEER.lock().unwrap().sent.len();
+    dhcp::maintain(MAC, true);
+    assert_eq!(PEER.lock().unwrap().sent.len(), sent, "the next request waits for T1");
+    CLOCK.store(renewed.renew_at, Ordering::Relaxed);
+    dhcp::maintain(MAC, true);
+    assert_eq!(PEER.lock().unwrap().sent.len(), sent + 1);
+
+    dhcp::request(dhcp::Request::Renew);
+    dhcp::maintain(MAC, false);
+    assert_eq!(status("last_result"), "no-carrier");
+}
+
+#[test]
+fn an_address_set_by_hand_stops_the_client_and_is_not_overwritten() {
+    let _guard = setup();
+    let by_hand = [198, 51, 100, 7];
+    INTERFACES.lock().unwrap().set_address(&interface::name("eth0"), by_hand).unwrap();
+    dhcp::hold_static();
+    dhcp::forget_lease();
+    // An exchange that was under way completes without configuring eth0.
+    assert!(dhcp::acquire(MAC).is_none());
+    assert_eq!(config().ip_addr, by_hand);
+    assert_eq!(status("state"), "static");
+    assert_eq!(proc_net::generate_pnp().unwrap(), "#MANUAL\n");
+
+    dhcp::request(dhcp::Request::Renew);
+    dhcp::maintain(MAC, true);
+    assert_eq!(config().ip_addr, ADDRESS);
+    assert!(!config().is_local(by_hand));
+}
+
+#[test]
+fn bringing_the_interface_up_restores_the_default_route_and_checks_the_lease() {
+    let _guard = setup();
+    let eth0 = interface::name("eth0");
+    INTERFACES.lock().unwrap().set_up(&eth0, false).unwrap();
+    ETHERNET_UP.store(false, Ordering::Relaxed);
+    dhcp::maintain(MAC, true);
+    INTERFACES.lock().unwrap().set_up(&eth0, true).unwrap();
+    ETHERNET_UP.store(true, Ordering::Relaxed);
+    assert!(config().route([203, 0, 113, 1]).is_none());
+    PEER.lock().unwrap().silent = true;
+    dhcp::maintain(MAC, true);
+    assert!(config().route([203, 0, 113, 1]).is_some());
+    // INIT-REBOOT: a broadcast request for the address it holds.
+    assert_eq!(PEER.lock().unwrap().sent.last().unwrap().0, [255; 4]);
 }
 #[test]
 fn overload_dns_and_gatewayless_lan() {
@@ -428,7 +572,10 @@ fn procfs_secondary_dns_and_enomem() {
     assert!(text.contains("nameserver 192.0.2.53\nnameserver 192.0.2.54\n"));
     assert!(text.contains("ntpserver 192.0.2.123\nntpserver 192.0.2.124\n"));
     assert_eq!(dhcp::lease().unwrap().ntp_servers, [Some([192, 0, 2, 123]), Some([192, 0, 2, 124]), None]);
-    assert_eq!(proc_net::list_entries().unwrap(), ["pnp", "tcp", "tcp_stats"]);
+    assert_eq!(
+        proc_net::list_entries().unwrap(),
+        ["arp", "dev", "pnp", "route", "snmp", "tcp", "tcp_stats"]
+    );
     FAIL_ALLOC.with(|f| f.set(true));
     let pnp = proc_net::generate_pnp();
     let entries = proc_net::list_entries();
