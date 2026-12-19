@@ -148,6 +148,40 @@ fn compile(source: &[u8]) -> io::Result<Vec<u8>> {
     let mut previous = &[][..];
     for line in source.split(|&b| b == b'\n') {
         let mut line = line.trim_ascii_start();
+        if let Some(rest) = line
+            .strip_prefix(b"#version")
+            .filter(|s| s.first().is_some_and(u8::is_ascii_whitespace))
+        {
+            // Match the less(1) 668 interface targeted by the pager.
+            let rest = rest.trim_ascii_start();
+            let end = rest
+                .iter()
+                .position(|b| !matches!(b, b'<' | b'>' | b'=' | b'!'))
+                .ok_or_else(bad)?;
+            let (op, rest) = rest.split_at(end);
+            let rest = rest.trim_ascii_start();
+            let end = rest
+                .iter()
+                .position(u8::is_ascii_whitespace)
+                .ok_or_else(bad)?;
+            let n = std::str::from_utf8(&rest[..end])
+                .ok()
+                .and_then(|s| s.parse::<u32>().ok())
+                .ok_or_else(bad)?;
+            let applies = match op {
+                b">" => 668 > n,
+                b">=" => 668 >= n,
+                b"<" => 668 < n,
+                b"<=" => 668 <= n,
+                b"=" | b"==" => 668 == n,
+                b"!=" => 668 != n,
+                _ => return Err(bad()),
+            };
+            if !applies {
+                continue;
+            }
+            line = rest[end..].trim_ascii_start();
+        }
         let mut escaped = false;
         for (i, &c) in line.iter().enumerate() {
             if i > 0 && c == b'#' && !escaped {
