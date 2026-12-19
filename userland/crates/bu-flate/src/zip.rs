@@ -46,7 +46,7 @@ pub fn unzip(input: &mut impl BufRead, out: &mut impl Write, work: &mut Work) ->
     // once it has been consumed. Do not allocate from a declared size.
     let mut payload = input.by_ref().take(u64::MAX);
     match method {
-        8 => inflate::inflate(&mut payload, &mut checked, WINDOW, work)?,
+        8 => inflate::Inflater::new().inflate(&mut payload, &mut checked, WINDOW, work)?,
         0 if !descriptor && length == long(&h, 18) => {
             work.charge(length.into())?;
             if io::copy(&mut payload.by_ref().take(length.into()), &mut checked)?

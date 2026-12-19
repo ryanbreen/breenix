@@ -39,6 +39,20 @@ impl<R: BufRead> Bits<'_, R> {
         }
         Err(corrupt())
     }
+
+    // A code-length symbol uses at most seven bits. Read another byte
+    // only if the entry selected by the available bits needs it.
+    fn code_length(&mut self, table: &[u32; 128]) -> io::Result<usize> {
+        let mut entry = table[self.low as usize & 127];
+        if self.left < (entry & 7) {
+            self.low |= u64::from(read::<1>(self.input)?[0]) << self.left;
+            self.left += 8;
+            entry = table[self.low as usize & 127];
+        }
+        self.low >>= entry & 7;
+        self.left -= entry & 7;
+        Ok((entry >> 3) as usize)
+    }
 }
 
 // The symbols in code order, with the number of codes of each length.
@@ -83,6 +97,31 @@ impl Code {
             longest,
         })
     }
+
+    // Place each code at its reversed value, since the stream holds the
+    // first bit of a code lowest. Return the next code and symbol index.
+    fn fill_first(
+        &self,
+        entries: &mut [u32],
+        width: u32,
+        value: impl Fn(usize, u32) -> u32,
+    ) -> (u32, usize) {
+        entries[0] = INVALID;
+        let (mut code, mut index) = (0u32, 0);
+        for len in 1..=width {
+            // The shorter codes repeat with either value of the next bit.
+            let half = 1 << (len - 1);
+            entries.copy_within(..half, half);
+            code <<= 1;
+            for _ in 0..self.counts[len as usize] {
+                let at = code.reverse_bits() >> (32 - len);
+                entries[at as usize] = value(self.symbols[index].into(), len);
+                code += 1;
+                index += 1;
+            }
+        }
+        (code, index)
+    }
 }
 
 // Table entries pack everything one lookup can resolve.
@@ -121,7 +160,7 @@ struct Table<const N: usize> {
 impl<const N: usize> Table<N> {
     fn new() -> Self {
         Self {
-            entries: vec![INVALID; N].into_boxed_slice().try_into().unwrap(),
+            entries: vec![0; N].into_boxed_slice().try_into().unwrap(),
             code: Code {
                 counts: [0; 16],
                 symbols: [0; 288],
@@ -131,36 +170,16 @@ impl<const N: usize> Table<N> {
         }
     }
 
-    // Place each code at its reversed value, since the stream holds the
-    // first bit of a code lowest.
     fn fill(&mut self, width: u32, value: impl Fn(usize, u32) -> u32) {
         let entries = &mut self.entries[..];
-        let Code {
-            counts,
-            symbols,
-            longest,
-        } = &self.code;
-        let longest = *longest;
+        let (mut code, mut index) = self.code.fill_first(entries, width, &value);
+        let longest = self.code.longest;
         self.second = longest.saturating_sub(width);
-        entries[0] = INVALID;
-        let (mut code, mut index) = (0u32, 0);
-        for len in 1..=width {
-            // The shorter codes repeat with either value of the next bit.
-            let half = 1 << (len - 1);
-            entries.copy_within(..half, half);
-            code <<= 1;
-            for _ in 0..counts[len as usize] {
-                let at = code.reverse_bits() >> (32 - len);
-                entries[at as usize] = value(symbols[index].into(), len);
-                code += 1;
-                index += 1;
-            }
-        }
         let mut next = 1usize << width;
         let mut prefix = usize::MAX;
         for len in width + 1..=longest {
             code <<= 1;
-            for _ in 0..counts[len as usize] {
+            for _ in 0..self.code.counts[len as usize] {
                 let at = (code.reverse_bits() >> (32 - len)) as usize;
                 code += 1;
                 if prefix != at & ((1 << width) - 1) {
@@ -169,7 +188,7 @@ impl<const N: usize> Table<N> {
                     next += 1 << self.second;
                 }
                 let start = entries[prefix] as usize & 0xffff;
-                let entry = value(symbols[index].into(), len);
+                let entry = value(self.code.symbols[index].into(), len);
                 index += 1;
                 for slot in entries[start..start + (1 << self.second)]
                     .iter_mut()
@@ -196,6 +215,11 @@ impl Table<LITERALS> {
             }
             _ => INVALID,
         });
+        // Short alphabets often describe small blocks. When the first
+        // table suffices, avoid a second pass over its 2,048 entries.
+        if self.second == 0 {
+            return Ok(());
+        }
         // Join a literal with the literal or match length after it when the
         // first lookup holds both codes. The second one has a lower index,
         // so going down reads entries that are still single.
@@ -245,7 +269,8 @@ impl Trees {
         let nl = 257 + bits.take(5)?;
         let nd = 1 + bits.take(5)?;
         let nc = 4 + bits.take(4)?;
-        if nl > 286 {
+        // Match gzip's limit even if the reserved distances go unused.
+        if nl > 286 || nd > DIST.len() {
             return Err(corrupt());
         }
         let mut lengths = [0; 19];
@@ -253,11 +278,13 @@ impl Trees {
             lengths[index] = bits.take(3)? as u8;
         }
         let code = Code::new(&lengths, true)?;
-        let mut lengths = [0; 286 + 32];
+        let mut table = [0; 128];
+        code.fill_first(&mut table, 7, |symbol, len| (symbol as u32) << 3 | len);
+        let mut lengths = [0; 286 + DIST.len()];
         let mut at = 0;
         while at < nl + nd {
             work.charge(1)?;
-            let (value, count) = match bits.symbol(&code)? {
+            let (value, count) = match bits.code_length(&table)? {
                 16 if at == 0 => return Err(corrupt()),
                 16 => (lengths[at - 1], 3 + bits.take(2)?),
                 17 => (0, 3 + bits.take(3)?),
@@ -286,9 +313,55 @@ const FULL: usize = WINDOW + BATCH;
 const ROOM: usize = FULL + 6 + 258 + CHUNK;
 const CHUNK: usize = 32;
 
+pub(super) struct Inflater {
+    buf: Box<[u8; ROOM]>,
+    dynamic: Option<Trees>,
+}
+
+impl Inflater {
+    pub(super) fn new() -> Self {
+        Self {
+            buf: vec![0; ROOM].into_boxed_slice().try_into().unwrap(),
+            dynamic: None,
+        }
+    }
+
+    // Keep token decoding in this crate's speed-optimized profile. Dynamic
+    // dispatch is confined to input refills and output flushes.
+    pub(super) fn inflate(
+        &mut self,
+        mut input: &mut dyn BufRead,
+        mut out: &mut dyn Write,
+        window: usize,
+        work: &mut Work,
+    ) -> io::Result<()> {
+        let mut bits = Bits {
+            input: &mut input,
+            low: 0,
+            left: 0,
+        };
+        // Reuse storage across members, but reset the range of valid history.
+        let mut history = History {
+            out: &mut out,
+            buf: &mut self.buf,
+            pos: WINDOW,
+            full: false,
+        };
+        let result = blocks(&mut bits, &mut history, &mut self.dynamic, window, work);
+        // On a malformed stream, preserve the original 32 KiB output boundary.
+        let end = if result.is_ok() {
+            history.pos
+        } else {
+            history.pos / WINDOW * WINDOW
+        };
+        history.out.write_all(&history.buf[WINDOW..end])?;
+        result
+    }
+}
+
 struct History<'a, W> {
     out: &'a mut W,
-    buf: Box<[u8; ROOM]>,
+    buf: &'a mut [u8; ROOM],
     pos: usize,
     full: bool,
 }
@@ -530,7 +603,7 @@ fn careful(
             if distance > history.pos - history.oldest() {
                 return Err(corrupt());
             }
-            copy(&mut history.buf, history.pos, distance, length);
+            copy(history.buf, history.pos, distance, length);
             history.advance(length)?;
         }
         _ => return Err(corrupt()),
@@ -572,15 +645,8 @@ fn compressed(
             let start = history.pos;
             let limit = start.saturating_add(usize::try_from(budget).unwrap_or(usize::MAX));
             let reach = (history.oldest(), window);
-            let (stop, pos, matches) = tokens(
-                trees,
-                span,
-                &mut word,
-                &mut history.buf,
-                start,
-                limit,
-                reach,
-            );
+            let (stop, pos, matches) =
+                tokens(trees, span, &mut word, history.buf, start, limit, reach);
             // Return the whole bytes after the last token.
             let left = word.left & 63;
             bits.input.consume(word.at - (left / 8) as usize);
@@ -603,43 +669,22 @@ fn compressed(
     }
 }
 
-// Keep token decoding in this crate's speed-optimized profile. Dynamic
-// dispatch is confined to input refills and output flushes.
-pub(super) fn inflate(
-    mut input: &mut dyn BufRead,
-    mut out: &mut dyn Write,
-    window: usize,
-    work: &mut Work,
-) -> io::Result<()> {
-    let mut bits = Bits {
-        input: &mut input,
-        low: 0,
-        left: 0,
-    };
-    let mut history = History {
-        out: &mut out,
-        buf: vec![0; ROOM].into_boxed_slice().try_into().unwrap(),
-        pos: WINDOW,
-        full: false,
-    };
-    let result = blocks(&mut bits, &mut history, window, work);
-    // On a malformed stream, preserve the original 32 KiB output boundary.
-    let end = if result.is_ok() {
-        history.pos
-    } else {
-        history.pos / WINDOW * WINDOW
-    };
-    history.out.write_all(&history.buf[WINDOW..end])?;
-    result
-}
-
 fn blocks(
     bits: &mut Bits<impl BufRead>,
     history: &mut History<impl Write>,
+    dynamic: &mut Option<Trees>,
     window: usize,
     work: &mut Work,
 ) -> io::Result<()> {
-    let (mut fixed, mut dynamic) = (None, None);
+    static FIXED_TREES: std::sync::LazyLock<Trees> = std::sync::LazyLock::new(|| {
+        let mut trees = Trees::new();
+        trees.literal.literals(&FIXED).expect("fixed literal codes");
+        trees
+            .distance
+            .distances(&[5; 32])
+            .expect("fixed distance codes");
+        trees
+    });
     loop {
         work.charge(1)?;
         let last = bits.take(1)? != 0;
@@ -664,13 +709,8 @@ fn blocks(
         } else if kind == 3 {
             return Err(corrupt());
         } else {
-            let trees = if kind == 1 {
-                if fixed.is_none() {
-                    let trees = fixed.insert(Trees::new());
-                    trees.literal.literals(&FIXED)?;
-                    trees.distance.distances(&[5; 32])?;
-                }
-                fixed.as_ref().ok_or_else(corrupt)?
+            let trees: &Trees = if kind == 1 {
+                &FIXED_TREES
             } else {
                 let trees = dynamic.get_or_insert_with(Trees::new);
                 trees.read(bits, work)?;

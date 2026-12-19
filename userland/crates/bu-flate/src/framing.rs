@@ -132,6 +132,7 @@ pub fn decode(
     work: &mut Work,
 ) -> io::Result<Stats> {
     let mut first = Stats::default();
+    let mut inflater = inflate::Inflater::new();
     loop {
         work.charge(1)?;
         let mut stats = Stats {
@@ -164,7 +165,7 @@ pub fn decode(
             }
         }
         let mut checked = Checked { out, format, stats };
-        inflate::inflate(input, &mut checked, window, work)?;
+        inflater.inflate(input, &mut checked, window, work)?;
         let mut result = checked.stats;
         match format {
             Format::Raw => return Ok(result),
