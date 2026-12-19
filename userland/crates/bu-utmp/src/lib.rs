@@ -1,5 +1,6 @@
 //! utmp(5) files are fixed-width byte records. The time and session
 //! widths differ between the arm64 ABI and the x86 compatibility ABI.
+#![forbid(unsafe_code)]
 use std::{
     ffi::OsStr,
     fs::{self, File, OpenOptions},

@@ -1,4 +1,5 @@
 //! Decode the captured records, then reconstruct their wire bytes.
+#![forbid(unsafe_code)]
 use std::io::{self, Read, Write};
 fn main() -> io::Result<()> {
     let mut data = Vec::new();

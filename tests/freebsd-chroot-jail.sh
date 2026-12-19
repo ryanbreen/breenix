@@ -13,6 +13,7 @@ mkdir -p "$tmp/jail/replay"
 replayed() (
     # shellcheck disable=SC2034
     root=$tmp/jail jid=37
+    # shellcheck disable=SC2329
     env() { echo "$*"; }
     # shellcheck disable=SC1091
     . "$tmp/replay-steps"
