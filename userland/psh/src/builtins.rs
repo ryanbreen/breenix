@@ -448,6 +448,11 @@ fn local(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     };
     let mut status = 0;
     for word in names {
+        if word == b"-" {
+            let options = shell.options;
+            shell.frames[depth].options.get_or_insert(options);
+            continue;
+        }
         let end = word.iter().position(|&b| b == b'=');
         let name = &word[..end.unwrap_or(word.len())];
         if !is_name(name) {

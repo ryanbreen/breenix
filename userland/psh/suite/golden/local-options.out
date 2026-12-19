@@ -1,0 +1,13 @@
+survived
+in 12 noglob
+3
+out glob
+in glob
+out noglob
+in noglob
+out glob
+before noglob
+sub
+guarded
+after
+1

@@ -4,6 +4,7 @@ use crate::{
     builtins::{self, Builtin},
     input::Input,
     jobs::Job,
+    options,
     parser::{Parser, SyntaxError},
     quote,
     script::Script,
@@ -714,6 +715,9 @@ impl Shell {
         }
         if let Some(getopts) = frame.getopts {
             self.getopts = getopts;
+        }
+        if let Some(options) = frame.options {
+            options::restore(self, options);
         }
         self.returns -= 1;
         self.loops = loops;

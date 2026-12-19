@@ -1,0 +1,13 @@
+# `local -` keeps the settings to the function.
+f() { local -; set -e; }
+f; false; echo survived
+shown() { case $- in *f*) echo "$1 noglob";; *) echo "$1 glob";; esac; }
+f() { local x=1 - y=2; set -f; shown "in $x$y"; return 3; }
+f; echo "$?"; shown out
+set -f; f() { local -; local -; set +o noglob; shown in; }; f; shown out; set +f
+inner() { set -f; }
+f() { local -; inner; shown in; }; f; shown out
+f() { set -f; local -; set +f; }; f; shown before; set +f
+f() { local -; set -e; (local -; set +e; false; echo sub); false || echo guarded; }
+f; false; echo after
+(f() { local -; set -e; false; echo no; }; f; echo no); echo "$?"

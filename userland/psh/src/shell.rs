@@ -57,9 +57,14 @@ pub struct Frame {
     pub outer: Vec<(Bytes, Option<Variable>)>,
     /// The place of `getopts`, when `OPTIND` is local.
     pub getopts: Option<(Bytes, usize)>,
+    /// The settings from before `local -`.
+    pub options: Option<Options>,
     /// Where this call's part of `Shell::temporary` begins.
     pub temporary: usize,
 }
+
+/// Whether each of `OPTIONS` is on.
+pub type Options = [bool; OPTIONS.len()];
 
 /// Option letters, with the names `set -o` uses.
 pub const OPTIONS: [(u8, &str); 15] = [
@@ -118,7 +123,7 @@ pub struct Shell {
     pub foreign: Vec<CString>,
     pub functions: HashMap<Bytes, Rc<Command>>,
     pub aliases: BTreeMap<Bytes, Bytes>,
-    options: [bool; OPTIONS.len()],
+    pub options: Options,
     pub status: i32,
     pub pid: u32,
     pub background: Option<i32>,
