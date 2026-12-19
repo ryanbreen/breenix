@@ -1,0 +1,38 @@
+.TH UUIDGEN 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+uuidgen \- generate UUIDs in canonical text form
+.SH SYNOPSIS
+.B uuidgen
+[OPTION]...
+.SH DESCRIPTION
+Print one lowercase UUID per line. With no options, use random bytes.
+.SH OPTIONS
+.TP
+.B \-r
+Select random version 4.
+.TP
+.B \-t
+Use the current time, a random clock sequence, and a random multicast
+node identifier for version 1.
+.TP
+.B \-6, \-7
+Put the time first for chronological sorting. Version 6 uses Gregorian
+ticks. Version 7 uses Unix milliseconds.
+.TP
+.B \-m, \-s
+Select version 3 (MD5) or version 5 (SHA-1). Both need a namespace
+and a name. The same inputs reproduce the same identifier.
+.TP
+.B \-n NS
+Supply a namespace UUID or use @dns, @url, @oid, or @x500.
+.TP
+.B \-N NAME
+Supply the bytes to hash after the namespace.
+.TP
+.B \-x
+Read NAME as pairs of hexadecimal digits.
+.TP
+.B \-C N
+Generate N identifiers.
+.SH STANDARDS
+RFC 9562.

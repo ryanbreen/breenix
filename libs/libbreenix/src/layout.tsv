@@ -223,6 +223,16 @@ bin look usr/bin 0755 0
 bin mcookie usr/bin 0755 0
 bin pathchk usr/bin 0755 0
 bin sum usr/bin 0755 0
+bin csplit usr/bin 0755 0
+bin fmt usr/bin 0755 0
+bin namei usr/bin 0755 0
+bin numfmt usr/bin 0755 0
+bin pr usr/bin 0755 0
+bin ptx usr/bin 0755 0
+bin rename usr/bin 0755 0
+bin shred usr/bin 0755 0
+bin uuidgen usr/bin 0755 0
+bin whereis usr/bin 0755 0
 bin tsort usr/bin 0755 0
 bin ul usr/bin 0755 0
 bin zforce usr/bin 0755 0
@@ -322,3 +332,4 @@ links usr/libexec/breenix/bu bu vi view vmstat watch wc which whoami xargs xxd x
 links usr/libexec/breenix/bu bu zcmp zdiff zegrep zfgrep zgrep zless zmore
 links usr/libexec/breenix/bu bu col colrm factor gzexe hostid look mcookie
 links usr/libexec/breenix/bu bu pathchk sum tsort ul zforce znew
+links usr/libexec/breenix/bu bu csplit fmt namei numfmt pr ptx rename shred uuidgen whereis

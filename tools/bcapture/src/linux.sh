@@ -10,6 +10,7 @@ case "$1" in
         fi ;;
 esac
 path=/usr/bin/$1
+if [ "$1" = rename ] && [ -x /usr/bin/rename.ul ]; then path=/usr/bin/rename.ul; fi
 if [ ! -x "$path" ]; then path=/usr/sbin/$1; fi
 test -f "$path" && test -x "$path" || exit 125
 # Debian alternatives (vi, ex, view) are owned at their destination.

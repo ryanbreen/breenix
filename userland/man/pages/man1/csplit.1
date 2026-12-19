@@ -1,0 +1,41 @@
+.TH CSPLIT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+csplit \- cut a file into numbered pieces at line boundaries
+.SH SYNOPSIS
+.B csplit
+[OPTION]... FILE PATTERN...
+.SH DESCRIPTION
+Read FILE or use a dash for standard input.
+Each pattern finishes a piece. Write the remainder as a final piece.
+Print one byte count per output file.
+.PP
+A positive line number makes that line the start of the next piece.
+Enclose a basic regular expression in slashes to cut before a matching
+line. Use percent signs instead to discard the piece before the cut.
+Append a signed line offset to adjust either cut.
+.PP
+Follow a pattern with {N} for N further cuts or {*} to continue
+through the input. Repeating a line number advances by that many lines.
+.SH OPTIONS
+.TP
+.B \-f TEXT
+Use TEXT in place of the default xx prefix.
+.TP
+.B \-n N
+Pad sequence numbers with zeros to at least N digits. The default is two.
+.TP
+.B \-z
+Omit empty output files and keep the numbering consecutive.
+.TP
+.B \-s, \-q
+Suppress the byte counts.
+.TP
+.B \-k
+Keep the pieces written before an error.
+.TP
+.B \-\-suppress\-matched
+Skip the boundary line at each cut.
+.SH EXAMPLE
+.B csplit \-z log '/^BEGIN/' '{*}'
+.br
+Start a piece at every line beginning with BEGIN.

@@ -1,0 +1,2 @@
+{prog}: --md5 or --sha1 requires --namespace argument
+Try '{prog} --help' for more information.

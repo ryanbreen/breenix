@@ -1,0 +1,53 @@
+{
+  "format": 1,
+  "program": "shred",
+  "binary": "shred",
+  "cases": [
+    {
+      "id": "zero",
+      "argv": [
+        "-vxzn1",
+        "item"
+      ],
+      "source": "gnu",
+      "tree": [
+        "item"
+      ],
+      "fixture": "seed"
+    },
+    {
+      "id": "remove",
+      "argv": [
+        "-uv",
+        "-n0",
+        "-z",
+        "item"
+      ],
+      "source": "gnu",
+      "tree": [
+        "item"
+      ],
+      "fixture": "seed"
+    },
+    {
+      "id": "partial",
+      "argv": [
+        "-zn0",
+        "-s2",
+        "item"
+      ],
+      "source": "gnu",
+      "tree": [
+        "item"
+      ],
+      "fixture": "seed"
+    },
+    {
+      "id": "absent",
+      "argv": [
+        "missing"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

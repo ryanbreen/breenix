@@ -1,0 +1,47 @@
+.TH PR 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+pr \- arrange text in pages or columns
+.SH SYNOPSIS
+.B pr
+[OPTION]... [FILE]...
+.SH DESCRIPTION
+Print each input in order. Read standard input for a dash or no operands.
+By default each page has a date, a title, and a page number.
+The date comes from the input file's modification time, or from the
+current clock when reading standard input or merging files.
+.SH OPTIONS
+.TP
+.B \-h TEXT
+Set the page title in place of the file name.
+.TP
+.B \-D FORMAT
+Format the date using date(1) conversions.
+.TP
+.B \-l N
+Allow N lines per page, including five lines at each margin.
+The default is 66. At ten lines or fewer both margins disappear.
+.TP
+.B \-t
+Omit the margins and keep input form feeds.
+Use \-T to drop form feeds too.
+.TP
+.B \-F
+End each formatted page with a form feed instead of blank lines.
+.TP
+.B \-n[SEP[DIGITS]]
+Prefix lines with a decimal number. The defaults are a tab separator
+and a five-digit field. Use \-N N to start at N.
+.TP
+.B \-COLUMNS
+Fill that many columns down each page. For example, \-3 uses three columns.
+Add \-a to fill rows across the page.
+.TP
+.B \-m
+Print files side by side, sharing one line number per row.
+.TP
+.B \-w N
+Use width N for headings and multiple columns. The default is 72.
+Use \-W N to limit a single column too.
+.TP
+.B \-r
+Suppress messages for inputs that cannot be opened.

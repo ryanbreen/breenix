@@ -1,0 +1,32 @@
+.TH NAMEI 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+namei \- trace a pathname through directories and symbolic links
+.SH SYNOPSIS
+.B namei [OPTION]... PATH...
+.SH DESCRIPTION
+Print each pathname followed by a line for each component.
+The first letter identifies the file type as in
+.BR ls (1).
+A symbolic link is followed by an arrow and its target.
+Indented lines resolve the target from the link's directory or from
+the root for an absolute target.
+.TP
+.B \-l, \-\-long
+Combine \-m, \-o, and \-v.
+.TP
+.B \-m, \-\-modes
+Add permission bits to the type letter.
+.TP
+.B \-o, \-\-owners
+Show the owning user and group, using numbers for unknown IDs.
+.TP
+.B \-v, \-\-vertical
+Keep file details aligned and indent only the names.
+.TP
+.B \-n, \-\-nosymlinks
+Omit the indented target components.
+.TP
+.B \-x, \-\-mountpoints
+Use D for a directory at the root of a filesystem.
+.SH EXIT STATUS
+Return zero if every path resolves successfully.
