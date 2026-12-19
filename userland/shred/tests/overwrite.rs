@@ -17,6 +17,13 @@ fn failed_pass_keeps_target_and_success_does_not_replace_neighbor() {
         .unwrap();
     assert!(!failed.status.success());
     assert!(dir.join("item").exists());
+    fs::write(dir.join("source"), b"XYZ").unwrap();
+    assert!(command()
+        .args(["-xn1", "--random-source=source", "item"])
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(fs::read(dir.join("item")).unwrap(), b"XYZ");
     assert!(command()
         .args(["-uzn0", "item"])
         .status()
