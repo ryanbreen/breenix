@@ -230,10 +230,13 @@ crates/bu-io
 crates/bu-lines
 crates/bu-locale
 crates/bu-lzw
+crates/bu-minix
+crates/bu-mount
 crates/bu-num
 crates/bu-opt
 crates/bu-pager
 crates/bu-pcre
+crates/bu-probe
 crates/bu-quote
 crates/bu-regex
 crates/bu-roff

@@ -583,6 +583,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-minix"
+version = "0.1.0"
+
+[[package]]
+name = "bu-mount"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
+
+[[package]]
 name = "bu-num"
 version = "0.1.0"
 
@@ -611,6 +622,13 @@ name = "bu-pcre"
 version = "0.1.0"
 dependencies = [
  "bu-bytes",
+]
+
+[[package]]
+name = "bu-probe"
+version = "0.1.0"
+dependencies = [
+ "bu-uuid",
 ]
 
 [[package]]
