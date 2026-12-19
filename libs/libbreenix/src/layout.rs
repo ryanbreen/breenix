@@ -16,7 +16,7 @@ pub fn check_setid(root: &std::path::Path, virtual_mounts: bool) -> Result<(), S
                 let row: Vec<_> = line.split_whitespace().collect();
                 row.len() == 5 && row[0] == "bin" && !row[1].contains('*')
                     && relative == Path::new(row[2]).join(row[1])
-                    && meta.is_file() && meta.uid() == 0 && meta.gid() == 0
+                    && meta.is_file() && meta.uid() == 0 && row[4].parse() == Ok(meta.gid())
                     && u32::from_str_radix(row[3], 8) == Ok(meta.mode() & 0o7777)
             });
             if !allowed { return Err(format!("{}: unlisted set-ID inode (mode {:o})", path.display(), meta.mode() & 0o7777)); }

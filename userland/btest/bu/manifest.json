@@ -430,6 +430,14 @@
       "source": "manual"
     },
     {
+      "id": "runlevel",
+      "argv": [
+        "runlevel",
+        "--version"
+      ],
+      "source": "manual"
+    },
+    {
       "id": "w",
       "argv": [
         "w",
