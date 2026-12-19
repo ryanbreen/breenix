@@ -2604,7 +2604,8 @@ scripts/boot-interactive.sh --mode program --program /usr/libexec/breenix/disk-w
 
 It checks writes inside and across sectors and at the end of the disk, `BLKROSET`, a partition table it
 writes and reads again with `BLKRRPART`, the exclusion between an open for writing and a BreenFS partition
-mounted from the same disk, in both orders, and the write and flush counts of `/proc/diskstats`. Each check prints a
+mounted from the same disk, in both orders, and the counts of `/proc/diskstats`, where `readv` and
+`writev` are one request each. Each check prints a
 `DISK-WRITE PASS` or `DISK-WRITE FAIL` line, and the program's exit status is the verdict.
 
 ## GT 710 firmware display

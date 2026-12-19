@@ -98,7 +98,7 @@ fn read_device(entry: &FileDescriptor, device: DeviceType, vectors: &[IoVec], le
 }
 
 /// Put `bytes` in the caller's buffers. A short copy is EFAULT, so a record is not cut.
-fn deliver(vectors: &[IoVec], bytes: &[u8]) -> Result<u64, u64> {
+pub(super) fn deliver(vectors: &[IoVec], bytes: &[u8]) -> Result<u64, u64> {
     match scatter(vectors, bytes)? {
         copied if copied == bytes.len() as u64 => Ok(copied),
         _ => Err(errno::EFAULT as u64),

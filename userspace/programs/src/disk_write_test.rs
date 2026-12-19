@@ -224,7 +224,16 @@ fn mounts(path: &str) -> Checked {
     want(ok("read the file again", fs::read(format!("{TARGET}/file")))? == b"mounted", "the file after a remount")
 }
 
-/// Fields 5, 7, and 16 count writes, sectors written, and flushes.
+/// writev or readv of two buffers, at the position.
+fn vectors(file: &File, call: u64, buffers: [&mut [u8]; 2]) -> Result<u64, Error> {
+    let vectors = buffers.map(|buffer| [buffer.as_mut_ptr() as u64, buffer.len() as u64]);
+    // SAFETY: the vectors describe two live buffers, and both calls keep to them.
+    let result = unsafe { raw::syscall3(call, file.as_raw_fd() as u64, vectors.as_ptr() as u64, 2) } as i64;
+    if result < 0 { Err(Error::from_raw_os_error(-result as i32)) } else { Ok(result as u64) }
+}
+
+/// Fields 1, 5, 7, and 16 count reads, writes, sectors written, and flushes. A
+/// vector of buffers is one request, so nothing comes between its parts.
 fn statistics(path: &str) -> Checked {
     let name = path.trim_start_matches("/dev/");
     let fields = || -> Result<Vec<u64>, String> {
@@ -238,7 +247,21 @@ fn statistics(path: &str) -> Checked {
     ok("fsync", disk.sync_all())?;
     let after = fields()?;
     let grew = |field: usize| after[field - 1] - before[field - 1];
-    want(grew(5) == 1 && grew(7) == 8 && grew(16) == 1 && after[8] == 0, &format!("{before:?}, then {after:?}"))
+    want(grew(5) == 1 && grew(7) == 8 && grew(16) == 1 && after[8] == 0, &format!("{before:?}, then {after:?}"))?;
+
+    let mut disk = disk;
+    let (mut one, mut two) = ([2u8; 3 * SECTOR as usize], [3u8; 5 * SECTOR as usize]);
+    ok("lseek", disk.seek(SeekFrom::Start(128 * SECTOR)))?;
+    want(ok("writev", vectors(&disk, nr::WRITEV, [&mut one, &mut two]))? == 8 * SECTOR, "writev was short")?;
+    want(ok("lseek", disk.stream_position())? == 136 * SECTOR, "the position after writev")?;
+    ok("lseek", disk.seek(SeekFrom::Start(128 * SECTOR)))?;
+    (one, two) = ([0; 3 * SECTOR as usize], [0; 5 * SECTOR as usize]);
+    want(ok("readv", vectors(&disk, nr::READV, [&mut one, &mut two]))? == 8 * SECTOR, "readv was short")?;
+    want(ok("lseek", disk.stream_position())? == 136 * SECTOR, "the position after readv")?;
+    want(one.iter().all(|&byte| byte == 2) && two.iter().all(|&byte| byte == 3), "the bytes readv gave")?;
+    let last = fields()?;
+    let grew = |field: usize| last[field - 1] - after[field - 1];
+    want(grew(5) == 1 && grew(1) == 1, &format!("vectors: {after:?}, then {last:?}"))
 }
 
 fn main() {

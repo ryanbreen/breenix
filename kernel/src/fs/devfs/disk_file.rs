@@ -92,6 +92,15 @@ impl DiskFile {
         Ok(0)
     }
 
+    /// readv(2): one transfer, with the position held until its bytes are
+    /// delivered, so no other use of the description comes between two vectors.
+    pub fn read_vectors(&self, count: usize, deliver: &mut Deliver) -> Result<u64, u64> {
+        let mut position = self.position.enter()?;
+        let read = self.read_at(count, *position, false, deliver)?;
+        *position += read;
+        Ok(read)
+    }
+
     fn write_to(&self, offset: u64, data: &[u8]) -> Result<u64, u64> {
         let _writing = WRITING.enter()?;
         bytes::write(self.device.as_ref(), offset, data).map(|count| count as u64).map_err(errno)
