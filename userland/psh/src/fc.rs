@@ -4,6 +4,7 @@ use crate::{
     ast::Bytes,
     builtins::{usage, write_out},
     input::Input,
+    quote,
     shell::{Flow, Shell},
 };
 use bu_diag::FAILURE;
@@ -233,7 +234,11 @@ pub fn fc(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
         return missing(shell);
     }
     shell.forget_current();
-    let editor = request.editor.or_else(|| shell.value(b"FCEDIT"));
+    // The argument of `-e` is the name of one utility, but `FCEDIT` is shell
+    // text, which can have arguments.
+    let named = request.editor.filter(|editor| !editor.is_empty());
+    let editor = named.map(|editor| quote::single(&editor));
+    let editor = editor.or_else(|| shell.value(b"FCEDIT"));
     let editor = editor.filter(|editor| !editor.is_empty());
     let editor = editor.unwrap_or_else(|| b"ed".to_vec());
     // The file gets its last newline when it is written.

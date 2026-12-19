@@ -69,6 +69,9 @@ leave out or avoid.
   was typed. The reference joins the lines with `;`.
 - `fc -s old=new` changes the first `old` only, as POSIX says. The reference
   changes each one. A second `old=new` is an operand, and so an error.
+- The argument of `fc -e` is the name of one utility, as POSIX says, so it
+  can have blanks. The reference reads it as shell text. `FCEDIT` is shell
+  text in both.
 - `fc -r` with a `first` that is newer than `last` lists from old to new.
 - A number that is out of range names the nearest command in `fc -l` and in
   an edit. For `fc -s`, and for an edit of one command, it is an error.
