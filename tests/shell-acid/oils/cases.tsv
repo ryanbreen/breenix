@@ -1,0 +1,390 @@
+#case	file	line	label	unasserted	directory	title
+arg-parse-01	arg-parse.test.sh	8	-	stderr	-	true extra
+arg-parse-02	arg-parse.test.sh	13	BUG	stderr	-	shift 1 extra
+arg-parse-03	arg-parse.test.sh	28	BUG	stderr	-	continue 1 extra, break, etc.
+ble-features-01	ble-features.test.sh	3	OK	stderr	-	[bash_unset] local-unset / dynamic-unset for localvar
+ble-features-02	ble-features.test.sh	47	OK	stderr	-	[bash_unset] local-unset / dynamic-unset for localvar (mutated from tempenv)
+ble-features-03	ble-features.test.sh	95	OK	stderr	-	[bash_unset] local-unset / dynamic-unset for tempenv
+ble-unset-01	ble-unset.test.sh	7	-	stderr	-	[bash_unset] nested context by tempenv-eval
+ble-unset-02	ble-unset.test.sh	37	OK	stderr	-	[bash_unset] local-unset / dynamic-unset for localvar on nested-context
+ble-unset-03	ble-unset.test.sh	73	OK	stderr	-	[bash_unset] dynamic-unset for nested localvars
+ble-unset-04	ble-unset.test.sh	134	-	stderr	-	[bash_unset] dynamic-unset for nested tempenvs
+ble-unset-05	ble-unset.test.sh	190	-	stderr	-	[bash_unset] local-unset for nested tempenvs
+bool-parse-01	bool-parse.test.sh	14	-	stderr	-	test builtin - Unexpected trailing word '--' (#2409)
+bool-parse-02	bool-parse.test.sh	44	-	stderr	-	test builtin: ( = ) is confusing: equality test or non-empty string test
+bool-parse-05	bool-parse.test.sh	110	-	stderr	-	Not allowed: [[ ) ]] and [[ ( ]]
+bool-parse-06	bool-parse.test.sh	126	-	stderr	-	test builtin: ( x ) behavior is the same in both cases
+bool-parse-07	bool-parse.test.sh	139	-	stderr	-	[ -f = ] and [ -f == ]
+bugs-01	bugs.test.sh	4	-	stderr	-	echo keyword
+bugs-02	bugs.test.sh	8	-	stderr	-	if/else
+bugs-04	bugs.test.sh	25	OK	stderr	-	assign readonly -- one line
+bugs-05	bugs.test.sh	32	OK	stderr	-	assign readonly -- multiple lines
+bugs-06	bugs.test.sh	45	OK	stderr	-	assign readonly -- multiple lines -- set -o posix
+bugs-07	bugs.test.sh	55	OK	stderr	-	unset readonly -- one line
+bugs-08	bugs.test.sh	65	OK	stderr	-	unset readonly -- multiple lines
+bugs-09	bugs.test.sh	74	-	stderr	-	First word like foo$x() and foo$[1+2] (regression)
+bugs-10	bugs.test.sh	88	-	stderr	-	Function names
+bugs-13	bugs.test.sh	142	-	stderr	-	'echo' and printf fail on writing to full disk
+bugs-14	bugs.test.sh	157	-	stderr	-	other builtins fail on writing to full disk
+bugs-15	bugs.test.sh	176	-	stderr	-	subshell while running a script (regression)
+bugs-18	bugs.test.sh	217	-	stderr	-	autoconf word split (#1449)
+bugs-19	bugs.test.sh	263	-	stderr	-	autoconf arithmetic - relaxed eval_unsafe_arith (#1450)
+bugs-20	bugs.test.sh	276	OK	stderr	-	command execution $(echo 42 | tee PWNED) not allowed
+bugs-21	bugs.test.sh	298	OK	stderr	-	process sub <(echo 42 | tee PWNED) not allowed
+bugs-23	bugs.test.sh	363	-	stderr	-	printf integer size bug
+bugs-25	bugs.test.sh	392	-	stderr	-	autotools as_fn_arith bug in configure
+bugs-27	bugs.test.sh	430	-	stderr	-	Crash in {1..10} - issue #2296
+bugs-29	bugs.test.sh	452	-	stderr	-	#2640 Hanging when reading from character devices
+builtin-cd-01	builtin-cd.test.sh	5	-	stderr	-	cd and $PWD
+builtin-cd-02	builtin-cd.test.sh	10	BUG	stderr	-	cd BAD/..
+builtin-cd-04	builtin-cd.test.sh	54	-	stdout,stderr	-	cd with 2 or more args is allowed (strict_arg_parse disabled)
+builtin-cd-05	builtin-cd.test.sh	63	BUG	stderr	-	cd - without OLDPWD
+builtin-cd-06	builtin-cd.test.sh	81	-	stderr	-	$OLDPWD
+builtin-cd-07	builtin-cd.test.sh	101	-	stderr	-	pwd
+builtin-cd-08	builtin-cd.test.sh	108	-	stderr	-	pwd after cd ..
+builtin-cd-09	builtin-cd.test.sh	120	-	stderr	-	pwd with symlink and -P
+builtin-cd-10	builtin-cd.test.sh	140	-	stderr	-	setting $PWD doesn't affect the value of 'pwd' builtin
+builtin-cd-11	builtin-cd.test.sh	155	-	stderr	-	unset PWD; then pwd
+builtin-cd-12	builtin-cd.test.sh	170	-	stderr	-	'unset PWD; pwd' before any cd (tickles a rare corner case)
+builtin-cd-13	builtin-cd.test.sh	182	-	stderr	-	lie about PWD; pwd before any cd
+builtin-cd-14	builtin-cd.test.sh	194	-	stderr	-	remove pwd dir
+builtin-cd-15	builtin-cd.test.sh	215	-	-	-	pwd in symlinked dir on shell initialization
+builtin-cd-16	builtin-cd.test.sh	236	-	stderr	-	Test the current directory after 'cd ..' involving symlinks
+builtin-cd-17	builtin-cd.test.sh	253	-	stderr	-	cd with no arguments
+builtin-cd-18	builtin-cd.test.sh	260	OK	stderr	-	cd to nonexistent dir
+builtin-cd-19	builtin-cd.test.sh	266	-	stderr	-	cd away from dir that was deleted
+builtin-cd-20	builtin-cd.test.sh	279	-	stderr	-	cd permits double bare dash
+builtin-cd-21	builtin-cd.test.sh	284	-	stderr	-	cd to symlink with -L and -P
+builtin-cd-22	builtin-cd.test.sh	305	-	stderr	-	cd to relative path with -L and -P
+builtin-cd-23	builtin-cd.test.sh	334	-	stderr	-	unset PWD; cd /tmp is allowed (regression)
+builtin-cd-24	builtin-cd.test.sh	343	-	stderr	-	CDPATH is respected
+builtin-cd-28	builtin-cd.test.sh	488	-	stderr	-	chdir is a synonym for cd - busybox ash
+builtin-cd-29	builtin-cd.test.sh	511	-	stdout,stderr	-	arguments to pwd
+builtin-echo-01	builtin-echo.test.sh	6	-	stderr	-	echo dashes
+builtin-echo-04	builtin-echo.test.sh	66	-	stderr	-	echo builtin should disallow typed args - literal
+builtin-echo-05	builtin-echo.test.sh	73	-	stderr	-	echo builtin should disallow typed args - variable
+builtin-getopts-01	builtin-getopts.test.sh	4	-	stderr	-	getopts empty
+builtin-getopts-02	builtin-getopts.test.sh	10	-	stderr	-	getopts sees unknown arg
+builtin-getopts-03	builtin-getopts.test.sh	18	-	stderr	-	getopts three invocations
+builtin-getopts-04	builtin-getopts.test.sh	32	-	stderr	-	getopts resets OPTARG
+builtin-getopts-05	builtin-getopts.test.sh	43	-	stderr	-	OPTARG is empty (not unset) after parsing a flag doesn't take an arg
+builtin-getopts-06	builtin-getopts.test.sh	60	-	stderr	-	Basic getopts invocation
+builtin-getopts-07	builtin-getopts.test.sh	74	-	stderr	-	getopts with invalid variable name
+builtin-getopts-08	builtin-getopts.test.sh	82	-	stderr	-	getopts with invalid flag
+builtin-getopts-09	builtin-getopts.test.sh	95	-	stderr	-	getopts with with -
+builtin-getopts-10	builtin-getopts.test.sh	111	-	stderr	-	getopts missing required argument
+builtin-getopts-11	builtin-getopts.test.sh	124	-	stderr	-	getopts doesn't look for flags after args
+builtin-getopts-12	builtin-getopts.test.sh	138	-	stderr	-	getopts with explicit args
+builtin-getopts-13	builtin-getopts.test.sh	155	-	stderr	-	OPTIND
+builtin-getopts-14	builtin-getopts.test.sh	159	-	stderr	-	OPTIND after multiple getopts with same spec
+builtin-getopts-15	builtin-getopts.test.sh	192	BUG	stderr	-	OPTIND after multiple getopts with different spec
+builtin-getopts-16	builtin-getopts.test.sh	240	-	stderr	-	OPTIND narrowed down
+builtin-getopts-17	builtin-getopts.test.sh	276	-	stderr	-	Getopts parses the function's arguments
+builtin-getopts-18	builtin-getopts.test.sh	292	-	stderr	-	Local OPTIND
+builtin-getopts-19	builtin-getopts.test.sh	304	OK	stderr	-	two flags: -ab
+builtin-getopts-21	builtin-getopts.test.sh	332	OK	stderr	-	More Smooshing 1
+builtin-getopts-22	builtin-getopts.test.sh	350	OK	stderr	-	More Smooshing 2
+builtin-getopts-26	builtin-getopts.test.sh	412	-	-	-	getopts silent error reporting - invalid option
+builtin-getopts-27	builtin-getopts.test.sh	422	-	-	-	getopts silent error reporting - missing required argument
+builtin-getopts-28	builtin-getopts.test.sh	432	-	stderr	-	getopts normal mode - invalid option (compare with silent)
+builtin-getopts-29	builtin-getopts.test.sh	440	-	stderr	-	getopts normal mode - missing required argument (compare with silent)
+builtin-getopts-30	builtin-getopts.test.sh	448	-	stderr	-	getopts handles '--' #2579
+builtin-getopts-31	builtin-getopts.test.sh	468	-	stderr	-	getopts leaves all args after '--' as operands #2579
+builtin-meta-assign-02	builtin-meta-assign.test.sh	38	-	stderr	-	command export,readonly
+builtin-meta-assign-03	builtin-meta-assign.test.sh	67	BUG	stderr	-	command local
+builtin-meta-01	builtin-meta.test.sh	3	OK	stderr	-	command -v
+builtin-meta-02	builtin-meta.test.sh	40	-	stderr	-	command -v executable, builtin
+builtin-meta-03	builtin-meta.test.sh	60	BUG	stderr	-	command -v with multiple names
+builtin-meta-04	builtin-meta.test.sh	89	BUG	stderr	-	command -v doesn't find non-executable file
+builtin-meta-05	builtin-meta.test.sh	116	BUG	stderr	-	command -v doesn't find executable dir
+builtin-meta-06	builtin-meta.test.sh	146	OK	stderr	-	command -V
+builtin-meta-07	builtin-meta.test.sh	236	BUG	stderr	-	command -V nonexistent
+builtin-meta-08	builtin-meta.test.sh	257	-	stderr	-	command skips function lookup
+builtin-meta-09	builtin-meta.test.sh	277	-	stderr	-	command command seq 3
+builtin-meta-10	builtin-meta.test.sh	287	-	stderr	-	command command -v seq
+builtin-meta-11	builtin-meta.test.sh	296	-	stderr	-	command -p (override existing program)
+builtin-meta-12	builtin-meta.test.sh	311	-	stdout,stderr	-	command -p (hide tool in custom path)
+builtin-meta-13	builtin-meta.test.sh	319	-	stdout,stderr	-	command -p (find hidden tool in default path)
+builtin-meta-14	builtin-meta.test.sh	325	-	stderr	-	$(command type ls)
+builtin-printf-01	builtin-printf.test.sh	18	-	stderr	-	printf with no args
+builtin-printf-09	builtin-printf.test.sh	156	-	stderr	-	printf with too few arguments
+builtin-printf-10	builtin-printf.test.sh	162	-	stderr	-	printf with too many arguments
+builtin-printf-11	builtin-printf.test.sh	170	-	stderr	-	printf width strings
+builtin-printf-12	builtin-printf.test.sh	178	-	stderr	-	printf integer
+builtin-printf-13	builtin-printf.test.sh	198	-	stderr	-	printf %6.4d -- "precision" does padding for integers
+builtin-printf-14	builtin-printf.test.sh	216	-	stderr	-	printf %6.4x X o
+builtin-printf-15	builtin-printf.test.sh	242	-	stderr	-	%06d zero padding vs. %6.6d
+builtin-printf-16	builtin-printf.test.sh	256	-	stderr	-	%06x %06X %06o
+builtin-printf-17	builtin-printf.test.sh	266	-	stderr	-	%06s is no-op
+builtin-printf-18	builtin-printf.test.sh	286	-	stderr	-	printf %6.4s does both truncation and padding
+builtin-printf-19	builtin-printf.test.sh	302	-	stderr	-	printf %6.0s and %0.0s
+builtin-printf-20	builtin-printf.test.sh	312	-	stderr	-	printf %6.s and %0.s
+builtin-printf-21	builtin-printf.test.sh	326	-	stderr	-	printf %*.*s (width/precision from args)
+builtin-printf-22	builtin-printf.test.sh	340	-	stderr	-	unsigned / octal / hex
+builtin-printf-23	builtin-printf.test.sh	360	-	stderr	-	unsigned / octal / hex big
+builtin-printf-25	builtin-printf.test.sh	405	-	stderr	-	No char after ' => zero code point
+builtin-printf-26	builtin-printf.test.sh	417	BUG	stderr	-	Unicode char with '
+builtin-printf-29	builtin-printf.test.sh	598	-	stderr	-	negative numbers with unsigned / octal / hex
+builtin-printf-30	builtin-printf.test.sh	630	-	stderr	-	printf floating point (not required, but they all implement it)
+builtin-printf-31	builtin-printf.test.sh	648	-	stderr	-	printf floating point with - and 0
+builtin-printf-32	builtin-printf.test.sh	676	-	stderr	-	printf eE fF gG
+builtin-printf-34	builtin-printf.test.sh	712	-	stderr	-	printf octal backslash escapes
+builtin-printf-36	builtin-printf.test.sh	732	-	stderr	-	printf invalid backslash escape (is ignored)
+builtin-printf-37	builtin-printf.test.sh	738	-	stderr	-	printf % escapes
+builtin-printf-38	builtin-printf.test.sh	744	-	stderr	-	printf %c ASCII
+builtin-printf-44	builtin-printf.test.sh	895	-	stderr	-	printf + and space flags
+builtin-printf-45	builtin-printf.test.sh	910	-	stderr	-	printf # flag
+builtin-printf-51	builtin-printf.test.sh	1047	-	stderr	-	Regression for 'printf x y'
+builtin-printf-57	builtin-printf.test.sh	1321	-	stderr	-	printf %b respects \c early return
+builtin-printf-58	builtin-printf.test.sh	1330	-	stderr	-	printf %b supports octal escapes, both \141 and \0141
+builtin-printf-59	builtin-printf.test.sh	1371	-	stderr	-	printf %b with truncated octal escapes
+builtin-printf-60	builtin-printf.test.sh	1407	-	stderr	-	printf %d %X support hex 0x5 and octal 055
+builtin-printf-61	builtin-printf.test.sh	1465	-	stderr	-	printf %d with + prefix (positive sign)
+builtin-special-01	builtin-special.test.sh	4	-	stderr	-	true is not special; prefix assignments don't persist, it can be redefined
+builtin-special-02	builtin-special.test.sh	30	-	stderr	-	Prefix assignments persist after special builtins, like : (set -o posix)
+builtin-special-03	builtin-special.test.sh	52	-	stderr	-	Prefix assignments persist after readonly, but NOT exported (set -o posix)
+builtin-special-04	builtin-special.test.sh	80	-	stderr	-	Prefix binding for exec is a special case (versus e.g. readonly)
+builtin-special-05	builtin-special.test.sh	92	OK	stdout	-	exec without args is a special case of the special case in some shells
+builtin-special-06	builtin-special.test.sh	106	OK	stderr	-	Which shells allow special builtins to be redefined?
+builtin-special-07	builtin-special.test.sh	130	OK	stderr	-	Special builtins can't be redefined as shell functions (set -o posix)
+builtin-special-08	builtin-special.test.sh	160	-	stderr	-	Non-special builtins CAN be redefined as functions
+builtin-trap-02	builtin-trap.test.sh	51	-	stderr	-	trap accepts/ignores --
+builtin-trap-03	builtin-trap.test.sh	59	-	stderr	-	Register invalid trap, remove invalid trap
+builtin-trap-04	builtin-trap.test.sh	75	-	stderr	-	trap foo gives non-zero error
+builtin-trap-06	builtin-trap.test.sh	100	-	stderr	-	trap without args prints traps
+builtin-trap-07	builtin-trap.test.sh	114	OK	stderr	-	print trap handler with multiple lines
+builtin-trap-09	builtin-trap.test.sh	152	OK	stderr	-	Register the same handler for multiple signals
+builtin-trap-10	builtin-trap.test.sh	168	-	stderr	-	Remove multiple handlers with trap -
+builtin-trap-11	builtin-trap.test.sh	186	OK	stderr	-	trap EXIT clears the EXIT trap
+builtin-trap-12	builtin-trap.test.sh	222	OK	stderr	-	trap 0 is equivalent to trap EXIT
+builtin-trap-14	builtin-trap.test.sh	265	-	stderr	-	trap 0 2 resets EXIT AND SIGINT
+builtin-trap-15	builtin-trap.test.sh	286	-	stderr	-	trap '' EXIT - printing state
+builtin-trap-16	builtin-trap.test.sh	314	-	stderr	-	trap 'echo hi' KILL (regression test, caught by smoosh suite)
+builtin-trap-18	builtin-trap.test.sh	364	-	stderr	-	trap EXIT calling exit
+builtin-trap-19	builtin-trap.test.sh	373	-	stderr	-	trap EXIT return status ignored
+builtin-trap-20	builtin-trap.test.sh	382	-	stderr	-	trap EXIT with PARSE error
+builtin-trap-21	builtin-trap.test.sh	389	-	stderr	-	trap EXIT with PARSE error and explicit exit
+builtin-trap-22	builtin-trap.test.sh	395	-	stderr	-	trap EXIT with explicit exit
+builtin-trap-23	builtin-trap.test.sh	406	-	stderr	-	trap EXIT sees exit status in $?
+builtin-trap-24	builtin-trap.test.sh	414	-	stderr	-	trap EXIT saves $?, clears trap, runs a command, then exits with it
+builtin-trap-25	builtin-trap.test.sh	420	-	stderr	-	trap EXIT sees $? of the last command, with sh -c
+builtin-trap-26	builtin-trap.test.sh	428	-	stderr	-	bare exit in trap EXIT uses the status from before the trap
+builtin-trap-27	builtin-trap.test.sh	434	-	stderr	-	bare exit in a function called from trap EXIT
+builtin-trap-28	builtin-trap.test.sh	447	-	stderr	-	trap EXIT with command sub / subshell / pipeline
+builtin-trap-29	builtin-trap.test.sh	463	-	stderr	-	eval in the exit trap (regression for issue #293)
+builtin-trap-30	builtin-trap.test.sh	470	-	stderr	-	exit codes for traps are isolated
+builtin-trap-31	builtin-trap.test.sh	487	-	stderr	-	traps are cleared in subshell (started with &)
+builtin-trap-35	builtin-trap.test.sh	562	-	stderr	-	Remove trap with an unsigned integer
+builtin-trap-36	builtin-trap.test.sh	606	OK	stderr	-	trap '' sets handler to empty string (SIG_IGN)
+builtin-trap-37	builtin-trap.test.sh	623	OK	stderr	-	trap '' with multiple signals
+builtin-trap-38	builtin-trap.test.sh	641	-	stderr	-	trap with command.NoOp - check internal invariant
+builtin-type-01	builtin-type.test.sh	4	-	stderr	-	type -> keyword builtin
+builtin-type-02	builtin-type.test.sh	17	-	stderr	-	type -> alias external
+builtin-type-03	builtin-type.test.sh	52	BUG	stderr	-	type of relative path
+builtin-type-04	builtin-type.test.sh	79	BUG	-	-	type -> not found
+builtin-type-05	builtin-type.test.sh	109	-	stderr	-	special builtins are called out
+divergence-01	divergence.test.sh	10	-	stderr	-	xz package: dirprefix="${line##*([}"
+divergence-02	divergence.test.sh	38	-	stderr	-	!( as negation and subshell versus extended glob - #2463
+divergence-03	divergence.test.sh	57	-	stderr	-	Changing PATH will invalidate PATH cache
+divergence-04	divergence.test.sh	107	-	stderr	-	builtin cat crashes a subshell (#2530)
+errexit-osh-06	errexit-osh.test.sh	113	-	stderr	-	strict_errexit allows singleton pipeline
+errexit-osh-07	errexit-osh.test.sh	125	-	stderr	-	strict_errexit with && || !
+errexit-osh-08	errexit-osh.test.sh	147	OK	stderr	-	strict_errexit detects proc in && || !
+errexit-osh-15	errexit-osh.test.sh	322	-	stderr	-	command sub: last command fails but keeps going and exit code is 0
+errexit-osh-17	errexit-osh.test.sh	344	-	stderr	-	global assignment with command sub: last command fails and it aborts
+errexit-osh-19	errexit-osh.test.sh	372	-	stderr	-	local: last command fails and also keeps going
+errexit-osh-21	errexit-osh.test.sh	416	-	stderr	-	global assignment when last status is failure
+errexit-osh-27	errexit-osh.test.sh	588	-	stdout	-	errexit is silent (verbose_errexit for Oils)
+errexit-osh-33	errexit-osh.test.sh	716	-	stderr	-	OLD: command sub in redirect in conditional
+errexit-01	errexit.test.sh	6	-	stderr	-	errexit aborts early
+errexit-02	errexit.test.sh	13	-	stderr	-	errexit for nonexistent command
+errexit-03	errexit.test.sh	20	-	stderr	-	errexit aborts early on pipeline
+errexit-04	errexit.test.sh	27	-	stderr	-	errexit with { }
+errexit-05	errexit.test.sh	34	-	stderr	-	errexit with if and { }
+errexit-06	errexit.test.sh	48	-	stderr	-	errexit with ||
+errexit-07	errexit.test.sh	54	-	stderr	-	errexit with &&
+errexit-08	errexit.test.sh	60	-	stderr	-	errexit test && -- from gen-module-init
+errexit-09	errexit.test.sh	66	-	stderr	-	errexit test && and fail
+errexit-10	errexit.test.sh	73	-	stderr	-	More && ||
+errexit-11	errexit.test.sh	97	-	stderr	-	errexit and loop
+errexit-12	errexit.test.sh	105	-	stderr	-	errexit and brace group { }
+errexit-13	errexit.test.sh	111	-	stdout,stderr	-	errexit and time { }
+errexit-14	errexit.test.sh	117	-	stderr	-	errexit with !
+errexit-15	errexit.test.sh	130	-	stderr	-	errexit with ! and ;
+errexit-16	errexit.test.sh	139	-	stderr	-	errexit with while/until
+errexit-18	errexit.test.sh	164	-	stderr	-	errexit with subshell
+errexit-19	errexit.test.sh	173	-	stderr	-	set -o errexit while it's being ignored (moot with strict_errexit)
+errexit-20	errexit.test.sh	192	-	stderr	-	set +o errexit while it's being ignored (moot with strict_errexit)
+errexit-21	errexit.test.sh	210	-	stderr	-	set +o errexit with 2 levels of ignored
+errexit-22	errexit.test.sh	227	-	stderr	-	setting errexit in a subshell works but doesn't affect parent shell
+errexit-23	errexit.test.sh	240	-	stderr	-	set errexit while it's ignored in a subshell (moot with strict_errexit)
+errexit-24	errexit.test.sh	258	-	stderr	-	shopt -s strict:all || true while errexit is on
+errexit-25	errexit.test.sh	269	-	stderr	-	errexit double guard
+errexit-26	errexit.test.sh	282	-	stderr	-	background processes respect errexit
+errexit-27	errexit.test.sh	291	-	stderr	-	pipeline process respects errexit
+errexit-33	errexit.test.sh	468	-	stderr	-	errexit and compound command with redirect, ending with && (regression)
+errexit-34	errexit.test.sh	512	-	stderr	-	set -e enabled in function (regression)
+errexit-35	errexit.test.sh	531	-	stderr	-	set -e in function #2
+errexit-36	errexit.test.sh	548	-	stderr	-	Command sub exit code is lost
+glob-01	glob.test.sh	5	-	stderr	_tmp	glob double quote escape
+glob-02	glob.test.sh	9	-	stderr	_tmp	glob single quote escape
+glob-03	glob.test.sh	13	-	stderr	_tmp	glob backslash escape
+glob-05	glob.test.sh	22	-	stderr	_tmp	0 char glob -- does NOT work
+glob-06	glob.test.sh	28	-	stderr	_tmp	looks like glob at the start, but isn't
+glob-07	glob.test.sh	32	-	stderr	_tmp	looks like glob plus negation at the start, but isn't
+glob-09	glob.test.sh	41	-	stderr	_tmp	glob after var expansion
+glob-10	glob.test.sh	48	-	stderr	_tmp	quoted var expansion with glob meta characters
+glob-11	glob.test.sh	54	-	stderr	_tmp	glob after "$@" expansion
+glob-12	glob.test.sh	61	-	stderr	_tmp	glob after $@ expansion
+glob-13	glob.test.sh	69	-	stderr	_tmp	no glob after ~ expansion
+glob-16	glob.test.sh	90	-	stderr	_tmp	glob with escaped - in char class
+glob-17	glob.test.sh	96	-	stderr	_tmp	glob with char class expression
+glob-18	glob.test.sh	103	-	stderr	_tmp	glob double quotes
+glob-19	glob.test.sh	109	-	stderr	_tmp	glob escaped
+glob-21	glob.test.sh	133	-	stderr	_tmp	Glob after var manipulation
+glob-22	glob.test.sh	139	-	stderr	_tmp	Glob after part joining
+glob-23	glob.test.sh	145	-	stderr	_tmp	Glob flags on file system
+glob-25	glob.test.sh	162	-	stderr	_tmp	set -o noglob (bug #698)
+glob-27	glob.test.sh	184	-	stderr	_tmp	Glob of unescaped [[] and []]
+glob-31	glob.test.sh	244	BUG	stderr	_tmp	Glob unicode char
+glob-33	glob.test.sh	293	-	stderr	_tmp	\ in unquoted substitutions does not match a backslash
+glob-34	glob.test.sh	328	-	stderr	_tmp	\ in unquoted substitutions is preserved
+glob-35	glob.test.sh	339	-	stderr	_tmp	\ in unquoted substitutions is preserved with set -o noglob
+glob-36	glob.test.sh	349	-	stderr	_tmp	\ in unquoted substitutions is preserved without glob matching
+glob-37	glob.test.sh	362	-	stderr	_tmp	\ in unquoted substitutions escapes globchars
+glob-38	glob.test.sh	388	BUG	stderr	_tmp	pattern starting with . does not return . and ..
+known-differences-01	known-differences.test.sh	11	OK	stderr	-	`set` output format - ifupdown-ng
+known-differences-02	known-differences.test.sh	23	OK	stderr	-	nested function declaration - xcb-util-renderutil
+nul-bytes-03	nul-bytes.test.sh	62	-	stderr	-	printf - \0 escape shows NUL byte
+nul-bytes-10	nul-bytes.test.sh	230	-	stderr	-	Compare \x00 byte versus \x01 byte - command sub
+nul-bytes-11	nul-bytes.test.sh	268	-	stderr	-	Compare \x00 byte versus \x01 byte - read builtin
+nul-bytes-14	nul-bytes.test.sh	371	-	stderr	-	Strip ops # ## % %% with NUL bytes
+nul-bytes-15	nul-bytes.test.sh	423	-	stderr	-	Issue 2269 Reduction
+nul-bytes-16	nul-bytes.test.sh	472	-	stderr	-	Issue 2269 - Do NUL bytes match ? in ${a#?}
+paren-ambiguity-01	paren-ambiguity.test.sh	4	-	stderr	-	(( closed with ) ) after multiple lines is command - #2337
+paren-ambiguity-02	paren-ambiguity.test.sh	19	BUG	stderr	-	$(( closed with ) ) after multiple lines is command - #2337
+paren-ambiguity-03	paren-ambiguity.test.sh	36	OK	stderr	-	(( closed with )) after multiple lines is parse error - #2337
+paren-ambiguity-04	paren-ambiguity.test.sh	59	-	stderr	-	$(( closed with )) after multiple lines is parse error - #2337
+paren-ambiguity-05	paren-ambiguity.test.sh	77	-	stderr	-	(((grep example - 4+ instances in regtest/aports - #2337
+paren-ambiguity-06	paren-ambiguity.test.sh	97	-	stderr	-	((gzip example - zdiff package - #2337
+paren-ambiguity-07	paren-ambiguity.test.sh	114	-	stderr	-	((pkg-config example - postfix package - #2337
+paren-ambiguity-08	paren-ambiguity.test.sh	125	-	stderr	-	((test example - liblo package - #2337
+quote-01	quote.test.sh	4	-	stderr	-	Unquoted words
+quote-02	quote.test.sh	8	-	stderr	-	Single-quoted
+quote-03	quote.test.sh	12	-	stderr	-	Two single-quoted parts
+quote-04	quote.test.sh	16	-	stderr	-	Unquoted and single quoted
+quote-05	quote.test.sh	20	-	stderr	-	newline inside single-quoted string
+quote-06	quote.test.sh	28	-	stderr	-	Double-quoted
+quote-07	quote.test.sh	32	-	stderr	-	Mix of quotes in one word
+quote-08	quote.test.sh	36	-	stderr	-	Var substitution
+quote-09	quote.test.sh	41	-	stderr	-	Var substitution with braces
+quote-10	quote.test.sh	46	-	stderr	-	Var substitution with braces, quoted
+quote-11	quote.test.sh	51	-	stderr	-	Var length
+quote-13	quote.test.sh	71	-	stderr	-	Backslash escapes
+quote-14	quote.test.sh	75	-	stderr	-	Backslash escapes inside double quoted string
+quote-16	quote.test.sh	88	-	stderr	-	Literal $
+quote-17	quote.test.sh	92	-	stderr	-	Quoted Literal $
+quote-18	quote.test.sh	96	-	stderr	-	Line continuation
+quote-19	quote.test.sh	101	-	stderr	-	Line continuation inside double quotes
+quote-20	quote.test.sh	106	OK	stderr	-	$? split over multiple lines
+quote-21	quote.test.sh	119	-	stdout,stderr	-	Unterminated single quote
+quote-22	quote.test.sh	124	-	stdout,stderr	-	Unterminated double quote
+quote-23	quote.test.sh	134	-	stderr	-	Semicolon
+quote-31	quote.test.sh	214	-	stderr	-	YSH allows unquoted foo\ bar too
+quote-33	quote.test.sh	235	-	stderr	-	printf supports tabs
+shell-bugs-01	shell-bugs.test.sh	17	-	stderr	-	./configure idiom
+temp-binding-02	temp-binding.test.sh	40	-	stderr	-	Temp bindings with local
+temp-binding-03	temp-binding.test.sh	84	BUG	stderr	-	Temp bindings with unset
+temp-binding-04	temp-binding.test.sh	156	-	stderr	-	FOO=bar $unset - temp binding, then empty argv from unquoted unset var (#2411)
+toysh-posix-01	toysh-posix.test.sh	4	OK	stderr	-	Fatal error
+toysh-posix-02	toysh-posix.test.sh	12	-	stderr	-	setting readonly var (bash is only one where it's non-fatal)
+toysh-posix-03	toysh-posix.test.sh	26	-	stderr	-	readonly with temp binding
+toysh-posix-05	toysh-posix.test.sh	69	-	stderr	-	Evaluation order of redirect and ${undef?error}
+toysh-posix-06	toysh-posix.test.sh	85	-	stderr	-	Function def in pipeline
+toysh-posix-07	toysh-posix.test.sh	94	-	stderr	-	dynamic glob - http://landley.net/notes.html#08-05-2020
+toysh-posix-08	toysh-posix.test.sh	107	-	stderr	-	no shebang
+toysh-posix-11	toysh-posix.test.sh	154	-	stderr	-	var and func - http://landley.net/notes.html#19-03-2020
+toysh-posix-12	toysh-posix.test.sh	167	BUG	stderr	-	IFS - http://landley.net/notes.html#05-03-2020
+toysh-posix-13	toysh-posix.test.sh	202	BUG	stderr	-	IFS=x and '' and unquoted $@ - reduction of case above - copied into spec/word-split
+toysh-posix-14	toysh-posix.test.sh	231	-	stderr	-	for loop parsing - http://landley.net/notes.html#04-03-2020
+toysh-posix-15	toysh-posix.test.sh	252	-	stderr	-	Parsing $(( ))
+toysh-posix-16	toysh-posix.test.sh	258	-	stderr	-	IFS - http://landley.net/notes.html#15-02-2020 (TODO: osh)
+toysh-posix-17	toysh-posix.test.sh	282	-	stderr	-	IFS 2 - copied into spec/word-split
+toysh-posix-18	toysh-posix.test.sh	295	-	stderr	-	IFS 3
+toysh-posix-19	toysh-posix.test.sh	304	-	stderr	-	IFS 4
+toysh-posix-20	toysh-posix.test.sh	349	-	stderr	-	IFS 5
+toysh-posix-21	toysh-posix.test.sh	366	-	stderr	-	Can't parse extra }
+toysh-posix-22	toysh-posix.test.sh	374	-	stderr	-	Command Sub Syntax Error
+toysh-posix-23	toysh-posix.test.sh	388	-	stderr	-	Pipeline - http://landley.net/notes-2019.html#16-12-2019
+var-op-strip-01	var-op-strip.test.sh	3	-	stderr	-	Remove const suffix
+var-op-strip-02	var-op-strip.test.sh	8	-	stderr	-	Remove const prefix
+var-op-strip-05	var-op-strip.test.sh	32	-	stderr	-	Remove const suffix from undefined
+var-op-strip-06	var-op-strip.test.sh	36	-	stderr	-	Remove shortest glob suffix
+var-op-strip-07	var-op-strip.test.sh	41	-	stderr	-	Remove longest glob suffix
+var-op-strip-08	var-op-strip.test.sh	46	-	stderr	-	Remove shortest glob prefix
+var-op-strip-09	var-op-strip.test.sh	51	-	stderr	-	Remove longest glob prefix
+var-op-strip-10	var-op-strip.test.sh	56	-	stderr	-	Strip char class
+var-op-strip-11	var-op-strip.test.sh	62	BUG	stderr	-	Strip unicode prefix
+var-op-strip-12	var-op-strip.test.sh	118	-	stderr	-	Bug fix: Test that you can remove everything with glob
+var-op-strip-13	var-op-strip.test.sh	125	-	stderr	-	Test that you can remove everything with const
+var-op-strip-16	var-op-strip.test.sh	158	-	stderr	-	strip unquoted and quoted [
+var-op-strip-17	var-op-strip.test.sh	180	-	stderr	-	strip unquoted and quoted []
+var-op-strip-18	var-op-strip.test.sh	201	-	stderr	-	strip unquoted and quoted ?
+var-op-strip-19	var-op-strip.test.sh	214	-	stderr	-	strip unquoted and quoted [a]
+var-op-strip-21	var-op-strip.test.sh	253	-	stderr	-	strip * (bug regression)
+var-op-strip-22	var-op-strip.test.sh	272	-	stderr	-	strip ?
+var-op-strip-23	var-op-strip.test.sh	285	-	stderr	-	strip all
+var-op-strip-24	var-op-strip.test.sh	298	-	stderr	-	strip none
+var-op-strip-25	var-op-strip.test.sh	311	BUG	stderr	-	strip all unicode
+var-op-strip-26	var-op-strip.test.sh	329	-	stderr	-	strip none unicode
+var-op-strip-27	var-op-strip.test.sh	342	-	stderr	-	Strip Right Brace (#702)
+var-op-strip-28	var-op-strip.test.sh	369	-	stderr	-	\(\) in pattern (regression)
+word-split-01	word-split.test.sh	7	-	stderr	-	IFS is scoped
+word-split-02	word-split.test.sh	18	-	stderr	-	Tilde sub is not split, but var sub is
+word-split-03	word-split.test.sh	27	-	stderr	-	Word splitting
+word-split-04	word-split.test.sh	35	-	stderr	-	Word splitting 2
+word-split-05	word-split.test.sh	48	-	stderr	-	$*
+word-split-06	word-split.test.sh	53	-	stderr	-	"$*"
+word-split-07	word-split.test.sh	58	-	stderr	-	$@
+word-split-08	word-split.test.sh	64	-	stderr	-	"$@"
+word-split-09	word-split.test.sh	69	-	stderr	-	empty argv
+word-split-10	word-split.test.sh	73	-	stderr	-	$* with empty IFS
+word-split-11	word-split.test.sh	85	-	stderr	-	Word elision with space
+word-split-12	word-split.test.sh	90	-	stderr	-	Word elision with non-whitespace IFS
+word-split-13	word-split.test.sh	110	-	stderr	-	Leading/trailing word elision with non-whitespace IFS
+word-split-14	word-split.test.sh	117	-	stderr	-	Leading ' ' vs leading ' _ '
+word-split-15	word-split.test.sh	129	-	stderr	-	Multiple non-whitespace IFS chars.
+word-split-16	word-split.test.sh	135	-	stderr	-	IFS with whitespace and non-whitepace.
+word-split-17	word-split.test.sh	142	-	stderr	-	empty $@ and $* is elided
+word-split-18	word-split.test.sh	147	-	stderr	-	unquoted empty arg is elided
+word-split-19	word-split.test.sh	152	-	stderr	-	unquoted whitespace arg is elided
+word-split-20	word-split.test.sh	157	-	stderr	-	empty literals are not elided
+word-split-21	word-split.test.sh	162	-	stderr	-	no splitting when IFS is empty
+word-split-22	word-split.test.sh	168	-	stderr	-	default value can yield multiple words
+word-split-23	word-split.test.sh	172	-	stderr	-	default value can yield multiple words with part joining
+word-split-24	word-split.test.sh	176	-	stderr	-	default value with unquoted IFS char
+word-split-27	word-split.test.sh	197	-	stderr	-	IFS='\'
+word-split-28	word-split.test.sh	206	-	stderr	-	IFS='\ '
+word-split-29	word-split.test.sh	216	-	stderr	-	IFS characters are glob metacharacters
+word-split-30	word-split.test.sh	234	-	stderr	-	Trailing space
+word-split-31	word-split.test.sh	244	-	stderr	-	Empty IFS (regression for bug)
+word-split-32	word-split.test.sh	254	-	stderr	-	Unset IFS (regression for bug)
+word-split-33	word-split.test.sh	262	-	stderr	-	IFS=o (regression for bug)
+word-split-34	word-split.test.sh	269	-	stderr	-	IFS and joining arrays
+word-split-35	word-split.test.sh	283	BUG	stderr	-	IFS and joining arrays by assignments
+word-split-36	word-split.test.sh	329	-	stdout,stderr	-	TODO
+word-split-37	word-split.test.sh	337	-	stderr	-	IFS='' with $@ and $* (bug #627)
+word-split-38	word-split.test.sh	349	-	stderr	-	IFS='' with $@ and $* and printf (bug #627)
+word-split-42	word-split.test.sh	412	-	stderr	-	Bug #628 split on : with : in literal word
+word-split-43	word-split.test.sh	442	-	stderr	-	Bug #698, similar crash
+word-split-44	word-split.test.sh	450	-	stderr	-	Bug #1664, \\ with noglob
+word-split-45	word-split.test.sh	482	-	stderr	-	Empty IFS bug #2141 (from pnut)
+word-split-46	word-split.test.sh	519	BUG	stderr	-	Unicode in IFS
+word-split-47	word-split.test.sh	540	-	stderr	-	4 x 3 table: (default IFS, IFS='', IFS=zx) x ( $* "$*" $@ "$@" )
+word-split-48	word-split.test.sh	621	-	stderr	-	4 x 3 table - with for loop
+word-split-49	word-split.test.sh	668	-	stderr	-	IFS=x and '' and $@ - same bug as spec/toysh-posix case #12
+word-split-50	word-split.test.sh	712	-	stderr	-	IFS=x and '' and $@ (#2)
+word-split-51	word-split.test.sh	765	-	stderr	-	IFS=x and '' and $@ (#3)
+word-split-52	word-split.test.sh	813	-	stderr	-	""$A"" - empty string on both sides - derived from spec/toysh-posix #15
+word-split-54	word-split.test.sh	881	-	stderr	-	Regression: ${!v} should be split
+word-split-55	word-split.test.sh	892	-	stderr	-	Regression: "${v:-AxBxC}"x should not be split

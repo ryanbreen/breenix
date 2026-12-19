@@ -1,0 +1,6 @@
+# NOTE: OSH fails this because of double backslash escaping issue!
+# When IFS is \, then you're no longer using backslash escaping.
+IFS='\ '
+s='a\b \\ c d\'
+argv.py $s
+

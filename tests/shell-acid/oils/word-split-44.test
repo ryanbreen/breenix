@@ -1,0 +1,24 @@
+
+# Note that we're not changing IFS
+
+argv.py [\\]_
+argv.py "[\\]_"
+
+# TODO: no difference observed here, go back to original bug
+
+#argv.py [\\_
+#argv.py "[\\_"
+
+echo noglob
+
+# repeat cases with -f, noglob
+set -f
+
+argv.py [\\]_
+argv.py "[\\]_"
+
+#argv.py [\\_
+#argv.py "[\\_"
+
+
+

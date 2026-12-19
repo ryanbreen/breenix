@@ -1,0 +1,29 @@
+
+res=0
+sum() {
+  # implement callee-save calling convention using `set`
+  # here, we save the value of $res after the function parameters
+  set $@ $res           # $1 $2 $3 are now set
+  res=$(($1 + $2))
+  echo "$1 + $2 = $res"
+  res=$3                # restore the value of $res
+}
+
+unset IFS
+sum 12 30 # outputs "12 + 30 = 42"
+
+IFS=' '
+sum 12 30 # outputs "12 + 30 = 42"
+
+IFS=
+sum 12 30 # outputs "1230 + 0 = 1230"
+
+# I added this
+IFS=''
+sum 12 30
+
+set -u
+IFS=
+sum 12 30 # fails with "fatal: Undefined variable '2'" on res=$(($1 + $2))
+
+

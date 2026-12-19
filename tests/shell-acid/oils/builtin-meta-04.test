@@ -1,0 +1,15 @@
+# PATH resolution is different
+
+mkdir -p _tmp
+PATH="_tmp:$PATH"
+touch _tmp/non-executable _tmp/executable
+chmod +x _tmp/executable
+
+command -v _tmp/non-executable
+echo status=$?
+
+command -v _tmp/executable
+echo status=$?
+
+
+

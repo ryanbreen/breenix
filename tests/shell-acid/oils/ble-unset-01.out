@@ -1,0 +1,4 @@
+[global,tempenv1,local1] v: local1
+[global,tempenv1,local1,tempenv2,(eval)] v: tempenv2
+[global,tempenv1,local1,tempenv2,(eval),local2] v: local2
+[global,tempenv1,local1] v: local2 (after)

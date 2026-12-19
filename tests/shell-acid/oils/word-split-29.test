@@ -1,0 +1,12 @@
+IFS='* '
+s='a*b c'
+argv.py $s
+
+IFS='?'
+s='?x?y?z?'
+argv.py $s
+
+IFS='['
+s='[x[y[z['
+argv.py $s
+

@@ -1,0 +1,3 @@
+OPTIND=2 opt=a OPTARG=
+OPTIND=3 opt=b OPTARG=hi
+OPTIND=5 opt=c OPTARG=hello

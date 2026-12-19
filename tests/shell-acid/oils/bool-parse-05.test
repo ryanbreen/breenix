@@ -1,0 +1,7 @@
+
+[[ ) ]]
+echo status=$?
+[[ ( ]]
+echo status=$?
+
+

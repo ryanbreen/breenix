@@ -1,0 +1,30 @@
+
+A="   abc   def   "
+
+argv.py $A
+argv.py ""$A""
+
+unset IFS
+
+argv.py $A
+argv.py ""$A""
+
+echo
+
+# Do the same thing in a for loop - this is IDENTICAL behavior
+
+for i in $A; do echo =$i=; done
+echo
+
+for i in ""$A""; do echo =$i=; done
+echo
+
+unset IFS
+
+for i in $A; do echo =$i=; done
+echo
+
+for i in ""$A""; do echo =$i=; done
+
+
+

@@ -1,0 +1,12 @@
+printf '[%8.4f]\n' 3.14
+printf '[%08.4f]\n' 3.14
+printf '[%8.04f]\n' 3.14  # meaning less 0
+printf '[%08.04f]\n' 3.14
+echo ---
+# these all boil down to the same thing.  The -, 8, and 4 are respected, but
+# none of the 0 are.
+printf '[%-8.4f]\n' 3.14
+printf '[%-08.4f]\n' 3.14
+printf '[%-8.04f]\n' 3.14
+printf '[%-08.04f]\n' 3.14
+

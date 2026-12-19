@@ -1,0 +1,6 @@
+# I didn't know these existed -- I only knew about - and 0 !
+printf '[%+d]\n' 42
+printf '[%+d]\n' -42
+printf '[% d]\n' 42
+printf '[% d]\n' -42
+

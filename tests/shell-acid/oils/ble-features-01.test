@@ -1,0 +1,22 @@
+unlocal() { unset -v "$1"; }
+
+f1() {
+  local v=local
+  unset v
+  echo "[$1,local,(unset)] v: ${v-(unset)}"
+}
+v=global
+f1 global
+
+f1() {
+  local v=local
+  unlocal v
+  echo "[$1,local,(unlocal)] v: ${v-(unset)}"
+}
+v=global
+f1 'global'
+
+
+
+
+
