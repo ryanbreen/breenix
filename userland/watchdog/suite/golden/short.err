@@ -1,1 +1,1 @@
-watchdog: interval must be shorter than timeout
+{prog}: interval must be shorter than timeout
