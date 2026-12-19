@@ -78,6 +78,7 @@ fatal-eval	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea
 fatal-set	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 fatal-redirect	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 special-guarded	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
+special-contents	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 syntax-paren	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 syntax-eof	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10
 syntax-quote	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a bash	bash 5.2.37-2+b10

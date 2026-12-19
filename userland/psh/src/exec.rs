@@ -65,6 +65,9 @@ impl Shell {
                     let tail = label == "-c" && input.ended();
                     match self.list(&list, tail) {
                         Err(Unwind::Abort) if self.interactive => {}
+                        // `command` excuses an error of `eval` or `.`, but not
+                        // one in the commands that they run.
+                        Err(Unwind::Abort) => return Err(Unwind::Fatal),
                         result => result?,
                     }
                 }

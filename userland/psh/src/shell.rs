@@ -25,6 +25,8 @@ pub enum Unwind {
     Exit,
     /// An error that ends a script but not an interactive shell.
     Abort,
+    /// The same from inside `eval` or a file, where `command` cannot stop it.
+    Fatal,
 }
 
 pub type Flow<T = ()> = Result<T, Unwind>;

@@ -83,6 +83,7 @@
     {"id": "fatal-set", "argv": [], "source": "gnu"},
     {"id": "fatal-redirect", "argv": ["-c", ": >/nodir/x; echo no"], "source": "gnu"},
     {"id": "special-guarded", "argv": ["-c", "command : >/nodir/x; echo a; command set -Z 2>/dev/null; echo b; command shift 9 2>/dev/null; echo c"], "source": "gnu"},
+    {"id": "special-contents", "argv": [], "source": "gnu"},
     {"id": "syntax-paren", "argv": ["-c", "echo a\necho )"], "source": "gnu"},
     {"id": "syntax-eof", "argv": ["-c", "if true; then echo a"], "source": "gnu"},
     {"id": "syntax-quote", "argv": ["-c", "echo a\necho \"abc"], "source": "gnu"},
