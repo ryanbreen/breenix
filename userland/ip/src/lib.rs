@@ -28,7 +28,7 @@ fn run(n: &mut Net, mut a: Args, w: &mut dyn Write) -> Result<()> {
     while let Some((&arg, rest)) = a.split_first() {
         match arg {
             b"-4" => v.v4 = true,
-            b"-br" | b"-brief" => v.brief = true,
+            b"-br" | b"-brief" | b"--brief" => v.brief = true,
             b"-j" | b"-json" => v.json = true,
             b"-c" | b"-color" | b"-c=always" | b"-color=always" => v.color = true,
             b"-c=never" | b"-color=never" => v.color = false,
@@ -38,28 +38,44 @@ fn run(n: &mut Net, mut a: Args, w: &mut dyn Write) -> Result<()> {
         a = rest;
     }
     let (&obj, mut a) = a.split_first().ok_or_else(invalid)?;
-    let link = matches!(obj, b"l" | b"link");
-    let addr = matches!(obj, b"a" | b"addr" | b"address");
-    let route = matches!(obj, b"r" | b"route");
-    if !link && !addr && !route && !matches!(obj, b"n" | b"neigh" | b"neighbor" | b"neighbour") {
+    if obj.is_empty() {
         return Err(invalid());
     }
-    if route && matches!(a.first().copied(), Some(b"add" | b"del")) {
+    let link = b"link".starts_with(obj);
+    let addr = b"address".starts_with(obj);
+    let route = b"route".starts_with(obj);
+    if !link && !addr && !route && !b"neighbor".starts_with(obj) && !b"neighbour".starts_with(obj) {
+        return Err(invalid());
+    }
+    if route && matches!(a.first().copied(), Some(b"add" | b"del" | b"delete")) {
         return route_change(n, a[0] == b"add", true, &a[1..]);
     }
     if link && a.first().copied() == Some(b"set") {
-        a = &a[1..];
-        if a.first().copied() == Some(b"dev") {
-            a = &a[1..]
+        let mut words = a[1..].iter().copied();
+        let (mut dev, mut up, mut mtu) = (None, None, None);
+        while let Some(word) = words.next() {
+            match word {
+                b"up" | b"down" if up.is_none() => up = Some(word == b"up"),
+                b"mtu" if mtu.is_none() => mtu = Some(num(words.next().ok_or_else(invalid)?)?),
+                b"dev" if dev.is_none() => dev = Some(name(words.next().ok_or_else(invalid)?)?),
+                b"up" | b"down" | b"mtu" | b"dev" => return Err(invalid()),
+                d if dev.is_none() => dev = Some(name(d)?),
+                _ => return Err(invalid()),
+            }
         }
-        return match a {
-            [d, b"up"] => n.up(d, true),
-            [d, b"down"] => n.up(d, false),
-            [d, b"mtu", m] => n.mtu(d, num(m)?),
-            _ => Err(invalid()),
-        };
+        let dev = dev.ok_or_else(invalid)?;
+        if let Some(m) = mtu {
+            n.mtu(dev, m)?
+        }
+        if let Some(on) = up {
+            return n.up(dev, on);
+        }
+        return mtu.map(|_| ()).ok_or_else(invalid);
     }
-    if matches!(a.first().copied(), Some(b"show" | b"list" | b"ls")) {
+    if matches!(
+        a.first().copied(),
+        Some(b"s" | b"sh" | b"sho" | b"show" | b"list" | b"ls")
+    ) {
         a = &a[1..]
     }
     let mut it = a.iter().copied();

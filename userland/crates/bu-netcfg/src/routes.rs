@@ -70,8 +70,31 @@ pub fn route_change(n: &mut Net, add: bool, ip_style: bool, args: Args) -> Resul
     } else {
         args
     };
+    let args = if ip_style && args.first().copied() == Some(b"to") {
+        &args[1..]
+    } else {
+        args
+    };
     let (target, mut args) = args.split_first().ok_or_else(invalid)?;
-    let mut dst = prefix(target)?;
+    let mut dst = if ip_style && target.contains(&b'/') {
+        let mut parts = target.splitn(2, |&b| b == b'/');
+        let mut bytes = [0u8; 4];
+        for (i, octet) in parts
+            .next()
+            .ok_or_else(invalid)?
+            .split(|&b| b == b'.')
+            .enumerate()
+        {
+            *bytes.get_mut(i).ok_or_else(invalid)? = num(octet)?;
+        }
+        Cidr::new(
+            Ip::from(bytes).into(),
+            num(parts.next().ok_or_else(invalid)?)?,
+        )
+        .ok_or_else(invalid)?
+    } else {
+        prefix(target)?
+    };
     let mut args_contain_mask = false;
     let (mut gw, mut dev, mut metric) = (None, None, None);
     while let Some((&key, rest)) = args.split_first() {
