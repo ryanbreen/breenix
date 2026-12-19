@@ -35,6 +35,11 @@ pub enum Operation {
     /// Changing an interface, a route, or the ARP cache (netdevice(7), arp(7)),
     /// or asking for a DHCP release or renewal.
     NetAdmin,
+    /// Opening a raw socket, which sends any ICMP message and sees those this
+    /// host receives (raw(7)).
+    RawSocket,
+    /// Changing which interface a socket uses (socket(7) SO_BINDTODEVICE).
+    BindToDevice,
     /// Creating a character or block device node (mknod).
     DeviceNode,
     /// Reading the kernel's retained output: `/proc/kmsg` and the console's

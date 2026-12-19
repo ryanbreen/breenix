@@ -9,9 +9,13 @@ pub mod addr {
 }
 pub mod object {
     use super::addr::SockAddr;
+    use super::control::{ControlList, PktInfo};
+    use super::icmp::IcmpSock;
+    use super::opts::SockOpts;
     use super::udp::UdpSock;
+    use crate::net::interface::Link;
     use alloc::sync::Arc;
-    use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+    use core::sync::atomic::{AtomicI32, AtomicU64, AtomicU8, Ordering};
     pub struct Socket {
         pub family: u16,
         pub kind: u16,
@@ -21,8 +25,7 @@ pub mod object {
     }
     pub enum SocketProto {
         Udp(UdpSock),
-        Tcp,
-        Unix,
+        Icmp(IcmpSock),
     }
     impl Socket {
         pub fn new(
@@ -42,15 +45,15 @@ pub mod object {
         pub fn ops(&self) -> &dyn ProtoOps {
             match &self.proto {
                 SocketProto::Udp(udp) => udp,
-                _ => unreachable!(),
+                SocketProto::Icmp(icmp) => icmp,
             }
         }
     }
     impl Drop for Socket {
         fn drop(&mut self) {
-            if let SocketProto::Udp(udp) = &mut self.proto {
-                let detached = udp.detach();
-                detached.release(self);
+            match &mut self.proto {
+                SocketProto::Udp(udp) => udp.detach().release(self),
+                SocketProto::Icmp(icmp) => icmp.detach().release(self),
             }
         }
     }
@@ -58,9 +61,8 @@ pub mod object {
         error: AtomicI32,
         shut: AtomicU8,
         seq: AtomicU64,
-        pub reuse: AtomicBool,
-        pub broadcast: AtomicBool,
-        pub rcvbuf: AtomicUsize,
+        opts: spin::Mutex<SockOpts>,
+        uid: u32,
     }
     impl SocketCommon {
         pub fn new() -> Self {
@@ -68,9 +70,8 @@ pub mod object {
                 error: AtomicI32::new(0),
                 shut: AtomicU8::new(0),
                 seq: AtomicU64::new(0),
-                reuse: AtomicBool::new(false),
-                broadcast: AtomicBool::new(false),
-                rcvbuf: AtomicUsize::new(212992),
+                opts: spin::Mutex::new(SockOpts::new()),
+                uid: crate::process::privilege::EUID.get(),
             }
         }
         pub fn set_error(&self, e: i32) {
@@ -104,14 +105,41 @@ pub mod object {
         pub fn notify_writable(&self) {
             self.notify();
         }
+        pub fn notify_readable(&self) {
+            self.notify();
+        }
+        pub fn with_opts<R>(&self, f: impl FnOnce(&mut SockOpts) -> R) -> R {
+            f(&mut self.opts.lock())
+        }
         pub fn reuseaddr(&self) -> bool {
-            self.reuse.load(Ordering::Acquire)
+            self.with_opts(|o| o.reuseaddr)
         }
         pub fn broadcast(&self) -> bool {
-            self.broadcast.load(Ordering::Acquire)
+            self.with_opts(|o| o.broadcast)
+        }
+        pub fn keepalive(&self) -> bool {
+            self.with_opts(|o| o.keepalive)
+        }
+        pub fn nodelay(&self) -> bool {
+            self.with_opts(|o| o.nodelay)
+        }
+        pub fn linger(&self) -> Option<u32> {
+            self.with_opts(|o| o.linger)
         }
         pub fn rcvbuf(&self) -> usize {
-            self.rcvbuf.load(Ordering::Acquire)
+            self.with_opts(|o| o.rcvbuf)
+        }
+        pub fn sndbuf(&self) -> usize {
+            self.with_opts(|o| o.sndbuf)
+        }
+        pub fn device(&self) -> Option<Link> {
+            self.with_opts(|o| o.device)
+        }
+        pub fn recverr(&self) -> bool {
+            self.with_opts(|o| o.recverr)
+        }
+        pub fn port_group(&self) -> Option<u32> {
+            self.with_opts(|o| o.reuseport).then_some(self.uid)
         }
         pub fn rcv_deadline(&self) -> Option<u64> {
             None
@@ -119,9 +147,8 @@ pub mod object {
         pub fn snd_deadline(&self) -> Option<u64> {
             None
         }
-        /// IP_TTL is not modelled; every socket sends with the default.
         pub fn ttl(&self) -> u8 {
-            crate::net::ipv4::DEFAULT_TTL
+            self.with_opts(|o| o.ttl)
         }
     }
     impl Default for SocketCommon {
@@ -145,6 +172,32 @@ pub mod object {
         fn peer_name(&self, sk: &Socket) -> Result<SockAddr, i32>;
         fn poll(&self, sk: &Socket) -> u16;
         fn release(&self, sk: &Socket);
+        fn is_listening(&self, _: &Socket) -> bool {
+            false
+        }
+        fn option_set(&self, _: &Socket, _: i32, _: i32) {}
+        fn setsockopt(&self, _: &Socket, _: i32, _: i32, _: &[u8]) -> Result<(), i32> {
+            Err(crate::errno::ENOPROTOOPT)
+        }
+        fn getsockopt(&self, _: &Socket, _: i32, _: i32, _: &mut OptBuf) -> Result<(), i32> {
+            Err(crate::errno::ENOPROTOOPT)
+        }
+    }
+    pub struct OptBuf {
+        pub bytes: [u8; 16],
+        pub len: usize,
+    }
+    impl OptBuf {
+        pub fn new() -> Self {
+            Self { bytes: [0; 16], len: 0 }
+        }
+        pub fn put(&mut self, value: &[u8]) {
+            self.bytes[..value.len()].copy_from_slice(value);
+            self.len = value.len();
+        }
+        pub fn put_int(&mut self, value: i32) {
+            self.put(&value.to_ne_bytes());
+        }
     }
     pub struct SendMsg<'a> {
         pub data: &'a [u8],
@@ -153,6 +206,7 @@ pub mod object {
         pub nonblock: bool,
         pub rights: Vec<()>,
         pub cred: (),
+        pub info: Option<PktInfo>,
     }
     pub struct RecvMsg {
         pub cap: usize,
@@ -162,6 +216,7 @@ pub mod object {
         pub out_flags: u32,
         pub from: Option<SockAddr>,
         pub rights: Vec<()>,
+        pub control: ControlList,
     }
 }
 pub mod wait {
@@ -189,5 +244,15 @@ pub mod wait {
         panic!("host harness cannot certify blocking waits")
     }
 }
+#[path = "../../../kernel/src/socket/control.rs"]
+pub mod control;
+#[path = "../../../kernel/src/socket/datagram.rs"]
+pub mod datagram;
+#[path = "../../../kernel/src/socket/icmp.rs"]
+pub mod icmp;
+#[path = "../../../kernel/src/socket/opts.rs"]
+pub mod opts;
+#[path = "../../../kernel/src/socket/ping_groups.rs"]
+mod ping_groups;
 #[path = "../../../kernel/src/socket/udp.rs"]
 pub mod udp;

@@ -2,6 +2,8 @@
 //! peer. Other protocol adapters, FD lookup and sleeping are outside this fixture.
 #![allow(dead_code)]
 
+#[path = "../../../kernel/src/socket/control.rs"]
+pub mod control;
 #[path = "../../../kernel/src/socket/object.rs"]
 pub mod object;
 #[path = "../../../kernel/src/socket/opts.rs"]
@@ -158,4 +160,15 @@ pub mod udp {
 
 pub mod unix {
     pub type UnixSock = super::UnusedProtocol<true>;
+}
+
+pub mod icmp {
+    pub type IcmpSock = super::UnusedProtocol<false>;
+    pub fn open(_: u16) -> Result<alloc::sync::Arc<super::object::Socket>, i32> {
+        unreachable!()
+    }
+}
+
+pub mod datagram {
+    pub const MSG_ERRQUEUE: u32 = 0x2000;
 }

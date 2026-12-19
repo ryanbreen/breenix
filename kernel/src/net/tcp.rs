@@ -64,7 +64,9 @@ pub use aggregate::RxBatch;
 use buckets::Buckets;
 
 use super::counters::{self, Mib};
+use super::flow;
 use super::icmp::TcpMtuQuote;
+use super::interface::Link;
 use super::ipv4::{Ipv4Packet, PROTOCOL_TCP};
 use super::packet::{Fragments, Frame, FramePool, FramePoolBuilder, Head, FRAME_SIZE, MAX_FRAGMENTS};
 use stream::Stream;
@@ -106,6 +108,7 @@ pub(crate) fn provision_packet_frames() {
     PACKET_FRAMES.call_once(|| frames);
 }
 use crate::socket::object::Socket;
+use crate::socket::opts::Keepalive;
 use crate::syscall::errno::{
     EADDRINUSE, EADDRNOTAVAIL, EAGAIN, ECONNREFUSED, ECONNRESET, EINVAL, ENETUNREACH, ENOBUFS, ENOMEM,
     ENOTCONN, EPIPE, ETIMEDOUT,
@@ -274,14 +277,6 @@ const RTO_GRANULARITY_MS: u64 = 1;
 /// `tcp_retries2`, and `tcp_syn_retries` during the handshake.
 pub(crate) const MAX_RETRIES: u32 = 15;
 pub(crate) const MAX_SYN_RETRIES: u32 = 6;
-
-/// Keepalive under SO_KEEPALIVE, with Linux's defaults: the first probe after
-/// `tcp_keepalive_time` of silence, then one every `tcp_keepalive_intvl`, and
-/// ETIMEDOUT after `tcp_keepalive_probes` go unanswered.
-const KEEPALIVE_TIME_MS: u64 = 7_200_000;
-const KEEPALIVE_INTVL_MS: u64 = 75_000;
-const KEEPALIVE_PROBES: u32 = 9;
-
 
 // ============================================================================
 // Timers: one kernel thread, `ktcptimerd`, sleeps until the earliest deadline of
@@ -1088,18 +1083,19 @@ pub struct TcpConnection {
     rcv_cap: usize,
     /// Bytes the send buffer holds at most.
     snd_cap: usize,
-    /// The owner set SO_REUSEADDR: a later bind with it may share the port.
-    reuse: bool,
+    claim: Claim,
     /// The owner's IP_TTL: the time to live of every segment it sends.
     ttl: u8,
-    /// The owner set SO_KEEPALIVE.
-    keepalive: bool,
+    /// The probes' timing, while the owner has SO_KEEPALIVE set.
+    keepalive: Option<Keepalive>,
     /// TCP_NODELAY disables Nagle for new data on this connection.
     nodelay: bool,
     /// When the last acceptable segment arrived, for keepalive.
     last_recv_ms: u64,
     /// Keepalive probes sent without an answer.
     keepalive_probes: u32,
+    /// When the last of them was sent.
+    last_probe_ms: u64,
     /// The owner has finished sending: a FIN follows the queued data.
     fin_queued: bool,
     /// The sequence number our FIN occupies, once it has been sent.
@@ -1148,6 +1144,9 @@ pub struct TcpConnection {
     rcv_up: Option<u32>,
     /// The urgent byte, taken out of the stream, until recv(MSG_OOB) reads it.
     oob: Option<u8>,
+    /// The out-of-band data mark (POSIX XSH 2.10.12): how many queued bytes
+    /// come before the place the urgent byte had, until a read goes past it.
+    rx_mark: Option<usize>,
     /// The peer's FIN arrived: after the queued bytes, the stream is at its end.
     peer_fin: bool,
     /// No descriptor refers to the connection any more.
@@ -1197,6 +1196,29 @@ impl TcpConnection {
         let (secs, nanos) = crate::time::get_monotonic_time_ns();
         self.rx_publish_ns = secs.saturating_mul(1_000_000_000).saturating_add(nanos);
         take
+    }
+
+    /// How many bytes one read may take: those before the urgent mark, or what
+    /// is queued when the read starts at the mark or the stream has no mark.
+    fn readable(&self) -> usize {
+        match self.rx_mark {
+            Some(before) if before > 0 => before,
+            _ => self.rx_buffer.len(),
+        }
+    }
+
+    /// A read took the first `len` bytes. One that started at the mark has gone
+    /// past it, which gives up an urgent byte not yet read, as on Linux.
+    fn consume_rx(&mut self, len: usize) {
+        self.rx_buffer.consume(len);
+        match &mut self.rx_mark {
+            Some(0) if len > 0 => {
+                self.rx_mark = None;
+                self.oob = None;
+            }
+            Some(before) => *before = before.saturating_sub(len),
+            None => {}
+        }
     }
 
     /// True when the receive buffer holds no bytes. This is the predicate
@@ -1309,12 +1331,13 @@ impl TcpConnection {
             accept_order: 0,
             rcv_cap: DEFAULT_RCVBUF,
             snd_cap: DEFAULT_SNDBUF,
-            reuse: false,
+            claim: Claim::default(),
             ttl: super::ipv4::DEFAULT_TTL,
-            keepalive: false,
+            keepalive: None,
             nodelay: false,
             last_recv_ms: now_ms(),
             keepalive_probes: 0,
+            last_probe_ms: 0,
             fin_queued: false,
             fin_seq: None,
             fin_acked: false,
@@ -1335,6 +1358,7 @@ impl TcpConnection {
             probes: 0,
             snd_up: None,
             rcv_up: None,
+            rx_mark: None,
             oob: None,
             peer_fin: false,
             orphaned: false,
@@ -1962,6 +1986,7 @@ impl TcpConnection {
         if self.orphaned && matches!(self.state, TcpState::FinWait2 | TcpState::TimeWait) {
             self.tx_buffer = Stream::default();
             self.rx_buffer = Stream::default();
+            self.rx_mark = None;
         }
     }
 
@@ -2286,6 +2311,7 @@ impl TcpConnection {
                 let (piece, range) = payload.ranges(offset + at, 1).next().unwrap();
                 self.oob = Some(piece.bytes()[range.start]);
                 self.rcv_up = None;
+                self.rx_mark = Some(self.rx_buffer.len());
                 return at + 1 + self.publish_rx(payload, offset + at + 1, len - at - 1);
             }
         }
@@ -2453,19 +2479,20 @@ impl TcpConnection {
     }
 
     /// When the next keepalive probe is due, while SO_KEEPALIVE is on and the
-    /// connection sits idle with nothing outstanding.
+    /// connection sits idle and waits for no ACK: the first after the idle time,
+    /// and a later one an interval after the one before it.
     fn keepalive_deadline(&self) -> Option<u64> {
-        if !self.keepalive
-            || !matches!(self.state, TcpState::Established | TcpState::CloseWait)
+        let times = self.keepalive?;
+        if !matches!(self.state, TcpState::Established | TcpState::CloseWait)
             || self.rtx_deadline_ms != 0
         {
             return None;
         }
-        Some(
-            self.last_recv_ms
-                + KEEPALIVE_TIME_MS
-                + u64::from(self.keepalive_probes) * KEEPALIVE_INTVL_MS,
-        )
+        let (since, seconds) = match self.keepalive_probes {
+            0 => (self.last_recv_ms, times.idle),
+            _ => (self.last_probe_ms, times.interval),
+        };
+        Some(since + u64::from(seconds) * 1000)
     }
 
     fn keepalive_due(&self, now: u64) -> bool {
@@ -2476,13 +2503,14 @@ impl TcpConnection {
     /// no data at send_unack - 1, which the peer must answer; give up with
     /// ETIMEDOUT once the probes go unanswered.
     fn keepalive_timeout(&mut self) {
-        if self.keepalive_probes >= KEEPALIVE_PROBES {
+        if self.keepalive.is_none_or(|times| self.keepalive_probes >= times.count) {
             self.send_reset();
             self.error = Some(ETIMEDOUT);
             self.close_now();
             return;
         }
         self.keepalive_probes += 1;
+        self.last_probe_ms = now_ms();
         let seg = self.segment(self.send_unack.wrapping_sub(1), TcpFlags::ack());
         if transmit(&seg, &[], [&[], &[]]) {
             self.record_window(&seg);
@@ -2528,6 +2556,39 @@ impl TcpConnection {
     }
 }
 
+/// What a socket's options say of the local port it holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Claim {
+    /// SO_REUSEADDR: a later bind with it may share the port.
+    pub reuse: bool,
+    /// The SO_REUSEPORT group it bound in (`SocketCommon::port_group`). Only
+    /// that group's sockets may join it, listening or not.
+    pub group: Option<u32>,
+    /// SO_BINDTODEVICE: segments from another interface are not for it.
+    pub device: Option<Link>,
+}
+
+/// A claim of a socket whose only such option is SO_REUSEADDR.
+impl From<bool> for Claim {
+    fn from(reuse: bool) -> Self {
+        Self { reuse, ..Self::default() }
+    }
+}
+
+impl Claim {
+    fn same_group(&self, other: &Self) -> bool {
+        self.group.is_some() && self.group == other.group
+    }
+
+    fn shares(&self, other: &Self) -> bool {
+        self.reuse && other.reuse || self.same_group(other)
+    }
+
+    fn takes_from(&self, link: Link) -> bool {
+        self.device.is_none_or(|device| device == link)
+    }
+}
+
 /// A listener, named by its endpoint and the incarnation that owns it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ListenerId {
@@ -2544,8 +2605,8 @@ struct ListenSocket {
     /// Children it holds at most, in SYN_RECEIVED or waiting for accept.
     backlog: usize,
     owner_pid: crate::process::process::ProcessId,
-    /// The listening socket set SO_REUSEADDR; its children inherit it.
-    reuse: bool,
+    /// Its children inherit it.
+    claim: Claim,
     /// The listening socket's IP_TTL, which its SYN+ACKs and children take.
     ttl: u8,
     rcv_cap: usize,
@@ -2571,7 +2632,7 @@ fn listener_key(addr: [u8; 4], port: u16) -> [u8; 6] {
 
 #[derive(Clone, Copy)]
 enum BindOwner {
-    Bound { addr: [u8; 4], reuse: bool },
+    Bound { addr: [u8; 4], claim: Claim },
     Listener(ListenerId),
     Connection(ConnectionId),
 }
@@ -2658,11 +2719,13 @@ impl ConnTable {
         }
     }
 
-    fn unbind(&mut self, addr: [u8; 4], port: u16) {
-        self.remove_binding(
-            port,
-            |owner| matches!(owner, BindOwner::Bound { addr: a, .. } if a == addr),
-        );
+    /// Forget a binding. Sockets that share a port may have bound it with
+    /// different options, so the one that goes is the one made with `claim`.
+    fn unbind(&mut self, addr: [u8; 4], port: u16, claim: &Claim) {
+        self.remove_binding(port, |owner| {
+            matches!(owner, BindOwner::Bound { addr: a, claim: held }
+                if a == addr && (held.reuse, held.group) == (claim.reuse, claim.group))
+        });
     }
 
     /// Both indexes must have room before a connection takes ownership of its port.
@@ -2744,15 +2807,31 @@ impl TcpTables {
     }
 
     /// The listener an inbound segment to `local_ip`:`port` reaches: one bound
-    /// to that address, else one bound to INADDR_ANY.
-    fn listener_for(&self, local_ip: [u8; 4], port: u16) -> Option<usize> {
+    /// to that address, else one bound to INADDR_ANY. Of an SO_REUSEPORT
+    /// group's listeners it is the one that ranks the flow highest.
+    fn listener_for(&self, flow: &ConnectionId, link: Link) -> Option<usize> {
+        let ConnectionId { local_ip, local_port: port, .. } = *flow;
+        let rank = |index: usize| {
+            flow::rank(&tuple_key(flow), self.listeners.get(index).id.generation)
+        };
         let find = |addr| {
-            self.listeners
-                .position(&listener_key(addr, port), |listener| {
-                    #[cfg(test)]
-                    lookup_probe::visit(lookup_probe::Index::Listener);
-                    listener.id.addr == addr && listener.id.port == port
-                })
+            let mut best = None;
+            for (index, listener) in self.listeners.candidates(&listener_key(addr, port)) {
+                #[cfg(test)]
+                lookup_probe::visit(lookup_probe::Index::Listener);
+                if (listener.id.addr, listener.id.port) != (addr, port) {
+                    continue;
+                }
+                let taken = listener.claim.takes_from(link);
+                if listener.claim.group.is_none() {
+                    // One in no group is the only one at its address.
+                    return taken.then_some(index);
+                }
+                if taken && best.is_none_or(|best| rank(index) > rank(best)) {
+                    best = Some(index);
+                }
+            }
+            best
         };
         find(local_ip).or_else(|| {
             if local_ip == [0; 4] {
@@ -2764,25 +2843,34 @@ impl TcpTables {
     }
 
     /// An overlapping address holds the local port unless both sockets set
-    /// SO_REUSEADDR and the other is not listening. Unexpired TIME_WAIT keeps
-    /// the connection's reuse option. Read it from the connection itself so
-    /// option and state changes are visible without a second mutable copy.
-    fn bind_conflict(&self, addr: [u8; 4], port: u16, reuse: bool) -> bool {
+    /// SO_REUSEADDR and the other is not listening, or both bound in one
+    /// SO_REUSEPORT group. Unexpired TIME_WAIT keeps the connection's claim.
+    /// Read it from the connection itself so option and state changes are
+    /// visible without a second mutable copy.
+    fn bind_conflict(&self, addr: [u8; 4], port: u16, claim: &Claim) -> bool {
         let now = now_ms();
         self.conns.bind_owners(port).any(|owner| match owner {
             BindOwner::Bound {
                 addr: other,
-                reuse: other_reuse,
-            } => overlaps(other, addr) && !(reuse && other_reuse),
-            BindOwner::Listener(id) => overlaps(id.addr, addr),
+                claim: held,
+            } => overlaps(other, addr) && !claim.shares(&held),
+            BindOwner::Listener(id) => self.listener_conflict(id, addr, claim),
             BindOwner::Connection(id) => {
                 overlaps(id.local_ip, addr)
                     && self
                         .conns
                         .get(&id)
-                        .is_some_and(|conn| !(conn.expired(now) || reuse && conn.reuse))
+                        .is_some_and(|conn| !(conn.expired(now) || claim.shares(&conn.claim)))
             }
         })
+    }
+
+    /// Whether listener `id` keeps a socket with `claim` from `addr` on its port.
+    fn listener_conflict(&self, id: ListenerId, addr: [u8; 4], claim: &Claim) -> bool {
+        overlaps(id.addr, addr)
+            && !self.listener_position(id).is_some_and(|index| {
+                claim.same_group(&self.listeners.get(index).claim)
+            })
     }
 
     fn insert_listener(&mut self, listener: ListenSocket) -> Result<(), i32> {
@@ -2790,11 +2878,11 @@ impl TcpTables {
         lookup_probe::reserve(lookup_probe::Index::Listener)?;
         self.listeners.try_reserve_one()?;
         self.conns.reserve_binding()?;
-        let id = listener.id;
+        let (id, claim) = (listener.id, listener.claim);
         self.listeners
             .push_reserved(&listener_key(id.addr, id.port), listener);
         self.conns.push_binding(id.port, BindOwner::Listener(id));
-        self.conns.unbind(id.addr, id.port);
+        self.conns.unbind(id.addr, id.port, &claim);
         Ok(())
     }
 }
@@ -2980,31 +3068,40 @@ pub fn proc_net_tcp() -> Result<alloc::string::String, i32> {
 /// Take `addr`:`port` for a socket that binds it: EADDRINUSE when another
 /// socket holds it (`TcpTables::bind_conflict`), ENOMEM when there is no
 /// memory to record it.
-pub fn tcp_bind_port(addr: [u8; 4], port: u16, reuse: bool) -> Result<(), i32> {
+pub fn tcp_bind_port(addr: [u8; 4], port: u16, claim: impl Into<Claim>) -> Result<(), i32> {
+    let claim = claim.into();
+    bind_port(addr, port, claim, &claim)
+}
+
+/// `tcp_bind_port`, sharing the port as far as `sharing` allows.
+fn bind_port(addr: [u8; 4], port: u16, claim: Claim, sharing: &Claim) -> Result<(), i32> {
     with_tcp(|tables| {
-        if tables.bind_conflict(addr, port, reuse) {
+        if tables.bind_conflict(addr, port, sharing) {
             return Err(EADDRINUSE);
         }
         tables.conns.reserve_binding()?;
-        tables.conns.push_binding(port, BindOwner::Bound { addr, reuse });
+        tables.conns.push_binding(port, BindOwner::Bound { addr, claim });
         Ok(())
     })
 }
 
-/// Give back a port `tcp_bind_port` or `tcp_bind_ephemeral` took at `addr`:
-/// its socket closed without listening or connecting.
-pub fn tcp_unbind_port(addr: [u8; 4], port: u16) {
-    with_tcp_connections(|connections| connections.unbind(addr, port));
+/// Give back a port `tcp_bind_port` or `tcp_bind_ephemeral` took at `addr` with
+/// `claim`: its socket closed without listening or connecting.
+pub fn tcp_unbind_port(addr: [u8; 4], port: u16, claim: impl Into<Claim>) {
+    let claim = claim.into();
+    with_tcp_connections(|connections| connections.unbind(addr, port, &claim));
 }
 
 /// Bind an unbound socket at `addr` to a free port from the ephemeral range,
 /// as connect and listen do for a socket that has not been bound. The search
 /// starts at a random port (RFC 6056 Algorithm 1, `tcp_ident`). EADDRINUSE
 /// when the search finds the range's 28,232 ports taken; connect reports that as Linux does,
-/// with EADDRNOTAVAIL.
-pub fn tcp_bind_ephemeral(addr: [u8; 4]) -> Result<u16, i32> {
+/// with EADDRNOTAVAIL. The port is one no socket holds; `claim` decides who may
+/// share it afterwards.
+pub fn tcp_bind_ephemeral(addr: [u8; 4], claim: impl Into<Claim>) -> Result<u16, i32> {
+    let claim = claim.into();
     let bound = super::tcp_ident::bind_ephemeral(&KernelPool, |candidate| {
-        match tcp_bind_port(addr, candidate, false) {
+        match bind_port(addr, candidate, claim, &Claim::default()) {
             Ok(()) => Ok(true),
             Err(EADDRINUSE) => Ok(false),
             Err(error) => Err(error),
@@ -3020,9 +3117,10 @@ pub struct ConnOptions {
     /// which half carries data.
     pub rcvbuf: usize,
     pub sndbuf: usize,
-    pub keepalive: bool,
+    pub keepalive: Option<Keepalive>,
     pub nodelay: bool,
     pub reuse: bool,
+    pub device: Option<Link>,
     pub ttl: u8,
 }
 
@@ -3038,9 +3136,10 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
         let options = options();
         conn.set_buffer_sizes(options.rcvbuf / 2, options.sndbuf / 2);
         update_window(conn);
-        conn.reuse = options.reuse;
+        conn.claim.reuse = options.reuse;
+        conn.claim.device = options.device;
         conn.ttl = options.ttl;
-        if options.keepalive && !conn.keepalive {
+        if options.keepalive.is_some() && conn.keepalive.is_none() {
             // Linux starts the keepalive time when the option is turned on.
             conn.last_recv_ms = now_ms();
             conn.keepalive_probes = 0;
@@ -3129,8 +3228,9 @@ pub fn tcp_has_peer(conn_id: &ConnectionId) -> bool {
 }
 
 /// True when a socket without SO_REUSEADDR may not bind `port` on any address.
-pub fn tcp_port_in_use(port: u16, reuse: bool) -> bool {
-    with_tcp(|tables| tables.bind_conflict([0; 4], port, reuse))
+pub fn tcp_port_in_use(port: u16, claim: impl Into<Claim>) -> bool {
+    let claim = claim.into();
+    with_tcp(|tables| tables.bind_conflict([0; 4], port, &claim))
 }
 
 /// The initial sequence number for a connection on `id` (RFC 6528): the keyed
@@ -3412,7 +3512,7 @@ pub fn handle_tcp<'a>(ip: &Ipv4Packet, data: impl Into<TcpInput<'a>>) {
     let Some((header, payload)) = parse_input(ip, data.into()) else {
         return;
     };
-    handle_segment(ip.src_ip, ip.dst_ip, &header, &payload, 1, |_| false);
+    handle_segment(ip.link, ip.src_ip, ip.dst_ip, &header, &payload, 1, |_| false);
 }
 
 /// Check a segment's checksum (RFC 9293 3.1) and parse its header. A segment
@@ -3475,11 +3575,12 @@ fn check_input<'a>(ip: &Ipv4Packet, data: TcpInput<'a>) -> Option<(TcpHeader, In
     Some((header, payload))
 }
 
-/// Process a receive unit from `src_ip` to `dst_ip`: one checked segment, or
-/// `segments` in-order segments joined into one (`RxBatch`). `defer` may take
+/// Process a receive unit from `src_ip` to `dst_ip` that came in on `link`: one
+/// checked segment, or `segments` in-order segments joined into one (`RxBatch`). `defer` may take
 /// the readable notice the connection then owes its socket, for delivery at
 /// the end of the batch; when it declines, the notice goes out now.
 fn handle_segment(
+    link: Link,
     src_ip: [u8; 4],
     dst_ip: [u8; 4],
     header: &TcpHeader,
@@ -3504,6 +3605,10 @@ fn handle_segment(
         if let Some(index) = tables.conns.position(&conn_id) {
             if !tables.conns.established.get(index).expired(now_ms()) {
                 let (conn, others) = tables.conns.established.get_with_others_mut(index);
+                if !conn.claim.takes_from(link) {
+                    // Dropped without a reset, which would go to the real peer.
+                    return (None, true);
+                }
                 handle_tcp_for_connection(conn, header, payload, segments, others);
                 // A connection leaving the table owes its notice now.
                 let expired = conn.expired(now_ms());
@@ -3519,7 +3624,7 @@ fn handle_segment(
             }
             tables.conns.remove_at(index);
         }
-        let Some(index) = tables.listener_for(local_ip, header.dst_port) else {
+        let Some(index) = tables.listener_for(&conn_id, link) else {
             return (None, false);
         };
         handle_listener_segment(tables, index, local_ip, src_ip, header);
@@ -3679,7 +3784,7 @@ fn handle_tcp_for_connection<'a>(
         }
     }
 
-    let urgent_before = (conn.rcv_up, conn.oob);
+    let urgent_before = (conn.rcv_up, conn.oob, conn.rx_mark);
     // The urgent pointer names the byte before it (BSD's reading, which Linux
     // keeps). A newer urgent byte replaces one not yet read.
     if header.flags.urg && header.urgent_ptr != 0 && conn.may_receive_data() {
@@ -3691,6 +3796,7 @@ fn handle_tcp_for_connection<'a>(
         if !seq_lt(urgent, conn.recv_next) && newer {
             conn.rcv_up = Some(urgent);
             conn.oob = None;
+            conn.rx_mark = None;
         }
     }
 
@@ -3737,7 +3843,7 @@ fn handle_tcp_for_connection<'a>(
         }) {
             Ok(advanced) => advanced,
             Err(()) => {
-                (conn.rcv_up, conn.oob) = urgent_before;
+                (conn.rcv_up, conn.oob, conn.rx_mark) = urgent_before;
                 RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
                 if !was_held && conn.receive_held() && !conn.rx_is_empty() {
                     wake_connection_readers(conn);
@@ -3885,7 +3991,7 @@ fn handle_syn_for_listener(
     child.take_peer_syn(header);
     child.parent = Some(id);
     child.parent_owner = listener.owner.clone();
-    child.reuse = listener.reuse;
+    child.claim = listener.claim;
     child.ttl = listener.ttl;
     let seg = child.segment(isn, TcpFlags::syn_ack());
     let mut stack = [0; SYN_OPTION_CAPACITY];
@@ -3978,10 +4084,11 @@ pub fn tcp_connect(
     ttl: u8,
     rcvbuf: usize,
 ) -> Result<ConnectionId, i32> {
-    connect(bind_addr, local_port, remote_ip, remote_port, owner_pid, ttl, rcvbuf, false)
+    connect(bind_addr, local_port, remote_ip, remote_port, owner_pid, ttl, rcvbuf, Claim::default(), false)
 }
 
-/// Open a socket connection, taking over its binding on success.
+/// Open a socket connection, taking over on success the binding it made with
+/// `claim`.
 /// EADDRNOTAVAIL when the four-tuple is in use, ENOMEM without memory for it.
 pub(crate) fn tcp_connect_socket(
     bind_addr: [u8; 4],
@@ -3991,8 +4098,9 @@ pub(crate) fn tcp_connect_socket(
     owner_pid: crate::process::process::ProcessId,
     ttl: u8,
     rcvbuf: usize,
+    claim: Claim,
 ) -> Result<ConnectionId, i32> {
-    connect(bind_addr, local_port, remote_ip, remote_port, owner_pid, ttl, rcvbuf, true)
+    connect(bind_addr, local_port, remote_ip, remote_port, owner_pid, ttl, rcvbuf, claim, true)
 }
 
 fn connect(
@@ -4003,11 +4111,14 @@ fn connect(
     owner_pid: crate::process::process::ProcessId,
     ttl: u8,
     rcvbuf: usize,
+    claim: Claim,
     prepare_stream: bool,
 ) -> Result<ConnectionId, i32> {
     ensure_timer_thread()?;
     let config = super::config();
-    if !super::reaches_in(&config, remote_ip) {
+    if !super::reaches_in(&config, remote_ip)
+        || !super::leaves_by_in(&config, remote_ip, claim.device)
+    {
         return Err(ENETUNREACH);
     }
 
@@ -4030,6 +4141,7 @@ fn connect(
     let mut conn = TcpConnection::new(conn_id, TcpState::SynSent, isn, owner_pid);
     let recv_mss = conn.recv_mss;
     conn.ttl = ttl;
+    conn.claim = claim;
     conn.rcv_cap = (rcvbuf / 2).max(1);
     let shift = window_shift(conn.rcv_cap.min(conn.rx_fragment_space()));
     conn.recv_shift = Some(shift);
@@ -4055,7 +4167,7 @@ fn connect(
             connections.reserve_connection()?;
             connections.insert_reserved(conn);
         }
-        connections.unbind(bind_addr, local_port);
+        connections.unbind(bind_addr, local_port, &claim);
         Ok(())
     })?;
     counters::count(Mib::TcpActiveOpens);
@@ -4068,16 +4180,16 @@ fn connect(
     Ok(conn_id)
 }
 
-/// Start listening on `addr`:`port`, which the socket bound, taking over its
-/// binding. EADDRINUSE when another listener holds an overlapping address on
-/// the port; ENOMEM without memory for the listener or its timer thread.
+/// Start listening on `addr`:`port`, which the socket bound with `claim`, taking
+/// over its binding. EADDRINUSE when a listener outside its SO_REUSEPORT group
+/// holds an overlapping address on the port; ENOMEM without memory for the listener or its timer thread.
 /// `owner` is told when a connection is ready for accept.
 pub fn tcp_listen(
     addr: [u8; 4],
     port: u16,
     backlog: usize,
     owner_pid: crate::process::process::ProcessId,
-    reuse: bool,
+    claim: impl Into<Claim>,
     ttl: u8,
     rcvbuf: usize,
     owner: Option<Weak<Socket>>,
@@ -4089,9 +4201,11 @@ pub fn tcp_listen(
         port,
         generation: NEXT_LISTENER_ID.fetch_add(1, Ordering::Relaxed),
     };
+    let claim = claim.into();
     with_tcp(|tables| {
         let conflict = tables.conns.bind_owners(port).any(|owner| {
-            matches!(owner, BindOwner::Listener(other) if overlaps(other.addr, addr))
+            matches!(owner, BindOwner::Listener(other)
+                if tables.listener_conflict(other, addr, &claim))
         });
         if conflict {
             return Err(EADDRINUSE);
@@ -4100,7 +4214,7 @@ pub fn tcp_listen(
             id,
             backlog: listen_backlog(backlog),
             owner_pid,
-            reuse,
+            claim,
             ttl,
             rcv_cap: (rcvbuf / 2).max(1),
             owner,
@@ -4116,11 +4230,15 @@ fn listen_backlog(backlog: usize) -> usize {
 }
 
 /// Options set on a listener apply to later SYN+ACKs and their children.
-pub fn tcp_set_listener_options(id: ListenerId, options: impl FnOnce() -> (u8, usize)) {
+pub fn tcp_set_listener_options(
+    id: ListenerId,
+    options: impl FnOnce() -> (u8, usize, Option<Link>),
+) {
     with_tcp(|tables| {
         if let Some(listener) = tables.listener(id) {
-            let (ttl, rcvbuf) = options();
+            let (ttl, rcvbuf, device) = options();
             listener.ttl = ttl;
+            listener.claim.device = device;
             listener.rcv_cap = (rcvbuf / 2).max(1);
         }
     });
@@ -4412,6 +4530,8 @@ pub enum RecvResult {
     Data(usize),
     /// End of file: the peer's FIN, or SHUT_RD.
     Eof,
+    /// The urgent mark, where a read that already has bytes ends.
+    Mark,
     /// The connection is closed without a FIN: a reset or a timeout, whose
     /// errno, if still unread, is the socket's SO_ERROR.
     Closed,
@@ -4421,26 +4541,30 @@ pub enum RecvResult {
 
 /// Take up to `into.len()` received bytes, leaving them queued when `peek`, and
 /// only once at least `min` of them are queued or no more can come
-/// (MSG_WAITALL with MSG_PEEK). Never blocks. Bytes come first, then the end of
-/// the stream, then an errno still pending on the connection, as Linux's
+/// (MSG_WAITALL with MSG_PEEK). Does not block. Bytes come first, then the end
+/// of the stream, then an errno still pending on the connection, as Linux's
 /// tcp_recvmsg orders them.
+///
+/// It stops at the urgent mark. `resumed` says the call already has bytes, so
+/// at the mark it ends there where a new call would go past.
 pub fn tcp_recvmsg(
     conn_id: &ConnectionId,
     into: RecvInto<'_>,
     peek: bool,
     min: usize,
+    resumed: bool,
 ) -> Result<RecvResult, i32> {
     with_tcp_connections(|connections| {
         let Some(conn) = connections.get_mut(conn_id) else {
             return Ok(RecvResult::Closed);
         };
-        let result = recv_status(conn, into.len(), min)?;
+        let result = recv_status(conn, into.len(), min, resumed)?;
         if let RecvResult::Data(len) = result {
             if let RecvInto::Copy(buf) = into {
                 conn.rx_buffer.copy_to(0, &mut buf[..len]);
             }
             if !peek {
-                conn.rx_buffer.consume(len);
+                conn.consume_rx(len);
                 update_window(conn);
             }
         }
@@ -4448,12 +4572,23 @@ pub fn tcp_recvmsg(
     })
 }
 
-fn recv_status(conn: &mut TcpConnection, cap: usize, min: usize) -> Result<RecvResult, i32> {
+fn recv_status(
+    conn: &mut TcpConnection,
+    cap: usize,
+    min: usize,
+    resumed: bool,
+) -> Result<RecvResult, i32> {
     if conn.rx_reader != 0 {
         return Ok(RecvResult::Empty);
     }
-    let queued = conn.rx_buffer.len();
-    let ended = conn.peer_fin || conn.recv_shutdown || conn.state == TcpState::Closed;
+    if resumed && conn.rx_mark == Some(0) {
+        return Ok(RecvResult::Mark);
+    }
+    let queued = conn.readable();
+    let ended = conn.peer_fin
+        || conn.recv_shutdown
+        || conn.state == TcpState::Closed
+        || conn.rx_mark.is_some_and(|before| before > 0);
     if queued > 0 && (queued >= min.min(cap) || ended || conn.receive_held()) {
         RX_RECV_READS.fetch_add(1, Ordering::Relaxed);
         return Ok(RecvResult::Data(cap.min(queued)));
@@ -4494,12 +4629,13 @@ pub(crate) fn tcp_reserve_receive(
     cap: usize,
     peek: bool,
     min: usize,
+    resumed: bool,
 ) -> Result<ReceiveReady, i32> {
     with_tcp_connections(|connections| {
         let Some(conn) = connections.get_mut(id) else {
             return Ok(ReceiveReady::Status(RecvResult::Closed));
         };
-        let status = recv_status(conn, cap, min)?;
+        let status = recv_status(conn, cap, min, resumed)?;
         if let RecvResult::Data(len) = status {
             let token = NEXT_READER.fetch_add(1, Ordering::Relaxed);
             conn.rx_reader = token;
@@ -4528,8 +4664,9 @@ impl ReadLease {
                 let conn = connections
                     .get(&self.conn)
                     .filter(|conn| conn.rx_reader == self.token)?;
-                // Drain what arrived during the copy, up to the caller's room.
-                self.len = self.len.max(conn.rx_buffer.len().min(self.cap));
+                // Drain what arrived during the copy, up to the caller's room
+                // or the urgent mark.
+                self.len = self.len.max(conn.readable().min(self.cap));
                 Some(conn.rx_buffer.prefix(self.copied, self.len - self.copied))
             });
             if pieces.as_ref().is_some_and(|pieces| pieces.count() == 0) {
@@ -4565,7 +4702,7 @@ impl Drop for ReadLease {
                 return;
             }
             if !self.peek {
-                conn.rx_buffer.consume(self.copied);
+                conn.consume_rx(self.copied);
                 update_window(conn);
             }
             conn.rx_reader = 0;
@@ -4635,11 +4772,11 @@ pub fn tcp_recv(conn_id: &ConnectionId, buf: &mut [u8]) -> Result<usize, &'stati
     if !exists {
         return Err("Connection not found");
     }
-    match tcp_recvmsg(conn_id, RecvInto::Copy(buf), false, 0) {
+    match tcp_recvmsg(conn_id, RecvInto::Copy(buf), false, 0, false) {
         Ok(RecvResult::Data(n)) => Ok(n),
         Ok(RecvResult::Empty) => Err("No data available"),
         // End of file, and a reset, read as 0 on this path.
-        Ok(RecvResult::Eof | RecvResult::Closed) | Err(_) => Ok(0),
+        Ok(RecvResult::Eof | RecvResult::Mark | RecvResult::Closed) | Err(_) => Ok(0),
     }
 }
 
@@ -4723,7 +4860,7 @@ pub fn tcp_close_connection(
         conn.orphaned = true;
         conn.owner = None;
         conn.recv_shutdown = true;
-        conn.reuse = reuse;
+        conn.claim.reuse = reuse;
         let reset = abort || !conn.rx_buffer.is_empty() || conn.pending_rx.next_seq().is_some();
         match conn.state {
             TcpState::Established

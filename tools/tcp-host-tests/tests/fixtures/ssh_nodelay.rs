@@ -1,6 +1,6 @@
 #![allow(dead_code, unused_variables)] // Used by the injected production paths after the fix.
 
-use std::{cell::RefCell, time::Duration};
+use std::{cell::RefCell, net::Ipv4Addr, time::Duration};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Event {
@@ -99,6 +99,11 @@ mod account {
         }
     }
 }
+struct Refusals {
+    files: account::FileAuthorizer,
+    user: Option<String>,
+}
+fn record_refusal(_: Ipv4Addr, _: &str) {}
 enum AuthChoice {
     Password(String),
     PublicKey { wrong_key: bool },
@@ -129,7 +134,7 @@ impl ClientSession {
 
 struct ServerSession(Fd);
 impl ServerSession {
-    fn new(fd: Fd, _: &HostKey, _: &mut account::FileAuthorizer) -> Self {
+    fn new(fd: Fd, _: &HostKey, _: &mut Refusals) -> Self {
         Self(fd)
     }
     fn handshake(&mut self) -> Result<&'static str, ()> {
@@ -181,7 +186,7 @@ fn client_uses_the_connected_fd() {
     );
 }
 
-fn handle_connection(fd: Fd, host_key: &HostKey) {
+fn handle_connection(fd: Fd, peer: Ipv4Addr, host_key: &HostKey) {
     // SERVER_SETUP
 }
 
@@ -192,7 +197,7 @@ fn daemon_uses_the_accepted_fd() {
     loop {
         let mut client_addr = SockAddrIn::default();
         // SERVER_ACCEPT
-        handle_connection(client_fd, &HostKey);
+        handle_connection(client_fd, Ipv4Addr::LOCALHOST, &HostKey);
         break;
     }
     assert_eq!(

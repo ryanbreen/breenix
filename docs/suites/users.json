@@ -269,6 +269,26 @@
           "title": "The DHCP lease state agrees with the interface, and only root may control it"
         },
         {
+          "id": "icmp-raw",
+          "title": "A raw socket pings this host and the gateway, and only root may open one (EPERM)"
+        },
+        {
+          "id": "icmp-datagram",
+          "title": "A user in ping_group_range pings with echo requests alone, under the kernel's identifier"
+        },
+        {
+          "id": "icmp-errors",
+          "title": "Port unreachable and time exceeded reach the UDP, raw, and datagram sockets that drew them"
+        },
+        {
+          "id": "socket-options",
+          "title": "IP_PKTINFO, SO_TIMESTAMP, SO_BINDTODEVICE, SO_REUSEPORT, and TCP keepalive options read back and act"
+        },
+        {
+          "id": "tcp-urgent",
+          "title": "MSG_OOB sends and receives an urgent byte, and a read stops at its mark"
+        },
+        {
           "id": "spawn-arguments",
           "title": "spawn passes 300 arguments and refuses a list over ARG_MAX (E2BIG)"
         },

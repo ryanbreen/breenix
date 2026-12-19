@@ -3,6 +3,7 @@
 //! admin-guide/sysctl/{kernel,net,vm} and networking/ip-sysctl.
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::process::privilege::{require, Operation};
+use crate::socket::icmp::{ping_groups, set_ping_groups};
 use crate::syscall::errno::{EINVAL, EROFS};
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -50,6 +51,7 @@ catalog! {
     Ipv4 => "/net/ipv4",
     SynRetries => "/net/ipv4/tcp_syn_retries",
     Retries2 => "/net/ipv4/tcp_retries2",
+    PingGroupRange => "/net/ipv4/ping_group_range",
     Vm => "/vm",
     DirtyRatio => "/vm/dirty_ratio",
 }
@@ -115,7 +117,10 @@ impl Sys {
     }
 
     pub fn writable(self) -> bool {
-        matches!(self, Self::Hostname | Self::Domainname | Self::Printk)
+        matches!(
+            self,
+            Self::Hostname | Self::Domainname | Self::Printk | Self::PingGroupRange
+        )
     }
 
     fn storage(self) -> &'static IrqSafeMutex<Field> {
@@ -188,6 +193,21 @@ impl Sys {
                 crate::log_buffer::set_printk(levels);
                 cursor.fetch_add(bytes.len() as u64, Ordering::Release);
                 Ok(())
+            }
+            Self::PingGroupRange => {
+                // Who may ping is a matter of who may use the network, so it
+                // takes the privilege that configures it.
+                require(Operation::NetAdmin)?;
+                // icmp(7): the lowest group and the highest. As on Linux, one
+                // number sets the lowest, and an empty write changes neither.
+                let bad = EINVAL as u64;
+                let (mut low, mut high) = ping_groups();
+                let words = core::str::from_utf8(bytes).map_err(|_| bad)?.split_ascii_whitespace();
+                for (i, word) in words.enumerate() {
+                    let slot = [&mut low, &mut high].into_iter().nth(i).ok_or(bad)?;
+                    *slot = word.parse().map_err(|_| bad)?;
+                }
+                set_ping_groups(low, high).map_err(|errno| errno as u64)
             }
             _ => Err(EROFS as u64),
         }

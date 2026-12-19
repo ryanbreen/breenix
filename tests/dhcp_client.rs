@@ -39,6 +39,7 @@ pub mod tcp {
     }
 }
 pub mod icmp {
+    pub struct Quote;
     pub struct IcmpPacket;
     impl IcmpPacket {
         pub fn parse(_: &[u8]) -> Option<Self> {
@@ -57,11 +58,20 @@ pub mod socket {
             NoReceiver,
             RegistryBusy,
         }
-        pub fn deliver(_: [u8; 4], _: u16, _: [u8; 4], _: u16, _: &[u8]) -> Delivery {
+        use crate::{icmp::Quote, socket::datagram::Arrival};
+        pub fn deliver(_: &Arrival, _: u16, _: [u8; 4], _: u16, _: &[u8]) -> Delivery {
             Delivery::NoReceiver
         }
-        pub fn udp_icmp_error(_: [u8; 4], _: u16, _: [u8; 4], _: u16, _: i32) -> Delivery {
+        pub fn report(_: &Arrival, _: [u8; 4], _: &Quote) -> Delivery {
             Delivery::Taken
+        }
+    }
+    pub mod datagram {
+        pub struct Arrival;
+        impl Arrival {
+            pub fn of(_: &crate::ipv4::Ipv4Packet) -> Self {
+                Self
+            }
         }
     }
 }

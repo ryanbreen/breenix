@@ -1,0 +1,239 @@
+//! TCP_KEEPIDLE, TCP_KEEPINTVL, TCP_KEEPCNT, SO_REUSEPORT, and SO_BINDTODEVICE
+//! through the real option dispatch, socket adapter, and TCP. The rules are
+//! tcp(7)'s and socket(7)'s; the ranges were observed on Linux from outside.
+use crate::errno::{EADDRINUSE, EINVAL, ENETUNREACH, ENOPROTOOPT, EPERM, ETIMEDOUT};
+use crate::harness::{self, PEER_IP, PEER_PORT};
+use crate::net::interface::Link;
+use crate::net::ipv4::Ipv4Packet;
+use crate::net::tcp::{self, ConnectionId, TcpFlags, TcpState};
+use crate::net::LOCAL_IP;
+use crate::process::{EUID, PRIVILEGED};
+use crate::socket::addr::SockAddr;
+use crate::socket::object::{OptBuf, Socket, SocketProto};
+use crate::socket::opts::{
+    self, IPPROTO_TCP, SOL_SOCKET, SO_BINDTODEVICE, SO_KEEPALIVE, SO_REUSEPORT, TCP_KEEPCNT,
+    TCP_KEEPIDLE, TCP_KEEPINTVL,
+};
+use crate::socket::tcp::TcpSock;
+use std::sync::Arc;
+
+fn socket() -> Arc<Socket> {
+    Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::new())).unwrap()
+}
+
+fn set(sk: &Socket, level: i32, name: i32, value: i32) -> Result<(), i32> {
+    opts::setsockopt(sk, level, name, &value.to_ne_bytes())
+}
+
+fn get(sk: &Socket, level: i32, name: i32) -> i32 {
+    let mut out = OptBuf::new();
+    opts::getsockopt(sk, level, name, &mut out).unwrap();
+    i32::from_ne_bytes(out.bytes[..4].try_into().unwrap())
+}
+
+fn local(port: u16) -> SockAddr {
+    SockAddr::Inet { addr: LOCAL_IP, port }
+}
+
+fn deliver(link: Link, peer_port: u16, port: u16, seq: u32, ack: u32, flags: TcpFlags) {
+    let segment = tcp::build_tcp_packet_with_checksum(
+        PEER_IP, LOCAL_IP, peer_port, port, seq, ack, flags, u16::MAX, &[],
+    );
+    let ip = Ipv4Packet { src_ip: PEER_IP, dst_ip: LOCAL_IP, link, payload: &segment };
+    tcp::handle_tcp(&ip, segment.as_slice());
+}
+
+fn flow(port: u16, peer_port: u16) -> ConnectionId {
+    ConnectionId { local_ip: LOCAL_IP, local_port: port, remote_ip: PEER_IP, remote_port: peer_port }
+}
+
+fn connected(sk: &Arc<Socket>, port: u16) -> ConnectionId {
+    sk.ops().bind(sk, &local(port)).unwrap();
+    let peer = SockAddr::Inet { addr: PEER_IP, port: PEER_PORT };
+    assert_eq!(sk.ops().connect(sk, &peer, true), Err(crate::errno::EINPROGRESS));
+    let syn = harness::take_sent(port).pop().expect("a SYN");
+    deliver(Link::Ethernet, PEER_PORT, port, 100, syn.seq.wrapping_add(1), TcpFlags::syn_ack());
+    harness::take_sent(port);
+    let id = flow(port, PEER_PORT);
+    assert_eq!(tcp::tcp_get_state(&id), Some(TcpState::Established));
+    id
+}
+
+#[test]
+fn keepalive_options_have_tcp_7s_defaults_and_limits() {
+    let _clock = harness::lock(1000);
+    let sk = socket();
+    for (name, default, most) in
+        [(TCP_KEEPIDLE, 7200, 32767), (TCP_KEEPINTVL, 75, 32767), (TCP_KEEPCNT, 9, 127)]
+    {
+        assert_eq!(get(&sk, IPPROTO_TCP, name), default);
+        for bad in [0, -1, most + 1] {
+            assert_eq!(set(&sk, IPPROTO_TCP, name, bad), Err(EINVAL), "option {name} = {bad}");
+        }
+        assert_eq!(opts::setsockopt(&sk, IPPROTO_TCP, name, &[1, 0]), Err(EINVAL));
+        assert_eq!(get(&sk, IPPROTO_TCP, name), default);
+        for good in [1, most] {
+            assert_eq!(set(&sk, IPPROTO_TCP, name, good), Ok(()));
+            assert_eq!(get(&sk, IPPROTO_TCP, name), good);
+        }
+    }
+}
+
+/// The options set the first probe's delay, the probes' interval, and how many
+/// go unanswered before ETIMEDOUT, on a connection that already exists.
+#[test]
+fn keepalive_options_time_the_probes_of_a_live_connection() {
+    let _clock = harness::lock(1000);
+    let sk = socket();
+    let id = connected(&sk, 15301);
+    set(&sk, SOL_SOCKET, SO_KEEPALIVE, 1).unwrap();
+    for (name, value) in [(TCP_KEEPIDLE, 5), (TCP_KEEPINTVL, 2), (TCP_KEEPCNT, 3)] {
+        set(&sk, IPPROTO_TCP, name, value).unwrap();
+    }
+    let probes = |ms| {
+        harness::advance(ms);
+        tcp::run_timers();
+        harness::take_sent(15301).len()
+    };
+    assert_eq!(probes(4_999), 0);
+    assert_eq!([probes(1), probes(1_999), probes(1), probes(2_000)], [1, 0, 1, 1]);
+    assert_eq!(sk.common.peek_error(), 0);
+    assert_eq!(probes(2_000), 1, "the reset that gives up");
+    assert_eq!(sk.common.take_error(), ETIMEDOUT);
+    assert!(!matches!(tcp::tcp_get_state(&id), Some(TcpState::Established)));
+}
+
+/// tcp(7): TCP_KEEPINTVL separates the probes, also when a shorter TCP_KEEPIDLE
+/// finds the connection idle for longer than the probes together would take.
+#[test]
+fn a_shorter_idle_time_leaves_the_probes_their_interval() {
+    let _clock = harness::lock(1000);
+    let sk = socket();
+    connected(&sk, 15305);
+    set(&sk, SOL_SOCKET, SO_KEEPALIVE, 1).unwrap();
+    for (name, value) in [(TCP_KEEPIDLE, 60), (TCP_KEEPINTVL, 5), (TCP_KEEPCNT, 3)] {
+        set(&sk, IPPROTO_TCP, name, value).unwrap();
+    }
+    let probes = |ms| {
+        harness::advance(ms);
+        tcp::run_timers();
+        harness::take_sent(15305).len()
+    };
+    assert_eq!(probes(30_000), 0);
+    set(&sk, IPPROTO_TCP, TCP_KEEPIDLE, 1).unwrap();
+    let sent = [0, 0, 4_999, 1, 5_000, 4_999].map(probes);
+    assert_eq!((sent, sk.common.peek_error()), ([1, 0, 0, 1, 1, 0], 0));
+    assert_eq!(probes(1), 1, "the reset that gives up");
+    assert_eq!(sk.common.take_error(), ETIMEDOUT);
+}
+
+#[test]
+fn an_accepted_connection_inherits_the_keepalive_options() {
+    let _clock = harness::lock(1000);
+    let listener = socket();
+    set(&listener, IPPROTO_TCP, TCP_KEEPIDLE, 11).unwrap();
+    set(&listener, IPPROTO_TCP, TCP_KEEPCNT, 13).unwrap();
+    listener.ops().bind(&listener, &local(15302)).unwrap();
+    listener.ops().listen(&listener, 4).unwrap();
+    handshake(Link::Ethernet, PEER_PORT, 15302);
+    let (child, _) = listener.ops().accept(&listener, true).unwrap();
+    let read = [TCP_KEEPIDLE, TCP_KEEPINTVL, TCP_KEEPCNT].map(|name| get(&child, IPPROTO_TCP, name));
+    assert_eq!(read, [11, 75, 13]);
+}
+
+/// A peer's handshake: whether a listener answered it with a SYN+ACK.
+fn handshake(link: Link, peer_port: u16, port: u16) -> bool {
+    harness::take_sent(port);
+    deliver(link, peer_port, port, 100, 0, TcpFlags::syn());
+    let Some(answer) = harness::take_sent(port).pop() else { return false };
+    if answer.flags & 4 != 0 {
+        return false;
+    }
+    deliver(link, peer_port, port, 101, answer.seq.wrapping_add(1), TcpFlags::ack());
+    true
+}
+
+fn bound(port: u16, reuseport: bool) -> Result<Arc<Socket>, i32> {
+    let sk = socket();
+    if reuseport {
+        set(&sk, SOL_SOCKET, SO_REUSEPORT, 1)?;
+    }
+    sk.ops().bind(&sk, &local(port))?;
+    Ok(sk)
+}
+
+#[test]
+fn reuseport_listeners_of_one_user_share_connections() {
+    let _clock = harness::lock(1000);
+    let group: Vec<_> = (0..2).map(|_| bound(15303, true).unwrap()).collect();
+    for sk in &group {
+        sk.ops().listen(sk, 64).unwrap();
+    }
+    assert_eq!(bound(15303, false).err(), Some(EADDRINUSE));
+    EUID.set(1000);
+    let hijack = bound(15303, true).err();
+    EUID.set(0);
+    assert_eq!(hijack, Some(EADDRINUSE), "socket(7): another user cannot join");
+    for peer_port in 6000..6032 {
+        assert!(handshake(Link::Ethernet, peer_port, 15303));
+    }
+    let mut children = Vec::new();
+    let taken: Vec<_> = group
+        .iter()
+        .map(|sk| {
+            let before = children.len();
+            children.extend(std::iter::from_fn(|| sk.ops().accept(sk, true).ok()));
+            children.len() - before
+        })
+        .collect();
+    assert_eq!(taken.iter().sum::<usize>(), 32);
+    assert!(taken.iter().all(|&n| n > 0), "{taken:?}");
+    // A restarted server joins while the old connections live.
+    drop(group);
+    let again = bound(15303, true).unwrap();
+    again.ops().listen(&again, 4).unwrap();
+    EUID.set(1000);
+    let hijack = bound(15303, true).err();
+    EUID.set(0);
+    assert_eq!(hijack, Some(EADDRINUSE));
+}
+
+#[test]
+fn an_interface_binding_limits_listeners_and_connections() {
+    let _clock = harness::lock(1000);
+    let sk = bound(15304, false).unwrap();
+    PRIVILEGED.set(false);
+    let refused = opts::setsockopt(&sk, SOL_SOCKET, SO_BINDTODEVICE, b"eth0\0");
+    PRIVILEGED.set(true);
+    assert_eq!(refused, Err(EPERM));
+    opts::setsockopt(&sk, SOL_SOCKET, SO_BINDTODEVICE, b"eth0\0").unwrap();
+    sk.ops().listen(&sk, 4).unwrap();
+    assert!(!handshake(Link::Loopback, 6000, 15304));
+    assert!(handshake(Link::Ethernet, 6001, 15304));
+    let (child, _) = sk.ops().accept(&sk, true).unwrap();
+    let mut out = OptBuf::new();
+    opts::getsockopt(&child, SOL_SOCKET, SO_BINDTODEVICE, &mut out).unwrap();
+    assert_eq!(&out.bytes[..out.len], b"eth0\0");
+    // A segment for the connection that came through another interface.
+    deliver(Link::Loopback, 6001, 15304, 101, 0, TcpFlags::rst());
+    assert_eq!(tcp::tcp_get_state(&flow(15304, 6001)), Some(TcpState::Established));
+
+    let client = socket();
+    opts::setsockopt(&client, SOL_SOCKET, SO_BINDTODEVICE, b"lo\0").unwrap();
+    let peer = SockAddr::Inet { addr: PEER_IP, port: PEER_PORT };
+    assert_eq!(client.ops().connect(&client, &peer, true), Err(ENETUNREACH));
+}
+
+/// ip(7) gives these options to datagram and raw sockets only, and IP_RECVERR
+/// to stream sockets too.
+#[test]
+fn a_stream_socket_refuses_the_datagram_options() {
+    let _clock = harness::lock(1000);
+    let sk = socket();
+    for name in [opts::IP_PKTINFO, opts::IP_RECVTTL] {
+        assert_eq!(set(&sk, opts::IPPROTO_IP, name, 1), Err(ENOPROTOOPT));
+    }
+    assert_eq!(set(&sk, opts::IPPROTO_IP, opts::IP_RECVERR, 1), Ok(()));
+    assert_eq!(get(&sk, opts::IPPROTO_IP, opts::IP_RECVERR), 1);
+    assert_eq!(set(&sk, SOL_SOCKET, opts::SO_TIMESTAMP, 1), Err(ENOPROTOOPT));
+}

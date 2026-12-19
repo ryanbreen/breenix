@@ -1,14 +1,20 @@
 //! UDP endpoints and a bounded address/port registry, independent of fd tables.
-use alloc::collections::VecDeque;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 use spin::Mutex;
 
 use super::addr::SockAddr;
+use super::datagram::{
+    poll_bits, source_for, takes_from, too_big, Arrival, ErrorQueue, PacketQueue, Refused, Report,
+    Wants, MSG_ERRQUEUE,
+};
 use super::object::{ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
+use super::opts::{IPPROTO_IP, IP_RECVERR};
 use super::wait::wait_until;
 use crate::net::counters::{self, Mib};
+use crate::net::flow::{self, Flow};
+use crate::net::icmp::Quote;
 use crate::syscall::errno::{
     EACCES, EADDRINUSE, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE,
     ENETUNREACH, ENOBUFS, ENOMEM, ENOTCONN, EOPNOTSUPP, EPIPE,
@@ -16,19 +22,9 @@ use crate::syscall::errno::{
 
 const ANY: [u8; 4] = [0; 4];
 const MSG_OOB: u32 = 1;
-const MSG_PEEK: u32 = 2;
-const MSG_TRUNC: u32 = 0x20;
 const MSG_DONTWAIT: u32 = 0x40;
-const MSG_DONTROUTE: u32 = 4;
 const MSG_MORE: u32 = 0x8000;
 const FIRST_EPHEMERAL: u16 = 49152;
-const DATAGRAM_OVERHEAD: usize = core::mem::size_of::<UdpPacket>();
-
-pub struct UdpPacket {
-    pub src_addr: [u8; 4],
-    pub src_port: u16,
-    pub data: Vec<u8>,
-}
 
 struct UdpCork {
     src: [u8; 4],
@@ -58,8 +54,10 @@ pub struct UdpState {
     autobound: bool,
     // Holds the original allocation identity across deferred Socket release.
     owner: Weak<Socket>,
-    rx: VecDeque<UdpPacket>,
-    rx_bytes: usize,
+    /// The SO_REUSEPORT group it is bound in.
+    group: Option<u32>,
+    rx: PacketQueue,
+    errors: ErrorQueue,
     cork: Option<UdpCork>,
     flushing_cork: bool,
 }
@@ -71,8 +69,9 @@ impl UdpState {
             source: None,
             autobound: false,
             owner: Weak::new(),
-            rx: VecDeque::new(),
-            rx_bytes: 0,
+            group: None,
+            rx: PacketQueue::new(),
+            errors: ErrorQueue::new(),
             cork: None,
             flushing_cork: false,
         }
@@ -88,6 +87,11 @@ impl UdpState {
     fn matches(&self, dst: [u8; 4], src: [u8; 4], src_port: u16) -> bool {
         let local = self.local_ip();
         (local == ANY || local == dst) && self.peer.is_none_or(|peer| peer == (src, src_port))
+    }
+    /// How specifically the binding names the flow, if the flow is its own.
+    fn score(&self, dst: [u8; 4], src: [u8; 4], src_port: u16) -> Option<u8> {
+        (self.local.is_some() && self.matches(dst, src, src_port))
+            .then(|| u8::from(self.peer.is_some()) * 2 + u8::from(self.local_ip() != ANY))
     }
 }
 
@@ -109,14 +113,13 @@ pub fn with_locked_masked<R>(udp: &UdpSock, f: impl FnOnce(&mut UdpState) -> R) 
 #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
 pub(crate) fn queued_matching(udp: &UdpSock, payload: &[u8]) -> u64 {
     crate::socket::udp::with_locked_masked(udp, |state| {
-        state.rx.iter().filter(|p| p.data == payload).count() as u64
+        state.rx.count(payload) as u64
     })
 }
 #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
 pub(crate) fn clear_queue(udp: &UdpSock) {
     crate::socket::udp::with_locked_masked(udp, |state| {
         state.rx.clear();
-        state.rx_bytes = 0;
     });
 }
 #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
@@ -153,6 +156,10 @@ impl UdpSock {
         // Any upgrades acquired under the registry survive until it is released:
         // last-Arc Drop may unbind and must never run holding the registry.
         let mut held = Vec::new();
+        let group = sk.common.port_group();
+        if group.is_some() {
+            flow::prepare();
+        }
         let result = with_registry(|registry| {
             crate::socket::udp::with_locked_masked(self, |state| {
                 if let Some((_, p)) = state.local {
@@ -182,7 +189,8 @@ impl UdpSock {
                             continue;
                         }
                         if let Some(socket) = binding.owner.upgrade() {
-                            let reusable = sk.common.reuseaddr() && socket.common.reuseaddr();
+                            let reusable = sk.common.reuseaddr() && socket.common.reuseaddr()
+                                || group.is_some() && group == binding.group;
                             held.push(socket);
                             if !reusable {
                                 return Err(EADDRINUSE);
@@ -199,11 +207,13 @@ impl UdpSock {
                     Binding {
                         addr,
                         port: actual_port,
+                        group,
                         owner: owner.clone(),
                     },
                 );
                 registry.mark(actual_port, true);
                 state.autobound = automatic;
+                state.group = group;
                 state.local = Some((addr, actual_port));
                 state.owner = owner;
                 Ok(actual_port)
@@ -212,32 +222,32 @@ impl UdpSock {
         drop(held);
         result
     }
-    fn enqueue(&self, sk: &Socket, dst: [u8; 4], src: [u8; 4], src_port: u16, data: &[u8]) -> bool {
+    fn enqueue(
+        &self,
+        sk: &Socket,
+        arrival: &Arrival,
+        src: [u8; 4],
+        src_port: u16,
+        data: &[u8],
+    ) -> bool {
         let accepted = crate::socket::udp::with_locked_masked(self, |state| {
-            let charge = data.len() + DATAGRAM_OVERHEAD;
-            if !state.matches(dst, src, src_port) {
+            if !state.matches(arrival.dst, src, src_port) {
                 return false;
             }
-            if state.rx_bytes > sk.common.rcvbuf() {
-                counters::count(Mib::UdpInErrors);
-                counters::count(Mib::UdpRcvbufErrors);
-                return false;
+            match state.rx.push_back(sk.common.rcvbuf(), arrival, (src, src_port), &[data]) {
+                Ok(()) => counters::count(Mib::UdpInDatagrams),
+                Err(Refused::Full) => {
+                    counters::count(Mib::UdpInErrors);
+                    counters::count(Mib::UdpRcvbufErrors);
+                    return false;
+                }
+                Err(Refused::NoMemory) => {
+                    UDP_RX_ALLOC_DROPS.fetch_add(1, Ordering::Relaxed);
+                    counters::count(Mib::UdpInErrors);
+                    counters::count(Mib::UdpMemErrors);
+                    return false;
+                }
             }
-            let mut owned = Vec::new();
-            if owned.try_reserve_exact(data.len()).is_err() || state.rx.try_reserve(1).is_err() {
-                UDP_RX_ALLOC_DROPS.fetch_add(1, Ordering::Relaxed);
-                counters::count(Mib::UdpInErrors);
-                counters::count(Mib::UdpMemErrors);
-                return false;
-            }
-            counters::count(Mib::UdpInDatagrams);
-            owned.extend_from_slice(data);
-            state.rx.push_back(UdpPacket {
-                src_addr: src,
-                src_port,
-                data: owned,
-            });
-            state.rx_bytes += charge;
             true
         });
         if accepted {
@@ -264,6 +274,7 @@ impl Default for UdpSock {
 struct Binding {
     addr: [u8; 4],
     port: u16,
+    group: Option<u32>,
     owner: Weak<Socket>,
 }
 pub struct SocketRegistry {
@@ -356,18 +367,17 @@ fn receivers(dst: [u8; 4], port: u16) -> Result<Vec<Weak<Socket>>, Delivery> {
     })
 }
 
-/// Unicast selects the most specific (peer, local address) binding, and the
-/// most recently bound among equal reuse bindings, matching Linux. Broadcast
-/// fans out. A full receive queue drops this input, not a previously queued one.
-pub fn deliver(dst: [u8; 4], port: u16, src: [u8; 4], src_port: u16, data: &[u8]) -> Delivery {
-    let sockets = match receivers(dst, port) {
-        Ok(sockets) => sockets,
-        Err(outcome) => return outcome,
-    };
-    let config = crate::net::config();
-    let broadcast = crate::net::is_broadcast_addr_in(&config, dst);
-    let mut selected: Option<(Arc<Socket>, u8)> = None;
-    let mut found = false;
+/// The one socket of `sockets` that `flow`'s packets are for. `score` is how
+/// specifically a socket's binding names the flow, if it is that socket's at
+/// all. Among equals the most recently bound takes it, as on Linux,
+/// and within an SO_REUSEPORT group the member that ranks the flow highest.
+fn select(
+    sockets: Vec<Weak<Socket>>,
+    flow: &Flow,
+    score: impl Fn(&UdpState) -> Option<u8>,
+    arrival: &Arrival,
+) -> Option<Arc<Socket>> {
+    let mut selected: Option<(Arc<Socket>, u8, Option<u32>)> = None;
     for weak in sockets.into_iter().rev() {
         let Some(sk) = weak.upgrade() else {
             continue;
@@ -375,26 +385,61 @@ pub fn deliver(dst: [u8; 4], port: u16, src: [u8; 4], src_port: u16, data: &[u8]
         let SocketProto::Udp(udp) = &sk.proto else {
             continue;
         };
-        let score = crate::socket::udp::with_locked_masked(udp, |s| {
-            if s.local.is_none() || !s.matches(dst, src, src_port) {
-                None
-            } else {
-                Some(u8::from(s.peer.is_some()) * 2 + u8::from(s.local_ip() != ANY))
-            }
-        });
-        let Some(score) = score else {
+        let found = with_locked_masked(udp, |s| score(s).map(|score| (score, s.group)));
+        let Some((score, group)) = found.filter(|_| takes_from(&sk, arrival.link)) else {
             continue;
         };
-        found = true;
-        if broadcast {
-            udp.enqueue(&sk, dst, src, src_port, data);
-        } else if selected.as_ref().is_none_or(|(_, old)| score > *old) {
-            selected = Some((sk, score));
+        let rank = |sk: &Arc<Socket>| flow::rank(flow, Arc::as_ptr(sk) as usize as u64);
+        let better = match &selected {
+            None => true,
+            Some((best, high, held)) => {
+                score > *high
+                    || score == *high && group.is_some() && group == *held && rank(&sk) > rank(best)
+            }
+        };
+        if better {
+            selected = Some((sk, score, group));
         }
     }
-    if let Some((sk, _)) = selected {
+    selected.map(|(sk, ..)| sk)
+}
+
+/// Give a datagram to the one socket it is for (`select`), or a broadcast to
+/// each socket bound to receive it. A full receive queue drops this input, not
+/// a previously queued one.
+pub fn deliver(
+    arrival: &Arrival,
+    port: u16,
+    src: [u8; 4],
+    src_port: u16,
+    data: &[u8],
+) -> Delivery {
+    let dst = arrival.dst;
+    let sockets = match receivers(dst, port) {
+        Ok(sockets) => sockets,
+        Err(outcome) => return outcome,
+    };
+    let score = |s: &UdpState| s.score(dst, src, src_port);
+    let mut found = false;
+    let mut give = |sk: Arc<Socket>| {
         if let SocketProto::Udp(udp) = &sk.proto {
-            udp.enqueue(&sk, dst, src, src_port, data);
+            found = true;
+            udp.enqueue(&sk, arrival, src, src_port, data);
+        }
+    };
+    if arrival.broadcast {
+        for sk in sockets.iter().rev().filter_map(|weak| weak.upgrade()) {
+            let SocketProto::Udp(udp) = &sk.proto else {
+                continue;
+            };
+            if takes_from(&sk, arrival.link) && with_locked_masked(udp, |s| score(s).is_some()) {
+                give(sk);
+            }
+        }
+    } else {
+        let flow = flow::flow((dst, port), (src, src_port));
+        if let Some(sk) = select(sockets, &flow, score, arrival) {
+            give(sk);
         }
     }
     if found {
@@ -404,40 +449,28 @@ pub fn deliver(dst: [u8; 4], port: u16, src: [u8; 4], src_port: u16, data: &[u8]
     }
 }
 
-pub fn udp_icmp_error(
-    src: [u8; 4],
-    src_port: u16,
-    dst: [u8; 4],
-    dst_port: u16,
-    errno: i32,
-) -> Delivery {
-    let sockets = match receivers(src, src_port) {
+/// Tell the socket that sent the datagram `quote` returns of the error about
+/// it, which `offender` reported in the packet `arrival` describes.
+pub fn report(arrival: &Arrival, offender: [u8; 4], quote: &Quote) -> Delivery {
+    let Some((src_port, dst_port, payload)) = quote.udp() else {
+        return Delivery::NoReceiver;
+    };
+    let sockets = match receivers(quote.src, src_port) {
         Ok(sockets) => sockets,
         Err(outcome) => return outcome,
     };
-    let mut selected: Option<(Arc<Socket>, bool)> = None;
-    for weak in sockets.into_iter().rev() {
-        let Some(sk) = weak.upgrade() else {
-            continue;
-        };
-        let SocketProto::Udp(udp) = &sk.proto else {
-            continue;
-        };
-        let score = with_locked_masked(udp, |s| {
-            if s.peer == Some((dst, dst_port)) && (s.local_ip() == src || s.local_ip() == ANY) {
-                Some(s.local.is_some_and(|(addr, _)| addr != ANY))
-            } else {
-                None
-            }
-        });
-        if let Some(score) = score {
-            if selected.as_ref().is_none_or(|(_, old)| score > *old) {
-                selected = Some((sk, score));
-            }
-        }
-    }
-    if let Some((sk, _)) = selected {
-        sk.common.set_error(errno);
+    let to = (quote.dst, dst_port);
+    let flow = flow::flow((quote.src, src_port), to);
+    let score = |s: &UdpState| s.score(quote.src, quote.dst, dst_port);
+    let Some(sk) = select(sockets, &flow, score, arrival) else {
+        return Delivery::NoReceiver;
+    };
+    let SocketProto::Udp(udp) = &sk.proto else {
+        return Delivery::NoReceiver;
+    };
+    let report = Report { cause: quote.cause, offender: Some(offender), arrival, to, payload };
+    let told = with_locked_masked(udp, |s| report.tell(&sk, &mut s.errors, s.peer.is_some()));
+    if told {
         sk.common.notify();
     }
     Delivery::Taken
@@ -501,6 +534,9 @@ impl ProtoOps for UdpSock {
                 if !crate::net::reaches_in(&config, dst) {
                     return Err(ENETUNREACH);
                 }
+                if !crate::net::leaves_by_in(&config, dst, sk.common.device()) {
+                    return Err(ENETUNREACH);
+                }
                 self.ensure_bound(sk)?;
                 let source = crate::net::source_ip_in(&config, dst);
                 crate::socket::udp::with_locked_masked(self, |s| {
@@ -542,26 +578,8 @@ impl ProtoOps for UdpSock {
             } else {
                 dest.0
             };
-            if msg.flags & MSG_DONTROUTE != 0
-                && !crate::net::is_local_addr_in(&config, dst)
-                && !crate::net::is_broadcast_addr_in(&config, dst)
-                && !crate::net::on_link_in(&config, dst)
-            {
-                return Err(ENETUNREACH); // ENETUNREACH: no directly connected route.
-            }
-            if crate::net::is_broadcast_addr_in(&config, dst) && !sk.common.broadcast() {
-                return Err(EACCES);
-            }
+            let src = source_for(&config, sk, dst, s.local_ip(), msg.flags, msg.info.as_ref())?;
             let port = s.local.ok_or(EADDRNOTAVAIL)?.1;
-            let local = s.local_ip();
-            let src = if local == ANY {
-                crate::net::source_ip_in(&config, dst)
-            } else {
-                local
-            };
-            if src[0] == 127 && !crate::net::is_local_addr_in(&config, dst) {
-                return Err(EINVAL);
-            }
             if s.cork.is_none() && msg.flags & MSG_MORE == 0 {
                 return Ok(SendPlan::Immediate {
                     src,
@@ -654,6 +672,9 @@ impl ProtoOps for UdpSock {
         match result {
             Ok(()) => counters::count(Mib::UdpOutDatagrams),
             Err(ENOBUFS) => counters::count(Mib::UdpSndbufErrors),
+            Err(EMSGSIZE) => too_big(sk, (dst, dst_port), |report| {
+                with_locked_masked(self, |s| report.tell(sk, &mut s.errors, s.peer.is_some()))
+            }),
             Err(_) => {}
         }
         if let SendPlan::Flush {
@@ -680,9 +701,10 @@ impl ProtoOps for UdpSock {
         if msg.flags & MSG_OOB != 0 {
             return Err(EOPNOTSUPP);
         }
-        if msg.flags & 0x2000 != 0 {
-            return Err(EAGAIN);
-        } // MSG_ERRQUEUE: no extended error queue.
+        let wants = Wants::of(sk);
+        if msg.flags & MSG_ERRQUEUE != 0 {
+            return crate::socket::udp::with_locked_masked(self, |s| s.errors.take(sk, msg, wants));
+        }
         let deadline = sk.common.rcv_deadline();
         wait_until(
             sk,
@@ -693,34 +715,8 @@ impl ProtoOps for UdpSock {
                 if pending != 0 {
                     return Some(Err(pending));
                 }
-                let result = crate::socket::udp::with_locked_masked(self, |s| {
-                    let Some(packet) = s.rx.front() else {
-                        return if sk.common.shut_rd() {
-                            Some(Ok(0))
-                        } else {
-                            None
-                        };
-                    };
-                    let len = packet.data.len();
-                    let n = len.min(msg.cap);
-                    if msg.data.try_reserve(n).is_err() {
-                        return Some(Err(crate::syscall::errno::ENOMEM));
-                    }
-                    msg.data.extend_from_slice(&packet.data[..n]);
-                    msg.from = Some(SockAddr::Inet {
-                        addr: packet.src_addr,
-                        port: packet.src_port,
-                    });
-                    if n < len {
-                        msg.out_flags |= MSG_TRUNC;
-                    }
-                    if msg.flags & MSG_PEEK == 0 {
-                        s.rx.pop_front();
-                        s.rx_bytes -= len + DATAGRAM_OVERHEAD;
-                    }
-                    Some(Ok(if msg.flags & MSG_TRUNC != 0 { len } else { n }))
-                });
-                result
+                crate::socket::udp::with_locked_masked(self, |s| s.rx.take(msg, wants))
+                    .or_else(|| sk.common.shut_rd().then_some(Ok(0)))
             },
         )
     }
@@ -754,20 +750,13 @@ impl ProtoOps for UdpSock {
         let (readable, writable) = crate::socket::udp::with_locked_masked(self, |s| {
             (!s.rx.is_empty(), !s.flushing_cork)
         });
-        let mut bits = if writable { 4 } else { 0 }; // POLLOUT
-        if readable || sk.common.shut_rd() {
-            bits |= 1;
-            if sk.common.shut_rd() {
-                bits |= 0x2000;
-            }
+        let errors = crate::socket::udp::with_locked_masked(self, |s| !s.errors.is_empty());
+        poll_bits(sk, readable, writable, errors)
+    }
+    fn option_set(&self, sk: &Socket, level: i32, name: i32) {
+        if (level, name) == (IPPROTO_IP, IP_RECVERR) && !sk.common.recverr() {
+            crate::socket::udp::with_locked_masked(self, |s| s.errors.clear());
         }
-        if sk.common.peek_error() != 0 {
-            bits |= 8;
-        }
-        if sk.common.shut_rd() && sk.common.shut_wr() {
-            bits |= 16;
-        }
-        bits
     }
     fn release(&self, _sk: &Socket) {
         with_registry(|registry| {
@@ -780,7 +769,7 @@ impl ProtoOps for UdpSock {
                 s.source = None;
                 s.cork = None;
                 s.rx.clear();
-                s.rx_bytes = 0;
+                s.errors.clear();
             });
         });
     }
@@ -798,7 +787,7 @@ pub fn bound_sockets() -> Result<Vec<Weak<Socket>>, i32> {
 impl UdpSock {
     pub fn endpoints(&self) -> Option<(([u8; 4], u16), Option<([u8; 4], u16)>, usize, usize)> {
         with_locked_masked(self, |s| {
-            Some(((s.local_ip(), s.local?.1), s.peer, s.cork.as_ref().map_or(0, |c| c.data.len()), s.rx_bytes))
+            Some(((s.local_ip(), s.local?.1), s.peer, s.cork.as_ref().map_or(0, |c| c.data.len()), s.rx.bytes()))
         })
     }
 }

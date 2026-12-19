@@ -28,7 +28,7 @@ fn ssh_sets_nodelay_on_the_transport_fd_before_its_first_write() {
             "// SERVER_SETUP",
             between(
                 daemon,
-                "fn handle_connection(fd: Fd, host_key: &HostKey) {",
+                "fn handle_connection(fd: Fd, peer: Ipv4Addr, host_key: &HostKey) {",
                 "    let account = match",
             ),
         );
