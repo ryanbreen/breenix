@@ -412,6 +412,7 @@ impl Caller {
     fn groups(&self, parsed: &Parsed, account: &mut Account) -> Result<(), u8> {
         let find = |name: &OsStr| {
             launch::group(name)
+                .map_err(|e| self.fail(&[b"/etc/group: ", bu_diag::file_error(&e).as_bytes()]))?
                 .ok_or_else(|| self.fail(&[b"group ", name.as_bytes(), b" does not exist"]))
         };
         let primary = value(parsed, "group").map(find).transpose()?;

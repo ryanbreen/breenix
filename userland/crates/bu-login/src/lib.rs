@@ -18,7 +18,7 @@ use bu_opt::{Parsed, Spec};
 use libbreenix::accounts::{self, session};
 use std::{
     ffi::{OsStr, OsString},
-    io::{self, Write},
+    io::{self, Read, Write},
     os::unix::ffi::OsStrExt,
     path::Path,
     process::ExitCode,
@@ -35,6 +35,19 @@ fn complain(name: &str, parts: &[&[u8]]) {
     line.extend(parts.concat());
     line.push(b'\n');
     let _ = io::stderr().lock().write_all(&line);
+}
+
+/// A file read whole for a lookup. Like the accounts library, refuse one over
+/// 1 MiB, so that no answer comes from a part of it.
+fn database(path: &Path) -> io::Result<Vec<u8>> {
+    const LIMIT: u64 = 1024 * 1024;
+    let mut data = Vec::new();
+    let file = std::fs::File::open(path)?;
+    file.take(LIMIT + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > LIMIT {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(data)
 }
 
 /// `WHAT: 'OPERAND'`, with the operand's own bytes.

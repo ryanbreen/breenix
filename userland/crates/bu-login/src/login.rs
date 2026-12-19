@@ -364,7 +364,7 @@ impl Login<'_> {
         // An absolute file names the quiet accounts or shells. An empty file
         // makes each login quiet.
         let listed = |path: &Path| {
-            let Ok(text) = std::fs::read(path) else {
+            let Ok(text) = super::database(path) else {
                 return false;
             };
             text.is_empty()

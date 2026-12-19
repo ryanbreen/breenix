@@ -378,6 +378,23 @@ def test_diagnostics_keep_bytes():
         assert done.returncode == 1 and bad in done.stderr and "\ufffd".encode() not in done.stderr, (tool, argv, done)
 
 
+def test_large_files_are_refused():
+    """The account library's 1 MiB limit holds for each lookup, so a row
+    behind it is not found and the file is not read to its end."""
+    rows = Path("/etc/passwd").read_text().splitlines()
+    padding = "\n" * 1_100_000
+    put("/etc/passwd", padding + next(row for row in rows if row.startswith("ub:")) + "\n")
+    done = subprocess.run([BINS / "vlock", "-c"], user=2002, group=2002, capture_output=True, stdin=subprocess.DEVNULL)
+    assert done.returncode == 1 and b"/etc/passwd: " in done.stderr, done
+    reset()
+    put("/etc/hushlogins", padding + "ua\n")
+    Terminal("/bin/login", "ua").password().send(b"exit\n").end(0)
+    assert b"Last login" in Terminal("/bin/login", "ua").password().send(b"exit\n").end(0)
+    put("/etc/hushlogins", "ua\n")
+    assert b"Last login" not in Terminal("/bin/login", "ua").password().send(b"exit\n").end(0)
+    Path("/etc/hushlogins").unlink()
+
+
 def test_getty():
     put("/etc/issue", "line \\l\n")
     t = Terminal(BINS / "agetty", "@line", attach=False)

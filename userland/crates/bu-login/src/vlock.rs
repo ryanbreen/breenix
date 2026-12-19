@@ -5,7 +5,7 @@
 //! itself. Run by anyone else it has su ask for that user's password, so a
 //! locker does not read the shadow file. Only root may stop console switching.
 use super::{
-    complain, decimal, has,
+    complain, database, decimal, has,
     input::{self, Held, Input, Modes, Stop},
     log, parse, quoted, root, value,
 };
@@ -84,7 +84,9 @@ impl Keys {
     fn find() -> Result<Self, String> {
         let uid = session::real_uid();
         if uid != 0 {
-            let name = user_name(uid).ok_or("no account has this user ID")?;
+            let name = user_name(uid)
+                .map_err(|e| format!("/etc/passwd: {}", bu_diag::file_error(&e)))?
+                .ok_or("no account has this user ID")?;
             return Ok(Self::Su(name));
         }
         let user = std::env::var("USER")
@@ -108,12 +110,12 @@ impl Keys {
 }
 
 /// Read only /etc/passwd: the caller may not read the shadow file.
-fn user_name(uid: u32) -> Option<String> {
-    let text = std::fs::read(root().join("etc/passwd")).ok()?;
-    text.split(|&b| b == b'\n')
+fn user_name(uid: u32) -> std::io::Result<Option<String>> {
+    Ok(database(&root().join("etc/passwd"))?
+        .split(|&b| b == b'\n')
         .filter_map(accounts::parse::Passwd::parse)
         .find(|entry| entry.uid == uid)
-        .and_then(|entry| String::from_utf8(entry.fields[0].to_vec()).ok())
+        .and_then(|entry| String::from_utf8(entry.fields[0].to_vec()).ok()))
 }
 
 fn run(parsed: &bu_opt::Parsed) -> Result<(), Vec<u8>> {

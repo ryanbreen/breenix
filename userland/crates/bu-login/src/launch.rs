@@ -273,10 +273,10 @@ fn code(status: ExitStatus) -> u8 {
 }
 
 /// Look up a group by name in `/etc/group`.
-pub fn group(name: &OsStr) -> Option<u32> {
-    let text = std::fs::read(super::root().join("etc/group")).ok()?;
-    text.split(|&b| b == b'\n')
+pub fn group(name: &OsStr) -> io::Result<Option<u32>> {
+    Ok(super::database(&super::root().join("etc/group"))?
+        .split(|&b| b == b'\n')
         .filter_map(accounts::parse::Group::parse)
         .find(|group| group.fields[0] == name.as_bytes())
-        .map(|group| group.gid)
+        .map(|group| group.gid))
 }
