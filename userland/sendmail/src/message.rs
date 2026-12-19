@@ -144,11 +144,30 @@ pub fn parse(
             headers.push(bytes);
         }
     }
-    let mut visible = Vec::new();
-    for header in headers {
+    // RFC 5322 section 3.6.6 puts the newest resent block first.
+    let key_of = |header: &Vec<u8>| {
         let colon = header.iter().position(|&b| b == b':').unwrap();
-        let key = header[..colon].trim_ascii_end().to_ascii_lowercase();
-        if extract && matches!(key.as_slice(), b"to" | b"cc" | b"bcc") {
+        header[..colon].trim_ascii_end().to_ascii_lowercase()
+    };
+    let start = headers
+        .iter()
+        .position(|h| key_of(h).starts_with(b"resent-"));
+    let mut seen_date = false;
+    let mut ended = false;
+    let mut visible = Vec::new();
+    for (index, header) in headers.into_iter().enumerate() {
+        let colon = header.iter().position(|&b| b == b':').unwrap();
+        let key = key_of(&header);
+        let field = if let Some(first) = start {
+            if index >= first {
+                ended |= !key.starts_with(b"resent-") || (seen_date && key == b"resent-date");
+                seen_date |= key == b"resent-date";
+            }
+            key.strip_prefix(b"resent-").filter(|_| !ended)
+        } else {
+            Some(key.as_slice())
+        };
+        if extract && matches!(field, Some(b"to" | b"cc" | b"bcc")) {
             let value: Vec<_> = header[colon + 1..]
                 .iter()
                 .copied()

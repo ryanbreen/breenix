@@ -11,7 +11,8 @@ that accepts plain SMTP. This command has no queue or daemon mode.
 .SH OPTIONS
 .TP
 .B \-t
-Add To, Cc, and Bcc addresses to the envelope. Blind copy fields and
+Add To, Cc, and Bcc addresses to the envelope. For resent messages, use the
+newest block of Resent-To, Resent-Cc, and Resent-Bcc instead. Blind copy fields and
 their continuations are removed before transmission.
 .TP
 .B \-f ADDRESS
