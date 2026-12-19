@@ -16,7 +16,7 @@ Submit standard input to SMTPHOST on SMTPPORT (default local relay, port 25).
   -t     include recipients from To, Cc, and Bcc fields
   -f     select the return address for the envelope
   -i, -oi  read through EOF, even across a single-dot line
-Blind addresses are removed from the message. Lines hold up to 998 bytes,
+Blind addresses are removed from the message. Body lines split at 998 bytes,
 headers up to 64 KiB, and the envelope up to 1024 recipients.";
 
 struct Relay(BufReader<TcpStream>);
@@ -119,10 +119,13 @@ fn submit(
         }
         data_line(&mut out, b"")?;
         if let Some(first) = message.first {
-            data_line(&mut out, &first)?;
+            for chunk in first.chunks(998) {
+                data_line(&mut out, chunk)?;
+            }
         }
         if !message.done {
-            while let Some(bytes) = message::line(input, ignore_dot)? {
+            let mut continued = message.continued;
+            while let Some(bytes) = message::line(input, ignore_dot, &mut continued, 998)? {
                 data_line(&mut out, &bytes)?;
             }
         }

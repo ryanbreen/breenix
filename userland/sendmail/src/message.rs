@@ -1,6 +1,6 @@
 //! RFC 5322 sections 2.2, 3.4, and 3.6.3. Keep the original field bytes
 //! for transport and unfold a separate copy only for envelope extraction.
-use std::io::{self, BufRead, Read};
+use std::io::{self, BufRead};
 
 pub fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "invalid message or address")
@@ -10,24 +10,53 @@ pub struct Message {
     pub recipients: Vec<Vec<u8>>,
     pub headers: Vec<Vec<u8>>,
     pub done: bool,
+    pub continued: bool,
     pub first: Option<Vec<u8>>,
 }
 
-pub fn line(input: &mut impl BufRead, ignore_dot: bool) -> io::Result<Option<Vec<u8>>> {
+// Split body data without interpreting a trailing fragment as a dot line.
+// During header recognition retain a whole field line up to the header budget.
+pub fn line(
+    input: &mut impl BufRead,
+    ignore_dot: bool,
+    continued: &mut bool,
+    limit: usize,
+) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
-    if input.take(1001).read_until(b'\n', &mut bytes)? == 0 {
-        return Ok(None);
-    }
-    if bytes.last() == Some(&10) {
-        bytes.pop();
-        if bytes.last() == Some(&13) {
-            bytes.pop();
+    let fragment = *continued;
+    *continued = false;
+    loop {
+        let buf = input.fill_buf()?;
+        if buf.is_empty() {
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        let end = buf
+            .iter()
+            .take(limit - bytes.len())
+            .position(|b| matches!(b, 10 | 13))
+            .unwrap_or(buf.len().min(limit - bytes.len()));
+        bytes.extend_from_slice(&buf[..end]);
+        let next = buf.get(end).copied();
+        input.consume(end);
+        match next {
+            Some(b @ (10 | 13)) => {
+                input.consume(1);
+                if b == 13 && input.fill_buf()?.first() == Some(&10) {
+                    input.consume(1);
+                }
+                break;
+            }
+            Some(_) => {
+                *continued = true;
+                break;
+            }
+            None => {}
         }
     }
-    if bytes.len() > 998 || bytes.contains(&13) {
-        return Err(invalid());
-    }
-    Ok((ignore_dot || bytes != b".").then_some(bytes))
+    Ok((ignore_dot || fragment || bytes != b".").then_some(bytes))
 }
 
 // Split outside a quoted local part, domain literal, angle address, or
@@ -115,9 +144,10 @@ pub fn parse(
     let mut headers: Vec<Vec<u8>> = Vec::new();
     let mut first = None;
     let mut size = 0;
+    let mut continued = false;
     let mut done = false;
     loop {
-        let Some(bytes) = line(input, ignore_dot)? else {
+        let Some(bytes) = line(input, ignore_dot, &mut continued, 65537)? else {
             done = true;
             break;
         };
@@ -133,7 +163,7 @@ pub fn parse(
             break;
         }
         size += bytes.len() + 2;
-        if size > 65536 {
+        if bytes.len() > 998 || size > 65536 {
             return Err(invalid());
         }
         if continuation {
@@ -187,5 +217,6 @@ pub fn parse(
         recipients,
         first,
         done,
+        continued,
     })
 }
