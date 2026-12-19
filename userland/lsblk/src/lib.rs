@@ -309,6 +309,7 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
                 "RO" => prop("ro").to_string().into_bytes(),
                 "RM" => prop("removable").to_string().into_bytes(),
                 "MOUNTPOINT" => target.to_vec(),
+                "MOUNTPOINTS" if !raw => target.to_vec(),
                 "MOUNTPOINTS" => targets.join(&b'\n'),
                 "FSTYPE" => id.kind.clone(),
                 "FSVER" => id.version.clone(),
@@ -331,6 +332,21 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
             });
         }
         table.push(row)?;
+        if !raw && cols.iter().any(|c| c == "MOUNTPOINTS") {
+            for t in targets.iter().skip(1) {
+                table.push(
+                    cols.iter()
+                        .map(|c| {
+                            if c == "MOUNTPOINTS" {
+                                t.to_vec()
+                            } else {
+                                Vec::new()
+                            }
+                        })
+                        .collect(),
+                )?;
+            }
+        }
     }
     table.print(out, &cols, !has("noheadings"), raw)?;
     Ok(0)
