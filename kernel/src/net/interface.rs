@@ -702,7 +702,7 @@ impl Table {
         self.refresh();
     }
 
-    /// Add the lease's default route, unless `eth0` is down or it has none.
+    /// Add the lease's default route, unless `eth0` is down or the lease has no gateway.
     fn add_lease_gateway(&mut self) {
         let Some(lease) = self.lease.filter(|lease| lease.gateway != ANY && self.up) else {
             return;

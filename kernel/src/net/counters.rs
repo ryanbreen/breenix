@@ -154,8 +154,8 @@ pub fn icmp_sent(kind: u8) {
     }
 }
 
-/// Count an ICMP message this host had no memory to build: an attempt, and the
-/// one kind of failure found within ICMP, which is all icmpOutErrors counts.
+/// Count an ICMP message this host had no memory to build: an attempt, and a
+/// failure within ICMP, the kind RFC 2011's icmpOutErrors counts.
 pub fn icmp_unbuilt() {
     count(Mib::IcmpOutMsgs);
     count(Mib::IcmpOutErrors);

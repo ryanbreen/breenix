@@ -402,7 +402,7 @@ pub fn maintain(mac: [u8; 6], carrier: bool) {
     let change = |from, to| {
         CONTROL.compare_exchange(from, to, Ordering::AcqRel, Ordering::Relaxed).is_ok()
     };
-    // Take the request up only if nothing has replaced it since it was read.
+    // Take the request up unless another has replaced it since it was read.
     if !change(control, held | request) {
         return;
     }
