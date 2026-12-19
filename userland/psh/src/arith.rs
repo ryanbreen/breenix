@@ -338,24 +338,57 @@ impl Reader<'_> {
         let rest = &self.text[self.pos..];
         let len = rest
             .iter()
-            .take_while(|&&b| b.is_ascii_alphanumeric() || b == b'_')
+            .take_while(|&&b| b.is_ascii_alphanumeric() || b"_@#".contains(&b))
             .count();
         self.pos += len;
-        let digits = &rest[..len];
-        let (radix, digits) = match digits {
+        let text = &rest[..len];
+        let (radix, digits) = match text {
             [b'0', b'x' | b'X', rest @ ..] => (16, rest),
             [b'0', rest @ ..] => (8, rest),
-            _ => (10, digits),
+            _ => match text.iter().position(|&b| b == b'#') {
+                Some(end) => (self.base(&text[..end])?, &text[end + 1..]),
+                None => (10, text),
+            },
         };
+        if digits.contains(&b'#') {
+            return self.fail("invalid number");
+        }
+        if digits.is_empty() && text.ends_with(b"#") {
+            return self.fail("invalid integer constant");
+        }
         let mut value = 0_i64;
         for &b in digits {
-            let Some(digit) = char::from(b).to_digit(radix) else {
+            let Some(digit) = digit(b, radix) else {
                 return self.fail("value too great for base");
             };
-            value = value.wrapping_mul(radix.into()).wrapping_add(digit.into());
+            value = value.wrapping_mul(radix).wrapping_add(digit);
         }
         Ok(value)
     }
+
+    /// The base of a constant such as `16#ff`.
+    fn base(&self, text: &[u8]) -> Value {
+        let base = std::str::from_utf8(text).ok().and_then(plain_number);
+        match base.filter(|base| (2..=64).contains(base)) {
+            Some(base) => Ok(base),
+            None => self.fail("invalid arithmetic base"),
+        }
+    }
+}
+
+/// The value of a digit in a base up to 64. Letters have two cases only in a
+/// base over 36.
+fn digit(b: u8, radix: i64) -> Option<i64> {
+    let value = match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'z' => b - b'a' + 10,
+        b'A'..=b'Z' if radix <= 36 => b - b'A' + 10,
+        b'A'..=b'Z' => b - b'A' + 36,
+        b'@' => 62,
+        b'_' => 63,
+        _ => return None,
+    };
+    Some(value.into()).filter(|value| *value < radix)
 }
 
 /// A decimal value that does not start with 0, which is the usual variable.

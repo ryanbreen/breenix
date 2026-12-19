@@ -11,6 +11,7 @@
     {"id": "splitting-bytes", "argv": [], "source": "gnu"},
     {"id": "arithmetic", "argv": [], "source": "gnu"},
     {"id": "arithmetic-errors", "argv": [], "source": "gnu"},
+    {"id": "arithmetic-bases", "argv": [], "source": "gnu"},
     {"id": "arithmetic-commands", "argv": [], "source": "manual"},
     {"id": "command-substitution", "argv": [], "source": "gnu"},
     {"id": "patterns", "argv": [], "source": "gnu"},
