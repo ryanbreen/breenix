@@ -116,7 +116,7 @@ impl Shell {
         };
         let bytewise = self.charset() == Charset::Bytes;
         editor.start(specials, bytewise);
-        let notify = first && self.option(Opt::Notify);
+        let notify = first && self.notifies();
         if notify {
             self.traps.watch_children();
         }

@@ -119,6 +119,9 @@ pub struct Job {
     modes: Option<Termios>,
     /// Whether its state changed since the user heard of it.
     changed: bool,
+    /// Whether the user heard of its end. It leaves the list at the next
+    /// prompt, so that `wait` still finds it before that.
+    told: bool,
 }
 
 impl Job {
@@ -497,6 +500,7 @@ impl Shell {
             terminal: false,
             modes: None,
             changed: false,
+            told: false,
         }
     }
 
@@ -549,6 +553,11 @@ impl Shell {
             let found = pids.iter().find_map(|&pid| look(pid, false));
             if found.is_some() {
                 break found;
+            }
+            if self.notifies() {
+                self.poll_other_jobs(pids);
+                let text = self.changes();
+                self.error_text(&text);
             }
             // Its one result is the error of an interrupted call.
             let _ = old.suspend_without(handled);
@@ -665,10 +674,16 @@ impl Shell {
 
     /// See which jobs have changed, without waiting.
     pub fn poll_jobs(&mut self) {
+        self.poll_other_jobs(&[]);
+    }
+
+    /// The same, without the job that has one of these processes.
+    fn poll_other_jobs(&mut self, pids: &[i32]) {
         if self.jobs.inherited {
             return;
         }
-        for job in &mut self.jobs.list {
+        let other = |job: &&mut Job| !job.processes.iter().any(|p| pids.contains(&p.pid));
+        for job in self.jobs.list.iter_mut().filter(other) {
             let before = job.state();
             let control = job.group.is_some();
             for process in &mut job.processes {
@@ -684,6 +699,11 @@ impl Shell {
         }
     }
 
+    /// Whether the user hears of a job at once, for `set -b`.
+    pub fn notifies(&self) -> bool {
+        self.interactive && self.control && self.option(Opt::Notify)
+    }
+
     /// Tell the user which jobs have changed.
     pub fn notify(&mut self) -> bool {
         let text = self.news();
@@ -691,17 +711,24 @@ impl Shell {
         !text.is_empty()
     }
 
-    /// The lines for jobs that stopped or ended since the last call.
+    /// The lines for jobs that stopped or ended since the last call, before
+    /// a prompt.
     pub fn news(&mut self) -> Bytes {
         self.poll_jobs();
+        let text = self.changes();
+        self.drop_ended(|job| job.told);
+        text
+    }
+
+    fn changes(&mut self) -> Bytes {
         let mut text = Vec::new();
         for job in self.jobs.list.iter().filter(|job| job.changed) {
             if job.state() != State::Running {
                 text.extend(self.jobs.line(job, false));
             }
         }
-        self.drop_ended(|job| job.changed);
         for job in &mut self.jobs.list {
+            job.told |= job.changed && job.ended();
             job.changed = false;
         }
         text

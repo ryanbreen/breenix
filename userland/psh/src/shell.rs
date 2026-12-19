@@ -506,7 +506,7 @@ impl Shell {
 
     /// Read a line that the terminal edits, if there is one.
     fn read_plain(&mut self, first: bool) -> io::Result<Option<Bytes>> {
-        let notify = self.interactive && first && self.option(Opt::Notify);
+        let notify = first && self.notifies();
         if notify {
             self.traps.watch_children();
         }
