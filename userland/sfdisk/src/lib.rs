@@ -171,6 +171,50 @@ pub fn space(t: &Table) -> Result<(usize, usize)> {
     }
     Ok((start, t.last))
 }
+const FLAGS: [&str; 3] = [
+    "RequiredPartition",
+    "NoBlockIOProtocol",
+    "LegacyBIOSBootable",
+];
+fn attributes(s: &str) -> Result<usize> {
+    if let Some(hex) = s.strip_prefix("0x") {
+        return usize::from_str_radix(hex, 16).map_err(|_| invalid());
+    }
+    let mut value = 0;
+    for token in s.split_whitespace() {
+        if let Some(bits) = token.strip_prefix("GUID:") {
+            for bit in bits.split(',') {
+                let n = bit.parse::<usize>().map_err(|_| invalid())?;
+                if !(48..64).contains(&n) {
+                    return Err(invalid());
+                }
+                value |= 1 << n;
+            }
+        } else {
+            value |= 1 << FLAGS.iter().position(|&v| v == token).ok_or_else(invalid)?;
+        }
+    }
+    Ok(value)
+}
+fn attribute_names(value: usize) -> Result<String> {
+    if value & 0x0000_ffff_ffff_fff8 != 0 {
+        return Err(invalid());
+    }
+    let mut names: Vec<_> = FLAGS
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| value & (1 << i) != 0)
+        .map(|(_, name)| name.to_string())
+        .collect();
+    let bits: Vec<_> = (48..64)
+        .filter(|i| value & (1 << i) != 0)
+        .map(|i| i.to_string())
+        .collect();
+    if !bits.is_empty() {
+        names.push(format!("GUID:{}", bits.join(",")))
+    }
+    Ok(names.join(" "))
+}
 fn fields(line: &str) -> Result<Vec<&str>> {
     let mut quoted = false;
     let parts = line
@@ -240,11 +284,7 @@ fn add(t: &mut Table, slot: Option<usize>, line: &str) -> Result<()> {
                     .replace("\\x5c", "\\")
             }
             "uuid" if t.gpt => p.uuid = Uuid::parse(v.as_bytes()).ok_or_else(invalid)?,
-            "attrs" if t.gpt => {
-                p.attributes =
-                    usize::from_str_radix(v.trim_matches('"').trim_start_matches("0x"), 16)
-                        .map_err(|_| invalid())?
-            }
+            "attrs" if t.gpt => p.attributes = attributes(v.trim_matches('"'))?,
             _ => return Err(invalid()),
         }
     }
@@ -444,7 +484,7 @@ fn dump(out: &mut impl Write, t: &Table, path: &[u8], json: bool) -> Result<()> 
                     )?
                 }
                 if p.attributes != 0 {
-                    write!(out, ", attrs=\"0x{:x}\"", p.attributes)?
+                    write!(out, ", attrs=\"{}\"", attribute_names(p.attributes)?)?
                 }
             }
             writeln!(out)?
