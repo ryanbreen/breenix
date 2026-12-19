@@ -111,9 +111,13 @@ bdev --host arm64-dev build bobj
 bdev --host arm64-dev test yes
 ```
 
-Before the first `bdev test`, build btest and bcargo in the guest as
-[userland/btest/README.md](../userland/btest/README.md) describes under
-"Bootstrap on the box". `provision` has already done "Provision the box once".
+`bdev test` runs the image's `/usr/bin/btest`, which `bdev sync-userland` and
+`upgrade` keep current. Update the userland when a suite needs a newer btest
+than the VM has. `provision` has already done "Provision the box once" in
+[userland/btest/README.md](../userland/btest/README.md), and "Bootstrap on the
+box" is not needed here. Earlier configurations set `btest_path` to a copy in
+`~/bin`, which syncs and upgrades do not refresh. `upgrade` changes that
+setting; to change it sooner, set `btest_path` to `/usr/bin/btest`.
 
 A script that edits a file and rebuilds at once can be told the build is
 fresh: BreenFS file times are whole seconds, and builds here take less
