@@ -71,9 +71,10 @@ umask 077
 dir=$(mktemp -d "${TMPDIR:-/tmp}/gzexe.XXXXXXXXXX") || exit 1
 trap 'rm -rf "$dir"' 0
 trap 'exit 1' HUP INT TERM
-tail -n +START < "$0" | gzip -dc > "$dir/program" || exit 1
-chmod 700 "$dir/program" || exit 1
-"$dir/program" "$@"
+program="$dir/${0##*/}"
+tail -n +START < "$0" | gzip -dc > "$program" || exit 1
+chmod 700 "$program" || exit 1
+"$program" "$@"
 exit $?
 "#;
 
