@@ -169,7 +169,12 @@ impl Defaults {
             (first..=last).rev().find(|n| !used.contains(n))
         } else {
             let max = self.number(&format!("{kind}_MAX"), 60000)?;
-            (min.max(1)..=max).find(|n| !used.contains(n))
+            let next = used
+                .range(..=max)
+                .next_back()
+                .map_or(1, |id| id + 1)
+                .max(min);
+            (next <= max && next != u32::MAX).then_some(next)
         };
         result.ok_or_else(|| "ID range exhausted".into())
     }

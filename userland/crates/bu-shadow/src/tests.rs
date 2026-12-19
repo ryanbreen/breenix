@@ -107,3 +107,13 @@ fn existing_home() {
     assert!(!f.0.join("home/b/default").exists());
     assert!(index(&Db::load(&f.0).unwrap().users, b"b").is_some());
 }
+#[test]
+fn above_gaps() {
+    let f = Fixture::new("gaps");
+    f.cmd("useradd", &[b"-u", b"1002", b"z"]).unwrap();
+    f.cmd("useradd", &[b"b"]).unwrap();
+    f.cmd("groupadd", &[b"team"]).unwrap();
+    let db = Db::load(&f.0).unwrap();
+    assert_eq!(db.users.last().unwrap()[2], b"1003");
+    assert_eq!(db.groups.last().unwrap()[2], b"1004");
+}
