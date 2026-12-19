@@ -182,7 +182,10 @@ impl Options {
         }
         let mut ftp = Session::open(stream, self.verbose, self.passive)?;
         if !self.no_login {
-            autologin(&mut ftp, host)?;
+            if let Err(error) = autologin(&mut ftp, host) {
+                eprintln!("ftp: login failed: {error}");
+                return Ok(ftp);
+            }
         }
         ftp.verbose = false;
         let answer = ftp.command(b"SYST", None)?;
@@ -323,43 +326,55 @@ fn run(args: &[OsString]) -> io::Result<()> {
     let mut session = if hosts.is_empty() {
         None
     } else {
-        Some(opts.open(&hosts)?)
+        match opts.open(&hosts) {
+            Ok(ftp) => Some(ftp),
+            Err(error) if terminal => {
+                eprintln!("ftp: {error}");
+                None
+            }
+            Err(error) => return Err(error),
+        }
     };
     loop {
         let next = line(opts.prompt.as_deref().unwrap_or_default())?;
-        let parsed = words(next.as_deref().unwrap_or(b"quit"))?;
-        let args: Vec<_> = parsed.iter().map(Vec::as_slice).collect();
-        match args.as_slice() {
-            [] => {}
-            [b"close" | b"disconnect" | b"quit" | b"bye" | b"exit"] => {
-                if let Some(mut ftp) = session.take() {
-                    ftp.expect(b"QUIT", None, b'2')?;
-                }
-                if !matches!(args[0], b"close" | b"disconnect") {
-                    return Ok(());
-                }
-            }
-            [b"help" | b"?", ..] => println!("{HELP}"),
-            [b"open", rest @ ..] if session.is_none() => session = Some(opts.open(rest)?),
-            [b"lcd", dir] => std::env::set_current_dir(OsStr::from_bytes(dir))?,
-            [b"prompt"] => opts.no_prompt = !opts.no_prompt,
-            [b"passive"] => {
-                opts.passive = !opts.passive;
-                if let Some(ftp) = &mut session {
-                    ftp.passive = opts.passive;
-                }
-            }
-            _ => {
-                let ftp = session
-                    .as_mut()
-                    .ok_or_else(|| io::Error::other("not connected"))?;
-                if let Err(e) = execute(ftp, &args, &opts) {
-                    if !terminal {
-                        return Err(e);
+        let mut quit = false;
+        let command = (|| -> io::Result<()> {
+            let parsed = words(next.as_deref().unwrap_or(b"quit"))?;
+            let args: Vec<_> = parsed.iter().map(Vec::as_slice).collect();
+            match args.as_slice() {
+                [] => {}
+                [b"close" | b"disconnect" | b"quit" | b"bye" | b"exit"] => {
+                    if let Some(mut ftp) = session.take() {
+                        ftp.expect(b"QUIT", None, b'2')?;
                     }
-                    eprintln!("ftp: {e}");
+                    if !matches!(args[0], b"close" | b"disconnect") {
+                        quit = true;
+                    }
+                }
+                [b"help" | b"?", ..] => println!("{HELP}"),
+                [b"open", rest @ ..] if session.is_none() => session = Some(opts.open(rest)?),
+                [b"lcd", dir] => std::env::set_current_dir(OsStr::from_bytes(dir))?,
+                [b"prompt"] => opts.no_prompt = !opts.no_prompt,
+                [b"passive"] => {
+                    opts.passive = !opts.passive;
+                    if let Some(ftp) = &mut session {
+                        ftp.passive = opts.passive;
+                    }
+                }
+                _ => {
+                    let ftp = session
+                        .as_mut()
+                        .ok_or_else(|| io::Error::other("not connected"))?;
+                    execute(ftp, &args, &opts)?;
                 }
             }
+            Ok(())
+        })();
+        if let Err(error) = command {
+            eprintln!("ftp: {error}");
+        }
+        if quit || next.is_none() {
+            return Ok(());
         }
     }
 }
