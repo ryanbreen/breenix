@@ -63,7 +63,7 @@ use std::{
 };
 fn restore(path: &Path) -> io::Result<Option<OsString>> {
     let name = path.file_name().unwrap_or_default().as_bytes();
-    if [b".gz".as_slice(), b".tgz", b"-gz", b".z", b"_z"]
+    if [b".gz".as_slice(), b".tgz", b".taz", b"-gz", b"-z", b".z", b"_z"]
         .iter()
         .any(|s| {
             name.get(name.len().saturating_sub(s.len())..)
