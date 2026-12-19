@@ -18,6 +18,14 @@
       ],
       "source": "gnu",
       "fixture": "records"
+    },
+    {
+      "id": "hostile",
+      "argv": [
+        "raw"
+      ],
+      "source": "gnu",
+      "fixture": "raw"
     }
   ]
 }

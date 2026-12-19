@@ -1,6 +1,6 @@
 use bu_opt::{Arg::*, Spec};
 use bu_time::{Timestamp, Zone};
-use bu_utmp::{self as db, column, Record};
+use bu_utmp::{self as db, Record, column};
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
@@ -61,7 +61,13 @@ fn dump(row: &Record, out: &mut dyn Write) -> io::Result<()> {
     let id = row.id.split(|&b| b == 0).next().unwrap_or_default();
     for (field, width) in [(id, 4), (&row.user, 8), (&row.line, 12), (&row.host, 20)] {
         line.extend_from_slice(b" [");
+        let start = line.len();
         column(&mut line, field, width);
+        for byte in &mut line[start..] {
+            if !(b' '..=b'~').contains(byte) || matches!(*byte, b'[' | b']') {
+                *byte = b'?';
+            }
+        }
         line.push(b']');
     }
     write!(line, " [{:<15}] [", row.ip().to_string())?;
