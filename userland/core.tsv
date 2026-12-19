@@ -211,6 +211,7 @@ crates/bu-flate
 crates/bu-fmt
 crates/bu-hash
 crates/bu-human
+crates/bu-inet
 crates/bu-io
 crates/bu-lines
 crates/bu-locale
