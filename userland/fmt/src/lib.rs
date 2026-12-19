@@ -219,8 +219,9 @@ impl Paragraph {
                 let mut cost = costs[j + 1];
                 if !last {
                     let deviation = col.abs_diff(opts.goal).min(1_000_000) as u64;
-                    cost = cost
-                        .saturating_add(deviation * deviation + if w.final_word { 0 } else { 100 });
+                    // A sentence break is worth three columns of deviation.
+                    let line_cost = if w.final_word { 91 } else { 100 };
+                    cost = cost.saturating_add(deviation * deviation + line_cost);
                     if i == j && i != 0 && self.words[i - 1].final_word {
                         cost = cost.saturating_add(30);
                     }
