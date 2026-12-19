@@ -1,4 +1,6 @@
 //! The parent binds before launching the client. Every reply stays on loopback.
+#[path = "submission.rs"]
+mod submission;
 use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, TcpListener, UdpSocket},
@@ -26,6 +28,12 @@ pub fn port(program: &str, id: &str) -> Option<u16> {
         ("tftp", "upload") => 49359,
         ("telnet", "escape") => 49360,
         ("ss", "bound") => 49361,
+        ("ftp", "files") => 49363,
+        ("ftp", "verbose") => 49364,
+        ("ftp", "prompt") => 49365,
+        ("sendmail", "headers") => 49366,
+        ("sendmail", "keep") => 49367,
+        ("sendmail", "stop") => 49368,
         _ => return None,
     })
 }
@@ -45,7 +53,7 @@ impl Peer {
             return Ok(p);
         };
         let addr = (Ipv4Addr::LOCALHOST, port);
-        if matches!(port, 49355 | 49357 | 49360) {
+        if matches!(port, 49355 | 49357 | 49360 | 49363..=49368) {
             let listener = TcpListener::bind(addr)?;
             p.listener = Some(listener.try_clone()?);
             p.worker = Some(thread::spawn(move || {
@@ -53,6 +61,8 @@ impl Peer {
                 stream.set_read_timeout(Some(TIME))?;
                 stream.set_write_timeout(Some(TIME))?;
                 match port {
+                    49363..=49365 => submission::ftp(stream, port),
+                    49366..=49368 => submission::smtp(stream, port),
                     49355 => {
                         check(source.port() == 49362)?;
                         let mut bytes = [0; 3];

@@ -110,6 +110,7 @@ fgrep = { path = "../../fgrep" }
 find = { path = "../../find" }
 flock = { path = "../../flock" }
 fold = { path = "../../fold" }
+ftp = { path = "../../ftp" }
 gawk = { path = "../../gawk" }
 getconf = { path = "../../getconf" }
 getopt = { path = "../../getopt" }
@@ -168,6 +169,7 @@ rmdir = { path = "../../rmdir" }
 script = { path = "../../script" }
 scriptreplay = { path = "../../scriptreplay" }
 sed = { path = "../../sed" }
+sendmail = { path = "../../sendmail" }
 seq = { path = "../../seq" }
 setsid = { path = "../../setsid" }
 sha1sum = { path = "../../sha1sum" }

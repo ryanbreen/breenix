@@ -134,6 +134,13 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
             profile.push_str("(allow network-inbound (local udp \"localhost:*\"))");
             profile.push_str("(allow network-outbound (remote udp \"localhost:*\"))");
         }
+        if program == "ftp" && case.id == "files" {
+            for data in 49369..=49374 {
+                profile.push_str(&format!(
+                    "(allow network-outbound (remote tcp \"localhost:{data}\"))"
+                ));
+            }
+        }
     }
     if program == "syslogd" && case.id == "route" {
         // The fixture sends to its own pathname inside the case directory.
