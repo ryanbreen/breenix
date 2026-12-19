@@ -7,7 +7,7 @@ mod adduser;
 pub(super) mod deluser;
 mod editor;
 mod groups;
-mod locks;
+pub(super) mod locks;
 mod passwords;
 mod profile;
 #[cfg(test)]
@@ -46,6 +46,7 @@ fn target<'a>(db: &'a Db, a: &Args, uid: u32) -> Result<&'a [u8]> {
 
 fn snapshot(root: &Path) -> Result<Db> {
     let _lock = ac::Lock::acquire_prefix(root)?;
+    locks::reclaim(root)?;
     let db = Db::load(root)?;
     db.validate_edit()?;
     Ok(db)

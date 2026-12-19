@@ -143,9 +143,11 @@ fn sweep(etc: &Path) -> Result<()> {
     Ok(())
 }
 
-// Under .pwd.lock, reclaim only our own abandoned hard links. A foreign
-// lock (even one containing a dead PID) has no matching private marker.
-fn reclaim(etc: &Path) -> Result<()> {
+/// Under .pwd.lock, and before a read of the databases. Reclaim only our own
+/// abandoned hard links. A foreign lock (even one containing a dead PID) has
+/// no matching private marker.
+pub(crate) fn reclaim(root: &Path) -> Result<()> {
+    let etc = root.join("etc");
     for name in NAMES {
         let path = etc.join(name);
         let Ok(lock) = fs::symlink_metadata(&path) else {
@@ -164,12 +166,12 @@ fn reclaim(etc: &Path) -> Result<()> {
         if pid as u32 != std::process::id() && !bu_sys::process_gone(pid) {
             continue;
         }
-        let dir = private(etc, pid as u32);
+        let dir = private(&etc, pid as u32);
         if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
             && fs::symlink_metadata(dir.join("pid"))
                 .is_ok_and(|m| (m.dev(), m.ino()) == (lock.dev(), lock.ino()))
         {
-            release(etc, &dir)?;
+            recover(root, pid as u32)?;
         }
     }
     Ok(())
@@ -181,7 +183,7 @@ pub(super) fn write(root: &Path, old: &Db, op: impl FnOnce(&Path) -> Result<()>)
     let dir = private(&etc, pid);
     let operate = || {
         let _lock = ac::Lock::acquire_prefix(root)?;
-        reclaim(&etc)?;
+        reclaim(root)?;
         sweep(&etc)?;
         fs::DirBuilder::new()
             .mode(0o700)

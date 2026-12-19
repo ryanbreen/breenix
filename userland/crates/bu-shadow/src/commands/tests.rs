@@ -187,9 +187,10 @@ fn a_killed_publication_leaves_a_whole_pair() {
     }
 }
 
-/// A directory in place of a staged file makes the cleaner fail.
+/// A directory in place of a staged file makes the cleaner fail. The next
+/// account command then starts from the original files.
 #[test]
-fn a_failed_rollback_keeps_the_original_files() {
+fn a_failed_rollback_is_left_to_the_next_writer() {
     for (group, blocked) in [(true, "passwd+"), (false, "gshadow+")] {
         let mut mixed = 0;
         for stop in 0.. {
@@ -208,6 +209,19 @@ fn a_failed_rollback_keeps_the_original_files() {
                     let saved = fs::read(private.join(format!("original-{name}"))).unwrap();
                     assert_eq!(saved, data, "step {stop}, {name}");
                 }
+                fs::remove_dir(&blocked).unwrap();
+                if stop % 2 == 0 {
+                    snapshot(&root).unwrap();
+                } else {
+                    let a = Args(bu_opt::Parsed {
+                        options: vec![],
+                        operands: vec![],
+                    });
+                    // Not a valid name, so that only the undo changes a file.
+                    crate::run("chage", &a, &root, b"-", false).unwrap_err();
+                }
+                assert!(original(&root), "step {stop}");
+                assert!(names(&root).is_empty(), "step {stop}");
             }
             fs::remove_dir_all(&root).unwrap();
             if finished {
