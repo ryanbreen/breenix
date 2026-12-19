@@ -227,6 +227,33 @@ fn raw_lookahead_preserves_stored_blocks_and_following_bytes() {
 }
 
 #[test]
+fn gzip_match_cannot_reach_into_the_previous_member() {
+    // Flush a full batch so the retained window contains A's.
+    let plain = vec![b'A'; 192 * 1024];
+    let mut stream = Vec::new();
+    encode(&mut &plain[..], &mut stream, Format::Gzip, 1, None, 0).unwrap();
+    stream.extend_from_slice(&[
+        31, 139, 8, 0, 0, 0, 0, 0, 0, 255, // gzip header
+        3, 2, 0, // final fixed block, length three, distance one, and end
+    ]);
+    // A decoder that kept the window would even pass the trailer checks.
+    stream.extend_from_slice(&bu_crc::crc32(0, b"AAA").to_le_bytes());
+    stream.extend_from_slice(&3u32.to_le_bytes());
+    // Pad with 32 NUL bytes so the whole-span read takes the fast path.
+    stream.extend_from_slice(&[0; 32]);
+    for capacity in [1, stream.len()] {
+        let mut input = BufReader::with_capacity(capacity, stream.as_slice());
+        let mut out = Vec::new();
+        let error = decode(&mut input, &mut out, Format::Gzip, &mut Work::default()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid compressed data--format violated"
+        );
+        assert!(out == plain, "capacity {capacity}");
+    }
+}
+
+#[test]
 fn only_a_complete_magic_starts_another_gzip_member() {
     let member = include_bytes!("../../../zcat/suite/inputs/stdin.in");
     let decode_tail = |tail: &[u8]| {

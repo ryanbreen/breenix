@@ -215,11 +215,10 @@ impl Table<LITERALS> {
             }
             _ => INVALID,
         });
-        // Short alphabets often describe small blocks. When the first
-        // table suffices, avoid a second pass over its 2,048 entries.
-        if self.second == 0 {
-            return Ok(());
-        }
+        Ok(())
+    }
+
+    fn join_literals(&mut self) {
         // Join a literal with the literal or match length after it when the
         // first lookup holds both codes. The second one has a lower index,
         // so going down reads entries that are still single.
@@ -233,7 +232,6 @@ impl Table<LITERALS> {
                 }
             }
         }
-        Ok(())
     }
 }
 
@@ -301,6 +299,12 @@ impl Trees {
             return Err(corrupt());
         }
         self.literal.literals(&lengths[..nl])?;
+        // The 2,048-entry join scan can cost more than a small block.
+        // A large stream over a narrow alphabet also has short codes,
+        // but its distance codes often reach beyond 8 KiB.
+        if self.literal.second != 0 || DIST[nd - 1] > 8192 {
+            self.literal.join_literals();
+        }
         self.distance.distances(&lengths[nl..nl + nd])
     }
 }

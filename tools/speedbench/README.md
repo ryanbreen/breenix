@@ -15,12 +15,20 @@ python3 tools/speedbench/bench.py list
 
 Build the corpus once for a series of comparisons. Use `corpus --kernel PATH`
 to supply an existing ARM64 release kernel ELF. The default cache is
-`~/Library/Caches/breenix/speedbench/v1`. To start a separate series, pass
+`~/Library/Caches/breenix/speedbench/v2`. To start a separate series, pass
 `--cache PATH` before the subcommand. Choose a new directory outside the
 checkout. Keep the same cache across worktrees. The input hashes in the
 report identify the release ELF, the opaque decompressed BusyBox tar,
 16 MiB of random bytes (seed 472), and 32 MiB of tracked kernel Rust
 source in bytewise path order, repeated and cut to length with a final LF.
+
+The v2 corpus adds three gzip decode rows with short literal codes.
+Each input has 24,000,000 bytes. A single generator seeded with 507
+produces lowercase hex digits (`gzip-d.hex`), random ACGT letters
+(`gzip-d.dna`), and pairs of nine-digit decimal numbers separated by
+a space and followed by LF (`gzip-d.decimal`), in that order. To keep
+the same kernel when upgrading, pass the v1 cache's `kernel` file to
+`corpus --kernel`.
 
 Use the shared lock for each sitting. The driver refuses a one-minute
 load above 9 before building and again before timing. It builds just the

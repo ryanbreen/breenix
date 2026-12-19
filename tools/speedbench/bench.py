@@ -19,7 +19,7 @@ ROOT = WORKER.parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import host_safety
 
-CACHE = Path.home() / "Library/Caches/breenix/speedbench/v1"
+CACHE = Path.home() / "Library/Caches/breenix/speedbench/v2"
 KERNEL = ROOT / "target/aarch64-breenix-kernel/release/kernel-aarch64"
 MIB = 1 << 20
 # The speed bar for one input: the upper end of the paired ratio's interval.
@@ -45,6 +45,8 @@ ROWS = {
                        "decode" if name.endswith("-d") else "encode", [*args, "-c"])
     for name, args in CODECS.items() for data in ("busybox", "kernel", "random")
 }
+ROWS.update({f"gzip-d.{data}": ("gzip", data, "decode", [*CODECS["gzip-d"], "-c"])
+             for data in ("hex", "dna", "decimal")})
 ROWS.update({f"grep-{name}": ("grep", "source", "grep", args) for name, args in GREP.items()})
 
 
@@ -80,6 +82,14 @@ def corpus(cache, kernel):
         dest.mkdir()
         (dest / "source").write_bytes(source[:length - 1] + b"\n")
         (dest / "random").write_bytes(random.Random(472).randbytes(16 * MIB))
+        # Large, narrow alphabets exercise short literal codes in long blocks.
+        rng = random.Random(507)
+        (dest / "hex").write_bytes(rng.randbytes(12_000_000).hex().encode("ascii"))
+        bases = bytes.maketrans(bytes(range(256)), b"ACGT" * 64)
+        (dest / "dna").write_bytes(rng.randbytes(24_000_000).translate(bases))
+        with (dest / "decimal").open("wb") as pairs:
+            for _ in range(1_200_000):
+                pairs.write(b"%09d %09d\n" % (rng.randrange(10**9), rng.randrange(10**9)))
         (dest / "busybox").write_bytes(bz2.decompress(archive.read_bytes()))
         shutil.copyfile(kernel, dest / "kernel")
         hashes = {p.name: digest(p) for p in sorted(dest.iterdir())}
