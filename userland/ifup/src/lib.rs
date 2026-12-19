@@ -402,6 +402,7 @@ fn run(n: &mut Net, a: Args, up: bool, cmd: &str) -> Result<()> {
         }
         plan.scripts(n, true, b"--all")?
     }
+    let mut failed = false;
     for arg in wanted {
         let mut parts = arg.splitn(2, |&b| b == b'=');
         let dev = name(parts.next().ok_or_else(invalid)?)?;
@@ -412,10 +413,7 @@ fn run(n: &mut Net, a: Args, up: bool, cmd: &str) -> Result<()> {
                 .or(if up { None } else { previous })
                 .unwrap_or(dev),
         )?;
-        let s = config
-            .by_name
-            .get(logical)
-            .ok_or_else(|| io::Error::other("unknown interface"))?;
+
         let marker = dir.join(OsStr::from_bytes(&[b"ifstate.".as_slice(), dev].concat()));
         let configured = previous.is_some() && marker.is_file();
         if !force && configured == up {
@@ -435,7 +433,19 @@ fn run(n: &mut Net, a: Args, up: bool, cmd: &str) -> Result<()> {
             }
             continue;
         }
-        plan.apply(n, dev, logical, s)?;
+        let result = config
+            .by_name
+            .get(logical)
+            .ok_or_else(|| io::Error::other("unknown interface"))
+            .and_then(|s| plan.apply(n, dev, logical, s));
+        if let Err(e) = result {
+            if !all {
+                return Err(e);
+            }
+            eprintln!("{cmd}: {}: {e}", String::from_utf8_lossy(dev));
+            failed = true;
+            continue;
+        }
         if !plan.dry {
             active.retain(|&(d, _)| d != dev);
             if up {
@@ -462,6 +472,9 @@ fn run(n: &mut Net, a: Args, up: bool, cmd: &str) -> Result<()> {
     }
     if all {
         plan.scripts(n, false, b"--all")?
+    }
+    if failed {
+        return Err(io::Error::other("one or more interfaces failed"));
     }
     Ok(())
 }
