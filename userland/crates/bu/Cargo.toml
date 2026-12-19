@@ -241,6 +241,16 @@ groupmod = { path = "../../groupmod" }
 pwck = { path = "../../pwck" }
 grpck = { path = "../../grpck" }
 chage = { path = "../../chage" }
+adduser = { path = "../../adduser" }
+chfn = { path = "../../chfn" }
+chpasswd = { path = "../../chpasswd" }
+chsh = { path = "../../chsh" }
+gpasswd = { path = "../../gpasswd" }
+newgrp = { path = "../../newgrp" }
+passwd = { path = "../../passwd" }
+sg = { path = "../../sg" }
+vigr = { path = "../../vigr" }
+vipw = { path = "../../vipw" }
 crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
 klogd = { path = "../../klogd" }

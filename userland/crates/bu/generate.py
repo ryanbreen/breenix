@@ -21,6 +21,8 @@ gzip gunzip uncompress zcat
 hexdump hd
 id groups logname whoami
 last lastb
+newgrp sg
+vipw vigr
 ls dir vdir
 mknod mkfifo
 pgrep killall pidwait pkill

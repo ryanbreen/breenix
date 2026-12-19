@@ -210,3 +210,13 @@ groupmod	-n -g	-g:,--gid: -n:,--new-name: -o,--non-unique -p:,--password: -R:,--
 pwck	-r -s	-r,--read-only -s,--sort -R:,--root: -q,--quiet
 grpck	-r -s	-r,--read-only -s,--sort -R:,--root: -S,--silence-warnings
 chage	-l -M -E -d	-l,--list -M:,--maxdays: -E:,--expiredate: -d:,--lastday: -i,--iso8601 -m:,--mindays: -I:,--inactive: -W:,--warndays: -R:,--root: -P:,--prefix:
+passwd	-l -u -d -e -S	-l,--lock -u,--unlock -d,--delete -e,--expire -S,--status -a,--all -i:,--inactive: -k,--keep-tokens -n:,--mindays: -q,--quiet -r:,--repository: -R:,--root: -P:,--prefix: -w:,--warndays: -x:,--maxdays:
+chpasswd	-e -c	-e,--encrypted -c:,--crypt-method: -m,--md5 -R:,--root: -P:,--prefix: -s:,--sha-rounds:
+chsh	-s -l	-s:,--shell: -l,--list-shells -h,--help -V,--version
+chfn	-f -r -w	-f:,--full-name: -r:,-o:,--office:,--room: -w:,-p:,--office-phone:,--work-phone: -h:,--home-phone: -u,--help -V,--version
+gpasswd	-a -d -A -M	-a:,--add: -d:,--delete: -A:,--administrators: -M:,--members: -r,--remove-password -R,--restrict -Q:,--root: -h,--help
+newgrp	@group	@group
+sg	-c	-c:,--command:
+vipw	-s	-s,--shadow -p,--passwd -g,--group -q,--quiet
+vigr	-s	-s,--shadow -p,--passwd -g,--group -q,--quiet
+adduser	--system --group --home --shell --disabled-password	--system --group --home: --shell: --disabled-password

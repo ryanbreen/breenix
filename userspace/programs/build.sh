@@ -1061,7 +1061,6 @@ STD_BINARIES=(
     "login"
     "su"
     "sudo"
-    "passwd"
     "probe"
     "persistent-install"
     "persistent-migrate"

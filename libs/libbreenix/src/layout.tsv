@@ -306,6 +306,15 @@ bin getty bin 0755 0
 bin login bin 0755 0
 bin su bin 4755 0
 bin passwd usr/bin 4755 0
+bin chsh usr/bin 4755 0
+bin chfn usr/bin 4755 0
+bin newgrp usr/bin 4755 0
+bin gpasswd usr/bin 4755 0
+bin sg usr/bin 0755 0
+bin chpasswd usr/sbin 0755 0
+bin vipw usr/sbin 0755 0
+bin vigr usr/sbin 0755 0
+bin adduser usr/sbin 0755 0
 bin sudo usr/bin 4755 0
 bin crontab usr/bin 4755 0
 bin crond usr/sbin 0755 0
@@ -348,6 +357,7 @@ bin * usr/bin 0755 0
 # These are the names in userland/crates/bu/src/table.rs, kept off PATH. The programs
 # above stay the installed commands.
 links usr/libexec/breenix/bu bu mkpasswd useradd userdel usermod groupadd groupdel groupmod pwck grpck chage
+links usr/libexec/breenix/bu bu passwd chpasswd chsh chfn gpasswd newgrp sg vipw vigr adduser
 links usr/libexec/breenix/bu bu [ adjtimex ar arch awk b2sum base32 base64 basename basenc bc
 links usr/libexec/breenix/bu bu bracket btest bunzip2 bzcat bzip2 cal cat chgrp chmod chown chroot
 links usr/libexec/breenix/bu bu chrt chvt cksum clear cmp column comm cp cpio cut date dc dd

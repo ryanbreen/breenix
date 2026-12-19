@@ -77,6 +77,9 @@ fi
 if [ -f "$binaries/userland-sync.elf" ] || [ -f "$binaries/sync.elf" ]; then
     ln -s ../../bin/sync "$root/usr/bin/sync"
 fi
+if [ -f "$binaries/nologin.elf" ]; then
+    ln -s ../../bin/nologin "$root/usr/sbin/nologin"
+fi
 for name in true false; do
     if [ -f "$binaries/$name.elf" ]; then
         ln -s "../bin/$name" "$root/sbin/$name"
