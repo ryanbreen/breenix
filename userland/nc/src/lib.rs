@@ -28,7 +28,7 @@ struct Options {
 fn relay(mut socket: TcpStream, opt: &Options) -> io::Result<()> {
     let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     let mut stdin = true;
-    if opt.verbose {
+    if opt.verbose && opt.listen {
         eprintln!("Connected to {}", socket.peer_addr()?)
     }
     let mut out = io::stdout().lock();
@@ -203,10 +203,25 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
             }
         }
     }
-    if let Some(p) = o.port {
-        return relay(bu_sys::connect_bound(addr, p, o.timeout)?, &o);
+    let socket = match o.port {
+        Some(p) => bu_sys::connect_bound(addr, p, o.timeout),
+        None => bu_inet::connect(addr, o.timeout),
     }
-    relay(bu_inet::connect(addr, o.timeout)?, &o)
+    .map_err(|e| {
+        let message = e.to_string();
+        let reason = message.split(" (os error ").next().unwrap_or(&message);
+        io::Error::new(
+            e.kind(),
+            format!(
+                "connect to {} port {port} (tcp) failed: {reason}",
+                addr.ip()
+            ),
+        )
+    })?;
+    if o.verbose {
+        eprintln!("Connection to {} {port} port [tcp/*] succeeded!", addr.ip());
+    }
+    relay(socket, &o)
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(argv) {
