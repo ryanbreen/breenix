@@ -37,6 +37,13 @@ fn number(b: &[u8]) -> Result<u16> {
         .filter(|&x| x != 0)
         .ok_or_else(malformed)
 }
+fn owner(name: &[u8]) -> &[u8] {
+    if name == b"." {
+        name
+    } else {
+        bare(name)
+    }
+}
 impl Options {
     fn parse(tool: Tool, mut args: impl Iterator<Item = OsString>) -> Result<Self> {
         let mut o = Self {
@@ -130,6 +137,18 @@ impl Options {
             5 => "REFUSED",
             _ => "UNKNOWN",
         };
+        if m.flags & 15 != 0 && self.tool != Dig {
+            let label = String::from_utf8_lossy(owner(name));
+            if self.tool == Host {
+                writeln!(out, "Host {label} not found: {}({status})", m.flags & 15)?
+            } else {
+                writeln!(out, "** server can't find {label}: {status}")?
+            }
+            return Ok(());
+        }
+        if self.tool == Nslookup && !m.records.iter().any(|r| r.section == 0) {
+            return Ok(());
+        }
         let long = self.tool == Dig || self.verbose;
         if !self.short && long && !self.trace {
             writeln!(
@@ -164,7 +183,7 @@ impl Options {
                     out.write_all(&rr.name)?;
                     write!(out, "\t\t{}\tIN\t{}\t", rr.ttl, typename(rr.ty))?;
                 } else if self.tool == Host {
-                    out.write_all(&rr.name)?;
+                    out.write_all(owner(&rr.name))?;
                     write!(
                         out,
                         " {} ",
@@ -176,15 +195,16 @@ impl Options {
                             5 => "is an alias for",
                             2 => "name server",
                             16 => "descriptive text",
+                            33 => "has SRV record",
                             _ => "has record",
                         }
                     )?;
                 } else if matches!(rr.ty, 1 | 28) {
                     out.write_all(b"Name:\t")?;
-                    out.write_all(bare(&rr.name))?;
+                    out.write_all(owner(&rr.name))?;
                     out.write_all(b"\nAddress: ")?;
                 } else {
-                    out.write_all(&rr.name)?;
+                    out.write_all(owner(&rr.name))?;
                     write!(
                         out,
                         "\t{} = ",
@@ -223,12 +243,10 @@ impl Options {
                 writeln!(out)?
             }
         }
-        if m.flags & 15 != 0 && self.tool != Dig {
-            return Err(io::Error::other(status));
-        }
+
         Ok(())
     }
-    fn run(&self) -> Result<()> {
+    fn run(&self) -> Result<ExitCode> {
         let config = if self.server.is_none() || self.search && !self.name.contains(&b'.') {
             Resolver::load(self.port)
         } else {
@@ -290,7 +308,7 @@ impl Options {
                         || m.records.iter().any(|r| r.section == 0)
                         || m.flags & 15 != 0)
                 {
-                    return Ok(());
+                    return Ok(ExitCode::SUCCESS);
                 }
                 servers.clear();
                 for rr in m
@@ -342,8 +360,11 @@ impl Options {
                 None => c.ask_servers(&servers, &name, ty, self.rd)?,
             };
             self.print(&mut out, &name, ty, &message, c.server)?;
+            if message.flags & 15 != 0 && self.tool != Dig {
+                return Ok(ExitCode::FAILURE);
+            }
         }
-        Ok(())
+        Ok(ExitCode::SUCCESS)
     }
 }
 pub fn lookup(tool: Tool, argv: impl Iterator<Item = OsString>) -> ExitCode {
@@ -353,7 +374,7 @@ pub fn lookup(tool: Tool, argv: impl Iterator<Item = OsString>) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     match Options::parse(tool, args).and_then(|o| o.run()) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(e) => {
             eprintln!("{e}");
             ExitCode::FAILURE
