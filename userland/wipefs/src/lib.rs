@@ -16,7 +16,7 @@ const OPTIONS: &[Spec] = &[
     Spec::new("help", Some('h'), Arg::Flag),
     Spec::new("version", Some('V'), Arg::Flag),
 ];
-const HELP:&str="Usage: wipefs [-anqi] [-o OFFSET] [-t TYPES] IMAGE...\nList signatures by default. Erasure changes only the identifying bytes.\n  -a, --all        Remove every detected signature\n  -n, --no-act     Show the operation without writing\n  -o, --offset N   Select a signature by decimal or hexadecimal offset\n  -q, --quiet      Omit erasure reports\n  -i, --noheadings Omit column names\n  -t, --types LIST Select comma-separated types\n  -h, --help     Show this guide\n  -V, --version  Show the version\n";
+const HELP:&str="Usage: wipefs [-anqi] [-o OFFSET] [-t TYPES] IMAGE...\nList signatures by default. Erasure changes only the identifying bytes.\n  -a, --all        Remove filesystem signatures and preserve partition tables\n  -n, --no-act     Show the operation without writing\n  -o, --offset N   Select a signature by decimal or hexadecimal offset\n  -q, --quiet      Omit erasure reports\n  -i, --noheadings Omit column names\n  -t, --types LIST Select comma-separated types\n  -h, --help     Show this guide\n  -V, --version  Show the version\n";
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let diag = Diagnostics("wipefs");
     if let Err(e) = bu_sys::default_sigpipe() {
@@ -95,6 +95,12 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
                         sig.uuid.into_bytes(),
                         sig.label,
                     ]);
+                    continue;
+                }
+                if sig.partition {
+                    if !has("quiet") {
+                        writeln!(io::stderr(), "wipefs: ignoring nested \"{}\" partition table on image", sig.kind)?;
+                    }
                     continue;
                 }
                 if write {

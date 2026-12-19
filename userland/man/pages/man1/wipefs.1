@@ -7,7 +7,7 @@ wipefs \- list or erase image signatures
 List signatures by default. Erasure changes only the identifying bytes.
 .TP
 .B \-a, \-\-all
-Remove every detected signature
+Remove filesystem signatures. Partition tables are preserved even with an explicit offset.
 .TP
 .B \-n, \-\-no\-act
 Show the operation without writing
