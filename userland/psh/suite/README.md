@@ -59,8 +59,8 @@ leave out or avoid.
   the ignored signals. The reference lists the actions of the main shell.
 - SIGQUIT keeps its default action in a script.
 - `kill` accepts signal names in either case, and with a `SIG` prefix.
-- `trap` with one operand resets that condition, as other shells named `sh` do.
-  The reference calls it a usage error.
+- `trap` with one operand that names a condition resets it, as other shells
+  named `sh` do. The reference calls it a usage error.
 - The shell's children start with SIGINT and SIGQUIT ignored when they run in
   the background without job control. In the reference, a signal that comes
   just after the fork can still end them.

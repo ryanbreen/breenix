@@ -1,7 +1,7 @@
 //! Signals and traps, POSIX.1-2024 XCU 2.12 and the `trap` built-in.
 use crate::{
     ast::Bytes,
-    builtins::{failed, letters, write_out},
+    builtins::{failed, letters, usage, write_out},
     input::{Host, Input},
     quote,
     shell::{Flow, Shell, Unwind},
@@ -549,9 +549,9 @@ pub fn trap(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
         return Ok(status);
     }
     // A number in the place of the action is a condition to reset. So is a
-    // single operand, which would be an action without a condition.
-    let resets =
-        words.len() == 1 || words[0].iter().all(u8::is_ascii_digit) && !words[0].is_empty();
+    // single operand that names one.
+    let resets = words[0].iter().all(u8::is_ascii_digit) && !words[0].is_empty()
+        || words.len() == 1 && parse(&words[0]).is_some();
     let (action, conditions) = if resets {
         (None, words)
     } else {
@@ -559,6 +559,10 @@ pub fn trap(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     };
     let mut status = 0;
     for word in conditions {
+    if conditions.is_empty() {
+        usage(shell, "trap", SYNOPSIS);
+        return Err(failed(shell, TROUBLE));
+    }
         match parse(word) {
             Some(number) if action.is_some() && reserved(number) => {
                 shell.error_about(&[b"trap: ", &word[..]].concat(), "cannot be trapped");
