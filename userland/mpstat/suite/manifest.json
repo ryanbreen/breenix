@@ -13,6 +13,7 @@
       ],
       "source": "gnu",
       "steps": [
+        {"resize": true, "rows": 512, "cols": 80},
         {
           "wait": "%idle",
           "row": 4,
