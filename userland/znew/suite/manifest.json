@@ -27,6 +27,19 @@
       "tree": [
         "x.Z"
       ]
+    },
+    {
+      "id": "retain",
+      "argv": [
+        "-K",
+        "longername.Z"
+      ],
+      "source": "gnu",
+      "fixture": "retain",
+      "tree": [
+        "longername.Z",
+        "longername.gz"
+      ]
     }
   ]
 }

@@ -148,7 +148,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
             }
             page.flush(out, i64::MAX)?;
             let end = top.max(page.y.unwrap_or(0) + if page.y.is_some() { 1 } else { 0 });
-            page.advance(out, end + (end & 1))
+            page.advance(out, end + (end & 1), false)
         }),
         0,
     )
@@ -171,12 +171,15 @@ struct Page {
     y: Option<i64>,
 }
 impl Page {
-    fn advance(&mut self, out: &mut impl Write, row: i64) -> io::Result<()> {
+    fn advance(&mut self, out: &mut impl Write, row: i64, printing: bool) -> io::Result<()> {
         let distance = row - self.y.unwrap_or(row.min(0));
         if distance > 0 {
             bu_io::pad(out, b'\n', (distance / 2) as usize)?;
             if distance % 2 == 1 {
-                out.write_all(b"\x1b\t\r")?;
+                out.write_all(b"\x1b9")?;
+                if printing {
+                    out.write_all(b"\r")?;
+                }
             }
         }
         self.y = Some(row);
@@ -189,7 +192,7 @@ impl Page {
             .is_some_and(|(&y, _)| y < before)
         {
             let (y, line) = self.rows.pop_first().unwrap();
-            self.advance(out, y)?;
+            self.advance(out, y, true)?;
             let mut column = 0;
             for (at, cell) in line {
                 if at < column {

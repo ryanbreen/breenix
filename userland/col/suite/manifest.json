@@ -21,6 +21,13 @@
         "-fx"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "fine",
+      "argv": [
+        "-fx"
+      ],
+      "source": "gnu"
     }
   ]
 }

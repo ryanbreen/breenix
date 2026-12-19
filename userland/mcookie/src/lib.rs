@@ -76,18 +76,16 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
                 .and_then(|_| writeln!(err));
         }
     }
-    let mut random = [0; 128];
-    match bu_sys::random_bytes(&mut random) {
-        Ok(128) => hash.update(&random),
-        Ok(_) => return diag.error("incomplete random input", 1),
+    let cookie = match finish_cookie(hash, bu_sys::random_bytes) {
+        Ok(bytes) => bytes,
         Err(e) => return diag.error(e, 1),
-    }
+    };
     if verbose {
         let _ = writeln!(std::io::stderr(), "Got 128 bytes from getrandom() function");
     }
     diag.finish(
         bu_io::stdout(|out| {
-            for b in hash.finish() {
+            for b in cookie {
                 write!(out, "{b:02x}")?;
             }
             writeln!(out)
@@ -112,4 +110,28 @@ fn size(s: &str) -> Option<u64> {
         _ => return None,
     };
     n.checked_mul(base.checked_pow(exp)?)
+}
+
+fn finish_cookie(
+    mut hash: Box<dyn bu_hash::Digest>,
+    fill: impl FnOnce(&mut [u8]) -> std::io::Result<usize>,
+) -> std::io::Result<Vec<u8>> {
+    let mut random = [0; 128];
+    if fill(&mut random)? != random.len() {
+        return Err(std::io::Error::other("incomplete random input"));
+    }
+    hash.update(&random);
+    Ok(hash.finish())
+}
+
+#[test]
+fn cookie_depends_on_system_bytes() {
+    let cookie = |byte| {
+        finish_cookie(bu_hash::new("md5", None).unwrap(), |buf| {
+            buf.fill(byte);
+            Ok(buf.len())
+        })
+        .unwrap()
+    };
+    assert_ne!(cookie(0), cookie(1));
 }

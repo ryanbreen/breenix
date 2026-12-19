@@ -97,3 +97,9 @@ fn identifier() -> u32 {
         })
         .unwrap_or_default()
 }
+
+#[test]
+fn address_halves_are_swapped() {
+    let ip = Ipv4Addr::from([1, 2, 3, 4]);
+    assert_eq!(ipv4_id(ip).to_ne_bytes(), [3, 4, 1, 2]);
+}
