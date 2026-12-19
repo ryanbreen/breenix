@@ -37,6 +37,9 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
             "proc-dev/mount-info", "proc-dev/mount-tmpfs",
         ]);
     }
+    if suite == "users" && only == Some("disks") {
+        return Some(&["proc-dev/disk-nodes", "proc-dev/disk-stats", "proc-dev/disk-busy"]);
+    }
     if suite == "filesystem" && only == Some("archive-metadata") {
         return Some(&[
             "test-root/seek-holes", "test-root/xattr-root", "test-root/xattr-user", "test-root/noatime",

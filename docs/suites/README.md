@@ -2518,6 +2518,10 @@ documentation address (RFC 5737) with a time to live of 1, which the gateway mus
 `icmp-datagram` and `icmp-errors` set `ping_group_range` and put back what it was.
 `--case mounts` selects the five `mount-` cases. Each mounts tmpfs on a scratch directory under
 `/tmp` and unmounts it, so no mount outlives its case.
+
+`--case disks` selects the three `disk-` cases. They only read: they open the nodes read-only, and ask
+for a write open only where `O_EXCL` has already shown that the disk is in use.
+
 `proc-dev/window-other-eperm` uses the window operations, which only ARM64 has; on x86-64 it
 shows a user's window operations refused (EINVAL): the x86-64 framebuffer call accepts only
 operations 6 and 32.
@@ -2586,6 +2590,22 @@ erase, kill-line and newline recovery.
 The shared discipline is also measured by terminals `termios/canonical-limit`,
 and signals `waits/console-read-signals` observes blocked console and VT readers
 before sending TERM (default, ignored, caught and restarting) and KILL.
+
+## Disk write test
+
+`disk-write_test` writes through the disk and partition nodes. It is no suite case, because suites run on
+machines whose disks hold real data: it runs alone, on ARM64 QEMU, and writes only to a disk that begins
+with the mark `scripts/disk-write-scratch.sh` puts on a new image.
+
+```bash
+scripts/disk-write-scratch.sh "$TMPDIR/disk-write.img"
+scripts/boot-interactive.sh --mode program --program /usr/local/test/bin/disk-write_test --scratch-disk "$TMPDIR/disk-write.img"
+```
+
+It checks writes inside and across sectors and at the end of the disk, `BLKROSET`, a partition table it
+writes and reads again with `BLKRRPART`, the exclusion between an open for writing and a mounted BreenFS
+partition in both orders, and the write and flush counts of `/proc/diskstats`. Each check prints a
+`DISK-WRITE PASS` or `DISK-WRITE FAIL` line, and the program's exit status is the verdict.
 
 ## GT 710 firmware display
 

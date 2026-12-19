@@ -22,6 +22,7 @@ use std::fs;
 use std::path::Path;
 use std::os::unix::fs::MetadataExt;
 
+mod suite_disks;
 mod suite_mount;
 mod suite_net_config;
 mod suite_net_raw;
@@ -109,6 +110,9 @@ static SUITE: Suite = suite(
             case("mount-bind", "A bind mount shows a directory at a second place, and a move takes the mount and its open files along", suite_mount::bind_and_move),
             case("mount-info", "/proc/<pid>/mountinfo has a line for a tmpfs and its bind that follows a remount and a move", suite_mount::mountinfo),
             case("mount-tmpfs", "A tmpfs keeps to its size=, nr_inodes=, and mode= options", suite_mount::tmpfs_options),
+            case("disk-nodes", "Disk and partition nodes are root's alone (EACCES), and their names, numbers, sizes, sector sizes, and ends agree with /proc/partitions", suite_disks::nodes),
+            case("disk-stats", "/proc/diskstats gives each disk and partition the 17 iostats fields, and a read of one adds to its own", suite_disks::stats),
+            case("disk-busy", "The disk and partition the root is mounted from refuse even root's open for writing and BLKRRPART (EBUSY), and open for reading", suite_disks::busy),
             case("spawn-arguments", "spawn passes 300 arguments and refuses a list over ARG_MAX (E2BIG)", suite_net_config::spawn_arguments),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),

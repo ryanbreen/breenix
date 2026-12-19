@@ -784,6 +784,10 @@ name = "suite-toolchain"
 path = "src/suite_toolchain.rs"
 
 [[bin]]
+name = "disk-write_test"
+path = "src/disk_write_test.rs"
+
+[[bin]]
 name = "users-exec_test"
 path = "src/users_exec.rs"
 
