@@ -127,6 +127,15 @@ pub fn kind(gpt: bool, s: &str) -> Result<String> {
 }
 fn description(s: &str) -> &'static str {
     match s {
+        "1" => "FAT12",
+        "27" => "Hidden NTFS WinRE",
+        "a5" => "FreeBSD",
+        "e" => "FAT16 (LBA)",
+        "21686148-6449-6E6F-744E-656564454649" => "BIOS boot",
+        "E3C9E316-0B5C-4DB8-817D-F92DF00215AE" => "Microsoft reserved",
+        "44479540-F297-41B2-9AF7-D131D5F0458A" => "Linux root (x86)",
+        "4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709" => "Linux root (x86-64)",
+        "933AC7E1-2EB4-4F13-B844-0E14E2AEF915" => "Linux home",
         "83" => "Linux",
         "82" => "Linux swap / Solaris",
         "7" => "HPFS/NTFS/exFAT",
@@ -531,13 +540,24 @@ pub fn list(out: &mut impl Write, path: &[u8], bytes: usize, table: Option<&Tabl
         return Ok(());
     };
     let width = width.max(6);
+    let (mut a, mut b, mut n, mut h) = (5, 5, 7, 4);
+    for (_, p) in t.parts() {
+        a = a.max(p.start.to_string().len());
+        b = b.max((p.start + p.size - 1).to_string().len());
+        n = n.max(p.size.to_string().len());
+        h = h.max(human(p.size * 512, false).len());
+    }
     write!(out, "\n{:<width$} ", "Device")?;
     if !t.gpt {
         write!(out, "Boot ")?
     }
     writeln!(
         out,
-        "Start   End Sectors Size {}Type",
+        "{:>a$} {:>b$} {:>n$} {:>h$} {}Type",
+        "Start",
+        "End",
+        "Sectors",
+        "Size",
         if t.gpt { "" } else { "Id " }
     )?;
     for (i, p) in t.parts() {
@@ -549,7 +569,7 @@ pub fn list(out: &mut impl Write, path: &[u8], bytes: usize, table: Option<&Tabl
         }
         write!(
             out,
-            "{:5} {:5} {:7} {:>4} ",
+            "{:a$} {:b$} {:n$} {:>h$} ",
             p.start,
             p.start + p.size - 1,
             p.size,
