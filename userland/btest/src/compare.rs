@@ -84,6 +84,10 @@ pub(super) fn system(
     Ok(())
 }
 
+pub(super) fn gateway(text: &mut Vec<u8>, ip: std::net::Ipv4Addr) {
+    replace(text, b"{gateway}", ip.to_string().as_bytes());
+}
+
 fn replace(text: &mut Vec<u8>, key: &[u8], value: &[u8]) {
     let mut at = 0;
     while let Some(n) = text[at..].windows(key.len()).position(|w| w == key) {

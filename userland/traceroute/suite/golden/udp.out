@@ -1,0 +1,2 @@
+traceroute to {loopback} ({loopback}), 2 hops max
+  1   {loopback}  {time}ms  {time}ms 

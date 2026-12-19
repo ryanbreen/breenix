@@ -1,0 +1,192 @@
+//! Sequential IPv4 probes. Each owns its reply socket until its deadline.
+#![forbid(unsafe_code)]
+use bu_inet::echo::{destination, Probe};
+use bu_opt::{
+    Arg::{Flag, Required},
+    Spec,
+};
+use std::{
+    ffi::{OsStr, OsString},
+    io::{self, Write},
+    net::SocketAddrV4,
+    process::ExitCode,
+    time::{Duration, Instant},
+};
+#[cfg(test)]
+mod tests;
+
+const HELP: &str = "Usage: traceroute [OPTION]... HOST
+Trace IPv4 hops using UDP or echo requests.
+  -n                  print addresses numerically (the default)
+  -m, --max-hop=N     stop at hop N (default 64)
+  -w, --wait=SEC      wait up to SEC for each answer (default 3)
+  -q, --tries=N       send N probes at each hop (default 3)
+  -I, --icmp          send ICMP echo requests instead of UDP";
+
+struct Options<'a> {
+    host: &'a OsStr,
+    tries: u8,
+    max: u8,
+    wait: Duration,
+    icmp: bool,
+}
+impl<'a> Options<'a> {
+    fn parse(args: &'a [OsString]) -> Result<Self, OsString> {
+        let parsed = bu_opt::getopt_native(
+            &[
+                Spec::short_only("numeric", 'n'),
+                Spec::new("icmp", Some('I'), Flag),
+                Spec::new("max-hop", Some('m'), Required),
+                Spec::new("wait", Some('w'), Required),
+                Spec::new("tries", Some('q'), Required),
+            ],
+            args,
+        )?;
+        let [host] = parsed.operands.as_slice() else {
+            return Err("expected one destination".into());
+        };
+        let mut o = Self {
+            host,
+            tries: 3,
+            max: 64,
+            wait: Duration::from_secs(3),
+            icmp: false,
+        };
+        for opt in parsed.options {
+            let value = opt.value.unwrap_or_default();
+            let number = || {
+                value
+                    .to_str()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .filter(|n| *n > 0)
+            };
+            let invalid = || {
+                let mut e = OsString::from(format!("invalid {}: ", opt.name));
+                e.push(value);
+                e
+            };
+            let byte = || {
+                number()
+                    .and_then(|n| u8::try_from(n).ok())
+                    .ok_or_else(invalid)
+            };
+            match opt.name {
+                "numeric" => {}
+                "icmp" => o.icmp = true,
+                "max-hop" => o.max = byte()?,
+                "tries" => o.tries = byte()?,
+                "wait" => o.wait = Duration::from_secs(number().ok_or_else(invalid)?.into()),
+                _ => unreachable!(),
+            }
+        }
+        Ok(o)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Hop {
+    Next(&'static str),
+    Stop(&'static str),
+    Reached,
+}
+
+// RFC 1122 sections 3.2.2.1 and 3.2.2.4. Network, host, and
+// source-route failures are hints. Keep probing through them.
+fn report(error: Option<(u8, u8)>, icmp: bool, target: bool) -> Hop {
+    match error {
+        None if icmp && target => Hop::Reached,
+        Some((3, 3)) if !icmp && target => Hop::Reached,
+        Some((11, 0)) => Hop::Next(""),
+        Some((11, 1)) => Hop::Next("!T"),
+        Some((3, 0)) => Hop::Next("!N"),
+        Some((3, 1)) => Hop::Next("!H"),
+        Some((3, 2)) => Hop::Stop("!P"),
+        Some((3, 4)) => Hop::Stop("!F"),
+        Some((3, 5)) => Hop::Next("!S"),
+        Some((3, 6)) => Hop::Stop("!N"),
+        Some((3, 7)) => Hop::Stop("!H"),
+        Some((3, 8)) => Hop::Stop("!U"),
+        Some((3, 9 | 10 | 13 | 14 | 15)) => Hop::Stop("!X"),
+        Some((3, 11 | 12)) => Hop::Next("!T"),
+        _ => Hop::Stop("!"),
+    }
+}
+
+fn run(o: Options) -> io::Result<ExitCode> {
+    let ip = destination(o.host)?;
+    let mut out = io::stdout().lock();
+    write!(out, "traceroute to ")?;
+    out.write_all(o.host.as_encoded_bytes())?;
+    writeln!(out, " ({ip}), {} hops max", o.max)?;
+    let mut seq = 0u16;
+    for ttl in 1..=o.max {
+        write!(out, "{ttl:3} ")?;
+        let mut last = None;
+        let mut done = false;
+        let mut reached = false;
+        for _ in 0..o.tries {
+            let port = if o.icmp { 0 } else { 33434 + seq % 32102 };
+            let mut probe = Probe::new(SocketAddrV4::new(ip, port), 32)?;
+            let deadline = Instant::now() + o.wait;
+            let sent = probe.send(seq, Some(ttl))?;
+            let answer = loop {
+                match probe.receive(deadline)? {
+                    Some(a) if a.seq != seq => continue,
+                    a => break a,
+                }
+            };
+            seq += 1;
+            if let Some(a) = answer {
+                let ms = sent.elapsed(a.time).as_secs_f64() * 1000.;
+                if last != Some(a.from) {
+                    write!(out, "  {}", a.from)?;
+                    last = Some(a.from);
+                }
+                let hint = match report(a.error, o.icmp, a.from == ip) {
+                    Hop::Next(s) => s,
+                    Hop::Stop(s) => {
+                        done = true;
+                        s
+                    }
+                    Hop::Reached => {
+                        reached = true;
+                        ""
+                    }
+                };
+                write!(out, "  {ms:.3}ms")?;
+                if !hint.is_empty() {
+                    write!(out, " {hint}")?
+                }
+            } else {
+                write!(out, "  *")?;
+            }
+            out.flush()?;
+        }
+        writeln!(out, " ")?;
+        if reached {
+            return Ok(ExitCode::SUCCESS);
+        }
+        if done {
+            break;
+        }
+    }
+    Ok(ExitCode::FAILURE)
+}
+
+pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let args: Vec<_> = argv.skip(1).collect();
+    if matches!(args.as_slice(),[arg] if arg=="--help" || arg=="-?") {
+        println!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
+    match Options::parse(&args).and_then(|o| run(o).map_err(|e| e.to_string().into())) {
+        Ok(status) => status,
+        Err(e) => {
+            let mut err = io::stderr().lock();
+            let _ = err.write_all(b"traceroute: ");
+            let _ = err.write_all(e.as_encoded_bytes());
+            let _ = writeln!(err);
+            ExitCode::FAILURE
+        }
+    }
+}
