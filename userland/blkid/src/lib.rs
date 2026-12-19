@@ -55,6 +55,9 @@ fn tags(s: &bu_probe::Signature, low: bool) -> Vec<(&'static str, Vec<u8>)> {
         fields.push(("PTTYPE", s.kind.as_bytes().to_vec()));
         return fields;
     }
+    if low && !s.boot_label.is_empty() {
+        fields.push(("LABEL_FATBOOT", s.boot_label.clone()));
+    }
     if !s.label.is_empty() {
         fields.push(("LABEL", s.label.clone()))
     }
@@ -64,14 +67,24 @@ fn tags(s: &bu_probe::Signature, low: bool) -> Vec<(&'static str, Vec<u8>)> {
     if low && !s.version.is_empty() {
         fields.push(("VERSION", s.version.as_bytes().to_vec()))
     }
+    if s.kind == "ext3" {
+        fields.push(("SEC_TYPE", b"ext2".to_vec()));
+    } else if s.kind == "vfat" && s.version != "FAT32" {
+        fields.push(("SEC_TYPE", b"msdos".to_vec()));
+    }
     if s.block != 0 {
         if low {
-            fields.push(("FSBLOCKSIZE", s.block.to_string().into_bytes()))
+            fields.push((
+                "FSBLOCKSIZE",
+                s.cluster_bytes.max(s.block).to_string().into_bytes(),
+            ))
         }
         fields.push(("BLOCK_SIZE", s.block.to_string().into_bytes()));
     }
     if low && s.blocks != 0 {
-        fields.push(("FSLASTBLOCK", s.blocks.to_string().into_bytes()));
+        if !matches!(s.kind, "vfat" | "iso9660") {
+            fields.push(("FSLASTBLOCK", s.blocks.to_string().into_bytes()));
+        }
         fields.push(("FSSIZE", (s.blocks * s.block).to_string().into_bytes()))
     }
     if low && s.kind == "minix" {

@@ -63,3 +63,24 @@ class Images(unittest.TestCase):
             expected[0] = expected[510] = expected[511] = 0
             self.assertEqual(self.command("wipefs", "-a", "disk"), preview)
             self.assertTrue(self.disk.read_bytes() == expected)
+
+    def test_tags(self):
+        for version in (12, 16, 32):
+            self.fat(version)
+            tags = self.command("blkid", "-p", "-o", "export", "disk").splitlines()
+            self.assertIn(b"LABEL=MYDISK", tags)
+            self.assertIn(b"LABEL_FATBOOT=BOOT", tags)
+            self.assertIn(b"FSBLOCKSIZE=1024", tags)
+            self.assertEqual(b"SEC_TYPE=msdos" in tags, version != 32)
+            self.assertFalse(any(t.startswith(b"FSLASTBLOCK=") for t in tags))
+        b = bytearray(34816)
+        b[32769:32774] = b"CD001"
+        b[32848] = 17
+        self.disk.write_bytes(b)
+        self.assertIn(b'FSSIZE="34816"', self.command("blkid", "-p", "disk"))
+        b = bytearray(2048)
+        b[1080:1082] = b"\x53\xef"
+        b[1116] = 4
+        self.disk.write_bytes(b)
+        self.assertIn(b'SEC_TYPE="ext2"', self.command("blkid", "disk"))
+

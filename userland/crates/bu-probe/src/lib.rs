@@ -23,6 +23,8 @@ pub struct Signature {
     pub bytes: Vec<u8>,
     pub uuid: String,
     pub label: Vec<u8>,
+    pub boot_label: Vec<u8>,
+    pub cluster_bytes: u64,
     pub version: String,
     pub block: u64,
     pub blocks: u64,
@@ -35,6 +37,8 @@ fn signature(kind: &'static str, offset: u64, bytes: &[u8]) -> Signature {
         bytes: bytes.to_vec(),
         uuid: String::new(),
         label: Vec::new(),
+        boot_label: Vec::new(),
+        cluster_bytes: 0,
         version: String::new(),
         block: 0,
         blocks: 0,
@@ -117,6 +121,7 @@ fn fat(b: &[u8]) -> Option<Signature> {
     sig.version = version.into();
     sig.block = sector.into();
     sig.blocks = total.into();
+    sig.cluster_bytes = sig.block * u64::from(cluster);
     if matches!(b[pos - 16], 0x28 | 0x29) {
         let id = u32at(b, pos - 15);
         if id != 0 {
@@ -127,9 +132,51 @@ fn fat(b: &[u8]) -> Option<Signature> {
             sig.label.clear()
         }
     }
+    sig.boot_label = sig.label.clone();
     Some(sig)
 }
-/// Read at most the first 80 KiB and a fixed number of backup sectors.
+
+// FAT12/16 have a fixed root. Inspect the first root cluster on FAT32.
+fn root_label(f: &mut (impl Read + Seek), b: &[u8], size: u64) -> io::Result<Option<Vec<u8>>> {
+    let sector = u64::from(u16at(b, 11));
+    let copies = u64::from(b[16]);
+    let reserved = u64::from(u16at(b, 14));
+    let sectors = u64::from(u16at(b, 22));
+    let (start, len) = if sectors == 0 {
+        let Some(index) = u32at(b, 44).checked_sub(2) else {
+            return Ok(None);
+        };
+        let cluster = u64::from(b[13]);
+        (
+            reserved + copies * u64::from(u32at(b, 36)) + u64::from(index) * cluster,
+            sector * cluster,
+        )
+    } else {
+        (reserved + copies * sectors, u64::from(u16at(b, 17)) * 32)
+    };
+    let offset = start * sector;
+    if offset + len > size {
+        return Ok(None);
+    }
+    f.seek(SeekFrom::Start(offset))?;
+    let mut buf = [0; 4096];
+    let mut left = len as usize;
+    while left > 0 {
+        let n = left.min(buf.len());
+        f.read_exact(&mut buf[..n])?;
+        for entry in buf[..n].chunks_exact(32) {
+            if entry[0] == 0 {
+                return Ok(None);
+            }
+            if entry[0] != 0xe5 && entry[11] == 8 {
+                return Ok(Some(label(&entry[..11])));
+            }
+        }
+        left -= n;
+    }
+    Ok(None)
+}
+/// Read the first 80 KiB, bounded FAT root data, and selected backup sectors.
 pub fn probe(f: &mut (impl Read + Seek)) -> io::Result<Vec<Signature>> {
     let size = f.seek(SeekFrom::End(0))?;
     f.rewind()?;
@@ -139,7 +186,10 @@ pub fn probe(f: &mut (impl Read + Seek)) -> io::Result<Vec<Signature>> {
     if b.len() < 512 {
         return Ok(out);
     }
-    if let Some(s) = fat(&b) {
+    if let Some(mut s) = fat(&b) {
+        if let Some(name) = root_label(f, &b, size)? {
+            s.label = name;
+        }
         out.push(s.clone());
         for (offset, bytes) in [(0, &b[..1]), (510, &b[510..512])] {
             let present = if offset == 0 {
@@ -148,7 +198,11 @@ pub fn probe(f: &mut (impl Read + Seek)) -> io::Result<Vec<Signature>> {
                 bytes == [85, 170]
             };
             if present && offset != s.offset {
-                out.push(Signature {offset, bytes: bytes.to_vec(), ..s.clone()});
+                out.push(Signature {
+                    offset,
+                    bytes: bytes.to_vec(),
+                    ..s.clone()
+                });
             }
         }
     }
@@ -186,6 +240,7 @@ pub fn probe(f: &mut (impl Read + Seek)) -> io::Result<Vec<Signature>> {
         let mut s = signature("iso9660", 32769, b"CD001");
         s.label = label(&b[32808..32840]);
         s.block = 2048;
+        s.blocks = u32at(&b, 32848).into();
         let date = &b[33581..33597];
         if date.iter().all(u8::is_ascii_digit) && date.iter().any(|&c| c != b'0') {
             let mut groups = vec![&date[..4]];
