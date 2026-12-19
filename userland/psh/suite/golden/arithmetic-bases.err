@@ -1,0 +1,7 @@
+{prog}: line 6: [[: 1#0: invalid arithmetic base (error token is "1#0")
+{prog}: line 7: [[: 65#0: invalid arithmetic base (error token is "65#0")
+{prog}: line 8: [[: 10#: invalid integer constant (error token is "10#")
+{prog}: line 9: [[: 2#3: value too great for base (error token is "2#3")
+{prog}: line 10: [[: 010#9: invalid number (error token is "010#9")
+{prog}: line 11: [[: 10#8#1: invalid number (error token is "10#8#1")
+{prog}: line 12: [[: 8_: value too great for base (error token is "8_")

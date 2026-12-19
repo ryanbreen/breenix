@@ -1,0 +1,12 @@
+ed() { cat "$1"; printf 'echo new\necho more\n' >"$1"; }
+keep() { cat "$2"; echo "$1"; }; show() { cat "$1"; echo kept; }
+echo a
+fc
+fc -l
+fc -r -e show 5 3
+FCEDIT='keep env' fc echo
+fc -e false; echo $?
+fc -e './my editor' echo; echo $?
+fc -e keep 99; echo $?
+fc -l 3
+cat h

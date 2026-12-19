@@ -13,10 +13,12 @@ use traps::Session;
 mod arith;
 mod ast;
 mod builtins;
+mod condition;
 mod directory;
 mod edit;
 mod exec;
 mod expand;
+mod fc;
 mod input;
 mod jobs;
 mod options;
@@ -95,7 +97,6 @@ fn complain(shell: &Shell, message: &[u8]) {
 }
 
 fn start(shell: &mut Shell, mut words: Vec<Vec<u8>>) -> i32 {
-    shell.set_option(Opt::HashAll as usize, true);
     let parsed = match options::parse(shell, &words, b"cis") {
         Ok(parsed) => parsed,
         Err(message) => {

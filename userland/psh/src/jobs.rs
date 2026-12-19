@@ -904,14 +904,15 @@ pub fn bg(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
             continue;
         }
         let line = [format!("[{number}] ").as_bytes(), &job.text, b"\n"].concat();
-        if let Err(error) = job.resume() {
+        // The job writes only after its own line.
+        status = write_out(shell, b"bg", &line)?.max(status);
+        if let Err(error) = shell.jobs.list[index].resume() {
             shell.error_about(b"bg", &file_error(&error));
             status = 1;
             continue;
         }
         shell.jobs.touch(number);
         shell.background = Some(pid);
-        status = write_out(shell, b"bg", &line)?.max(status);
     }
     Ok(status)
 }
