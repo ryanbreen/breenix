@@ -227,7 +227,8 @@ Use `"tree":["input","input.gz",{"path":"out","mtime":true}]` to compare
 `golden/<id>.tree` after stdout, stderr, and status. This example checks
 whether the input survived, records the compressed file, and walks the
 output directory with fixed modification times. Capture with
-[`bcapture --linux`](../../tools/bcapture/README.md). Use relative paths
+[`bcapture --linux`](../../tools/bcapture/README.md). A case with both
+`steps` and a `tree` is `manual`, because bcapture records only one of them. Use relative paths
 with no empty, dot, or parent components. A path can use the same hex
 object as an argument. A symlink is a leaf, including a dangling link.
 

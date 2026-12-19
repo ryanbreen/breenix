@@ -173,7 +173,8 @@ impl Case {
             ));
         }
         if script.is_some()
-            && (!tree.is_empty()
+            // bcapture records either a terminal or a tree.
+            && (!tree.is_empty() && source == "gnu"
                 || !matches!(stdout, Stdout::Capture)
                 || env.contains_key("BTEST_TERMINAL")
                 || env.contains_key("BTEST_KMSG"))
