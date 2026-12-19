@@ -1,0 +1,5 @@
+1p
+!x='a  b'; for i in 1 2; do echo "$x $i"; done
+2p
+!exit 3
+3p

@@ -2,3 +2,4 @@
 golden/banner.out binary
 golden/bytes.out binary
 golden/limit.out binary
+golden/default-shell.out binary

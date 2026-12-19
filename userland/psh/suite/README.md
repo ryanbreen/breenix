@@ -16,6 +16,11 @@ a separate stream in these records, so the screen would not otherwise show
 that the shell is ready for the next key. The other terminal cases begin with
 `exec 2>/dev/tty`, which puts the prompts and the vi-mode line on the screen.
 
+psh is also `/bin/sh` and `/bin/ash`. Each command that starts `/bin/sh` has a
+case in its own suite: chroot, dc, flock, gawk, script, sed, split, top, and
+watch. `../tests/scripts.sh` runs the `#!/bin/sh` test scripts of `userland/`
+with psh as `/bin/sh` in the reference image.
+
 psh differs from the reference on purpose in these places, which the cases
 leave out or avoid.
 

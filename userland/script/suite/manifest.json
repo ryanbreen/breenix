@@ -11,6 +11,7 @@
     {"id":"echo","argv":["-E","bad"],"source":"gnu"},
     {"id":"link","argv":["-q","-c","true"],"source":"gnu","fixture":"link"},
     {"id":"limit","env":{"SHELL":"/bin/sh"},"argv":["-q","-o","2","-c","echo over"],"source":"gnu"},
-    {"id":"banner","env":{"SHELL":"/bin/sh"},"argv":["-c","echo test","out"],"source":"gnu"}
+    {"id":"banner","env":{"SHELL":"/bin/sh"},"argv":["-c","echo test","out"],"source":"gnu"},
+    {"id": "default-shell", "argv": ["-qe", "-c", "x='a  b'; echo \"$x\"; exit 5"], "source": "gnu"}
   ]
 }

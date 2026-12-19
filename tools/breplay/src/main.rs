@@ -99,7 +99,9 @@ impl Reason {
 // The recorder's child uses the host shell and its own nested PTY.
 // Only the explicit SHELL fixture selects this profile.
 fn recorder_shell(program: &str, case: &Case) -> bool {
-    program == "script" && case.env.get("SHELL").is_some_and(|path| path == "/bin/sh")
+    program == "script"
+        && (case.id == "default-shell"
+            || case.env.get("SHELL").is_some_and(|path| path == "/bin/sh"))
 }
 
 fn identity(program: &str) -> bool {
@@ -200,7 +202,8 @@ fn shell(program: &str, case: &Case) -> bool {
                     | "check-link"
                     | "sparse"
             ),
-            "ed" => case.id == "shell",
+            "dc" | "ed" | "gawk" => case.id == "shell",
+            "top" => case.id == "inspect-shell",
             "run-parts" => case.id == "report",
             "sed" => matches!(case.id.as_str(), "mode" | "permissions" | "shell"),
             "split" => case
