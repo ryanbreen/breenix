@@ -129,14 +129,20 @@ Recovery reads the four files and their copies before its first change. Each
 file must have its original contents, or the new contents that the copies record
 for it, and the four lock files must still be there. After it has put the
 originals back, it reads the four files again, and then settles the journal in
-the same way. A directory without `publishing` and `settled` belongs to a writer
-that had not replaced a database. Its copies can be cut short, and they are
-deleted only if each is the start of its file.
+the same way.
+
+A directory without `publishing` and `settled` should belong to a writer that had
+not replaced a database. Recovery checks that. The new contents are saved after
+the copies, so if the directory has any `replacement-` file, each database must
+equal its saved copy. Recovery then deletes the new contents first and the
+copies after them. Without a `replacement-` file the copies can be cut short, and
+they are deleted only if each is the start of its file.
 
 Recovery refuses any other state. An editor that ignores the record lock, or a C
 program that takes it with `lckpwdf`, can change a file before the recovery, or
-someone can remove a lock file by hand. A command that needs the record lock
-then fails and names the private directory, until an administrator decides:
+someone can remove a lock file or `publishing` by hand. A command that needs the
+record lock then fails and names the private directory, until an administrator
+decides:
 
 - To go back to the files from before the lost edit, copy each `original-` file
   in that directory over the database of that name, and run any account command.

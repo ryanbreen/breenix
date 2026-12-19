@@ -21,7 +21,8 @@
 //! |---|---|---|
 //! | `publishing` | The writer may have replaced a database. | Put the originals back, verify them, and rename the file to `settled`. |
 //! | `settled` | A commit or a restore was verified. | Delete the copies, and this file last. |
-//! | neither | The writer had not replaced a database. | Check that each copy is the start of its database, and delete the copies. |
+//! | neither, and new contents | The copies are whole, and the file that says more is missing. | Refuse unless each database equals its copy. Then delete the new contents, and the copies after them. |
+//! | neither, and no new contents | The writer had not replaced a database. | Check that each copy is the start of its database, and delete the copies. |
 use super::store::MAX_DATABASE;
 use super::{replace_set, Result};
 use std::ffi::OsString;
@@ -50,6 +51,7 @@ fn failure(e: io::Error) -> String {
 /// Each is a link to the PID file of the writer that holds it.
 const LOCKS: [&str; 4] = ["passwd.lock", "shadow.lock", "group.lock", "gshadow.lock"];
 const PRIVATE: &str = ".account-edit-";
+const REPLACEMENT: &str = "replacement-";
 const PENDING: &str = "publishing";
 const SETTLED: &str = "settled";
 
@@ -73,7 +75,7 @@ fn original(dir: &Path, name: &str) -> PathBuf {
 
 /// The new contents of a database that the set replaces.
 fn replacement(dir: &Path, name: &str) -> PathBuf {
-    dir.join(format!("replacement-{name}"))
+    dir.join(format!("{REPLACEMENT}{name}"))
 }
 
 fn lookup(path: &Path, hook: Hook) -> Result<Option<fs::Metadata>> {
@@ -132,7 +134,7 @@ struct Table {
     replacement: Option<Vec<u8>>,
 }
 
-/// Read the databases and both copies of each, once `publishing` exists. Only
+/// Read the databases and both copies of each, once new contents are saved. Only
 /// gshadow can be absent.
 fn survey(root: &Path, dir: &Path, hook: Hook) -> Result<Vec<Table>> {
     let mut tables = Vec::new();
@@ -192,8 +194,8 @@ fn create(path: &Path, bytes: &[u8], hook: Hook) -> Result<()> {
 }
 
 /// Save the databases and the new contents before the first rename of a set.
-/// The copies are on the disk before `publishing` is, and that file and the
-/// directory are there before any database changes.
+/// The copies are on the disk before the new contents are, and those before
+/// `publishing`. That file and the directory are there before a database changes.
 pub fn begin(root: &Path, writes: &[(&str, u32, Vec<u8>, Vec<u8>)], hook: Hook) -> Result<()> {
     let dir = own(root);
     for (name, mode) in TABLES {
@@ -203,6 +205,7 @@ pub fn begin(root: &Path, writes: &[(&str, u32, Vec<u8>, Vec<u8>)], hook: Hook) 
             None => return Err(format!("missing {name}")),
         }
     }
+    sync(&dir, hook)?;
     for (name, _, bytes, _) in writes {
         create(&replacement(&dir, name), bytes, hook)?
     }
@@ -273,19 +276,42 @@ fn restore(root: &Path, dir: &Path, hook: Hook) -> Result<()> {
     settle(dir, hook)
 }
 
-/// Without `publishing`, the writer had not replaced a database. The copies can
-/// be cut short, and each must be the start of its database.
-fn unused(root: &Path, dir: &Path, hook: Hook) -> Result<()> {
-    for (name, mode) in TABLES {
-        if let Some(saved) = copy(&original(dir, name), hook)? {
-            let now = published(root, name, mode, hook)?;
-            if !now.is_some_and(|now| now.starts_with(&saved)) {
-                return Err(format!("{name} changed after a lost edit"));
+/// Without `publishing`, the writer had not replaced a database, unless that
+/// file was lost. New contents are saved after the copies, so once there are any
+/// the copies are whole, and a database that differs from its copy is a refusal.
+/// Before that the copies can be cut short, and each must be the start of its
+/// database.
+fn unused(root: &Path, dir: &Path, names: &[OsString], hook: Hook) -> Result<()> {
+    let is_new = |name: &&OsString| {
+        let name = name.as_encoded_bytes();
+        name.starts_with(REPLACEMENT.as_bytes())
+    };
+    let new: Vec<_> = names.iter().filter(is_new).collect();
+    if new.is_empty() {
+        for (name, mode) in TABLES {
+            if let Some(saved) = copy(&original(dir, name), hook)? {
+                let now = published(root, name, mode, hook)?;
+                if !now.is_some_and(|now| now.starts_with(&saved)) {
+                    return Err(format!("{name} changed after a lost edit"));
+                }
+            }
+        }
+    } else {
+        for t in survey(root, dir, hook)? {
+            if t.now != t.original {
+                return Err(format!("{} is not the same as its saved copy", t.name));
             }
         }
     }
     if holds_locks(dir, hook)? {
         scratch(root, hook)?;
+    }
+    if !new.is_empty() {
+        // An interrupted release must not leave these without the copies.
+        for name in new {
+            unlink(&dir.join(name), hook)?
+        }
+        sync(dir, hook)?;
     }
     Ok(())
 }
@@ -337,13 +363,14 @@ fn recover(root: &Path, dir: &Path, hook: Hook) -> Result<()> {
     if !lookup(dir, hook)?.is_some_and(|m| m.is_dir()) {
         return Err("the account journal is not a directory".into());
     }
-    if list(dir, hook)?.is_empty() {
+    let names = list(dir, hook)?;
+    if names.is_empty() {
         return remove_empty(dir, hook);
     }
     if lookup(&dir.join(PENDING), hook)?.is_some() {
         restore(root, dir, hook)?;
     } else if lookup(&dir.join(SETTLED), hook)?.is_none() {
-        unused(root, dir, hook)?;
+        unused(root, dir, &names, hook)?;
     }
     discard(root, dir, hook)
 }

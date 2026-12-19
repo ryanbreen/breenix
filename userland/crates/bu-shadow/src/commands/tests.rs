@@ -71,6 +71,15 @@ fn edited(old: &Db, group: bool) -> Db {
     db
 }
 
+/// One vigr session adds bob to wheel in both files. The new gshadow starts with
+/// the bytes of the old one, whose last record has no final newline.
+fn joined(old: &Db) -> Db {
+    let mut db = old.clone();
+    db.groups[2][3] = b"bob".to_vec();
+    db.secrets.as_mut().unwrap()[2][3] = b"bob".to_vec();
+    db
+}
+
 /// The writer that `publish_and_die` starts. A normal run passes without it.
 #[test]
 fn a_writer_that_kills_itself() {
@@ -80,6 +89,10 @@ fn a_writer_that_kills_itself() {
     let (pair, stop) = plan.split_once(' ').unwrap();
     let (root, stop) = (PathBuf::from(root), stop.parse::<usize>().unwrap());
     let old = snapshot(&root).unwrap();
+    let new = match pair {
+        "joined" => joined(&old),
+        _ => edited(&old, pair == "group"),
+    };
     let mut at = 0;
     let mut step = |_: &'static str| {
         if at == stop {
@@ -93,7 +106,7 @@ fn a_writer_that_kills_itself() {
         Ok(())
     };
     guarded(&root, &old, |_| {
-        publish_at(&root, &old, &edited(&old, pair == "group"), &mut step)?;
+        publish_at(&root, &old, &new, &mut step)?;
         step("end").map_err(ioerr)
     })
     .unwrap()
@@ -273,13 +286,14 @@ fn lost(
     group: bool,
     then: impl FnMut(usize, &Path, &mut std::process::Child, &Path),
 ) -> usize {
-    lost_from(label, group, |_| (), then)
+    let pair = if group { "group" } else { "passwd" };
+    lost_from(label, pair, |_| (), then)
 }
 
 /// The same, from files that `prepare` changes in etc first.
 fn lost_from(
     label: &str,
-    group: bool,
+    pair: &str,
     prepare: impl Fn(&Path),
     mut then: impl FnMut(usize, &Path, &mut std::process::Child, &Path),
 ) -> usize {
@@ -288,9 +302,12 @@ fn lost_from(
         let root = tree(label, true);
         let etc = root.join("etc");
         prepare(&etc);
-        let blocked = etc.join(if group { "passwd+" } else { "gshadow+" });
+        let blocked = etc.join(if pair == "passwd" {
+            "gshadow+"
+        } else {
+            "passwd+"
+        });
         fs::create_dir(&blocked).unwrap();
-        let pair = if group { "group" } else { "passwd" };
         let mut writer = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "commands::tests::a_writer_that_kills_itself"])
             .env(ROOT, &root)
@@ -399,7 +416,7 @@ fn a_factory_merge_after_a_lost_edit_keeps_every_account() {
                 fs::write(etc.join(name), before).unwrap()
             }
         };
-        let pending = lost_from("factory", false, prepare, |n, root, writer, _| {
+        let pending = lost_from("factory", "passwd", prepare, |n, root, writer, _| {
             writer.wait().unwrap();
             let factory = root.join("usr/share/factory/etc");
             fs::create_dir_all(&factory).unwrap();
@@ -464,7 +481,11 @@ fn a_conflict_keeps_the_journal_and_the_original_files() {
 enum Stopped {
     /// A copy is cut short, and no database is replaced.
     Copying,
+    /// The copies and the new contents are whole, and no database is replaced.
+    Copied,
     Half,
+    /// The same, for the `joined` edit of gshadow and group.
+    Joined,
     Whole,
     Committed,
     /// The release has deleted some of the copies.
@@ -478,19 +499,28 @@ fn stopped(label: &str, at: Stopped) -> (PathBuf, Vec<Vec<u8>>) {
     let root = tree(label, true);
     let etc = root.join("etc");
     let old = Db::load(&root).unwrap();
-    let writes = edited(&old, false).writes(&root, &old).unwrap();
+    let new = match at {
+        Joined => joined(&old),
+        _ => edited(&old, false),
+    };
+    let writes = new.writes(&root, &old).unwrap();
     let private = ac::journal::open(&root, none).unwrap();
     ac::journal::begin(&root, &writes, none).unwrap();
     let replaced = match at {
-        Copying => 0,
-        Half => 1,
+        Copying | Copied => 0,
+        Half | Joined => 1,
         Whole | Committed | Released => 2,
     };
     for (name, _, bytes, _) in &writes[..replaced] {
         fs::write(etc.join(name), bytes).unwrap();
     }
-    if at == Copying {
+    if matches!(at, Copying | Copied) {
         fs::remove_file(private.join("publishing")).unwrap();
+    }
+    if at == Copying {
+        for (name, ..) in &writes {
+            fs::remove_file(private.join(format!("replacement-{name}"))).unwrap();
+        }
         fs::write(private.join("original-shadow"), b"ann:!").unwrap();
     }
     if matches!(at, Committed | Released) {
@@ -556,7 +586,7 @@ fn an_error_at_any_step_of_recovery_loses_nothing() {
     use Stopped::*;
     let mut failed = std::collections::BTreeSet::new();
     let mut lost = Vec::new();
-    for state in [Copying, Half, Committed, Released] {
+    for state in [Copying, Copied, Half, Committed, Released] {
         for lasting in [false, true] {
             for stop in 1.. {
                 let (root, want) = stopped("error", state);
@@ -714,4 +744,92 @@ fn a_commit_refuses_files_that_do_not_read_back() {
     assert!(ac::journal::reclaim(&root, &mut ac::journal::no_hook).is_err());
     assert!(contents(&etc) == before);
     fs::remove_dir_all(&root).unwrap();
+}
+
+/// Recovery when its nth lookup says once that the file is absent. True in the
+/// second place means that it did not get that far.
+fn missed(root: &Path, nth: usize) -> (Result<()>, bool) {
+    let mut at = 0;
+    let done = ac::journal::reclaim(root, &mut |step| {
+        at += usize::from(step == "look up");
+        if step == "look up" && at == nth {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok(())
+    });
+    (done, at < nth)
+}
+
+/// The review's case: the writer is killed, its cleaner cannot undo the edit,
+/// and then `publishing` is deleted, or its lookup returns ENOENT.
+#[test]
+fn a_published_file_without_the_marker_is_refused() {
+    let mut wrong = Vec::new();
+    let mut half = 0;
+    lost_from(
+        "marker",
+        "joined",
+        |_| (),
+        |n, root, writer, private| {
+            writer.wait().unwrap();
+            let etc = root.join("etc");
+            let named = private.to_str().unwrap();
+            let replaced = !original(root);
+            half += usize::from(replaced && fs::read(etc.join("group")).unwrap() == TABLES[2].2);
+            let mut before = contents(&etc);
+            if replaced {
+                // The first lookup is for the private directory.
+                let (done, _) = missed(root, 2);
+                if !done.is_err_and(|why| why.contains(named)) || contents(&etc) != before {
+                    wrong.push(format!("{n}, ENOENT"));
+                    return;
+                }
+            }
+            fs::remove_file(private.join("publishing")).unwrap();
+            before.retain(|(path, _)| !path.ends_with("publishing"));
+            for tool in ["chage -l ann", "vigr"] {
+                if !replaced {
+                    break;
+                }
+                let done = attempt(root, tool);
+                let error = String::from_utf8_lossy(&done.stdout);
+                if done.status.success() || !error.contains(named) || contents(&etc) != before {
+                    wrong.push(format!("{n}, {tool}"));
+                    return;
+                }
+            }
+            // The administrator puts the saved files back, and the next command
+            // goes on. It also does when no file was replaced.
+            for name in ["gshadow", "group"] {
+                let saved = fs::read(private.join(format!("original-{name}"))).unwrap();
+                fs::write(etc.join(name), saved).unwrap();
+            }
+            command(root, "chage -l ann");
+            assert!(original(root) && names(root).is_empty(), "{n}");
+        },
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(half > 0);
+}
+
+/// Each lookup of recovery says once that a file is absent, for each state.
+#[test]
+fn a_file_that_a_lookup_misses_loses_nothing() {
+    use Stopped::*;
+    let mut lost = Vec::new();
+    for state in [Copied, Half, Joined, Committed] {
+        for nth in 1.. {
+            let (root, want) = stopped("missed", state);
+            let (_, finished) = missed(&root, nth);
+            let context = format!("{state:?}, lookup {nth}");
+            if std::panic::catch_unwind(|| recoverable(&root, &want, &context)).is_err() {
+                lost.push(context);
+            }
+            fs::remove_dir_all(&root).unwrap();
+            if finished {
+                break;
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
 }
