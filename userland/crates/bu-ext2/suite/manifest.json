@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "program": "bu-ext2",
+  "binary": "bu-ext2",
+  "provenance": "Reconstruct a missing allocation bit without modifying the image under read-only checking",
+  "cases": [
+    {
+      "id": "layout",
+      "source": "manual",
+      "argv": []
+    }
+  ]
+}

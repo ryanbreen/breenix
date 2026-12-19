@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "program": "mkdosfs",
+  "binary": "mkdosfs",
+  "cases": [
+    {
+      "id": "format",
+      "argv": [
+        "-F",
+        "32",
+        "-n",
+        "SCRATCH",
+        "-s",
+        "1",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image"
+    },
+    {
+      "id": "bad-cluster",
+      "argv": [
+        "-s",
+        "3",
+        "disk"
+      ],
+      "source": "manual",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "bad-label",
+      "argv": [
+        "-n",
+        "THISISLONGER",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    }
+  ]
+}

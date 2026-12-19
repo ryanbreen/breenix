@@ -1,0 +1,4 @@
+label: gpt
+first-lba: 34
+label-id: 4F030C31-CEF2-411A-AF82-2E72647412C9
+start=2048, size=1M, type=L, name="data", uuid=892374B5-B194-48D7-AD6F-6B336A501482

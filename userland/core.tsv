@@ -41,6 +41,7 @@ dircolors
 dirname
 dos2unix
 du
+e2fsck
 echo
 ed
 egrep
@@ -50,6 +51,7 @@ expand
 expr
 factor
 false
+fdisk
 fgrep
 fincore
 find
@@ -93,9 +95,14 @@ mcookie
 md5sum
 mesg
 mkdir
+mkdosfs
+mke2fs
 mkfifo
 mkfs
+mkfs-ext2
+mkfs-fat
 mkfs-minix
+mkfs-vfat
 mknod
 mkpasswd
 mktemp
@@ -137,6 +144,7 @@ sdiff
 sed
 seq
 setsid
+sfdisk
 sha1sum
 sha224sum
 sha256sum
@@ -230,6 +238,8 @@ crates/bu-cron
 crates/bu-crypt
 crates/bu-diag
 crates/bu-diff
+crates/bu-ext2
+crates/bu-fat
 crates/bu-flate
 crates/bu-fmt
 crates/bu-hash
@@ -244,6 +254,7 @@ crates/bu-mount
 crates/bu-num
 crates/bu-opt
 crates/bu-pager
+crates/bu-part
 crates/bu-pcre
 crates/bu-probe
 crates/bu-quote

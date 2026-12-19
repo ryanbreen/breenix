@@ -1,0 +1,30 @@
+.TH MKFS.EXT2 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+mkfs.ext2 \- create a classic ext2 image
+.SH SYNOPSIS
+.B mkfs.ext2 [OPTIONS] IMAGE [SIZE]
+.SH DESCRIPTION
+Create an ext2 filesystem in a regular file.
+.TP
+.B \-t ext2
+Select the filesystem type
+.TP
+.B \-L LABEL
+Store up to 16 bytes of the volume name
+.TP
+.B \-m PERCENT
+Reserve this share of blocks (default 5)
+.TP
+.B \-b BYTES
+Use blocks of 1024, 2048, or 4096 bytes
+.TP
+.B \-N COUNT
+Request this many inodes, rounded up by group
+.TP
+.B \-q
+Suppress progress output
+.TP
+.B \-\-help
+Show this guide
+.SH LIMITS
+The image must be a regular file of at most 4 GiB with up to 262144 inodes. The size defaults to the file length. A numeric size counts KiB unless a block size was specified. Formatting replaces filesystem metadata. The format has no journal or extents.

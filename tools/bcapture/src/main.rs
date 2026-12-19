@@ -117,6 +117,10 @@ impl Oracle {
             "bracket" => "[",
             "psh" => "bash",
             "mkfs-minix" => "mkfs.minix",
+            "mkfs-fat" => "mkfs.fat",
+            "fsck-fat" => "fsck.fat",
+            "mkfs-vfat" => "mkfs.vfat",
+            "mkfs-ext2" => "mkfs.ext2",
             "fsck-minix" => "fsck.minix",
             _ => binary,
         };

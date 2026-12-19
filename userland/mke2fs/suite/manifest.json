@@ -1,0 +1,52 @@
+{
+  "format": 1,
+  "program": "mke2fs",
+  "binary": "mke2fs",
+  "cases": [
+    {
+      "id": "format",
+      "argv": [
+        "-q",
+        "-t",
+        "ext2",
+        "-b",
+        "1024",
+        "-N",
+        "128",
+        "-m",
+        "2",
+        "-L",
+        "SCRATCH",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image"
+    },
+    {
+      "id": "bad-block",
+      "argv": [
+        "-b",
+        "513",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "bad-reserve",
+      "argv": [
+        "-m",
+        "60",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    }
+  ]
+}

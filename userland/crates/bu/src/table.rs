@@ -66,6 +66,7 @@ const COMMANDS: &[Command] = &[
     ("du", "du", Pipe::Default, du::main),
     #[cfg(target_os = "breenix")]
     ("dumpkeys", "dumpkeys", Pipe::Ignore, dumpkeys::main),
+    ("e2fsck", "e2fsck", Pipe::Default, e2fsck::main),
     ("echo", "echo", Pipe::Default, echo::main),
     ("ed", "ed", Pipe::Ignore, ed::main),
     ("egrep", "grep", Pipe::Default, egrep::main),
@@ -77,6 +78,7 @@ const COMMANDS: &[Command] = &[
     ("false", "false", Pipe::Default, r#false::main),
     #[cfg(target_os = "breenix")]
     ("fbset", "fbset", Pipe::Ignore, fbset::main),
+    ("fdisk", "fdisk", Pipe::Default, fdisk::main),
     #[cfg(target_os = "breenix")]
     ("fgconsole", "chvt", Pipe::Default, fgconsole::main),
     ("fgrep", "grep", Pipe::Default, fgrep::main),
@@ -169,10 +171,18 @@ const COMMANDS: &[Command] = &[
     ("md5sum", "cksum", Pipe::Default, md5sum::main),
     ("mesg", "mesg", Pipe::Ignore, mesg::main),
     ("mkdir", "mkdir", Pipe::Default, mkdir::main),
+    ("mkdosfs", "mkfs-fat", Pipe::Default, mkdosfs::main),
+    ("mke2fs", "mke2fs", Pipe::Default, mke2fs::main),
     ("mkfifo", "mknod", Pipe::Default, mkfifo::main),
     ("mkfs", "mkfs", Pipe::Default, mkfs::main),
+    ("mkfs-ext2", "mke2fs", Pipe::Default, mkfs_ext2::main),
+    ("mkfs-fat", "mkfs-fat", Pipe::Default, mkfs_fat::main),
     ("mkfs-minix", "mkfs-minix", Pipe::Default, mkfs_minix::main),
+    ("mkfs-vfat", "mkfs-fat", Pipe::Default, mkfs_vfat::main),
+    ("mkfs.ext2", "mke2fs", Pipe::Default, mkfs_ext2::main),
+    ("mkfs.fat", "mkfs-fat", Pipe::Default, mkfs_fat::main),
     ("mkfs.minix", "mkfs-minix", Pipe::Default, mkfs_minix::main),
+    ("mkfs.vfat", "mkfs-fat", Pipe::Default, mkfs_vfat::main),
     ("mknod", "mknod", Pipe::Default, mknod::main),
     ("mkpasswd", "mkpasswd", Pipe::Ignore, mkpasswd::main),
     ("mktemp", "mktemp", Pipe::Default, mktemp::main),
@@ -246,6 +256,7 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("setlogcons", "setlogcons", Pipe::Ignore, setlogcons::main),
     ("setsid", "setsid", Pipe::Inherit, setsid::main),
+    ("sfdisk", "sfdisk", Pipe::Default, sfdisk::main),
     ("sha1sum", "cksum", Pipe::Default, sha1sum::main),
     ("sha224sum", "cksum", Pipe::Default, sha224sum::main),
     ("sha256sum", "cksum", Pipe::Default, sha256sum::main),

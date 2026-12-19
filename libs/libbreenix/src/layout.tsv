@@ -238,6 +238,14 @@ bin hostid usr/bin 0755 0
 bin look usr/bin 0755 0
 bin blkid usr/sbin 0755 0
 bin fsck usr/sbin 0755 0
+bin e2fsck usr/sbin 0755 0
+bin fdisk usr/sbin 0755 0
+bin mkdosfs usr/sbin 0755 0
+bin mke2fs usr/sbin 0755 0
+bin mkfs-ext2 usr/sbin 0755 0
+bin mkfs-fat usr/sbin 0755 0
+bin mkfs-vfat usr/sbin 0755 0
+bin sfdisk usr/sbin 0755 0
 bin fsck-minix usr/sbin 0755 0
 bin mkfs usr/sbin 0755 0
 bin mkfs-minix usr/sbin 0755 0
@@ -355,6 +363,7 @@ bin * usr/bin 0755 0
 # links DIRECTORY TARGET NAME... Relative symlinks to one file in the same directory.
 # These are the names in userland/crates/bu/src/table.rs, kept off PATH. The programs
 # above stay the installed commands.
+links usr/libexec/breenix/bu bu fdisk sfdisk mkfs-fat mkfs-vfat mkdosfs mke2fs mkfs-ext2 e2fsck mkfs.fat mkfs.vfat mkfs.ext2
 links usr/libexec/breenix/bu bu blkid fsck fsck-minix mkfs mkfs-minix mountpoint umount wipefs mkfs.minix fsck.minix
 links usr/libexec/breenix/bu bu mkpasswd useradd userdel usermod groupadd groupdel groupmod pwck grpck chage
 links usr/libexec/breenix/bu bu [ adjtimex ar arch awk b2sum base32 base64 basename basenc bc
