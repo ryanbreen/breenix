@@ -167,16 +167,16 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
             if o.udp { b"udp" } else { b"tcp" },
         )?
     };
-    let addr = match operands.as_slice() {
-        [] if o.listen => SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port),
-        [host] => bu_inet::endpoint(host.as_encoded_bytes(), port)?,
+    let addresses = match operands.as_slice() {
+        [] if o.listen => vec![SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port)],
+        [host] => bu_inet::endpoints(host.as_encoded_bytes(), port)?,
         _ => return Err(usage()),
     };
     if o.udp {
-        return datagrams(addr, &o);
+        return datagrams(addresses[0], &o);
     }
     if o.listen {
-        let listener = TcpListener::bind(addr)?;
+        let listener = TcpListener::bind(addresses.as_slice())?;
         if o.verbose {
             eprintln!("Listening on {}", listener.local_addr()?)
         }
@@ -203,23 +203,28 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
             }
         }
     }
-    let socket = match o.port {
-        Some(p) => bu_sys::connect_bound(addr, p, o.timeout),
-        None => bu_inet::connect(addr, o.timeout),
-    }
-    .map_err(|e| {
-        let message = e.to_string();
-        let reason = message.split(" (os error ").next().unwrap_or(&message);
-        io::Error::new(
-            e.kind(),
-            format!(
-                "connect to {} port {port} (tcp) failed: {reason}",
-                addr.ip()
-            ),
-        )
+    let socket = bu_inet::try_addresses(&addresses, |addr| {
+        match o.port {
+            Some(p) => bu_sys::connect_bound(addr, p, o.timeout),
+            None => bu_inet::connect(addr, o.timeout),
+        }
+        .map_err(|e| {
+            let message = e.to_string();
+            let reason = message.split(" (os error ").next().unwrap_or(&message);
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "connect to {} port {port} (tcp) failed: {reason}",
+                    addr.ip()
+                ),
+            )
+        })
     })?;
     if o.verbose {
-        eprintln!("Connection to {} {port} port [tcp/*] succeeded!", addr.ip());
+        eprintln!(
+            "Connection to {} {port} port [tcp/*] succeeded!",
+            socket.peer_addr()?.ip()
+        );
     }
     relay(socket, &o)
 }

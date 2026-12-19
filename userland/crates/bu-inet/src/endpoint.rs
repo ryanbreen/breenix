@@ -46,39 +46,62 @@ pub fn service(name: &[u8], proto: &[u8]) -> io::Result<u16> {
     Err(io::Error::other("unknown service"))
 }
 pub fn endpoint(host: &[u8], port: u16) -> io::Result<SocketAddr> {
+    Ok(endpoints(host, port)?[0])
+}
+pub fn endpoints(host: &[u8], port: u16) -> io::Result<Vec<SocketAddr>> {
     if let Some(ip) = crate::parse_ip(host) {
-        return Ok(SocketAddr::new(ip, port));
+        return Ok(vec![SocketAddr::new(ip, port)]);
     }
     let text = std::str::from_utf8(host);
     if host.contains(&b':') {
         let literal = text.map_err(io::Error::other)?;
         // Preserve the zone across connect. Named interfaces use the host resolver.
         if let Some(a) = crate::parse_socket(format!("[{literal}]:{port}").as_bytes()) {
-            return Ok(a);
+            return Ok(vec![a]);
         }
     }
+    let mut addresses = Vec::new();
     if let Ok(data) = config("/etc/hosts") {
         for line in data.split(|b| *b == 10) {
             let mut f = fields(line);
             if let Some(ip) = f.next().and_then(crate::parse_ip) {
                 if f.any(|n| n.eq_ignore_ascii_case(host)) {
-                    return Ok(SocketAddr::new(ip, port));
+                    addresses.push(SocketAddr::new(ip, port));
                 }
             }
         }
+    }
+    if !addresses.is_empty() {
+        return Ok(addresses);
     }
     let name = text.map_err(io::Error::other)?;
     #[cfg(target_os = "breenix")]
     {
         let answer =
             libbreenix::dns::resolve_auto(name).map_err(|_| io::Error::other("no address"))?;
-        Ok(SocketAddr::new(IpAddr::from(answer.addr), port))
+        Ok(vec![SocketAddr::new(IpAddr::from(answer.addr), port)])
     }
     #[cfg(not(target_os = "breenix"))]
-    (name, port)
-        .to_socket_addrs()?
-        .next()
-        .ok_or_else(|| io::Error::other("no address"))
+    {
+        addresses.extend((name, port).to_socket_addrs()?);
+        if addresses.is_empty() {
+            return Err(io::Error::other("no address"));
+        }
+        Ok(addresses)
+    }
+}
+pub fn try_addresses<T>(
+    addresses: &[SocketAddr],
+    mut attempt: impl FnMut(SocketAddr) -> io::Result<T>,
+) -> io::Result<T> {
+    let mut last = io::Error::other("no address");
+    for &addr in addresses {
+        match attempt(addr) {
+            Ok(value) => return Ok(value),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
 }
 pub fn connect(addr: SocketAddr, timeout: Option<Duration>) -> io::Result<TcpStream> {
     let s = match timeout {

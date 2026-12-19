@@ -37,9 +37,12 @@ fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
             _ => return Err(usage()),
         }
     }
-    let addr = bu_inet::endpoint(host.ok_or_else(usage)?.as_encoded_bytes(), port)?;
+    let addresses = bu_inet::endpoints(host.ok_or_else(usage)?.as_encoded_bytes(), port)?;
     let mut bytes = [0; 4];
-    bu_inet::connect(addr, Some(Duration::from_secs(5)))?.read_exact(&mut bytes)?;
+    bu_inet::try_addresses(&addresses, |addr| {
+        bu_inet::connect(addr, Some(Duration::from_secs(5)))
+    })?
+    .read_exact(&mut bytes)?;
     let seconds = i64::from(u32::from_be_bytes(bytes)) - 2_208_988_800;
     if set {
         bu_sys::set_clock_time(

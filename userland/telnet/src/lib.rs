@@ -36,11 +36,14 @@ fn run(args: &[OsString]) -> io::Result<()> {
     let port = args
         .get(1)
         .map_or(Ok(23), |p| bu_inet::service(p.as_encoded_bytes(), b"tcp"))?;
-    let addr = bu_inet::endpoint(args[0].as_encoded_bytes(), port)?;
+    let addresses = bu_inet::endpoints(args[0].as_encoded_bytes(), port)?;
     let mut out = io::stdout().lock();
-    writeln!(out, "Trying {}...", addr.ip())?;
-    out.flush()?;
-    let mut socket = bu_inet::connect(addr, None)?;
+    let mut socket = bu_inet::try_addresses(&addresses, |addr| {
+        writeln!(out, "Trying {}...", addr.ip())?;
+        out.flush()?;
+        bu_inet::connect(addr, None)
+    })?;
+    let addr = socket.peer_addr()?;
     out.write_all(b"Connected to ")?;
     out.write_all(args[0].as_encoded_bytes())?;
     writeln!(out, ".\nEscape character is '^]'.")?;
