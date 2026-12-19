@@ -294,7 +294,7 @@
         },
         {
           "id": "mount-remount",
-          "title": "A remount makes a tmpfs read-only (EROFS) and back, waits for writers (EBUSY), and can change one mount alone"
+          "title": "A remount makes a tmpfs read-only (EROFS) and back, is refused while a file is open for writing (EBUSY), and can change one mount alone"
         },
         {
           "id": "mount-bind",

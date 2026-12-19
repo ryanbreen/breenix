@@ -106,7 +106,7 @@ fn each_mount_carries_its_own_flags() {
 }
 
 #[test]
-fn a_read_only_remount_waits_for_writers() {
+fn a_read_only_remount_is_refused_while_a_file_is_open_for_writing() {
     let tree = Tree::new();
     let id = tree.tmpfs(b"a", RW, b"");
     let (_, node) = root_of(id);

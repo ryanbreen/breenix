@@ -105,7 +105,7 @@ static SUITE: Suite = suite(
             case("socket-options", "IP_PKTINFO, SO_TIMESTAMP, SO_BINDTODEVICE, SO_REUSEPORT, and TCP keepalive options read back and act", suite_net_raw::socket_options),
             case("tcp-urgent", "MSG_OOB sends and receives an urgent byte, and a read stops at its mark", suite_net_raw::tcp_urgent),
             case("mount-flags", "nosuid, nodev, noexec, and read-only mounts each refuse what mount(2) says and nothing else, and only root mounts", suite_mount::flags),
-            case("mount-remount", "A remount makes a tmpfs read-only (EROFS) and back, waits for writers (EBUSY), and can change one mount alone", suite_mount::remount),
+            case("mount-remount", "A remount makes a tmpfs read-only (EROFS) and back, is refused while a file is open for writing (EBUSY), and can change one mount alone", suite_mount::remount),
             case("mount-bind", "A bind mount shows a directory at a second place, and a move takes the mount and its open files along", suite_mount::bind_and_move),
             case("mount-info", "/proc/<pid>/mountinfo has a line for a tmpfs and its bind that follows a remount and a move", suite_mount::mountinfo),
             case("mount-tmpfs", "A tmpfs keeps to its size=, nr_inodes=, and mode= options", suite_mount::tmpfs_options),
