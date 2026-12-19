@@ -9,6 +9,7 @@ use breenix_suite::suite::CaseResult;
 use libbreenix::syscall::nr;
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{Read, Write};
 
 const EBUSY: i64 = 16;
 const EINVAL: i64 = 22;
@@ -176,43 +177,43 @@ pub(super) fn stats() -> CaseResult {
     Ok(())
 }
 
+/// Write a file on the root and sync it. The root's partition and disk are the
+/// nodes whose sectors written, field 7, grow by all of it.
+fn root_nodes(lines: &[Line]) -> Result<Vec<&Line>, String> {
+    const LEN: usize = 1 << 20;
+    let written = || lines.iter().map(|line| Ok(fields(line)?[6])).collect::<Result<Vec<u64>, String>>();
+    let mut data = vec![0u8; LEN];
+    let random = fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut data));
+    random.map_err(|e| format!("reading /dev/urandom: {e}"))?;
+    let path = format!("/.disk-busy-{}", std::process::id());
+    let before = written()?;
+    let wrote = fs::File::create(&path).and_then(|mut file| file.write_all(&data).and_then(|()| file.sync_all()));
+    let after = written();
+    let _ = fs::remove_file(&path);
+    wrote.map_err(|e| format!("writing {path}: {e}"))?;
+    let grew = before.iter().zip(after?).map(|(before, after)| after - before >= LEN as u64 / 512);
+    Ok(lines.iter().zip(grew).filter(|(_, grew)| *grew).map(|(line, _)| line).collect())
+}
+
 /// O_EXCL without O_CREAT finds a disk in use without opening one for writing
 /// (open(2)), so only a disk that must refuse is asked to.
 pub(super) fn busy() -> CaseResult {
-    let mounts = fs::read_to_string("/proc/mounts").map_err(|e| format!("reading /proc/mounts: {e}"))?;
-    let kind = mounts.lines().map(|line| line.split_whitespace().collect::<Vec<_>>())
-        .find(|line| line.get(1) == Some(&"/")).and_then(|line| line.get(2).copied())
-        .ok_or("/proc/mounts shows no root")?;
-    // Where each format keeps its magic number. BreenFS writes its superblock to
-    // blocks 16 to 19 in turn, so a new volume may have only one of them.
-    let (places, magic): (&[u64], &[u8]) = match kind {
-        "breenfs" => (&[16 * 4096, 17 * 4096, 18 * 4096, 19 * 4096], b"BREENFSS"),
-        "ext2" => (&[1080], &[0x53, 0xef]),
-        _ => return Err(format!("the root is {kind}, which no disk holds").into()),
-    };
-    let mut root = false;
-    let (mut disks, mut held) = (0, 0);
-    for line in partitions()? {
+    let lines = partitions()?;
+    let root = root_nodes(&lines)?;
+    want(root.iter().any(|line| !line.is_partition()), "no disk took a write to the root")?;
+    for line in &lines {
         let path = line.path();
         let node = Node::open(&path, O_RDONLY)?;
+        let is_root = root.iter().any(|root| root.name == line.name);
         match try_open(&path, O_RDONLY | O_EXCL) {
-            0 => continue,
-            refusal => refused(&format!("{path}: open with O_EXCL"), refusal, EBUSY)?,
+            0 if !is_root => continue,
+            refusal => refused(&format!("{path} (root: {is_root}): open with O_EXCL"), refusal, EBUSY)?,
         }
-        held += 1;
         refuses_writers(&path)?;
         if !line.is_partition() {
-            disks += 1;
             refused(&format!("{path}: BLKRRPART"), node.ioctl(BLKRRPART, 0), EBUSY)?;
         }
-        for &at in places {
-            let mut found = vec![0u8; magic.len()];
-            ok("read the superblock", node.read_at(&mut found, at))?;
-            root |= found == magic;
-        }
     }
-    want(root, format!("no disk or partition in use holds the mounted {kind} root ({held} in use)"))?;
-    want(disks != 0, "a partition is in use and its disk is not")?;
     Ok(())
 }
 
