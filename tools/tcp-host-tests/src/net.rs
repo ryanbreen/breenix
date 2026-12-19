@@ -8,6 +8,14 @@ pub mod counters;
 #[allow(dead_code)]
 #[path = "../../../kernel/src/net/tcp.rs"]
 pub mod tcp;
+#[path = "../../../kernel/src/net/flow.rs"]
+pub mod flow;
+#[allow(dead_code)] // The table behind the names; this layer has one address.
+#[path = "../../../kernel/src/net/interface.rs"]
+pub mod interface;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/net/ethernet.rs"]
+pub mod ethernet;
 #[path = "../../../kernel/src/net/tcp_ident.rs"]
 mod tcp_ident;
 #[path = "../../../kernel/src/net/socket_rows.rs"]
@@ -37,6 +45,12 @@ pub static UNREACHABLE: core::sync::atomic::AtomicBool = core::sync::atomic::Ato
 
 pub fn reaches_in(_: &NetConfig, _: [u8; 4]) -> bool {
     !UNREACHABLE.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn leaves_by_in(config: &NetConfig, dst: [u8; 4], device: Option<interface::Link>) -> bool {
+    let local = is_local_addr_in(config, dst);
+    let link = if local { interface::Link::Loopback } else { interface::Link::Ethernet };
+    device.is_none_or(|device| device == link)
 }
 
 pub fn net_lock_guard() {}
@@ -126,10 +140,9 @@ pub mod ipv4 {
     pub struct Ipv4Packet<'a> {
         pub src_ip: [u8; 4],
         pub dst_ip: [u8; 4],
+        pub link: super::interface::Link,
         pub payload: &'a [u8],
     }
-
-
 }
 
 pub mod icmp {

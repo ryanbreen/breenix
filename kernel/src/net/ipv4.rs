@@ -8,6 +8,7 @@ use core::sync::atomic::{AtomicU16, Ordering};
 use super::counters::{self, Mib};
 use super::ethernet::EthernetFrame;
 use super::icmp;
+use super::interface::Link;
 
 /// IPv4 header minimum size (no options)
 pub const IPV4_HEADER_MIN_SIZE: usize = 20;
@@ -50,6 +51,9 @@ pub struct Ipv4Packet<'a> {
     pub src_ip: [u8; 4],
     /// Destination IP address
     pub dst_ip: [u8; 4],
+    /// The interface it arrived on. `parse` takes it for one from the network;
+    /// the local-delivery queue, which knows better, says so.
+    pub link: Link,
     /// Original header, retained for ICMP error quotations.
     pub header: &'a [u8],
     /// Payload (after header)
@@ -115,6 +119,7 @@ impl<'a> Ipv4Packet<'a> {
             checksum,
             src_ip,
             dst_ip,
+            link: Link::Ethernet,
             header: &data[..header_len],
             payload,
         })

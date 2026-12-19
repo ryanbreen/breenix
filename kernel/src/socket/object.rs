@@ -16,11 +16,14 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 use super::addr::SockAddr;
+use super::control::{ControlList, PktInfo};
+use super::icmp::IcmpSock;
 use super::opts::SockOpts;
 use super::tcp::TcpSock;
 use super::udp::UdpSock;
 use super::unix::UnixSock;
 use crate::ipc::fd::{FdKind, FileDescriptor};
+use crate::net::interface::Link;
 use crate::syscall::errno::{EBADF, ENOMEM, ENOPROTOOPT, ENOTSOCK, EOPNOTSUPP, ESRCH};
 use crate::task::waitqueue::WaitQueueHead;
 
@@ -38,6 +41,7 @@ pub enum SocketProto {
     Udp(UdpSock),
     Tcp(TcpSock),
     Unix(UnixSock),
+    Icmp(IcmpSock),
 }
 
 impl SocketProto {
@@ -48,6 +52,7 @@ impl SocketProto {
             SocketProto::Udp(udp) => SocketProto::Udp(udp.detach()),
             SocketProto::Tcp(tcp) => SocketProto::Tcp(tcp.detach()),
             SocketProto::Unix(unix) => SocketProto::Unix(unix.detach()),
+            SocketProto::Icmp(icmp) => SocketProto::Icmp(icmp.detach()),
         }
     }
 }
@@ -138,6 +143,7 @@ impl Socket {
             SocketProto::Udp(udp) => udp,
             SocketProto::Tcp(tcp) => tcp,
             SocketProto::Unix(unix) => unix,
+            SocketProto::Icmp(icmp) => icmp,
         }
     }
 
@@ -381,7 +387,8 @@ pub trait ProtoOps: Send + Sync {
 }
 
 /// One send: the bytes, the destination when the caller named one, MSG_*
-/// flags, and the descriptors and credentials an AF_UNIX message carries.
+/// flags, the descriptors and credentials an AF_UNIX message carries, and the
+/// interface and source IP_PKTINFO names on an IPv4 datagram socket.
 /// A protocol that queues `rights` takes them out of the vector; the syscall
 /// layer closes whatever is left.
 pub struct SendMsg<'a> {
@@ -391,6 +398,7 @@ pub struct SendMsg<'a> {
     pub nonblock: bool,
     pub rights: Vec<FileDescriptor>,
     pub cred: UCred,
+    pub info: Option<PktInfo>,
 }
 
 /// One receive: room for `cap` bytes, which the protocol puts in `data`.
@@ -402,6 +410,8 @@ pub struct RecvMsg {
     pub out_flags: u32,
     pub from: Option<SockAddr>,
     pub rights: Vec<FileDescriptor>,
+    /// What the socket's options ask to be told of a datagram.
+    pub control: ControlList,
 }
 
 /// A getsockopt value of up to 16 bytes.
@@ -682,6 +692,23 @@ impl SocketCommon {
     /// IP_TTL: the time to live of the IPv4 packets the socket sends.
     pub fn ttl(&self) -> u8 {
         self.with_opts(|o| o.ttl)
+    }
+
+    /// SO_BINDTODEVICE: the only interface the socket uses, if it has one.
+    pub fn device(&self) -> Option<Link> {
+        self.with_opts(|o| o.device)
+    }
+
+    /// IP_RECVERR.
+    pub fn recverr(&self) -> bool {
+        self.with_opts(|o| o.recverr)
+    }
+
+    /// The SO_REUSEPORT group the socket binds in, if it set the option: its
+    /// creator's effective user ID, since only one user's sockets may share a
+    /// port this way (socket(7)).
+    pub fn port_group(&self) -> Option<u32> {
+        self.with_opts(|o| o.reuseport).then_some(self.uid)
     }
 
     /// Some(seconds) when SO_LINGER is on.

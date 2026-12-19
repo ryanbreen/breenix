@@ -16,20 +16,64 @@ pub mod errno;
 pub mod syscall {
     pub use crate::errno;
 }
+/// The caller's identity, held where a check sets it.
 pub mod process {
     pub mod privilege {
+        std::thread_local! {
+            pub static EUID: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+        }
         pub enum Operation {
             LowPort,
+            RawSocket,
+            BindToDevice,
         }
-        pub fn require(_: Operation) -> Result<(), u64> {
-            panic!("endpoint harness only binds unprivileged ports")
+        pub fn require(operation: Operation) -> Result<(), u64> {
+            if EUID.get() == 0 {
+                return Ok(());
+            }
+            Err(match operation {
+                Operation::LowPort => crate::errno::EACCES,
+                Operation::RawSocket | Operation::BindToDevice => crate::errno::EPERM,
+            } as u64)
+        }
+    }
+}
+pub mod fs {
+    pub mod permissions {
+        use core::cell::{Cell, RefCell};
+        std::thread_local! {
+            pub static EGID: Cell<u32> = const { Cell::new(0) };
+            pub static GROUPS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        }
+        pub struct Credentials;
+        impl Credentials {
+            pub fn current(_real: bool) -> Result<Self, u64> {
+                Ok(Self)
+            }
+            pub fn in_group_between(&self, low: u32, high: u32) -> bool {
+                (low..=high).contains(&EGID.get())
+                    || GROUPS.with_borrow(|groups| groups.iter().any(|gid| (low..=high).contains(gid)))
+            }
         }
     }
 }
 pub mod net;
 pub mod socket;
-/// The kernel pool's interface for ephemeral port choice; the host only needs varied values.
+/// tools/sync-host-tests checks the kernel's own.
+pub mod sync {
+    pub type IrqSpinLock<T> = spin::Mutex<T>;
+}
+#[path = "../../../kernel/src/random/siphash.rs"]
+pub mod siphash;
+/// The kernel pool's interface for ports, identifiers, and the flow key; the
+/// host only needs varied values.
 pub mod random {
+    pub use crate::siphash;
+    pub fn fill(out: &mut [u8]) {
+        for chunk in out.chunks_mut(8) {
+            chunk.copy_from_slice(&next_u64().to_ne_bytes()[..chunk.len()]);
+        }
+    }
     use std::sync::atomic::{AtomicU64, Ordering};
     pub fn next_u64() -> u64 {
         static NEXT: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
@@ -69,6 +113,7 @@ pub fn send(
             nonblock: true,
             rights: Vec::new(),
             cred: (),
+            info: None,
         },
     )
 }
@@ -85,6 +130,7 @@ pub fn recv(
         out_flags: 0,
         from: None,
         rights: Vec::new(),
+        control: Default::default(),
     };
     let result = sk.ops().recvmsg(sk, &mut msg);
     (result, msg)
@@ -93,6 +139,10 @@ pub fn recv(
 #[path = "../../test-support/fail_alloc.rs"]
 mod fail_alloc;
 
+#[cfg(test)]
+mod icmp_checks;
+#[cfg(test)]
+mod option_checks;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,7 +153,7 @@ mod tests {
     /// receive refuses input while another holder has it (#908), so a check
     /// binding on one test thread drops a datagram another is delivering.
     /// The checks therefore hold this for their whole body.
-    fn serial() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn serial() -> std::sync::MutexGuard<'static, ()> {
         static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
         SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -122,6 +172,7 @@ mod tests {
                 nonblock: true,
                 rights: Vec::new(),
                 cred: (),
+                info: None,
             };
             assert_eq!(sender.ops().sendmsg(&sender, &mut msg), Ok(6));
             msg.data = &[b'x'; 64];
@@ -164,6 +215,7 @@ mod tests {
                 nonblock: true,
                 rights: Vec::new(),
                 cred: (),
+                info: None,
             };
             assert_eq!(sender.ops().sendmsg(&sender, &mut msg), Ok(6));
             let suffix = [b'x'; 64];
@@ -189,10 +241,14 @@ mod tests {
         use socket::udp::{deliver, rx_alloc_drops, Delivery};
 
         let _serial = serial();
+        let packet =
+            net::ipv4::Ipv4Packet::try_build([127, 0, 0, 2], [127, 0, 0, 1], 17, 64, b"").unwrap();
+        let ip = net::ipv4::Ipv4Packet::parse(&packet).unwrap();
+        let arrival = socket::datagram::Arrival::of(&ip);
         for nth in 0..=3 {
             let receiver = endpoint();
             receiver.ops().bind(&receiver, &address(45309)).unwrap();
-            let offer = || deliver([127, 0, 0, 1], 45309, [127, 0, 0, 2], 5000, b"datagram");
+            let offer = || deliver(&arrival, 45309, [127, 0, 0, 2], 5000, b"datagram");
             let before = rx_alloc_drops();
             let (result, failed) = crate::fail_alloc::fail_nth(nth, offer);
             assert_eq!(result, Delivery::Taken);
@@ -228,6 +284,7 @@ mod tests {
             nonblock: true,
             rights: Vec::new(),
             cred: (),
+            info: None,
         };
         assert_eq!(sender.ops().sendmsg(&sender, &mut first), Ok(6));
         let outcome = Arc::new(std::sync::Mutex::new(None));
@@ -241,6 +298,7 @@ mod tests {
                     nonblock: false,
                     rights: Vec::new(),
                     cred: (),
+                    info: None,
                 };
                 let result =
                     crate::fail_alloc::fail_nth(0, || blocked.ops().sendmsg(&blocked, &mut late));
@@ -402,11 +460,11 @@ mod tests {
         let peer = endpoint();
         peer.ops().bind(&peer, &address(45216)).unwrap();
         let a = endpoint();
-        a.common.reuse.store(true, Ordering::Release);
+        a.common.with_opts(|o| o.reuseaddr = true);
         a.ops().bind(&a, &address(45217)).unwrap();
         a.ops().connect(&a, &address(45216), false).unwrap();
         let b = endpoint();
-        b.common.reuse.store(true, Ordering::Release);
+        b.common.with_opts(|o| o.reuseaddr = true);
         b.ops().bind(&b, &address(45217)).unwrap();
         send(&peer, b"peer", Some(address(45217))).unwrap();
         assert_eq!(recv(&a, 8, 0).1.data, b"peer");
@@ -427,6 +485,7 @@ mod tests {
             out_flags: 0,
             from: None,
             rights: Vec::new(),
+            control: Default::default(),
         };
         assert_eq!(s.ops().recvmsg(&s, &mut msg), Err(11));
         msg.flags = 1;
@@ -447,6 +506,7 @@ mod tests {
             nonblock: true,
             rights: Vec::new(),
             cred: (),
+            info: None,
         };
         assert_eq!(a.ops().sendmsg(&a, &mut msg), Ok(4));
         assert_eq!(recv(&b, 16, 0).0, Err(11));
@@ -471,6 +531,7 @@ mod tests {
             nonblock: true,
             rights: Vec::new(),
             cred: (),
+            info: None,
         };
         assert_eq!(a.ops().sendmsg(&a, &mut msg), Ok(65507));
         msg.data = b"x";
@@ -494,6 +555,7 @@ mod tests {
             nonblock: true,
             rights: Vec::new(),
             cred: (),
+            info: None,
         };
         assert_eq!(a.ops().sendmsg(&a, &mut msg), Err(101));
         msg.dest = Some(SockAddr::Inet {
@@ -537,11 +599,11 @@ mod tests {
     fn reuse_requires_all_holders_and_last_bound_receives() {
         let _serial = serial();
         let a = endpoint();
-        a.common.reuse.store(true, Ordering::Release);
+        a.common.with_opts(|o| o.reuseaddr = true);
         a.ops().bind(&a, &address(45202)).unwrap();
         let b = endpoint();
         assert_eq!(b.ops().bind(&b, &address(45202)), Err(98));
-        b.common.reuse.store(true, Ordering::Release);
+        b.common.with_opts(|o| o.reuseaddr = true);
         b.ops().bind(&b, &address(45202)).unwrap();
         let sender = endpoint();
         send(&sender, b"last", Some(address(45202))).unwrap();
@@ -633,7 +695,7 @@ mod tests {
             port: 45210,
         };
         assert_eq!(send(&a, b"x", Some(broad.clone())), Err(13));
-        a.common.broadcast.store(true, Ordering::Release);
+        a.common.with_opts(|o| o.broadcast = true);
         assert_eq!(send(&a, b"x", Some(broad)), Ok(1));
     }
     #[test]
@@ -642,7 +704,7 @@ mod tests {
         let a = endpoint();
         let b = endpoint();
         b.ops().bind(&b, &address(45211)).unwrap();
-        b.common.rcvbuf.store(45, Ordering::Release);
+        b.common.with_opts(|o| o.rcvbuf = 80);
         send(&a, b"first", Some(address(45211))).unwrap();
         send(&a, b"second", Some(address(45211))).unwrap();
         send(&a, b"dropped", Some(address(45211))).unwrap();
@@ -705,7 +767,7 @@ mod tests {
         let c = endpoint();
         let d = endpoint();
         for sk in [&b, &c, &d] {
-            sk.common.reuse.store(true, Ordering::Release);
+            sk.common.with_opts(|o| o.reuseaddr = true);
         }
         b.ops()
             .bind(
@@ -730,7 +792,7 @@ mod tests {
             port: 45304,
         };
         d.ops().bind(&d, &dst).unwrap();
-        a.common.broadcast.store(true, Ordering::Release);
+        a.common.with_opts(|o| o.broadcast = true);
         send(&a, b"broadcast", Some(dst)).unwrap();
         assert_eq!(recv(&b, 16, 0).1.data, b"broadcast");
         assert_eq!(recv(&d, 16, 0).1.data, b"broadcast");
@@ -742,7 +804,7 @@ mod tests {
         let a = endpoint();
         let b = endpoint();
         b.ops().bind(&b, &address(45305)).unwrap();
-        b.common.rcvbuf.store(2272, Ordering::Release);
+        b.common.with_opts(|o| o.rcvbuf = 2272);
         send(&a, &vec![7; 3000], Some(address(45305))).unwrap();
         send(&a, b"drop", Some(address(45305))).unwrap();
         assert_eq!(recv(&b, 4096, 0).0, Ok(3000));
@@ -806,11 +868,14 @@ mod tests {
         let a = endpoint();
         let b = endpoint();
         for sk in [&a, &b] {
-            sk.common.reuse.store(true, Ordering::Release);
+            sk.common.with_opts(|o| o.reuseaddr = true);
             sk.ops().bind(sk, &address(45309)).unwrap();
             sk.ops().connect(sk, &address(45310), false).unwrap();
         }
-        crate::socket::udp::udp_icmp_error([127, 0, 0, 1], 45309, [127, 0, 0, 1], 45310, 111);
+        let here = [127, 0, 0, 1];
+        let sent = net::udp::try_build_udp_packet(here, here, 45309, 45310, b"x").unwrap();
+        let packet = net::ipv4::Ipv4Packet::try_build(here, here, 17, 64, &sent).unwrap();
+        net::icmp::send_port_unreachable(&net::ipv4::Ipv4Packet::parse(&packet).unwrap(), &sent);
         assert_eq!(a.common.peek_error(), 0);
         assert_eq!(b.common.peek_error(), 111);
     }
@@ -849,5 +914,13 @@ pub mod time {
 
     pub fn get_ticks() -> u64 {
         TICKS.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// CLOCK_REALTIME's seconds, which a check advances.
+    pub static SECONDS: core::sync::atomic::AtomicI64 =
+        core::sync::atomic::AtomicI64::new(1_700_000_000);
+
+    pub fn get_real_time_ns() -> (i64, i64) {
+        (SECONDS.load(core::sync::atomic::Ordering::Relaxed), 123_456_789)
     }
 }

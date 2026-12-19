@@ -56,11 +56,24 @@ pub mod tcp {
     }
 }
 pub mod udp {
-    pub fn udp_icmp_error(_: [u8; 4], _: u16, _: [u8; 4], _: u16, _: i32) -> crate::ipv4::Handled {
+    pub fn udp_icmp_error(_: &crate::ipv4::Ipv4Packet, _: &crate::icmp::Quote) -> crate::ipv4::Handled {
         crate::ipv4::Handled::Done
     }
     pub fn handle_udp(_: &crate::ipv4::Ipv4Packet, _: &[u8]) -> crate::ipv4::Handled {
         unreachable!("wire tests never deliver UDP")
+    }
+}
+/// No ICMP socket is open.
+pub mod socket {
+    pub mod icmp {
+        pub struct Watchers;
+        impl Watchers {
+            pub fn of(_: Option<u16>) -> Option<Self> {
+                Some(Self)
+            }
+            pub fn deliver(&self, _: &crate::ipv4::Ipv4Packet, _: &crate::icmp::IcmpPacket, _: bool) {}
+            pub fn report(&self, _: &crate::ipv4::Ipv4Packet, _: &crate::icmp::Quote) {}
+        }
     }
 }
 pub mod dhcp {
@@ -72,12 +85,23 @@ pub mod dhcp {
 pub mod counters;
 #[path = "../kernel/src/net/ethernet.rs"]
 pub mod ethernet;
+#[allow(dead_code)] // The wire format names only the links.
+#[path = "../kernel/src/net/interface.rs"]
+pub mod interface;
 #[path = "../kernel/src/net/icmp.rs"]
 pub mod icmp;
 #[path = "../kernel/src/net/ipv4.rs"]
 pub mod ipv4;
 
 use ipv4::{internet_checksum, Ipv4Packet, PROTOCOL_UDP};
+
+/// The flow a UDP error names and its errno, for an error that a connected
+/// socket is told of without IP_RECVERR.
+fn udp_error(icmp: &icmp::IcmpPacket) -> Option<([u8; 4], u16, [u8; 4], u16, i32)> {
+    let quote = icmp::Quote::of(icmp).filter(|quote| quote.cause.hard)?;
+    let (src_port, dst_port, _) = quote.udp()?;
+    Some((quote.src, src_port, quote.dst, dst_port, quote.cause.errno))
+}
 
 #[test]
 fn total_length_cannot_underflow_header_or_exceed_input() {
@@ -158,16 +182,16 @@ fn truncated_icmp_quote_identifies_original_flow_and_rejects_malformed_headers()
     error.extend_from_slice(&ip[..28]);
     let parsed = icmp::IcmpPacket::parse(&error).unwrap();
     assert_eq!(
-        icmp::udp_error_quote(&parsed),
+        udp_error(&parsed),
         Some(([127, 0, 0, 2], 49152, [127, 0, 0, 1], 53, 111))
     );
     for len in 0..36 {
         if let Some(parsed) = icmp::IcmpPacket::parse(&error[..len]) {
-            assert!(icmp::udp_error_quote(&parsed).is_none());
+            assert!(udp_error(&parsed).is_none());
         }
     }
     error[8] = 0x4f;
-    assert!(icmp::udp_error_quote(&icmp::IcmpPacket::parse(&error).unwrap()).is_none());
+    assert!(udp_error(&icmp::IcmpPacket::parse(&error).unwrap()).is_none());
 }
 
 fn deliver_tcp_mtu_quote(
@@ -281,7 +305,7 @@ fn icmp_quote_uses_linux_fatal_codes_without_quoted_checksum_validation() {
     ] {
         error[1] = code;
         assert_eq!(
-            icmp::udp_error_quote(&icmp::IcmpPacket::parse(&error).unwrap()).map(|quote| quote.4),
+            udp_error(&icmp::IcmpPacket::parse(&error).unwrap()).map(|quote| quote.4),
             expected
         );
     }

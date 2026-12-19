@@ -28,10 +28,10 @@ fn io_error(what: &str, error: std::io::Error) -> CaseError {
 }
 
 /// A socket to configure through, with the interfaces' state behind it.
-struct Control(UdpSocket);
+pub(super) struct Control(UdpSocket);
 
 impl Control {
-    fn open() -> Result<Self, CaseError> {
+    pub(super) fn open() -> Result<Self, CaseError> {
         UdpSocket::bind("127.0.0.1:0").map(Self).map_err(|e| io_error("UDP socket", e))
     }
 
@@ -60,7 +60,7 @@ impl Control {
     }
 
     /// eth0's address, once the boot's DHCP exchange has given it one.
-    fn wait_for_eth0(&self) -> Result<[u8; 4], CaseError> {
+    pub(super) fn wait_for_eth0(&self) -> Result<[u8; 4], CaseError> {
         for _ in 0..70 {
             match self.ip(netdev::SIOCGIFADDR, "eth0") {
                 Err(Error::Os(Errno::EADDRNOTAVAIL)) => {
@@ -114,7 +114,7 @@ fn hex(ip: [u8; 4]) -> String {
 }
 
 /// /proc/net/route's rows, without the padding.
-fn routes() -> Result<Vec<Vec<String>>, CaseError> {
+pub(super) fn routes() -> Result<Vec<Vec<String>>, CaseError> {
     let text = read("/proc/net/route")?;
     check(text.starts_with("Iface\tDestination\tGateway \tFlags\t"), &text)?;
     let rows: Vec<Vec<String>> = text

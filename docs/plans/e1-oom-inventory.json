@@ -4899,6 +4899,37 @@
    "reason": "try_reserve_exact secures the name before the extend copies it."
   },
   {
+   "file": "kernel/src/socket/datagram.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM on receive copy, or a refusal its caller counts or leaves as the pending error",
+   "rollback": "Reserve the packet's bytes and the queue slot before charging the queue, and the receive copy before a packet or an error leaves its queue",
+   "functions": [
+    "ErrorQueue::push",
+    "ErrorQueue::take",
+    "PacketQueue::push_back",
+    "Report::tell",
+    "Wants::tell",
+    "copy",
+    "give"
+   ],
+   "status": "converted",
+   "reason": "copy and give reserve exactly what they extend by, and both queues reserve a slot before push_back. ErrorQueue::take and Wants::tell push to ControlList, a fixed array, and Report::tell calls ErrorQueue::push."
+  },
+  {
+   "file": "kernel/src/socket/icmp.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS on open, bind, connect, and send; a message the sockets miss on receive",
+   "rollback": "Reserve the registry slot before the identifier is taken, and the request before IP output",
+   "functions": [
+    "IcmpSock::echo_request",
+    "Watchers::deliver",
+    "Watchers::of",
+    "enter"
+   ],
+   "status": "converted",
+   "reason": "enter reserves its slot before the push, echo_request its exact length before the extend, and Watchers::of the exact count before it clones the weak references. Watchers::deliver calls PacketQueue::push_back, which reserves."
+  },
+  {
    "file": "kernel/src/socket/object.rs",
    "owner": "E1-16",
    "error": "ENOMEM for socket allocation or receive staging",

@@ -126,6 +126,7 @@ fn receive_dma_with_refill(frame: &net_mmio::RxFrame, replenished: bool) {
     let ip = net::ipv4::Ipv4Packet {
         src_ip: PEER_IP,
         dst_ip: net::LOCAL_IP,
+        link: crate::net::interface::Link::Ethernet,
         payload: &[],
     };
     tcp::handle_tcp(
@@ -350,6 +351,7 @@ fn connection_reads_release_fragment_admission() {
     let ip = net::ipv4::Ipv4Packet {
         src_ip: PEER_IP,
         dst_ip: net::LOCAL_IP,
+        link: crate::net::interface::Link::Ethernet,
         payload: &segment,
     };
     tcp::handle_tcp(&ip, segment.as_slice());
@@ -411,7 +413,7 @@ fn shared_pressure_keeps_a_full_loopback_segment_moving() {
             flow.send(64);
         }
         assert!(matches!(
-            tcp::tcp_recvmsg(&flow.id, tcp::RecvInto::Discard(8192), true, 0),
+            tcp::tcp_recvmsg(&flow.id, tcp::RecvInto::Discard(8192), true, 0, false),
             Ok(tcp::RecvResult::Data(n)) if n == segments * 64
         ));
     }

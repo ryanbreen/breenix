@@ -23,6 +23,7 @@ use std::path::Path;
 use std::os::unix::fs::MetadataExt;
 
 mod suite_net_config;
+mod suite_net_raw;
 mod suite_proc_devices;
 
 static SUITE: Suite = suite(
@@ -97,6 +98,11 @@ static SUITE: Suite = suite(
             case("net-proc", "Interface, route, and protocol counters in /proc/net", suite_net_config::proc_files),
             case("net-arp", "Set, read, and delete a permanent ARP entry", suite_net_config::arp_cache),
             case("net-dhcp", "The DHCP lease state agrees with the interface, and only root may control it", suite_net_config::dhcp_state),
+            case("icmp-raw", "A raw socket pings this host and the gateway, and only root may open one (EPERM)", suite_net_raw::icmp_raw),
+            case("icmp-datagram", "A user in ping_group_range pings with echo requests alone, under the kernel's identifier", suite_net_raw::icmp_datagram),
+            case("icmp-errors", "Port unreachable and time exceeded reach the UDP, raw, and datagram sockets that drew them", suite_net_raw::icmp_errors),
+            case("socket-options", "IP_PKTINFO, SO_TIMESTAMP, SO_BINDTODEVICE, SO_REUSEPORT, and TCP keepalive options read back and act", suite_net_raw::socket_options),
+            case("tcp-urgent", "MSG_OOB sends and receives an urgent byte, and a read stops at its mark", suite_net_raw::tcp_urgent),
             case("spawn-arguments", "spawn passes 300 arguments and refuses a list over ARG_MAX (E2BIG)", suite_net_config::spawn_arguments),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
