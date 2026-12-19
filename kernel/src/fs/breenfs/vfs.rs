@@ -5630,7 +5630,12 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
             };
             // Each run's drain changes only the inode's nblocks.
             node.pages.stage_runs_shared(size.max(node.allocated_end), |offset, length, fill| {
-                files.drain_filled(device, ino, offset, length, fill, self.credits.is_some()).map_err(errno)?;
+                // KEEP_SIZE reserves the whole run, but mapped stores beyond
+                // EOF must stay private to memory. RunFill zeroes the rest.
+                let visible = size.saturating_sub(offset).min(length as u64) as usize;
+                files.drain_filled(device, ino, offset, length, &|out| {
+                    out.put_fill(visible, fill);
+                }, self.credits.is_some()).map_err(errno)?;
                 files.take_placed(|addr, bytes| stream.start_run(addr, bytes));
                 Ok(())
             })?;

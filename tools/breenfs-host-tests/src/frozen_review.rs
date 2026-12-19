@@ -2670,3 +2670,27 @@ fn d8_xattr_on_a_queued_birth_is_ordered_and_durable() {
     assert_eq!(cold.xattr(ino, Xattr::Get { name: b"user.d8", value: &mut value }), Ok(value.len()));
     assert_eq!(&value, b"after the birth");
 }
+
+#[test]
+fn ks2_keep_size_excludes_shared_stores_past_eof_on_remount() {
+    use crate::memory::file_map::bind_host;
+    let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_171_000);
+    enable_deferred_metadata(&fs);
+    let ino = fs.create(ROOT_DIR, b"tail", regular()).unwrap();
+    let node = open(&fs, b"tail");
+    write_at(&fs, &node, 0, b"abc").unwrap();
+    fs.fallocate(&node, 1, 4096, 4096, false).unwrap();
+    let mapping = bind_host(node.clone(), 4096, true, true, false);
+    mapping.store(100, 0x77).unwrap();
+    write_at(&fs, &node, 2, b"C").unwrap();
+    drop(mapping);
+    fs.fsync(&node, false).unwrap();
+    publish_open(&fs);
+    fs.resize(&node, 8192, false, &|_| Ok(())).unwrap();
+    assert_eq!(read_at(&fs, &node, 0, 8192)[100], 0);
+    fs.fsync(&node, false).unwrap();
+    let (_, cold) = mount(disk.image(), false, 2_415_171_010);
+    let bytes = read_at(&cold, &cold.open(ino).unwrap(), 0, 8192);
+    assert_eq!(&bytes[..3], b"abC");
+    assert_eq!(bytes[100], 0);
+}
