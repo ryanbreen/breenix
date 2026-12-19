@@ -259,7 +259,7 @@ class ReleasePageTest(unittest.TestCase):
                 self.assertIn("\n#![forbid(unsafe_code)]\n", "\n" + root.read_text(), root.relative_to(ROOT))
 
     def test_unsafe_code_states_its_safety(self):
-        # Clippy sees one target at a time, and no check runs it. This reads the source for all of them.
+        # Clippy sees one target at a time, and no check runs it. This reads the source, Breenix code included.
         import runpy
         sys.path.insert(0, str(ROOT / "scripts"))
         self.addCleanup(sys.path.pop, 0)

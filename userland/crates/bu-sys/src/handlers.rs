@@ -1,7 +1,7 @@
 //! The signal handlers that commands can install. A handler interrupts
 //! arbitrary code, so it may only use atomics and async-signal-safe calls.
-//! Safe Rust cannot check that, so every handler is in this crate and no
-//! public function takes one.
+//! Safe Rust cannot check that, so the handlers are in this crate and its
+//! public functions do not accept one.
 use crate::{
     signal::{sigaction, Sigaction, SA_RESTART, SIGCHLD, SIGUSR1, SIGUSR2},
     Handler,
@@ -11,7 +11,7 @@ use std::{
     sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed},
 };
 
-// Signal numbers end at 64 on every backend.
+// Indexed by signal number, which ends at 64.
 static CAUGHT: [AtomicU32; 65] = [const { AtomicU32::new(0) }; 65];
 
 pub(crate) extern "C" fn count(sig: i32) {
@@ -29,7 +29,7 @@ pub fn caught(sig: i32) -> u32 {
 }
 
 /// xargs -P: USR1 raises the number of parallel jobs, and USR2 lowers it.
-/// Zero means no limit.
+/// A limit of 0 turns it off.
 pub mod job_limit {
     use super::*;
 

@@ -155,7 +155,7 @@ impl Sigaction {
     #[cfg(target_os = "breenix")]
     fn native(&self) -> io::Result<native::Sigaction> {
         let (handler, flags) = self.handler.to_system(self.flags)?;
-        // Every handler returns through the same code.
+        // A handler returns through libbreenix's code.
         Ok(native::Sigaction {
             handler,
             flags: flags | native::SA_RESTORER,

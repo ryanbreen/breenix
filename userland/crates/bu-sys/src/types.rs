@@ -29,7 +29,7 @@ impl Timespec {
 /// cannot make one from a number, so it cannot install a stray address.
 ///
 /// A handler interrupts arbitrary code, and safe Rust cannot check that it
-/// makes only async-signal-safe calls. So they are all in this crate, and
+/// makes only async-signal-safe calls. So handlers belong to this crate, and
 /// safe code cannot install one of its own:
 ///
 /// ```compile_fail,E0599
@@ -40,7 +40,7 @@ impl Timespec {
 /// ```
 ///
 /// It remembers whether the code takes three arguments, so `Sigaction::flags`
-/// never holds `SA_SIGINFO`.
+/// does not hold `SA_SIGINFO`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Handler {
     address: u64,
