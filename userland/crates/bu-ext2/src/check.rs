@@ -285,7 +285,7 @@ pub fn check(
             }
             let addr = table * size + i * isize;
             if no <= 10 && no != 2 && no != 7 {
-                // Never release blocks held by a reserved inode we cannot decode.
+                // Stop before changing allocations held by an unknown reserved inode.
                 let reserved = read(f, addr, 128)?;
                 if long(&reserved, 28) != 0 || reserved[40..100].iter().any(|&b| b != 0) {
                     return Err(bad());

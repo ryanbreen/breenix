@@ -1,5 +1,5 @@
-//! Microsoft FAT specification, sections 3 through 6. All offsets are
-//! relative to the image. Keep one sector and a fixed zero buffer in memory.
+//! Microsoft FAT specification, sections 3 through 6. Offsets start at
+//! the beginning of the image. Clear metadata in 16 KiB chunks.
 use std::{
     fs::File,
     io::{Error, Result, Seek, SeekFrom, Write},
@@ -33,7 +33,7 @@ impl Layout {
         } else {
             32
         };
-        // Smallest table that can address all clusters left after both copies.
+        // Find the smallest table addressing the clusters left after both copies.
         let available = total.checked_sub(reserved + root)?;
         let mut lo = 1;
         let mut hi = available / 2;

@@ -73,7 +73,7 @@ class DiskImages(unittest.TestCase):
 
     def test_small_inode_request(self):
         self.command("mke2fs", "-b", "1024", "-N", "16")
-        # The reserved inodes, root, and lost+found must fit in group zero.
+        # The reserved inodes, root, and lost+found must fit in the first group.
         self.assertGreaterEqual(int.from_bytes(self.read(1064, 4), "little"), 11)
         self.command("e2fsck", "-fn")
 
@@ -84,7 +84,7 @@ class DiskImages(unittest.TestCase):
         with self.disk.open("r+b") as f:
             f.seek(root * 1024)
             f.write(bytes(4))
-        # A missing dot entry must never be 'repaired' by dropping a link.
+        # Dropping a link would leave the missing dot entry unresolved.
         before = self.read(0, (root + 1) * 1024)
         self.command("e2fsck", "-fp", status=4)
         self.assertEqual(self.read(0, len(before)), before)

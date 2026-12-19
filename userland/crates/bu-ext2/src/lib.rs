@@ -1,7 +1,6 @@
 //! Classic ext2. Layout from the kernel.org ext2 documentation and
 //! Card, Ts'o, and Tweedie, Design and Implementation of the Second
-//! Extended Filesystem. All disk addresses are checked before use.
-//! Up to 4 GiB and 262144 inodes. No file payload is buffered.
+//! Extended Filesystem. Limit images to 4 GiB and 262144 inodes.
 use bu_uuid::Uuid;
 use std::{
     fs::File,
@@ -118,7 +117,7 @@ pub fn format(f: &mut File, opt: Format<'_>) -> Result<Stats> {
     }
     let mut groups = (blocks - first).div_ceil(per);
     let (ipg, desc, table) = loop {
-        // Group zero owns the reserved inode range and lost+found.
+        // The first group owns the reserved inode range and lost+found.
         let ipg = want.div_ceil(groups).max(11).next_multiple_of(size / 128);
         let desc = (groups * 32).div_ceil(size);
         let table = ipg * 128 / size;
