@@ -46,7 +46,20 @@ pub fn sys_getrandom(buf_ptr: u64, buflen: u64, flags: u32) -> SyscallResult {
         return SyscallResult::Ok(0);
     }
 
-    let len = buflen.min(MAX_BYTES) as usize;
+    copy_random(buf_ptr, buflen.min(MAX_BYTES) as usize)
+}
+
+/// random(4) waits only for the random device during early initialization.
+/// Both device reads ignore O_NONBLOCK and share getrandom's fault handling.
+pub(super) fn read_device(buf: u64, len: u64, wait: bool) -> SyscallResult {
+    if len == 0 { return SyscallResult::Ok(0); }
+    if wait && !crate::random::is_ready() {
+        if let Err(error) = wait_ready() { return SyscallResult::Err(error as u64); }
+    }
+    copy_random(buf, len as usize)
+}
+
+fn copy_random(buf_ptr: u64, len: usize) -> SyscallResult {
     let mut chunk = [0u8; crate::random::CHUNK];
     let mut written = 0usize;
     while written < len {

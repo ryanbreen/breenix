@@ -975,6 +975,10 @@ impl<B: Backing> Kmem<B> {
         }
     }
 
+    pub fn auxiliary_stats(&self) -> (CacheStats, [CacheStats; ROUNDS.len()]) {
+        (self.descriptors.stats(), self.magazines.each_ref().map(SlabCache::stats))
+    }
+
     /// Pages held by the descriptor and magazine caches.
     pub fn overhead_pages(&self) -> usize {
         self.descriptor_pages() + self.magazine_pages()

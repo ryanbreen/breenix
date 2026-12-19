@@ -424,6 +424,13 @@ pub fn fill_chunk(out: &mut [u8], fresh: bool) {
     });
 }
 
+/// random(4) writes change the pool without increasing credited entropy.
+pub fn mix_input(bytes: &[u8]) {
+    for chunk in bytes.chunks(CHUNK) {
+        with_generator(|generator| generator.mix(&[chunk]));
+    }
+}
+
 /// Longest chunk `fill_chunk` takes.
 pub const CHUNK: usize = MAX_FILL;
 

@@ -45,6 +45,7 @@ mod net;
 mod socket_tables;
 pub mod bus;
 mod pid_stat;
+mod reports;
 pub mod report;
 mod pid_path;
 mod holds;
@@ -120,6 +121,7 @@ pub enum ProcEntryType {
     TraceTeardownPid(u64),
     /// /proc/slabinfo - slab allocator statistics
     SlabInfo,
+    Locks,
     /// /proc/stat - kernel activity counters
     Stat,
     BreenixStat,
@@ -281,6 +283,7 @@ impl ProcEntryType {
             ProcEntryType::TraceTeardownDir => "teardown",
             ProcEntryType::TraceTeardownPid(_) => "pid",
             ProcEntryType::SlabInfo => "slabinfo",
+            ProcEntryType::Locks => "locks",
             ProcEntryType::Stat => "stat",
             ProcEntryType::BreenixStat => "stat",
             ProcEntryType::LoadAvg => "loadavg",
@@ -394,6 +397,7 @@ impl ProcEntryType {
             ProcEntryType::TraceTeardownDir => "/proc/trace/teardown",
             ProcEntryType::TraceTeardownPid(_) => "/proc/trace/teardown/<pid>",
             ProcEntryType::SlabInfo => "/proc/slabinfo",
+            ProcEntryType::Locks => "/proc/locks",
             ProcEntryType::Stat => "/proc/stat",
             ProcEntryType::BreenixStat => "/proc/breenix/stat",
             ProcEntryType::LoadAvg => "/proc/loadavg",
@@ -509,6 +513,7 @@ impl ProcEntryType {
             ProcEntryType::TraceTeardownDir => 106,
             ProcEntryType::TraceTeardownPid(pid) => pid_inode(*pid, 3),
             ProcEntryType::SlabInfo => 5,
+            ProcEntryType::Locks => 15,
             ProcEntryType::Stat => 6,
             ProcEntryType::BreenixStat => 260,
             ProcEntryType::LoadAvg => 13,
@@ -696,6 +701,7 @@ pub fn init() {
         MemInfo,
         CpuInfo,
         SlabInfo,
+        Locks,
         Stat,
         BreenixStat,
         LoadAvg,
@@ -1273,6 +1279,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             require(Operation::Trace).and_then(|()| text(trace::generate_teardown_pid(pid)))
         }
         ProcEntryType::SlabInfo => text(generate_slabinfo()),
+        ProcEntryType::Locks => text(generate_locks()),
         ProcEntryType::Stat => text(system::stat()),
         ProcEntryType::BreenixStat => text(generate_stat()),
         ProcEntryType::LoadAvg => text(system::loadavg()),
@@ -1846,23 +1853,45 @@ fn generate_cpuinfo() -> Result<String, i32> {
     }
 }
 
-/// Generate /proc/slabinfo content
-fn generate_slabinfo() -> Result<String, i32> {
-    use crate::memory::slab::{FD_TABLE_SLAB, SIGNAL_HANDLERS_SLAB};
-
+fn generate_locks() -> Result<String, i32> {
+    use crate::fs::{flock, locks};
     let mut out = Text::default();
-    out.append("# name            active   free  total  objsize  pct\n")?;
-    for slab in &[&FD_TABLE_SLAB, &SIGNAL_HANDLERS_SLAB] {
-        let s = slab.stats();
-        let pct = if s.capacity > 0 {
-            (s.allocated * 100) / s.capacity
-        } else {
-            0
-        };
-        out.append_fmt(format_args!(
-            "{:<16}  {:>5}  {:>5}  {:>5}  {:>7}  {:>2}%\n",
-            s.name, s.allocated, s.free, s.capacity, s.obj_size, pct,
-        ))?;
+    let mut id = 0;
+    for (key, row) in locks::snapshot().map_err(oom)? {
+        id += 1;
+        reports::lock(&mut out, id, "POSIX", row.kind == locks::LockKind::Write,
+            row.owner, key.mount_id as u64 + 1, key.inode, row.range.start, row.range.end).map_err(oom)?;
+    }
+    for (dev, ino, write, pid) in flock::snapshot().map_err(oom)? {
+        id += 1;
+        reports::lock(&mut out, id, "FLOCK", write, pid, dev, ino, 0, locks::OFFSET_MAX).map_err(oom)?;
+    }
+    Ok(out.finish())
+}
+
+fn generate_slabinfo() -> Result<String, i32> {
+    use crate::memory::{kmem, magazine, slab, slab_cache};
+    let mut out = Text::default();
+    out.append(reports::HEADER)?;
+    for (class, size) in slab_cache::CLASSES.iter().enumerate() {
+        let stats = kmem::class_stats(class);
+        let s = stats.slabs;
+        let live = s.objects.saturating_sub(stats.cpu_rounds + stats.depot_rounds);
+        reports::slab(&mut out, format_args!("kmalloc-{size}"), s.size, s.per_slab,
+            1, s.slabs, s.empty, live).map_err(oom)?;
+    }
+    let (d, magazines) = kmem::auxiliary_stats();
+    // Each descriptor page holds its own descriptor outside the handed-out count.
+    reports::slab(&mut out, "slab_descriptors", d.size, d.per_slab, 1,
+        d.slabs, 0, d.objects + d.slabs).map_err(oom)?;
+    for (rounds, s) in magazine::ROUNDS.into_iter().zip(magazines) {
+        reports::slab(&mut out, format_args!("magazine-{rounds}"), s.size, s.per_slab,
+            1, s.slabs, s.empty, s.objects).map_err(oom)?;
+    }
+    for cache in slab::named() {
+        let s = cache.stats();
+        let (per, pages, slabs, empty) = cache.geometry();
+        reports::slab(&mut out, s.name, s.obj_size, per, pages, slabs, empty, s.allocated).map_err(oom)?;
     }
     Ok(out.finish())
 }
@@ -2485,14 +2514,14 @@ fn generate_pid_stat(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
             .filter(|_| process.is_terminated())
             .map_or(0, pid_stat::exit_status),
     };
-    drop(manager_guard);
-
-    // The terminal's foreground group, read with no process lock held.
+    // proc_pid_stat(5), field 8. PM serializes terminal reassignment.
+    // The terminal control locks are leaves below PM (tty::ctty).
     stat.tpgid = ctty
         .and_then(crate::tty::ctty::TtyRef::resolve)
         .filter(|tty| tty.session() == Some(sid))
         .and_then(|tty| tty.fg_pgrp())
         .map_or(-1, |pgid| pgid.as_u64() as i64);
+    drop(manager_guard);
     stat.comm = core::str::from_utf8(&comm[..comm_len]).map_err(|_| ENOENT)?;
 
     let mut line = String::new();

@@ -30,6 +30,9 @@
 //! ```
 
 pub mod entries;
+pub mod links;
+pub mod watchdog;
+mod watchdog_state;
 pub(crate) mod kmsg;
 pub(crate) use kmsg::write as audit_write;
 mod device_type;
@@ -106,6 +109,9 @@ impl DeviceType {
         match self {
             DeviceType::Disk(n) => disks::name(*n),
             DeviceType::Null => "null",
+            DeviceType::Random => "random",
+            DeviceType::Urandom => "urandom",
+            DeviceType::Watchdog => "watchdog",
             DeviceType::InputEvents => "input/events",
             DeviceType::Uinput => "uinput",
             DeviceType::Ufs => "ufs",
@@ -145,6 +151,8 @@ impl DeviceType {
     pub fn attrs(&self) -> crate::fs::attrs::InodeAttrs {
         let (permissions, gid) = match self {
             DeviceType::Disk(_) => return disks::attrs(),
+            DeviceType::Random | DeviceType::Urandom => (0o666, 0),
+            DeviceType::Watchdog => (0o600, 0),
             DeviceType::Null | DeviceType::Zero | DeviceType::Tty | DeviceType::Ptmx => (0o666, 0),
             DeviceType::Console | DeviceType::Vcs(_) | DeviceType::Vcsa(_) => (0o600, 0),
             DeviceType::Kmsg => (kmsg::MODE, 0),
@@ -225,6 +233,10 @@ pub fn init() {
     // Major 1 = memory devices (null, zero, etc.)
     devfs.devices.push(DeviceNode::new(DeviceType::Null, 1, 3)); // /dev/null
     devfs.devices.push(DeviceNode::new(DeviceType::Kmsg, 1, 11));
+    // random(4) and watchdog(4) character device numbers.
+    devfs.devices.push(DeviceNode::new(DeviceType::Random, 1, 8));
+    devfs.devices.push(DeviceNode::new(DeviceType::Urandom, 1, 9));
+    devfs.devices.push(DeviceNode::new(DeviceType::Watchdog, 10, 130));
     devfs.devices.push(DeviceNode::new(DeviceType::Zero, 1, 5)); // /dev/zero
 
     devfs.devices.push(DeviceNode::new(DeviceType::InputEvents, 13, 0));
@@ -326,10 +338,13 @@ pub fn directory_entries() -> Result<Vec<entries::DirectoryEntry>, u64> {
     )?;
     drop(devfs);
     let disks = disks::nodes();
-    entries.try_reserve_exact(disks.len() + 1).map_err(|_| 12u64)?;
+    entries.try_reserve_exact(disks.len() + 1 + links::LINKS.len()).map_err(|_| 12u64)?;
     entries.push(entries::DirectoryEntry {
         name: "bus", ino: crate::fs::procfs::bus::Node::DevBus.inode(), kind: 4,
     });
+    entries.extend(links::LINKS.map(|(name, ino, _)| entries::DirectoryEntry {
+        name, ino, kind: 10, // DT_LNK, getdents(2)
+    }));
     entries.extend(disks.map(|node| entries::DirectoryEntry {
         name: node.device_type.name(),
         ino: node.device_type.inode(),
@@ -348,6 +363,15 @@ pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32
     match device_type {
         DeviceType::Disk(_) => Err(-crate::syscall::errno::ENXIO),
         // sys_read handles this device with its open description's cursor.
+        DeviceType::Random | DeviceType::Urandom => {
+            if device_type == DeviceType::Random && !crate::random::is_ready() {
+                return Err(-crate::syscall::errno::EAGAIN);
+            }
+            let n = device_type.random_limit(buf.len() as u64).unwrap() as usize;
+            crate::random::fill(&mut buf[..n]);
+            Ok(n)
+        }
+        DeviceType::Watchdog => Err(-crate::syscall::errno::EINVAL),
         DeviceType::Kmsg => Err(-crate::syscall::errno::EBADF),
         DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => Err(-13), // Write-only sinks.
         DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => Err(-22),
@@ -386,6 +410,11 @@ pub fn device_write(device_type: DeviceType, buf: &[u8]) -> Result<usize, i32> {
     match device_type {
         DeviceType::Disk(_) => Err(crate::syscall::errno::ENXIO),
         DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => Err(22),
+        DeviceType::Random | DeviceType::Urandom => {
+            crate::random::mix_input(buf);
+            Ok(buf.len())
+        }
+        DeviceType::Watchdog => Err(crate::syscall::errno::EBADF), // Requires an open handle.
         DeviceType::Kmsg => audit_write(buf),
         DeviceType::ScreenEvidence => screen_evidence_write(buf),
         DeviceType::ConsoleSerial => console_serial_write(buf),

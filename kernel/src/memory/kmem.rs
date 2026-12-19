@@ -692,13 +692,18 @@ pub(super) fn init_slab_layer() {
     register_shrinker(&SLAB_SHRINKER);
 }
 
+pub(crate) fn auxiliary_stats() -> (super::slab_cache::CacheStats,
+    [super::slab_cache::CacheStats; super::magazine::ROUNDS.len()]) {
+    KMEM.auxiliary_stats()
+}
+
 /// One class's counts. Reading the CPUs' magazines takes their locks with
 /// `try_lock`, so this CPU's interrupts are masked for the read: an
 /// interrupt that allocates must not find this CPU's own lock held.
 ///
 /// On ARM64 only this CPU's magazines are read: another owner edits its own
 /// without its lock, so their rounds count as live here.
-fn class_stats(class: usize) -> super::magazine::ClassStats {
+pub(crate) fn class_stats(class: usize) -> super::magazine::ClassStats {
     #[cfg(target_arch = "aarch64")]
     return crate::arch_without_interrupts(|| KMEM.class_stats_owner(class, named_cpu()));
     #[cfg(target_arch = "x86_64")]
