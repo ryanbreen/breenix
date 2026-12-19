@@ -56,7 +56,11 @@ fn a_shell_setting_without_an_effect_earns_no_credit() {
         assert!(map.contains(evidence), "{evidence} {map}");
     }
     for name in ["-h", "@conditional"] {
-        assert_eq!(map.matches(&format!("\"{name}\"")).count(), 1, "{name} {map}");
+        assert_eq!(
+            map.matches(&format!("\"{name}\"")).count(),
+            1,
+            "{name} {map}"
+        );
     }
 }
 
