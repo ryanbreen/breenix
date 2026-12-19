@@ -90,6 +90,10 @@ the manifest to a directory with another path. Each row names its own commit,
 because the battery can run between releases. The scores are not a release
 criterion.
 
+Where Smoosh ships no file for a case's standard output or standard error, the
+case expects that stream to be empty. A case that fails only on such a stream
+counts as failed, and the page also counts it in a separate column.
+
 `scripts/shell-acid.py` writes these records to
 `docs/portable/releases/COMMIT/shell-acid/`, where COMMIT is the first eight
 digits of the commit it ran. [The battery's README](../../tests/shell-acid/README.md)

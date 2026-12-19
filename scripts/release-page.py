@@ -769,9 +769,10 @@ def tables(data, core):
     if data.get("acid"):
         yield Table("Shell acid battery",
                     "psh runs each suite as sh. A case passes when its output, diagnostics, and exit status all match "
-                    "what the suite records. A failure that differs only in a stream the suite has no file for is "
-                    "also counted in its own column. An unspecified case differs where POSIX.1-2024 leaves the "
-                    "result open, and it is neither passed nor failed.",
+                    "what the suite records. Where Smoosh ships no file for a stream, the case expects that stream "
+                    "to be empty. A failure that differs only in such a stream counts as failed and is also counted "
+                    "in its own column. An unspecified case differs where POSIX.1-2024 leaves the result open, and "
+                    "it is neither passed nor failed.",
                     ["Host", "Suite", "Passed", "Failed", "Of those, only in an unrecorded stream", "Unspecified",
                      "Commit"], data["acid"], summary=True)
 

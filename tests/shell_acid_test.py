@@ -74,6 +74,11 @@ class VendoredTest(unittest.TestCase):
             self.assertEqual(int(row["cases"]), int(row["selected"]) + dropped, row["#file"])
         self.assertEqual(sum(int(row["selected"]) for row in rows), len(spec.cases))
 
+    def test_a_stream_without_a_smoosh_file_is_expected_empty(self):
+        case = acid["load"]("smoosh").cases["builtin.cd.pwd"]
+        self.assertEqual(case.expected, {"stdout": b"", "stderr": b"", "status": "exit 0"})
+        self.assertEqual(case.absent, ("stdout", "stderr"))
+
     def test_a_missing_file_is_named(self):
         for suite, file in (("smoosh", "benchmark.while.test"), ("smoosh", "benchmark.while.out"),
                             ("oils", "builtin-cd-10.test")):
