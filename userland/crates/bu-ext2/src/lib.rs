@@ -111,7 +111,12 @@ pub fn format(f: &mut File, opt: Format<'_>) -> Result<Stats> {
     }
     let first = usize::from(size == 1024);
     let per = size * 8;
-    let want = count.unwrap_or(blocks * size / 16384).max(16);
+    let ratio = if blocks * size < 512 << 20 {
+        4096
+    } else {
+        16384
+    };
+    let want = count.unwrap_or(blocks * size / ratio).max(16);
     if want > LIMIT {
         return Err(bad());
     }

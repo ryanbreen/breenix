@@ -130,6 +130,19 @@ fn run(p: &Parsed<'_>, out: &mut impl Write, name: &str) -> Result<u8> {
         _ => return Err(Error::other("extra operand")),
     };
     let size = size.unwrap_or(if bytes < 512 << 20 { 1024 } else { 4096 });
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() && !bu_probe::probe(&mut file)?.is_empty() {
+        write!(
+            out,
+            "Image contains an existing signature. Proceed anyway? (y,N) "
+        )?;
+        out.flush()?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim(), "y" | "Y" | "yes" | "YES") {
+            return Ok(1);
+        }
+    }
     let mut random = [0; 16];
     if bu_sys::random_bytes(&mut random)? != 16 {
         return Err(Error::other("short random read"));
