@@ -726,9 +726,20 @@ def tables(data, core):
                 rows.append([run.name, command, "—", suite.problem])
             if suite.cases is None and suite.counts[1]:
                 rows.append([run.name, command, f"{suite.counts[1]} not named", "failed"])
-            for case in core.cases[command] or []:
-                if (suite.cases or {}).get(case, ("",))[0] == "fail":
+            declared = core.cases[command] or []
+            cases = suite.cases or {}
+            for case in declared:
+                if cases.get(case, ("",))[0] == "fail":
                     rows.append([run.name, command, case, "failed"])
+            # Only publish case names from the release manifest.
+            extra = cases.keys() - set(declared)
+            failed = sum(cases[key][0] == "fail" for key in extra)
+            unexplained = sum(cases[key][0] == "unsupported" and cases[key][1] not in REASONS
+                              for key in extra)
+            if failed:
+                rows.append([run.name, command, f"{failed} undeclared", "failed"])
+            if unexplained:
+                rows.append([run.name, command, f"{unexplained} undeclared", f"unsupported ({UNEXPLAINED})"])
     yield Table("Failed and incomplete suites",
                 "The raw record holds the failure text, which can name local paths.",
                 ["Run", "Command", "Case", "Result"], rows, summary=True)

@@ -318,6 +318,18 @@ class ReleasePageTest(unittest.TestCase):
         self.assertNotIn("0 cases missing", summary)
         self.assertIn("1 case missing, 1 undeclared", summary)
         self.assertIn("2/1/0 failed", page)
+        self.assertIn("| macOS ARM64, bu links | echo | 1 undeclared | failed |", summary)
+        self.assertNotIn("new-case", summary)
+
+    def test_extra_unsupported_case_without_reason_names_suite(self):
+        def extend(record):
+            record["cases"].append({"id": "private-id", "status": "unsupported", "detail": None})
+            record["unsupported"] += 1
+        self.edit("macos/echo.json", extend)
+        run, page, summary = self.generate()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("| macOS ARM64, bu links | echo | 1 undeclared | unsupported (no recorded reason) |", summary)
+        self.assertNotIn("private-id", page)
 
     def test_truncated_record_fails_its_suite(self):
         # The totals agree with the remaining cases, so only the manifest shows the gap.
