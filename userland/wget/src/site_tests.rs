@@ -273,17 +273,20 @@ fn both_origins_of_a_site_that_moved_to_https() -> Result<()> {
 #[test]
 fn links_of_a_complete_page_without_a_suffix() {
     const PAGE: &str = "<a href=/next.html>n</a>";
-    for (kind, refuses_head, followed) in [
-        ("text/html", false, true),
-        ("text/html", true, true),
-        ("application/octet-stream", false, false),
+    // RFC 9110 section 9.3.2: a HEAD reply can omit the type.
+    for (kind, head, followed) in [
+        ("text/html", "typed", true),
+        ("text/html", "refused", true),
+        ("text/html", "untyped", true),
+        ("application/octet-stream", "typed", false),
     ] {
         let site = Site::new(move |line, fields| match line {
             "GET /about" if fields.contains("Range: ") => status(
                 "416 Range Not Satisfiable",
                 &format!("Content-Range: bytes */{}\r\n", PAGE.len()),
             ),
-            "HEAD /about" if refuses_head => status("405 Method Not Allowed", ""),
+            "HEAD /about" if head == "refused" => status("405 Method Not Allowed", ""),
+            "HEAD /about" if head == "untyped" => status("200 OK", ""),
             "GET /about" | "HEAD /about" => status("200 OK", &format!("Content-Type: {kind}\r\n")),
             "GET /next.html" => html("next"),
             _ => status("404 Not Found", ""),
@@ -293,7 +296,11 @@ fn links_of_a_complete_page_without_a_suffix() {
         let url = format!("http://{}/about", site.origin);
         assert_eq!(wget(&["-qcr", &url]), 0);
         assert_eq!(site.read("about"), PAGE);
-        assert_eq!(site.dir().join("next.html").exists(), followed, "{kind}");
+        assert_eq!(
+            site.dir().join("next.html").exists(),
+            followed,
+            "{kind} {head}"
+        );
     }
 }
 

@@ -129,13 +129,16 @@ fn page(reply: &Response) -> Option<bool> {
 }
 
 /// Ask for the type of a file that is complete on disk. Some servers refuse
-/// HEAD, so fall back to the header of a GET and drop the connection.
+/// HEAD or leave the type out of its reply (RFC 9110 section 9.3.2), so fall
+/// back to the header of a GET and drop the connection. A GET without a type
+/// means no links, as in a first download.
 fn ask(url: &Url, opt: &Options, auth: &mut auth::Auth) -> Result<bool> {
     for head in [true, false] {
         match exchange(url, opt, auth, 0, None, head) {
-            Ok((reply, _)) if (200..300).contains(&reply.status) => {
-                return Ok(page(&reply) == Some(true));
-            }
+            Ok((reply, _)) if (200..300).contains(&reply.status) => match page(&reply) {
+                None if head => {}
+                kind => return Ok(kind == Some(true)),
+            },
             Ok(_) => {}
             Err(_) if head => {}
             Err(e) => return Err(e),
