@@ -75,6 +75,39 @@ pub(super) fn escape(v: &[u8], tc: bool) -> Vec<u8> {
     }
     out
 }
+// A termcap delay precedes the sequence. Terminfo puts it after the
+// affected bytes and permits a mandatory padding suffix.
+fn delay(s: &[u8]) -> usize {
+    let mut i = s.iter().take_while(|c| c.is_ascii_digit()).count();
+    if i == 0 {
+        return 0;
+    }
+    if s.get(i) == Some(&b'.') && s.get(i + 1).is_some_and(u8::is_ascii_digit) {
+        i += 2
+    }
+    i + usize::from(s.get(i) == Some(&b'*'))
+}
+pub fn unpadded(s: &[u8]) -> Vec<u8> {
+    split_padding(s).1
+}
+fn split_padding(mut s: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let mut prefix = vec![];
+    let mut text = vec![];
+    while let Some(i) = s.windows(2).position(|w| w == b"$<") {
+        text.extend(&s[..i]);
+        s = &s[i + 2..];
+        let n = delay(s);
+        let end = n + usize::from(s.get(n) == Some(&b'/'));
+        if n > 0 && s.get(end) == Some(&b'>') {
+            prefix.extend(&s[..n]);
+            s = &s[end + 1..];
+        } else {
+            text.extend(b"$<")
+        }
+    }
+    text.extend(s);
+    (prefix, text)
+}
 // Translate sequential termcap parameters to terminfo's numbered stack.
 fn parameters(v: &[u8], tc: bool) -> Vec<u8> {
     let mut out = Vec::new();
@@ -275,9 +308,21 @@ pub(super) fn render(e: &Entry, o: &tools::Options, out: &mut dyn Write) -> io::
             match v {
                 Value::Number(n) => item.extend(format!("#{n}").as_bytes()),
                 Value::Text(t) => {
+                    let unsupported = tc
+                        && t.windows(2)
+                            .any(|w| matches!(w, b"%?" | b"%{" | b"%'" | b"%P" | b"%g"));
+                    if unsupported {
+                        item.splice(..0, b"..".iter().copied());
+                    }
                     item.push(b'=');
                     item.extend(escape(
-                        &if tc { parameters(t, true) } else { t.clone() },
+                        &if tc && !unsupported {
+                            let (mut delay, text) = split_padding(t);
+                            delay.extend(parameters(&text, true));
+                            delay
+                        } else {
+                            t.clone()
+                        },
                         tc,
                     ));
                 }

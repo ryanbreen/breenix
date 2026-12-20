@@ -383,3 +383,16 @@ fn listing_order() {
         "term,\n\tOTbs,\n\tam,\n\tAX,\n\tcub=Y,\n\tcub1=X,\n\tAZ=Z,\n"
     );
 }
+
+#[test]
+fn export_padding() {
+    let o = Options::read("infotocap", ["-1".into()].into_iter()).unwrap();
+    let e = parse(br"term, el=\E[K$<3>, sgr=%?%p1%tX%;,", &o).unwrap();
+    let mut out = vec![];
+    render(&e[0], &o, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.contains(r":ce=3\E[K:") && text.contains(":..sa=%?%p1%tX%;:"),
+        "{text}"
+    );
+}

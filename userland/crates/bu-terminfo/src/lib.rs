@@ -15,6 +15,7 @@ use std::{
 mod binary;
 mod source;
 mod tools;
+pub use source::unpadded;
 pub use tools::command;
 
 #[derive(Default, Clone, Debug, PartialEq)]
