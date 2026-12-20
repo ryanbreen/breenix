@@ -114,30 +114,43 @@ fn redirect(url: &Url, reply: &Response) -> Result<Url> {
     Ok(next)
 }
 
-/// Whether a reply holds a document with links, if it gives a type.
-fn page(reply: &Response) -> Option<bool> {
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Html,
+    Css,
+    /// No links to follow.
+    Other,
+}
+impl Kind {
+    fn links(self) -> Option<Links> {
+        match self {
+            Self::Html => Some(Links::default()),
+            Self::Css => Some(Links::css()),
+            Self::Other => None,
+        }
+    }
+}
+
+/// What a reply holds, if it gives a type.
+fn page(reply: &Response) -> Option<Kind> {
     let kind = split(reply.header(b"Content-Type")?, b';').0.trim_ascii();
-    Some(
-        [
-            b"text/html".as_slice(),
-            b"application/xhtml+xml",
-            b"text/css",
-        ]
-        .iter()
-        .any(|name| kind.eq_ignore_ascii_case(name)),
-    )
+    Some(match kind.to_ascii_lowercase().as_slice() {
+        b"text/html" | b"application/xhtml+xml" => Kind::Html,
+        b"text/css" => Kind::Css,
+        _ => Kind::Other,
+    })
 }
 
 /// Ask for the type of a file that is complete on disk. Some servers refuse
 /// HEAD or leave the type out of its reply (RFC 9110 section 9.3.2), so fall
 /// back to the header of a GET and drop the connection. A GET without a type
 /// means no links, as in a first download.
-fn ask(url: &Url, opt: &Options, auth: &mut auth::Auth) -> Result<bool> {
+fn ask(url: &Url, opt: &Options, auth: &mut auth::Auth) -> Result<Kind> {
     for head in [true, false] {
         match exchange(url, opt, auth, 0, None, head) {
             Ok((reply, _)) if (200..300).contains(&reply.status) => match page(&reply) {
                 None if head => {}
-                kind => return Ok(kind == Some(true)),
+                kind => return Ok(kind.unwrap_or(Kind::Other)),
             },
             Ok(_) => {}
             Err(_) if head => {}
@@ -168,19 +181,23 @@ fn cached(
     url: &Url,
     depth: usize,
     opt: &Options,
-    kind: Option<bool>,
+    kind: Option<Kind>,
 ) -> Result<()> {
-    if !walk.descend(opt, depth) || kind == Some(false) {
+    if !walk.descend(opt, depth) || kind == Some(Kind::Other) {
         return Ok(());
     }
     let name = target.name.as_bytes().to_ascii_lowercase();
-    let known = kind == Some(true)
-        || [b".html".as_slice(), b".htm", b".css"]
-            .iter()
-            .any(|suffix| name.ends_with(suffix));
+    let suffix = |suffix: &[u8]| name.ends_with(suffix);
+    let kind = kind.or_else(|| {
+        if suffix(b".html") || suffix(b".htm") {
+            Some(Kind::Html)
+        } else {
+            suffix(b".css").then_some(Kind::Css)
+        }
+    });
     let Some(saved) = &target.file else {
         // With -O the page is somewhere inside the combined file.
-        return if known || ask(url, opt, &mut walk.auth)? {
+        return if kind.is_some() || ask(url, opt, &mut walk.auth)? != Kind::Other {
             Err(io::Error::other(
                 "cannot read links back from a combined output file",
             ))
@@ -194,13 +211,26 @@ fn cached(
     if (meta.dev(), meta.ino()) != (saved.dev(), saved.ino()) {
         return Err(io::Error::other("local file changed"));
     }
-    let mut links = Links::default();
-    io::copy(&mut file, &mut links)?;
-    links.finish();
-    if links.found.is_empty() || !known && !ask(url, opt, &mut walk.auth)? {
-        return Ok(());
+    let mut scan = |kind: Kind| -> Result<Option<Links>> {
+        let Some(mut links) = kind.links() else {
+            return Ok(None);
+        };
+        file.rewind()?;
+        io::copy(&mut file, &mut links)?;
+        links.finish();
+        Ok(Some(links).filter(|links| !links.found.is_empty()))
+    };
+    let kind = match kind {
+        Some(kind) => kind,
+        // Do not ask about a file without links. The scan for CSS also takes
+        // those in HTML comments.
+        None if scan(Kind::Css)?.is_none() => return Ok(()),
+        None => ask(url, opt, &mut walk.auth)?,
+    };
+    match scan(kind)? {
+        Some(links) => follow(walk, url, links, depth, opt),
+        None => Ok(()),
     }
-    follow(walk, url, links, depth, opt)
 }
 pub(super) fn get(
     job: &mut Job<'_>,
@@ -288,12 +318,12 @@ pub(super) fn get(
         {
             return cached(target, walk, &url, depth, opt, page(&reply));
         }
-        let scan = walk.descend(opt, depth) && page(&reply) == Some(true);
+        let kind = page(&reply).filter(|_| walk.descend(opt, depth));
         let mut writer = target.writer(job, partial)?;
         let mut out = Limited(
             &mut writer,
             expected.unwrap_or(u64::MAX),
-            (scan && !partial).then(Links::default),
+            kind.filter(|_| !partial).and_then(Kind::links),
         );
         let n = reply.copy_body(&mut input, &mut out)?;
         if expected.is_some_and(|len| len != n) {
@@ -304,8 +334,8 @@ pub(super) fn get(
         drop(writer);
         job.received = job.received.saturating_add(n);
         target.timestamp(time)?;
-        if partial && scan {
-            return cached(target, walk, &url, depth, opt, Some(true));
+        if partial && kind.is_some() {
+            return cached(target, walk, &url, depth, opt, kind);
         }
         if let Some(links) = links {
             follow(walk, &url, links, depth, opt)?;
