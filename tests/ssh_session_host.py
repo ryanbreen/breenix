@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Exercise the monitor, session relay and terminal hangup with deterministic I/O."""
+"""Exercise the session relay and terminal hangup with deterministic I/O."""
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = Path(__file__).with_name("fixtures") / "btop_ssh"
+FIXTURES = Path(__file__).with_name("fixtures") / "ssh_session"
 
 
 def source(path):
@@ -39,13 +39,7 @@ def check(name, *args, **parts):
         subprocess.run(["./check", *args], cwd=path, check=True, timeout=5)
 
 
-class BtopSsh(unittest.TestCase):
-    def test_monitor_draws_at_pty_size_and_quits(self):
-        monitor = source("userspace/programs/src/btop.rs")
-        check("monitor", MONITOR="\n".join(
-            line for line in monitor.splitlines() if not line.startswith("//!")
-        ))
-
+class SshSession(unittest.TestCase):
     def test_blocked_child_does_not_block_ssh_requests_or_disconnect(self):
         self.check_relay()
 

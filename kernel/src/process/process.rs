@@ -496,7 +496,7 @@ pub struct Process {
     /// Whether this process has taken over the display (called take_over_display syscall)
     pub has_display_ownership: bool,
 
-    /// Accumulated CPU ticks for this process (for btop display)
+    /// Accumulated CPU ticks for this process (for top display)
     pub cpu_ticks: u64,
 
     /// Job-control stop state and the stop or continue not yet waited for.

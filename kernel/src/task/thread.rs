@@ -893,8 +893,8 @@ pub struct Thread {
     /// thread reads it without a lock. Empty for kernel threads.
     pub address_space: Option<alloc::sync::Arc<crate::memory::address_space::AddressSpace>>,
 
-    /// Owner process PID (for mapping thread CPU time to process in btop).
-    /// None for idle threads and kernel-internal threads not associated with a process.
+    /// Owner PID for per-process CPU accounting in top. Idle threads and
+    /// kernel threads without a process leave this unset.
     pub owner_pid: Option<u64>,
 
     /// Last known good TTBR0/CR3 value for this thread's userspace address space.

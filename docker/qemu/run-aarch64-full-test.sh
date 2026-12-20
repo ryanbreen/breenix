@@ -758,7 +758,7 @@ fi
 
 # --- Phase 3: Sustained operation under GPU load (15s) ---
 # This catches the crashes that only manifest under sustained GPU rendering
-# (e.g., bounce demo, btop updating, BWM rendering test progress).
+# (e.g., the bounce demo, terminal updates, and BWM rendering test progress).
 if [ -z "$FAIL_REASON" ] && ! $BOOT_TESTS_ONLY; then
     echo ""
     echo "Phase 3: Sustained operation soak (15 seconds)..."
