@@ -1,0 +1,20 @@
+fsck.fat 4.2 (2021-01-31)
+Checking we can access the last sector of the filesystem
+Boot sector contents:
+System ID "BREENIX "
+Media byte 0xf8 (hard disk)
+       512 bytes per logical sector
+       512 bytes per cluster
+         1 reserved sector
+First FAT starts at byte 512 (sector 1)
+         2 FATs, 12 bit entries
+       512 bytes per FAT (= 1 sectors)
+Root directory starts at byte 1536 (sector 3)
+        16 root directory entries
+Data area starts at byte 2048 (sector 4)
+        60 data clusters (30720 bytes)
+63 sectors/track, 255 heads
+         0 hidden sectors
+        64 sectors total
+Checking for unused clusters.
+disk: 1 files, 0/60 clusters

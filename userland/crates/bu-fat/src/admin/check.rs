@@ -1,0 +1,343 @@
+use super::*;
+use std::collections::BTreeSet;
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
+impl Disk {
+    fn verbose(&self, out: &mut impl Write) -> Result<()> {
+        let b = &self.boot;
+        let size = self.sector;
+        let cluster = self.cluster;
+        writeln!(
+            out,
+            "Checking we can access the last sector of the filesystem\nBoot sector contents:"
+        )?;
+        write!(out, "System ID \"")?;
+        out.write_all(&b[3..11])?;
+        writeln!(
+            out,
+            "\"\nMedia byte 0x{:02x} ({})",
+            b[21],
+            if b[21] == 248 { "hard disk" } else { "floppy" }
+        )?;
+        writeln!(
+            out,
+            "{size:10} bytes per logical sector\n{cluster:10} bytes per cluster"
+        )?;
+        writeln!(
+            out,
+            "{:10} reserved sector{}",
+            self.reserved,
+            plural(self.reserved)
+        )?;
+        writeln!(
+            out,
+            "First FAT starts at byte {} (sector {})",
+            self.reserved * size,
+            self.reserved
+        )?;
+        writeln!(
+            out,
+            "{:10} FAT{}, {} bit entries",
+            self.copies,
+            plural(self.copies),
+            self.bits
+        )?;
+        writeln!(
+            out,
+            "{:10} bytes per FAT (= {} sectors)",
+            self.fat.len(),
+            self.fat.len() / size
+        )?;
+        if self.bits == 32 {
+            writeln!(
+                out,
+                "Root directory start at cluster {}",
+                self.root_cluster()
+            )?
+        } else {
+            writeln!(
+                out,
+                "Root directory starts at byte {} (sector {})",
+                self.root * size,
+                self.root
+            )?;
+            writeln!(out, "{:10} root directory entries", self.root_entries)?
+        }
+        writeln!(
+            out,
+            "Data area starts at byte {} (sector {})",
+            self.data * size,
+            self.data
+        )?;
+        writeln!(
+            out,
+            "{:10} data clusters ({} bytes)",
+            self.count,
+            self.count * cluster
+        )?;
+        writeln!(out, "{} sectors/track, {} heads", word(b, 24), word(b, 26))?;
+        writeln!(
+            out,
+            "{:10} hidden sectors\n{:10} sectors total",
+            long(b, 28),
+            self.total
+        )
+    }
+    fn scan(&self, f: &mut File, out: &mut impl Write, list: bool, verbose: bool) -> Result<Scan> {
+        let mut used = vec![false; self.count + 2];
+        let mut dirs = vec![(self.root_cluster(), Vec::new())];
+        let mut files = 0;
+        let mut names = BTreeSet::new();
+        let mut slots = Vec::new();
+        while let Some((start, path)) = dirs.pop() {
+            let mut entries = Vec::new();
+            self.directory(f, start, &mut used, |pos, e| {
+                if e[0] == 0 || e[0] == 229 {
+                    if path.is_empty() && slots.len() < 10000 {
+                        slots.push(pos)
+                    }
+                    return Ok(());
+                }
+                if e[11] == 15 || &e[..11] == b".          " || &e[..11] == b"..         " {
+                    return Ok(());
+                }
+                if path.is_empty() && e[..4].eq_ignore_ascii_case(b"FSCK") {
+                    names.insert(e[..11].to_ascii_uppercase());
+                }
+                files += 1;
+                if e[11] & 8 != 0 {
+                    if !path.is_empty() || e[11] & 16 != 0 {
+                        return Err(bad());
+                    }
+                    return Ok(());
+                }
+                let mut cluster = word(e, 26);
+                if self.bits == 32 {
+                    cluster |= word(e, 20) << 16
+                }
+                let dir = e[11] & 16 != 0;
+                let bytes = long(e, 28);
+                let mut full = Vec::new();
+                if list || dir {
+                    full.extend(&path);
+                    full.push(b'/');
+                    let trim = |s: &[u8]| s.iter().rposition(|&b| b != 32).map_or(0, |i| i + 1);
+                    full.extend(&e[..trim(&e[..8])]);
+                    if e[8] != 32 {
+                        full.push(b'.');
+                        full.extend(&e[8..8 + trim(&e[8..11])])
+                    }
+                    if full.len() > 4096 {
+                        return Err(bad());
+                    }
+                    if list {
+                        write!(out, "Checking file ")?;
+                        out.write_all(&full)?;
+                        writeln!(out)?
+                    }
+                }
+                if dir {
+                    if !self.valid(cluster) || bytes != 0 || dirs.len() >= 65536 {
+                        return Err(bad());
+                    }
+                    dirs.push((cluster, full))
+                } else if cluster != 0 || bytes != 0 {
+                    if entries.len() >= 1 << 20 {
+                        return Err(bad());
+                    }
+                    entries.push((cluster, bytes))
+                }
+                Ok(())
+            })?;
+            for (cluster, bytes) in entries {
+                let n = self.walk(cluster, &mut used, |_| Ok(()))?;
+                if n != bytes.div_ceil(self.cluster) {
+                    return Err(Error::other("file size does not match cluster chain"));
+                }
+            }
+        }
+        if verbose {
+            writeln!(out, "Checking for unused clusters.")?
+        }
+        // An orphan can be recovered only when its chain has a unique
+        // head, ends at EOC, and shares no clusters with a live file.
+        let mut incoming = vec![false; used.len()];
+        let mut lost = 0;
+        let mut allocated = 0;
+        for n in 2..used.len() {
+            let v = self.entry(n);
+            if v == 0 {
+                continue;
+            }
+            allocated += 1;
+            if used[n] || v == self.end() - 1 {
+                continue;
+            }
+            lost += 1;
+            if v < self.end() {
+                if !self.valid(v) || used[v] || incoming[v] {
+                    return Err(bad());
+                }
+                incoming[v] = true;
+            }
+        }
+        let mut chains = Vec::new();
+        let mut found = 0;
+        for n in 2..used.len() {
+            if !used[n] && !incoming[n] && self.entry(n) != 0 && self.entry(n) != self.end() - 1 {
+                let count = self.walk(n, &mut used, |_| Ok(()))?;
+                found += count;
+                if chains.len() >= 10000 || count * self.cluster > u32::MAX as usize {
+                    return Err(bad());
+                }
+                chains.push((n, count * self.cluster))
+            }
+        }
+        if lost != found {
+            return Err(Error::other("cycle in unused cluster chain"));
+        }
+        Ok(Scan {
+            files,
+            allocated,
+            lost,
+            chains,
+            slots,
+            names,
+        })
+    }
+}
+
+struct Scan {
+    files: usize,
+    allocated: usize,
+    lost: usize,
+    chains: Vec<(usize, usize)>,
+    slots: Vec<usize>,
+    names: BTreeSet<Vec<u8>>,
+}
+impl Scan {
+    fn recover(&self, f: &mut File) -> Result<()> {
+        if self.chains.len() > self.slots.len() {
+            return Err(Error::other("not enough free directory entries"));
+        }
+        let mut names = (0..10000)
+            .map(|i| format!("FSCK{i:04}REC"))
+            .filter(|s| !self.names.contains(s.as_bytes()));
+        let mut changes = Vec::new();
+        for (&(first, len), &offset) in self.chains.iter().zip(&self.slots) {
+            let mut entry = [0; 32];
+            entry[..11].copy_from_slice(names.next().ok_or_else(bad)?.as_bytes());
+            put(&mut entry, 20, first >> 16);
+            put(&mut entry, 26, first);
+            put32(&mut entry, 28, len);
+            changes.push((offset, entry))
+        }
+        for (off, e) in changes {
+            write(f, off, &e)?
+        }
+        f.sync_all()
+    }
+}
+pub(super) fn run(args: &[OsString], out: &mut impl Write) -> Result<u8> {
+    let usage = |msg| Error::new(io::ErrorKind::InvalidInput, msg);
+    let mut specs = vec![
+        Spec::new("help", None, Arg::Flag),
+        Spec::new("variant", None, Arg::Required),
+        Spec::new("c", Some('c'), Arg::Required),
+    ];
+    let flags = "napyvVblfr";
+    specs.extend(
+        flags
+            .char_indices()
+            .map(|(i, c)| Spec::short_only(&flags[i..i + 1], c)),
+    );
+    let p =
+        bu_opt::getopt_native(&specs, args).map_err(|_| usage("invalid or unsupported option"))?;
+    let has = |name| p.options.iter().any(|o| o.name == name);
+    if has("help") {
+        writeln!(out,"Usage: fsck.fat [-n | -a | -p | -y | -r] [-bflvV] IMAGE\nCheck FAT chains. Use -n to inspect, -a, -p, or -y to recover lost chains,\n-b for the boot sector, -l to list files, -v for details, and -V to verify.")?;
+        return Ok(0);
+    }
+    if p.options.iter().any(|o| match o.name {
+        "variant" => o.value != Some(OsStr::new("standard")),
+        "c" => o.value != Some(OsStr::new("850")),
+        _ => false,
+    }) {
+        return Err(bad());
+    }
+    let [path] = p.operands.as_slice() else {
+        return Err(usage("expected one image"));
+    };
+    let auto = has("a") || has("p") || has("y");
+    let readonly = has("n") || has("b");
+    if readonly && auto || has("r") && (auto || readonly) {
+        return Err(usage("conflicting repair modes"));
+    }
+    writeln!(out, "fsck.fat 4.2 (2021-01-31)")?;
+    let mut f = if readonly {
+        File::open(path)?
+    } else {
+        bu_probe::image(Path::new(path), true)?
+    };
+    let disk = Disk::load(&mut f)?;
+    if has("v") {
+        disk.verbose(out)?
+    }
+    if has("b") {
+        return Ok(0);
+    }
+    if has("V") {
+        writeln!(out, "Starting check/repair pass.")?
+    }
+    let scan = disk.scan(&mut f, out, has("l"), has("v"))?;
+    let mut files = scan.files;
+    let mut used = scan.allocated;
+    if scan.lost > 0 {
+        let n = scan.lost;
+        let count = scan.chains.len();
+        write!(
+            out,
+            "Reclaimed {n} unused cluster{} ({} bytes)",
+            plural(n),
+            n * disk.cluster
+        )?;
+        if auto || has("f") {
+            write!(out, " in {count} chain{}", plural(count))?
+        }
+        writeln!(out, ".")?;
+        let repair = if auto || readonly {
+            auto
+        } else {
+            write!(out, "Recover unused chains to files (y/n)? ")?;
+            out.flush()?;
+            let mut answer = Vec::new();
+            io::BufRead::read_until(&mut io::stdin().lock(), b'\n', &mut answer)?;
+            matches!(answer.first(), Some(b'y' | b'Y'))
+        };
+        if repair {
+            scan.recover(&mut f)?;
+            files += count;
+            writeln!(out, "\n*** Filesystem was changed ***\nWriting changes.")?;
+        } else {
+            used -= n;
+            writeln!(out, "\nLeaving filesystem unchanged.")?;
+        }
+    }
+    if has("V") {
+        writeln!(out, "Starting verification pass.")?;
+        let verified = Disk::load(&mut f)?.scan(&mut f, out, false, false)?;
+        if verified.lost != 0 && files != scan.files {
+            return Err(Error::other("verification failed"));
+        }
+    }
+    out.write_all(path.as_bytes())?;
+    writeln!(out, ": {files} files, {used}/{} clusters", disk.count)?;
+    Ok(u8::from(scan.lost != 0))
+}

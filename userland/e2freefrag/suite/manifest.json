@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "program": "e2freefrag",
+  "binary": "e2freefrag",
+  "cases": [
+    {
+      "id": "free",
+      "argv": [
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      },
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "chunks",
+      "argv": [
+        "-c",
+        "4",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      },
+      "tree": [
+        "disk"
+      ]
+    }
+  ]
+}

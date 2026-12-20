@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "program": "mkfs-msdos",
+  "binary": "mkfs-msdos",
+  "cases": [
+    {
+      "id": "format",
+      "argv": [
+        "-F",
+        "32",
+        "-n",
+        "SCRATCH",
+        "-s",
+        "1",
+        "-i",
+        "12345678",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image"
+    }
+  ]
+}

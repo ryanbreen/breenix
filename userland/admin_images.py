@@ -1,0 +1,70 @@
+"""Check multi-group, FAT32, and failure paths on private regular images."""
+from pathlib import Path
+import os
+import subprocess
+import tempfile
+import unittest
+
+BIN = Path(__file__).resolve().parent / "target/debug"
+
+
+class Administration(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=BIN)
+        self.addCleanup(temp.cleanup)
+        self.disk = Path(temp.name) / ("disk" if os.uname().sysname == "Darwin"
+                                      else os.fsdecode(b"disk\xff"))
+        with self.disk.open("wb") as f:
+            f.truncate(40 << 20)
+
+    def run_tool(self, name, *args, status=0):
+        result = subprocess.run([BIN / name, *args], capture_output=True)
+        self.assertEqual(result.returncode, status, (result.stdout, result.stderr))
+        return result.stdout
+
+    def read_at(self, pos, count):
+        with self.disk.open("rb") as f:
+            f.seek(pos)
+            return f.read(count)
+
+    def test_ext2(self):
+        self.run_tool("mke2fs", "-b", "1024", self.disk)
+        self.run_tool("e2label", self.disk, b"volume\xff")
+        self.assertEqual(self.run_tool("e2label", self.disk), b"volume\xff\n")
+        self.assertEqual(self.read_at(8193 * 1024 + 120, 7), b"volume\xff")
+        before = self.read_at(1024, 1024)
+        self.run_tool("tune2fs", "-L", "BAD", "-m", "101", self.disk, status=1)
+        self.assertEqual(self.read_at(1024, 1024), before)
+        self.assertIn(b"4:32769:", self.run_tool("dumpe2fs", "-g", self.disk))
+        self.assertIn(b"Num. free extent: 5\n", self.run_tool("e2freefrag", self.disk))
+
+    def test_fat32(self):
+        self.run_tool("mkfs-msdos", "-F32", "-s1", "-n", "OLD", self.disk)
+        self.run_tool("fatlabel", self.disk, "NEW")
+        self.assertEqual(self.read_at(0, 512), self.read_at(3072, 512))
+        self.assertEqual(self.read_at(71, 11), b"NEW        ")
+        self.assertEqual(self.run_tool("dosfslabel", self.disk), b"NEW\n")
+        self.assertIn(b"1 files, 1/", self.run_tool("fsck-fat", "-n", self.disk))
+        with self.disk.open("r+b") as f:
+            f.seek(32 * 512 + 8)
+            f.write(b"\x02\0\0\0")
+        before = self.read_at(0, 1 << 20)
+        self.run_tool("fsck-fat", "-a", self.disk, status=1)
+        self.assertEqual(before, self.read_at(0, 1 << 20))
+
+    def test_recover_two_chains(self):
+        self.run_tool("mkfs-msdos", "-F16", "-s4", self.disk)
+        length = int.from_bytes(self.read_at(22, 2), "little")
+        with self.disk.open("r+b") as f:
+            for start in (1, 1 + length):
+                f.seek(start * 512 + 4)
+                f.write(b"\xff\xff\xff\xff")
+        self.run_tool("fsck-fat", "-a", self.disk, status=1)
+        root = (1 + 2 * length) * 512
+        self.assertEqual(self.read_at(root, 11), b"FSCK0000REC")
+        self.assertEqual(self.read_at(root + 32, 11), b"FSCK0001REC")
+        self.assertIn(b"2 files, 2/", self.run_tool("fsck-fat", "-n", self.disk))
+
+
+if __name__ == "__main__":
+    unittest.main()
