@@ -274,6 +274,9 @@ fn tune(p: &Parsed<'_>, sb: &mut [u8], out: &mut impl Write) -> Result<()> {
                 continue;
             }
             "c" if arg == "-1" || arg == "0" => 65535,
+            "c" => number(arg).ok().filter(|&n| n <= 16000).ok_or_else(|| {
+                Error::other(format!("bad mounts count - {}", arg.to_string_lossy()))
+            })?,
             _ => number(arg)?,
         };
         if key == "r" {
@@ -282,7 +285,7 @@ fn tune(p: &Parsed<'_>, sb: &mut [u8], out: &mut impl Write) -> Result<()> {
             }
             put32(sb, off, n)
         } else {
-            if n > 65535 || (key == "c" && n > 32767 && n != 65535) {
+            if n > 65535 {
                 return Err(invalid());
             }
             put(sb, off, n)

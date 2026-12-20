@@ -114,6 +114,13 @@ class Administration(unittest.TestCase):
         self.assertIn(f"1 (user {pwd.getpwuid(1).pw_name})".encode(), out)
         self.assertIn(f"1 (group {grp.getgrgid(1).gr_name})".encode(), out)
 
+    def test_count(self):
+        self.run_tool("mke2fs", self.disk)
+        self.run_tool("tune2fs", "-c", "16000", self.disk)
+        for count in ("16001", "20000", "65535"):
+            self.run_tool("tune2fs", "-c", count, self.disk, status=1)
+        self.assertEqual(self.read_at(1078, 2), (16000).to_bytes(2, "little"))
+
     def test_ext2(self):
         self.run_tool("mke2fs", "-b", "1024", self.disk)
         self.run_tool("e2label", self.disk, b"volume\xff")
