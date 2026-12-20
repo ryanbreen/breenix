@@ -15,7 +15,7 @@ class FixtureInstall(unittest.TestCase):
             base = Path(scratch)
             root, binaries = base / 'root', base / 'binaries'
             binaries.mkdir()
-            names = ('counter', 'fart', 'hello_time', 'spinner', 'tones')
+            names = ('counter', 'hello_time', 'spinner', 'tones')
             for name in names:
                 (binaries / f'{name}.elf').write_bytes(name.encode())
             subprocess.run(
