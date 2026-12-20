@@ -171,12 +171,12 @@ static SUITE: Suite = suite(
         case("sudo-wheel-ok", "A wheel member runs a command as root without a password", sudo_wheel_ok),
         case("sudo-nonwheel-refused", "A valid password cannot authorize a caller who has no matching rule", sudo_nonwheel_refused),
         case("sudo-wrong-password", "sudo refuses a wrong password", sudo_wrong_password),
-        case("sudo-env-reset", "The command gets a reset environment, the secure PATH and umask 022", sudo_env_reset),
+        case("sudo-env-reset", "The command gets a reset environment, the secure PATH, and a umask that keeps the caller's bits", sudo_env_reset),
         case("sudo-bad-policy-mode-refused", "An unsafe mode or malformed policy grants no authorization", sudo_bad_policy_mode),
         case("sudo-cache-session", "An authentication is remembered for the session and terminal only", sudo_cache_session),
         case("sudo-policy-rules", "A rule's target and command decide", sudo_policy_rules),
-        case("sudo-first-match", "Of two rules that both permit the call, the first decides, in each order", sudo_first_match),
-        case("sudo-argv-no-shell", "The permitted command runs with its arguments as given, never through a shell, with and without -i", sudo_argv_no_shell),
+        case("sudo-last-match", "Of two rules that both permit the call, the last decides, in each order", sudo_last_match),
+        case("sudo-argv-no-shell", "The permitted command gets its arguments as given, and no word of them starts another program, with and without -i", sudo_argv_no_shell),
         case("sudo-logged", "sudo successes and refusals are recorded with the command and without passwords", sudo_logged),
     ]),
     category("login", "Console login as any account, tty ownership and umask", &[
@@ -227,7 +227,7 @@ fn fhs_paths() -> CaseResult {
         && !Path::new("/usr/local/libc").exists(), "test fixtures remain in administrator paths")
 }
 fn shadow() -> CaseResult { attrs(Path::new("/etc/shadow"), 0o600, 0, 0, false) }
-fn sudo_policy() -> CaseResult { attrs(Path::new("/etc/sudo.policy"), 0o440, 0, 0, false) }
+fn sudo_policy() -> CaseResult { attrs(Path::new("/etc/sudoers"), 0o440, 0, 0, false) }
 fn setuid_set() -> CaseResult {
     libbreenix::layout::check_setid(Path::new("/"), true)?;
     Ok(())

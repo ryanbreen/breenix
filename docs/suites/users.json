@@ -544,7 +544,7 @@
         },
         {
           "id": "sudo-env-reset",
-          "title": "The command gets a reset environment, the secure PATH and umask 022"
+          "title": "The command gets a reset environment, the secure PATH, and a umask that keeps the caller's bits"
         },
         {
           "id": "sudo-bad-policy-mode-refused",
@@ -559,12 +559,12 @@
           "title": "A rule's target and command decide"
         },
         {
-          "id": "sudo-first-match",
-          "title": "Of two rules that both permit the call, the first decides, in each order"
+          "id": "sudo-last-match",
+          "title": "Of two rules that both permit the call, the last decides, in each order"
         },
         {
           "id": "sudo-argv-no-shell",
-          "title": "The permitted command runs with its arguments as given, never through a shell, with and without -i"
+          "title": "The permitted command gets its arguments as given, and no word of them starts another program, with and without -i"
         },
         {
           "id": "sudo-logged",

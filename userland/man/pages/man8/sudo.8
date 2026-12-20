@@ -1,0 +1,130 @@
+.TH SUDO 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+sudo \- run a command as another user
+.SH SYNOPSIS
+.B sudo [OPTION]... [VAR=VALUE]... COMMAND [ARGUMENT]...
+.br
+.B sudo [OPTION]... [VAR=VALUE]... \-i|\-s [COMMAND [ARGUMENT]...]
+.br
+.B sudo \-l [\-U USER] [\-u USER] [\-g GROUP] [COMMAND [ARGUMENT]...]
+.br
+.B sudo \-v | \-k | \-K | \-V | \-h
+.SH DESCRIPTION
+sudo runs COMMAND with the IDs of another user, root by default, when a rule in /etc/sudoers allows it. sudoers(5) describes the rules.
+.PP
+Unless the rule says otherwise, sudo asks for the caller's own password, not the target's. The answer is remembered for five minutes for the same user on the same terminal and in the same session. Without a terminal it is remembered for the same parent process. root, and a caller who asks to stay the same user, are not asked.
+.PP
+The rules judge the path of the command after the symbolic links in its directory are resolved, and sudo runs that path. A name without a slash is searched for in the secure_path of the policy, or else in PATH, with the current directory last.
+.PP
+A caller whose account has expired, or whose login shell is not in /etc/shells, cannot use sudo.
+.SH OPTIONS
+.TP
+.B \-u, \-\-user=USER
+Run as USER, a name or # and a user ID. The account has to exist.
+.TP
+.B \-g, \-\-group=GROUP
+Run with the primary group GROUP, a name or # and a group ID. Without \-u the user stays the same.
+.TP
+.B \-i, \-\-login
+Run the target's login shell, from the password database, as a login shell in the target's home directory. COMMAND goes to the shell's \-c option, with every character escaped except letters, digits, underscores, hyphens, and dollar signs. The rule has to allow the shell with those arguments.
+.TP
+.B \-s, \-\-shell
+Run the shell that SHELL names, or else the caller's login shell. COMMAND is passed on as with \-i.
+.TP
+.B \-E, \-\-preserve\-env
+Keep the caller's environment. The rule has to have the SETENV tag or the command ALL, or the policy the setenv setting.
+.TP
+.B \-\-preserve\-env=LIST
+Keep the variables in LIST, separated by commas. Each one needs the same permission, unless the policy keeps it anyway. The option can be repeated.
+.TP
+.B \-H, \-\-set\-home
+Set HOME to the target's home directory even where the policy or \-E would keep the caller's.
+.TP
+.B \-P, \-\-preserve\-groups
+Keep the caller's supplementary groups.
+.TP
+.B \-b, \-\-background
+Run COMMAND in the background. The password is read first.
+.TP
+.B \-l, \-\-list
+List the rules of the caller. With a COMMAND, print its path and arguments if they are allowed, and exit with status 1 if not. \-ll gives each rule in a longer form.
+.TP
+.B \-U, \-\-other\-user=USER
+With \-l, list the rules of USER. This takes root, or a rule that allows ALL as root or as USER.
+.TP
+.B \-h, \-\-host=HOST
+With \-l, name HOST in the listing. Every rule applies to every host.
+.TP
+.B \-v, \-\-validate
+Authenticate if necessary, and remember it for another five minutes. No command runs.
+.TP
+.B \-k, \-\-reset\-timestamp
+Forget the authentication of this session. This needs no password. With a COMMAND, or with \-l or \-v, ask for the password whatever is remembered, and do not remember the answer.
+.TP
+.B \-K, \-\-remove\-timestamp
+Forget all of the caller's authentications. No other option or command goes with it.
+.TP
+.B \-N, \-\-no\-update
+Do not remember this authentication.
+.TP
+.B \-n, \-\-non\-interactive
+Fail with an error where sudo would ask for a password.
+.TP
+.B \-p, \-\-prompt=PROMPT
+Ask with PROMPT. %H is the host name, %h is its first part, %p and %u are the caller, %U is the target, and %% is a percent sign.
+.TP
+.B \-S, \-\-stdin
+Write the prompt to standard error and read the password from standard input.
+.TP
+.B \-B, \-\-bell
+Ring the bell with the prompt.
+.TP
+.B \-h, \-\-help
+Show help. The short form works only as the sole argument.
+.TP
+.B \-V, \-\-version
+Show the version.
+.TP
+.B \-\-
+End the options. A word behind it that has an equals sign is a command.
+.PP
+\-b, \-E, \-\-preserve\-env=LIST, \-H, and \-P are errors with \-l or \-v, and with \-k when no command follows.
+.PP
+sudo refuses \-A (askpass), \-C (close\-from), \-D (chdir), \-R (chroot), \-T (command\-timeout), and \-e (edit), because no policy can allow them here.
+.SH ENVIRONMENT
+The command gets a fresh environment. HOME, LOGNAME, MAIL, SHELL, and USER describe the target. PATH is the policy's secure_path. The variables that env_keep names come from the caller. VAR=VALUE words add variables, with the permission that \-\-preserve\-env=LIST needs.
+.PP
+sudo adds SUDO_COMMAND, SUDO_GID, SUDO_HOME, SUDO_TTY, SUDO_UID, and SUDO_USER.
+.TP
+.B SHELL
+The shell of \-s.
+.TP
+.B SUDO_PROMPT
+The prompt when \-p gives none.
+.TP
+.B SUDO_PS1
+PS1 for the command, if the rule lets the caller choose variables.
+.SH FILES
+.TP
+.I /etc/sudoers
+The policy.
+.TP
+.I /run/sudo/ts
+The remembered authentications. They do not survive a restart.
+.TP
+.I /var/log/auth.log
+One record for each command and each refusal. A command whose record cannot be written does not run.
+.SH EXIT STATUS
+The status of the command. It is 1 when sudo itself refuses or fails.
+.SH EXAMPLES
+.TP
+.B sudo \-u www \-g adm ls /srv
+List a directory as the user www with the primary group adm.
+.TP
+.B sudo \-i
+Work in root's login shell.
+.TP
+.B sudo sh \-c 'du \-s /home/* | sort \-n > /root/usage'
+Let root's shell, not the caller's, open the output file.
+.SH SEE ALSO
+sudoers(5), visudo(8), su(1), passwd(5)

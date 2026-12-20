@@ -1,0 +1,17 @@
+{prog}: policy:1:10: unknown defaults entry "umask"
+{prog}: policy:2:1: Defaults for one host, user, command, or runas user are not supported
+{prog}: policy:3:10: "timestamp_timeout" needs a number of minutes
+{prog}: policy:4:11: aliases are not supported
+{prog}: policy:5:1: ADMINS is an undefined alias: aliases are not supported
+{prog}: policy:6:4: the only host that is supported is ALL
+{prog}: policy:7:8: syntax error: '=' was expected
+{prog}: policy:8:8: syntax error: an absolute path or ALL was expected
+{prog}: policy:9:14: syntax error: ')' was expected
+{prog}: policy:10:8: the tag or digest NOEXEC is not supported
+{prog}: policy:11:17: syntax error: '=' in a command needs a backslash
+{prog}: policy:12:8: the tag or digest sha224 is not supported
+{prog}: policy:13:16: regular expressions are not supported
+{prog}: policy:14:1: netgroups are not supported
+{prog}: policy:15:1: syntax error: unclosed quote
+{prog}: policy:16:1: syntax error: unknown directive
+{prog}: policy:18:5: syntax error: an absolute path or ALL was expected

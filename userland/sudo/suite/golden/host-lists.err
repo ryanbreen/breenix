@@ -1,0 +1,4 @@
+{prog}: a remote host may only be specified when listing privileges
+usage: sudo [-BbEHnPS] [-kN] [-g group] [-p prompt] [-u user] [VAR=value] [-i | -s] [command [arg ...]]
+usage: sudo -l [-BkNnS] [-g group] [-h host] [-p prompt] [-U user] [-u user] [command [arg ...]]
+usage: sudo -v [-BkNnS] [-p prompt] | -h | -K | -k | -V

@@ -481,6 +481,7 @@ dependencies = [
  "strings",
  "stty",
  "su",
+ "sudo",
  "sulogin",
  "sum",
  "sync",
@@ -537,6 +538,7 @@ dependencies = [
  "view",
  "vigr",
  "vipw",
+ "visudo",
  "vlock",
  "vmstat",
  "w",
@@ -962,6 +964,14 @@ dependencies = [
  "bu-opt",
  "bu-sys",
  "bu-time",
+ "libbreenix",
+]
+
+[[package]]
+name = "bu-sudoers"
+version = "0.1.0"
+dependencies = [
+ "bu-walk",
  "libbreenix",
 ]
 
@@ -3625,6 +3635,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sudo"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-login",
+ "bu-opt",
+ "bu-proc",
+ "bu-sudoers",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
 name = "sulogin"
 version = "0.1.0"
 dependencies = [
@@ -4167,6 +4191,19 @@ name = "vipw"
 version = "0.1.0"
 dependencies = [
  "bu-shadow",
+]
+
+[[package]]
+name = "visudo"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-login",
+ "bu-opt",
+ "bu-sudoers",
+ "bu-sys",
+ "libbreenix",
 ]
 
 [[package]]

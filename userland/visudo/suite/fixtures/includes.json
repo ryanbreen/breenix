@@ -1,0 +1,43 @@
+{
+  "entries": [
+    {
+      "path": "policy",
+      "kind": "file",
+      "text": "#include more\n@includedir sub\n@includedir absent\n@include \"a file\"\n"
+    },
+    {
+      "path": "more",
+      "kind": "file",
+      "text": "ua ALL=ALL\n"
+    },
+    {
+      "path": "a file",
+      "kind": "file",
+      "text": "ub ALL=ALL\n"
+    },
+    {
+      "path": "sub",
+      "kind": "directory"
+    },
+    {
+      "path": "sub/20-b",
+      "kind": "file",
+      "text": "ub ALL=ALL\n"
+    },
+    {
+      "path": "sub/10-a",
+      "kind": "file",
+      "text": "ua ALL\n"
+    },
+    {
+      "path": "sub/skip.rpm",
+      "kind": "file",
+      "text": "wrong\n"
+    },
+    {
+      "path": "sub/skip~",
+      "kind": "file",
+      "text": "wrong\n"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "path": "policy",
+      "kind": "file",
+      "text": "# Every form the grammar has.\nDefaults env_reset, !setenv, timestamp_timeout = 2.5\nDefaults secure_path=\"/usr/bin:/bin\", env_keep += \"A B*\", \\\n    passwd_tries=4\nDefaults !secure_path\nroot ALL = (ALL : ALL) ALL\n%wheel, !ub, \"odd name\", #1000, %#10 ALL = (root, !ua : adm) \\\n    NOPASSWD: SETENV: /bin/ls, PASSWD: !/bin/rm -rf *, /srv/bin/\nua ALL = /bin/id \"\" : ALL = (:tty) NOSETENV: /bin/echo a\\,b\\:c\\=d\\#e [a-c]?  # the end\nub ALL=(ALL) ALL",
+      "mode": "0600"
+    }
+  ]
+}
