@@ -256,7 +256,8 @@ pub struct WinInfo {
     pub pixel_gen: u64,
     /// A `backend` code.
     pub backend: u32,
-    pub reserved: u32,
+    /// The owner's effective user ID when the list was taken.
+    pub owner_uid: u32,
 }
 
 /// Argument of `ACQUIRE`.
@@ -908,7 +909,7 @@ layout!(Create, 64, width @ 0, height @ 4, buffers @ 8, tree_kib @ 12, id @ 16, 
 layout!(Title, 24, id @ 0, ptr @ 8, len @ 16, reserved @ 20);
 layout!(List, 16, ptr @ 0, capacity @ 8, reserved @ 12);
 layout!(WinInfo, 128, id @ 0, owner @ 8, flags @ 12, width @ 16, height @ 20, x @ 24, y @ 28, z @ 32,
-    title_len @ 36, title @ 40, commit_id @ 104, pixel_gen @ 112, backend @ 120, reserved @ 124);
+    title_len @ 36, title @ 40, commit_id @ 104, pixel_gen @ 112, backend @ 120, owner_uid @ 124);
 layout!(Acquire, 296, id @ 0, timeout_ns @ 8, buffer @ 16, replay_full @ 20, base @ 24, replay_count @ 32,
     reserved @ 36, replay @ 40);
 layout!(Commit, 304, id @ 0, buffer @ 8, damage_count @ 12, damage @ 16, meta @ 272, meta_len @ 280,

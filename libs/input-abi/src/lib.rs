@@ -96,6 +96,8 @@ pub mod reason {
     pub const OVERFLOW: u32 = 9;
     pub const RING_FULL: u32 = 10;
     pub const COMPOSITOR_DIED: u32 = 11;
+    /// The grab's reader was taken back when the seat changed hands.
+    pub const SEAT_REVOKED: u32 = 12;
 }
 
 #[repr(C)]
@@ -180,6 +182,25 @@ layout!(Selection, 16, devices @ 0, count @ 8, reserved @ 12);
 layout!(Capabilities, 16, device @ 0, count @ 4, entries @ 8);
 layout!(SceneTag, 32, scene_version @ 0, window @ 8, layout_version @ 16, gesture @ 24);
 layout!(Disposition, 32, serial @ 0, window @ 8, disposition @ 16, reason @ 20, derived @ 24, reserved @ 28);
+
+/// `/dev/seat0`, the console seat: the display, the input event reader and
+/// sound follow its owner (`docs/users/design.md`, section 2).
+pub mod seat {
+    /// The device's path.
+    pub const PATH: &str = "/dev/seat0";
+    /// ioctl, root only: take every right the seat's previous owner holds,
+    /// then give the seat to `Assign`'s account at mode 0600.
+    pub const ASSIGN: u64 = 0x534501;
+
+    /// The argument of `ASSIGN`.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Assign {
+        pub uid: u32,
+        pub gid: u32,
+    }
+}
+layout!(seat::Assign, 8, uid @ 0, gid @ 4);
 
 /// Disjoint compositor delivery identities. Source serials occupy the low
 /// half; kernel releases occupy bit 63 alone. Refuse namespace exhaustion
