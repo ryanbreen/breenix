@@ -15,7 +15,8 @@ FTP sends passwords and file contents in clear text.
 .TP
 .BR \-D ", " \-\-daemon
 Detach and accept connections on the IPv4 ftp service port (default 21).
-Limit the daemon to 32 simultaneous sessions.
+Allow 32 sessions in total and eight per source address.
+Further connections receive 421.
 .TP
 .BR \-A ", " \-\-anonymous-only
 Refuse ordinary accounts. Anonymous access requires the dedicated FTP
@@ -42,12 +43,20 @@ unprivileged ports. EPSV ALL disables the other setup commands.
 .PP
 Use RETR, STOR, or APPE to transfer files, and LIST, NLST, or MLSD for
 directories. REST accepts a byte offset for the next binary RETR or STOR.
-LIST and NLST match *, ?, and bracket patterns in the final component.
-LIST accepts -a, -l, -al, and -la. Brace and tilde expansion are unsupported.
-STAT reports session or path status. SIZE, MDTM, and MLST report metadata. FEAT lists supported extensions.
+LIST and NLST prefer literal names. Otherwise they accept brace alternatives,
+a leading tilde for the login directory, and *, ?, and bracket patterns in
+path components. Expansion allows 4096 alternatives and intermediate paths
+combined. Leading flags are accepted and ignored, including sorting and
+recursion requests.
+.PP
+During a transfer, STAT reports the byte count and ABOR ends the transfer
+while keeping the session open. At other times, STAT reports session or
+file status, or lists a directory on the control connection.
+SIZE, MDTM, and MLST report metadata. FEAT lists supported extensions.
 .SH LIMITS
 Control lines can contain up to 4096 bytes including the line ending.
-Control reads time out after 15 minutes of inactivity. Data connections
+Login has a one-minute deadline. After login, control reads time out
+after 15 minutes of inactivity. Data connections
 time out after 60 seconds of inactivity. File data and directory listings
 are streamed. The access denial list is limited to one MiB.
 .SH SEE ALSO

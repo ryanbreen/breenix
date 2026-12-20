@@ -6,6 +6,24 @@ use std::{
     time::Duration,
 };
 
+#[test]
+fn control_quotes_adjacent_iac_bytes() {
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.write_all(b"220 test\r\n").unwrap();
+        let mut line = Vec::new();
+        BufReader::new(&stream).read_until(b'\n', &mut line).unwrap();
+        stream.write_all(b"257 x\xff\xff\xff\xff\r\n").unwrap();
+        line
+    });
+    let mut ftp = Session::open(client, false, true).unwrap();
+    let reply = ftp.command(b"MKD", Some(b"x\xff\xff")).unwrap();
+    assert_eq!(server.join().unwrap(), b"MKD x\xff\xff\xff\xff\r\n");
+    assert_eq!(reply, b"257 x\xff\xff");
+}
+
 const TIME: Duration = Duration::from_secs(60);
 
 fn invalid() -> io::Error {
@@ -27,6 +45,13 @@ pub fn reply(mut input: impl BufRead, mut display: impl Write) -> io::Result<Vec
         if line.last() == Some(&b'\r') {
             line.pop();
         }
+        // RFC 3659 §2.2. Count wire bytes above, then unquote IAC
+        // before displaying or parsing a pathname.
+        let mut quoted = false;
+        line.retain(|&b| {
+            quoted = b == 255 && !quoted;
+            b != 255 || quoted
+        });
         display.write_all(&line)?;
         display.write_all(b"\n")?;
         match first {
@@ -183,6 +208,16 @@ impl Session {
         }
         if line.iter().any(|b| matches!(b, 0 | 10 | 13)) {
             return Err(io::Error::other("invalid FTP command"));
+        }
+        if line.contains(&255) {
+            let mut wire = Vec::with_capacity(line.len() + 2);
+            for b in line {
+                wire.push(b);
+                if b == 255 {
+                    wire.push(b);
+                }
+            }
+            line = wire;
         }
         line.extend(b"\r\n");
         self.control.get_mut().write_all(&line)?;

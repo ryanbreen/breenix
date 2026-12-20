@@ -4,8 +4,9 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     net::{SocketAddr, UdpSocket},
-    os::unix::ffi::OsStrExt,
+    os::{fd::AsFd, unix::ffi::OsStrExt},
     path::Path,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -108,7 +109,9 @@ impl Request<'_> {
     }
 }
 
-struct Transfer {
+struct Transfer<'a> {
+    pending: std::cell::Cell<Option<&'a AtomicBool>>,
+    cancel: io::PipeReader,
     socket: UdpSocket,
     peer: SocketAddr,
     timeout: Duration,
@@ -127,7 +130,7 @@ fn error(socket: &UdpSocket, peer: SocketAddr, code: u8) {
     let _ = socket.send_to(&[&[0, ERROR, 0, code], msg, b"\0"].concat(), peer);
 }
 
-impl Transfer {
+impl Transfer<'_> {
     fn send(&self, packet: &[u8]) -> io::Result<()> {
         self.socket.send_to(packet, self.peer).map(|_| ())
     }
@@ -150,6 +153,19 @@ impl Transfer {
                 interval *= 2;
                 deadline = Instant::now() + interval;
                 continue;
+            }
+            if self.pending.get().is_some() {
+                let ready = bu_sys::terminal::poll_inputs(
+                    &[self.socket.as_fd(), self.cancel.as_fd()],
+                    left.as_millis() as i32 + 1,
+                )
+                .map_err(|_| 0u8)?;
+                if ready[1] {
+                    return Err(0);
+                }
+                if !ready[0] {
+                    continue;
+                }
             }
             self.socket.set_read_timeout(Some(left)).map_err(|_| 0u8)?;
             let (len, source) = match self.socket.recv_from(buf) {
@@ -178,6 +194,13 @@ impl Transfer {
             }
             let n = u16::from_be_bytes([buf[2], buf[3]]);
             if n == block {
+                if self
+                    .pending
+                    .take()
+                    .is_some_and(|claim| claim.swap(true, Ordering::AcqRel))
+                {
+                    return Err(0);
+                }
                 return Ok(len);
             }
             if n != block.wrapping_sub(1) {
@@ -270,6 +293,8 @@ pub(super) fn serve(
     mut local: SocketAddr,
     peer: SocketAddr,
     packet: &[u8],
+    cancel: io::PipeReader,
+    claim: &AtomicBool,
 ) -> io::Result<()> {
     local.set_port(0);
     if local.ip().is_unspecified() && peer.ip().is_loopback() {
@@ -277,6 +302,8 @@ pub(super) fn serve(
     }
     let socket = UdpSocket::bind(local)?;
     let mut transfer = Transfer {
+        pending: std::cell::Cell::new(Some(claim)),
+        cancel,
         socket,
         peer,
         timeout: Duration::from_secs(5),

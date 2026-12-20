@@ -9,7 +9,13 @@ tftpd \- serve files over TFTP
 [\-lLc] [\-a ADDRESS] \-s DIRECTORY
 .SH DESCRIPTION
 By default, accept up to eight concurrent requests from the UDP socket on standard input
-and exit when the transfers finish and the socket is idle. Use a datagram wait entry in inetd.conf.
+and exit after the transfers finish and the listener has been idle for
+at least two seconds. Use a datagram wait entry in inetd.conf.
+.PP
+Both modes allow seven transfers per source address. At either limit, a new
+request can replace the oldest request still waiting for its first valid
+reply, from the same address when that address reached its limit.
+If no such request exists, leave the new request unanswered so the client can retry.
 The service has no automatic startup and provides no authentication.
 Choose a directory containing only files intended for public transfer.
 .PP

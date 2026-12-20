@@ -179,3 +179,109 @@ fn lost_data_is_retransmitted() {
     c.send(b"\0\x04\0\x01");
     c.finish();
 }
+
+// RFC 1350 §4. Unanswered first packets must yield to a new TID.
+#[test]
+fn busy_listener_allows_retry() {
+    use std::os::fd::AsFd;
+    let root = Export::new("retry");
+    let file = root.0.join("data");
+    fs::write(&file, b"x").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let q = b"\0\x01data\0octet\0timeout\x005\0";
+    let mut client = Client::request(&root.0, &[], q);
+    let listener = client.peer;
+    // ACK each negotiation so none of the seven workers can be evicted.
+    for i in 0..7 {
+        if i != 0 {
+            client.socket.send_to(q, listener).unwrap();
+        }
+        assert_eq!(client.receive(), b"\0\x06timeout\x005\0");
+        client.send(b"\0\x04\0\0");
+        assert_eq!(client.receive(), b"\0\x03\0\x01x");
+    }
+    let next = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    next.send_to(q, listener).unwrap();
+    assert!(!bu_sys::terminal::poll_inputs(&[next.as_fd()], 250).unwrap()[0]);
+    client.send(b"\0\x04\0\x01");
+    for _ in 0..3 {
+        next.send_to(q, listener).unwrap();
+        if bu_sys::terminal::poll_inputs(&[next.as_fd()], 500).unwrap()[0] {
+            let mut buf = [0; 32];
+            let (n, _) = next.recv_from(&mut buf).unwrap();
+            assert_eq!(&buf[..n], b"\0\x06timeout\x005\0");
+            return;
+        }
+    }
+    panic!("retry unanswered after a worker finished");
+}
+
+#[test]
+fn followup_silent_requests() {
+    let root = Export::new("silent");
+    let file = root.0.join("data");
+    fs::write(&file, b"x").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let q = b"\0\x01data\0octet\0timeout\x005\0";
+    let mut first = Client::request(&root.0, &[], q);
+    let listener = first.peer;
+    assert_eq!(first.receive(), b"\0\x06timeout\x005\0");
+    let mut peers = Vec::new();
+    for _ in 0..16 {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        socket.send_to(q, listener).unwrap();
+        let mut buf = [0; 32];
+        let (n, tid) = socket.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"\0\x06timeout\x005\0");
+        peers.push((socket, tid));
+    }
+    let (last, tid) = peers.last().unwrap();
+    last.send_to(b"\0\x04\0\0", tid).unwrap();
+    let mut data = [0; 6];
+    assert_eq!(last.recv_from(&mut data).unwrap(), (5, *tid));
+    assert_eq!(&data[..5], b"\0\x03\0\x01x");
+    last.send_to(b"\0\x04\0\x01", tid).unwrap();
+    // Only the newest eight can still hold a socket.
+    for (socket, addr) in &peers[..8] {
+        socket.send_to(b"\0\x04\0\0", addr).unwrap();
+    }
+    use std::os::fd::AsFd;
+    let old: Vec<_> = peers[..8].iter().map(|(s, _)| s.as_fd()).collect();
+    assert!(!bu_sys::terminal::poll_inputs(&old, 250)
+        .unwrap()
+        .contains(&true));
+}
+
+// inetd.conf(5) allows 40 launches per minute. Check for spurious
+// retransmissions in the half-second gap between single-block downloads.
+#[test]
+fn followup_spaced_downloads() {
+    let root = Export::new("spaced");
+    let file = root.0.join("data");
+    fs::write(&file, b"x").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let q = b"\0\x01data\0octet\0";
+    let mut c = Client::request(&root.0, &[], q);
+    let listener = c.peer;
+    for i in 0..45 {
+        if i > 0 {
+            c.socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            c.socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            c.socket.send_to(q, listener).unwrap();
+        }
+        assert_eq!(c.receive(), b"\0\x03\0\x01x");
+        c.send(b"\0\x04\0\x01");
+        use std::os::fd::AsFd;
+        assert!(!bu_sys::terminal::poll_inputs(&[c.socket.as_fd()], 500).unwrap()[0]);
+        assert!(
+            c.server.try_wait().unwrap().is_none(),
+            "exit after download {i}"
+        );
+    }
+    c.finish();
+}

@@ -4,7 +4,7 @@ use std::{
     env,
     ffi::OsStr,
     fs::{self, File, Metadata, OpenOptions},
-    io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    io::{self, BufReader, Seek, SeekFrom, Write},
     net::{IpAddr, SocketAddr, TcpListener, TcpStream},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
@@ -14,23 +14,15 @@ use std::{
 const BLOCK: Duration = Duration::from_secs(60);
 const FEAT: &[u8] = b"211-Features\r\n EPRT\r\n EPSV\r\n MDTM\r\n MLST Type*;Size*;Modify*;\r\n REST STREAM\r\n SIZE\r\n211 End\r\n";
 
-/// Close on overflow so the parser cannot interpret a suffix as another command.
-pub(super) fn line(input: &mut BufReader<TcpStream>, bytes: &mut Vec<u8>) -> io::Result<bool> {
-    bytes.clear();
-    if input.take(4097).read_until(b'\n', bytes)? == 0 {
-        return Ok(false);
-    }
-    if bytes.len() > 4096 || bytes.pop() != Some(b'\n') {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    if bytes.last() == Some(&b'\r') {
-        bytes.pop();
-    }
-    if bytes.contains(&0) || bytes.contains(&b'\r') {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    Ok(true)
-}
+#[path = "control.rs"]
+mod control;
+#[path = "listing.rs"]
+mod listing;
+pub(super) use control::login_line;
+#[cfg(target_os = "breenix")]
+pub(super) use control::remaining;
+use control::{Control, Data};
+
 pub(super) fn split(bytes: &[u8]) -> (Vec<u8>, &[u8]) {
     let mut words = bytes.splitn(2, |&b| b == b' ');
     (
@@ -52,7 +44,7 @@ pub(super) fn common(verb: &[u8], arg: &[u8], binary: &mut bool) -> Option<&'sta
         b"FEAT"=>FEAT,
         b"SYST"=>b"215 UNIX Type: L8\r\n",
         b"NOOP"=>b"200 OK\r\n",
-        b"HELP"=>b"214 STAT USER PASS TYPE PORT EPRT PASV EPSV LIST NLST MLST MLSD RETR STOR APPE REST SIZE MDTM CWD PWD MKD RMD RNFR RNTO DELE QUIT\r\n",
+        b"HELP"=>b"214 ABOR STAT USER PASS TYPE PORT EPRT PASV EPSV LIST NLST MLST MLSD RETR STOR APPE REST SIZE MDTM CWD PWD MKD RMD RNFR RNTO DELE QUIT\r\n",
         _=>return None,
     })
 }
@@ -134,89 +126,14 @@ fn facts(meta: &Metadata, name: &[u8], out: &mut impl Write) -> io::Result<()> {
     out.write_all(name)?;
     out.write_all(b"\r\n")
 }
-fn list(path: &Path, verb: &[u8], mut out: TcpStream) -> io::Result<()> {
-    let mut path = path;
-    if verb == b"LIST" {
-        let bytes = path.as_os_str().as_bytes();
-        let mut args = bytes.splitn(2, |&b| b == b' ');
-        if matches!(args.next(), Some(b"-l" | b"-a" | b"-la" | b"-al")) {
-            path = Path::new(OsStr::from_bytes(args.next().unwrap_or(b".")));
-        }
-    }
-    let mut show = |entry: &Path, name: &[u8]| {
-        // A path containing a line delimiter cannot be sent on its own line.
-        if name.iter().any(|&b| matches!(b, 10 | 13)) {
-            return Ok(());
-        }
-        if verb == b"MLSD" {
-            return facts(&fs::metadata(entry)?, name, &mut out);
-        }
-        if verb == b"LIST" {
-            let m = fs::symlink_metadata(entry)?;
-            write!(
-                out,
-                "{} {} {} {} {} {} ",
-                bu_sys::mode_string(m.mode()),
-                m.nlink(),
-                m.uid(),
-                m.gid(),
-                m.len(),
-                timestamp(&m, "%b %e %H:%M")?
-            )?;
-        }
-        out.write_all(name)?;
-        out.write_all(b"\r\n")
-    };
-    if path.is_dir() {
-        for item in fs::read_dir(path)? {
-            let item = item?;
-            show(&item.path(), item.file_name().as_bytes())?;
-        }
-        Ok(())
-    } else if let Some(pattern) = path
-        .file_name()
-        .filter(|p| verb != b"MLSD" && p.as_bytes().iter().any(|b| b"*?[".contains(b)))
-    {
-        let parent = path.parent().unwrap();
-        let dir = if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent
-        };
-        let mut found = false;
-        for item in fs::read_dir(dir)? {
-            let item = item?;
-            let name = item.file_name();
-            if name.as_bytes().starts_with(b".") && !pattern.as_bytes().starts_with(b".") {
-                continue;
-            }
-            if bu_walk::matches(pattern, &name) {
-                let entry = parent.join(name);
-                show(&entry, entry.as_os_str().as_bytes())?;
-                found = true;
-            }
-        }
-        if !found {
-            return Err(io::ErrorKind::NotFound.into());
-        }
-        Ok(())
-    } else if verb != b"MLSD" && path.exists() {
-        show(path, path.as_os_str().as_bytes())
-    } else {
-        Err(io::ErrorKind::NotFound.into())
-    }
-}
 fn transfer(
     verb: &[u8],
     path: &Path,
     binary: bool,
     restart: Option<u64>,
     download: Option<File>,
-    mut data: TcpStream,
+    data: &mut Data<'_>,
 ) -> io::Result<()> {
-    if matches!(verb, b"LIST" | b"NLST" | b"MLSD") {
-        return list(path, verb, data);
-    }
     if download.is_none() && path.exists() && !path.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -237,9 +154,9 @@ fn transfer(
         file.seek(SeekFrom::Start(position))?;
     }
     match (verb == b"RETR", binary) {
-        (true, true) => io::copy(&mut file, &mut data)?,
+        (true, true) => io::copy(&mut file, data)?,
         (true, false) => bu_ftp::ascii(file, data, true)?,
-        (false, true) => io::copy(&mut data, &mut file)?,
+        (false, true) => io::copy(data, &mut file)?,
         (false, false) => bu_ftp::ascii(data, file, false)?,
     };
     Ok(())
@@ -286,6 +203,7 @@ fn path(arg: &[u8]) -> &Path {
 
 #[derive(Default)]
 struct State {
+    home: PathBuf,
     binary: bool,
     epsv_only: bool,
     channel: Option<Channel>,
@@ -320,7 +238,8 @@ impl State {
         Ok(reply.into_bytes())
     }
 
-    fn command(&mut self, mut control: &TcpStream, verb: &[u8], arg: &[u8]) -> io::Result<Vec<u8>> {
+    fn command(&mut self, ctl: &mut Control, verb: &[u8], arg: &[u8]) -> io::Result<Vec<u8>> {
+        let mut control = ctl.input.get_ref();
         let restart = self.restart.take();
         let rename = self.rename.take();
         if let Some(answer) = common(verb, arg, &mut self.binary) {
@@ -380,7 +299,20 @@ impl State {
             }
             b"STAT" => {
                 let meta = fs::metadata(file)?;
-                let code = if meta.is_dir() { 212 } else { 213 };
+                if meta.is_dir() {
+                    let entries = fs::read_dir(file)?;
+                    control.write_all(b"212-Status\r\n")?;
+                    // RFC 959 §4.2. LIST lines start with a mode character.
+                    // End even a partial listing with the opening reply code.
+                    return Ok(
+                        if listing::directory(entries, b"LIST", TelnetWriter(ctl)).is_ok() {
+                            b"212 End\r\n".to_vec()
+                        } else {
+                            b"212 Listing incomplete\r\n".to_vec()
+                        },
+                    );
+                }
+                let code = 213;
                 let mut out = format!("{code}-Status\r\n ").into_bytes();
                 facts(&meta, arg, &mut out)?;
                 write!(out, "{code} End\r\n")?;
@@ -440,7 +372,21 @@ impl State {
                     file
                 };
                 let position = if verb == b"STOR" { restart } else { None };
-                if transfer(verb, src, self.binary, position, download, data).is_ok() {
+                data.set_nonblocking(true)?;
+                let mut data = Data {
+                    socket: data,
+                    control: ctl,
+                    aborted: false,
+                    count: 0,
+                };
+                let result = if matches!(verb, b"LIST" | b"NLST" | b"MLSD") {
+                    listing::list(src, &self.home, verb, &mut data)
+                } else {
+                    transfer(verb, src, self.binary, position, download, &mut data)
+                };
+                if data.aborted {
+                    b"426 Transfer aborted\r\n226 Abort successful\r\n"
+                } else if result.is_ok() {
                     b"226 Transfer complete\r\n"
                 } else {
                     b"550 Transfer failed\r\n"
@@ -452,19 +398,27 @@ impl State {
     }
 }
 
-pub(super) fn serve(
-    mut input: BufReader<TcpStream>,
-    log_files: bool,
-    binary: bool,
-) -> io::Result<()> {
+struct TelnetWriter<'a>(&'a Control);
+impl Write for TelnetWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.reply(buf)?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(super) fn serve(input: BufReader<TcpStream>, log_files: bool, binary: bool) -> io::Result<()> {
+    let mut ctl = Control::new(input);
     let mut state = State {
+        home: env::current_dir()?,
         binary,
         ..State::default()
     };
-    let mut bytes = Vec::new();
-    while line(&mut input, &mut bytes)? {
+    while let Some(bytes) = ctl.next()? {
         let (verb, arg) = split(&bytes);
-        let mut control = input.get_ref();
+        let mut control = ctl.input.get_ref();
         if verb == b"QUIT" {
             return control.write_all(b"221 Goodbye\r\n");
         }
@@ -477,9 +431,12 @@ pub(super) fn serve(
             let _ = bu_syslog::local(94, b"ftpd", &[verb.as_slice(), b" ", arg].concat());
         }
         let reply = state
-            .command(control, &verb, arg)
+            .command(&mut ctl, &verb, arg)
             .unwrap_or_else(|_| b"550 File unavailable\r\n".to_vec());
-        control.write_all(&reply)?;
+        if ctl.failed {
+            return Ok(());
+        }
+        ctl.reply(&reply)?;
     }
     Ok(())
 }
