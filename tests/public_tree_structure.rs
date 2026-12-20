@@ -1,5 +1,5 @@
-//! This repository is public: no tracked file may hold a home LAN address or a
-//! management-controller credential.
+//! This repository is public: no tracked file may hold a home LAN address, a
+//! management-controller credential or a path into a developer's home directory.
 //!
 //! Site values live in the untracked site file the metal scripts read
 //! (`docs/metal/README.md`, "Files"). QEMU's user network (10.0.2.0/24) and the
@@ -28,6 +28,9 @@ const INVENTED: [&str; 5] = [
     "p",
 ];
 
+/// The accounts our fixtures and redacted captures use in a home directory path.
+const INVENTED_ACCOUNTS: [&str; 2] = ["someone", "builder"];
+
 /// Where each home address starts: the prefix followed by a host number, `x` or
 /// `*`, and not itself the tail of a longer dotted number.
 fn home_addresses(text: &str) -> Vec<usize> {
@@ -41,6 +44,22 @@ fn home_addresses(text: &str) -> Vec<usize> {
         })
         .map(|(at, _)| at)
         .collect()
+}
+
+/// Where each path into a named macOS home directory starts, as a path or with
+/// its slashes written as dashes, the way some tools name a folder after one.
+fn home_directories(text: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    for separator in ['/', '-'] {
+        let users = format!("{separator}Users{separator}");
+        found.extend(text.match_indices(&users).filter_map(|(at, _)| {
+            let name = text[at + users.len()..]
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .next()?;
+            (!name.is_empty() && !INVENTED_ACCOUNTS.contains(&name)).then_some(at)
+        }));
+    }
+    found
 }
 
 /// Where each literal controller address, account or password is named: a
@@ -170,7 +189,7 @@ fn passes_password(after: &str, flag: &str, joins: bool) -> bool {
     })
 }
 
-/// The tracked files that could hold one of the two, as `(path, text)`. `git grep`
+/// The tracked files that could hold one of the three, as `(path, text)`. `git grep`
 /// reads the tracked files, binary ones included; the rules above decide.
 fn candidate_files() -> Vec<(String, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -179,6 +198,7 @@ fn candidate_files() -> Vec<(String, String)> {
         .args(["-e", HOME_PREFIX, "-e", DEFAULT_PASSWORD])
         .args(["-e", "idrac_", "-e", "ipmi_", "-e", "bmc_"])
         .args(["-e", "racadm", "-e", "ipmitool"])
+        .args(["-e", "/Users/", "-e", "-Users-"])
         .current_dir(root)
         .output()
         .expect("search the tracked files");
@@ -197,7 +217,7 @@ fn candidate_files() -> Vec<(String, String)> {
 }
 
 #[test]
-fn tracked_files_hold_no_home_address_or_controller_credential() {
+fn tracked_files_hold_no_private_site_value() {
     let files = candidate_files();
     assert!(
         files
@@ -206,9 +226,10 @@ fn tracked_files_hold_no_home_address_or_controller_credential() {
         "the search missed the metal tools' site lookups, so it proves nothing"
     );
     // The report names the place and the kind, and leaves the value out.
-    let rules: [(Rule, &str); 2] = [
+    let rules: [(Rule, &str); 3] = [
         (home_addresses, "home LAN address"),
         (controller_credentials, "controller credential"),
+        (home_directories, "home directory path"),
     ];
     let mut violations = Vec::new();
     for (path, text) in &files {
@@ -221,7 +242,7 @@ fn tracked_files_hold_no_home_address_or_controller_credential() {
     }
     assert!(
         violations.is_empty(),
-        "private site values in tracked files (move them to the untracked site file):\n{}",
+        "private values in tracked files (redact them, or move them to the untracked site file):\n{}",
         violations.join("\n")
     );
 }
@@ -257,6 +278,26 @@ fn a_home_address_is_found_and_generic_addresses_are_not() {
             format!("1{HOME_PREFIX}7"),
             format!("3.{HOME_PREFIX}7"),
             format!("{HOME_PREFIX} end"),
+        ],
+    );
+}
+
+#[test]
+fn a_named_home_directory_is_found_and_a_template_is_not() {
+    let path = concat!("/Us", "ers/");
+    let dashed = concat!("-Us", "ers-");
+    check_rule(
+        home_directories,
+        &[
+            format!("objdump: {path}operator1/bin/llvm-objdump"),
+            format!("/tmp/{dashed}operator1-code/target"),
+        ],
+        &[
+            format!("{path}someone/code"),
+            format!("/tmp/{dashed}someone-code/target"),
+            format!("{path}$USER/Parallels"),
+            format!("if '{path}' in contents:"),
+            "docs/users/design.md".to_string(),
         ],
     );
 }

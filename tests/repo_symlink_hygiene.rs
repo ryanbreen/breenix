@@ -2,7 +2,7 @@
 //! as must the relative paths in tracked symlinks (#678).
 //!
 //! `rust-fork` was committed as a symlink to
-//! `/Users/wrb/fun/code/breenix-parallels/rust-fork`. An absolute path into one
+//! `/Users/someone/code/breenix-parallels/rust-fork`. An absolute path into one
 //! developer's home directory resolves on exactly one machine, so every other
 //! checkout - the beast x86 VM included - got a dangling entry,
 //! `userspace/programs/build.sh` reported `forked Rust library not found`, and
@@ -492,9 +492,9 @@ fn tracked_symlinks_name_no_absolute_path() {
 
 #[test]
 fn absolute_symlink_predicate_rejects_the_committed_rust_fork_shape() {
-    // The exact entry that was tracked before #678 was fixed.
+    // The shape of the entry that was tracked before #678 was fixed.
     assert!(target_is_absolute(
-        "/Users/wrb/fun/code/breenix-parallels/rust-fork"
+        "/Users/someone/code/breenix-parallels/rust-fork"
     ));
     assert!(!target_is_absolute("../breenix-parallels/rust-fork"));
     assert!(!target_is_absolute("rust-fork-real"));

@@ -555,7 +555,7 @@ tests/metal_breenfs_install_recovery_test.py  exit 1
 tests/metal_console_test.py  exit 1
     AttributeError: 'Driver' object has no attribute 'migration_phase'
 tests/metal_persistent_test.py  exit 1
-    FileNotFoundError: [Errno 2] No such file or directory: '/Users/wrb/.config/breenix-metal/host.env'
+    FileNotFoundError: [Errno 2] No such file or directory: '/Users/someone/.config/breenix-metal/host.env'
 tests/metal_prebuilt_test.py  exit 1
     AttributeError: 'types.SimpleNamespace' object has no attribute 'stub'
 tests/metal_smb_test.py  exit 1

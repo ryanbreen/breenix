@@ -6,7 +6,7 @@ Test Suite 'Selected tests' started at 2026-09-06 18:20:44.715.
 Test Suite 'breenix-runsPackageTests.xctest' started at 2026-09-06 18:20:44.715.
 Test Suite 'PackagedResourceTests' started at 2026-09-06 18:20:44.715.
 Test Case '-[BreenixRunsTests.PackagedResourceTests testPackagedExecutableResolvesItsOwnCatalogs]' started.
-/private/tmp/claude-501/-Users-wrb-fun-code-breenix/d69ffb9d-4539-4cf3-8a3d-a872ff7c830b/scratchpad/ri/wt/tools/breenix-runs/Tests/BreenixRunsTests/PackagedResourceTests.swift:16: -[BreenixRunsTests.PackagedResourceTests testPackagedExecutableResolvesItsOwnCatalogs] : Test skipped - Packaged app absent; run make app to exercise shipped resource resolution
+/private/tmp/claude-501/-Users-someone-code-breenix/d69ffb9d-4539-4cf3-8a3d-a872ff7c830b/scratchpad/ri/wt/tools/breenix-runs/Tests/BreenixRunsTests/PackagedResourceTests.swift:16: -[BreenixRunsTests.PackagedResourceTests testPackagedExecutableResolvesItsOwnCatalogs] : Test skipped - Packaged app absent; run make app to exercise shipped resource resolution
 Test Case '-[BreenixRunsTests.PackagedResourceTests testPackagedExecutableResolvesItsOwnCatalogs]' skipped (0.001 seconds).
 Test Case '-[BreenixRunsTests.PackagedResourceTests testSwiftPMCatalogResolution]' started.
 Test Case '-[BreenixRunsTests.PackagedResourceTests testSwiftPMCatalogResolution]' passed (0.001 seconds).
