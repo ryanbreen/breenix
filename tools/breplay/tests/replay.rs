@@ -25,6 +25,27 @@ fn probe() {
             assert!(fs::read_dir("/etc").is_err());
         }
         #[cfg(target_os = "linux")]
+        b"procfs-open" => {
+            // Read the process table and accounts. Writing either is refused.
+            assert!(fs::read("/proc/self/status").is_ok());
+            assert!(fs::read_dir("/proc").is_ok());
+            assert!(fs::File::open("/etc/passwd").is_ok());
+            for path in ["/proc/self/comm", "/etc/passwd"] {
+                let denied = fs::File::options().write(true).open(path).unwrap_err();
+                assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied, "{path}");
+            }
+            assert!(fs::read_dir("/etc").is_err());
+        }
+        #[cfg(target_os = "linux")]
+        b"procfs-closed" => {
+            for denied in [
+                fs::read("/proc/self/status").unwrap_err(),
+                fs::read_dir("/proc").unwrap_err(),
+            ] {
+                assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+            }
+        }
+        #[cfg(target_os = "linux")]
         b"helper" => {
             assert!(fs::File::open("/etc/passwd").is_err());
             assert!(Command::new(&args[2])
@@ -174,6 +195,8 @@ fn main() {
         for (program, args, expected) in [
             ("find", r#""helper","echo""#, "private helper\n"),
             ("id", r#""accounts""#, ""),
+            ("ps", r#""procfs-open""#, ""),
+            ("head", r#""procfs-closed""#, ""),
         ] {
             golden("access", expected.as_bytes(), b"", "0\n");
             fs::write(
@@ -187,7 +210,7 @@ fn main() {
                 .unwrap();
             assert!(result.status.success(), "{program}: {result:?}");
         }
-        println!("ok private helper execution and scoped account reads");
+        println!("ok private helper execution, scoped account reads, and read-only proc for process tools");
     }
     let run = |cases: &str, code: i32, counts: [u64; 3]| {
         fs::write(
