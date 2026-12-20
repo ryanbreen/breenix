@@ -23,9 +23,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     inetutils-inetd inetutils-ftpd inetutils-telnetd tftpd-hpa \
     inetutils-ping inetutils-traceroute wget curl ntpsec \
     moreutils pv locate ipcalc-ng fdisk dosfstools e2fsprogs mount parted \
-    less ed vim man-db groff-base kbd xterm fbset bsdextrautils \
+    less ed vim nano man-db groff-base kbd xterm fbset bsdextrautils \
     gzip bzip2 xz-utils tar cpio binutils sharutils unzip zip ncompress lzip lzop file gettext-base \
-    && dpkg-query -W -f='${Package}\t${Version}\n' less ed vim man-db groff-base kbd xterm fbset \
+    && dpkg-query -W -f='${Package}\t${Version}\n' less ed vim nano man-db groff-base kbd xterm fbset \
         gzip bzip2 xz-utils tar cpio binutils sharutils unzip zip ncompress lzip lzop file gettext-base \
         > /usr/share/bcapture-versions \
     && ln -sf inetutils-inetd /usr/sbin/inetd \

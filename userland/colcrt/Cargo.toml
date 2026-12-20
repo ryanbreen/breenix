@@ -1,0 +1,13 @@
+[package]
+name = "colcrt"
+version = "0.1.0"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish.workspace = true
+
+[dependencies]
+bu-bytes = { path = "../crates/bu-bytes" }
+bu-sys = { path = "../crates/bu-sys" }
+
+[lints]
+workspace = true

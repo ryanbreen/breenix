@@ -37,6 +37,15 @@ pub fn input(buf: &mut [u8]) -> io::Result<usize> {
     File::from(io::stdin().as_fd().try_clone_to_owned()?).read(buf)
 }
 pub fn poll(master: BorrowedFd<'_>, input: bool, write: bool) -> io::Result<(bool, bool, bool)> {
+    poll_for(master, input, write, 100)
+}
+
+pub fn poll_for(
+    master: BorrowedFd<'_>,
+    input: bool,
+    write: bool,
+    timeout: i32,
+) -> io::Result<(bool, bool, bool)> {
     let stdin = io::stdin();
-    poll_terminal(master, input.then(|| stdin.as_fd()), write, 100)
+    poll_terminal(master, input.then(|| stdin.as_fd()), write, timeout)
 }

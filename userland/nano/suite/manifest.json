@@ -1,0 +1,152 @@
+{
+  "format": 1,
+  "program": "nano",
+  "binary": "nano",
+  "cases": [
+    {
+      "id": "indent",
+      "argv": [
+        "-I",
+        "-i",
+        "-E",
+        "-T",
+        "4",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "doc",
+      "env": {
+        "TERM": "xterm"
+      },
+      "steps": [
+        {
+          "wait": "first",
+          "row": 2,
+          "col": 1
+        },
+        {
+          "send": "\t"
+        },
+        {
+          "wait": "    first",
+          "row": 2,
+          "col": 1
+        },
+        {
+          "send": "\u0018n"
+        },
+        {
+          "exit": true,
+          "terminal_only": true
+        }
+      ]
+    },
+    {
+      "id": "number",
+      "argv": [
+        "-I",
+        "-l",
+        "-w",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "doc",
+      "env": {
+        "TERM": "xterm"
+      },
+      "steps": [
+        {
+          "wait": " 1",
+          "row": 2,
+          "col": 2
+        },
+        {
+          "send": "X"
+        },
+        {
+          "wait": "Xfirst",
+          "row": 2,
+          "col": 4
+        },
+        {
+          "send": "\u0018n"
+        },
+        {
+          "exit": true,
+          "terminal_only": true
+        }
+      ]
+    },
+    {
+      "id": "search",
+      "argv": [
+        "-I",
+        "-B",
+        "-c",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "doc",
+      "env": {
+        "TERM": "xterm"
+      },
+      "steps": [
+        {
+          "wait": "first",
+          "row": 2,
+          "col": 1
+        },
+        {
+          "send": "\u0017second\r\u0001\u000b\u0010\u0001X"
+        },
+        {
+          "wait": "Xfirst",
+          "row": 2,
+          "col": 1
+        },
+        {
+          "send": "\u0018n"
+        },
+        {
+          "exit": true,
+          "terminal_only": true
+        }
+      ]
+    },
+    {
+      "id": "view",
+      "argv": [
+        "-I",
+        "-v",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "doc",
+      "env": {
+        "TERM": "xterm"
+      },
+      "steps": [
+        {
+          "wait": "first",
+          "row": 2,
+          "col": 1
+        },
+        {
+          "send": "\u0005"
+        },
+        {
+          "wait": "first",
+          "row": 2,
+          "col": 1
+        },
+        {
+          "send": "\u0018n"
+        },
+        {
+          "exit": true,
+          "terminal_only": true
+        }
+      ]
+    }
+  ]
+}

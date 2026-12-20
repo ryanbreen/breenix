@@ -1,0 +1,17 @@
+.TH SCRIPTLIVE 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+scriptlive \- execute recorded terminal input
+.SH SYNOPSIS
+.B scriptlive [\-c command] [\-E mode] [\-d factor] [\-m seconds] \-t timing (\-I input | \-B combined)
+.SH DESCRIPTION
+Run the recorded keystrokes in a new terminal.
+Inspect the recording first. It can execute commands with your permissions.
+.PP
+Use \-I for an input log or \-B for mixed input and output.
+With a mixed log, the timing file must distinguish input from output.
+Use \-t or \-T for the timing file.
+Divide delays by the positive factor given to \-d and limit them with \-m.
+.PP
+Use \-E with always, never, or auto to control echo.
+Use \-c for a shell command in place of an interactive shell.
+SHELL selects the interpreter.

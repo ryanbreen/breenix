@@ -1,0 +1,24 @@
+{
+  "entries": [
+    {
+      "path": "times",
+      "kind": "file",
+      "text": "0.000000 4\n"
+    },
+    {
+      "path": "log",
+      "kind": "file",
+      "text": "head\nyes\n"
+    },
+    {
+      "path": "multi",
+      "kind": "file",
+      "text": "O 0.000000 2\nI 0.000000 4\n"
+    },
+    {
+      "path": "both",
+      "kind": "file",
+      "text": "head\n>>yes\n"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "path": "wide",
+      "kind": "file",
+      "text": "wide|Wide test, cols#80, pairs#70000, clear=\\E[H, AX, Foo#42, Bar=abc,\n"
+    }
+  ]
+}

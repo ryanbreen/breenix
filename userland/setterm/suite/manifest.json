@@ -1,0 +1,78 @@
+{
+  "format": 1,
+  "program": "setterm",
+  "binary": "setterm",
+  "cases": [
+    {
+      "id": "cursor",
+      "argv": [
+        "--cursor",
+        "off"
+      ],
+      "source": "gnu",
+      "env": {
+        "TERM": "xterm"
+      }
+    },
+    {
+      "id": "color",
+      "argv": [
+        "--term",
+        "linux",
+        "--foreground",
+        "green",
+        "--background",
+        "blue",
+        "--bold",
+        "on"
+      ],
+      "source": "gnu",
+      "env": {
+        "TERM": "xterm"
+      }
+    },
+    {
+      "id": "clear",
+      "argv": [
+        "--clear",
+        "all"
+      ],
+      "source": "gnu",
+      "env": {
+        "TERM": "xterm"
+      }
+    },
+    {
+      "id": "blank",
+      "argv": [
+        "--blank",
+        "5"
+      ],
+      "source": "gnu",
+      "env": {
+        "TERM": "linux"
+      }
+    },
+    {
+      "id": "wrap",
+      "argv": [
+        "--linewrap",
+        "off"
+      ],
+      "source": "gnu",
+      "env": {
+        "TERM": "linux"
+      }
+    },
+    {
+      "id": "reset",
+      "argv": [
+        "--reset"
+      ],
+      "source": "gnu",
+      "env": {
+        "TERM": "xterm"
+      }
+    }
+  ]
+}

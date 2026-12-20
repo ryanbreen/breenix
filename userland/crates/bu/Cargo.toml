@@ -19,6 +19,17 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+captoinfo = { path = "../../captoinfo" }
+colcrt = { path = "../../colcrt" }
+infocmp = { path = "../../infocmp" }
+infotocap = { path = "../../infotocap" }
+nano = { path = "../../nano" }
+rnano = { path = "../../rnano" }
+scriptlive = { path = "../../scriptlive" }
+setterm = { path = "../../setterm" }
+tabs = { path = "../../tabs" }
+tic = { path = "../../tic" }
+toe = { path = "../../toe" }
 envsubst = { path = "../../envsubst" }
 file = { path = "../../file" }
 gettext = { path = "../../gettext" }

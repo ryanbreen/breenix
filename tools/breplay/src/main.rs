@@ -99,7 +99,7 @@ impl Reason {
 // The recorder's child uses the host shell and its own nested PTY.
 // Only the explicit SHELL fixture selects this profile.
 fn recorder_shell(program: &str, case: &Case) -> bool {
-    program == "script"
+    matches!(program, "script" | "scriptlive")
         && (case.id == "default-shell"
             || case.env.get("SHELL").is_some_and(|path| path == "/bin/sh"))
 }
@@ -278,7 +278,7 @@ fn unsupported(program: &str, case: &Case, variant: &variants::Variant<'_>) -> O
     // resize consults the shell name for syntax only. Its sandbox keeps
     // the ordinary command profile, without the recorder's exec grant.
     let environment = case.env.iter().filter_map(|(key, value)| {
-        let shell = key == "SHELL" && value == "/bin/sh" && matches!(program, "script" | "resize");
+        let shell = key == "SHELL" && value == "/bin/sh" && matches!(program, "script" | "scriptlive" | "resize");
         // which checks executable metadata without launching the result.
         let lookup = program == "which" && key == "PATH" && value == ".:/bin";
         (!shell && !lookup).then_some(value)

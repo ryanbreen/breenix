@@ -218,6 +218,7 @@ dependencies = [
  "bzcat",
  "bzip2",
  "cal",
+ "captoinfo",
  "cat",
  "chage",
  "chfn",
@@ -233,6 +234,7 @@ dependencies = [
  "clear",
  "cmp",
  "col",
+ "colcrt",
  "colrm",
  "column",
  "comm",
@@ -322,6 +324,8 @@ dependencies = [
  "ifdown",
  "ifup",
  "inetd",
+ "infocmp",
+ "infotocap",
  "init",
  "install",
  "ionice",
@@ -382,6 +386,7 @@ dependencies = [
  "mpstat",
  "mv",
  "namei",
+ "nano",
  "nc",
  "netstat",
  "newgrp",
@@ -431,11 +436,13 @@ dependencies = [
  "rev",
  "rm",
  "rmdir",
+ "rnano",
  "route",
  "run-parts",
  "runlevel",
  "runuser",
  "script",
+ "scriptlive",
  "scriptreplay",
  "sdiff",
  "sed",
@@ -446,6 +453,7 @@ dependencies = [
  "setkeycodes",
  "setlogcons",
  "setsid",
+ "setterm",
  "sfdisk",
  "sg",
  "sha1sum",
@@ -475,6 +483,7 @@ dependencies = [
  "sync",
  "sysctl",
  "syslogd",
+ "tabs",
  "tac",
  "tail",
  "tar",
@@ -485,9 +494,11 @@ dependencies = [
  "test",
  "tftp",
  "tftpd",
+ "tic",
  "time",
  "timeout",
  "tload",
+ "toe",
  "touch",
  "tput",
  "tr",
@@ -964,6 +975,14 @@ name = "bu-telnet"
 version = "0.1.0"
 
 [[package]]
+name = "bu-terminfo"
+version = "0.1.0"
+dependencies = [
+ "bu-screen",
+ "bu-sys",
+]
+
+[[package]]
 name = "bu-tftp"
 version = "0.1.0"
 dependencies = [
@@ -1057,6 +1076,13 @@ dependencies = [
  "bu-opt",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "captoinfo"
+version = "0.1.0"
+dependencies = [
+ "bu-terminfo",
 ]
 
 [[package]]
@@ -1189,6 +1215,14 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-screen",
+ "bu-sys",
+]
+
+[[package]]
+name = "colcrt"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
  "bu-sys",
 ]
 
@@ -2098,6 +2132,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "infocmp"
+version = "0.1.0"
+dependencies = [
+ "bu-terminfo",
+]
+
+[[package]]
+name = "infotocap"
+version = "0.1.0"
+dependencies = [
+ "bu-terminfo",
+]
+
+[[package]]
 name = "init"
 version = "0.1.0"
 dependencies = [
@@ -2678,6 +2726,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "nano"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-locale",
+ "bu-opt",
+ "bu-regex",
+ "bu-screen",
+ "bu-sys",
+]
+
+[[package]]
 name = "nc"
 version = "0.1.0"
 dependencies = [
@@ -3157,6 +3218,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rnano"
+version = "0.1.0"
+dependencies = [
+ "nano",
+]
+
+[[package]]
 name = "route"
 version = "0.1.0"
 dependencies = [
@@ -3198,6 +3266,13 @@ dependencies = [
  "bu-sys",
  "bu-time",
  "libbreenix",
+]
+
+[[package]]
+name = "scriptlive"
+version = "0.1.0"
+dependencies = [
+ "script",
 ]
 
 [[package]]
@@ -3294,6 +3369,14 @@ version = "0.1.4"
 dependencies = [
  "bu-run",
  "bu-sys",
+]
+
+[[package]]
+name = "setterm"
+version = "0.1.0"
+dependencies = [
+ "bu-screen",
+ "bu-terminfo",
 ]
 
 [[package]]
@@ -3573,6 +3656,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tabs"
+version = "0.1.0"
+dependencies = [
+ "bu-terminfo",
+]
+
+[[package]]
 name = "tac"
 version = "0.1.4"
 dependencies = [
@@ -3673,6 +3763,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tic"
+version = "0.1.0"
+dependencies = [
+ "bu-terminfo",
+]
+
+[[package]]
 name = "time"
 version = "0.1.4"
 dependencies = [
@@ -3695,6 +3792,13 @@ version = "0.1.0"
 dependencies = [
  "bu-screen",
  "bu-sys",
+]
+
+[[package]]
+name = "toe"
+version = "0.1.0"
+dependencies = [
+ "bu-terminfo",
 ]
 
 [[package]]

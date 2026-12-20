@@ -1,0 +1,238 @@
+use super::*;
+use std::ops::Range;
+
+pub(super) struct Change {
+    start: usize,
+    before: Vec<u8>,
+    after: Vec<u8>,
+    cursor: usize,
+}
+#[derive(Default)]
+pub(super) struct Buffer {
+    pub data: Vec<u8>,
+    pub pos: usize,
+    pub path: PathBuf,
+    pub mark: Option<usize>,
+    pub dos: bool,
+    pub saved: Option<usize>,
+    pub top: usize,
+    pub undo: Vec<Change>,
+    pub redo: Vec<Change>,
+}
+impl Buffer {
+    pub fn open(path: PathBuf, o: &Config) -> io::Result<Self> {
+        let mut data = if path.as_os_str() == "-" && !o.restricted {
+            let mut bytes = vec![];
+            io::stdin().read_to_end(&mut bytes)?;
+            bytes
+        } else if path.as_os_str().is_empty() {
+            vec![]
+        } else {
+            match fs::read(&path) {
+                Ok(v) => v,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
+                Err(e) => return Err(e),
+            }
+        };
+        let dos = !o.raw && data.windows(2).any(|b| b == b"\r\n");
+        if dos {
+            let mut write = 0;
+            for i in 0..data.len() {
+                if data.get(i..i + 2) != Some(b"\r\n") {
+                    data[write] = data[i];
+                    write += 1;
+                }
+            }
+            data.truncate(write);
+        }
+        Ok(Self {
+            data,
+            dos,
+            saved: Some(0),
+            path: if path.as_os_str() == "-" && !o.restricted {
+                PathBuf::new()
+            } else {
+                path
+            },
+            ..Self::default()
+        })
+    }
+    pub fn dirty(&self) -> bool {
+        self.saved != Some(self.undo.len())
+    }
+    pub fn save(&mut self, path: &Path, o: &Config) -> io::Result<()> {
+        if o.view || o.restricted && !self.path.as_os_str().is_empty() && self.path != path {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let mut bytes = Vec::new();
+        for &c in &self.data {
+            if self.dos && !o.unix && c == 10 {
+                bytes.push(13)
+            }
+            bytes.push(c)
+        }
+        if !o.noeol && !bytes.is_empty() && !bytes.ends_with(b"\n") {
+            if self.dos && !o.unix {
+                bytes.push(13)
+            }
+            bytes.push(10)
+        }
+        let new = o.restricted && self.path.as_os_str().is_empty();
+        if o.backup && !o.restricted && path.try_exists()? {
+            let mut backup = path.as_os_str().to_owned();
+            backup.push("~");
+            let old = fs::read(path)?;
+            let tmp = path.with_file_name(format!(".nano-backup-{}", std::process::id()));
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = fs::File::options()
+                .mode(0o600)
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            if let Err(e) = file.write_all(&old).and_then(|_| fs::rename(&tmp, &backup)) {
+                let _ = fs::remove_file(tmp);
+                return Err(e);
+            }
+        }
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .create_new(new)
+            .open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("not a regular file"));
+        }
+        file.write_all(&bytes)?;
+        file.set_len(bytes.len() as u64)?;
+        file.flush()?;
+        self.path = path.to_owned();
+        self.saved = Some(self.undo.len());
+        Ok(())
+    }
+    pub fn replace(&mut self, range: Range<usize>, text: &[u8]) {
+        if self.saved.is_some_and(|s| s > self.undo.len()) {
+            self.saved = None
+        }
+        let start = range.start;
+        let before = self.data.splice(range, text.iter().copied()).collect();
+        self.undo.push(Change {
+            start,
+            before,
+            after: text.to_vec(),
+            cursor: self.pos,
+        });
+        self.redo.clear();
+        self.pos = start + text.len();
+        self.mark = None;
+    }
+    pub fn insert(&mut self, text: &[u8]) {
+        self.replace(self.pos..self.pos, text)
+    }
+    pub fn undo(&mut self, redo: bool) {
+        let (src, dst) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        if let Some(c) = src.pop() {
+            let (old, new) = if redo {
+                (&c.before, &c.after)
+            } else {
+                (&c.after, &c.before)
+            };
+            self.data
+                .splice(c.start..c.start + old.len(), new.iter().copied());
+            self.pos = if redo { c.start + new.len() } else { c.cursor };
+            self.mark = None;
+            dst.push(c)
+        }
+    }
+    pub fn prev(&self) -> usize {
+        self.pos
+            - self.data[..self.pos]
+                .units()
+                .next_back()
+                .map_or(0, |u| u.width())
+    }
+    pub fn next(&self) -> usize {
+        self.pos
+            + self.data[self.pos..]
+                .units()
+                .next()
+                .map_or(0, |u| u.width())
+    }
+    pub fn start(&self) -> usize {
+        self.data[..self.pos]
+            .iter()
+            .rposition(|&c| c == 10)
+            .map_or(0, |i| i + 1)
+    }
+    pub fn end(&self) -> usize {
+        self.data[self.pos..]
+            .iter()
+            .position(|&c| c == 10)
+            .map_or(self.data.len(), |i| i + self.pos)
+    }
+    pub fn row(&self) -> usize {
+        self.data[..self.pos].iter().filter(|&&c| c == 10).count()
+    }
+    pub fn goto(&mut self, row: usize, col: usize) {
+        self.pos = if row == 0 {
+            0
+        } else {
+            self.data
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| **c == 10)
+                .nth(row - 1)
+                .map_or(self.data.len(), |(i, _)| i + 1)
+        };
+        self.pos += self.data[self.pos..self.end()]
+            .units()
+            .take(col)
+            .map(|u| u.width())
+            .sum::<usize>();
+    }
+    pub fn vertical(&mut self, by: isize) {
+        let col = self.data[self.start()..self.pos].units().count();
+        self.goto(self.row().saturating_add_signed(by), col)
+    }
+    pub fn search(&mut self, pattern: &[u8], regex: bool, case: bool) -> Option<Range<usize>> {
+        if pattern.is_empty() {
+            return None;
+        }
+        let start = self.next();
+        let found = if regex {
+            let r = bu_regex::Regex::new_bytes(
+                pattern,
+                bu_regex::Options {
+                    icase: !case,
+                    newline: true,
+                    ..Default::default()
+                },
+            )
+            .ok()?;
+            r.find_at_bytes(&self.data, start)
+                .ok()?
+                .or_else(|| r.find_bytes(&self.data).ok().flatten())?
+        } else {
+            let find = |i: usize| {
+                self.data[i..]
+                    .windows(pattern.len())
+                    .position(|w| {
+                        if case {
+                            w == pattern
+                        } else {
+                            w.eq_ignore_ascii_case(pattern)
+                        }
+                    })
+                    .map(|n| i + n)
+            };
+            let i = find(start).or_else(|| find(0))?;
+            i..i + pattern.len()
+        };
+        self.pos = found.start;
+        Some(found)
+    }
+}

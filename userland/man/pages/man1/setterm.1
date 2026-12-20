@@ -1,0 +1,15 @@
+.TH SETTERM 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+setterm \- change terminal settings
+.SH SYNOPSIS
+.B setterm [\-\-term type] [setting ...]
+.SH DESCRIPTION
+Use TERM unless \-\-term selects a different terminal description.
+Write the selected controls to standard output.
+.PP
+Use \-\-cursor, \-\-linewrap, \-\-bold, \-\-reverse, or \-\-underline with on or off.
+Use \-\-foreground and \-\-background with a color name or default.
+Use \-\-clear with all or rest to erase the screen or the area after the cursor.
+Use \-\-reset to request the terminal reset sequence.
+On a console, \-\-blank followed by minutes sets the idle timeout.
+Zero disables blanking.
