@@ -28,8 +28,6 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("blockdev", "blockdev", Pipe::Default, blockdev::main),
     ("bracket", "test", Pipe::Default, bracket::main),
-    #[cfg(target_os = "breenix")]
-    ("btest", "btest", Pipe::Ignore, btest::main),
     ("bunzip2", "bzip2", Pipe::Ignore, bunzip2::main),
     ("bzcat", "bzip2", Pipe::Ignore, bzcat::main),
     ("bzip2", "bzip2", Pipe::Ignore, bzip2::main),
@@ -194,8 +192,6 @@ const COMMANDS: &[Command] = &[
     ("inetd", "inetd", Pipe::Ignore, inetd::main),
     ("infocmp", "infocmp", Pipe::Ignore, infocmp::main),
     ("infotocap", "tic", Pipe::Ignore, infotocap::main),
-    #[cfg(target_os = "breenix")]
-    ("init", "init", Pipe::Ignore, init::main),
     ("install", "cp", Pipe::Default, install::main),
     #[cfg(target_os = "breenix")]
     ("ionice", "ionice", Pipe::Inherit, ionice::main),
@@ -393,13 +389,9 @@ const COMMANDS: &[Command] = &[
     ("sendmail", "sendmail", Pipe::Ignore, sendmail::main),
     ("seq", "seq", Pipe::Default, seq::main),
     #[cfg(target_os = "breenix")]
-    ("setconsole", "setconsole", Pipe::Ignore, setconsole::main),
-    #[cfg(target_os = "breenix")]
     ("setfont", "setfont", Pipe::Ignore, setfont::main),
     #[cfg(target_os = "breenix")]
     ("setkeycodes", "setkeycodes", Pipe::Ignore, setkeycodes::main),
-    #[cfg(target_os = "breenix")]
-    ("setlogcons", "setlogcons", Pipe::Ignore, setlogcons::main),
     ("setsid", "setsid", Pipe::Inherit, setsid::main),
     ("setterm", "setterm", Pipe::Ignore, setterm::main),
     ("sfdisk", "sfdisk", Pipe::Default, sfdisk::main),
