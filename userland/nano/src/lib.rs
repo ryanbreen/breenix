@@ -407,11 +407,7 @@ impl Editor<'_> {
                 exit
             }
             Err(e) => {
-                self.status = e.to_string().into_bytes();
-                if let Some(kept) = e.get_ref().and_then(|e| e.downcast_ref::<buffer::Kept>()) {
-                    self.status.extend(b"; the new text is in ");
-                    self.status.extend(kept.copy.as_os_str().as_bytes());
-                }
+                self.status = save_failure(&e);
                 false
             }
         }
@@ -426,7 +422,8 @@ impl Editor<'_> {
         }
     }
     /// Offer the next match from `start`, or from the top once the end is
-    /// reached; after that wrap, only matches before the sweep's origin.
+    /// reached; after that wrap, only matches that end by the sweep's origin,
+    /// as the text from the origin on was already swept.
     fn next_replacement(&mut self, start: Option<usize>, mut sweep: Sweep) {
         let s = &self.shared;
         let pos = self.b.pos;
@@ -435,8 +432,17 @@ impl Editor<'_> {
             sweep.wrapped = true;
             found = self.b.find_from(&s.query, s.regex, s.case, 0, false);
         }
+        // A wrapped match that starts before the origin and ends past it
+        // covers swept text; a later one may still end by the origin.
+        while let Some(r) = &found {
+            if !sweep.wrapped || r.start >= sweep.origin || r.end <= sweep.origin {
+                break;
+            }
+            let next = self.b.next();
+            found = self.b.find_from(&s.query, s.regex, s.case, next, false);
+        }
         match found {
-            Some(r) if !sweep.wrapped || r.start < sweep.origin => {
+            Some(r) if !sweep.wrapped || (r.start < sweep.origin && r.end <= sweep.origin) => {
                 self.mode = Mode::Replace(Some((r, sweep)))
             }
             _ => {
@@ -731,6 +737,15 @@ impl Editor<'_> {
         }
         false
     }
+}
+/// The status line for a failed save, naming any kept copy of the new text.
+fn save_failure(e: &io::Error) -> Vec<u8> {
+    let mut status = e.to_string().into_bytes();
+    if let Some(kept) = e.get_ref().and_then(|e| e.downcast_ref::<buffer::Kept>()) {
+        status.extend(b"; the new text is in ");
+        status.extend(kept.copy.as_os_str().as_bytes());
+    }
+    status
 }
 fn selection(b: &Buffer, cut: bool) -> std::ops::Range<usize> {
     if let Some(mark) = b.mark {

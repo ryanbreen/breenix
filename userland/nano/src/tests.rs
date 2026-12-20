@@ -190,6 +190,19 @@ fn replace_all_wraps_once_from_the_cursor() {
     assert_eq!(b.data, b"catcat x catcat");
 }
 
+#[test]
+fn replace_all_skips_a_wrapped_match_that_reaches_past_the_start() {
+    // From offset 1, "ab" is replaced by "b", giving "ab". After the wrap,
+    // that "ab" starts before the start point but ends in the replacement.
+    let mut b = Buffer {
+        data: b"aab".to_vec(),
+        pos: 1,
+        ..Default::default()
+    };
+    keys(&mut b, &Config::default(), b"\x1cab\rb\rA");
+    assert_eq!(b.data, b"ab");
+}
+
 struct Scratch(PathBuf);
 impl Scratch {
     fn new(name: &str) -> Self {
@@ -275,6 +288,93 @@ fn in_place_save_keeps_the_original_when_no_copy_can_be_made() {
     assert!(b.save_by(&doc, &o, bu_sys::user_ids().1, &missing).is_err());
     assert_eq!(fs::read(&doc).unwrap(), b"old\n");
     assert!(b.dirty());
+}
+
+/// Open `doc` and save "new old\n" over it in place, as an account that does
+/// not own it, with `overwrite` standing in for the in-place write.
+fn save_in_place_with(
+    s: &Scratch,
+    overwrite: impl FnOnce(&mut fs::File, &[u8]) -> io::Result<()>,
+) -> (Buffer, io::Result<Saved>) {
+    use std::os::unix::fs::MetadataExt;
+    let doc = s.0.join("work/doc");
+    let owner = fs::metadata(&doc).unwrap().uid();
+    let o = Config::default();
+    let mut b = Buffer::open(doc.clone(), &o).unwrap();
+    b.insert(b"new ");
+    let euid = owner.wrapping_add(1).max(1);
+    let result = b.save_with(&doc, &o, euid, &s.0.join("copies"), overwrite);
+    (b, result)
+}
+fn only_copy(s: &Scratch) -> PathBuf {
+    let copies = fs::read_dir(s.0.join("copies"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect::<Vec<_>>();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    copies[0].clone()
+}
+
+#[test]
+fn a_full_disk_during_an_in_place_write_keeps_and_names_the_copy() {
+    let s = Scratch::new("enospc");
+    let (b, result) = save_in_place_with(&s, |out, bytes| {
+        out.write_all(&bytes[..3])?;
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    let e = result.err().expect("the injected failure must surface");
+    let copy = only_copy(&s);
+    assert_eq!(fs::read(&copy).unwrap(), b"new old\n");
+    // The target was overwritten part way, so the copy is the only full text.
+    assert_eq!(fs::read(s.0.join("work/doc")).unwrap(), b"new\n");
+    let status = save_failure(&e);
+    assert!(
+        status.ends_with(copy.as_os_str().as_bytes()),
+        "{}",
+        String::from_utf8_lossy(&status)
+    );
+    assert!(b.dirty());
+}
+
+#[test]
+fn an_interrupted_in_place_write_keeps_the_copy() {
+    let s = Scratch::new("interrupted");
+    // A write that stops part way without returning, as when the process dies.
+    let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        save_in_place_with(&s, |out, bytes| {
+            out.write_all(&bytes[..3]).unwrap();
+            panic!("interrupted")
+        })
+    }));
+    assert!(died.is_err());
+    assert_eq!(fs::read(only_copy(&s)).unwrap(), b"new old\n");
+    // A failed sync, which can report an interruption, keeps it too.
+    let s = Scratch::new("sync");
+    let (_, result) = save_in_place_with(&s, |out, bytes| {
+        out.write_all(bytes)?;
+        Err(io::ErrorKind::Interrupted.into())
+    });
+    let e = result.err().expect("the injected failure must surface");
+    let copy = only_copy(&s);
+    assert_eq!(fs::read(&copy).unwrap(), b"new old\n");
+    assert!(save_failure(&e).ends_with(copy.as_os_str().as_bytes()));
+}
+
+#[test]
+fn the_copy_goes_only_after_the_in_place_write_is_synced() {
+    let s = Scratch::new("synced");
+    let copies = s.0.join("copies");
+    let (b, result) = save_in_place_with(&s, |out, bytes| {
+        buffer::overwrite(out, bytes)?;
+        // The write is complete and synced, and the copy is still there.
+        let left = fs::read_dir(&copies).unwrap().count();
+        assert_eq!(left, 1);
+        Ok(())
+    });
+    assert!(matches!(result, Ok(Saved::InPlace)));
+    assert_eq!(fs::read(s.0.join("work/doc")).unwrap(), b"new old\n");
+    assert_eq!(s.copies(), 0);
+    assert!(!b.dirty());
 }
 
 #[test]

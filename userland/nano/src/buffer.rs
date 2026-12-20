@@ -78,11 +78,25 @@ fn rename_into(
         Err(e) => Err(e),
     }
 }
-/// Overwrite `target` in place, which keeps its owner, mode, and links. The
-/// new text is written and synced to a private copy under `copies` first, so
-/// the target is overwritten only once the text exists in full elsewhere.
-/// The copy is removed after success and kept, as `Kept`, after a failure.
-fn write_in_place(target: &Path, bytes: &[u8], copies: &Path) -> io::Result<fs::File> {
+/// The in-place step of a save: write `bytes` over `out`, cut it to their
+/// length, and sync it.
+pub(super) fn overwrite(out: &mut fs::File, bytes: &[u8]) -> io::Result<()> {
+    out.write_all(bytes)?;
+    out.set_len(bytes.len() as u64)?;
+    out.sync_all()
+}
+/// Overwrite `target` in place with `overwrite`, which keeps its owner, mode,
+/// and links. The new text is written and synced to a private copy under
+/// `copies` first, so the target is overwritten only once the text exists in
+/// full elsewhere. The copy is removed only after `overwrite` has written and
+/// synced the target. If it fails, the copy is kept and named in `Kept`; if
+/// the process dies inside it, the copy stays on disk.
+fn write_in_place(
+    target: &Path,
+    bytes: &[u8],
+    copies: &Path,
+    overwrite: impl FnOnce(&mut fs::File, &[u8]) -> io::Result<()>,
+) -> io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut made = None;
     for i in 0..1000 {
@@ -113,11 +127,7 @@ fn write_in_place(target: &Path, bytes: &[u8], copies: &Path) -> io::Result<fs::
             return Err(e);
         }
     };
-    match out
-        .write_all(bytes)
-        .and_then(|()| out.set_len(bytes.len() as u64))
-        .and_then(|()| out.sync_all())
-    {
+    match overwrite(&mut out, bytes) {
         Ok(()) => {
             let _ = fs::remove_file(&copy);
             Ok(out)
@@ -262,6 +272,17 @@ impl Buffer {
         euid: u32,
         copies: &Path,
     ) -> io::Result<Saved> {
+        self.save_with(path, o, euid, copies, overwrite)
+    }
+    /// `save_by`, with `overwrite` doing any in-place write.
+    pub(super) fn save_with(
+        &mut self,
+        path: &Path,
+        o: &Config,
+        euid: u32,
+        copies: &Path,
+        overwrite: impl FnOnce(&mut fs::File, &[u8]) -> io::Result<()>,
+    ) -> io::Result<Saved> {
         if o.view || o.restricted && !self.path.as_os_str().is_empty() && self.path != path {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -316,7 +337,10 @@ impl Buffer {
         let (file, method) = match rename.then(|| rename_into(&target, &bytes, meta.as_ref())) {
             Some(Ok(Some(file))) => (file, Saved::Replaced),
             Some(Err(e)) => return Err(e),
-            None | Some(Ok(None)) => (write_in_place(&target, &bytes, copies)?, Saved::InPlace),
+            None | Some(Ok(None)) => (
+                write_in_place(&target, &bytes, copies, overwrite)?,
+                Saved::InPlace,
+            ),
         };
         self.disk = Some(file.metadata()?);
         self.path = path.to_owned();
