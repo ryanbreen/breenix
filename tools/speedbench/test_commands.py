@@ -11,6 +11,17 @@ from test_bench import pair
 
 
 class CommandTest(unittest.TestCase):
+    def test_touch_restore_has_identical_parent_timestamps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "data").mkdir()
+            (root / "data/tiny").write_bytes(b"same file")
+            command = ["bash", bench.WORKER, root / "data", "/usr/bin/touch", "/usr/bin/touch",
+                       "tree", "O", "-t", "202001010000", "tiny"]
+            env = dict(os.environ, SB_DATA="tiny", SB_VERIFY="tree-digest", SB_SETUP="mtime")
+            result = subprocess.run(command, env=env, cwd=root, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_manifest_must_cover_argument_lists_and_archives(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

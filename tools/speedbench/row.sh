@@ -56,6 +56,8 @@ restore() {
         cross) rm -rf /other/dst ;;
         copy) cp big big.copy ;;
         older) touch -t 201001010000 REF ;;
+        # The scratch directory is outside the archive but inside the digest.
+        mtime) touch -t 201001010000 . ;;
         destination) mkdir dst ;;
     esac
     if [[ $mode == startup ]]; then mkdir empty; fi
