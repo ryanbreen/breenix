@@ -71,7 +71,7 @@ fn keys(b: &mut Buffer, o: &Config, input: &[u8]) -> bool {
         shared: &mut shared,
         mode: Mode::Edit,
         prompt: vec![],
-        status: String::new(),
+        status: Vec::new(),
         meta: false,
         chain: false,
         typing: false,
@@ -166,4 +166,130 @@ fn review_keys() {
     keys(&mut b, &Config::default(), b"\x0a\x01\x1b[1;5CX\x11one\r");
     assert_eq!(b.data, b"one Xtwo three\n");
     assert_eq!(b.pos, 0);
+}
+
+#[test]
+fn replace_all_wraps_once_from_the_cursor() {
+    let text = b"a cat\nb cat\nc cat\n";
+    for pos in [0, 6, text.len()] {
+        let mut b = Buffer {
+            data: text.to_vec(),
+            pos,
+            ..Default::default()
+        };
+        keys(&mut b, &Config::default(), b"\x1ccat\rdog\rA");
+        assert_eq!(b.data, b"a dog\nb dog\nc dog\n", "cursor at {pos}");
+    }
+    // A replacement that contains the pattern ends at the starting match.
+    let mut b = Buffer {
+        data: b"cat x cat".to_vec(),
+        pos: 4,
+        ..Default::default()
+    };
+    keys(&mut b, &Config::default(), b"\x1ccat\rcatcat\rA");
+    assert_eq!(b.data, b"catcat x catcat");
+}
+
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let dir = env::temp_dir().join(format!("nano-{name}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(dir.join("copies")).unwrap();
+        fs::create_dir(dir.join("work")).unwrap();
+        fs::write(dir.join("work/doc"), b"old\n").unwrap();
+        Self(dir)
+    }
+    fn lock(&self) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(self.0.join("work"), fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    fn copies(&self) -> usize {
+        fs::read_dir(self.0.join("copies")).unwrap().count()
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(self.0.join("work"), fs::Permissions::from_mode(0o755));
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn inode(p: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(p).unwrap().ino()
+}
+
+#[test]
+fn save_writes_in_place_when_the_directory_refuses_a_temporary_file() {
+    let s = Scratch::new("locked");
+    let doc = s.0.join("work/doc");
+    let before = inode(&doc);
+    s.lock();
+    let o = Config::default();
+    let mut b = Buffer::open(doc.clone(), &o).unwrap();
+    b.insert(b"new ");
+    let method = b
+        .save_by(&doc, &o, bu_sys::user_ids().1, &s.0.join("copies"))
+        .unwrap();
+    assert!(
+        matches!(method, Saved::InPlace),
+        "the test needs a non-root account"
+    );
+    assert_eq!(fs::read(&doc).unwrap(), b"new old\n");
+    assert_eq!(inode(&doc), before);
+    assert_eq!(s.copies(), 0);
+    assert!(!b.dirty());
+}
+
+#[test]
+fn save_writes_in_place_over_a_file_owned_by_another_user() {
+    use std::os::unix::fs::MetadataExt;
+    let s = Scratch::new("owner");
+    let doc = s.0.join("work/doc");
+    let before = inode(&doc);
+    let owner = fs::metadata(&doc).unwrap().uid();
+    let o = Config::default();
+    let mut b = Buffer::open(doc.clone(), &o).unwrap();
+    b.replace(0..b.data.len(), b"x");
+    // The account saving is not the file's owner, so a rename would hand the
+    // file to the account or fail to restore its owner.
+    let method = b
+        .save_by(&doc, &o, owner.wrapping_add(1).max(1), &s.0.join("copies"))
+        .unwrap();
+    assert!(matches!(method, Saved::InPlace));
+    assert_eq!(fs::read(&doc).unwrap(), b"x\n");
+    assert_eq!(inode(&doc), before);
+    assert_eq!(s.copies(), 0);
+}
+
+#[test]
+fn in_place_save_keeps_the_original_when_no_copy_can_be_made() {
+    let s = Scratch::new("nocopy");
+    let doc = s.0.join("work/doc");
+    s.lock();
+    let o = Config::default();
+    let mut b = Buffer::open(doc.clone(), &o).unwrap();
+    b.insert(b"new ");
+    let missing = s.0.join("absent");
+    assert!(b.save_by(&doc, &o, bu_sys::user_ids().1, &missing).is_err());
+    assert_eq!(fs::read(&doc).unwrap(), b"old\n");
+    assert!(b.dirty());
+}
+
+#[test]
+fn save_keeps_hard_links_together() {
+    let s = Scratch::new("links");
+    let doc = s.0.join("work/doc");
+    let other = s.0.join("work/other");
+    fs::hard_link(&doc, &other).unwrap();
+    let o = Config::default();
+    let mut b = Buffer::open(doc.clone(), &o).unwrap();
+    b.insert(b"new ");
+    let method = b
+        .save_by(&doc, &o, bu_sys::user_ids().1, &s.0.join("copies"))
+        .unwrap();
+    assert!(matches!(method, Saved::InPlace));
+    assert_eq!(fs::read(&other).unwrap(), b"new old\n");
+    assert_eq!(s.copies(), 0);
 }

@@ -7,6 +7,124 @@ pub(super) struct Change {
     after: Vec<u8>,
     cursor: usize,
 }
+/// How a save reached the disk.
+pub(super) enum Saved {
+    /// A synced file beside the target replaced it.
+    Replaced,
+    /// A synced copy was made elsewhere, then the file was written in place.
+    InPlace,
+}
+/// An in-place write failed after its copy was complete; the copy is kept.
+#[derive(Debug)]
+pub(super) struct Kept {
+    pub error: io::Error,
+    pub copy: PathBuf,
+}
+impl std::fmt::Display for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+impl std::error::Error for Kept {}
+/// Write `bytes` beside `target` and rename it over the target. `Ok(None)`
+/// means the directory refused the file, or the owner of an existing target
+/// could not be restored; nothing was changed.
+fn rename_into(
+    target: &Path,
+    bytes: &[u8],
+    meta: Option<&fs::Metadata>,
+) -> io::Result<Option<fs::File>> {
+    use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt};
+    let refused = |e: &io::Error| meta.is_some() && e.kind() == io::ErrorKind::PermissionDenied;
+    let mut name = target.as_os_str().to_owned();
+    name.push(format!(".nano-write-{}", std::process::id()));
+    let tmp = PathBuf::from(name);
+    let mut file = match fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(if meta.is_some() { 0o600 } else { 0o666 })
+        .open(&tmp)
+    {
+        Ok(file) => file,
+        Err(e) if refused(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut owner_refused = false;
+    let result = (|| {
+        file.write_all(bytes)?;
+        if let Some(m) = meta {
+            let current = file.metadata()?;
+            if (m.uid(), m.gid()) != (current.uid(), current.gid()) {
+                if let Err(e) = fchown(&file, Some(m.uid()), Some(m.gid())) {
+                    owner_refused = refused(&e);
+                    return Err(e);
+                }
+            }
+            file.set_permissions(m.permissions())?;
+        }
+        file.sync_all()?;
+        if meta.is_some() {
+            fs::rename(&tmp, target)
+        } else {
+            fs::hard_link(&tmp, target)
+        }
+    })();
+    if result.is_err() || meta.is_none() {
+        let _ = fs::remove_file(tmp);
+    }
+    match result {
+        Ok(()) => Ok(Some(file)),
+        Err(_) if owner_refused => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+/// Overwrite `target` in place, which keeps its owner, mode, and links. The
+/// new text is written and synced to a private copy under `copies` first, so
+/// the target is never cut short before the text exists in full elsewhere.
+/// The copy is removed after success and kept, as `Kept`, after a failure.
+fn write_in_place(target: &Path, bytes: &[u8], copies: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut made = None;
+    for i in 0..1000 {
+        let path = copies.join(format!("nano-copy-{}-{i}", std::process::id()));
+        match fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(file) => {
+                made = Some((path, file));
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let (copy, mut file) = made.ok_or(io::ErrorKind::AlreadyExists)?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        let _ = fs::remove_file(&copy);
+        return Err(e);
+    }
+    let mut out = match fs::File::options().write(true).open(target) {
+        Ok(out) => out,
+        Err(e) => {
+            let _ = fs::remove_file(&copy);
+            return Err(e);
+        }
+    };
+    match out
+        .write_all(bytes)
+        .and_then(|()| out.set_len(bytes.len() as u64))
+        .and_then(|()| out.sync_all())
+    {
+        Ok(()) => {
+            let _ = fs::remove_file(&copy);
+            Ok(out)
+        }
+        Err(error) => Err(io::Error::new(error.kind(), Kept { error, copy })),
+    }
+}
 #[derive(Default)]
 pub(super) struct Buffer {
     pub disk: Option<fs::Metadata>,
@@ -133,7 +251,17 @@ impl Buffer {
         self.path == path
             && self.disk.as_ref().map(stamp) != fs::metadata(path).ok().as_ref().map(stamp)
     }
-    pub fn save(&mut self, path: &Path, o: &Config) -> io::Result<()> {
+    pub fn save(&mut self, path: &Path, o: &Config) -> io::Result<Saved> {
+        self.save_by(path, o, bu_sys::user_ids().1, &env::temp_dir())
+    }
+    /// Save as the account `euid`, making any in-place copy under `copies`.
+    pub(super) fn save_by(
+        &mut self,
+        path: &Path,
+        o: &Config,
+        euid: u32,
+        copies: &Path,
+    ) -> io::Result<Saved> {
         if o.view || o.restricted && !self.path.as_os_str().is_empty() && self.path != path {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -159,7 +287,7 @@ impl Buffer {
                 return Err(e);
             }
         }
-        use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt};
+        use std::os::unix::fs::MetadataExt;
         let existing = path.try_exists()?;
         if new && existing {
             return Err(io::ErrorKind::AlreadyExists.into());
@@ -180,38 +308,20 @@ impl Buffer {
         } else {
             None
         };
-        let mut name = target.as_os_str().to_owned();
-        name.push(format!(".nano-write-{}", std::process::id()));
-        let tmp = PathBuf::from(name);
-        let mut file = fs::File::options()
-            .write(true)
-            .create_new(true)
-            .mode(if existing { 0o600 } else { 0o666 })
-            .open(&tmp)?;
-        let result = (|| {
-            file.write_all(&bytes)?;
-            if let Some(m) = meta {
-                let current = file.metadata()?;
-                if (m.uid(), m.gid()) != (current.uid(), current.gid()) {
-                    fchown(&file, Some(m.uid()), Some(m.gid()))?;
-                }
-                file.set_permissions(m.permissions())?;
-            }
-            file.sync_all()?;
-            if existing {
-                fs::rename(&tmp, &target)
-            } else {
-                fs::hard_link(&tmp, &target)
-            }
-        })();
-        if result.is_err() || !existing {
-            let _ = fs::remove_file(tmp);
-        }
-        result?;
+        // A rename would give another account's file to this one, and would
+        // split a file with several links, so those files are written in place.
+        let rename = meta
+            .as_ref()
+            .is_none_or(|m| (euid == 0 || m.uid() == euid) && m.nlink() == 1);
+        let (file, method) = match rename.then(|| rename_into(&target, &bytes, meta.as_ref())) {
+            Some(Ok(Some(file))) => (file, Saved::Replaced),
+            Some(Err(e)) => return Err(e),
+            None | Some(Ok(None)) => (write_in_place(&target, &bytes, copies)?, Saved::InPlace),
+        };
         self.disk = Some(file.metadata()?);
         self.path = path.to_owned();
         self.saved = Some(self.undo.len());
-        Ok(())
+        Ok(method)
     }
     pub fn replace(&mut self, range: Range<usize>, text: &[u8]) {
         if self.saved.is_some_and(|s| s > self.undo.len()) {

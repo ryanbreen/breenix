@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 mod buffer;
-use buffer::Buffer;
+use buffer::{Buffer, Saved};
 #[cfg(test)]
 mod tests;
 #[derive(Default)]
@@ -237,11 +237,17 @@ enum Mode {
     Write(bool),
     Read,
     Find(bool, bool),
-    Replace(Option<std::ops::Range<usize>>),
+    Replace(Option<(std::ops::Range<usize>, Sweep)>),
     Go,
     Exit,
     Overwrite(bool),
     Help,
+}
+/// One Replace session: where it began, and whether it has wrapped to the top.
+#[derive(Clone, Copy)]
+struct Sweep {
+    origin: usize,
+    wrapped: bool,
 }
 #[derive(Default)]
 struct Shared {
@@ -256,7 +262,7 @@ struct Editor<'a> {
     shared: &'a mut Shared,
     mode: Mode,
     prompt: Vec<u8>,
-    status: String,
+    status: Vec<u8>,
     meta: bool,
     chain: bool,
     typing: bool,
@@ -371,7 +377,7 @@ impl Editor<'_> {
             lines[bottom] = cells(&msg, len.saturating_sub(cols - 1), cols);
             cursor = (bottom + 1, (len + 1).min(cols))
         } else if !self.status.is_empty() {
-            lines[bottom] = self.status.as_bytes().to_vec()
+            lines[bottom] = self.status.clone()
         } else if o.constant {
             lines[bottom] = format!("line {}, col {}", row + 1, x + 1).into_bytes()
         }
@@ -392,12 +398,20 @@ impl Editor<'_> {
     }
     fn confirmed_save(&mut self, path: PathBuf, exit: bool) -> bool {
         match self.b.save(&path, self.o) {
-            Ok(()) => {
+            Ok(Saved::Replaced) => {
                 self.status = "Wrote file".into();
                 exit
             }
+            Ok(Saved::InPlace) => {
+                self.status = "Wrote file in place".into();
+                exit
+            }
             Err(e) => {
-                self.status = e.to_string();
+                self.status = e.to_string().into_bytes();
+                if let Some(kept) = e.get_ref().and_then(|e| e.downcast_ref::<buffer::Kept>()) {
+                    self.status.extend(b"; the new text is in ");
+                    self.status.extend(kept.copy.as_os_str().as_bytes());
+                }
                 false
             }
         }
@@ -411,17 +425,26 @@ impl Editor<'_> {
             false
         }
     }
-    fn next_replacement(&mut self) {
+    /// Offer the next match from `start`, or from the top once the end is
+    /// reached; after that wrap, only matches before the sweep's origin.
+    fn next_replacement(&mut self, start: Option<usize>, mut sweep: Sweep) {
         let s = &self.shared;
-        if let Some(r) = self
-            .b
-            .find_from(&s.query, s.regex, s.case, self.b.pos, false)
-        {
-            self.mode = Mode::Replace(Some(r));
-        } else {
-            self.mode = Mode::Edit;
-            self.prompt.clear();
-            self.status = "No more matches".into();
+        let pos = self.b.pos;
+        let mut found = start.and_then(|i| self.b.find_from(&s.query, s.regex, s.case, i, false));
+        if found.is_none() && !sweep.wrapped {
+            sweep.wrapped = true;
+            found = self.b.find_from(&s.query, s.regex, s.case, 0, false);
+        }
+        match found {
+            Some(r) if !sweep.wrapped || r.start < sweep.origin => {
+                self.mode = Mode::Replace(Some((r, sweep)))
+            }
+            _ => {
+                self.b.pos = pos;
+                self.mode = Mode::Edit;
+                self.prompt.clear();
+                self.status = "No more matches".into();
+            }
         }
     }
     fn prompt_key(&mut self, key: Key) -> bool {
@@ -436,23 +459,27 @@ impl Editor<'_> {
             if !matches!(answer, b'y' | b'n' | b'a') {
                 return false;
             }
-            while let Mode::Replace(Some(range)) = &self.mode {
-                let range = range.clone();
-                let empty = range.is_empty();
+            while let Mode::Replace(Some((range, sweep))) = &self.mode {
+                let (range, mut sweep) = (range.clone(), *sweep);
                 if answer != b'n' {
-                    self.b.replace(range, &self.prompt);
+                    self.b.replace(range.clone(), &self.prompt);
+                    if sweep.wrapped && range.start < sweep.origin {
+                        sweep.origin = sweep.origin.max(range.end) - range.end
+                            + range.start
+                            + self.prompt.len();
+                    }
                 } else {
                     self.b.pos = range.end;
                 }
-                if empty {
-                    if self.b.pos == self.b.data.len() {
-                        self.mode = Mode::Edit;
-                        self.prompt.clear();
-                        break;
-                    }
-                    self.b.pos = self.b.next();
-                }
-                self.next_replacement();
+                // An empty match moves on by one character before the next search.
+                let start = if !range.is_empty() {
+                    Some(self.b.pos)
+                } else if self.b.pos < self.b.data.len() {
+                    Some(self.b.next())
+                } else {
+                    None
+                };
+                self.next_replacement(start, sweep);
                 if answer != b'a' {
                     break;
                 }
@@ -516,7 +543,7 @@ impl Editor<'_> {
                     }
                     Mode::Read => match fs::read(path) {
                         Ok(data) => self.b.insert(&data),
-                        Err(e) => self.status = e.to_string(),
+                        Err(e) => self.status = e.to_string().into_bytes(),
                     },
                     Mode::Go => {
                         if let Some((r, c)) = std::str::from_utf8(&text).ok().and_then(location) {
@@ -557,7 +584,12 @@ impl Editor<'_> {
                     }
                     Mode::Replace(None) => {
                         self.prompt = text;
-                        self.next_replacement();
+                        let origin = self.b.pos;
+                        let sweep = Sweep {
+                            origin,
+                            wrapped: false,
+                        };
+                        self.next_replacement(Some(origin), sweep);
                     }
                     _ => (),
                 }
@@ -637,6 +669,7 @@ impl Editor<'_> {
                     b.row() + 1,
                     b.data[b.start()..b.pos].units().count() + 1
                 )
+                .into_bytes()
             }
             Byte(23) | Function(6) => self.mode = Mode::Find(false, false),
             Byte(17) => self.mode = Mode::Find(false, true),
@@ -736,7 +769,7 @@ fn run(argv: impl Iterator<Item = OsString>, restricted: bool) -> io::Result<()>
             shared: &mut shared,
             mode: Mode::Edit,
             prompt: vec![],
-            status: String::new(),
+            status: Vec::new(),
             meta: false,
             chain: false,
             typing: false,
