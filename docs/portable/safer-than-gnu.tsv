@@ -1,0 +1,20 @@
+command	advisory	ours	gnu	case
+ar	CVE-2025-46394	On a terminal, shows control characters in member names as escapes.	Sends them to the terminal.	ar/cve-2025-46394-list-name
+ar	CVE-2014-8737	Refuses a member whose name has a directory above the target.	Warns, then extracts it under the last part of its name.	ar/cve-2014-8737-parent
+cpio	CVE-2025-46394	On a terminal, shows control characters in member names as escapes.	Sends them to the terminal.	cpio/cve-2025-46394-list-name
+cpio	CVE-2023-7207	Refuses a member that passes through an existing symbolic link.	Follows the link and can replace a file outside the target directory.	cpio/cve-2023-7207-existing-link
+cpio	CVE-2005-1229	Always refuses a member with a parent component.	Accepts it unless --no-absolute-filenames is given.	cpio/cve-2005-1229-parent
+sort	CVE-2025-5278	Treats a key offset near the largest integer as past the end of the line.	Gives the lines in the wrong order.	sort/cve-2025-5278-last-key
+tar	CVE-2025-46394	On a terminal, shows control characters in owner names as escapes.	Sends them to the terminal.	tar/cve-2025-46394-list-target
+tar	CVE-2025-45582	Refuses a member that passes through an existing symbolic link.	Follows the link and can replace a file outside the target directory.	tar/cve-2025-45582-second-archive
+tar	CVE-2006-6097	Refuses an obsolete names record.	Warns, then extracts it as a regular file.	tar/cve-2006-6097-names-record
+unzip	CVE-2025-46394	On a terminal, shows every control character in names and comments as an escape.	Shows the ASCII ones in a listed name, and only ESC in a comment.	unzip/cve-2025-46394-extract-name
+unzip	CVE-2025-11001	Refuses a member that passes through an existing symbolic link.	Follows the link and can replace a file outside the target directory.	unzip/cve-2025-11001-existing-link
+unzip	CVE-2001-1268	Refuses an archive that has a name with a parent component.	Drops the component and extracts the rest without a warning.	unzip/cve-2001-1268-parent
+unzip	CVE-2001-1269	Refuses an archive that has an absolute name.	Warns, drops the leading slash, and extracts the member.	unzip/cve-2001-1269-rooted
+unzip	CVE-2014-8139	Refuses an extra field that ends inside its own header.	Ignores the damage.	unzip/cve-2014-8139-short-extra
+unzip	CVE-2014-8140	Refuses an extra field block that is longer than the field.	Ignores the damage.	unzip/cve-2014-8140-extra-size
+unzip	CVE-2014-9636	Refuses a stored member with two different sizes.	Warns, then uses the packed size.	unzip/cve-2014-9636-stored-size
+unzip	CVE-2018-18384	Refuses to list a member that claims more packed data than the file has.	Lists it.	unzip/cve-2018-18384-list-sizes
+unzip	CVE-2022-0530	Refuses a member whose two recorded names differ.	Warns, then uses the name in the directory.	unzip/cve-2022-0530-odd-local-name
+uudecode	CVE-2002-0178	Refuses to write through a symbolic link.	Follows the link and can replace a file elsewhere.	uudecode/cve-2002-0178-link

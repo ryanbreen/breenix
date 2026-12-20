@@ -1,9 +1,10 @@
 //! GNU tar 1.35, Informative Output, Interactive Operation, and Modifying
 //! File and Member Names. Keep the listing separate from archive data.
 use super::*;
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::fs::File;
-use std::io::BufRead;
+use std::io::{BufRead, IsTerminal};
 
 #[derive(Default)]
 pub struct Display {
@@ -20,6 +21,7 @@ pub struct Display {
     tty: RefCell<Option<io::BufReader<File>>>,
     zone: OnceCell<bu_time::Zone>,
     time_width: Cell<usize>,
+    terminal: OnceCell<bool>,
 }
 
 impl Display {
@@ -51,14 +53,31 @@ impl Options {
     pub fn messages(&self) -> Box<dyn Write + '_> {
         if let Some(file) = &self.display.file {
             Box::new(file)
-        } else if self.op == b'c' && self.archive == b"-"
-            || !self.tar && self.op != b't'
-            || self.op == b'x' && self.extraction.stdout
-        {
+        } else if self.messages_on_stderr() {
             Box::new(io::stderr().lock())
         } else {
             Box::new(io::stdout().lock())
         }
+    }
+
+    fn messages_on_stderr(&self) -> bool {
+        self.op == b'c' && self.archive == b"-"
+            || !self.tar && self.op != b't'
+            || self.op == b'x' && self.extraction.stdout
+    }
+
+    /// An unquoted name in the message stream.
+    pub(super) fn plain<'a>(&self, name: &'a [u8]) -> Cow<'a, [u8]> {
+        let terminal = self.display.terminal.get_or_init(|| {
+            if let Some(file) = &self.display.file {
+                file.is_terminal()
+            } else if self.messages_on_stderr() {
+                io::stderr().is_terminal()
+            } else {
+                io::stdout().is_terminal()
+            }
+        });
+        bu_quote::shown(name, *terminal)
     }
 
     pub fn confirm(&self, action: &str, name: &[u8]) -> Result<bool> {
@@ -72,7 +91,7 @@ impl Options {
         }
         let mut out = self.messages();
         write!(out, "{action} ‘")?;
-        out.write_all(name)?;
+        out.write_all(&self.plain(name))?;
         write!(out, "’?")?;
         out.flush()?;
         match tty.as_mut() {
@@ -117,7 +136,7 @@ impl Options {
                 };
                 let mut err = io::stderr().lock();
                 err.write_all(b"tar: Removing leading `")?;
-                err.write_all(&name[..cut])?;
+                err.write_all(&reporting::named(&name[..cut]))?;
                 writeln!(err, "' from {what}")?;
             }
         }
@@ -268,6 +287,7 @@ pub(super) fn describe(
         if o.xattrs.enabled {
             out.write_all(if e.xattrs.is_empty() { b" " } else { b"*" })?;
         }
+        let (user, group) = (o.plain(&user), o.plain(&group));
         if o.tar {
             out.write_all(&[b" ", &user[..], b"/", &group[..]].concat())?;
             // The list golden places the units digit in column 30.
@@ -309,7 +329,7 @@ pub(super) fn describe(
     if o.op == b't' && o.display.detailed {
         for attr in &e.xattrs {
             write!(out, "  x: {} ", attr.value.len())?;
-            out.write_all(&attr.name)?;
+            out.write_all(&o.plain(&attr.name))?;
             out.write_all(b"\n")?;
         }
     }

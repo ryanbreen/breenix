@@ -408,6 +408,12 @@ def known_issues(path, commit):
     return rows
 
 
+def safer_rows():
+    """The reviewed list in this repository. The records do not change it."""
+    lines = (ROOT / "docs/portable/safer-than-gnu.tsv").read_text(encoding="utf-8").splitlines()
+    return [line.split("\t")[:4] for line in lines[1:]]
+
+
 def load_acid(path):
     """Keep the standalone seed count separate from the cases replayed on each host."""
     rows, seen = [], set()
@@ -774,6 +780,12 @@ def tables(data, core):
     if data.get("issues"):
         yield Table("Known issues", "Cases added after release count in replay totals but do not make a suite incomplete.",
                     ["Case", "Host", "Form", "Reason", "Fixed on main"], data["issues"], summary=True)
+
+    yield Table("Deliberately safer than GNU",
+                "For these inputs we refuse or escape something that the reference program accepts. The reference "
+                "is the GNU program in the pinned image, or Info-ZIP's for unzip. Each row has a case that "
+                "replays the advisory and expects our behavior.",
+                ["Command", "Advisory", "Breenix Wonderland", "Reference"], safer_rows(), summary=True)
 
     if data.get("acid"):
         yield Table("Shell acid battery",

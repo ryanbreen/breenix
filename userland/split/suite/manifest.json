@@ -77,6 +77,18 @@
     {"id": "packed-tail-0", "argv": ["-C4", "--verbose"], "source": "gnu"},
     {"id": "packed-tail-1", "argv": ["-C4", "--verbose"], "source": "gnu"},
     {"id": "packed-tail-2", "argv": ["-C4", "--verbose"], "source": "gnu"},
-    {"id": "packed-tail-3", "argv": ["-C4", "--verbose"], "source": "gnu"}
+    {"id": "packed-tail-3", "argv": ["-C4", "--verbose"], "source": "gnu"},
+    {
+      "id": "cve-2024-0684-line-bytes",
+      "argv": [
+        "--line-bytes=1024"
+      ],
+      "source": "manual",
+      "tree": [
+        "xaa",
+        "xab",
+        "xac"
+      ]
+    }
   ]
 }

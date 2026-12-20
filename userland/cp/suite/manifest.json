@@ -170,6 +170,20 @@
     {"id": "input-latin", "argv": ["-i", "a", "b"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"},
     {"id": "conflict-0", "argv": ["-rT", "dir", "a"], "source": "gnu", "fixture": "conflicts", "env": {"LC_ALL": "C"}},
     {"id": "conflict-1", "argv": ["-T", "a", "dir"], "source": "gnu", "fixture": "conflicts", "env": {"LC_ALL": "C"}},
-    {"id": "accept", "argv": ["-iv", "src/f", "old"], "fixture": "tree", "source": "gnu", "env": {"LC_ALL": "C"}, "tree": ["src/f", "old"]}
+    {"id": "accept", "argv": ["-iv", "src/f", "old"], "fixture": "tree", "source": "gnu", "env": {"LC_ALL": "C"}, "tree": ["src/f", "old"]},
+    {
+      "id": "cve-2007-4998-same-name",
+      "argv": [
+        "-a",
+        "one/victim",
+        "two/victim",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2007-4998-same-name",
+      "tree": [
+        "outside"
+      ]
+    }
   ]
 }

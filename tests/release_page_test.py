@@ -153,6 +153,9 @@ class ReleasePageTest(unittest.TestCase):
         self.assertRegex(summary, r"\| gzip-9\.kernel \| .* \| miss \|")
         self.assertIn("| macOS ARM64 | gzip-1.kernel | — | — | not measured |", summary)
 
+        self.assertIn("## Deliberately safer than GNU", summary)
+        self.assertIn("| tar | CVE-2025-45582 | Refuses", summary)
+
         self.assertIn("| macOS ARM64 | 300 | 2 | 1,000 | 30.0% |", summary)
         self.assertIn(hashlib.sha256(b"x" * 300).hexdigest(), page)
         self.assertIn('<a href="records/macos-aarch64-bu/gzip.json">gzip</a>', page)

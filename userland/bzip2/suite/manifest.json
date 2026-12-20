@@ -275,6 +275,44 @@
       ],
       "source": "gnu",
       "cross_decode": true
+    },
+    {
+      "id": "cve-2019-12900-many-selectors",
+      "argv": [
+        "-dc"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "cve-2010-0405-long-run",
+      "argv": [
+        "-dc"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "cve-2017-15873-long-block",
+      "argv": [
+        "-dc"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "cve-2008-1372-origin",
+      "argv": [
+        "-dc"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "cve-2005-1260-bomb",
+      "argv": [
+        "-tv",
+        "bomb.bz2"
+      ],
+      "source": "manual",
+      "fixture": "cve-2005-1260-bomb",
+      "timeout_ms": 20000
     }
   ]
 }

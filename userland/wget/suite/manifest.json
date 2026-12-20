@@ -150,6 +150,202 @@
       "env": {
         "LOOPBACK_PEER": "1"
       }
+    },
+    {
+      "id": "cve-2010-2252-redirect-name",
+      "argv": [
+        "-q",
+        {
+          "hex": "687474703a2f2f3132372e302e302e313a34393432312f6e6f7465"
+        }
+      ],
+      "source": "manual",
+      "fixture": "cve-2010-2252-redirect-name",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        ".wgetrc",
+        "note",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2004-1487-redirect-parent",
+      "argv": [
+        "-q",
+        {
+          "hex": "687474703a2f2f3132372e302e302e313a34393432322f6e6f7465"
+        }
+      ],
+      "source": "manual",
+      "fixture": "cve-2004-1487-redirect-parent",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "note",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2017-13089-redirect-chunk",
+      "argv": [
+        "-q",
+        {
+          "hex": "687474703a2f2f3132372e302e302e313a34393432332f6e6f7465"
+        }
+      ],
+      "source": "manual",
+      "fixture": "cve-2017-13089-redirect-chunk",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "note",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2017-13090-negative-chunk",
+      "argv": [
+        "-q",
+        {
+          "hex": "687474703a2f2f3132372e302e302e313a34393432342f6e6f7465"
+        }
+      ],
+      "source": "manual",
+      "fixture": "cve-2017-13090-negative-chunk",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "note",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2021-31879-redirect-login",
+      "argv": [
+        "-q",
+        "--user=u",
+        "--password=p",
+        {
+          "hex": "687474703a2f2f3132372e302e302e313a34393432352f6e6f7465"
+        }
+      ],
+      "source": "manual",
+      "fixture": "cve-2021-31879-redirect-login",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "note",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2016-4971-redirect-ftp",
+      "argv": [
+        "-q",
+        {
+          "hex": "687474703a2f2f3132372e302e302e313a34393432362f6e6f7465"
+        }
+      ],
+      "source": "manual",
+      "fixture": "cve-2016-4971-redirect-ftp",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        ".profile",
+        "note",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2004-1488-header-escape",
+      "argv": [
+        "-q",
+        "-S",
+        {
+          "hex": "687474703a2f2f3132372e302e302e313a34393432372f6e6f7465"
+        }
+      ],
+      "source": "manual",
+      "fixture": "cve-2004-1488-header-escape",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "note",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2025-60876-target-bytes",
+      "argv": [
+        "-q",
+        "-O",
+        "saved",
+        {
+          "hex": "687474703a2f2f3132372e302e302e313a34393432382f6120485454502f312e310d0a582d41646465643a2062"
+        }
+      ],
+      "source": "manual",
+      "fixture": "cve-2025-60876-target-bytes",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "outside",
+        "saved"
+      ]
+    },
+    {
+      "id": "cve-2024-38428-login-semicolon",
+      "argv": [
+        "-q",
+        {
+          "hex": "687474703a2f2f6c6f63616c686f73743a313b61403132372e302e302e313a34393432392f6e6f7465"
+        }
+      ],
+      "source": "manual",
+      "fixture": "cve-2024-38428-login-semicolon",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "note",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2024-10524-short-form",
+      "argv": [
+        "-q",
+        {
+          "hex": "6c6f63616c686f73743a31403132372e302e302e313a34393433302f6e6f7465"
+        }
+      ],
+      "source": "manual",
+      "fixture": "cve-2024-10524-short-form",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "note",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2017-6508-host-break",
+      "argv": [
+        {
+          "hex": "687474703a2f2f6c6f63616c686f73740d0a582d41646465643a20622f"
+        }
+      ],
+      "source": "manual"
     }
   ]
 }

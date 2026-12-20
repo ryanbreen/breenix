@@ -25,6 +25,14 @@
     },
     {"id": "raw-argument", "argv": ["-s", {"hex": "78ff2de9"}, "-n1"], "source": "gnu"},
     {"id": "raw-name", "argv": [{"hex": "642f78ff2de9"}], "source": "gnu"},
-    {"id": "raw-input", "argv": ["-n1"], "source": "gnu"}
+    {"id": "raw-input", "argv": ["-n1"], "source": "gnu"},
+    {
+      "id": "cve-2014-8485-section-table",
+      "argv": [
+        "object"
+      ],
+      "source": "manual",
+      "fixture": "cve-2014-8485-section-table"
+    }
   ]
 }

@@ -823,6 +823,17 @@
       ],
       "source": "gnu",
       "fixture": "fragments"
+    },
+    {
+      "id": "cve-2015-1345-short-text",
+      "argv": [
+        "-F",
+        "-e",
+        "aaaaaaaaaaaaaaab",
+        "-e",
+        "cab"
+      ],
+      "source": "manual"
     }
   ]
 }

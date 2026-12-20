@@ -162,7 +162,7 @@ fn members<R: Read>(
             o.preview(&mut e)?;
             if o.incremental && o.display.detailed {
                 if let Some(data) = &e.dumpdir {
-                    tar::dumpdir::list(data, &mut o.messages())?;
+                    tar::dumpdir::list(data, o)?;
                 }
             }
         }

@@ -143,6 +143,25 @@
         "-"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "cve-2002-0178-link",
+      "argv": [],
+      "source": "manual",
+      "fixture": "cve-2002-0178-link",
+      "tree": [
+        "out",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2002-0178-pipe",
+      "argv": [],
+      "source": "manual",
+      "tree": [
+        "pwned",
+        "|echo x >pwned"
+      ]
     }
   ]
 }

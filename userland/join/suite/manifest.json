@@ -74,6 +74,16 @@
     {"id": "raw-order", "fixture": "raw-order", "argv": ["--check-order", "left", "right"], "source": "gnu"},
     {"id": "raw-list", "argv": ["-o", {"hex": "ffe9"}, "a", "b"], "source": "gnu"},
     {"id": "raw-tab", "argv": ["-t", {"hex": "ffe9"}, "a", "b"], "source": "gnu"},
-    {"id": "raw-index", "argv": ["-1", {"hex": "ffe9"}, "a", "b"], "source": "gnu"}
+    {"id": "raw-index", "argv": ["-1", {"hex": "ffe9"}, "a", "b"], "source": "gnu"},
+    {
+      "id": "cve-2013-0223-long-field",
+      "argv": [
+        "-i",
+        "-",
+        "b"
+      ],
+      "source": "manual",
+      "fixture": "cve-2013-0223-long-field"
+    }
   ]
 }

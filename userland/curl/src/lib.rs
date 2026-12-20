@@ -1,4 +1,5 @@
 //! IPv4 HTTP transfers. Only a command-line URL selects credentials.
+#![forbid(unsafe_code)]
 mod transfer;
 use bu_http::{
     auth::{Auth, Login},
