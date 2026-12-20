@@ -246,12 +246,22 @@ fn archive(path: &Path, n: u32, gzip: bool) -> PathBuf {
     }
     s.into()
 }
-fn compress(path: &Path, mode: u32) -> io::Result<()> {
+fn create_like(path: &Path, original: &fs::Metadata, mode: u32) -> io::Result<File> {
+    let file = safe().create_new(true).write(true).mode(mode).open(path)?;
+    let created = file.metadata()?;
+    if (created.uid(), created.gid()) != (original.uid(), original.gid()) {
+        std::os::unix::fs::fchown(&file, Some(original.uid()), Some(original.gid()))?;
+    }
+    Ok(file)
+}
+
+fn compress(path: &Path) -> io::Result<()> {
     let mut input = safe().read(true).open(path)?;
     regular(&input)?;
     let mut name = path.as_os_str().to_owned();
     name.push(".gz");
-    let mut out = safe().create_new(true).mode(mode).write(true).open(&name)?;
+    let meta = input.metadata()?;
+    let mut out = create_like(Path::new(&name), &meta, meta.mode() & 0o777)?;
     if let Err(e) = bu_flate::encode(&mut input, &mut out, bu_flate::Format::Gzip, 6, None, 0)
         .and_then(|_| out.sync_all())
     {
@@ -261,7 +271,8 @@ fn compress(path: &Path, mode: u32) -> io::Result<()> {
     fs::remove_file(path)
 }
 impl Rule {
-    fn rotate(&self, path: &Path, mode: u32) -> io::Result<()> {
+    fn rotate(&self, path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+        let mode = meta.mode() & 0o777;
         let first = archive(path, 1, false);
         if self.keep > 0 {
             for i in (1..=self.keep).rev() {
@@ -274,7 +285,7 @@ impl Rule {
                 } else {
                     let next = archive(path, i + 1, self.gzip);
                     if self.gzip && self.delay && i == 1 {
-                        compress(&src, mode)?;
+                        compress(&src)?;
                         fs::rename(archive(path, i, true), next)?
                     } else {
                         fs::rename(src, next)?
@@ -286,11 +297,7 @@ impl Rule {
             let mut src = safe().read(true).write(self.truncate).open(path)?;
             regular(&src)?;
             if self.keep > 0 {
-                let mut out = safe()
-                    .write(true)
-                    .create_new(true)
-                    .mode(mode)
-                    .open(&first)?;
+                let mut out = create_like(&first, meta, mode)?;
                 io::copy(&mut src, &mut out)?;
                 out.sync_all()?;
             }
@@ -307,15 +314,11 @@ impl Rule {
                 fs::rename(path, &first)?;
             }
             if let Some(m) = self.create {
-                safe()
-                    .create_new(true)
-                    .write(true)
-                    .mode(if m == u32::MAX { mode } else { m })
-                    .open(path)?;
+                create_like(path, meta, if m == u32::MAX { mode } else { m })?;
             }
         }
         if self.keep > 0 && self.gzip && !self.delay {
-            compress(&first, mode)?
+            compress(&first)?
         }
         Ok(())
     }
@@ -461,7 +464,7 @@ impl Options<'_> {
                 if rotate {
                     report(b"log needs rotating", OsStr::new(""))?;
                     if !self.debug {
-                        rule.rotate(&path, m.mode() & 0o777)?;
+                        rule.rotate(&path, &m)?;
                         last.clone_from(&now)
                     }
                 } else {
