@@ -476,12 +476,17 @@ impl CachedFont {
     /// Prepare LCD coverage without drawing to a framebuffer. Device errors
     /// propagate; unsupported glyphs follow the drawing path's omission policy.
     pub fn prepare_subpixel(&mut self, texts: &[&[u8]], size: f32) -> Result<(), Error> {
+        self.prepare(texts, size, true)
+    }
+
+    /// `prepare_subpixel`, for LCD or grayscale coverage.
+    pub fn prepare(&mut self, texts: &[&[u8]], size: f32, lcd: bool) -> Result<(), Error> {
         let mut placed = Vec::new();
         for text in texts {
             placed.extend(glyphs_of(self, decode_utf8(text)).map(|glyph| (glyph, 0)));
         }
         let mut result = Ok(());
-        self.run_mode(&placed, Font::size26(size).unwrap_or(0), true, |got| {
+        self.run_mode(&placed, Font::size26(size).unwrap_or(0), lcd, |got| {
             if let Err(Error::Device(error)) = got { result = Err(Error::Device(error)); }
         });
         result
@@ -1104,6 +1109,20 @@ pub fn text_width(font: &mut CachedFont, text: &str, size: f32) -> i32 {
 pub fn text_width_bytes(font: &mut CachedFont, bytes: &[u8], size: f32) -> i32 {
     let glyphs: Vec<u16> = glyphs_of(font, decode_utf8(bytes)).collect();
     layout(font, glyphs.into_iter(), size, |_, _, _| {})
+}
+
+/// The columns the ink of `bytes` covers from its pen's start, without drawing.
+pub fn ink_bytes(font: &mut CachedFont, bytes: &[u8], size: f32) -> (i32, i32) {
+    let glyphs: Vec<u16> = glyphs_of(font, decode_utf8(bytes)).collect();
+    let scale = size / font.font().units_per_em() as f32;
+    let mut ink: Option<(i64, i64)> = None;
+    layout(font, glyphs.into_iter(), size, |font, glyph, dx| {
+        let Ok(m) = font.font().glyph_metrics(glyph) else { return };
+        if m.x_min == m.x_max { return; }
+        let (x0, x1) = (dx + (m.x_min as f32 * scale).floor() as i64, dx + (m.x_max as f32 * scale).ceil() as i64);
+        ink = Some(ink.map_or((x0, x1), |(a, b)| (a.min(x0), b.max(x1))));
+    });
+    ink.map_or((0, 0), |(x0, x1)| (x0 as i32, x1 as i32))
 }
 
 /// Reuse LCD coverage in the bounded GPU atlas, with the same eviction and accounting as

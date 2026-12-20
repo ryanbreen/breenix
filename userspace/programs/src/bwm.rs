@@ -199,7 +199,7 @@ fn main() {
             }
             if let Some(font) = font.as_mut() {
                 let texts = startup_prepare::coverage(&clock_text, &startup_titles);
-                if let Err(error) = font.prepare_subpixel(&texts, ttf_font_size() * ui().scale as f32) {
+                if let Err(error) = prepare_text(font, &texts, &startup_titles) {
                     eprintln!("[bwm] taskbar coverage warm-up unavailable: {error}");
                 }
             }
@@ -337,7 +337,7 @@ fn main() {
             let titles: Vec<&[u8]> = ordered_windows(&windows, &stack)
                 .filter(|win| !stack.minimized(win.window_id) && !win.chromeless)
                 .map(|win| &win.title[..win.title_len]).collect();
-            font.prepare_subpixel(&titles, ttf_font_size() * ui().scale as f32)
+            prepare_text(font, &titles, &titles)
                 .map_err(|error| format!("initial title coverage: {error:?}"))
         } else { Ok(()) };
         libuitest::startup::mark("title-plan-return");
@@ -794,7 +794,7 @@ fn main() {
                     }
                     // Check appbar area
                     else if mouse_y >= (screen_h - px(APPBAR_HEIGHT)) as i32 {
-                        if let Some(idx) = appbar_hit_test(&windows, screen_w, screen_h, mouse_x, mouse_y) {
+                        if let Some(idx) = appbar_hit_test(&windows, screen_w, screen_h, mouse_x, mouse_y, &mut ui_font) {
                             let id = windows[idx].window_id;
                             let transition = if stack.focus() == Some(id) {
                                 stack.minimize(id)
@@ -1156,7 +1156,7 @@ fn switch_display(index: u32, gpu: &mut Compositor, windows: &mut [Window],
         let titles: Vec<_> = windows.iter().filter(|w| !w.chromeless)
             .map(|w| &w.title[..w.title_len]).collect();
         let texts = startup_prepare::coverage(clock, &titles);
-        if let Err(error) = font.prepare_subpixel(&texts, ttf_font_size() * ui().scale as f32) {
+        if let Err(error) = prepare_text(font, &texts, &titles) {
             eprintln!("[bwm] display: chrome text preparation unavailable: {error:?}");
         }
     }

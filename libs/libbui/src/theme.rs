@@ -1,5 +1,19 @@
 use libgfx::color::Color;
 
+/// A strip of pill tabs (`TabBar::with_pills`), in logical units.
+pub mod pill_tabs {
+    /// The strip's height.
+    pub const HEIGHT: i32 = 24;
+    /// The space above and below a pill, and half the space between two.
+    pub const RISE: i32 = 3;
+    pub const SIDE: i32 = 1;
+    /// The widest tab, and the strip's margin beside the first one.
+    pub const WIDTH: i32 = 160;
+    pub const MARGIN: i32 = 4;
+    /// The em of a tab's label.
+    pub const TEXT: f32 = 11.0;
+}
+
 /// Visual theme for widget rendering.
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
@@ -37,6 +51,19 @@ impl Theme {
             spacing: 4,
             border_width: 1,
             use_bitmap_font: false,
+        }
+    }
+
+    /// Dark tones that continue the window manager's title bar: a strip of tabs below it is its
+    /// panel, with a lighter pill for the active tab.
+    pub fn window() -> Self {
+        Self {
+            panel_bg: Color::rgb(36, 39, 49),
+            widget_bg_active: Color::rgb(62, 67, 83),
+            widget_bg_hover: Color::rgb(47, 51, 63),
+            text_primary: Color::rgb(226, 229, 237),
+            text_secondary: Color::rgb(150, 155, 170),
+            ..Self::dark()
         }
     }
 

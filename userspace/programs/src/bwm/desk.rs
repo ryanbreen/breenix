@@ -89,6 +89,11 @@ pub(super) struct Window {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Control { Minimize, Close }
 
+impl Control {
+    /// The controls from the title bar's right end.
+    pub(super) const ALL: [Control; 2] = [Control::Close, Control::Minimize];
+}
+
 impl Window {
     pub(super) fn content_x(&self) -> i32 {
         if self.chromeless { self.x } else { self.x + px(BORDER_WIDTH) as i32 }
@@ -137,18 +142,19 @@ impl Window {
         (x0, y0, x1, y1)
     }
 
-    pub(super) fn close_btn_rect(&self) -> (i32, i32, usize, usize) {
-        let bx = self.x + self.width as i32 - px(BORDER_WIDTH) as i32
-            - px(CHROME_BTN_PAD) as i32 - px(CHROME_BTN_SIZE) as i32;
-        let by = self.y + px(BORDER_WIDTH) as i32
-            + ((px(TITLE_BAR_HEIGHT) - px(BORDER_WIDTH) - px(CHROME_BTN_SIZE)) / 2) as i32;
-        (bx, by, px(CHROME_BTN_SIZE), px(CHROME_BTN_SIZE))
+    /// The square that takes a control's clicks: one size, evenly spaced from the right,
+    /// centred in the title bar.
+    pub(super) fn control_rect(&self, control: Control) -> (i32, i32, usize, usize) {
+        let place = Control::ALL.iter().position(|c| *c == control).unwrap_or(0) as i32;
+        let (size, step) = (px(CHROME_BTN_SIZE), px(CHROME_BTN_SIZE + CHROME_BTN_PAD) as i32);
+        let x = self.x + self.width as i32 - px(BORDER_WIDTH) as i32 - (place + 1) * step;
+        let y = self.y + (px(TITLE_BAR_HEIGHT + BORDER_WIDTH) - size) as i32 / 2;
+        (x, y, size, size)
     }
 
-    pub(super) fn minimize_btn_rect(&self) -> (i32, i32, usize, usize) {
-        let (cx, cy, _, _) = self.close_btn_rect();
-        (cx - px(CHROME_BTN_PAD) as i32 - px(CHROME_BTN_SIZE) as i32, cy, px(CHROME_BTN_SIZE), px(CHROME_BTN_SIZE))
-    }
+    pub(super) fn close_btn_rect(&self) -> (i32, i32, usize, usize) { self.control_rect(Control::Close) }
+
+    pub(super) fn minimize_btn_rect(&self) -> (i32, i32, usize, usize) { self.control_rect(Control::Minimize) }
 
     pub(super) fn hit_close_button(&self, mx: i32, my: i32) -> bool {
         let (bx, by, bw, bh) = self.close_btn_rect();

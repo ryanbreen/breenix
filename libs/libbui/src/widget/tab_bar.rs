@@ -8,7 +8,7 @@ use crate::drawing as shapes;
 use crate::input::{InputState, WidgetEvent};
 use crate::rect::Rect;
 use crate::text;
-use crate::theme::Theme;
+use crate::theme::{pill_tabs, Theme};
 
 /// A horizontal tab bar with clickable tab labels.
 ///
@@ -26,10 +26,6 @@ pub struct TabBar {
     hovered: Option<usize>,
     pills: bool,
 }
-
-/// The widest pill, and the strip's margin beside the first one.
-const PILL_WIDTH: i32 = 160;
-const PILL_MARGIN: i32 = 4;
 
 impl TabBar {
     /// Create a tab bar occupying `rect` with the given tab labels.
@@ -144,8 +140,8 @@ impl TabBar {
         if !self.overflowing() {
             let count = self.labels.len().max(1) as i32;
             if self.pills {
-                let w = ((self.rect.w - 2 * PILL_MARGIN) / count).clamp(0, PILL_WIDTH);
-                return Rect::new(self.rect.x + PILL_MARGIN + index as i32 * w, self.rect.y, w, self.rect.h);
+                let w = ((self.rect.w - 2 * pill_tabs::MARGIN) / count).clamp(0, pill_tabs::WIDTH);
+                return Rect::new(self.rect.x + pill_tabs::MARGIN + index as i32 * w, self.rect.y, w, self.rect.h);
             }
             let w = self.rect.w / count;
             return Rect::new(self.rect.x + index as i32 * w, self.rect.y, w, self.rect.h);
@@ -238,11 +234,11 @@ impl TabBar {
                 let fill = if is_selected { Some(theme.widget_bg_active) }
                     else if is_hovered { Some(theme.widget_bg_hover) } else { None };
                 if let Some(fill) = fill {
-                    let h = r.h - 6;
-                    shapes::rounded_rect(fb, r.x + 1, r.y + 3, r.w - 2, h, h / 2, fill);
+                    let h = r.h - 2 * pill_tabs::RISE;
+                    shapes::rounded_rect(fb, r.x + pill_tabs::SIDE, r.y + pill_tabs::RISE, r.w - 2 * pill_tabs::SIDE, h, h / 2, fill);
                 }
                 let color = if self.enabled && is_selected { theme.text_primary } else { theme.text_secondary };
-                text::draw_label(fb, label, &r, 12.0, color, theme);
+                text::draw_label(fb, label, &r, pill_tabs::TEXT, color, theme);
                 continue;
             }
 

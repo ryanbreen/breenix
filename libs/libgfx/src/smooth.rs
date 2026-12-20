@@ -10,6 +10,8 @@ enum Shape {
     Disc(i32),
     /// Two crossed strokes from corner to corner of a square.
     Cross { side: i32, weight: i32 },
+    /// A level stroke across the middle of a square.
+    Dash { side: i32, weight: i32 },
 }
 
 /// The shapes kept: one desktop's corners, controls and glyphs at two scales.
@@ -26,7 +28,7 @@ fn close(points: &[[f32; 2]], out: &mut Vec<LineSegment>) {
 
 impl Shape {
     fn side(self) -> i32 {
-        match self { Shape::Disc(d) => d, Shape::Cross { side, .. } => side }
+        match self { Shape::Disc(d) => d, Shape::Cross { side, .. } | Shape::Dash { side, .. } => side }
     }
 
     /// The outline in its square, its contours wound the same way: crossing strokes join.
@@ -46,6 +48,11 @@ impl Shape {
                     point
                 }).collect();
                 close(&points, &mut out);
+            }
+            Shape::Dash { side, weight } => {
+                let (side, half) = (side as f32, weight as f32 / 2.0);
+                let (top, bottom) = (side / 2.0 - half, side / 2.0 + half);
+                close(&[[0.0, top], [side, top], [side, bottom], [0.0, bottom]], &mut out);
             }
             Shape::Cross { side, weight } => {
                 // Half the stroke's width along each axis: weight / (2 * sqrt 2).
@@ -98,6 +105,11 @@ pub fn disc(fb: &mut Surface, x: i32, y: i32, d: i32, color: Color) {
 /// Two crossed strokes `weight` pixels wide in the `side`-pixel square at `(x, y)`.
 pub fn cross(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, color: Color) {
     Shape::Cross { side, weight }.draw(fb, x, y, color);
+}
+
+/// A level stroke `weight` pixels thick across the middle of the `side`-pixel square at `(x, y)`.
+pub fn dash(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, color: Color) {
+    Shape::Dash { side, weight }.draw(fb, x, y, color);
 }
 
 /// `(x, y, w, h)` with corners of radius `r`, at most half of either side: its straight

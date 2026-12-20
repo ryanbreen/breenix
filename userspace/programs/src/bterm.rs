@@ -60,7 +60,7 @@ const MAX_FONT_SIZE: f32 = 32.0;
 const FONT_SIZE_STEP: f32 = 1.0;
 
 /// Tab bar height in logical UI units.
-const TAB_BAR_HEIGHT: i32 = 24;
+const TAB_BAR_HEIGHT: i32 = libbui::theme::pill_tabs::HEIGHT;
 
 // ─── Window dimensions ──────────────────────────────────────────────────────
 
@@ -395,14 +395,7 @@ fn main() {
         }
         Some(command)
     } else { None };
-    // The tab strip continues the window's title bar; its active tab is a lighter pill.
-    let theme = Theme {
-        panel_bg: Color::rgb(36, 39, 49),
-        widget_bg_active: Color::rgb(62, 67, 83),
-        widget_bg_hover: Color::rgb(47, 51, 63),
-        text_secondary: Color::rgb(150, 155, 170),
-        ..Theme::dark()
-    };
+    let theme = Theme::window();
     let label = if let Some(ref cmd) = exec_args { make_static_label(&cmd[0]) } else { make_tab_label() };
     let mut tab_bar = TabBar::new(
         Rect::new(0, 0, win.width() as i32 / ui_scale, TAB_BAR_HEIGHT),

@@ -15,6 +15,49 @@ pub const RADIUS: i32 = 10;
 /// The length of the repeating middle of each shadow edge in the atlas, in pixels.
 const REPEAT: i32 = 128;
 
+// ─── Sizes ──────────────────────────────────────────────────────────────────
+
+/// The title bar's height below the frame's border.
+pub const TITLE_BAR_HEIGHT: usize = 26;
+/// The frame beside and below the content: a one-unit border line and one unit of body.
+pub const BORDER_WIDTH: usize = 2;
+/// The top bar's height.
+pub const TASKBAR_HEIGHT: usize = 26;
+/// The bottom app bar's height.
+pub const APPBAR_HEIGHT: usize = 34;
+
+/// The em of a window's title, and of the bars' labels.
+pub const TITLE_SIZE: f32 = 13.0;
+pub const LABEL_SIZE: f32 = 12.0;
+/// Whether text at this scale is drawn with LCD subpixels: at 2 the pixels are fine enough
+/// without them, and their colours would tint muted text.
+pub const fn lcd_text(s: i32) -> bool { s == 1 }
+/// The height of the font's capitals, in ems: labels are centred by it.
+pub const CAPITALS: f32 = 0.729;
+
+/// The square that takes a window control's clicks, and the space beside each.
+pub const CHROME_BTN_SIZE: usize = 20;
+pub const CHROME_BTN_PAD: usize = 4;
+/// The disc drawn for a control, and the square its glyph fills.
+pub const CONTROL_DISC: i32 = 16;
+pub const CONTROL_GLYPH: i32 = 7;
+/// The space a title keeps clear of the frame's edge and the controls.
+pub const TITLE_CLEAR: i32 = 8;
+
+/// The top bar's text starts and ends this far from the screen's edges.
+pub const BAR_INSET: i32 = 12;
+/// An app bar button: its height, the space each side of its label, and the space between
+/// buttons and before the first.
+pub const BUTTON_HEIGHT: i32 = 24;
+pub const BUTTON_PAD: i32 = 12;
+pub const BUTTON_GAP: i32 = 6;
+/// The focused button's underline, and its distance from the button's bottom edge.
+pub const UNDERLINE: [i32; 2] = [16, 2];
+pub const UNDERLINE_RISE: i32 = 1;
+
+/// A window's content until its client's first frame.
+pub const EMPTY_CONTENT: Rgb = [12, 14, 20];
+
 /// The one accent colour, which marks the focused window's app bar button.
 pub const ACCENT: Rgb = [70, 130, 220];
 
@@ -56,7 +99,7 @@ pub fn style(focused: bool) -> &'static Style {
 
 /// A control under the pointer.
 pub const CLOSE_HOVER: Rgb = [226, 74, 78];
-pub const CLOSE_HOVER_GLYPH: Rgb = [255, 255, 255];
+pub const HOVER_GLYPH: Rgb = [255, 255, 255];
 pub const CONTROL_HOVER: Rgb = [98, 104, 124];
 
 // ─── Bars ───────────────────────────────────────────────────────────────────
@@ -85,6 +128,34 @@ pub const fn pill(focused: bool, minimized: bool) -> Pill {
     } else {
         Pill { fill: Some([41, 45, 57]), text: [172, 177, 190], underline: false }
     }
+}
+
+/// The app bar's buttons on a `screen` of that width and height, left to right, for labels
+/// `labels` pixels wide: each is its label and the same padding either side. When the
+/// row is too long, the widest share what the others leave.
+pub fn appbar_buttons(labels: &[i32], screen: [i32; 2], s: i32) -> Vec<Rect> {
+    let (gap, height, bar) = (BUTTON_GAP * s, BUTTON_HEIGHT * s, APPBAR_HEIGHT as i32 * s);
+    let mut widths: Vec<i32> = labels.iter().map(|label| label + 2 * BUTTON_PAD * s).collect();
+    let mut room = screen[0] - gap * (labels.len() as i32 + 1);
+    if widths.iter().sum::<i32>() > room {
+        let mut narrowest = widths.clone();
+        narrowest.sort_unstable();
+        let mut most = 0;
+        for (i, width) in narrowest.iter().enumerate() {
+            most = (room / (narrowest.len() - i) as i32).max(0);
+            if *width > most { break; }
+            room -= width;
+        }
+        for width in &mut widths { *width = (*width).min(most); }
+    }
+    // Centred below the bar's edge line.
+    let y = screen[1] - bar + s + (bar - s - height) / 2;
+    let mut x = gap;
+    widths.into_iter().map(|width| {
+        let button = [x, y, x + width, y + height];
+        x += width + gap;
+        button
+    }).collect()
 }
 
 // ─── Blending ───────────────────────────────────────────────────────────────

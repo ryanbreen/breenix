@@ -9,17 +9,18 @@ pub(super) fn cursor_pointer(pointer: Pointer) -> Option<Pointer> {
 pub(super) mod settings;
 pub(super) static SETTINGS: std::sync::OnceLock<settings::Settings> = std::sync::OnceLock::new();
 pub(super) fn settings() -> &'static settings::Settings { SETTINGS.get().expect("bwm config loaded at start") }
-pub(super) fn ttf_font_size() -> f32 { settings().font_size }
+/// A chrome text size of the theme, in pixels: `font.size` scales the theme's sizes, which
+/// its default leaves as they are.
+pub(super) fn text_size(logical: f32) -> f32 {
+    logical * settings().font_size / settings::Settings::default().font_size * ui().scale as f32
+}
 
 
 // ─── Constants ───────────────────────────────────────────────────────────────
-// Chrome sizes are logical units: `px` multiplies them by the current UI scale.
+// Chrome sizes are logical units: `px` multiplies them by the current UI scale. The theme,
+// `look`, holds them.
 
-/// Title bar height
-pub(super) const TITLE_BAR_HEIGHT: usize = 32;
-
-/// The frame beside and below the content: a one-unit border line and one unit of body
-pub(super) const BORDER_WIDTH: usize = 2;
+pub(super) use super::look::{APPBAR_HEIGHT, BORDER_WIDTH, CHROME_BTN_PAD, CHROME_BTN_SIZE, TASKBAR_HEIGHT, TITLE_BAR_HEIGHT};
 
 /// bwm's UI scale and the bitmap font it draws chrome text with.
 #[derive(Clone, Copy)]
@@ -62,24 +63,6 @@ pub(super) fn px(n: usize) -> usize {
 pub(super) fn pxi(n: i32) -> i32 {
     n * ui().scale as i32
 }
-
-/// Top taskbar height
-pub(super) const TASKBAR_HEIGHT: usize = 28;
-
-/// Bottom app bar height
-pub(super) const APPBAR_HEIGHT: usize = 36;
-
-/// Chrome button size (close/minimize)
-pub(super) const CHROME_BTN_SIZE: usize = 20;
-
-/// The disc drawn for a chrome button, inside the larger area that takes its clicks
-pub(super) const CONTROL_DISC: i32 = 16;
-
-/// Padding between chrome buttons
-pub(super) const CHROME_BTN_PAD: usize = 4;
-
-/// Space reserved in title bar for chrome buttons
-pub(super) const CHROME_RESERVED: usize = 52;
 
 /// Resize grab zone width in pixels (edges and corners)
 pub(super) const RESIZE_GRAB: usize = 8;
