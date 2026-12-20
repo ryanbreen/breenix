@@ -52,10 +52,10 @@ Search longer for smaller output. All levels restore at about the same speed.
 .TP
 .B \-C, \-\-checksum
 Store an Adler-32 sum of the data in each block. This is the default. Give it
-twice to store a sum of the compressed data too.
+twice to store a sum of the compressed data too, except with \-\-filter.
 .TP
 .B \-F, \-\-no\-checksum
-Store no sums. When restoring, do not check them.
+Store no sums. When restoring, do not check them. A test still does.
 .TP
 .B \-\-crc32
 Store CRC-32 sums in place of Adler-32 sums.

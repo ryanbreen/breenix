@@ -316,21 +316,32 @@ def e5():
 
 
 def e6():
-    """Header fields: each version, method, level, and flag bit, and the older layout."""
+    """Header fields: versions, methods, levels, flag bits, names, modes, times, and the older layout."""
     versions = (0, 0x08FF, 0x0900, 0x0939, 0x093F, 0x0940, 0x0941, 0x1001, 0x1040, 0x1041, 0xFFFF)
     field = lambda name, values, **more: accepted({v: header(**{name: v}, **more) + BODY for v in values})
     same(field("needed", versions), {v for v in versions if 0x0900 <= v <= 0x1040})
     same(field("library", versions), set(versions))
     same(field("method", range(256)), {1, 2, 3})
-    same(field("level", (0, 1, 5, 9, 10, 255)), {0, 1, 5, 9})
+    same(field("level", range(256)), set(range(10)))
+    # The output is standard output here, so the name does not choose a file.
+    names = (b"", b"a", b"../x", b"/a", b"a\0b", b"\xff\n", bytes(range(255)))
+    same(field("name", names), set(names))
+    modes = (0, 0o100000, 0o40755, 0o120777, 0o107777, 0xFFFFFFFF)
+    same(field("mode", modes), set(modes))
+    times = (0, 1, 1 << 31, (1 << 32) - 1, 1 << 32, 1 << 63, (1 << 64) - 1)
+    same(field("mtime", times), set(times))
     same(field("writer", versions), {v for v in versions if v >= 0x0940})
     same(field("writer", versions, long=False), {v for v in versions if 0x0900 <= v < 0x0940})
     bits = accepted({b: header(flags=STDIN ^ 1 << b) + BODY for b in range(32)})
     same(bits, {2, 3, 4, 5, 7, 10, 13, *range(20, 32)})
+    # A sum of packed bytes alone ends in an assertion, not in a message.
+    alone = lzop([header(flags=STDIN | 1 << b) + BODY for b in (1, 9)])
+    same([(r[0], "Assertion" in r[2]) for r in alone], [(134, True)] * 2)
     same(accepted({"sum": header(total=lambda h: adler32(h) ^ 1) + BODY}), set())
     h = header()[9:-4]
     same(accepted({"sum with the magic": MAGIC + h + u32(adler32(MAGIC + h)) + BODY}), set())
-    return "11 versions in 4 places, 256 methods, 6 levels, 32 flag bits"
+    return ("11 versions in 4 places, 256 methods, 256 levels, 32 flag bits, "
+            f"{len(names)} names, {len(modes)} modes, {len(times)} times")
 
 
 def e7():
@@ -404,7 +415,7 @@ def e9():
 
 
 def e10():
-    """The filter: each amount, sums over plain bytes, and a fresh start in each block."""
+    """The filter: each amount, sums over plain bytes, a fresh start in each block, and packed sums."""
     data = (R * 5)[:300000]
     for n in range(1, 17):
         [(_, out, _)] = lzop([data], f"--filter={n} -c")
@@ -419,7 +430,24 @@ def e10():
     amounts = {n: header(flags=STDIN | 0x800, extra=u32(n)) + block(b"\x12a\x20\xa6\0\0" + END, 200) + ZERO
                for n in (0, 1, 16, 17)}
     same([r[0] for r in lzop(list(amounts.values()))], [0, 0, 0, 1])
-    return "amounts 1 to 16 over two blocks, and 17 refused"
+    # A filtered block that is stored, under each set of sums. No sum makes it
+    # pass with a flag for packed bytes, even in the encoder's own output.
+    plain, stored, tried = b"abc", b"a\1\1", {}
+    kinds = ((0x1, adler32, plain), (0x100, crc32, plain), (0x2, adler32, stored), (0x200, crc32, stored))
+    for flags in (0, 0x1, 0x100, 0x101, 0x3, 0x300, 0x303):
+        for data in (plain, stored):
+            some = [f(data) for bit, f, _ in kinds[:2] if flags & bit]
+            full = [f(d) for bit, f, d in kinds if flags & bit]
+            for what, sums in (("some", some), ("full", full)):
+                tried[flags, data, what] = (header(flags=STDIN | 0x800 | flags, extra=u32(1))
+                                            + block(stored, 3, sums) + ZERO)
+    good = {k for k, r in zip(tried, lzop(list(tried.values()))) if r[:2] == (0, plain)}
+    same(good, {k for k in tried if not k[0] & 0x202 and (k[0] == 0 or k[1] == plain or k[2] == "full")})
+    for flags in ("-CC", "-CC --crc32"):
+        for data, status in ((plain, 1), (b"a" * 20000, 0)):
+            [(_, out, _)] = lzop([data], f"{flags} --filter=1 -c")
+            same(lzop([out])[0][0], status)
+    return f"amounts 1 to 16 over two blocks, 17 refused, and {len(tried)} stored blocks with sums"
 
 
 def e11():
@@ -437,8 +465,14 @@ FILE = """cd /tmp; printf abc >f; chmod 640 f; touch -d @%d f; mkdir d; cp -p f 
 lzop %s; cat %s"""
 
 
+FLAGS = """cd /tmp; printf abc >a; printf def >b; mkdir d
+lzop -o 1 a; lzop -c a >2; lzop -o 3 <a; lzop <a >4
+lzop -o 5 a b; lzop -c a b >6; lzop -pd a b; cp d/a.lzo 7; cp d/b.lzo 8
+for f in 1 2 3 4 5 6 7 8; do head -c 21 $f | tail -c 4; done; tail -c +46 5"""
+
+
 def e12():
-    """Header fields that the encoder writes for a file."""
+    """Header fields that the encoder writes, for files and for standard input and output."""
     def fields(flags, name="f", out="f.lzo", time=946684800):
         b = container(FILE % (time, flags + " " + name, out))
         low, high = struct.unpack_from(">II", b, 25)
@@ -457,7 +491,15 @@ def e12():
     same((path[0][8:12], path[1], path[4]), ("1001", "03002001", b"d/g"))
     same(fields("", time=7258118400)[3], 7258118400)
     same(fields("", time=-1)[3], 0)
-    return "18 files"
+    # From a file or standard input (bit 2), to a file or standard output (bit
+    # 3), and two inputs into one output (bit 10) or into one output each.
+    b = container(FLAGS)
+    same([b[i:i + 4].hex() for i in range(0, 32, 4)],
+         ["03000001", "03000009", "03000005", "0300000d", "03000401", "03000409", "03000001", "03000001"])
+    # The second member of the shared output has bit 10 too.
+    second = b.index(MAGIC, 32)
+    same(b[second + 17:second + 21].hex(), "03000401")
+    return "18 files, and 8 pairs of input and output"
 
 
 def main():

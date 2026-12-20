@@ -15,7 +15,9 @@ of byte values once, so a copy from a wrong distance shows in the output. The
 second is a container built by hand around a stream that the encoder would not
 write. The decoder's status and output then say whether a rule holds.
 
-The notes cover what the reference accepts. They do not say what the original
+"Accepted" means that the reference decoded such a container to the right bytes
+on standard output. Where an experiment tried some values of a field and not
+the whole range, the table says so. The notes do not say what the original
 authors meant by a field, or what other releases do.
 
 ## The stream
@@ -96,23 +98,28 @@ Integers are big-endian.
 
 **C1. The magic bytes** are `89 4c 5a 4f 00 0d 0a 1a 0a`. (E6)
 
-**C2. The header** follows. (E6, E12)
+**C2. The header** follows. (E6, E10, E12)
 
 | Bytes | Field | Written | Accepted |
 | --- | --- | --- | --- |
-| 2 | Version of the writer | 0x1040 | 0x0900 and up |
-| 2 | Version of the library | 0x20a0 | Any |
-| 2 | Version that a reader needs | See below | 0x0900 to 0x1040 |
+| 2 | Version of the writer | 0x1040 | 0x0900 and up, from 11 values |
+| 2 | Version of the library | 0x20a0 | 11 of 11 values |
+| 2 | Version that a reader needs | See below | 0x0900 to 0x1040, from 11 values |
 | 1 | Method | 1, 2, or 3 | 1, 2, or 3 |
 | 1 | Level | 1, 5, 7, 8, or 9 | 0 to 9 |
 | 4 | Flags (C3) | | |
-| 4 | Filter amount, only with flag bit 11 (C8) | 1 to 16 | 0 to 16 |
-| 4 | File mode, with its type bits | | Any |
-| 4 | Modification time, low half | | Any |
-| 4 | Modification time, high half | | Any |
-| 1 | Length of the name | | Any |
-| n | Name | | Any |
+| 4 | Filter amount, only with flag bit 11 (C8) | 1 to 16 | 0, 1, and 16, but not 17 |
+| 4 | File mode, with its type bits | | 6 of 6 values |
+| 4 | Modification time, low half | | 7 of 7 times |
+| 4 | Modification time, high half | | in both halves |
+| 1 | Length of the name | | 0 to 255, from 7 names |
+| n | Name | | 7 of 7 names |
 | 4 | Header checksum (C4) | | |
+
+The 11 versions lie on both sides of each bound. The modes include 0, other file
+types, and 0xffffffff. The times include 0 and both ends of each half. The
+names include an empty one, `../x`, `/a`, and two names that hold a NUL byte. How the
+reference uses these fields when it creates a file is not a rule of the format.
 
 The version needed is 0x0940, or 0x0950 with a filter, or 0x1001 with flag bit
 12 or 13. Option `-1` writes method 2 and level 1. Options `-2` to `-6` write
@@ -121,7 +128,9 @@ method 1 and level 5. Options `-7` to `-9` write method 3 and their own number.
 A writer version from 0x0900 to 0x093f stands for an older layout. It has no
 version needed, no level, and no high half of the time.
 
-**C3. Flags.** (E6, E12)
+**C3. Flags.** E6 flips each bit to see whether the reference accepts it. The
+meanings come from E7, E8, E10, and E12. E12 tells bits 2, 3, and 10 apart by
+eight pairs of input and output.
 
 | Bit | Meaning |
 | --- | --- |
@@ -132,14 +141,14 @@ version needed, no level, and no high half of the time.
 | 6 | An extra field follows the header (C5) |
 | 8 | CRC-32 sum of the plain bytes |
 | 9 | CRC-32 sum of the packed bytes |
-| 10 | One of several inputs in one output file |
+| 10 | One of several named inputs in one output, a file or standard output |
 | 11 | Filter (C8) |
 | 12 | The header checksum is a CRC-32 |
 | 13 | The name is a path |
 
 The reference ignores bits 4, 5, 7, and 20 to 31, and refuses bits 14 to 19. It
 writes 3 into the top eight bits. Bit 1 without bit 0, or bit 9 without bit 8,
-makes it abort on an assertion. Ours reports a corrupted header.
+makes it abort on an assertion (E6). Ours reports a corrupted header.
 
 **C4. The header checksum** covers everything between the magic bytes and
 itself. It is an Adler-32 sum, or a CRC-32 sum with flag bit 12. (E6, E7)
@@ -162,6 +171,11 @@ no sums of packed bytes, whatever the flags say. (E8, E9)
 difference from the byte `n` places before it, modulo 256. The first `n` bytes
 of each block stay as they are. Compression comes after the filter, and the
 sums of plain bytes cover the block before it. (E10)
+
+The reference refuses a stored block with both a filter and a flag for sums of
+packed bytes. No sums of the plain or the stored bytes made it pass, and the
+reference refuses such a block from its own encoder too. So our encoder drops
+the sums of packed bytes when a filter is on. (E10)
 
 **C9. The end mark** is a plain size of 0. After it, the magic bytes start
 another member. The file can also stop there, or go on with bytes of value 0. The

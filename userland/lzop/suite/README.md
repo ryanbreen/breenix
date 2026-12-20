@@ -37,6 +37,13 @@ Other differences have no row:
 - The reference restores set-ID bits from the header. Ours drops them.
 - With `-f`, the reference writes through a symbolic link. Ours replaces a link
   to a file, as our bzip2 does, and writes through a link to a device or pipe.
+- With `-CC` and `--filter`, the reference writes stored blocks that it then
+  refuses. Ours leaves out the sums of the compressed data.
+- The reference replaces a file before it reads the next member. Ours waits
+  until the whole input has passed. An input that fails also keeps the old
+  output of `-o`.
+- Ours follows no link in a stored path. Under `-f` a stored name replaces a
+  device or a link to one.
 - For input that differs from the magic bytes in some places, the reference
   guesses at a cause, such as text mode. Ours says `not a lzop file`.
 - `--ls`, `--info`, `--sysinfo` (`-I`), and the color options are not supported.
