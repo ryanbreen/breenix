@@ -142,47 +142,10 @@ pub fn epochs_acked() -> CaseResult {
     Ok(())
 }
 
-/// Compare only the taskbar clock's region with literal expected text, using
-/// the certified font renderer. This is not a whole-desktop chrome golden.
-fn taskbar(expected: &[u8; 11]) -> Result<(), String> {
-    use libgfx::{bitmap_font, color::Color, shapes::fill_rect, surface::{Format, Surface}, ttf_font::{self, CachedFont, Font, TextRun}};
+/// The screen as bwm last completed it, in BGRX rows.
+fn screen() -> Result<(Vec<u8>, u32, u32), String> {
     let mode = libbreenix::gpu::current_mode().map_err(|e| e.to_string())?;
-    let large = bitmap_font::metrics_at(bitmap_font::RasterHeight::Size32);
-    let scale = if mode.width as usize / large.char_width >= 128
-        && mode.height as usize / large.line_height() >= 36 { 2 } else { 1 };
-    let metrics = bitmap_font::metrics_at(if scale == 2 { bitmap_font::RasterHeight::Size32 }
-        else { bitmap_font::RasterHeight::Size16 });
-    let width = mode.width as usize;
-    let height = 28 * scale;
-    let mut reference = Surface::new(width, height, Format::BGRX).map_err(|e| e.to_string())?;
-    // The bar: its tint, then its edge line's, at alpha 219 over the wallpaper's gradient and grid.
-    let rows = mode.height as usize;
-    reference.batch(|bar| for y in 0..height {
-        let t = (y * 255 / rows) as u32;
-        let tint: [u32; 3] = if y < height - scale { [17, 19, 23] } else { [34, 37, 46] };
-        let blend = |grid: [u32; 3]| {
-            let wall = [12 + t / 12 + grid[0], 16 + t / 20 + grid[1], 38 + t / 6 + grid[2]];
-            let [r, g, b]: [u8; 3] = core::array::from_fn(|i| (tint[i] + (wall[i] * 36 + 127) / 255) as u8);
-            Color::rgb(r, g, b)
-        };
-        let (plain, line) = (blend([0; 3]), blend([6, 8, 12]));
-        fill_rect(bar, 0, y as i32, width as i32, 1, if y % (64 * scale) == 0 { line } else { plain });
-        for x in (0..width).step_by(64 * scale) { fill_rect(bar, x as i32, y as i32, 1, 1, line); }
-    });
-    let mut font = CachedFont::new(Font::parse(&std::fs::read("/usr/share/fonts/DejaVuSans.ttf").map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?, 256);
-    let x = width as i32 - ttf_font::text_width_bytes(&mut font, expected, 14.0 * scale as f32) - 12 * scale as i32;
-    let y = (height - metrics.line_height()) / 2 + scale;
-    let clip = reference.clip();
-    ttf_font::draw_runs_subpixel(&mut reference, &mut font, &[TextRun {
-        bytes: expected, x, y: y as i32, size: 14.0 * scale as f32,
-        fg: Color::rgb(196, 201, 212), clip,
-    }]);
-    let left = width.saturating_sub(320 * scale);
-    let stride = (width - left) * 4;
-    let mut want = vec![0; stride * height];
-    reference.read_rect([left, 0, width-left, height], &mut want, stride).map_err(|e| e.to_string())?;
-    let mut got = vec![0; width * mode.height as usize * 4];
+    let mut got = vec![0; mode.width as usize * mode.height as usize * 4];
     let mut record = [0; 1024];
     let mut readback = window::abi::Readback { dst: got.as_mut_ptr() as u64, dst_len: got.len() as u64,
         record: record.as_mut_ptr() as u64, record_len: 1024, ..Default::default() };
@@ -190,17 +153,34 @@ fn taskbar(expected: &[u8; 11]) -> Result<(), String> {
     if !window::validate_scanout_observation(&record, mode.width, mode.height, window::ObservationKind::Composed) {
         return Err("taskbar capture lacks a completed compositor observation".into());
     }
-    for row in 0..height {
-        for col in 0..width-left {
-            let at = row*width*4 + (left+col)*4;
-            let expected_at = row*stride + col*4;
-            if got[at..at+3] != want[expected_at..expected_at+3] {
-                return Err(format!("taskbar text={:?} pixel=({}, {}) got={:?} expected={:?}",
-                    std::str::from_utf8(expected), left+col, row, &got[at..at+3], &want[expected_at..expected_at+3]));
-            }
-        }
+    Ok((got, mode.width, mode.height))
+}
+
+/// The taskbar clock reads `expected` in bwm's desktop tree, and the screen shows it: inside
+/// the clock's place the pixels differ from `before`, a capture taken while it read something
+/// else. Which glyphs those pixels are is the text raster's tests' to judge, not this one's.
+/// Returns the capture, for the next tick.
+fn taskbar(session: &mut Session, expected: &str, before: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    let tree = libuitest::input::LivePointer::new(session)?.desktop_tree()?;
+    let snapshot = libuitest::desktop_snapshot(&tree)?;
+    if snapshot["clock"] != serde_json::json!(expected) {
+        return Err(format!("taskbar clock reads {}, expected {expected:?}", snapshot["clock"]));
     }
-    Ok(())
+    let [x, y, w, h] = crate::tree::node(&tree, "clock")?.bounds.map(|v| v as usize);
+    let end = real_now()? + 2_000_000_000;
+    loop {
+        let (pixels, width, _) = screen()?;
+        let row = |pixels: &[u8], r: usize| {
+            let at = ((y + r) * width as usize + x) * 4;
+            pixels[at..at + w * 4].to_vec()
+        };
+        let changed = before.is_none_or(|before| (0..h).any(|r| row(&pixels, r) != row(before, r)));
+        if changed { return Ok(pixels); }
+        if real_now()? >= end {
+            return Err(format!("taskbar clock reads {expected:?} and its pixels at {:?} did not change", [x, y, w, h]));
+        }
+        time::sleep_ms(1).map_err(|e| e.to_string())?;
+    }
 }
 
 fn wall_observed(session: &mut Session, pid: u64, id: u64, stamp: Stamp) -> Result<(), String> {
@@ -221,7 +201,8 @@ pub fn wall_time_fixed() -> CaseResult {
     let mut session = Session::desktop()?;
     let (pid, ready) = launch(&mut session, "fixed wall time")?;
     wall_observed(&mut session, pid, ready.id, Stamp::default())?;
-    taskbar(b"19:00:00 ET")?; // Fixed session instant is 2024-01-01 00:00:00 UTC.
+    // Fixed session instant is 2024-01-01 00:00:00 UTC.
+    let first = taskbar(&mut session, "19:00:00 ET", None)?;
     let stamp = session.step(2000)?;
     wall_observed(&mut session, pid, ready.id, stamp)?;
     metadata(ready.id, stamp)?;
@@ -229,7 +210,7 @@ pub fn wall_time_fixed() -> CaseResult {
     // New scene work refreshes the taskbar; time alone adds no composite.
     session.launch_app(&[APP, b"wall taskbar redraw"], 0)?;
     session.wait_window("wall taskbar redraw")?;
-    taskbar(b"19:00:02 ET")?;
+    taskbar(&mut session, "19:00:02 ET", Some(&first))?;
     session.teardown()?;
     Ok(())
 }
@@ -240,6 +221,7 @@ pub fn wm_clock() -> CaseResult {
     let mut session = Session::desktop()?;
     session.launch_app(&[APP, b"repeat UI clock", b"--widgets"], 0)?;
     let ready = session.wait_window("repeat UI clock")?;
+    let first = taskbar(&mut session, "19:00:00 ET", None)?;
     let mut live = LivePointer::new(&mut session)?;
     live.watch(ready.id)?;
     live.focus(&Target::new(ready.id, "entry"))?;
@@ -271,7 +253,7 @@ pub fn wm_clock() -> CaseResult {
     drop(live);
     session.launch_app(&[APP, b"wm clock redraw"], 0)?;
     session.wait_window("wm clock redraw")?;
-    taskbar(b"19:00:02 ET")?;
+    taskbar(&mut session, "19:00:02 ET", Some(&first))?;
     session.teardown()?;
     Ok(())
 }

@@ -130,6 +130,17 @@ pub fn desktop_point(tree: &Tree, key: &str) -> Result<(i32, i32), String> {
     click_target(target, (0, 0), &exposed_region(target.bounds, tree.root.bounds, &covers(tree, key)?))
 }
 
+/// The squares at a window frame's four corners that its curve cuts, as bwm reports them: no
+/// client pixel shows in them. Empty for a square frame.
+pub fn cut_corners(tree: &Tree, window: u64) -> Result<Vec<[i64; 4]>, String> {
+    let side = node(tree, &format!("content-{window}"))?.value["corners"].as_i64()
+        .ok_or("desktop content corners missing")?;
+    if side == 0 { return Ok(Vec::new()); }
+    let [left, top, width, height] = node(tree, &format!("window-{window}"))?.bounds;
+    Ok([left, left + width - side].into_iter()
+        .flat_map(|x| [top, top + height - side].map(|y| [x, y, side, side])).collect())
+}
+
 /// Compare a client's exposed pixels on the screen with `expected`, which gives the B, G, and R
 /// of a content coordinate. Pixels under another window or its shadow, the app bar, the pointer,
 /// or the squares the frame's corners cut are not the client's and are left out. Returns how many
@@ -143,7 +154,6 @@ pub fn client_pixels(tree: &Tree, window: u64, screen: Frame<'_>, expected: impl
     }
     let own = node(tree, &format!("window-{window}"))?;
     let z = own.value["z"].as_u64().ok_or("desktop window z missing")?;
-    let side = content.value["corners"].as_i64().ok_or("desktop content corners missing")?;
     let mut hidden = vec![node(tree, "appbar")?.bounds];
     for (_, other) in windows(tree).filter(|(_, other)| visible(other)
         && other.value["z"].as_u64().is_some_and(|other| other > z)) {
@@ -152,10 +162,7 @@ pub fn client_pixels(tree: &Tree, window: u64, screen: Frame<'_>, expected: impl
         hidden.push(paint.try_into().map_err(|_| "desktop window paint is not a rectangle")?);
     }
     hidden.extend(tree.children.iter().find(|node| node.key == "pointer").map(|node| node.bounds));
-    let [left, top, width, height] = own.bounds;
-    for x in [left, left + width - side] {
-        for y in [top, top + height - side] { hidden.push([x, y, side, side]); }
-    }
+    hidden.extend(cut_corners(tree, window)?);
     let shown = if visible(content) { exposed_region(content.bounds, tree.root.bounds, &hidden) } else { Vec::new() };
     let mut compared = 0;
     for [x0, y0, w, h] in shown {

@@ -1,6 +1,8 @@
 use std::cell::RefCell;
-/// The pixel the production check waits for at the top of the screen once bwm draws.
-const READY: u32 = @READY@;
+/// What the top of the screen holds before bwm draws it.
+const CLEARED: u32 = @CLEARED@;
+/// A drawn top bar: any colour of any look but cleared black.
+const READY: u32 = 0xff3a5f8c;
 struct Screen { pixels: Vec<u8>, record: [u8; 1024], width: u32, height: u32 }
 impl Screen { @SCREEN@ }
 #[derive(Default)]
@@ -71,7 +73,7 @@ fn launch_requires_a_new_completed_composite_not_a_different_context() {
     }
     assert!(ack(Ok(record(6,1,7,3,READY)),record(6,1,8,3,READY)).unwrap());
     assert!(!ack(Ok(record(6,1,0,1,0)),record(6,2,1,1,READY)).unwrap());
-    assert!(!ack(Ok(record(6,1,0,1,0)),record(6,2,1,3,0xff000000)).unwrap());
+    assert!(!ack(Ok(record(6,1,0,1,0)),record(6,2,1,3,CLEARED)).unwrap());
     assert!(ack(Err("baseline unavailable".into()),record(6,1,1,3,READY)).is_err());
     let mut invalid=record(6,1,0,1,0); invalid.record[128..132].fill(0);
     assert!(ack(Ok(invalid),record(6,1,1,3,READY)).is_err());

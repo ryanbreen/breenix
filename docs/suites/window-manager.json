@@ -69,7 +69,7 @@
       "cases": [
         {
           "id": "desktop-control",
-          "title": "A completed empty desktop exposes the literal taskbar pixel"
+          "title": "A completed empty desktop reports no window and draws both bars at the screen edges"
         },
         {
           "id": "claims-display",
@@ -99,7 +99,7 @@
       "cases": [
         {
           "id": "chrome-geometry",
-          "title": "Decorations and desktop bars occupy the literal rectangles and colours"
+          "title": "Reported window parts show apart from the desktop and show focus, rounded corners, and control hover"
         },
         {
           "id": "overlap",

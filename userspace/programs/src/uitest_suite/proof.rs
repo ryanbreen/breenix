@@ -733,7 +733,8 @@ fn wm_checkpoint(
         libuitest::settle::settle_session(live.session(), &[(ids[0], 0), (ids[1], 0)], 0, &mut [])?;
         phase.finish();
         let phase = Phase::new("desktop-tree");
-        wm_checks::desktop(&live.desktop_tree()?, ids, owners, scale, screen, top)?;
+        let desktop = live.desktop_tree()?;
+        wm_checks::desktop(&desktop, ids, owners, scale, screen, top)?;
         phase.finish();
         let mut commits = [(0, 0, 0); 2];
         for (index, id) in ids.into_iter().enumerate() {
@@ -808,6 +809,8 @@ fn wm_checkpoint(
                     Format::Bgrx,
                 )
                 .map_err(|e| format!("WM screen frame: {e:?}"))?,
+                &desktop,
+                ids,
                 scale,
                 top,
             )?,

@@ -3,43 +3,60 @@
 mod checks;
 #[path = "../../../userspace/programs/src/bwm/desktop_tree.rs"]
 mod desktop_tree;
+#[allow(dead_code)] // Only the chrome's sizes and outline are read here.
+#[path = "../../../userspace/programs/src/bwm/look.rs"]
+mod look;
 #[path = "../../../userspace/programs/src/bwm/stack.rs"]
 mod stack;
 use crate::{surface::Surface, widgets::Widgets, KeyInput};
 use libpixcheck::{Format, Frame};
 
-/// The scenario's two windows as bwm's producer reports them, at the frames the oracle expects.
-fn project(stack: &stack::Stack, scale: u32, scene: u64) -> libbui::tree::Tree {
-    let s = i64::from(scale);
-    let window = |id, title, owner, x, y| {
-        let at = |bounds: [i64; 4]| bounds.map(|v| v * s);
-        desktop_tree::WindowState {
-            id,
-            title,
-            owner,
-            bounds: at([x, y, 644, 436]),
-            paint: at([x, y, 644, 436]),
-            content: at([x + 2, y + 34, 640, 400]),
-            corners: 0,
-            chrome: Some(desktop_tree::Chrome {
-                title: at([x, y, 644, 32]),
-                close: at([x + 620, y + 8, 16, 16]),
-                minimize: at([x + 596, y + 8, 16, 16]),
-            }),
-        }
+/// The scene's size, and where the scenario's frames stand, in logical pixels: the second is
+/// cascaded 50 down and right of the first.
+const SCENE: [i64; 2] = [640, 400];
+const FRAMES: [[i64; 2]; 2] = [[30, 38], [80, 88]];
+
+/// A window as bwm's producer reports it: a frame at `at` around the scene, with the chrome of
+/// the look in use (BREENIX_LOOK), laid out as bwm's desk.rs lays it out.
+fn window(id: u64, title: &str, owner: u32, at: [i64; 2], scale: u32) -> desktop_tree::WindowState<'_> {
+    let (l, s) = (look::active(), i64::from(scale));
+    let (border, bar) = (l.border_width as i64 * s, l.title_bar_height as i64 * s);
+    let [x, y] = at.map(|v| v * s);
+    let (w, h) = (SCENE[0] * s + 2 * border, SCENE[1] * s + bar + 2 * border);
+    let frame = [x, y, x + w, y + h].map(|v| v as i32);
+    let reach = l.reach(frame, scale as i32).map(i64::from);
+    let control = |place: i64| {
+        let (size, step) = (l.control_size as i64 * s, (l.control_size + l.control_gap) as i64 * s);
+        [x + w - border - (place + 1) * step, y + (bar + border - size) / 2, size, size]
     };
+    desktop_tree::WindowState {
+        id,
+        title,
+        owner,
+        bounds: [x, y, w, h],
+        paint: [reach[0], reach[1], reach[2] - reach[0], reach[3] - reach[1]],
+        content: [x + border, y + bar + border, SCENE[0] * s, SCENE[1] * s],
+        corners: if l.rounded(frame, scale as i32) { i64::from(l.radius) * s } else { 0 },
+        chrome: Some(desktop_tree::Chrome { title: [x, y, w, bar], close: control(0), minimize: control(1) }),
+    }
+}
+
+/// The scenario's two windows as bwm's producer reports them.
+fn project(stack: &stack::Stack, scale: u32, scene: u64) -> libbui::tree::Tree {
+    let (l, s) = (look::active(), i64::from(scale));
+    let (taskbar, appbar) = (l.taskbar_height as i64 * s, l.appbar_height as i64 * s);
     let bars = desktop_tree::Bars {
-        taskbar: [0, 0, 1280 * s, 28 * s],
+        taskbar: [0, 0, 1280 * s, taskbar],
         clock: "",
         clock_bounds: [0; 4],
-        appbar: [0, 764 * s, 1280 * s, 36 * s],
+        appbar: [0, 800 * s - appbar, 1280 * s, appbar],
         buttons: Vec::new(),
     };
     desktop_tree::build(
         stack,
         [
-            window(11, "wm scenario lower", 101, 30, 38),
-            window(22, "wm scenario upper", 202, 80, 88),
+            window(11, "wm scenario lower", 101, FRAMES[0], scale),
+            window(22, "wm scenario upper", 202, FRAMES[1], scale),
         ],
         &bars,
         None,
@@ -58,13 +75,20 @@ fn frame(bytes: &[u8], scale: u32) -> Frame<'_> {
     let s = scale as usize;
     Frame::new(bytes, 1280 * s, 800 * s, 1280 * s * 4, Format::Bgrx).unwrap()
 }
+/// Where window `index`'s content starts on the screen, as the producer reports it.
+fn origin(scale: u32, index: usize) -> (usize, usize) {
+    let [x, y, _, _] = window(0, "", 0, FRAMES[index], scale).content;
+    (x as usize, y as usize)
+}
+/// The two scenes composed at their contents, `top`'s over the other's. The chrome is not
+/// drawn: the oracle judges pixels inside the contents only.
 fn composed(scale: u32, top: usize) -> Vec<u8> {
     let s = scale as usize;
     let mut pixels = vec![0; 1280 * s * 800 * s * 4];
     for index in [1 - top, top] {
         let mut surface = Surface::new(scale);
         Widgets::new().draw(&mut surface);
-        let (ox, oy) = [(32 * s, 72 * s), (82 * s, 122 * s)][index];
+        let (ox, oy) = origin(scale, index);
         for y in 0..400 * s {
             for x in 0..640 * s {
                 let c = surface.get_pixel(x, y);
@@ -76,7 +100,7 @@ fn composed(scale: u32, top: usize) -> Vec<u8> {
     pixels
 }
 #[test]
-fn desktop_oracle_rejects_missing_raise_focus_and_literal_geometry_lies() {
+fn desktop_oracle_rejects_missing_raise_focus_and_geometry_lies() {
     for scale in [1, 2] {
         for top in [0, 1] {
             let good = desktop(scale, top);
@@ -92,14 +116,22 @@ fn desktop_oracle_rejects_missing_raise_focus_and_literal_geometry_lies() {
             };
             verify(&good).unwrap();
             assert!(verify(&desktop(scale, 1 - top)).is_err());
-            for field in ["name", "bounds", "z", "focus"] {
+            for field in ["name", "bounds", "z", "focus", "content", "cascade", "title"] {
                 let mut bad = good.clone();
-                let node = &mut bad.children[1];
+                let part = |bad: &libbui::tree::Tree, key: &str| -> usize {
+                    bad.children.iter().position(|n| n.key == key).unwrap()
+                };
                 match field {
-                    "name" => node.name.push('x'),
-                    "bounds" => node.bounds[0] += 1,
-                    "z" => node.value["z"] = serde_json::json!(0),
-                    "focus" => node.flags.retain(|f| *f != libbui::tree::Flag::Focused),
+                    "name" => bad.children[1].name.push('x'),
+                    "bounds" => bad.children[1].bounds[0] += 1,
+                    "z" => bad.children[1].value["z"] = serde_json::json!(0),
+                    "focus" => bad.children[1].flags.retain(|f| *f != libbui::tree::Flag::Focused),
+                    // The content is not the scene's size.
+                    "content" => { let i = part(&bad, "content-22"); bad.children[i].bounds[3] -= 1; }
+                    // The second window is not cascaded from the first.
+                    "cascade" => { let i = part(&bad, "content-22"); bad.children[i].bounds[0] += 1; }
+                    // The title bar reaches into the content.
+                    "title" => { let i = part(&bad, "title-11"); bad.children[i].bounds[3] += 100; }
                     _ => unreachable!(),
                 }
                 assert!(verify(&bad).is_err(), "accepted {field} lie");
@@ -124,16 +156,27 @@ fn text_oracle_refuses_misrouted_or_dropped_input() {
 #[test]
 fn structural_screen_oracle_refuses_stale_overlap_and_damaged_exposed_windows() {
     for scale in [1, 2] {
+        let s = scale as usize;
         for top in [0, 1] {
+            let tree = desktop(scale, top);
+            let screen = |pixels: &[u8]| checks::screen(frame(pixels, scale), &tree, [11, 22], scale, top);
             let good = composed(scale, top);
-            checks::screen(frame(&good, scale), scale, top).unwrap();
-            assert!(checks::screen(frame(&composed(scale, 1 - top), scale), scale, top).is_err());
-            for (x, y) in [(40, 152), (700, 480), (364, 166)] {
+            screen(&good).unwrap();
+            assert!(screen(&composed(scale, 1 - top)).is_err());
+            // One pixel of each patch, in its scene: lower, upper, and the lower scene's overlap.
+            for (index, (x, y)) in [(0, (8, 80)), (1, (628, 300)), (0, (332, 94))] {
+                let (ox, oy) = origin(scale, index);
                 let mut bad = good.clone();
-                let at = ((y * scale * 1280 * scale + x * scale) * 4) as usize;
+                let at = ((oy + y * s) * 1280 * s + ox + x * s) * 4;
                 bad[at..at + 3].fill(255);
-                assert!(checks::screen(frame(&bad, scale), scale, top).is_err());
+                assert!(screen(&bad).is_err(), "accepted a damaged pixel at scene ({x},{y}) of window {index}");
             }
+            // A patch the tree reports covered is refused, not judged.
+            let mut covered = tree.clone();
+            let upper = covered.children.iter().position(|n| n.key == format!("window-{}", [11, 22][top])).unwrap();
+            covered.children[upper].value["paint"] = serde_json::json!([0, 0, 1280 * s, 800 * s]);
+            let error = checks::screen(frame(&good, scale), &covered, [11, 22], scale, top).unwrap_err();
+            assert!(error.contains("covered"), "{error}");
         }
     }
 }

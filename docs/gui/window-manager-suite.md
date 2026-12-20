@@ -187,8 +187,10 @@ The outstanding plan case ids are listed below; they are not runtime skips.
 
 Shared routing setup waits for registry geometry, without requiring client scanout;
 composition cases keep their explicit device observation. The `desktop-control` case
-checks a completed empty desktop against a literal taskbar pixel to demonstrate a
-positive native-readback path independent of the failing client-presentation cases.
+checks that a completed empty desktop reports no window and draws both bars at the screen's
+edges, a positive native-readback path independent of the failing client-presentation cases.
+No case holds a size or colour of bwm's chrome: cases press the parts bwm's desktop tree
+reports, and judge a client's pixels inside the content it reports (ruling DEV-541(4)).
 A prerequisite failure reports its actual reason rather than diagnosing a distinct
 routing defect. Presentation failures remain tracked in #2365.
 
