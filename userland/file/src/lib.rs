@@ -88,6 +88,7 @@ enum Inside {
     Only,
 }
 
+#[derive(Clone)]
 struct Settings {
     brief: bool,
     mime_type: bool,
@@ -146,10 +147,13 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         Ok(p) => p,
         Err(e) => return diag.usage_os(&e, 1),
     };
+    let mut information = None;
     for option in &parsed.options {
         match option.name {
-            "help" => return diag.help(HELP, 0),
-            "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
+            "help" | "version" => {
+                information = Some(option.name);
+                break;
+            }
             name @ ("magic-file" | "checking-printout" | "list" | "compile" | "debug") => {
                 let reason = "is not supported: the formats are built in";
                 return diag.error(format_args!("option '--{name}' {reason}"), 1);
@@ -158,7 +162,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         }
     }
     let listed = parsed.options.iter().any(|o| o.name == "files-from");
-    if parsed.operands.is_empty() && !listed {
+    if parsed.operands.is_empty() && !listed && information.is_none() {
         return diag.usage("missing file operand", 1);
     }
     let mut settings = Settings {
@@ -167,19 +171,34 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     };
     let mut failed = false;
     let result = bu_diag::stdout(|out| {
+        let mut detection_is_set = false;
         for option in parsed.options {
             let value = option.value.unwrap_or_default();
-            if option.name == "files-from" {
+            match option.name {
                 // A list is read here, with the options before it.
-                failed |= list(&settings, value, out)?;
-            } else {
-                settings.set(option.name, value)?;
+                "files-from" => {
+                    failed |= list(&settings, value, out)?;
+                    detection_is_set = true;
+                }
+                "help" | "version" => return Ok(()),
+                // The first list settles how files are examined. Options that
+                // arrange the answers still count after it.
+                "brief" | "no-buffer" | "no-pad" | "parameter" | "print0" | "separator" => {
+                    settings.set(option.name, value)?
+                }
+                // A wrong value is still an error.
+                _ if detection_is_set => settings.clone().set(option.name, value)?,
+                _ => settings.set(option.name, value)?,
             }
         }
         failed |= group(&settings, &parsed.operands, out)?;
         Ok(())
     });
-    diag.finish(result, failed.into())
+    match information {
+        Some("help") if result.is_ok() => diag.help(HELP, 0),
+        Some(_) if result.is_ok() => diag.version(env!("CARGO_PKG_VERSION"), 0),
+        _ => diag.finish(result, failed.into()),
+    }
 }
 
 impl Settings {

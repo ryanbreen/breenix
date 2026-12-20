@@ -27,6 +27,8 @@
     {"id": "files-from-stdin", "argv": ["-f", "-"], "source": "gnu", "fixture": "tree"},
     {"id": "files-from-missing", "argv": ["-f", "absent", "ascii"], "source": "gnu", "fixture": "tree"},
     {"id": "no-buffer", "argv": ["-n", "-f", "list"], "source": "gnu", "fixture": "tree"},
+    {"id": "files-from-settles", "argv": ["-f", "long-list", "-b", "-i", "-k", "-L", "-e", "soft", "link", "png-2-8"], "source": "gnu", "fixture": "tree"},
+    {"id": "files-from-version", "argv": ["-f", "long-list", "--version"], "source": "manual", "fixture": "tree"},
     {"id": "uncompress", "argv": ["-z", "gz-plain", "gz-name", "gz-gz", "bz2", "xz", "tar-ustar"], "source": "gnu", "fixture": "packed"},
     {"id": "uncompress-mime", "argv": ["-zi", "gz-plain", "bz2", "xz"], "source": "gnu", "fixture": "packed"},
     {"id": "uncompress-only", "argv": ["-Z", "gz-plain", "bz2", "xz", "cpio-newc"], "source": "gnu", "fixture": "packed"},

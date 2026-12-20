@@ -52,3 +52,5 @@ Other differences have no row:
 - `bytes` is 1 MiB by default, as the manual page says. The reference uses 7 MiB.
   A negative value counts as 0.
 - `-s` describes a pipe. The reference fails.
+- `-f` aligns a long list in parts, each of at most 1 MiB of names, and cuts a
+  name after 8192 bytes.

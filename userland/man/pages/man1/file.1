@@ -61,7 +61,10 @@ is read, so the answers are not aligned.
 .TP
 .B \-f, \-\-files\-from=LIST
 Read file names from LIST, one per line, before the operands. A dash reads them
-from standard input. Only options that come before \-f apply to its names.
+from standard input. Only options that come before \-f apply to its names. After
+the first list, only \-0, \-b, \-F, \-n, \-N, and \-P still change what follows.
+Names past 8192 bytes are cut, and a list that needs more than 1 MiB of memory is
+aligned in parts.
 .TP
 .B \-L, \-\-dereference
 Follow symbolic links. This is the default if POSIXLY_CORRECT is set.
