@@ -113,7 +113,12 @@ pub(super) fn parse<'a>(
                 tag = Some(true);
                 mode = Some(true);
             }
-            "untagged" => tag = Some(false),
+            "untagged" => {
+                if tag == Some(true) {
+                    mode = None;
+                }
+                tag = Some(false);
+            }
             "binary" | "text" => mode = Some(opt.name == "binary"),
             "raw" => opts.raw = true,
             "base64" => opts.base64 = true,
