@@ -14,7 +14,8 @@ import sys
 
 from hostile import (DIRECTORY, HARD, REGULAR, SYMLINK, Zip, ar, ar_member, bzip2_origin,
                      bzip2_runs, bzip2_selectors, cpio, deflate_crowded, deflate_far, gz,
-                     lzma_alone, lzw, newc, pax, pax_record, tar, tar_header, tar_member, zipped)
+                     lzma_alone, lzw, newc, pax, pax_record, tar, tar_header, tar_member, xz_blocks,
+                     zipped)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SOURCES = ROOT / "tests/outside/SOURCES.tsv"
@@ -426,8 +427,9 @@ case("bzip2", "cve-2005-1260-bomb", "a few bytes expand to eight million", ["-tv
 BOMB = __import__("lzma").compress(b"\0" * 8_000_000)
 case("xz", "cve-2020-22916-bomb", "a few bytes expand to eight million", ["-t", "bomb.xz"],
      files={b"bomb.xz": F(BOMB)}, timeout=20000)
-case("xz", "cve-2025-31115-threads", "a threaded decoder meets a damaged block", ["-t", "-T2"],
-     stdin=BOMB[:40] + b"\xff" * 16 + BOMB[56:], err=b"{prog}: (stdin): Compressed data is corrupt\n", status=1)
+case("xz", "cve-2025-31115-threads", "a worker of the threaded decoder meets a damaged block", ["-dc", "-T2"],
+     stdin=xz_blocks(b"a" * 4096, b"b" * 4096, b"c" * 4096, damaged=1), out=b"a" * 4096,
+     err=b"{prog}: (stdin): Compressed data is corrupt\n", status=1)
 case("unlzma", "cve-2021-42374-first-match", "a stream copies from before its first byte", ["-c"],
      stdin=lzma_alone(100, body=b"\0" + b"\xff" * 40), err=b"{prog}: (stdin): Compressed data is corrupt\n", status=1)
 case("unlzma", "cve-2021-42374-dictionary", "a header asks for a four-gigabyte dictionary", ["-c"],

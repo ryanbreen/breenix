@@ -211,6 +211,39 @@ def lzma_alone(size, dictionary=1 << 16, properties=0x5D, body=b"\0" * 32):
     return bytes([properties]) + struct.pack("<IQ", dictionary, size) + body
 
 
+def xz_number(value):
+    out = b""
+    while value > 127:
+        out += bytes([value & 127 | 128])
+        value >>= 7
+    return out + bytes([value])
+
+
+def xz_blocks(*blocks, damaged=None):
+    """One .xz stream whose block headers record both sizes, as a threaded encoder writes them.
+
+    A decoder can give such a block to a worker. Each block is one stored LZMA2 chunk. The
+    chunk of block `damaged` starts with a reserved control byte.
+    """
+    def summed(data):
+        return data + struct.pack("<I", zlib.crc32(data))
+
+    kind = b"\0\1"
+    out = b"\xfd7zXZ\0" + summed(kind)
+    index = b"\0" + xz_number(len(blocks))
+    for number, data in enumerate(blocks):
+        control = 3 if number == damaged else 1
+        packed = bytes([control]) + struct.pack(">H", len(data) - 1) + data + b"\0"
+        head = b"\xc0" + xz_number(len(packed)) + xz_number(len(data)) + b"\x21\1\0"
+        head += b"\0" * (-(len(head) + 1) % 4)
+        head = summed(bytes([(len(head) + 1) // 4]) + head)
+        out += head + packed + b"\0" * (-len(packed) % 4) + struct.pack("<I", zlib.crc32(data))
+        index += xz_number(len(head) + len(packed) + 4) + xz_number(len(data))
+    index = summed(index + b"\0" * (-len(index) % 4))
+    tail = struct.pack("<I", len(index) // 4 - 1) + kind
+    return out + index + struct.pack("<I", zlib.crc32(tail)) + tail + b"YZ"
+
+
 def ar_member(field, data=b"", size=None):
     head = field.ljust(16) + b"0".ljust(12) + b"0".ljust(6) + b"0".ljust(6) + b"644".ljust(8)
     head += str(len(data) if size is None else size).encode().ljust(10) + b"`\n"

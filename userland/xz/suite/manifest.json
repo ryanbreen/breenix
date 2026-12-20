@@ -465,7 +465,7 @@
     {
       "id": "cve-2025-31115-threads",
       "argv": [
-        "-t",
+        "-dc",
         "-T2"
       ],
       "source": "manual"
