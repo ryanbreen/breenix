@@ -25,9 +25,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     logrotate anacron \
     moreutils pv locate ipcalc-ng fdisk dosfstools e2fsprogs mount parted \
     less ed vim nano man-db groff-base kbd xterm fbset bsdextrautils \
-    gzip bzip2 xz-utils tar cpio binutils sharutils unzip zip ncompress lzip lzop file gettext-base \
+    gzip bzip2 xz-utils tar cpio binutils sharutils unzip zip zstd ncompress lzip lzop file gettext-base \
     && dpkg-query -W -f='${Package}\t${Version}\n' less ed vim nano man-db groff-base kbd xterm fbset \
-        gzip bzip2 xz-utils tar cpio binutils sharutils unzip zip ncompress lzip lzop file gettext-base \
+        gzip bzip2 xz-utils tar cpio binutils sharutils unzip zip zstd ncompress lzip lzop file gettext-base \
         > /usr/share/bcapture-versions \
     && ln -sf inetutils-inetd /usr/sbin/inetd \
     && test -x /usr/sbin/hwclock && test -x /usr/bin/ssh && test -x /usr/bin/openssl \

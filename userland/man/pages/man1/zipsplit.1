@@ -1,0 +1,24 @@
+.TH ZIPSPLIT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+zipsplit \- partition a ZIP archive into independent archives
+.SH SYNOPSIS
+.B zipsplit
+[ \-ts ] [ \-n bytes ] [ \-b directory ] archive
+.SH DESCRIPTION
+Assign whole entries to numbered ZIP files. Each part has its own directory.
+The operation fails if a single member cannot fit with its headers.
+.SH OPTIONS
+.TP
+.B \-n bytes
+Limit each part to this many bytes. The default is 36000 bytes.
+.TP
+.B \-b directory
+Create parts under this existing directory.
+.TP
+.B \-s
+Group consecutive members instead of fitting larger entries first.
+.TP
+.B \-t
+Report the number of parts without writing them.
+.SH SEE ALSO
+zip(1), zipinfo(1)

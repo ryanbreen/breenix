@@ -1,0 +1,64 @@
+{
+  "format": 1,
+  "program": "zstd",
+  "binary": "zstd",
+  "cases": [
+    {
+      "id": "encode",
+      "argv": [
+        "-q1c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "file",
+      "argv": [
+        "-qfk",
+        "-o",
+        "a.zst",
+        "text"
+      ],
+      "source": "gnu",
+      "fixture": "file"
+    },
+    {
+      "id": "compressed",
+      "argv": [
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "remove",
+      "argv": [
+        "--rm",
+        "-q",
+        "text"
+      ],
+      "source": "gnu",
+      "fixture": "remove"
+    },
+    {
+      "id": "matches",
+      "argv": [
+        "-c"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "test",
+      "argv": [
+        "-qt"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "decode",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

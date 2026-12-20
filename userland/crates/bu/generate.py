@@ -51,6 +51,7 @@ xz lzcat lzma unlzma unxz xzcat
 zdiff zcmp
 zgrep zegrep zfgrep
 zless zmore
+zstd unzstd zstdcat
 """
 PUBLIC = {"mkfs.minix", "fsck.minix", "mkfs.fat", "mkfs.vfat", "mkfs.ext2", "fsck.ext2",
           "mkfs.msdos", "fsck.fat", "fsck.msdos", "fsck.vfat", "mklost+found"}

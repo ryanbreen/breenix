@@ -148,6 +148,7 @@ const COMMANDS: &[Command] = &[
     ("ftp", "ftp", Pipe::Ignore, ftp::main),
     #[cfg(target_os = "breenix")]
     ("ftpd", "ftpd", Pipe::Ignore, ftpd::main),
+    ("funzip", "funzip", Pipe::Ignore, funzip::main),
     #[cfg(target_os = "breenix")]
     ("fuser", "fuser", Pipe::Default, fuser::main),
     ("gawk", "gawk", Pipe::Default, gawk::main),
@@ -489,6 +490,7 @@ const COMMANDS: &[Command] = &[
     ("unlzma", "xz", Pipe::Ignore, unlzma::main),
     ("unxz", "xz", Pipe::Ignore, unxz::main),
     ("unzip", "unzip", Pipe::Ignore, unzip::main),
+    ("unzstd", "zstd", Pipe::Ignore, unzstd::main),
     ("updatedb", "updatedb", Pipe::Default, updatedb::main),
     #[cfg(target_os = "breenix")]
     ("uptime", "uptime", Pipe::Default, uptime::main),
@@ -545,7 +547,15 @@ const COMMANDS: &[Command] = &[
     ("zfgrep", "zgrep", Pipe::Ignore, zfgrep::main),
     ("zforce", "zforce", Pipe::Default, zforce::main),
     ("zgrep", "zgrep", Pipe::Ignore, zgrep::main),
+    ("zip", "zip", Pipe::Ignore, zip::main),
+    ("zipinfo", "zipinfo", Pipe::Ignore, zipinfo::main),
+    ("zipnote", "zipnote", Pipe::Ignore, zipnote::main),
+    ("zipsplit", "zipsplit", Pipe::Ignore, zipsplit::main),
     ("zless", "zless", Pipe::Ignore, zless::main),
     ("zmore", "zless", Pipe::Ignore, zmore::main),
     ("znew", "znew", Pipe::Default, znew::main),
+    ("zstd", "zstd", Pipe::Ignore, zstd::main),
+    ("zstdcat", "zstd", Pipe::Ignore, zstdcat::main),
+    ("zstdgrep", "zstdgrep", Pipe::Ignore, zstdgrep::main),
+    ("zstdless", "zstdless", Pipe::Ignore, zstdless::main),
 ];

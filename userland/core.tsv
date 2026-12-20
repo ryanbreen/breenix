@@ -82,6 +82,7 @@ fsck-minix
 fsck-msdos
 fsck-vfat
 ftp
+funzip
 gawk
 getconf
 getent
@@ -241,6 +242,7 @@ unlink
 unlzma
 unxz
 unzip
+unzstd
 updatedb
 users
 utmpdump
@@ -275,9 +277,17 @@ zegrep
 zfgrep
 zforce
 zgrep
+zip
+zipinfo
+zipnote
+zipsplit
 zless
 zmore
 znew
+zstd
+zstdcat
+zstdgrep
+zstdless
 # Dispatcher and support packages
 crates/bu
 crates/bu-ar
@@ -333,3 +343,4 @@ crates/bu-utmp
 crates/bu-uuid
 crates/bu-walk
 crates/bu-xz
+crates/bu-zstd

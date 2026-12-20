@@ -1,0 +1,13 @@
+.TH ZSTDLESS 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+zstdless \- page Zstandard streams through less
+.SH SYNOPSIS
+.B zstdless
+[ option ... ] [ \-\- ] [ file ... ]
+.SH DESCRIPTION
+Decode the files in order into one pager input stream.
+With no names, read standard input.
+Pass pager flags before the names. For example, \-S clips long lines.
+Use two dashes to protect a file name beginning with a dash.
+.SH SEE ALSO
+less(1), zstdcat(1)

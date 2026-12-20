@@ -19,14 +19,24 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
-ypdomainname = { path = "../../ypdomainname" }
-nisdomainname = { path = "../../nisdomainname" }
-domainname = { path = "../../domainname" }
-clockdiff = { path = "../../clockdiff" }
-tracepath = { path = "../../tracepath" }
-cronnext = { path = "../../cronnext" }
 anacron = { path = "../../anacron" }
+clockdiff = { path = "../../clockdiff" }
+cronnext = { path = "../../cronnext" }
+domainname = { path = "../../domainname" }
 logrotate = { path = "../../logrotate" }
+nisdomainname = { path = "../../nisdomainname" }
+tracepath = { path = "../../tracepath" }
+ypdomainname = { path = "../../ypdomainname" }
+funzip = { path = "../../funzip" }
+unzstd = { path = "../../unzstd" }
+zip = { path = "../../zip" }
+zipinfo = { path = "../../zipinfo" }
+zipnote = { path = "../../zipnote" }
+zipsplit = { path = "../../zipsplit" }
+zstd = { path = "../../zstd" }
+zstdcat = { path = "../../zstdcat" }
+zstdgrep = { path = "../../zstdgrep" }
+zstdless = { path = "../../zstdless" }
 dosfsck = { path = "../../dosfsck" }
 dosfslabel = { path = "../../dosfslabel" }
 dumpe2fs = { path = "../../dumpe2fs" }

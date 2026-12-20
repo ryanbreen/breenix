@@ -1,0 +1,46 @@
+.TH ZIP 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+zip \- create or update a ZIP archive
+.SH SYNOPSIS
+.B zip
+[ \-rqj0\-9 ] archive file ...
+.SH DESCRIPTION
+Name the archive first. A name without an extension gains .zip.
+Use a dash as the archive name for standard output or as a member for standard input.
+Named archives are replaced only after the new contents have been written.
+.SH OPTIONS
+.TP
+.B \-r
+Walk directories. Add \-D to leave out directory records.
+.TP
+.B \-j
+Store only the last component of each path.
+.TP
+.B \-0
+Store bytes without compression. Levels \-1 through \-9 try DEFLATE and keep the smaller representation.
+.TP
+.B \-u, \-f
+Update members from newer files. Only \-u also adds new names.
+.TP
+.B \-d
+Remove names matching the supplied patterns.
+.TP
+.B \-i, \-x
+Include or exclude names by pattern. End a list with a separate @ argument.
+.TP
+.B \-@
+Read one input name per line from standard input.
+.TP
+.B \-y
+Store symbolic links as links.
+.TP
+.B \-z
+Read an archive comment up to a line containing a single dot.
+.TP
+.B \-q
+Omit progress messages.
+.SH LIMITS
+New entries are buffered in memory. Output uses single\-disk, classic ZIP sizes.
+Encryption and ZIP64 output are unavailable.
+.SH SEE ALSO
+unzip(1), zipinfo(1), zipnote(1), zipsplit(1)
