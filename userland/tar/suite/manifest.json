@@ -1112,6 +1112,8 @@
         "dest",
         "outside"
       ]
-    }
+    },
+    {"id": "paths-c", "argv": ["-tf", "-"], "source": "gnu", "env": {"LC_ALL": "C"}},
+    {"id": "paths-utf8", "argv": ["-tf", "-"], "source": "gnu", "env": {"LC_ALL": "C.UTF-8"}}
   ]
 }

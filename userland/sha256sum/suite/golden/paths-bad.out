@@ -1,0 +1,4 @@
+a café: FAILED
+\a\\b: OK
+\a\nb: OK
+no file: FAILED open or read
