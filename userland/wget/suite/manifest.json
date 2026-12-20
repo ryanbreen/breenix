@@ -2,6 +2,7 @@
   "format": 1,
   "program": "wget",
   "binary": "wget",
+  "provenance": "The retry case is manual. Its server asks for a TLS cookie and no new key share, as RFC 8446 section 4.1.4 allows, and the TLS library of the reference wget refuses that. The expected output is the body that the fixture sends.",
   "cases": [
     {
       "id": "fresh",
@@ -113,6 +114,39 @@
         }
       ],
       "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "digest",
+      "argv": [
+        "-q",
+        "-O",
+        "-",
+        "--user=u",
+        "--password=p",
+        {
+          "hex": "687474703a2f2f3132372e302e302e313a34393430392f6c6f636b6564"
+        }
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "retry",
+      "argv": [
+        "-q",
+        "--no-check-certificate",
+        "-O",
+        "-",
+        {
+          "hex": "68747470733a2f2f3132372e302e302e313a34393431302f736563757265"
+        }
+      ],
+      "source": "manual",
       "env": {
         "LOOPBACK_PEER": "1"
       }
