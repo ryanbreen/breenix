@@ -304,6 +304,54 @@ impl Buffer {
             .map(|u| u.width())
             .sum::<usize>();
     }
+    pub fn justify(&mut self, width: usize) {
+        let mut start = self.start();
+        let mut end = self.end();
+        if self.data[start..end].trim_ascii().is_empty() {
+            return;
+        }
+        while start > 0 {
+            let prev = self.data[..start - 1]
+                .iter()
+                .rposition(|&c| c == 10)
+                .map_or(0, |i| i + 1);
+            if self.data[prev..start - 1].trim_ascii().is_empty() {
+                break;
+            }
+            start = prev;
+        }
+        while end < self.data.len() {
+            let next = self.data[end + 1..].split(|&c| c == 10).next().unwrap();
+            if next.trim_ascii().is_empty() {
+                break;
+            }
+            end += next.len() + 1;
+        }
+        let paragraph = &self.data[start..end];
+        let mut text = paragraph[..paragraph.len() - paragraph.trim_ascii_start().len()].to_vec();
+        let mut x = bu_screen::columns(&text);
+        for (i, w) in paragraph
+            .split(u8::is_ascii_whitespace)
+            .filter(|w| !w.is_empty())
+            .enumerate()
+        {
+            let n = bu_screen::columns(w);
+            if i > 0 {
+                if x + 1 + n > width {
+                    text.push(10);
+                    x = 0
+                } else {
+                    text.push(32);
+                    x += 1
+                }
+            }
+            text.extend(w);
+            x += n;
+        }
+        if text != paragraph {
+            self.replace(start..end, &text)
+        }
+    }
     pub fn vertical(&mut self, by: isize) {
         let col = self.data[self.start()..self.pos].units().count();
         self.goto(self.row().saturating_add_signed(by), col)

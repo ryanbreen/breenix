@@ -236,7 +236,7 @@ enum Mode {
     Edit,
     Write(bool),
     Read,
-    Find(bool),
+    Find(bool, bool),
     Replace(Option<std::ops::Range<usize>>),
     Go,
     Exit,
@@ -347,7 +347,8 @@ impl Editor<'_> {
             Mode::Edit => "",
             Mode::Write(_) => "File Name to Write: ",
             Mode::Read => "File to insert: ",
-            Mode::Find(_) => "Search: ",
+            Mode::Find(_, true) => "Search backwards: ",
+            Mode::Find(_, false) => "Search: ",
             Mode::Replace(None) => "Replace with: ",
             Mode::Replace(Some(_)) => "Replace this instance? Y/N/All or ^C ",
             Mode::Go => "Enter line,column: ",
@@ -522,12 +523,34 @@ impl Editor<'_> {
                             self.b.goto(r, c)
                         }
                     }
-                    Mode::Find(replace) => {
+                    Mode::Find(replace, backward) => {
                         if !text.is_empty() {
                             s.query = text
                         }
                         if replace {
                             self.mode = Mode::Replace(None)
+                        } else if backward {
+                            let stop = self.b.pos;
+                            let mut start = 0;
+                            let mut before = None;
+                            let mut last = None;
+                            while let Some(r) =
+                                self.b.find_from(&s.query, s.regex, s.case, start, false)
+                            {
+                                if r.start < stop {
+                                    before = Some(r.start)
+                                }
+                                last = Some(r.start);
+                                if r.start == self.b.data.len() {
+                                    break;
+                                }
+                                start = self.b.next();
+                            }
+                            if let Some(pos) = before.or(last) {
+                                self.b.pos = pos
+                            } else {
+                                self.status = "No match".into()
+                            }
                         } else if self.b.search(&s.query, s.regex, s.case).is_none() {
                             self.status = "No match".into()
                         }
@@ -543,7 +566,7 @@ impl Editor<'_> {
         }
         false
     }
-    fn key(&mut self, k: Key, height: usize) -> bool {
+    fn key(&mut self, k: Key, height: usize, cols: usize) -> bool {
         use Key::*;
         let continued = std::mem::replace(
             &mut self.typing,
@@ -615,7 +638,16 @@ impl Editor<'_> {
                     b.data[b.start()..b.pos].units().count() + 1
                 )
             }
-            Byte(23) | Function(6) => self.mode = Mode::Find(false),
+            Byte(23) | Function(6) => self.mode = Mode::Find(false, false),
+            Byte(17) => self.mode = Mode::Find(false, true),
+            Modified(key, 4) if *key == Right => {
+                while b.pos < b.data.len() && !b.data[b.pos].is_ascii_whitespace() {
+                    b.pos = b.next()
+                }
+                while b.pos < b.data.len() && b.data[b.pos].is_ascii_whitespace() {
+                    b.pos = b.next()
+                }
+            }
             Byte(31) => self.mode = Mode::Go,
             Byte(0) => b.mark = Some(b.pos),
             _ if o.view => self.status = "View mode".into(),
@@ -631,7 +663,8 @@ impl Editor<'_> {
                 self.status = "This function is disabled in restricted mode".into()
             }
             Byte(18) => self.mode = Mode::Read,
-            Byte(28) => self.mode = Mode::Find(true),
+            Byte(28) => self.mode = Mode::Find(true, false),
+            Byte(10) => b.justify(cols.saturating_sub(8).max(1)),
             Byte(11) => {
                 let r = selection(b, o.cut);
                 if !chain {
@@ -716,9 +749,9 @@ fn run(argv: impl Iterator<Item = OsString>, restricted: bool) -> io::Result<()>
                 } else {
                     screen.invalidate();
                 }
-                match decoder.read(&mut tty, Duration::from_secs(3600))? {
+                match decoder.read_distinct_lf(&mut tty, Duration::from_secs(3600))? {
                     Input::Key(k) => {
-                        if editor.key(k, rows.saturating_sub(4).max(1)) {
+                        if editor.key(k, rows.saturating_sub(4).max(1), cols) {
                             break;
                         }
                     }

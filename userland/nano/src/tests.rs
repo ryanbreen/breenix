@@ -78,8 +78,8 @@ fn keys(b: &mut Buffer, o: &Config, input: &[u8]) -> bool {
     };
     let mut d = Decoder::default();
     d.push(input);
-    while let Some(k) = d.take(true) {
-        if e.key(k, 20) {
+    while let Some(k) = d.take_distinct_lf(true) {
+        if e.key(k, 20, 80) {
             return true;
         }
     }
@@ -155,4 +155,15 @@ fn review_position() {
         .unwrap();
         assert_eq!((v.len(), v[0].pos), (1, pos));
     }
+}
+
+#[test]
+fn review_keys() {
+    let mut b = Buffer {
+        data: b"one two\nthree\n".to_vec(),
+        ..Default::default()
+    };
+    keys(&mut b, &Config::default(), b"\x0a\x01\x1b[1;5CX\x11one\r");
+    assert_eq!(b.data, b"one Xtwo three\n");
+    assert_eq!(b.pos, 0);
 }

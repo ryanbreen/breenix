@@ -76,6 +76,7 @@ const KEYS: &[(&[u8], Key)] = &[
     (b"\x1b[24~", Key::Function(12)),
 ];
 
+fn fold_enter(k:Key)->Key{if k==Key::Byte(10){Key::Enter}else{k}}
 fn byte_key(byte: u8) -> Key {
     match byte {
         27 => Key::Escape,
@@ -186,6 +187,9 @@ impl Decoder {
     }
     /// Expiration disambiguates a literal Escape. Paste waits for its end marker.
     pub fn take(&mut self, expired: bool) -> Option<Key> {
+        self.take_distinct_lf(expired).map(fold_enter)
+    }
+    pub fn take_distinct_lf(&mut self, expired: bool) -> Option<Key> {
         if !self.pasting && self.in_paste() {
             self.pending.drain(..START.len());
             self.pasting = true;
@@ -209,7 +213,7 @@ impl Decoder {
             {
                 return None;
             } else {
-                (byte_key(first), 1)
+                (if first==10 {Key::Byte(10)} else {byte_key(first)}, 1)
             };
         self.pending.drain(..len);
         self.since = None;
@@ -217,6 +221,12 @@ impl Decoder {
     }
 
     pub fn read(&mut self, tty: &mut Terminal, timeout: Duration) -> io::Result<Input> {
+        Ok(match self.read_distinct_lf(tty,timeout)?{
+            Input::Key(k)=>Input::Key(fold_enter(k)),
+            other=>other,
+        })
+    }
+    pub fn read_distinct_lf(&mut self,tty:&mut Terminal,timeout:Duration)->io::Result<Input>{
         // Local policy: allow 50 ms between Escape and the completed key.
         let start = Instant::now();
         loop {
@@ -226,7 +236,7 @@ impl Decoder {
             } else {
                 Duration::MAX
             };
-            if let Some(key) = self.take(escape.is_zero()) {
+            if let Some(key) = self.take_distinct_lf(escape.is_zero()) {
                 return Ok(Input::Key(key));
             }
             let remaining = timeout.saturating_sub(start.elapsed());
@@ -243,7 +253,7 @@ impl Decoder {
                         "incomplete paste",
                     ))
                 }
-                Event::Eof => return Ok(self.take(true).map_or(Input::Eof, Input::Key)),
+                Event::Eof => return Ok(self.take_distinct_lf(true).map_or(Input::Eof, Input::Key)),
             }
         }
     }
