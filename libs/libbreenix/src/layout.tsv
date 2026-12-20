@@ -214,6 +214,9 @@ bin host usr/bin 0755 0
 bin nc usr/bin 0755 0
 bin nslookup usr/bin 0755 0
 bin rdate usr/bin 0755 0
+bin curl usr/bin 0755 0
+bin getent usr/bin 0755 0
+bin whois usr/bin 0755 0
 bin wget usr/bin 0755 0
 bin ss usr/bin 0755 0
 bin arp usr/sbin 0755 0
@@ -436,7 +439,7 @@ links usr/libexec/breenix/bu bu pmap printenv printf ps psh pstree pwd pwdx read
 links usr/libexec/breenix/bu bu renice reset resize rev rm rmdir script scriptreplay sed seq setconsole
 links usr/libexec/breenix/bu bu setfont setkeycodes setlogcons setsid sha1sum sha224sum sha256sum
 links usr/libexec/breenix/bu bu sha384sum sha512sum showkey shuf sleep sort split stat stdbuf
-links usr/libexec/breenix/bu bu dig dnsdomainname ftp ftpd host inetd nc nslookup ntpd ping rdate sendmail ss telnet telnetd tftp tftpd traceroute wget
+links usr/libexec/breenix/bu bu curl dig dnsdomainname ftp ftpd getent host inetd nc nslookup ntpd ping rdate sendmail ss telnet telnetd tftp tftpd traceroute wget whois
 links usr/libexec/breenix/bu bu init shutdown reboot halt poweroff killall5 watchdog
 links usr/libexec/breenix/bu bu crond crontab klogd logger run-parts start-stop-daemon syslogd
 links usr/libexec/breenix/bu bu arp ifconfig ifdown ifup ip netstat route

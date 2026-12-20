@@ -1,0 +1,112 @@
+.TH CURL 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+curl \- transfer data over HTTP or HTTPS
+.SH SYNOPSIS
+.B curl
+[OPTIONS] URL ...
+.SH DESCRIPTION
+Fetch each URL over IPv4 using HTTP/1.1. With no output option, the body
+goes to standard output. A URL without a scheme uses HTTP.
+HTTPS uses TLS 1.3 with the same trust anchors and name checks as wget.
+.SH REQUESTS
+.TP
+.B \-4, \-\-ipv4
+Use IPv4. This is the only address family available.
+.TP
+.B \-I, \-\-head
+Request just the headers with HEAD.
+.TP
+.B \-X, \-\-request METHOD
+Change the method word. This also applies on redirects.
+.TP
+.B \-H, \-\-header FIELD
+Add a header or replace a default. Use a name followed by a colon
+to omit that field. An argument starting with @ reads lines from a file.
+The client controls body framing.
+.TP
+.B \-d, \-\-data DATA
+Send form data with POST. Join repeated parts with an ampersand.
+An initial @ reads a file, discarding carriage returns, line feeds, and
+zero bytes. Use @- for standard input.
+.B \-\-data-ascii
+does the same.
+.TP
+.B \-\-data-binary DATA
+Keep file bytes intact.
+.B \-\-data-raw
+instead treats an initial @ as ordinary text.
+.TP
+.B \-\-data-urlencode DATA
+Escape the value in name=value or the entire argument for a bare value.
+Use name@file to read the value from a file.
+.TP
+.B \-\-json DATA
+Send binary data with JSON request and response media types.
+.TP
+.B \-G, \-\-get
+Append the data to the query instead of sending a body.
+.TP
+.B \-A STRING, \-e URL, \-b NAME=VALUE, \-r RANGE
+Set the user agent, referring URL, literal cookie, or byte range.
+.TP
+.B \-L, \-\-location
+Follow redirects. A 301, 302, or 303 drops the POST body.
+.B \-\-max-redirs N
+sets the limit (default 50).
+.TP
+.B \-\-resolve HOST:PORT:ADDRESS
+Choose a connection address without changing the origin.
+.TP
+.B \-\-connect-timeout SECONDS, \-m SECONDS
+Limit TCP connection time or total transfer time, respectively.
+.SH AUTHENTICATION
+.TP
+.B \-u, \-\-user NAME[:PASSWORD]
+Use this login, prompting on the terminal if the password is omitted.
+A password on the command line may be visible to other processes.
+.TP
+.B \-n, \-\-netrc
+Select a machine or default login from .netrc in the home directory.
+.B \-\-netrc-file FILE
+selects another path.
+.B \-\-netrc-optional
+permits a missing login.
+.TP
+.B \-\-basic, \-\-digest, \-\-anyauth
+Send Basic immediately (the default), wait for Digest, or answer either
+challenge with a preference for Digest. Basic needs HTTPS for privacy.
+Credentials apply only to the original scheme, host, and port.
+Redirects cannot select another login.
+.TP
+.B \-k, \-\-insecure
+Skip peer certificate checks. This permits impersonation.
+.SH OUTPUT
+.TP
+.B \-o, \-\-output FILE
+Write to FILE. A dash selects standard output.
+.TP
+.B \-O, \-\-remote-name
+Use the final path component of the original URL.
+.TP
+.B \-i, \-\-include
+Include response headers. Use \-D FILE to save headers separately.
+.TP
+.B \-f, \-\-fail
+Suppress error bodies and exit 22 for HTTP status 400 or above.
+.B \-\-fail-with-body
+keeps the body.
+.TP
+.B \-s, \-\-silent
+Suppress transfer errors. Add \-S to restore them.
+Use \-v to see method, target, and status.
+.TP
+.B \-w, \-\-write-out FORMAT
+Print transfer details on standard output. Use %{http_code},
+%{response_code}, %{url_effective}, %{size_download}, or %{num_redirects}.
+Use \en for a newline.
+.SH EXIT STATUS
+The final transfer sets the status. Success returns 0.
+Common failures include 6 for lookup, 7 for connection, 22 for HTTP
+failure with \-f, 28 for timeout, 47 for excessive redirects, and 60 for TLS verification.
+.SH SEE ALSO
+.BR wget (1)

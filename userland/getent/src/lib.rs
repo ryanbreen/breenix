@@ -1,0 +1,318 @@
+//! File-backed databases from getent(1). Keys and names are byte strings.
+use bu_opt::{Arg::*, Spec};
+use std::{
+    ffi::OsString,
+    io::{self, Write},
+    os::unix::ffi::OsStrExt,
+    process::ExitCode,
+};
+
+const DATABASES: &[&str] = &[
+    "passwd",
+    "group",
+    "shadow",
+    "gshadow",
+    "hosts",
+    "services",
+    "protocols",
+    "networks",
+    "ethers",
+];
+const HINT: &str = "Try \x60getent --help' or \x60getent --usage' for more information.";
+fn number(s: &[u8]) -> Option<u32> {
+    if !s.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(s).ok()?.parse().ok()
+}
+fn mac(s: &[u8]) -> Option<[u8; 6]> {
+    let mut addr = [0; 6];
+    let mut parts = s.split(|b| *b == b':');
+    for byte in &mut addr {
+        let part = parts.next()?;
+        if part.len() > 2 || !part.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        *byte = u8::from_str_radix(std::str::from_utf8(part).ok()?, 16).ok()?;
+    }
+    parts.next().is_none().then_some(addr)
+}
+fn network(s: &[u8]) -> Option<std::net::Ipv4Addr> {
+    let mut bytes = [0; 4];
+    for (i, p) in s.split(|b| *b == b'.').enumerate() {
+        *bytes.get_mut(i)? = number(p)?.try_into().ok()?;
+    }
+    Some(bytes.into())
+}
+
+fn print_record(
+    db: &str,
+    line: &[u8],
+    key: Option<&[u8]>,
+    out: &mut impl Write,
+) -> io::Result<bool> {
+    if line.is_empty() || line.starts_with(b"#") {
+        return Ok(false);
+    }
+    let count = match db {
+        "passwd" => 7,
+        "group" | "gshadow" => 4,
+        "shadow" => 9,
+        _ => 0,
+    };
+    if count > 0 {
+        let parts: Vec<_> = line.split(|b| *b == b':').collect();
+        if parts.len() != count || parts[0].is_empty() {
+            return Ok(false);
+        }
+        let ids = matches!(db, "passwd" | "group");
+        if ids && (number(parts[2]).is_none() || db == "passwd" && number(parts[3]).is_none()) {
+            return Ok(false);
+        }
+        if let Some(k) = key {
+            let found = match (ids, number(k)) {
+                (true, Some(n)) => number(parts[2]) == Some(n),
+                _ => k == parts[0],
+            };
+            if !found {
+                return Ok(false);
+            }
+        }
+        out.write_all(line)?;
+    } else {
+        let fields: Vec<_> = bu_inet::fields(line).collect();
+        let [a, b, aliases @ ..] = fields.as_slice() else {
+            return Ok(false);
+        };
+        let (a, b) = (*a, *b);
+        let mut first = a.to_vec();
+        let mut second = b.to_vec();
+        let matches_name = |k: &[u8]| a == k || aliases.contains(&k);
+        let found = match db {
+            "hosts" => {
+                let Some(ip) = bu_inet::parse_ip(a) else {
+                    return Ok(false);
+                };
+                first = ip.to_string().into_bytes();
+                key.is_none_or(|k| {
+                    bu_inet::parse_ip(k).map_or_else(
+                        || fields[1..].iter().any(|s| s.eq_ignore_ascii_case(k)),
+                        |v| v == ip,
+                    )
+                })
+            }
+            "ethers" => {
+                let Some(addr) = mac(a) else { return Ok(false) };
+                first = addr.map(|v| format!("{v:x}")).join(":").into_bytes();
+                key.is_some_and(|k| mac(k).map_or_else(|| k.eq_ignore_ascii_case(b), |v| v == addr))
+            }
+            "services" => {
+                let mut parts = b.splitn(2, |b| *b == b'/');
+                let Some(port) = parts.next().and_then(number).filter(|p| *p <= 65535) else {
+                    return Ok(false);
+                };
+                let Some(proto) = parts.next() else {
+                    return Ok(false);
+                };
+                key.is_none_or(|k| {
+                    let mut parts = k.splitn(2, |b| *b == b'/');
+                    let name = parts.next().unwrap();
+                    parts.next().is_none_or(|p| p == proto)
+                        && number(name).map_or_else(|| matches_name(name), |n| n == port)
+                })
+            }
+            "protocols" => number(b).is_some_and(|n| {
+                key.is_none_or(|k| number(k).map_or_else(|| matches_name(k), |v| v == n))
+            }),
+            "networks" => {
+                let Some(net) = network(b) else {
+                    return Ok(false);
+                };
+                second = net.to_string().into_bytes();
+                key.is_none_or(|k| network(k).map_or_else(|| matches_name(k), |v| v == net))
+            }
+            _ => false,
+        };
+        if !found {
+            return Ok(false);
+        }
+        let width: usize = match db {
+            "hosts" => 16,
+            "ethers" => 0,
+            _ => 22,
+        };
+        out.write_all(&first)?;
+        out.write_all(&[b' '; 22][..width.saturating_sub(first.len()).max(1)])?;
+        out.write_all(&second)?;
+        for alias in aliases {
+            out.write_all(b" ")?;
+            out.write_all(alias)?;
+        }
+    }
+    out.write_all(b"\n")?;
+    Ok(true)
+}
+fn lookup(db: &str, data: &[u8], keys: &[&[u8]], out: &mut impl Write) -> io::Result<u8> {
+    let lines = data.split(|b| *b == 10);
+    if keys.is_empty() {
+        for line in lines {
+            print_record(db, line, None, out)?;
+        }
+        return Ok(0);
+    }
+    let mut status = 0;
+    for &key in keys {
+        let mut found = false;
+        for line in lines.clone() {
+            if print_record(db, line, Some(key), out)? {
+                found = true;
+                if db != "hosts" {
+                    break;
+                }
+            }
+        }
+        if !found {
+            status = 2
+        }
+    }
+    Ok(status)
+}
+fn run(args: &[OsString]) -> io::Result<u8> {
+    let opts = bu_opt::getopt_native(
+        &[
+            Spec::new("service", Some('s'), Required),
+            Spec::new("no-idn", Some('i'), Flag),
+            Spec::new("help", Some('?'), Flag),
+            Spec::new("usage", None, Flag),
+            Spec::new("version", Some('V'), Flag),
+        ],
+        args,
+    );
+    let opts = match opts {
+        Ok(o) => o,
+        Err(msg) => {
+            io::stderr().write_all(b"getent: ")?;
+            io::stderr().write_all(msg.as_bytes())?;
+            eprintln!("\n{HINT}");
+            return Ok(1);
+        }
+    };
+    let mut files = true;
+    for o in opts.options {
+        match o.name {
+            "version" => {
+                println!("getent (Breenix Wonderland) {}", env!("CARGO_PKG_VERSION"));
+                return Ok(0);
+            }
+            "help" | "usage" => {
+                println!("Usage: getent [-i] [-s [DATABASE:]files] DATABASE [KEY ...]\nPrint local records in file or key order. Names are read literally.\nDatabases: {}",DATABASES.join(" "));
+                return Ok(0);
+            }
+            "service" => {
+                let value = o.value.unwrap().as_bytes();
+                let mut p = value.splitn(2, |b| *b == b':');
+                let name = p.next().unwrap();
+                match p.next() {
+                    None => files = name == b"files",
+                    Some(s) if opts.operands.first().is_some_and(|d| d.as_bytes() == name) => {
+                        files = s == b"files"
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some((db, keys)) = opts.operands.split_first() else {
+        eprintln!("getent: wrong number of arguments\n{HINT}");
+        return Ok(1);
+    };
+    let Some(db) = db.to_str().filter(|s| DATABASES.contains(s)) else {
+        io::stderr().write_all(b"Unknown database: ")?;
+        io::stderr().write_all(db.as_bytes())?;
+        eprintln!();
+        println!("{HINT}");
+        return Ok(1);
+    };
+    if db == "ethers" && keys.is_empty() {
+        eprintln!("Enumeration not supported on ethers");
+        return Ok(3);
+    }
+    let data = if files {
+        std::fs::read(format!("/etc/{db}")).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let keys: Vec<_> = keys.iter().map(|s| s.as_bytes()).collect();
+    lookup(db, &data, &keys, &mut io::stdout().lock())
+}
+pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    ExitCode::from(run(&argv.skip(1).collect::<Vec<_>>()).unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn database_specific_keys_and_aliases() {
+        for (db, row, key, expected) in [
+            ("group", "staff:x:25:a,b", "25", "staff:x:25:a,b\n"),
+            ("shadow", "u:!:1:0:3:2:::", "u", "u:!:1:0:3:2:::\n"),
+            ("gshadow", "g:!:a:b", "g", "g:!:a:b\n"),
+            (
+                "services",
+                "demo 5/udp alias # unused",
+                "alias/udp",
+                "demo                  5/udp alias\n",
+            ),
+            (
+                "protocols",
+                "tcp 6 TCP",
+                "6",
+                "tcp                   6 TCP\n",
+            ),
+            ("ethers", "00:01:02:03:04:05 n", "n", "0:1:2:3:4:5 n\n"),
+        ] {
+            let mut out = Vec::new();
+            assert_eq!(
+                lookup(db, row.as_bytes(), &[key.as_bytes()], &mut out).unwrap(),
+                0
+            );
+            assert_eq!(out, expected.as_bytes());
+        }
+        let address = std::net::Ipv4Addr::LOCALHOST;
+        let mut out = Vec::new();
+        let row = format!("{address} n alias");
+        assert_eq!(
+            lookup("hosts", row.as_bytes(), &[b"ALIAS"], &mut out).unwrap(),
+            0
+        );
+        assert_eq!(out, format!("{address:<16}n alias\n").as_bytes());
+        out.clear();
+        let row = format!("net {address} alias");
+        assert_eq!(
+            lookup(
+                "networks",
+                row.as_bytes(),
+                &[address.to_string().as_bytes()],
+                &mut out
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            out,
+            format!("net                   {address} alias\n").as_bytes()
+        );
+    }
+    #[test]
+    fn keys_in_order_including_misses_and_raw_bytes() {
+        let mut out = Vec::new();
+        let data = b"n\xff:x:3:4::/:/\nother:x:2:4::/:/\n";
+        assert_eq!(
+            lookup("passwd", data, &[b"2", b"absent", b"n\xff"], &mut out).unwrap(),
+            2
+        );
+        assert_eq!(out, b"other:x:2:4::/:/\nn\xff:x:3:4::/:/\n");
+    }
+}
