@@ -154,10 +154,24 @@ impl Archive {
     fn add(&mut self, a: &Args, p: &Path, seen: &mut BTreeSet<(u64, u64)>) -> Result<()> {
         let meta = if p == Path::new("-") {
             None
-        } else if a.has(b'y') {
-            Some(fs::symlink_metadata(p)?)
         } else {
-            Some(fs::metadata(p)?)
+            let result = if a.has(b'y') { fs::symlink_metadata(p) } else { fs::metadata(p) };
+            match result {
+                Ok(m) => Some(m),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    if !a.has(b'q') {
+                        let mut out: Box<dyn Write> = if a.paths[0] == b"-" {
+                            Box::new(io::stderr())
+                        } else {
+                            Box::new(io::stdout())
+                        };
+                        out.write_all(b"\tzip warning: name not matched: ")?;
+                        line(&mut out, p.as_os_str().as_bytes())?;
+                    }
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            }
         };
         let mut name = p.as_os_str().as_bytes().to_vec();
         while name.starts_with(b"./") || name.starts_with(b"/") {

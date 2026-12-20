@@ -132,3 +132,9 @@ class Archives(unittest.TestCase):
                 archive.writestr(str(i), b"x" * 20000)
         result = self.invoke("zipsplit", "-t", "big.zip")
         self.assertTrue(result.stdout.startswith(b"4 zip files"), result.stdout)
+
+    def test_missing(self):
+        (self.dir / "exists").write_bytes(b"x")
+        result = self.invoke("zip", "m.zip", "exists", "missing")
+        self.assertIn(b"name not matched: missing", result.stdout)
+        self.assertEqual(members(self.dir / "m.zip"), {"exists": b"x"})
