@@ -371,6 +371,8 @@ impl Format<'_> {
         let mut input = self
             .custom
             .unwrap_or_else(|| record.layout(self.terse).as_bytes());
+        // A bare %N enables quoting for the entire custom format.
+        let quote_names = self.custom.is_some() && input.windows(2).any(|w| w == b"%N");
         let name = path.as_os_str().as_encoded_bytes();
         let mut failed = false;
         while let Some((&byte, tail)) = input.split_first() {
@@ -458,7 +460,7 @@ impl Format<'_> {
                 }
                 b'n' | b'N' if code == b'n' || matches!(record, Record::File(_)) => {
                     let quote = |bytes: &[u8]| {
-                        if self.custom.is_none() {
+                        if self.custom.is_none() || (code == b'N' && !quote_names) {
                             bytes.to_vec()
                         } else if let Some(style) = self.quote {
                             style.quote_bytes(bytes)
@@ -466,13 +468,12 @@ impl Format<'_> {
                             bu_quote::diagnostic(OsStr::from_bytes(bytes)).into_bytes()
                         }
                     };
-                    let mut text = quote(name);
+                    field.write_name(out, &quote(name))?;
                     if code == b'N' && matches!(record,Record::File(m) if m.is_symlink()) {
                         let target = fs::read_link(path)?;
-                        text.extend_from_slice(b" -> ");
-                        text.extend_from_slice(&quote(target.as_os_str().as_encoded_bytes()));
+                        out.write_all(b" -> ")?;
+                        field.write_name(out, &quote(target.as_os_str().as_encoded_bytes()))?;
                     }
-                    field.write_name(out, &text)?;
                     continue;
                 }
                 b'C' if matches!(record, Record::File(_)) => {
