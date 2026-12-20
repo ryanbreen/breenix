@@ -68,6 +68,19 @@
       "source": "gnu",
       "fixture": "order"
     },
-    {"id": "skip", "argv": ["-i1", "a.gz", "b"], "source": "gnu", "fixture": "skip"}
+    {"id": "skip", "argv": ["-i1", "a.gz", "b"], "source": "gnu", "fixture": "skip"},
+    {
+      "id": "cve-2005-0758-shell-name",
+      "argv": [
+        "-s",
+        "a|;echo x >pwned;&.gz",
+        "b"
+      ],
+      "source": "manual",
+      "fixture": "cve-2005-0758-shell-name",
+      "tree": [
+        "pwned"
+      ]
+    }
   ]
 }

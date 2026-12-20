@@ -179,7 +179,7 @@ impl Root {
                 if o.verbose {
                     let mut out = o.messages();
                     out.write_all("tar: Deleting ‘".as_bytes())?;
-                    out.write_all(&full)?;
+                    out.write_all(&o.plain(&full))?;
                     writeln!(out, "’")?;
                 }
                 purge(&dir, child, &mut budget)?;

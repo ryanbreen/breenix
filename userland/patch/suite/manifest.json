@@ -234,6 +234,280 @@
     {"id": "input", "argv": ["-i", "change", "-o", "-", "left"], "source": "gnu", "fixture": "input"},
     {"id": "merged", "argv": ["--merge", "-o", "-", "right"], "source": "gnu", "fixture": "pair"},
     {"id": "merge-hunks", "argv": ["--merge", "-o", "-"], "source": "gnu", "fixture": "merge-hunks"},
-    {"id": "merge-placed", "argv": ["--merge", "-o", "-"], "source": "gnu", "fixture": "merge-placed"}
+    {"id": "merge-placed", "argv": ["--merge", "-o", "-"], "source": "gnu", "fixture": "merge-placed"},
+    {
+      "id": "cve-2018-1000156-ed-command",
+      "argv": [
+        "-d",
+        "dest",
+        "-e",
+        "note"
+      ],
+      "source": "manual",
+      "fixture": "cve-2018-1000156-ed-command",
+      "tree": [
+        "dest",
+        "outside",
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2018-20969-ed-read",
+      "argv": [
+        "-d",
+        "dest",
+        "-e",
+        "note"
+      ],
+      "source": "manual",
+      "fixture": "cve-2018-20969-ed-read",
+      "tree": [
+        "dest",
+        "outside",
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2018-20969-ed-write",
+      "argv": [
+        "-d",
+        "dest",
+        "-e",
+        "note"
+      ],
+      "source": "manual",
+      "fixture": "cve-2018-20969-ed-write",
+      "tree": [
+        "dest",
+        "outside",
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2019-13638-shell-name",
+      "argv": [
+        "-d",
+        "dest",
+        "-p0"
+      ],
+      "source": "manual",
+      "fixture": "cve-2019-13638-shell-name",
+      "tree": [
+        "dest",
+        "outside",
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2019-13636-target-link",
+      "argv": [
+        "-d",
+        "dest",
+        "-p0"
+      ],
+      "source": "manual",
+      "fixture": "cve-2019-13636-target-link",
+      "tree": [
+        "dest",
+        "outside",
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2019-13636-reject-link",
+      "argv": [
+        "-d",
+        "dest",
+        "-p0"
+      ],
+      "source": "manual",
+      "fixture": "cve-2019-13636-reject-link",
+      "tree": [
+        "dest",
+        "outside",
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2019-13636-backup-link",
+      "argv": [
+        "-d",
+        "dest",
+        "-b",
+        "-p0"
+      ],
+      "source": "manual",
+      "fixture": "cve-2019-13636-backup-link",
+      "tree": [
+        "dest",
+        "outside",
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2015-1196-link-patch",
+      "argv": [
+        "-d",
+        "dest",
+        "-p0"
+      ],
+      "source": "manual",
+      "fixture": "cve-2015-1196-link-patch",
+      "tree": [
+        "dest",
+        "outside",
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2015-1396-existing-link",
+      "argv": [
+        "-d",
+        "dest",
+        "-p0"
+      ],
+      "source": "manual",
+      "fixture": "cve-2015-1396-existing-link",
+      "tree": [
+        "dest",
+        "outside",
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2015-1395-rename",
+      "argv": [
+        "-d",
+        "dest",
+        "-p1"
+      ],
+      "source": "manual",
+      "fixture": "cve-2015-1395-rename",
+      "tree": [
+        "dest",
+        "outside",
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2018-6951-mangled-rename",
+      "argv": [
+        "-d",
+        "dest",
+        "-p1"
+      ],
+      "source": "manual",
+      "fixture": "cve-2018-6951-mangled-rename",
+      "tree": [
+        "dest",
+        "outside",
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2010-4651-parent",
+      "argv": [
+        "-d",
+        "dest",
+        "-p0"
+      ],
+      "source": "manual",
+      "fixture": "cve-2010-4651-parent",
+      "tree": [
+        "dest",
+        "outside",
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2010-4651-stripped",
+      "argv": [
+        "-d",
+        "dest",
+        "-p1"
+      ],
+      "source": "manual",
+      "fixture": "cve-2010-4651-stripped",
+      "tree": [
+        "dest",
+        "outside",
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2018-6952-short-context",
+      "argv": [
+        "-d",
+        "dest",
+        "-p0"
+      ],
+      "source": "manual",
+      "fixture": "cve-2018-6952-short-context",
+      "tree": [
+        "dest",
+        "outside",
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2019-20633-crossed-context",
+      "argv": [
+        "-d",
+        "dest",
+        "-p0"
+      ],
+      "source": "manual",
+      "fixture": "cve-2019-20633-crossed-context",
+      "tree": [
+        "dest",
+        "outside",
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2021-45261-empty-context",
+      "argv": [
+        "-d",
+        "dest",
+        "-p0"
+      ],
+      "source": "manual",
+      "fixture": "cve-2021-45261-empty-context",
+      "tree": [
+        "dest",
+        "outside",
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2014-9637-huge-count",
+      "argv": [
+        "-d",
+        "dest",
+        "-p0"
+      ],
+      "source": "manual",
+      "fixture": "cve-2014-9637-huge-count",
+      "tree": [
+        "dest",
+        "outside",
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2016-10713-bare-newline",
+      "argv": [
+        "-d",
+        "dest",
+        "-p0"
+      ],
+      "source": "manual",
+      "fixture": "cve-2016-10713-bare-newline",
+      "tree": [
+        "dest",
+        "outside",
+        "pwned"
+      ]
+    }
   ]
 }

@@ -24,6 +24,8 @@ Names and file data retain their original bytes.
 .B \-l
 List sizes, local dates, times, and names in directory order.
 Include the total length and number of selected entries.
+Control characters in names appear as a caret and a letter, such as ^M.
+On a terminal, delete and U+0080 to U+009F appear as backslash escapes.
 .TP
 .B \-p
 Write the selected data to standard output in archive order without

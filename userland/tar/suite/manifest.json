@@ -803,6 +803,315 @@
     {"id": "check-link", "argv": ["-clf", "a", "-b1", "--checkpoint=32", "--checkpoint-action=exec=ln x y", "pad", "x"], "source": "gnu", "fixture": "link-probe"},
     {"id": "fmt-action", "argv": ["-t", "--checkpoint=1", "--checkpoint-action=echo=\"%u:%{READ,WRITE}T\""], "source": "gnu"},
     {"id": "checked-links", "argv": ["-cf", "-", "--check-links", "--dereference", "--mtime=@946684800", "--numeric-owner", "--owner=0", "--group=0", "member"], "source": "gnu", "fixture": "archive-member"},
-    {"id": "sparse", "argv": ["-cSf", "-", "-b1", "--checkpoint=32", "--checkpoint-action=exec=tar -xf -", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "pad", "member"], "source": "gnu", "fixture": "sparse-pad"}
+    {"id": "sparse", "argv": ["-cSf", "-", "-b1", "--checkpoint=32", "--checkpoint-action=exec=tar -xf -", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "pad", "member"], "source": "gnu", "fixture": "sparse-pad"},
+    {
+      "id": "cve-2025-45582-second-archive",
+      "argv": [
+        "-xf",
+        "-",
+        "-C",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2025-45582-second-archive",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2025-45582-one-archive",
+      "argv": [
+        "-xf",
+        "-",
+        "-C",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2025-45582-one-archive",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2016-6321-requested-name",
+      "argv": [
+        "-xf",
+        "-",
+        "-C",
+        "dest",
+        "etc/motd"
+      ],
+      "source": "manual",
+      "fixture": "cve-2016-6321-requested-name",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2001-1267-parent",
+      "argv": [
+        "-xf",
+        "-",
+        "-C",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2001-1267-parent",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2002-0399-rooted-parent",
+      "argv": [
+        "-xf",
+        "-",
+        "-C",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2002-0399-rooted-parent",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2002-1216-link-then-file",
+      "argv": [
+        "-xf",
+        "-",
+        "-C",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2002-1216-link-then-file",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2005-1918-inner-parent",
+      "argv": [
+        "-xf",
+        "-",
+        "-C",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2005-1918-inner-parent",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2007-4131-double-slash",
+      "argv": [
+        "-xf",
+        "-",
+        "-C",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2007-4131-double-slash",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2007-4131-link-target",
+      "argv": [
+        "-xf",
+        "-",
+        "-C",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2007-4131-link-target",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2006-6097-names-record",
+      "argv": [
+        "-xf",
+        "-",
+        "-C",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2006-6097-names-record",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2006-0300-record-length",
+      "argv": [
+        "-xf",
+        "-",
+        "-C",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2006-0300-record-length",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2019-9923-sparse-map",
+      "argv": [
+        "-xf",
+        "-",
+        "-C",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2019-9923-sparse-map",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2021-20193-long-name-size",
+      "argv": [
+        "-xf",
+        "-",
+        "-C",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2021-20193-long-name-size",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2022-48303-blank-time",
+      "argv": [
+        "-xf",
+        "-",
+        "-C",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2022-48303-blank-time",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2023-39804-attribute-name",
+      "argv": [
+        "-x",
+        "--xattrs",
+        "-f",
+        "-",
+        "-C",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2023-39804-attribute-name",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2005-2541-set-id",
+      "argv": [
+        "-xf",
+        "-",
+        "-C",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2005-2541-set-id",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2007-4476-long-prefix",
+      "argv": [
+        "-xf",
+        "-",
+        "-C",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2007-4476-long-prefix",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2011-5325-hard-link",
+      "argv": [
+        "-xf",
+        "-",
+        "-C",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2011-5325-hard-link",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2025-46394-list-name",
+      "argv": [
+        "-tf",
+        "-"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "cve-2025-46394-list-target",
+      "argv": [
+        "-tvf",
+        "a.tar"
+      ],
+      "source": "manual",
+      "fixture": "cve-2025-46394-list-target",
+      "env": {
+        "BTEST_TERMINAL": "1",
+        "TZ": "UTC"
+      }
+    },
+    {
+      "id": "cve-2025-46394-extract-name",
+      "argv": [
+        "-xvf",
+        "-",
+        "-C",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2025-46394-extract-name",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    }
   ]
 }

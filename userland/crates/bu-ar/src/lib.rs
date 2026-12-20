@@ -12,7 +12,7 @@ use format::Source;
 use options::Options;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, Permissions};
-use std::io::{self, Seek, Write};
+use std::io::{self, IsTerminal, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
@@ -56,6 +56,9 @@ fn line(s: &[u8]) -> io::Result<()> {
     let mut out = io::stdout().lock();
     out.write_all(s)?;
     out.write_all(b"\n")
+}
+fn shown(name: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    bu_quote::shown(name, io::stdout().is_terminal())
 }
 fn warning(s: &[u8]) -> io::Result<()> {
     io::stderr()
@@ -139,7 +142,7 @@ impl Options {
 
     fn action(&self, tag: u8, name: &[u8]) -> Result<()> {
         if self.verbose {
-            line(&[&[tag][..], b" - ", name].concat())?;
+            line(&[&[tag][..], b" - ", &shown(name)].concat())?;
         }
         Ok(())
     }

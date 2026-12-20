@@ -82,6 +82,15 @@ A newer replay may include cases the release did not declare. They remain
 in the recorded totals. They neither make a suite incomplete nor replace
 a missing declared case. Listing an issue grants no exemption.
 
+## Deliberately safer than GNU
+
+[safer-than-gnu.tsv](safer-than-gnu.tsv) lists the places where a command refuses
+or escapes something that the reference program accepts. The reference is the GNU
+program in the pinned image, or Info-ZIP's for `unzip`. The page prints the rows
+without the case name. Add a row when a command is made stricter on purpose, and run
+the reference in the pinned image to fill in its column. The case must be in
+[SOURCES.tsv](../../tests/outside/SOURCES.tsv) and must pass on Linux.
+
 ## Shell acid battery
 
 The page reads each `shell-acid/HOST-ARCH.json` beside the manifest and shows

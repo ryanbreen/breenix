@@ -213,6 +213,29 @@
     {"id": "ignoreeof", "source": "manual", "argv": ["-i", "-o", "ignoreeof"], "env": {"TERM": "xterm", "PS1": "$(echo ready >>/dev/tty)\n"}, "steps": [{"wait": "ready", "row": 1, "col": 1}, {"send": "\u0004"}, {"wait": "ready", "row": 2, "col": 1}, {"send": "exit\r"}, {"exit": true}]},
     {"id": "login", "argv": [], "source": "manual"},
     {"id": "names", "argv": [], "source": "manual"},
-    {"id": "interactive-exec", "argv": ["-ic", "exec kill -TERM $$"], "source": "manual"}
+    {"id": "interactive-exec", "argv": ["-ic", "exec kill -TERM $$"], "source": "manual"},
+    {
+      "id": "cve-2014-6271-trailing-command",
+      "argv": [],
+      "source": "manual",
+      "env": {
+        "x": "() { :; }; echo x >pwned"
+      },
+      "tree": [
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2014-7169-cut-function",
+      "argv": [],
+      "source": "manual",
+      "env": {
+        "x": "() { (a)=>\\"
+      },
+      "tree": [
+        "echo",
+        "safe"
+      ]
+    }
   ]
 }

@@ -1,4 +1,5 @@
 //! File and DNS lookups from getent(1). Keys and names are byte strings.
+#![forbid(unsafe_code)]
 use bu_opt::{Arg::*, Spec};
 use std::{
     ffi::OsString,

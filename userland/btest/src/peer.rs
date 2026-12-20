@@ -1,4 +1,6 @@
 //! The parent binds before launching the client. Every reply stays on loopback.
+#[path = "advisory.rs"]
+mod advisory;
 #[path = "download.rs"]
 mod download;
 #[path = "../../ntpd/suite/peer.rs"]
@@ -49,6 +51,16 @@ pub fn port(program: &str, id: &str) -> Option<u16> {
         // 49408 carries the data of the FTP download.
         ("wget", "digest") => 49409,
         ("wget", "retry") => 49410,
+        ("wget", "cve-2010-2252-redirect-name") => 49421,
+        ("wget", "cve-2004-1487-redirect-parent") => 49422,
+        ("wget", "cve-2017-13089-redirect-chunk") => 49423,
+        ("wget", "cve-2017-13090-negative-chunk") => 49424,
+        ("wget", "cve-2021-31879-redirect-login") => 49425,
+        ("wget", "cve-2016-4971-redirect-ftp") => 49426,
+        ("wget", "cve-2004-1488-header-escape") => 49427,
+        ("wget", "cve-2025-60876-target-bytes") => 49428,
+        ("wget", "cve-2024-38428-login-semicolon") => 49429,
+        ("wget", "cve-2024-10524-short-form") => 49430,
         ("curl", "chunk") => 49401,
         ("curl", "head") => 49402,
         ("curl", "secure") => 49405,
@@ -77,7 +89,8 @@ impl Peer {
             return Ok(p);
         };
         let addr = (Ipv4Addr::LOCALHOST, port);
-        if matches!(port, 49355 | 49357 | 49360 | 49363..=49368 | 49401..=49407 | 49409..=49415) {
+        if matches!(port, 49355 | 49357 | 49360 | 49363..=49368 | 49401..=49407 | 49409..=49415 | 49421..=49430)
+        {
             let listener = TcpListener::bind(addr)?;
             p.listener = Some(listener.try_clone()?);
             p.worker = Some(thread::spawn(move || {
@@ -100,6 +113,7 @@ impl Peer {
                     49401..=49404 | 49406..=49407 | 49409 | 49411..=49412 | 49414 => {
                         download::serve(stream, listener, port)
                     }
+                    49421..=49430 => advisory::serve(stream, listener, port),
                     49405 => bu_tls::fixture::serve(stream),
                     49410 => bu_tls::fixture::serve_retry(stream, 32).map(drop),
                     49363..=49365 => submission::ftp(stream, port),

@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 use bu_bytes::{ByteSlice, Unit};
 use bu_locale::Class;
-use std::{ffi::OsStr, io::Write, os::unix::ffi::OsStrExt};
+use std::{borrow::Cow, ffi::OsStr, io::Write, os::unix::ffi::OsStrExt};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Style {
@@ -75,6 +75,27 @@ impl Style {
 pub fn diagnostic(name: impl AsRef<OsStr>) -> String {
     String::from_utf8(shell(name.as_ref().as_bytes(), Style::ShellEscape, true))
         .expect("shell-escape encodes every malformed byte")
+}
+
+/// A name from an archive, for a message that GNU prints unquoted. On a
+/// terminal its control characters become escapes, so it cannot move the
+/// cursor or rewrite the screen (CVE-2025-46394). A pipe or file gets the
+/// exact bytes. Bytes that are not UTF-8 pass through.
+pub fn shown(name: &[u8], terminal: bool) -> Cow<'_, [u8]> {
+    let control = |unit: Unit| unit.scalar().is_some_and(char::is_control);
+    if !terminal || !name.units().any(control) {
+        return Cow::Borrowed(name);
+    }
+    let mut out = Vec::with_capacity(name.len() + 8);
+    for (i, unit) in name.unit_indices() {
+        let bytes = &name[i..i + unit.width()];
+        if control(unit) {
+            escape(&mut out, bytes);
+        } else {
+            out.extend_from_slice(bytes);
+        }
+    }
+    Cow::Owned(out)
 }
 
 fn nonprinting(unit: Unit) -> bool {
@@ -179,6 +200,16 @@ fn apostrophe_with_shell_punctuation_uses_single_quotes() {
 }
 
 // bcapture, GNU ls -1dU --quoting-style=STYLE, C.UTF-8, coreutils 9.1.
+#[test]
+fn shown_escapes_controls_only_on_a_terminal() {
+    let name = b"a\x1b[2K\n\x7f\xc2\x9b\x9b\xff\\\xc3\xa9";
+    assert_eq!(shown(name, false), &name[..]);
+    assert_eq!(
+        shown(name, true),
+        &b"a\\033[2K\\n\\177\\302\\233\x9b\xff\\\xc3\xa9"[..]
+    );
+}
+
 #[test]
 fn adjacent_invalid_bytes() {
     use Style::*;

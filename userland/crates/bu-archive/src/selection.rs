@@ -437,7 +437,14 @@ impl<'a> Requests<'a> {
         });
         self.matched |= selected.is_some();
         if selected.is_none() && o.omitted && e.kind() == DIR {
-            io::stderr().write_all(&[b"tar: ", trim_dir(&e.name), b": Omitting\n"].concat())?;
+            io::stderr().write_all(
+                &[
+                    b"tar: ",
+                    &reporting::named(trim_dir(&e.name))[..],
+                    b": Omitting\n",
+                ]
+                .concat(),
+            )?;
         }
         Ok(selected)
     }

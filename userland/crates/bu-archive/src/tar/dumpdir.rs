@@ -75,18 +75,21 @@ pub(crate) fn validate(data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn list(data: &[u8], out: &mut impl Write) -> Result<()> {
+pub(crate) fn list(data: &[u8], o: &Options) -> Result<()> {
+    let mut out = o.messages();
     for (code, name) in records(data) {
         out.write_all(&[code, b' '])?;
+        let mut text = Vec::with_capacity(name.len());
         for &c in name {
             match c {
-                b'\n' => out.write_all(b"\\n")?,
-                b'\t' => out.write_all(b"\\t")?,
-                b'\r' => out.write_all(b"\\r")?,
-                b'\\' => out.write_all(b"\\\\")?,
-                _ => out.write_all(&[c])?,
+                b'\n' => text.extend_from_slice(b"\\n"),
+                b'\t' => text.extend_from_slice(b"\\t"),
+                b'\r' => text.extend_from_slice(b"\\r"),
+                b'\\' => text.extend_from_slice(b"\\\\"),
+                _ => text.push(c),
             }
         }
+        out.write_all(&o.plain(&text))?;
         out.write_all(b"\n")?;
     }
     out.write_all(b"\n")

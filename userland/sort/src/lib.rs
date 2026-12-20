@@ -63,15 +63,22 @@ fn position(s: &str, start: bool) -> Option<String> {
     }
     let number = &s[..s.len() - flags.len()];
     let (field, column) = number.split_once('.').unwrap_or((number, "0"));
-    let field = field.parse::<usize>().ok()?;
-    let column = column.parse::<usize>().ok()?;
+    // A count past the largest integer means the end of the line. Leave room
+    // for the conversion below (CVE-2025-5278).
+    let count = |digits: &str| -> Option<usize> {
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some(digits.parse().unwrap_or(usize::MAX).min(usize::MAX - 1))
+    };
+    let (field, column) = (count(field)?, count(column)?);
     if !start && column == 0 {
         return Some(format!("{field}{flags}"));
     }
     Some(format!(
         "{}.{}{flags}",
-        field.checked_add(1)?,
-        column.checked_add(usize::from(start))?
+        field + 1,
+        column + usize::from(start)
     ))
 }
 

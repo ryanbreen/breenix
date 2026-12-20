@@ -69,6 +69,26 @@
       ],
       "source": "gnu",
       "fixture": "extra"
+    },
+    {
+      "id": "cve-2007-2452-old-format",
+      "argv": [
+        "-d",
+        "db",
+        "a"
+      ],
+      "source": "manual",
+      "fixture": "cve-2007-2452-old-format"
+    },
+    {
+      "id": "cve-2001-1036-offset",
+      "argv": [
+        "-d",
+        "db",
+        "a"
+      ],
+      "source": "manual",
+      "fixture": "cve-2001-1036-offset"
     }
   ]
 }
