@@ -77,7 +77,8 @@ Smoosh is scored by the rules of
 - Standard output is compared only when the case has a `.out` file, and standard
   error only when it has a `.err` file. An empty file is compared.
 - The exit status is 0 when the case has no `.ec` file.
-- A case fails if it is still running after 5 seconds.
+- A case fails if it is still running after 5 seconds. The time starts before the
+  shell does, and an exit that the runner sees only after the limit is a timeout.
 
 An Oils case asserts only the streams that it names, and one without a status
 asserts 0. An Oils or fuzz case has 60 seconds.

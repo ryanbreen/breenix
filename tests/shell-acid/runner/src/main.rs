@@ -255,11 +255,12 @@ fn run_case(
             _ => Ok(()),
         });
     }
+    let deadline = Instant::now() + case.limit;
     let mut child = command.spawn()?;
     let (done, finished) = mpsc::channel();
     let out = capture(child.stdout.take(), done.clone());
     let err = capture(child.stderr.take(), done);
-    let end = wait(&mut child, case.limit)?;
+    let end = wait(&mut child, deadline)?;
     // A background job can still write for a moment after the shell ends.
     let mut open = 2;
     for limit in [GRACE, Duration::from_secs(1)] {
@@ -308,20 +309,21 @@ fn capture(
 }
 
 /// How the shell ended: `exit N`, `signal N`, or `timeout`.
-fn wait(child: &mut Child, limit: Duration) -> io::Result<String> {
-    let deadline = Instant::now() + limit;
+fn wait(child: &mut Child, deadline: Instant) -> io::Result<String> {
     loop {
-        if let Some(status) = child.try_wait()? {
+        let status = child.try_wait()?;
+        // Read after the status, so that an exit counts only if it was in time.
+        if Instant::now() >= deadline {
+            child.kill()?;
+            child.wait()?;
+            return Ok("timeout".to_owned());
+        }
+        if let Some(status) = status {
             return Ok(match (status.code(), status.signal()) {
                 (Some(code), _) => format!("exit {code}"),
                 (None, Some(number)) => format!("signal {number}"),
                 (None, None) => "unknown".to_owned(),
             });
-        }
-        if Instant::now() >= deadline {
-            child.kill()?;
-            child.wait()?;
-            return Ok("timeout".to_owned());
         }
         thread::sleep(Duration::from_millis(2));
     }
@@ -424,6 +426,16 @@ mod tests {
 
     fn temporary(name: &str) -> PathBuf {
         env::temp_dir().join(format!("shell-acid-runner-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn an_exit_seen_after_the_deadline_is_a_timeout() -> io::Result<()> {
+        let mut child = Command::new("true").spawn()?;
+        child.wait()?;
+        let now = Instant::now();
+        assert_eq!(wait(&mut child, now + Duration::from_secs(3600))?, "exit 0");
+        assert_eq!(wait(&mut child, now)?, "timeout");
+        Ok(())
     }
 
     /// Creates `root`, which must not exist, and removes only what it made there.
