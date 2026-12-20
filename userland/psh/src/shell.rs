@@ -12,6 +12,7 @@ use crate::{
 };
 use bu_sys::{
     handlers::time_limit::TimeLimit,
+    screen::poll_input,
     shell::{self as sys, Limit},
     signal::SIGINT,
 };
@@ -19,8 +20,9 @@ use std::{
     collections::{BTreeMap, HashMap},
     ffi::CString,
     io::{self, Write},
+    os::fd::AsFd,
     rc::Rc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// A transfer of control out of the current command. `Shell::status` holds
@@ -652,8 +654,8 @@ pub fn read_until(delimiter: u8, stops: impl Fn() -> bool) -> io::Result<(Bytes,
     Ok((line, end == End::Delimiter))
 }
 
-/// `read_until` with a limit in bytes and one in time. The read itself ends at
-/// the deadline, since another process can take the input that was there.
+/// `read_until` with a limit in bytes and one in time. What comes after the
+/// deadline stays for the next reader.
 pub fn read_part(
     delimiter: u8,
     most: usize,
@@ -662,17 +664,46 @@ pub fn read_part(
 ) -> io::Result<(Bytes, End)> {
     let mut line = Vec::new();
     let seekable = sys::seek_back(0, 0).is_ok();
-    let limit = deadline.map(TimeLimit::new).transpose()?;
+    // Regular files need no readiness wait. In particular, Breenix procfs
+    // omits POLLIN at EOF, and a duplicate has its own file position.
+    let regular = deadline.is_some()
+        && std::fs::File::from(sys::duplicate_owned(io::stdin().as_fd())?)
+            .metadata()
+            .is_ok_and(|m| m.is_file());
+    let limit = deadline
+        .filter(|_| !regular)
+        .map(|deadline| TimeLimit::new(io::stdin().as_fd(), deadline))
+        .transpose()?;
     let stops = || stops() || limit.as_ref().is_some_and(TimeLimit::interrupted);
     while line.len() < most {
-        // The clock decides, also while there is more input.
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Ok((line, End::Time));
-        }
         let mut buffer = [0; 512];
         let want = if seekable { buffer.len() } else { 1 };
         let want = want.min(most - line.len());
-        let count = match sys::read(0, &mut buffer[..want]) {
+        let part = &mut buffer[..want];
+        let read = if let Some(limit) = &limit {
+            if limit.interrupted() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let Some(left) = limit.left() else {
+                return Ok((line, End::Time));
+            };
+            // A trap interrupts a wait, but must not split a ready line.
+            let pending = stops();
+            let wait = if pending { Duration::ZERO } else { left };
+            match poll_input(Some(io::stdin().as_fd()), wait) {
+                // The wait can end late, with input that came after the time.
+                Ok(true) if limit.left().is_some() => limit.read(part),
+                Ok(false) if pending => return Err(io::ErrorKind::Interrupted.into()),
+                Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => Err(error),
+            }
+        } else if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Ok((line, End::Time));
+        } else {
+            sys::read(0, part)
+        };
+        let count = match read {
             Ok(count) => count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted && !stops() => continue,
             Err(error) => return Err(error),

@@ -69,29 +69,38 @@ pub mod job_limit {
     }
 }
 
-/// End blocking calls at a time. The alarm clock of the process interrupts
-/// them, so a shared descriptor keeps its flags.
+/// Read until a time, and leave what comes later. The caller waits for input
+/// with poll(2). Another process can take that input first, and then the alarm
+/// clock of the process ends the read. A shared descriptor keeps its flags.
 pub mod time_limit {
     use super::*;
-    use crate::signal::{
-        getitimer, kill, setitimer, sigmask, sigprocmask, Itimerval, Timeval, ITIMER_REAL, SIGALRM,
-        SIG_BLOCK, SIG_IGN, SIG_SETMASK,
+    use crate::{
+        shell,
+        signal::{
+            getitimer, kill, setitimer, sigmask, sigprocmask, Itimerval, Timeval, ITIMER_REAL,
+            SIGALRM, SIG_BLOCK, SIG_IGN, SIG_SETMASK,
+        },
     };
     use std::{
-        sync::atomic::AtomicBool,
+        os::fd::{AsRawFd, BorrowedFd, OwnedFd},
+        sync::atomic::{AtomicBool, AtomicI32},
         time::{Duration, Instant},
     };
 
-    /// The clock rings again after this time, because its first signal can
-    /// come just before a call begins.
-    const AGAIN: Duration = Duration::from_millis(10);
-    /// macOS refuses a longer time, setitimer(2).
+    /// macOS refuses a longer time, setitimer(2) and select(2).
     const LONGEST: Duration = Duration::from_secs(100_000_000);
 
     /// Whether the interval timer is the limit's own.
     static OWN: AtomicBool = AtomicBool::new(false);
+    /// Whether the process did not want to see SIGALRM.
+    static QUIET: AtomicBool = AtomicBool::new(false);
     /// Whether a SIGALRM came that the limit did not cause.
     static OTHER: AtomicBool = AtomicBool::new(false);
+    /// Whether the input is closed.
+    static OVER: AtomicBool = AtomicBool::new(false);
+    /// The limit's copy of the input, and a pipe without a writer.
+    static INPUT: AtomicI32 = AtomicI32::new(-1);
+    static EMPTY: AtomicI32 = AtomicI32::new(-1);
 
     extern "C" fn ring(_: i32, info: *const i32, _: *const ()) {
         // siginfo_t begins with si_signo, si_errno, and si_code. Then BSD has
@@ -105,8 +114,16 @@ pub mod time_limit {
         // SAFETY: sigaction(2) gives this handler a live siginfo_t, which is
         // longer than these four integers. Std has no signal handlers.
         let field = unsafe { info.add(field).read() };
-        if field != timer || !OWN.load(Relaxed) {
+        let other = field != timer || !OWN.load(Relaxed);
+        if other {
             OTHER.store(true, Relaxed);
+        }
+        if !other || !QUIET.load(Relaxed) {
+            // A blocked read fails now, and one that has not begun finds the
+            // end of the empty pipe. dup2(2) is async-signal-safe, and it
+            // leaves errno alone when it succeeds.
+            OVER.store(true, Relaxed);
+            let _ = shell::replace(EMPTY.load(Relaxed), INPUT.load(Relaxed));
         }
     }
 
@@ -123,56 +140,83 @@ pub mod time_limit {
         }
     }
 
-    /// While this lives, a blocking call fails with EINTR at the deadline. The
-    /// caller looks at its own clock then. At the end, the action and mask of
-    /// SIGALRM and the interval timer are as before. The process must run one
-    /// thread, since the signal could go to another one.
+    /// While this lives, `read` fails with EINTR from the deadline on. At the
+    /// end, the action and mask of SIGALRM and the interval timer are as before.
+    /// The process must run one thread, since the signal could go to another
+    /// one, and it can have one limit at a time.
     pub struct TimeLimit {
         action: Sigaction,
         mask: u64,
         timer: Itimerval,
         start: Instant,
-        /// Whether the process did not want to see SIGALRM.
+        deadline: Instant,
         quiet: bool,
         own: bool,
+        input: OwnedFd,
+        _empty: OwnedFd,
     }
 
     impl TimeLimit {
-        pub fn new(deadline: Instant) -> io::Result<Self> {
+        pub fn new(input: BorrowedFd<'_>, deadline: Instant) -> io::Result<Self> {
             let start = Instant::now();
+            let input = shell::duplicate_owned(input)?;
+            let empty = OwnedFd::from(io::pipe()?.0);
             let (mut timer, mut mask) = (Itimerval::default(), 0);
             getitimer(ITIMER_REAL, &mut timer)?;
             sigprocmask(SIG_BLOCK, None, Some(&mut mask))?;
-            OTHER.store(false, Relaxed);
-            OWN.store(false, Relaxed);
+            let mut action = Sigaction::default();
+            sigaction(SIGALRM, None, Some(&mut action))?;
+            let quiet = action.handler == SIG_IGN || mask & sigmask(SIGALRM) != 0;
+            for flag in [&OTHER, &OWN, &OVER] {
+                flag.store(false, Relaxed);
+            }
+            QUIET.store(quiet, Relaxed);
+            INPUT.store(input.as_raw_fd(), Relaxed);
+            EMPTY.store(empty.as_raw_fd(), Relaxed);
             let ring = Sigaction {
                 handler: Handler::call_with_info(ring),
                 ..Sigaction::default()
             };
-            let mut action = Sigaction::default();
-            sigaction(SIGALRM, Some(&ring), Some(&mut action))?;
+            sigaction(SIGALRM, Some(&ring), None)?;
             let left = deadline.saturating_duration_since(start);
             let theirs = time(timer.it_value);
-            let quiet = action.handler == SIG_IGN || mask & sigmask(SIGALRM) != 0;
             let limit = Self {
                 action,
                 mask,
                 timer,
                 start,
+                deadline,
                 quiet,
                 // An alarm that was set before and comes first stays.
                 own: quiet || theirs.is_zero() || theirs > left,
+                input,
+                _empty: empty,
             };
             if limit.own {
                 OWN.store(true, Relaxed);
                 let next = Itimerval {
-                    it_interval: timeval(AGAIN),
                     it_value: timeval(left),
+                    ..Itimerval::default()
                 };
                 setitimer(ITIMER_REAL, &next, None)?;
             }
             sigprocmask(SIG_SETMASK, Some(&(mask & !sigmask(SIGALRM))), None)?;
             Ok(limit)
+        }
+
+        /// The time that is left until the deadline, if any.
+        pub fn left(&self) -> Option<Duration> {
+            let left = self.deadline.saturating_duration_since(Instant::now());
+            (!left.is_zero() && !OVER.load(Relaxed)).then(|| left.min(LONGEST))
+        }
+
+        /// Read what is there. The call fails with EINTR when the time is over.
+        pub fn read(&self, bytes: &mut [u8]) -> io::Result<usize> {
+            match shell::read(self.input.as_raw_fd(), bytes) {
+                // This can be the end of the empty pipe.
+                Ok(0) if OVER.load(Relaxed) => Err(io::ErrorKind::Interrupted.into()),
+                result => result,
+            }
         }
 
         /// Whether a SIGALRM came that is not the limit's and that the process
