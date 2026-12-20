@@ -73,6 +73,31 @@ fn files_escape_special_bytes_and_resume_after_escaped_spaces() {
 }
 
 #[test]
+fn quoted_javascript_paths_keep_the_call_and_string_delimiter() {
+    let dir = Directory::new("js");
+    fs::create_dir(dir.0.join("two words")).unwrap();
+    for call in [r#"readFile(""#, r#"exec("ls", ""#, "readFile('"] {
+        let prefix = format!("{call}{}/", dir.0.display());
+        let (line, _) = tab(format!("{prefix}tw").as_bytes(), OsStr::new(""));
+        assert_eq!(line, format!("{prefix}two words/").as_bytes());
+    }
+}
+
+#[test]
+fn quoted_path_before_closing_quote_stays_balanced() {
+    let dir = Directory::new("quoted");
+    dir.file(b"two words", 0o644);
+    let mut line = format!("cat \"{}/two wo\"", dir.0.display()).into_bytes();
+    let mut cursor = line.len() - 1;
+    completion::complete(&mut line, &mut cursor, &[], OsStr::new(""), Vec::new);
+    assert_eq!(line[cursor], b'"');
+    assert_eq!(
+        bsh_words::byte_words(&line).unwrap()[1],
+        dir.0.join("two words").as_os_str().as_bytes()
+    );
+}
+
+#[test]
 fn tilde_and_environment_names() {
     let complete = |line| tab(line, OsStr::new("")).0;
     let home = std::env::var_os("HOME").unwrap();

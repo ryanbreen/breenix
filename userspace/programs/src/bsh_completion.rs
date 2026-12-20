@@ -30,6 +30,28 @@ fn escape(bytes: &[u8]) -> Vec<u8> {
     result
 }
 
+fn quoted_suffix(bytes: &[u8], quote: u8, js: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &b in bytes {
+        if js {
+            match b {
+                b'\n' => out.extend(b"\\n"),
+                b'\r' => out.extend(b"\\r"),
+                _ if b == quote || b == b'\\' => out.extend([b'\\', b]),
+                _ => out.push(b),
+            }
+        } else if quote == b'\'' && b == quote {
+            out.extend(b"'\\''");
+        } else {
+            if quote == b'"' && matches!(b, b'"' | b'\\' | b'$' | b'\x60') {
+                out.push(b'\\');
+            }
+            out.push(b);
+        }
+    }
+    out
+}
+
 pub fn executable(path: &Path) -> bool {
     path.is_file()
         && bu_sys::check_access(path.as_os_str().as_bytes(), bu_sys::Access::EXECUTE).is_ok()
@@ -126,8 +148,22 @@ pub fn complete<I: IntoIterator<Item = std::ffi::OsString>>(
     let Ok(word) = bsh_words::scan(&line[..*cursor], |_| command = false) else {
         return vec![];
     };
-    let raw = &line[word.start..*cursor];
     let mut bytes = word.bytes;
+    let mut start = word.start;
+    let mut js = false;
+    let mut quote = word.quote;
+    if let Some((at, decoded)) = word.opening {
+        js = matches!(line[..at].trim_ascii_end().last(), Some(b'(' | b',' | b'='));
+        if js {
+            start = at;
+            bytes.drain(..decoded);
+            command = false;
+        }
+        if at == start {
+            quote = Some(line[at]);
+        }
+    }
+    let raw = &line[start..*cursor];
     let variable = raw.starts_with(b"$") || raw.starts_with(b"\"$");
     let mut base = &[][..];
     let mut choices = if variable {
@@ -162,6 +198,19 @@ pub fn complete<I: IntoIterator<Item = std::ffi::OsString>>(
         let shared = common_prefix(first, choices.last().unwrap());
         // A byte already typed may be the start of several distinct scalars.
         let prefix = &first[..shared.len().max(bytes.len() - base.len())];
+        // Keep the caller's syntax intact. Insert only the new bytes, inside
+        // the delimiters even if the cursor is just past a closing quote.
+        if let Some(q) = quote.filter(|_| !raw.starts_with(b"~")) {
+            let closed = word.quote.is_none();
+            let pos = *cursor - usize::from(closed);
+            let mut suffix = quoted_suffix(&prefix[bytes.len() - base.len()..], q, js);
+            if !closed && *cursor == line.len() && choices.len() == 1 && !prefix.ends_with(b"/") {
+                suffix.push(q);
+            }
+            *cursor += suffix.len();
+            line.splice(pos..pos, suffix);
+            return choices;
+        }
         let mut replacement = if variable {
             [b"$".as_slice(), &escape(&prefix[1..])].concat()
         } else {

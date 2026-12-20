@@ -24,6 +24,8 @@ pub struct Word {
     pub start: usize,
     pub bytes: Vec<u8>,
     pub quote: Option<u8>,
+    /// Raw and decoded offsets of the last opening delimiter in this word.
+    pub opening: Option<(usize, usize)>,
 }
 
 /// Completion accepts an open quote and needs the raw offset of the final
@@ -46,13 +48,18 @@ pub fn scan(line: &[u8], mut emit: impl FnMut(Vec<u8>)) -> Result<Word, &'static
             }
         } else if word.quote == Some(b) {
             word.quote = None;
+            if at + 1 < line.len() {
+                word.opening = None;
+            }
         } else if word.quote.is_none() && matches!(b, b'\'' | b'"') {
             word.quote = Some(b);
+            word.opening = Some((at, word.bytes.len()));
         } else if word.quote.is_none() && b.is_ascii_whitespace() {
             if word.start < at {
                 emit(core::mem::take(&mut word.bytes));
             }
             word.start = at + 1;
+            word.opening = None;
         } else {
             word.bytes.push(b);
         }
