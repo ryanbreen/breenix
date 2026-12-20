@@ -82,6 +82,9 @@ Redirects cannot select another login.
 .B \-k, \-\-insecure
 Skip peer certificate checks. This permits impersonation.
 .SH OUTPUT
+URLs given with \-\-url and on their own share one sequence.
+The first \-o or \-O applies to the first URL, the second applies
+to the second URL, and so on.
 .TP
 .B \-o, \-\-output FILE
 Write to FILE. A dash selects standard output.
@@ -89,11 +92,26 @@ Write to FILE. A dash selects standard output.
 .B \-O, \-\-remote-name
 Use the final path component of the original URL.
 .TP
+.B \-\-create-dirs
+Create missing parent directories when opening the output file.
+.TP
+.B \-C \-, \-\-continue-at \-
+Resume a download from the length of the local file.
+Before appending, check that the server returned a partial response
+starting at that offset. Numeric offsets and combining this option
+with \-r are unsupported.
+.TP
 .B \-i, \-\-include
-Include response headers. Use \-D FILE to save headers separately.
+Include response headers. With \-L, both \-i and \-I hold redirect
+headers until the final response, up to 3200 KiB per transfer.
+.TP
+.B \-D, \-\-dump-header FILE
+Write each response's headers in arrival order across redirects and
+successive URLs. A dash selects standard output.
 .TP
 .B \-f, \-\-fail
 Suppress error bodies and exit 22 for HTTP status 400 or above.
+If a redirect chain ends in an HTTP error, leave the output file untouched.
 .B \-\-fail-with-body
 keeps the body.
 .TP
