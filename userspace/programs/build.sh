@@ -1001,7 +1001,6 @@ STD_BINARIES=(
     "rectangles"
     "biconkit"
     "tones"
-    "fart"
     "http_test"
     "register_init_test"
 

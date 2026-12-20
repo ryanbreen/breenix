@@ -15,7 +15,7 @@ class FixtureInstall(unittest.TestCase):
             base = Path(scratch)
             root, binaries = base / 'root', base / 'binaries'
             binaries.mkdir()
-            names = ('counter', 'fart', 'hello_time', 'spinner', 'tones')
+            names = ('counter', 'hello_time', 'spinner', 'tones')
             for name in names:
                 (binaries / f'{name}.elf').write_bytes(name.encode())
             subprocess.run(
@@ -28,6 +28,14 @@ class FixtureInstall(unittest.TestCase):
                     self.assertEqual(list(root.rglob(name)), [program])
                     self.assertEqual(program.read_bytes(), name.encode())
                     self.assertTrue(os.access(program, os.X_OK))
+
+    def test_fart_is_neither_built_nor_a_bsh_builtin(self):
+        programs = ROOT / 'userspace/programs'
+        cargo = tomllib.loads((programs / 'Cargo.toml').read_text())
+        self.assertNotIn('fart', [binary['name'] for binary in cargo['bin']])
+        self.assertFalse((programs / 'src/fart.rs').exists())
+        self.assertNotIn('"fart"', (programs / 'build.sh').read_text())
+        self.assertNotIn('"fart"', (programs / 'src/bsh.rs').read_text())
 
     def test_migrated_directories_keep_table_modes_under_private_umask(self):
         with tempfile.TemporaryDirectory() as scratch:
