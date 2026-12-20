@@ -36,10 +36,9 @@ staging, serving and evidence. Direct `metal-run boot` callers build on the host
 | The service container | A small container on the host's shared CPUs (not the CPUs reserved for the x86 gate) with a low memory limit and autostart. It holds the tools (`/opt/breenix-metal`), the site file, `breenix-metal-machine.service`, each boot's driver as its own transient unit (`metal-boot-<id>`, memory ceiling 256 MB) and the authoritative boot store (`/var/lib/breenix-metal`). A proxy device publishes its HTTP port on the host's LAN address. |
 | The build container | A container on the host's shared CPUs (its cpuset is the shared CPUs, outside those reserved for the x86 gate VM) at the lowest CPU priority, with its own memory limit and autostart. A metal build is a private clone per boot, built under one of the container's `metal-build` slots and removed afterwards. Its slots are its own: no x86 gate lease covers them, so a metal build does not wait on an x86 gate build or boot, and the gate VM's timing runs do not share their cores with it. `scripts/host-slots.py` sizes the slots to the container: its CPU count over each build's 4 Cargo jobs, bounded by its memory limit over 4 GiB a build. It holds the pinned toolchain, a clone of the repository, the pinned Rust fork and the metal artifact cache. |
 
-Only the machine service talks to the management controller (Redfish over HTTPS, IPMI over LAN with cipher suite 17
-only), through one queue: at most one request in flight, at least two seconds from the end of one request to the
-start of the next, power requests ahead of the rest. claim-lint:ok: the queue is `Queue` in
-`scripts/metal/metal-machine`, and `tests/metal_tools_test.py` checks the spacing and the ordering.
+Only the machine service talks to the management controller, through one queue: at most one request in flight, at
+least two seconds from the end of one request to the start of the next, power requests ahead of the rest.
+claim-lint:ok: the queue is `Queue` in `scripts/metal/metal-machine`, and `tests/metal_tools_test.py` checks the spacing and the ordering.
 
 ## Delivery
 
@@ -324,7 +323,7 @@ specifications and IEEE 802.3 clauses 22, 28 and 40; its comments cite the guide
 The driver implements no driver/APE handshake and never resets or writes APE state. The published guide
 documents the APE register window but supplies no driver/APE handshake protocol; the bootcode reset mailbox
 handshake above is retained. The coordinator's 2026-10-17 ruling accepts this policy with hardware coexistence
-proof: the dedicated management controller must answer Redfish service-root polls throughout a boot that brings
+proof: the dedicated management controller must answer status polls throughout a boot that brings
 the NIC up and exchanges traffic, and after that boot. The private evidence records the poll interval, responses
 and boot verdict. Packet exchange or management power-off alone does not establish that proof. claim-lint:ok: #1707
 coordinator ruling of 2026-10-17 defines the APE policy and the hardware experiment required to accept it.
@@ -403,8 +402,8 @@ soon as the unit holds, or waits for, the machine lease, so the caller's ssh ses
    The commit's definition files (`docs/metal/boot-path.json` when it exists, `docs/boot-path.json`,
    `xtask/src/boot_stages.rs`, the x86 stage export) are copied into the boot's `definition/`. Test payloads need no
    build: `metal-hang.efi` (below), or an empty stage.
-3. **Pre-flight**, read-only: the power state, the boot override clear, the management NIC dedicated, IPMI and SOL
-   enabled, the HTTP port's link (only while the machine is on: the port has no standby link when it is off, and the
+3. **Pre-flight**, read-only: the power state, the boot override clear, the controller's console
+   settings, the HTTP port's link (only while the machine is on: the port has no standby link when it is off, and the
    firmware's image request shows the link during delivery), and the BIOS settings of the one-time setup. It records
    the baseline boot progress and POST code, so a state left from an earlier power cycle is not read as this boot's.
    Inventory-on-restart must be disabled too, including after an interrupted setup.
@@ -482,7 +481,7 @@ The reaper runs each 15 s, independently of the drivers:
 | A lease past its attempt ceiling, whatever its driver reports | The same, exit **124** |
 | The machine on with no lease (checked each 60 s), still so 120 s after the first such reading; or on under a lease that has not powered it | ForceOff, and a `stray-power-on` event in `machine.json`. The 120 s cover POST and the boot manager's question, which makes an operator's power-on a persistent session ("Persistent sessions") |
 | A persistent session's lease | No attempt ceiling; the reaper ends it like any lease only when its driver's heartbeat stops |
-| A quarantined lease | Retries Redfish ForceOff each 60 s, adds IPMI `chassis power off` from the fourth retry, and lifts the quarantine when a read shows the power Off |
+| A quarantined lease | Retries ForceOff each 60 s, adds a second power-off path from the fourth retry, and lifts the quarantine when a read shows the power Off |
 
 **When power-off fails** (the driver's, the reaper's or reconciliation's), the lease is quarantined: new boots are
 refused (exit 75), and the machine may still be on. The agent that owns the stream reports it. While the container
@@ -1515,12 +1514,10 @@ when each row matches). They are firmware and controller settings; they write no
 | `GenericUsbBoot` | Disabled | Disable generic USB boot |
 | `EmbVideo` | Enabled | Firmware framebuffer and local video output |
 | `InternalUsb` / `UsbManagedPort` | Site `INTERNAL_USB` / `USB_MANAGED_PORT`, read fresh before setup | Preserve and check the internal port and management-only USB port as found |
-| IPMI over LAN | Enabled | SOL's transport and the reaper's second power-off path |
 | Lifecycle Controller `CollectSystemInventoryOnRestart` | Disabled | Shorter POST |
-| An automation account | Administrator role, SOL and IPMI LAN privilege | Revocable apart from the operator's own login; its credential lives only in the site file |
 
 Kept as they are and checked before each boot: `BootMode=Uefi`, Secure Boot off, `SerialPortAddress`,
-`RedirAfterBoot`, `BootSeqRetry`, `ProcX2Apic`, the management NIC on its dedicated port, SOL at 115200.
+`RedirAfterBoot`, `BootSeqRetry`, `ProcX2Apic` and the management controller's console settings. The controller's own setup is not described here.
 
 **The controller re-reads BIOS values only while it collects inventory on restart.** With that collection off, a
 settings job applies but the controller goes on reporting the old values (and lists them as pending), and the
@@ -1670,8 +1667,8 @@ The pure parts have host tests in their own files, run with `rustc --edition=202
 
 ## Files
 
-The **site file** (inside the service container, 0600): `IDRAC_HOST`, `IDRAC_USER`, `IDRAC_PASSWORD`,
-`IDRAC_ACCOUNT_SLOT`, `INTERNAL_USB`, `USB_MANAGED_PORT` (fresh as-found BIOS values), `SATA_MODE` (`AhciMode` under the current disk policy), `BOOT_URL`, `HTTP_LISTEN_PORT`, `HTTP_DEV_INTERFACE`, `HTTP_DEV_ADDRESSING` (`dhcp`, or
+The **site file** (inside the service container, 0600): the management controller's values,
+`INTERNAL_USB`, `USB_MANAGED_PORT` (fresh as-found BIOS values), `SATA_MODE` (`AhciMode` under the current disk policy), `BOOT_URL`, `HTTP_LISTEN_PORT`, `HTTP_DEV_INTERFACE`, `HTTP_DEV_ADDRESSING` (`dhcp`, or
 `static` with `HTTP_DEV_IP`, `HTTP_DEV_MASK`, `HTTP_DEV_GATEWAY`), `REDACT_IDENTIFIERS`, and for
 `install-persistent` and for users suite boots (staged as the test root's `/etc/breenix/test-ssh/operator-account`, which
 `users-hostssh` answers from the boot host) `OPERATOR_USER` and `OPERATOR_SSH_PUBLIC_KEY` ("SSH and the machine state store"),
@@ -1830,7 +1827,6 @@ unless given a Mac `--prebuilt ID`; `--build-on-host` explicitly selects that de
 ```
 scripts/metal/metal-deploy HOST --create         # once: the service container, its limits, proxy and packages
 scripts/metal/metal-deploy HOST [--restart]      # the tools, the unit, metal-run/metal-build and helpers on the host
-metal-setup account --slot N --name NAME          # in the container; three lines on stdin (see its --help)
 metal-setup apply                                 # in the container, under the lease; then the read-back
 ```
 
