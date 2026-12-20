@@ -1,0 +1,3 @@
+0x0000000000001000: run() at trace.cc:7
+0x0000000000001004: run() at trace.cc:10
+ (inlined by) run() at trace.cc:30

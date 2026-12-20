@@ -1,0 +1,49 @@
+.TH C++FILT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+c++filt \- decode Itanium C++ symbol names
+.SH SYNOPSIS
+.B c++filt
+.RI [ OPTIONS ]
+.RI [ NAME ...]
+.SH DESCRIPTION
+Each operand is a complete name. Without operands, the filter reads
+standard input and tries each run of letters, digits, underscores,
+dollar signs, and periods. It copies delimiters and unrecognized names
+unchanged. This lets the filter preserve surrounding assembly text.
+.SH OPTIONS
+.TP
+.BR \-_ ", " \-\-strip\-underscore
+Remove one extra leading underscore before decoding.
+.TP
+.BR \-n ", " \-\-no\-strip\-underscore
+Use the exact input name.
+.TP
+.BR \-p ", " \-\-no\-params
+Omit the function signature.
+.TP
+.BR \-t ", " \-\-types
+Try type encodings too. This may change ordinary single-letter words.
+.TP
+.BR \-i ", " \-\-no\-verbose
+Use short spellings for standard string and stream types.
+.TP
+.BR \-s " STYLE, " \-\-format= STYLE
+Select auto or gnu-v3. Both use the Itanium C++ grammar.
+.TP
+.BR \-r ", " \-R
+Raise or restore the nesting limit. Input depth and expansion size
+remain bounded even with \-r.
+.TP
+.BR \-\-help ", " \-\-version
+Display usage or the version.
+.SH LIMITS
+The decoder handles common types, functions, methods, templates,
+operators, and special names. Complex template expressions, other
+mangling styles, and response files are unsupported.
+.SH EXAMPLES
+.EX
+c++filt _ZN4List3addEi
+nm app | c++filt -p
+.EE
+.SH SEE ALSO
+addr2line(1), nm(1)

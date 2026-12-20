@@ -10,6 +10,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "addr2line"
+version = "0.1.0"
+dependencies = [
+ "bu-demangle",
+ "bu-dwarf",
+ "bu-elf",
+]
+
+[[package]]
 name = "adduser"
 version = "0.1.0"
 dependencies = [
@@ -203,6 +212,7 @@ name = "bu"
 version = "0.1.4"
 dependencies = [
  "addgroup",
+ "addr2line",
  "adduser",
  "adjtimex",
  "agetty",
@@ -258,6 +268,7 @@ dependencies = [
  "csplit",
  "curl",
  "cut",
+ "cxxfilt",
  "date",
  "dc",
  "dd",
@@ -286,6 +297,7 @@ dependencies = [
  "echo",
  "ed",
  "egrep",
+ "elfedit",
  "env",
  "envsubst",
  "ex",
@@ -367,6 +379,7 @@ dependencies = [
  "last",
  "lastb",
  "lastlog",
+ "ldd",
  "less",
  "lesskey",
  "link",
@@ -391,6 +404,7 @@ dependencies = [
  "lzcat",
  "lzma",
  "lzop",
+ "m4",
  "man",
  "mcookie",
  "md5sum",
@@ -423,12 +437,15 @@ dependencies = [
  "nice",
  "nisdomainname",
  "nl",
+ "nm",
  "nohup",
  "nologin",
  "nproc",
  "nslookup",
  "ntpd",
  "numfmt",
+ "objcopy",
+ "objdump",
  "od",
  "openvt",
  "partprobe",
@@ -458,7 +475,9 @@ dependencies = [
  "pwck",
  "pwd",
  "pwdx",
+ "ranlib",
  "rdate",
+ "readelf",
  "readlink",
  "realpath",
  "reboot",
@@ -501,6 +520,7 @@ dependencies = [
  "shred",
  "shuf",
  "shutdown",
+ "size",
  "skill",
  "slabtop",
  "sleep",
@@ -512,6 +532,7 @@ dependencies = [
  "stat",
  "stdbuf",
  "strings",
+ "strip",
  "stty",
  "su",
  "sudo",
@@ -725,6 +746,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-demangle"
+version = "0.1.0"
+
+[[package]]
 name = "bu-diag"
 version = "0.1.0"
 dependencies = [
@@ -747,6 +772,18 @@ version = "0.1.0"
 dependencies = [
  "bu-inet",
  "bu-time",
+]
+
+[[package]]
+name = "bu-dwarf"
+version = "0.1.0"
+
+[[package]]
+name = "bu-elf"
+version = "0.1.0"
+dependencies = [
+ "bu-crc",
+ "bu-opt",
 ]
 
 [[package]]
@@ -1451,6 +1488,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cxxfilt"
+version = "0.1.0"
+dependencies = [
+ "bu-demangle",
+ "bu-opt",
+]
+
+[[package]]
 name = "date"
 version = "0.1.4"
 dependencies = [
@@ -1716,6 +1761,13 @@ name = "egrep"
 version = "0.1.4"
 dependencies = [
  "grep",
+]
+
+[[package]]
+name = "elfedit"
+version = "0.1.0"
+dependencies = [
+ "bu-elf",
 ]
 
 [[package]]
@@ -2503,6 +2555,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ldd"
+version = "0.1.0"
+dependencies = [
+ "bu-elf",
+]
+
+[[package]]
 name = "less"
 version = "0.1.4"
 dependencies = [
@@ -2748,6 +2807,14 @@ dependencies = [
  "bu-opt",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "m4"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-regex",
 ]
 
 [[package]]
@@ -3044,6 +3111,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nm"
+version = "0.1.0"
+dependencies = [
+ "bu-demangle",
+ "bu-elf",
+]
+
+[[package]]
 name = "nohup"
 version = "0.1.4"
 dependencies = [
@@ -3098,6 +3173,21 @@ dependencies = [
  "bu-quote",
  "bu-screen",
  "bu-sys",
+]
+
+[[package]]
+name = "objcopy"
+version = "0.1.0"
+dependencies = [
+ "bu-elf",
+]
+
+[[package]]
+name = "objdump"
+version = "0.1.0"
+dependencies = [
+ "bu-demangle",
+ "bu-elf",
 ]
 
 [[package]]
@@ -3384,6 +3474,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ranlib"
+version = "0.1.0"
+dependencies = [
+ "bu-ar",
+]
+
+[[package]]
 name = "rdate"
 version = "0.1.0"
 dependencies = [
@@ -3391,6 +3488,14 @@ dependencies = [
  "bu-sys",
  "bu-time",
  "libbreenix",
+]
+
+[[package]]
+name = "readelf"
+version = "0.1.0"
+dependencies = [
+ "bu-demangle",
+ "bu-elf",
 ]
 
 [[package]]
@@ -3780,6 +3885,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "size"
+version = "0.1.0"
+dependencies = [
+ "bu-elf",
+]
+
+[[package]]
 name = "skill"
 version = "0.1.0"
 dependencies = [
@@ -3897,6 +4009,13 @@ dependencies = [
  "bu-locale",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "strip"
+version = "0.1.0"
+dependencies = [
+ "bu-elf",
 ]
 
 [[package]]

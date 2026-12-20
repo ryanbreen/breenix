@@ -1,0 +1,6 @@
+
+symbol.o:     file format elf64-littleaarch64
+architecture: aarch64, flags 0x00000011:
+HAS_RELOC, HAS_SYMS
+start address 0x0000000000000000
+

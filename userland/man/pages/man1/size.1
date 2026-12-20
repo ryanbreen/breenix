@@ -1,0 +1,24 @@
+.TH SIZE 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+size \- measure ELF section sizes
+.SH SYNOPSIS
+.B size [OPTIONS] [FILE ...]
+.SH DESCRIPTION
+Read a.out when no file is specified.
+The Berkeley report counts read-only data with text and gives a total in two bases.
+.SH OPTIONS
+.TP
+.B \-A
+Print section names, sizes, and addresses with a total for each file.
+.TP
+.B \-B, \-G
+Use Berkeley columns or the GNU layout, which groups read-only data with writable data.
+.TP
+.B \-x, \-o, \-d
+Choose hexadecimal, octal, or decimal output.
+.TP
+.B \-t
+Append combined totals in a one-line report.
+.TP
+.B \-\-common
+Include tentative definitions in the uninitialized storage count.

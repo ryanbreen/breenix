@@ -22,7 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     iproute2 net-tools ifupdown hostname netcat-openbsd bind9-dnsutils bind9-host rdate tftp-hpa inetutils-telnet inetutils-ftp sendmail-bin \
     inetutils-inetd inetutils-ftpd inetutils-telnetd tftpd-hpa \
     inetutils-ping inetutils-traceroute iputils-tracepath iputils-clockdiff wget curl ntpsec \
-    logrotate anacron \
+    logrotate anacron m4 \
     moreutils pv locate ipcalc-ng fdisk dosfstools e2fsprogs mount parted \
     less ed vim nano man-db groff-base kbd xterm fbset bsdextrautils \
     gzip bzip2 xz-utils tar cpio binutils sharutils unzip zip zstd ncompress lzip lzop file gettext-base \

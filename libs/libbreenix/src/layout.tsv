@@ -187,6 +187,18 @@ bin sleep bin 0755 0
 bin test bin 0755 0
 bin arch bin 0755 0
 bin ar usr/bin 0755 0
+bin addr2line usr/bin 0755 0
+bin cxxfilt usr/bin 0755 0
+bin elfedit usr/bin 0755 0
+bin ldd usr/bin 0755 0
+bin m4 usr/bin 0755 0
+bin nm usr/bin 0755 0
+bin objcopy usr/bin 0755 0
+bin objdump usr/bin 0755 0
+bin ranlib usr/bin 0755 0
+bin readelf usr/bin 0755 0
+bin size usr/bin 0755 0
+bin strip usr/bin 0755 0
 bin groups bin 0755 0
 bin id bin 0755 0
 bin link bin 0755 0
@@ -480,6 +492,7 @@ links usr/libexec/breenix/bu bu fdisk sfdisk mkfs-fat mkfs-vfat mkdosfs mke2fs m
 links usr/libexec/breenix/bu bu blkid fsck fsck-minix mkfs mkfs-minix mountpoint umount wipefs mkfs.minix fsck.minix
 links usr/libexec/breenix/bu bu mkpasswd useradd userdel usermod groupadd groupdel groupmod pwck grpck chage
 links usr/libexec/breenix/bu bu passwd chpasswd chsh chfn gpasswd newgrp sg vipw vigr adduser
+links usr/libexec/breenix/bu bu addr2line c++filt cxxfilt elfedit ldd m4 nm objcopy objdump ranlib readelf size strip
 links usr/libexec/breenix/bu bu [ adjtimex ar arch awk b2sum base32 base64 basename basenc bc
 links usr/libexec/breenix/bu bu bracket bunzip2 bzcat bzip2 cal cat chgrp chmod chown chroot
 links usr/libexec/breenix/bu bu chrt chvt cksum clear cmp column comm cp cpio cut date dc dd
