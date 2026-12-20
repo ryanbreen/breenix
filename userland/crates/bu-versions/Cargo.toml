@@ -60,8 +60,13 @@ dircolors = { path = "../../dircolors" }
 dirname = { path = "../../dirname" }
 dnsdomainname = { path = "../../dnsdomainname" }
 dos2unix = { path = "../../dos2unix" }
+dosfsck = { path = "../../dosfsck" }
+dosfslabel = { path = "../../dosfslabel" }
 du = { path = "../../du" }
+dumpe2fs = { path = "../../dumpe2fs" }
+e2freefrag = { path = "../../e2freefrag" }
 e2fsck = { path = "../../e2fsck" }
+e2label = { path = "../../e2label" }
 echo = { path = "../../echo" }
 ed = { path = "../../ed" }
 egrep = { path = "../../egrep" }
@@ -72,6 +77,7 @@ expand = { path = "../../expand" }
 expr = { path = "../../expr" }
 factor = { path = "../../factor" }
 false = { path = "../../false" }
+fatlabel = { path = "../../fatlabel" }
 fdisk = { path = "../../fdisk" }
 fgrep = { path = "../../fgrep" }
 file = { path = "../../file" }
@@ -82,7 +88,10 @@ fmt = { path = "../../fmt" }
 fold = { path = "../../fold" }
 fsck = { path = "../../fsck" }
 fsck-ext2 = { path = "../../fsck-ext2" }
+fsck-fat = { path = "../../fsck-fat" }
 fsck-minix = { path = "../../fsck-minix" }
+fsck-msdos = { path = "../../fsck-msdos" }
+fsck-vfat = { path = "../../fsck-vfat" }
 ftp = { path = "../../ftp" }
 gawk = { path = "../../gawk" }
 getconf = { path = "../../getconf" }
@@ -133,7 +142,9 @@ mkfs = { path = "../../mkfs" }
 mkfs-ext2 = { path = "../../mkfs-ext2" }
 mkfs-fat = { path = "../../mkfs-fat" }
 mkfs-minix = { path = "../../mkfs-minix" }
+mkfs-msdos = { path = "../../mkfs-msdos" }
 mkfs-vfat = { path = "../../mkfs-vfat" }
+mklost-found = { path = "../../mklost-found" }
 mknod = { path = "../../mknod" }
 mkpasswd = { path = "../../mkpasswd" }
 mktemp = { path = "../../mktemp" }
@@ -227,6 +238,7 @@ ts = { path = "../../ts" }
 tset = { path = "../../tset" }
 tsort = { path = "../../tsort" }
 tty = { path = "../../tty" }
+tune2fs = { path = "../../tune2fs" }
 ul = { path = "../../ul" }
 uname = { path = "../../uname" }
 uncompress = { path = "../../uncompress" }

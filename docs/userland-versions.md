@@ -10,11 +10,12 @@ NAME (Breenix Wonderland) VERSION
 NAME is the name the command was run as, such as `egrep`, `mkfs.ext2`, or `[`.
 The line comes from `bu_diag::version_line`. A command whose reference prints
 more lines, such as a license or a feature list, prints them after this one.
-`bzip2`, `bunzip2`, and `bzcat` write it to standard error, as their reference
-does; the others write it to standard output.
+`bzip2`, `bunzip2`, `bzcat`, and `dumpe2fs` write it to standard error, as their
+references do; the others write it to standard output.
 
 Where a command's manual gives `-V` the same meaning, `-V` prints the same line:
-for example `ip`, `netstat`, `route`, `ss`, `setfont`, `ps`, `chsh`, and `chfn`.
+for example `ip`, `netstat`, `route`, `ss`, `setfont`, `ps`, `chsh`, `chfn`,
+`fatlabel`, and `dumpe2fs`.
 `clear -V`, `reset -V`, and `resize -v` are their references' version options;
 `--version` works for them as well. The version goes up only when the command
 changes, so it tells you whether a box runs the bytes you expect.

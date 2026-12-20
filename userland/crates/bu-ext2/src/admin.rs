@@ -14,21 +14,32 @@ use std::{
 };
 
 const VERSION: &str = "1.47.2 (1-Jan-2025)";
-pub fn admin(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+pub fn admin(name: &str, version: &str, mut argv: impl Iterator<Item = OsString>) -> ExitCode {
     let mut out = io::stdout().lock();
-    let args = argv.skip(1).collect::<Vec<_>>();
+    // The version line names the command as invoked (mklost-found);
+    // `name` selects the tool.
+    let invoked = argv.next();
+    let shown = invoked
+        .as_deref()
+        .and_then(|arg0| Path::new(arg0).file_name())
+        .and_then(OsStr::to_str)
+        .unwrap_or(name);
+    let line = bu_diag::version_line(shown, version);
+    let mut args = argv.collect::<Vec<_>>();
     if args.len() == 1 && args[0] == "--version" {
-        return if writeln!(out, "{name} (Breenix Wonderland) {version}")
-            .and_then(|_| out.flush())
-            .is_ok()
-        {
-            ExitCode::SUCCESS
+        // dumpe2fs reports its version with -V, on standard error.
+        if name == "dumpe2fs" {
+            args[0] = "-V".into();
         } else {
-            ExitCode::FAILURE
-        };
+            return if writeln!(out, "{line}").and_then(|_| out.flush()).is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
     }
     match bu_sys::default_sigpipe()
-        .and_then(|_| run(name, &args, &mut out))
+        .and_then(|_| run(name, &line, &args, &mut out))
         .and_then(|_| out.flush())
     {
         Ok(()) => ExitCode::SUCCESS,
@@ -39,7 +50,7 @@ pub fn admin(name: &str, version: &str, argv: impl Iterator<Item = OsString>) ->
     }
 }
 
-fn run(name: &str, args: &[OsString], out: &mut impl Write) -> Result<()> {
+fn run(name: &str, version_line: &str, args: &[OsString], out: &mut impl Write) -> Result<()> {
     let (usage, flags, values) = match name {
         "tune2fs" => (
             "[-l] [-L NAME] [-c MAX] [-C COUNT] [-m PERCENT | -r BLOCKS] [-i INTERVAL] [-e POLICY] [-u UID] [-g GID] [-M PATH] [-U UUID] [-T TIME] IMAGE\nList or update classic ext2 settings.",
@@ -87,10 +98,13 @@ fn run(name: &str, args: &[OsString], out: &mut impl Write) -> Result<()> {
         .map_err(|_| Error::other("invalid or unsupported option"))?;
     let has = |s| p.options.iter().any(|o| o.name == s);
     if name == "dumpe2fs" {
-        writeln!(io::stderr(), "{name} {VERSION}")?;
         if has("V") {
-            return writeln!(io::stderr(), "Using EXT2FS Library version 1.47.2");
+            return writeln!(
+                io::stderr(),
+                "{version_line}\nUsing EXT2FS Library version 1.47.2"
+            );
         }
+        writeln!(io::stderr(), "{name} {VERSION}")?;
     }
     if name == "tune2fs" {
         writeln!(out, "{name} {VERSION}")?;

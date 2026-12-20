@@ -38,13 +38,17 @@ include!("version/table.rs");
 const CHILD: &str = "BU_VERSIONS_COMMAND";
 // POSIX makes test's arguments operands, so `test --version` is true and silent.
 const NO_VERSION: &[&str] = &["test"];
-// bzip2 writes its version and license to standard error, as its reference does.
-const ON_STDERR: &[&str] = &["bunzip2", "bzcat", "bzip2"];
+// bzip2 (with its license) and dumpe2fs (with its library line) write their
+// versions to standard error, as their references do.
+const ON_STDERR: &[&str] = &["bunzip2", "bzcat", "bzip2", "dumpe2fs"];
 // Short options whose reference manual gives them the same meaning.
 const SHORT: &[(&str, &str)] = &[
     ("chfn", "-V"),
     ("chsh", "-V"),
     ("clear", "-V"),
+    ("dosfslabel", "-V"),
+    ("dumpe2fs", "-V"),
+    ("fatlabel", "-V"),
     ("ip", "-V"),
     ("ip", "-Version"),
     ("netstat", "-V"),

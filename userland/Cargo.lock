@@ -727,6 +727,7 @@ dependencies = [
 name = "bu-ext2"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-probe",
  "bu-sys",
@@ -738,6 +739,7 @@ dependencies = [
 name = "bu-fat"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-probe",
  "bu-sys",
@@ -1148,9 +1150,14 @@ dependencies = [
  "dmesg",
  "dnsdomainname",
  "dos2unix",
+ "dosfsck",
+ "dosfslabel",
  "du",
+ "dumpe2fs",
  "dumpkeys",
+ "e2freefrag",
  "e2fsck",
+ "e2label",
  "echo",
  "ed",
  "egrep",
@@ -1162,6 +1169,7 @@ dependencies = [
  "factor",
  "fallocate",
  "false",
+ "fatlabel",
  "fbset",
  "fdisk",
  "fgconsole",
@@ -1177,7 +1185,10 @@ dependencies = [
  "free",
  "fsck",
  "fsck-ext2",
+ "fsck-fat",
  "fsck-minix",
+ "fsck-msdos",
+ "fsck-vfat",
  "ftp",
  "ftpd",
  "fuser",
@@ -1266,7 +1277,9 @@ dependencies = [
  "mkfs-ext2",
  "mkfs-fat",
  "mkfs-minix",
+ "mkfs-msdos",
  "mkfs-vfat",
+ "mklost-found",
  "mknod",
  "mkpasswd",
  "mktemp",
@@ -1410,6 +1423,7 @@ dependencies = [
  "tset",
  "tsort",
  "tty",
+ "tune2fs",
  "ul",
  "umount",
  "uname",
