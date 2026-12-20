@@ -1,0 +1,145 @@
+{
+  "format": 1,
+  "program": "curl",
+  "binary": "curl",
+  "cases": [
+    {
+      "id": "chunk",
+      "argv": [
+        "-4",
+        "-sS",
+        "-o",
+        "out",
+        {
+          "hex": "687474703a2f2f3132372e302e302e313a34393430312f6279746573"
+        }
+      ],
+      "tree": [
+        "out"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "head",
+      "argv": [
+        "-sI",
+        {
+          "hex": "687474703a2f2f3132372e302e302e313a34393430322f676f6e65"
+        }
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "secure",
+      "argv": [
+        "-skO",
+        {
+          "hex": "68747470733a2f2f3132372e302e302e313a34393430352f736563757265"
+        }
+      ],
+      "tree": [
+        "secure"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "digest",
+      "argv": [
+        "-s",
+        "--digest",
+        "-u",
+        "u:p",
+        {
+          "hex": "687474703a2f2f3132372e302e302e313a34393430392f6c6f636b6564"
+        }
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "post",
+      "argv": [
+        "-si",
+        "-X",
+        "PATCH",
+        "-H",
+        "X-Probe: yes",
+        "-d",
+        {
+          "hex": "613dff"
+        },
+        "-w",
+        "%{http_code}\\n",
+        {
+          "hex": "687474703a2f2f3132372e302e302e313a34393431312f73656e64"
+        }
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "fail",
+      "argv": [
+        "-sf",
+        {
+          "hex": "687474703a2f2f3132372e302e302e313a34393431342f676f6e65"
+        }
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "redirect",
+      "argv": [
+        "-u",
+        "u:p",
+        "-sL",
+        "--resolve",
+        {
+          "hex": "706565723a34393431323a3132372e302e302e31"
+        },
+        {
+          "hex": "687474703a2f2f706565723a34393431322f7374617274"
+        }
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "netrc",
+      "argv": [
+        "--netrc",
+        "-sL",
+        "--resolve",
+        {
+          "hex": "706565723a34393431323a3132372e302e302e31"
+        },
+        {
+          "hex": "687474703a2f2f706565723a34393431322f7374617274"
+        }
+      ],
+      "fixture": "login",
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    }
+  ]
+}

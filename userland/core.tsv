@@ -29,6 +29,7 @@ comm
 cp
 cpio
 csplit
+curl
 cut
 date
 dc
@@ -68,6 +69,7 @@ fsck-minix
 ftp
 gawk
 getconf
+getent
 getopt
 gettext
 grep
@@ -227,6 +229,7 @@ whereis
 which
 who
 whoami
+whois
 wipefs
 write
 xargs

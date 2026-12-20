@@ -49,6 +49,15 @@ pub fn port(program: &str, id: &str) -> Option<u16> {
         // 49408 carries the data of the FTP download.
         ("wget", "digest") => 49409,
         ("wget", "retry") => 49410,
+        ("curl", "chunk") => 49401,
+        ("curl", "head") => 49402,
+        ("curl", "secure") => 49405,
+        ("curl", "digest") => 49409,
+        ("curl", "post") => 49411,
+        ("curl", "redirect" | "netrc") => 49412,
+        ("whois", "lookup") => 49413,
+        ("whois", "local") => 49415,
+        ("curl", "fail") => 49414,
         _ => return None,
     })
 }
@@ -68,7 +77,7 @@ impl Peer {
             return Ok(p);
         };
         let addr = (Ipv4Addr::LOCALHOST, port);
-        if matches!(port, 49355 | 49357 | 49360 | 49363..=49368 | 49401..=49407 | 49409..=49410) {
+        if matches!(port, 49355 | 49357 | 49360 | 49363..=49368 | 49401..=49407 | 49409..=49415) {
             let listener = TcpListener::bind(addr)?;
             p.listener = Some(listener.try_clone()?);
             p.worker = Some(thread::spawn(move || {
@@ -76,7 +85,19 @@ impl Peer {
                 stream.set_read_timeout(Some(TIME))?;
                 stream.set_write_timeout(Some(TIME))?;
                 match port {
-                    49401..=49404 | 49406..=49407 | 49409 => {
+                    49415 => {
+                        let mut query = [0; 11];
+                        stream.read_exact(&mut query)?;
+                        check(&query == b"-r object\r\n")?;
+                        stream.write_all(b"key: local\r\n")
+                    }
+                    49413 => {
+                        let mut query = [0; 8];
+                        stream.read_exact(&mut query)?;
+                        check(&query == b"object\r\n")?;
+                        stream.write_all(b"key: one\r\nkey: two\r\n")
+                    }
+                    49401..=49404 | 49406..=49407 | 49409 | 49411..=49412 | 49414 => {
                         download::serve(stream, listener, port)
                     }
                     49405 => bu_tls::fixture::serve(stream),

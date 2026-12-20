@@ -23,6 +23,9 @@ envsubst = { path = "../../envsubst" }
 file = { path = "../../file" }
 gettext = { path = "../../gettext" }
 ngettext = { path = "../../ngettext" }
+curl = { path = "../../curl" }
+getent = { path = "../../getent" }
+whois = { path = "../../whois" }
 wget = { path = "../../wget" }
 inetd = { path = "../../inetd" }
 tftpd = { path = "../../tftpd" }

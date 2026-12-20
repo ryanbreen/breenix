@@ -64,6 +64,7 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("crontab", "crontab", Pipe::Ignore, crontab::main),
     ("csplit", "csplit", Pipe::Default, csplit::main),
+    ("curl", "curl", Pipe::Ignore, curl::main),
     ("cut", "cut", Pipe::Default, cut::main),
     ("date", "date", Pipe::Default, date::main),
     ("dc", "dc", Pipe::Default, dc::main),
@@ -131,6 +132,7 @@ const COMMANDS: &[Command] = &[
     ("fuser", "fuser", Pipe::Default, fuser::main),
     ("gawk", "gawk", Pipe::Default, gawk::main),
     ("getconf", "getconf", Pipe::Default, getconf::main),
+    ("getent", "getent", Pipe::Ignore, getent::main),
     ("getopt", "getopt", Pipe::Default, getopt::main),
     ("gettext", "gettext", Pipe::Default, gettext::main),
     #[cfg(target_os = "breenix")]
@@ -462,6 +464,7 @@ const COMMANDS: &[Command] = &[
     ("which", "which", Pipe::Default, which::main),
     ("who", "who", Pipe::Ignore, who::main),
     ("whoami", "id", Pipe::Default, whoami::main),
+    ("whois", "whois", Pipe::Ignore, whois::main),
     ("wipefs", "wipefs", Pipe::Default, wipefs::main),
     ("write", "write", Pipe::Ignore, write::main),
     ("xargs", "xargs", Pipe::Ignore, xargs::main),
