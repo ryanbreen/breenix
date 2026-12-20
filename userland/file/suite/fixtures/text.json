@@ -1,0 +1,19 @@
+{"entries": [
+  {"path": "ascii", "kind": "file", "text": "plain words\nsecond line\n"},
+  {"path": "ascii-crlf", "kind": "file", "text": "one line\r\ntwo line\r\n"},
+  {"path": "ascii-cr", "kind": "file", "text": "one line\rtwo line\r"},
+  {"path": "ascii-mixed", "kind": "file", "text": "one line\r\ntwo line\nthree\r\n"},
+  {"path": "ascii-nonl", "kind": "file", "text": "plain words"},
+  {"path": "ascii-esc", "kind": "file", "hex": "1b5b316d626f6c641b5b306d0a"},
+  {"path": "ascii-bs", "kind": "file", "hex": "6208626f086f0a"},
+  {"path": "ascii-long", "kind": "file", "text": "x", "repeat": 400},
+  {"path": "utf8", "kind": "file", "hex": "6e61c3af766520636166c3a90a7365636f6e640a"},
+  {"path": "utf8-bom", "kind": "file", "hex": "efbbbf706c61696e20776f7264730a"},
+  {"path": "utf16le", "kind": "file", "hex": "fffe7700690064006500200077006f007200640073000a00"},
+  {"path": "utf16be-crlf", "kind": "file", "hex": "feff0077006900640065000d000a0077006f007200640073000d000a"},
+  {"path": "latin1", "kind": "file", "hex": "6e61ef766520636166e90a"},
+  {"path": "latin1-c1", "kind": "file", "hex": "71756f74659373940a"},
+  {"path": "empty", "kind": "file", "text": ""},
+  {"path": "one-a", "kind": "file", "text": "a"},
+  {"path": "nul-text", "kind": "file", "hex": "616263006465660a"}
+]}

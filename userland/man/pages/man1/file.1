@@ -1,0 +1,196 @@
+.TH FILE 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+file \- say what a file holds
+.SH SYNOPSIS
+.B file [\-bEhikLnNprsSzZ0] [\-e TEST] [\-F TEXT] [\-f LIST] [\-P NAME=VALUE] FILE ...
+.SH DESCRIPTION
+Print the name of each FILE and what it holds. The answer comes from the
+contents, never from the name. A single dash reads standard input.
+.PP
+The file system answers first, for directories, links, pipes, sockets, devices,
+and empty files. Next come the formats under FORMATS below, and then text. A
+file of any other kind is called data.
+.PP
+Text is described by its character set. Notes follow for line terminators other
+than LF, for lines of more than 300 characters, and for escape sequences and
+overstriking.
+.SH OPTIONS
+.SS Output
+.TP
+.B \-b, \-\-brief
+Leave out the file names.
+.TP
+.B \-i, \-\-mime
+Print a MIME type and a character set, such as text/plain; charset=us-ascii.
+.TP
+.B \-\-mime\-type
+Print the MIME type alone.
+.TP
+.B \-\-mime\-encoding
+Print the character set alone. It is binary for a file that is not text.
+.TP
+.B \-\-extension
+Print the usual file name extensions, with a slash between them. Print ??? for
+a format that has none here.
+.TP
+.B \-\-apple
+Print the creator and type codes of classic Mac OS. Only GIF and JPEG have them
+here. Print UNKNUNKN for the rest.
+.TP
+.B \-k, \-\-keep\-going
+Print every answer that holds, not only the first.
+.TP
+.B \-r, \-\-raw
+Print unprintable characters as they are. Otherwise each byte of them becomes a
+backslash and three octal digits.
+.TP
+.B \-F, \-\-separator=TEXT
+Print TEXT after each file name. The default is a colon.
+.TP
+.B \-N, \-\-no\-pad
+Do not align the answers.
+.TP
+.B \-0, \-\-print0
+Put a NUL byte after each file name. Given twice, it also ends each answer with
+a NUL byte, and leaves out the separator and the newline.
+.TP
+.B \-n, \-\-no\-buffer
+Write each answer at once. With \-f, each name is answered before the next one
+is read, so the answers are not aligned.
+.SS Input
+.TP
+.B \-f, \-\-files\-from=LIST
+Read file names from LIST, one per line, before the operands. A dash reads them
+from standard input. Only options that come before \-f apply to its names. After
+the first list, only \-0, \-b, \-F, \-n, \-N, and \-P still change what follows.
+Names past 8192 bytes are cut, and a list that needs more than 1 MiB of memory is
+aligned in parts.
+.TP
+.B \-L, \-\-dereference
+Follow symbolic links. This is the default if POSIXLY_CORRECT is set.
+.TP
+.B \-h, \-\-no\-dereference
+Describe symbolic links themselves. This is the default otherwise.
+.TP
+.B \-z, \-\-uncompress
+Look inside gzip, bzip2, and xz files, and ZIP files that hold one file. Put the
+compression in parentheses. Only the first member of a stream counts. The answer
+for a Zstandard file, and for a ZIP file with more files, is an ERROR.
+.TP
+.B \-Z, \-\-uncompress\-noreport
+Look inside, and leave the compression out.
+.TP
+.B \-s, \-\-special\-files
+Read block and character devices.
+.TP
+.B \-p, \-\-preserve\-date
+Put back the access time of each file.
+.TP
+.B \-E
+Report a file that cannot be found as an error, and exit 1 at the end.
+.SS Tests
+.TP
+.B \-e, \-\-exclude=TEST
+Skip a test. soft covers the formats and scripts, tar covers the checksum of tar
+archives, and ascii or text covers text and scripts. compress turns off \-z, elf
+leaves out the details of ELF files, and encoding leaves out the text of scripts
+and the character set. apptype, cdf, csv, json, simh, and tokens are accepted and
+change nothing.
+.TP
+.B \-\-exclude\-quiet=TEST
+The same, but ignore a name that is not known.
+.TP
+.B \-P, \-\-parameter=NAME=VALUE
+Set a limit. bytes is how much of a file is read (7340032), apart from the tables
+of an ELF file and the size at the end of a gzip file. encoding is how
+much of that decides the character set (65536). elf_notes (256), elf_phnum
+(2048), elf_shnum (32768), and elf_shsize (134217728) bound the parts of an ELF
+file. indir, magwarn, name, and regex are accepted and change nothing.
+.TP
+.B \-S, \-\-no\-sandbox
+Accepted for compatibility. There is no sandbox.
+.SS Information
+.TP
+.B \-\-help
+Print a summary of the options.
+.TP
+.B \-v, \-\-version
+Print the release.
+.SS Not supported
+The formats are built in, so there is no file of patterns to read, print, or
+compile. \-C, \-c, \-d, \-l, and \-m are refused with exit status 1.
+.SH FORMATS
+Each format is recognized from its published specification:
+.TP
+.B ELF
+System V Application Binary Interface, with the processor supplements for Arm,
+Power, and RISC-V
+.TP
+.B PE and COFF
+Microsoft, PE Format
+.TP
+.B Mach-O
+Apple, OS X ABI Mach-O File Format Reference
+.TP
+.B PNG
+RFC 2083
+.TP
+.B JPEG
+ITU-T T.81 and JFIF 1.02
+.TP
+.B GIF
+CompuServe, GIF87a and GIF89a
+.TP
+.B PDF
+ISO 32000-1
+.TP
+.B ZIP
+PKWARE, APPNOTE 6.3.10
+.TP
+.B gzip
+RFC 1952
+.TP
+.B bzip2
+Joe Tsai, BZIP2: Format Specification
+.TP
+.B xz
+The .xz File Format 1.2.1
+.TP
+.B Zstandard
+RFC 8878
+.TP
+.B tar
+POSIX pax, ustar and pax interchange formats, and the GNU tar manual
+.TP
+.B cpio
+POSIX pax, cpio interchange format, and cpio(5)
+.TP
+.B #! scripts
+execve(2), with names for common shells, awk, Lua, Node.js, Perl, PHP, Python,
+Ruby, and Tcl/Tk
+.TP
+.B Text
+ASCII (ECMA-6), UTF-8 (RFC 3629), UTF-16 with a byte order mark (RFC 2781),
+ISO 8859, and other 8-bit sets
+.SH ENVIRONMENT
+POSIXLY_CORRECT makes \-L the default and ends the options at the first FILE.
+MAGIC is ignored.
+.SH EXIT STATUS
+Exit 0 on success. A file that is missing or has no read permission is an answer
+and not an error, unless \-E is given. Exit 1 if a file cannot be read for
+another reason, or if the arguments are wrong.
+.SH NOTES
+Source code, HTML, JSON, CSV, and other kinds of text are called text. Documents
+that are ZIP files inside, such as EPUB files, are called ZIP files.
+.PP
+A gzip file does not store its size reliably. The answer gives the size modulo
+2^32, as the format does, and only for the last member.
+.SH EXAMPLE
+.nf
+file *
+file \-b \-\-mime\-type photo
+file \-z backup.gz
+find . \-type f | file \-f \-
+.fi
+.SH SEE ALSO
+find(1), hexdump(1), strings(1)

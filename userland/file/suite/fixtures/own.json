@@ -1,0 +1,11 @@
+{"entries": [
+  {"path": "usr-sh", "kind": "file", "text": "#!/usr/bin/sh\necho words\n"},
+  {"path": "env-sh", "kind": "file", "text": "#!/usr/bin/env sh\necho words\n"},
+  {"path": "gz-name-extra", "kind": "file", "hex": "1f8b080c000000000403020061626d656d626572002bcf2f4a29e6020086b4a8d606000000"},
+  {"path": "page.html", "kind": "file", "text": "<!DOCTYPE html>\n<html><head></head></html>\n"},
+  {"path": "data.json", "kind": "file", "text": "{\"a\": [1, 2, 3]}\n"},
+  {"path": "main.c", "kind": "file", "text": "#include <stdio.h>\nint main(void)\n{\n\treturn 0;\n}\n"},
+  {"path": "utf32le", "kind": "file", "hex": "fffe00007700000069000000640000006500000020000000770000006f0000007200000064000000730000000a000000"},
+  {"path": "java.class", "kind": "file", "hex": "cafebabe000000340000000000000000000000000000000000000000000000000000000000000000"},
+  {"path": "zst-old", "kind": "file", "hex": "22b52ffd2006310000776f7264730a"}
+]}

@@ -1,0 +1,2 @@
+{prog}: option '--m' is ambiguous; possibilities: '--magic-file' '--mime' '--mime-type' '--mime-encoding'
+Try '{prog} --help' for more information.

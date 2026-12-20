@@ -146,6 +146,7 @@ partprobe	-s	-s,--summary
 #witness	blockdev	--setro	setro	--setro	disk
 #witness	blockdev	--rereadpt	rereadpt	--rereadpt	disk
 #witness	blockdev	--report	report	--report	disk
+envsubst	-v @input	-v,--variables @input
 mountpoint	-q -d	-q,--quiet -d,--fs-devno -x,--devno
 umount	-l -f -R -a -t	-l,--lazy -f,--force -R,--recursive -a,--all -t:,--types: -c,--no-canonicalize -q,--quiet -v,--verbose --fake -A,--all-targets -d,--detach-loop -i,--internal-only -n,--no-mtab -O:,--test-opts: -r,--read-only
 vi,view	@file @editing @substitution @write-quit @visual	-c: -w:,--window: -t:,--tag: -R -r @file @editing @substitution @write-quit @visual
@@ -154,12 +155,14 @@ expr	match substr index length + - * / %	match,: substr index length + - * / % =
 factor	-h @input	-h,--exponents @input
 false,true	--help --version	--help --version
 fincore	@input	-J,--json -b,--bytes -n,--noheadings -o:,--output: --output-all -r,--raw @input
+file	-b -i --mime-type --mime-encoding -L -h -z -f	-b,--brief -i,--mime --mime-type --mime-encoding -L,--dereference -h,--no-dereference -z,--uncompress -f:,--files-from: --apple -C,--compile -c,--checking-printout -d,--debug -E -e:,--exclude: --exclude-quiet: --extension -F:,--separator: -k,--keep-going -l,--list -m:,--magic-file: -N,--no-pad -n,--no-buffer -P:,--parameter: -p,--preserve-date -r,--raw -S,--no-sandbox -s,--special-files -Z,--uncompress-noreport -0,--print0
 find	-name -iname -type -mtime -mmin -size -newer -perm -maxdepth -mindepth -path -prune -exec -execdir -delete -print0 -printf -ls -regex	-H -L -P -O: -D: -depth -maxdepth: -mindepth: -xdev,-mount -daystart -follow -files0-from: -name: -iname: -path:,-wholename: -ipath:,-iwholename: -lname: -ilname: -regex: -iregex: -regextype: -type: -xtype: -empty -size: -perm: -user: -group: -uid: -gid: -nouser -nogroup -inum: -links: -samefile: -readable -writable -executable -fstype: -atime: -ctime: -mtime: -amin: -cmin: -mmin: -newer: -used: -print -print0 -printf: -ls -fprint: -fprint0: -fprintf: -fls: -prune -delete -exec -execdir -ok -okdir -quit -true -false -o,-or -a,-and !,-not -newerXY:
 flock	-n -x -s -w @fd	-x,--exclusive,-e -s,--shared -u,--unlock -n,--nonblocking,--nb -w:,--timeout:,--wait: -E:,--conflict-exit-code: -o,--close -F,--no-fork --verbose --fd: -c:,--command: @fd
 fmt	-w -p -u -s	-c,--crown-margin -p:,--prefix: -s,--split-only -t,--tagged-paragraph -u,--uniform-spacing -w:,--width: -g:,--goal: @-NUM
 fold	-w -s -b @-NUM	-b,--bytes -c,--characters -s,--spaces -w:,--width: @-NUM
 getconf	-a	-a,--all -v:,--specification:
 getopt	-o -l -n	-a,--alternative -l:,--longoptions: -o:,--options: -n:,--name: -q,--quiet -Q,--quiet-output -s:,--shell: -T,--test -u,--unquoted
+gettext	-d -e -s	-d:,--domain: -e -s,--shell-script -c:,--context: -E -n
 groups	@no-args	@no-args @user
 gunzip,gzip,uncompress,zcat	-d -k -c -1 -r -l -t -n -2 -3 -4 -5 -6 -7 -8 -9	-d,--decompress,--uncompress -k,--keep -c,--stdout,--to-stdout -1,--fast -2 -3 -4 -5 -6 -7 -8 -9,--best -r,--recursive -l,--list -t,--test -n,--no-name -N,--name -a,--ascii -f,--force -S:,--suffix: -q,--quiet,--silent -v,--verbose --rsyncable --synchronous -L,--license
 gzexe	-d	-d
@@ -190,6 +193,7 @@ mktemp	-d -t -p --suffix	-d,--directory -u,--dry-run -q,--quiet --suffix: -p:,--
 more	@+line @+/pattern @-NUM	-n: -s -l -f -d -e -p -c -u @+line @+/pattern @-NUM
 mv	-i -f -v -n -u -t -T --backup	--backup?,-b -S:,--suffix: -t:,--target-directory: -T,--no-target-directory -v,--verbose -i,--interactive -f,--force -n,--no-clobber --strip-trailing-slashes -Z,--context? -u,--update? --no-copy
 namei	-l -m -o	-x,--mountpoints -m,--modes -o,--owners -l,--long -n,--nosymlinks -v,--vertical -Z,--context
+ngettext	-d -e	-d:,--domain: -e -c:,--context: -E
 nice	-n @-NUM	-n:,--adjustment: @-NUM
 nl	-b -n -w -s	-b:,--body-numbering: -d:,--section-delimiter: -f:,--footer-numbering: -h:,--header-numbering: -i:,--line-increment: -l:,--join-blank-lines: -n:,--number-format: -p,--no-renumber -s:,--number-separator: -v:,--starting-line-number: -w:,--number-width:
 nohup	@command @nohup.out	@command @nohup.out

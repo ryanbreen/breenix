@@ -1,0 +1,2 @@
+no-read:  regular file, no read permission
+run-only: executable, regular file, no read permission

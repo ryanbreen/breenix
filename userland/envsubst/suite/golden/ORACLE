@@ -1,0 +1,14 @@
+plain	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f envsubst	gettext-base 0.23.1-2
+literals	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f envsubst	gettext-base 0.23.1-2
+no-newline	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f envsubst	gettext-base 0.23.1-2
+bytes	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f envsubst	gettext-base 0.23.1-2
+empty-input	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f envsubst	gettext-base 0.23.1-2
+shell-format	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f envsubst	gettext-base 0.23.1-2
+shell-format-words	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f envsubst	gettext-base 0.23.1-2
+shell-format-empty	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f envsubst	gettext-base 0.23.1-2
+variables	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f envsubst	gettext-base 0.23.1-2
+variables-long	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f envsubst	gettext-base 0.23.1-2
+variables-missing	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f envsubst	gettext-base 0.23.1-2
+too-many	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f envsubst	gettext-base 0.23.1-2
+bad-option	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f envsubst	gettext-base 0.23.1-2
+ambiguous	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f envsubst	gettext-base 0.23.1-2

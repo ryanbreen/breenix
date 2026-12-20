@@ -1,0 +1,11 @@
+Usage: ngettext [OPTION]... [TEXTDOMAIN] MSGID MSGID-PLURAL COUNT
+Print the translation of a message in the form for COUNT. Without a translation,
+print MSGID when COUNT is 1, and MSGID-PLURAL otherwise.
+  -d, --domain=TEXTDOMAIN   Look in the catalogs of TEXTDOMAIN.
+  -c, --context=CONTEXT     Look for the message with this context.
+  -e                        Expand backslash escapes, as echo -e does.
+  -E                        Accepted for compatibility.
+  -h, --help                Show this summary.
+  -V, --version             Print the release.
+The variable TEXTDOMAIN also names the domain. TEXTDOMAINDIR names the directory
+of the catalogs, which is /usr/share/locale without it.

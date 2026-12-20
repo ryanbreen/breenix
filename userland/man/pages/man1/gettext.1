@@ -1,0 +1,75 @@
+.TH GETTEXT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+gettext \- translate a message for a shell script
+.SH SYNOPSIS
+.B gettext [\-eE] [\-d TEXTDOMAIN] [\-c CONTEXT] [TEXTDOMAIN] MSGID
+.br
+.B gettext \-s [\-eEn] [\-d TEXTDOMAIN] [\-c CONTEXT] [MSGID ...]
+.SH DESCRIPTION
+Print the translation of MSGID without a newline. It comes from a message catalog
+for the user's language. Without a translation, print MSGID itself.
+.PP
+Options end at the first operand.
+.SH OPTIONS
+.TP
+.B \-s, \-\-shell\-script
+Print every MSGID with a space between them, and then a newline.
+.TP
+.B \-n
+With \-s, leave out the newline.
+.TP
+.B \-e
+Expand these escapes in MSGID before it is looked up: \\a, \\b, \\f, \\n, \\r, \\t, \\v, \\\\, and a
+backslash with one to three octal digits. \\c prints nothing and leaves out the
+newline of \-s. A NUL byte ends that MSGID. Escapes in a translation stay as they are.
+.TP
+.B \-E
+Accepted for compatibility. Escapes stay as they are without \-e.
+.TP
+.B \-d, \-\-domain=TEXTDOMAIN
+Look in the catalogs of TEXTDOMAIN. A TEXTDOMAIN operand comes before this option,
+and both come before the variable.
+.TP
+.B \-c, \-\-context=CONTEXT
+Look for the message that has this context in the catalog. It tells apart messages
+with the same text.
+.TP
+.B \-h, \-\-help
+Print a summary of the options.
+.TP
+.B \-V, \-\-version
+Print the release.
+.SH ENVIRONMENT
+.TP
+.B TEXTDOMAIN
+The domain, if the command line names none.
+.TP
+.B TEXTDOMAINDIR
+The directory of the catalogs. The default is /usr/share/locale.
+.TP
+.B LC_ALL, LC_MESSAGES, LANG
+The first of these that is not empty names the locale, such as fr_FR.UTF\-8. With
+C, POSIX, or C.UTF\-8, and without any of them, nothing is translated.
+.TP
+.B LANGUAGE
+A list of languages with colons between them, such as sv:de. It replaces the
+locale's own language, unless nothing is translated. C ends the list.
+.SH FILES
+.TP
+.I TEXTDOMAINDIR/LOCALE/LC_MESSAGES/TEXTDOMAIN.mo
+A catalog in the MO format of the GNU gettext manual, in either byte order. For
+fr_FR.UTF\-8, LOCALE is fr_FR.UTF\-8, fr_FR.utf8, fr_FR, fr.UTF\-8, fr.utf8,
+and then fr. If a message is not in one catalog, the next one is tried.
+.SH NOTES
+The output is UTF\-8. Catalogs in UTF\-8, ASCII, or ISO\-8859\-1 can be read. One
+in another character set, a damaged one, and one of more than 16 MiB are skipped.
+.SH EXIT STATUS
+Exit 0 on success, and 1 after an error.
+.SH EXAMPLE
+.nf
+gettext \-s 'Backup finished'
+LANG=fr_FR.UTF\-8 TEXTDOMAINDIR=$HOME/locale gettext backup 'Backup finished'
+echo "$(gettext backup 'Files copied:') $count"
+.fi
+.SH SEE ALSO
+echo(1), envsubst(1), ngettext(1), printf(1)

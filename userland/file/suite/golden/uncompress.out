@@ -1,0 +1,6 @@
+gz-plain:  ASCII text (gzip compressed data)
+gz-name:   ASCII text (gzip compressed data, was "member.txt", last modified: Sun Sep 13 12:26:40 2020, from Unix)
+gz-gz:     gzip compressed data (gzip compressed data)
+bz2:       ASCII text (bzip2 compressed data, block size = 900k)
+xz:        ASCII text (XZ compressed data, checksum CRC64)
+tar-ustar: POSIX tar archive

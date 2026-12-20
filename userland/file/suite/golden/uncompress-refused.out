@@ -1,0 +1,3 @@
+zip-deflate: ASCII text, with no line terminators (Zip archive data, at least v2.0 to extract, compression method=deflate)
+zip-many:    ERROR:[zip: has more than one entry] (Zip archive data, at least v2.0 to extract, compression method=deflate)
+zst:         ERROR:[zstd: not supported] (Zstandard compressed data (v0.8+), Dictionary ID: None)

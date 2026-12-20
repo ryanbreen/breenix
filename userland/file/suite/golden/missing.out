@@ -1,0 +1,4 @@
+ascii:   ASCII text
+missing: cannot open `missing' (No such file or directory)
+ascii/x: cannot open `ascii/x' (Not a directory)
+:        cannot open `' (No such file or directory)

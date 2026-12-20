@@ -1,0 +1,5 @@
+{"entries": [
+  {"path": {"hex": "626164ffe282"}, "kind": "file", "text": "words\n"},
+  {"path": "plain", "kind": "file", "text": "words\n"},
+  {"path": "link", "kind": "symlink", "target": {"hex": "6e6fff"}}
+]}

@@ -1,0 +1,4 @@
+ascii:   ASCII text
+utf8:    Unicode text, UTF-8 text
+missing: cannot open `missing' (No such file or directory)
+png-2-8: PNG image data, 3 x 2, 8-bit/color RGB, non-interlaced

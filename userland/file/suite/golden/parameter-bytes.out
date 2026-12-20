@@ -1,0 +1,2 @@
+pe-64:     MS-DOS executable, MZ for MS-DOS
+macho-fat: Mach-O universal binary with 2 architectures: [x86_64] [\012- arm64]
