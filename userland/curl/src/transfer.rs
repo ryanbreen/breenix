@@ -327,6 +327,9 @@ pub(super) fn fetch(
     let deadline = duration(opts.get("max-time"))?
         .map(|d| Instant::now().checked_add(d).ok_or(BAD))
         .transpose()?;
+    if raw.iter().any(|b| b"[]{}".contains(b)) {
+        return Err((3, "URL globbing is unsupported"));
+    }
     let mut origin = Url::parse(raw).map_err(|_| URL)?;
     if opts.has("get") {
         if let Some(bytes) = body.take() {

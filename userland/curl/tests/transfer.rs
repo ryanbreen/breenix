@@ -111,3 +111,14 @@ fn empty_header_and_suppressed_default() {
     assert!(request.contains("\r\nX-Empty:\r\n"));
     assert!(!request.contains("Accept:"));
 }
+
+#[test]
+fn reject_unexpanded_globs() {
+    for pattern in ["f[1-2]", "{a,b}"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_curl"))
+            .arg(format!("http://{}:1/{pattern}", Ipv4Addr::LOCALHOST))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(3));
+    }
+}
