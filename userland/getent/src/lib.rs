@@ -177,7 +177,7 @@ fn lookup(db: &str, data: &[u8], keys: &[&[u8]], out: &mut impl Write) -> io::Re
     }
     Ok(status)
 }
-fn run(args: &[OsString]) -> io::Result<u8> {
+fn run(args: &[OsString], etc: &std::path::Path, out: &mut impl Write) -> io::Result<u8> {
     let opts = bu_opt::getopt_native(
         &[
             Spec::new("service", Some('s'), Required),
@@ -239,15 +239,22 @@ fn run(args: &[OsString]) -> io::Result<u8> {
         return Ok(3);
     }
     let data = if files {
-        std::fs::read(format!("/etc/{db}")).unwrap_or_default()
+        std::fs::read(etc.join(db)).unwrap_or_default()
     } else {
         Vec::new()
     };
     let keys: Vec<_> = keys.iter().map(|s| s.as_bytes()).collect();
-    lookup(db, &data, &keys, &mut io::stdout().lock())
+    lookup(db, &data, &keys, out)
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    ExitCode::from(run(&argv.skip(1).collect::<Vec<_>>()).unwrap_or(1))
+    ExitCode::from(
+        run(
+            &argv.skip(1).collect::<Vec<_>>(),
+            std::path::Path::new("/etc"),
+            &mut io::stdout().lock(),
+        )
+        .unwrap_or(1),
+    )
 }
 
 #[cfg(test)]
@@ -316,3 +323,7 @@ mod tests {
         assert_eq!(out, b"other:x:2:4::/:/\nn\xff:x:3:4::/:/\n");
     }
 }
+
+#[cfg(test)]
+#[path = "../suite/records.rs"]
+mod records;
