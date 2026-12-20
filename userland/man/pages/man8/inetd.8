@@ -17,9 +17,10 @@ and suspend dispatch on that socket until the child exits.
 The socket supplies standard input, output, and error.
 The child assumes the configured identity before executing the program.
 .PP
-At startup, skip malformed entries and unavailable sockets, and report them to syslog.
-Send SIGHUP to reload the configuration. If parsing or binding fails,
-the old configuration remains in use.
+Send SIGHUP to reload the configuration. At startup and on reload, skip
+malformed entries, unknown accounts or groups, and unavailable sockets.
+Report these errors and child dispatch failures to syslog.
+If the configuration cannot be read, keep the previous configuration.
 .SH OPTIONS
 .TP
 .BR \-d ", " \-\-debug
