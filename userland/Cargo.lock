@@ -241,6 +241,7 @@ dependencies = [
  "crond",
  "crontab",
  "csplit",
+ "curl",
  "cut",
  "date",
  "dc",
@@ -291,6 +292,7 @@ dependencies = [
  "fuser",
  "gawk",
  "getconf",
+ "getent",
  "getopt",
  "getty",
  "gpasswd",
@@ -532,6 +534,7 @@ dependencies = [
  "which",
  "who",
  "whoami",
+ "whois",
  "wipefs",
  "write",
  "xargs",
@@ -709,6 +712,10 @@ dependencies = [
 [[package]]
 name = "bu-http"
 version = "0.1.0"
+dependencies = [
+ "bu-hash",
+ "bu-sys",
+]
 
 [[package]]
 name = "bu-human"
@@ -1259,6 +1266,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "curl"
+version = "0.1.0"
+dependencies = [
+ "bu-http",
+ "bu-inet",
+ "bu-opt",
+ "bu-sys",
+ "bu-tls",
+]
+
+[[package]]
 name = "cut"
 version = "0.1.4"
 dependencies = [
@@ -1775,6 +1793,15 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "getent"
+version = "0.1.0"
+dependencies = [
+ "bu-dns",
+ "bu-inet",
+ "bu-opt",
 ]
 
 [[package]]
@@ -4060,7 +4087,6 @@ name = "wget"
 version = "0.1.0"
 dependencies = [
  "bu-ftp",
- "bu-hash",
  "bu-http",
  "bu-inet",
  "bu-quote",
@@ -4104,6 +4130,14 @@ name = "whoami"
 version = "0.1.4"
 dependencies = [
  "id",
+]
+
+[[package]]
+name = "whois"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-opt",
 ]
 
 [[package]]

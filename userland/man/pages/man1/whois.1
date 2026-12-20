@@ -1,0 +1,41 @@
+.TH WHOIS 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+whois \- query a registration directory
+.SH SYNOPSIS
+.B whois
+[OPTIONS] OBJECT ...
+.SH DESCRIPTION
+Send a single line over TCP and read until the registry closes the connection.
+The query and reply travel in clear text. Each referral repeats the original
+query at the indicated server. A repeated server ends the chain.
+Limit each reply to 16 MiB and each chain to eight servers.
+.SH OPTIONS
+.TP
+.B \-h, \-\-server SERVER
+Choose the initial server. Otherwise address and autonomous system queries
+start at the address registry. Other queries use WHOIS_SERVER when set
+and the IANA referral service otherwise.
+.TP
+.B \-p PORT
+Set the initial service name or TCP port. The default is 43.
+.TP
+.B \-H
+Hide recognized legal notice paragraphs. Setting WHOIS_HIDE also enables this.
+.TP
+.B \-r, \-R
+Ask for a nonrecursive search or the local object, respectively.
+Both stop referral processing.
+.TP
+.B \-V, \-\-verbose
+Show the destination before each connection.
+.SH REGISTRY OPTIONS
+The registry interprets search switches. Use \-a to search all sources,
+\-s LIST to choose sources, \-i LIST for inverse matches, and \-T LIST
+to select object types. Use \-l or \-L for less specific matches and
+\-m or \-M for more specific matches. Capitals select all levels.
+Use \-x for exact matches, \-S for plain results, and \-F for fast raw
+results without recursion. Use \-g RANGE for updates, \-q INFO for server
+information, and \-t TYPE for a template.
+.SH EXIT STATUS
+Zero means that the exchange completed. Invalid queries and transport
+errors return one.

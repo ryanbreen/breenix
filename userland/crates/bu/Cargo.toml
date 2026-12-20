@@ -19,6 +19,9 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+curl = { path = "../../curl" }
+getent = { path = "../../getent" }
+whois = { path = "../../whois" }
 wget = { path = "../../wget" }
 inetd = { path = "../../inetd" }
 tftpd = { path = "../../tftpd" }

@@ -1,0 +1,36 @@
+.TH GETENT 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+getent \- print entries from account and network databases
+.SH SYNOPSIS
+.B getent
+[OPTIONS] DATABASE [KEY ...]
+.SH DESCRIPTION
+Read the named file in /etc. With no keys, print records in file order.
+Otherwise look up each key in turn and continue after a miss.
+Access to protected account files depends on the caller's permissions.
+.PP
+For passwd and group, use a name or a decimal ID. For shadow and gshadow,
+use a name. Account output keeps colon separators.
+.PP
+For hosts and ethers, supply a name or an address. The ethers database
+requires a key. For services, use a name or port, optionally followed by a
+slash and protocol. For protocols and networks, use a name or number.
+Network lookups also accept aliases. For a missing hosts key, try DNS.
+Look up a name with AAAA followed by A if needed, or an address with PTR.
+.SH OPTIONS
+.TP
+.B \-s, \-\-service [DATABASE:]SERVICE
+Select a source for one database or for all databases. The last applicable
+choice wins. Use files for local records only or dns for DNS host lookups only.
+.TP
+.B \-i, \-\-no-idn
+Keep names literal. File lookups already do this.
+.TP
+.B \-?, \-\-help, \-\-usage
+Show the invocation and available databases.
+.TP
+.B \-V, \-\-version
+Show the program version.
+.SH EXIT STATUS
+Return 0 on success, 1 for an invalid invocation or database, 2 if any key
+was absent, and 3 for an enumeration request on ethers.

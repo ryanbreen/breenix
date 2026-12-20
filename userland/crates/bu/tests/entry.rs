@@ -6,6 +6,9 @@ use std::process::{Command, ExitCode};
 type Entry = fn(std::vec::IntoIter<OsString>) -> ExitCode;
 
 const ENTRIES: &[(&str, Entry)] = &[
+    ("curl", curl::main),
+    ("getent", getent::main),
+    ("whois", whois::main),
     ("wget", wget::main),
     ("hexedit", hexedit::main),
     ("tload", tload::main),

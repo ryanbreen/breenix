@@ -2,14 +2,14 @@
 use std::io::{self, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Scheme {
+pub enum Scheme {
     Http,
     Https,
     Ftp,
 }
 
 #[derive(Clone, Hash)]
-pub(crate) struct Url {
+pub struct Url {
     pub scheme: Scheme,
     pub host: Vec<u8>,
     pub authority: Vec<u8>,
@@ -20,13 +20,13 @@ pub(crate) struct Url {
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "invalid URL or file name")
 }
-pub(crate) fn split(input: &[u8], sep: u8) -> (&[u8], &[u8]) {
+pub fn split(input: &[u8], sep: u8) -> (&[u8], &[u8]) {
     input
         .iter()
         .position(|b| *b == sep)
         .map_or((input, &[]), |n| (&input[..n], &input[n + 1..]))
 }
-pub(crate) fn decode(mut b: &[u8]) -> Vec<u8> {
+pub fn decode(mut b: &[u8]) -> Vec<u8> {
     let mut v = Vec::new();
     while let Some((&ch, tail)) = b.split_first() {
         if ch == b'%' && tail.len() >= 2 && tail[..2].iter().all(u8::is_ascii_hexdigit) {
@@ -47,7 +47,7 @@ fn component(b: &[u8]) -> Result<Vec<u8>> {
     }
     Ok(name)
 }
-pub(crate) fn encode(bytes: &[u8]) -> Vec<u8> {
+pub fn encode(bytes: &[u8]) -> Vec<u8> {
     const HEX: &[u8] = b"0123456789ABCDEF";
     let mut out = Vec::new();
     for &ch in bytes {
