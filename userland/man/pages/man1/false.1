@@ -1,0 +1,24 @@
+.TH FALSE 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+false \- return a failing exit status
+.SH SYNOPSIS
+.B false [ARG]...
+.SH DESCRIPTION
+Use false to make a shell condition fail without printing a diagnostic.
+Arguments are ignored unless the sole argument is one of the options below.
+.SH OPTIONS
+.TP
+.B \-\-help
+Print a usage summary to standard output.
+.TP
+.B \-\-version
+Print version information to standard output.
+.SH EXIT STATUS
+Return 1, even after printing help or version information.
+.SH EXAMPLE
+Run the second command because the first one fails.
+.EX
+false || echo fallback
+.EE
+.SH SEE ALSO
+test(1), true(1)
