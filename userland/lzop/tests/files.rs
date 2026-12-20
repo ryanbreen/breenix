@@ -170,6 +170,20 @@ fn a_test_checks_sums_even_without_checksums() {
 }
 
 #[test]
+fn a_name_that_is_only_a_suffix_is_compressed() {
+    let dir = Dir::new("only-suffix");
+    for name in [".lzo", ".LZOP", ".tzo"] {
+        dir.write(name, b"a", 0o644);
+        dir.good(&["-k", name]);
+        assert!(dir.path(&format!("{name}.lzo")).exists());
+    }
+    // The reference looks at the operand, so a directory counts as a stem.
+    fs::create_dir(dir.path("d")).unwrap();
+    dir.write("d/.lzo", b"a", 0o644);
+    assert_eq!(dir.lzop(&["-k", "d/.lzo"]).status.code(), Some(2));
+}
+
+#[test]
 fn names_cannot_leave_the_directory() {
     let dir = Dir::new("names");
     dir.write("name", b"data\n", 0o644);

@@ -163,15 +163,15 @@ impl Run {
         }
     }
 
-    /// The replacement for a known suffix of `name`.
+    /// The replacement for a known suffix of `name`, after a nonempty stem.
     fn known_suffix(&self, name: &[u8]) -> Option<(usize, &'static [u8], Vec<u8>)> {
         if let Some(suffix) = &self.opts.suffix {
-            if name.ends_with(suffix) {
+            if name.len() > suffix.len() && name.ends_with(suffix) {
                 return Some((name.len() - suffix.len(), b"", b"user".to_vec()));
             }
         }
         SUFFIXES.iter().find_map(|(suffix, extension)| {
-            let stem = name.len().checked_sub(suffix.len())?;
+            let stem = name.len().checked_sub(suffix.len()).filter(|n| *n > 0)?;
             let found = name[stem..].eq_ignore_ascii_case(suffix);
             found.then(|| (stem, *extension, suffix.to_vec()))
         })
@@ -190,9 +190,7 @@ impl Run {
         }
         let name = input.file_name().unwrap_or_default().as_bytes();
         match self.known_suffix(name) {
-            Some((stem, extension, _)) if stem > 0 => {
-                (base.join(joined(&name[..stem], extension)), true)
-            }
+            Some((stem, extension, _)) => (base.join(joined(&name[..stem], extension)), true),
             _ => (base.join(joined(name, b".raw")), false),
         }
     }
