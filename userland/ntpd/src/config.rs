@@ -199,6 +199,23 @@ impl Reader<'_> {
         self.invalid(&format!("{word} {reason}"))
     }
 
+    /// ntp.conf(5): a directory stands for its files with the extension .conf.
+    /// Read them in the order of their names.
+    fn include(&mut self, path: &Path, depth: usize) -> io::Result<()> {
+        if !path.is_dir() {
+            return self.file(path, depth);
+        }
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(path)? {
+            let file = entry?.path();
+            if file.extension() == Some(OsStr::new("conf")) && !file.is_dir() {
+                files.push(file);
+            }
+        }
+        files.sort();
+        files.iter().try_for_each(|file| self.file(file, depth))
+    }
+
     fn file(&mut self, path: &Path, depth: usize) -> io::Result<()> {
         let mut bytes = Vec::new();
         File::open(path)?
@@ -247,7 +264,7 @@ impl Reader<'_> {
                         .unwrap_or(Path::new(""))
                         .join(OsStr::from_bytes(name));
                     let place = self.place.clone();
-                    self.file(&name, depth + 1)
+                    self.include(&name, depth + 1)
                         .map_err(|e| io::Error::new(e.kind(), format!("{place}: {e}")))?;
                 }
                 b"nts" | b"crypto" => return Err(self.unauthenticated(kind)),

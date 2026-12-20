@@ -161,6 +161,35 @@ fn includes_are_relative_to_their_file() {
 }
 
 #[test]
+fn include_reads_the_conf_files_of_a_directory() {
+    let dir = std::env::temp_dir().join(format!("ntpd-directory-{}", std::process::id()));
+    let parts = dir.join("conf.d");
+    std::fs::create_dir_all(parts.join("old.conf")).unwrap();
+    for (name, text) in [
+        ("b.conf", "server 127.0.0.2\n"),
+        ("a.conf", "includefile more\n"),
+        ("more", "server 127.0.0.1\n"),
+        ("c.conf~", "server 127.0.0.9\n"),
+    ] {
+        std::fs::write(parts.join(name), text).unwrap();
+    }
+    let main = dir.join("ntp.conf");
+    std::fs::write(&main, "includefile conf.d\nserver 127.0.0.3\n").unwrap();
+    let load = || config::load(main.as_os_str(), &mut |_| {});
+    let all = load();
+    // The files share one budget of 64 KiB.
+    for name in ["d.conf", "e.conf"] {
+        std::fs::write(parts.join(name), "#".repeat(40 * 1024)).unwrap();
+    }
+    let large = load();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let peers = all.unwrap().peers;
+    let hosts: Vec<_> = peers.iter().map(|p| p.address.ip().to_string()).collect();
+    assert_eq!(hosts, ["127.0.0.1", "127.0.0.2", "127.0.0.3"]);
+    assert!(large.err().unwrap().to_string().contains("64 KiB"));
+}
+
+#[test]
 fn minsane_needs_enough_replies() {
     let reading = || Sample {
         offset: 5,

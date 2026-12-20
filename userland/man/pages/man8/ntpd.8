@@ -69,7 +69,8 @@ is not used, and neither is a reference clock address (127.127.x.y).
 .TP
 .BI "includefile " FILE
 Read FILE at this point, up to five levels deep. A relative name starts at
-the directory of the including file.
+the directory of the including file. If FILE is a directory, read its files
+whose names end in .conf, in the order of their names.
 .TP
 .BI "tos minsane " NUMBER
 Leave the clock alone in a poll with fewer usable replies than NUMBER.
