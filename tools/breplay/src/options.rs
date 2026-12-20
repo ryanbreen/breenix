@@ -233,6 +233,11 @@ impl Inventory {
                 found.insert(form);
             }
         }
+        // Alone, -h asks for help. Elsewhere it takes a host.
+        if program == "sudo" && case.argv == ["-h"] {
+            found.insert("--help");
+            return found;
+        }
         let posix = case.env.contains_key("POSIXLY_CORRECT");
         if matches!(program, "true" | "false") && (posix || case.argv.len() != 1) {
             return found;
