@@ -167,7 +167,7 @@ pub(super) fn parse(data: &[u8], opts: &tools::Options) -> io::Result<Vec<Entry>
                     k.short == key || k.long == key
                 }
             });
-            if spec.is_none() && !opts.has(b'x') {
+            if (spec.is_none() || !tc && key.starts_with(b"OT")) && !opts.has(b'x') {
                 continue;
             }
             let name = spec.map_or(key, |k| k.short).to_vec();
@@ -259,7 +259,7 @@ pub(super) fn render(e: &Entry, o: &tools::Options, out: &mut dyn Write) -> io::
                 continue;
             }
             let spec = find(name);
-            if spec.is_none() && !o.has(b'x') {
+            if (spec.is_none() || name.starts_with(b"OT")) && !o.has(b'x') {
                 continue;
             }
             let k = spec.map_or(name.as_slice(), |k| {
@@ -298,7 +298,16 @@ pub(super) fn render(e: &Entry, o: &tools::Options, out: &mut dyn Write) -> io::
         } else if o.sort == b'd' {
             fields.sort()
         } else {
-            fields.sort_by(|a, b| a.1.cmp(&b.1))
+            fields.sort_by_key(|(index, item)| {
+                let len = if tc {
+                    2
+                } else {
+                    item.iter()
+                        .position(|&c| matches!(c, b'=' | b'#'))
+                        .unwrap_or(item.len())
+                };
+                (*index == usize::MAX, item[..len.min(item.len())].to_vec())
+            })
         }
         let mut col = 0;
         for (_, item) in fields {

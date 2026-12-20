@@ -216,7 +216,7 @@ fn describe(o: &Options, out: &mut dyn Write) -> io::Result<()> {
             }
             let mut keys: Vec<_> = catalog()
                 .iter()
-                .filter(|k| k.kind == kind)
+                .filter(|k| k.kind == kind && (o.has(b'x') || !k.short.starts_with(b"OT")))
                 .map(|k| k.short)
                 .collect();
             if o.has(b'x') {
@@ -370,4 +370,16 @@ pub fn command(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[test]
+fn listing_order() {
+    let o = Options::read("infocmp", ["-1x".into()].into_iter()).unwrap();
+    let e = parse(b"term, AX, am, OTbs, cub1=X, cub=Y, AZ=Z,", &o).unwrap();
+    let mut out = vec![];
+    render(&e[0], &o, &mut out).unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "term,\n\tOTbs,\n\tam,\n\tAX,\n\tcub=Y,\n\tcub1=X,\n\tAZ=Z,\n"
+    );
 }
