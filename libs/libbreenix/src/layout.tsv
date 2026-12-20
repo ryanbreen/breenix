@@ -20,6 +20,7 @@ dir usr/share/factory 0755 0 0
 dir usr/share/factory/etc 0755 0 0
 dir usr/share/doc 0755 0 0
 dir usr/share/man 0755 0 0
+dir usr/share/demos 0755 0 0
 dir etc 0755 0 0
 dir etc/skel 0755 0 0
 dir etc/ssh 0755 0 0
@@ -46,6 +47,9 @@ file etc/login.defs 0644 0 0
 file etc/shells 0644 0 0
 file var/log/auth.log 0640 0 4
 file var/log/kernel.log 0640 0 4
+# home SOURCE DIRECTORY UID. /home is a disk of its own, so the image cannot fill it. At
+# boot, init links each executable in SOURCE into DIRECTORY in that account's home.
+home usr/share/demos bin 1000
 # First matching placement rule. BusyBox and its applets are installed separately.
 bin nohup usr/bin 0755 0
 bin timeout usr/bin 0755 0

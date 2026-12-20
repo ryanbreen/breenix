@@ -1,0 +1,20 @@
+╭────────────────────────────────────────────────────────────────────────────╮
+│ Breenix sysop demos                                                        │
+│ Realistic chains of the system's own commands                              │
+╰────────────────────────────────────────────────────────────────────────────╯
+
+  COMMAND         SHOWS
+  demo-backup     Archive a directory, restore it, and verify every checksum
+  demo-compress   Race gzip, bzip2, xz, and lzop over the same file
+  demo-dashboard  Watch processor, memory, disks, sockets, and processes live
+  demo-disk       Find what fills a directory, by folder, file, type, and age
+  demo-logs       Triage logs by severity, source, hour, and repeated message
+  demo-network    Check a site from its name to its page, then the local sockets
+  demo-patch      Make a patch, rehearse it, apply it, merge an edit, and undo it
+  demo-signals    Grow a process tree, find its members, and signal each one
+  demo-text       Compare the words of two web pages with tr, sort, comm, and join
+  demo-users      Audit accounts, administrators, set-ID programs, and open directories
+
+╭────────────────────────────────────────────────────────────────────────────╮
+│ 10 demos. Each takes --check for a fixed run and --help for its options.   │
+╰────────────────────────────────────────────────────────────────────────────╯

@@ -1,0 +1,47 @@
+╭────────────────────────────────────────────────────────────────────────────╮
+│ Diff and patch round trip                                                  │
+│ a service file, its update, and a local edit                               │
+╰────────────────────────────────────────────────────────────────────────────╯
+
+── The change ────────────────────────────────────────────────────────────────
+  --- service.conf.old
+  +++ service.conf
+  @@ -1,8 +1,9 @@
+   # web service
+   listen 8080
+   address any
+  -workers 2
+  +workers 8
+   log /var/log/web.log
+   timeout 30
+  -cache off
+  +keepalive 5
+  +cache 256M
+   user www
+  Added            3 lines
+  Removed          2 lines
+
+── Apply ─────────────────────────────────────────────────────────────────────
+  ✓ the rehearsal finds every hunk
+  ✓ the rehearsal leaves the file alone
+  ✓ the patched file is the wanted one
+
+── Merge with a local edit ───────────────────────────────────────────────────
+  ✓ both edits fit without a conflict
+  ✓ the local edit survives
+  # web service                           # web service
+  listen 8080                          |  listen 9090
+  address any                             address any
+  workers 2                            |  workers 8
+  log /var/log/web.log                    log /var/log/web.log
+  timeout 30                              timeout 30
+  cache off                            |  keepalive 5
+                                       >  cache 256M
+  user www                                user www
+
+── Undo ──────────────────────────────────────────────────────────────────────
+  ✓ the file is back where it started
+
+╭────────────────────────────────────────────────────────────────────────────╮
+│ 1 hunk made, rehearsed, applied, merged, and undone                        │
+╰────────────────────────────────────────────────────────────────────────────╯

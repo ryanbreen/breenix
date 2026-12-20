@@ -1,0 +1,94 @@
+#!/bin/sh
+# demo-logs: Triage logs by severity, source, hour, and repeated message
+#
+# Usage: demo-logs [--check] [FILE]...
+#
+# Read /var/log/*.log by default, and name the logs there that this account may not read.
+# A FILE that it may not read is a failure. --check reads a fixed log instead.
+self=$(readlink -f "$0")
+. "${self%/*}/lib.sh"
+fixed="18 lines read, 6 of them errors or refusals"
+
+named=$#
+if [ -n "$check" ]; then
+    cat > "$work/sample.log" <<'END' || fail "cannot write the fixed log"
+2026-12-20T09:02:11Z sshd[310] user=ada target=ada tty=- result=ok cmd=
+2026-12-20T09:02:40Z sudo[322] user=ada target=root tty=pts/0 result=ok cmd=/bin/mount /home
+2026-12-20T09:14:03Z sshd[341] user=mallory target=mallory tty=- result=refused:unknown account cmd=
+2026-12-20T09:14:05Z sshd[342] user=mallory target=mallory tty=- result=refused:unknown account cmd=
+2026-12-20T09:14:09Z sshd[343] user=mallory target=mallory tty=- result=refused:unknown account cmd=
+2026-12-20T09:15:30Z crond[18] started /usr/sbin/rotate-logs pid=361
+[kernel] [ INFO] storage: volume home mounted, 64 GiB
+[kernel] [ WARN] net: eth0 receive ring full, 3 frames dropped
+[kernel] [ WARN] net: eth0 receive ring full, 17 frames dropped
+[kernel] [ERROR] usb: port 4 reset failed after 2 tries
+2026-12-20T10:00:00Z ntpd[24] offset 0.034 s, slewing
+2026-12-20T10:15:30Z crond[18] started /usr/sbin/rotate-logs pid=402
+2026-12-20T10:31:12Z sudo[418] user=bob target=root tty=pts/1 result=refused:not in wheel cmd=/bin/sh
+[kernel] [ WARN] net: eth0 receive ring full, 8 frames dropped
+2026-12-20T11:00:00Z ntpd[24] offset 0.002 s, slewing
+2026-12-20T11:08:54Z sshd[455] user=ada target=ada tty=- result=ok cmd=uptime
+2026-12-20T11:15:30Z crond[18] started /usr/sbin/rotate-logs pid=460
+2026-12-20T11:15:31Z crond[18] job 460 failed: exit status 1
+END
+    set -- "$work/sample.log"
+elif [ $# -eq 0 ]; then
+    set -- /var/log/*.log
+fi
+
+banner "Log triage" "by severity, source, and hour"
+section "Inputs"
+: > "$work/inputs"
+: > "$work/all"
+for log; do
+    if [ "$named" -eq 0 ] && [ -e "$log" ] && [ ! -r "$log" ]; then
+        field "${log##*/}" "not readable by this account"
+        continue
+    fi
+    if ! cat < "$log" > "$work/one"; then
+        fail "cannot read $log"
+        continue
+    fi
+    count=$(lines "$work/one") && bytes=$(wc -c < "$work/one") && size=$(human "${bytes##* }") &&
+        printf '%s\t%s\t%s\n' "${log##*/}" "$count" "$size" >> "$work/inputs" &&
+        cat "$work/one" >> "$work/all" ||
+        fail "cannot measure $log"
+done
+table -N LOG,LINES,SIZE -R LINES,SIZE < "$work/inputs" || fail "cannot draw the inputs"
+
+section "Severity"
+bad='error|fail|refused|denied|panic'
+careful='warn|retry|dropped|timed out'
+trouble=
+trouble=$(selects -E -i -c "$bad" "$work/all") &&
+    selects -E -i -v "$bad" "$work/all" > "$work/calm" &&
+    warnings=$(selects -E -i -c "$careful" "$work/calm") &&
+    others=$(selects -E -i -v -c "$bad|$careful" "$work/all") &&
+    printf '%s\terrors and refusals\n%s\twarnings\n%s\teverything else\n' \
+        "$trouble" "$warnings" "$others" | chart ||
+    fail "cannot draw the severities"
+
+# Drop the time and the level from the front of each line.
+sed -E -e 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z +//' \
+    -e 's/^\[(kernel|stdout|stderr)\] +//' -e 's/^\[ *[A-Z]+\] +//' "$work/all" > "$work/plain" ||
+    fail "cannot take the times off the lines"
+
+section "Busiest sources"
+sed -E -n 's/^\[?([A-Za-z][A-Za-z0-9_-]*)[]:[].*/\1/p' "$work/plain" > "$work/stage" &&
+    step sort && step uniq -c && step sort -k1,1nr -k2 && step head -n 8 && step counted &&
+    chart < "$work/stage" ||
+    fail "cannot draw the sources"
+
+section "Lines per hour"
+sed -E -n 's/.*([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}):[0-9]{2}.*/\1 \2:00/p' "$work/all" > "$work/stage" &&
+    step sort && step uniq -c && step tail -n 8 && step counted && chart < "$work/stage" ||
+    fail "cannot draw the hours"
+
+section "Repeated trouble, with numbers masked"
+selects -E -i "$bad|$careful" "$work/plain" > "$work/stage" && step sed -E 's/[0-9]+/#/g' &&
+    step sort && step uniq -c && step sort -k1,1nr -k2 && step head -n 6 && step counted &&
+    step cut -c "1-$((width - 10))" && table -N COUNT,MESSAGE -R COUNT < "$work/stage" ||
+    fail "cannot draw the messages"
+
+total=$(lines "$work/all") || fail "cannot count the lines"
+finish "$total lines read, $trouble of them errors or refusals"

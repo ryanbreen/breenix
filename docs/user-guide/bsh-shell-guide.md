@@ -472,6 +472,9 @@ env("EDITOR", "vi");
 function ll() { return exec("ls", "-la"); }
 ```
 
+An interactive bsh then adds `~/bin` to the end of `PATH`, if you have that directory.
+A system command wins over a file of the same name there.
+
 ### Script Execution
 
 ```bash
