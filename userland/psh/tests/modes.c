@@ -1,11 +1,14 @@
 // Make one call of a shell fail. FAIL is "set", or the error of a tcgetattr(3)
 // that fails, or "ignore" for a tcsetattr(3) that reports success and changes
 // nothing. With "taken", another reader gets the first byte of the input just
-// before the shell's first read(2).
+// before the shell's first read(2). With "late", a byte comes just after the
+// deadline. With "taken-late", both happen.
 #include <errno.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <termios.h>
 #include <unistd.h>
@@ -61,7 +64,9 @@ static void late_byte(void)
 static int wait_input(struct pollfd *fds, nfds_t n, int ms)
 {
     int result = poll(fds, n, ms);
-    if (!sent && fails("late") && n && fds[0].fd == 0 && ms > 0 && result == 0) {
+    // The time ended, or the shell's alarm came first.
+    int expired = result == 0 || (result < 0 && errno == EINTR);
+    if (!sent && fails("late") && n && fds[0].fd == 0 && ms > 0 && expired) {
         late_byte();
         // Return real readiness, as when the writer ran before we woke.
         return poll(fds, n, 0);
@@ -69,21 +74,37 @@ static int wait_input(struct pollfd *fds, nfds_t n, int ms)
     return result;
 }
 
+// Let the shell's alarm run in the gap between its last look at the clock and
+// kernel entry.
+static void await_alarm(void)
+{
+    sigset_t alarm, old;
+    struct itimerval timer;
+    sigemptyset(&alarm);
+    sigaddset(&alarm, SIGALRM);
+    if (sigprocmask(SIG_BLOCK, &alarm, &old) || getitimer(ITIMER_REAL, &timer) ||
+        !timerisset(&timer.it_value))
+        abort();
+    sigsuspend(&old);
+    sigprocmask(SIG_SETMASK, &old, NULL);
+}
+
 static ssize_t read_input(int fd, void *buffer, size_t count)
 {
     static int taken;
+    struct stat file;
     char byte;
-    if (fd == 0 && fails("late") && !sent) {
-        // #4213: the old shell went straight into read. Let its first
-        // alarm run in the gap before kernel entry.
-        struct itimerval timer;
-        if (getitimer(ITIMER_REAL, &timer) || !timerisset(&timer.it_value))
-            abort();
-        pause();
+    // Standard input is the only pipe that the shell reads, perhaps through a
+    // copy of the descriptor.
+    if (fstat(fd, &file) || !S_ISFIFO(file.st_mode))
+        return read(fd, buffer, count);
+    int late = fails("taken-late");
+    if ((late || fails("taken")) && !taken++ && read(fd, &byte, 1) != 1)
+        abort();
+    if ((late || fails("late")) && !sent) {
+        await_alarm();
         late_byte();
     }
-    if (fd == 0 && fails("taken") && !taken++ && read(fd, &byte, 1) != 1)
-        abort();
     return read(fd, buffer, count);
 }
 

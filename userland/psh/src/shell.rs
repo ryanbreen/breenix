@@ -11,6 +11,7 @@ use crate::{
     traps::Traps,
 };
 use bu_sys::{
+    handlers::time_limit::TimeLimit,
     screen::poll_input,
     shell::{self as sys, Limit},
     signal::SIGINT,
@@ -21,7 +22,7 @@ use std::{
     io::{self, Write},
     os::fd::AsFd,
     rc::Rc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 /// A transfer of control out of the current command. `Shell::status` holds
@@ -653,7 +654,8 @@ pub fn read_until(delimiter: u8, stops: impl Fn() -> bool) -> io::Result<(Bytes,
     Ok((line, end == End::Delimiter))
 }
 
-/// `read_until` with a byte limit and an absolute deadline.
+/// `read_until` with a limit in bytes and one in time. What comes after the
+/// deadline stays for the next reader.
 pub fn read_part(
     delimiter: u8,
     most: usize,
@@ -662,32 +664,32 @@ pub fn read_part(
 ) -> io::Result<(Bytes, End)> {
     let mut line = Vec::new();
     let seekable = sys::seek_back(0, 0).is_ok();
+    let limit = deadline
+        .map(|deadline| TimeLimit::new(io::stdin().as_fd(), deadline))
+        .transpose()?;
+    let stops = || stops() || limit.as_ref().is_some_and(TimeLimit::interrupted);
     while line.len() < most {
         let mut buffer = [0; 512];
         let want = if seekable { buffer.len() } else { 1 };
         let want = want.min(most - line.len());
-        if let Some(end) = deadline {
+        let part = &mut buffer[..want];
+        let read = if let Some(limit) = &limit {
             if stops() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            let Some(left) = limit.left() else {
                 return Ok((line, End::Time));
+            };
+            match poll_input(Some(io::stdin().as_fd()), left) {
+                // The wait can end late, with input that came after the time.
+                Ok(true) if limit.left().is_some() => limit.read(part),
+                Ok(_) => continue,
+                Err(error) => Err(error),
             }
-            // Bound each wait to what poll can represent. A rounded timeout
-            // or a delayed wakeup can report data after the deadline.
-            let wait = left.min(Duration::from_millis(i32::MAX as u64));
-            match poll_input(Some(io::stdin().as_fd()), wait) {
-                Ok(false) => continue,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
-                Ok(true) => {}
-            }
-            if Instant::now() >= end {
-                return Ok((line, End::Time));
-            }
-        }
-        let count = match sys::read(0, &mut buffer[..want]) {
+        } else {
+            sys::read(0, part)
+        };
+        let count = match read {
             Ok(count) => count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted && !stops() => continue,
             Err(error) => return Err(error),

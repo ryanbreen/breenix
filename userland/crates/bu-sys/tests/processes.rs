@@ -144,16 +144,19 @@ fn limit_and_alarm() -> io::Result<()> {
     };
     let (input, _output) = io::pipe()?;
     let blocked = |limit: &TimeLimit| {
-        let error = bu_sys::shell::read(input.as_raw_fd(), &mut [0]).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        // The second read begins after the alarm.
+        for _ in 0..2 {
+            let error = limit.read(&mut [0]).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+            assert_eq!(limit.left(), None);
+        }
         limit.interrupted()
     };
     let counted = Sigaction::counted();
     sigaction(SIGALRM, Some(&counted), None)?;
     alarm(600, 0)?;
-    assert!(!blocked(&TimeLimit::new(
-        Instant::now() + Duration::from_millis(20)
-    )?));
+    let limit = |time| TimeLimit::new(input.as_fd(), Instant::now() + time);
+    assert!(!blocked(&limit(Duration::from_millis(20))?));
     let (mut timer, mut action) = (Itimerval::default(), Sigaction::default());
     getitimer(ITIMER_REAL, &mut timer)?;
     assert!((500..600).contains(&timer.it_value.tv_sec));
@@ -162,9 +165,7 @@ fn limit_and_alarm() -> io::Result<()> {
     assert_eq!(action.handler, counted.handler);
     assert_eq!(caught(SIGALRM), 0);
     alarm(0, 20_000)?;
-    assert!(blocked(&TimeLimit::new(
-        Instant::now() + Duration::from_secs(60)
-    )?));
+    assert!(blocked(&limit(Duration::from_secs(60))?));
     assert_eq!(caught(SIGALRM), 1);
     Ok(())
 }
