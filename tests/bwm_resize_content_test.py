@@ -70,7 +70,7 @@ fn client_edges_and_frame() {
     def test_rounded_corners_resize_and_the_shadow_is_never_hit(self):
         """The client has no pixels past the curve, and a click on the shadow falls through."""
         self.run_window(["content_x", "content_y", "content_width", "content_height", "total_height",
-                         "frame", "bounds", "hit_title", "hit_any", "hit_content", "hit_resize_edge",
+                         "frame", "content_rect", "corners", "title_rect", "bounds", "hit_title", "hit_any", "hit_content", "hit_resize_edge",
                          "control_rect", "close_btn_rect", "minimize_btn_rect", "hit_close_button", "hit_minimize_button"], r'''
 #[test]
 fn corners_and_shadow() {
@@ -88,6 +88,14 @@ fn corners_and_shadow() {
         ] {
             assert!(!w.hit_content(x, y), "scale={scale}: the client owns ({x}, {y}) past the curve");
             assert_eq!(w.hit_resize_edge(x, y), Some(edge), "scale={scale} ({x}, {y})");
+        }
+        // The tree's content rectangle and corner squares account for every client pixel: past
+        // the squares at the frame's corners, none is cut.
+        let ([x0, y0, x1, y1], side) = (w.content_rect(), w.corners());
+        assert_eq!((x1 - x0, y1 - y0), (800, 600));
+        for (x, y) in (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))) {
+            let corner = (x < w.x + side || x >= right - side) && (y < w.y + side || y >= bottom - side);
+            assert!(w.hit_content(x, y) || corner, "scale={scale}: ({x}, {y}) is cut outside the corner squares");
         }
         // The shadow reaches well past the resize margin, and only that margin is hit.
         let (x0, y0, x1, y1) = w.bounds();

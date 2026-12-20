@@ -13,7 +13,7 @@ class TaskbarBatch(unittest.TestCase):
         import os
         source=Path(os.environ.get('BWM_CHROME_SOURCE',ROOT/'userspace/programs/src/bwm/chrome.rs'))
         chrome = source.read_text()
-        draw = '\n'.join(item(chrome, name) for name in ['pub(super) fn draw_taskbar(', '\nfn draw_runs(', '\nfn text_top(']).replace('pub(super)', '')
+        draw = '\n'.join(item(chrome, name) for name in ['\nfn clock_columns(', 'pub(super) fn draw_taskbar(', '\nfn draw_runs(', '\nfn text_top(']).replace('pub(super)', '')
         fixture = LOOK + r"""
 use std::collections::BTreeMap;
 type Color=u32;

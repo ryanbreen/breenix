@@ -311,6 +311,13 @@ fn bar_pixel(x: usize, y: usize, h: usize, tint: look::Rgb) -> Color {
     rgb(look::over(tint, look().bar_alpha, [under.r, under.g, under.b]))
 }
 
+/// Where the clock's pen starts on a screen `w` pixels wide, and the columns its ink covers.
+fn clock_columns(w: i32, text: &[u8], ui_font: &mut Option<CachedFont>) -> (i32, [i32; 2]) {
+    let (x0, x1) = ink(text, text_size(look().label_size), ui_font);
+    let pen = w - pxi(look().bar_inset) - x1;
+    (pen, [pen + x0, pen + x1])
+}
+
 pub(super) fn draw_taskbar(fb: &mut Surface, clock_text: &[u8], ui_font: &mut Option<CachedFont>) {
     let w = fb.width();
     let text_color = rgb(look().taskbar_text);
@@ -322,7 +329,7 @@ pub(super) fn draw_taskbar(fb: &mut Surface, clock_text: &[u8], ui_font: &mut Op
     let size = text_size(look().label_size);
     let label_y = text_top((0, edge as i32), size, ui_font);
     let (name_x, clock_x) = (pxi(look().bar_inset) - ink(look::NAME, size, ui_font).0,
-        w as i32 - pxi(look().bar_inset) - ink(clock_text, size, ui_font).1);
+        clock_columns(w as i32, clock_text, ui_font).0);
     if let Some(font) = ui_font.as_mut() {
         let clip = fb.clip();
         let runs = [
@@ -406,6 +413,23 @@ pub(super) fn appbar_hit_test(windows: &[Window], screen_w: usize, screen_h: usi
     appbar_buttons(windows, [screen_w as i32, screen_h as i32], ui_font).into_iter()
         .find(|(_, [x0, y0, x1, y1])| mx >= *x0 && mx < *x1 && my >= *y0 && my < *y1)
         .map(|(i, _)| i)
+}
+
+/// The bars as they are drawn and as they take clicks, for the desktop tree.
+pub(super) fn desktop_bars<'a>(windows: &[Window], clock_text: &'a [u8], ui_font: &mut Option<CachedFont>)
+    -> desktop_tree::Bars<'a> {
+    let ui = ui();
+    let bar = |r: placement::Rect| [i64::from(r.x), i64::from(r.y), r.width as i64, r.height as i64];
+    let clock = core::str::from_utf8(clock_text).unwrap_or("").trim();
+    let [x0, x1] = if clock.is_empty() { [0, 0] } else { clock_columns(ui.mode.width as i32, clock_text, ui_font).1 };
+    desktop_tree::Bars {
+        taskbar: bar(ui.layout.taskbar),
+        clock,
+        clock_bounds: desktop_publish::bounds([x0, 0, x1, px(look().taskbar_height - look().bar_line) as i32]),
+        appbar: bar(ui.layout.appbar),
+        buttons: appbar_buttons(windows, [ui.mode.width as i32, ui.mode.height as i32], ui_font).into_iter()
+            .map(|(i, button)| (windows[i].window_id, desktop_publish::bounds(button))).collect(),
+    }
 }
 
 /// Redraw the windows in stack order, plus taskbar and app bar.

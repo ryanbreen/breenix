@@ -1,5 +1,6 @@
 //! Reader-gated publication for the current compositor claim.
-use libbreenix::{error::Error, window::{self, abi::{self, op}}};
+use libbreenix::{error::Error, window::{self, abi::{self, cursor_shape, op}}};
+use super::desktop_tree::{Bounds, Chrome, WindowState};
 
 /// Mappings belong to this compositor claim; external mappings count as readers.
 pub(super) struct Publisher {
@@ -20,8 +21,10 @@ impl Publisher {
         };
         Ok(Self { page, readers, serializations: 0 })
     }
+    /// `pointer` is the one on the screen, and `font` measures the bars' labels as it drew them.
     pub(super) fn publish(&mut self, windows: &[super::desk::Window], stack: &super::stack::Stack,
-        screen: [i64; 2]) -> Result<(), String> {
+        screen: [i64; 2], clock: &[u8], pointer: Option<super::compositor::Pointer>,
+        font: &mut Option<libgfx::ttf_font::CachedFont>) -> Result<(), String> {
         // Only this mapped atomic load is added to an unattached main-loop turn.
         let readers = unsafe { &*(self.readers.addr as *const abi::TreeReaderState) }
             .readers.load(core::sync::atomic::Ordering::Acquire);
@@ -39,12 +42,10 @@ impl Publisher {
                     && win.content_width() == info.width as usize
                     && win.content_height() == info.height as usize)
             }) { return Ok(()); }
-            let tree = super::desktop_tree::build(stack, windows.iter().map(|win| {
-                super::desktop_tree::WindowState { id: win.window_id,
-                    title: core::str::from_utf8(&win.title[..win.title_len]).unwrap_or("�"),
-                    owner: win.owner_pid, bounds: [i64::from(win.x), i64::from(win.y),
-                        win.width as i64, win.height as i64], chromeless: win.chromeless }
-            }), screen, before.scene_version);
+            let pointer = pointer.map(|p| (shape_name(p.shape),
+                bounds(super::compositor::pointer_footprint(p, super::config::ui().scale as i32))));
+            let tree = super::desktop_tree::build(stack, windows.iter().map(state),
+                &super::chrome::desktop_bars(windows, clock, font), pointer, screen, before.scene_version);
             let mut after = abi::CompositorStatus::default();
             window::call(op::COMPOSITOR_STATUS, &mut after).map_err(|e| e.to_string())?;
             if before.claim_epoch != after.claim_epoch || before.scene_version != after.scene_version { return Ok(()); }
@@ -54,6 +55,42 @@ impl Publisher {
         }
     }
 }
+
+/// The tree's rectangle for `(x0, y0, x1, y1)`.
+pub(super) fn bounds([x0, y0, x1, y1]: [i32; 4]) -> Bounds {
+    [x0, y0, x1.saturating_sub(x0).max(0), y1.saturating_sub(y0).max(0)].map(i64::from)
+}
+
+/// What the tree says of a window, from the geometry that draws it and takes its clicks.
+fn state(win: &super::desk::Window) -> WindowState<'_> {
+    let ((cx, cy, cw, ch), (mx, my, mw, mh)) = (win.close_btn_rect(), win.minimize_btn_rect());
+    let (x0, y0, x1, y1) = win.bounds();
+    WindowState {
+        id: win.window_id,
+        title: core::str::from_utf8(&win.title[..win.title_len]).unwrap_or("�"),
+        owner: win.owner_pid,
+        bounds: bounds(win.frame()),
+        paint: bounds([x0, y0, x1, y1]),
+        content: bounds(win.content_rect()),
+        corners: i64::from(win.corners()),
+        chrome: (!win.chromeless).then(|| Chrome {
+            title: bounds(win.title_rect()),
+            close: bounds([cx, cy, cx + cw as i32, cy + ch as i32]),
+            minimize: bounds([mx, my, mx + mw as i32, my + mh as i32]),
+        }),
+    }
+}
+
+fn shape_name(shape: u32) -> &'static str {
+    match shape {
+        cursor_shape::RESIZE_NS => "resize-ns",
+        cursor_shape::RESIZE_EW => "resize-ew",
+        cursor_shape::RESIZE_NWSE => "resize-nwse",
+        cursor_shape::RESIZE_NESW => "resize-nesw",
+        _ => "arrow",
+    }
+}
+
 impl Drop for Publisher {
     fn drop(&mut self) {
         for map in [self.page, self.readers] {

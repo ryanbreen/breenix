@@ -700,6 +700,20 @@ metadata-only commit is presented by the composite that already holds its pixels
   observable (`tree/no-reader-no-serialize`).
 - bwm publishes the desktop's tree in the compositor's page: each window's id, title, owner, screen bounds,
   z order, focus, minimized and chromeless state, the scene version, the appbar entries and the launcher state.
+  The tree also says where the chrome is, from the functions that draw it and take its clicks, so a case holds
+  no size of its own (rulings DEV-541 and DEV-543). Its nodes are:
+  - `window-<id>`, from the bottom up. Its value's `paint` is the frame with its shadow.
+  - `title-<id>`, `close-<id>`, and `minimize-<id>`, for a window with chrome. The last two are the squares that
+    take the clicks.
+  - `content-<id>`, the client's rectangle. Its value's `corners` is the side in pixels of the squares at the
+    frame's corners that the rounded outline cuts.
+  - `taskbar`, and in it `clock`, whose value is the text shown.
+  - `appbar`, and in it `app-<id>` buttons from the left, each with its window's title, focus, and minimized state.
+  - `pointer`, whose value is the shape drawn. It is absent while bwm draws no pointer.
+
+  `libuitest::desktop_snapshot` turns the tree into canonical JSON and refuses one whose parts are missing or
+  out of place. `desktop::expect_desktop` compares it, `desktop::desktop_point` gives the exposed point of a part
+  to press, and `desktop::client_pixels` judges a client's exposed pixels.
 - **A tree is the app's claim, so it is never the oracle for what the pixels show.** Text and custom content
   are checked against scenario-specific expected pixels (section 7.3). The tree checks are role-specific
   invariants: menu items inside their menu, tabs inside their tablist, a scrollbar thumb inside its track, and

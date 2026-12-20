@@ -31,7 +31,7 @@ pub fn desktop(
         || tree.root.bounds != bounds
         || tree.root.clip != bounds
         || tree.root.flags != [Flag::Enabled, Flag::Visible]
-        || tree.children.len() != 2
+        || tree.children.iter().filter(|n| n.role == Role::Window).count() != 2
     {
         return Err(mismatch("root/bounds/window-count"));
     }
@@ -52,7 +52,7 @@ pub fn desktop(
             || n.flags != flags
             || n.value
                 != json!({"id":ids[index],"owner":owners[index],"z":z,
-                "minimized":false,"chromeless":false})
+                "minimized":false,"chromeless":false,"paint":n.value["paint"]})
         {
             return Err(mismatch("title/bounds/z/focus/owner"));
         }

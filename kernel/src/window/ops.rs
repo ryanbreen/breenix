@@ -1413,7 +1413,8 @@ pub fn claim(caller: &Caller, c: &mut Claim, out: u64) -> Result<u64, i32> {
         return Err(EINVAL);
     }
     sweep_dead_owners();
-    let tree = Mem::new(mem::PAGE_BYTES)?;
+    // As much as a window's buffer has: the desktop's tree names the parts of each window.
+    let tree = Mem::new(u64::from(limits::DEFAULT_TREE_KIB) * 1024)?;
     let tree_readers = Mem::new(mem::PAGE_BYTES)?;
     let epoch = {
         let mut reg = REGISTRY.lock();

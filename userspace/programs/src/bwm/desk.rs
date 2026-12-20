@@ -115,10 +115,27 @@ impl Window {
         [self.x, self.y, self.x + self.width as i32, self.y + self.total_height() as i32]
     }
 
+    /// The client's pixels, before the frame's rounded corners cut them.
+    pub(super) fn content_rect(&self) -> look::Rect {
+        let (x, y) = (self.content_x(), self.content_y());
+        [x, y, x + self.content_width() as i32, y + self.content_height() as i32]
+    }
+
+    /// The side in pixels of the squares at the frame's corners that its curve cuts.
+    pub(super) fn corners(&self) -> i32 {
+        if self.chromeless || !look().rounded(self.frame(), pxi(1)) { 0 } else { pxi(look().radius) }
+    }
+
+    /// The title bar: what takes a press that moves the window.
+    pub(super) fn title_rect(&self) -> look::Rect {
+        let [x0, y0, x1, _] = self.frame();
+        [x0, y0, x1, y0 + px(look().title_bar_height) as i32]
+    }
+
     pub(super) fn hit_title(&self, mx: i32, my: i32) -> bool {
         if self.chromeless { return false; }
-        mx >= self.x && mx < self.x + self.width as i32
-            && my >= self.y && my < self.y + px(look().title_bar_height) as i32
+        let [x0, y0, x1, y1] = self.title_rect();
+        mx >= x0 && mx < x1 && my >= y0 && my < y1
     }
 
     pub(super) fn hit_any(&self, mx: i32, my: i32) -> bool {

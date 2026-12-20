@@ -981,8 +981,9 @@ fn display_geometry(reply: &str, target: libbreenix::gpu::abi::Mode,
     })?;
     let (desktop, event) = observed.unwrap();
     check(desktop.root.bounds == [0, 0, w, h], "desktop bounds differ from MODES")?;
-    check(desktop.children.len() == 1, "display case did not retain exactly one client")?;
-    for node in &desktop.children {
+    let windows: Vec<_> = libuitest::desktop::windows(&desktop).map(|(_, node)| node).collect();
+    check(windows.len() == 1, "display case did not retain exactly one client")?;
+    for node in windows {
         let [x, y, width, height] = node.bounds;
         check(x >= work[0] && y >= work[1] && width > 0 && height > 0
             && x + width <= work[0] + work[2] && y + height <= work[1] + work[3],

@@ -1052,7 +1052,8 @@ fn main() {
             }
         }
         if let Some(publisher) = &mut desktop_tree {
-            if let Err(error) = publisher.publish(&windows, &stack, [screen_w as i64, screen_h as i64]) {
+            if let Err(error) = publisher.publish(&windows, &stack, [screen_w as i64, screen_h as i64],
+                &clock_text, drawn_pointer, &mut ui_font) {
                 eprintln!("[bwm] compositor tree publication failed: {}", error);
             }
         }

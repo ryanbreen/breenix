@@ -8,33 +8,51 @@ mod stack;
 use crate::{surface::Surface, widgets::Widgets, KeyInput};
 use libpixcheck::{Format, Frame};
 
-fn desktop(scale: u32, top: usize) -> libbui::tree::Tree {
+/// The scenario's two windows as bwm's producer reports them, at the frames the oracle expects.
+fn project(stack: &stack::Stack, scale: u32, scene: u64) -> libbui::tree::Tree {
     let s = i64::from(scale);
+    let window = |id, title, owner, x, y| {
+        let at = |bounds: [i64; 4]| bounds.map(|v| v * s);
+        desktop_tree::WindowState {
+            id,
+            title,
+            owner,
+            bounds: at([x, y, 644, 436]),
+            paint: at([x, y, 644, 436]),
+            content: at([x + 2, y + 34, 640, 400]),
+            corners: 0,
+            chrome: Some(desktop_tree::Chrome {
+                title: at([x, y, 644, 32]),
+                close: at([x + 620, y + 8, 16, 16]),
+                minimize: at([x + 596, y + 8, 16, 16]),
+            }),
+        }
+    };
+    let bars = desktop_tree::Bars {
+        taskbar: [0, 0, 1280 * s, 28 * s],
+        clock: "",
+        clock_bounds: [0; 4],
+        appbar: [0, 764 * s, 1280 * s, 36 * s],
+        buttons: Vec::new(),
+    };
+    desktop_tree::build(
+        stack,
+        [
+            window(11, "wm scenario lower", 101, 30, 38),
+            window(22, "wm scenario upper", 202, 80, 88),
+        ],
+        &bars,
+        None,
+        [1280 * s, 800 * s],
+        scene,
+    )
+}
+fn desktop(scale: u32, top: usize) -> libbui::tree::Tree {
     let mut stack = stack::Stack::new();
     stack.add(11, false);
     stack.add(22, false);
     stack.raise([11, 22][top]);
-    desktop_tree::build(
-        &stack,
-        [
-            desktop_tree::WindowState {
-                id: 11,
-                title: "wm scenario lower",
-                owner: 101,
-                bounds: [30 * s, 38 * s, 644 * s, 436 * s],
-                chromeless: false,
-            },
-            desktop_tree::WindowState {
-                id: 22,
-                title: "wm scenario upper",
-                owner: 202,
-                bounds: [80 * s, 88 * s, 644 * s, 436 * s],
-                chromeless: false,
-            },
-        ],
-        [1280 * s, 800 * s],
-        7,
-    )
+    project(&stack, scale, 7)
 }
 fn frame(bytes: &[u8], scale: u32) -> Frame<'_> {
     let s = scale as usize;
@@ -124,29 +142,7 @@ fn structural_screen_oracle_refuses_stale_overlap_and_damaged_exposed_windows() 
 fn desktop_oracle_rejects_minimized_and_removed_windows_and_accepts_restored_policy() {
     let mut policy = stack::Stack::new();
     policy.adopt(&[(11, 0, false, false, false), (22, 1, false, true, false)]);
-    let project = |policy: &stack::Stack| {
-        desktop_tree::build(
-            policy,
-            [
-                desktop_tree::WindowState {
-                    id: 11,
-                    title: "wm scenario lower",
-                    owner: 101,
-                    bounds: [30, 38, 644, 436],
-                    chromeless: false,
-                },
-                desktop_tree::WindowState {
-                    id: 22,
-                    title: "wm scenario upper",
-                    owner: 202,
-                    bounds: [80, 88, 644, 436],
-                    chromeless: false,
-                },
-            ],
-            [1280, 800],
-            9,
-        )
-    };
+    let project = |policy: &stack::Stack| project(policy, 1, 9);
     let verify = |policy: &stack::Stack, top| {
         checks::desktop(&project(policy), [11, 22], [101, 202], 1, [1280, 800], top)
     };
