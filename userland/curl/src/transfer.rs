@@ -236,7 +236,14 @@ fn output(path: Option<&OsStr>) -> Result<Box<dyn Write>> {
         _ => Ok(Box::new(io::stdout())),
     }
 }
-fn report(mut format: &[u8], status: u16, url: &Url, size: u64, hops: usize) -> Result<()> {
+#[derive(Default)]
+struct Report {
+    status: u16,
+    size: u64,
+    hops: usize,
+}
+
+fn report(mut format: &[u8], url: &Url, info: &Report) -> Result<()> {
     let mut out = Vec::new();
     while let Some((&ch, tail)) = format.split_first() {
         format = tail;
@@ -245,9 +252,11 @@ fn report(mut format: &[u8], status: u16, url: &Url, size: u64, hops: usize) -> 
                 let (key, rest) = split(s, b'}');
                 format = rest;
                 match key {
-                    b"http_code" | b"response_code" => out.extend(status.to_string().bytes()),
-                    b"size_download" => out.extend(size.to_string().bytes()),
-                    b"num_redirects" => out.extend(hops.to_string().bytes()),
+                    b"http_code" | b"response_code" => {
+                        out.extend(format!("{:03}", info.status).bytes())
+                    }
+                    b"size_download" => out.extend(info.size.to_string().bytes()),
+                    b"num_redirects" => out.extend(info.hops.to_string().bytes()),
                     b"url_effective" => {
                         out.extend(if url.scheme == Scheme::Https {
                             b"https://".as_slice()
@@ -325,96 +334,104 @@ pub(super) fn fetch(
             .and_then(|s| s.parse().ok())
             .ok_or(BAD)?,
     };
-    let mut hops = 0;
-    let mut answered = false;
-    loop {
-        if url.scheme == Scheme::Ftp {
-            return Err((1, "unsupported protocol"));
-        }
-        let verb = opts.get("request").unwrap_or(if head {
-            b"HEAD"
-        } else if body.is_some() {
-            b"POST"
-        } else {
-            b"GET"
-        });
-        let req = request(opts, &origin, &url, verb, body, &mut auth)?;
-        let tcp = connect(opts, &url, deadline)?;
-        if opts.has("verbose") {
-            let _ = io::stderr().write_all(&[b"> ".as_slice(), split(&req, 10).0, b"\n"].concat());
-        }
-        let mut input = if url.scheme == Scheme::Https {
-            let tls =
-                bu_tls::Client::connect(tcp, &url.host, !opts.has("insecure")).map_err(|e| {
-                    if transport(e) == TIME {
-                        TIME
-                    } else {
-                        (60, "TLS handshake or certificate verification failed")
-                    }
-                })?;
-            send(tls, &req, body)?
-        } else {
-            send(tcp, &req, body)?
-        };
-        let mut headers = Vec::new();
-        let reply = Response::read_raw(&mut input, head, &mut headers).map_err(transport)?;
-        let status = reply.status;
-        if opts.has("verbose") {
-            eprintln!("< HTTP {status}")
-        }
-        if let Some(file) = &mut dump {
-            file.write_all(&headers).map_err(|_| WRITE)?
-        }
-        if status == 401
-            && !answered
-            && (opts.has("digest") || opts.has("anyauth"))
-            && auth.challenge(&url, &reply, 0, opts.has("anyauth")).is_ok()
-        {
-            answered = true;
-            continue;
-        }
-        let fail = status >= 400 && (opts.has("fail") || opts.has("fail-with-body"));
-        if !fail || !opts.has("fail") {
-            if sink.is_none() {
-                sink = Some(output(path)?)
+    let mut info = Report::default();
+    let result = (|| {
+        let mut answered = false;
+        loop {
+            if url.scheme == Scheme::Ftp {
+                return Err((1, "unsupported protocol"));
             }
-            if head || opts.has("include") {
-                sink.as_mut()
-                    .unwrap()
-                    .write_all(&headers)
-                    .map_err(|_| WRITE)?
+            let verb = opts.get("request").unwrap_or(if head {
+                b"HEAD"
+            } else if body.is_some() {
+                b"POST"
+            } else {
+                b"GET"
+            });
+            let req = request(opts, &origin, &url, verb, body, &mut auth)?;
+            let tcp = connect(opts, &url, deadline)?;
+            if opts.has("verbose") {
+                let _ =
+                    io::stderr().write_all(&[b"> ".as_slice(), split(&req, 10).0, b"\n"].concat());
             }
-        }
-        if opts.has("location") && matches!(status, 301 | 302 | 303 | 307 | 308) {
-            if let Some(location) = reply.header(b"location") {
-                if hops == limit {
-                    return Err((47, "too many redirects"));
-                }
-                url = url.resolve(location).map_err(|_| URL)?;
-                if matches!(status, 301..=303) {
-                    body = None
-                }
-                hops += 1;
-                answered = false;
+            let mut input = if url.scheme == Scheme::Https {
+                let tls = bu_tls::Client::connect(tcp, &url.host, !opts.has("insecure")).map_err(
+                    |e| {
+                        if transport(e) == TIME {
+                            TIME
+                        } else {
+                            (60, "TLS handshake or certificate verification failed")
+                        }
+                    },
+                )?;
+                send(tls, &req, body)?
+            } else {
+                send(tcp, &req, body)?
+            };
+            let mut headers = Vec::new();
+            let reply = Response::read_raw(&mut input, head, &mut headers).map_err(transport)?;
+            let status = reply.status;
+            info.status = status;
+            if opts.has("verbose") {
+                eprintln!("< HTTP {status}")
+            }
+            if let Some(file) = &mut dump {
+                file.write_all(&headers).map_err(|_| WRITE)?
+            }
+            if status == 401
+                && !answered
+                && (opts.has("digest") || opts.has("anyauth"))
+                && auth.challenge(&url, &reply, 0, opts.has("anyauth")).is_ok()
+            {
+                answered = true;
                 continue;
             }
+            let fail = status >= 400 && (opts.has("fail") || opts.has("fail-with-body"));
+            if !fail || !opts.has("fail") {
+                if sink.is_none() {
+                    sink = Some(output(path)?)
+                }
+                if head || opts.has("include") {
+                    sink.as_mut()
+                        .unwrap()
+                        .write_all(&headers)
+                        .map_err(|_| WRITE)?
+                }
+            }
+            if opts.has("location") && matches!(status, 301 | 302 | 303 | 307 | 308) {
+                if let Some(location) = reply.header(b"location") {
+                    if info.hops == limit {
+                        return Err((47, "too many redirects"));
+                    }
+                    url = url.resolve(location).map_err(|_| URL)?;
+                    if matches!(status, 301..=303) {
+                        body = None
+                    }
+                    info.hops += 1;
+                    answered = false;
+                    continue;
+                }
+            }
+
+            if !head && (!fail || !opts.has("fail")) {
+                info.size = reply
+                    .copy_body(&mut input, sink.as_mut().unwrap())
+                    .map_err(transport)?;
+            }
+            if let Some(mut out) = sink {
+                out.flush().map_err(|_| WRITE)?
+            }
+            return if fail {
+                Err((22, "The requested URL returned an error"))
+            } else {
+                Ok(())
+            };
         }
-        let mut size = 0;
-        if !head && (!fail || !opts.has("fail")) {
-            size = reply
-                .copy_body(&mut input, sink.as_mut().unwrap())
-                .map_err(transport)?;
-        }
-        if let Some(mut out) = sink {
-            out.flush().map_err(|_| WRITE)?
-        }
-        if let Some(format) = opts.get("write-out") {
-            report(format, status, &url, size, hops)?
-        }
-        return if fail {
-            Err((22, "The requested URL returned an error"))
-        } else {
-            Ok(())
-        };
+    })();
+    if let Some(format) = opts.get("write-out") {
+        let written = report(format, &url, &info);
+        result.and(written)
+    } else {
+        result
     }
 }
