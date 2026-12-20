@@ -2,6 +2,35 @@
 //! The caller owns the packet storage. No pointers escape a syscall.
 use std::{io, net::UdpSocket, os::fd::FromRawFd};
 
+/// Timestamp messages require a raw IPv4 ICMP socket.
+pub fn timestamp_socket(options: &[u8]) -> io::Result<UdpSocket> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
+        fn setsockopt(fd: i32, level: i32, opt: i32, ptr: *const u8, len: u32) -> i32;
+    }
+    // SAFETY: AF_INET, SOCK_RAW, and IPPROTO_ICMP are integer arguments.
+    let fd = unsafe { socket(2, 3, 1) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the fresh descriptor has one owner and supports datagrams.
+    let sock = unsafe { UdpSocket::from_raw_fd(fd) };
+    if !options.is_empty() {
+        let opt = if cfg!(any(target_os = "linux", target_os = "breenix")) {
+            4
+        } else {
+            1
+        };
+        let len = u32::try_from(options.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
+        // SAFETY: IP_OPTIONS reads at most len live bytes during this call.
+        if unsafe { setsockopt(sock.as_raw_fd(), 0, opt, options.as_ptr(), len) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(sock)
+}
+
 /// Prefer an echo-only socket. A privileged caller can still use ICMP
 /// when the system has disabled echo sockets via ping_group_range.
 pub fn open() -> io::Result<(UdpSocket, bool)> {

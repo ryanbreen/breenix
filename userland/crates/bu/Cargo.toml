@@ -19,6 +19,14 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+ypdomainname = { path = "../../ypdomainname" }
+nisdomainname = { path = "../../nisdomainname" }
+domainname = { path = "../../domainname" }
+clockdiff = { path = "../../clockdiff" }
+tracepath = { path = "../../tracepath" }
+cronnext = { path = "../../cronnext" }
+anacron = { path = "../../anacron" }
+logrotate = { path = "../../logrotate" }
 dosfsck = { path = "../../dosfsck" }
 dosfslabel = { path = "../../dosfslabel" }
 dumpe2fs = { path = "../../dumpe2fs" }
@@ -294,6 +302,8 @@ znew = { path = "../../znew" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
+telinit = { path = "../../telinit" }
+cron = { path = "../../cron" }
 ntpd = { path = "../../ntpd" }
 ss = { path = "../../ss" }
 arp = { path = "../../arp" }

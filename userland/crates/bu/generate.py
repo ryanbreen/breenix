@@ -9,6 +9,9 @@ ROOT = HERE.parents[1]
 TABLE = HERE / "src/table.rs"
 FAMILIES = """
 gawk awk
+crond cron
+init telinit
+hostname domainname nisdomainname ypdomainname
 agetty getty
 basenc base32 base64
 bzip2 bunzip2 bzcat

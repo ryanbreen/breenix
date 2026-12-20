@@ -8,6 +8,7 @@ mod file_status;
 pub use file_status::birth_time;
 pub mod handlers;
 pub mod icmp;
+pub mod nis;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 pub mod utmpx;
 #[cfg(any(target_os = "breenix", target_os = "linux"))]

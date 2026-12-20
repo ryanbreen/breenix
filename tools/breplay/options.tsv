@@ -436,3 +436,13 @@ setterm	--term --cursor --foreground --background --bold --clear --blank --linew
 tabs	-T -d -n @-NUM	-T: -d -n -V @-NUM -a -a2 -c -c2 -c3 -f -p -s -u +m?
 tic	-c -o -x -I -1	-0 -1 -a -c -C -D -e: -f -g -G -I -K -L -N -o: -Q? -q -R: -r -s -t -T -U -V -v? -W -w? -x
 toe	-s -h -u -U	-a -h -s -u: -U: -v? -V
+logrotate	-f -d -s -v	-f,--force -d,--debug -s:,--state: --skip-state-lock --wait-for-state-lock -v,--verbose -l:,--log: -m:,--mail: --usage -?,--help --version
+anacron	-f -n -s -d -q -t -S -T	-f -u -s -n -d -q -t: -T -S: -V -h
+cron	-n -i -P	-h -i -m: -n,-f -p -P -c -s -x: -V
+cronnext	-t -q -j	-i: -e: -s -a -t: -q: -j: -l -c -f -h -V
+telinit	@level	@level
+tracepath	-4 -n -b -l -m -p	-4 -6 -n -b -l: -m: -p: -e -V
+clockdiff	-I -T	-o -o1 -T:,--time-format: -I -h,--help -V,--version
+domainname	-v -F	-v,--verbose -F:,--file: -h,--help -V,--version
+nisdomainname	-v -F	-v,--verbose -F:,--file: -h,--help -V,--version
+ypdomainname	-v -F	-v,--verbose -F:,--file: -h,--help -V,--version

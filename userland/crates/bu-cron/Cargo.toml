@@ -6,6 +6,8 @@ license = "MIT OR Apache-2.0"
 publish.workspace = true
 
 [dependencies]
+bu-flate = { path = "../bu-flate" }
+bu-walk = { path = "../bu-walk" }
 bu-sys = { path = "../bu-sys" }
 bu-time = { path = "../bu-time" }
 

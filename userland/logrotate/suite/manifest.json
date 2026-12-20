@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "program": "logrotate",
+  "binary": "logrotate",
+  "cases": [
+    {
+      "id": "rotate",
+      "argv": [
+        "-f",
+        "-s",
+        "/dev/null",
+        "config"
+      ],
+      "source": "gnu",
+      "fixture": "rotate",
+      "tree": [
+        "events",
+        "events.1",
+        "events.2"
+      ]
+    },
+    {
+      "id": "debug",
+      "argv": [
+        "-d",
+        "-v",
+        "-s",
+        "/dev/null",
+        "config"
+      ],
+      "source": "manual",
+      "fixture": "debug",
+      "tree": [
+        "events"
+      ]
+    }
+  ]
+}

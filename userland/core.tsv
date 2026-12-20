@@ -1,4 +1,5 @@
 # Workspace member paths. Top-level members are commands.
+anacron
 ar
 arch
 awk
@@ -22,6 +23,7 @@ chown
 chroot
 cksum
 clear
+clockdiff
 cmp
 col
 colcrt
@@ -30,6 +32,7 @@ column
 comm
 cp
 cpio
+cronnext
 csplit
 curl
 cut
@@ -44,6 +47,7 @@ dir
 dircolors
 dirname
 dnsdomainname
+domainname
 dos2unix
 dosfsck
 dosfslabel
@@ -110,6 +114,7 @@ ln
 locate
 logger
 logname
+logrotate
 look
 ls
 lzcat
@@ -141,6 +146,7 @@ nano
 nc
 ngettext
 nice
+nisdomainname
 nl
 nohup
 nologin
@@ -215,6 +221,7 @@ toe
 touch
 tput
 tr
+tracepath
 traceroute
 tree
 true
@@ -260,6 +267,7 @@ xxd
 xz
 xzcat
 yes
+ypdomainname
 zcat
 zcmp
 zdiff

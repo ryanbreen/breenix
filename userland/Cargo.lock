@@ -32,6 +32,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "anacron"
+version = "0.1.0"
+dependencies = [
+ "bu-cron",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "ar"
 version = "0.1.2"
 dependencies = [
@@ -196,6 +205,7 @@ dependencies = [
  "adduser",
  "adjtimex",
  "agetty",
+ "anacron",
  "ar",
  "arch",
  "arp",
@@ -232,6 +242,7 @@ dependencies = [
  "chvt",
  "cksum",
  "clear",
+ "clockdiff",
  "cmp",
  "col",
  "colcrt",
@@ -240,7 +251,9 @@ dependencies = [
  "comm",
  "cp",
  "cpio",
+ "cron",
  "crond",
+ "cronnext",
  "crontab",
  "csplit",
  "curl",
@@ -260,6 +273,7 @@ dependencies = [
  "dirname",
  "dmesg",
  "dnsdomainname",
+ "domainname",
  "dos2unix",
  "dosfsck",
  "dosfslabel",
@@ -362,6 +376,7 @@ dependencies = [
  "logger",
  "login",
  "logname",
+ "logrotate",
  "look",
  "ls",
  "lsblk",
@@ -406,6 +421,7 @@ dependencies = [
  "newgrp",
  "ngettext",
  "nice",
+ "nisdomainname",
  "nl",
  "nohup",
  "nologin",
@@ -512,6 +528,7 @@ dependencies = [
  "tar",
  "taskset",
  "tee",
+ "telinit",
  "telnet",
  "telnetd",
  "test",
@@ -525,6 +542,7 @@ dependencies = [
  "touch",
  "tput",
  "tr",
+ "tracepath",
  "traceroute",
  "tree",
  "true",
@@ -582,6 +600,7 @@ dependencies = [
  "xz",
  "xzcat",
  "yes",
+ "ypdomainname",
  "zcat",
  "zcmp",
  "zdiff",
@@ -682,8 +701,10 @@ dependencies = [
 name = "bu-cron"
 version = "0.1.0"
 dependencies = [
+ "bu-flate",
  "bu-sys",
  "bu-time",
+ "bu-walk",
 ]
 
 [[package]]
@@ -1249,6 +1270,16 @@ name = "clear"
 version = "0.1.2"
 
 [[package]]
+name = "clockdiff"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "cmp"
 version = "0.1.4"
 dependencies = [
@@ -1336,6 +1367,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cron"
+version = "0.1.0"
+dependencies = [
+ "crond",
+]
+
+[[package]]
 name = "crond"
 version = "0.1.0"
 dependencies = [
@@ -1343,6 +1381,15 @@ dependencies = [
  "bu-opt",
  "bu-sys",
  "bu-syslog",
+]
+
+[[package]]
+name = "cronnext"
+version = "0.1.0"
+dependencies = [
+ "bu-cron",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1542,6 +1589,13 @@ version = "0.1.0"
 dependencies = [
  "hostname",
  "libbreenix",
+]
+
+[[package]]
+name = "domainname"
+version = "0.1.0"
+dependencies = [
+ "hostname",
 ]
 
 [[package]]
@@ -2524,6 +2578,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "logrotate"
+version = "0.1.0"
+dependencies = [
+ "bu-cron",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "look"
 version = "0.1.0"
 dependencies = [
@@ -2936,6 +2999,13 @@ version = "0.1.4"
 dependencies = [
  "bu-diag",
  "bu-sys",
+]
+
+[[package]]
+name = "nisdomainname"
+version = "0.1.0"
+dependencies = [
+ "hostname",
 ]
 
 [[package]]
@@ -3941,6 +4011,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "telinit"
+version = "0.1.0"
+dependencies = [
+ "init",
+]
+
+[[package]]
 name = "telnet"
 version = "0.1.0"
 dependencies = [
@@ -4072,6 +4149,16 @@ dependencies = [
  "bu-diag",
  "bu-io",
  "bu-locale",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "tracepath"
+version = "0.1.0"
+dependencies = [
+ "bu-dns",
+ "bu-inet",
  "bu-opt",
  "bu-sys",
 ]
@@ -4613,6 +4700,13 @@ name = "yes"
 version = "0.1.4"
 dependencies = [
  "bu-sys",
+]
+
+[[package]]
+name = "ypdomainname"
+version = "0.1.0"
+dependencies = [
+ "hostname",
 ]
 
 [[package]]

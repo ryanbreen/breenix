@@ -1,0 +1,38 @@
+.TH CRONNEXT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+cronnext \- find scheduled job times
+.SH SYNOPSIS
+.B cronnext [-sa] [-i USERS] [-e USERS] [-t START] [-q END] [-j TEXT] [-lcf] [TABLE ...]
+.SH DESCRIPTION
+Print the first matching minute as seconds since the epoch. Exit with status 1 if no job matches.
+Named tables replace installed schedules unless requested together. A table name identifies its owner for filtering.
+.SH OPTIONS
+.TP
+.B \-t START
+Start at the minute containing START, in epoch seconds.
+.TP
+.B \-q END
+Include times through END, in epoch seconds.
+.TP
+.B \-j TEXT
+Require this byte sequence in the command.
+.TP
+.B \-i USERS, \-e USERS
+Include or exclude comma-separated owners. Use *system* for system tables.
+.TP
+.B \-s
+Exclude installed system tables.
+.TP
+.B \-a
+Also read installed tables.
+.TP
+.B \-l
+List jobs tied for the earliest time.
+.TP
+.B \-c
+List the first occurrence of each job.
+.TP
+.B \-f
+List all occurrences through the required end time.
+.SH LIMITS
+Listings give the time, table owner, and command. Searches stop after eight years without a match.

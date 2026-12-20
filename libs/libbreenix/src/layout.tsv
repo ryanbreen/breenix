@@ -407,6 +407,16 @@ bin deluser usr/sbin 0755 0
 bin delgroup usr/sbin 0755 0
 bin sudo usr/bin 4755 0
 bin crontab usr/bin 4755 0
+bin logrotate usr/sbin 0755 0
+bin anacron usr/sbin 0755 0
+bin cron usr/sbin 0755 0
+bin cronnext usr/bin 0755 0
+bin telinit sbin 0755 0
+bin tracepath usr/bin 0755 0
+bin clockdiff usr/bin 0755 0
+bin domainname bin 0755 0
+bin nisdomainname bin 0755 0
+bin ypdomainname bin 0755 0
 bin crond usr/sbin 0755 0
 bin logger usr/bin 0755 0
 bin run-parts usr/bin 0755 0
@@ -476,6 +486,7 @@ links usr/libexec/breenix/bu bu setfont setkeycodes setlogcons setsid sha1sum sh
 links usr/libexec/breenix/bu bu sha384sum sha512sum showkey shuf sleep sort split stat stdbuf
 links usr/libexec/breenix/bu bu curl dig dnsdomainname ftp ftpd getent host inetd nc nslookup ntpd ping rdate sendmail ss telnet telnetd tftp tftpd traceroute wget whois
 links usr/libexec/breenix/bu bu init shutdown reboot halt poweroff killall5 watchdog
+links usr/libexec/breenix/bu bu logrotate anacron cron cronnext telinit tracepath clockdiff domainname nisdomainname ypdomainname
 links usr/libexec/breenix/bu bu crond crontab klogd logger run-parts start-stop-daemon syslogd
 links usr/libexec/breenix/bu bu arp ifconfig ifdown ifup ip netstat route
 links usr/libexec/breenix/bu bu fallocate lslocks slabtop
