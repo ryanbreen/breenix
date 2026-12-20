@@ -2656,6 +2656,14 @@ class DriverTest(StateTest):
             self.assertIn('merge-base', remote.call_args.args)
 
 
+class SetupHelpTest(unittest.TestCase):
+    def test_public_help_omits_the_controller_account_procedure(self):
+        shown = subprocess.run([sys.executable, str(TOOLS / 'metal-setup'), '--help'],
+                               capture_output=True, text=True, check=True).stdout
+        self.assertIn('readback', shown)
+        self.assertNotRegex(shown, r'(?i)account|password|stdin')
+
+
 class SetupOriginalsTest(StateTest):
     def test_original_receipt_retains_pending_values_including_no_ops(self):
         setup = load_script('metal-setup')
