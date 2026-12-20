@@ -15,13 +15,14 @@ with tempfile.TemporaryDirectory(dir=".") as temp:
         path.write_bytes(data)
         path.chmod(mode)
 
-    def run(tool, *args, data=b"", success=True, editor=None):
+    def run(tool, *args, data=b"", success=True, editor=None, says=b""):
         env = os.environ.copy()
         if editor:
             env.update(VISUAL=str(editor), EDITOR=str(editor))
         result = subprocess.run([bins / tool, "--root", etc.parent, *args],
                                 input=data, capture_output=True, env=env, check=False)
         assert result.returncode >= 0 and (result.returncode == 0) == success, (tool, result)
+        assert says in result.stderr, (tool, result)
         return result.stdout
 
     put("passwd", b"a:x:1000:1000::/home/a:/bin/sh\nb:x:1001:1000::/:/bin/sh\n")
@@ -37,6 +38,10 @@ with tempfile.TemporaryDirectory(dir=".") as temp:
     marker.chmod(0o600)
     for name in ("passwd", "shadow", "group", "gshadow"):
         os.link(marker, etc / (name + ".lock"))
+    # Without its state file the journal stays, and the command names it.
+    run("chfn", "-f", "After", "a", success=False, says=os.fsencode(stale))
+    assert marker.exists() and (etc / "passwd.lock").exists()
+    (stale / "editing").touch(mode=0o600)
     run("chfn", "-f", "After", "a")
     assert not stale.exists() and not (etc / "passwd.lock").exists()
 

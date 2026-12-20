@@ -479,7 +479,7 @@ fn a_conflict_keeps_the_journal_and_the_original_files() {
 /// Where a writer of passwd and shadow stopped.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Stopped {
-    /// A copy is cut short, and no database is replaced.
+    /// Some copies are whole and one is not, and no database is replaced.
     Copying,
     /// The copies and the new contents are whole, and no database is replaced.
     Copied,
@@ -515,13 +515,16 @@ fn stopped(label: &str, at: Stopped) -> (PathBuf, Vec<Vec<u8>>) {
         fs::write(etc.join(name), bytes).unwrap();
     }
     if matches!(at, Copying | Copied) {
-        fs::remove_file(private.join("publishing")).unwrap();
+        fs::rename(private.join("publishing"), private.join("editing")).unwrap();
     }
     if at == Copying {
         for (name, ..) in &writes {
             fs::remove_file(private.join(format!("replacement-{name}"))).unwrap();
         }
-        fs::write(private.join("original-shadow"), b"ann:!").unwrap();
+        fs::write(private.join("editing"), b"").unwrap();
+        fs::remove_file(private.join("original-passwd")).unwrap();
+        fs::rename(private.join("original-group"), private.join("saving")).unwrap();
+        fs::write(private.join("saving"), b"staff:").unwrap();
     }
     if matches!(at, Committed | Released) {
         ac::journal::commit(&root, none).unwrap();
@@ -672,7 +675,7 @@ fn contents(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 #[test]
 fn an_unexpected_state_is_refused_and_left_as_it_is() {
     type Change = fn(&Path, &Path);
-    let changes: [(&str, Stopped, Change); 11] = [
+    let changes: [(&str, Stopped, Change); 18] = [
         ("a lock is gone", Stopped::Half, |etc, _| {
             fs::remove_file(etc.join("group.lock")).unwrap()
         }),
@@ -704,6 +707,33 @@ fn an_unexpected_state_is_refused_and_left_as_it_is() {
         }),
         ("a change after the copies", Stopped::Copying, |etc, _| {
             fs::write(etc.join("shadow"), b"hand:!:1::::::\n").unwrap()
+        }),
+        (
+            "a lock went during the copying",
+            Stopped::Copying,
+            |etc, _| fs::remove_file(etc.join("group.lock")).unwrap(),
+        ),
+        ("the first copy is gone", Stopped::Copying, |_, private| {
+            fs::remove_file(private.join("original-shadow")).unwrap()
+        }),
+        (
+            "no state file, and no edit published",
+            Stopped::Copied,
+            |_, private| fs::remove_file(private.join("editing")).unwrap(),
+        ),
+        ("the last copy is gone", Stopped::Copied, |_, private| {
+            fs::remove_file(private.join("original-passwd")).unwrap()
+        }),
+        (
+            "one of the new contents is gone",
+            Stopped::Copied,
+            |_, private| fs::remove_file(private.join("replacement-passwd")).unwrap(),
+        ),
+        ("a saved copy is cut short", Stopped::Half, |_, private| {
+            fs::write(private.join("original-shadow"), b"ann:!").unwrap()
+        }),
+        ("two state files", Stopped::Half, |_, private| {
+            fs::write(private.join("settled"), b"").unwrap()
         }),
         (
             "a whole set and no PID file",
@@ -777,32 +807,42 @@ fn a_published_file_without_the_marker_is_refused() {
             let replaced = !original(root);
             half += usize::from(replaced && fs::read(etc.join("group")).unwrap() == TABLES[2].2);
             let mut before = contents(&etc);
-            if replaced {
-                // The first lookup is for the private directory.
-                let (done, _) = missed(root, 2);
-                if !done.is_err_and(|why| why.contains(named)) || contents(&etc) != before {
-                    wrong.push(format!("{n}, ENOENT"));
-                    return;
-                }
+            let listed = fs::read(private.join("publishing")).unwrap();
+            assert!(listed.starts_with(b"original-shadow "), "{listed:?}");
+            // Lookups of the private directory, the eight possible files, and
+            // the state file.
+            let (done, _) = missed(root, 10);
+            if !done.is_err_and(|why| why.contains(named)) || contents(&etc) != before {
+                wrong.push(format!("{n}, ENOENT"));
+                return;
             }
             fs::remove_file(private.join("publishing")).unwrap();
             before.retain(|(path, _)| !path.ends_with("publishing"));
-            for tool in ["chage -l ann", "vigr"] {
-                if !replaced {
-                    break;
-                }
+            let mut refused = |before: &[_], tool| {
                 let done = attempt(root, tool);
                 let error = String::from_utf8_lossy(&done.stdout);
-                if done.status.success() || !error.contains(named) || contents(&etc) != before {
+                let kept = contents(&etc) == before;
+                if done.status.success() || !error.contains(named) || !kept {
                     wrong.push(format!("{n}, {tool}"));
-                    return;
+                    return false;
                 }
+                true
+            };
+            if !refused(&before, "chage -l ann") || !refused(&before, "vigr") {
+                return;
             }
-            // The administrator puts the saved files back, and the next command
-            // goes on. It also does when no file was replaced.
+            // The administrator puts the saved files back. The journal is still
+            // not whole, so the directory and the locks go by hand too.
             for name in ["gshadow", "group"] {
                 let saved = fs::read(private.join(format!("original-{name}"))).unwrap();
                 fs::write(etc.join(name), saved).unwrap();
+            }
+            if !refused(&contents(&etc), "chage -l ann") {
+                return;
+            }
+            fs::rename(private, root.join("kept")).unwrap();
+            for name in ["passwd", "shadow", "group", "gshadow"] {
+                fs::remove_file(etc.join(format!("{name}.lock"))).unwrap();
             }
             command(root, "chage -l ann");
             assert!(original(root) && names(root).is_empty(), "{n}");
@@ -810,6 +850,98 @@ fn a_published_file_without_the_marker_is_refused() {
     );
     assert!(wrong.is_empty(), "{wrong:#?}");
     assert!(half > 0);
+}
+
+/// Issue #4215: the state file and both new contents are deleted by hand, and
+/// the old gshadow is the start of the published one.
+#[test]
+fn a_published_file_with_only_the_originals_left_is_refused() {
+    let mut wrong = Vec::new();
+    let mut half = 0;
+    lost_from(
+        "originals",
+        "joined",
+        |_| (),
+        |n, root, writer, private| {
+            writer.wait().unwrap();
+            let etc = root.join("etc");
+            let changed = |t: &(&str, u32, &[u8])| fs::read(etc.join(t.0)).unwrap() != t.2;
+            if !changed(&TABLES[3]) || changed(&TABLES[2]) {
+                return;
+            }
+            half += 1;
+            for name in ["publishing", "replacement-group", "replacement-gshadow"] {
+                fs::remove_file(private.join(name)).unwrap();
+            }
+            let before = contents(&etc);
+            for tool in ["chage -l ann", "vigr"] {
+                let done = attempt(root, tool);
+                let error = String::from_utf8_lossy(&done.stdout);
+                if done.status.success()
+                    || !error.contains(private.to_str().unwrap())
+                    || contents(&etc) != before
+                {
+                    wrong.push(format!("{n}, {tool}"));
+                    return;
+                }
+            }
+        },
+    );
+    assert!(wrong.is_empty(), "{} of {half}: {wrong:#?}", wrong.len());
+    assert!(half > 0);
+}
+
+/// Remove each combination of the files in the journal of a pending set. The
+/// files and what is left of the journal stay as they are.
+#[test]
+fn a_journal_without_some_of_its_files_is_refused() {
+    let mut wrong = Vec::new();
+    for replaced in [true, false] {
+        let mut laid = None;
+        for set in 1.. {
+            let root = laid
+                .take()
+                .unwrap_or_else(|| stopped("subset", Stopped::Joined).0);
+            let etc = root.join("etc");
+            if !replaced {
+                fs::write(etc.join("gshadow"), TABLES[3].2).unwrap();
+            }
+            let private = etc.join(format!(".account-edit-{}", std::process::id()));
+            let aside = root.join("aside");
+            fs::create_dir_all(&aside).unwrap();
+            let mut files: Vec<_> = fs::read_dir(&private)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            files.sort();
+            assert_eq!(files.len(), 8, "{files:?}");
+            // Without any file there is no journal to keep.
+            if set == (1 << files.len()) - 1 {
+                fs::remove_dir_all(&root).unwrap();
+                break;
+            }
+            let gone: Vec<_> = (0..files.len())
+                .filter(|i| set >> i & 1 == 1)
+                .map(|i| &files[i])
+                .collect();
+            for name in &gone {
+                fs::rename(private.join(name), aside.join(name)).unwrap();
+            }
+            let before = contents(&etc);
+            let done = ac::journal::reclaim(&root, &mut ac::journal::no_hook);
+            let named = done.is_err_and(|why| why.contains(private.to_str().unwrap()));
+            if named && contents(&etc) == before {
+                for name in &gone {
+                    fs::rename(aside.join(name), private.join(name)).unwrap();
+                }
+                laid = Some(root);
+            } else {
+                wrong.push(format!("replaced {replaced}, without {gone:?}"));
+                fs::remove_dir_all(&root).unwrap();
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} not refused: {wrong:#?}", wrong.len());
 }
 
 /// Each lookup of recovery says once that a file is absent, for each state.

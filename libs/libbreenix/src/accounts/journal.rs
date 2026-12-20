@@ -15,14 +15,20 @@
 //! A writer keeps its journal in a private directory under etc. It holds
 //! `.pwd.lock` from before it creates that directory until after it removes it.
 //! The holder of that lock therefore knows that the writer of any such directory
-//! has stopped, and `reclaim` is the only code that ends a journal:
+//! has stopped, and `reclaim` is the only code that ends a journal.
 //!
-//! | In the directory | Meaning | Recovery |
+//! The directory has exactly one state file. It is the first file there and the
+//! last, and one rename takes it from each state to the next:
+//!
+//! | State file | Meaning | Recovery |
 //! |---|---|---|
-//! | `publishing` | The writer may have replaced a database. | Put the originals back, verify them, and rename the file to `settled`. |
-//! | `settled` | A commit or a restore was verified. | Delete the copies, and this file last. |
-//! | neither, and new contents | The copies are whole, and the file that says more is missing. | Refuse unless each database equals its copy. Then delete the new contents, and the copies after them. |
-//! | neither, and no new contents | The writer had not replaced a database. | Check that each copy is the start of its database, and delete the copies. |
+//! | `editing` | The writer had not replaced a database. | Check that each copy is the same as its database, and rename the file to `settled`. |
+//! | `publishing` | The writer may have replaced a database. The file lists the saved files. | Put the originals back, verify them, and rename the file to `settled`. |
+//! | `settled` | A commit, a restore, or that check was verified. | Delete the copies, and this file last. |
+//!
+//! A saved file gets its name when it is whole, so recovery has no use for a copy
+//! that is cut short. A directory that is not empty and has no state file, or
+//! that lacks any other file that its state implies, is a refusal.
 use super::store::MAX_DATABASE;
 use super::{replace_set, Result};
 use std::ffi::OsString;
@@ -51,7 +57,12 @@ fn failure(e: io::Error) -> String {
 /// Each is a link to the PID file of the writer that holds it.
 const LOCKS: [&str; 4] = ["passwd.lock", "shadow.lock", "group.lock", "gshadow.lock"];
 const PRIVATE: &str = ".account-edit-";
+const ORIGINAL: &str = "original-";
 const REPLACEMENT: &str = "replacement-";
+/// A saved file that is not whole yet.
+const PARTIAL: &str = "saving";
+const PID: &str = "pid";
+const EDITING: &str = "editing";
 const PENDING: &str = "publishing";
 const SETTLED: &str = "settled";
 
@@ -70,7 +81,7 @@ fn own(root: &Path) -> PathBuf {
 
 /// The copy of a database from before the set.
 fn original(dir: &Path, name: &str) -> PathBuf {
-    dir.join(format!("original-{name}"))
+    dir.join(format!("{ORIGINAL}{name}"))
 }
 
 /// The new contents of a database that the set replaces.
@@ -126,6 +137,8 @@ fn published(root: &Path, name: &str, mode: u32, hook: Hook) -> Result<Option<Ve
     read(root, name, mode)
 }
 
+const INCOMPLETE: &str = "the saved files are not those that the account journal lists";
+
 struct Table {
     name: &'static str,
     mode: u32,
@@ -134,22 +147,40 @@ struct Table {
     replacement: Option<Vec<u8>>,
 }
 
-/// Read the databases and both copies of each, once new contents are saved. Only
-/// gshadow can be absent.
+/// Read the databases and both copies of each.
 fn survey(root: &Path, dir: &Path, hook: Hook) -> Result<Vec<Table>> {
     let mut tables = Vec::new();
     for (name, mode) in TABLES {
-        let table = Table {
+        tables.push(Table {
             name,
             mode,
             now: published(root, name, mode, hook)?,
             original: copy(&original(dir, name), hook)?,
             replacement: copy(&replacement(dir, name), hook)?,
-        };
-        if table.original.is_none() && (name != "gshadow" || table.replacement.is_some()) {
-            return Err(format!("the saved copy of {name} is missing"));
+        });
+    }
+    Ok(tables)
+}
+
+/// What `publishing` says: the name and the length of each saved file.
+fn listing(tables: &[Table]) -> Vec<u8> {
+    let mut text = String::new();
+    for t in tables {
+        for (kind, bytes) in [(ORIGINAL, &t.original), (REPLACEMENT, &t.replacement)] {
+            if let Some(bytes) = bytes {
+                text += &format!("{kind}{} {}\n", t.name, bytes.len());
+            }
         }
-        tables.push(table);
+    }
+    text.into_bytes()
+}
+
+/// The same as `survey`, for a set that may be published in part. It has each
+/// saved file that the state file lists, and no other.
+fn pending(root: &Path, dir: &Path, hook: Hook) -> Result<Vec<Table>> {
+    let tables = survey(root, dir, hook)?;
+    if copy(&dir.join(PENDING), hook)? != Some(listing(&tables)) {
+        return Err(INCOMPLETE.into());
     }
     Ok(tables)
 }
@@ -162,7 +193,9 @@ pub fn open(root: &Path, hook: Hook) -> Result<PathBuf> {
         .mode(0o700)
         .create(&dir)
         .map_err(failure)?;
-    let marker = dir.join("pid");
+    create(&dir.join(EDITING), b"", hook)?;
+    sync(&dir, hook)?;
+    let marker = dir.join(PID);
     create(
         &marker,
         format!("{}\n", std::process::id()).as_bytes(),
@@ -193,24 +226,54 @@ fn create(path: &Path, bytes: &[u8], hook: Hook) -> Result<()> {
         .map_err(failure)
 }
 
+/// Write a file under another name, and rename it when it is whole.
+fn save(dir: &Path, path: &Path, bytes: &[u8], hook: Hook) -> Result<()> {
+    let partial = dir.join(PARTIAL);
+    create(&partial, bytes, hook)?;
+    rename(&partial, path, hook)
+}
+
+fn rename(from: &Path, to: &Path, hook: Hook) -> Result<()> {
+    hook("rename")
+        .and_then(|()| fs::rename(from, to))
+        .and_then(|()| hook("rename"))
+        .map_err(failure)
+}
+
 /// Save the databases and the new contents before the first rename of a set.
 /// The copies are on the disk before the new contents are, and those before
 /// `publishing`. That file and the directory are there before a database changes.
 pub fn begin(root: &Path, writes: &[(&str, u32, Vec<u8>, Vec<u8>)], hook: Hook) -> Result<()> {
     let dir = own(root);
+    let mut tables = Vec::new();
     for (name, mode) in TABLES {
-        match published(root, name, mode, hook)? {
-            Some(bytes) => create(&original(&dir, name), &bytes, hook)?,
-            None if name == "gshadow" => {}
-            None => return Err(format!("missing {name}")),
+        let now = published(root, name, mode, hook)?;
+        let new = writes.iter().find(|w| w.0 == name).map(|w| w.2.clone());
+        if now.is_none() && (name != "gshadow" || new.is_some()) {
+            return Err(format!("missing {name}"));
+        }
+        tables.push(Table {
+            name,
+            mode,
+            original: now.clone(),
+            now,
+            replacement: new,
+        });
+    }
+    for t in &tables {
+        if let Some(bytes) = &t.original {
+            save(&dir, &original(&dir, t.name), bytes, hook)?
         }
     }
     sync(&dir, hook)?;
-    for (name, _, bytes, _) in writes {
-        create(&replacement(&dir, name), bytes, hook)?
+    for t in &tables {
+        if let Some(bytes) = &t.replacement {
+            save(&dir, &replacement(&dir, t.name), bytes, hook)?
+        }
     }
+    save(&dir, &dir.join(EDITING), &listing(&tables), hook)?;
     sync(&dir, hook)?;
-    create(&dir.join(PENDING), b"", hook)?;
+    rename(&dir.join(EDITING), &dir.join(PENDING), hook)?;
     sync(&dir, hook)?;
     sync(&root.join("etc"), hook)
 }
@@ -219,34 +282,34 @@ pub fn begin(root: &Path, writes: &[(&str, u32, Vec<u8>, Vec<u8>)], hook: Hook) 
 /// returns, the loss of the writer leads to the original files.
 pub fn commit(root: &Path, hook: Hook) -> Result<()> {
     let dir = own(root);
-    for t in survey(root, &dir, hook)? {
+    for t in pending(root, &dir, hook)? {
         if t.now != t.replacement.or(t.original) {
             return Err(format!("{} is not as it was written", t.name));
         }
     }
-    settle(&dir, hook)
+    settle(&dir, PENDING, hook)
 }
 
-/// Only for a commit or a restore that was just verified. One rename decides it.
-fn settle(dir: &Path, hook: Hook) -> Result<()> {
-    hook("rename")
-        .and_then(|()| fs::rename(dir.join(PENDING), dir.join(SETTLED)))
-        .and_then(|()| hook("rename"))
-        .map_err(failure)
+/// Only for a commit, a restore, or a check that was just verified. One rename
+/// decides it.
+fn settle(dir: &Path, state: &str, hook: Hook) -> Result<()> {
+    rename(&dir.join(state), &dir.join(SETTLED), hook)
 }
 
 /// Whether the four lock files are still links to the PID file. If one is not,
 /// someone removed it, or another program has that lock and the staged files.
 fn holds_locks(dir: &Path, hook: Hook) -> Result<bool> {
-    let marker = lookup(&dir.join("pid"), hook)?;
+    let marker = lookup(&dir.join(PID), hook)?;
     Ok(marker.is_some_and(|m| m.nlink() == 1 + LOCKS.len() as u64))
 }
+
+const UNLOCKED: &str = "a lock file of a lost edit is missing";
 
 /// Put back the databases that a lost writer replaced. Anything that this does
 /// not account for is a refusal, before the first change.
 fn restore(root: &Path, dir: &Path, hook: Hook) -> Result<()> {
     let mut writes = Vec::new();
-    for t in survey(root, dir, hook)? {
+    for t in pending(root, dir, hook)? {
         if t.now == t.original {
             continue;
         }
@@ -257,13 +320,12 @@ fn restore(root: &Path, dir: &Path, hook: Hook) -> Result<()> {
             _ => return Err(format!("{} changed after a lost edit", t.name)),
         }
     }
-    if holds_locks(dir, hook)? {
-        scratch(root, hook)?;
-    } else if !writes.is_empty() {
-        return Err("a lock file of a lost edit is missing".into());
+    if !holds_locks(dir, hook)? {
+        return Err(UNLOCKED.into());
     }
+    scratch(root, hook)?;
     replace_set(root, &writes, &mut || hook("publish").map_err(failure))?;
-    for t in survey(root, dir, hook)? {
+    for t in pending(root, dir, hook)? {
         if t.now != t.original {
             return Err(format!("{} is not as it was restored", t.name));
         }
@@ -273,54 +335,55 @@ fn restore(root: &Path, dir: &Path, hook: Hook) -> Result<()> {
         }
     }
     sync(&root.join("etc"), hook)?;
-    settle(dir, hook)
+    settle(dir, PENDING, hook)
 }
 
-/// Without `publishing`, the writer had not replaced a database, unless that
-/// file was lost. New contents are saved after the copies, so once there are any
-/// the copies are whole, and a database that differs from its copy is a refusal.
-/// Before that the copies can be cut short, and each must be the start of its
-/// database.
+/// `editing` says that the writer had not replaced a database. It makes
+/// the copies in the order of `TABLES`, and the new contents after them. So each
+/// table up to the last copy must be the same as its copy, and with new contents
+/// that is the last table. A refusal comes before the first change.
 fn unused(root: &Path, dir: &Path, names: &[OsString], hook: Hook) -> Result<()> {
-    let is_new = |name: &&OsString| {
-        let name = name.as_encoded_bytes();
-        name.starts_with(REPLACEMENT.as_bytes())
+    let locked = holds_locks(dir, hook)?;
+    // Any other file came after the locks.
+    if !locked && names.iter().any(|name| name != EDITING && name != PID) {
+        return Err(UNLOCKED.into());
+    }
+    let any = |kind: &str| {
+        let mut names = names.iter().map(|name| name.as_encoded_bytes());
+        names.any(|name| name.starts_with(kind.as_bytes()))
     };
-    let new: Vec<_> = names.iter().filter(is_new).collect();
-    if new.is_empty() {
-        for (name, mode) in TABLES {
-            if let Some(saved) = copy(&original(dir, name), hook)? {
-                let now = published(root, name, mode, hook)?;
-                if !now.is_some_and(|now| now.starts_with(&saved)) {
-                    return Err(format!("{name} changed after a lost edit"));
-                }
-            }
+    let list = copy(&dir.join(EDITING), hook)?.ok_or(STATELESS)?;
+    if any(ORIGINAL) || any(REPLACEMENT) || !list.is_empty() {
+        let tables = survey(root, dir, hook)?;
+        if !list.is_empty() && list != listing(&tables) {
+            return Err(INCOMPLETE.into());
         }
-    } else {
-        for t in survey(root, dir, hook)? {
+        let saved = if any(REPLACEMENT) {
+            tables.len()
+        } else {
+            let last = tables.iter().rposition(|t| t.original.is_some());
+            last.map_or(0, |last| last + 1)
+        };
+        for t in &tables[..saved] {
+            if t.original.is_none() && t.now.is_some() {
+                return Err(format!("the saved copy of {} is missing", t.name));
+            }
             if t.now != t.original {
                 return Err(format!("{} is not the same as its saved copy", t.name));
             }
         }
     }
-    if holds_locks(dir, hook)? {
+    if locked {
         scratch(root, hook)?;
     }
-    if !new.is_empty() {
-        // An interrupted release must not leave these without the copies.
-        for name in new {
-            unlink(&dir.join(name), hook)?
-        }
-        sync(dir, hook)?;
-    }
-    Ok(())
+    settle(dir, EDITING, hook)
 }
 
-/// Delete a journal that `reclaim` found to be settled or unused.
+/// Delete a settled journal.
 fn discard(root: &Path, dir: &Path, hook: Hook) -> Result<()> {
     let etc = root.join("etc");
     sync(dir, hook)?;
-    if let Some(owner) = lookup(&dir.join("pid"), hook)? {
+    if let Some(owner) = lookup(&dir.join(PID), hook)? {
         for name in LOCKS {
             let path = etc.join(name);
             let held = lookup(&path, hook)?;
@@ -359,6 +422,10 @@ fn remove_empty(dir: &Path, hook: Hook) -> Result<()> {
     }
 }
 
+const STATELESS: &str = "the account journal does not have one state file";
+
+/// The directory listing gives the state. A lookup that misses a file cannot
+/// turn one state into another.
 fn recover(root: &Path, dir: &Path, hook: Hook) -> Result<()> {
     if !lookup(dir, hook)?.is_some_and(|m| m.is_dir()) {
         return Err("the account journal is not a directory".into());
@@ -367,10 +434,11 @@ fn recover(root: &Path, dir: &Path, hook: Hook) -> Result<()> {
     if names.is_empty() {
         return remove_empty(dir, hook);
     }
-    if lookup(&dir.join(PENDING), hook)?.is_some() {
-        restore(root, dir, hook)?;
-    } else if lookup(&dir.join(SETTLED), hook)?.is_none() {
-        unused(root, dir, &names, hook)?;
+    match [EDITING, PENDING, SETTLED].map(|state| names.iter().any(|name| name == state)) {
+        [true, false, false] => unused(root, dir, &names, hook)?,
+        [false, true, false] => restore(root, dir, hook)?,
+        [false, false, true] => {}
+        _ => return Err(STATELESS.into()),
     }
     discard(root, dir, hook)
 }
