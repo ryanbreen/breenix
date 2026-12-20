@@ -71,7 +71,9 @@ def packages():
 def generate():
     cargo = tomllib.loads((BU / "Cargo.toml").read_text())
     crates = packages()
-    core = sorted(set(cargo["dependencies"]) - {"bu-sys"})
+    # Command packages sit at ../../NAME; support crates such as bu-sys at ../NAME.
+    core = sorted(name for name, entry in cargo["dependencies"].items()
+                  if entry["path"].startswith("../../"))
     guest = sorted(cargo["target"]['cfg(target_os = "breenix")']["dependencies"])
     manifest = HEAD + "".join(map(dependency, core))
     manifest += f"\n[target.'{SYSTEM}'.dev-dependencies]\n"

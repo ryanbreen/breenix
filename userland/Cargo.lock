@@ -215,6 +215,7 @@ dependencies = [
  "bracket",
  "btest",
  "bu-archive",
+ "bu-diag",
  "bu-pager",
  "bu-sys",
  "bunzip2",
@@ -622,6 +623,7 @@ dependencies = [
 name = "bu-ar"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-quote",
 ]
 
@@ -730,6 +732,7 @@ dependencies = [
 name = "bu-dns"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-time",
 ]
@@ -1202,6 +1205,7 @@ dependencies = [
  "fsck-vfat",
  "ftp",
  "ftpd",
+ "funzip",
  "fuser",
  "gawk",
  "getconf",
@@ -1446,6 +1450,7 @@ dependencies = [
  "unlzma",
  "unxz",
  "unzip",
+ "unzstd",
  "updatedb",
  "uptime",
  "useradd",
@@ -1490,9 +1495,17 @@ dependencies = [
  "zfgrep",
  "zforce",
  "zgrep",
+ "zip",
+ "zipinfo",
+ "zipnote",
+ "zipsplit",
  "zless",
  "zmore",
  "znew",
+ "zstd",
+ "zstdcat",
+ "zstdgrep",
+ "zstdless",
 ]
 
 [[package]]
@@ -2436,6 +2449,7 @@ dependencies = [
 name = "getent"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-dns",
  "bu-inet",
  "bu-opt",
@@ -3266,6 +3280,7 @@ name = "mkpasswd"
 version = "0.1.0"
 dependencies = [
  "bu-crypt",
+ "bu-diag",
  "bu-opt",
  "bu-screen",
 ]
@@ -3354,6 +3369,7 @@ dependencies = [
 name = "nc"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-sys",
  "libbreenix",
@@ -3579,6 +3595,7 @@ dependencies = [
 name = "ping"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-opt",
  "bu-sys",
@@ -3755,6 +3772,7 @@ dependencies = [
 name = "rdate"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-sys",
  "bu-time",
@@ -3988,6 +4006,7 @@ dependencies = [
 name = "sendmail"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-sys",
  "libbreenix",
@@ -4416,6 +4435,7 @@ dependencies = [
 name = "telnet"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-sys",
  "bu-telnet",
@@ -4448,6 +4468,7 @@ dependencies = [
 name = "tftp"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-tftp",
  "libbreenix",
@@ -4507,6 +4528,7 @@ dependencies = [
 name = "top"
 version = "0.1.5"
 dependencies = [
+ "bu-diag",
  "bu-locale",
  "bu-machine",
  "bu-proc",
@@ -4555,6 +4577,7 @@ dependencies = [
 name = "traceroute"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-opt",
  "bu-sys",
@@ -4979,6 +5002,7 @@ dependencies = [
 name = "wget"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-ftp",
  "bu-http",
  "bu-inet",
@@ -5029,6 +5053,7 @@ dependencies = [
 name = "whois"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-opt",
 ]
@@ -5096,6 +5121,7 @@ dependencies = [
 name = "yes"
 version = "0.1.4"
 dependencies = [
+ "bu-diag",
  "bu-sys",
 ]
 
@@ -5216,6 +5242,7 @@ dependencies = [
 name = "zstd"
 version = "0.1.4"
 dependencies = [
+ "bu-diag",
  "bu-sys",
  "bu-zstd",
 ]
@@ -5238,5 +5265,6 @@ dependencies = [
 name = "zstdless"
 version = "0.1.4"
 dependencies = [
+ "bu-diag",
  "bu-zstd",
 ]

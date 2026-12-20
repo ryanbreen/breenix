@@ -146,7 +146,10 @@ pub fn run_with_args(name: &str, version: &str, argv: impl Iterator<Item = OsStr
                 return info(name, format_args!("Usage: {name} [OPTION]... FILE [FILE]\nCompare expanded input with {program}. With one name, compare the compressed copy\nand its plain file. Use -- to end option processing."));
             }
             b"--version" | b"-v" => {
-                return info(name, format_args!("{name} (Breenix Wonderland) {version}"));
+                return info(
+                    name,
+                    format_args!("{}", bu_diag::version_line(name, version)),
+                );
             }
             b"--" => {
                 files.extend(args);

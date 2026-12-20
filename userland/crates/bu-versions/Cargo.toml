@@ -93,6 +93,7 @@ fsck-minix = { path = "../../fsck-minix" }
 fsck-msdos = { path = "../../fsck-msdos" }
 fsck-vfat = { path = "../../fsck-vfat" }
 ftp = { path = "../../ftp" }
+funzip = { path = "../../funzip" }
 gawk = { path = "../../gawk" }
 getconf = { path = "../../getconf" }
 getent = { path = "../../getent" }
@@ -249,6 +250,7 @@ unlink = { path = "../../unlink" }
 unlzma = { path = "../../unlzma" }
 unxz = { path = "../../unxz" }
 unzip = { path = "../../unzip" }
+unzstd = { path = "../../unzstd" }
 updatedb = { path = "../../updatedb" }
 users = { path = "../../users" }
 utmpdump = { path = "../../utmpdump" }
@@ -282,9 +284,17 @@ zegrep = { path = "../../zegrep" }
 zfgrep = { path = "../../zfgrep" }
 zforce = { path = "../../zforce" }
 zgrep = { path = "../../zgrep" }
+zip = { path = "../../zip" }
+zipinfo = { path = "../../zipinfo" }
+zipnote = { path = "../../zipnote" }
+zipsplit = { path = "../../zipsplit" }
 zless = { path = "../../zless" }
 zmore = { path = "../../zmore" }
 znew = { path = "../../znew" }
+zstd = { path = "../../zstd" }
+zstdcat = { path = "../../zstdcat" }
+zstdgrep = { path = "../../zstdgrep" }
+zstdless = { path = "../../zstdless" }
 
 [target.'cfg(any(target_os = "linux", target_os = "breenix"))'.dev-dependencies]
 addgroup = { path = "../../addgroup" }

@@ -19,6 +19,7 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+bu-diag = { path = "../bu-diag" }
 funzip = { path = "../../funzip" }
 unzstd = { path = "../../unzstd" }
 zip = { path = "../../zip" }

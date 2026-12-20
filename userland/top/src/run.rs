@@ -219,8 +219,8 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
         } else if o.version {
             writeln!(
                 io::stdout(),
-                "top (Breenix Wonderland) {}",
-                env!("CARGO_PKG_VERSION")
+                "{}",
+                bu_diag::version_line("top", env!("CARGO_PKG_VERSION"))
             )
         } else {
             if let Some(root) = snapshots {

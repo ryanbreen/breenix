@@ -207,7 +207,10 @@ impl Options {
                 b"--mirror" => opt.mirror(),
                 b"--server-response" => opt.show = true,
                 b"--version" | b"-V" => {
-                    println!("wget (Breenix Wonderland) {}", env!("CARGO_PKG_VERSION"));
+                    println!(
+                        "{}",
+                        bu_diag::version_line("wget", env!("CARGO_PKG_VERSION"))
+                    );
                     return Ok((Self::default(), Vec::new()));
                 }
                 b"--help" | b"-h" => {

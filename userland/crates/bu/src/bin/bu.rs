@@ -98,7 +98,7 @@ fn list() -> io::Result<()> {
 
 fn version() -> io::Result<()> {
     let version = env!("CARGO_PKG_VERSION");
-    writeln!(io::stdout(), "bu (Breenix Wonderland) {version}")
+    writeln!(io::stdout(), "{}", bu_diag::version_line("bu", version))
 }
 
 fn install(dir: &OsStr, hard: bool) -> io::Result<()> {

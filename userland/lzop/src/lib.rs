@@ -909,8 +909,8 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         Mode::License => {
             let mut out = bu_diag::Reports::default();
             out.line(format_args!(
-                "lzop (Breenix Wonderland) {}\n{}",
-                env!("CARGO_PKG_VERSION"),
+                "{}\n{}",
+                bu_diag::version_line("lzop", env!("CARGO_PKG_VERSION")),
                 bu_diag::LICENSE.trim_end()
             ));
             return out.finish(&diag, ExitCode::SUCCESS);

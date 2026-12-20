@@ -401,8 +401,13 @@ _=>"[ARCHIVE]\nWrite the first member of a ZIP or gzip stream.",
     )?;
     Ok(0)
 }
-pub fn run(cmd: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
-    match execute(cmd, argv) {
+/// Run the ZIP tool `cmd`; `version` is its package's version.
+pub fn run(cmd: &str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let argv: Vec<OsString> = argv.collect();
+    if argv.len() == 2 && argv[1] == "--version" {
+        return bu_sys::finish(cmd, bu_diag::print_version(cmd, version));
+    }
+    match execute(cmd, argv.into_iter()) {
         Ok(status) => status.into(),
         Err(e) => {
             eprintln!("{cmd}: {e}");

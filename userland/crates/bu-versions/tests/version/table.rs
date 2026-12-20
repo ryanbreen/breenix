@@ -115,6 +115,7 @@ const COMMANDS: &[Row] = &[
     ("fsck.vfat", "fsck-vfat", portable!(::fsck_vfat::main)),
     ("ftp", "ftp", portable!(::ftp::main)),
     ("ftpd", "ftpd", system!(::ftpd::main)),
+    ("funzip", "funzip", portable!(::funzip::main)),
     ("fuser", "fuser", system!(::fuser::main)),
     ("gawk", "gawk", portable!(::gawk::main)),
     ("getconf", "getconf", portable!(::getconf::main)),
@@ -365,6 +366,7 @@ const COMMANDS: &[Row] = &[
     ("unlzma", "unlzma", portable!(::unlzma::main)),
     ("unxz", "unxz", portable!(::unxz::main)),
     ("unzip", "unzip", portable!(::unzip::main)),
+    ("unzstd", "unzstd", portable!(::unzstd::main)),
     ("updatedb", "updatedb", portable!(::updatedb::main)),
     ("uptime", "uptime", system!(::uptime::main)),
     ("useradd", "useradd", system!(::useradd::main)),
@@ -409,9 +411,17 @@ const COMMANDS: &[Row] = &[
     ("zfgrep", "zfgrep", portable!(::zfgrep::main)),
     ("zforce", "zforce", portable!(::zforce::main)),
     ("zgrep", "zgrep", portable!(::zgrep::main)),
+    ("zip", "zip", portable!(::zip::main)),
+    ("zipinfo", "zipinfo", portable!(::zipinfo::main)),
+    ("zipnote", "zipnote", portable!(::zipnote::main)),
+    ("zipsplit", "zipsplit", portable!(::zipsplit::main)),
     ("zless", "zless", portable!(::zless::main)),
     ("zmore", "zmore", portable!(::zmore::main)),
     ("znew", "znew", portable!(::znew::main)),
+    ("zstd", "zstd", portable!(::zstd::main)),
+    ("zstdcat", "zstdcat", portable!(::zstdcat::main)),
+    ("zstdgrep", "zstdgrep", portable!(::zstdgrep::main)),
+    ("zstdless", "zstdless", portable!(::zstdless::main)),
 ];
 // Installed names without a package of their own (bu's PUBLIC).
 #[rustfmt::skip]
