@@ -1,0 +1,29 @@
+.TH SAR 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+sar \- display current or recorded system activity
+.SH SYNOPSIS
+.B sar [REPORTS] [\-f [FILE] | \-o [FILE]] [INTERVAL [COUNT]]
+.SH DESCRIPTION
+With no interval, read the daily activity file. Use \-f to select
+an archive or \-o to record live samples. A zero interval displays
+averages since boot. Otherwise the interval is in seconds.
+.PP
+Select CPU time with \-u, or \-u ALL for separate guest and interrupt
+percentages. Use \-P ALL or a list of CPU numbers and ranges.
+Use \-r for memory, \-S for swap space, \-W for swap traffic,
+\-B for paging, \-w for task activity, and \-q for load.
+.PP
+Use \-b for total transfers, \-d for individual devices, \-I ALL for
+interrupt rates, and \-n DEV for network interfaces.
+Use \-\-dev=LIST, \-\-int=LIST, or \-\-iface=LIST to narrow a report.
+Use \-z to omit idle devices and \-A for all available reports.
+.PP
+For replay use \-C to include recorded comments, \-s and \-e with
+HH:MM:SS to bound the time range, and \-i SECONDS to space samples.
+A restart marker resets the baseline. Only Wonderland activity files
+are readable.
+.SH ENVIRONMENT
+SA_DIR selects the daily log directory. S_TIME_DEF_TIME=UTC selects UTC for daily names.
+BREENIX_SYSROOT selects a snapshot directory containing proc.
+.SH SEE ALSO
+sadf(1), sa1(8), sa2(8), sadc(8)
