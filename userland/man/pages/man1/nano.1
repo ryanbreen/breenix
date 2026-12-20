@@ -1,0 +1,42 @@
+.TH NANO 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+nano \- edit files in a terminal
+.SH SYNOPSIS
+.B nano [options] [+line[,column]] [file ...]
+.SH DESCRIPTION
+Use the arrow keys or Ctrl+B, Ctrl+F, Ctrl+P, and Ctrl+N to move.
+Ctrl+A and Ctrl+E go to the ends of a line.
+Ctrl+_ jumps to a line and column, both counted from one.
+Ctrl+W searches and Ctrl+backslash replaces a match.
+Press Escape then R at the search prompt for regular expressions.
+Ctrl+K cuts, Ctrl+U pastes, and Escape followed by U or E undoes or redoes an edit.
+.PP
+Ctrl+O writes a file. Ctrl+S saves the current file.
+Ctrl+X closes a buffer and asks about unsaved changes.
+Ctrl+C cancels a prompt.
+.PP
+Use \-l for line numbers, \-c for position, \-S for display wrapping, and \-v for viewing.
+Use \-i to inherit indentation, \-E to insert spaces for tabs, and \-T to choose a tab width.
+Use \-L to preserve the absence of a final newline.
+Use \-I to ignore settings in .nanorc.
+.PP
+Ctrl+R inserts another file. Use \-B to preserve a previous copy with a tilde suffix.
+Use \-R for the file restrictions described in rnano(1).
+.SH SAVING
+nano saves a file by writing the new text to a temporary file beside it,
+syncing that file, and renaming it over the original, which keeps the
+original intact if the save fails, as on a full disk.
+The status line then reads "Wrote file".
+.PP
+When the directory refuses the temporary file, or the file belongs to another
+account or has several hard links, nano writes the file in place instead, so
+its owner, mode, and links stay as they were.
+It first writes and syncs the new text to a private copy in TMPDIR (or /tmp),
+and only then overwrites the file, so the original is overwritten only once
+the new text exists in full elsewhere.
+The status line then reads "Wrote file in place", and the copy is removed.
+If writing in place fails, the status line names the copy that holds the new text.
+If the copy cannot be made, the file is left unchanged.
+.PP
+With \-B, the backup is made beside the file, so a directory that refuses
+new files also refuses the save.

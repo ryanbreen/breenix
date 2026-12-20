@@ -1,0 +1,25 @@
+.TH RNANO 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+rnano \- edit only the files named at startup
+.SH SYNOPSIS
+.B rnano [options] [+line[,column]] [file ...]
+.SH DESCRIPTION
+Writes are confined to the original name of each buffer.
+A buffer started without a name can create a new file but cannot replace an existing one.
+Reading another file, creating backups, and suspending from the editor are disabled.
+.PP
+Use the arrow keys or Ctrl+B, Ctrl+F, Ctrl+P, and Ctrl+N to move.
+Ctrl+A and Ctrl+E go to the ends of a line.
+Ctrl+_ jumps to a line and column, both counted from one.
+Ctrl+W searches and Ctrl+backslash replaces a match.
+Press Escape then R at the search prompt for regular expressions.
+Ctrl+K cuts, Ctrl+U pastes, and Escape followed by U or E undoes or redoes an edit.
+.PP
+Ctrl+O writes a file. Ctrl+S saves the current file.
+Ctrl+X closes a buffer and asks about unsaved changes.
+Ctrl+C cancels a prompt.
+.PP
+Use \-l for line numbers, \-c for position, \-S for display wrapping, and \-v for viewing.
+Use \-i to inherit indentation, \-E to insert spaces for tabs, and \-T to choose a tab width.
+Use \-L to preserve the absence of a final newline.
+Use \-I to ignore settings in .nanorc.

@@ -1,0 +1,2 @@
+{prog}: Too many file names.  Usage:
+	infotocap [-e names] [-o dir] [-R name] [-v[n]] [-V] [-w[n]] [-1aCDcfGgIKLNrsTtUx] source-file

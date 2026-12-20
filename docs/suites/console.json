@@ -218,6 +218,10 @@
           "title": "ls proc-self-fd matches the Linux descriptor link golden"
         },
         {
+          "id": "bsh-completion",
+          "title": "Two Tabs in bsh extend a word, list choices, and restore the cursor"
+        },
+        {
           "id": "stty-pty",
           "title": "stty reports PTY refusals and partial changes from the kernel"
         },

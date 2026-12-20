@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "path": "cap",
+      "kind": "file",
+      "text": "sample|Test entry:am:co#101:li#42:cl=CLR:\n"
+    }
+  ]
+}

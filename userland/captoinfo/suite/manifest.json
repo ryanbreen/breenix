@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "program": "captoinfo",
+  "binary": "captoinfo",
+  "cases": [
+    {
+      "id": "convert",
+      "argv": [
+        "cap"
+      ],
+      "source": "gnu",
+      "fixture": "cap"
+    },
+    {
+      "id": "single",
+      "argv": [
+        "-1",
+        "cap"
+      ],
+      "source": "gnu",
+      "fixture": "cap"
+    },
+    {
+      "id": "select",
+      "argv": [
+        "-e",
+        "sample",
+        "-w",
+        "40",
+        "cap"
+      ],
+      "source": "gnu",
+      "fixture": "cap"
+    },
+    {
+      "id": "width",
+      "argv": [
+        "-e",
+        "sample",
+        "-w40",
+        "cap"
+      ],
+      "source": "gnu",
+      "fixture": "cap"
+    }
+  ]
+}

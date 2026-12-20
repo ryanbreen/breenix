@@ -38,6 +38,8 @@ su runuser
 test bracket [
 uname arch
 uuencode uudecode
+nano rnano
+tic captoinfo infotocap
 vi ex view
 xz lzcat lzma unlzma unxz xzcat
 zdiff zcmp

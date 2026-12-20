@@ -1,0 +1,12 @@
+.TH INFOCMP 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+infocmp \- inspect compiled terminal descriptions
+.SH SYNOPSIS
+.B infocmp [\-01CIx] [\-A dir] [\-B dir] [name ...]
+.SH DESCRIPTION
+Read a compiled term(5) entry and print its capabilities.
+With no name, consult TERM. With two names, compare their capabilities.
+Use \-A for the first directory and \-B for the remaining lookups.
+.PP
+Use \-1 for one capability per line, \-C for termcap, \-I for terminfo, and \-x to include extensions.
+Use \-d for differences, \-c for shared values, or \-n for absent capabilities.

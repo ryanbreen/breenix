@@ -8,10 +8,12 @@
 //!   bsh script.js    # Execute a script file
 //!   bsh -e 'code'    # Evaluate a string
 
+mod bsh_completion;
 mod bsh_path;
 mod bsh_words;
 
 use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 
 use breenish_js::error::{JsError, JsResult};
 use breenish_js::object::{JsObject, ObjectHeap, ObjectKind};
@@ -22,7 +24,7 @@ use libbreenix::audio;
 use libbreenix::synth;
 
 // ---------------------------------------------------------------------------
-// Terminal bell (short chime on ambiguous tab completion)
+// Terminal bell (short chime on a completion miss)
 // ---------------------------------------------------------------------------
 
 /// Play a short bell/chime tone for tab completion feedback.
@@ -793,26 +795,23 @@ fn default_path() -> String {
     String::from("/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin")
 }
 
-/// Resolve a command name to a full path by searching PATH directories.
-fn resolve_command(cmd: &str) -> Option<String> {
-    // If cmd contains '/', use it directly
-    if cmd.contains('/') {
-        return Some(cmd.to_string());
-    }
+fn search_path() -> std::ffi::OsString {
+    std::env::var_os("PATH").unwrap_or_else(|| default_path().into())
+}
 
-    // Search PATH
-    let path_dirs = std::env::var("PATH").unwrap_or_else(|_| default_path());
-    for dir in path_dirs.split(':') {
-        let full_path = format!("{}/{}", dir, cmd);
-        // Check if file exists and is executable
-        let mut path_bytes: Vec<u8> = full_path.as_bytes().to_vec();
-        path_bytes.push(0);
-        let path_str = std::str::from_utf8(&path_bytes[..path_bytes.len() - 1]).unwrap_or("");
-        if libbreenix::fs::access(path_str, libbreenix::fs::X_OK).is_ok() {
-            return Some(full_path);
-        }
+fn resolve_bytes(cmd: &[u8]) -> Option<Vec<u8>> {
+    if cmd.contains(&b'/') {
+        return Some(cmd.to_vec());
     }
-    None
+    std::env::split_paths(&search_path()).find_map(|dir| {
+        let path = dir.join(std::ffi::OsStr::from_bytes(cmd));
+        let bytes = path.as_os_str().as_bytes();
+        bsh_completion::executable(&path).then(|| bytes.to_vec())
+    })
+}
+
+fn resolve_command(cmd: &str) -> Option<String> {
+    String::from_utf8(resolve_bytes(cmd.as_bytes())?).ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -852,8 +851,13 @@ fn command_executor_fn(
         }
     }
 
-    // Resolve command path
-    let resolved = resolve_command(cmd);
+    let args: Vec<_> = cmd_args.into_iter().map(String::into_bytes).collect();
+    run_external(&args)
+}
+
+fn run_external(cmd_args: &[Vec<u8>]) -> JsResult<JsValue> {
+    let cmd = &cmd_args[0];
+    let resolved = resolve_bytes(cmd);
     let exec_path = resolved.as_deref().unwrap_or(cmd);
 
     // Pre-fork: copy exec path and argv to stack buffers.
@@ -863,7 +867,7 @@ fn command_executor_fn(
         return Err(JsError::runtime("command exec: path too long"));
     }
     let mut path_buf = [0u8; 256];
-    path_buf[..path_bytes_len].copy_from_slice(exec_path.as_bytes());
+    path_buf[..path_bytes_len].copy_from_slice(exec_path);
     path_buf[path_bytes_len] = 0;
 
     // Pack all argv strings into a single stack buffer (4KB) with null terminators.
@@ -878,7 +882,7 @@ fn command_executor_fn(
     }
     let argc = cmd_args.len();
     for i in 0..argc {
-        let arg_bytes = cmd_args[i].as_bytes();
+        let arg_bytes = &cmd_args[i];
         if arg_bytes.contains(&0) {
             return Err(JsError::runtime("command exec: argument contains NUL"));
         }
@@ -952,7 +956,10 @@ fn command_executor_fn(
             let exit_code = match end {
                 JobEnd::Done(status) => exit_code_of(status),
                 JobEnd::Stopped(sig) => {
-                    stop_job(child_pid_raw, pids, child_pid_raw, Vec::new(), cmd_args.join(" "), sig)
+                    let command = String::from_utf8(cmd_args.join(&b' ')).unwrap_or_else(|e| {
+                        format!("{:?}", std::ffi::OsStr::from_bytes(e.as_bytes()))
+                    });
+                    stop_job(child_pid_raw, pids, child_pid_raw, Vec::new(), command, sig)
                 }
             };
 
@@ -1202,7 +1209,7 @@ fn print_fn(s: &str) {
 
 /// Result of reading a single key press from the terminal.
 enum Key {
-    /// A printable ASCII character
+    /// A printable ASCII character or a non-ASCII byte
     Char(u8),
     /// Enter / Return
     Enter,
@@ -1249,18 +1256,18 @@ enum Key {
 /// Handles raw terminal I/O, ANSI escape sequences, and maintains command
 /// history across invocations.
 struct LineEditor {
-    /// Current line buffer (ASCII bytes)
+    /// Current line buffer
     buffer: Vec<u8>,
     /// Cursor position within the buffer (byte offset)
     cursor: usize,
     /// Command history (oldest first)
-    history: Vec<String>,
+    history: Vec<Vec<u8>>,
     /// Current position in history during navigation.
     /// `history.len()` means we are editing a new line (not in history).
     history_pos: usize,
     /// Saved line content when the user navigates into history so we can
     /// restore it when they come back to the bottom.
-    saved_line: String,
+    saved_line: Vec<u8>,
     /// Original terminal attributes, saved on entry to raw mode.
     orig_termios: Option<libbreenix::termios::Termios>,
 }
@@ -1272,7 +1279,7 @@ impl LineEditor {
             cursor: 0,
             history: Vec::new(),
             history_pos: 0,
-            saved_line: String::new(),
+            saved_line: Vec::new(),
             orig_termios: None,
         }
     }
@@ -1361,8 +1368,8 @@ impl LineEditor {
             0x7F | 0x08 => Key::Backspace,
             // Escape - start of escape sequence
             0x1B => Self::read_escape_sequence(),
-            // Printable ASCII
-            0x20..=0x7E => Key::Char(byte),
+            // Printable ASCII or a byte of a filename
+            0x20..=0x7E | 0x80..=0xff => Key::Char(byte),
             _ => Key::Unknown,
         }
     }
@@ -1428,11 +1435,11 @@ impl LineEditor {
         Self::write_out(b"\r");
         // Print prompt and buffer
         Self::write_out(prompt.as_bytes());
-        Self::write_out(&self.buffer);
+        Self::write_out(&bsh_completion::display(&self.buffer));
         // Clear from cursor to end of line (in case text was deleted)
         Self::write_out(b"\x1b[K");
         // Move cursor back to the correct position if not at end of buffer
-        let chars_after_cursor = self.buffer.len() - self.cursor;
+        let chars_after_cursor = bsh_completion::width(&bsh_completion::display(&self.buffer[self.cursor..]));
         if chars_after_cursor > 0 {
             let seq = format!("\x1b[{}D", chars_after_cursor);
             Self::write_out(seq.as_bytes());
@@ -1448,30 +1455,30 @@ impl LineEditor {
 
     /// Delete the character before the cursor (backspace).
     fn delete_back(&mut self) {
-        if self.cursor > 0 {
-            self.cursor -= 1;
-            self.buffer.remove(self.cursor);
-        }
+        let end = self.cursor;
+        self.move_left();
+        self.buffer.drain(self.cursor..end);
     }
 
     /// Delete the character at the cursor (delete key).
     fn delete_at(&mut self) {
-        if self.cursor < self.buffer.len() {
-            self.buffer.remove(self.cursor);
-        }
+        let start = self.cursor;
+        self.move_right();
+        self.buffer.drain(start..self.cursor);
+        self.cursor = start;
     }
 
     /// Move cursor one position to the left.
     fn move_left(&mut self) {
-        if self.cursor > 0 {
-            self.cursor -= 1;
+        if let Some((_, bytes)) = bu_locale::units(&self.buffer[..self.cursor]).last() {
+            self.cursor -= bytes.len();
         }
     }
 
     /// Move cursor one position to the right.
     fn move_right(&mut self) {
-        if self.cursor < self.buffer.len() {
-            self.cursor += 1;
+        if let Some((_, bytes)) = bu_locale::units(&self.buffer[self.cursor..]).next() {
+            self.cursor += bytes.len();
         }
     }
 
@@ -1519,232 +1526,31 @@ impl LineEditor {
 
     // ----- Tab completion -----
 
-    /// Find the start of the word under the cursor by walking backwards
-    /// from the cursor position, skipping non-whitespace characters.
-    /// Handles quoted strings: if the cursor is inside quotes, the word
-    /// starts just after the opening quote character.
-    fn find_word_start(&self) -> usize {
-        let mut pos = self.cursor;
-        if pos == 0 {
-            return 0;
-        }
-
-        // Check if we are inside a quoted string by counting quotes
-        // before the cursor position.
-        let before_cursor = &self.buffer[..pos];
-        let single_quotes = before_cursor.iter().filter(|&&b| b == b'\'').count();
-        let double_quotes = before_cursor.iter().filter(|&&b| b == b'"').count();
-
-        // If inside an open single quote, walk back to just after the quote
-        if single_quotes % 2 == 1 {
-            while pos > 0 && self.buffer[pos - 1] != b'\'' {
-                pos -= 1;
-            }
-            return pos;
-        }
-
-        // If inside an open double quote, walk back to just after the quote
-        if double_quotes % 2 == 1 {
-            while pos > 0 && self.buffer[pos - 1] != b'"' {
-                pos -= 1;
-            }
-            return pos;
-        }
-
-        // Normal case: walk back over non-whitespace
-        while pos > 0 && !self.buffer[pos - 1].is_ascii_whitespace() {
-            pos -= 1;
-        }
-        pos
-    }
-
-    /// Perform tab completion. Determines whether we are completing a
-    /// command (first word) or a filename (subsequent words), collects
-    /// candidates, and inserts the completion into the buffer.
-    fn complete(&mut self, prompt: &str, global_names: &[String]) {
-        let word_start = self.find_word_start();
-        let partial = String::from_utf8_lossy(&self.buffer[word_start..self.cursor]).to_string();
-
-        // Determine if this is a command position: the text before word_start
-        // is all whitespace (or empty), meaning this is the first word.
-        let is_command = self.buffer[..word_start]
-            .iter()
-            .all(|b| b.is_ascii_whitespace());
-
-        let completions = if is_command {
-            self.complete_command(&partial, global_names)
-        } else {
-            self.complete_filename(&partial)
-        };
-
-        if completions.len() == 1 {
-            // Single match: complete it fully
-            let completion = &completions[0];
-            if completion.len() > partial.len() {
-                let suffix = &completion[partial.len()..];
-                for b in suffix.bytes() {
-                    self.insert_char(b);
-                }
-            }
-            // Add a trailing space after command completion, or after a
-            // filename that is not a directory (directories end with '/').
-            if is_command {
-                self.insert_char(b' ');
-            } else if !completions[0].ends_with('/') {
-                self.insert_char(b' ');
-            }
-            self.refresh_line(prompt);
-        } else if completions.len() > 1 {
-            // Multiple matches: bell + show them and complete the common prefix
-            play_bell();
+    fn list_choices(&self, prompt: &str, items: &[Vec<u8>]) {
+        Self::write_out(b"\r\n");
+        let show = if bsh_completion::needs_confirmation(items) {
+            Self::write_out(format!("Display all {} possibilities? (y or n) ", items.len()).as_bytes());
+            Self::flush_out();
+            let yes = matches!(Self::read_key(), Key::Char(b'y' | b'Y'));
             Self::write_out(b"\r\n");
-            for c in &completions {
-                Self::write_out(c.as_bytes());
-                Self::write_out(b"  ");
-            }
-            Self::write_out(b"\r\n");
-
-            // Complete the longest common prefix
-            let common = Self::find_common_prefix(&completions);
-            if common.len() > partial.len() {
-                let suffix = &common[partial.len()..];
-                for b in suffix.bytes() {
-                    self.insert_char(b);
-                }
-            }
-
-            // Redraw the prompt and current line
-            self.refresh_line(prompt);
-        }
-        // No matches: just bell
-        if completions.is_empty() {
-            play_bell();
-        }
-    }
-
-    /// Complete a command name by matching JS globals/builtins and searching
-    /// PATH directories for executables whose names start with `partial`.
-    fn complete_command(&self, partial: &str, global_names: &[String]) -> Vec<String> {
-        if partial.is_empty() {
-            return Vec::new();
-        }
-
-        let mut matches: Vec<String> = Vec::new();
-
-        // 1. Match JS globals and builtins
-        for name in global_names {
-            if name.starts_with(partial) && !matches.contains(name) {
-                matches.push(name.clone());
-            }
-        }
-
-        // 2. Match PATH executables
-        let path_dirs =
-            std::env::var("PATH").unwrap_or_else(|_| default_path());
-
-        for dir in path_dirs.split(':') {
-            if dir.is_empty() {
-                continue;
-            }
-            if let Ok(entries) = std::fs::read_dir(dir) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name();
-                    let name_str = name.to_string_lossy();
-                    if name_str.starts_with(partial) {
-                        let name = name_str.to_string();
-                        if !matches.contains(&name) {
-                            matches.push(name);
-                        }
-                    }
-                }
-            }
-        }
-
-        matches.sort();
-        matches
-    }
-
-    /// Complete a filename. The `partial` may contain a directory prefix
-    /// (e.g. `/bin/ls` -> dir="/bin", prefix="ls"). If there is no slash,
-    /// the current directory is used. Directory entries get a trailing '/'.
-    fn complete_filename(&self, partial: &str) -> Vec<String> {
-        let (dir, prefix) = if let Some(pos) = partial.rfind('/') {
-            let d = &partial[..pos];
-            let p = &partial[pos + 1..];
-            (
-                if d.is_empty() {
-                    String::from("/")
-                } else {
-                    d.to_string()
-                },
-                p.to_string(),
-            )
+            yes
         } else {
-            (String::from("."), partial.to_string())
+            true
         };
-
-        let mut matches: Vec<String> = Vec::new();
-
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let name_str = name.to_string_lossy().to_string();
-                if name_str.starts_with(&prefix) {
-                    // Check if the entry is a directory to append '/'
-                    let is_dir = entry
-                        .file_type()
-                        .map(|ft| ft.is_dir())
-                        .unwrap_or(false);
-
-                    // Build the completion string: if the user typed a path
-                    // prefix with '/', include it in the result; otherwise
-                    // just return the filename.
-                    let completed = if partial.contains('/') {
-                        let dir_prefix = &partial[..partial.rfind('/').unwrap() + 1];
-                        format!(
-                            "{}{}{}",
-                            dir_prefix,
-                            name_str,
-                            if is_dir { "/" } else { "" }
-                        )
-                    } else {
-                        format!("{}{}", name_str, if is_dir { "/" } else { "" })
-                    };
-
-                    matches.push(completed);
-                }
-            }
+        if show {
+            let cols = libbreenix::termios::get_winsize(Fd::STDIN)
+                .ok().map(|ws| usize::from(ws.ws_col)).filter(|&n| n > 0).unwrap_or(80);
+            Self::write_out(&bsh_completion::columns(items, cols));
         }
-
-        matches.sort();
-        matches
-    }
-
-    /// Find the longest common prefix among a list of strings.
-    fn find_common_prefix(words: &[String]) -> String {
-        if words.is_empty() {
-            return String::new();
-        }
-        let first = &words[0];
-        let mut prefix_len = first.len();
-        for word in &words[1..] {
-            prefix_len = prefix_len.min(word.len());
-            for (i, (a, b)) in first.bytes().zip(word.bytes()).enumerate() {
-                if a != b {
-                    prefix_len = prefix_len.min(i);
-                    break;
-                }
-            }
-        }
-        first[..prefix_len].to_string()
+        self.refresh_line(prompt);
     }
 
     // ----- History and buffer management -----
 
     /// Replace the buffer with a history entry or the saved line.
-    fn set_buffer_from_str(&mut self, s: &str) {
+    fn set_buffer(&mut self, s: &[u8]) {
         self.buffer.clear();
-        self.buffer.extend_from_slice(s.as_bytes());
+        self.buffer.extend_from_slice(s);
         self.cursor = self.buffer.len();
     }
 
@@ -1755,12 +1561,12 @@ impl LineEditor {
         }
         if self.history_pos == self.history.len() {
             // Save the current line before entering history
-            self.saved_line = String::from_utf8_lossy(&self.buffer).into_owned();
+            self.saved_line.clone_from(&self.buffer);
         }
         if self.history_pos > 0 {
             self.history_pos -= 1;
             let entry = self.history[self.history_pos].clone();
-            self.set_buffer_from_str(&entry);
+            self.set_buffer(&entry);
         }
     }
 
@@ -1773,15 +1579,15 @@ impl LineEditor {
         if self.history_pos == self.history.len() {
             // Back to the line being edited
             let saved = self.saved_line.clone();
-            self.set_buffer_from_str(&saved);
+            self.set_buffer(&saved);
         } else {
             let entry = self.history[self.history_pos].clone();
-            self.set_buffer_from_str(&entry);
+            self.set_buffer(&entry);
         }
     }
 
     /// Add a completed line to the history, avoiding consecutive duplicates.
-    fn add_to_history(&mut self, line: &str) {
+    fn add_to_history(&mut self, line: &[u8]) {
         if line.is_empty() {
             return;
         }
@@ -1791,14 +1597,14 @@ impl LineEditor {
                 return;
             }
         }
-        self.history.push(line.to_string());
+        self.history.push(line.to_vec());
     }
 
     /// Read a complete line from the user with full editing support.
     ///
     /// Returns `Some(line)` when the user presses Enter, or `None` on
     /// EOF (Ctrl+D on an empty line).
-    fn read_line(&mut self, prompt: &str, global_names: &[String]) -> Option<String> {
+    fn read_line(&mut self, prompt: &str, global_names: &[String]) -> Option<Vec<u8>> {
         self.buffer.clear();
         self.cursor = 0;
         self.history_pos = self.history.len();
@@ -1810,14 +1616,15 @@ impl LineEditor {
         Self::write_out(prompt.as_bytes());
         Self::flush_out();
 
+        let mut pending: Option<Vec<Vec<u8>>> = None;
         let result = loop {
+            let choices = pending.take();
             match Self::read_key() {
                 Key::Enter => {
                     // Print newline and return the line
                     Self::write_out(b"\r\n");
                     Self::flush_out();
-                    let line = String::from_utf8_lossy(&self.buffer).into_owned();
-                    break Some(line);
+                    break Some(std::mem::take(&mut self.buffer));
                 }
                 Key::Eof => {
                     Self::write_out(b"\r\n");
@@ -1886,7 +1693,23 @@ impl LineEditor {
                     self.refresh_line(prompt);
                 }
                 Key::Tab => {
-                    self.complete(prompt, global_names);
+                    if let Some(items) = choices {
+                        self.list_choices(prompt, &items);
+                    } else {
+                        let path = search_path();
+                        let items = bsh_completion::complete(
+                            &mut self.buffer, &mut self.cursor, global_names, &path,
+                            || std::env::vars_os().map(|(name, _)| name),
+                        );
+                        if items.is_empty() {
+                            play_bell();
+                        } else {
+                            if items.len() > 1 {
+                                pending = Some(items);
+                            }
+                            self.refresh_line(prompt);
+                        }
+                    }
                 }
                 Key::Char(ch) => {
                     self.insert_char(ch);
@@ -1912,7 +1735,7 @@ fn prepare_shell_context() -> Context {
     let _ = libbreenix::process::setpgid(0, 0);
 
     // Set default PATH based on kernel testing mode
-    if std::env::var("PATH").is_err() {
+    if std::env::var_os("PATH").is_none() {
         std::env::set_var("PATH", default_path());
     }
 
@@ -1959,13 +1782,18 @@ fn run_repl() {
             }
         };
 
-        let line = line.trim();
-
+        let line = line.trim_ascii_start();
         if line.is_empty() {
             continue;
         }
-
         editor.add_to_history(line);
+        let Ok(line) = std::str::from_utf8(line) else {
+            // JavaScript strings cannot represent arbitrary argument bytes.
+            if let Err(error) = run_byte_command(line) {
+                eprintln!("bsh: {error}");
+            }
+            continue;
+        };
 
         // Handle `source <path>` as a shell builtin
         if let Some(path) = parse_source_command(line) {
@@ -2021,12 +1849,40 @@ fn run_repl() {
     }
 }
 
+fn run_byte_command(line: &[u8]) -> JsResult<()> {
+    let args = bsh_words::byte_words(line).map_err(JsError::runtime)?;
+    match args.as_slice() {
+        [] => {}
+        [cmd, path] if cmd == b"cd" => {
+            std::env::set_current_dir(std::ffi::OsStr::from_bytes(path))
+                .map_err(|e| JsError::runtime(format!("cd: {e}")))?;
+        }
+        _ => {
+            let status = run_external(&args)?.to_number() as i32;
+            if status == 127 {
+                let _ = io::stderr().write_all(&args[0]);
+                eprintln!(": command not found");
+            } else if status >= 128 {
+                eprintln!("[bsh] command failed status={status}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn shell_argument(text: &str) -> String {
+    match bsh_words::words(text) {
+        Ok(mut words) if words.len() == 1 => words.remove(0),
+        _ => text.trim().to_string(),
+    }
+}
+
 /// Convert shell-style builtin commands to JS function calls.
 ///
 /// Returns `Some(js_code)` if the line is a recognized builtin, `None` otherwise.
 /// This handles commands like `cd /bin` -> `cd("/bin")`, `help` -> print help text, etc.
 fn builtin_wrap(line: &str) -> Option<String> {
-    let line = line.trim();
+    let line = line.trim_start();
     let mut parts = line.splitn(2, char::is_whitespace);
     let cmd = parts.next().unwrap_or("");
     let args_str = parts.next().unwrap_or("").trim();
@@ -2036,8 +1892,8 @@ fn builtin_wrap(line: &str) -> Option<String> {
             if args_str.is_empty() {
                 Some(String::from("cd(\"/\")"))
             } else {
-                let escaped = args_str.replace('\\', "\\\\").replace('"', "\\\"");
-                Some(format!("cd(\"{}\")", escaped))
+                let path = shell_argument(&line[cmd.len()..]);
+                Some(format!("cd({})", bsh_words::js_string(&path)))
             }
         }
         "pwd" => Some(String::from("print(pwd())")),
@@ -2052,8 +1908,8 @@ fn builtin_wrap(line: &str) -> Option<String> {
             if args_str.is_empty() {
                 Some(String::from("print(\"usage: which <command>\")"))
             } else {
-                let escaped = args_str.replace('\\', "\\\\").replace('"', "\\\"");
-                Some(format!("print(which(\"{}\") ?? \"not found\")", escaped))
+                let name = shell_argument(&line[cmd.len()..]);
+                Some(format!("print(which({}) ?? \"not found\")", bsh_words::js_string(&name)))
             }
         }
         "help" => {
@@ -2176,9 +2032,9 @@ fn parse_source_command(line: &str) -> Option<String> {
         }
     } else if let Some(rest) = trimmed.strip_prefix("source ") {
         // source path or source "path" or source 'path'
-        let path = rest.trim().trim_matches('"').trim_matches('\'');
+        let path = shell_argument(rest);
         if !path.is_empty() {
-            return Some(path.to_string());
+            return Some(path);
         }
     }
 

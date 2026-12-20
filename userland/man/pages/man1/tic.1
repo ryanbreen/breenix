@@ -1,0 +1,13 @@
+.TH TIC 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+tic \- compile terminal descriptions
+.SH SYNOPSIS
+.B tic [\-cIx] [\-o directory] [\-e names] source
+.SH DESCRIPTION
+Compile entries to term(5) files in a directory selected with \-o or TERMINFO.
+The personal fallback is .terminfo under HOME.
+Read standard input for a source named with a lone dash.
+.PP
+Use \-c to check without installing, \-I to print terminfo, or \-C to print termcap.
+Use \-x for additional named capabilities, \-1 for one field per line, and \-e for a comma\-separated list of entries.
+Resolve use references before installing.

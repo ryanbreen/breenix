@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "program": "infocmp",
+  "binary": "infocmp",
+  "cases": [
+    {
+      "id": "listing",
+      "argv": [
+        "-A",
+        ".",
+        "-1",
+        "sample"
+      ],
+      "source": "gnu",
+      "fixture": "db"
+    },
+    {
+      "id": "termcap",
+      "argv": [
+        "-C",
+        "sample"
+      ],
+      "source": "gnu",
+      "env": {
+        "TERMINFO": "."
+      },
+      "fixture": "db"
+    },
+    {
+      "id": "compare",
+      "argv": [
+        "-d",
+        "-A",
+        ".",
+        "-B",
+        ".",
+        "sample",
+        "second"
+      ],
+      "source": "gnu",
+      "fixture": "db"
+    },
+    {
+      "id": "extended",
+      "argv": [
+        "-x",
+        "-I",
+        "sample"
+      ],
+      "source": "gnu",
+      "env": {
+        "TERMINFO": "."
+      },
+      "fixture": "db"
+    }
+  ]
+}

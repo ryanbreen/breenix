@@ -526,12 +526,15 @@ s.<span class="hl-title">split</span>(<span class="hl-string">&quot;, &quot;</sp
 
 <h3>Tab Completion</h3>
 
-<ul>
-<li><strong>Command position</strong>: Searches PATH for matching executables</li>
-<li><strong>Argument position</strong>: Searches current or specified directory for files</li>
-<li><strong>Single match</strong>: Completes fully (adds space for commands, <code>/</code> for directories)</li>
-<li><strong>Multiple matches</strong>: Shows all options and completes common prefix</li>
-</ul>
+<p>Press Tab on the first word to complete a builtin, a JavaScript alias, or an
+executable on <code>PATH</code>. In arguments or after a slash, Tab completes a path.
+It escapes spaces and shell punctuation and adds <code>/</code> to directories. Use
+<code>~</code> for your home directory, <code>~user</code> for another account's home directory,
+or <code>$</code> to complete an environment variable's name.</p>
+
+<p>If several names match, Tab inserts their common prefix. Press Tab again
+to see the choices and continue editing at the same cursor position.
+For more than 100 choices, press <code>y</code> to show the list or <code>n</code> to dismiss it.</p>
 
 <h3>Expression Results</h3>
 

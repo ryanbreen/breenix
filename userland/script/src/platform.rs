@@ -37,11 +37,20 @@ pub fn raw(t: &mut Termios) -> io::Result<()> {
 }
 
 pub fn poll(master: BorrowedFd<'_>, input: bool, write: bool) -> io::Result<(bool, bool, bool)> {
+    poll_for(master, input, write, 100)
+}
+
+pub fn poll_for(
+    master: BorrowedFd<'_>,
+    input: bool,
+    write: bool,
+    timeout: i32,
+) -> io::Result<(bool, bool, bool)> {
     let fd = Fd::from_raw(master.as_raw_fd() as u64);
     let events = if write { POLLIN | POLLOUT } else { POLLIN };
     let mut fds = [PollFd::new(fd, events), PollFd::new(Fd::STDIN, POLLIN)];
     let count = if input { 2 } else { 1 };
-    poll_ns(&mut fds[..count], Some(100_000_000)).map_err(os)?;
+    poll_ns(&mut fds[..count], Some(timeout as u64 * 1_000_000)).map_err(os)?;
     Ok((
         fds[0].revents & !POLLOUT != 0,
         fds[0].revents & POLLOUT != 0,

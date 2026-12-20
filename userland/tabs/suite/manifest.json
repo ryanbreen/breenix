@@ -1,0 +1,62 @@
+{
+  "format": 1,
+  "program": "tabs",
+  "binary": "tabs",
+  "cases": [
+    {
+      "id": "interval",
+      "argv": [
+        "-8"
+      ],
+      "source": "gnu",
+      "env": {
+        "TERM": "xterm"
+      }
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-T",
+        "xterm",
+        "1,5,+4"
+      ],
+      "source": "gnu",
+      "env": {
+        "TERM": "xterm"
+      }
+    },
+    {
+      "id": "clear",
+      "argv": [
+        "-0"
+      ],
+      "source": "gnu",
+      "env": {
+        "TERM": "xterm"
+      }
+    },
+    {
+      "id": "check",
+      "argv": [
+        "-n",
+        "-a"
+      ],
+      "source": "gnu",
+      "env": {
+        "TERM": "xterm"
+      }
+    },
+    {
+      "id": "ruler",
+      "argv": [
+        "-d",
+        "-n",
+        "-8"
+      ],
+      "source": "gnu",
+      "env": {
+        "TERM": "xterm"
+      }
+    }
+  ]
+}

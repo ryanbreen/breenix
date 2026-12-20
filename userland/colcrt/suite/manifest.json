@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "program": "colcrt",
+  "binary": "colcrt",
+  "cases": [
+    {
+      "id": "underline",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "suppress",
+      "argv": [
+        "-"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "half",
+      "argv": [
+        "-2"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "motion",
+      "argv": [
+        "--half-lines"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "over",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "raw",
+      "argv": [],
+      "source": "manual"
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+pub mod live;
 mod log;
 mod options;
 #[cfg_attr(target_os = "linux", path = "linux.rs")]

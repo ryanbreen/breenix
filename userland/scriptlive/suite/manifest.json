@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "program": "scriptlive",
+  "binary": "scriptlive",
+  "cases": [
+    {
+      "id": "input",
+      "argv": [
+        "-t",
+        "times",
+        "-I",
+        "log",
+        "-c",
+        "read word && echo \"$word\"",
+        "-E",
+        "never"
+      ],
+      "source": "gnu",
+      "fixture": "session",
+      "env": {
+        "SHELL": "/bin/sh"
+      }
+    },
+    {
+      "id": "both",
+      "argv": [
+        "-T",
+        "multi",
+        "-B",
+        "both",
+        "-d",
+        "2",
+        "-m",
+        "1",
+        "-E",
+        "never",
+        "-c",
+        "read word && echo \"$word\""
+      ],
+      "source": "gnu",
+      "fixture": "session",
+      "env": {
+        "SHELL": "/bin/sh"
+      }
+    }
+  ]
+}

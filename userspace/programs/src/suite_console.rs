@@ -74,6 +74,7 @@ pub(crate) static SUITE: Suite = suite("console", "Screen console & virtual term
         case("text-mode", "Root selects a listed GPU mode and restores the previous text screen", text_mode),
         case("font-permission", "An inherited descriptor grants no foreign font or text mode authority", font_permission),
         case("ls-proc-fd", "ls proc-self-fd matches the Linux descriptor link golden", ls_proc_fd),
+        case("bsh-completion", "Two Tabs in bsh extend a word, list choices, and restore the cursor", bsh_completion),
         case("stty-pty", "stty reports PTY refusals and partial changes from the kernel", stty_pty),
         case("loaded-key", "A loaded key reaches the foreground text terminal", loaded_key),
         case("keyboard-mode", "Medium raw mode reports both make and break", keyboard_mode),
@@ -1402,6 +1403,36 @@ fn getty_held_screen_only_prompt() -> CaseResult {
 
 #[cfg(target_arch="x86_64")]
 mod gt710_wait_probe;
+
+fn bsh_completion() -> CaseResult {
+    check_bsh("/bin/bsh")
+}
+
+fn check_bsh(shell: &str) -> CaseResult {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    measured(|| {
+        let mut child = Command::new(shell)
+            .env("BSH_CASE_A", "one").env("BSH_CASE_B", "two")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()
+            .map_err(|e| format!("start bsh: {e}"))?;
+        // Move back over the suffix. Only the second Tab should list the names.
+        // Backspace over é, cross 界 in both directions, and delete it.
+        child.stdin.take().unwrap().write_all(
+            b"echo $BSH_C!\x1b[D\t\tA\n echo raw\xff\n echo edit\xc3\xa9\x7f\xe7\x95\x8c\x1b[D\x1b[C\x1b[D\x1b[3~ok\n\x04")
+            .map_err(|e| format!("send keys: {e}"))?;
+        let output = child.wait_with_output().map_err(|e| format!("wait: {e}"))?;
+        require(output.status.success(), "bsh failed")?;
+        let has = |text: &[u8]| output.stdout.windows(text.len()).any(|w| w == text);
+        require(has(b"echo $BSH_CASE_!\x1b[K\x1b[1D\r\n$BSH_CASE_A  $BSH_CASE_B\r\n\rbsh "),
+            "missing prefix, choices, or prompt")?;
+        require(has(b"echo $BSH_CASE_!\x1b[K\x1b[1D\rbsh ") && has(b"echo $BSH_CASE_A!\x1b[K\x1b[1D"),
+            "cursor was not restored before the suffix")?;
+        require(has(b"\neditok\n"), "editing split a UTF-8 character")?;
+        require(has(b"\nraw\xff\n"), "raw argument changed on Enter")
+    })
+}
+
 fn prepare() -> Result<(), String> {
     #[cfg(target_arch="x86_64")]
     gt710_wait_probe::run();
@@ -1437,6 +1468,17 @@ fn final_upload() {
 }
 
 pub fn main() {
+    // On a running desktop the normal boot runner would take over the
+    // display and idle at the result screen. Run the same pipe case and exit.
+    if std::env::args().nth(1).as_deref() == Some("--check-bsh") {
+        let shell = std::env::args().nth(2).expect("--check-bsh requires a shell path");
+        if let Err(error) = check_bsh(&shell) {
+            eprintln!("text/bsh-completion: {error:?}");
+            std::process::exit(1);
+        }
+        println!("PASS text/bsh-completion");
+        return;
+    }
     SUITE.setup(prepare);
     SUITE.run()
 }
