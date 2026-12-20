@@ -30,25 +30,6 @@ fn main() -> ExitCode {
     if let Some(Ok(exe)) = &resolved {
         name = exe.file_name().unwrap_or(name);
     }
-
-    // These private re-execs need the original argv[0]. btest copies itself
-    // to supervisor and bt<PID><role> so process fixtures retain their comm.
-    #[cfg(target_os = "breenix")]
-    match name.as_bytes() {
-        b"setconsole-holder" => name = OsStr::new("setconsole"),
-        b"supervisor" | b"-supervisor" => name = OsStr::new("btest"),
-        b"bu"
-            if argv
-                .get(1)
-                .is_some_and(|s| s == "__pty-job" || s == "__vt-restore") =>
-        {
-            name = OsStr::new("btest");
-        }
-        worker if worker.starts_with(b"bt") && argv.get(1).is_some_and(|s| s == "__fixture") => {
-            name = OsStr::new("btest");
-        }
-        _ => {}
-    }
     if name == "bu" {
         argv.remove(0);
         let Some(command) = argv.first() else {
