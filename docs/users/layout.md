@@ -48,14 +48,19 @@ factory files. `/etc/.breenix-factory` records the selected identity and
 SHA-256 hashes. A generation change replaces unchanged defaults, installs
 missing defaults, preserves local edits with `.factory` siblings, and removes
 retired defaults whose bytes remain unchanged. Account files, SSH keys,
-`sudo.policy` and `login.defs` are machine-owned. Missing system account lines
+`sudoers`, `sudoers.d`, and `login.defs` are machine-owned. Missing system account lines
 are added while existing lines are kept. Reconciliation applies in either
 direction between v2 generations. A v1 rollback uses its own configuration;
 the v2 shared data remains on the partition for the return.
 
-On the first upgrade to the passwordless wheel default, reconciliation
-replaces the previous stock `sudo.policy` when its bytes and metadata match
-the shipped file. Other policies stay in place.
+A system that has `/etc/sudo.policy`, the policy format before sudoers(5),
+gets `/etc/sudoers` from it once. Reconciliation writes the same grants in
+reverse order, because the last matching rule decides in sudoers and the first
+one decided before. It adds the rule for root, which needed no rule before, and
+the include of `/etc/sudoers.d`. An old policy that sudo refused as a whole
+gives no grants and waits: after its repair the next reconciliation migrates it. The marker `/etc/.sudo-policy-migrated` keeps the migration
+from running again, and the old file stays for a rollback. Until the migration
+has run, sudo and visudo read the old file as its translation. <!-- claim-lint:ok: userland/sudo/tests/policy.py test_the_old_policy_is_migrated, and libs/libbreenix/src/etc_reconcile.rs -->
 
 A first v2 boot has no factory record for the old v1 configuration. Existing
 files that differ from the new defaults are therefore preserved with a

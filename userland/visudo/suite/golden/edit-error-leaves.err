@@ -1,0 +1,6 @@
+{prog}: policy:2:6: syntax error: a name was expected
+What now? Options are:
+  e -- edit the policy again
+  x -- leave without changes
+  Q -- install the policy anyway (DANGER!)
+What now? 

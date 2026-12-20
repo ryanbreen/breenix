@@ -1,0 +1,174 @@
+{
+  "format": 1,
+  "program": "sudo",
+  "binary": "sudo",
+  "cases": [
+    {
+      "id": "unknown-option",
+      "argv": [
+        "--bad"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "unknown-option-bytes",
+      "argv": [
+        {
+          "hex": "2d2dff"
+        }
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "help-short",
+      "argv": [
+        "-h"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "version",
+      "argv": [
+        "-V"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "no-command",
+      "argv": [
+        "-n"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "both-shells",
+      "argv": [
+        "-i",
+        "-s"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "login-keeps-nothing",
+      "argv": [
+        "-i",
+        "-E"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "one-user-only",
+      "argv": [
+        "-u",
+        "a",
+        "-u",
+        "b",
+        "true"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "remove-takes-no-command",
+      "argv": [
+        "-K",
+        "true"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "validate-takes-no-command",
+      "argv": [
+        "-v",
+        "true"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "list-or-validate",
+      "argv": [
+        "-l",
+        "-v"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "other-user-lists",
+      "argv": [
+        "-U",
+        "a",
+        "true"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "host-lists",
+      "argv": [
+        "-h",
+        "box",
+        "true"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "refuses-edit",
+      "argv": [
+        "-e",
+        "file"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "refuses-askpass",
+      "argv": [
+        "-A",
+        "true"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "refuses-close-from",
+      "argv": [
+        "-C",
+        "5",
+        "true"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "refuses-chdir",
+      "argv": [
+        "-D",
+        "/",
+        "true"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "refuses-chroot",
+      "argv": [
+        "-R",
+        "/",
+        "true"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "refuses-timeout",
+      "argv": [
+        "-T",
+        "5",
+        "true"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "no-set-id",
+      "argv": [
+        "-n",
+        "true"
+      ],
+      "source": "manual"
+    }
+  ],
+  "provenance": "sudo(8) and sudoers(5). Everything behind the command line needs the set-user-ID bit, which a build lacks. The users suite and sudo/tests/policy.py cover it."
+}

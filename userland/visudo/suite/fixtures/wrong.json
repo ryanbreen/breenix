@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "path": "policy",
+      "kind": "file",
+      "text": "Defaults umask=077\nDefaults:ua !env_reset\nDefaults timestamp_timeout=soon\nUser_Alias ADMINS = ua\nADMINS ALL=ALL\nua box=ALL\nua ALL ALL\nua ALL=ls\nua ALL=(root ALL\nua ALL=NOEXEC: /bin/ls\nua ALL=/bin/ls a=b\nua ALL=sha224:abc /bin/ls\nua ALL=/bin/ls ^a$\n+group ALL=ALL\n\"open ALL=ALL\n@unknown x\nua ALL=/bin/ls, \\\n    bad\nub ALL=ALL\n"
+    }
+  ]
+}
