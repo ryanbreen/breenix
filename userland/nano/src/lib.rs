@@ -247,6 +247,7 @@ struct Editor<'a> {
     status: String,
     meta: bool,
     chain: bool,
+    typing: bool,
 }
 impl Editor<'_> {
     fn draw(
@@ -521,6 +522,10 @@ impl Editor<'_> {
     }
     fn key(&mut self, k: Key, height: usize) -> bool {
         use Key::*;
+        let continued = std::mem::replace(
+            &mut self.typing,
+            !self.meta && matches!(self.mode, Mode::Edit) && matches!(k, Byte(32..=255)),
+        );
         if !matches!(self.mode, Mode::Edit) {
             return self.prompt_key(k);
         }
@@ -630,7 +635,8 @@ impl Editor<'_> {
                 let x = bu_screen::columns(&display(&b.data[b.start()..b.pos], o.tab));
                 b.insert(&vec![b' '; o.tab - x % o.tab])
             }
-            Byte(c @ (9 | 32..=255)) => b.insert(&[c]),
+            Byte(9) => b.insert(&[9]),
+            Byte(c @ 32..=255) => b.type_byte(c, continued),
             Paste(text) => b.insert(&text),
             _ => (),
         }
@@ -677,6 +683,7 @@ fn run(argv: impl Iterator<Item = OsString>, restricted: bool) -> io::Result<()>
             status: String::new(),
             meta: false,
             chain: false,
+            typing: false,
         };
         let result = (|| -> io::Result<()> {
             loop {

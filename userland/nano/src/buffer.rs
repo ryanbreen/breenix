@@ -193,6 +193,17 @@ impl Buffer {
         self.pos = start + text.len();
         self.mark = None;
     }
+    pub fn type_byte(&mut self, c: u8, continued: bool) {
+        if continued {
+            if let Some(last) = self.undo.last_mut() {
+                self.data.insert(self.pos, c);
+                last.after.push(c);
+                self.pos += 1;
+                return;
+            }
+        }
+        self.insert(&[c]);
+    }
     pub fn insert(&mut self, text: &[u8]) {
         self.replace(self.pos..self.pos, text)
     }

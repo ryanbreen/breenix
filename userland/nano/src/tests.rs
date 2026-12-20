@@ -74,6 +74,7 @@ fn keys(b: &mut Buffer, o: &Config, input: &[u8]) -> bool {
         status: String::new(),
         meta: false,
         chain: false,
+        typing: false,
     };
     let mut d = Decoder::default();
     d.push(input);
@@ -92,4 +93,13 @@ fn review_replace() {
     };
     keys(&mut b, &Config::default(), b"\x1ccat\rdog\rYNA");
     assert_eq!(b.data, b"dog cat dog");
+}
+
+#[test]
+fn review_undo() {
+    let mut b = Buffer::default();
+    keys(&mut b, &Config::default(), "helloé\x1bu".as_bytes());
+    assert!(b.data.is_empty());
+    b.undo(true);
+    assert_eq!(b.data, "helloé".as_bytes());
 }
