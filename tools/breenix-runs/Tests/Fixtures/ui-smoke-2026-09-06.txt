@@ -52,7 +52,7 @@ Building for production...
 [3/5] Write Objects.LinkFileList
 [4/5] Linking breenix-runs
 Build of product 'breenix-runs' complete! (1.89s)
-Import: /tmp/claude-501/-Users-wrb-fun-code-breenix/d69ffb9d-4539-4cf3-8a3d-a872ff7c830b/scratchpad/ri/wt/tools/breenix-runs/.build/ui-smoke-store.rbPIyb/input
+Import: /tmp/claude-501/-Users-someone-code-breenix/d69ffb9d-4539-4cf3-8a3d-a872ff7c830b/scratchpad/ri/wt/tools/breenix-runs/.build/ui-smoke-store.rbPIyb/input
 Imported: 2
 Existing: 0
   imported-breenix_aarch64_strict_1-70d2e182a6b827fd6674002e

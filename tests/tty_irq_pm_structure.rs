@@ -57,7 +57,7 @@ const X86_BOOT_GATE: &str = "docker/qemu/run-x86-boot-tests.sh";
 const X86_PROD_GATE: &str = "docker/qemu/run-x86-prod-profile-boot-test.sh";
 const GREEN_SERIAL: &str = "tests/fixtures/udp-socket-lock-aarch64-serial.txt";
 const PROD_SERIAL: &str =
-    "docs/planning/green-program/irq-locks/serials/821/03-a64-prod-profile-serial.txt";
+    "testdata/serials/821/03-a64-prod-profile-serial.txt";
 const ORACLE_MARKER: &str = "[TTY_IRQ_PM_ORACLE:";
 
 /// The spellings that BLOCK on `PROCESS_MANAGER`. `try_manager` is absent on

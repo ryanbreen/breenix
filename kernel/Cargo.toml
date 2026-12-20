@@ -106,7 +106,7 @@ coreproof_component_h = ["coreproof"]
 # (SerialBoot + all 70 EarlyBoot tests pass), but the boot thread is stranded
 # when the last EarlyBoot subsystem kthread exits, so PostScheduler and
 # ProcessContext never run and the boot never returns to userspace. See
-# docs/planning/green-program/tracing/X86-533-2026-08-28.md.
+# planning/green-program/tracing/X86-533-2026-08-28.md.
 x86_staged_registry = ["boot_tests"]
 # ext2/VFS fault-injection leg. Test profile only: the module and both of its
 # call sites are behind this feature, and the pair of ratchets

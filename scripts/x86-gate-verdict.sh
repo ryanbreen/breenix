@@ -57,7 +57,7 @@ done
 # "never restored".
 # claim-lint:ok: #775 rulings R134 and R137 describe the historical cadence sources;
 # the cadence and its failure mode are measured in
-# docs/planning/green-program/sockets/775-CENSUS-EQUIVALENCE-2026-09-04.md.
+# planning/green-program/sockets/775-CENSUS-EQUIVALENCE-2026-09-04.md.
 #
 # rc=4 is a STALE clean reading: stranded=0, but the snapshot it came from was
 # already older than the census's bound when the userspace phase ended. That is
@@ -71,7 +71,7 @@ done
 # the census can never disagree about which bound was applied -- finding F4.
 # claim-lint:ok: #775 ruling R137 defines the age bound and R140 derives it
 # from the distribution in
-# docs/planning/green-program/sockets/693-RCA-2026-09-02.md.
+# planning/green-program/sockets/693-RCA-2026-09-02.md.
 #
 # No snapshot means the kernel never reached the heartbeat, or failed before
 # its first emission. That is census unavailability, not evidence of a strand:

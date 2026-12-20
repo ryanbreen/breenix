@@ -1750,7 +1750,7 @@ fn init_gicv3_redistributor(cpu_id: usize) {
     // the write ensures the CPU interface sees the enable before any
     // subsequent SGI send.
     //
-    // Background: docs/planning/cpu0-user-guard-autopsy/README.md records the
+    // Background: planning/cpu0-user-guard-autopsy/README.md records the
     // CPU0 regression this fix was part of addressing.
     let sgi_enable_mask = (1u32 << super::constants::SGI_RESCHEDULE)
         | (1u32 << super::constants::SGI_TIMER_REARM)

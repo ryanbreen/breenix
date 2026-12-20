@@ -240,7 +240,7 @@ impl SiteId {
 // after commit, while `PendingNextResolveEntry` observes the resolver at its own
 // entry before any resolution. Both live inside `impl Scheduler { .. }` and are
 // therefore `Masked`. `DriverPreCycle` is H's driver-only `Open` non-vacuity
-// census marker. See `docs/planning/coreproof/rung3/spec.md` sections 1 and 3.
+// census marker. See `planning/coreproof/rung3/spec.md` sections 1 and 3.
 
 #[cfg(feature = "coreproof_component_h")]
 #[derive(Clone, Copy, PartialEq, Eq)]

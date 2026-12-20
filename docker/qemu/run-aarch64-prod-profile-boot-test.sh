@@ -144,7 +144,7 @@ TTY_ORACLE_FAIL_LITERAL='[TTY_ORACLE:FAIL'
 BSSHD_LITERAL='bsshd: listening'
 # Any one of these literals means the production boot crashed or locked up.
 # claim-lint:ok: 0 of 3 boots at this head match any of them --
-# docs/planning/green-program/aarch64-testing/serials/asid-ratchet/04-prod-boot1.txt
+# planning/green-program/aarch64-testing/serials/asid-ratchet/04-prod-boot1.txt
 # and its 2 siblings
 # #786 follow-on: the TTBR0 ASID census, emitted before userspace and at every
 # process exit. `untagged` counts publishes into `saved_process_cr3`/`next_cr3`
@@ -157,7 +157,7 @@ BSSHD_LITERAL='bsshd: listening'
 # for the same reason a dead counter does.
 # claim-lint:ok: this gate goes red on the raw-operand mutation with
 # 12 of 14 census lines reporting untagged>0 --
-# docs/planning/green-program/aarch64-testing/serials/asid-ratchet/02-runtime-anti-vacuity-prod-gate.txt
+# planning/green-program/aarch64-testing/serials/asid-ratchet/02-runtime-anti-vacuity-prod-gate.txt
 ASID_CENSUS_PATTERN='\[TTBR0_ASID_CENSUS:untagged=[0-9]+:tagged=[0-9]+:kernel=[0-9]+:cleared=[0-9]+\]'
 ASID_CENSUS_UNTAGGED_PATTERN='\[TTBR0_ASID_CENSUS:untagged=[1-9][0-9]*:'
 ASID_CENSUS_PUBLISHED_PATTERN='\[TTBR0_ASID_CENSUS:untagged=[0-9]+:tagged=[1-9][0-9]*:'
@@ -171,7 +171,7 @@ ASID_CENSUS_PUBLISHED_PATTERN='\[TTBR0_ASID_CENSUS:untagged=[0-9]+:tagged=[1-9][
 # the day it appears rather than on the day someone remembers to widen a regex.
 # claim-lint:ok: 3 of 3 strict boots and 3 of 3 production boots at this head
 # read the all-zero literal, and the forced-hold leg reddens this gate --
-# docs/planning/green-program/aarch64-testing/serials/slice3d/01-strict-x3.txt,
+# planning/green-program/aarch64-testing/serials/slice3d/01-strict-x3.txt,
 # 02-prod-boot1.txt and its 2 siblings, 05-runtime-anti-vacuity-strict-gate.txt
 PINNED_CENSUS_PATTERN='\[PINNED_HOME_CPU_UNAVAILABLE:count=[0-9]+:publish_discarded=[0-9]+:hold_pen_migrated=[0-9]+:delivered=[0-9]+:migration_refused=[0-9]+:stack_home_conflict=[0-9]+\]'
 PINNED_CENSUS_ZERO_LITERAL='[PINNED_HOME_CPU_UNAVAILABLE:count=0:publish_discarded=0:hold_pen_migrated=0:delivered=0:migration_refused=0:stack_home_conflict=0]'
@@ -195,7 +195,7 @@ QEMU_PID=""
 # serial named here -- so deleting an assertion changes the exit status a test
 # can read.
 # claim-lint:ok: 3 of 3 assertions in this gate were deleted as a mutation and the test
-# caught it; the leg is section 12 of docs/planning/green-
+# caught it; the leg is section 12 of planning/green-
 # program/aarch64-testing/TTBR0-ASID-RATCHET-2026-09-05.md
 #
 # The boot is skipped, not the scoring: everything between here and the verdict

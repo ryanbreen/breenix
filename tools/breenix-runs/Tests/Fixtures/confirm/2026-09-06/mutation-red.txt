@@ -8,7 +8,7 @@ failures:
 
 ---- six_gates_source_and_call_the_post_verdict_importer stdout ----
 
-thread 'six_gates_source_and_call_the_post_verdict_importer' panicked at /private/tmp/claude-501/-Users-wrb-fun-code-breenix/d69ffb9d-4539-4cf3-8a3d-a872ff7c830b/scratchpad/ri/wt/tests/run_inspector_import_structure.rs:19:9:
+thread 'six_gates_source_and_call_the_post_verdict_importer' panicked at /private/tmp/claude-501/-Users-someone-code-breenix/d69ffb9d-4539-4cf3-8a3d-a872ff7c830b/scratchpad/ri/wt/tests/run_inspector_import_structure.rs:19:9:
 run-x86-gate.sh: missing post-verdict import call
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 

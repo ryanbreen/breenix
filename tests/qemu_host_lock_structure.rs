@@ -30,7 +30,7 @@
 //! a single named file since it is not itself a directory root.
 //!
 //! Deliberately NOT covered by this file, disclosed rather than silently
-//! excluded (see `docs/planning/green-program/gates/
+//! excluded (see `planning/green-program/gates/
 //! HOST-QEMU-LOCK-SCRIPTS-834-2026-09-05.md` for the reasoning): the three
 //! `.py` launchers under `scripts/`/`docker/qemu/` (no bash to `source`) and
 //! `docker/qemu/run-aarch64-test.exp` (a Tcl/expect script, unreferenced by

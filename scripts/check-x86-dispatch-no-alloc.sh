@@ -7,7 +7,7 @@
 # the heap allocator's lock from interrupt context, and ordinary thread context
 # holds that lock with interrupts ENABLED -- the exact shape that wedged the x86
 # boot-tests gate inside x86_retire_cohort (#791; RCA at
-# docs/planning/green-program/sockets/787-REGRESSION-RCA-2026-09-04.md).
+# planning/green-program/sockets/787-REGRESSION-RCA-2026-09-04.md).
 #
 # tests/dispatch_path_lock_free_structure.rs also checks this, but it is a
 # source-level DENYLIST: it can only see spellings it lists. This script is the
@@ -109,7 +109,7 @@ OBJDUMP="$(find_objdump)" || {
 # a quiet downgrade to a weaker check.
 # claim-lint:ok: the resolution is measured, 2 of 2 legs: green on the fixed
 # kernel and red on the shipped b257e69e kernel, recorded in the RCA round-2
-# section of docs/planning/green-program/sockets/787-REGRESSION-RCA-2026-09-04.md.
+# section of planning/green-program/sockets/787-REGRESSION-RCA-2026-09-04.md.
 find_readelf() {
     if command -v llvm-readelf >/dev/null 2>&1; then echo "llvm-readelf"; return 0; fi
     if command -v readelf >/dev/null 2>&1; then echo "readelf"; return 0; fi

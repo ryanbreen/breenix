@@ -1,0 +1,6 @@
+png-2-8:   PNG image data, 3 x 2, 8-bit/color RGB, non-interlaced
+png-inter: PNG image data, 640 x 480, 8-bit/color RGBA, interlaced
+png-4-16:  PNG image data, 3 x 2, 16-bit gray+alpha, non-interlaced
+jpg-jfif:  JPEG image data, JFIF standard 1.01, resolution (DPI), density 72x72, segment length 16, baseline, precision 8, 3x2, components 3
+gif89:     GIF image data, version 89a, 3 x 2
+pdf-1.4:   PDF document, version 1.4, 1 page(s)

@@ -1,0 +1,3 @@
+as run, 368 trials:      min = 47 ms   p50 = 420 ms   p90 = 2592 ms   max = 10318 ms
+re-derivable, 324:       min = 84 ms   p50 = 426.5 ms p90 = 2592 ms   max = 10318 ms
+trials with overrun > 5000 ms: 11 in both counts

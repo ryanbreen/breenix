@@ -1,0 +1,17 @@
+sh:          text/x-shellscript; charset=us-ascii
+bash:        text/x-shellscript; charset=us-ascii
+env-bash:    text/x-shellscript; charset=us-ascii
+dash:        text/x-shellscript; charset=us-ascii
+python3:     text/x-script.python; charset=us-ascii
+env-python3: text/x-script.python; charset=us-ascii
+perl:        text/x-perl; charset=us-ascii
+ruby:        text/x-ruby; charset=us-ascii
+awk:         text/x-awk; charset=us-ascii
+node:        application/javascript; charset=us-ascii
+lua:         text/x-lua; charset=us-ascii
+php:         text/x-php; charset=us-ascii
+other-arg:   text/plain; charset=us-ascii
+env-other:   text/plain; charset=us-ascii
+sh-utf8:     text/x-shellscript; charset=utf-8
+sh-crlf:     text/x-shellscript; charset=us-ascii
+sh-nul:      text/x-shellscript; charset=binary

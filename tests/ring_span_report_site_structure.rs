@@ -29,7 +29,7 @@
 //! into the provider, and assert the assertions fail. The round doc records
 //! the same mutation applied to the real files on disk and re-run, for the
 //! mutation table's cmd/exit/assertion record:
-//! docs/planning/green-program/failure-capture/847-RING-SPAN-THREAD-PRINT-2026-09-06.md
+//! planning/green-program/failure-capture/847-RING-SPAN-THREAD-PRINT-2026-09-06.md
 
 use std::fs;
 use std::path::PathBuf;

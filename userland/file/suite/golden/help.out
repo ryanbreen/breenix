@@ -1,0 +1,34 @@
+Usage: file [OPTION]... FILE...
+Say what each FILE holds. - reads standard input.
+  -v, --version               Print the release.
+  -z, --uncompress            Look inside gzip, bzip2, xz, and ZIP files.
+  -Z, --uncompress-noreport   Look inside, and leave the compression out.
+  -b, --brief                 Leave out the file names.
+  -e, --exclude TEST          Skip a test: ascii, compress, elf, encoding, soft,
+                              tar, or text. apptype, cdf, csv, json, simh, and
+                              tokens are accepted.
+      --exclude-quiet TEST    The same, and ignore an unknown name.
+  -f, --files-from LIST       Read file names from LIST, one per line.
+  -F, --separator TEXT        Print TEXT after the file name instead of a colon.
+  -i, --mime                  Print the MIME type and character set.
+      --mime-type             Print the MIME type.
+      --mime-encoding         Print the character set.
+      --apple                 Print the Apple creator and type codes.
+      --extension             Print the usual file name extensions.
+  -k, --keep-going            Print every answer, not only the first.
+  -L, --dereference           Follow symbolic links.
+  -h, --no-dereference        Describe symbolic links themselves.
+  -n, --no-buffer             Write after each file.
+  -N, --no-pad                Do not align the descriptions.
+  -0, --print0                Put a NUL after the file name. Twice, put one after
+                              the description too.
+  -p, --preserve-date         Put back the access time.
+  -P, --parameter NAME=VALUE  Set a limit: bytes, encoding, elf_notes, elf_phnum,
+                              elf_shnum, or elf_shsize. indir, magwarn, name, and
+                              regex are accepted.
+  -r, --raw                   Do not escape unprintable characters.
+  -s, --special-files         Read block and character devices.
+  -S, --no-sandbox            Accepted. There is no sandbox.
+  -E                          Fail when a file cannot be found.
+      --help                  Show this summary.
+The formats are built in, so -C, -c, -d, -l, and -m are not supported.

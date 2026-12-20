@@ -282,9 +282,9 @@ Test Suite 'breenix-runsPackageTests.xctest' passed at 2026-09-06 18:20:07.641.
 	 Executed 100 tests, with 0 failures (0 unexpected) in 5.126 (5.134) seconds
 Test Suite 'All tests' passed at 2026-09-06 18:20:07.641.
 	 Executed 100 tests, with 0 failures (0 unexpected) in 5.126 (5.134) seconds
-Bundle.main=/tmp/claude-501/-Users-wrb-fun-code-breenix/d69ffb9d-4539-4cf3-8a3d-a872ff7c830b/scratchpad/ri/wt/tools/breenix-runs/Breenix Run Inspector.app
-catalog=aarch64 stages=184 path=/tmp/claude-501/-Users-wrb-fun-code-breenix/d69ffb9d-4539-4cf3-8a3d-a872ff7c830b/scratchpad/ri/wt/tools/breenix-runs/Breenix Run Inspector.app/Contents/Resources/breenix-runs_BreenixRuns.bundle/Resources/boot-stages-aarch64.json
-catalog=x86_64 stages=252 path=/tmp/claude-501/-Users-wrb-fun-code-breenix/d69ffb9d-4539-4cf3-8a3d-a872ff7c830b/scratchpad/ri/wt/tools/breenix-runs/Breenix Run Inspector.app/Contents/Resources/breenix-runs_BreenixRuns.bundle/Resources/boot-stages-x86_64.json
+Bundle.main=/tmp/claude-501/-Users-someone-code-breenix/d69ffb9d-4539-4cf3-8a3d-a872ff7c830b/scratchpad/ri/wt/tools/breenix-runs/Breenix Run Inspector.app
+catalog=aarch64 stages=184 path=/tmp/claude-501/-Users-someone-code-breenix/d69ffb9d-4539-4cf3-8a3d-a872ff7c830b/scratchpad/ri/wt/tools/breenix-runs/Breenix Run Inspector.app/Contents/Resources/breenix-runs_BreenixRuns.bundle/Resources/boot-stages-aarch64.json
+catalog=x86_64 stages=252 path=/tmp/claude-501/-Users-someone-code-breenix/d69ffb9d-4539-4cf3-8a3d-a872ff7c830b/scratchpad/ri/wt/tools/breenix-runs/Breenix Run Inspector.app/Contents/Resources/breenix-runs_BreenixRuns.bundle/Resources/boot-stages-x86_64.json
 
 ◇ Test run started.
 ↳ Testing Library Version: 1902

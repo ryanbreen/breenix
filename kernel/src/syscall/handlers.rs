@@ -1619,7 +1619,7 @@ pub fn sys_clone_fork_with_frame(
 /// single-CPU deadlock (see
 /// `arch_impl/aarch64/syscall_entry.rs::sys_fork_aarch64`'s postmortem
 /// comment) -- just with a different lock inventory. See
-/// `docs/planning/745-x86-fork/` for the full analysis.
+/// `planning/745-x86-fork/` for the full analysis.
 /// claim-lint:ok: "aarch64 keeps every PM window IRQ-off" is the
 /// `#[cfg(target_arch = "aarch64")]` arm of `manager()` in
 /// kernel/src/process/mod.rs -- one arm, not a survey.
@@ -2802,7 +2802,7 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> SyscallResult {
     //     (`SCHED_AFTER_PM_VIOLATIONS`).
     //
     // Census and per-site reasoning:
-    // docs/planning/green-program/syscalls/796-FCNTL-EAGAIN-2026-09-05.md
+    // planning/green-program/syscalls/796-FCNTL-EAGAIN-2026-09-05.md
     let mut manager_guard = crate::process::manager();
 
     let process = match manager_guard

@@ -1,0 +1,2 @@
+$ $$ $1 ${1} ${ } ${} $- ${NAME:-x} ${NAME-x} ${#NAME} ${NAME
+\$NAME $$NAME '$NAME' $(NAME) ${NAME$_x1}

@@ -862,7 +862,7 @@ pub fn allocate_kernel_stack() -> Result<KernelStack, &'static str> {
     run_counter_window_probe();
 
     // ROOT FIX (launcher-spawn EC=0x0/EC=0xe crash,
-    // docs/planning/aarch64-launcher-spawn-crash/ROOT_CAUSE.md): scrub the
+    // planning/aarch64-launcher-spawn-crash/ROOT_CAUSE.md): scrub the
     // ENTIRE stack on each allocation. Its frames come from the buddy and
     // can still hold a stale exception or scheduler frame from their previous
     // owner (e.g. an idle/schedule_from_kernel frame near the top of a

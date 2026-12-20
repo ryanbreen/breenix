@@ -205,6 +205,8 @@ class Core:
         # Only the refused switch is a tested refusal, even in a cluster.
         declared = {
             "man": {"refuse-t": "-t", "refuse-h": "-H", "refuse-x": "-X", "refuse-z": "-Z"},
+            "file": {"refuse-compile": "-C", "refuse-checking-printout": "-c", "refuse-debug": "-d",
+                     "refuse-list": "-l", "refuse-magic-file": "-m"},
             "which": {"aliases": "-i"},
             "zgrep": {"recursive": "-r"},
             "zmore": {"option": "-n"},

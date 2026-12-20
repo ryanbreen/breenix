@@ -587,9 +587,11 @@ Each item names its rows and their predicted ratios from section 6. Each gets it
 
 ## Appendix: artifacts
 
-- Breenix profile: `/Users/wrb/Library/Caches/fastr-rollout/2026-11-30/speed-attribution-0830/out/breenix/`
-- Linux profile: `/Users/wrb/Library/Caches/fastr-rollout/2026-11-30/speed-attribution-0830/out/linux/`
-- This plan's analysis: `/Users/wrb/Library/Caches/fastr-rollout/2026-11-30/speed-attribution-0830/out/gapplan/`:
+These are local to the machine that ran the measurement and are not published.
+
+- Breenix profile: `speed-attribution-0830/out/breenix/`
+- Linux profile: `speed-attribution-0830/out/linux/`
+- This plan's analysis: `speed-attribution-0830/out/gapplan/`:
   - the cross-tabs (`xtab-*.txt`, `memshare.txt`);
   - the history (`history.txt`, `history.json`);
   - the model (`model.py`, `model.json`, `model.txt`);

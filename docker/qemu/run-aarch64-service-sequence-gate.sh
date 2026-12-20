@@ -644,7 +644,7 @@ classify_serial() {
             # stack-top setters refuse an address belonging to another CPU,
             # thread id 0 is retired, the return-SP install follows the frame's
             # pending exception level, and the reclaimed-thread drop runs with
-            # interrupts masked (docs/planning/t3g-prb/). count_635 is
+            # interrupts masked (planning/t3g-prb/). count_635 is
             # therefore in run_profile's FAIL condition below, exactly like
             # every other named bucket, and one occurrence fails the profile it
             # happened in. Removing the tolerance is a tightening: the set of
@@ -1374,7 +1374,7 @@ run_profile() {
     # unfixed. The producer is repaired at source on this branch (per-CPU
     # idle/exception stack ownership with refusing setters, tid 0 retired, the
     # return-SP install following the pending exception level, and the
-    # reclaimed-thread drop under masked interrupts; docs/planning/t3g-prb/), so
+    # reclaimed-thread drop under masked interrupts; planning/t3g-prb/), so
     # there is no rate left to tolerate: one boot carrying the shape fails the
     # profile it happened in, and its serial is preserved by the failure report
     # below. Removing the tolerance is a TIGHTENING — the set of runs this gate

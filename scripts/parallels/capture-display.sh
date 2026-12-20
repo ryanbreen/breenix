@@ -11,21 +11,21 @@
 #      this VM. When the harness starts a VM via `prlctl start` with no GUI
 #      open, Parallels does not create such a window (0 of 12 Parallels-owned
 #      CGWindowList entries observed in either state --
-#      docs/planning/green-program/gui/evidence/windowlist-no-vm.txt), so
+#      planning/green-program/gui/evidence/windowlist-no-vm.txt), so
 #      this method is expected to find nothing in that mode; it exists for
 #      the case where a human has the Parallels Desktop app open and the
 #      VM's window visible.
 #
-# #917 RCA (docs/planning/green-program/gui/PARALLELS-CAPTURE-2026-09-07.md):
+# #917 RCA (planning/green-program/gui/PARALLELS-CAPTURE-2026-09-07.md):
 # the window-matching code this replaced matched on `kCGWindowName`
 # containing the VM's name. `CGWindowListCopyWindowInfo`, inspected both
 # during a running boot and with no Breenix VM running at all
-# (docs/planning/green-program/gui/evidence/windowlist-no-vm.txt: 12/12
+# (planning/green-program/gui/evidence/windowlist-no-vm.txt: 12/12
 # Parallels-owned windows, 0/12 with a non-empty `kCGWindowName`), showed
 # Parallels does not set a per-VM window title -- so a title-substring match
 # cannot succeed by construction, matching the 6/6 identical failures (of
 # the runs that reached this step) in
-# docs/planning/green-program/sweeps/input-gui-aarch64-2026-09-06/evidence/.
+# planning/green-program/sweeps/input-gui-aarch64-2026-09-06/evidence/.
 # This version drops title matching and instead requires a window owned by
 # the actual `prl_vm_app --vm-name <VM>` process backing this VM (the one
 # reliable signal available, #917 fix-pass C-3 -- a *preference*, i.e. a
@@ -52,7 +52,7 @@
 #   <path to OUTPUT>
 # on failure, one line, with the literal method value shown below (both
 # shapes appear as real captured output in
-# docs/planning/green-program/gui/evidence/prlctl-capture-failure-modes.txt
+# planning/green-program/gui/evidence/prlctl-capture-failure-modes.txt
 # and in PARALLELS-CAPTURE-2026-09-07.md's "Verification runs" section) --
 #   [PARALLELS_CAPTURE:method=none:reason=<why>]
 # claim-lint:ok: #917 -- the literal method=none value in that line above is
@@ -339,7 +339,7 @@ for w in windows:
     # reported it as this VM's capture. Title matching is not attempted --
     # kCGWindowName is non-empty for 0 of the 12 Parallels-owned windows
     # inventoried in
-    # docs/planning/green-program/gui/evidence/windowlist-no-vm.txt, so it
+    # planning/green-program/gui/evidence/windowlist-no-vm.txt, so it
     # cannot discriminate between VMs.
     # claim-lint:ok: #917, 0/12 above
     if vm_pid is None or pid != vm_pid:

@@ -102,7 +102,7 @@ KERNEL_PROFILES = {
         ("boot_tests", "docker/qemu/run-x86-boot-tests-only.sh"),
         ("boot_tests,testing,external_test_bins", "docker/qemu/run-x86-boot-tests.sh"),
         ("boot_tests,testing,external_test_bins,capture_selftest",
-         "the capture self-test the x86 prod-profile gate refuses (docs/planning/green-program/failure-capture)"),
+         "the capture self-test the x86 prod-profile gate refuses (planning/green-program/failure-capture)"),
         ("testing,boot_tests,x86_staged_registry,btrt", "docker/qemu/run-x86-boot-tests.sh"),
         ("testing,btrt", "run.sh --btrt --x86"),
         ("boot_tests,ext2_lock_race", "docker/qemu/run-ext2-lock-race-gate.sh"),

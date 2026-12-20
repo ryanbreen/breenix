@@ -1,0 +1,8 @@
+{"entries": [
+  {"path": "tab\there", "kind": "file", "text": "words\n"},
+  {"path": "café", "kind": "file", "text": "words\n"},
+  {"path": "日本", "kind": "file", "text": "words\n"},
+  {"path": "back\\slash", "kind": "file", "text": "words\n"},
+  {"path": "́", "kind": "file", "text": "words\n"},
+  {"path": "link", "kind": "symlink", "target": "café"}
+]}

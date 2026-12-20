@@ -1,0 +1,17 @@
+ascii:        text/plain; charset=us-ascii
+ascii-crlf:   text/plain; charset=us-ascii
+ascii-cr:     text/plain; charset=us-ascii
+ascii-mixed:  text/plain; charset=us-ascii
+ascii-nonl:   text/plain; charset=us-ascii
+ascii-esc:    text/plain; charset=us-ascii
+ascii-bs:     text/plain; charset=us-ascii
+ascii-long:   text/plain; charset=us-ascii
+utf8:         text/plain; charset=utf-8
+utf8-bom:     text/plain; charset=utf-8
+utf16le:      text/plain; charset=utf-16le
+utf16be-crlf: text/plain; charset=utf-16be
+latin1:       text/plain; charset=iso-8859-1
+latin1-c1:    text/plain; charset=unknown-8bit
+empty:        inode/x-empty; charset=binary
+one-a:        application/octet-stream; charset=binary
+nul-text:     application/octet-stream; charset=binary

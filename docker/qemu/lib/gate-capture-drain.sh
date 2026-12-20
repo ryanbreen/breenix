@@ -2,9 +2,9 @@
 # failure-trace-capture PR-5: drains a guest's in-flight BXCAP capture before
 # a gate sends SIGTERM/KILL, on a non-PASS outcome only, and classifies what
 # ended up on the wire. See
-# docs/planning/green-program/failure-capture/PLAN-2026-09-05.md section 6
+# planning/green-program/failure-capture/PLAN-2026-09-05.md section 6
 # (PR-5) and this round's own doc,
-# docs/planning/green-program/failure-capture/PR-5-2026-09-06.md, for the
+# planning/green-program/failure-capture/PR-5-2026-09-06.md, for the
 # design and the measured bound.
 #
 # The wire format this reads is kernel/src/capture/mod.rs's BXCAP v1:

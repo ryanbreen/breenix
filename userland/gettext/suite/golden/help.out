@@ -1,0 +1,13 @@
+Usage: gettext [OPTION]... [TEXTDOMAIN] MSGID
+       gettext [OPTION]... -s [MSGID]...
+Print the translation of a message, or the message if there is none.
+  -d, --domain=TEXTDOMAIN   Look in the catalogs of TEXTDOMAIN.
+  -c, --context=CONTEXT     Look for the message with this context.
+  -e                        Expand backslash escapes, as echo -e does.
+  -E                        Accepted for compatibility.
+  -n                        With -s, leave out the final newline.
+  -s                        Print every MSGID, then a newline.
+  -h, --help                Show this summary.
+  -V, --version             Print the release.
+The variable TEXTDOMAIN also names the domain. TEXTDOMAINDIR names the directory
+of the catalogs, which is /usr/share/locale without it.

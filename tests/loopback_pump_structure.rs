@@ -2141,7 +2141,7 @@ fn loopback_arch_validator_rejects_arch_specific_test() {
 /// claim-lint:ok: 1 of 1 preserved specimen, the service-sequence max boot 24
 /// at 5c53ba59, printed reader_state=Ready beside the "never woken" text;
 /// the specimen is not committed in-repo -- see
-/// docs/planning/green-program/network/586-PR1-2026-09-07.md Step 0 for its
+/// planning/green-program/network/586-PR1-2026-09-07.md Step 0 for its
 /// path and the exact bytes quoted verbatim. See #586.
 fn validate_loopback_wake_classification_reads_reader_state(source: &str) -> Result<(), String> {
     let body = function_body(source, "run_loopback_recv_wake_test_inner")
@@ -2741,7 +2741,7 @@ fn both_aarch64_gates_fail_on_a_pinned_placement_refusal() {
         (
             "docker/qemu/run-aarch64-prod-profile-boot-test.sh",
             "BREENIX_PROD_SCORE_ONLY",
-            "docs/planning/green-program/aarch64-testing/serials/slice3e/02-prod-boot1-serial.txt",
+            "testdata/serials/slice3e/02-prod-boot1-serial.txt",
         ),
     ];
     let scratch =
@@ -2908,7 +2908,7 @@ fn the_gates_score_the_pin_guard_oracle_in_opposite_directions() {
 
     // Leg B. The oracle's verdict is FAIL -- the reading origin/main produces.
     let red_line = repo_text(
-        "docs/planning/green-program/aarch64-testing/serials/slice3e/03-red-on-main-oracle-serial.txt",
+        "testdata/serials/slice3e/03-red-on-main-oracle-serial.txt",
     )
     .lines()
     .find(|line| line.contains("[PIN_GUARD_ORACLE:aarch64:"))
@@ -2950,7 +2950,7 @@ fn the_gates_score_the_pin_guard_oracle_in_opposite_directions() {
     // Leg D. The production gate must refuse the oracle's presence.
     let production = "docker/qemu/run-aarch64-prod-profile-boot-test.sh";
     let mut production_serial = repo_text(
-        "docs/planning/green-program/aarch64-testing/serials/slice3e/02-prod-boot1-serial.txt",
+        "testdata/serials/slice3e/02-prod-boot1-serial.txt",
     );
     assert!(
         !production_serial.contains("[PIN_GUARD_ORACLE:"),

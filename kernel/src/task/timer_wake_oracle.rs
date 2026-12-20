@@ -19,7 +19,7 @@
 //! while the later peers are being created takes a full quantum per round away
 //! from the creation. Two earlier versions of this file measured that cost on
 //! the x86 boot-test gate and are recorded in the round doc,
-//! docs/planning/green-program/timekeeping/766-TIMER-WAKE-DISPATCH-2026-09-06.md
+//! planning/green-program/timekeeping/766-TIMER-WAKE-DISPATCH-2026-09-06.md
 //! section "the barrier": spinning peers cost 16 s of guest time across the 8
 //! creations, and peers parked on a `halt` loop -- which does NOT leave the
 //! ready queue, so they still hold a quantum each -- cost 362 s.

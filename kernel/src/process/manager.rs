@@ -1004,7 +1004,7 @@ impl ProcessManager {
         // until the row insert below, every error exit drops this guard, which
         // releases the address space through the same never-installed path exec
         // already uses.
-        // claim-lint:ok: docs/planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md
+        // claim-lint:ok: planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md (#588)
         let mut unpublished =
             crate::process::unpublished::UnpublishedProcess::new(process, pid.as_u64());
         let process = unpublished.as_mut();
@@ -1248,7 +1248,7 @@ impl ProcessManager {
         // until the row insert below, every error exit drops this guard, which
         // releases the address space through the same never-installed path exec
         // already uses.
-        // claim-lint:ok: docs/planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md
+        // claim-lint:ok: planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md (#588)
         let mut unpublished =
             crate::process::unpublished::UnpublishedProcess::new(process, pid.as_u64());
         let process = unpublished.as_mut();
@@ -1512,7 +1512,7 @@ impl ProcessManager {
         // until the row insert below, every error exit drops this guard, which
         // releases the address space through the same never-installed path exec
         // already uses.
-        // claim-lint:ok: docs/planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md
+        // claim-lint:ok: planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md (#588)
         let mut unpublished =
             crate::process::unpublished::UnpublishedProcess::new(process, pid.as_u64());
         let process = unpublished.as_mut();
@@ -1766,7 +1766,7 @@ impl ProcessManager {
         // until the row insert below, every error exit drops this guard, which
         // releases the address space through the same never-installed path exec
         // already uses.
-        // claim-lint:ok: docs/planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md
+        // claim-lint:ok: planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md (#588)
         let mut unpublished =
             crate::process::unpublished::UnpublishedProcess::new(process, pid.as_u64());
         let process = unpublished.as_mut();
@@ -3915,7 +3915,7 @@ impl ProcessManager {
         child_thread.has_started = true;
 
         // ROOT FIX (launcher-spawn EC=0x0/EC=0xe crash,
-        // docs/planning/aarch64-launcher-spawn-crash/ROOT_CAUSE.md): explicitly
+        // planning/aarch64-launcher-spawn-crash/ROOT_CAUSE.md): explicitly
         // (re-)establish the child's kernel-resume invariant rather than
         // relying implicitly on Thread::new's defaults. The child must NEVER
         // be eligible for the ret-based inline-schedule resume path

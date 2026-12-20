@@ -1,0 +1,6 @@
+png-2-8:   image/png; charset=binary
+png-inter: image/png; charset=binary
+png-4-16:  image/png; charset=binary
+jpg-jfif:  image/jpeg; charset=binary
+gif89:     image/gif; charset=binary
+pdf-1.4:   application/pdf; charset=iso-8859-1

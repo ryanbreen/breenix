@@ -19,14 +19,14 @@
 //! claim-lint:ok: measured, not asserted -- 2 of 2 episodes recorded
 //! rcpt_progress_moved_during_hold=0 and equal ctx/syscall/heartbeat counters at
 //! acquire and release in
-//! docs/planning/green-program/failure-capture/serials/pr7/receipts.txt
+//! testdata/serials/capture/pr7/receipts.txt
 //!
 //! The refusal the capture then reports is therefore a genuine `try_lock`
 //! failure against a genuine holder, not a forced return value. That is the
 //! whole point: a fixture that injected a refusal would prove nothing about the
 //! arm this PR repairs.
 //! claim-lint:ok: the hold is measured -- rcpt_acquired=1 and rcpt_cpu=1 on 2 of
-//! 2 episodes in docs/planning/green-program/failure-capture/serials/pr7/receipts.txt
+//! 2 episodes in testdata/serials/capture/pr7/receipts.txt
 //!
 //! # What it deliberately does NOT do
 //!
@@ -41,7 +41,7 @@
 //! masked would stop the detector itself, and this construction cannot model
 //! that. It models a peer-held scheduler stall with a live reporting CPU.
 //! claim-lint:ok: this states a narrowing rather than a measurement; section 6 of
-//! docs/planning/green-program/failure-capture/PR-7-2026-09-06.md carries it too
+//! planning/green-program/failure-capture/PR-7-2026-09-06.md (#896) carries it too
 //!
 //! # Receipts
 //!
@@ -49,7 +49,7 @@
 //! slots deep -- one per episode -- and read by GDB outside the held interval.
 //! No progress log is printed from the IRQ or held window.
 //! claim-lint:ok: 15 of 15 receipt slots plus the arming samples are listed in
-//! docs/planning/green-program/failure-capture/serials/pr7/receipts.txt
+//! testdata/serials/capture/pr7/receipts.txt
 
 use core::sync::atomic::{AtomicU64, Ordering};
 

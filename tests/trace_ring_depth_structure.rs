@@ -5,7 +5,7 @@
 //! per-CPU idle-tick accounting and `/proc/stat` depend on it -- while
 //! recording a `TIMER_TICK` ring EVENT only once per `TICK_SAMPLE` ticks. The
 //! plan and round doc for this PR are at
-//! docs/planning/green-program/failure-capture/PR-2-2026-09-05.md.
+//! planning/green-program/failure-capture/PR-2-2026-09-05.md.
 //!
 //! The guard tests `tick_count & (TICK_SAMPLE - 1) == 0` (a bitwise AND, not
 //! `%`) -- PR-2's fix round (section 9) moved it off a runtime

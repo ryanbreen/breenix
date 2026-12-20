@@ -5,7 +5,7 @@
 //! into `hid-poll-line.txt`.
 //!
 //! Why: a 2026-09-06/07 round doc
-//! (docs/planning/green-program/input-usb/482-XHCI-ARM-BEFORE-KICK-2026-09-06.md)
+//! (planning/green-program/input-usb/482-XHCI-ARM-BEFORE-KICK-2026-09-06.md)
 //! implied every fixed-branch launcher-smoke/type-filter run preserved real
 //! device/configuration-descriptor enumeration evidence. In fact two of the
 //! four runs cited (`launcher-smoke/run2`, `type-filter/run2-pass`)

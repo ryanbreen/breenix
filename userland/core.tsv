@@ -49,6 +49,7 @@ echo
 ed
 egrep
 env
+envsubst
 ex
 expand
 expr
@@ -56,6 +57,7 @@ factor
 false
 fdisk
 fgrep
+file
 fincore
 find
 flock
@@ -69,6 +71,7 @@ gawk
 getconf
 getent
 getopt
+gettext
 grep
 groups
 gunzip
@@ -120,6 +123,7 @@ mountpoint
 mv
 namei
 nc
+ngettext
 nice
 nl
 nohup
@@ -271,7 +275,9 @@ crates/bu-inet
 crates/bu-io
 crates/bu-lines
 crates/bu-locale
+crates/bu-lzo
 crates/bu-lzw
+crates/bu-magic
 crates/bu-minix
 crates/bu-mount
 crates/bu-num

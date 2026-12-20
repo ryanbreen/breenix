@@ -217,7 +217,11 @@ impl Oracle {
                     continue;
                 }
                 let value = value.to_str().unwrap();
-                if key == "LC_ALL" && matches!(value, "C" | "C.UTF-8") {
+                // The Linux image has one more locale, for message catalogs. An
+                // empty value lets the other variables choose.
+                let known = matches!(value, "C" | "C.UTF-8")
+                    || matches!(self, Self::Linux { .. }) && matches!(value, "" | "fr_FR.UTF-8");
+                if key == "LC_ALL" && known {
                     locale = value;
                 } else if matches!(key.as_str(), "PATH" | "HOME" | "TZ" | "LC_ALL") {
                     if !env.contains(&format!("{key}={value}")) {

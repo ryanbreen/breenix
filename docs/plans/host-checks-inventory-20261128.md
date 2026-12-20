@@ -166,7 +166,7 @@ Uncounted preparation commands:
 | `testing,external_test_bins` | 0 | 0 | 58.08 | docker/qemu/run-boot-parallel.sh |
 | `boot_tests` | 0 | 0 | 73.84 | docker/qemu/run-x86-boot-tests-only.sh |
 | `boot_tests,testing,external_test_bins` | 0 | 0 | 58.79 | docker/qemu/run-x86-boot-tests.sh |
-| `boot_tests,testing,external_test_bins,capture_selftest` | 0 | 0 | 79.01 | the capture self-test the x86 prod-profile gate refuses (docs/planning/green-program/failure-capture) |
+| `boot_tests,testing,external_test_bins,capture_selftest` | 0 | 0 | 79.01 | the capture self-test the x86 prod-profile gate refuses (planning/green-program/failure-capture) |
 | `testing,boot_tests,x86_staged_registry,btrt` | 0 | 0 | 72.44 | docker/qemu/run-x86-boot-tests.sh |
 | `testing,btrt` | 0 | 0 | 61.61 | run.sh --btrt --x86 |
 | `boot_tests,ext2_lock_race` | 0 | 0 | 48.64 | docker/qemu/run-ext2-lock-race-gate.sh |
@@ -555,7 +555,7 @@ tests/metal_breenfs_install_recovery_test.py  exit 1
 tests/metal_console_test.py  exit 1
     AttributeError: 'Driver' object has no attribute 'migration_phase'
 tests/metal_persistent_test.py  exit 1
-    FileNotFoundError: [Errno 2] No such file or directory: '/Users/wrb/.config/breenix-metal/host.env'
+    FileNotFoundError: [Errno 2] No such file or directory: '/Users/someone/.config/breenix-metal/host.env'
 tests/metal_prebuilt_test.py  exit 1
     AttributeError: 'types.SimpleNamespace' object has no attribute 'stub'
 tests/metal_smb_test.py  exit 1

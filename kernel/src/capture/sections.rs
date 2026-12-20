@@ -250,7 +250,7 @@ pub fn sample_threads(cpu_id: usize) -> Option<crate::task::scheduler::Scheduler
 /// claim-lint:ok: the flagged word is Rust's `Option::None`, not a claim;
 /// the refusal-is-stated behaviour is pinned by
 /// tests/capture_path_lock_free_structure.rs and shown on a real boot in
-/// docs/planning/green-program/failure-capture/serials/pr3/aarch64-selftest-sched-lock-held.txt
+/// testdata/serials/capture/pr3/aarch64-selftest-sched-lock-held.txt
 pub fn threads(
     writer: &mut Writer,
     sampled: Option<crate::task::scheduler::SchedulerLivenessSnapshot>,

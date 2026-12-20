@@ -104,7 +104,7 @@ BREENIX_HOST_ARGS=("$@")
 #     already proves parks and resolves correctly. This is reported as an
 #     explained, still-not-captured x86 GREEN -- not as a pass record, and
 #     not waved off as "probably fine" either. See
-#     docs/planning/green-program/nic-bus/serials/728-prove/x86-oracle/ for
+#     planning/green-program/nic-bus/serials/728-prove/x86-oracle/ for
 #     round 1's artifacts and this fix round's PR/issue history for round 2's.
 # Reproduce by hand: `git checkout <harness-fix commit> -- kernel/src/fs`
 # reverts only the lock-discipline commit while keeping this same harness,
@@ -243,7 +243,7 @@ BREENIX_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # runs, and the ERR trap below can fire before OUTPUT_DIR is even assigned
 # its real value (review finding F6 on #797).
 # claim-lint:ok: #797, diff-empty against origin/main once substituted -- see
-# docs/planning/green-program/gates/GATE-TMP-BASEDIR-2026-09-05.md
+# planning/green-program/gates/GATE-TMP-BASEDIR-2026-09-05.md
 # The VALUE is not judged here -- that check is spent in the BASE-DIR
 # PREFLIGHT block right after the ERR trap is installed below (#802/#805
 # idiom, widened to this gate: a bare `exit` here would run before the trap

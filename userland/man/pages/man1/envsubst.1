@@ -1,0 +1,40 @@
+.TH ENVSUBST 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+envsubst \- fill in environment variables in text
+.SH SYNOPSIS
+.B envsubst [SHELL-FORMAT]
+.br
+.B envsubst \-v SHELL-FORMAT
+.SH DESCRIPTION
+Copy standard input to standard output. Replace each $NAME and ${NAME} with the
+value of that environment variable. A variable that is not set gives nothing.
+.PP
+A NAME has letters, digits, and underscores, and does not start with a digit.
+Everything else stays as it is, including ${NAME:\-word} and the other forms of
+the shell. There is no way to quote a dollar sign. Values are copied as they
+are, so a $NAME inside one is not replaced.
+.PP
+With SHELL-FORMAT, replace only the variables that it refers to, in either form.
+Other references stay in the text. Other words in SHELL-FORMAT are ignored.
+.SH OPTIONS
+.TP
+.B \-v, \-\-variables
+Print the name of each variable that SHELL-FORMAT refers to, one per line. Do
+not read standard input.
+.TP
+.B \-h, \-\-help
+Print a summary of the options.
+.TP
+.B \-V, \-\-version
+Print the release.
+.SH EXIT STATUS
+Exit 0 on success, and 1 after an error.
+.SH NOTES
+Quote SHELL-FORMAT, or the shell replaces the variables first.
+.SH EXAMPLE
+.nf
+envsubst < site.conf.in > site.conf
+envsubst '$HOST $PORT' < site.conf.in
+.fi
+.SH SEE ALSO
+env(1), gettext(1), printenv(1), sed(1), sh(1)

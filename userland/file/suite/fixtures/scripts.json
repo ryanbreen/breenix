@@ -1,0 +1,19 @@
+{"entries": [
+  {"path": "sh", "kind": "file", "text": "#!/bin/sh\necho words\n"},
+  {"path": "bash", "kind": "file", "text": "#!/bin/bash\necho words\n"},
+  {"path": "env-bash", "kind": "file", "text": "#!/usr/bin/env bash\necho words\n"},
+  {"path": "dash", "kind": "file", "text": "#!/bin/dash\necho words\n"},
+  {"path": "python3", "kind": "file", "text": "#!/usr/bin/python3\necho words\n"},
+  {"path": "env-python3", "kind": "file", "text": "#!/usr/bin/env python3\necho words\n"},
+  {"path": "perl", "kind": "file", "text": "#!/usr/bin/perl\necho words\n"},
+  {"path": "ruby", "kind": "file", "text": "#!/usr/bin/ruby\necho words\n"},
+  {"path": "awk", "kind": "file", "text": "#!/usr/bin/awk -f\necho words\n"},
+  {"path": "node", "kind": "file", "text": "#!/usr/bin/node\necho words\n"},
+  {"path": "lua", "kind": "file", "text": "#!/usr/bin/lua\necho words\n"},
+  {"path": "php", "kind": "file", "text": "#!/usr/bin/php\necho words\n"},
+  {"path": "other-arg", "kind": "file", "text": "#!/opt/tool/runner -x y\necho words\n"},
+  {"path": "env-other", "kind": "file", "text": "#!/usr/bin/env runner\necho words\n"},
+  {"path": "sh-utf8", "kind": "file", "hex": "23212f62696e2f73680a6563686f20636166c3a90a"},
+  {"path": "sh-crlf", "kind": "file", "text": "#!/bin/sh\r\necho words\r\n"},
+  {"path": "sh-nul", "kind": "file", "hex": "23212f62696e2f73680a657869740a0001020362696e617279"}
+]}

@@ -242,7 +242,7 @@ pub const DISPATCH_ABANDON: u16 = ((PROVIDER_ID as u16) << 8) | (PROBE_DISPATCH_
 ///
 /// * `*Mandatory` -- `current_thread_blocked_or_terminated` was true, so the
 ///   switch is the one the scheduler must perform. The 40-boot battery in
-///   docs/planning/green-program/sockets/772-DIAG-2026-09-03.md measured this
+///   planning/green-program/sockets/772-DIAG-2026-09-03.md measured this
 ///   arm at 84.7-97.6% of the kernel-blocked identical-frame saves.
 /// * `*Preempt` -- the current thread was neither blocked nor terminated, so
 ///   gate 4 admitted on `need_resched` and the switch is discretionary.

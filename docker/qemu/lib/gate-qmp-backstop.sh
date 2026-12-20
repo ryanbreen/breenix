@@ -17,7 +17,7 @@
 # Same clock primitive as gcd_now_ms, duplicated rather than sourced to
 # avoid a load-order dependency on the sibling drain library. This clock
 # is best-effort reporting only; no termination decision trusts its value.
-# Q-1/PR-6 fix pass: docs/planning/green-program/failure-capture/PR-6-2026-09-07.md
+# Q-1/PR-6 fix pass: planning/green-program/failure-capture/PR-6-2026-09-07.md
 # section 5 hit this exact wall producing its own evidence and worked around
 # it with a manual, unshipped /tmp symlink. The QMP unix-socket BIND path is
 # bounded by struct sockaddr_un's sun_path -- 104 bytes on macOS/BSD, 108 on

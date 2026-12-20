@@ -242,7 +242,7 @@ impl fmt::Display for TidList<'_> {
 /// `scripts/x86-strand-census.sh`'s shape check accepts the eight-field form
 /// and any number of appended fact fields alike, which is what lets the committed #775
 /// round-4 captures under
-/// `docs/planning/green-program/sockets/serials/775/` still be replayed by
+/// `planning/green-program/sockets/serials/775/` still be replayed by
 /// tests/x86_gate_verdict_test.rs.
 /// claim-lint:ok: #775 ruling R125 fixes the permitted emission call sites.
 pub(crate) fn report_snapshot() {
@@ -385,7 +385,7 @@ pub(crate) fn report_heartbeat_if_due() {
 /// snapshot is published only once this thread is DISPATCHED after that wake --
 /// the wake-to-dispatch latency #766 measures (x86 `sleep_until` overrun,
 /// p90 2592 ms, max 10318 ms over 324 trials; see
-/// docs/planning/green-program/sockets/693-RCA-2026-09-02.md). Under a
+/// planning/green-program/sockets/693-RCA-2026-09-02.md). Under a
 /// saturated CPU the hole is longer than that. On the two committed round-4
 /// gate captures this thread was alive and publishing at 1 Hz and then
 /// emitted no snapshot for 19939 ms (boot1, seq=5 at 4789 ms to seq=6 at
@@ -399,7 +399,7 @@ pub(crate) fn report_heartbeat_if_due() {
 /// across the burst, so the idle loop did not run, and `loopback_pump_fn`
 /// runs only on loopback traffic.
 /// claim-lint:ok: both holes are re-derivable from the `ms=` fields of
-/// docs/planning/green-program/sockets/serials/775/round4/gate-green/
+/// planning/green-program/sockets/serials/775/round4/gate-green/
 /// boot{1,2}/serial_kernel.txt, and each boot's own gate.txt line 8 prints
 /// its largest gap.
 ///
@@ -438,7 +438,7 @@ fn census_thread_fn() {
 /// swept by the timer interrupt, as it is for the other sleepers.
 /// claim-lint:ok: the 4 boots and the fault signature are recorded in the
 /// round-4 notes and in
-/// docs/planning/green-program/sockets/775-CENSUS-EQUIVALENCE-2026-09-04.md.
+/// planning/green-program/sockets/775-CENSUS-EQUIVALENCE-2026-09-04.md.
 fn sleep_one_interval(interval_ns: u64) {
     use super::thread::ThreadState;
 

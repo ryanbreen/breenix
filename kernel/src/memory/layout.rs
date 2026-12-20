@@ -592,7 +592,7 @@ const _: () = assert!(
 // stack-bottom assert below has been demonstrated, by mutation, to actually
 // catch a regression -- halving `USER_STACK_SIZE` in its `region_bottom`
 // computation reddens exactly this assert
-// (`docs/planning/green-program/nic-bus/serials/sweep3-prove3/
+// (`planning/green-program/nic-bus/serials/sweep3-prove3/
 // falsify-direction-B-narrowed-stack-build-error.txt`). The two mmap
 // asserts added by #742 have likewise been demonstrated by mutation, each
 // in isolation: loosening the mmap arm's lower-bound comparison by one

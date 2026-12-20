@@ -1,0 +1,17 @@
+ascii:        ASCII text
+ascii-crlf:   ASCII text, with CRLF line terminators
+ascii-cr:     ASCII text, with CR line terminators
+ascii-mixed:  ASCII text, with CRLF, LF line terminators
+ascii-nonl:   ASCII text, with no line terminators
+ascii-esc:    ASCII text, with escape sequences
+ascii-bs:     ASCII text, with overstriking
+ascii-long:   ASCII text, with very long lines (400), with no line terminators
+utf8:         Unicode text, UTF-8 text
+utf8-bom:     Unicode text, UTF-8 (with BOM) text
+utf16le:      Unicode text, UTF-16, little-endian text
+utf16be-crlf: Unicode text, UTF-16, big-endian text, with CRLF line terminators
+latin1:       ISO-8859 text
+latin1-c1:    Non-ISO extended-ASCII text
+empty:        empty
+one-a:        very short file (no magic)
+nul-text:     data

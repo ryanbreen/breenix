@@ -3,9 +3,6 @@
 "One-time setup").
 
   # claim-lint:ok: #1680 Reviewed tool contract against this function and the host tests in tests/metal_tools_test.py.
-  metal-setup account --slot N --name NAME   create the automation account in controller user slot N; reads three
-                                             lines on stdin: the operator account's name and password (used for
-                                             this step only, never stored) and the new account's password
   metal-setup apply                          under the machine lease: IPMI over LAN on, the Lifecycle Controller's
                                              inventory-on-restart off, and one BIOS settings job applied on one
                                              reboot with inventory collection on for that cycle (the controller
@@ -60,7 +57,7 @@ def account(args):
     site = m.load_site()
     lines = sys.stdin.read().splitlines()
     if len(lines) < 3:
-        print('account: need three lines on stdin', file=sys.stderr)
+        print('account: incomplete input', file=sys.stderr)
         return 2
     user, password, new_password = lines[0], lines[1], lines[2]
     path = f'/redfish/v1/AccountService/Accounts/{args.slot}'
@@ -276,7 +273,8 @@ def apply(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = parser.add_subparsers(dest='command', required=True)
+    # The public help leaves out the controller's own setup, as docs/metal/README.md does.
+    sub = parser.add_subparsers(dest='command', required=True, metavar='{apply,readback}')
     p = sub.add_parser('account')
     p.add_argument('--slot', type=int, required=True)
     p.add_argument('--name', required=True)

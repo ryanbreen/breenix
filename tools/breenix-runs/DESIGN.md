@@ -104,7 +104,7 @@ pass/fail.
 ### 1.3 What a serial actually carries
 
 Grounded against a real committed serial,
-`docs/planning/green-program/aarch64-testing/serials/slice3d/05-runtime-anti-vacuity-strict-serial.txt`:
+`planning/green-program/aarch64-testing/serials/slice3d/05-runtime-anti-vacuity-strict-serial.txt`:
 
 * **Markers are not line-anchored.** That file contains the literal
   `T2T3[BOOT_TESTS:` — the scheduler's single-character trace stream is interleaved
@@ -217,7 +217,7 @@ before this carrier existed) still correctly shows the "not present" state.
 (`grep -rn '\[BXCAP' kernel/ docker/ scripts/` returns no hit); PR-7's
 `BXCAPDecoder` was built and tested against the schema in the
 operator-ratified `FAILURE-TRACE-CAPTURE-PLAN-2026-09-05.md` (not yet
-committed under `docs/planning/`) and a synthesized fixture labelled as such,
+committed under `planning/`) and a synthesized fixture labelled as such,
 per §4.4 below.
 
 ### 1.6 Host rules that constrain the launcher
@@ -650,7 +650,7 @@ Notes on three fields that are easy to get wrong:
    atomic `rename(2)`), and any process may rebuild the index. SQLite would need WAL
    plus a considered concurrency design to get the same property.
 4. **The blobs never belong in rows.** The largest committed serial in the tree is
-   1.7 MB (`docs/planning/green-program/fs/serials/x86-armed-serial-20260828.txt`).
+   1.7 MB (`planning/green-program/fs/serials/x86-armed-serial-20260828.txt`). claim-lint:ok: #689
    Serials get memory-mapped and line-indexed lazily; they are never loaded into a
    record.
 5. **Scale does not demand it.** The realistic ceiling is thousands of runs. An
@@ -664,7 +664,7 @@ the record. That is an additive change to one component.
 ### 3.3 Importing existing evidence
 
 History must not be lost, and there is a lot of it: **2 725 committed `.txt` serials
-under `docs/planning/**/serials/`**, plus whatever `BREENIX_GATE_TMP` trees are on
+under `planning/**/serials/`**, plus whatever `BREENIX_GATE_TMP` trees are on
 disk.
 
 `breenix-runs import <path>` handles three shapes:
@@ -673,7 +673,7 @@ disk.
 |---|---|---|
 | A gate tmp tree (`breenix_aarch64_strict_<i>/`, `breenix_x86_boot_tests_<i>/`, `breenix_gate_<i>/`) | directory name pattern + a `serial*.txt` inside | arch and profile from the directory name; one run per iteration directory |
 | A preserved-failure dir (`breenix_aarch64_strict_failures/`, `breenix_prod_profile_failures/<ts>/`, `breenix_testing_profile_failures/`) | `<utc>-boot<N>.txt` filename (`run-aarch64-boot-test-strict.sh:493`) | `startedAt` from the filename stamp; `verdict = .fail("imported")` |
-| A loose serials directory (`docs/planning/**/serials/`) | any `*.txt` | arch from banner (`Breenix ARM64 Kernel Starting`) or from `serial_kernel` naming; profile from marker presence (`boot_tests`-only markers ⇒ strict profile, per the census at `run-aarch64-boot-test-strict.sh:203`) |
+| A loose serials directory (`planning/**/serials/`) | any `*.txt` | arch from banner (`Breenix ARM64 Kernel Starting`) or from `serial_kernel` naming; profile from marker presence (`boot_tests`-only markers ⇒ strict profile, per the census at `run-aarch64-boot-test-strict.sh:203`) |
 
 Import is **idempotent**: a run's id is derived from
 `sha256(serial bytes) || sourcePath`, so re-importing the same tree updates rather
@@ -1059,7 +1059,7 @@ keeps them same-day landable. PR-1 alone satisfies the operator's first ask.
 | 4 | Import existing evidence | `Sources/BreenixRuns/Store/Importer.swift`, `Sources/breenix-runs/import.swift`, `Tests/…/ImporterTests.swift` | `swift test`: import a synthesized gate-tmp tree + a preserved-failures dir + a loose serials dir into a temp store; assert arch/profile inference per §3.3, `verdict == .unknown` for loose serials (**not invented**), and that a second import is a no-op (identical ids, unchanged count) | M |
 | 5 | x86 beast launcher | `Sources/BreenixRuns/Launch/{BeastLauncher,RemoteCommand}.swift`, `Sources/breenix-runs/` (`run x86`, `--dry-run`), `Tests/…/BeastLauncherTests.swift` | `swift test`: the launcher's argv is a **pure function** of (sha, boots, mode, paths) — snapshot-assert the exact `ssh`/`incus exec`/`tar` argv, that `BREENIX_GATE_TMP` points inside the per-run clone, and that the teardown removes the clone. No network in the test. `breenix-runs run x86 --dry-run` prints the same plan for the operator | M |
 | 6 | SwiftUI app + `make app` | `Sources/BreenixRunInspector/**` (App, Sidebar, Subsystems, Messages panes), `Makefile` (`app` target), `Sources/BreenixRuns/ViewModels/*` | `swift build --target BreenixRunInspector`; `swift test` on the view models (sidebar sorts newest-first incl. the amber attributed state; message filter predicate selects only the intended families); `make app && plutil -lint "Breenix Run Inspector.app/Contents/Info.plist"` exits 0 | L |
-| 7 | Traces pane: host facts, BXCAP, FATAL_REGS | `Sources/BreenixRuns/Parsing/{BXCAPDecoder,FatalRegsDecoder,BootFactsParser}.swift`, `Sources/BreenixRunInspector/TracesPane.swift`, `Tests/…/{BXCAPTests,FatalRegsTests}.swift` | `swift test`: `FATAL_REGS` assembled from a **real committed fatal serial** (`docs/planning/teardown-unification/607-576-serials/gate-clean100-cortexa72-boot3-stackpc-8600000e.txt`), both header shapes (with and without `label=`), x0…x30 grid complete; BXCAP legs — `BEGIN` w/o `END` ⇒ `truncated`, `v=2` ⇒ **refused not decoded**, `seq` interleaving ⇒ two captures; `GATE_BOOT_FACTS` parser accepts an **unknown extra key** without failing, and a serial with no such record yields the explicit "not present" state | M |
+| 7 | Traces pane: host facts, BXCAP, FATAL_REGS | `Sources/BreenixRuns/Parsing/{BXCAPDecoder,FatalRegsDecoder,BootFactsParser}.swift`, `Sources/BreenixRunInspector/TracesPane.swift`, `Tests/…/{BXCAPTests,FatalRegsTests}.swift` | `swift test`: `FATAL_REGS` assembled from a **real committed fatal serial** (`planning/teardown-unification/607-576-serials/gate-clean100-cortexa72-boot3-stackpc-8600000e.txt`), both header shapes (with and without `label=`), x0…x30 grid complete; BXCAP legs — `BEGIN` w/o `END` ⇒ `truncated`, `v=2` ⇒ **refused not decoded**, `seq` interleaving ⇒ two captures; `GATE_BOOT_FACTS` parser accepts an **unknown extra key** without failing, and a serial with no such record yields the explicit "not present" state | M |
 | 8 | Compare view + `tail` | `Sources/BreenixRuns/Diff/RunDiff.swift`, `Sources/BreenixRunInspector/ComparePane.swift`, `Sources/breenix-runs/tail.swift` | `swift test`: diff of two fixture runs reports the exact subsystem-state delta and marker-count delta, and is empty for a run against itself; `tail` follows a file being appended to in a temp dir and terminates on EOF+exit | S |
 
 Ordering rationale: 1 gives the operator the CLI immediately; 2–4 build the reader
@@ -1107,8 +1107,8 @@ consumes them.
    `Tests/Fixtures/FIXTURES.md`'s copy-note column for each row. The one
    whole-file PR-7 fixture (`boot2-hard-timeout-serial-no-gate-boot-facts.txt`,
    44 KB / 805 lines) was small enough to copy in full.
-7. **`docs/planning/**/serials/` import default.** 2 725 files, 317 MB of
-   `docs/planning`. Import on first launch by default, or only on explicit request?
+7. **`planning/**/serials/` import default.** 2 725 files, 317 MB of
+   `planning`. Import on first launch by default, or only on explicit request?
    Proposed: explicit, with a first-run prompt.
 
 ---

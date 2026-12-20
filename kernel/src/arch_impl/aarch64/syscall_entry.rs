@@ -603,7 +603,7 @@ fn sys_exit_aarch64(
         // claim-lint:ok: the boot-path line reading
         // `[TTBR0_ASID_CENSUS:untagged=0:tagged=0:kernel=0:cleared=0]` and the
         // 1 of 1 `[PT_ROOT_CUSTODY:` line in a whole production boot are both in
-        // docs/planning/green-program/aarch64-testing/serials/asid-ratchet/04-prod-boot1-serial.txt
+        // planning/green-program/aarch64-testing/serials/asid-ratchet/04-prod-boot1-serial.txt
         //
         // Each exit asks for the census without writing it (F4). The line is
         // written, with the counters as they are then, ahead of the next record

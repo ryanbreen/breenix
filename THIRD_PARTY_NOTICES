@@ -137,8 +137,7 @@ build time, not stored as a vendor directory in this tree.
 - `libs/libc/ci/android-emulator-package.xml`: contains Google's Android SDK
   License Agreement in package metadata. The agreement is preserved in that
   file; the grant to redistribute this metadata itself is not established here.
-- Historical compressed evidence archives under `docs/planning/` and toolchain
-  patch excerpts have not been individually license-cleared. They must not be
+- Toolchain patch excerpts have not been individually license-cleared. They must not be
   treated as license clearance for archived third-party content under the root
   license.
 - The exact Noto source-font notices for `noto-sans-mono-bitmap` remain to be
