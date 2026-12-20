@@ -3,13 +3,21 @@ use bu_proc::Proc;
 use bu_time::{Timestamp, Zone};
 use std::time::SystemTime;
 
-/// kern.boottime in epoch seconds, where there is no proc(5).
+/// kern.boottime in epoch seconds and getloadavg(3), where there is no proc(5).
 #[cfg(target_os = "macos")]
 fn host_boot() -> io::Result<i64> {
     Ok(bu_sys::sysinfo::boot_time()?.0)
 }
+#[cfg(target_os = "macos")]
+fn host_load() -> io::Result<[f64; 3]> {
+    bu_sys::load_averages()
+}
 #[cfg(not(target_os = "macos"))]
 fn host_boot() -> io::Result<i64> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+#[cfg(not(target_os = "macos"))]
+fn host_load() -> io::Result<[f64; 3]> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -75,7 +83,7 @@ fn report(proc: Option<&Proc>, mode: &str, now: i64, zone: &Zone) -> io::Result<
     }
     let [a, b, c] = match proc {
         Some(proc) => proc.loadavg()?.averages,
-        None => bu_sys::load_averages()?,
+        None => host_load()?,
     };
     // Breenix has no utmp login records. A process or a tty is not a login.
     Ok(format!(
