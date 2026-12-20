@@ -45,8 +45,13 @@ dircolors
 dirname
 dnsdomainname
 dos2unix
+dosfsck
+dosfslabel
 du
+dumpe2fs
+e2freefrag
 e2fsck
+e2label
 echo
 ed
 egrep
@@ -57,6 +62,7 @@ expand
 expr
 factor
 false
+fatlabel
 fdisk
 fgrep
 file
@@ -67,7 +73,10 @@ fmt
 fold
 fsck
 fsck-ext2
+fsck-fat
 fsck-minix
+fsck-msdos
+fsck-vfat
 ftp
 gawk
 getconf
@@ -118,7 +127,9 @@ mkfs
 mkfs-ext2
 mkfs-fat
 mkfs-minix
+mkfs-msdos
 mkfs-vfat
+mklost-found
 mknod
 mkpasswd
 mktemp
@@ -212,6 +223,7 @@ ts
 tset
 tsort
 tty
+tune2fs
 ul
 uname
 uncompress

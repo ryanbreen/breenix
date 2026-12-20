@@ -1,0 +1,10 @@
+.TH MKLOST+FOUND 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+mklost+found \- prepare a recovery directory
+.SH SYNOPSIS
+.B mklost+found
+.SH DESCRIPTION
+Run in the root of a mounted filesystem. Create lost+found with mode
+0700 and briefly populate it with temporary entries. Removing those
+entries leaves directory space on ext2 for a later filesystem check.
+An existing directory is left untouched and causes an error.

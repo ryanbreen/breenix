@@ -1,0 +1,15 @@
+.TH DOSFSLABEL 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+dosfslabel \- read or change a FAT volume label or serial number
+.SH SYNOPSIS
+.B dosfslabel [\-i] [\-r] [\-c 850] IMAGE [VALUE]
+.SH DESCRIPTION
+Read the root directory label or supply VALUE to set it. A label
+occupies at most 11 bytes in the default OEM code page (850).
+\-i or \-\-volume\-id selects the eight\-digit hexadecimal serial number.
+\-r or \-\-reset removes the label or generates a new serial with \-i.
+.PP
+Updates require an unmounted regular image. Label changes update the
+directory and boot sector, including the FAT32 backup when present.
+SOURCE_DATE_EPOCH sets the directory timestamp in Unix seconds for
+reproducible images. Use \-h for usage or \-V for the interface version.

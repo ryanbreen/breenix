@@ -1,0 +1,14 @@
+.TH DUMPE2FS 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+dumpe2fs \- show classic ext2 metadata and allocation ranges
+.SH SYNOPSIS
+.B dumpe2fs [\-h | \-g] [\-x] IMAGE
+.SH DESCRIPTION
+Without options, print the superblock followed by each block group's
+metadata locations, counters, and free ranges. Use \-h for just the header
+or \-g for a colon\-delimited table of group locations.
+\-x displays block and inode addresses in hexadecimal.
+.PP
+The input is opened for reading. The report describes classic ext2
+layouts with blocks of 1, 2, or 4 KiB. A mounted filesystem may change
+during inspection.
