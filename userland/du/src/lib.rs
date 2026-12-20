@@ -332,7 +332,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
             "summarize" => summary = true,
             "max-depth" => match value.strip_prefix('-').map_or_else(
                 || value.parse::<usize>(),
-                |digits| digits.parse::<usize>().map(usize::wrapping_neg),
+                |digits| digits.parse::<usize>().map(|_| 0),
             ) {
                 Ok(depth) => settings.depth = Some(depth),
                 Err(_) => {
