@@ -33,6 +33,7 @@ const SPECS: &[Spec] = &[
     Spec::new("version", Some('V'), Arg::Flag),
 ];
 
+#[cfg(target_os = "breenix")]
 #[derive(Default, Clone, Copy)]
 struct Options {
     daemon: bool,
@@ -57,11 +58,17 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             return 64.into();
         }
     };
+    #[cfg(target_os = "breenix")]
     let mut opts = Options::default();
     for option in parsed.options {
         match option.name {
+            #[cfg(not(target_os = "breenix"))]
+            "daemon" | "anonymous-only" | "logging" => (),
+            #[cfg(target_os = "breenix")]
             "daemon" => opts.daemon = true,
+            #[cfg(target_os = "breenix")]
             "anonymous-only" => opts.anonymous_only = true,
+            #[cfg(target_os = "breenix")]
             "logging" => opts.logging += 1,
             "help" => return diag.report_help(HELP, 0),
             "usage" => return diag.report_help("Usage: ftpd [-DAl]", 0),
@@ -82,31 +89,41 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
 fn accept_session(
     listener: std::net::TcpListener,
     mut fork: impl FnMut() -> io::Result<bu_sys::shell::Fork>,
+    mut reap: impl FnMut(bool) -> io::Result<Option<i32>>,
 ) -> io::Result<std::net::TcpStream> {
-    use bu_sys::shell::{wait, Fork};
+    use bu_sys::shell::Fork;
     use std::{thread::sleep, time::Duration};
     const LIMIT: usize = 32;
-    let mut sessions = 0;
+    let mut sessions = Vec::with_capacity(LIMIT);
     loop {
-        while sessions > 0 {
-            match wait(-1, sessions >= LIMIT, false) {
-                Ok(Some(_)) => sessions -= 1,
-                Ok(None) => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        let stream = match listener.accept() {
-            Ok((stream, _)) => stream,
+        let (mut stream, peer) = match listener.accept() {
+            Ok(pair) => pair,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => {
                 sleep(Duration::from_millis(100));
                 continue;
             }
         };
+        while !sessions.is_empty() {
+            match reap(false) {
+                Ok(Some(pid)) => sessions.retain(|&(child, _)| child != pid),
+                Ok(None) => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        // RFC 959 §5.4. Never wait for a login slot or for a slow reader.
+        if sessions.len() >= LIMIT
+            || sessions.iter().filter(|&&(_, ip)| ip == peer.ip()).count() >= 8
+        {
+            if stream.set_nonblocking(true).is_ok() {
+                let _ = stream.write_all(b"421 Too many sessions\r\n");
+            }
+            continue;
+        }
         match fork() {
             Ok(Fork::Child) => return Ok(stream),
-            Ok(Fork::Parent(_)) => sessions += 1,
+            Ok(Fork::Parent(pid)) => sessions.push((pid, peer.ip())),
             Err(_) => sleep(Duration::from_millis(100)),
         }
     }

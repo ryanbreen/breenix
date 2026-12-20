@@ -20,7 +20,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, TcpListener, TcpStream},
     os::{fd::AsFd, unix::fs::MetadataExt},
     path::Path,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub(super) fn run(opts: Options) -> io::Result<()> {
@@ -41,7 +41,12 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         bu_sys::launch::redirect(&null, fd)?
     }
     signal::sigaction(SIGCHLD, Some(&Sigaction::default_action()), None)?;
-    login(super::accept_session(listener, shell::fork)?, opts)
+    login(
+        super::accept_session(listener, shell::fork, |hang| {
+            shell::wait(-1, hang, false).map(|r| r.map(|(pid, _)| pid))
+        })?,
+        opts,
+    )
 }
 
 fn denied(name: &str) -> bool {
@@ -146,6 +151,7 @@ fn audit(origin: &Origin<'_>, name: &str, success: bool, logging: usize) {
 }
 
 fn login(stream: TcpStream, opts: Options) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(60);
     bu_sys::default_sigchld()?;
     let peer = stream.peer_addr()?.ip();
     let mut address = [0; 16];
@@ -163,15 +169,16 @@ fn login(stream: TcpStream, opts: Options) -> io::Result<()> {
     let root = Path::new("/");
     let store = Store(root);
     let defs = LoginDefs::read(root);
-    stream.set_read_timeout(Some(Duration::from_secs(900)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(60)))?;
+    // A peer that never reads even the Telnet refusals must not stall
+    // login. Poll for input against one deadline and fail on backpressure.
+    stream.set_nonblocking(true)?;
     let mut input = BufReader::new(stream);
     input.get_mut().write_all(b"220 FTP service ready\r\n")?;
     let mut user = None;
     let mut binary = false;
     loop {
         let mut command = Secret(Vec::with_capacity(4097));
-        if !transfer::line(&mut input, &mut command.0)? {
+        if !transfer::login_line(&mut input, &mut command.0, deadline)? {
             return Ok(());
         }
         let (verb, arg) = transfer::split(&command.0);
@@ -194,7 +201,15 @@ fn login(stream: TcpStream, opts: Options) -> io::Result<()> {
                 drop(command);
                 let shown = match result {
                     Ok(accepted) => {
-                        return supervise(input, accepted, &defs, &origin, opts.logging, binary)
+                        transfer::remaining(deadline)?;
+                        input.get_ref().set_nonblocking(false)?;
+                        input
+                            .get_ref()
+                            .set_read_timeout(Some(Duration::from_secs(900)))?;
+                        input
+                            .get_ref()
+                            .set_write_timeout(Some(Duration::from_secs(60)))?;
+                        return supervise(input, accepted, &defs, &origin, opts.logging, binary);
                     }
                     Err(shown) => shown,
                 };
@@ -205,6 +220,7 @@ fn login(stream: TcpStream, opts: Options) -> io::Result<()> {
             }
             _ => transfer::common(&verb, arg, &mut binary).unwrap_or(b"530 Login required\r\n"),
         };
+        transfer::remaining(deadline)?;
         input.get_mut().write_all(response)?;
     }
 }

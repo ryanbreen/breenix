@@ -4,15 +4,28 @@ use super::*;
 use bu_sys::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn identity(spec: &OsStr) -> io::Result<()> {
+pub(super) fn resolve(spec: &OsStr) -> io::Result<(u32, u32, Vec<u32>)> {
     let mut parts = spec.as_bytes().splitn(2, |b| matches!(b, b':' | b'.'));
     let user = parts.next().unwrap();
     let group = parts.next();
+    // An explicit request to retain our own unprivileged credentials also
+    // works in a sandbox with no access to the account database.
     let current = bu_sys::user_ids().1;
-    if group.is_none() && number::<u32>(user) == Some(current) {
-        return Ok(());
+    if current != 0 && group.is_none() && number::<u32>(user) == Some(current) {
+        return Ok((current, bu_sys::effective_gid(), Vec::new()));
     }
-    let missing = || bad("unknown service identity");
+    let missing = || {
+        bad(&format!(
+            "unknown service user {:?}",
+            OsStr::from_bytes(user)
+        ))
+    };
+    let missing_group = |name| {
+        bad(&format!(
+            "unknown service group {:?}",
+            OsStr::from_bytes(name)
+        ))
+    };
     #[cfg(not(target_os = "breenix"))]
     let (uid, gid, groups) = {
         use bu_sys::identity::*;
@@ -20,7 +33,12 @@ fn identity(spec: &OsStr) -> io::Result<()> {
             .or_else(|| user_by_uid(number(user)?))
             .ok_or_else(missing)?;
         let gid = match group {
-            Some(g) => group_id(g).or_else(|| number(g)).ok_or_else(missing)?,
+            Some(g) => group_id(g)
+                .or_else(|| {
+                    let id = number(g)?;
+                    group_name(id).map(|_| id)
+                })
+                .ok_or_else(|| missing_group(g))?,
             None => account.gid,
         };
         let groups = account.group_list()?;
@@ -48,23 +66,28 @@ fn identity(spec: &OsStr) -> io::Result<()> {
             Some(g) => groups
                 .split(|&b| b == 10)
                 .filter_map(Group::parse)
-                .find(|p| p.fields[0] == g)
+                .find(|p| p.fields[0] == g || Some(p.gid) == number(g))
                 .map(|g| g.gid)
-                .or_else(|| number(g))
-                .ok_or_else(missing)?,
+                .ok_or_else(|| missing_group(g))?,
             None => account.gid,
         };
         (account.uid, gid, account.groups)
     };
+    if uid == u32::MAX || gid == u32::MAX {
+        return Err(bad("invalid service identity"));
+    }
+    Ok((uid, gid, groups))
+}
+
+fn identity(spec: &OsStr) -> io::Result<()> {
+    let (uid, gid, groups) = resolve(spec)?;
+    let current = bu_sys::user_ids().1;
     if current != 0 {
         return if current == uid && bu_sys::effective_gid() == gid {
             Ok(())
         } else {
             Err(io::ErrorKind::PermissionDenied.into())
         };
-    }
-    if uid == u32::MAX || gid == u32::MAX {
-        return Err(missing());
     }
     process::setgroups(&groups)?;
     process::setgid(gid)?;

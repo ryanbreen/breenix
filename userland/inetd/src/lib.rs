@@ -103,20 +103,18 @@ fn report(msg: &str) {
 }
 
 fn reload(paths: &[&OsStr], active: &mut Vec<Listener>, debug: bool) -> io::Result<()> {
-    // Bind additions before replacing the live set. A bad reload leaves
-    // existing listeners and the wait state of their children intact.
-    let strict = !active.is_empty();
-    let services = config::load(paths, strict)?;
+    // File errors leave the live listeners alone. As at startup, report
+    // each invalid entry or unavailable socket and apply the others.
+    let services = config::load(paths)?;
     let mut added = Vec::new();
     for s in &services {
         if !active.iter().any(|l| l.key() == (s.address, s.udp)) {
             let socket = match Socket::bind(s) {
                 Ok(socket) => socket,
-                Err(e) if !strict => {
+                Err(e) => {
                     report(&format!("bind {}: {e}", s.address));
                     continue;
                 }
-                Err(e) => return Err(e),
             };
             added.push(Listener {
                 config: s.clone(),
@@ -135,7 +133,7 @@ fn reload(paths: &[&OsStr], active: &mut Vec<Listener>, debug: bool) -> io::Resu
             }
         }
     }
-    if !strict && added.is_empty() && !services.is_empty() {
+    if active.is_empty() && added.is_empty() && !services.is_empty() {
         return Err(bad("no service could bind"));
     }
     active.append(&mut added);
@@ -238,11 +236,13 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
     if args.first().is_some_and(|a| a == "--dispatch") {
         // Standard error is the peer socket. Do not leak local errors.
-        return if worker::run(&args[1..]).is_ok() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
+        if let Err(e) = worker::run(&args[1..]) {
+            let program = args.get(3).map_or(OsStr::new("?"), OsString::as_os_str);
+            let msg = format!("dispatch {program:?}: {e}");
+            let _ = bu_syslog::local(27, b"inetd", msg.as_bytes());
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
     }
     let specs = &[
         Spec::new("debug", Some('d'), Arg::Flag),
@@ -278,7 +278,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     bu_sys::finish("inetd", result)
 }
 fn detach(args: &[OsString], paths: &[&OsStr]) -> io::Result<()> {
-    if config::load(paths, false)?.is_empty() {
+    if config::load(paths)?.is_empty() {
         return Ok(());
     }
     let mut c = Command::new(std::env::current_exe()?);
@@ -335,4 +335,50 @@ fn startup_keeps_available_services() {
     result.unwrap();
     assert_eq!(active.len(), 1);
     assert_eq!(active[0].socket.addr().unwrap().ip(), local);
+}
+
+#[test]
+fn followup_reload_skips_bad_entries() {
+    let local = Ipv4Addr::LOCALHOST;
+    let busy = TcpListener::bind((local, 0)).unwrap();
+    let file = std::env::temp_dir().join(format!("inetd-reload-{}", std::process::id()));
+    let config = format!(
+        "{local}:\nbogus line\n{} stream tcp nowait 0 cat cat\n0 stream tcp nowait 0 cat cat\n",
+        busy.local_addr().unwrap().port()
+    );
+    let mut active = Vec::new();
+    std::fs::write(&file, &config).unwrap();
+    reload(&[file.as_os_str()], &mut active, false).unwrap();
+    let before = active[0].socket.addr().unwrap();
+    std::fs::write(&file, format!("{config}0 dgram udp wait 0 cat cat\n")).unwrap();
+    let result = reload(&[file.as_os_str()], &mut active, false);
+    std::fs::remove_file(file).unwrap();
+    result.unwrap();
+    assert_eq!(active.len(), 2);
+    assert_eq!(active[0].socket.addr().unwrap(), before);
+    assert!(active[1].config.udp);
+}
+
+#[test]
+fn followup_unknown_identities_never_listen() {
+    let file = std::env::temp_dir().join(format!("inetd-account-{}", std::process::id()));
+    let uid = bu_sys::user_ids().1;
+    for invalid in [
+        "missing-service-account".to_string(),
+        format!("{uid}:missing-service-group"),
+        format!("{uid}:4294967295"),
+    ] {
+        std::fs::write(
+            &file,
+            format!(
+                "{}:0 stream tcp nowait {invalid} echo echo\n",
+                Ipv4Addr::LOCALHOST
+            ),
+        )
+        .unwrap();
+        let mut active = Vec::new();
+        reload(&[file.as_os_str()], &mut active, false).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(active.is_empty());
+    }
 }

@@ -15,7 +15,11 @@ use std::{
     },
     path::{Component, Path, PathBuf},
     process::{Command, ExitCode, Stdio},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread::JoinHandle,
 };
 
 const HELP: &str = "Usage: tftpd [OPTIONS] DIRECTORY...
@@ -149,6 +153,35 @@ fn inherited() -> io::Result<UdpSocket> {
         .map(UdpSocket::from)
 }
 
+// RFC 1350 §4. A request alone does not prove the source received
+// our chosen TID. The first valid response and eviction race for one claim.
+struct Worker {
+    peer: std::net::IpAddr,
+    claimed: Arc<AtomicBool>,
+    wake: io::PipeWriter,
+    thread: JoinHandle<()>,
+}
+
+fn admit(workers: &mut Vec<Worker>, peer: SocketAddr) -> bool {
+    workers.retain(|w| !w.thread.is_finished());
+    // Leave room for another address even if this one completes handshakes.
+    let same = workers.iter().filter(|w| w.peer == peer.ip()).count() >= 7;
+    if workers.len() < 8 && !same {
+        return true;
+    }
+    let Some(index) = workers
+        .iter()
+        .position(|w| (!same || w.peer == peer.ip()) && !w.claimed.swap(true, Ordering::AcqRel))
+    else {
+        return false;
+    };
+    let old = workers.remove(index);
+    drop(old.wake);
+    // Never create a ninth worker, even transiently during a burst.
+    let _ = old.thread.join();
+    true
+}
+
 fn run(args: &[OsString], parsed: bu_opt::Parsed<'_>) -> io::Result<()> {
     let has = |key| parsed.options.iter().any(|o| o.name == key);
     if has("help") {
@@ -211,19 +244,32 @@ fn run(args: &[OsString], parsed: bu_opt::Parsed<'_>) -> io::Result<()> {
     }
     let local = listener.local_addr()?;
     let exports = Arc::new(exports(&parsed.operands, has("secure"), has("create"))?);
+    let mut workers = Vec::new();
     loop {
         let mut packet = [0; 513];
         let (n, peer) = listener.recv_from(&mut packet)?;
-        // One Arc per active worker, plus the listener's reference.
-        if Arc::strong_count(&exports) <= 8 {
+        if admit(&mut workers, peer) {
             let exports = Arc::clone(&exports);
-            std::thread::Builder::new().spawn(move || {
-                let _ = wire::serve(&exports, local, peer, &packet[..n]);
+            let (cancel, wake) = io::pipe()?;
+            let claimed = Arc::new(AtomicBool::new(false));
+            let claim = claimed.clone();
+            let thread = std::thread::Builder::new().spawn(move || {
+                let _ = wire::serve(&exports, local, peer, &packet[..n], cancel, &claim);
             })?;
+            workers.push(Worker {
+                peer: peer.ip(),
+                claimed,
+                wake,
+                thread,
+            });
+        } else {
+            wire::error(&listener, peer, 0);
         }
         if !standalone {
-            while !bu_sys::terminal::poll_inputs(&[listener.as_fd()], 250)?[0] {
-                if Arc::strong_count(&exports) == 1 {
+            // inetd.conf(5) defaults to 40 launches per minute. Two idle
+            // seconds between launches leave headroom for spaced requests.
+            while !bu_sys::terminal::poll_inputs(&[listener.as_fd()], 2000)?[0] {
+                if workers.iter().all(|w| w.thread.is_finished()) {
                     return Ok(());
                 }
             }

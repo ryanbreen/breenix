@@ -51,7 +51,7 @@ fn service_port(name: &[u8], udp: bool) -> io::Result<u16> {
         })
     })
 }
-fn parse(file: &Path, strict: bool, data: &[u8], out: &mut Vec<Service>) -> io::Result<()> {
+fn parse(file: &Path, data: &[u8], out: &mut Vec<Service>) -> io::Result<()> {
     if data.contains(&0) {
         return Err(bad("NUL in configuration"));
     }
@@ -82,10 +82,7 @@ fn parse(file: &Path, strict: bool, data: &[u8], out: &mut Vec<Service>) -> io::
                 index + 1,
                 OsStr::from_bytes(fields[0])
             );
-            if strict {
-                return Err(bad(&msg));
-            }
-            report(&msg);
+            report(&format!("{msg}, service ignored"));
         }
     }
     Ok(())
@@ -121,6 +118,8 @@ fn entry(fields: &[&[u8]], default: &[u8], out: &mut Vec<Service>) -> io::Result
     } else if args.is_empty() {
         return Err(bad("missing server argument zero"));
     }
+    // inetd.conf(5). Check before binding, and resolve again in the child.
+    worker::resolve(OsStr::from_bytes(user))?;
     for host in parts.next().unwrap_or(default).split(|&b| b == b',') {
         for address in endpoints(host, port, protocol.ends_with(b"6"))? {
             if out.len() >= 256 {
@@ -146,7 +145,7 @@ fn entry(fields: &[&[u8]], default: &[u8], out: &mut Vec<Service>) -> io::Result
     Ok(())
 }
 
-pub fn load(paths: &[&OsStr], strict: bool) -> io::Result<Vec<Service>> {
+pub fn load(paths: &[&OsStr]) -> io::Result<Vec<Service>> {
     let mut files = Vec::<PathBuf>::new();
     let defaults = [OsStr::new("/etc/inetd.conf"), OsStr::new("/etc/inetd.d")];
     for &name in if paths.is_empty() {
@@ -182,7 +181,7 @@ pub fn load(paths: &[&OsStr], strict: bool) -> io::Result<Vec<Service>> {
         left = left
             .checked_sub(data.len() as u64)
             .ok_or_else(|| bad("configuration exceeds one MiB"))?;
-        parse(&file, strict, &data, &mut services)?;
+        parse(&file, &data, &mut services)?;
     }
     Ok(services)
 }
