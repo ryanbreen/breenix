@@ -12,11 +12,26 @@ use checksum::Hash;
 pub use decode::decode;
 pub use encode::encode;
 
+/// Decode recognized frames and pass other input through as zstdcat does.
+pub fn cat(input: impl Read, mut out: impl Write) -> Result<()> {
+    use io::BufRead;
+    let mut input = io::BufReader::new(input);
+    let prefix = input.fill_buf()?;
+    if prefix.starts_with(&MAGIC.to_le_bytes())
+        || matches!(prefix, [0x50..=0x5f, 0x2a, 0x4d, 0x18, ..])
+    {
+        decode(input, out)
+    } else {
+        io::copy(&mut input, &mut out)?;
+        out.flush()
+    }
+}
+
 pub fn filter(file: &OsStr, out: impl Write) -> Result<()> {
     if file == "-" {
-        decode(io::stdin().lock(), out)
+        cat(io::stdin().lock(), out)
     } else {
-        decode(std::fs::File::open(file)?, out)
+        cat(std::fs::File::open(file)?, out)
     }
 }
 

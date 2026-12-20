@@ -149,3 +149,10 @@ class Archives(unittest.TestCase):
     def test_filter(self):
         result = self.invoke("zip", "-7", data=b"abc\n")
         self.assertEqual(members(io.BytesIO(result.stdout)), {"-": b"abc\n"})
+
+    def test_plain(self):
+        (self.dir / "plain").write_bytes(b"needle\nhay\n")
+        self.assertEqual(self.invoke("zstdgrep", "needle", "plain").stdout, b"needle\n")
+        self.assertEqual(self.invoke("zstdless", "plain").stdout, b"needle\nhay\n")
+        (self.dir / "bad").write_bytes(b"\x28\xb5\x2f\xfd")
+        self.assertTrue(self.invoke("zstdgrep", "needle", "bad", status=2).stderr)

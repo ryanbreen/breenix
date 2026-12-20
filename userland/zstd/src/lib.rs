@@ -4,7 +4,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs::{self, File},
-    io::{self, BufRead, BufReader, IsTerminal, Read, Result, Write},
+    io::{self, IsTerminal, Read, Result, Write},
     os::unix::{
         ffi::OsStrExt,
         fs::{MetadataExt, PermissionsExt},
@@ -137,19 +137,13 @@ impl Options {
         }
         Ok(Some(o))
     }
-    fn convert(&self, input: impl Read, mut out: impl Write) -> Result<()> {
+    fn convert(&self, input: impl Read, out: impl Write) -> Result<()> {
         if self.decode {
-            let mut input = BufReader::new(input);
             if self.force && self.stdout && !self.test {
-                let prefix = input.fill_buf()?;
-                if !prefix.starts_with(b"\x28\xb5\x2f\xfd")
-                    && !matches!(prefix, [0x50..=0x5f, 0x2a, 0x4d, 0x18, ..])
-                {
-                    io::copy(&mut input, &mut out)?;
-                    return out.flush();
-                }
+                bu_zstd::cat(input, out)
+            } else {
+                bu_zstd::decode(input, out)
             }
-            bu_zstd::decode(input, out)
         } else {
             bu_zstd::encode(input, out, self.level, self.checksum)
         }
