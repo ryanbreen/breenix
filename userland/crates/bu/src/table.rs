@@ -382,6 +382,8 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("su", "su", Pipe::Ignore, su::main),
     #[cfg(target_os = "breenix")]
+    ("sudo", "sudo", Pipe::Ignore, sudo::main),
+    #[cfg(target_os = "breenix")]
     ("sulogin", "sulogin", Pipe::Ignore, sulogin::main),
     ("sum", "sum", Pipe::Default, sum::main),
     ("sync", "sync", Pipe::Default, sync::main),
@@ -448,6 +450,8 @@ const COMMANDS: &[Command] = &[
     ("vigr", "vipw", Pipe::Ignore, vigr::main),
     #[cfg(target_os = "breenix")]
     ("vipw", "vipw", Pipe::Ignore, vipw::main),
+    #[cfg(target_os = "breenix")]
+    ("visudo", "visudo", Pipe::Ignore, visudo::main),
     #[cfg(target_os = "breenix")]
     ("vlock", "vlock", Pipe::Ignore, vlock::main),
     #[cfg(target_os = "breenix")]

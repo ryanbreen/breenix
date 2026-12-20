@@ -6,14 +6,11 @@ use super::{
     config::Config,
     decoy, has,
     input::{self, Held, Input, Stop},
-    launch::{self, Env, Session, Start},
+    launch::{self, Env, Limits, Session, Start},
     log, parse, renew, root, value,
 };
 use bu_opt::{Arg, Parsed, Spec};
-use bu_sys::{
-    shell::{self, Limit},
-    signal::{Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP},
-};
+use bu_sys::signal::{Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
 use bu_utmp::session::{Origin, Store};
 use libbreenix::accounts::{
     parse::PasswordAge,
@@ -126,7 +123,7 @@ struct Caller {
     name: &'static str,
     uid: u32,
     umask: u32,
-    limits: Vec<(Limit, [Option<u64>; 2])>,
+    limits: Limits,
 }
 
 /// The arguments, resolved.
@@ -141,35 +138,12 @@ struct Request<'a> {
 }
 
 impl Caller {
-    /// A low limit must not stop an account file from being read or a refusal
-    /// from being logged. The program run later gets the caller's limits back.
     fn new(name: &'static str) -> Self {
-        let mut limits = Vec::new();
-        if bu_sys::user_ids().1 == 0 {
-            for which in [
-                Limit::Cpu,
-                Limit::FileSize,
-                Limit::Data,
-                Limit::AddressSpace,
-                Limit::Files,
-            ] {
-                let Ok(values) = shell::limit(which) else {
-                    continue;
-                };
-                let wanted = match which {
-                    Limit::Files => [values[0], values[1]].map(|v| v.map(|n| n.max(64))),
-                    _ => [None, None],
-                };
-                if wanted != values && shell::set_limit(which, wanted).is_ok() {
-                    limits.push((which, values));
-                }
-            }
-        }
         Self {
             name,
             uid: session::real_uid(),
             umask: bu_sys::replace_umask(0o077),
-            limits,
+            limits: launch::raise_limits(),
         }
     }
     fn fail(&self, parts: &[&[u8]]) -> u8 {

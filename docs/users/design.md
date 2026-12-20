@@ -163,24 +163,25 @@ without a shadow line cannot log in.
 | `vlock` | `/usr/bin`, 0755 | su checks the password of a caller other than root. |
 | `su [-] [name]` | `/bin`, 4755 root | The target's password unless the caller is root. Becoming uid 0 is limited to `wheel`. `-` gives a login environment. |
 | `crontab [-u user]` | `/usr/bin`, 4755 root | Only root can select an account. Access the private root spool with privilege. Read files, validate tables, and run editors as the caller. The multi-call executable stays unprivileged. |
-| `sudo [-u user] [-i] [-n] cmd` | `/usr/bin`, 4755 root | The policy below. |
+| `sudo [options] [cmd]` | `/usr/bin`, 4755 root | The policy below. |
 | `write user [tty]` | `/usr/bin`, 2755 root:tty | Send a message to a login terminal that permits messages. |
 | `wall [-n] [message or file]` | `/usr/bin`, 2755 root:tty | Broadcast to writable login terminals. A non-root caller cannot read a file using the installed tty privilege. |
 
-**sudo-style admin.** The command is named `sudo` for the operator's habit; the policy grammar is ours and claims
-no sudoers compatibility.
+**sudo.** `sudo`, `visudo`, and the policy follow sudo(8), visudo(8), and sudoers(5). The man pages list the
+supported options and the part of the grammar that is an error here, such as aliases and host names.
 
-- **Policy file** `/etc/sudo.policy` must be a regular root:root file at 0440 with one link. If it
-  cannot be used, it grants no authorization.
-- **Grammar** `permit (user|%group) [as user] [cmd /abs/path] [nopass]`, first match wins. The shipped
-  policy is `permit %wheel as root nopass`. A valid policy authorizes only matching rules.
-- **Authentication:** sudo validates the non-root caller's account even with `nopass` or a cached password
-  authentication. When required, the caller's own password authentication is cached for 5 minutes in
-  `/run/sudo/<uid>/<session>` for that session and terminal. `-n` does not prompt.
+- **Policy files** `/etc/sudoers` and what it includes. Each file and include directory must belong to root:root and
+  must not be writable by the group or by others. One error in any of them refuses each caller. <!-- claim-lint:ok: userland/sudo/tests/policy.py test_unsafe_policies_refuse_everyone -->
+- **Rules** The last matching rule decides. The shipped rules are `root ALL=(ALL:ALL) ALL` and
+  `%wheel ALL=(root) NOPASSWD: ALL`. An earlier `/etc/sudo.policy` is translated once
+  ([layout](layout.md)). <!-- claim-lint:ok: the rules as scripts/install-layout.sh ships them. -->
+- **Authentication:** sudo validates the non-root caller's account even with `NOPASSWD` or a cached password
+  authentication. When required, the caller's own password authentication is cached for `timestamp_timeout` minutes
+  (5) under `/run/sudo/ts/<uid>/` for that session and terminal. `-n` does not prompt.
 - **Execution:** the command resolves to an absolute path before the policy check and runs as that path with its
-  arguments as an argument vector, not through a shell. The environment is reset:
-  PATH=/usr/sbin:/usr/bin:/sbin:/bin, the target's HOME and USER, TERM kept, SUDO_USER and SUDO_COMMAND set.
-  umask is 022.
+  arguments as an argument vector. `-i` and `-s` run a shell, and the policy judges that shell with its arguments.
+  The environment is reset: PATH is `secure_path`, HOME, USER, LOGNAME, MAIL, and SHELL are the target's, and
+  SUDO_USER and the other SUDO_ names describe the caller. The umask is the caller's with 022 added.
 
 **Logging.** su, sudo, login, logout and account and password changes each append
 `<ISO time> <program>[pid] user= target= tty= result=<ok|refused:reason> cmd=` to `/var/log/auth.log` (0640
@@ -215,7 +216,7 @@ only when the file, `~/.ssh` and the home are owned by the account and not group
 | `/usr/lib`, `/usr/include` | root 0755 | SDK `libc.a`, linker script, headers (the toolchain effort) |
 | `/usr/libexec/breenix` | root 0755 | Test binaries (from `/usr/local/test/bin`) and the `/test` and `/deep` fixtures; `/usr/local` is left to the administrator |
 | `/usr/share` | root 0755 | fonts, `factory/etc`, doc |
-| `/etc` | root 0755 | `shadow` 0600, `sudo.policy` 0440, `ssh/` with host keys 0600, `skel/`, `shells`, `login.defs` |
+| `/etc` | root 0755 | `shadow` 0600, `sudoers` 0440, `sudoers.d/` 0750, `ssh/` with host keys 0600, `skel/`, `shells`, `login.defs` |
 | `/root` | root 0700 | |
 | `/home`, `/home/<user>` | root 0755; user:user 0700 | Mounted nosuid,nodev |
 | `/tmp`, `/var/tmp` | root 1777 | `/tmp` is emptied at boot |
@@ -250,7 +251,7 @@ the table.
    - modified locally: keep it, write `<file>.factory` beside it and log it;
    - factory-provided, gone from the new set and unmodified: remove it.
 
-   passwd, group, shadow, `ssh/*`, `sudo.policy` and `login.defs` are machine-owned: created only when absent,
+   passwd, group, shadow, `ssh/*`, `sudoers`, `sudoers.d`, and `login.defs` are machine-owned: created only when absent,
    with required system accounts added through the library and existing lines left unchanged.
 5. **Upgrade and rollback.** Reconciliation works in both directions. A rollback restores the old generation's
    unmodified factory files and keeps current accounts and passwords, so an old password does not come back.
@@ -296,10 +297,10 @@ Example only: `operator:x:1000:1000:Operator:/home/operator:/bin/bsh` (S12), gro
 The `console-login` challenge runs on the persistent install in the `operator` category's `console-challenge` case.
 The operator logs in on the SOL console with its password, computes the answer, and reads the root-only screen check
 through its passwordless wheel `sudo`. Because that rule does not prompt (#3196), the prompt path runs as a non-wheel
-account that the runner gives a `permit <name> as root` rule and removes afterwards. That account logs in after a
+account that the runner gives a `<name> ALL=(root) ALL` rule and removes afterwards. That account logs in after a
 refused wrong password, computes the answer, reads the screen check through `sudo` with its own password, and logs
 out to a new prompt. Console-mode test-root
-boots have no operator account and keep the wheel fixture `uw` ([logins and administration](login.md)). The ARM64
+boots have no operator account and keep the wheel fixture `uw` ([logins and administration](login.md)). <!-- claim-lint:ok: tests/server_operator_sudo_test.py covers the rule and its removal. --> The ARM64
 desktop still runs as root; a graphical login is later main-path work.
 
 ## 6. The `users` suite
@@ -330,7 +331,7 @@ desktop still runs as root; a graphical login is later main-path work.
 | `layout` | `fhs-paths` (each table row's owner and mode), `shadow-0600`, `sudo-policy-0440`, `setuid-set` (no set-ID inode outside the design table), `run-cleared` |
 | `accounts` | `useradd-entries`, `useradd-home-0700`, `useradd-duplicate-refused`, `userdel-removes`, `usermod-groups`, `lock-serializes` (two concurrent useradds keep both), `interrupted-write-intact`, `passwd-own`, `passwd-other-refused`, `id-output` |
 | `su` | `setuid-set` (su, passwd, chsh, chfn, newgrp, gpasswd, sudo, and crontab set-user-ID root, plus wall and write set-group-ID tty), `su-wrong-password-refused`, `su-root-ok`, `su-nonwheel-refused`, `su-dash-env`, `su-logged` |
-| `sudo` | `sudo-wheel-ok`, `sudo-nonwheel-refused`, `sudo-wrong-password`, `sudo-env-reset`, `sudo-bad-policy-mode-refused`, `sudo-first-match` (two overlapping rules, each order), `sudo-argv-no-shell`, `sudo-logged` |
+| `sudo` | `sudo-wheel-ok`, `sudo-nonwheel-refused`, `sudo-wrong-password`, `sudo-env-reset`, `sudo-bad-policy-mode-refused`, `sudo-last-match` (two overlapping rules, each order), `sudo-argv-no-shell`, `sudo-logged` |
 | `login` | `login-user` (IDs, groups, HOME, cwd, shell), `login-root-refused`, `login-locked-refused`, `login-expired-refused`, `login-tty-owned`, `login-umask`, `logout-tty-restored`, `logout-revokes-terminal` |
 | `ssh` | `openssh-operator`, `openssh-root-refused` (the boot host's OpenSSH on the R240), `ssh-identity`, `ssh-root-refused`, `ssh-groups`, `ssh-pty-owner`, `ssh-bad-key-mode-refused` |
 | `operator` | Host-run against the persistent install (`scripts/metal/server-suite`): `account`, `ssh-id`, `sudo-n-refused`, `sudo-password-root`, `root-ssh-refused`, `console-challenge` |

@@ -565,16 +565,22 @@ def test_interrupted_writer():
             assert state() == old
     assert -signal.SIGKILL in ends, ends
 
-install()
-failed = False
-for name, case in list(globals().items()):
-    if name.startswith("test_") and (len(sys.argv) < 3 or name in sys.argv[2:]):
-        reset()
-        try:
-            case()
-            print("ok", name, flush=True)
-        except Exception:
-            failed = True
-            print("FAILED", name, flush=True)
-            traceback.print_exc()
-sys.exit(failed)
+
+def run_all(cases):
+    failed = False
+    for name, case in list(cases.items()):
+        if name.startswith("test_") and (len(sys.argv) < 3 or name in sys.argv[2:]):
+            reset()
+            try:
+                case()
+                print("ok", name, flush=True)
+            except Exception:
+                failed = True
+                print("FAILED", name, flush=True)
+                traceback.print_exc()
+    sys.exit(failed)
+
+
+if __name__ == "__main__":
+    install()
+    run_all(globals())

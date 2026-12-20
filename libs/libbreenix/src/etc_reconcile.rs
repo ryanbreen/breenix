@@ -8,8 +8,6 @@ use std::path::{Component, Path, PathBuf};
 use crate::crypto::sha256::sha256;
 
 const RECORD: &str = ".breenix-factory";
-const OLD_SUDO_DEFAULT: &[u8] = b"permit %wheel as root\n";
-const NEW_SUDO_DEFAULT: &[u8] = b"permit %wheel as root nopass\n";
 type Result<T> = std::result::Result<T, String>;
 
 fn io<T>(result: std::io::Result<T>, path: &Path) -> Result<T> {
@@ -43,33 +41,11 @@ fn legacy_default(name: &str) -> Option<&'static [u8]> {
     }
 }
 fn machine_owned(name: &str) -> bool {
-    matches!(name, "passwd" | "group" | "shadow" | "sudo.policy" | "login.defs") || name.starts_with("ssh/")
+    matches!(name, "passwd" | "group" | "shadow" | "sudo.policy" | "sudoers" | "login.defs")
+        || name.starts_with("ssh/")
+        || name.starts_with("sudoers.d/")
 }
 
-fn stock_sudo_policy(path: &Path, etc: &Path, expected: &[u8]) -> Result<bool> {
-    let meta = io(fs::symlink_metadata(path), path)?;
-    let parent = io(fs::metadata(etc), etc)?;
-    Ok(meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o7777 == 0o440
-        && (meta.uid(), meta.gid()) == (parent.uid(), parent.gid())
-        && meta.len() == expected.len() as u64
-        && regular(path)? == expected)
-}
-
-/// Install the approved wheel rule on a running system during explicit administration.
-pub fn enable_wheel_nopass(root: &Path) -> Result<()> {
-    #[cfg(target_os = "breenix")]
-    crate::accounts::require_root()?;
-    let _lock = crate::accounts::Lock::acquire(root)?;
-    let etc = root.join("etc");
-    let policy = etc.join("sudo.policy");
-    if stock_sudo_policy(&policy, &etc, OLD_SUDO_DEFAULT)? {
-        return crate::accounts::replace(root, "sudo.policy", NEW_SUDO_DEFAULT, 0o440, &mut || Ok(()));
-    }
-    if stock_sudo_policy(&policy, &etc, NEW_SUDO_DEFAULT)? {
-        return sync(&etc);
-    }
-    Err("refusing to replace a non-stock /etc/sudo.policy".into())
-}
 fn walk(path: &Path, prefix: &str, files: &mut BTreeMap<String, (Vec<u8>, u32)>) -> Result<()> {
     for entry in io(fs::read_dir(path), path)? {
         let entry = io(entry, path)?;
@@ -150,6 +126,8 @@ pub fn reconcile(root: &Path, generation: &str, checkpoint: &mut dyn FnMut() -> 
     let mut files = BTreeMap::new();
     walk(&factory, "", &mut files)?;
     crate::accounts::reconcile_system(root, checkpoint)?;
+    // Before the factory default could take the place of a local policy.
+    crate::accounts::policy::migrate(root)?;
     let mut writer = Writer(checkpoint);
     let mut conflicts = Vec::new();
     for (name, (bytes, mode)) in &files {
@@ -157,11 +135,6 @@ pub fn reconcile(root: &Path, generation: &str, checkpoint: &mut dyn FnMut() -> 
         let path = writer.parents(&etc, name)?;
         if matches!(name.as_str(), "passwd" | "group" | "shadow") { continue; }
         if !exists(&path)? { writer.write(&path, bytes, *mode)?; continue; }
-        if name == "sudo.policy" && bytes == NEW_SUDO_DEFAULT && *mode == 0o440
-            && previous.1.get(name).is_none_or(|hash| *hash == digest(OLD_SUDO_DEFAULT))
-            && stock_sudo_policy(&path, &etc, OLD_SUDO_DEFAULT)? {
-            writer.write(&path, bytes, *mode)?;
-        }
         if machine_owned(name) { continue; }
         // A symlink or another kind is a local edit. Do not follow it.
         let existing = if io(fs::symlink_metadata(&path), &path)?.is_file() { Some(regular(&path)?) } else { None };
@@ -220,6 +193,7 @@ pub fn prepare(root: &Path) -> Result<Vec<String>> {
             && fields.next().is_some_and(|options| options.split(',').next() == Some("rw"))
     })) {
         clear_volatile(root)?;
+        crate::accounts::policy::migrate(root)?;
         return Ok(Vec::new());
     }
     // Existing generations may predate new standard directories and log modes.
@@ -248,7 +222,10 @@ pub fn prepare(root: &Path) -> Result<Vec<String>> {
 /// Reconcile configuration without clearing live runtime state. This is also
 /// the public etc-reconcile command's entry point after an administrator edit.
 pub fn reconcile_selected(root: &Path) -> Result<Vec<String>> {
-    if !exists(&root.join("usr/share/factory/etc"))? { return Ok(Vec::new()); }
+    if !exists(&root.join("usr/share/factory/etc"))? {
+        crate::accounts::policy::migrate(root)?;
+        return Ok(Vec::new());
+    }
     let identity = root.join("usr/share/factory/generation");
     // The generation namespace hides .complete; the installer publishes the
     // selected identity beside its factory tree instead.
@@ -329,32 +306,23 @@ mod tests {
     }
 
     #[test]
-    fn sudo_policy_flash_updates_only_the_stock_policy() {
-        const OLD: &[u8] = b"permit %wheel as root\n";
-        const NEW: &[u8] = b"permit %wheel as root nopass\n";
-        for (local, mode, expected) in [
-            (OLD, 0o440, NEW),
-            (OLD, 0o660, OLD),
-            (b"permit %wheel cmd /usr/bin/id\n".as_slice(), 0o440, b"permit %wheel cmd /usr/bin/id\n".as_slice()),
-        ] {
-            let tree = Tree::new();
-            tree.factory("sudo.policy", OLD);
-            tree.apply("old");
-            tree.put("etc/sudo.policy", local);
-            let policy = tree.0.join("etc/sudo.policy");
-            fs::set_permissions(&policy, fs::Permissions::from_mode(mode)).unwrap();
-            tree.factory("sudo.policy", NEW);
-            fs::set_permissions(tree.0.join("usr/share/factory/etc/sudo.policy"), fs::Permissions::from_mode(0o440)).unwrap();
-            tree.apply("new");
-            assert_eq!(tree.read("etc/sudo.policy"), expected);
-            assert_eq!(fs::metadata(&policy).unwrap().mode() & 0o777, mode);
-            // An administrator can restore the original password rule.
-            fs::remove_file(&policy).unwrap();
-            tree.put("etc/sudo.policy", OLD);
-            fs::set_permissions(&policy, fs::Permissions::from_mode(0o440)).unwrap();
-            tree.apply("later");
-            assert_eq!(tree.read("etc/sudo.policy"), OLD);
-        }
+    fn the_sudo_policy_migrates_once_and_before_the_factory_default() {
+        // Only root's own file is a policy, so this test's one, whoever runs
+        // it, gives no grants. The container test of sudo has the other case.
+        let tree = Tree::new();
+        fs::set_permissions(tree.0.join("etc"), fs::Permissions::from_mode(0o755)).unwrap();
+        tree.factory("sudoers", b"%wheel ALL=(root) NOPASSWD: ALL\n");
+        tree.put("etc/sudo.policy", b"permit %wheel as root\n");
+        tree.apply("new");
+        let migrated = crate::accounts::policy::translate(&[]);
+        assert_eq!(tree.read("etc/sudoers"), migrated.as_bytes());
+        assert_eq!(tree.read("etc/sudo.policy"), b"permit %wheel as root\n");
+        // An administrator's policy stays, and a removed one is not migrated again.
+        fs::remove_file(tree.0.join("etc/sudoers")).unwrap();
+        assert_eq!(crate::accounts::policy::unmigrated(&tree.0), None);
+        tree.put("etc/sudoers", b"local\n");
+        tree.apply("later");
+        assert_eq!(tree.read("etc/sudoers"), b"local\n");
     }
 
     #[test]

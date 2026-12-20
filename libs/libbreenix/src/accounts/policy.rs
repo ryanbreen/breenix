@@ -1,6 +1,5 @@
-//! The sudo policy, `/etc/sudo.policy` (`docs/users/design.md`, section 3,
-//! "sudo-style admin"). The grammar is Breenix's own and claims no
-//! compatibility with any other program's:
+//! The sudo policy Breenix used before sudoers(5), `/etc/sudo.policy`, and its
+//! one migration to `/etc/sudoers`. The grammar is Breenix's own:
 //!
 //! ```text
 //! permit (USER | %GROUP) [as TARGET] [cmd /ABSOLUTE/PATH] [nopass]
@@ -111,16 +110,80 @@ fn parse_rule(line: &str) -> Option<Rule> {
     words.next().is_none().then_some(rule)
 }
 
-/// The first rule permitting `caller` (in `groups`, by name) to run
-/// `command` (an absolute path) as `target`.
-pub fn decide<'a>(rules: &'a [Rule], caller: &str, groups: &[String], target: &str, command: &str) -> Option<&'a Rule> {
-    rules.iter().find(|rule| {
+/// Remains in `/etc` after the migration. Without it, removing `/etc/sudoers`
+/// would bring the old rules back.
+const MIGRATED: &str = ".sudo-policy-migrated";
+
+/// The sudoers(5) text that grants what `rules` grant. In sudoers the last
+/// matching rule decides, so the order is reversed. Root needed no rule
+/// before, so it gets one here.
+pub fn translate(rules: &[Rule]) -> String {
+    let mut text = String::from(
+        "# The sudo policy, sudoers(5). Edit it with visudo(8), which checks it first.\n\
+         Defaults env_reset\n\
+         Defaults secure_path=\"/usr/sbin:/usr/bin:/sbin:/bin\"\n\
+         Defaults timestamp_timeout=5\n\
+         \n\
+         # Of several rules that match, the last one decides.\n\
+         root ALL=(ALL:ALL) ALL\n",
+    );
+    for rule in rules.iter().rev() {
+        // This named no program. In sudoers it would be the files in `/`.
+        if rule.command.as_deref() == Some("/") {
+            continue;
+        }
         let who = match &rule.who {
-            Who::User(name) => name == caller,
-            Who::Group(group) => groups.iter().any(|g| g == group),
+            Who::User(name) => name.clone(),
+            Who::Group(name) => format!("%{name}"),
         };
-        who && rule.target == target && rule.command.as_deref().is_none_or(|c| c == command)
-    })
+        let mut command = String::new();
+        for c in rule.command.as_deref().unwrap_or("ALL").chars() {
+            // The first backslash is for sudoers, the second for its patterns.
+            command.push_str(match c {
+                '\\' => "\\\\\\",
+                ',' | ':' | '=' | '#' | '*' | '?' | '[' | ']' => "\\",
+                _ => "",
+            });
+            command.push(c);
+        }
+        let tag = if rule.nopass { "NOPASSWD: " } else { "" };
+        text.push_str(&format!("{who} ALL=({}) {tag}{command}\n", rule.target));
+    }
+    text.push_str("\n@includedir /etc/sudoers.d\n");
+    text
+}
+
+fn exists(path: &Path) -> bool {
+    !matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// The sudoers text for an old policy that still waits for its migration. An
+/// old policy that sudo refused, because it is unsafe or does not parse, still
+/// gives no grants.
+pub fn unmigrated(root: &Path) -> Option<String> {
+    let etc = root.join("etc");
+    let old = etc.join("sudo.policy");
+    if exists(&etc.join("sudoers")) || exists(&etc.join(MIGRATED)) || !exists(&old) {
+        return None;
+    }
+    Some(translate(&read_policy(&old).unwrap_or_default()))
+}
+
+/// Write `/etc/sudoers` from the old policy, once. The old file stays for the
+/// generations that read it.
+pub fn migrate(root: &Path) -> Result<(), String> {
+    let etc = root.join("etc");
+    let done = etc.join(MIGRATED);
+    if exists(&done) || !exists(&etc.join("sudo.policy")) {
+        return Ok(());
+    }
+    let _lock = super::Lock::acquire(root)?;
+    if let Some(text) = unmigrated(root) {
+        super::replace(root, "sudoers", text.as_bytes(), 0o440, &mut || Ok(()))?;
+    }
+    let io = |e: std::io::Error| format!("{}: {e}", done.display());
+    File::create(&done).and_then(|f| f.sync_all()).map_err(io)?;
+    File::open(&etc).and_then(|f| f.sync_all()).map_err(io)
 }
 
 /// Named primary and supplementary memberships from the account database.
@@ -136,53 +199,9 @@ pub fn group_names(group_file: &str, caller: &str, primary_gid: u32) -> Vec<Stri
         .collect()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Authentication {
-    Passwordless,
-    Password,
-    Denied,
-}
-
-impl Authentication {
-    pub fn requires_password(self) -> bool {
-        self != Self::Passwordless
-    }
-}
-
-/// Only a matching rule from a successfully loaded policy grants authority.
-pub fn authentication(
-    rules: Option<&[Rule]>,
-    caller: &str,
-    groups: &[String],
-    target: &str,
-    command: &str,
-) -> Authentication {
-    let Some(rules) = rules else {
-        return Authentication::Denied;
-    };
-    match decide(rules, caller, groups, target, command) {
-        Some(rule) if rule.nopass => Authentication::Passwordless,
-        Some(_) => Authentication::Password,
-        None => Authentication::Denied,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sudo_policy_requires_a_password_unless_a_matching_rule_waives_it() {
-        let rules = parse_policy("permit %wheel as root nopass\npermit fixture cmd /usr/bin/id\n").unwrap();
-        let wheel = group_names("wheel:x:10:member\n", "member", 100);
-        assert_eq!(authentication(Some(&rules), "member", &wheel, "root", "/usr/bin/id"), Authentication::Passwordless);
-        let other = group_names("wheel:x:10:member\nalias:x:10:other\n", "other", 100);
-        let denied = authentication(Some(&rules), "other", &other, "root", "/usr/bin/id");
-        assert_eq!(denied, Authentication::Denied);
-        assert!(denied.requires_password());
-        assert_eq!(authentication(Some(&rules), "fixture", &[], "root", "/usr/bin/id"), Authentication::Password);
-        assert_eq!(authentication(Some(&rules), "fixture", &[], "root", "/bin/sh"), Authentication::Denied);
-    }
 
     #[test]
     fn sudo_policy_ignores_untrusted_metadata() {
@@ -200,24 +219,6 @@ mod tests {
     }
 
     #[test]
-    fn sudo_policy_missing_or_invalid_grants_no_authority() {
-        let missing = std::path::Path::new("/dev/null").join("sudo.policy");
-        let rules = read_policy(&missing);
-        assert!(rules.is_err());
-        let wheel = vec!["wheel".to_string()];
-        let malformed = parse_policy("# defaults\npermit %wheel nopass\n\npermit %wheel as\n");
-        assert_eq!(malformed.as_ref().unwrap_err(), "line 4 does not parse");
-        for unusable in [rules, malformed] {
-            assert_eq!(
-                authentication(unusable.as_deref().ok(), "member", &wheel, "root", "/usr/bin/id"),
-                Authentication::Denied,
-            );
-        }
-        assert_eq!(authentication(None, "other", &[], "root", "/usr/bin/id"), Authentication::Denied);
-        assert_eq!(authentication(None, "member", &wheel, "fixture", "/usr/bin/id"), Authentication::Denied);
-    }
-
-    #[test]
     fn rules_parse_strictly() {
         let rules = parse_policy("# defaults\npermit %wheel as root\n\npermit ua as ub cmd /usr/bin/id nopass\n").unwrap();
         assert_eq!(rules.len(), 2);
@@ -227,21 +228,5 @@ mod tests {
                     "permit Ua", "permit %", "permit ua nopass as root"] {
             assert!(parse_policy(bad).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn first_matching_rule_decides() {
-        let rules = parse_policy("permit ua as root cmd /usr/bin/id nopass\npermit %wheel\n").unwrap();
-        let wheel = vec!["wheel".to_string()];
-        // A caller both rules permit: the first decides, in either order, so
-        // neither last-match nor any-match evaluation passes.
-        assert!(decide(&rules, "ua", &wheel, "root", "/usr/bin/id").is_some_and(|r| r.nopass));
-        let reversed = parse_policy("permit %wheel\npermit ua as root cmd /usr/bin/id nopass\n").unwrap();
-        assert!(decide(&reversed, "ua", &wheel, "root", "/usr/bin/id").is_some_and(|r| !r.nopass));
-        assert!(decide(&rules, "ua", &[], "root", "/usr/bin/id").is_some_and(|r| r.nopass));
-        assert!(decide(&rules, "ua", &[], "root", "/bin/sh").is_none());
-        assert!(decide(&rules, "uw", &wheel, "root", "/bin/sh").is_some_and(|r| !r.nopass));
-        // A rule without `as` permits root only.
-        assert!(decide(&rules, "uw", &wheel, "ub", "/bin/sh").is_none());
     }
 }

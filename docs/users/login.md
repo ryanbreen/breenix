@@ -36,20 +36,20 @@ shipped file says `ROOT_LOGIN no`, so root logs in on the console only. bsshd re
 | `/sbin/runuser [-u user] [command]` | 0755. Root only, and asks for no password. It shares su's code, and it is not set-user-ID. When the target is root, USER and LOGNAME stay the caller's, as runuser(1) specifies. `-u` sets HOME, USER, and LOGNAME by that rule, and keeps the caller's SHELL and PATH. |
 | `/sbin/sulogin [-e] [tty]` | 0755. Root only. Asks for root's password before a maintenance shell. A locked or unreadable root account gets a shell with `-e` only. |
 | `/usr/bin/vlock [-a]` | 0755, with no privilege of its own. Locks the terminal until su accepts the caller's password. Root checks the password itself, and `-a` (root only) turns off console switching with `VT_LOCKSWITCH` for as long as the lock lasts. |
-| `/usr/bin/sudo [-u user] [-i] [-n] [command]` | 4755 root. Each invocation by a non-root caller reads `/etc/sudo.policy`. The command resolves to an absolute path (through `/usr/sbin:/usr/bin:/sbin:/bin` when it has no `/`) before the policy check and runs with its arguments as given. When a password is required, sudo asks for the caller's own password and remembers a successful authentication for 5 minutes for that session and terminal in `/run/sudo/<uid>/<session>`. Use `-n` to disable prompting. The command gets PATH as above, the target's HOME, USER and LOGNAME, TERM kept, SUDO_USER and SUDO_COMMAND, umask 022 and the target's groups and IDs. The `-i` flag also sets SHELL, starts in the target's home and runs the target's login shell when no command is given. |
+| `/usr/bin/sudo [options] [command]` | 4755 root. Each invocation reads `/etc/sudoers`. The command resolves to an absolute path, through `secure_path` when it has no `/`, before the policy check. When a password is required, sudo asks for the caller's own password, three times at most, and remembers a successful authentication for 5 minutes for that session and terminal under `/run/sudo/ts/<uid>/`. Use `-n` to disable prompting. The command gets the target's groups and IDs, a reset environment, and the caller's umask with 022 added. `-i` runs the target's login shell in the target's home, and `-s` runs the caller's shell. A command after either one goes to the shell's `-c`, and the policy judges the shell. sudo(8) lists the options. |
+| `/usr/sbin/visudo [-c] [-f file]` | 0755, with no privilege of its own. Edits the policy under a lock and installs it only when it has no errors. `-c` only checks it. |
 | `/usr/bin/passwd [name]` | 4755 root. Your own password after the current one, typed twice; root may set any account's. The accounts library checks the caller from the kernel's real user ID and writes a fresh 100000-round hash. |
 | `bsshd` | Resolves the account through `session::validate`, refuses uid 0, reads `~/.ssh/authorized_keys` only when the file, `~/.ssh`, the home and each directory above are owned by root or the account and not group- or world-writable, gives an interactive session's PTY to the account (0620, group tty) and returns it to root when the session ends, and becomes the account through `session::become_account`. |
 
-Write one `permit (USER | %GROUP) [as TARGET] [cmd /ABSOLUTE/PATH] [nopass]` rule per line.
-Blank lines and lines beginning with `#` are allowed. A rule without `as` permits root only, and a
-rule without `cmd` permits any command. The first rule matching the caller, target and command decides.
-Group rules require membership in the named group. The shipped rule `permit %wheel as root nopass`
-allows wheel to run any command as root without a password. Remove `nopass` to require a password.
+sudoers(5) describes the policy. A rule has the form `USERS ALL=(RUNAS) [NOPASSWD:] COMMANDS`, and the last
+rule that matches the caller, the target, and the command decides. The shipped rule
+`%wheel ALL=(root) NOPASSWD: ALL` allows wheel to run any command as root without a password. Change it with
+`sudo visudo`, and remove `NOPASSWD:` to require a password. Files in `/etc/sudoers.d` add rules. <!-- claim-lint:ok: the rule as scripts/install-layout.sh ships it. -->
 
-Keep `/etc/sudo.policy` a regular root:root file at mode 0440 with one link. A missing, unreadable,
-unsafe or malformed file grants no authorization. A syntax diagnostic includes the file and line
-number. With a valid policy, a request without a matching
-rule is refused even after password authentication. Root can invoke sudo directly.
+Keep every policy file root:root and not writable by the group or by others. A missing, unreadable, unsafe, or
+malformed file refuses every caller, root included, and the message names the file, the line, and the column.
+Root repairs the policy with `visudo` from a root login, or through `su`. With a valid policy, a request without a
+matching rule is refused even after password authentication. <!-- claim-lint:ok: userland/sudo/tests/policy.py test_unsafe_policies_refuse_everyone and test_who_may_not -->
 
 ## The authentication log
 

@@ -23,6 +23,7 @@ dir usr/share/man 0755 0 0
 dir etc 0755 0 0
 dir etc/skel 0755 0 0
 dir etc/ssh 0755 0 0
+dir etc/sudoers.d 0750 0 0
 dir root 0700 0 0
 dir home 0755 0 0
 dir tmp 1777 0 0
@@ -39,7 +40,7 @@ dir run 0755 0 0
 dir opt 0755 0 0
 dir srv 0755 0 0
 file etc/shadow 0600 0 0
-file etc/sudo.policy 0440 0 0
+file etc/sudoers 0440 0 0
 file etc/login.defs 0644 0 0
 file etc/shells 0644 0 0
 file var/log/auth.log 0640 0 4
@@ -370,6 +371,7 @@ bin gpasswd usr/bin 4755 0
 bin sg usr/bin 0755 0
 bin chpasswd usr/sbin 0755 0
 bin vipw usr/sbin 0755 0
+bin visudo usr/sbin 0755 0
 bin vigr usr/sbin 0755 0
 bin adduser usr/sbin 0755 0
 bin addgroup usr/sbin 0755 0
@@ -449,7 +451,7 @@ links usr/libexec/breenix/bu bu crond crontab klogd logger run-parts start-stop-
 links usr/libexec/breenix/bu bu arp ifconfig ifdown ifup ip netstat route
 links usr/libexec/breenix/bu bu fallocate lslocks slabtop
 links usr/libexec/breenix/bu bu beep hexedit lesskey lsfd lsipc mpstat skill snice tload
-links usr/libexec/breenix/bu bu addgroup agetty delgroup deluser getty login runuser su sulogin vlock
+links usr/libexec/breenix/bu bu addgroup agetty delgroup deluser getty login runuser su sudo sulogin visudo vlock
 links usr/libexec/breenix/bu bu last lastb lastlog mesg nologin pinky runlevel users utmpdump w wall who write
 links usr/libexec/breenix/bu bu strings stty sync sysctl tac tail tar taskset tee test time timeout
 links usr/libexec/breenix/bu bu touch tput tr tree true truncate tset tty uname uncompress unexpand

@@ -321,6 +321,9 @@ login	-p -f -h	-p -f -h: -H -s:,--shell: --help -V,--version
 su	-l -c -s -m	-l,--login -c:,--command: -s:,--shell: -m,-p,--preserve-environment -f,--fast -g:,--group: -G:,--supp-group: -P,--pty --session-command: -w:,--whitelist-environment: -T,--no-pty -h,--help -V,--version
 runuser	-l -c -s -m	-l,--login -c:,--command: -s:,--shell: -m,-p,--preserve-environment -f,--fast -g:,--group: -G:,--supp-group: -P,--pty --session-command: -w:,--whitelist-environment: -T,--no-pty -u:,--user: -h,--help -V,--version
 sulogin	-e -t	-e,--force -p,--login-shell -t:,--timeout: -h,--help -V,--version
+# The manual spells help -h only as the sole argument. Elsewhere -h takes a host.
+sudo	-u -g -i -s -l -v -k -K -n -E -H -S -b -V --help	-u:,--user: -g:,--group: -i,--login -s,--shell -l,--list -v,--validate -k,--reset-timestamp -K,--remove-timestamp -n,--non-interactive -E --preserve-env? -H,--set-home -S,--stdin -b,--background -V,--version --help -h:,--host: -U:,--other-user: -A,--askpass -B,--bell -C:,--close-from: -D:,--chdir: -e,--edit -N,--no-update -P,--preserve-groups -p:,--prompt: -R:,--chroot: -T:,--command-timeout:
+visudo	-c -f	-c,--check -f:,--file: -I,--no-includes -O,--owner -P,--perms -q,--quiet -s,--strict -h,--help -V,--version
 vlock	-a -c	-a,--all -c,--current -n,--new -s,--disable-sysrq -t:,--timeout: -h,--help -v,--version
 deluser	--system --group	--system --group --remove-home --remove-all-files --backup --backup-to: --backup-suffix: --only-if-empty --quiet --verbose --debug
 addgroup	--system	--system --group --gid: --firstgid: --lastgid: --allow-bad-names --home: --shell: --disabled-password --disabled-login --quiet --verbose --debug
