@@ -36,3 +36,29 @@ fn restricted_writes_are_confined_to_the_original_file() {
     assert_eq!(fs::read(&other).unwrap(), b"keep");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn save_replaces_target_without_modifying_old_inode() {
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    let dir = env::temp_dir().join(format!("nano-link-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let p = dir.join("doc");
+    let link = dir.join("link");
+    fs::write(&p, b"old").unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o640)).unwrap();
+    symlink("doc", &link).unwrap();
+    let mut old = fs::File::open(&p).unwrap();
+    let o = Config::default();
+    let mut b = Buffer::open(link.clone(), &o).unwrap();
+    b.insert(b"new");
+    b.save(&link, &o).unwrap();
+    let mut original = vec![];
+    old.read_to_end(&mut original).unwrap();
+    let meta = fs::metadata(&p).unwrap();
+    assert!(link.is_symlink());
+    assert_eq!(meta.mode() & 0o777, 0o640);
+    assert_eq!(meta.uid(), old.metadata().unwrap().uid());
+    assert_eq!(fs::read(&p).unwrap(), b"newold\n");
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(original, b"old");
+}

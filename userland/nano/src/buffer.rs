@@ -94,18 +94,53 @@ impl Buffer {
                 return Err(e);
             }
         }
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .create_new(new)
-            .open(path)?;
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::other("not a regular file"));
+        use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt};
+        let existing = path.try_exists()?;
+        if new && existing {
+            return Err(io::ErrorKind::AlreadyExists.into());
         }
-        file.write_all(&bytes)?;
-        file.set_len(bytes.len() as u64)?;
-        file.flush()?;
+        let target = if existing {
+            fs::canonicalize(path)?
+        } else {
+            path.to_owned()
+        };
+        let meta = if existing {
+            let meta = fs::metadata(&target)?;
+            if !meta.is_file() {
+                return Err(io::Error::other("not a regular file"));
+            }
+            // Replacing a directory entry must still require file write access.
+            fs::File::options().write(true).open(&target)?;
+            Some(meta)
+        } else {
+            None
+        };
+        let tmp = target.with_file_name(format!(".nano-write-{}", std::process::id()));
+        let mut file = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(if existing { 0o600 } else { 0o666 })
+            .open(&tmp)?;
+        let result = (|| {
+            file.write_all(&bytes)?;
+            if let Some(m) = meta {
+                let current = file.metadata()?;
+                if (m.uid(), m.gid()) != (current.uid(), current.gid()) {
+                    fchown(&file, Some(m.uid()), Some(m.gid()))?;
+                }
+                file.set_permissions(m.permissions())?;
+            }
+            file.sync_all()?;
+            if existing {
+                fs::rename(&tmp, &target)
+            } else {
+                fs::hard_link(&tmp, &target)
+            }
+        })();
+        if result.is_err() || !existing {
+            let _ = fs::remove_file(tmp);
+        }
+        result?;
         self.path = path.to_owned();
         self.saved = Some(self.undo.len());
         Ok(())
