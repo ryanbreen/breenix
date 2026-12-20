@@ -1,0 +1,26 @@
+.TH IOSTAT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+iostat \- sample processor and device activity
+.SH SYNOPSIS
+.B iostat [\-cdxkyz] [DEVICE ...] [INTERVAL [COUNT]]
+.SH DESCRIPTION
+The first reading covers time since boot. Later rows use counter changes
+over the elapsed interval in seconds. Use \-y to start at the first interval.
+.PP
+Select CPU percentages with \-c and device transfers with \-d.
+Use \-x for separate read, write, discard, and flush rates, including
+mean latency in milliseconds, mean queue length, and utilization.
+Use \-s for a narrow report, \-z to hide idle devices, and \-p with
+an optional comma list to include partitions. Use \-g NAME to total
+the selected devices and \-H to print only that group.
+.PP
+Choose KiB, MiB, or GiB with \-k, \-m, or \-G. Use \-h for scaled
+amounts with the device on the right. Use \-t for the time or \-U
+for epoch seconds. Use \-\-dec=N for zero to two decimal places.
+.PP
+Read a diskstats file under DIR with \-f DIR. Use +f DIR to include
+the system devices too.
+.SH ENVIRONMENT
+BREENIX_SYSROOT selects a snapshot directory containing proc.
+.SH SEE ALSO
+mpstat(1), sar(1)

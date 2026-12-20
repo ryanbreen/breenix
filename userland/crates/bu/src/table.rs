@@ -181,12 +181,16 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("ionice", "ionice", Pipe::Inherit, ionice::main),
     #[cfg(target_os = "breenix")]
+    ("iostat", "iostat", Pipe::Ignore, iostat::main),
+    #[cfg(target_os = "breenix")]
     ("ip", "ip", Pipe::Ignore, ip::main),
     ("ipcalc", "ipcalc", Pipe::Default, ipcalc::main),
     #[cfg(target_os = "breenix")]
     ("ipcrm", "ipcrm", Pipe::Inherit, ipcrm::main),
     #[cfg(target_os = "breenix")]
     ("ipcs", "ipcs", Pipe::Inherit, ipcs::main),
+    #[cfg(target_os = "breenix")]
+    ("irqtop", "irqtop", Pipe::Ignore, irqtop::main),
     ("join", "join", Pipe::Default, join::main),
     #[cfg(target_os = "breenix")]
     ("kbd_mode", "kbd_mode", Pipe::Ignore, kbd_mode::main),
@@ -224,6 +228,8 @@ const COMMANDS: &[Command] = &[
     ("lsfd", "lsfd", Pipe::Ignore, lsfd::main),
     #[cfg(target_os = "breenix")]
     ("lsipc", "lsipc", Pipe::Ignore, lsipc::main),
+    #[cfg(target_os = "breenix")]
+    ("lsirq", "lsirq", Pipe::Ignore, lsirq::main),
     #[cfg(target_os = "breenix")]
     ("lslocks", "lslocks", Pipe::Default, lslocks::main),
     #[cfg(target_os = "breenix")]
@@ -294,6 +300,8 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("pidof", "pidof", Pipe::Ignore, pidof::main),
     #[cfg(target_os = "breenix")]
+    ("pidstat", "pidstat", Pipe::Ignore, pidstat::main),
+    #[cfg(target_os = "breenix")]
     ("pidwait", "pgrep", Pipe::Ignore, pidwait::main),
     ("ping", "ping", Pipe::Ignore, ping::main),
     ("pinky", "pinky", Pipe::Ignore, pinky::main),
@@ -307,8 +315,12 @@ const COMMANDS: &[Command] = &[
     ("printenv", "printenv", Pipe::Default, printenv::main),
     ("printf", "printf", Pipe::Default, printf::main),
     #[cfg(target_os = "breenix")]
+    ("prtstat", "prtstat", Pipe::Ignore, prtstat::main),
+    #[cfg(target_os = "breenix")]
     ("ps", "ps", Pipe::Default, ps::main),
     ("psh", "psh", Pipe::Inherit, psh::main),
+    #[cfg(target_os = "breenix")]
+    ("pslog", "pslog", Pipe::Ignore, pslog::main),
     #[cfg(target_os = "breenix")]
     ("pstree", "pstree", Pipe::Default, pstree::main),
     ("ptx", "ptx", Pipe::Default, ptx::main),
@@ -338,6 +350,16 @@ const COMMANDS: &[Command] = &[
     ("runlevel", "runlevel", Pipe::Ignore, runlevel::main),
     #[cfg(target_os = "breenix")]
     ("runuser", "su", Pipe::Ignore, runuser::main),
+    #[cfg(target_os = "breenix")]
+    ("sa1", "sa1", Pipe::Ignore, sa1::main),
+    #[cfg(target_os = "breenix")]
+    ("sa2", "sa2", Pipe::Ignore, sa2::main),
+    #[cfg(target_os = "breenix")]
+    ("sadc", "sadc", Pipe::Ignore, sadc::main),
+    #[cfg(target_os = "breenix")]
+    ("sadf", "sadf", Pipe::Ignore, sadf::main),
+    #[cfg(target_os = "breenix")]
+    ("sar", "sar", Pipe::Ignore, sar::main),
     ("script", "script", Pipe::Ignore, script::main),
     ("scriptlive", "scriptlive", Pipe::Ignore, scriptlive::main),
     ("scriptreplay", "scriptreplay", Pipe::Ignore, scriptreplay::main),

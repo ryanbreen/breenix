@@ -1,0 +1,18 @@
+.TH SA2 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+sa2 \- write a daily activity summary
+.SH SYNOPSIS
+.B sa2 [REPORTS]
+.SH DESCRIPTION
+Read today's Wonderland activity data and save a report in the same
+daily log directory. Short dates produce sarDD and long dates produce
+sarYYYYMMDD. Use sar report selectors such as \-u for CPU usage,
+\-r for memory, or \-A for all available reports.
+.PP
+The new report replaces the old one after successful generation.
+HISTORY sets how many days of reports to keep. The default is seven.
+Cleanup applies to regular daily report files.
+.SH ENVIRONMENT
+SA_DIR selects the daily log directory. S_TIME_DEF_TIME=UTC selects UTC for daily names.
+.SH SEE ALSO
+sar(1), sadf(1), sa1(8), sadc(8)

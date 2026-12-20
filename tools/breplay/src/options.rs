@@ -189,6 +189,16 @@ impl Inventory {
                         && matches!(first, [b'0'..=b'6' | b's' | b'S' | b'q' | b'Q'])
                 }
                 "@no-args" => case.argv.is_empty(),
+                "@pid" if program == "pslog" => {
+                    !case.argv.is_empty()
+                        && case.argv.iter().all(|s| {
+                            !s.is_empty() && s.as_bytes().iter().all(u8::is_ascii_digit)
+                        })
+                }
+                "@sar-options" if program == "sadf" => case
+                    .argv
+                    .windows(2)
+                    .any(|pair| pair[0] == "--" && pair[1].as_bytes().starts_with(b"-")),
                 "@source-dest" => plain && case.argv.len() == 2,
                 "@file" | "@terminal" => plain && case.argv.len() == 1,
                 "@user" => plain && !case.argv.is_empty(),

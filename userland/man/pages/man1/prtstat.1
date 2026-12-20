@@ -1,0 +1,16 @@
+.TH PRTSTAT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+prtstat \- show the statistics of a process
+.SH SYNOPSIS
+.B prtstat [\-r] PID ...
+.SH DESCRIPTION
+Read each process's stat record. The summary includes process and
+session identifiers, scheduling policy, page faults, processor time,
+and memory consumption. Times are in seconds.
+.PP
+Use \-r or \-\-raw to see named fields in kernel units instead.
+Use \-V or \-\-version for the version.
+.SH ENVIRONMENT
+BREENIX_SYSROOT selects a snapshot directory containing proc.
+.SH SEE ALSO
+ps(1), proc_pid_stat(5)

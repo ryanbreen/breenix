@@ -1,0 +1,42 @@
+{
+  "entries": [
+    {
+      "path": "proc",
+      "kind": "directory"
+    },
+    {
+      "path": "proc/stat",
+      "kind": "file",
+      "text": "cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 100 0 100 800 0 0 0 0 0 0\n"
+    },
+    {
+      "path": "proc/uptime",
+      "kind": "file",
+      "text": "10.00 8.00\n"
+    },
+    {
+      "path": "proc/meminfo",
+      "kind": "file",
+      "text": "MemTotal: 4096 kB\n"
+    },
+    {
+      "path": "proc/1",
+      "kind": "directory"
+    },
+    {
+      "path": "proc/1/stat",
+      "kind": "file",
+      "text": "1 (init) S 0 1 1 0 -1 0 7 2 3 4 100 0 200 0 20 0 1 0 100 12288 2 0 4096 8192\n"
+    },
+    {
+      "path": "proc/1/status",
+      "kind": "file",
+      "text": "Name:\tinit\nPid:\t1\nUid:\t0 0 0 0\n"
+    },
+    {
+      "path": "proc/1/io",
+      "kind": "file",
+      "text": "read_bytes: 2048\nwrite_bytes: 512\ncancelled_write_bytes: 0\n"
+    }
+  ]
+}

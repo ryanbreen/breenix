@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "program": "sa2",
+  "binary": "sa2",
+  "cases": [
+    {
+      "id": "summary",
+      "argv": [
+        "-A"
+      ],
+      "source": "manual",
+      "env": {
+        "SA_DIR": "."
+      }
+    }
+  ]
+}
