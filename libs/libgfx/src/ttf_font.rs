@@ -19,6 +19,9 @@ use crate::{color::Color, device, surface::{Surface, Format, Box64, word}, work}
 #[path = "ttf_font_cache_tests.rs"]
 mod cache_tests;
 
+#[path = "smooth.rs"]
+pub mod smooth;
+
 pub type Error = FontError;
 
 /// A parsed font whose raster entry points render GPU targets and return readback.
@@ -74,10 +77,10 @@ impl Font {
 
 /// Uncached glyphs occupy disjoint rectangles of the process's scratch targets.
 /// Fresh rectangles retain the core's zeroed coverage, including LCD padding.
-struct ScratchSlot { owner: AtomicU64, targets: UnsafeCell<[Option<Scratch>; 2]>, geometry: UnsafeCell<Option<Geometry>> }
-// SAFETY: the targets and geometry are only reached with the PID-tagged owner lock held.
+struct ScratchSlot { owner: AtomicU64, targets: UnsafeCell<[Option<Scratch>; 2]>, geometry: UnsafeCell<Option<Geometry>>, shapes: UnsafeCell<Vec<smooth::Kept>> }
+// SAFETY: the targets, geometry and shapes are only reached with the PID-tagged owner lock held.
 unsafe impl Sync for ScratchSlot {}
-static SCRATCH: ScratchSlot = ScratchSlot { owner: AtomicU64::new(0), targets: UnsafeCell::new([None, None]), geometry: UnsafeCell::new(None) };
+static SCRATCH: ScratchSlot = ScratchSlot { owner: AtomicU64::new(0), targets: UnsafeCell::new([None, None]), geometry: UnsafeCell::new(None), shapes: UnsafeCell::new(Vec::new()) };
 
 struct ScratchHeld(u64);
 impl Drop for ScratchHeld { fn drop(&mut self) { SCRATCH.owner.store(self.0 << 1, Ordering::Release); } }
@@ -86,17 +89,18 @@ fn scratch_lock() -> Result<ScratchHeld, Error> {
     if me == 0 { return Err(Error::Device(-abi::errno::EIO)); }
     let inherited = device::acquire(&SCRATCH.owner, me);
     // A fork may copy either slot mid-update. Abandon foreign handles without reading them.
-    if inherited { unsafe { SCRATCH.targets.get().write([None, None]); SCRATCH.geometry.get().write(None); } }
+    if inherited { unsafe { SCRATCH.targets.get().write([None, None]); SCRATCH.geometry.get().write(None); SCRATCH.shapes.get().write(Vec::new()); } }
     Ok(ScratchHeld(me))
 }
 
-/// Release process-local uncached glyph targets and crossing storage at renderer shutdown.
+/// Release process-local uncached glyph targets, kept shapes and crossing storage at renderer shutdown.
 pub(crate) fn retire_scratch() -> Result<(), Error> {
     let _held = scratch_lock()?;
-    // SAFETY: scratch_lock owns both slots, and discards inherited handles first.
+    // SAFETY: scratch_lock owns the slots, and discards inherited handles first.
     unsafe {
         *SCRATCH.targets.get() = [None, None];
         *SCRATCH.geometry.get() = None;
+        *SCRATCH.shapes.get() = Vec::new();
     }
     Ok(())
 }

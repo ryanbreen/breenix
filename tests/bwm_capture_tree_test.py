@@ -54,7 +54,9 @@ mod gpu {
 struct Desktop;
 impl Desktop{fn read_rect(&self,r:[usize;4],out:&mut[u8],stride:usize)->Result<(),i64>{assert_eq!(stride,r[2]*4);fill(r.map(|x|x as u32),out,false);Ok(())}}
 struct Sample{ id:u64,width:u32,height:u32,commit_id:u64 }
-struct Layer{window_id:u64,frame:[[i32;4];3],frame_len:usize}
+#[allow(dead_code)]#[path="@LOOK@"]mod look;
+struct Layer{window_id:u64,frame:Option<Frame>}
+#[derive(Clone,Copy)]struct Frame{rect:[i32;4],focused:bool,shadow_top:i32}
 #[derive(Clone,Copy)]struct Pointer{x:i32,y:i32,shape:u32}
 const CURSOR_WHITE:u32=0xffffffff;const CURSOR_BLACK:u32=0xff000000;
 fn pointer_bitmap(_:u32)->&'static[&'static[u8]]{&[b"#o",b"o#"]}
@@ -74,7 +76,7 @@ impl Compositor {
  let _ = wabi::limits::MAX_TREE_KIB;
  let describe = |e:CheckError| match e {CheckError::Failed(s)|CheckError::Moved(s)=>s};
  let mut c=Compositor{sampled:vec![Sample{id:7,width:2,height:2,commit_id:42},Sample{id:8,width:2,height:2,commit_id:42}],check_first:0,check_workspace:CheckWorkspace::default(),desktop:Desktop,scale:1,appbar_top:2};
- let layers=[Layer{window_id:7,frame:[[0;4];3],frame_len:0},Layer{window_id:8,frame:[[0;4];3],frame_len:0}];
+ let layers=[Layer{window_id:7,frame:None},Layer{window_id:8,frame:None}];
  let (count,tree)=c.check_area(7,&layers,None,[0,0,4,2],true).unwrap_or_else(|e|panic!("{}",describe(e)));
  assert_eq!(count,8);
  assert_eq!(*CAPTURES.lock().unwrap(),vec![(7,1024*1024),(8,0)]);
@@ -84,5 +86,5 @@ impl Compositor {
  let (_,tree)=c.check_area(7,&layers,None,[0,0,4,2],false).unwrap_or_else(|e|panic!("{}",describe(e)));
  assert!(tree.is_none());assert_eq!(*CAPTURES.lock().unwrap(),vec![(7,0),(8,0)]);
 }
-'''.replace('CONSTANTS',constants+'\n'+workspace+'\n'+(item(source,'fn equal_row(') if 'fn equal_row(' in source else '')).replace('@CHECK@',check).replace('@EXPECTED@',item(source,'fn expected(')))
+'''.replace('CONSTANTS',constants+'\n'+workspace+'\n'+(item(source,'fn equal_row(') if 'fn equal_row(' in source else '')).replace('@LOOK@',str(ROOT/'userspace/programs/src/bwm/look.rs')).replace('@CHECK@',check).replace('@EXPECTED@',item(source,'fn expected_row(')))
 if __name__=='__main__':unittest.main()

@@ -45,7 +45,7 @@ class StartupPipelines(unittest.TestCase):
         run_rust(self, r'''
 use std::collections::BTreeMap;
 mod abi { pub mod pipeline {
- pub const SOLID:u32=0; pub const COPY:u32=1; pub const NEAREST_SCALED:u32=3;
+ pub const SOLID:u32=0; pub const COPY:u32=1; pub const NEAREST_SCALED:u32=3; pub const OVER:u32=5;
  pub const COVERAGE:u32=7; pub const COVERAGE_SPANS:u32=8; pub const BITMAP_TEXT:u32=9;
  pub const PROBE_INT:u32=16;
 } @FLAGS@ }
@@ -89,12 +89,12 @@ fn cold(required:u32, base:u32)->Vec<u32> {
  println!("cold scene={scene:?} chrome={chrome:?}; realizations={}",scene.len()+chrome.len());
  // All later window titles, controls and clock digits use these same paths;
  // bitmap fallback is included even when TrueType loaded successfully.
- let scene_used=[pipeline::SOLID,pipeline::COPY];
+ let scene_used=[pipeline::SOLID,pipeline::COPY,pipeline::OVER];
  let chrome_used=[pipeline::SOLID,pipeline::COPY,pipeline::NEAREST_SCALED,
   pipeline::COVERAGE,pipeline::COVERAGE_SPANS,pipeline::BITMAP_TEXT];
  for pipe in scene_used { assert!(scene.contains(&pipe)); }
  for pipe in chrome_used { assert!(chrome.contains(&pipe)); }
- assert_eq!(scene.len()+chrome.len(),8,"startup still prepares unused renderer programs");
+ assert_eq!(scene.len()+chrome.len(),9,"startup still prepares unused renderer programs");
  assert_eq!(cold(catalogue_mask(),0).len(),16,"general-purpose preparation changed");
  assert_eq!(abi::context_flags::requirements(0),Some(catalogue_mask()));
  assert_eq!(abi::context_flags::requirements(abi::context_flags::PREPARE|SCENE_PIPELINES),Some(SCENE_PIPELINES));
@@ -103,7 +103,7 @@ fn cold(required:u32, base:u32)->Vec<u32> {
  assert_eq!(abi::context_flags::requirements(1<<31),None);
  assert!(cold(0,0).is_empty());
  // Native fixed setup has already completed SOLID; it must not warm it twice.
- assert_eq!(cold(SCENE_PIPELINES,1<<pipeline::SOLID),vec![pipeline::COPY]);
+ assert_eq!(cold(SCENE_PIPELINES,1<<pipeline::SOLID),vec![pipeline::COPY,pipeline::OVER]);
 }
 '''.replace('@MASK@', item(source, 'fn catalogue_mask('))
            .replace('@FLAGS@', item((ROOT / 'libs/gpu-abi/src/lib.rs').read_text(),

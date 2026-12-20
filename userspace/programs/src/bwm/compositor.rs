@@ -4,8 +4,9 @@
 //! its own GPU target D. Each frame it reserves a scene snapshot (window op 29), which names
 //! each shown window's published front by a sample-only alias, and encodes the scene in
 //! userspace: within each damaged rectangle of its persistent scene target C, the desktop,
-//! then each window bottom to top (its frame and shadow from D, its content from the alias),
-//! the app bar from D and the pointer on top. The stream ends with the copy of C into
+//! then each window bottom to top (its shadow blended over what lies beneath, its frame's
+//! rounded outline from D, its content from the alias inside that outline, and the curve of
+//! its border), the app bar from D and the pointer on top. The stream ends with the copy of C into
 //! whichever of the two scanout targets A and B is not shown. COMPOSITE (window op 19)
 //! validates and submits that stream, waits for it and presents the target. No client pixel
 //! passes through the CPU.
@@ -13,7 +14,8 @@
 //! The first frame, and each client window's first shown frame, are read back from the
 //! scanout and compared pixel for pixel with what the frame must show, built from sources
 //! independent of the composition: D read back, each client's committed front read back by
-//! CAPTURE (the commit the composite sampled), and the pointer's bitmap. `check_fills` reads
+//! CAPTURE (the commit the composite sampled), the shadow and border that `look` computes,
+//! and the pointer's bitmap. `check_fills` reads
 //! single scanout pixels and compares them with the desktop's colours.
 
 use libbreenix::gpu::{self, abi};
@@ -23,6 +25,8 @@ use libgfx::surface::{Format, Surface};
 use wabi::{op, Plain};
 
 use libbreenix::window::abi::cursor_shape;
+
+use super::look::{self, Piece};
 
 /// How long bwm waits for the GPU core to admit its device before giving up.
 const ADMISSION_WAIT_MS: u32 = 5000;
@@ -62,12 +66,19 @@ fn equal_row(left: &[u8], right: &[u8]) -> bool {
 #[derive(Clone)]
 pub struct Layer {
     pub window_id: u64,
-    /// The window's decorations and shadow, drawn from the desktop target beneath its
-    /// content. Empty for chromeless windows.
-    pub frame: [[i32; 4]; 3],
-    pub frame_len: usize,
+    /// The window's decorations, drawn beneath its content. Chromeless windows have no frame.
+    pub frame: Option<Frame>,
     /// Where the window's content goes: x, y, width, height.
     pub content: [i32; 4],
+}
+
+/// A window's frame: its outline from the desktop target, with a shadow around it.
+#[derive(Clone, Copy)]
+pub struct Frame {
+    pub rect: [i32; 4],
+    pub focused: bool,
+    /// The first row the shadow may darken: the one below the taskbar.
+    pub shadow_top: i32,
 }
 
 /// The pointer as the frame draws it.
@@ -128,6 +139,7 @@ struct CheckWorkspace {
     clients: Vec<(u64, [i32; 4], u32, Vec<u8>)>,
     band: Vec<u8>,
     desktop: Vec<u8>,
+    want: Vec<u8>,
     last_ns: u64,
 }
 
@@ -173,6 +185,8 @@ pub struct Compositor {
     width: u32,
     height: u32,
     scene: u64,
+    /// The windows' shadows and border curves (`look::atlas`), premultiplied.
+    atlas: u64,
     scanout: [u64; 2],
     /// The most recently completed window composite.
     pub last_serial: u64,
@@ -221,6 +235,7 @@ impl Compositor {
                 .map_err(|e| format!("context: errno {}", -e))?;
             libuitest::startup::mark("context-ready");
             c.clear_targets()?;
+            c.paint_atlas()?;
             Ok(c)
         });
         (opened, ready)
@@ -243,6 +258,7 @@ impl Compositor {
             width,
             height,
             scene: 0,
+            atlas: 0,
             scanout: [0; 2],
             last_serial: 0,
             last_timing: super::pace::Timing::default(),
@@ -261,12 +277,12 @@ impl Compositor {
     }
 
     fn destroy_targets(&mut self) {
-        for t in [self.scene, self.scanout[0], self.scanout[1]] {
+        for t in [self.scene, self.atlas, self.scanout[0], self.scanout[1]] {
             if t != 0 {
                 gpu::resource_destroy(t);
             }
         }
-        (self.scene, self.scanout) = (0, [0; 2]);
+        (self.scene, self.atlas, self.scanout) = (0, 0, [0; 2]);
     }
 
     fn make_targets(&mut self) -> Result<(), String> {
@@ -280,6 +296,9 @@ impl Compositor {
         self.scene = gpu::target_create(abi::format::B8G8R8A8, self.width, self.height)
             .map_err(|e| format!("scene target: errno {}", -e))?;
         libuitest::startup::mark("scene-target-ready");
+        let [w, h] = look::atlas_size(self.scale);
+        self.atlas = gpu::target_create(abi::format::B8G8R8A8, w as u32, h as u32)
+            .map_err(|e| format!("shadow target: errno {}", -e))?;
         self.next = 0;
         self.full = true;
         Ok(())
@@ -299,6 +318,23 @@ impl Compositor {
             (0, _) => Ok(()),
             (r, w) => Err(format!("clear: errno {}, status {}", -r, w.status)),
         }
+    }
+
+    /// Fill the atlas with the shadows and border curves that each frame blends.
+    fn paint_atlas(&self) -> Result<(), String> {
+        let mut words = Vec::new();
+        encode::begin(&mut words, self.atlas);
+        for (colour, rects) in look::atlas(self.scale) {
+            encode::draw(&mut words, abi::pipeline::SOLID, colour, &rects);
+        }
+        let (r, s) = gpu::submit(self.context, &words);
+        if r != 0 { return Err(format!("shadow submit: errno {}", -r)); }
+        let (r, w) = gpu::wait(self.context, s.fence, 2_000_000_000);
+        if r != 0 || w.status != abi::fence_status::OK {
+            return Err(format!("shadow wait: errno {}, status {}", -r, w.status));
+        }
+        libuitest::startup::mark("shadow-ready");
+        Ok(())
     }
 
     /// Use the compositor context while the font worker owns libgfx's drawing context.
@@ -330,7 +366,7 @@ impl Compositor {
     pub fn resize(&mut self, width: u32, height: u32, appbar_height: u32, scale: u32) -> Result<(), String> {
         let mut next = Self::allocate(width, height, appbar_height, scale)?;
         next.context = self.context;
-        let cleared = next.clear_targets();
+        let cleared = next.clear_targets().and_then(|()| next.paint_atlas());
         next.context = 0;
         cleared?;
         core::mem::swap(&mut next.context, &mut self.context);
@@ -515,11 +551,12 @@ impl Compositor {
             out.extend([cmd::SCISSOR, 6, d[0] as u32, d[1] as u32, d[2] as u32, d[3] as u32]);
             copy(out, desktop, [0, 0], [0, 0, w, h], d);
             for layer in layers {
-                for &r in &layer.frame[..layer.frame_len] {
-                    copy(out, desktop, [0, 0], r, d);
-                }
-                if let Some((sample, r)) = content_rect(layer, windows) {
-                    copy(out, sample, [r[0], r[1]], r, d);
+                let content = content_rect(layer, windows);
+                match layer.frame {
+                    Some(frame) => self.encode_window(out, frame, content, d),
+                    None => if let Some((sample, r)) = content {
+                        copy(out, sample, [r[0], r[1]], r, d);
+                    }
                 }
             }
             // The app bar stays above the windows.
@@ -540,14 +577,67 @@ impl Compositor {
         encode::copy(out, self.scene, [0, 0, self.width, self.height], self.scanout[self.next], [0, 0]);
     }
 
+    /// One framed window within `d`: its shadow over what lies beneath, its outline from the
+    /// desktop and its client's `content`, then its border's curves over their stepped edge.
+    fn encode_window(&self, out: &mut Vec<u32>, frame: Frame, content: Option<(u64, [i32; 4])>, d: [i32; 4]) {
+        let s = self.scale;
+        let shaded = [d[0], d[1].max(frame.shadow_top), d[2], d[3].min(self.appbar_top)];
+        for pieces in look::shadow_pieces(frame.rect, frame.focused, s, shaded) {
+            self.encode_over(out, &pieces);
+        }
+        let (mut from_desktop, mut from_client) = (Vec::new(), Vec::new());
+        for run in look::outline(frame.rect, s) {
+            let Some(run) = intersect(run, d) else { continue };
+            from_desktop.push(run);
+            if let Some(shown) = content.and_then(|(_, r)| intersect(r, run)) { from_client.push(shown); }
+        }
+        if let Some((sample, r)) = content {
+            subtract_rect(&mut from_desktop, r);
+            self.encode_copies(out, self.desktop.handle(), [0, 0], &from_desktop);
+            self.encode_copies(out, sample, [r[0], r[1]], &from_client);
+        } else {
+            self.encode_copies(out, self.desktop.handle(), [0, 0], &from_desktop);
+        }
+        for pieces in look::ring_pieces(frame.rect, frame.focused, s, d) {
+            self.encode_over(out, &pieces);
+        }
+    }
+
+    /// Copy each of `rects` from `source`, whose first pixel lies at `origin` on the screen.
+    /// The many short runs of a window's corners share one draw.
+    fn encode_copies(&self, out: &mut Vec<u32>, source: u64, origin: [i32; 2], rects: &[[i32; 4]]) {
+        let mut short = Vec::new();
+        for r in rects {
+            if r[3] - r[1] < look::RADIUS * self.scale {
+                let mut params = [0; 16];
+                (params[0], params[1]) = (-origin[0] as u32, -origin[1] as u32);
+                short.push(abi::draw::Instance { rect: *r, params });
+            } else {
+                let src = [(r[0] - origin[0]) as u32, (r[1] - origin[1]) as u32, (r[2] - r[0]) as u32, (r[3] - r[1]) as u32];
+                encode::copy(out, source, src, self.scene, [r[0] as u32, r[1] as u32]);
+            }
+        }
+        if !short.is_empty() {
+            abi::draw::encode(out, abi::pipeline::COPY, 0, source, 0, 0, &short);
+        }
+    }
+
+    /// Blend disjoint pieces of the atlas over the scene.
+    fn encode_over(&self, out: &mut Vec<u32>, pieces: &[Piece]) {
+        let instances: Vec<_> = pieces.iter().map(|p| {
+            let mut params = [0; 16];
+            params[..4].copy_from_slice(&[p.rect[0], p.rect[1], p.source[0], p.source[1]].map(|v| v as u32));
+            abi::draw::Instance { rect: p.rect, params }
+        }).collect();
+        abi::draw::encode(out, abi::pipeline::OVER, abi::draw::DESTINATION_OPAQUE, self.atlas, 0, 0, &instances);
+    }
+
     /// The client windows a frame composed from `layers` shows, top first: each window's id
     /// and the screen area its decorations and content cover (x0, y0, x1, y1).
     pub fn shown_clients(&self, layers: &[Layer], pointer: Option<Pointer>) -> Vec<(u64, [u32; 4])> {
         layers.iter().enumerate().rev().filter_map(|(index, l)| {
             let content = self.sampled_content(l)?;
-            let area = l.frame[..l.frame_len].iter().fold(content, |a, r| {
-                [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])]
-            });
+            let area = l.frame.map_or(content, |f| look::reach(f.rect, self.scale));
             let clip = |v: i32, max: u32| v.clamp(0, max as i32) as u32;
             let area = [clip(area[0], self.width), clip(area[1], self.height), clip(area[2], self.width), clip(area[3], self.height)];
             // Keep only client pixels that compose actually leaves on screen. A
@@ -556,8 +646,8 @@ impl Compositor {
                 content[2].min(self.width as i32), content[3].min(self.appbar_top)]];
             exposed.retain(|r| r[0] < r[2] && r[1] < r[3]);
             for above in &layers[index + 1..] {
-                for rect in &above.frame[..above.frame_len] {
-                    subtract_rect(&mut exposed, *rect);
+                if let Some(frame) = above.frame {
+                    subtract_rect(&mut exposed, frame.rect);
                 }
                 if let Some(rect) = self.sampled_content(above) {
                     subtract_rect(&mut exposed, rect);
@@ -686,8 +776,10 @@ impl Compositor {
         let clients = &clients[..client_count];
         let band = &mut workspace.band;
         let desk = &mut workspace.desktop;
+        let want = &mut workspace.want;
         resize_readback(band, (w * band_rows * 4) as usize);
         resize_readback(desk, (w * band_rows * 4) as usize);
+        resize_readback(want, (w * 4) as usize);
         let mut record = Box::new([0u8; abi::record::SIZE]);
         // SAFETY: the record is one live allocation.
         unsafe { core::ptr::write_volatile(record.as_mut_ptr(), 0) };
@@ -721,27 +813,33 @@ impl Compositor {
             if !idle() { return Ok(None); }
             for row in 0..rows {
                 let y = (y0 + row) as i32;
-                // Frames and uncovered pixels both come from D. Only a sampled
-                // client or the pointer can require another source on this row.
-                let desktop_row = (y >= self.appbar_top || clients.iter().all(|(_, r, _, _)| y < r[1] || y >= r[3]))
-                    && pointer.is_none_or(|(p, bitmap)| {
+                // Frames and uncovered pixels both come from D. Only a sampled client, a
+                // shadow, a border's curve or the pointer needs another source on this row.
+                let desktop_row = (y >= self.appbar_top || (clients.iter().all(|(_, r, _, _)| y < r[1] || y >= r[3])
+                    && layers.iter().filter_map(|l| l.frame).all(|f| {
+                        let reach = look::reach(f.rect, self.scale);
+                        !look::rounded(f.rect, self.scale) || y < reach[1] || y >= reach[3]
+                    }))) && pointer.is_none_or(|(p, bitmap)| {
                     let top = p.y - hotspot(p.shape).1 * self.scale;
                     y < top || y >= top + bitmap.len() as i32 * self.scale
                 });
                 let start = (row * w * 4) as usize;
                 let end = start + (w * 4) as usize;
-                // Equal bytes satisfy the RGB comparison for this whole desktop-only
-                // row. A difference still takes the pixel path, including X masking
-                // and the exact first-mismatch diagnostic.
-                if desktop_row && equal_row(&band[start..end], &desk[start..end]) {
+                let (shown, from_desktop) = (&band[start..end], &desk[start..end]);
+                let want: &[u8] = if desktop_row { from_desktop } else {
+                    self.expected_row(&mut want[..(w * 4) as usize], from_desktop, layers, clients, pointer, x0 as i32, y);
+                    &want[..(w * 4) as usize]
+                };
+                // Equal bytes satisfy the RGB comparison for this whole row. A difference
+                // still takes the pixel path, including X masking and the exact
+                // first-mismatch diagnostic.
+                if equal_row(shown, want) {
                     compared += u64::from(w);
                     continue;
                 }
-                for x in x0 as i32..x1 as i32 {
-                    let o = ((row * w) as usize + (x as u32 - x0) as usize) * 4;
-                    let got = u32::from_le_bytes([band[o], band[o + 1], band[o + 2], band[o + 3]]);
-                    let from_desktop = u32::from_le_bytes([desk[o], desk[o + 1], desk[o + 2], desk[o + 3]]);
-                    let want = self.expected(from_desktop, layers, clients, pointer, x, y);
+                for (x, (got, want)) in (x0..).zip(shown.chunks_exact(4).zip(want.chunks_exact(4))) {
+                    let got = u32::from_le_bytes([got[0], got[1], got[2], got[3]]);
+                    let want = u32::from_le_bytes([want[0], want[1], want[2], want[3]]);
                     // The X byte is not compared (breengel.md section 2).
                     if got & 0x00FF_FFFF != want & 0x00FF_FFFF {
                         return Err(CheckError::Failed(format!(
@@ -819,39 +917,69 @@ impl Compositor {
         shown.ok_or_else(|| String::from("no samples"))
     }
 
-    /// The pixel the frame must show at `(x, y)`: the pointer's, else the topmost layer's
-    /// (its client's committed pixel over its content, the desktop's over its frame), else
-    /// the desktop's; the app bar's above the windows.
-    fn expected(&self, from_desktop: u32, layers: &[Layer], clients: &[(u64, [i32; 4], u32, Vec<u8>)],
-        pointer: Option<(Pointer, &[&[u8]])>, x: i32, y: i32) -> u32 {
+    /// The pixels row `y` of the frame must show from column `x0`, in the order the stream
+    /// draws them: the desktop's, then each layer's bottom to top (its shadow over what is
+    /// there, its frame from the desktop, its client's committed pixels within the outline
+    /// and its border's curves), then the pointer. The app bar's rows show no layer.
+    fn expected_row(&self, want: &mut [u8], desk: &[u8], layers: &[Layer], clients: &[(u64, [i32; 4], u32, Vec<u8>)],
+        pointer: Option<(Pointer, &[&[u8]])>, x0: i32, y: i32) {
+        let s = self.scale;
+        want.copy_from_slice(desk);
+        let x1 = x0 + (want.len() / 4) as i32;
+        // The bytes of columns `from..to`, within this row.
+        let bytes = |from: i32, to: i32| {
+            let from = from.clamp(x0, x1);
+            (from - x0) as usize * 4..(to.clamp(from, x1) - x0) as usize * 4
+        };
+        let blend = |pixel: &mut [u8], colour: look::Rgb, alpha: u8| {
+            let [r, g, b] = look::over(colour, alpha, [pixel[2], pixel[1], pixel[0]]);
+            pixel.copy_from_slice(&[b, g, r, 255]);
+        };
+        for layer in layers.iter().filter(|_| y < self.appbar_top) {
+            let outline = layer.frame.map(|f| look::row(f.rect, s, y));
+            if let Some(f) = layer.frame.filter(|f| look::rounded(f.rect, s) && y >= f.shadow_top) {
+                let shadow = &look::style(f.focused).shadow;
+                let area = shadow.area(f.rect, s);
+                // The outline's own pixels are drawn over next.
+                let (left, right) = outline.flatten().unwrap_or((area[2], area[2]));
+                if y >= area[1] && y < area[3] {
+                    for (from, to) in [(area[0], left), (right, area[2])] {
+                        for (x, pixel) in (from.max(x0)..).zip(want[bytes(from, to)].chunks_exact_mut(4)) {
+                            blend(pixel, [0; 3], shadow.at(f.rect, s, x, y));
+                        }
+                    }
+                }
+            }
+            if let Some(Some((left, right))) = outline {
+                want[bytes(left, right)].copy_from_slice(&desk[bytes(left, right)]);
+            }
+            if let Some((_, r, width, px)) = clients.iter().find(|c| c.0 == layer.window_id && y >= c.1[1] && y < c.1[3]) {
+                let (left, right) = match outline { None => (r[0], r[2]), Some(run) => run.unwrap_or((0, 0)) };
+                let (left, right) = (left.max(r[0]).max(x0), right.min(r[2]).min(x1));
+                if left < right {
+                    let row = (y - r[1]) as usize * *width as usize * 4;
+                    want[bytes(left, right)].copy_from_slice(&px[row + (left - r[0]) as usize * 4..row + (right - r[0]) as usize * 4]);
+                }
+            }
+            if let Some(f) = layer.frame {
+                let reach = look::RADIUS * s;
+                for from in [f.rect[0], f.rect[2] - reach] {
+                    for (x, pixel) in (from.max(x0)..).zip(want[bytes(from, from + reach)].chunks_exact_mut(4)) {
+                        if let Some((colour, alpha)) = look::ring_at(f.rect, f.focused, s, x, y) { blend(pixel, colour, alpha); }
+                    }
+                }
+            }
+        }
         if let Some((p, bitmap)) = pointer {
             let (hx, hy) = hotspot(p.shape);
-            let s = self.scale;
-            let (dx, dy) = (x - (p.x - hx * s), y - (p.y - hy * s));
-            let (cx, cy) = (dx.div_euclid(s), dy.div_euclid(s));
-            if cy >= 0 && (cy as usize) < bitmap.len() && cx >= 0 && (cx as usize) < bitmap[cy as usize].len() {
-                match bitmap[cy as usize][cx as usize] {
-                    b'#' => return CURSOR_BLACK,
-                    b'o' => return CURSOR_WHITE,
-                    _ => {}
+            let (left, top) = (p.x - hx * s, p.y - hy * s);
+            if let Some(cells) = usize::try_from((y - top).div_euclid(s)).ok().and_then(|row| bitmap.get(row)) {
+                for (cell, left) in cells.iter().zip((left..).step_by(s as usize)) {
+                    let colour = match cell { b'#' => CURSOR_BLACK, b'o' => CURSOR_WHITE, _ => continue };
+                    for pixel in want[bytes(left, left + s)].chunks_exact_mut(4) { pixel.copy_from_slice(&colour.to_le_bytes()); }
                 }
             }
         }
-        if y >= self.appbar_top {
-            return from_desktop;
-        }
-        for layer in layers.iter().rev() {
-            if let Some((_, r, width, px)) = clients.iter().find(|c| c.0 == layer.window_id) {
-                if x >= r[0] && x < r[2] && y >= r[1] && y < r[3] {
-                    let o = ((y - r[1]) as usize * *width as usize + (x - r[0]) as usize) * 4;
-                    return u32::from_le_bytes([px[o], px[o + 1], px[o + 2], px[o + 3]]);
-                }
-            }
-            if layer.frame[..layer.frame_len].iter().any(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3]) {
-                return from_desktop;
-            }
-        }
-        from_desktop
     }
 }
 

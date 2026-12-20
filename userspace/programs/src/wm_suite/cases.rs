@@ -399,10 +399,14 @@ pub fn chrome() -> CaseResult {
     let s = d.shown(&c)?;
     let w = c.info()?;
     let k = d.scale;
+    let right = w.x + w.width as i32;
+    let close = (right - 20 * k, w.y - 17 * k);
+    const BORDER: u32 = 0xff585e71;
+    const TITLE: u32 = 0xff333744;
     for (x, y, colour) in [
-        (w.x - 2 * k, w.y, 0xff3c82ff),
-        (w.x + 8 * k, w.y - 30 * k, 0xff2864dc),
-        (w.x + w.width as i32 - 21 * k, w.y - 27 * k, 0xffc83232),
+        (w.x - 2 * k, w.y, BORDER),
+        (w.x + 8 * k, w.y - 30 * k, TITLE),
+        (close.0, close.1, 0xff4a4f5f),
         (d.width as i32 / 2, 1, 0xff14161e),
         (1, d.height as i32 - 2, 0xff191c26),
     ] {
@@ -414,6 +418,14 @@ pub fn chrome() -> CaseResult {
             ),
         )?;
     }
+    // A rounded corner leaves the desktop in the corner of the window's rectangle.
+    let corner = s.pixel(w.x - 2 * k, w.y - 34 * k)?;
+    check(corner != BORDER && corner != TITLE, &format!("square window corner: {corner:08x}"))?;
+    // The close control turns red under the pointer, whose image lies right of the probe.
+    d.pointer(right - 15 * k, w.y - 12 * k, 0, 0)?;
+    until(1000, "close control under the pointer", || {
+        Ok(Screen::read()?.pixel(close.0, close.1)? == 0xffe24a4e)
+    })?;
     Ok(())
 }
 pub fn overlap() -> CaseResult {

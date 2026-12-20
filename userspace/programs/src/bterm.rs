@@ -102,8 +102,16 @@ impl TermEmu {
         let max_y = (y_off + clip_h).min(fb.height());
         let rows = self.vt.size().1.min(max_y.saturating_sub(y_off) / cell_h.max(1));
         let cols = self.vt.size().0.min(max_x.saturating_sub(x_off) / cell_w.max(1));
-        let changed = self.paint.changes(&self.vt, &self.selection,
-            (x_off, y_off, cols, rows, cell_w, cell_h, font_size.to_bits()));
+        let geometry = (x_off, y_off, cols, rows, cell_w, cell_h, font_size.to_bits());
+        if self.paint.repaints(geometry) {
+            // The part cells right of and below the grid take the terminal's background.
+            let (right, bottom) = (x_off + cols * cell_w, y_off + rows * cell_h);
+            let bg = libvt::BG_COLOR;
+            for (x, y, x1, y1) in [(right, y_off, max_x, bottom), (x_off, bottom, max_x, max_y)] {
+                shapes::fill_rect(fb, x as i32, y as i32, x1 as i32 - x as i32, y1 as i32 - y as i32, Color::rgb(bg.r, bg.g, bg.b));
+            }
+        }
+        let changed = self.paint.changes(&self.vt, &self.selection, geometry);
         if !changed.iter().any(|&cell| cell) { return; }
         let fg_of = |cell: &libvt::Cell, selected: bool| {
             let c = if cell.inverse ^ selected { cell.bg } else { cell.fg };
@@ -387,11 +395,18 @@ fn main() {
         }
         Some(command)
     } else { None };
-    let theme = Theme::dark();
+    // The tab strip continues the window's title bar; its active tab is a lighter pill.
+    let theme = Theme {
+        panel_bg: Color::rgb(36, 39, 49),
+        widget_bg_active: Color::rgb(62, 67, 83),
+        widget_bg_hover: Color::rgb(47, 51, 63),
+        text_secondary: Color::rgb(150, 155, 170),
+        ..Theme::dark()
+    };
     let label = if let Some(ref cmd) = exec_args { make_static_label(&cmd[0]) } else { make_tab_label() };
     let mut tab_bar = TabBar::new(
         Rect::new(0, 0, win.width() as i32 / ui_scale, TAB_BAR_HEIGHT),
-        vec![label], &theme);
+        vec![label], &theme).with_pills();
     let mut tabs = vec![match exec_args {
         Some(ref cmd) => spawn_tab_cmd(cols, rows, content_w, content_h, cmd, true),
         None => spawn_tab(cols, rows, content_w, content_h),
@@ -747,14 +762,15 @@ fn main() {
                 Ok(()) if first_present => {
                     first_present = false;
                     print!("[bterm] first frame presented: {}x{}\n", win.width(), win.height());
-                    // Observe the selected tab's lower highlight in the committed GPU
-                    // front: section 14.3's accent at the scaled logical tab height.
+                    // Observe the selected tab's pill in the committed GPU front, left of
+                    // its centred label, at its scaled logical place.
                     let mut pixels = vec![0u8; win.width() as usize * win.height() as usize * 4];
                     match libbreenix::window::capture(win.id(), &mut pixels, None) {
                         Ok(_) => {
-                            let (x, y) = (4 * ui_scale as usize, (TAB_BAR_HEIGHT as usize - 1) * ui_scale as usize);
+                            let (x, y) = (16 * ui_scale as usize, TAB_BAR_HEIGHT as usize / 2 * ui_scale as usize);
                             let at = (y * win.width() as usize + x) * 4;
-                            if pixels[at..at + 3] == [220, 130, 70] {
+                            let pill = theme.widget_bg_active;
+                            if pixels[at..at + 3] == [pill.b, pill.g, pill.r] {
                                 print!("[bterm] tabs read back: bounds=0,0,{},{} window={}x{} scale={} highlight exact\n",
                                     win.width(), tab_bar_pixels, win.width(), win.height(), ui_scale);
                             } else {

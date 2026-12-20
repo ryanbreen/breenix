@@ -81,7 +81,13 @@ pub(super) struct Window {
     /// Detected by title prefix \x01.
     pub(super) chromeless: bool,
     pub(super) published_stack: Option<(u32, bool, bool)>,
+    /// The control the pointer is over.
+    pub(super) hovered: Option<Control>,
 }
+
+/// A button in a window's title bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Control { Minimize, Close }
 
 impl Window {
     pub(super) fn content_x(&self) -> i32 {
@@ -99,6 +105,11 @@ impl Window {
 
     pub(super) fn total_height(&self) -> usize { self.height }
 
+    /// The frame's rectangle: what the window covers, without its shadow.
+    pub(super) fn frame(&self) -> look::Rect {
+        [self.x, self.y, self.x + self.width as i32, self.y + self.total_height() as i32]
+    }
+
     pub(super) fn hit_title(&self, mx: i32, my: i32) -> bool {
         if self.chromeless { return false; }
         mx >= self.x && mx < self.x + self.width as i32
@@ -113,16 +124,17 @@ impl Window {
     pub(super) fn hit_content(&self, mx: i32, my: i32) -> bool {
         mx >= self.content_x() && mx < self.content_x() + self.content_width() as i32
             && my >= self.content_y() && my < self.content_y() + self.content_height() as i32
+            // The window's rounded corners cut the client's bottom corners: no client pixel
+            // shows there, so the corner resizes.
+            && (self.chromeless || look::contains(self.frame(), pxi(1), mx, my))
     }
 
+    /// What the window paints: its frame and the shadow around it. The shadow only darkens
+    /// what lies under it; no hit test reaches it.
     pub(super) fn bounds(&self) -> (i32, i32, i32, i32) {
-        if self.chromeless {
-            (self.x, self.y, self.x + self.width as i32, self.y + self.height as i32)
-        } else {
-            // The drop shadow is drawn SHADOW_OFFSET right of and below the frame (draw_window_frame)
-            let shadow = px(SHADOW_OFFSET) as i32;
-            (self.x, self.y, self.x + self.width as i32 + shadow, self.y + self.total_height() as i32 + shadow)
-        }
+        let frame = self.frame();
+        let [x0, y0, x1, y1] = if self.chromeless { frame } else { look::reach(frame, pxi(1)) };
+        (x0, y0, x1, y1)
     }
 
     pub(super) fn close_btn_rect(&self) -> (i32, i32, usize, usize) {
@@ -146,6 +158,13 @@ impl Window {
     pub(super) fn hit_minimize_button(&self, mx: i32, my: i32) -> bool {
         let (bx, by, bw, bh) = self.minimize_btn_rect();
         mx >= bx && mx < bx + bw as i32 && my >= by && my < by + bh as i32
+    }
+
+    pub(super) fn control_at(&self, mx: i32, my: i32) -> Option<Control> {
+        if self.chromeless { return None; }
+        if self.hit_close_button(mx, my) { Some(Control::Close) }
+        else if self.hit_minimize_button(mx, my) { Some(Control::Minimize) }
+        else { None }
     }
 
     pub(super) fn hit_resize_edge(&self, mx: i32, my: i32) -> Option<ResizeEdge> {
@@ -304,6 +323,7 @@ pub(super) fn sync_windows(
             check_moved: 0,
             creation_order: order,
             chromeless,
+            hovered: None,
             published_stack: {
                 use libbreenix::window::abi::win_flags;
                 (info.flags & (win_flags::VISIBLE | win_flags::MINIMIZED) != 0).then_some((

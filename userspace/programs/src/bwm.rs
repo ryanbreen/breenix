@@ -10,6 +10,8 @@
 
 #[path = "bwm/compositor.rs"]
 mod compositor;
+#[path = "bwm/look.rs"]
+mod look;
 #[path = "bwm/startup_prepare.rs"]
 mod startup_prepare;
 #[path = "bwm/render_requirements.rs"]
@@ -332,10 +334,9 @@ fn main() {
     let (prepared, presented) = startup_prepare::during(|| {
         libuitest::startup::mark("title-plan-begin");
         let result = if let Some(font) = ui_font.as_mut() {
-            let mut titles: Vec<&[u8]> = ordered_windows(&windows, &stack)
+            let titles: Vec<&[u8]> = ordered_windows(&windows, &stack)
                 .filter(|win| !stack.minimized(win.window_id) && !win.chromeless)
                 .map(|win| &win.title[..win.title_len]).collect();
-            titles.push(b"x-");
             font.prepare_subpixel(&titles, ttf_font_size() * ui().scale as f32)
                 .map_err(|error| format!("initial title coverage: {error:?}"))
         } else { Ok(()) };
@@ -903,6 +904,7 @@ fn main() {
         // f48a2564: scene geometry can change under a stationary pointer.
         if dragging.is_none() && resizing.is_none() {
             let mut hover_shape = cursor_shape::ARROW;
+            let mut over = None;
             for id in stack.order().iter().rev() {
                 let Some(i) = windows.iter().position(|w| w.window_id == *id) else { continue; };
                 if stack.minimized(*id) { continue; }
@@ -916,8 +918,14 @@ fn main() {
                     break;
                 }
                 if windows[i].hit_any(mouse_x, mouse_y) {
+                    over = windows[i].control_at(mouse_x, mouse_y).map(|control| (*id, control));
                     break; // Inside window but not on edge
                 }
+            }
+            if let Some([x0, y0, x1, y1]) = hover_control(&mut gpu, &mut windows, &stack, &clock_text, over, &mut ui_font) {
+                (dirty_x0, dirty_y0) = (dirty_x0.min(x0), dirty_y0.min(y0));
+                (dirty_x1, dirty_y1) = (dirty_x1.max(x1), dirty_y1.max(y1));
+                content_dirty = true;
             }
             cursor_dirty |= active_cursor_shape != hover_shape;
             active_cursor_shape = hover_shape;

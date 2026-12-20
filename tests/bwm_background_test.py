@@ -8,7 +8,7 @@ class Background(unittest.TestCase):
  def test_gradient_and_grid_pixels(self):
   s=(ROOT/'userspace/programs/src/bwm/chrome.rs').read_text()
   helpers='\n'.join(item(s,k) for k in ['pub(super) fn background_pixel(', 'pub(super) fn background_row(', 'pub(super) fn paint_background('])
-  if 'fn background_runs(' in s: helpers+='\n'+item(s,'pub(super) fn background_runs(')
+  if 'fn background_runs(' in s: helpers+='\n'+item(s,'pub(super) fn background_runs(')+'\n'+item(s,'\nfn background_rows(')
   run_rust(self,r'''
 use std::sync::atomic::{AtomicUsize,Ordering};
 static SCALE:AtomicUsize=AtomicUsize::new(1);fn px(n:usize)->usize{n*SCALE.load(Ordering::Relaxed)}

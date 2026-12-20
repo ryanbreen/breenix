@@ -95,7 +95,7 @@ fn reader_probe_reaches_content_instead_of_resize_chrome() {
     }).expect("production Window implementation");
     let methods = [
         "content_x", "content_y", "content_width", "content_height",
-        "total_height", "hit_content", "hit_resize_edge",
+        "total_height", "frame", "hit_content", "hit_resize_edge",
     ].into_iter().map(|name| {
         let mut method = methods.iter().find_map(|item| match item {
             syn::ImplItem::Fn(method) if method.sig.ident == name => Some(method.clone()),
@@ -119,6 +119,10 @@ const RESIZE_GRAB: usize = {grab};
 const BORDER_WIDTH: usize = {border_width};
 const TITLE_BAR_HEIGHT: usize = {title_height};
 fn px(n: usize) -> usize {{ n * 2 }}
+fn pxi(n: i32) -> i32 {{ n * 2 }}
+#[allow(dead_code)]
+#[path = "{look}"]
+mod look;
 #[derive(Debug, PartialEq)]
 enum ResizeEdge {{ TopLeft, TopRight, BottomLeft, BottomRight, Left, Right, Top, Bottom }}
 struct Window {{ x: i32, y: i32, width: usize, height: usize, chromeless: bool }}
@@ -133,7 +137,8 @@ fn main() {{
 }}
 "#, 64 - border as i32, 136 - title as i32 - border as i32,
         1280 + border * 2, 800 + title + border * 2,
-        clear.0, clear.1, exposed.0, exposed.1);
+        clear.0, clear.1, exposed.0, exposed.1,
+        look = concat!(env!("CARGO_MANIFEST_DIR"), "/userspace/programs/src/bwm/look.rs"));
     let dir = std::env::temp_dir().join(format!("ui-reader-probe-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let source = dir.join("probe.rs");

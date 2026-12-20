@@ -25,7 +25,7 @@ impl Font{fn prepare_subpixel(&mut self,texts:&[&[u8]],size:f32)->Result<(),Stri
  let mut font=Some(Font{seen:BTreeSet::new(),calls:0});
  @BODY@
  let font=font.unwrap();assert_eq!(font.calls,1);
- for b in b"0123456789: ETBreenixx-TerminalWM client 11"{
+ for b in b"0123456789: ETBreenixTerminalWM client 11"{
   assert!(font.seen.contains(b),"cold startup coverage for {}",*b as char);
  }
 }

@@ -14,7 +14,8 @@ mod cmd {pub const SCISSOR:u32=99;}
 mod abi {pub mod pipeline {pub const SOLID:u32=1;}}
 const RETRY_MS:u64=2000;const CURSOR_WHITE:u32=0xffffff;const CURSOR_BLACK:u32=0;
 #[derive(Clone,Copy)]pub struct Pointer;
-pub struct Layer {pub window_id:u64,pub content:[i32;4],pub frame:[[i32;4];1],pub frame_len:usize}
+pub struct Layer {pub window_id:u64,pub content:[i32;4],pub frame:Option<Frame>}
+#[derive(Clone,Copy)]pub struct Frame;
 #[derive(Debug)]enum FrameError {NotOwner,Failed(String)}
 pub struct Sampled {pub id:u64,pub sample:u64,pub commit_id:u64,pub width:u32,pub height:u32}
 #[derive(Default)]pub struct Timing {pub presented_ns:u64,pub prepare_ns:u64}
@@ -56,10 +57,11 @@ struct Compositor {desktop:Desktop,context:u64,width:u32,height:u32,full:bool,sc
 impl Compositor {
  fn new()->Self{Self{desktop:Desktop,context:41,width:128,height:80,full:true,scanout:[4,5],next:0,scene:3,last_timing:Timing::default(),last_serial:0,sampled:vec![],check_workspace:Workspace,appbar_top:70,scale:1}}
  fn damage_rects(&self,_:bool,_:&[[i32;4]],_:&[wabi::Rect])->Vec<[i32;4]>{vec![[0,0,128,80]]}
+ fn encode_window(&self,_:&mut Vec<u32>,_:Frame,_:Option<(u64,[i32;4])>,_:[i32;4]){panic!("the fixture's window has no frame")}
  // COMPOSE_METHODS
 }
 // CONTENT_RECT
-fn layer()->Layer{Layer{window_id:7,content:[0,0,10,10],frame:[[0;4]],frame_len:0}}
+fn layer()->Layer{Layer{window_id:7,content:[0,0,10,10],frame:None}}
 fn setup(error:i64){STATE.with(|s|*s.borrow_mut()=State{alive:true,first_error:error,..State::default()});}
 #[test]fn destroyed_source_retries_without_reopening(){
  setup(-2);let mut gpu=Compositor::new();

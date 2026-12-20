@@ -8,8 +8,9 @@ no compositor instructions. Only bwm calls SET_GEOMETRY, WRITE_EVENTS and COMPOS
 The suite defers its scored panel until the end. Each case takes display custody before
 starting bwm. The case observes the complete physical scanout with window operation 22,
 using the 1,024-byte GPU observation record v2, its actual binding and completed readback
-and present fences. Client checks compare the full client rectangle against four literal
-quadrant formulas, with opaque X normalization. The expected colours are independently
+and present fences. Client checks compare the client rectangle against four literal
+quadrant formulas, with opaque X normalization, except where the window's rounded bottom
+corners cut it: past an arc 8.5 logical pixels from each corner square's centre. The expected colours are independently
 written in the case; the case imports no bwm code. A client-buffer capture alone cannot
 pass a composition check.
 
@@ -24,9 +25,11 @@ window entries; both altered observations must fail the same content predicate.
 Sizes here are logical pixels multiplied by the display scale. The suite's literal
 decoration probes use a 32-pixel titlebar, 2-pixel borders, 20-pixel chrome buttons,
 4-pixel button spacing, 28-pixel top bar and 36-pixel appbar. A new window cascades by
-50 pixels in each axis. Minimum outer width is 120 pixels. Focused titlebar RGB is
-`(40,100,220)`, focused border `(60,130,255)`, close button `(200,50,50)`, taskbar
-`(20,22,30)` and appbar `(25,28,38)`. These literals judge bwm's output, not a renderer
+50 pixels in each axis. Minimum outer width is 120 pixels. On a focused window the probed
+titlebar row is RGB `(51,55,68)`, the border `(88,94,113)`, and the close button
+`(74,79,95)`, or `(226,74,78)` under the pointer. The outer corners are rounded, so the
+corner pixel of the window's rectangle shows neither. The taskbar probe reads `(20,22,30)`
+and the appbar probe `(25,28,38)`: each bar is a tint over the wallpaper. These literals judge bwm's output, not a renderer
 or geometry helper imported from bwm.
 
 Resize cases use the current owner-mediated v2 protocol: bwm sends ResizeRequested,

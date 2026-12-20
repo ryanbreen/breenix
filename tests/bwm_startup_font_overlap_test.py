@@ -55,7 +55,7 @@ impl CachedFont {
  fn new(_font:Font,cap:usize)->Self{assert_eq!(cap,256);Self{prepared:false}}
  fn observe_phases(&mut self,observer:fn(&'static str)){observer("font-observed");}
  fn prepare_subpixel(&mut self,texts:&[&[u8]],size:f32)->Result<(),String>{
-  assert_eq!(texts,&[b"Breenix".as_slice(),b"00:00:00 ET".as_slice(),b"0123456789: ET".as_slice(),b"x-".as_slice()]);assert_eq!(size,28.0);
+  assert_eq!(texts,&[b"Breenix".as_slice(),b"00:00:00 ET".as_slice(),b"0123456789: ET".as_slice()]);assert_eq!(size,28.0);
   STARTED.lock().unwrap().take().unwrap().send(()).unwrap();
   HELD.lock().unwrap().as_ref().unwrap().recv_timeout(std::time::Duration::from_millis(250)).expect("background preparation remained serialized after the font join");
   self.prepared=true;Ok(())

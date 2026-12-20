@@ -22,6 +22,9 @@ mod desk;
 #[path = "../../../userspace/programs/src/bwm/geometry.rs"]
 mod geometry;
 #[allow(dead_code)]
+#[path = "../../../userspace/programs/src/bwm/look.rs"]
+mod look;
+#[allow(dead_code)]
 #[path = "../../../userspace/programs/src/bwm/gesture.rs"]
 mod gesture;
 use geometry::ResizeEdge;

@@ -60,7 +60,9 @@ mod gpu {
 struct Desktop;
 impl Desktop{fn read_rect(&self,r:[usize;4],out:&mut[u8],stride:usize)->Result<(),i64>{independent_read(false);assert_eq!(stride,r[2]*4);fill(r.map(|x|x as u32),out,false);Ok(())}}
 struct Sample{ id:u64,width:u32,height:u32,commit_id:u64 }
-struct Layer{window_id:u64,frame:[[i32;4];3],frame_len:usize}
+#[allow(dead_code)]#[path="@LOOK@"]mod look;
+struct Layer{window_id:u64,frame:Option<Frame>}
+#[derive(Clone,Copy)]struct Frame{rect:[i32;4],focused:bool,shadow_top:i32}
 #[derive(Clone,Copy)]struct Pointer{x:i32,y:i32,shape:u32}
 const CURSOR_WHITE:u32=0xffffffff;const CURSOR_BLACK:u32=0xff000000;
 fn pointer_bitmap(_:u32)->&'static[&'static[u8]]{&[b"#o",b"o#"]}
@@ -95,11 +97,12 @@ impl Compositor {
  match c.check_area(0,&[],None,[13,7,2559,1599],false){Err(CheckError::Failed(s))=>assert!(s.contains("pixel (2558, 1598)"),"{s}"),Err(CheckError::Moved(s))=>panic!("{s}"),Ok((n,_))=>panic!("missed late mismatch after {n}")}
  *BAD.lock().unwrap()=None;
  // A chrome-only layer samples the desktop itself. It must retain the full
- // comparison without sending its other 1590 rows through the pixel oracle.
+ // comparison without sending its other 1590 rows through the layered oracle.
+ // The frame is too short for rounded corners and so has no shadow.
  PIXELS.store(0,std::sync::atomic::Ordering::Relaxed);
- let layers=[Layer{window_id:7,frame:[[0,10,2560,20];3],frame_len:1}];
+ let layers=[Layer{window_id:7,frame:Some(Frame{rect:[0,10,2560,20],focused:true,shadow_top:0})}];
  assert_eq!(c.check_area(0,&layers,None,[0,0,2560,1600],false).unwrap().0,4096000);
- assert_eq!(PIXELS.load(std::sync::atomic::Ordering::Relaxed),0,"chrome-only rows used the per-pixel layer oracle");
+ assert_eq!(PIXELS.load(std::sync::atomic::Ordering::Relaxed),0,"chrome-only rows used the layered oracle");
  let allocated=BUFFERS.load(std::sync::atomic::Ordering::Relaxed);
  assert_eq!(c.check_area(0,&layers,None,[0,0,2560,1600],false).unwrap().0,4096000);
  assert_eq!(BUFFERS.load(std::sync::atomic::Ordering::Relaxed),allocated,"steady checks allocated fresh readback buffers");
@@ -124,5 +127,5 @@ impl Compositor {
  assert_eq!(c.check_area(0,&[],None,[0,0,2560,1600],false).unwrap().0,4096000);
  assert_eq!(BUFFERS.load(std::sync::atomic::Ordering::Relaxed),allocated,"interruption discarded reusable readback storage");
 }
-'''.replace('CONSTANTS',constants+'\n'+'#[derive(Default)]'+item(source,'struct CheckWorkspace {')+'\n'+item(source,'fn resize_readback(')+'\n'+item(source,'fn client_buffer(')+'\n'+(item(source,'fn equal_row(') if 'fn equal_row(' in source else '')).replace('@CHECK@',item(source,'pub fn check_area(')+'\n'+item(source,'fn check_area_with(')+'\n'+interruptible+'\n'+item(source,'fn check_area_into(')).replace('@EXPECTED@',item(source,'fn expected(').replace('-> u32 {', '-> u32 { PIXELS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);', 1)))
+'''.replace('CONSTANTS',constants+'\n'+'#[derive(Default)]'+item(source,'struct CheckWorkspace {')+'\n'+item(source,'fn resize_readback(')+'\n'+item(source,'fn client_buffer(')+'\n'+(item(source,'fn equal_row(') if 'fn equal_row(' in source else '')).replace('@LOOK@',str(ROOT/'userspace/programs/src/bwm/look.rs')).replace('@CHECK@',item(source,'pub fn check_area(')+'\n'+item(source,'fn check_area_with(')+'\n'+interruptible+'\n'+item(source,'fn check_area_into(')).replace('@EXPECTED@',item(source,'fn expected_row(').replace('x0: i32, y: i32) {', 'x0: i32, y: i32) { PIXELS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);', 1)))
 if __name__=='__main__':unittest.main()

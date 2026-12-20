@@ -271,6 +271,9 @@ name = "bwm_gesture"
 name = "bwm_input_backlog_structure"
 
 [[test]]
+name = "bwm_look"
+
+[[test]]
 name = "bwm_latency_pacing"
 
 [[test]]

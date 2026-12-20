@@ -145,7 +145,7 @@ pub fn epochs_acked() -> CaseResult {
 /// Compare only the taskbar clock's region with literal expected text, using
 /// the certified font renderer. This is not a whole-desktop chrome golden.
 fn taskbar(expected: &[u8; 11]) -> Result<(), String> {
-    use libgfx::{bitmap_font, color::Color, surface::{Format, Surface}, ttf_font::{self, CachedFont, Font, TextRun}};
+    use libgfx::{bitmap_font, color::Color, shapes::fill_rect, surface::{Format, Surface}, ttf_font::{self, CachedFont, Font, TextRun}};
     let mode = libbreenix::gpu::current_mode().map_err(|e| e.to_string())?;
     let large = bitmap_font::metrics_at(bitmap_font::RasterHeight::Size32);
     let scale = if mode.width as usize / large.char_width >= 128
@@ -155,15 +155,28 @@ fn taskbar(expected: &[u8; 11]) -> Result<(), String> {
     let width = mode.width as usize;
     let height = 28 * scale;
     let mut reference = Surface::new(width, height, Format::BGRX).map_err(|e| e.to_string())?;
-    reference.clear(Color::rgb(20, 22, 30));
+    // The bar: its tint, then its edge line's, at alpha 219 over the wallpaper's gradient and grid.
+    let rows = mode.height as usize;
+    reference.batch(|bar| for y in 0..height {
+        let t = (y * 255 / rows) as u32;
+        let tint: [u32; 3] = if y < height - scale { [17, 19, 23] } else { [34, 37, 46] };
+        let blend = |grid: [u32; 3]| {
+            let wall = [12 + t / 12 + grid[0], 16 + t / 20 + grid[1], 38 + t / 6 + grid[2]];
+            let [r, g, b]: [u8; 3] = core::array::from_fn(|i| (tint[i] + (wall[i] * 36 + 127) / 255) as u8);
+            Color::rgb(r, g, b)
+        };
+        let (plain, line) = (blend([0; 3]), blend([6, 8, 12]));
+        fill_rect(bar, 0, y as i32, width as i32, 1, if y % (64 * scale) == 0 { line } else { plain });
+        for x in (0..width).step_by(64 * scale) { fill_rect(bar, x as i32, y as i32, 1, 1, line); }
+    });
     let mut font = CachedFont::new(Font::parse(&std::fs::read("/usr/share/fonts/DejaVuSans.ttf").map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?, 256);
-    let x = width - expected.len() * metrics.char_width - 8 * scale;
+    let x = width as i32 - ttf_font::text_width_bytes(&mut font, expected, 14.0 * scale as f32) - 12 * scale as i32;
     let y = (height - metrics.line_height()) / 2 + scale;
     let clip = reference.clip();
     ttf_font::draw_runs_subpixel(&mut reference, &mut font, &[TextRun {
-        bytes: expected, x: x as i32, y: y as i32, size: 14.0 * scale as f32,
-        fg: Color::rgb(180, 185, 195), clip,
+        bytes: expected, x, y: y as i32, size: 14.0 * scale as f32,
+        fg: Color::rgb(196, 201, 212), clip,
     }]);
     let left = width.saturating_sub(320 * scale);
     let stride = (width - left) * 4;

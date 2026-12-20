@@ -44,7 +44,7 @@ struct Font{seen:BTreeSet<u8>}impl Font{fn prepare_subpixel(&mut self,t:&[&[u8]]
 #[test]fn every_first_window_glyph_is_warm(){
  let windows=[Window{window_id:1,chromeless:false,title:b"startup app".to_vec(),title_len:11},Window{window_id:2,chromeless:false,title:b"Q".to_vec(),title_len:1}];let stack=Stack;let mut ui_font=Some(Font{seen:BTreeSet::new()});
  let result:Result<(),String>=(||{@BODY@})();result.unwrap();
- let seen=&ui_font.unwrap().seen;for b in b"startup appx-"{assert!(seen.contains(b),"cold chrome glyph {} remained after warmup",*b as char);}assert!(!seen.contains(&b'Q'));
+ let seen=&ui_font.unwrap().seen;for b in b"startup app"{assert!(seen.contains(b),"cold chrome glyph {} remained after warmup",*b as char);}assert!(!seen.contains(&b'Q'));
 }
 '''.replace('@BODY@',body))
 

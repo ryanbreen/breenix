@@ -24,7 +24,12 @@ pub struct TabBar {
     selected: usize,
     scroll: usize,
     hovered: Option<usize>,
+    pills: bool,
 }
+
+/// The widest pill, and the strip's margin beside the first one.
+const PILL_WIDTH: i32 = 160;
+const PILL_MARGIN: i32 = 4;
 
 impl TabBar {
     /// Create a tab bar occupying `rect` with the given tab labels.
@@ -39,7 +44,15 @@ impl TabBar {
             selected: 0,
             scroll: 0,
             hovered: None,
+            pills: false,
         }
+    }
+
+    /// Draw the tabs as a slim strip whose selected tab is a rounded pill, from the left.
+    /// The theme's active and hover fills are the pills', and its panel the strip's.
+    pub fn with_pills(mut self) -> Self {
+        self.pills = true;
+        self
     }
 
     /// The index of the currently selected tab.
@@ -129,7 +142,12 @@ impl TabBar {
     }
     fn tab_rect(&self, index: usize) -> Rect {
         if !self.overflowing() {
-            let w = self.rect.w / self.labels.len().max(1) as i32;
+            let count = self.labels.len().max(1) as i32;
+            if self.pills {
+                let w = ((self.rect.w - 2 * PILL_MARGIN) / count).clamp(0, PILL_WIDTH);
+                return Rect::new(self.rect.x + PILL_MARGIN + index as i32 * w, self.rect.y, w, self.rect.h);
+            }
+            let w = self.rect.w / count;
             return Rect::new(self.rect.x + index as i32 * w, self.rect.y, w, self.rect.h);
         }
         let start: i32 = (0..index).map(|i| self.min_width(i)).sum();
@@ -215,6 +233,18 @@ impl TabBar {
             }
             let is_selected = i == self.selected;
             let is_hovered = self.hovered == Some(i);
+
+            if self.pills {
+                let fill = if is_selected { Some(theme.widget_bg_active) }
+                    else if is_hovered { Some(theme.widget_bg_hover) } else { None };
+                if let Some(fill) = fill {
+                    let h = r.h - 6;
+                    shapes::rounded_rect(fb, r.x + 1, r.y + 3, r.w - 2, h, h / 2, fill);
+                }
+                let color = if self.enabled && is_selected { theme.text_primary } else { theme.text_secondary };
+                text::draw_label(fb, label, &r, 12.0, color, theme);
+                continue;
+            }
 
             // Tab background
             let bg = if is_selected {

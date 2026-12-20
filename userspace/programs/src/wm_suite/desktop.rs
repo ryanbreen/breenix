@@ -405,8 +405,17 @@ impl Screen {
                 c.id, c.commit
             ),
         )?;
+        // bwm's rounded corners, of radius 10 around the 2-pixel frame, cut the client's bottom
+        // corners: past this arc, 8.5 from its centre, the border or the desktop shows.
+        let k = gpu::current_mode().map_err(|e| format!("CURRENT_MODE: {e}"))?.scale;
+        let cut = |x: u32, y: u32| {
+            let (dx, dy) = (x.min(c.width - 1 - x), c.height - 1 - y);
+            let side = 8 * k;
+            let (dx, dy) = ((2 * side).saturating_sub(2 * dx + 1), (2 * side).saturating_sub(2 * dy + 1));
+            dx != 0 && dy != 0 && dx * dx + dy * dy > 17 * 17 * k * k
+        };
         for y in 0..c.height {
-            for x in 0..c.width {
+            for x in (0..c.width).filter(|&x| !cut(x, y)) {
                 let q = (if x >= c.width / 2 { 1 } else { 0 })
                     + (if y >= c.height / 2 { 2 } else { 0 });
                 let expected = 0xff00_0000
