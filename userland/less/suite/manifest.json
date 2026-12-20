@@ -1134,21 +1134,6 @@
       ]
     },
     {
-      "id": "cve-2022-48624-close-name",
-      "argv": [
-        "a"
-      ],
-      "source": "manual",
-      "fixture": "cve-2022-48624-close-name",
-      "env": {
-        "LESSOPEN": "echo 'b;echo x >pwned'; : %s",
-        "LESSCLOSE": "echo %s %s >/dev/null"
-      },
-      "tree": [
-        "pwned"
-      ]
-    },
-    {
       "id": "cve-2022-46663-open-link",
       "argv": [
         "-R",

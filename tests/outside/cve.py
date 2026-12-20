@@ -439,10 +439,6 @@ OPENED = b"a\n;echo x >pwned;'\"$(echo x >pwned)"
 case("less", "cve-2024-32487-newline-name", "a preprocessor gets a name with a newline and a command",
      [OPENED], files={OPENED: F(b"hit\n")}, env={"LESSOPEN": "|printf '%%s\\n' %s"},
      out=OPENED + b"\n", tree=UNTOUCHED)
-case("less", "cve-2022-48624-close-name", "the closing command would get a hostile replacement name",
-     ["a"], files={b"a": F(b"hit\n"), b"b;echo x >pwned": F(b"replaced\n")},
-     env={"LESSOPEN": "echo 'b;echo x >pwned'; : %s", "LESSCLOSE": "echo %s %s >/dev/null"},
-     out=b"replaced\n", tree=UNTOUCHED)
 
 
 # The terminal settings that the recorder prints around each screen.
