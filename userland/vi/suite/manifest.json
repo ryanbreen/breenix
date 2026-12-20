@@ -121,6 +121,123 @@
         {"signal": 1},
         {"exit": true, "terminal_only": true}
       ]
+    },
+    {
+      "id": "cve-2019-12735-source",
+      "argv": [
+        "doc"
+      ],
+      "source": "manual",
+      "fixture": "cve-2019-12735-source",
+      "env": {
+        "TERM": "xterm",
+        "VIMINIT": "set nocompatible"
+      },
+      "tree": [
+        "pwned"
+      ],
+      "steps": [
+        {
+          "wait": "end",
+          "row": 2,
+          "col": 1
+        },
+        {
+          "send": ":q!"
+        },
+        {
+          "wait": ":q!",
+          "row": 24,
+          "col": 1
+        },
+        {
+          "screen": true
+        },
+        {
+          "send": "\r"
+        },
+        {
+          "exit": true
+        }
+      ]
+    },
+    {
+      "id": "cve-2002-1377-libcall",
+      "argv": [
+        "doc"
+      ],
+      "source": "manual",
+      "fixture": "cve-2002-1377-libcall",
+      "env": {
+        "TERM": "xterm",
+        "VIMINIT": "set nocompatible"
+      },
+      "tree": [
+        "pwned"
+      ],
+      "steps": [
+        {
+          "wait": "end",
+          "row": 2,
+          "col": 1
+        },
+        {
+          "send": ":q!"
+        },
+        {
+          "wait": ":q!",
+          "row": 24,
+          "col": 1
+        },
+        {
+          "screen": true
+        },
+        {
+          "send": "\r"
+        },
+        {
+          "exit": true
+        }
+      ]
+    },
+    {
+      "id": "cve-2016-1248-filetype",
+      "argv": [
+        "doc"
+      ],
+      "source": "manual",
+      "fixture": "cve-2016-1248-filetype",
+      "env": {
+        "TERM": "xterm",
+        "VIMINIT": "set nocompatible"
+      },
+      "tree": [
+        "pwned"
+      ],
+      "steps": [
+        {
+          "wait": "end",
+          "row": 2,
+          "col": 1
+        },
+        {
+          "send": ":q!"
+        },
+        {
+          "wait": ":q!",
+          "row": 24,
+          "col": 1
+        },
+        {
+          "screen": true
+        },
+        {
+          "send": "\r"
+        },
+        {
+          "exit": true
+        }
+      ]
     }
   ]
 }

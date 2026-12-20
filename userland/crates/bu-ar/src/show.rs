@@ -1,5 +1,5 @@
 //! ar(1) listing, printing, and extraction.
-use super::{line, publish, Member, Options, Result, Source};
+use super::{line, publish, shown, Member, Options, Result, Source};
 use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -76,7 +76,7 @@ fn list(m: &Member, name: &[u8], verbose: bool, offsets: bool) -> Result<()> {
             date(m.attrs.date)
         )?;
     }
-    out.write_all(name)?;
+    out.write_all(&shown(name))?;
     if offsets {
         write!(out, " {:#x}", m.offset)?;
     }
@@ -146,7 +146,7 @@ impl Options {
                 b't' => list(m, name, self.verbose, self.offsets)?,
                 b'p' => {
                     if self.verbose {
-                        line(&[&b"\n<"[..], name, b">\n"].concat())?;
+                        line(&[&b"\n<"[..], &shown(name), b">\n"].concat())?;
                     }
                     m.copy(archive, &mut io::stdout().lock())?;
                 }

@@ -5,10 +5,12 @@ use std::{
     fs::File,
     io::BufReader,
     net::{SocketAddr, TcpStream},
+    os::unix::fs::DirBuilderExt,
     rc::Rc,
     time::{Duration, Instant},
 };
 const URL: Error = (3, "invalid URL");
+const DEFAULT_REDIRECTS: usize = 50;
 const TIME: Error = (28, "Operation timed out");
 fn duration(opt: Option<&[u8]>) -> Result<Option<Duration>> {
     opt.map(|v| {
@@ -128,6 +130,7 @@ fn request(
     verb: &[u8],
     body: Option<&[u8]>,
     auth: &mut Auth,
+    offset: u64,
 ) -> Result<Vec<u8>> {
     if !token_name(verb) {
         return Err(BAD);
@@ -199,7 +202,9 @@ fn request(
     if let Some(value) = opts.get("referer") {
         default(b"Referer", value)?
     }
-    if let Some(range) = opts.get("range") {
+    if offset > 0 {
+        default(b"Range", format!("bytes={offset}-").as_bytes())?
+    } else if let Some(range) = opts.get("range") {
         default(b"Range", &[b"bytes=".as_slice(), range].concat())?
     }
     if let Some(value) = opts.get("cookie").filter(|_| origin.allows(url, false)) {
@@ -248,6 +253,79 @@ fn output(path: Option<&OsStr>) -> Result<Box<dyn Write>> {
         Some(p) if p != "-" => Ok(Box::new(File::create(p).map_err(|_| WRITE)?)),
         _ => Ok(Box::new(io::stdout())),
     }
+}
+const RANGE: Error = (33, "Cannot resume at the requested offset");
+
+fn resume_offset(opts: &Options, path: Option<&OsStr>) -> Result<u64> {
+    let Some(value) = opts.get("continue-at") else {
+        return Ok(0);
+    };
+    if value != b"-" || opts.has("range") {
+        return Err(BAD);
+    }
+    let Some(path) = path else {
+        return Ok(0);
+    };
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(meta.len()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(_) => Err(WRITE),
+    }
+}
+
+fn check_range(reply: &Response, offset: u64) -> Result<()> {
+    let mut fields = reply.headers(b"Content-Range");
+    let (unit, span) = split(fields.next().ok_or(RANGE)?, b' ');
+    let (bounds, total) = split(span, b'/');
+    let (start, end) = split(bounds, b'-');
+    let number = |s: &[u8]| {
+        std::str::from_utf8(s)
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or(RANGE)
+    };
+    if fields.next().is_some() || !unit.eq_ignore_ascii_case(b"bytes") {
+        return Err(RANGE);
+    }
+    if reply.status == 416 && bounds == b"*" && total.iter().all(u8::is_ascii_digit) {
+        return (number(total)? == offset).then_some(()).ok_or(RANGE);
+    }
+    let end = number(end)?;
+    if reply.status != 206
+        || number(start)? != offset
+        || end < offset
+        || (total != b"*" && end >= number(total)?)
+        || reply.length().is_some_and(|len| len != end - offset + 1)
+    {
+        return Err(RANGE);
+    }
+    Ok(())
+}
+
+fn destination(opts: &Options, path: Option<&OsStr>, offset: u64) -> Result<Box<dyn Write>> {
+    if let Some(p) = path {
+        if opts.has("create-dirs") {
+            if let Some(parent) = std::path::Path::new(p).parent() {
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o750)
+                    .create(parent)
+                    .map_err(|_| WRITE)?;
+            }
+        }
+        if opts.has("continue-at") {
+            let file = File::options()
+                .append(true)
+                .create(offset == 0)
+                .open(p)
+                .map_err(|_| WRITE)?;
+            if file.metadata().map_err(|_| WRITE)?.len() != offset {
+                return Err(RANGE);
+            }
+            return Ok(Box::new(file));
+        }
+    }
+    output(path)
 }
 #[derive(Default)]
 struct Report {
@@ -322,6 +400,7 @@ pub(super) fn fetch(
     raw: &[u8],
     dest: Option<Option<&OsStr>>,
     mut body: Option<&[u8]>,
+    dump: &mut Option<Box<dyn Write>>,
 ) -> Result<()> {
     let start = Instant::now();
     let deadline = duration(opts.get("max-time"))?
@@ -352,16 +431,20 @@ pub(super) fn fetch(
         }
         _ => dest.flatten(),
     };
-    let mut sink = None;
-    let mut dump = opts
-        .get("dump-header")
-        .map(|p| output(Some(OsStr::from_bytes(p))))
-        .transpose()?;
+    let path = path.filter(|p| *p != "-");
+    let offset = resume_offset(opts, path)?;
+    if dump.is_none() {
+        if let Some(p) = opts.get("dump-header") {
+            *dump = Some(output(Some(OsStr::from_bytes(p)))?);
+        }
+    }
     let mut auth = opts.auth(&origin)?;
     let mut url = origin.clone();
     let head = opts.has("head");
+    let include = head || opts.has("include");
+    let mut pending = Vec::new();
     let limit = match opts.get("max-redirs") {
-        None => 50,
+        None => DEFAULT_REDIRECTS,
         Some(b"-1") => usize::MAX,
         Some(n) => std::str::from_utf8(n)
             .ok()
@@ -382,7 +465,7 @@ pub(super) fn fetch(
             } else {
                 b"GET"
             });
-            let req = request(opts, &origin, &url, verb, body, &mut auth)?;
+            let req = request(opts, &origin, &url, verb, body, &mut auth, offset)?;
             let tcp = connect(opts, &url, deadline)?;
             info.remote = tcp.tcp.peer_addr().ok().map(|a| a.ip());
             if opts.has("verbose") {
@@ -414,7 +497,7 @@ pub(super) fn fetch(
             if opts.has("verbose") {
                 eprintln!("< HTTP {status}")
             }
-            if let Some(file) = &mut dump {
+            if let Some(file) = dump {
                 file.write_all(&headers).map_err(|_| WRITE)?
             }
             if status == 401
@@ -425,24 +508,24 @@ pub(super) fn fetch(
                 answered = true;
                 continue;
             }
-            let fail = status >= 400 && (opts.has("fail") || opts.has("fail-with-body"));
-            if !fail || !opts.has("fail") {
-                if sink.is_none() {
-                    sink = Some(output(path)?)
-                }
-                if head || opts.has("include") {
-                    sink.as_mut()
-                        .unwrap()
-                        .write_all(&headers)
-                        .map_err(|_| WRITE)?
-                }
-            }
             if opts.has("location") && matches!(status, 301 | 302 | 303 | 307 | 308) {
                 if let Some(location) = reply.header(b"location") {
+                    if include && path.is_none() {
+                        io::stdout().write_all(&headers).map_err(|_| WRITE)?;
+                    }
                     if info.hops == limit {
                         return Err((47, "too many redirects"));
                     }
                     url = url.resolve(location).map_err(|_| URL)?;
+                    if include && path.is_some() {
+                        // Keep -i and -I out of the destination until success.
+                        // Even with unlimited hops, retain at most the default
+                        // chain's worth of full-size bu-http header blocks.
+                        if pending.len() + headers.len() > DEFAULT_REDIRECTS * 65536 {
+                            return Err((56, "redirect headers too large"));
+                        }
+                        pending.extend_from_slice(&headers);
+                    }
                     if matches!(status, 301..=303) {
                         body = None
                     }
@@ -452,16 +535,30 @@ pub(super) fn fetch(
                 }
             }
 
-            if !head && (!fail || !opts.has("fail")) {
-                info.size = reply
-                    .copy_body(&mut input, sink.as_mut().unwrap())
-                    .map_err(transport)?;
+            let http_error = (22, "The requested URL returned an error");
+            if offset > 0 && status == 416 && check_range(&reply, offset).is_ok() {
+                // The requested range starts at EOF. Discard any error body.
+                return (resume_offset(opts, path)? == offset)
+                    .then_some(())
+                    .ok_or(RANGE);
             }
-            if let Some(mut out) = sink {
-                out.flush().map_err(|_| WRITE)?
+            if status >= 400 && opts.has("fail") {
+                return Err(http_error);
             }
-            return if fail {
-                Err((22, "The requested URL returned an error"))
+            if offset > 0 {
+                check_range(&reply, offset)?;
+            }
+            let mut sink = destination(opts, path, offset)?;
+            if include {
+                sink.write_all(&pending).map_err(|_| WRITE)?;
+                sink.write_all(&headers).map_err(|_| WRITE)?;
+            }
+            if !head {
+                info.size = reply.copy_body(&mut input, &mut sink).map_err(transport)?;
+            }
+            sink.flush().map_err(|_| WRITE)?;
+            return if status >= 400 && opts.has("fail-with-body") {
+                Err(http_error)
             } else {
                 Ok(())
             };

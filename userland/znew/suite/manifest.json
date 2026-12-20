@@ -53,6 +53,31 @@
         "big.Z",
         "big.gz"
       ]
+    },
+    {
+      "id": "cve-2003-0367-planted-link",
+      "argv": [
+        "-f",
+        "dest/a.Z"
+      ],
+      "source": "manual",
+      "fixture": "cve-2003-0367-planted-link",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2003-0367-dangling-link",
+      "argv": [
+        "dest/a.Z"
+      ],
+      "source": "manual",
+      "fixture": "cve-2003-0367-dangling-link",
+      "tree": [
+        "dest",
+        "outside"
+      ]
     }
   ]
 }

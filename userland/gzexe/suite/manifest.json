@@ -25,6 +25,19 @@
       "tree": [
         "run"
       ]
+    },
+    {
+      "id": "cve-1999-1332-planted-link",
+      "argv": [
+        "-d",
+        "dest/run"
+      ],
+      "source": "manual",
+      "fixture": "cve-1999-1332-planted-link",
+      "tree": [
+        "dest",
+        "outside"
+      ]
     }
   ]
 }

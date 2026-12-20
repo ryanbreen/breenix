@@ -218,6 +218,118 @@
           "mtime": true
         }
       ]
+    },
+    {
+      "id": "cve-2015-1197-link-member",
+      "argv": [
+        "-id",
+        "--no-absolute-filenames",
+        "-D",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2015-1197-link-member",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2023-7207-existing-link",
+      "argv": [
+        "-id",
+        "--no-absolute-filenames",
+        "-D",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2023-7207-existing-link",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2014-9112-huge-link",
+      "argv": [
+        "-id",
+        "-D",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2014-9112-huge-link",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2016-2037-empty-name",
+      "argv": [
+        "-id",
+        "-D",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2016-2037-empty-name",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2005-1229-parent",
+      "argv": [
+        "-id",
+        "-D",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2005-1229-parent",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2023-39810-rooted-parent",
+      "argv": [
+        "-id",
+        "-D",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2023-39810-rooted-parent",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2010-4226-link-then-file",
+      "argv": [
+        "-idu",
+        "-D",
+        "dest"
+      ],
+      "source": "manual",
+      "fixture": "cve-2010-4226-link-then-file",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2025-46394-list-name",
+      "argv": [
+        "-itF",
+        "a.cpio"
+      ],
+      "source": "manual",
+      "fixture": "cve-2025-46394-list-name",
+      "env": {
+        "BTEST_TERMINAL": "1"
+      }
     }
   ]
 }

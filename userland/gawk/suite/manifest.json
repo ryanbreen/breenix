@@ -465,6 +465,13 @@
         "BEGIN{print \"first\"; print system(\"x='a  b'; echo \\\"$x\\\"; exit 3\"); c=\"for i in 1 2; do echo line $i; done\"; while((c | getline x)>0) print x; print close(c); c=\"read -r a; echo \\\"got $a\\\"; exit 4\"; print \"in\" | c; print close(c); c=\"while read -r a; do echo \\\"<$a>\\\"; done\"; print \"both\" |& c; close(c,\"to\"); c |& getline y; print y, close(c)}"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "cve-2023-4156-argument-number",
+      "argv": [
+        "BEGIN { printf \"%9$s%1$s\\n\", \"a\" }"
+      ],
+      "source": "manual"
     }
   ]
 }

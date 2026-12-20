@@ -168,6 +168,7 @@
       ],
       "source": "gnu"
     },
-    {"id": "together", "source": "gnu", "argv": ["-P2", "-n2", "/bin/sh", "-c", ": >$0; while test ! -e $1; do :; done; echo met"]}
+    {"id": "together", "source": "gnu", "argv": ["-P2", "-n2", "/bin/sh", "-c", ": >$0; while test ! -e $1; do :; done; echo met"]},
+    {"id": "fit", "argv": ["-0", "-s", "13", "-n", "2", "echo", "x"], "source": "gnu", "env": {"LC_ALL": "C"}}
   ]
 }

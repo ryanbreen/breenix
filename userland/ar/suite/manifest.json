@@ -30,6 +30,76 @@
     {"id":"plugin","source":"manual","argv":["r","--plugin","foo","lib.a"]},
     {"id":"target","source":"manual","argv":["r","--target=foo","lib.a"]},
     {"id":"symbols","source":"gnu","fixture":"object","argv":["rcsD","lib.a","symbol.o"],"tree":["lib.a"]},
-    {"id":"no-index","source":"gnu","fixture":"object","argv":["rcS","lib.a","symbol.o"],"tree":["lib.a"]}
+    {"id":"no-index","source":"gnu","fixture":"object","argv":["rcS","lib.a","symbol.o"],"tree":["lib.a"]},
+    {
+      "id": "cve-2014-8737-parent",
+      "argv": [
+        "x",
+        "--output=dest",
+        "a.a"
+      ],
+      "source": "manual",
+      "fixture": "cve-2014-8737-parent",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2014-8737-rooted",
+      "argv": [
+        "x",
+        "--output=dest",
+        "a.a"
+      ],
+      "source": "manual",
+      "fixture": "cve-2014-8737-rooted",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2014-8738-table-end",
+      "argv": [
+        "t",
+        "a.a"
+      ],
+      "source": "manual",
+      "fixture": "cve-2014-8738-table-end",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2014-8738-table-size",
+      "argv": [
+        "t",
+        "a.a"
+      ],
+      "source": "manual",
+      "fixture": "cve-2014-8738-table-size",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2025-46394-list-name",
+      "argv": [
+        "t",
+        "a.a"
+      ],
+      "source": "manual",
+      "fixture": "cve-2025-46394-list-name",
+      "env": {
+        "BTEST_TERMINAL": "1"
+      },
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    }
   ]
 }

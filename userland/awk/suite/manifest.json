@@ -116,6 +116,15 @@
         "BEGIN{srand(0);print (rand()>0)}"
       ],
       "source": "gnu"
-    }
+    },
+    {
+      "id": "cve-2021-42378-reused-field",
+      "argv": [
+        "{ $0 = $1 = $2 $(NF = 1); print }"
+      ],
+      "source": "manual"
+    },
+    {"id": "length-c", "argv": ["{print length(),substr($0,80,1)} length > 80"], "source": "gnu", "env": {"LC_ALL": "C"}},
+    {"id": "length-utf8", "argv": ["{print length(),substr($0,80,1)} length > 80"], "source": "gnu", "env": {"LC_ALL": "C.UTF-8"}}
   ]
 }

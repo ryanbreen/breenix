@@ -10,7 +10,7 @@ use std::{
     collections::BTreeSet,
     ffi::OsString,
     fs::File,
-    io::{self, Read, Result, Seek, Write},
+    io::{self, IsTerminal, Read, Result, Seek, Write},
     os::unix::ffi::OsStringExt,
     process::ExitCode,
 };
@@ -207,23 +207,30 @@ impl Options {
             }
             return out.flush();
         }
+        let terminal = out.is_terminal();
         if self.quiet == 0 {
             out.write_all(b"Archive:  ")?;
             line(&mut out, &self.archive)?;
             if !directory.comment.is_empty() {
-                line(&mut out, &directory.comment)?;
+                line(&mut out, &remark(&directory.comment, terminal))?;
             }
         }
         let zone = Zone::load(std::env::var("TZ").ok().as_deref()).unwrap_or_else(|_| Zone::utc());
         if self.list {
-            self.listing(&mut out, &directory.entries, &zone)?;
+            self.listing(&mut out, &directory.entries, &zone, terminal)?;
         } else {
             self.extract(&mut out, directory.entries, r, &zone, work)?;
         }
         out.flush()
     }
 
-    fn listing(&self, out: &mut impl Write, entries: &[Member], zone: &Zone) -> Result<()> {
+    fn listing(
+        &self,
+        out: &mut impl Write,
+        entries: &[Member],
+        zone: &Zone,
+        terminal: bool,
+    ) -> Result<()> {
         // Columns and quiet levels from the Linux list and quiet captures.
         if self.quiet < 2 {
             writeln!(
@@ -238,9 +245,9 @@ impl Options {
                 .and_then(|t| zone.format(t, "%Y-%m-%d %H:%M").ok())
                 .unwrap_or_else(|| "1980-00-00 00:00".into());
             write!(out, "{:9}  {date}   ", e.size)?;
-            line(out, &e.name)?;
+            line(out, &shown(&e.name, terminal))?;
             if self.quiet == 0 && !e.comment.is_empty() {
-                line(out, &e.comment)?;
+                line(out, &remark(&e.comment, terminal))?;
             }
             total += e.size;
         }
@@ -310,6 +317,7 @@ impl Options {
             _ => "unpacking",
         };
         write!(out, " {action:>10}: ")?;
+        let name = shown(name, io::stdout().is_terminal());
         let mut len = name.len();
         if !self.dir.is_empty() {
             out.write_all(&self.dir)?;
@@ -319,7 +327,7 @@ impl Options {
                 len += 1;
             }
         }
-        out.write_all(name)?;
+        out.write_all(&name)?;
         if e.kind == DIR {
             out.write_all(b"/")?;
         } else {
@@ -327,6 +335,51 @@ impl Options {
         }
         writeln!(out)
     }
+}
+
+/// A member name as the reference lists it, with ASCII controls as ^X. A
+/// terminal also gets an escape for DEL and for U+0080 to U+009F.
+fn shown(name: &[u8], terminal: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(name.len());
+    for &b in name {
+        if b < b' ' {
+            out.extend([b'^', b ^ 0x40]);
+        } else {
+            out.push(b);
+        }
+    }
+    bu_quote::shown(&out, terminal).into_owned()
+}
+
+/// A comment can have several lines. The reference drops its carriage
+/// returns and writes only ESC as ^[. A terminal gets no other control.
+fn remark(text: &[u8], terminal: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    for part in text.split_inclusive(|b| b"\r\n\t\x1b".contains(b)) {
+        let (last, rest) = part.split_last().expect("a split part has a byte");
+        let (body, end): (_, &[u8]) = match last {
+            b'\r' => (rest, b""),
+            b'\n' => (rest, b"\n"),
+            b'\t' => (rest, b"\t"),
+            b'\x1b' => (rest, b"^["),
+            _ => (part, b""),
+        };
+        out.extend_from_slice(&bu_quote::shown(body, terminal));
+        out.extend_from_slice(end);
+    }
+    out
+}
+
+#[test]
+fn comments_keep_their_lines_and_lose_controls() {
+    let text = b"one\r\ntwo\tx\x1b[2K\x7f\x9b\xc2\x9b\x01";
+    assert_eq!(remark(text, false), b"one\ntwo\tx^[[2K\x7f\x9b\xc2\x9b\x01");
+    assert_eq!(
+        remark(text, true),
+        b"one\ntwo\tx^[[2K\\177\x9b\\302\\233\\001"
+    );
+    assert_eq!(shown(b"a\nb\x7f", false), b"a^Jb\x7f");
+    assert_eq!(shown(b"a\nb\x7f", true), b"a^Jb\\177");
 }
 
 fn line(out: &mut impl Write, data: &[u8]) -> Result<()> {

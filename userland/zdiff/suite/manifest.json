@@ -67,6 +67,20 @@
     },
     {"id": "labels", "argv": ["-u", "-La", "-Lb", "-a", "a.gz"], "source": "gnu", "fixture": "pair"},
     {"id": "brief", "argv": ["-q", "a.gz"], "source": "gnu", "fixture": "pair"},
-    {"id": "all-space", "argv": ["-aw", "a.gz"], "source": "gnu", "fixture": "space"}
+    {"id": "all-space", "argv": ["-aw", "a.gz"], "source": "gnu", "fixture": "space"},
+    {
+      "id": "cve-2022-1271-newline-name",
+      "argv": [
+        {
+          "hex": "610a772070776e65640a3b6563686f2078203e70776e65643b2e677a"
+        },
+        "b"
+      ],
+      "source": "manual",
+      "fixture": "cve-2022-1271-newline-name",
+      "tree": [
+        "pwned"
+      ]
+    }
   ]
 }

@@ -403,15 +403,6 @@ impl Variant<'_> {
             let (major, minor) = (bu_sys::device::major(dev), bu_sys::device::minor(dev));
             golden.out = format!("{major}:{minor}\n").into_bytes();
         }
-        // The host's uname(1) is the oracle, independently of our uname(2).
-        crate::compare::system(&mut golden.out, |field| {
-            let mut out =
-                tool("/usr/bin/uname", &[format!("-{field}").into()]).map_err(|e| e.to_string())?;
-            match out.pop() {
-                Some(b'\n') => Ok(out),
-                _ => Err("uname printed no line".into()),
-            }
-        })?;
         if self.query {
             golden.out = host_name(&case.argv)?;
             golden.err.clear();
@@ -472,6 +463,16 @@ impl Variant<'_> {
                 return Err("host golden exceeds 1 MiB".into());
             }
         }
+        // Expand fields in the selected template, including a hosts.tsv override.
+        // The host's uname(1) is the oracle, independently of our uname(2).
+        crate::compare::system(&mut golden.out, |field| {
+            let mut out =
+                tool("/usr/bin/uname", &[format!("-{field}").into()]).map_err(|e| e.to_string())?;
+            match out.pop() {
+                Some(b'\n') => Ok(out),
+                _ => Err("uname printed no line".into()),
+            }
+        })?;
         Ok(golden)
     }
 

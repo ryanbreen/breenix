@@ -1,4 +1,5 @@
 //! RFC 3912 and the GNU Inetutils chapter on whois.
+#![forbid(unsafe_code)]
 use bu_opt::{Arg::*, Spec};
 use std::{
     ffi::OsString,

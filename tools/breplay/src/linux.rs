@@ -333,7 +333,8 @@ pub fn command(
             allow(&rules, Path::new(path), READ_FILE)?;
         }
     }
-    if program == "hostname" {
+    // The redirect names localhost, so the second host differs.
+    if program == "hostname" || program == "wget" && case.id == "cve-2021-31879-redirect-login" {
         allow(&rules, Path::new("/etc/hosts"), READ_FILE)?;
     }
     if cmd.get_program() != binary {
