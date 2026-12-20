@@ -1628,11 +1628,11 @@ fn interactive_test() -> Result<()> {
         // Don't count as failure, just informational
     }
 
-    // Test 6: Run cat and Ctrl-C to interrupt it
+    // Test 6: Run spinner and Ctrl-C to interrupt it
     println!();
-    println!("[Test 6] Running cat and sending Ctrl-C to interrupt...");
-    send_string(&mut monitor, "cat\n")?;
-    thread::sleep(Duration::from_secs(2)); // Let cat start
+    println!("[Test 6] Running spinner and sending Ctrl-C to interrupt...");
+    send_string(&mut monitor, "spinner\n")?;
+    thread::sleep(Duration::from_secs(2)); // Let spinner start
 
     // Send Ctrl-C to interrupt
     monitor.write_all(b"sendkey ctrl-c\n")?;
@@ -1640,20 +1640,20 @@ fn interactive_test() -> Result<()> {
     thread::sleep(Duration::from_secs(2));
 
     // Check if shell returned to prompt (should see another breenix> after the ^C)
-    let cat_output = fs::read_to_string(user_output_file).unwrap_or_default();
-    let ctrl_c_count = cat_output.matches("^C").count();
-    if ctrl_c_count >= 2 && cat_output.ends_with("breenix> ")
-        || cat_output.contains("breenix> \n")
+    let spinner_output = fs::read_to_string(user_output_file).unwrap_or_default();
+    let ctrl_c_count = spinner_output.matches("^C").count();
+    if ctrl_c_count >= 2 && spinner_output.ends_with("breenix> ")
+        || spinner_output.contains("breenix> \n")
     {
-        println!("  ✓ PASS: cat interrupted and shell returned to prompt");
+        println!("  ✓ PASS: Spinner interrupted and shell returned to prompt");
         tests_passed += 1;
     } else {
         // Check for page fault (the bug we fixed)
-        if cat_output.contains("Page fault") || cat_output.contains("KERNEL PANIC") {
-            println!("  ✗ FAIL: Kernel crashed (page fault or panic) when interrupting cat");
+        if spinner_output.contains("Page fault") || spinner_output.contains("KERNEL PANIC") {
+            println!("  ✗ FAIL: Kernel crashed (page fault or panic) when interrupting spinner");
             tests_failed += 1;
         } else {
-            println!("  ? INCONCLUSIVE: Could not verify cat interrupt behavior");
+            println!("  ? INCONCLUSIVE: Could not verify spinner interrupt behavior");
         }
     }
 
