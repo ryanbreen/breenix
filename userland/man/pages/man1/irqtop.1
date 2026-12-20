@@ -14,6 +14,10 @@ count, and \-c with auto, always, or never for per-CPU totals.
 Choose IRQ, TOTAL, DELTA, or NAME with \-o and sort with \-s.
 In the interactive display press i, t, d, or n to select those sort
 keys. Press q to exit.
+.SH LIMITATIONS
+Breenix exposes /proc/interrupts on ARM64 only. Live reports on x86-64
+require kernel support for that file. Neither architecture exposes
+/proc/softirqs, so \-S requires a saved snapshot on Breenix.
 .SH ENVIRONMENT
 BREENIX_SYSROOT selects a snapshot directory containing proc.
 .SH SEE ALSO

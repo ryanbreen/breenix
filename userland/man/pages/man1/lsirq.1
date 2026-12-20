@@ -11,6 +11,10 @@ comma list of CPU numbers and ranges.
 Select IRQ, TOTAL, and NAME with \-o, or prefix the list with + to
 append columns. Use \-s to sort and \-t to set the minimum total.
 Use \-n to omit headings, \-J for JSON, or \-P for quoted pairs.
+.SH LIMITATIONS
+Breenix exposes /proc/interrupts on ARM64 only. Live reports on x86-64
+require kernel support for that file. Neither architecture exposes
+/proc/softirqs, so \-S requires a saved snapshot on Breenix.
 .SH ENVIRONMENT
 BREENIX_SYSROOT selects a snapshot directory containing proc.
 .SH SEE ALSO
