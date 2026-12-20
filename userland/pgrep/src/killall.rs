@@ -32,7 +32,8 @@ enum Target<'a> {
 impl Target<'_> {
     fn accepts(&self, proc: &Proc, row: &Stat, icase: bool, exact: bool) -> io::Result<bool> {
         if let Self::File(dev, ino) = self {
-            return Ok(fs::metadata(proc.process(row.pid).join("exe"))
+            return Ok(proc
+                .metadata(format!("{}/exe", row.pid))
                 .is_ok_and(|m| m.dev() == *dev && m.ino() == *ino));
         }
         let equal = |a: &[u8], b: &[u8]| {
@@ -60,7 +61,7 @@ impl Target<'_> {
 // Prefer the executable when argv has been rewritten. For an interpreter,
 // the script is the first operand. Only expand a matching comm prefix.
 fn full_name(proc: &Proc, row: &Stat) -> Option<Vec<u8>> {
-    if let Ok(path) = fs::read_link(proc.process(row.pid).join("exe")) {
+    if let Ok(path) = proc.read_link(format!("{}/exe", row.pid)) {
         if let Some(name) = path
             .file_name()
             .filter(|n| n.as_bytes().starts_with(&row.comm))
@@ -96,7 +97,7 @@ pub fn run(proc: &Proc, args: Parsed<'_>, sig: i32) -> io::Result<bool> {
         match opt.name {
             "context" => return Err(syntax("SELinux is unavailable")),
             "ns" => return Err(syntax("namespace selection is unavailable")),
-            "user" => uid = Some(account(opt.value.unwrap().as_bytes(), false)?),
+            "user" => uid = Some(account(proc, opt.value.unwrap().as_bytes(), false)?),
             _ => (),
         }
     }

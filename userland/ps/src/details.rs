@@ -1,7 +1,7 @@
 //! Optional process-wide files. Read each requested file once per PID,
 //! even for thread listings. An unreadable value is distinct from zero.
-use super::{fs, BTreeMap, Options, Proc};
-use bu_proc::Fields;
+use super::{BTreeMap, Options, Proc};
+use bu_proc::{Fields, Names};
 #[derive(Default)]
 pub struct Details {
     pub numbers: BTreeMap<&'static str, u64>,
@@ -23,11 +23,10 @@ impl Details {
         pid: u32,
         opt: &Options,
         status: &Fields,
-        users: &BTreeMap<u32, Vec<u8>>,
-        groups: &BTreeMap<u32, Vec<u8>>,
+        users: &Names,
+        groups: &Names,
     ) -> Self {
         let mut d = Self::default();
-        let dir = proc.process(pid);
         // proc_pid_status(5): real, effective, saved, filesystem.
         for (field, ids, map) in [
             ("Uid", [("suid", "suser"), ("fuid", "fuser")], users),
@@ -44,7 +43,7 @@ impl Details {
                         d.numbers.insert(key, n);
                         d.text.insert(
                             name,
-                            map.get(&(n as u32)).cloned().unwrap_or_else(|| id.to_vec()),
+                            map.get(n as u32).unwrap_or_else(|| id.to_vec()),
                         );
                     }
                 }
@@ -62,8 +61,8 @@ impl Details {
                     ids.iter()
                         .map(|id| {
                             decimal(id)
-                                .and_then(|n| groups.get(&(n as u32)))
-                                .map_or(*id, Vec::as_slice)
+                                .and_then(|n| groups.get(n as u32))
+                                .unwrap_or_else(|| id.to_vec())
                         })
                         .collect::<Vec<_>>()
                         .join(&b','),
@@ -86,7 +85,7 @@ impl Details {
         }
         // proc_pid_environ(5), proc_pid_exe(5), proc_pid_fd(5).
         if opt.environment || opt.needs(&["environ"]) {
-            if let Ok(mut data) = fs::read(dir.join("environ")) {
+            if let Ok(mut data) = proc.read(format!("{pid}/environ")) {
                 if data.last() == Some(&0) {
                     data.pop();
                 }
@@ -99,26 +98,18 @@ impl Details {
             }
         }
         if opt.needs(&["exe"]) {
-            if let Ok(path) = fs::read_link(dir.join("exe")) {
+            if let Ok(path) = proc.read_link(format!("{pid}/exe")) {
                 d.text
                     .insert("exe", path.into_os_string().into_encoded_bytes());
             }
         }
         if opt.needs(&["fds"]) {
-            if let Ok(entries) = fs::read_dir(dir.join("fd")) {
-                let count = entries.into_iter().try_fold(0u64, |n, entry| {
-                    entry.map(|e| {
-                        n + u64::from(
-                            e.file_name()
-                                .as_encoded_bytes()
-                                .iter()
-                                .all(u8::is_ascii_digit),
-                        )
-                    })
-                });
-                if let Ok(n) = count {
-                    d.numbers.insert("fds", n);
-                }
+            if let Ok(entries) = proc.entries(format!("{pid}/fd")) {
+                let count = entries
+                    .iter()
+                    .filter(|e| e.as_encoded_bytes().iter().all(u8::is_ascii_digit))
+                    .count();
+                d.numbers.insert("fds", count as u64);
             }
         }
         // proc_pid_io(5), in bytes or calls as published.
@@ -132,7 +123,7 @@ impl Details {
             ("wcbytes", "cancelled_write_bytes"),
         ];
         if io.iter().any(|(key, _)| opt.needs(&[key])) {
-            if let Ok(data) = fs::read(dir.join("io")) {
+            if let Ok(data) = proc.read(format!("{pid}/io")) {
                 for line in data.split(|&b| b == b'\n') {
                     let mut words = line.splitn(2, |&b| b == b':');
                     let field = words.next().unwrap();

@@ -2,7 +2,7 @@
 //! lazily populated set of expensive records, shared by its threads and windows.
 use super::{number, window, Window};
 use bu_proc::{Fields, Proc, Stat};
-use std::{cell::OnceCell, collections::BTreeMap, fs, rc::Rc};
+use std::{cell::OnceCell, collections::BTreeMap, rc::Rc};
 
 pub(super) struct Process {
     pub pid: u32,
@@ -36,7 +36,7 @@ impl Process {
                     .clone()
             })
             .unwrap_or_else(|| b"?".to_vec());
-        let pages = fs::read(p.process(pid).join("statm"))
+        let pages = p.read(format!("{pid}/statm"))
             .unwrap_or_default()
             .split(u8::is_ascii_whitespace)
             .filter(|v| !v.is_empty())
@@ -134,7 +134,7 @@ impl Process {
                     _ => b"syscw",
                 };
                 let io = self.io.get_or_init(|| {
-                    fs::read(p.process(self.pid).join("io"))
+                    p.read(format!("{}/io", self.pid))
                         .unwrap_or_default()
                         .split(|&b| b == b'\n')
                         .filter_map(|line| {
@@ -152,7 +152,7 @@ impl Process {
     // proc_pid_environ(5) and proc_pid_cmdline(5) use NUL boundaries.
     pub fn environ(&self, p: &Proc) -> &[Vec<u8>] {
         self.env.get_or_init(|| {
-            fs::read(p.process(self.pid).join("environ"))
+            p.read(format!("{}/environ", self.pid))
                 .unwrap_or_default()
                 .split(|&b| b == 0)
                 .filter(|s| !s.is_empty())
@@ -192,7 +192,7 @@ impl Process {
             "EXE" => self
                 .exe
                 .get_or_init(|| {
-                    fs::read_link(p.process(self.pid).join("exe"))
+                    p.read_link(format!("{}/exe", self.pid))
                         .unwrap_or_default()
                         .into_os_string()
                         .into_encoded_bytes()

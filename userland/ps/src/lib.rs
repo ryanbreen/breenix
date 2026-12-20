@@ -2,7 +2,7 @@
 mod columns;
 mod details;
 mod options;
-use bu_proc::{Proc, Stat};
+use bu_proc::{Names, Proc, Stat};
 use bu_time::{Timestamp, Zone};
 use columns::Column;
 use details::Details;
@@ -10,7 +10,6 @@ use options::Options;
 use std::rc::Rc;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     io::{self, Write},
     time::SystemTime,
 };
@@ -47,30 +46,10 @@ impl Row {
     }
 }
 
-fn names(file: &std::path::Path) -> BTreeMap<u32, Vec<u8>> {
-    let mut map = BTreeMap::new();
-    for line in fs::read(file).unwrap_or_default().split(|&b| b == b'\n') {
-        let mut fields = line.split(|&b| b == b':');
-        let name = fields.next().unwrap();
-        if let Some(id) = fields
-            .nth(1)
-            .and_then(|s| std::str::from_utf8(s).ok()?.parse().ok())
-        {
-            map.entry(id).or_insert_with(|| name.to_vec());
-        }
-    }
-    map
-}
-
 fn snapshot(proc: &Proc, me: u32, opt: &Options) -> io::Result<Vec<Row>> {
-    let etc = proc.procfs().parent().unwrap().join("etc");
-    let users = names(&etc.join("passwd"));
-    let groups = names(&etc.join("group"));
-    let name = |map: &BTreeMap<u32, Vec<u8>>, id: u32| {
-        map.get(&id)
-            .cloned()
-            .unwrap_or_else(|| id.to_string().into_bytes())
-    };
+    let users = proc.names(false);
+    let groups = proc.names(true);
+    let name = |map: &Names, id: u32| map.get(id).unwrap_or_else(|| id.to_string().into_bytes());
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
@@ -83,7 +62,7 @@ fn snapshot(proc: &Proc, me: u32, opt: &Options) -> io::Result<Vec<Row>> {
     };
     let today = date(now, "%Y%m%d");
     // proc_uptime(5) seconds to the 100 Hz ticks of Breenix pid_stat::USER_HZ.
-    let uptime = fs::read_to_string(proc.procfs().join("uptime"))?
+    let uptime = String::from_utf8_lossy(&proc.read("uptime")?)
         .split_whitespace()
         .next()
         .and_then(|v| v.parse::<f64>().ok())

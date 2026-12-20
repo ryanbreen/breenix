@@ -30,20 +30,16 @@ fn number(raw: &[u8]) -> Option<u32> {
     std::str::from_utf8(raw).ok()?.parse().ok()
 }
 
-fn account(raw: &[u8], group: bool) -> io::Result<u32> {
+fn account(proc: &Proc, raw: &[u8], group: bool) -> io::Result<u32> {
     if let Some(n) = number(raw) {
         return Ok(n);
     }
-    let db = fs::read(if group { "/etc/group" } else { "/etc/passwd" })?;
-    db.split(|&b| b == b'\n')
-        .find_map(|line| {
-            let mut fields = line.split(|&b| b == b':');
-            if fields.next()? != raw {
-                return None;
-            }
-            number(fields.nth(1)?)
-        })
-        .ok_or_else(|| syntax("unknown account"))
+    let id = if group {
+        proc.group_id(raw)?
+    } else {
+        proc.user_id(raw)?
+    };
+    id.ok_or_else(|| syntax("unknown account"))
 }
 
 fn owner(proc: &Proc, pid: u32, key: &[u8], column: usize) -> Option<u32> {
@@ -68,7 +64,7 @@ fn signal(raw: &[u8]) -> Option<i32> {
         b"POLL" => Some(SIGIO),
         b"CLD" => Some(SIGCHLD),
         b"IOT" => Some(SIGABRT),
-        _ => (SIGHUP..=SIGSYS).find(|&n| signame(n).as_bytes().strip_prefix(b"SIG") == Some(key)),
+        _ => (SIGHUP..=LAST_NAMED).find(|&n| signame(n).as_bytes().strip_prefix(b"SIG") == Some(key)),
     }
 }
 

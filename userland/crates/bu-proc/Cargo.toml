@@ -5,5 +5,8 @@ edition.workspace = true
 license = "MIT OR Apache-2.0"
 publish.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+bu-sys = { path = "../bu-sys" }
+
 [lints]
 workspace = true

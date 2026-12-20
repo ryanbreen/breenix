@@ -210,18 +210,8 @@ impl Filter {
         if name.is_empty() {
             return None;
         }
-        let uid = number(name).or_else(|| {
-            std::fs::read("/etc/passwd")
-                .ok()?
-                .split(|b| *b == b'\n')
-                .find_map(|line| {
-                    let mut fields = line.split(|b| *b == b':');
-                    if fields.next()? != name {
-                        return None;
-                    }
-                    number(fields.nth(1)?)
-                })
-        })?;
+        let uid = number(name)
+            .or_else(|| bu_proc::Proc::new("/").user_id(name).ok().flatten())?;
         Some(Self {
             uid,
             any,

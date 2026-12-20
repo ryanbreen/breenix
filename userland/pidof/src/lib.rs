@@ -2,7 +2,6 @@
 use bu_proc::Proc;
 use std::{
     collections::BTreeSet,
-    fs,
     io::{self, Write},
     os::unix::fs::MetadataExt,
     process::ExitCode,
@@ -112,7 +111,7 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<bool> {
         }
         let program = argv.first().map(Vec::as_slice).unwrap_or_default();
         let use_comm = program.is_empty() || program.contains(&b' ');
-        let exe = fs::read_link(proc.process(stat.pid).join("exe")).ok();
+        let exe = proc.read_link(format!("{}/exe", stat.pid)).ok();
         let script_name = if scripts {
             script(&argv, &stat.comm)
         } else {
@@ -171,7 +170,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
 // pidof(1) ignores -c for non-root. Do not silently widen a privileged
 // search if proc_pid_root(5) is unavailable.
 fn process_root(proc: &Proc, pid: u32) -> io::Result<(u64, u64)> {
-    fs::metadata(proc.process(pid).join("root"))
+    proc.metadata(format!("{pid}/root"))
         .map(|m| (m.dev(), m.ino()))
         .map_err(|e| io::Error::other(format!("-c requires /proc/PID/root for pid {pid}: {e}")))
 }

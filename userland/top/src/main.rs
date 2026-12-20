@@ -2,7 +2,7 @@ use bu_proc::Proc;
 use bu_screen::{Event, InputMode, Screen, Terminal};
 use bu_sys::{
     process::{kill, setpriority, Scope},
-    signal::{signame, SIGHUP, SIGSYS, SIGTERM},
+    signal::{signame, LAST_NAMED, SIGHUP, SIGTERM},
 };
 use std::{
     io::{self, IsTerminal, Write},
@@ -26,7 +26,7 @@ fn signal(raw: &[u8]) -> io::Result<i32> {
     }
     let name = raw.to_ascii_uppercase();
     let name = name.strip_prefix(b"SIG").unwrap_or(&name);
-    (SIGHUP..=SIGSYS)
+    (SIGHUP..=LAST_NAMED)
         .find(|&n| signame(n).trim_start_matches("SIG").as_bytes() == name)
         .ok_or(io::ErrorKind::InvalidInput.into())
 }
@@ -191,10 +191,10 @@ Nice values are recorded without changing scheduling weights.";
 // As in lscpu, decode the SMT shift from CPUID (Intel SDM 2A, leaf 0BH).
 #[cfg(target_arch = "x86_64")]
 fn apic_shift() -> Option<u32> {
-    if bu_machine::cpuid(0, 0).eax < 0x0b {
+    if bu_sys::cpu::cpuid(0, 0).eax < 0x0b {
         return None;
     }
-    let r = bu_machine::cpuid(0x0b, 0);
+    let r = bu_sys::cpu::cpuid(0x0b, 0);
     ((r.ecx >> 8) & 0xff == 1 && r.ebx & 0xffff != 0).then_some(r.eax & 31)
 }
 

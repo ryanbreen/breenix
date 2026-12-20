@@ -8,5 +8,8 @@ publish.workspace = true
 [dependencies]
 bu-proc = { path = "../bu-proc" }
 
+[dev-dependencies]
+bu-diag = { path = "../bu-diag" }
+
 [lints]
 workspace = true

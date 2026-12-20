@@ -132,9 +132,7 @@ impl std::fmt::Display for Unlocked {
 impl std::error::Error for Unlocked {}
 
 fn locked(file: &fs::File) -> io::Result<bool> {
-    // The raw Breenix record-lock ABI isn't available on the Mac host.
-    #[cfg(not(target_os = "macos"))]
-    if bu_machine::process::record_locked(std::os::fd::AsFd::as_fd(file))? {
+    if bu_sys::procinfo::record_locked(std::os::fd::AsFd::as_fd(file))? {
         return Ok(true);
     }
     // Shared probes coexist, so concurrent readers cannot validate a stale PID.
@@ -151,8 +149,16 @@ fn pidfile(path: &OsStr, require_lock: bool) -> io::Result<Vec<u32>> {
     if path == "-" {
         if require_lock {
             // Probe a separate description so the caller's stdin lock and
-            // current file position are unchanged (proc_pid_fd(5)).
+            // current file position are unchanged (proc_pid_fd(5)). macOS
+            // has no proc(5), and its /dev/stdin shares the description, so
+            // reopen the file stdin names.
+            #[cfg(not(target_os = "macos"))]
             let probe = fs::File::open(format!("/proc/{}/fd/0", std::process::id()))?;
+            #[cfg(target_os = "macos")]
+            let probe = match Proc::new("/").read_link("self/fd/0") {
+                Ok(path) if path.is_absolute() => fs::File::open(path)?,
+                _ => return Err(io::Error::other(Unlocked)),
+            };
             if !probe.metadata()?.is_file() || !locked(&probe)? {
                 return Err(io::Error::other(Unlocked));
             }
@@ -178,7 +184,7 @@ fn pidfile(path: &OsStr, require_lock: bool) -> io::Result<Vec<u32>> {
 
 fn cutoff(proc: &Proc, secs: &[u8]) -> io::Result<i128> {
     let age = number(secs).ok_or_else(|| syntax("invalid age"))?;
-    let uptime = fs::read_to_string(proc.procfs().join("uptime"))?;
+    let uptime = String::from_utf8_lossy(&proc.read("uptime")?).into_owned();
     let seconds = uptime
         .split_whitespace()
         .next()
@@ -283,7 +289,7 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
             }
             "euid" | "uid" | "group" => {
                 for word in words {
-                    let id = account(word, opt.name == "group")?;
+                    let id = account(proc, word, opt.name == "group")?;
                     match opt.name {
                         "uid" => filter.uid.push(id),
                         "euid" => filter.euid.push(id),
@@ -330,7 +336,7 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
         let env_match = if filter.env.is_empty() {
             true
         } else {
-            let Ok(data) = fs::read(proc.process(pid).join("environ")) else {
+            let Ok(data) = proc.read(format!("{pid}/environ")) else {
                 continue;
             };
             data.split(|&b| b == 0).any(|entry| {
@@ -420,7 +426,7 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
             has("echo") && !count,
             &mut out,
             |pid, sig| match queue {
-                Some(value) => bu_machine::process::sigqueue(pid, sig, value),
+                Some(value) => bu_sys::procinfo::sigqueue(pid, sig, value),
                 None => kill(pid, sig),
             },
         )?;

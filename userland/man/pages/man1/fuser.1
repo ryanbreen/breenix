@@ -23,6 +23,13 @@ protocol.
 .B \-k
 Send KILL to matching processes. Check the selection first, especially
 with -m.
+.SH NOTES
+On macOS a process's memory-mapped files are not examined, apart from its
+executable, and the socket tables for
+.B \-n tcp
+and
+.B \-n udp
+are unavailable.
 .SH EXAMPLE
 .EX
 fuser -v report

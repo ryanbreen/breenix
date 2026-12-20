@@ -780,6 +780,7 @@ dependencies = [
 name = "bu-holds"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-proc",
 ]
 
@@ -948,6 +949,9 @@ dependencies = [
 [[package]]
 name = "bu-proc"
 version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
 
 [[package]]
 name = "bu-quote"
@@ -3106,7 +3110,6 @@ name = "pgrep"
 version = "0.1.4"
 dependencies = [
  "bu-diag",
- "bu-machine",
  "bu-opt",
  "bu-proc",
  "bu-quote",
@@ -4055,7 +4058,6 @@ name = "top"
 version = "0.1.4"
 dependencies = [
  "bu-locale",
- "bu-machine",
  "bu-proc",
  "bu-screen",
  "bu-sys",
