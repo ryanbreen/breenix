@@ -22,6 +22,25 @@ class CommandTest(unittest.TestCase):
             result = subprocess.run(command, env=env, cwd=root, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_date_window_uses_the_precise_clock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "data").mkdir()
+            (root / "data/tiny").write_bytes(b"x")
+            # Hold the whole-second variable one second behind, as the coarse
+            # clock is just after each boundary. The tools read the precise one.
+            (root / "clock").write_text(
+                "unset EPOCHSECONDS\nEPOCHSECONDS=$(( ${EPOCHREALTIME%.*} - 1 ))\n"
+                "gawk() { awk \"$@\"; }\n"
+                "now() { echo \"${EPOCHREALTIME%.*}\"; }\n"
+                "late() { echo \"$(( ${EPOCHREALTIME%.*} + 60 ))\"; }\n")
+            env = dict(os.environ, BASH_ENV=str(root / "clock"), SB_DATA="tiny",
+                       SB_VERIFY="structural", SB_SETUP="date")
+            for tool, accepted in [("now", True), ("late", False)]:
+                command = ["bash", bench.WORKER, root / "data", tool, tool, "startup", "O"]
+                result = subprocess.run(command, env=env, cwd=root, capture_output=True)
+                self.assertEqual(result.returncode == 0, accepted, result.stderr)
+
     def test_manifest_must_cover_argument_lists_and_archives(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

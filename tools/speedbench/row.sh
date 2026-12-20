@@ -136,7 +136,7 @@ normalize() {
                 listing . > "$file"
             fi ;;
         structural)
-            gawk -v kind="$setup" -v start="$before" -v end="$EPOCHSECONDS" \
+            gawk -v kind="$setup" -v start="$before" -v end="${EPOCHREALTIME%.*}" \
                 -f "$scripts/verify.awk" "$file" > "$root/structure"
             if [[ $setup == mktemp ]]; then
                 while IFS= read -r name; do
@@ -161,7 +161,7 @@ reference=$root/reference
 sample=$root/sample
 capture() {
     prepare
-    before=$EPOCHSECONDS
+    before=${EPOCHREALTIME%.*}
     invoke "$1" < "$input" > "$2"
     normalize "$2" "$3"
 }
@@ -195,7 +195,7 @@ TIMEFORMAT='%3U %3S'
 measure_command() {
     local expected=$1 tool=$2 peer=$3 start end
     prepare
-    before=$EPOCHSECONDS
+    before=${EPOCHREALTIME%.*}
     start=$EPOCHREALTIME
     { time invoke "$tool" < "$input" > "$sample" 2>&3; } 2>&1
     end=$EPOCHREALTIME
