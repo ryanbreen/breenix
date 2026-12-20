@@ -148,6 +148,22 @@
       ]
     },
     {
+      "id": "edit-saved-draft",
+      "argv": [
+        "-f",
+        "policy"
+      ],
+      "source": "manual",
+      "fixture": "saved",
+      "env": {
+        "SUDO_EDITOR": "./fail"
+      },
+      "tree": [
+        "policy",
+        "policy.tmp"
+      ]
+    },
+    {
       "id": "edit-failed",
       "argv": [
         "policy"

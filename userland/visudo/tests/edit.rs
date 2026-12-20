@@ -185,6 +185,102 @@ fn an_error_asks_what_now() {
 }
 
 #[test]
+fn an_unlocked_draft_is_preserved_before_starting_the_editor() {
+    let dir = Scratch::new("saved");
+    let policy = fs::read(dir.0.join("sudoers")).unwrap();
+    let saved = b"# unfinished edit \xff\n";
+    for name in ["sudoers.tmp", "local.tmp"] {
+        let draft = dir.0.join(name);
+        fs::write(&draft, saved).unwrap();
+        let done = dir.run(&["-f", "sudoers"], ": >started; exit 3", "");
+        assert_eq!(done.status.code(), Some(1));
+        assert_eq!(fs::read(dir.0.join("sudoers")).unwrap(), policy);
+        assert_eq!(fs::read(&draft).unwrap(), saved);
+        assert!(err(&done).contains(name), "{done:?}");
+        assert!(!dir.0.join("started").exists());
+        fs::remove_file(draft).unwrap();
+        dir.no_copies();
+    }
+}
+
+#[test]
+fn a_failed_editor_cannot_leave_cleanup_pointing_at_another_file() {
+    let dir = Scratch::new("replacement");
+    let policy = dir.read("sudoers");
+    dir.put("saved", "# keep this\n", 0o600);
+    let done = dir.run(&["-I", "sudoers"], "mv saved \"$f\" || exit 2; exit 3", "");
+    assert_eq!(done.status.code(), Some(1));
+    assert_eq!(dir.read("sudoers"), policy);
+    assert_eq!(dir.read("sudoers.tmp"), "# keep this\n");
+}
+
+#[test]
+fn a_save_by_rename_is_installed_only_after_validation() {
+    let dir = Scratch::new("rename");
+    let policy = dir.read("sudoers");
+    let save = "echo 'ua ALL=ALL' >new && mv new \"$f\"";
+    let done = dir.run(&["-I", "sudoers"], save, "");
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(dir.read("sudoers"), "ua ALL=ALL\n");
+    dir.no_copies();
+    dir.put("sudoers", &policy, 0o440);
+    dir.put("saved", "unfinished\n", 0o600);
+    let done = dir.run(&["-I", "sudoers"], "mv saved \"$f\"", "x\n");
+    assert!(err(&done).contains("What now? "), "{done:?}");
+    assert_eq!(dir.read("sudoers"), policy);
+    assert_eq!(dir.read("sudoers.tmp"), "unfinished\n");
+}
+
+#[test]
+fn a_successful_rename_save_leaves_no_draft_blocking_the_next_edit() {
+    let dir = Scratch::new("next");
+    let save = "echo 'ua ALL=ALL' >copy && mv copy \"$f\"";
+    let new = dir.run(&["new"], save, "");
+    let unchanged = dir.run(&["-I", "sudoers"], "cat \"$f\" >copy && mv copy \"$f\"", "");
+    assert!(new.status.success() && unchanged.status.success());
+    assert_eq!(dir.read("new"), "ua ALL=ALL\n");
+    assert_eq!(
+        ["new.tmp", "sudoers.tmp"].map(|name| dir.0.join(name).exists()),
+        [false, false]
+    );
+}
+
+#[test]
+fn a_replaced_include_cannot_cause_a_partial_install() {
+    let dir = Scratch::new("include");
+    let policy = dir.read("sudoers");
+    let local = dir.read("local");
+    let done = dir.run(
+        &["sudoers"],
+        r#"case "$f" in
+             *local.tmp) rm "$f" && ln -s local "$f" ;;
+             *) echo '# changed' >> "$f" ;;
+           esac"#,
+        "",
+    );
+    assert_eq!(done.status.code(), Some(1));
+    assert_eq!(dir.read("sudoers"), policy);
+    assert_eq!(dir.read("local"), local);
+    assert!(dir.0.join("local.tmp").is_symlink());
+}
+
+#[test]
+fn an_install_failure_restores_earlier_edits() {
+    let dir = Scratch::new("rollback");
+    let policy = dir.read("sudoers");
+    let local = dir.read("local");
+    dir.put("local.tmp.orig", "saved copy\n", 0o600);
+    let done = dir.run(&["sudoers"], "echo '# edited' >> \"$f\"", "");
+    assert_eq!(done.status.code(), Some(1));
+    assert!(err(&done).contains("local.tmp.orig"), "{done:?}");
+    assert_eq!(dir.read("sudoers"), policy);
+    assert_eq!(dir.read("local"), local);
+    assert_eq!(dir.read("local.tmp.orig"), "saved copy\n");
+    assert!(!dir.0.join("sudoers.tmp.orig").exists());
+    dir.no_copies();
+}
+
+#[test]
 fn a_lost_edit_or_a_busy_file_changes_nothing() {
     let dir = Scratch::new("busy");
     let old = dir.read("sudoers");
