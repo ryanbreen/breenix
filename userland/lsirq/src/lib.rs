@@ -87,7 +87,8 @@ fn read<'a>(data: &'a [u8], o: &Options, old: &Counts) -> Result<(Vec<Row<'a>>, 
         "NAME" => a.name.cmp(b.name),
         _ => num::<u64>(a.id)
             .unwrap_or(u64::MAX)
-            .cmp(&num(b.id).unwrap_or(u64::MAX)),
+            .cmp(&num(b.id).unwrap_or(u64::MAX))
+            .then_with(|| a.id.cmp(b.id)),
     });
     Ok((rows, cpus))
 }
@@ -201,7 +202,7 @@ fn column(s: &str, top: bool) -> Result<String> {
 fn parse(top: bool, mut args: impl Iterator<Item = OsString>) -> Result<Options> {
     let mut o = Options {
         top,
-        sort: if top { "DELTA" } else { "IRQ" }.into(),
+        sort: if top { "DELTA" } else { "TOTAL" }.into(),
         stats: "auto".into(),
         delay: Duration::from_secs(3),
         count: (!top).then_some(1),

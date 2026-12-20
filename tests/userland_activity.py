@@ -126,6 +126,12 @@ class Activity(unittest.TestCase):
         (fd / "2").symlink_to("/tmp/app.log")
         self.assertEqual(self.output("pslog", "1"), "Pid no 1:\nLog path: /tmp/app.log\n")
 
+    def test_order(self):
+        (self.proc / "softirqs").write_text("CPU0\nHI: 0\nTIMER: 9\nBLOCK: 4\n")
+        args = ("lsirq", "-S", "-n", "-o", "IRQ")
+        self.assertEqual(self.output(*args).split(), ["TIMER", "BLOCK", "HI"])
+        self.assertEqual(self.output(*args, "-s", "IRQ").split(), ["BLOCK", "HI", "TIMER"])
+
 
 if __name__ == "__main__":
     unittest.main()
