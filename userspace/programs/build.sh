@@ -962,8 +962,7 @@ STD_BINARIES=(
     "cow_readonly_test"
     "cow_signal_test"
 
-    # Phase 3: Coreutils now provided by BusyBox (see scripts/build-libc-busybox.sh)
-    "resolution"
+    # Display control
     "display"
 
     # Phase 4: init_shell
@@ -990,7 +989,6 @@ STD_BINARIES=(
     "simple_exit0"
     "spawn_smoke_target"
     "counter"
-    "spinner"
     "hello_time"
     "heartbeat"
     "xhci_counters"
@@ -1001,8 +999,6 @@ STD_BINARIES=(
     "demo"
     "rectangles"
     "biconkit"
-    "tones"
-    "fart"
     "http_test"
     "register_init_test"
 
@@ -1048,12 +1044,8 @@ STD_BINARIES=(
     # Shells
     "bsh"
 
-    # Window manager and system monitor
+    # Window manager
     "bwm"
-    "btop"
-
-    # Network tools
-    "burl"
 
     # Services
     "init"
@@ -1119,9 +1111,6 @@ STD_BINARIES=(
     # Diagnostics
     "btrace"
     "usb_pointer_check"
-
-    # Log viewer
-    "bless"
 
     # Self-check test runner
     "bcheck"

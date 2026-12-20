@@ -138,7 +138,7 @@ fi
 # In BWM mode, shell writes to its PTY (rendered to framebuffer by BWM),
 # so "bsh " won't appear on serial. We accept any of:
 #   - Direct shell prompt on serial (non-BWM mode)
-#   - PTY allocation markers (BWM mode — PTYs created for shell/btop)
+#   - PTY allocation markers for terminal tabs in BWM mode
 #   - BWM shell PID or similar marker
 if [ -z "$FAIL_REASON" ]; then
     echo "Phase 1: PASS"
@@ -150,9 +150,8 @@ if [ -z "$FAIL_REASON" ]; then
         if grep -qE "(breenix>|bsh )" "$OUTPUT_DIR/serial.txt" 2>/dev/null; then
             SHELL_OK=true
         fi
-        # BWM allocated PTYs for its child processes (shell + btop).
-        # In BWM mode, shell output goes to PTY → framebuffer, not serial.
-        # PTY unlock markers prove BWM successfully called openpty() for children.
+        # A bterm tab writes to a PTY. The unlock marker is visible on serial
+        # even when the prompt appears only on the framebuffer.
         if grep -qE "\[pty\] Unlocked PTY" "$OUTPUT_DIR/serial.txt" 2>/dev/null; then
             SHELL_OK=true
         fi
