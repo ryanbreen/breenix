@@ -11,6 +11,7 @@ import json
 import os
 import pathlib
 import sys
+import zlib
 
 from hostile import (DIRECTORY, HARD, REGULAR, SYMLINK, Zip, ar, ar_member, bzip2_origin,
                      bzip2_runs, bzip2_selectors, cpio, deflate_crowded, deflate_far, gz,
@@ -279,7 +280,6 @@ expand("cve-2025-11001-existing-link", "a file member passes through a link that
        Zip().add(b"link/victim", BAIT).done(), files={**PEN, b"dest/link": L(b"../outside")},
        argv=("-oq", "a.zip", "-d", "dest"), dest={b"dest/link": L(b"../outside")},
      err=b"{prog}: Not a directory (os error 20)\n", issue=OPEN_ERROR)
-CRC = (0xBAD).to_bytes(4, "little")
 expand("cve-2014-8139-short-extra", "an extra field ends inside its own header",
        Zip().add(b"a", b"data\n", extra=b"\1\0\x20").done(),
      err=b"{prog}: short ZIP field\n")
@@ -311,8 +311,8 @@ expand("cve-2018-18384-list-sizes", "a member claims four gigabytes packed into 
        Zip().add(b"a", raw=b"", method=8, size=5, packed=0xFFFFFFFE, crc=1).done(),
        argv=("-l", "a.zip"),
      err=b"{prog}: overlapping ZIP entries\n")
-expand("cve-2021-4217-unicode-name", "a Unicode name field replaces the name with invalid bytes",
-       Zip().add(b"a", b"data\n", extra=b"up\x08\0\1" + CRC + b"\xff\xfe\xfd").done(),
+expand("cve-2021-4217-unicode-name", "a Unicode name field with the right checksum holds invalid bytes, and the header name stays",
+       Zip().add(b"a", b"data\n", extra=b"up\x08\0\1" + zlib.crc32(b"a").to_bytes(4, "little") + b"\xff\xfe\xfd").done(),
        dest={b"dest/a": F(b"data\n")}, err=b"", status=0)
 case("unzip", "cve-2022-0529-odd-name", "a name marked as UTF-8 holds bytes that are not UTF-8",
      ["-lqq", "a.zip"], files={b"a.zip": F(Zip().add(b"a\xff\xc3\x28\xe2\x82", b"", flags=0x800).done())},
