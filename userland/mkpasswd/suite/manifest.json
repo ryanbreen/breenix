@@ -26,6 +26,7 @@
         "-s"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "bad-method", "argv": ["-m", "nosuch", "secret"], "source": "gnu"}
   ]
 }

@@ -77,5 +77,15 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::Exi
     if let Some(saved) = saved {
         let _ = bu_sys::launch::redirect(&saved, 2);
     }
-    launch_error("nohup", &cmd, error)
+    // Unlike the other prefix commands, the reference quotes the
+    // command with ASCII apostrophes here (coreutils 9.7 in the bcapture image).
+    let mut message = std::ffi::OsString::from("failed to run command '");
+    message.push(cmd.get_program());
+    message.push(format!("': {}", file_error(&error)));
+    let code = if error.kind() == io::ErrorKind::NotFound {
+        127
+    } else {
+        126
+    };
+    fail("nohup", message, code)
 }

@@ -37,6 +37,8 @@
         "result"
       ],
       "fixture": "sample"
-    }
+    },
+    {"id": "missing", "argv": ["mine", "absent"], "source": "gnu", "fixture": "sample"},
+    {"id": "missing-operand", "argv": ["mine"], "source": "gnu", "fixture": "sample"}
   ]
 }

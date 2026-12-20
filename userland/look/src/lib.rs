@@ -6,7 +6,7 @@ use std::process::ExitCode;
 const HELP: &str = r#"Usage: look [OPTION]... STRING [FILE]
 Print matching lines from a sorted file. Without FILE use WORDLIST or
 /usr/share/dict/words, enabling dictionary order and case folding.
-Exit with status 1 for no match or 2 for a file error.
+Exit with status 1 for no match or a file error.
   -d, --alphanum  Compare letters, numbers, and blanks.
   -f, --ignore-case  Ignore letter case.
   -a, --alternative  Select /usr/share/dict/web2.
@@ -66,10 +66,15 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let file = rest.first().copied().unwrap_or(&default);
     let input = match std::fs::File::open(file) {
         Ok(f) => BufReader::new(f),
+        // The reference names the file as given and exits 1 (bcapture, util-linux 2.41.5).
         Err(e) => {
             return diag.error(
-                format_args!("{}: {}", bu_diag::input_name(file), bu_diag::file_error(&e)),
-                2,
+                format_args!(
+                    "{}: {}",
+                    bu_diag::option_value(file),
+                    bu_diag::file_error(&e)
+                ),
+                1,
             )
         }
     };

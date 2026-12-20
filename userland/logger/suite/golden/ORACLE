@@ -1,3 +1,5 @@
 structured	sha256:1d83214de8acf91d65a095e5ecf9843767d8ff8373a245a1e7a8a915c2a9f7d9 logger	bsdutils 1:2.41.5-0+deb13u1
 stream	sha256:1d83214de8acf91d65a095e5ecf9843767d8ff8373a245a1e7a8a915c2a9f7d9 logger	bsdutils 1:2.41.5-0+deb13u1
 pid	sha256:1d83214de8acf91d65a095e5ecf9843767d8ff8373a245a1e7a8a915c2a9f7d9 logger	bsdutils 1:2.41.5-0+deb13u1
+bad-facility	sha256:8c6ceea3af8ff0eb8968b067bb63c85ef3e47270387180e5b13118819204229a logger	bsdutils 1:2.41.5-0+deb13u1
+bad-level	sha256:8c6ceea3af8ff0eb8968b067bb63c85ef3e47270387180e5b13118819204229a logger	bsdutils 1:2.41.5-0+deb13u1

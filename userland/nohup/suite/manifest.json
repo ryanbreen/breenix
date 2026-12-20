@@ -33,6 +33,8 @@
         "BTEST_TERMINAL": "1"
       }
     },
-    {"id": "append", "argv": ["echo", "saved"], "source": "manual", "fixture": "append", "env": {"BTEST_TERMINAL": "1"}, "tree": ["nohup.out"]}
+    {"id": "append", "argv": ["echo", "saved"], "source": "manual", "fixture": "append", "env": {"BTEST_TERMINAL": "1"}, "tree": ["nohup.out"]},
+    {"id": "missing-command", "argv": ["no-such-command"], "source": "manual"},
+    {"id": "no-operand", "argv": [], "source": "manual"}
   ]
 }

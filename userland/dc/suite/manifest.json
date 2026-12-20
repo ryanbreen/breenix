@@ -161,7 +161,8 @@
       "id": "shell",
       "argv": [],
       "source": "gnu"
-    }
+    },
+    {"id": "missing-file", "argv": ["-f", "absent"], "source": "gnu"}
   ],
   "provenance": "GNU via bcapture. Corpus uses Python Random(417), 32 triples from [1,999], [1,39], [1,9], in order. Each evaluates (x*y+z)/z at scale 4."
 }

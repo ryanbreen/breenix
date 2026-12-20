@@ -164,8 +164,19 @@ fn run(p: Parsed) -> io::Result<u8> {
             _ => unreachable!(),
         }
     }
+    let usage = |reason: &str, operand: &OsStr| {
+        io::Error::other(format!(
+            "{reason} '{}'\nsdiff: Try 'sdiff --help' for more information.",
+            operand.to_string_lossy()
+        ))
+    };
     let [a, b] = p.operands.as_slice() else {
-        return Err(io::Error::other("expected two files"));
+        return Err(match p.operands.as_slice() {
+            [] => usage("missing operand after", OsStr::new("sdiff")),
+            [only] => usage("missing operand after", only),
+            [_, _, extra, ..] => usage("extra operand", extra),
+            _ => unreachable!(),
+        });
     };
     let read = |path: &OsStr| -> io::Result<Vec<u8>> {
         if path == "-" {
@@ -176,8 +187,22 @@ fn run(p: Parsed) -> io::Result<u8> {
             fs::read(path)
         }
     };
-    let a_data = read(a)?;
-    let b_data = read(b)?;
+    // The reference's diff names each file it cannot read.
+    let (a_data, b_data) = match (read(a), read(b)) {
+        (Ok(a_data), Ok(b_data)) => (a_data, b_data),
+        results => {
+            let mut err = io::stderr().lock();
+            for (path, result) in [(a, results.0), (b, results.1)] {
+                if let Err(e) = result {
+                    let _ = err
+                        .write_all(b"diff: ")
+                        .and_then(|_| err.write_all(path.as_encoded_bytes()))
+                        .and_then(|_| writeln!(err, ": {}", bu_diag::file_error(&e)));
+                }
+            }
+            return Ok(2);
+        }
+    };
     let mut out = io::stdout().lock();
     if !text && (a_data.contains(&0) || b_data.contains(&0)) {
         if a_data == b_data {

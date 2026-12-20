@@ -126,7 +126,12 @@ fn run(p: Parsed) -> io::Result<u8> {
                         header
                             .iter()
                             .position(|name| name.eq_ignore_ascii_case(col))
-                            .ok_or_else(|| io::Error::other("unknown column"))?,
+                            .ok_or_else(|| {
+                                io::Error::other(format!(
+                                    "unknown column: {}",
+                                    String::from_utf8_lossy(col)
+                                ))
+                            })?,
                     )
                 }
             }

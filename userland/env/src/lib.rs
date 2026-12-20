@@ -207,8 +207,9 @@ impl Settings {
     }
 }
 
+// Use bu-diag's short errno text; Breenix libc's own sentences differ.
 fn reason(error: io::Error) -> String {
-    let text = error.to_string();
+    let text = bu_diag::file_error(&error);
     text.split(" (os error ").next().unwrap_or(&text).to_owned()
 }
 

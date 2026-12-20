@@ -173,9 +173,61 @@ fn ed_block(out: &mut impl Write, start: usize, bytes: &[u8]) -> io::Result<()> 
     Ok(())
 }
 
+fn operand_usage(reason: &str, operand: &OsStr) -> io::Error {
+    io::Error::other(format!(
+        "{reason} '{}'\ndiff3: Try 'diff3 --help' for more information.",
+        operand.to_string_lossy()
+    ))
+}
+
+// The reference compares BASE with THEIRS before MINE with BASE, and a
+// comparison names the files it cannot read before diff3 gives up.
+fn read_inputs(operands: &[&OsStr]) -> io::Result<Option<[Vec<u8>; 3]>> {
+    let mut files: [Vec<u8>; 3] = Default::default();
+    for group in [&[1, 2][..], &[0]] {
+        let mut failed = false;
+        for &i in group {
+            let result = if operands[i] == "-" {
+                bu_sys::stdin().and_then(|mut input| input.read_to_end(&mut files[i]).map(drop))
+            } else {
+                std::fs::read(operands[i]).map(|data| files[i] = data)
+            };
+            if let Err(e) = result {
+                failed = true;
+                let mut err = io::stderr().lock();
+                let _ = err
+                    .write_all(b"diff: ")
+                    .and_then(|_| err.write_all(operands[i].as_bytes()))
+                    .and_then(|_| writeln!(err, ": {}", bu_diag::file_error(&e)));
+            }
+        }
+        if failed {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "diff3: subsidiary program 'diff' failed (exit status 2)"
+            );
+            return Ok(None);
+        }
+    }
+    Ok(Some(files))
+}
+
 fn run(p: Parsed) -> io::Result<u8> {
-    if p.operands.len() != 3 || p.operands.iter().filter(|&&v| v == "-").count() > 1 {
-        return Err(io::Error::other("expected three files"));
+    match p.operands.len() {
+        0 => return Err(operand_usage("missing operand after", OsStr::new("diff3"))),
+        1 | 2 => {
+            return Err(operand_usage(
+                "missing operand after",
+                p.operands[p.operands.len() - 1],
+            ))
+        }
+        3 => {}
+        _ => return Err(operand_usage("extra operand", p.operands[3])),
+    }
+    if p.operands.iter().filter(|&&v| v == "-").count() > 1 {
+        return Err(io::Error::other(
+            "'-' specified for more than one input file",
+        ));
     }
     let mut labels = p.operands.clone();
     let mut count = 0;
@@ -199,16 +251,11 @@ fn run(p: Parsed) -> io::Result<u8> {
         }
     }
     let mode = mode.unwrap_or(if merge { "show-all" } else { "report" });
-    let mut files: [Vec<u8>; 3] = Default::default();
-    for (data, path) in files.iter_mut().zip(p.operands) {
-        if path == "-" {
-            bu_sys::stdin()?.read_to_end(data)?;
-        } else {
-            *data = std::fs::read(path)?
-        }
-        if !text && data.contains(&0) {
-            return Err(io::Error::other("binary files differ"));
-        }
+    let Some(files) = read_inputs(&p.operands)? else {
+        return Ok(2);
+    };
+    if !text && files.iter().any(|data| data.contains(&0)) {
+        return Err(io::Error::other("binary files differ"));
     }
     let lines: [Lines; 3] = files
         .each_ref()

@@ -28,6 +28,25 @@ const HELP:&str="Usage: logger [OPTIONS] [MESSAGE ...]\nSend the words as one re
 fn bad(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, s.to_owned())
 }
+/// Name the part of FACILITY.LEVEL that does not parse, facility first.
+fn priority_error(value: &[u8]) -> io::Error {
+    let (facility, level) = match value.iter().position(|&b| b == b'.') {
+        Some(i) => (Some(&value[..i]), &value[i + 1..]),
+        None => (None, value),
+    };
+    if let Some(name) =
+        facility.filter(|f| bu_syslog::priority(&[f, &b".info"[..]].concat()).is_none())
+    {
+        return bad(&format!(
+            "unknown facility name: {}",
+            String::from_utf8_lossy(name)
+        ));
+    }
+    bad(&format!(
+        "unknown priority name: {}",
+        String::from_utf8_lossy(level)
+    ))
+}
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
     let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
@@ -83,7 +102,8 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
         match o.name {
             "tag" => tag = v.to_owned(),
             "priority" => {
-                pri = bu_syslog::priority(v.as_bytes()).ok_or_else(|| bad("invalid priority"))?
+                pri =
+                    bu_syslog::priority(v.as_bytes()).ok_or_else(|| priority_error(v.as_bytes()))?
             }
             "pid" | "id" => {
                 pid = match o.value {

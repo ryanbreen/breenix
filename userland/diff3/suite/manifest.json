@@ -79,6 +79,8 @@
       ],
       "source": "gnu",
       "fixture": "extra"
-    }
+    },
+    {"id": "missing", "argv": ["mine", "base", "absent"], "source": "gnu", "fixture": "sample"},
+    {"id": "missing-operand", "argv": ["mine", "base"], "source": "gnu", "fixture": "sample"}
   ]
 }

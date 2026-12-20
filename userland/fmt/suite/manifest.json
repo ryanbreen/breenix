@@ -62,6 +62,8 @@
       "source": "gnu",
       "fixture": "long",
       "stdout_prefix_bytes": 4900
-    }
+    },
+    {"id": "missing", "argv": ["absent"], "source": "gnu"},
+    {"id": "bad-width", "argv": ["-w", "x"], "source": "gnu"}
   ]
 }

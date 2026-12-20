@@ -21,6 +21,7 @@
         "VARIANT,TYPE"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "bad-column", "argv": ["-o", "BOGUS"], "source": "gnu"}
   ]
 }
