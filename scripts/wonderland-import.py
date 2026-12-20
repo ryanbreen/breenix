@@ -479,15 +479,17 @@ def run_import(breenix, rules, source, commit, worktree):
     imported = {path: entry for path, entry in listing.items() if rules.imported(path)}
     current, _ = worktree_listing(breenix, rules)
     base = os.fsencode(breenix)
-    for path in sorted(set(current) - set(imported), reverse=True):
-        if rules.imported(path):
-            os.unlink(os.path.join(base, path))
-            remove_empty_parents(breenix, path, rules)
+    removed = sorted((path for path in current if rules.imported(path) and path not in imported),
+                     reverse=True)
+    for path in removed:
+        os.unlink(os.path.join(base, path))
+        remove_empty_parents(breenix, path, rules)
     changed = [path for path, entry in imported.items() if current.get(path) != entry]
     data = load(changed)
     for path in sorted(changed):
         write_entry(os.path.join(base, path), imported[path][0], data[path])
-    (Path(breenix) / os.fsdecode(MANIFEST)).write_text(manifest)
+    if manifest != current_manifest:
+        (Path(breenix) / os.fsdecode(MANIFEST)).write_text(manifest)
     result = subprocess.run(["cargo", "generate-lockfile", "--offline"], env=ENV,
                             cwd=Path(breenix) / "userland")
     if result.returncode != 0:
@@ -502,7 +504,7 @@ def run_import(breenix, rules, source, commit, worktree):
                       f"(a .gitignore rule may hide them): {', '.join(paths)}")
     write_pin(breenix, commit, value, rules.repository, worktree)
     print(f"wonderland-import: imported {commit[:12]}: {len(changed)} files written, "
-          f"{len(set(current) - set(imported))} removed, digest {value[:16]}")
+          f"{len(removed)} removed, digest {value[:16]}")
 
 
 # ----- the guard -----

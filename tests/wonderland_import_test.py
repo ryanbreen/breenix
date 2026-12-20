@@ -140,6 +140,7 @@ class WonderlandImportTest(unittest.TestCase):
                          (self.wonderland / "userland/Cargo.toml").read_text())
         result = tool(self.breenix, "--commit", self.first, "--repo", self.wonderland)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"0 files written, 0 removed", result.stdout)
         self.assertEqual(self.status(), "?? userland/WONDERLAND\n")
         pin = (self.breenix / "userland/WONDERLAND").read_text().splitlines()
         self.assertEqual(pin[0], f"commit {self.first}")
@@ -174,6 +175,7 @@ class WonderlandImportTest(unittest.TestCase):
 
         result = tool(self.breenix, "--commit", second, "--repo", self.wonderland)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"6 files written, 1 removed", result.stdout)
         self.assertEqual((self.breenix / "userland/cat/src/main.rs").read_bytes(),
                          b"fn main() {}\n// \xff\xfe\x80\n")
         self.assertFalse((self.breenix / "userland/cat/suite/plain.in").exists())
