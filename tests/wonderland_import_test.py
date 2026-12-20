@@ -111,11 +111,14 @@ class WonderlandImportTest(unittest.TestCase):
                                      'edition = "2021"\n\n[workspace]\n',
             "libs/libvt/src/lib.rs": "pub fn vt() {}\n",
             "userland/cat/suite/plain.in": "a\n",
+            "userland/yes/suite/a.in": "a\n",
             "userland/NOTICE": "notice\n",
             **package("cat"), **package("yes"), **package("crates/bu-x", main=False),
         }
         write(self.breenix, {
             **shared, **package("btest"),
+            # Breenix's own ignore rules, so the fixture sees what they hide.
+            ".gitignore": (ROOT / ".gitignore").read_bytes(),
             "scripts/wonderland.tsv": RULES,
             "libs/libbreenix/src/layout.tsv": LAYOUT,
             "userland/Cargo.breenix.toml": OVERLAY,
@@ -155,16 +158,28 @@ class WonderlandImportTest(unittest.TestCase):
         result = tool(self.breenix, "--check", "--repo", self.wonderland)
         self.assertIn(b"userland/cat/src/main.rs", result.stderr)
 
+        # Once Breenix has pinned Wonderland, removing the pin does not turn the guard off.
+        (self.breenix / "userland/cat/src/main.rs").write_text("fn main() {}\n")
+        commit_all(self.breenix)
+        (self.breenix / "userland/WONDERLAND").unlink()
+        result = tool(self.breenix, "--check")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"history has pinned Wonderland", result.stderr)
+
     def test_import_carries_every_kind_of_change(self):
         # In Wonderland: new bytes (not UTF-8), a deletion, an executable, a symlink, a
-        # new command with a placement row, and a change to libvt.
+        # new command with a placement row, a directory replaced by a file, and a change
+        # and a new file in libvt.
         tac = package("tac")
+        shutil.rmtree(self.wonderland / "userland/yes/suite")
         write(self.wonderland, {
             **tac,
             "userland/cat/src/main.rs": b"fn main() {}\n// \xff\xfe\x80\n",
             "userland/cat/suite/run.sh": "#!/bin/sh\n",
+            "userland/yes/suite": "now a file\n",
             "userland/Cargo.toml": manifest(["cat", "crates/bu-x", "tac", "yes"]),
             "libs/libvt/src/lib.rs": "pub fn vt2() {}\n",
+            "libs/libvt/src/parser.rs": "pub fn parse() {}\n",
         })
         (self.wonderland / "userland/cat/suite/run.sh").chmod(0o755)
         (self.wonderland / "userland/cat/suite/plain.in").unlink()
@@ -175,9 +190,11 @@ class WonderlandImportTest(unittest.TestCase):
 
         result = tool(self.breenix, "--commit", second, "--repo", self.wonderland)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(b"6 files written, 1 removed", result.stdout)
+        self.assertIn(b"8 files written, 2 removed", result.stdout)
         self.assertEqual((self.breenix / "userland/cat/src/main.rs").read_bytes(),
                          b"fn main() {}\n// \xff\xfe\x80\n")
+        self.assertEqual((self.breenix / "userland/yes/suite").read_text(), "now a file\n")
+        self.assertEqual((self.breenix / "libs/libvt/src/parser.rs").read_text(), "pub fn parse() {}\n")
         self.assertFalse((self.breenix / "userland/cat/suite/plain.in").exists())
         self.assertTrue(os.access(self.breenix / "userland/cat/suite/run.sh", os.X_OK))
         self.assertEqual(os.readlink(self.breenix / "userland/yes/link.rs"), "../cat/src/main.rs")
@@ -195,13 +212,19 @@ class WonderlandImportTest(unittest.TestCase):
                      "userland/Cargo.toml": manifest(["cat", "crates/bu-x", "tac", "yes"])},
                     b"new programs with no placement"),
             "owned": ({"userland/btest/extra.txt": "x\n"}, b"contains Breenix's paths"),
+            # With a deletion, so a refusal that came after the deletions would show.
+            "an owned directory's name": ({"userland/btest": "x\n"}, b"contains Breenix's paths"),
+            "a case alias": ({"userland/BTest/x.txt": "x\n", "userland/cargo.breenix.toml": "x\n"},
+                             b"contains Breenix's paths"),
             "member": ({"userland/Cargo.toml": manifest(["btest", "cat", "crates/bu-x", "yes"])},
                        b"lists Breenix's packages"),
         }
         for name, (files, message) in cases.items():
             with self.subTest(name):
-                git(self.wonderland, "switch", "-q", "-c", name, self.first)
+                git(self.wonderland, "switch", "-q", "-c", name.replace(" ", "-").replace("'", ""),
+                    self.first)
                 write(self.wonderland, files)
+                (self.wonderland / "userland/NOTICE").unlink()
                 head = commit_all(self.wonderland)
                 result = tool(self.breenix, "--commit", head, "--repo", self.wonderland)
                 self.assertEqual(result.returncode, 1)
@@ -212,6 +235,17 @@ class WonderlandImportTest(unittest.TestCase):
         result = tool(self.breenix, "--commit", commit_all(self.wonderland), "--repo", self.wonderland)
         self.assertIn(b"has no libs/libvt/", result.stderr)
         self.assertEqual(self.status(), "")
+
+        # A symlinked directory in Breenix's tree would take a write outside it.
+        outside = self.scratch / "outside-libvt"
+        shutil.move(self.breenix / "libs/libvt", outside)
+        os.symlink(outside, self.breenix / "libs/libvt")
+        git(self.wonderland, "switch", "-q", "-c", "libvt-change", self.first)
+        write(self.wonderland, {"libs/libvt/src/lib.rs": "pub fn changed() {}\n"})
+        result = tool(self.breenix, "--commit", commit_all(self.wonderland), "--repo", self.wonderland)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"libs/libvt is a symlink", result.stderr)
+        self.assertEqual((outside / "src/lib.rs").read_text(), "pub fn vt() {}\n")
 
     def test_guard_rejects_manifest_drift(self):
         path = self.breenix / "userland/Cargo.toml"
@@ -243,9 +277,20 @@ class WonderlandImportTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn(b"pins a worktree with uncommitted edits", result.stderr)
 
+        # A mode change git status hides (core.fileMode=false) still marks the pin.
+        git(self.wonderland, "checkout", "--", "userland/yes/src/main.rs")
+        git(self.wonderland, "config", "core.fileMode", "false")
+        (self.wonderland / "userland/NOTICE").chmod(0o755)
+        self.assertEqual(git(self.wonderland, "status", "--porcelain"), b"")
+        result = tool(self.breenix, "--from", self.wonderland)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("worktree", (self.breenix / "userland/WONDERLAND").read_text())
+
     def test_listing_and_digest_keep_path_bytes(self):
         spec = importlib.util.spec_from_file_location("wonderland_import", TOOL)
         module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        self.addCleanup(sys.modules.pop, spec.name, None)
         spec.loader.exec_module(module)
         blob = git(self.wonderland, "hash-object", "-w", "--stdin", input_bytes=b"x\n")
         name = b"name-\xff\xfe.in"

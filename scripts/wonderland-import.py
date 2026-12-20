@@ -100,8 +100,19 @@ class Rules:
         return next((root for root in self.roots if path.startswith(root)), None)
 
     def is_owned(self, path):
-        return any(path == entry or (entry.endswith(b"/") and path.startswith(entry))
+        return any(path == entry.rstrip(b"/") or (entry.endswith(b"/") and path.startswith(entry))
                    for entry in self.owned)
+
+    def aliases_breenix(self, path):
+        """Whether a Wonderland path would land on a Breenix-owned or generated path on a
+        case-insensitive file system, or on an owned directory's own name."""
+        folded = os.fsdecode(path).casefold()
+        for entry in self.owned:
+            name = os.fsdecode(entry.rstrip(b"/")).casefold()
+            if folded == name or (entry.endswith(b"/") and folded.startswith(name + "/")):
+                return True
+        return any(path != entry and folded == os.fsdecode(entry).casefold()
+                   for entry in self.generated)
 
     def imported(self, path):
         return (self.root_of(path) is not None and not self.is_owned(path)
@@ -199,8 +210,8 @@ def worktree_listing(repo, rules):
         full = os.path.join(os.fsencode(repo), path)
         try:
             status = os.lstat(full)
-        except FileNotFoundError:
-            continue
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # an index entry whose file, or a parent directory, is gone
         if os.path.islink(full):
             mode, data = SYMLINK, os.readlink(full)
         elif os.path.isfile(full):
@@ -430,6 +441,34 @@ def write_entry(full, mode, data):
     os.chmod(full, 0o755 if mode == EXECUTABLE else 0o644)
 
 
+def refuse_unsafe_writes(breenix, changed, removed):
+    """Refuse, before anything is written, a write or deletion that would pass through a
+    symlinked directory (and so leave the tree) or land on a directory that keeps files
+    the import does not remove."""
+    base = os.fsencode(breenix)
+    linked = {}
+    for path in [*changed, *removed]:
+        parts = path.split(b"/")[:-1]
+        for depth in range(1, len(parts) + 1):
+            prefix = b"/".join(parts[:depth])
+            if prefix not in linked:
+                linked[prefix] = os.path.islink(os.path.join(base, prefix))
+            if linked[prefix]:
+                raise Refused(f"{show(prefix)} is a symlink in Breenix's tree; the import "
+                              f"writes only real directories")
+    gone = set(removed)
+    for path in changed:
+        full = os.path.join(base, path)
+        if not os.path.isdir(full) or os.path.islink(full):
+            continue
+        for directory, _, files in os.walk(full):
+            kept = [name for name in files
+                    if os.path.relpath(os.path.join(directory, name), base) not in gone]
+            if kept:
+                raise Refused(f"{show(path)} is a directory in Breenix's tree that keeps "
+                              f"{show(os.path.join(directory, kept[0]))}")
+
+
 def remove_empty_parents(breenix, path, rules):
     root = os.path.join(os.fsencode(breenix), rules.root_of(path).rstrip(b"/"))
     parent = os.path.dirname(os.path.join(os.fsencode(breenix), path))
@@ -444,7 +483,8 @@ def run_import(breenix, rules, source, commit, worktree):
     for root in rules.roots:
         if not any(path.startswith(root) for path in listing):
             raise Refused(f"Wonderland {commit[:12]} has no {show(root)}; the import would delete it")
-    owned = sorted(show(path) for path in listing if rules.is_owned(path))
+    owned = sorted(show(path) for path in listing
+                   if rules.is_owned(path) or rules.aliases_breenix(path))
     if owned:
         raise Refused(f"Wonderland {commit[:12]} contains Breenix's paths: {', '.join(owned[:10])}")
     if MANIFEST not in listing:
@@ -481,10 +521,11 @@ def run_import(breenix, rules, source, commit, worktree):
     base = os.fsencode(breenix)
     removed = sorted((path for path in current if rules.imported(path) and path not in imported),
                      reverse=True)
+    changed = [path for path, entry in imported.items() if current.get(path) != entry]
+    refuse_unsafe_writes(breenix, changed, removed)
     for path in removed:
         os.unlink(os.path.join(base, path))
         remove_empty_parents(breenix, path, rules)
-    changed = [path for path, entry in imported.items() if current.get(path) != entry]
     data = load(changed)
     for path in sorted(changed):
         write_entry(os.path.join(base, path), imported[path][0], data[path])
@@ -563,8 +604,12 @@ def check(breenix, rules, repo):
                     if blob != wonderland.encode():
                         problems.append(f"Wonderland's part of {show(MANIFEST)} is not {commit[:12]}'s")
             attempt(against_clone)
-    elif repo:
-        problems.append(f"--repo needs a pin, and {show(PIN)} does not exist")
+    elif not (Path(breenix) / os.fsdecode(PIN)).exists():
+        if attempt(lambda: git(breenix, "rev-list", "-1", "HEAD", "--", os.fsdecode(PIN)).strip()):
+            problems.append(f"{show(PIN)} is gone, but Breenix's history has pinned Wonderland, "
+                            f"and the guard checks imported paths only against a pin")
+        if repo:
+            problems.append(f"--repo needs a pin, and {show(PIN)} does not exist")
 
     for problem in problems:
         print(f"wonderland-import: {problem}", file=sys.stderr)
@@ -615,9 +660,10 @@ def main(argv=None):
             tree = args.worktree.resolve()
             commit = resolve_commit(tree, "HEAD")
             listing, contents = worktree_listing(tree, rules)
-            dirty = git(tree, "status", "--porcelain", "-z", "--untracked-files=all",
-                        "--", *rules.pathspecs())
-            run_import(breenix, rules, (listing, contents, None), commit, worktree=bool(dirty))
+            # Compare the files themselves with HEAD's, so a change git status does not
+            # report (core.fileMode=false hides a mode change) still marks the pin.
+            dirty = listing != commit_listing(tree, commit, rules)
+            run_import(breenix, rules, (listing, contents, None), commit, worktree=dirty)
         return 0
     except Refused as error:
         print(f"wonderland-import: {error}", file=sys.stderr)
