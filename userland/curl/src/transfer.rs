@@ -145,12 +145,17 @@ fn request(
             raw.to_vec()
         };
         for row in headers.split(|b| *b == 10).filter(|s| !s.is_empty()) {
-            let (key, value) = split(row, b':');
+            let empty = !row.contains(&b':');
+            let (key, value) = if empty {
+                let Some(name) = row.strip_suffix(b";") else {
+                    continue;
+                };
+                (name, b"".as_slice())
+            } else {
+                split(row, b':')
+            };
             let name = key.to_ascii_lowercase();
-            if !token_name(&name)
-                || !row.contains(&b':')
-                || matches!(&name[..], b"transfer-encoding" | b"content-length")
-            {
+            if !token_name(&name) || matches!(&name[..], b"transfer-encoding" | b"content-length") {
                 return Err(BAD);
             }
             if !origin.allows(url, false)
@@ -161,7 +166,10 @@ fn request(
             {
                 continue;
             }
-            if !value.trim_ascii().is_empty() {
+            if empty {
+                buf.extend(key);
+                buf.extend(b":\r\n");
+            } else if !value.trim_ascii().is_empty() {
                 field(&mut buf, key, value.trim_ascii())?
             }
             custom.push(name);

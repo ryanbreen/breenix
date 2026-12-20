@@ -100,3 +100,14 @@ fn unmatched_login_is_anonymous() {
     assert!(out.status.success());
     assert!(!request.contains("Authorization:"));
 }
+
+#[test]
+fn empty_header_and_suppressed_default() {
+    let (out, request) = peer(
+        &["-H", "X-Empty;", "-H", "Accept:", "-H", "ignored"],
+        b"HTTP/1.1 204 No Content\r\n\r\n",
+    );
+    assert!(out.status.success());
+    assert!(request.contains("\r\nX-Empty:\r\n"));
+    assert!(!request.contains("Accept:"));
+}
