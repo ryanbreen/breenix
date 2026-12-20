@@ -9,8 +9,23 @@ Download each URL to the current directory. A directory URL uses index.html.
 Without continuation, timestamping, or recursion, an existing file receives
 a numbered sibling. HTTP redirects keep the original local file name,
 except when a same-host redirect adds a trailing slash during recursion.
-Only FTP URLs accept login information.
-FTP uses passive binary transfers and sends credentials in clear text.
+FTP uses passive binary transfers.
+.SH LOGINS
+A login can be part of a URL, as in http://user:password@host/, or come from
+the options below. The URL wins, for the name and the password separately.
+Percent-encode special characters in a URL login. Other users can see
+arguments in a process list, so prefer
+.B \-i
+for a URL with a password.
+.PP
+For HTTP and HTTPS, answer a challenge with Digest (MD5, SHA-256, or
+SHA-512-256) when the server offers it, and otherwise with Basic. Nothing is
+sent before the server asks. Later requests below the same directory then
+include the login. Only the scheme, host, and port of the URL given by the
+user receive it. A redirect to another one, including HTTPS on the same host,
+continues without it, and a redirect or link that contains a login is refused.
+Basic and FTP send the password in clear text unless the URL uses HTTPS.
+The .netrc file is not read.
 .SH OPTIONS
 .TP
 .B \-h, \-\-help
@@ -43,10 +58,38 @@ Compare sizes and modification times and request changed files.
 For HTTP, send If-Modified-Since when a local copy exists.
 A combined output file disables timestamping.
 .TP
+.BI "\-\-user=" NAME ", \-\-password=" WORD
+Log in to HTTP and FTP servers with this name and password.
+.TP
+.BI "\-\-http\-user=" NAME ", \-\-http\-password=" WORD
+Use these in place of
+.B \-\-user
+and
+.B \-\-password
+for HTTP and HTTPS.
+.TP
+.BI "\-Q, \-\-quota=" SIZE
+Start no further file for
+.B \-r
+or
+.B \-i
+after more than SIZE bytes of file data have arrived. The current file is
+completed, and URLs on the command line are always retrieved. The suffixes
+k, m, g, and t stand for powers of 1024. Use 0 or inf for no limit.
+.TP
 .B \-r, \-\-recursive
 Follow same-origin links to depth five and create directories under
 the server name. Scan href, src, and CSS url() references.
+After a redirect from HTTP to HTTPS on the same host, accept links to both.
 For FTP, walk Unix-style listings.
+.IP
+When a page shares its name with a directory, as /docs and /docs/intro do,
+store the page as docs/index.html. If the download already stored another
+page there, add a number, as in docs/index.html.1.
+Only pages of the current download move out of the way of a directory.
+.TP
+.BI "\-l, \-\-level=" DEPTH
+Follow links to DEPTH instead of five. Use 0 or inf for no limit.
 .TP
 .B \-np, \-\-no\-parent
 Restrict recursive links to the starting directory and its descendants.
@@ -54,6 +97,9 @@ End a directory URL with a slash.
 .TP
 .B \-m, \-\-mirror
 Recurse with timestamping, remove the depth limit, and keep FTP listings.
+A later
+.B \-l
+sets a limit again.
 .TP
 .B \-\-spider
 Test availability without writing files. HTTP uses HEAD for a single
@@ -65,19 +111,57 @@ encrypted, but an impostor can supply the file. Without this option,
 HTTPS requires a valid certificate and trusted roots in /etc/ssl/certs.
 When that directory is absent, Breenix uses its bundled roots.
 On macOS an empty store falls back to /etc/ssl/cert.pem.
+.SH EXIT STATUS
+.TP
+.B 0
+All downloads succeeded. A quota that ends a recursive download is a success.
+.TP
+.B 1
+A quota left URLs of the input file unread, or
+.B \-r
+has an unsuitable output file.
+.TP
+.B 2
+An option or a URL is invalid.
+.TP
+.B 3
+A local file cannot be read or written.
+.TP
+.B 4
+The network failed.
+.TP
+.B 5
+The TLS connection or the server's certificate was refused.
+.TP
+.B 6
+The server requires a login, or refused the one given.
+.TP
+.B 7
+A reply broke the protocol.
+.TP
+.B 8
+The server reported an error.
+.PP
+After several errors, the status is the lowest of their numbers.
 .SH LIMITS
 File data streams to the destination. Each URL and request target can
 hold 8192 bytes. HTTP headers and trailers each have a 64 KiB budget.
 A download follows at most 20 redirects.
-For each starting URL, recursion visits at most 4096 URLs and admits
-up to 4 MiB of additional URL data. Link scanning reads the first
-4 MiB of each document. Limits for robots.txt and FTP listings are
-512 KiB and 1 MiB, respectively.
-HTTPS uses TLS 1.3 with X25519 and AES-128-GCM or ChaCha20-Poly1305.
+Recursion has no limit on URLs, links, or the size of a page or FTP listing.
+It keeps every URL it has found in memory. Use
+.B \-\-quota
+and
+.B \-\-level
+to bound a download from a site that generates endless pages.
+A listing line can hold 16 KiB, and a robots.txt file 512 KiB.
+HTTPS uses TLS 1.3 with X25519 or secp256r1 key exchange and AES-128-GCM or
+ChaCha20-Poly1305. A server can request one retry with a cookie.
 The handshake accepts up to 1 MiB and twelve certificates.
 The trust store reader considers up to 4096 entries, 8 MiB, and 2048 roots.
 Names must match a DNS or IP subject alternative name.
 Unsupported critical extensions and unsupported constraints prevent trust.
 There is no online revocation check.
+.SH REFERENCES
+RFC 7616, RFC 7617, RFC 8446, RFC 9110, and RFC 9112.
 .SH SEE ALSO
 .BR ftp (1)

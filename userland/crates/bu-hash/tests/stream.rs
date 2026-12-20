@@ -56,3 +56,15 @@ fn million_a() {
         ]
     );
 }
+
+// NIST's SHA-512/256 example for "abc".
+#[test]
+fn truncated_sha512() {
+    let mut hash = new("sha512-256", None).unwrap();
+    hash.update(b"abc");
+    let hex: String = hash.finish().iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        hex,
+        "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23"
+    );
+}

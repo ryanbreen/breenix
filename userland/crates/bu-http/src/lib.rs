@@ -17,6 +17,7 @@ pub fn request(
     head: bool,
     offset: u64,
     since: Option<&str>,
+    authorization: Option<&[u8]>,
 ) -> io::Result<()> {
     if authority.is_empty()
         || !target.starts_with(b"/")
@@ -25,6 +26,7 @@ pub fn request(
             .chain(target)
             .any(|b| !b.is_ascii_graphic())
         || since.is_some_and(|s| s.bytes().any(|b| b.is_ascii_control()))
+        || authorization.is_some_and(|s| s.iter().any(u8::is_ascii_control))
     {
         return Err(bad());
     }
@@ -34,6 +36,11 @@ pub fn request(
     buf.write_all(b" HTTP/1.1\r\nHost: ")?;
     buf.write_all(authority)?;
     buf.write_all(b"\r\nUser-Agent: Wget\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n")?;
+    if let Some(credentials) = authorization {
+        buf.write_all(b"Authorization: ")?;
+        buf.write_all(credentials)?;
+        buf.write_all(b"\r\n")?;
+    }
     if offset != 0 {
         write!(buf, "Range: bytes={offset}-\r\n")?
     } else if let Some(date) = since {
@@ -94,6 +101,13 @@ impl Response {
         self.fields
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_slice())
+    }
+    /// The lines of a field that can be repeated, in order.
+    pub fn headers(&self, name: &'static [u8]) -> impl Iterator<Item = &[u8]> {
+        self.fields
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_slice())
     }
     pub fn length(&self) -> Option<u64> {

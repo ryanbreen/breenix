@@ -70,6 +70,39 @@ fn mtime(line: &[u8]) -> Option<SystemTime> {
     ))
 }
 
+const LINE: u64 = 16 * 1024;
+
+/// The reference for a file or directory in one line of a Unix listing.
+fn listed(line: &[u8]) -> Option<Vec<u8>> {
+    let directory = line.starts_with(b"d");
+    if !directory && !line.starts_with(b"-") {
+        return None;
+    }
+    let mut name = line.trim_ascii_end();
+    for _ in 0..8 {
+        name = name
+            .iter()
+            .position(u8::is_ascii_whitespace)
+            .map_or(&[][..], |i| name[i..].trim_ascii_start());
+    }
+    if matches!(name, b"" | b"." | b"..") || name.contains(&b'/') || name.len() > 8192 {
+        return None;
+    }
+    let mut link = b"./".to_vec();
+    for b in name {
+        match *b {
+            b'%' => link.extend(b"%25"),
+            b'#' => link.extend(b"%23"),
+            b'?' => link.extend(b"%3F"),
+            v => link.push(v),
+        }
+    }
+    if directory {
+        link.push(b'/')
+    }
+    Some(link)
+}
+
 pub(super) fn get(
     job: &mut Job<'_>,
     url: &Url,
@@ -83,10 +116,23 @@ pub(super) fn get(
         show: opt.show,
     };
     check(&session.receive()?, b'2')?;
-    let (user, password) = split(url.login.as_deref().unwrap_or(b"anonymous:guest@"), b':');
-    let answer = session.send(b"USER", &url::decode(user))?;
+    let login = opt.login(url)?;
+    let (user, password) = match &login {
+        Some(login) => (login.user.clone(), &login.password[..]),
+        None => {
+            let name = split(url.login.as_deref().unwrap_or_default(), b':').0;
+            let name = Some(url::decode(name))
+                .filter(|v| !v.is_empty())
+                .or_else(|| Some(opt.user.as_ref()?.as_bytes().to_vec()));
+            (
+                name.unwrap_or_else(|| b"anonymous".to_vec()),
+                &b"guest@"[..],
+            )
+        }
+    };
+    let answer = session.send(b"USER", &user)?;
     if answer.starts_with(b"331") {
-        session.ok(b"PASS", &url::decode(password))?;
+        session.ok(b"PASS", password)?;
     } else {
         check(&answer, b'2')?
     }
@@ -98,51 +144,42 @@ pub(super) fn get(
         if opt.spider && !opt.recursive {
             return Ok(());
         }
-        let mut data = session.data()?;
+        let mut data = BufReader::new(session.data()?);
         check(&session.send(b"LIST", b"")?, b'1')?;
-        let mut listing = Vec::new();
-        Read::by_ref(&mut data)
-            .take(1048577)
-            .read_to_end(&mut listing)?;
-        if listing.len() > 1048576 {
-            return Err(io::Error::other("FTP listing exceeds 1 MiB"));
-        }
-        drop(data);
-        check(&session.receive()?, b'2')?;
-        if opt.mirror || !opt.recursive {
-            target.writer(job, false)?.write_all(&listing)?;
-        }
-        if walk.descend(opt, depth) {
-            for line in listing.split(|b| *b == 10) {
-                let directory = line.starts_with(b"d");
-                if !directory && !line.starts_with(b"-") {
-                    continue;
+        let descend = walk.descend(opt, depth);
+        let base = std::rc::Rc::new(url.clone());
+        let mut received = 0;
+        {
+            let mut output = if opt.mirror || !opt.recursive {
+                Some(target.writer(job, false)?)
+            } else {
+                None
+            };
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                let n = data.by_ref().take(LINE).read_until(b'\n', &mut line)?;
+                if n == 0 {
+                    break;
                 }
-                let mut name = line.trim_ascii_end();
-                for _ in 0..8 {
-                    name = name
-                        .iter()
-                        .position(u8::is_ascii_whitespace)
-                        .map_or(&[][..], |i| name[i..].trim_ascii_start());
+                if n as u64 == LINE && !line.ends_with(b"\n") {
+                    return Err(io::Error::other("FTP listing line exceeds 16 KiB"));
                 }
-                if matches!(name, b"" | b"." | b"..") || name.contains(&b'/') || name.len() > 8192 {
-                    continue;
+                received += n as u64;
+                if let Some(output) = &mut output {
+                    output.write_all(&line)?;
                 }
-                let mut link = b"./".to_vec();
-                for b in name {
-                    match *b {
-                        b'%' => link.extend(b"%25"),
-                        b'#' => link.extend(b"%23"),
-                        b'?' => link.extend(b"%3F"),
-                        v => link.push(v),
-                    }
+                if let Some(link) = descend.then(|| listed(&line)).flatten() {
+                    walk.enqueue(&base, &link, depth, opt)?;
                 }
-                if directory {
-                    link.push(b'/')
-                }
-                walk.enqueue(url.resolve(&link)?, depth, opt)?;
+            }
+            if let Some(output) = &mut output {
+                output.flush()?;
             }
         }
+        job.received = job.received.saturating_add(received);
+        drop(data);
+        check(&session.receive()?, b'2')?;
         return Ok(());
     }
     let name = url.filename()?;
@@ -189,6 +226,7 @@ pub(super) fn get(
     drop(data);
     output.flush()?;
     drop(output);
+    job.received = job.received.saturating_add(n);
     check(&session.receive()?, b'2')?;
     if length.is_some_and(|len| len != n.saturating_add(if append { target.offset } else { 0 })) {
         return Err(io::ErrorKind::UnexpectedEof.into());

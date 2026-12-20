@@ -1,26 +1,55 @@
 use super::*;
 use bu_http::Response;
+use links::Links;
 use spider::Walk;
 use std::io::ErrorKind::{InvalidData, NotFound, PermissionDenied};
 
+type Body = BufReader<Box<dyn Read>>;
+
+/// One request and reply. A 401 is answered here when the walk's login
+/// applies, so callers see the reply to an authorized request.
 fn exchange(
+    url: &Url,
+    opt: &Options,
+    auth: &mut auth::Auth,
+    offset: u64,
+    since: Option<&str>,
+    head: bool,
+) -> Result<(Response, Body)> {
+    for answers in 0.. {
+        let credentials = auth.field(url, head);
+        let (reply, input) = send(url, opt, offset, since, head, credentials.as_deref())?;
+        if reply.status != 401 {
+            return Ok((reply, input));
+        }
+        auth.answer(url, &reply, answers)?;
+    }
+    unreachable!("a refused login ends the loop")
+}
+
+fn send(
     url: &Url,
     opt: &Options,
     offset: u64,
     since: Option<&str>,
     head: bool,
-) -> Result<(Response, BufReader<Box<dyn Read>>)> {
+    credentials: Option<&[u8]>,
+) -> Result<(Response, Body)> {
     let tcp = connect(url)?;
+    let request = |stream: &mut dyn Write| {
+        let (host, target) = (&url.authority, &url.target);
+        bu_http::request(stream, host, target, head, offset, since, credentials)
+    };
     let stream: Box<dyn Read> = if url.scheme == Scheme::Https {
         if opt.insecure && !opt.quiet {
             eprintln!("wget: WARNING: server identity checking is disabled")
         }
         let mut tls = bu_tls::Client::connect(tcp, &url.host, !opt.insecure)
             .map_err(|e| io::Error::new(PermissionDenied, e))?;
-        bu_http::request(&mut tls, &url.authority, &url.target, head, offset, since)?;
+        request(&mut tls)?;
         Box::new(tls)
     } else {
-        bu_http::request(&tcp, &url.authority, &url.target, head, offset, since)?;
+        request(&mut &tcp)?;
         Box::new(tcp)
     };
     let mut input = BufReader::new(stream);
@@ -32,8 +61,7 @@ fn exchange(
     Ok((reply, input))
 }
 
-const SCAN: usize = 4 * 1024 * 1024;
-struct Limited<W>(W, u64, Option<Vec<u8>>);
+struct Limited<W>(W, u64, Option<Links>);
 impl<W: Write> Write for Limited<W> {
     fn write(&mut self, buf: &[u8]) -> Result<usize> {
         if buf.len() as u64 > self.1 {
@@ -42,7 +70,7 @@ impl<W: Write> Write for Limited<W> {
         self.1 -= buf.len() as u64;
         self.0.write_all(buf)?;
         if let Some(page) = &mut self.2 {
-            page.extend_from_slice(&buf[..buf.len().min(SCAN - page.len())]);
+            page.write_all(buf)?;
         }
         Ok(buf.len())
     }
@@ -56,10 +84,14 @@ fn limited(reply: Response, mut input: impl BufRead, limit: u64) -> Result<Vec<u
     Ok(out.0)
 }
 
-pub(super) fn robots(base: &Url, opt: &Options) -> Result<Vec<u8>> {
+pub(super) fn robots(base: &Url, opt: &Options, auth: &mut auth::Auth) -> Result<Vec<u8>> {
     let mut url = base.resolve(b"/robots.txt")?;
     for _ in 0..=5 {
-        let (reply, input) = exchange(&url, opt, 0, None, false)?;
+        let (reply, input) = match exchange(&url, opt, auth, 0, None, false) {
+            // RFC 9309 section 2.3.1.3: any 4xx reply means there are no rules.
+            Err(e) if auth::is_denied(&e) => return Ok(Vec::new()),
+            result => result?,
+        };
         match reply.status {
             200 => return limited(reply, input, 512 * 1024),
             301 | 302 | 303 | 307 | 308 => url = redirect(&url, &reply)?,
@@ -82,30 +114,90 @@ fn redirect(url: &Url, reply: &Response) -> Result<Url> {
     Ok(next)
 }
 
-// A 304 applies only to the document. Its links still need timestamp checks.
-fn cached(target: &Target, walk: &mut Walk, url: &Url, depth: usize, opt: &Options) -> Result<()> {
-    let name = target.name.as_bytes().to_ascii_lowercase();
-    if !walk.descend(opt, depth)
-        || !(name.ends_with(b".html") || name.ends_with(b".htm") || name.ends_with(b".css"))
-    {
+/// Whether a reply holds a document with links, if it gives a type.
+fn page(reply: &Response) -> Option<bool> {
+    let kind = split(reply.header(b"Content-Type")?, b';').0.trim_ascii();
+    Some(
+        [
+            b"text/html".as_slice(),
+            b"application/xhtml+xml",
+            b"text/css",
+        ]
+        .iter()
+        .any(|name| kind.eq_ignore_ascii_case(name)),
+    )
+}
+
+/// Ask for the type of a file that is complete on disk. Some servers refuse
+/// HEAD, so fall back to the header of a GET and drop the connection.
+fn ask(url: &Url, opt: &Options, auth: &mut auth::Auth) -> Result<bool> {
+    for head in [true, false] {
+        match exchange(url, opt, auth, 0, None, head) {
+            Ok((reply, _)) if (200..300).contains(&reply.status) => {
+                return Ok(page(&reply) == Some(true));
+            }
+            Ok(_) => {}
+            Err(_) if head => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other(
+        "the server does not give the type of a complete file, so its links were not followed",
+    ))
+}
+
+fn follow(walk: &mut Walk, url: &Url, mut links: Links, depth: usize, opt: &Options) -> Result<()> {
+    links.finish();
+    if walk.robots.is_none() {
+        walk.robots = Some(robots(url, opt, &mut walk.auth)?)
+    }
+    walk.follow(url, links, depth, opt)
+}
+
+/// A 304 or 416 applies only to the document. Its links still need checks, so
+/// read them from the local copy. These replies need not describe the document
+/// (RFC 9110 sections 15.4.5 and 15.5.17). `kind` is what the caller knows.
+/// Otherwise a suffix such as `.html` decides. For a name such as `about`, ask
+/// the server if the file has links to follow.
+fn cached(
+    target: &Target,
+    walk: &mut Walk,
+    url: &Url,
+    depth: usize,
+    opt: &Options,
+    kind: Option<bool>,
+) -> Result<()> {
+    if !walk.descend(opt, depth) || kind == Some(false) {
         return Ok(());
     }
-    let file = entry(&target.parent, &target.name).open_read_nofollow()?;
+    let name = target.name.as_bytes().to_ascii_lowercase();
+    let known = kind == Some(true)
+        || [b".html".as_slice(), b".htm", b".css"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix));
+    let Some(saved) = &target.file else {
+        // With -O the page is somewhere inside the combined file.
+        return if known || ask(url, opt, &mut walk.auth)? {
+            Err(io::Error::other(
+                "cannot read links back from a combined output file",
+            ))
+        } else {
+            Ok(())
+        };
+    };
+    let mut file = entry(&target.parent, &target.name).open_read_nofollow()?;
     let meta = file.metadata()?;
-    let saved = target
-        .file
-        .as_ref()
-        .ok_or_else(|| io::Error::other("missing local file"))?
-        .metadata()?;
+    let saved = saved.metadata()?;
     if (meta.dev(), meta.ino()) != (saved.dev(), saved.ino()) {
         return Err(io::Error::other("local file changed"));
     }
-    let mut page = Vec::new();
-    file.take(SCAN as u64).read_to_end(&mut page)?;
-    if walk.robots.is_none() {
-        walk.robots = Some(robots(url, opt)?)
+    let mut links = Links::default();
+    io::copy(&mut file, &mut links)?;
+    links.finish();
+    if links.found.is_empty() || !known && !ask(url, opt, &mut walk.auth)? {
+        return Ok(());
     }
-    walk.scan(url, &page, depth, opt)
+    follow(walk, url, links, depth, opt)
 }
 pub(super) fn get(
     job: &mut Job<'_>,
@@ -119,7 +211,14 @@ pub(super) fn get(
     let mut since = target.modified.and_then(format_date);
     let head = opt.spider && !opt.recursive;
     for _ in 0..=20 {
-        let (reply, mut input) = exchange(&url, opt, target.offset, since.as_deref(), head)?;
+        let (reply, mut input) = exchange(
+            &url,
+            opt,
+            &mut walk.auth,
+            target.offset,
+            since.as_deref(),
+            head,
+        )?;
         let partial = reply.status == 206;
         match reply.status {
             301 | 302 | 303 | 307 | 308 => {
@@ -133,19 +232,19 @@ pub(super) fn get(
                 {
                     let mut local = original.clone();
                     local.target = url.target.clone();
-                    *target = Target::new(opt, &local)?;
+                    *target = Target::new(opt, &local, walk)?;
                     since = target.modified.and_then(format_date);
                 }
                 continue;
             }
             304 if since.is_some() && target.offset == 0 => {
-                return cached(target, walk, &url, depth, opt)
+                return cached(target, walk, &url, depth, opt, None)
             }
             416 if target.offset > 0
                 && reply.header(b"Content-Range")
                     == Some(format!("bytes */{}", target.offset).as_bytes()) =>
             {
-                return cached(target, walk, &url, depth, opt)
+                return cached(target, walk, &url, depth, opt, None)
             }
             200..=299 => {}
             status => {
@@ -184,39 +283,29 @@ pub(super) fn get(
                 .as_ref()
                 .is_some_and(|f| f.metadata().is_ok_and(|m| Some(m.len()) == reply.length()))
         {
-            return cached(target, walk, &url, depth, opt);
+            return cached(target, walk, &url, depth, opt, page(&reply));
         }
-        let kind = split(reply.header(b"Content-Type").unwrap_or_default(), b';')
-            .0
-            .trim_ascii()
-            .to_ascii_lowercase();
-        let scan = walk.descend(opt, depth)
-            && matches!(
-                kind.as_slice(),
-                b"text/html" | b"application/xhtml+xml" | b"text/css"
-            );
+        let scan = walk.descend(opt, depth) && page(&reply) == Some(true);
         let mut writer = target.writer(job, partial)?;
         let mut out = Limited(
             &mut writer,
             expected.unwrap_or(u64::MAX),
-            (scan && !partial).then(Vec::new),
+            (scan && !partial).then(Links::default),
         );
         let n = reply.copy_body(&mut input, &mut out)?;
         if expected.is_some_and(|len| len != n) {
             return Err(io::Error::new(InvalidData, "incomplete partial response"));
         }
-        let page = out.2;
+        let links = out.2;
         writer.flush()?;
         drop(writer);
+        job.received = job.received.saturating_add(n);
         target.timestamp(time)?;
         if partial && scan {
-            return cached(target, walk, &url, depth, opt);
+            return cached(target, walk, &url, depth, opt, Some(true));
         }
-        if let Some(bytes) = page {
-            if walk.robots.is_none() {
-                walk.robots = Some(robots(&url, opt)?)
-            }
-            walk.scan(&url, &bytes, depth, opt)?;
+        if let Some(links) = links {
+            follow(walk, &url, links, depth, opt)?;
         }
         return Ok(());
     }

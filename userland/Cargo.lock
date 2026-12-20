@@ -4059,8 +4059,10 @@ name = "wget"
 version = "0.1.0"
 dependencies = [
  "bu-ftp",
+ "bu-hash",
  "bu-http",
  "bu-inet",
+ "bu-quote",
  "bu-sys",
  "bu-time",
  "bu-tls",

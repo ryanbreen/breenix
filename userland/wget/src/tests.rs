@@ -1,4 +1,13 @@
 use super::*;
+fn no_login(url: &Url) -> auth::Auth {
+    auth::Auth::new(url.clone(), None)
+}
+fn scan(walk: &mut spider::Walk, base: &Url, page: &[u8]) -> Result<()> {
+    let mut links = links::Links::default();
+    links.write_all(page)?;
+    links.finish();
+    walk.follow(base, links, 0, &Options::default())
+}
 #[test]
 fn existing_downloads() -> Result<()> {
     use std::net::{Ipv4Addr, TcpListener};
@@ -30,8 +39,10 @@ fn existing_downloads() -> Result<()> {
         file: Some(f),
         modified: Some(SystemTime::now()),
         offset: 0,
+        written: false,
+        nested: false,
     };
-    let mut walk = spider::Walk::new(base.clone());
+    let mut walk = spider::Walk::new(base.clone(), None);
     walk.robots = Some(Vec::new());
     let opt = Options {
         recursive: true,
@@ -42,6 +53,7 @@ fn existing_downloads() -> Result<()> {
         opt: &opt,
         output: None,
         status: 0,
+        received: 0,
     };
     let unchanged = web::get(&mut job, &base, &mut target, &mut walk, 0);
     target.file.as_ref().unwrap().set_len(3)?;
@@ -51,7 +63,7 @@ fn existing_downloads() -> Result<()> {
     let length = target.file.unwrap().metadata()?.len();
     std::fs::remove_file(name)?;
     unchanged?;
-    assert!(walk.pending.iter().any(|(url, _)| url.path() == b"/child"));
+    assert!(walk.queue().iter().any(|url| url.path() == b"/child"));
     assert!(partial.is_err() && length <= 6);
     Ok(())
 }
@@ -116,7 +128,7 @@ fn large_mirror() -> Result<()> {
         timestamp: true,
         ..Default::default()
     };
-    let mut walk = spider::Walk::new(url.clone());
+    let mut walk = spider::Walk::new(url.clone(), None);
     walk.robots = Some(vec![]);
     let name = OsString::from(format!("large-{}.html", std::process::id()));
     let mut file = File::create_new(&name)?;
@@ -127,12 +139,15 @@ fn large_mirror() -> Result<()> {
         file: Some(file),
         modified: Some(UNIX_EPOCH),
         offset: 0,
+        written: false,
+        nested: false,
     };
     let result = web::get(
         &mut Job {
             opt: &opt,
             output: None,
             status: 0,
+            received: 0,
         },
         &url,
         &mut target,
@@ -143,20 +158,20 @@ fn large_mirror() -> Result<()> {
     std::fs::remove_file(name)?;
     result?;
     assert!(saved == page);
-    assert!(walk.pending.iter().any(|(u, _)| u.path() == b"/child"));
+    assert!(walk.queue().iter().any(|u| u.path() == b"/child"));
     Ok(())
 }
 
 #[test]
 fn upgrade_root() -> Result<()> {
     let root = Url::parse(b"http://a/")?;
-    let mut walk = spider::Walk::new(root);
+    let mut walk = spider::Walk::new(root, None);
     let base = Url::parse(b"https://a/")?;
-    walk.scan(&base, b"<a href='page'>", 0, &Options::default())?;
+    scan(&mut walk, &base, b"<a href='page'>")?;
     assert!(walk
-        .pending
+        .queue()
         .iter()
-        .any(|(url, _)| url.path() == b"/page" && url.scheme == Scheme::Https));
+        .any(|url| url.path() == b"/page" && url.scheme == Scheme::Https));
     Ok(())
 }
 
@@ -170,7 +185,7 @@ fn resume_complete() -> Result<()> {
         resume: true,
         ..Default::default()
     };
-    let mut walk = spider::Walk::new(url.clone());
+    let mut walk = spider::Walk::new(url.clone(), None);
     walk.robots = Some(vec![]);
     let name = OsString::from(format!("resume-{}.html", std::process::id()));
     let mut file = File::create_new(&name)?;
@@ -181,12 +196,15 @@ fn resume_complete() -> Result<()> {
         file: Some(file),
         modified: None,
         offset: 16,
+        written: false,
+        nested: false,
     };
     let result = web::get(
         &mut Job {
             opt: &opt,
             output: None,
             status: 0,
+            received: 0,
         },
         &url,
         &mut target,
@@ -195,7 +213,7 @@ fn resume_complete() -> Result<()> {
     );
     std::fs::remove_file(name)?;
     result?;
-    assert!(walk.pending.iter().any(|(url, _)| url.path() == b"/child"));
+    assert!(walk.queue().iter().any(|url| url.path() == b"/child"));
     Ok(())
 }
 
@@ -205,35 +223,33 @@ fn robots_redirect() -> Result<()> {
         b"HTTP/1.1 302 Found\r\nLocation: /rules\r\n\r\n".to_vec(),
         b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc".to_vec(),
     ])?;
-    assert_eq!(web::robots(&url, &Options::default())?, b"abc");
+    assert_eq!(
+        web::robots(&url, &Options::default(), &mut no_login(&url))?,
+        b"abc"
+    );
     Ok(())
 }
 #[test]
 fn robots_specific() -> Result<()> {
     let url = Url::parse(b"https://a/")?;
-    let mut walk = spider::Walk::new(url.clone());
+    let mut walk = spider::Walk::new(url.clone(), None);
     walk.robots =
         Some(b"User-agent: *\nDisallow: /\nUser-agent: Wget\nDisallow: /private\n".to_vec());
     for link in [b"public".as_slice(), b"private"] {
-        walk.enqueue(url.resolve(link)?, 0, &Options::default())?;
+        walk.enqueue(&url.clone().into(), link, 0, &Options::default())?;
     }
-    assert_eq!(walk.pending.len(), 2);
-    assert_eq!(walk.pending.back().unwrap().0.path(), b"/public");
+    assert_eq!(walk.queue().len(), 2);
+    assert_eq!(walk.queue().last().unwrap().path(), b"/public");
     Ok(())
 }
 
 #[test]
 fn document_base() -> Result<()> {
     let url = Url::parse(b"https://a/")?;
-    let mut walk = spider::Walk::new(url.clone());
-    walk.scan(
-        &url,
-        b"<base href='/sub/'><a href='x.html'>",
-        0,
-        &Options::default(),
-    )?;
-    assert_eq!(walk.pending.len(), 2);
-    assert_eq!(walk.pending.back().unwrap().0.path(), b"/sub/x.html");
+    let mut walk = spider::Walk::new(url.clone(), None);
+    scan(&mut walk, &url, b"<base href='/sub/'><a href='x.html'>")?;
+    assert_eq!(walk.queue().len(), 2);
+    assert_eq!(walk.queue().last().unwrap().path(), b"/sub/x.html");
     Ok(())
 }
 
@@ -263,13 +279,14 @@ fn directory_redirect() -> Result<()> {
         recursive: true,
         ..Default::default()
     };
-    let mut walk = spider::Walk::new(url.clone());
-    let mut target = Target::new(&opt, &url)?;
+    let mut walk = spider::Walk::new(url.clone(), None);
+    let mut target = Target::new(&opt, &url, &mut walk)?;
     let result = web::get(
         &mut Job {
             opt: &opt,
             output: None,
             status: 0,
+            received: 0,
         },
         &url,
         &mut target,
@@ -277,8 +294,8 @@ fn directory_redirect() -> Result<()> {
         0,
     );
     let saved = std::fs::read(dir.join("docs/index.html"));
-    let child = Target::new(&opt, &url.resolve(b"/docs/one.html")?);
-    let again = Target::new(&opt, &url);
+    let child = Target::new(&opt, &url.resolve(b"/docs/one.html")?, &mut walk);
+    let again = Target::new(&opt, &url, &mut walk);
     std::fs::remove_dir_all(dir)?;
     result?;
     assert_eq!(saved?, b"page");
