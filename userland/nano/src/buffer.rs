@@ -266,10 +266,20 @@ impl Buffer {
         self.goto(self.row().saturating_add_signed(by), col)
     }
     pub fn search(&mut self, pattern: &[u8], regex: bool, case: bool) -> Option<Range<usize>> {
+        self.find_from(pattern, regex, case, self.next(), true)
+    }
+    pub fn find_from(
+        &mut self,
+        pattern: &[u8],
+        regex: bool,
+        case: bool,
+        start: usize,
+        wrap: bool,
+    ) -> Option<Range<usize>> {
         if pattern.is_empty() {
             return None;
         }
-        let start = self.next();
+
         let found = if regex {
             let r = bu_regex::Regex::new_bytes(
                 pattern,
@@ -280,9 +290,13 @@ impl Buffer {
                 },
             )
             .ok()?;
-            r.find_at_bytes(&self.data, start)
-                .ok()?
-                .or_else(|| r.find_bytes(&self.data).ok().flatten())?
+            r.find_at_bytes(&self.data, start).ok()?.or_else(|| {
+                if !wrap {
+                    None
+                } else {
+                    r.find_bytes(&self.data).ok().flatten()
+                }
+            })?
         } else {
             let find = |i: usize| {
                 self.data[i..]
@@ -296,7 +310,7 @@ impl Buffer {
                     })
                     .map(|n| i + n)
             };
-            let i = find(start).or_else(|| find(0))?;
+            let i = find(start).or_else(|| if wrap { find(0) } else { None })?;
             i..i + pattern.len()
         };
         self.pos = found.start;

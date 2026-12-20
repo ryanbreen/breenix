@@ -225,7 +225,7 @@ enum Mode {
     Write(bool),
     Read,
     Find(bool),
-    Replace,
+    Replace(Option<std::ops::Range<usize>>),
     Go,
     Exit,
     Overwrite(bool),
@@ -335,7 +335,8 @@ impl Editor<'_> {
             Mode::Write(_) => "File Name to Write: ",
             Mode::Read => "File to insert: ",
             Mode::Find(_) => "Search: ",
-            Mode::Replace => "Replace with: ",
+            Mode::Replace(None) => "Replace with: ",
+            Mode::Replace(Some(_)) => "Replace this instance? Y/N/All or ^C ",
             Mode::Go => "Enter line,column: ",
             Mode::Exit => "Save modified buffer? Y/N or ^C",
             Mode::Overwrite(_) => "Overwrite file? Y/N",
@@ -385,10 +386,52 @@ impl Editor<'_> {
             false
         }
     }
+    fn next_replacement(&mut self) {
+        let s = &self.shared;
+        if let Some(r) = self
+            .b
+            .find_from(&s.query, s.regex, s.case, self.b.pos, false)
+        {
+            self.mode = Mode::Replace(Some(r));
+        } else {
+            self.mode = Mode::Edit;
+            self.prompt.clear();
+            self.status = "No more matches".into();
+        }
+    }
     fn prompt_key(&mut self, key: Key) -> bool {
         if key == Key::Byte(3) {
             self.prompt.clear();
             self.mode = Mode::Edit;
+            return false;
+        }
+        if matches!(self.mode, Mode::Replace(Some(_))) {
+            let Key::Byte(answer) = key else { return false };
+            let answer = answer.to_ascii_lowercase();
+            if !matches!(answer, b'y' | b'n' | b'a') {
+                return false;
+            }
+            while let Mode::Replace(Some(range)) = &self.mode {
+                let range = range.clone();
+                let empty = range.is_empty();
+                if answer != b'n' {
+                    self.b.replace(range, &self.prompt);
+                } else {
+                    self.b.pos = range.end;
+                }
+                if empty {
+                    if self.b.pos == self.b.data.len() {
+                        self.mode = Mode::Edit;
+                        self.prompt.clear();
+                        break;
+                    }
+                    self.b.pos = self.b.next();
+                }
+                self.next_replacement();
+                if answer != b'a' {
+                    break;
+                }
+            }
             return false;
         }
         if matches!(self.mode, Mode::Help) {
@@ -460,17 +503,14 @@ impl Editor<'_> {
                             s.query = text
                         }
                         if replace {
-                            self.mode = Mode::Replace
+                            self.mode = Mode::Replace(None)
                         } else if self.b.search(&s.query, s.regex, s.case).is_none() {
                             self.status = "No match".into()
                         }
                     }
-                    Mode::Replace => {
-                        if let Some(range) = self.b.search(&s.query, s.regex, s.case) {
-                            self.b.replace(range, &text)
-                        } else {
-                            self.status = "No match".into()
-                        }
+                    Mode::Replace(None) => {
+                        self.prompt = text;
+                        self.next_replacement();
                     }
                     _ => (),
                 }

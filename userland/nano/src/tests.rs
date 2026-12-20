@@ -62,3 +62,34 @@ fn save_replaces_target_without_modifying_old_inode() {
     fs::remove_dir_all(dir).unwrap();
     assert_eq!(original, b"old");
 }
+
+fn keys(b: &mut Buffer, o: &Config, input: &[u8]) -> bool {
+    let mut shared = Shared::default();
+    let mut e = Editor {
+        o,
+        b,
+        shared: &mut shared,
+        mode: Mode::Edit,
+        prompt: vec![],
+        status: String::new(),
+        meta: false,
+        chain: false,
+    };
+    let mut d = Decoder::default();
+    d.push(input);
+    while let Some(k) = d.take(true) {
+        if e.key(k, 20) {
+            return true;
+        }
+    }
+    false
+}
+#[test]
+fn review_replace() {
+    let mut b = Buffer {
+        data: b"cat cat cat".to_vec(),
+        ..Default::default()
+    };
+    keys(&mut b, &Config::default(), b"\x1ccat\rdog\rYNA");
+    assert_eq!(b.data, b"dog cat dog");
+}
