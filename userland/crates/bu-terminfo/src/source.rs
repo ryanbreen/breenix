@@ -61,11 +61,15 @@ fn unescape(s: &[u8]) -> Vec<u8> {
 }
 pub(super) fn escape(v: &[u8], tc: bool) -> Vec<u8> {
     let mut out = Vec::new();
-    for &c in v {
+    for (i, &c) in v.iter().enumerate() {
         match c {
             27 => out.extend(b"\\E"),
             10 => out.extend(b"\\n"),
             13 => out.extend(b"\\r"),
+            0..=31 if v.len() > 2 && !v.get(i + 1).is_some_and(u8::is_ascii_digit) => {
+                out.extend(format!("\\{c:03o}").as_bytes())
+            }
+            128..=255 => out.extend(format!("\\{c:03o}").as_bytes()),
             0..=31 => out.extend([b'^', c + 64]),
             127 => out.extend(b"^?"),
             b'\\' | b'^' | b',' if !tc || c != b',' => out.extend([b'\\', c]),
@@ -321,8 +325,24 @@ pub(super) fn render(e: &Entry, o: &tools::Options, out: &mut dyn Write) -> io::
             });
             let mut item = k.to_vec();
             match v {
+                Value::Number(n)
+                    if !tc
+                        && *n >= 256
+                        && ((*n as u32).is_power_of_two() || (*n as u32 + 1).is_power_of_two()) =>
+                {
+                    item.extend(format!("#{n:#x}").as_bytes())
+                }
                 Value::Number(n) => item.extend(format!("#{n}").as_bytes()),
                 Value::Text(t) => {
+                    let sorted;
+                    let t = if name == b"acsc" && t.len() % 2 == 0 {
+                        let mut pairs = t.chunks_exact(2).collect::<Vec<_>>();
+                        pairs.sort_by_key(|p| p[0]);
+                        sorted = pairs.concat();
+                        &sorted
+                    } else {
+                        t
+                    };
                     let unsupported = tc
                         && t.windows(2)
                             .any(|w| matches!(w, b"%?" | b"%{" | b"%'" | b"%P" | b"%g"));
@@ -345,10 +365,15 @@ pub(super) fn render(e: &Entry, o: &tools::Options, out: &mut dyn Write) -> io::
             }
             fields.push((spec.map_or(usize::MAX, |k| k.index), item));
         }
-        if kind == 3 {
-            for key in &e.cancel {
-                fields.push((0, [key.as_slice(), b"@"].concat()))
+        for key in &e.cancel {
+            if find(key).map_or(3, |k| k.kind) == kind {
+                fields.push((
+                    find(key).map_or(usize::MAX, |k| k.index),
+                    [key.as_slice(), b"@"].concat(),
+                ))
             }
+        }
+        if kind == 3 {
             for key in &e.uses {
                 fields.push((
                     0,
@@ -363,24 +388,27 @@ pub(super) fn render(e: &Entry, o: &tools::Options, out: &mut dyn Write) -> io::
                     2
                 } else {
                     item.iter()
-                        .position(|&c| matches!(c, b'=' | b'#'))
+                        .position(|&c| matches!(c, b'=' | b'#' | b'@'))
                         .unwrap_or(item.len())
                 };
                 (*index == usize::MAX, item[..len.min(item.len())].to_vec())
             })
         }
+        // The terminfo width counts capability text, with space reserved
+        // for the tab stop and the trailing comma and space.
         let mut col = 0;
         for (_, item) in fields {
-            if !o.has(b'0') && (col == 0 || o.has(b'1') || col + item.len() + 1 > o.width) {
+            if !o.has(b'0')
+                && (col == 0 || o.has(b'1') || col + item.len() + if tc { 1 } else { 10 } > o.width)
+            {
                 out.write_all(if tc { b"\\\n\t:" } else { b"\n\t" })?;
-                col = 1;
+                col = usize::from(tc);
             } else if !tc {
                 out.write_all(b" ")?;
-                col += 1
             }
             out.write_all(&item)?;
             out.write_all(&[sep])?;
-            col += item.len() + 1;
+            col += item.len() + usize::from(tc);
         }
     }
     writeln!(out)

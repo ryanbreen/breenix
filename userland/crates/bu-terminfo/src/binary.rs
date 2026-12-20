@@ -62,8 +62,10 @@ impl Entry {
             let table = take(&mut r, len)?;
             let mut start = 0;
             let mut values = Vec::new();
+            let mut cancelled = Vec::new();
             while !offsets.is_empty() {
                 let off = word(&mut offsets)?;
+                cancelled.push(off == -2);
                 values.push(if off < 0 {
                     None
                 } else {
@@ -95,9 +97,17 @@ impl Entry {
                             } else {
                                 word(&mut nums)? as i32
                             };
+                            if num == -2 {
+                                e.cancel.push(key.to_vec());
+                            }
                             (num >= 0).then_some(Value::Number(num))
                         }
-                        _ => values[i].take(),
+                        _ => {
+                            if cancelled[i] {
+                                e.cancel.push(key.to_vec());
+                            }
+                            values[i].take()
+                        }
                     };
                     if let Some(v) = v {
                         e.caps.insert(key.to_vec(), v);
