@@ -5,7 +5,7 @@ pslog \- list open log paths
 .B pslog PID ...
 .SH DESCRIPTION
 Inspect descriptor links under /proc for each process in turn.
-Print the process ID followed by paths in /var/log or ending in .log.
+Print the process ID followed by paths ending in .log, each prefixed by "Log path: ".
 The command reads the links without opening the log files.
 .PP
 Use \-V to display the version.

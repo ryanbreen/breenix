@@ -10,7 +10,8 @@ fn logs(w: &mut impl Write, p: &bu_proc::Proc, id: u32) -> io::Result<()> {
     writeln!(w, "Pid no {id}:")?;
     for path in links.values() {
         let bytes = path.as_os_str().as_encoded_bytes();
-        if bytes.starts_with(b"/var/log/") || bytes.ends_with(b".log") {
+        if bytes.ends_with(b".log") {
+            w.write_all(b"Log path: ")?;
             w.write_all(bytes)?;
             writeln!(w)?;
         }

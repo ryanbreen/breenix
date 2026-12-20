@@ -119,6 +119,13 @@ class Activity(unittest.TestCase):
         self.assertEqual(ts.find("cpu-load/cpu", ns).get("user"), "10.00")
         self.assertEqual(ts.findtext("memory/memfree", namespaces=ns), "200")
 
+    def test_logs(self):
+        fd = self.proc / "1/fd"
+        fd.mkdir()
+        (fd / "1").symlink_to("/var/log/plain")
+        (fd / "2").symlink_to("/tmp/app.log")
+        self.assertEqual(self.output("pslog", "1"), "Pid no 1:\nLog path: /tmp/app.log\n")
+
 
 if __name__ == "__main__":
     unittest.main()
