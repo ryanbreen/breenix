@@ -170,6 +170,10 @@ fn run(args: impl Iterator<Item = OsString>) -> io::Result<()> {
                 writeln!(out, "{status}")?
             }
         }
+        // Breenix's console takes no blanking requests yet (issue #4266).
+        // The other settings on the command line still reach the terminal.
+        #[cfg(not(target_os = "linux"))]
+        io::stdout().write_all(&bu_terminfo::unpadded(&out))?;
         #[cfg(not(target_os = "linux"))]
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
