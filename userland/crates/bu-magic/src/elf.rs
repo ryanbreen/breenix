@@ -331,7 +331,7 @@ impl Notes {
         }
     }
     /// Read the notes that a table lists, one range at a time. Rows can name the
-    /// same range again, so all of them share `bytes`. Says if there were any.
+    /// same range again, so they share `bytes`. Says if there were any.
     fn read(
         &mut self,
         file: &File,
@@ -445,7 +445,7 @@ fn has_debug_info(file: &File, sections: &[Vec<u8>], names: usize, limits: &Limi
     })
 }
 
-/// Section rows can all name one range, and can claim any size for themselves.
+/// Section rows can name the same range, over and over.
 #[test]
 fn repeated_notes_share_one_budget() {
     use std::cell::Cell;

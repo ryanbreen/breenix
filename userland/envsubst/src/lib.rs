@@ -104,7 +104,7 @@ fn next(input: &mut impl BufRead, out: &mut impl Write) -> io::Result<Option<Ref
     }
 }
 
-/// The bytes that are ready. There are none at the end.
+/// The bytes that are ready. The end gives an empty slice.
 fn peek(input: &mut impl BufRead) -> io::Result<&[u8]> {
     loop {
         match input.fill_buf() {

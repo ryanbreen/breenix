@@ -1,7 +1,7 @@
 Usage: file [OPTION]... FILE...
 Say what each FILE holds. - reads standard input.
   -v, --version               Print the release.
-  -z, --uncompress            Look inside gzip, bzip2, and xz files.
+  -z, --uncompress            Look inside gzip, bzip2, xz, and ZIP files.
   -Z, --uncompress-noreport   Look inside, and leave the compression out.
   -b, --brief                 Leave out the file names.
   -e, --exclude TEST          Skip a test: ascii, compress, elf, encoding, soft,

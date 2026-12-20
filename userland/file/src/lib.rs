@@ -384,8 +384,8 @@ fn answer(
             bu_io::pad(out, b' ', pad + 1)?;
         }
     }
-    // The names and link targets in an answer are shown like labels, but only if
-    // all of it is UTF-8.
+    // The names and link targets in an answer are shown like labels, unless
+    // the answer has a byte that is not UTF-8.
     let text = match std::str::from_utf8(&text) {
         Ok(text) => self::label(text.as_ref(), settings.raw).0,
         Err(_) => settings.escaped(text),
