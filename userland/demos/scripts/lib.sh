@@ -172,17 +172,18 @@ net() { timeout "$patience" "$@"; }
 # reader behind nc is the only writer of the FIFO. It hands on nc's first line, or an empty
 # one when nc ends without a word, and then takes nc's later lines so that nc never blocks
 # on them. Without a port the demo ends, because a check must not go on to fetch something
-# else. nc listens for `patience` seconds at most.
+# else. nc listens for `patience` seconds at most. A server is three processes, timeout, nc,
+# and the reader, because btest limits how many a case may have.
 serve() {
     mkfifo "$work/bound" || exit 1
-    {
+    length=$(wc -c < "$1") &&
         printf 'HTTP/1.1 200 OK\r\nContent-Length: %s\r\nConnection: close\r\n\r\n' \
-            "$(wc -c < "$1" | tr -d ' ')"
-        cat "$1"
-    } | net nc -l -v 127.0.0.1 0 2>&1 > /dev/null | {
+            "${length##* }" > "$1.response" &&
+        cat "$1" >> "$1.response" || exit 1
+    timeout "$patience" nc -l -v 127.0.0.1 0 < "$1.response" 2>&1 > /dev/null | {
         read -r first
         printf '%s\n' "$first"
-        cat > /dev/null
+        while read -r later; do :; done
     } > "$work/bound" &
     read -r bound < "$work/bound"
     rm "$work/bound"
