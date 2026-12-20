@@ -95,6 +95,14 @@ Linux grants read and execute access to the staged helper for those cases.
 The `id`, `groups`, `whoami`, and `logname` suites can read the pinned image's
 `/etc/passwd` and `/etc/group`. The rules grant neither directory access nor
 write access.
+
+On Linux the suites of the commands that report on processes and the
+system (ps, top, pgrep, pkill, pidwait, killall, pidof, pstree, pmap, pwdx,
+fuser, skill, snice, free, uptime, vmstat, w, and slabtop) can read
+`/proc`, as well as `/etc/passwd` and `/etc/group`. They cannot write
+them. Other suites get only the narrower grants above. In the pinned
+container, the PID namespace limits the process table to the replay's
+own processes.
 The detached `logname` case needs no guest account. For `renice`, the runner
 reads the inherited priority and translates the zero-based captures to the
 private child PID and host priority range. At nice 15, `change` requests
