@@ -92,6 +92,12 @@ the manifest to a directory with another path. Each row names its own commit,
 because the battery can run between releases. The scores are not a release
 criterion.
 
+The standalone fuzzer stores its record in `shell-acid/seeds/HOST-ARCH.json`.
+The **Fuzz seeds** row counts generated scripts, including the seeds where
+the references disagree in the unspecified column. The **Fuzz** row, when
+present, counts reduced scripts replayed by the battery. Each run keeps its
+own binary digest and refuses to overwrite an earlier record.
+
 Smoosh is scored by the rules of
 [its own test runner](https://github.com/mgree/smoosh/blob/cc67dbe6a4953e51431997eac025b5e3f46c3d2d/tests/shell_tests.sh).
 Standard output and standard error are compared only when the case has a file for

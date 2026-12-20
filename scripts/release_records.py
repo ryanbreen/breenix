@@ -277,8 +277,11 @@ def check_acid_suites(suites, version):
 def save_acid(record):
     """Put one run's score beside the release's other published records."""
     check_acid(record)
-    dest = (ROOT / "docs/portable/releases" / record["commit"][:8] / "shell-acid"
-            / f"{record['host']}-{record['arch']}.json")
+    folder = ROOT / "docs/portable/releases" / record["commit"][:8] / "shell-acid"
+    # The standalone generator scores seeds. The battery replays reduced scripts.
+    if record["format"] == 1 and set(record["suites"]) == {"fuzz"}:
+        folder /= "seeds"
+    dest = folder / f"{record['host']}-{record['arch']}.json"
     dest.parent.mkdir(parents=True, exist_ok=True)
     # Keep a second run from silently replacing the first.
     with dest.open("x") as stream:

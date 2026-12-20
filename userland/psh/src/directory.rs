@@ -141,16 +141,24 @@ fn change(directory: &[u8], old: Option<&[u8]>, follow: bool) -> io::Result<Byte
     Ok(new)
 }
 
+pub fn logical(shell: &Shell) -> io::Result<Bytes> {
+    shell
+        .value(b"PWD")
+        .filter(|pwd| is_current(pwd))
+        .map_or_else(physical, Ok)
+}
+
 pub fn pwd(shell: &mut Shell, args: &[Bytes]) -> Flow<i32> {
     let (letters, _) = match letters(shell, args, b"LP", "[-LP]") {
         Ok(found) => found,
         Err(status) => return Ok(status),
     };
-    let logical = (letters.last() != Some(&b'P'))
-        .then(|| shell.value(b"PWD"))
-        .flatten()
-        .filter(|pwd| is_current(pwd));
-    let directory = match logical.map_or_else(physical, Ok) {
+    let current = if letters.last() == Some(&b'P') {
+        physical()
+    } else {
+        logical(shell)
+    };
+    let directory = match current {
         Ok(directory) => directory,
         Err(error) => {
             shell.error_about(b"pwd", &file_error(&error));
