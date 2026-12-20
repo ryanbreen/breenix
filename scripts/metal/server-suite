@@ -955,7 +955,7 @@ class Session:
 
 
 class PowerRequest:
-    """`sudo -n /sbin/ACTION` as the operator over OpenSSH. The shipped `permit %wheel as root nopass` rule (#3196)
+    """`sudo -n /sbin/ACTION` as the operator over OpenSSH. The shipped `%wheel ALL=(root) NOPASSWD: ALL` rule (#3196)
     runs it without a password, so nothing waits for a prompt; -n makes a policy that wants one refuse at once.
     The shutdown ends the session; only sudo's own refusal is an error."""
 
@@ -1994,7 +1994,7 @@ class Operator:
     host's OpenSSH with strict host-key checking and on the SOL console (docs/users/design.md, section 5). Root
     checks use the root console; the console sessions follow once root has logged out.
 
-    The operator is in wheel, and the shipped `permit %wheel as root nopass` rule (#3196) runs its sudo without a
+    The operator is in wheel, and the shipped `%wheel ALL=(root) NOPASSWD: ALL` rule (#3196) runs its sudo without a
     password. The password prompt, sudo -n's refusal and the console challenge's sudo step therefore run as a
     non-wheel account that a password rule governs, which the operator creates through that rule and cleanup
     removes."""
@@ -2016,20 +2016,19 @@ class Operator:
     POLICY_ATTEMPTS = 3
 
     def edit_policy(self, change):
-        """Apply change(live bytes) -> new bytes (or None for no write) to /etc/sudo.policy without losing an edit.
+        """Apply change(live bytes) -> new bytes (or None for no write) to /etc/sudoers without losing an edit.
 
-        sudo reads this one file and has no policy editor, so there is no lock to share. The guest shell
-        re-hashes the live file just before its rename and writes only if it still holds the bytes the
+        The guest shell cannot hold visudo's lock across two commands. It re-hashes the live file just before its rename and writes only if it still holds the bytes the
         change was computed from; otherwise the change is recomputed from the new contents. The replacement
         is root:root 0440 with one link, as sudo requires."""
         for _ in range(self.POLICY_ATTEMPTS):
-            read = self.probe.ssh('sudo -n /bin/cat /etc/sudo.policy', input=b'', binary=True)
+            read = self.probe.ssh('sudo -n /bin/cat /etc/sudoers', input=b'', binary=True)
             self.probe.require(read)
             text = change(read.stdout)
             if text is None:
                 return
             temp = '"$p.' + FIXTURE_MARK + '"'
-            script = ('set -e; p=/etc/sudo.policy; cat > ' + temp + '; chown 0:0 ' + temp + '; chmod 0440 '
+            script = ('set -e; p=/etc/sudoers; cat > ' + temp + '; chown 0:0 ' + temp + '; chmod 0440 '
                       + temp + '; set -- $(sha256sum "$p"); if [ "$1" != ' + hashlib.sha256(read.stdout).hexdigest()
                       + ' ]; then rm -f ' + temp + '; echo policy-changed; exit 3; fi; mv -f ' + temp + ' "$p"')
             result = self.probe.ssh('sudo -n /bin/sh -c ' + shlex.quote(script), input=text, binary=True)
@@ -2041,11 +2040,11 @@ class Operator:
                          + ' attempts to edit it and is left untouched')
 
     def rule_account(self):
-        """The non-wheel account and its rule, `permit NAME as root` (no nopass), created on first use."""
+        """The non-wheel account and its rule, `NAME ALL=(root) ALL` (no NOPASSWD), created on first use."""
         if self.rule is not None:
             return self.rule
         import secrets
-        policy = self.probe.ssh('sudo -n /bin/cat /etc/sudo.policy')
+        policy = self.probe.ssh('sudo -n /bin/cat /etc/sudoers')
         self.probe.require(policy)
         if FIXTURE_MARK in policy.stdout:
             raise ValueError('the sudo policy holds a rule an earlier run left behind')
@@ -2082,7 +2081,7 @@ class Operator:
     @staticmethod
     def rule_lines(rule):
         return (('# ' + FIXTURE_MARK + ' ' + rule['name'] + '\n').encode(),
-                ('permit ' + rule['name'] + ' as root\n').encode())
+                (rule['name'] + ' ALL=(root) ALL\n').encode())
 
     def remove_rule(self, rule):
         # Remove only the run's own lines, matched as whole lines, so every other byte of the live policy survives.

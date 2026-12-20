@@ -1,0 +1,40 @@
+{
+  "entries": [
+    {
+      "path": "policy",
+      "kind": "file",
+      "text": "ua ALL=ALL\n",
+      "mode": "0640"
+    },
+    {
+      "path": "good",
+      "kind": "file",
+      "text": "#!/bin/sh\necho \"$1 ${2##*/}\"\necho \"ub ALL=ALL\" >> \"$2\"\n",
+      "mode": "0755"
+    },
+    {
+      "path": "wrong",
+      "kind": "file",
+      "text": "#!/bin/sh\necho wrong >> \"$1\"\n",
+      "mode": "0755"
+    },
+    {
+      "path": "twice",
+      "kind": "file",
+      "text": "#!/bin/sh\ncase $1 in\n+*) echo \"at $1\"; echo \"ub ALL=ALL\" > \"$2\";;\n*) echo wrong >> \"$1\";;\nesac\n",
+      "mode": "0755"
+    },
+    {
+      "path": "fail",
+      "kind": "file",
+      "text": "#!/bin/sh\necho \"ub ALL=ALL\" >> \"$1\"\nexit 3\n",
+      "mode": "0755"
+    },
+    {
+      "path": "keep",
+      "kind": "file",
+      "text": "#!/bin/sh\n",
+      "mode": "0755"
+    }
+  ]
+}

@@ -22,6 +22,37 @@ use std::{
 };
 
 pub type Env = BTreeMap<OsString, OsString>;
+/// Resource limits and their soft and hard values.
+pub type Limits = Vec<(Limit, [Option<u64>; 2])>;
+
+/// For a set-user-ID program. A low limit must not stop an account file from
+/// being read or a refusal from being logged. The result has the caller's
+/// limits, for the program that runs later.
+pub fn raise_limits() -> Limits {
+    let mut limits = Vec::new();
+    if bu_sys::user_ids().1 != 0 {
+        return limits;
+    }
+    for which in [
+        Limit::Cpu,
+        Limit::FileSize,
+        Limit::Data,
+        Limit::AddressSpace,
+        Limit::Files,
+    ] {
+        let Ok(values) = shell::limit(which) else {
+            continue;
+        };
+        let wanted = match which {
+            Limit::Files => values.map(|v| v.map(|n| n.max(64))),
+            _ => [None, None],
+        };
+        if wanted != values && shell::set_limit(which, wanted).is_ok() {
+            limits.push((which, values));
+        }
+    }
+    limits
+}
 
 /// How the program relates to the caller's session.
 pub enum Session {

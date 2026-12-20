@@ -5,9 +5,9 @@
 #![forbid(unsafe_code)]
 mod config;
 pub mod getty;
-mod input;
+pub mod input;
 mod issue;
-mod launch;
+pub mod launch;
 pub mod login;
 mod proxy;
 pub mod su;

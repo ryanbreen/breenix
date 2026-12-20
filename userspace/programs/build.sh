@@ -1049,7 +1049,6 @@ STD_BINARIES=(
 
     # Services
     "init"
-    "sudo"
     "probe"
     "persistent-install"
     "persistent-migrate"

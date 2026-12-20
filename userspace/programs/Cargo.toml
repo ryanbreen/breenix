@@ -865,10 +865,6 @@ name = "gpu-exec-probe"
 path = "src/gpu_exec_probe.rs"
 
 [[bin]]
-name = "sudo"
-path = "src/sudo.rs"
-
-[[bin]]
 name = "users-login-probe_test"
 path = "src/users_login_probe.rs"
 
