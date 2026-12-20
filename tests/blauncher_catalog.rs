@@ -59,6 +59,19 @@ fn shipped_catalog_parses_without_errors() {
 }
 
 #[test]
+fn terminal_shortcuts_pass_separate_arguments() {
+    let (entries, errors) = parse(include_str!("../userspace/programs/share/applications/catalog"));
+    assert!(errors.is_empty(), "{errors:?}");
+    let shortcut = |name: &str| {
+        let entry = entries.iter().find(|entry| entry.name == name).unwrap();
+        assert_eq!(entry.mode, Mode::Terminal);
+        &entry.argv
+    };
+    assert_eq!(shortcut("Log Viewer").as_slice(), ["/usr/bin/less", "--follow-name", "+F", "/var/log/kernel.log"]);
+    assert_eq!(shortcut("URL Fetch").as_slice(), ["/usr/bin/curl", "--help"]);
+}
+
+#[test]
 fn shipped_catalog_modes_match_installed_programs() {
     let text = std::fs::read_to_string("userspace/programs/share/applications/catalog").unwrap();
     let (entries, errors) = parse(&text);
@@ -74,9 +87,19 @@ fn shipped_catalog_modes_match_installed_programs() {
         if entry.mode == Mode::Gui {
             assert!(binaries.lines().any(|line| line.trim() == format!("\"{name}\"")), "{}: {program} is not installed by build.sh", entry.name);
         }
-        let source = std::fs::read_to_string(format!("userspace/programs/src/{name}.rs"))
-            .unwrap_or_else(|e| panic!("{}: source for {program}: {e}", entry.name));
-        let creates_window = uses_window_constructor(&source);
+        let legacy = std::path::PathBuf::from(format!("userspace/programs/src/{name}.rs"));
+        let package = std::path::PathBuf::from(format!("userland/{name}/src"));
+        let sources = if legacy.is_file() {
+            vec![legacy]
+        } else {
+            // Userland entry points delegate to their package library.
+            vec![package.join("main.rs"), package.join("lib.rs")]
+        };
+        let creates_window = sources.iter().any(|path| {
+            let source = std::fs::read_to_string(path)
+                .unwrap_or_else(|e| panic!("{}: source for {program}: {e}", entry.name));
+            uses_window_constructor(&source)
+        });
         assert_eq!(creates_window, entry.mode == Mode::Gui, "{}: {program} mode does not match its window creation", entry.name);
     }
 }

@@ -2641,10 +2641,11 @@ by gate sizing (section 19), not by splitting.
 | `demos` | graphics demos in windows | `demos` |
 | `desktop` | the whole desktop together | `desktop` |
 
-Not GUI applications, and not planned here (the applications recon): btop and bless are terminal workloads that
-bterm's cases run; burl, counter, spinner, heartbeat, resolution, tones and fart stay in their utility, audio
-or diagnostic domains; `system_fonts.rs` is a stale helper to delete. Probe and the suite panels are covered by
-`breengel/panel`.
+The terminal runs `top`, `less --follow-name +F /var/log/kernel.log`, and `curl --help`.
+Use `fbset -i` for framebuffer information. The counter, spinner, hello_time,
+heartbeat, tones, and fart programs stay on the command path, in their utility,
+audio, or diagnostic domains. `system_fonts.rs` is a stale helper to delete.
+Probe and the suite panels are covered by `breengel/panel`.
 
 **Work this effort needs first, with the decisions it settles:**
 
@@ -2671,15 +2672,15 @@ or diagnostic domains; `system_fonts.rs` is a stale helper to delete. Probe and 
   `kcud1`, `kcuf1`, `kcub1`, `khome`, `kend`, `kdch1`, `kpp`, `knp`, `kbs`, `kf1` to `kf4`, `hts`, `tbc`, `ht`,
   `cr`, `nel`, `bel`. Each one is exercised through the PTY by `terminal-emulation/terminfo-caps`. Character
   cells: each printable codepoint takes one cell; combining marks (general categories Mn and Me) are not
-  displayed; wide characters are drawn in one cell. These are stated limits, and nothing in the terminfo entry
-  claims otherwise. Parser bounds: at most 16 CSI parameters, each clamped to 9,999; a sequence longer than
+  displayed; wide characters are drawn in one cell. The terminfo entry reflects these limits.
+  Parser bounds: at most 16 CSI parameters, each clamped to 9,999; a sequence longer than
   256 bytes or an OSC longer than 512 bytes is discarded; CAN and SUB abort a sequence; invalid UTF-8 becomes
   one U+FFFD per maximal invalid subpart. Scrollback keeps 1,000 lines. Mouse selection copies through the
   bwm clipboard. A tab is either a **shell tab** (Ctrl+T, and the default first tab, so a new window shows a
   prompt) or an **exec tab** (`-e`). An exec tab shows its child's exit status and stays until closed.
-  Closing a tab sends SIGHUP to its session. btop is no longer the first tab. bterm propagates its size with
+  Closing a tab sends SIGHUP to its session. bterm propagates its size with
   `TIOCSWINSZ`, which sends SIGWINCH to the foreground process group. **Streaming witnesses:** the `terminal`
-  node publishes, in each commit, `stream-digest`, a running SHA-256 over every byte bterm has consumed from the
+  node publishes, in each commit, `stream-digest`, a running SHA-256 over the bytes bterm has consumed from the
   PTY in order, and `rows-retired` with `rows-digest`, a running SHA-256 over the text of each row as it leaves
   the top of the screen into scrollback (trailing spaces removed, each row followed by a newline). Both are
   updated by the code that consumes and parses, and are published only through commits. The throughput case
@@ -2835,10 +2836,10 @@ the sequence three ways: whole, byte by byte, and in seeded random chunks.
 - `unfocused-cursor` — The cursor draws hollow while the window is unfocused.
 - `close-hups` — Closing the window sends SIGHUP to every tab's session.
 - `term-env` — Children see TERM=bterm, and its terminfo entry is installed.
-- `btop` — btop in an exec tab lists the fixture helpers by name, with values within tolerance of independent samples.
-- `bless-pages` — bless pages through a file with Space and b.
-- `bless-search` — bless finds text with / and n.
-- `bless-quit` — q leaves bless and restores the shell tab's screen.
+- `top` — top in an exec tab lists the fixture helpers by name, with values within tolerance of independent samples.
+- `less-pages` — less pages through a file with Space and b.
+- `less-search` — less finds text with / and n.
+- `less-quit` — q leaves less and restores the shell tab's screen.
 
 #### `blauncher` — blauncher finds & launches programs (30)
 - `open` — A double tap of Super opens the launcher with the search field focused.

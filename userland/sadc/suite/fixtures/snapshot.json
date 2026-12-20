@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "path": "bad",
+      "kind": "file",
+      "text": "short"
+    }
+  ]
+}

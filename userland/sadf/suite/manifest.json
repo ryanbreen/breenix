@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "program": "sadf",
+  "binary": "sadf",
+  "cases": [
+    {
+      "id": "database",
+      "argv": [
+        "-d",
+        "absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "json",
+      "argv": [
+        "-j",
+        "absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "replay",
+      "argv": [
+        "-j",
+        "-U",
+        "sample",
+        "--",
+        "-u"
+      ],
+      "source": "manual",
+      "fixture": "replay",
+      "env": {
+        "BREENIX_SYSROOT": "."
+      }
+    }
+  ]
+}

@@ -321,6 +321,9 @@ login	-p -f -h	-p -f -h: -H -s:,--shell: --help -V,--version
 su	-l -c -s -m	-l,--login -c:,--command: -s:,--shell: -m,-p,--preserve-environment -f,--fast -g:,--group: -G:,--supp-group: -P,--pty --session-command: -w:,--whitelist-environment: -T,--no-pty -h,--help -V,--version
 runuser	-l -c -s -m	-l,--login -c:,--command: -s:,--shell: -m,-p,--preserve-environment -f,--fast -g:,--group: -G:,--supp-group: -P,--pty --session-command: -w:,--whitelist-environment: -T,--no-pty -u:,--user: -h,--help -V,--version
 sulogin	-e -t	-e,--force -p,--login-shell -t:,--timeout: -h,--help -V,--version
+# The manual spells help -h only as the sole argument. Elsewhere -h takes a host.
+sudo	-u -g -i -s -l -v -k -K -n -E -H -S -b -V --help	-u:,--user: -g:,--group: -i,--login -s,--shell -l,--list -v,--validate -k,--reset-timestamp -K,--remove-timestamp -n,--non-interactive -E --preserve-env? -H,--set-home -S,--stdin -b,--background -V,--version --help -h:,--host: -U:,--other-user: -A,--askpass -B,--bell -C:,--close-from: -D:,--chdir: -e,--edit -N,--no-update -P,--preserve-groups -p:,--prompt: -R:,--chroot: -T:,--command-timeout:
+visudo	-c -f	-c,--check -f:,--file: -I,--no-includes -O,--owner -P,--perms -q,--quiet -s,--strict -h,--help -V,--version
 vlock	-a -c	-a,--all -c,--current -n,--new -s,--disable-sysrq -t:,--timeout: -h,--help -v,--version
 deluser	--system --group	--system --group --remove-home --remove-all-files --backup --backup-to: --backup-suffix: --only-if-empty --quiet --verbose --debug
 addgroup	--system	--system --group --gid: --firstgid: --lastgid: --allow-bad-names --home: --shell: --disabled-password --disabled-login --quiet --verbose --debug
@@ -342,6 +345,17 @@ last,lastb	-n -F -x -w -a	-a,--hostlast -d,--dns -f:,--file: -F,--fulltimes -i,-
 lastlog	-u -b -t	-b:,--before: -C,--clear -R:,--root: -S,--set -t:,--time: -u:,--user: -a
 skill,snice	-9 -u -t	-9 -f,--fast -i,--interactive -l,--list -L,--table -n,--no-action -v,--verbose -w,--warnings -c:,--command: -p:,--pid: -t:,--tty: -u:,--user: --ns: --nslist:
 mpstat	-P	-A --dec: -H -I: -N: -n -o: -P: -T -U -u
+iostat	-c -d -x -k	-c -d -h -k -m -G -N -s -t -U -V -x -y -z --compact --dec: -f: +f: -j: -o: -H -g: --human --pretty -p?
+pidstat	-p -u -r -d	-d -H -h -I -l -R -r -s -t -U? -u -V -v -w -C: -G: --dec: --human -o: -p: -T: -e:
+sar	-u -r -f -d	-A -B -b -C -D -d -F? -H -h -p -r? -S -t -u? -V -v -W -w -x -y -z --dec: --dev: --fs: --help --human --iface: --int: --pretty --sadc -I? -P: -m: -n: -q? -j: -f? -o? @days-ago -i: -s? -e?
+sadc	-C -S -L	-C: -D -F -f -L -V -S:
+sadf	-d -j	-C -c -d -g -J -j -l -p -r -x -H -h -T -t -U -V -O: -P: -s? -e? --dev: --fs: --iface: --int: @days-ago @sar-options
+sa1	--boot --sleep	--boot --rotate --sleep -C: -D -F -f -L -V -S:
+sa2	-A	-A -B -b -C -D -d -F? -H -h -p -r? -S -t -u? -V -v -W -w -x -y -z --dec: --dev: --fs: --help --human --iface: --int: --pretty --sadc -I? -P: -m: -n: -q? -j: -f? -o? @days-ago -i: -s? -e?
+prtstat	-r	-r,--raw -V,--version
+pslog	@pid	-V @pid
+lsirq	-n -o -s -i	-n,--noheadings -i:,--input: -o:,--output: -s:,--sort: -J,--json -P,--pairs -S,--softirq -t:,--threshold: -C:,--cpu-list: -h,--help -V,--version
+irqtop	-b -n -s -o	-o:,--output: -b,--batch -c:,--cpu-stat: -C:,--cpu-list: -d:,--delay: -J,--json -n:,--iter: -s:,--sort: -S,--softirq -t:,--threshold: -h,--help -V,--version
 lsipc	-m -q -s	-m,--shmems -M,--posix-shmems -q,--queues -Q,--posix-mqueues -s,--semaphores -S,--posix-semaphores -g,--global -i:,--id: -N:,--name: --noheadings --notruncate --time-format: -b,--bytes -c,--creator -e,--export -J,--json -n,--newline -l,--list -o:,--output: -P,--numeric-perms -r,--raw -t,--time -y,--shell
 lsfd	-p -Q	-l,--threads -J,--json -n,--noheadings -o:,--output: -r,--raw -u,--notruncate -p:,--pid: -i?,--inet? -Q:,--filter: --debug-filter -C:,--counter: --dump-counters --hyperlink? --summary? -H,--list-columns
 beep	-f -l -r	-e:,--device: --verbose,--debug -f: -l: -d: -D: -r: -n,--new -s -c

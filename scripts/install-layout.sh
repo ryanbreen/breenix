@@ -131,7 +131,20 @@ for fixture in ua:2001 ub:2002 uw:2003; do
     set_owner "$id:$id" "$root/etc/breenix/test-users/$name"
     chmod 0700 "$root/etc/breenix/test-users/$name"
 done
-printf 'permit %%wheel as root nopass\n' > "$root/etc/sudo.policy"
+# What libbreenix writes when it migrates the earlier default policy. A test
+# in userland/crates/bu-sudoers holds the two to the same text.
+cat > "$root/etc/sudoers" <<'SUDOERS'
+# The sudo policy, sudoers(5). Edit it with visudo(8), which checks it first.
+Defaults env_reset
+Defaults secure_path="/usr/sbin:/usr/bin:/sbin:/bin"
+Defaults timestamp_timeout=5
+
+# Of several rules that match, the last one decides.
+root ALL=(ALL:ALL) ALL
+%wheel ALL=(root) NOPASSWD: ALL
+
+@includedir /etc/sudoers.d
+SUDOERS
 printf 'UMASK 022\nROOT_LOGIN no\nFAIL_DELAY 2\nLOGIN_RETRIES 1\n' > "$root/etc/login.defs"
 printf '/bin/sh\n/bin/bsh\n' > "$root/etc/shells"
 cat >> "$root/etc/group" <<'GROUPS'

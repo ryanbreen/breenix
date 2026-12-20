@@ -2551,8 +2551,8 @@ host key from it, as the server suite does. Its cases:
   0700 and `authorized_keys` at 0600, holding every site key, including numbered public-key fields
   (compared by SHA-256, so no key reaches the transcript). <!-- claim-lint:ok: #2280 scripts/metal/server-suite Operator.case_account requires the digest of each configured key. -->
 - `ssh-id`: `id` shows the site's uid with the account's name as uid and gid, and the groups are exactly the
-  account's own and `10(wheel)`. The shipped `permit %wheel as root nopass` rule (#3196) makes `sudo -n id -u`
-  print `0`.
+  account's own and `10(wheel)`. The shipped `%wheel ALL=(root) NOPASSWD: ALL` rule (#3196) makes `sudo -n id -u`
+  print `0`. <!-- claim-lint:ok: scripts/install-layout.sh ships the rule. -->
 - `sudo-n-refused`: `sudo -n true` exits 1 with `a password is required` for the password-rule account (below).
 - `sudo-password-root`: in an interactive OpenSSH session as the password-rule account, `sudo id` asks for that
   account's password; typed, it shows `uid=0(root) gid=0(root)`.
@@ -2567,13 +2567,13 @@ host key from it, as the server suite does. Its cases:
 The operator is in wheel, so its sudo does not prompt. The password cases therefore need another account. On first
 use the runner creates a non-wheel `pwrule<hex>` account through the operator's passwordless sudo. It sets a random
 password through `passwd`'s terminal prompt and authorizes the probe's temporary key for it. It then puts
-`permit pwrule<hex> as root` (no `nopass`) at the top of `/etc/sudo.policy`, under a fixture comment that names the
+`pwrule<hex> ALL=(root) ALL` (no `NOPASSWD`) at the top of `/etc/sudoers`, under a fixture comment that names the
 account. Cleanup removes exactly those two lines, matched as whole lines, and then removes the account with
 `userdel -r`. If a line naming the account was changed, cleanup reports it and leaves the policy alone. Each policy
 write renames over the file only if it still holds the bytes the change was computed from; otherwise the runner
-starts again from the new contents, and after three attempts it reports and leaves the file untouched. sudo reads
-only this file and has no policy editor, so there is no lock to share. A policy that still holds the fixture comment
-refuses the run.
+starts again from the new contents, and after three attempts it reports and leaves the file untouched. The
+runner does not hold visudo's lock, which would have to last across two SSH commands. A policy that still holds the
+fixture comment refuses the run. <!-- claim-lint:ok: tests/server_operator_sudo_test.py covers the rule and its removal. -->
 
 Its records are `users-operator.json`; the score also needs the bsshd host-key record and the challenge's lines in
 the capture.

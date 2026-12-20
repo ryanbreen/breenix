@@ -2405,7 +2405,7 @@ fn should_auto_exec(line: &str) -> bool {
 /// Uses run() instead of exec() so that the child process inherits the
 /// terminal's stdout/stderr directly. This avoids the pipe-capture-reprint
 /// chain that exec() uses, which is essential for commands that produce
-/// large output (like burl).
+/// large output (like curl).
 fn auto_exec_wrap(line: &str) -> String {
     let parts = match bsh_words::words(line) {
         Ok(parts) => parts,

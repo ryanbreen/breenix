@@ -307,10 +307,6 @@ path = "src/cow_signal_test.rs"
 name = "display"
 path = "src/display.rs"
 
-[[bin]]
-name = "resolution"
-path = "src/resolution.rs"
-
 # Phase 4: init_shell (std port)
 [[bin]]
 name = "init_shell"
@@ -620,14 +616,6 @@ name = "bwm"
 path = "src/bwm.rs"
 
 [[bin]]
-name = "btop"
-path = "src/btop.rs"
-
-[[bin]]
-name = "burl"
-path = "src/burl.rs"
-
-[[bin]]
 name = "btrace"
 path = "src/btrace.rs"
 
@@ -638,10 +626,6 @@ path = "src/blogd.rs"
 [[bin]]
 name = "blog"
 path = "src/blog.rs"
-
-[[bin]]
-name = "bless"
-path = "src/bless.rs"
 
 [[bin]]
 name = "ntp_client"
@@ -891,10 +875,6 @@ path = "src/fifo_fs_test.rs"
 [[bin]]
 name = "gpu-exec-probe"
 path = "src/gpu_exec_probe.rs"
-
-[[bin]]
-name = "sudo"
-path = "src/sudo.rs"
 
 [[bin]]
 name = "users-login-probe_test"

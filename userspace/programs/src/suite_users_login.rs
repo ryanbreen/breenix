@@ -988,11 +988,18 @@ fn passwd_command() -> CaseResult {
 // ---------------------------------------------------------------------------
 // sudo
 
+const SUDOERS: &str = "/etc/sudoers";
+
 fn sudo_prompt(user: &User) -> String { format!("[sudo] password for {}: ", user.name) }
 
 fn sudo_password_policy() -> Result<EtcGuard, String> {
-    let guard = EtcGuard::save(&["/etc/sudo.policy"])?;
-    fs::write("/etc/sudo.policy", "permit %wheel as root\n").map_err(|e| e.to_string())?;
+    sudoers("%wheel ALL=(root) ALL\n")
+}
+
+/// `rules` as the whole policy, until the guard drops.
+fn sudoers(rules: &str) -> Result<EtcGuard, String> {
+    let guard = EtcGuard::save(&[SUDOERS])?;
+    fs::write(SUDOERS, rules).map_err(|e| e.to_string())?;
     Ok(guard)
 }
 
@@ -1010,7 +1017,7 @@ fn sudo_nonwheel_refused() -> CaseResult {
     let prompt = sudo_prompt(&caller);
     let run = as_caller(&caller, &["/usr/bin/sudo", PROBE], &[], "/", &[(&prompt, &caller.password)])?;
     run.exited(1)?;
-    run.says("may not run")?;
+    run.says(&format!("{} is not in the sudoers file.", caller.name))?;
     run.says(&prompt)?;
     want(run.probe().is_err(), "a caller outside wheel ran a command as root")?;
     Ok(logged("sudo", &caller.name, "root", "refused:policy")?)
@@ -1021,9 +1028,10 @@ fn sudo_wrong_password() -> CaseResult {
     let _policy = sudo_password_policy()?;
     let caller = User::probe("sdp", &["wheel"])?;
     let prompt = sudo_prompt(&caller);
-    let run = as_caller(&caller, &["/usr/bin/sudo", PROBE], &[], "/", &[(&prompt, "not-the-password")])?;
+    let run = as_caller(&caller, &["/usr/bin/sudo", PROBE], &[], "/", &[(prompt.as_str(), "not-the-password"); 3])?;
     run.exited(1)?;
-    run.says("Authentication failure")?;
+    run.says("Sorry, try again.")?;
+    run.says("3 incorrect password attempts")?;
     want(run.probe().is_err(), "a wrong password ran a command as root")?;
     Ok(logged("sudo", &caller.name, "root", "refused:password")?)
 }
@@ -1032,31 +1040,34 @@ fn sudo_env_reset() -> CaseResult {
     let _shells = probe_shells()?;
     let caller = User::probe("sde", &["wheel"])?;
     let prompt = sudo_prompt(&caller);
-    let script = format!("umask 077; PATH=/tmp/elsewhere:/usr/bin; exec /usr/bin/sudo {PROBE}");
+    let passwd = fs::read_to_string("/etc/passwd").map_err(|e| e.to_string())?;
+    let shell = passwd.lines().find(|l| l.starts_with("root:")).and_then(|l| l.rsplit(':').next()).ok_or("no root account")?;
+    let script = format!("umask 027; PATH=/tmp/elsewhere:/usr/bin; exec /usr/bin/sudo {PROBE}");
     let run = as_caller(&caller, &["/bin/sh", "-c", &script], &["USERS_SUITE_KEEP=kept"], "/tmp", &[(&prompt, &caller.password)])?;
     Ok(report_has(&run.probe()?, &[
         ("PATH", ses::SECURE_PATH.into()), ("HOME", "/root".into()), ("USER", "root".into()), ("LOGNAME", "root".into()),
         ("TERM", "vt100".into()), ("SUDO_USER", caller.name.clone()), ("SUDO_COMMAND", PROBE.into()),
-        ("USERS_SUITE_KEEP", "-".into()), ("umask", "0022".into()), ("cwd", "/tmp".into()), ("SHELL", "-".into()),
+        ("USERS_SUITE_KEEP", "-".into()), ("umask", "0027".into()), ("cwd", "/tmp".into()), ("SHELL", shell.into()),
     ])?)
 }
 
 fn sudo_bad_policy_mode() -> CaseResult {
     let _shells = probe_shells()?;
-    let _etc = EtcGuard::save(&["/etc/sudo.policy"])?;
+    let _etc = EtcGuard::save(&[SUDOERS])?;
     let caller = User::probe("sdb", &["wheel"])?;
-    ok("chmod", chmod("/etc/sudo.policy", 0o466))?;
+    ok("chmod", chmod(SUDOERS, 0o466))?;
     let run = as_caller(&caller, &["/usr/bin/sudo", "-n", PROBE], &[], "/", &[])?;
     run.exited(1)?;
-    run.says("may not run")?;
+    run.says("/etc/sudoers is world writable")?;
     want(run.probe().is_err(), "sudo ran under a policy any user may write")?;
     logged("sudo", &caller.name, "root", "refused:policy")?;
-    ok("chmod", chmod("/etc/sudo.policy", 0o440))?;
-    append_etc("/etc/sudo.policy", "permit %wheel as")?;
+    ok("chmod", chmod(SUDOERS, 0o440))?;
+    append_etc(SUDOERS, "%wheel ALL=(root")?;
+    let line = fs::read_to_string(SUDOERS).map_err(|e| e.to_string())?.lines().count();
     let run = as_caller(&caller, &["/usr/bin/sudo", "-n", PROBE], &[], "/", &[])?;
     run.exited(1)?;
-    run.says("line 2 does not parse")?;
-    run.says("may not run")?;
+    run.says(&format!("/etc/sudoers:{line}:"))?;
+    run.says("no valid sudoers sources found, quitting")?;
     want(run.probe().is_err(), "sudo ran under a policy that does not parse")?;
     // The shipped policy, at its mode, permits the same call.
     drop(_etc);
@@ -1083,51 +1094,57 @@ fn sudo_cache_session() -> CaseResult {
 
 fn sudo_policy_rules() -> CaseResult {
     let _shells = probe_shells()?;
-    let _etc = EtcGuard::save(&["/etc/sudo.policy"])?;
     let caller = User::probe("sdr", &[])?;
     let target = User::probe("sds", &[])?;
-    fs::write("/etc/sudo.policy", format!("permit {} as {} cmd {PROBE} nopass\npermit %wheel as root\n", caller.name, target.name))
-        .map_err(|e| e.to_string())?;
+    let prompt = sudo_prompt(&caller);
+    let _etc = sudoers(&format!("{} ALL=({}) NOPASSWD: {PROBE}\n%wheel ALL=(root) ALL\n", caller.name, target.name))?;
     let run = as_caller(&caller, &["/usr/bin/sudo", "-n", "-u", &target.name, PROBE], &[], "/", &[])?;
     report_has(&run.probe()?, &identity(&target))?;
     // The rule names one command and one target.
-    let run = as_caller(&caller, &["/usr/bin/sudo", "-n", "-u", &target.name, "/bin/sh", "-c", "true"], &[], "/", &[])?;
+    let run = as_caller(&caller, &["/usr/bin/sudo", "-u", &target.name, "/bin/sh", "-c", "true"], &[], "/", &[(&prompt, &caller.password)])?;
     run.exited(1)?;
-    run.says("may not run /bin/sh")?;
-    let run = as_caller(&caller, &["/usr/bin/sudo", "-n", PROBE], &[], "/", &[])?;
+    run.says(&format!("is not allowed to execute '/bin/sh -c true' as {} on ", target.name))?;
+    let run = as_caller(&caller, &["/usr/bin/sudo", PROBE], &[], "/", &[(&prompt, &caller.password)])?;
     run.exited(1)?;
-    Ok(run.says("may not run")?)
+    want(run.probe().is_err(), "a rule for another target ran a command as root")?;
+    Ok(run.says(&format!("is not allowed to execute '{PROBE}' as root on "))?)
 }
 
 /// Two rules both permit the caller to run the probe as root, one without a
-/// password: the first decides, in each order.
-fn sudo_first_match() -> CaseResult {
+/// password: the last decides, in each order.
+fn sudo_last_match() -> CaseResult {
     let _shells = probe_shells()?;
-    let _etc = EtcGuard::save(&["/etc/sudo.policy"])?;
     let caller = User::probe("sdf", &["wheel"])?;
     let prompt = sudo_prompt(&caller);
-    let nopass = format!("permit {} as root cmd {PROBE} nopass", caller.name);
-    let wheel = "permit %wheel as root";
-    fs::write("/etc/sudo.policy", format!("{nopass}\n{wheel}\n")).map_err(|e| e.to_string())?;
+    let nopass = format!("{} ALL=(root) NOPASSWD: {PROBE}", caller.name);
+    let wheel = "%wheel ALL=(root) ALL";
+    let _etc = sudoers(&format!("{wheel}\n{nopass}\n"))?;
     let run = as_caller(&caller, &["/usr/bin/sudo", "-n", PROBE], &[], "/", &[])?;
     report_has(&run.probe()?, &[("uid", "0,0,0".into())])?;
-    fs::write("/etc/sudo.policy", format!("{wheel}\n{nopass}\n")).map_err(|e| e.to_string())?;
+    fs::write(SUDOERS, format!("{nopass}\n{wheel}\n")).map_err(|e| e.to_string())?;
     let run = as_caller(&caller, &["/usr/bin/sudo", "-n", PROBE], &[], "/", &[])?;
     run.exited(1)?;
     run.says("a password is required")?;
-    want(run.probe().is_err(), "a later nopass rule overrode the first matching rule")?;
+    want(run.probe().is_err(), "an earlier NOPASSWD rule overrode the last matching rule")?;
     // The same order runs the probe once the caller's password is typed.
     let run = as_caller(&caller, &["/usr/bin/sudo", PROBE], &[], "/", &[(&prompt, &caller.password)])?;
     Ok(report_has(&run.probe()?, &[("uid", "0,0,0".into())])?)
 }
 
-/// The permitted command gets its arguments as they were given, with -i too: words
-/// a shell would read as another command or a substitution start no other program.
+/// The permitted command gets its arguments as they were given. With -i they pass
+/// through root's shell, which is /bin/sh for this case, and the words it could
+/// read as another command or a substitution start no other program.
 fn sudo_argv_no_shell() -> CaseResult {
     let _shells = probe_shells()?;
-    let _etc = EtcGuard::save(&["/etc/sudo.policy"])?;
     let caller = User::probe("sda", &[])?;
-    fs::write("/etc/sudo.policy", format!("permit {} as root cmd {PROBE} nopass\n", caller.name)).map_err(|e| e.to_string())?;
+    let _etc = EtcGuard::save(&["/etc/passwd"])?;
+    let passwd = fs::read_to_string("/etc/passwd").map_err(|e| e.to_string())?;
+    let passwd: String = passwd.lines().map(|l| match l.rsplit_once(':') {
+        Some((root, _)) if l.starts_with("root:") => format!("{root}:/bin/sh\n"),
+        _ => format!("{l}\n"),
+    }).collect();
+    fs::write("/etc/passwd", passwd).map_err(|e| e.to_string())?;
+    let _policy = sudoers(&format!("{} ALL=(root) NOPASSWD: {PROBE}, /bin/sh -c *\n", caller.name))?;
     let substitution = format!("$({PROBE})");
     let words = [";", PROBE, "injected", substitution.as_str(), "&&", "id"];
     let args: String = words.join(" ").chars().map(|c| if c == ' ' || c == '=' { '_' } else { c }).collect();
@@ -1151,7 +1168,7 @@ fn sudo_logged() -> CaseResult {
     let prompt = sudo_prompt(&caller);
     as_caller(&caller, &["/usr/bin/sudo", "-n", PROBE], &[], "/", &[])?.probe()?;
     let _policy = sudo_password_policy()?;
-    as_caller(&caller, &["/usr/bin/sudo", PROBE], &[], "/", &[(&prompt, "not-the-password")])?.exited(1)?;
+    as_caller(&caller, &["/usr/bin/sudo", PROBE], &[], "/", &[(prompt.as_str(), "not-the-password"); 3])?.exited(1)?;
     let log = fs::read_to_string(AUTH_LOG).map_err(|e| e.to_string())?;
     let mine: Vec<&str> = log.lines().filter(|l| l.contains(" sudo[") && l.contains(&format!(" user={} ", caller.name))).collect();
     want(mine.iter().any(|l| l.contains(" result=ok ") && l.ends_with(&format!(" cmd={PROBE}"))),

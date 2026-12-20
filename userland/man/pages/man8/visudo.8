@@ -1,0 +1,67 @@
+.TH VISUDO 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+visudo \- edit the sudo policy safely
+.SH SYNOPSIS
+.B visudo [\-IOPqs] [[\-f] FILE]
+.br
+.B visudo \-c [\-IOPqs] [[\-f] FILE]
+.SH DESCRIPTION
+visudo edits /etc/sudoers, or FILE, and then each file that it includes. It locks the files against a second visudo, gives the editor a copy with the suffix .tmp, and checks the whole policy with the edited copies in place. Only a policy without errors is installed. For /etc/sudoers, or with both \-O and \-P, a file or include directory that sudo does not trust is an error too. Each file is then replaced in one step.
+.PP
+A file in an include directory is edited only when it has an error. Use \-f to edit such a file on its own.
+.PP
+After an error visudo names the file, the line, and the column, and asks what to do:
+.TP
+.B e
+Edit again, at the line of the error.
+.TP
+.B x
+Leave without changes. The end of the input means the same.
+.TP
+.B Q
+Install the policy with its errors. sudo then refuses everyone, root included, until the policy is repaired.
+.PP
+An editor that fails changes nothing.
+.SH OPTIONS
+.TP
+.B \-c, \-\-check
+Check the policy and change nothing. With \- as FILE, check standard input. The owner and the mode of /etc/sudoers are checked too.
+.TP
+.B \-f, \-\-file=FILE
+Use FILE as the policy.
+.TP
+.B \-I, \-\-no\-includes
+Do not edit the included files, unless one has an error.
+.TP
+.B \-O, \-\-owner
+Give the file to user 0 and group 0, or check that it belongs to them. This is the default without FILE.
+.TP
+.B \-P, \-\-perms
+Set the mode to 0440, or check it. This is the default without FILE.
+.TP
+.B \-q, \-\-quiet
+With \-c, print nothing about the errors. The exit status has the answer.
+.TP
+.B \-s, \-\-strict
+Treat alias problems as errors. That is always the case, because aliases are not supported.
+.TP
+.B \-h, \-\-help
+Show help.
+.TP
+.B \-V, \-\-version
+Show the version.
+.SH ENVIRONMENT
+.TP
+.B SUDO_EDITOR, VISUAL, EDITOR
+The editor, with any arguments. The first one that is set counts. If the policy turns env_editor off, the editor has to be in the policy's editor setting.
+.SH FILES
+.TP
+.I /etc/sudoers
+The policy.
+.TP
+.I /etc/sudoers.tmp
+The copy being edited.
+.SH EXIT STATUS
+0 for success, and 1 for an error in the policy, a busy file, or a failed edit.
+.SH SEE ALSO
+sudoers(5), sudo(8), vi(1), vipw(8)

@@ -325,10 +325,12 @@ dependencies = [
  "init",
  "install",
  "ionice",
+ "iostat",
  "ip",
  "ipcalc",
  "ipcrm",
  "ipcs",
+ "irqtop",
  "join",
  "kbd_mode",
  "kill",
@@ -353,6 +355,7 @@ dependencies = [
  "lscpu",
  "lsfd",
  "lsipc",
+ "lsirq",
  "lslocks",
  "lsof",
  "lspci",
@@ -403,6 +406,7 @@ dependencies = [
  "pathchk",
  "pgrep",
  "pidof",
+ "pidstat",
  "pidwait",
  "ping",
  "pinky",
@@ -412,8 +416,10 @@ dependencies = [
  "pr",
  "printenv",
  "printf",
+ "prtstat",
  "ps",
  "psh",
+ "pslog",
  "pstree",
  "ptx",
  "pv",
@@ -435,6 +441,11 @@ dependencies = [
  "run-parts",
  "runlevel",
  "runuser",
+ "sa1",
+ "sa2",
+ "sadc",
+ "sadf",
+ "sar",
  "script",
  "scriptreplay",
  "sdiff",
@@ -470,6 +481,7 @@ dependencies = [
  "strings",
  "stty",
  "su",
+ "sudo",
  "sulogin",
  "sum",
  "sync",
@@ -526,6 +538,7 @@ dependencies = [
  "view",
  "vigr",
  "vipw",
+ "visudo",
  "vlock",
  "vmstat",
  "w",
@@ -556,6 +569,16 @@ dependencies = [
  "zless",
  "zmore",
  "znew",
+]
+
+[[package]]
+name = "bu-activity"
+version = "0.1.0"
+dependencies = [
+ "bu-proc",
+ "bu-regex",
+ "bu-sys",
+ "bu-time",
 ]
 
 [[package]]
@@ -941,6 +964,14 @@ dependencies = [
  "bu-opt",
  "bu-sys",
  "bu-time",
+ "libbreenix",
+]
+
+[[package]]
+name = "bu-sudoers"
+version = "0.1.0"
+dependencies = [
+ "bu-walk",
  "libbreenix",
 ]
 
@@ -2128,6 +2159,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "iostat"
+version = "0.1.0"
+dependencies = [
+ "bu-activity",
+]
+
+[[package]]
 name = "ip"
 version = "0.1.0"
 dependencies = [
@@ -2166,6 +2204,13 @@ dependencies = [
  "bu-proc",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "irqtop"
+version = "0.1.0"
+dependencies = [
+ "lsirq",
 ]
 
 [[package]]
@@ -2407,6 +2452,14 @@ dependencies = [
  "bu-machine",
  "bu-proc",
  "bu-time",
+]
+
+[[package]]
+name = "lsirq"
+version = "0.1.0"
+dependencies = [
+ "bu-screen",
+ "bu-sys",
 ]
 
 [[package]]
@@ -2885,6 +2938,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pidstat"
+version = "0.1.0"
+dependencies = [
+ "bu-activity",
+]
+
+[[package]]
 name = "pidwait"
 version = "0.1.4"
 dependencies = [
@@ -2969,6 +3029,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "prtstat"
+version = "0.1.0"
+dependencies = [
+ "bu-proc",
+]
+
+[[package]]
 name = "ps"
 version = "0.1.4"
 dependencies = [
@@ -2992,6 +3059,13 @@ dependencies = [
  "bu-sys",
  "printf",
  "test",
+]
+
+[[package]]
+name = "pslog"
+version = "0.1.0"
+dependencies = [
+ "bu-proc",
 ]
 
 [[package]]
@@ -3187,6 +3261,41 @@ name = "runuser"
 version = "0.1.0"
 dependencies = [
  "bu-login",
+]
+
+[[package]]
+name = "sa1"
+version = "0.1.0"
+dependencies = [
+ "bu-activity",
+]
+
+[[package]]
+name = "sa2"
+version = "0.1.0"
+dependencies = [
+ "bu-activity",
+]
+
+[[package]]
+name = "sadc"
+version = "0.1.0"
+dependencies = [
+ "bu-activity",
+]
+
+[[package]]
+name = "sadf"
+version = "0.1.0"
+dependencies = [
+ "bu-activity",
+]
+
+[[package]]
+name = "sar"
+version = "0.1.0"
+dependencies = [
+ "bu-activity",
 ]
 
 [[package]]
@@ -3523,6 +3632,20 @@ name = "su"
 version = "0.1.0"
 dependencies = [
  "bu-login",
+]
+
+[[package]]
+name = "sudo"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-login",
+ "bu-opt",
+ "bu-proc",
+ "bu-sudoers",
+ "bu-sys",
+ "libbreenix",
 ]
 
 [[package]]
@@ -4068,6 +4191,19 @@ name = "vipw"
 version = "0.1.0"
 dependencies = [
  "bu-shadow",
+]
+
+[[package]]
+name = "visudo"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-login",
+ "bu-opt",
+ "bu-sudoers",
+ "bu-sys",
+ "libbreenix",
 ]
 
 [[package]]
