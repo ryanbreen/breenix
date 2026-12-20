@@ -27,7 +27,10 @@ impl Key<'_> {
     pub(super) fn verifies(&self, algorithm: Algorithm, message: &[u8], signature: &[u8]) -> bool {
         match (self, algorithm) {
             (Self::Ec(key), Algorithm::Ec(bits)) => {
-                ecdsa(key, &hash(bits, &[message]), signature).is_some()
+                let Some((r, s)) = ecdsa_signature(signature) else {
+                    return false;
+                };
+                crate::ec::verify(key, &hash(bits, &[message]), r, s)
             }
             (Self::Rsa(n, e), Algorithm::Pss(bits)) => rsa(n, *e, message, signature, bits, true),
             (Self::Rsa(n, e), Algorithm::Pkcs1(bits)) => {
@@ -196,146 +199,9 @@ fn verify_pss(em: &[u8], em_bits: usize, bits: usize, digest: &[u8]) -> bool {
         && ct_eq(&hash(bits, &[&[0; 8], digest, &db[sep + 1..]]), h)
 }
 
-type Scalar = Uint<4>;
-// NIST SP 800-186 §3.2.1.3.
-const P: Scalar = Uint([
-    0xffffffff00000001,
-    0,
-    0x00000000ffffffff,
-    0xffffffffffffffff,
-]);
-const ORDER: Scalar = Uint([
-    0xffffffff00000000,
-    0xffffffffffffffff,
-    0xbce6faada7179e84,
-    0xf3b9cac2fc632551,
-]);
-const B: Scalar = Uint([
-    0x5ac635d8aa3a93e7,
-    0xb3ebbd55769886bc,
-    0x651d06b0cc53b0f6,
-    0x3bce3c3e27d2604b,
-]);
-const G: (Scalar, Scalar) = (
-    Uint([
-        0x6b17d1f2e12c4247,
-        0xf8bce6e563a440f2,
-        0x77037d812deb33a0,
-        0xf4a13945d898c296,
-    ]),
-    Uint([
-        0x4fe342e2fe1a7f9b,
-        0x8ee7eb4a7c0f9e16,
-        0x2bce33576b315ece,
-        0xcbb6406837bf51f5,
-    ]),
-);
-impl Scalar {
-    fn plus(self, b: Self) -> Self {
-        self.add_mod(b, P)
-    }
-    fn minus(self, b: Self) -> Self {
-        if self >= b {
-            self.wrapping_sub(b)
-        } else {
-            P.wrapping_sub(b.wrapping_sub(self))
-        }
-    }
-    fn times(self, b: Self) -> Self {
-        self.mul_mod(b, P)
-    }
-    fn square(self) -> Self {
-        self.times(self)
-    }
-    fn twice(self) -> Self {
-        self.plus(self)
-    }
-    fn triple(self) -> Self {
-        self.twice().plus(self)
-    }
-    fn inverse(self, m: Self) -> Self {
-        self.pow(m.wrapping_sub(Self::from_bytes(&[2])), m)
-    }
-}
-
-// Jacobian coordinates (X/Z²,Y/Z³). Z=0 encodes the point at infinity.
-#[derive(Clone, Copy)]
-struct Point(Scalar, Scalar, Scalar);
-impl Point {
-    const INFINITY: Self = Self(Scalar::ZERO, Scalar::ZERO, Scalar::ZERO);
-    fn double(self) -> Self {
-        let Self(x, y, z) = self;
-        let zz = z.square();
-        let yy = y.square();
-        let m = x.minus(zz).times(x.plus(zz)).triple();
-        let s = x.times(yy).twice().twice();
-        let u = m.square().minus(s.twice());
-        Self(
-            u,
-            m.times(s.minus(u))
-                .minus(yy.square().twice().twice().twice()),
-            y.times(z).twice(),
-        )
-    }
-    fn add(self, (a, b): (Scalar, Scalar)) -> Self {
-        let Self(x, y, z) = self;
-        if z == Scalar::ZERO {
-            return Self(a, b, Scalar::from_bytes(&[1]));
-        }
-        let zz = z.square();
-        let dx = a.times(zz).minus(x);
-        let dy = b.times(zz.times(z)).minus(y);
-        if dx == Scalar::ZERO {
-            return if dy == Scalar::ZERO {
-                self.double()
-            } else {
-                Self::INFINITY
-            };
-        }
-        let hh = dx.square();
-        let hhh = hh.times(dx);
-        let v = x.times(hh);
-        let u = dy.square().minus(hhh).minus(v.twice());
-        Self(u, dy.times(v.minus(u)).minus(y.times(hhh)), z.times(dx))
-    }
-}
-
-// FIPS 186-5 §6.4.2. P-256's cofactor is one.
-fn ecdsa(key: &[u8], digest: &[u8], sig: &[u8]) -> Option<()> {
-    if key.len() != 65 || key[0] != 4 {
-        return None;
-    }
-    let x = Scalar::from_bytes(&key[1..33]);
-    let y = Scalar::from_bytes(&key[33..]);
-    if x >= P || y >= P || y.square() != x.square().times(x).minus(x.triple()).plus(B) {
-        return None;
-    }
+fn ecdsa_signature(sig: &[u8]) -> Option<(&[u8], &[u8])> {
     let mut seq = Der::sequence(sig)?;
-    let mut scalar = || {
-        let bytes = seq.integer()?;
-        let v = Scalar::from_bytes(bytes);
-        (bytes.len() <= 32 && v != Scalar::ZERO && v < ORDER).then_some(v)
-    };
-    let (r, s) = (scalar()?, scalar()?);
+    let pair = (seq.integer()?, seq.integer()?);
     seq.end()?;
-    let w = s.inverse(ORDER);
-    let u = w.mul_mod(Scalar::from_bytes(&digest[..32]), ORDER);
-    let v = w.mul_mod(r, ORDER);
-    let mut acc = Point::INFINITY;
-    for (a, b) in u.0.iter().zip(v.0) {
-        for i in (0..64).rev() {
-            acc = acc.double();
-            if a >> i & 1 != 0 {
-                acc = acc.add(G);
-            }
-            if b >> i & 1 != 0 {
-                acc = acc.add((x, y));
-            }
-        }
-    }
-    if acc.2 == Scalar::ZERO {
-        return None;
-    }
-    let result = acc.0.times(acc.2.inverse(P).square());
-    (result == r || (result >= ORDER && result.wrapping_sub(ORDER) == r)).then_some(())
+    Some(pair)
 }

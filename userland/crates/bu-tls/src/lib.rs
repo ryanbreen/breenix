@@ -10,6 +10,7 @@ mod aes;
 mod cert;
 mod chacha;
 mod client;
+mod ec;
 mod poly1305;
 mod record;
 mod x25519;
@@ -67,9 +68,9 @@ fn extension(t: u16, b: &[u8]) -> Vec<u8> {
     out.extend(sized(2, b));
     out
 }
-fn random() -> io::Result<[u8; 32]> {
-    let mut key = [0; 32];
-    if bu_sys::random_bytes(&mut key)? != 32 {
+fn random<const N: usize>() -> io::Result<[u8; N]> {
+    let mut key = [0; N];
+    if bu_sys::random_bytes(&mut key)? != N {
         return Err(io::Error::other("short random read"));
     }
     Ok(key)
@@ -79,17 +80,19 @@ fn plain(w: &mut impl Write, body: &[u8]) -> io::Result<()> {
     w.write_all(&sized(2, body))?;
     w.flush()
 }
-fn client_hello(host: &[u8], public: &[u8; 32]) -> io::Result<Vec<u8>> {
+fn client_hello(host: &[u8], public: &[u8; 32], p256: &[u8; 65]) -> io::Result<Vec<u8>> {
     ensure((1..=253).contains(&host.len()) && host.is_ascii() && !host.contains(&0))?;
     let mut hello = vec![3, 3];
-    hello.extend(random()?);
+    hello.extend(random::<32>()?);
     hello.extend([0, 0, 4, 19, 3, 19, 1, 1, 0]);
     let mut ext = extension(43, &[2, 3, 4]);
-    ext.extend(extension(10, &[0, 2, 0, 29]));
-    ext.extend(extension(51, &sized(2, &extension(29, public))));
+    ext.extend(extension(10, &[0, 4, 0, 29, 0, 23]));
+    let mut shares = extension(29, public);
+    shares.extend(extension(23, p256));
+    ext.extend(extension(51, &sized(2, &shares)));
     ext.extend(extension(
         13,
-        &[0, 14, 4, 3, 8, 4, 8, 5, 8, 6, 4, 1, 5, 1, 6, 1],
+        &[0, 16, 4, 3, 5, 3, 8, 4, 8, 5, 8, 6, 4, 1, 5, 1, 6, 1],
     ));
     if std::str::from_utf8(host)
         .unwrap()
@@ -104,9 +107,20 @@ fn client_hello(host: &[u8], public: &[u8; 32]) -> io::Result<Vec<u8>> {
     Ok(message(1, &hello))
 }
 
-fn server_hello(mut body: &[u8]) -> io::Result<(u16, [u8; 32])> {
+enum Share {
+    X25519([u8; 32]),
+    P256(ec::Peer),
+}
+
+fn server_hello(mut body: &[u8]) -> io::Result<(u16, Share)> {
     ensure(number(&mut body, 2)? == 0x303)?;
-    take(&mut body, 32)?;
+    // RFC 8446 §4.1.3. Both supported groups already have shares.
+    const RETRY: [u8; 32] = [
+        0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8,
+        0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8,
+        0x33, 0x9c,
+    ];
+    ensure(take(&mut body, 32)? != RETRY)?;
     ensure(vector(&mut body, 1)?.is_empty())?;
     let suite = number(&mut body, 2)? as u16;
     ensure(matches!(suite, AES | CHACHA) && number(&mut body, 1)? == 0)?;
@@ -120,13 +134,16 @@ fn server_hello(mut body: &[u8]) -> io::Result<(u16, [u8; 32])> {
         match t {
             43 if !version && val == [3, 4] => version = true,
             51 if share.is_none() => {
-                ensure(number(&mut val, 2)? == 29)?;
-                share = Some(
-                    vector(&mut val, 2)?
-                        .try_into()
-                        .map_err(|_| invalid("invalid X25519 key"))?,
-                );
+                let group = number(&mut val, 2)?;
+                let key = vector(&mut val, 2)?;
                 ensure(val.is_empty())?;
+                share = Some(match group {
+                    29 => Share::X25519(key.try_into().map_err(|_| invalid("invalid X25519 key"))?),
+                    23 => Share::P256(
+                        ec::Peer::parse(key).ok_or_else(|| invalid("invalid P-256 point"))?,
+                    ),
+                    _ => return Err(invalid("unsupported key share")),
+                });
             }
             _ => return Err(invalid("unexpected ServerHello extension")),
         }
@@ -209,16 +226,23 @@ struct Schedule {
     server: Traffic,
     master: [u8; 32],
 }
+// RFC 8446 §7.4.2 requires this check for X25519. A validated
+// secp256r1 point instead yields a fixed-width x, including any zeros.
+fn shared_x25519(private: &[u8; 32], peer: &[u8; 32]) -> io::Result<[u8; 32]> {
+    let shared = x25519(private, peer);
+    ensure(!ct_eq(&shared, &[0; 32]))?;
+    Ok(shared)
+}
+
 impl Schedule {
-    fn new(suite: u16, shared: [u8; 32], log: &[u8]) -> io::Result<Self> {
-        ensure(!ct_eq(&shared, &[0; 32]))?;
+    fn new(suite: u16, shared: [u8; 32], log: &[u8]) -> Self {
         let early = hmac(&[0; 32], &[0; 32]);
         let hs = hmac(&derive(&early, b"derived", &[]), &shared);
-        Ok(Self {
+        Self {
             client: Traffic::new(suite, derive(&hs, b"c hs traffic", log)),
             server: Traffic::new(suite, derive(&hs, b"s hs traffic", log)),
             master: hmac(&derive(&hs, b"derived", &[]), &[0; 32]),
-        })
+        }
     }
     fn application(&self, suite: u16, log: &[u8]) -> (Traffic, Traffic) {
         (
