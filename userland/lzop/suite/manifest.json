@@ -1111,6 +1111,15 @@
    "fixture": "plain"
   },
   {
+   "id": "suffix-archive",
+   "argv": [
+    "-S.gz",
+    "f"
+   ],
+   "source": "manual",
+   "fixture": "plain"
+  },
+  {
    "id": "filter-bad",
    "argv": [
     "--filter=17",

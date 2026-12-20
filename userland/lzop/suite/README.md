@@ -35,8 +35,8 @@ Other differences have no row:
 - After `-tv`, the reference counts a file that failed among those
   "successfully tested". Ours counts only files that passed.
 - The reference restores set-ID bits from the header. Ours drops them.
-- With `-f`, the reference writes through a symbolic link. Ours replaces the
-  link, as our bzip2 does.
+- With `-f`, the reference writes through a symbolic link. Ours replaces a link
+  to a file, as our bzip2 does, and writes through a link to a device or pipe.
 - For input that differs from the magic bytes in some places, the reference
   guesses at a cause, such as text mode. Ours says `not a lzop file`.
 - `--ls`, `--info`, `--sysinfo` (`-I`), and the color options are not supported.

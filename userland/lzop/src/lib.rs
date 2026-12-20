@@ -379,6 +379,8 @@ impl Run {
         };
         match target {
             Some(target) => self.refused(&target, &e),
+            // The error that stopped the run has been reported already.
+            None if self.stop => {}
             None => self.error(b"<stdout>", &file_error(&e)),
         }
         false

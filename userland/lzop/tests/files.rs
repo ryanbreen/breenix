@@ -86,7 +86,11 @@ fn devices_take_output_in_place() {
     dir.good(&["-f", "-o", "/dev/null", "f"]);
     let null = fs::metadata("/dev/null").unwrap();
     assert!(null.file_type().is_char_device());
-    assert_eq!(dir.names(), ["f"]);
+    symlink("/dev/null", dir.path("link")).unwrap();
+    dir.good(&["-f", "-o", "link", "f"]);
+    let link = fs::symlink_metadata(dir.path("link")).unwrap();
+    assert!(link.is_symlink());
+    assert_eq!(dir.names(), ["f", "link"]);
 }
 
 #[test]

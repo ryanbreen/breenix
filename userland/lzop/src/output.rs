@@ -43,14 +43,15 @@ impl Destination<'_> {
             force,
             parents,
         } = *self;
-        if let Ok(meta) = fs::symlink_metadata(target) {
-            if !force {
-                return Err(io::ErrorKind::AlreadyExists.into());
-            }
+        if !force && fs::symlink_metadata(target).is_ok() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        // Follow links here. /dev/stdout is often a link to a device or pipe.
+        if let Ok(meta) = fs::metadata(target) {
             if meta.is_dir() {
                 return Err(io::ErrorKind::IsADirectory.into());
             }
-            if !meta.is_file() && !meta.is_symlink() {
+            if !meta.is_file() {
                 let file = OpenOptions::new().write(true).open(target)?;
                 return Ok(Output {
                     kind: Kind::Device(file, target.to_owned()),
@@ -156,7 +157,8 @@ impl Output {
         };
         file.set_permissions(Permissions::from_mode(mode))?;
         if let Some(time) = time {
-            file.set_modified(time)?;
+            // A stored time can be more than the file system holds. Keep the data.
+            let _ = file.set_modified(time);
         }
         file.sync_all()?;
         if !same_file(scratch.path(), &file)? {
