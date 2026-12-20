@@ -76,9 +76,17 @@ fn reading(e: io::Error) -> io::Error {
 /// The source of a reference, and where its name is in there.
 type Reference = (Vec<u8>, std::ops::Range<usize>);
 
+/// Linux takes no environment string longer than this, by execve(2), so a longer
+/// name has no value. The end of a longer `${` is not looked for: it is text.
+const NAME_LIMIT: usize = 128 << 10;
+
 /// Copy literal bytes up to the next reference. Only the reference is held, so a
-/// line can be any length.
-fn next(input: &mut impl BufRead, out: &mut impl Write) -> io::Result<Option<Reference>> {
+/// line can be any length. A name without braces stops one byte after `limit`.
+fn next(
+    input: &mut impl BufRead,
+    limit: usize,
+    out: &mut impl Write,
+) -> io::Result<Option<Reference>> {
     loop {
         let bytes = peek(input)?;
         if bytes.is_empty() {
@@ -94,10 +102,15 @@ fn next(input: &mut impl BufRead, out: &mut impl Write) -> io::Result<Option<Ref
         let mut source = vec![b'$'];
         let brace = take(input, &mut source, b'{')?;
         let start = source.len();
-        word(input, &mut source)?;
+        // A digit cannot start a name, so what follows one is text.
+        if !peek(input)?.first().is_some_and(u8::is_ascii_digit) {
+            word(input, limit.saturating_add(1), |part| {
+                source.extend(part);
+            })?;
+        }
         let name = start..source.len();
-        let closed = !brace || take(input, &mut source, b'}')?;
-        if closed && !name.is_empty() && !source[start].is_ascii_digit() {
+        let closed = !brace || name.len() <= limit && take(input, &mut source, b'}')?;
+        if closed && !name.is_empty() {
             return Ok(Some((source, name)));
         }
         out.write_all(&source)?;
@@ -126,14 +139,16 @@ fn take(input: &mut impl BufRead, source: &mut Vec<u8>, byte: u8) -> io::Result<
     Ok(found)
 }
 
-fn word(input: &mut impl BufRead, source: &mut Vec<u8>) -> io::Result<()> {
+/// Read up to `limit` bytes that a name can have.
+fn word(input: &mut impl BufRead, mut limit: usize, mut part: impl FnMut(&[u8])) -> io::Result<()> {
     loop {
         let bytes = peek(input)?;
         let plain = |b: &&u8| b.is_ascii_alphanumeric() || **b == b'_';
-        let len = bytes.iter().take_while(plain).count();
+        let len = bytes.iter().take(limit).take_while(plain).count();
         let more = len != 0 && len == bytes.len();
-        source.extend(&bytes[..len]);
+        part(&bytes[..len]);
         input.consume(len);
+        limit -= len;
         if !more {
             return Ok(());
         }
@@ -142,7 +157,8 @@ fn word(input: &mut impl BufRead, source: &mut Vec<u8>) -> io::Result<()> {
 
 fn names(mut format: &[u8]) -> io::Result<Vec<Vec<u8>>> {
     let mut names = Vec::new();
-    while let Some((source, name)) = next(&mut format, &mut io::sink())? {
+    // The operand is in memory already, so its names have no limit.
+    while let Some((source, name)) = next(&mut format, usize::MAX, &mut io::sink())? {
         names.push(source[name].to_vec());
     }
     Ok(names)
@@ -154,9 +170,17 @@ fn substitute(
     value: impl Fn(&[u8]) -> Option<OsString>,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    while let Some((source, name)) = next(input, out)? {
-        let value = value(&source[name]);
-        out.write_all(value.as_ref().map_or(&source, |v| v.as_bytes()))?;
+    while let Some((source, name)) = next(input, NAME_LIMIT, out)? {
+        let braces = name.end != source.len();
+        let Some(value) = value(&source[name]) else {
+            out.write_all(&source)?;
+            continue;
+        };
+        out.write_all(value.as_bytes())?;
+        if !braces {
+            // What is left of a name over the limit goes with it.
+            word(input, usize::MAX, |_| {})?;
+        }
     }
     Ok(())
 }
@@ -174,16 +198,32 @@ fn references_can_cross_buffers() {
 }
 
 #[test]
-fn a_line_is_copied_before_it_ends() {
+fn literal_bytes_are_copied_before_they_end() {
     struct Broken;
     impl io::Read for Broken {
         fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
             Err(io::ErrorKind::TimedOut.into())
         }
     }
-    let start = io::Read::take(io::repeat(b'x'), 1 << 20);
-    let mut input = io::BufReader::new(io::Read::chain(start, Broken));
-    let mut out = Vec::new();
-    assert!(substitute(&mut input, |_| None, &mut out).is_err());
-    assert_eq!(out.len(), 1 << 20);
+    const REST: usize = 4 << 20;
+    // No name starts with a digit, and no name is as long as the third.
+    for start in ["", "$1", "${"] {
+        let rest = io::Read::take(io::repeat(b'x'), REST as u64);
+        let input = io::Read::chain(start.as_bytes(), io::Read::chain(rest, Broken));
+        let mut out = Vec::new();
+        let mut input = io::BufReader::new(input);
+        assert!(substitute(&mut input, |_| Some("".into()), &mut out).is_err());
+        assert_eq!(out.len(), start.len() + REST, "{start}");
+    }
+}
+
+#[test]
+fn a_long_name_without_braces_has_no_value() {
+    let long = "x".repeat(4 << 20);
+    let text = format!("<${long}><${{A}}x>");
+    for (value, expected) in [(Some("".into()), "<><x>"), (None, &text[..])] {
+        let mut out = Vec::new();
+        substitute(&mut text.as_bytes(), |_| value.clone(), &mut out).unwrap();
+        assert!(out == expected.as_bytes());
+    }
 }
