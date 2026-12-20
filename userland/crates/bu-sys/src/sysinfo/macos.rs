@@ -119,8 +119,9 @@ mod counters {
     }
 
     /// Memory counters in KiB under their proc_meminfo(5) names, so free(1)
-    /// and vmstat(8) read one record on every host. Mach has no shared
-    /// memory, buffer, or reclaimable slab counters, so those read zero.
+    /// and vmstat(8) read one record on Linux, macOS, and Breenix. Mach's
+    /// host statistics lack shared memory, buffer, and reclaimable slab
+    /// counters, so memory() reports 0 for them.
     /// Cached is the file-backed pages. Available is what remains outside
     /// wired, compressed, and nonpurgeable anonymous pages.
     pub fn memory() -> Result<Vec<(&'static str, u64)>> {

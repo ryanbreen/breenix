@@ -120,7 +120,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         }
     }
     if ids.is_empty() {
-        eprintln!("Usage: prtstat [-r] PID...");
+        eprintln!("You must provide at least one PID.\nUsage: prtstat [-r] PID...");
         return ExitCode::FAILURE;
     }
     let p = Proc::new(std::env::var_os("BREENIX_SYSROOT").unwrap_or_else(|| "/".into()));

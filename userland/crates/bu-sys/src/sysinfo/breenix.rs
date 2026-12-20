@@ -18,7 +18,7 @@ pub fn control(kind: Ipc, id: i32, op: i32, record: &mut [u64; 16]) -> Result<u6
         Ipc::Memory => nr::SHMCTL,
     };
     let (op, ptr) = (op as u64, record.as_mut_ptr() as u64);
-    // SAFETY: the exclusive 128-byte record covers every output record.
+    // SAFETY: the exclusive 128-byte record is larger than the largest output record.
     // semctl has a leading semaphore index after the identifier.
     result(unsafe {
         if call == nr::SEMCTL {

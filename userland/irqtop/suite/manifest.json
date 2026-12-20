@@ -40,6 +40,15 @@
       "env": {
         "BREENIX_SYSROOT": "."
       }
+    },
+    {
+      "id": "column",
+      "argv": [
+        "-b",
+        "-o",
+        "BOGUS"
+      ],
+      "source": "manual"
     }
   ]
 }

@@ -304,7 +304,8 @@ fn run(parsed: bu_opt::Parsed<'_>) -> io::Result<u8> {
     if parsed.operands.len() > 2 {
         return Err(io::Error::other("too many operands"));
     }
-    let proc = Proc::new("/");
+    // A recorded proc(5) tree for the suites, as prtstat and pslog take.
+    let proc = Proc::new(std::env::var_os("BREENIX_SYSROOT").unwrap_or_else(|| "/".into()));
     let mut out = io::stdout().lock();
     match mode {
         "disk" | "disk-sum" | "partition" => {

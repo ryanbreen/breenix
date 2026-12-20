@@ -91,6 +91,20 @@ run-parts = { path = "../../run-parts" }
 syslogd = { path = "../../syslogd" }
 lesskey = { path = "../../lesskey" }
 tload = { path = "../../tload" }
+slabtop = { path = "../../slabtop" }
+lsipc = { path = "../../lsipc" }
+irqtop = { path = "../../irqtop" }
+lsirq = { path = "../../lsirq" }
+prtstat = { path = "../../prtstat" }
+pslog = { path = "../../pslog" }
+w = { path = "../../w" }
+free = { path = "../../free" }
+ipcrm = { path = "../../ipcrm" }
+ipcs = { path = "../../ipcs" }
+lscpu = { path = "../../lscpu" }
+sysctl = { path = "../../sysctl" }
+uptime = { path = "../../uptime" }
+vmstat = { path = "../../vmstat" }
 hexedit = { path = "../../hexedit" }
 bu-sys = { path = "../bu-sys" }
 wall = { path = "../../wall" }
@@ -359,16 +373,10 @@ klogd = { path = "../../klogd" }
 start-stop-daemon = { path = "../../start-stop-daemon" }
 fallocate = { path = "../../fallocate" }
 lslocks = { path = "../../lslocks" }
-slabtop = { path = "../../slabtop" }
 beep = { path = "../../beep" }
-lsipc = { path = "../../lsipc" }
 lsfd = { path = "../../lsfd" }
 iostat = { path = "../../iostat" }
-irqtop = { path = "../../irqtop" }
-lsirq = { path = "../../lsirq" }
 pidstat = { path = "../../pidstat" }
-prtstat = { path = "../../prtstat" }
-pslog = { path = "../../pslog" }
 sa1 = { path = "../../sa1" }
 sa2 = { path = "../../sa2" }
 sadc = { path = "../../sadc" }
@@ -387,7 +395,6 @@ killall5 = { path = "../../killall5" }
 watchdog = { path = "../../watchdog" }
 runlevel = { path = "../../runlevel" }
 lastlog = { path = "../../lastlog" }
-w = { path = "../../w" }
 adjtimex = { path = "../../adjtimex" }
 chrt = { path = "../../chrt" }
 chvt = { path = "../../chvt" }
@@ -396,16 +403,12 @@ dmesg = { path = "../../dmesg" }
 dumpkeys = { path = "../../dumpkeys" }
 fbset = { path = "../../fbset" }
 fgconsole = { path = "../../fgconsole" }
-free = { path = "../../free" }
 fuser = { path = "../../fuser" }
 hwclock = { path = "../../hwclock" }
 ionice = { path = "../../ionice" }
-ipcrm = { path = "../../ipcrm" }
-ipcs = { path = "../../ipcs" }
 kbd_mode = { path = "../../kbd_mode" }
 killall = { path = "../../killall" }
 loadkeys = { path = "../../loadkeys" }
-lscpu = { path = "../../lscpu" }
 lsof = { path = "../../lsof" }
 lspci = { path = "../../lspci" }
 lsusb = { path = "../../lsusb" }
@@ -422,10 +425,7 @@ setfont = { path = "../../setfont" }
 setkeycodes = { path = "../../setkeycodes" }
 showkey = { path = "../../showkey" }
 stdbuf = { path = "../../stdbuf" }
-sysctl = { path = "../../sysctl" }
 taskset = { path = "../../taskset" }
-uptime = { path = "../../uptime" }
-vmstat = { path = "../../vmstat" }
 
 [[test]]
 name = "entry"

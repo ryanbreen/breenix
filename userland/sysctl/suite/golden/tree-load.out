@@ -1,0 +1,2 @@
+vm.dirty_ratio = 30
+kernel.domainname = trial

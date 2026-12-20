@@ -21,7 +21,7 @@ fn result(value: i32) -> Result<u64> {
 
 pub fn control(kind: Ipc, id: i32, op: i32, record: &mut [u64; 16]) -> Result<u64> {
     let record = record.as_mut_ptr();
-    // SAFETY: the exclusive 128-byte record covers every output record of
+    // SAFETY: the exclusive 128-byte record is larger than the output record of each of
     // these operations (msqid_ds is the largest, 120 bytes). semctl's fourth
     // argument is the union semun, here its pointer member.
     result(unsafe {
