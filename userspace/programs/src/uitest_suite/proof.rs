@@ -154,7 +154,7 @@ fn entry_reference(width: u32, height: u32, text: &str) -> Result<Vec<u8>, Strin
     if !field.insert_str(text) && !text.is_empty() {
         return Err("reference text refused".into());
     }
-    surface.batch(|s| field.draw(s, &libbui::Theme::dark()));
+    surface.batch(|s| field.draw(s, &libbui::Theme::current()));
     let mut pixels = vec![0; width as usize * height as usize * 4];
     surface
         .read(&mut pixels, width as usize * 4)

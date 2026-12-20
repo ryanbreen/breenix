@@ -406,7 +406,7 @@ mod guest {
                 if text {
                     equal("status", "name", node(&tree, "status")?.name.as_str(), "PASS")?;
                     let mut surface = libgfx::surface::Surface::new(record.width as usize, record.height as usize, libgfx::surface::Format::BGRX).map_err(|e| format!("surface: {e:?}"))?;
-                    let theme = libbui::Theme::dark();
+                    let theme = libbui::Theme::current();
                     surface.clear(theme.panel_bg);
                     libbui::text::draw_text(&mut surface, b"PASS", literals::STATUS[0], literals::STATUS[1], theme.text_primary, &theme);
                     let mut expected = vec![0; pixels.len()];
@@ -420,7 +420,7 @@ mod guest {
                     focus_is(&tree, "submit")?;
                     let [x,y,w,h] = node(&tree,"submit")?.bounds.map(|v| v as usize);
                     let (left, top, right, bottom) = (x-2*scale, y-2*scale, x+w+2*scale-1, y+h+2*scale-1);
-                    let color = libbui::Theme::dark().focus_ring;
+                    let color = libbui::Theme::current().focus_ring;
                     for yy in top..=bottom { for xx in left..=right {
                         if xx < left+scale || xx > right-scale || yy < top+scale || yy > bottom-scale {
                             let at = (yy * record.width as usize + xx) * 4;

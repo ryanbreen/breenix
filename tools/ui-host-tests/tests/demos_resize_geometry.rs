@@ -1,6 +1,6 @@
 //! Drive the production discovery and grip geometry when Icon Kit is created.
 use libbreenix::window::abi::{Plain, WinInfo};
-use libgfx::{bitmap_font, color::Color};
+use libgfx::bitmap_font;
 use serde_json::json;
 
 #[path = "../../../userspace/programs/src/guiapps_suite/demo_setup.rs"]

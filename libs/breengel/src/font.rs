@@ -35,12 +35,14 @@ impl Default for FontConfig {
         }
     }
 }
-fn config_path() -> std::path::PathBuf {
+/// A file of the configuration this session reads.
+pub(crate) fn config_file(path: &str) -> std::path::PathBuf {
     std::env::var_os("BREENIX_CONFIG_ROOT")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| "/".into())
-        .join("etc/fonts.conf")
+        .join(path)
 }
+fn config_path() -> std::path::PathBuf { config_file("etc/fonts.conf") }
 impl FontConfig {
     /// Strict syntax: four unique known keys and a complete final line.
     pub fn parse(contents: &str) -> Result<Self, FontWatchError> {

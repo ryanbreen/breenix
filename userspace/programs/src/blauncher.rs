@@ -15,6 +15,7 @@
 use std::process;
 #[path = "blauncher/layout.rs"] mod layout;
 use layout::Layout;
+use libbui::Theme;
 
 use breengel::{CachedFont, Window, Event, Handled};
 
@@ -42,27 +43,10 @@ use libgfx::ttf_font;
 // ---------------------------------------------------------------------------
 
 const PANEL_W: i32 = 500;
-const CORNER_RADIUS: f32 = 12.0;
-const BORDER_WIDTH: f32 = 8.0;
-const INNER_RADIUS: f32 = 4.0;
 const ITEM_H: i32 = 36;
 const SEARCH_H: i32 = 44;
 const PADDING: i32 = 16;
 const MAX_VISIBLE: usize = 12;
-
-// Colors
-const PANEL_BG: Color = Color::rgb(42, 45, 53);
-const SEARCH_BG: Color = Color::rgb(30, 32, 40);
-const SEARCH_BORDER: Color = Color::rgb(62, 66, 80);
-const HOVER_BG: Color = Color::rgb(53, 56, 64);
-const SELECTED_BG_COLOR: Color = Color::rgb(40, 80, 160);
-const TEXT_COLOR: Color = Color::rgb(220, 220, 230);
-const DIM_COLOR: Color = Color::rgb(130, 130, 145);
-const PLACEHOLDER_COLOR: Color = Color::rgb(100, 100, 115);
-const HINT_COLOR: Color = Color::rgb(80, 78, 90);
-const CURSOR_COLOR: Color = Color::rgb(220, 220, 230);
-const GUI_BADGE: Color = Color::rgb(60, 200, 80);
-const CLI_BADGE: Color = Color::rgb(60, 120, 220);
 
 // Keycodes (USB HID)
 const KEY_UP: u32 = breengel::keys::UP;
@@ -123,18 +107,10 @@ fn lerp_color(a: u32, b: u32, t: u32) -> u32 {
     rb | (rg << 8) | (rr << 16) | 0xFF000000
 }
 
-/// Symmetric conic gradient: white at position 0, medium blue at 0.5.
-/// The darkest stop is still a clearly-visible blue so the border
-/// does not disappear against the dark panel/background.
+/// Symmetric conic gradient: the theme's first border stop at position 0, its last at 0.5.
 fn gradient_color(pos: f32) -> u32 {
     // u32 layout: 0xAARRGGBB (alpha high byte, blue low byte)
-    const STOPS: [u32; 5] = [
-        0xFFFFFFFF, // white       #ffffff
-        0xFFA0C8F0, // pale blue   #a0c8f0
-        0xFF6090D8, // light blue  #6090d8
-        0xFF4070C0, // med blue    #4070c0
-        0xFF3060B0, // blue        #3060b0 — visible against black & gray
-    ];
+    let stops = Theme::active().launcher.border.map(|c| u32::from_be_bytes([0xFF, c.r, c.g, c.b]));
     // Mirror around 0.5 for symmetry
     let p = if pos > 0.5 { 1.0 - pos } else { pos };
     // p in 0..0.5 → scale to 0..4 (4 segments between 5 stops)
@@ -142,7 +118,7 @@ fn gradient_color(pos: f32) -> u32 {
     let seg = (t as usize).min(3);
     let frac = t - seg as f32;
     let frac_int = ((frac * 256.0) as u32).min(256);
-    lerp_color(STOPS[seg], STOPS[seg + 1], frac_int)
+    lerp_color(stops[seg], stops[seg + 1], frac_int)
 }
 
 fn border_perimeter_pos(px: f32, py: f32, lx: i32, ly: i32, lw: i32, lh: i32) -> f32 {
@@ -177,16 +153,16 @@ fn color_of(word: u32) -> Color {
 /// Length of one border segment along the window's edge, in pixels.
 const BORDER_SEGMENT: i32 = 8;
 
-/// Animated rounded-rectangle border with a dark-blue-to-white conic gradient that
+/// Animated rounded-rectangle border with the theme's conic gradient, which
 /// rotates clockwise like a progress spinner, one full revolution each 360 frames (~6
-/// seconds at 60 fps). The ring between the window's edge (radius 12) and the panel body
-/// (inset 8, radius 4) is drawn in segments of `BORDER_SEGMENT` pixels along the edge, each
+/// seconds at 60 fps). The ring between the window's edge and the panel body
+/// inside it is drawn in segments of `BORDER_SEGMENT` pixels along the edge, each
 /// in the gradient's colour at its centre: the window's rounded rectangle clipped to the
 /// segment, which the panel body then covers on the inside.
 fn draw_sinuous_border(fb: &mut Surface, lw: i32, lh: i32, frame: u32) {
     let rotation = frame as f32 / 360.0;
     let scale = fb.ui_scale() as i32;
-    let depth = CORNER_RADIUS as i32 * scale;
+    let depth = Theme::active().launcher.radius * scale;
     let seg = BORDER_SEGMENT * scale;
     // (x, y, w, h) of each segment, clockwise from the top left.
     let mut segments = Vec::new();
@@ -208,7 +184,7 @@ fn draw_sinuous_border(fb: &mut Surface, lw: i32, lh: i32, frame: u32) {
             let pos = border_perimeter_pos(cx, cy, 0, 0, lw, lh);
             let colour = color_of(gradient_color(fmod_pos(pos - rotation, 1.0)));
             fb.push_clip(Clip::new(x, y, w, h));
-            shapes::rounded_rect(fb, 0, 0, lw, lh, CORNER_RADIUS as i32 * scale, colour);
+            shapes::rounded_rect(fb, 0, 0, lw, lh, depth, colour);
             fb.pop_clip();
         }
     });
@@ -264,19 +240,21 @@ fn render(
     let layout = Layout::new(ttf.as_ref(), font_size, fb.ui_scale(), w as i32, h as i32).panel(filtered.len());
     let px = |n| layout.text.px(n);
     let font_size = layout.text.size;
+    let launcher = &Theme::active().launcher;
+    let colors = &launcher.colors;
 
     // Panel background color everywhere, so the animated border ring pops as a bright
     // contrasting element at the window edge.
-    fb.clear(PANEL_BG);
+    fb.clear(colors.back);
 
     // Animated border at the window edge, then the panel body (inside the border, with
     // matching inner corner radius) over its inner side.
     draw_sinuous_border(fb, w as i32, h as i32, state.frame_count);
-    let bw = px(BORDER_WIDTH as i32);
+    let bw = px(launcher.border_width);
     // Only the border's edge strips need covering: clear() already painted the
     // interior. A whole scaled body exceeds one rounded-rectangle draw's work
     // budget. Keep the same body geometry and clip it to the border's footprint.
-    let depth = px(CORNER_RADIUS as i32);
+    let depth = px(launcher.radius);
     for clip in [
         Clip::new(0, 0, w as i32, depth),
         Clip::new(0, h as i32 - depth, w as i32, depth),
@@ -284,15 +262,15 @@ fn render(
         Clip::new(w as i32 - depth, depth, depth, h as i32 - 2 * depth),
     ] {
         fb.push_clip(clip);
-        shapes::rounded_rect(fb, bw, bw, w as i32 - 2 * bw, h as i32 - 2 * bw, px(INNER_RADIUS as i32), PANEL_BG);
+        shapes::rounded_rect(fb, bw, bw, w as i32 - 2 * bw, h as i32 - 2 * bw, px(launcher.inner_radius), colors.back);
         fb.pop_clip();
     }
 
     // Search field border (1px) and background
     shapes::rounded_rect(fb, layout.search_x - px(1), layout.search_y - px(1),
-        layout.search_w + px(2), layout.search_h + px(2), px(8), SEARCH_BORDER);
+        layout.search_w + px(2), layout.search_h + px(2), px(8), colors.search_border);
     shapes::rounded_rect(fb, layout.search_x, layout.search_y,
-        layout.search_w, layout.search_h, px(7), SEARCH_BG);
+        layout.search_w, layout.search_h, px(7), colors.search_back);
 
     // Blinking cursor in search field — compute text height and query width
     let char_h = layout.text.line_h;
@@ -301,7 +279,7 @@ fn render(
     let text_y = layout.search_y + (layout.search_h - char_h) / 2;
     if (state.cursor_blink / 25) % 2 == 0 {
         let cursor_x = layout.search_x + px(12) + query_w;
-        shapes::fill_rect(fb, cursor_x, text_y, px(2), char_h, CURSOR_COLOR);
+        shapes::fill_rect(fb, cursor_x, text_y, px(2), char_h, colors.cursor);
     }
 
     // App list: row highlights and badge dots
@@ -311,13 +289,13 @@ fn render(
         let row_y = rect[1];
 
         if idx == state.selected {
-            shapes::rounded_rect(fb, rect[0], rect[1], rect[2], rect[3] - px(2), px(6), SELECTED_BG_COLOR);
+            shapes::rounded_rect(fb, rect[0], rect[1], rect[2], rect[3] - px(2), px(6), colors.selected);
         } else if state.hovered == Some(idx) {
-            shapes::rounded_rect(fb, rect[0], rect[1], rect[2], rect[3] - px(2), px(6), HOVER_BG);
+            shapes::rounded_rect(fb, rect[0], rect[1], rect[2], rect[3] - px(2), px(6), colors.hover);
         }
 
         // App type badge dot
-        let badge = if app.mode == catalog::Mode::Gui { GUI_BADGE } else { CLI_BADGE };
+        let badge = if app.mode == catalog::Mode::Gui { colors.gui_badge } else { colors.cli_badge };
         shapes::fill_circle(fb, layout.x + px(22), row_y + layout.item_h / 2, px(4), badge);
     }
 
@@ -325,9 +303,9 @@ fn render(
 
     // Search text or placeholder
     if state.query_len == 0 {
-        text.push("Search applications...", layout.search_x + px(12), text_y, font_size, PLACEHOLDER_COLOR);
+        text.push("Search applications...", layout.search_x + px(12), text_y, font_size, colors.placeholder);
     } else {
-        text.push(query_str, layout.search_x + px(12), text_y, font_size, TEXT_COLOR);
+        text.push(query_str, layout.search_x + px(12), text_y, font_size, colors.text);
     }
 
     // Smaller size for description text
@@ -338,22 +316,22 @@ fn render(
         let app = filtered[idx];
         let rect = layout.row_rect(idx);
         let row_y = rect[1];
-        text.push(&app.name, layout.x + px(36), row_y + px(2), font_size, TEXT_COLOR);
-        text.push(&app.description, layout.x + px(36), row_y + px(2) + layout.text.line_h, desc_size, DIM_COLOR);
+        text.push(&app.name, layout.x + px(36), row_y + px(2), font_size, colors.text);
+        text.push(&app.description, layout.x + px(36), row_y + px(2) + layout.text.line_h, desc_size, colors.dim);
     }
 
     if filtered.is_empty() {
-        text.push("No matches", layout.x + px(36), layout.list_y + px(4), font_size, DIM_COLOR);
+        text.push("No matches", layout.x + px(36), layout.list_y + px(4), font_size, colors.dim);
     }
     // Footer hint
     let footer_y = layout.list_y + layout.visible_count.max(1) as i32 * layout.item_h + px(4);
-    text.push("Enter to launch | Esc to close", layout.x + px(PADDING), footer_y, desc_size, HINT_COLOR);
+    text.push("Enter to launch | Esc to close", layout.x + px(PADDING), footer_y, desc_size, colors.hint);
     let error_lines: Vec<String> = errors.iter().map(|e| format!("Line {}: {}", e.line, e.reason)).collect();
     for (i, line) in error_lines.iter().enumerate() {
-        text.push(line, layout.x + px(PADDING), footer_y + px(20) + i as i32 * layout.text.line_h, desc_size, DIM_COLOR);
+        text.push(line, layout.x + px(PADDING), footer_y + px(20) + i as i32 * layout.text.line_h, desc_size, colors.dim);
     }
     if let Some(error) = &state.error {
-        text.push(error, layout.x + px(PADDING), footer_y + px(20) + error_lines.len() as i32 * layout.text.line_h, desc_size, DIM_COLOR);
+        text.push(error, layout.x + px(PADDING), footer_y + px(20) + error_lines.len() as i32 * layout.text.line_h, desc_size, colors.dim);
     }
     text.finish(fb, ttf.as_mut());
 }

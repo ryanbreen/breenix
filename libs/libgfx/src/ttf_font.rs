@@ -1113,13 +1113,14 @@ pub fn text_width_bytes(font: &mut CachedFont, bytes: &[u8], size: f32) -> i32 {
 
 /// The columns the ink of `bytes` covers from its pen's start, without drawing.
 pub fn ink_bytes(font: &mut CachedFont, bytes: &[u8], size: f32) -> (i32, i32) {
+    use libfont::float::{ceil, floor};
     let glyphs: Vec<u16> = glyphs_of(font, decode_utf8(bytes)).collect();
     let scale = size / font.font().units_per_em() as f32;
     let mut ink: Option<(i64, i64)> = None;
     layout(font, glyphs.into_iter(), size, |font, glyph, dx| {
         let Ok(m) = font.font().glyph_metrics(glyph) else { return };
         if m.x_min == m.x_max { return; }
-        let (x0, x1) = (dx + (m.x_min as f32 * scale).floor() as i64, dx + (m.x_max as f32 * scale).ceil() as i64);
+        let (x0, x1) = (dx + floor(m.x_min as f32 * scale) as i64, dx + ceil(m.x_max as f32 * scale) as i64);
         ink = Some(ink.map_or((x0, x1), |(a, b)| (a.min(x0), b.max(x1))));
     });
     ink.map_or((0, 0), |(x0, x1)| (x0 as i32, x1 as i32))

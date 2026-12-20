@@ -7,7 +7,7 @@ pub fn run()->CaseResult {
     bar.scroll(-2);ensure(bar.offset()==80,"14.3","scrollbar example offset is not 80")?;
     bar.update(&InputState::from_raw(0,0,0,0,0));
     let fb=super::ui_frame(win_w as usize,win_h as usize);
-    bar.draw(&mut fb.fb(),&Theme::dark());
+    bar.draw(&mut fb.fb(),&Theme::current());
     for (y,rgb) in [(20,[40,42,48]),(40,[80,85,100]),(120,[80,85,100]),(140,[40,42,48])] {
         ensure(fb.rgb((win_w-6) as usize*scale,y*scale)==rgb,"14.3",format!("scrollbar example pixel at y={y}"))?;
     }

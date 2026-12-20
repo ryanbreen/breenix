@@ -70,7 +70,7 @@ impl TextField {
             .map_or("", |(a, b)| &self.text[self.byte(a)..self.byte(b)])
     }
     fn width_between(&self, first:usize, end:usize)->i32 {
-        text::text_width(self.text[self.byte(first)..self.byte(end)].as_bytes(), &Theme::dark())
+        text::text_width(self.text[self.byte(first)..self.byte(end)].as_bytes(), &Theme::current())
     }
     fn reveal(&mut self) {
         let before = self.scroll;

@@ -9,7 +9,9 @@ pub(super) fn cursor_pointer(pointer: Pointer) -> Option<Pointer> {
 pub(super) mod settings;
 pub(super) static SETTINGS: std::sync::OnceLock<settings::Settings> = std::sync::OnceLock::new();
 pub(super) fn settings() -> &'static settings::Settings { SETTINGS.get().expect("bwm config loaded at start") }
-/// A chrome text size of the theme, in pixels: `font.size` scales the theme's sizes, which
+/// The look bwm chose at start, which holds the chrome's sizes and colours.
+pub(super) fn look() -> &'static look::Look { look::active() }
+/// A chrome text size of the look, in pixels: `font.size` scales the look's sizes, which
 /// its default leaves as they are.
 pub(super) fn text_size(logical: f32) -> f32 {
     logical * settings().font_size / settings::Settings::default().font_size * ui().scale as f32
@@ -17,10 +19,8 @@ pub(super) fn text_size(logical: f32) -> f32 {
 
 
 // ─── Constants ───────────────────────────────────────────────────────────────
-// Chrome sizes are logical units: `px` multiplies them by the current UI scale. The theme,
-// `look`, holds them.
-
-pub(super) use super::look::{APPBAR_HEIGHT, BORDER_WIDTH, CHROME_BTN_PAD, CHROME_BTN_SIZE, TASKBAR_HEIGHT, TITLE_BAR_HEIGHT};
+// Chrome sizes are logical units: `px` multiplies them by the current UI scale. `look()` holds
+// them; the sizes here are behaviour, not style.
 
 /// bwm's UI scale and the bitmap font it draws chrome text with.
 #[derive(Clone, Copy)]

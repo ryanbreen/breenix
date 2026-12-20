@@ -29,7 +29,7 @@ static ATLASES:AtomicUsize=AtomicUsize::new(0);
 static DROPPED:AtomicUsize=AtomicUsize::new(0);
 mod render_requirements{pub const SCENE_PIPELINES:u32=3;}
 mod abi{pub mod format{pub const B8G8R8A8:u32=1;}pub mod pipeline{pub const SOLID:u32=0;}pub mod fence_status{pub const OK:i64=0;}}
-mod look{pub fn atlas_size(s:i32)->[i32;2]{assert_eq!(s,2);[640,360]}pub fn atlas(_:i32)->Vec<(u32,Vec<[i32;4]>)>{vec![(0x40000000,vec![[0,0,1,1]])]}}
+mod look{pub struct Look;pub fn active()->&'static Look{&Look}impl Look{pub fn atlas_size(&self,s:i32)->[i32;2]{assert_eq!(s,2);[640,360]}pub fn atlas(&self,_:i32)->Vec<(u32,Vec<[i32;4]>)>{vec![(0x40000000,vec![[0,0,1,1]])]}}}
 mod gpu{
  pub fn context_create_for(pipelines:u32)->Result<u64,i64>{assert_eq!(pipelines,3);super::CONTEXTS.fetch_add(1,super::Ordering::SeqCst);Ok(7)}
  pub fn context_destroy(_:u64){}

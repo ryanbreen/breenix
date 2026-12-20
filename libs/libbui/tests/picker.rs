@@ -18,7 +18,7 @@ fn picker(count: usize) -> FilePicker {
         Rect::new(0, 0, 300, 240),
         b"/data".to_vec(),
         entries,
-        &Theme::dark(),
+        &Theme::current(),
     )
 }
 fn press(x: i32, y: i32, t: u64) -> InputState {

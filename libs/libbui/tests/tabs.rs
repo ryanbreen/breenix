@@ -2,7 +2,7 @@ use libbui::{widget::tab_bar::TabBar, InputState, Rect, Theme, WidgetEvent};
 
 #[test]
 fn bitmap_tab_hit_testing_precedes_the_first_draw() {
-    let mut theme = Theme::dark();
+    let mut theme = Theme::current();
     theme.use_bitmap_font = true;
     let mut bar = TabBar::new(Rect::new(0, 0, 100, 24), vec![b"WWWWWW", b"Second"], &theme);
     let width = libbui::text::text_width(b"WWWWWW", &theme) + 16;
@@ -13,7 +13,7 @@ fn bitmap_tab_hit_testing_precedes_the_first_draw() {
 
 #[test]
 fn pill_tabs_start_at_the_left_and_hit_where_they_are_drawn() {
-    let mut theme = Theme::dark();
+    let mut theme = Theme::current();
     theme.use_bitmap_font = true;
     let mut bar = TabBar::new(Rect::new(0, 0, 800, 24), vec![b"one", b"two"], &theme).with_pills();
     let at = |x| InputState { mouse_x: x, mouse_y: 12, mouse_down: false, mouse_pressed: false, mouse_released: true, time_ms: 1 };

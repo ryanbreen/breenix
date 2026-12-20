@@ -96,16 +96,16 @@ impl Control {
 
 impl Window {
     pub(super) fn content_x(&self) -> i32 {
-        if self.chromeless { self.x } else { self.x + px(BORDER_WIDTH) as i32 }
+        if self.chromeless { self.x } else { self.x + px(look().border_width) as i32 }
     }
     pub(super) fn content_y(&self) -> i32 {
-        if self.chromeless { self.y } else { self.y + px(TITLE_BAR_HEIGHT) as i32 + px(BORDER_WIDTH) as i32 }
+        if self.chromeless { self.y } else { self.y + px(look().title_bar_height) as i32 + px(look().border_width) as i32 }
     }
     pub(super) fn content_width(&self) -> usize {
-        if self.chromeless { self.width } else { self.width.saturating_sub(px(BORDER_WIDTH) * 2) }
+        if self.chromeless { self.width } else { self.width.saturating_sub(px(look().border_width) * 2) }
     }
     pub(super) fn content_height(&self) -> usize {
-        if self.chromeless { self.height } else { self.height.saturating_sub(px(TITLE_BAR_HEIGHT) + px(BORDER_WIDTH) * 2) }
+        if self.chromeless { self.height } else { self.height.saturating_sub(px(look().title_bar_height) + px(look().border_width) * 2) }
     }
 
     pub(super) fn total_height(&self) -> usize { self.height }
@@ -118,7 +118,7 @@ impl Window {
     pub(super) fn hit_title(&self, mx: i32, my: i32) -> bool {
         if self.chromeless { return false; }
         mx >= self.x && mx < self.x + self.width as i32
-            && my >= self.y && my < self.y + px(TITLE_BAR_HEIGHT) as i32
+            && my >= self.y && my < self.y + px(look().title_bar_height) as i32
     }
 
     pub(super) fn hit_any(&self, mx: i32, my: i32) -> bool {
@@ -131,14 +131,14 @@ impl Window {
             && my >= self.content_y() && my < self.content_y() + self.content_height() as i32
             // The window's rounded corners cut the client's bottom corners: no client pixel
             // shows there, so the corner resizes.
-            && (self.chromeless || look::contains(self.frame(), pxi(1), mx, my))
+            && (self.chromeless || look().contains(self.frame(), pxi(1), mx, my))
     }
 
     /// What the window paints: its frame and the shadow around it. The shadow only darkens
     /// what lies under it; no hit test reaches it.
     pub(super) fn bounds(&self) -> (i32, i32, i32, i32) {
         let frame = self.frame();
-        let [x0, y0, x1, y1] = if self.chromeless { frame } else { look::reach(frame, pxi(1)) };
+        let [x0, y0, x1, y1] = if self.chromeless { frame } else { look().reach(frame, pxi(1)) };
         (x0, y0, x1, y1)
     }
 
@@ -146,9 +146,9 @@ impl Window {
     /// centred in the title bar.
     pub(super) fn control_rect(&self, control: Control) -> (i32, i32, usize, usize) {
         let place = Control::ALL.iter().position(|c| *c == control).unwrap_or(0) as i32;
-        let (size, step) = (px(CHROME_BTN_SIZE), px(CHROME_BTN_SIZE + CHROME_BTN_PAD) as i32);
-        let x = self.x + self.width as i32 - px(BORDER_WIDTH) as i32 - (place + 1) * step;
-        let y = self.y + (px(TITLE_BAR_HEIGHT + BORDER_WIDTH) - size) as i32 / 2;
+        let (size, step) = (px(look().control_size), px(look().control_size + look().control_gap) as i32);
+        let x = self.x + self.width as i32 - px(look().border_width) as i32 - (place + 1) * step;
+        let y = self.y + (px(look().title_bar_height + look().border_width) - size) as i32 / 2;
         (x, y, size, size)
     }
 
@@ -244,8 +244,8 @@ pub(super) fn sync_windows(
     let mut resized = false;
     for info in win_infos {
         if let Some(w) = windows.iter_mut().find(|w| w.window_id == info.id) {
-            let width = info.width as usize + if w.chromeless { 0 } else { px(BORDER_WIDTH) * 2 };
-            let height = info.height as usize + if w.chromeless { 0 } else { px(TITLE_BAR_HEIGHT) + px(BORDER_WIDTH) * 2 };
+            let width = info.width as usize + if w.chromeless { 0 } else { px(look().border_width) * 2 };
+            let height = info.height as usize + if w.chromeless { 0 } else { px(look().title_bar_height) + px(look().border_width) * 2 };
             if (w.width, w.height) != (width, height) {
                 if let Some(right) = w.resize_right { w.x = right - width as i32; }
                 if let Some(bottom) = w.resize_bottom { w.y = bottom - height as i32; }
@@ -275,12 +275,12 @@ pub(super) fn sync_windows(
         let total_w = if chromeless {
             info.width as usize
         } else {
-            info.width as usize + px(BORDER_WIDTH) * 2
+            info.width as usize + px(look().border_width) * 2
         };
         let total_h = if chromeless {
             info.height as usize
         } else {
-            info.height as usize + px(TITLE_BAR_HEIGHT) + px(BORDER_WIDTH) * 2
+            info.height as usize + px(look().title_bar_height) + px(look().border_width) * 2
         };
 
         // Adopt published positions before saved defaults or initial placement.
@@ -300,8 +300,8 @@ pub(super) fn sync_windows(
                     (cx.max(0), cy.max(0), total_w, total_h)
                 } else {
                     let (x, y) = placement::cascade_position(
-                        [0, px(TASKBAR_HEIGHT), screen_w,
-                         screen_h.saturating_sub(px(TASKBAR_HEIGHT) + px(APPBAR_HEIGHT))],
+                        [0, px(look().taskbar_height), screen_w,
+                         screen_h.saturating_sub(px(look().taskbar_height) + px(look().appbar_height))],
                         [total_w, total_h], ui().scale, n,
                     );
                     (x, y, total_w, total_h)

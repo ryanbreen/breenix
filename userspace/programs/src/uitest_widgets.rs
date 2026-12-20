@@ -188,7 +188,7 @@ pub struct Widgets {
 }
 impl Widgets {
     pub fn new() -> Self {
-        let theme = Theme::dark();
+        let theme = Theme::current();
         let mut disabled = Button::new(rect(layout::DISABLED), b"Disabled");
         disabled.set_enabled(false);
         let mut amount = Slider::new(rect(layout::SLIDER), 0.0, 100.0);

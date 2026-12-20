@@ -2,29 +2,24 @@
 from pathlib import Path
 import unittest
 from gt710_gr_live_unwind_test import item
+from bwm_look_source import LOOK
 from suite_collection_test import run_rust
 
 ROOT = Path(__file__).resolve().parents[1]
-LOOK = ROOT / "userspace/programs/src/bwm/look.rs"
 
 HARNESS = r'''
-#[allow(dead_code)]
-#[path = "LOOK"]
-mod look;
-const BORDER_WIDTH: usize = 2;
-const TITLE_BAR_HEIGHT: usize = 32;
 const RESIZE_GRAB: usize = 8;
-const CHROME_BTN_SIZE: usize = 20;
-const CHROME_BTN_PAD: usize = 4;
 thread_local! { static SCALE: std::cell::Cell<usize> = const { std::cell::Cell::new(1) }; }
 fn px(n: usize) -> usize { SCALE.with(|s| n * s.get()) }
 fn pxi(n: i32) -> i32 { px(n as usize) as i32 }
 #[derive(Debug, PartialEq)]
 enum ResizeEdge { TopLeft, TopRight, BottomLeft, BottomRight, Left, Right, Top, Bottom }
+CONTROL
 struct Window { x: i32, y: i32, width: usize, height: usize, chromeless: bool }
 impl Window { METHODS }
 fn window() -> Window {
-    Window { x: 100, y: 80, width: 800 + px(4), height: 600 + px(36), chromeless: false }
+    Window { x: 100, y: 80, width: 800 + px(2 * look().border_width),
+             height: 600 + px(look().title_bar_height + 2 * look().border_width), chromeless: false }
 }
 '''
 
@@ -41,8 +36,10 @@ class ResizeContent(unittest.TestCase):
     def run_window(self, names, body):
         source = (ROOT / "userspace/programs/src/bwm/desk.rs").read_text()
         methods = "\n".join(item(source, f"pub(super) fn {name}(") for name in names).replace("pub(super)", "")
+        control = ("#[derive(Clone, Copy, PartialEq)]\n" + item(source, "pub(super) enum Control {")
+                   + "\n" + item(source, "impl Control {")).replace("pub(super)", "")
         # One harness serves both cases; each extracts only the methods it drives.
-        run_rust(self, "#![allow(dead_code)]" + HARNESS.replace("LOOK", str(LOOK)).replace("METHODS", methods) + body)
+        run_rust(self, "#![allow(dead_code)]" + LOOK + HARNESS.replace("CONTROL", control).replace("METHODS", methods) + body)
 
     def test_content_edges_deliver_to_client_and_frame_still_resizes(self):
         self.run_window(["content_x", "content_y", "content_width", "content_height",
@@ -53,9 +50,10 @@ fn client_edges_and_frame() {
         SCALE.with(|s| s.set(scale));
         let mut w = window();
         let (x, y) = (w.content_x(), w.content_y());
+        let r = pxi(look().radius);
         // Actual Gus Kit stroke (10, 176+10), the client's top corners, and where its
         // bottom edge and sides meet the curve of the window's corners.
-        for (dx, dy) in [(10, 186), (0, 0), (799, 0), (pxi(8), 599), (799 - pxi(8), 599), (0, 599 - pxi(8)), (799, 599 - pxi(8))] {
+        for (dx, dy) in [(10, 186), (0, 0), (799, 0), (r, 599), (799 - r, 599), (0, 599 - r), (799, 599 - r)] {
             assert!(w.hit_content(x + dx, y + dy));
             assert_eq!(w.hit_resize_edge(x + dx, y + dy), None, "scale={scale} client=({dx},{dy})");
         }
@@ -73,7 +71,7 @@ fn client_edges_and_frame() {
         """The client has no pixels past the curve, and a click on the shadow falls through."""
         self.run_window(["content_x", "content_y", "content_width", "content_height", "total_height",
                          "frame", "bounds", "hit_title", "hit_any", "hit_content", "hit_resize_edge",
-                         "close_btn_rect", "minimize_btn_rect", "hit_close_button", "hit_minimize_button"], r'''
+                         "control_rect", "close_btn_rect", "minimize_btn_rect", "hit_close_button", "hit_minimize_button"], r'''
 #[test]
 fn corners_and_shadow() {
     for scale in [1, 2] {
@@ -93,9 +91,8 @@ fn corners_and_shadow() {
         }
         // The shadow reaches well past the resize margin, and only that margin is hit.
         let (x0, y0, x1, y1) = w.bounds();
-        assert!(x0 <= w.x - pxi(20) && x1 >= right + pxi(20) && y0 <= w.y - pxi(16) && y1 >= bottom + pxi(24),
-            "scale={scale}: no soft shadow to test");
-        let g = pxi(8);
+        let g = px(RESIZE_GRAB) as i32;
+        assert!(x0 < w.x - g && x1 > right + g && y0 < w.y - g && y1 > bottom + g, "scale={scale}: no soft shadow to test");
         for y in (y0..y1).step_by(3) {
             for x in (x0..x1).step_by(3) {
                 let near = x >= w.x - g && x < right + g && y >= w.y - g && y < bottom + g;
@@ -104,12 +101,12 @@ fn corners_and_shadow() {
                 assert!(near || !hit, "scale={scale}: the shadow at ({x}, {y}) took a click");
             }
         }
-        // The controls keep their 20-unit targets, clear of the corner's curve.
+        // The controls keep the look's targets, clear of the corner's curve.
         for (bx, by, bw, bh) in [w.close_btn_rect(), w.minimize_btn_rect()] {
-            assert_eq!((bw, bh), (px(20), px(20)));
+            assert_eq!((bw, bh), (px(look().control_size), px(look().control_size)));
             for (x, y) in [(bx, by), (bx + bw as i32 - 1, by), (bx, by + bh as i32 - 1), (bx + bw as i32 - 1, by + bh as i32 - 1)] {
                 assert!(w.hit_title(x, y) && (w.hit_close_button(x, y) || w.hit_minimize_button(x, y)));
-                assert!(look::contains(w.frame(), scale as i32, x, y));
+                assert!(look().contains(w.frame(), scale as i32, x, y));
             }
         }
     }

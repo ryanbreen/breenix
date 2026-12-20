@@ -296,7 +296,7 @@ impl Compositor {
         self.scene = gpu::target_create(abi::format::B8G8R8A8, self.width, self.height)
             .map_err(|e| format!("scene target: errno {}", -e))?;
         libuitest::startup::mark("scene-target-ready");
-        let [w, h] = look::atlas_size(self.scale);
+        let [w, h] = look::active().atlas_size(self.scale);
         self.atlas = gpu::target_create(abi::format::B8G8R8A8, w as u32, h as u32)
             .map_err(|e| format!("shadow target: errno {}", -e))?;
         self.next = 0;
@@ -324,7 +324,7 @@ impl Compositor {
     fn paint_atlas(&self) -> Result<(), String> {
         let mut words = Vec::new();
         encode::begin(&mut words, self.atlas);
-        for (colour, rects) in look::atlas(self.scale) {
+        for (colour, rects) in look::active().atlas(self.scale) {
             encode::draw(&mut words, abi::pipeline::SOLID, colour, &rects);
         }
         let (r, s) = gpu::submit(self.context, &words);
@@ -582,11 +582,11 @@ impl Compositor {
     fn encode_window(&self, out: &mut Vec<u32>, frame: Frame, content: Option<(u64, [i32; 4])>, d: [i32; 4]) {
         let s = self.scale;
         let shaded = [d[0], d[1].max(frame.shadow_top), d[2], d[3].min(self.appbar_top)];
-        for pieces in look::shadow_pieces(frame.rect, frame.focused, s, shaded) {
+        for pieces in look::active().shadow_pieces(frame.rect, frame.focused, s, shaded) {
             self.encode_over(out, &pieces);
         }
         let (mut from_desktop, mut from_client) = (Vec::new(), Vec::new());
-        for run in look::outline(frame.rect, s) {
+        for run in look::active().outline(frame.rect, s) {
             let Some(run) = intersect(run, d) else { continue };
             from_desktop.push(run);
             if let Some(shown) = content.and_then(|(_, r)| intersect(r, run)) { from_client.push(shown); }
@@ -598,7 +598,7 @@ impl Compositor {
         } else {
             self.encode_copies(out, self.desktop.handle(), [0, 0], &from_desktop);
         }
-        for pieces in look::ring_pieces(frame.rect, frame.focused, s, d) {
+        for pieces in look::active().ring_pieces(frame.rect, frame.focused, s, d) {
             self.encode_over(out, &pieces);
         }
     }
@@ -608,7 +608,7 @@ impl Compositor {
     fn encode_copies(&self, out: &mut Vec<u32>, source: u64, origin: [i32; 2], rects: &[[i32; 4]]) {
         let mut short = Vec::new();
         for r in rects {
-            if r[3] - r[1] < look::RADIUS * self.scale {
+            if r[3] - r[1] < look::active().radius * self.scale {
                 let mut params = [0; 16];
                 (params[0], params[1]) = (-origin[0] as u32, -origin[1] as u32);
                 short.push(abi::draw::Instance { rect: *r, params });
@@ -637,7 +637,7 @@ impl Compositor {
     pub fn shown_clients(&self, layers: &[Layer], pointer: Option<Pointer>) -> Vec<(u64, [u32; 4])> {
         layers.iter().enumerate().rev().filter_map(|(index, l)| {
             let content = self.sampled_content(l)?;
-            let area = l.frame.map_or(content, |f| look::reach(f.rect, self.scale));
+            let area = l.frame.map_or(content, |f| look::active().reach(f.rect, self.scale));
             let clip = |v: i32, max: u32| v.clamp(0, max as i32) as u32;
             let area = [clip(area[0], self.width), clip(area[1], self.height), clip(area[2], self.width), clip(area[3], self.height)];
             // Keep only client pixels that compose actually leaves on screen. A
@@ -817,8 +817,8 @@ impl Compositor {
                 // shadow, a border's curve or the pointer needs another source on this row.
                 let desktop_row = (y >= self.appbar_top || (clients.iter().all(|(_, r, _, _)| y < r[1] || y >= r[3])
                     && layers.iter().filter_map(|l| l.frame).all(|f| {
-                        let reach = look::reach(f.rect, self.scale);
-                        !look::rounded(f.rect, self.scale) || y < reach[1] || y >= reach[3]
+                        let reach = look::active().reach(f.rect, self.scale);
+                        !look::active().rounded(f.rect, self.scale) || y < reach[1] || y >= reach[3]
                     }))) && pointer.is_none_or(|(p, bitmap)| {
                     let top = p.y - hotspot(p.shape).1 * self.scale;
                     y < top || y >= top + bitmap.len() as i32 * self.scale
@@ -923,7 +923,7 @@ impl Compositor {
     /// and its border's curves), then the pointer. The app bar's rows show no layer.
     fn expected_row(&self, want: &mut [u8], desk: &[u8], layers: &[Layer], clients: &[(u64, [i32; 4], u32, Vec<u8>)],
         pointer: Option<(Pointer, &[&[u8]])>, x0: i32, y: i32) {
-        let s = self.scale;
+        let (s, look) = (self.scale, look::active());
         want.copy_from_slice(desk);
         let x1 = x0 + (want.len() / 4) as i32;
         // The bytes of columns `from..to`, within this row.
@@ -936,16 +936,15 @@ impl Compositor {
             pixel.copy_from_slice(&[b, g, r, 255]);
         };
         for layer in layers.iter().filter(|_| y < self.appbar_top) {
-            let outline = layer.frame.map(|f| look::row(f.rect, s, y));
-            if let Some(f) = layer.frame.filter(|f| look::rounded(f.rect, s) && y >= f.shadow_top) {
-                let shadow = &look::style(f.focused).shadow;
-                let area = shadow.area(f.rect, s);
+            let outline = layer.frame.map(|f| look.row(f.rect, s, y));
+            if let Some(f) = layer.frame.filter(|f| look.rounded(f.rect, s) && y >= f.shadow_top) {
+                let area = look.style(f.focused).shadow.area(f.rect, s);
                 // The outline's own pixels are drawn over next.
                 let (left, right) = outline.flatten().unwrap_or((area[2], area[2]));
                 if y >= area[1] && y < area[3] {
                     for (from, to) in [(area[0], left), (right, area[2])] {
                         for (x, pixel) in (from.max(x0)..).zip(want[bytes(from, to)].chunks_exact_mut(4)) {
-                            blend(pixel, [0; 3], shadow.at(f.rect, s, x, y));
+                            blend(pixel, [0; 3], look.shadow_at(f.rect, f.focused, s, x, y));
                         }
                     }
                 }
@@ -962,10 +961,10 @@ impl Compositor {
                 }
             }
             if let Some(f) = layer.frame {
-                let reach = look::RADIUS * s;
+                let reach = look.radius * s;
                 for from in [f.rect[0], f.rect[2] - reach] {
                     for (x, pixel) in (from.max(x0)..).zip(want[bytes(from, from + reach)].chunks_exact_mut(4)) {
-                        if let Some((colour, alpha)) = look::ring_at(f.rect, f.focused, s, x, y) { blend(pixel, colour, alpha); }
+                        if let Some((colour, alpha)) = look.ring_at(f.rect, f.focused, s, x, y) { blend(pixel, colour, alpha); }
                     }
                 }
             }

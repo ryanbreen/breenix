@@ -89,13 +89,25 @@ mod ttf_font {
     pub fn glyph_id(){assert_eq!(CachedFont::new().glyph_index('a'),97);}
 }
 use ttf_font::CachedFont;
+#[allow(dead_code)]#[path = "RECT_PATH"] mod rect;
+use rect::Rect;
 // TERMINAL_CODE
-fn draw(term:&mut TermEmu,fb:&mut Surface,font:&mut CachedFont){term.render(fb,0,48,750,502,6,13,10.,bitmap_font::RasterHeight::Size16,Some(font));}
+// The terminal's area below its tabs, and its grid inset from three of the area's edges.
+const AREA:Rect=Rect{x:0,y:40,w:750,h:510};
+const GRID:Rect=Rect{x:4,y:48,w:742,h:498};
+/// The margins around the cells are the terminal's background, like an empty cell.
+fn margins(fb:&Surface,cols:i32,rows:i32){
+    let bg=libvt::BG_COLOR;let bg=u64::from(Color::rgb(bg.r,bg.g,bg.b).0);
+    for y in AREA.y..AREA.y+AREA.h{for x in AREA.x..AREA.x+AREA.w{
+        if x<GRID.x||y<GRID.y||x>=GRID.x+cols*6||y>=GRID.y+rows*13{assert_eq!(fb.pixels[(y*750+x) as usize],bg,"margin ({x},{y})");}
+    }}
+}
+fn draw(term:&mut TermEmu,fb:&mut Surface,font:&mut CachedFont){term.render(fb,AREA,GRID,6,13,10.,bitmap_font::RasterHeight::Size16,Some(font));}
 fn full(term:&mut TermEmu,font:&mut CachedFont)->Surface{
     // A fresh terminal has no painted history; copying the visible VT exercises the
     // same painter as an independent full redraw, rather than its damage decisions.
-    let mut copy=TermEmu::new(125,38);
-    for y in 0..38 {let mut line=format!("\x1b[{};1H",y+1);for x in 0..125{let c=term.vt.view_cell(x,y);line.push_str(&format!("\x1b[{};{};{}m{}",if c.inverse{7}else{27},if c.underline{4}else{24},if c.bold{1}else{22},c.ch));}copy.vt.feed(line.as_bytes());}
+    let mut copy=TermEmu::new(123,38);
+    for y in 0..38 {let mut line=format!("\x1b[{};1H",y+1);for x in 0..123{let c=term.vt.view_cell(x,y);line.push_str(&format!("\x1b[{};{};{}m{}",if c.inverse{7}else{27},if c.underline{4}else{24},if c.bold{1}else{22},c.ch));}copy.vt.feed(line.as_bytes());}
     // Use cursor state for the cursor underline in the independent repaint.
     let(x,y)=term.vt.cursor();copy.vt.feed(format!("\x1b[{};{}H",y+1,x+1).as_bytes());
     if !term.vt.cursor_visible(){copy.vt.feed(b"\x1b[?25l");}
@@ -103,8 +115,8 @@ fn full(term:&mut TermEmu,font:&mut CachedFont)->Surface{
 }
 fn main(){
     ttf_font::errors();ttf_font::exercise_run();ttf_font::glyph_id();
-    let mut term=TermEmu::new(125,38);
-    // The launch-each Log Viewer uses bless: 37 rows, truncation to 125 columns,
+    let mut term=TermEmu::new(123,38);
+    // The launch-each Log Viewer uses bless: 37 rows, truncation to the width,
     // erase-line per row and an inverse status row. A fixed log makes counts stable.
     let mut screen=String::from("\x1b[2J\x1b[H");
     for y in 0..37{screen.push_str(&format!("\x1b[{};1H\x1b[2K[ INFO] kernel::elf: Loaded program {y:02}; image ready; process waiting for input",y+1));}
@@ -112,18 +124,19 @@ fn main(){
     term.feed(screen.as_bytes(),0);
     let mut fb=Surface::new();let mut font=CachedFont::new();
     ALLOCS.store(0,Ordering::Relaxed);let started=std::time::Instant::now();draw(&mut term,&mut fb,&mut font);let elapsed=started.elapsed();let allocations=ALLOCS.load(Ordering::Relaxed);
-    println!("cold cells=4750 glyph_draws={} allocations={} host_elapsed_us={}",fb.glyphs,allocations,elapsed.as_micros());
+    println!("cold cells=4674 glyph_draws={} allocations={} host_elapsed_us={}",fb.glyphs,allocations,elapsed.as_micros());
     // A screen of fewer than 256 distinct glyphs needs bulk buffers plus one
     // coverage token per glyph, not several heap allocations per occupied cell.
 
-    let expected=full(&mut term,&mut font);assert_eq!(fb.pixels,expected.pixels);
+    let expected=full(&mut term,&mut font);assert_eq!(fb.pixels,expected.pixels);margins(&fb,123,38);
     fb.glyphs=0;fb.fills=0;term.feed(screen.as_bytes(),0);draw(&mut term,&mut fb,&mut font);
     println!("unchanged glyph_draws={} fills={}",fb.glyphs,fb.fills);
     let unchanged=(fb.glyphs,fb.fills);
     term.feed(b"\x1b[2;10H!\x1b[3;1H\x1b[2K",0);draw(&mut term,&mut fb,&mut font);
     let expected=full(&mut term,&mut font);assert_eq!(fb.pixels,expected.pixels,"erased cells or old cursor survived");
-    term.resize(125,38);
-    term.selection.press(0,48,selection::Geometry{x:0,y:48,w:6,h:13},(125,38));term.selection.release(24,48,selection::Geometry{x:0,y:48,w:6,h:13},(125,38));term.dirty=true;draw(&mut term,&mut fb,&mut font);
+    term.resize(123,38);
+    let cells=||selection::Geometry{x:GRID.x,y:GRID.y,w:6,h:13};
+    term.selection.press(GRID.x,GRID.y,cells(),(123,38));term.selection.release(GRID.x+24,GRID.y,cells(),(123,38));term.dirty=true;draw(&mut term,&mut fb,&mut font);
     assert_ne!(fb.pixels,expected.pixels,"selection was not painted");
     term.selection.clear();term.dirty=true;draw(&mut term,&mut fb,&mut font);
     let expected=full(&mut term,&mut font);assert_eq!(fb.pixels,expected.pixels,"selection damage survived clearing");

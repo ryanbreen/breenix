@@ -123,7 +123,12 @@ impl FpsOverlay {
     }
 
     fn draw(&mut self, fb: &mut Surface) {
-        let y = fb.height().saturating_sub(20);
+        // The scene fills the window; the text over it keeps the look's content inset.
+        let edge = libbui::layout::content_rect(
+            libbui::Rect::new(0, 0, fb.width() as i32, fb.height() as i32), fb.ui_scale());
+        let (left, right) = (edge.x as usize, (edge.x + edge.w) as usize);
+        let text_h = if self.ttf_font.is_some() { (self.font_size * 2.0) as i32 } else { 14 };
+        let y = (edge.y + edge.h - text_h).max(0) as usize;
         let mut buf = [b' '; 12];
         buf[0] = b'F'; buf[1] = b'P'; buf[2] = b'S'; buf[3] = b':'; buf[4] = b' ';
 
@@ -143,9 +148,9 @@ impl FpsOverlay {
         }
         if let Some(ref mut f) = self.ttf_font {
             let text = core::str::from_utf8(&buf[..len]).unwrap_or("FPS: ?");
-            ttf_font::draw_text(fb, f, text, 8, y as i32, self.font_size * 2.0, Color::GRAY);
+            ttf_font::draw_text(fb, f, text, left as i32, y as i32, self.font_size * 2.0, Color::GRAY);
         } else {
-            font::draw_text(fb, &buf[..len], 8, y, Color::GRAY, 2);
+            font::draw_text(fb, &buf[..len], left, y, Color::GRAY, 2);
         }
 
         // Speed percentage in bottom-right
@@ -154,11 +159,11 @@ impl FpsOverlay {
         if let Some(ref mut f) = self.ttf_font {
             let text = core::str::from_utf8(&sbuf[..slen]).unwrap_or("?%");
             let tw = ttf_font::text_width(f, text, self.font_size * 2.0);
-            let sx = (fb.width() as i32 - tw - 8).max(0);
+            let sx = (right as i32 - tw).max(0);
             ttf_font::draw_text(fb, f, text, sx, y as i32, self.font_size * 2.0, Color::GRAY);
         } else {
             let tw = font::text_width(&sbuf[..slen], 2);
-            let sx = fb.width().saturating_sub(tw + 8);
+            let sx = right.saturating_sub(tw);
             font::draw_text(fb, &sbuf[..slen], sx, y, Color::GRAY, 2);
         }
     }

@@ -4,6 +4,9 @@ extern crate self as libbui;
 pub mod tree;
 #[path = "../libs/libuitest/src/input.rs"]
 pub mod input;
+#[allow(dead_code)] // Only the sizes are read here.
+#[path = "../userspace/programs/src/bwm/look.rs"]
+mod look;
 use input::{click_target, home_then_move};
 use quote::ToTokens;
 use tree::{Flag, Node, Role};
@@ -109,15 +112,12 @@ fn reader_probe_reaches_content_instead_of_resize_chrome() {
         config.lines().find_map(|line| line.strip_prefix(&format!("pub(super) const {name}: usize = ")))
             .unwrap().trim_end_matches(';').parse().unwrap()
     };
-    let border_width = constant("BORDER_WIDTH");
-    let title_height = constant("TITLE_BAR_HEIGHT");
-    let border = border_width * 2;
-    let title = title_height * 2;
+    let border = look::active().border_width * 2;
+    let title = look::active().title_bar_height * 2;
     let grab = constant("RESIZE_GRAB");
     let fixture = format!(r#"
 const RESIZE_GRAB: usize = {grab};
-const BORDER_WIDTH: usize = {border_width};
-const TITLE_BAR_HEIGHT: usize = {title_height};
+fn look() -> &'static look::Look {{ look::active() }}
 fn px(n: usize) -> usize {{ n * 2 }}
 fn pxi(n: i32) -> i32 {{ n * 2 }}
 #[allow(dead_code)]

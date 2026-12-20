@@ -56,6 +56,15 @@ pub mod surface {
         }
     }
 }
+/// libgfx's anti-aliased shapes. The CPU raster lacks them. Pill tabs use them, and a
+/// reference that drew one would stop here.
+pub mod smooth {
+    use crate::{color::Color, surface::Surface};
+    #[allow(clippy::too_many_arguments)]
+    pub fn rounded_rect(_: &mut Surface, _: i32, _: i32, _: i32, _: i32, _: i32, _: Color) {
+        panic!("the CPU raster draws no anti-aliased rounded rectangle");
+    }
+}
 #[path = "../../../libs/libbui/src/drawing.rs"]
 pub mod drawing;
 #[path = "../../../libs/libbui/src/focus.rs"]

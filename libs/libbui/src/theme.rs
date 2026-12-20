@@ -1,17 +1,110 @@
+//! The toolkit's and the apps' style values: the colours, and the sizes a look may change.
+//! Three looks exist, as bwm's do (`bwm/look.rs`): the product's, a fixture that tests of
+//! drawing primitives render with, and an alternate unlike the product's. The
+//! desktop's `look=` setting chooses one (ruling DEV-543); breengel applies it when an app
+//! opens its window. Sizes are logical units.
+
+use core::sync::atomic::{AtomicUsize, Ordering};
 use libgfx::color::Color;
 
-/// A strip of pill tabs (`TabBar::with_pills`), in logical units.
-pub mod pill_tabs {
+/// How another look derives an app's colours from the product's. Distinct colours stay
+/// distinct, and each differs from its original.
+#[derive(Clone, Copy)]
+enum Tint {
+    /// Channels exchanged and flipped: saturated, and unlike the product.
+    Vivid,
+    /// A light look with the product's contrasts.
+    Negative,
+}
+
+impl Tint {
+    const fn of(self, c: Color) -> Color {
+        match self {
+            Tint::Vivid => Color::rgb(c.b ^ 0xF0, c.r ^ 0x08, c.g ^ 0x80),
+            Tint::Negative => Color::rgb(255 - c.r, 255 - c.g, 255 - c.b),
+        }
+    }
+}
+
+macro_rules! palette {
+    ($(#[$doc:meta])* $name:ident { $($(#[$field_doc:meta])* $field:ident),* $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug)]
+        pub struct $name { $($(#[$field_doc])* pub $field: Color),* }
+        impl $name {
+            const fn tinted(self, tint: Tint) -> Self {
+                Self { $($field: tint.of(self.$field)),* }
+            }
+        }
+    };
+}
+
+palette!(
+    /// The log viewer.
+    LogColors { back, text, line_number, status_back, status_text, follow, missing, matched }
+);
+palette!(
+    /// The font picker.
+    FontsColors {
+        back, text, selected, active, header, section, section_line, size, status_back,
+        preview_back, preview_border, preview_label, preview_text,
+    }
+);
+palette!(
+    /// The self-check.
+    CheckColors {
+        back, text, title, rule, header_rule, category,
+        bar_back, bar_pass, bar_fail, bar_run,
+        pass, fail, running, pending,
+    }
+);
+palette!(
+    /// The launcher's panel.
+    LauncherColors {
+        back, search_back, search_border, hover, selected, text, dim, placeholder, hint, cursor,
+        gui_badge, cli_badge,
+    }
+);
+palette!(
+    /// The paint program's tools.
+    PaintColors { back, tool, tool_active, text, confirm_back }
+);
+palette!(
+    /// The icon library.
+    IconsColors { back, text, selected }
+);
+
+/// The launcher: its colours, and the animated border that runs around its panel.
+#[derive(Clone, Copy, Debug)]
+pub struct Launcher {
+    pub colors: LauncherColors,
+    /// The border's gradient, from its brightest point to the one opposite.
+    pub border: [Color; 5],
+    /// The panel's outer radius, the border's width, and the radius inside it.
+    pub radius: i32,
+    pub border_width: i32,
+    pub inner_radius: i32,
+}
+
+/// A strip of pill tabs (`TabBar::with_pills`). Its tones continue the window manager's title
+/// bar, which it lies below, with a lighter pill for the active tab.
+#[derive(Clone, Copy, Debug)]
+pub struct Strip {
     /// The strip's height.
-    pub const HEIGHT: i32 = 24;
+    pub height: i32,
     /// The space above and below a pill, and half the space between two.
-    pub const RISE: i32 = 3;
-    pub const SIDE: i32 = 1;
+    pub rise: i32,
+    pub side: i32,
     /// The widest tab, and the strip's margin beside the first one.
-    pub const WIDTH: i32 = 160;
-    pub const MARGIN: i32 = 4;
+    pub width: i32,
+    pub margin: i32,
     /// The em of a tab's label.
-    pub const TEXT: f32 = 11.0;
+    pub text_size: f32,
+    pub back: Color,
+    pub active: Color,
+    pub hover: Color,
+    pub text_active: Color,
+    pub text: Color,
 }
 
 /// Visual theme for widget rendering.
@@ -23,66 +116,285 @@ pub struct Theme {
     pub accent: Color,
     pub text_primary: Color,
     pub text_secondary: Color,
+    /// Text on `widget_bg_active`.
+    pub text_active: Color,
     pub border: Color,
     pub focus_ring: Color,
     pub panel_bg: Color,
+    /// The line between two tabs.
+    pub separator: Color,
+    pub scroll_track: Color,
+    pub scroll_thumb: Color,
+    /// The thumb while it is dragged.
+    pub scroll_thumb_active: Color,
     pub padding: i32,
     pub spacing: i32,
     pub border_width: i32,
+    /// The space an app keeps between its window's edges and its content
+    /// (`layout::content_rect`, ruling DEV-545).
+    pub content_inset: i32,
     /// If true, use the anti-aliased Noto Sans Mono 16px font.
     /// If false, use the 5x7 bitmap font at scale=1.
     pub use_bitmap_font: bool,
+    pub strip: Strip,
+    pub log: LogColors,
+    pub fonts: FontsColors,
+    pub check: CheckColors,
+    pub launcher: Launcher,
+    pub paint: PaintColors,
+    pub icons: IconsColors,
 }
 
+static CURRENT: Theme = Theme {
+    widget_bg: Color::rgb(60, 60, 60),
+    widget_bg_hover: Color::rgb(80, 80, 80),
+    widget_bg_active: Color::rgb(100, 140, 220),
+    accent: Color::rgb(70, 130, 220),
+    text_primary: Color::WHITE,
+    text_secondary: Color::rgb(180, 180, 180),
+    text_active: Color::WHITE,
+    border: Color::rgb(120, 120, 120),
+    focus_ring: Color::rgb(255, 200, 60),
+    panel_bg: Color::rgb(45, 45, 45),
+    separator: Color::rgb(80, 80, 80),
+    scroll_track: Color::rgb(40, 42, 48),
+    scroll_thumb: Color::rgb(80, 85, 100),
+    scroll_thumb_active: Color::rgb(140, 150, 170),
+    padding: 4,
+    spacing: 4,
+    border_width: 1,
+    content_inset: 8,
+    use_bitmap_font: false,
+    strip: Strip {
+        height: 24,
+        rise: 3,
+        side: 1,
+        width: 160,
+        margin: 4,
+        text_size: 11.0,
+        back: Color::rgb(36, 39, 49),
+        active: Color::rgb(62, 67, 83),
+        hover: Color::rgb(47, 51, 63),
+        text_active: Color::rgb(226, 229, 237),
+        text: Color::rgb(150, 155, 170),
+    },
+    log: LOG,
+    fonts: FONTS,
+    check: CHECK,
+    launcher: Launcher {
+        colors: LAUNCHER,
+        border: [
+            Color::rgb(0xFF, 0xFF, 0xFF),
+            Color::rgb(0xA0, 0xC8, 0xF0),
+            Color::rgb(0x60, 0x90, 0xD8),
+            Color::rgb(0x40, 0x70, 0xC0),
+            Color::rgb(0x30, 0x60, 0xB0),
+        ],
+        radius: 12,
+        border_width: 8,
+        inner_radius: 4,
+    },
+    paint: PAINT,
+    icons: ICONS,
+};
+
+const LOG: LogColors = LogColors {
+    back: Color::rgb(30, 30, 40),
+    text: Color::rgb(204, 204, 204),
+    line_number: Color::rgb(100, 100, 120),
+    status_back: Color::rgb(50, 50, 60),
+    status_text: Color::rgb(180, 180, 200),
+    follow: Color::rgb(100, 200, 100),
+    missing: Color::rgb(200, 100, 100),
+    matched: Color::rgb(80, 70, 35),
+};
+const FONTS: FontsColors = FontsColors {
+    back: Color::rgb(30, 30, 40),
+    text: Color::rgb(204, 204, 204),
+    selected: Color::rgb(60, 60, 100),
+    active: Color::rgb(100, 200, 100),
+    header: Color::rgb(140, 140, 180),
+    section: Color::rgb(180, 180, 220),
+    section_line: Color::rgb(80, 80, 120),
+    size: Color::rgb(160, 160, 200),
+    status_back: Color::rgb(50, 50, 60),
+    preview_back: Color::rgb(38, 38, 50),
+    preview_border: Color::rgb(60, 60, 80),
+    preview_label: Color::rgb(120, 120, 160),
+    preview_text: Color::rgb(220, 220, 230),
+};
+const CHECK: CheckColors = CheckColors {
+    back: Color::rgb(18, 20, 32),
+    text: Color::rgb(210, 215, 225),
+    title: Color::rgb(80, 180, 255),
+    rule: Color::rgb(50, 60, 85),
+    header_rule: Color::rgb(50, 60, 90),
+    category: Color::rgb(100, 110, 140),
+    bar_back: Color::rgb(40, 44, 60),
+    bar_pass: Color::rgb(40, 200, 80),
+    bar_fail: Color::rgb(220, 50, 50),
+    bar_run: Color::rgb(60, 140, 255),
+    pass: Color::rgb(80, 220, 100),
+    fail: Color::rgb(240, 60, 60),
+    running: Color::rgb(80, 160, 255),
+    pending: Color::rgb(90, 95, 110),
+};
+const LAUNCHER: LauncherColors = LauncherColors {
+    back: Color::rgb(42, 45, 53),
+    search_back: Color::rgb(30, 32, 40),
+    search_border: Color::rgb(62, 66, 80),
+    hover: Color::rgb(53, 56, 64),
+    selected: Color::rgb(40, 80, 160),
+    text: Color::rgb(220, 220, 230),
+    dim: Color::rgb(130, 130, 145),
+    placeholder: Color::rgb(100, 100, 115),
+    hint: Color::rgb(80, 78, 90),
+    cursor: Color::rgb(220, 220, 230),
+    gui_badge: Color::rgb(60, 200, 80),
+    cli_badge: Color::rgb(60, 120, 220),
+};
+const PAINT: PaintColors = PaintColors {
+    back: Color::rgb(45, 45, 45),
+    tool: Color::rgb(60, 60, 60),
+    tool_active: Color::rgb(100, 140, 220),
+    text: Color::WHITE,
+    confirm_back: Color::rgb(30, 30, 30),
+};
+const ICONS: IconsColors = IconsColors {
+    back: Color::rgb(30, 30, 40),
+    text: Color::WHITE,
+    selected: Color::rgb(80, 140, 220),
+};
+
+static FIXTURE: Theme = Theme {
+    widget_bg: Color::rgb(0, 96, 32),
+    widget_bg_hover: Color::rgb(0, 160, 255),
+    widget_bg_active: Color::rgb(255, 0, 128),
+    accent: Color::rgb(255, 128, 0),
+    text_primary: Color::rgb(255, 255, 0),
+    text_secondary: Color::rgb(0, 255, 160),
+    text_active: Color::rgb(0, 32, 64),
+    border: Color::rgb(160, 0, 255),
+    focus_ring: Color::rgb(0, 255, 255),
+    panel_bg: Color::rgb(0, 0, 96),
+    separator: Color::rgb(255, 64, 64),
+    scroll_track: Color::rgb(64, 0, 32),
+    scroll_thumb: Color::rgb(128, 255, 0),
+    scroll_thumb_active: Color::rgb(255, 160, 255),
+    padding: 6,
+    spacing: 3,
+    border_width: 2,
+    content_inset: 5,
+    use_bitmap_font: false,
+    strip: Strip {
+        height: 28,
+        rise: 4,
+        side: 2,
+        width: 120,
+        margin: 6,
+        text_size: 12.0,
+        back: Color::rgb(64, 32, 0),
+        active: Color::rgb(0, 128, 128),
+        hover: Color::rgb(128, 0, 0),
+        text_active: Color::rgb(255, 224, 0),
+        text: Color::rgb(0, 224, 255),
+    },
+    log: LOG.tinted(Tint::Vivid),
+    fonts: FONTS.tinted(Tint::Vivid),
+    check: CHECK.tinted(Tint::Vivid),
+    launcher: Launcher {
+        colors: LAUNCHER.tinted(Tint::Vivid),
+        border: [
+            Color::rgb(255, 255, 0),
+            Color::rgb(255, 160, 0),
+            Color::rgb(255, 80, 0),
+            Color::rgb(255, 0, 0),
+            Color::rgb(160, 0, 0),
+        ],
+        radius: 9,
+        border_width: 5,
+        inner_radius: 3,
+    },
+    paint: PAINT.tinted(Tint::Vivid),
+    icons: ICONS.tinted(Tint::Vivid),
+};
+
+static ALT: Theme = Theme {
+    widget_bg: Color::rgb(222, 216, 204),
+    widget_bg_hover: Color::rgb(206, 198, 182),
+    widget_bg_active: Color::rgb(176, 84, 24),
+    accent: Color::rgb(200, 90, 20),
+    text_primary: Color::rgb(30, 24, 14),
+    text_secondary: Color::rgb(104, 96, 80),
+    text_active: Color::rgb(255, 250, 240),
+    border: Color::rgb(150, 138, 116),
+    focus_ring: Color::rgb(20, 110, 150),
+    panel_bg: Color::rgb(240, 235, 225),
+    separator: Color::rgb(176, 168, 150),
+    scroll_track: Color::rgb(226, 220, 208),
+    scroll_thumb: Color::rgb(170, 158, 134),
+    scroll_thumb_active: Color::rgb(110, 98, 74),
+    padding: 7,
+    spacing: 6,
+    border_width: 3,
+    content_inset: 13,
+    use_bitmap_font: true,
+    strip: Strip {
+        height: 32,
+        rise: 5,
+        side: 3,
+        width: 200,
+        margin: 10,
+        text_size: 13.0,
+        back: Color::rgb(232, 226, 214),
+        active: Color::rgb(250, 246, 238),
+        hover: Color::rgb(216, 208, 192),
+        text_active: Color::rgb(24, 20, 12),
+        text: Color::rgb(96, 88, 72),
+    },
+    log: LOG.tinted(Tint::Negative),
+    fonts: FONTS.tinted(Tint::Negative),
+    check: CHECK.tinted(Tint::Negative),
+    launcher: Launcher {
+        colors: LAUNCHER.tinted(Tint::Negative),
+        border: [
+            Color::rgb(120, 40, 0),
+            Color::rgb(160, 70, 20),
+            Color::rgb(200, 110, 50),
+            Color::rgb(230, 160, 100),
+            Color::rgb(250, 210, 170),
+        ],
+        radius: 16,
+        border_width: 10,
+        inner_radius: 6,
+    },
+    paint: PAINT.tinted(Tint::Negative),
+    icons: ICONS.tinted(Tint::Negative),
+};
+
+static LOOKS: [(&str, &Theme); 3] = [("current", &CURRENT), ("fixture", &FIXTURE), ("alt", &ALT)];
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
 impl Theme {
-    /// Dark theme matching guskit's existing color palette.
-    pub fn dark() -> Self {
-        Self {
-            widget_bg: Color::rgb(60, 60, 60),
-            widget_bg_hover: Color::rgb(80, 80, 80),
-            widget_bg_active: Color::rgb(100, 140, 220),
-            accent: Color::rgb(70, 130, 220),
-            text_primary: Color::WHITE,
-            text_secondary: Color::rgb(180, 180, 180),
-            focus_ring: Color::rgb(255, 200, 60),
-            border: Color::rgb(120, 120, 120),
-            panel_bg: Color::rgb(45, 45, 45),
-            padding: 4,
-            spacing: 4,
-            border_width: 1,
-            use_bitmap_font: false,
-        }
-    }
+    /// The product's look.
+    pub fn current() -> Self { CURRENT }
 
-    /// Dark tones that continue the window manager's title bar: a strip of tabs below it is its
-    /// panel, with a lighter pill for the active tab.
-    pub fn window() -> Self {
-        Self {
-            panel_bg: Color::rgb(36, 39, 49),
-            widget_bg_active: Color::rgb(62, 67, 83),
-            widget_bg_hover: Color::rgb(47, 51, 63),
-            text_primary: Color::rgb(226, 229, 237),
-            text_secondary: Color::rgb(150, 155, 170),
-            ..Self::dark()
-        }
-    }
+    /// What tests of drawing primitives render with, so that no change of the product's look
+    /// reaches them.
+    pub fn fixture() -> Self { FIXTURE }
 
-    /// Light theme for bright UI contexts.
-    pub fn light() -> Self {
-        Self {
-            widget_bg: Color::rgb(220, 220, 220),
-            widget_bg_hover: Color::rgb(200, 200, 200),
-            widget_bg_active: Color::rgb(100, 140, 220),
-            accent: Color::rgb(50, 110, 200),
-            text_primary: Color::BLACK,
-            text_secondary: Color::rgb(80, 80, 80),
-            focus_ring: Color::rgb(255, 200, 60),
-            border: Color::rgb(160, 160, 160),
-            panel_bg: Color::rgb(240, 240, 240),
-            padding: 4,
-            spacing: 4,
-            border_width: 1,
-            use_bitmap_font: false,
-        }
+    /// A light look with other colours and sizes than the product's. A behaviour test that
+    /// fails only under this one has a style value written into it.
+    pub fn alt() -> Self { ALT }
+
+    /// The look this process draws with.
+    pub fn active() -> &'static Theme { LOOKS[ACTIVE.load(Ordering::Relaxed)].1 }
+
+    /// Draw with the look called `name` from here on. Returns false, and keeps the
+    /// look in use, for an unknown name.
+    pub fn select(name: &str) -> bool {
+        let found = LOOKS.iter().position(|(look, _)| *look == name);
+        if let Some(index) = found { ACTIVE.store(index, Ordering::Relaxed); }
+        found.is_some()
     }
 }

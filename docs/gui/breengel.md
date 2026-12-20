@@ -677,7 +677,12 @@ uses those TrueType advances. Bitmap-font APIs and their independent text cases 
 
 ### 14.1 The theme
 
-`Theme::dark()`, the theme every widget case uses:
+The colours of the toolkit and the apps, and the sizes a look may change, are fields of `Theme`
+(`libs/libbui/src/theme.rs`). It has three looks: `Theme::current()`, the product's; `Theme::fixture()`, for tests of
+drawing primitives; and `Theme::alt()`, a light look unlike the product's. `look=` in `bwm.conf` names the one bwm and
+Breengel's windows use, `current` by default, and `Theme::active()` returns it.
+
+`Theme::current()`, the theme of the widget cases:
 
 | Field | Value | Field | Value |
 |---|---|---|---|
@@ -686,6 +691,11 @@ uses those TrueType advances. Bitmap-font APIs and their independent text cases 
 | `widget_bg_active` | (100, 140, 220) | `border` | (120, 120, 120) |
 | `accent` | (70, 130, 220) | `panel_bg` | (45, 45, 45) |
 | `padding`, `spacing`, `border_width` | 4, 4, 1 | `focus_ring` | (255, 200, 60) |
+| `content_inset` | 8 | | |
+
+`content_inset` is the space an app that draws to its window's edges keeps between an edge and its content.
+`layout::content_rect(area, scale)` applies it, and the app's background still reaches the edge. The terminal insets its
+cell grid this way on the left, right, and bottom, and below its tab strip.
 
 ### 14.2 Events and redraw
 
@@ -722,8 +732,8 @@ its label in `text_secondary`, its background unchanged, and reports no events.
   can be brought into view and selected.
 - **Scroll bar** `(x, y, w, h)` over content `C` with view `V`: `max_scroll = max(C − V, 0)`; the thumb is
   `max(⌊V / C × h⌋, 20)` pixels long, capped at `h`, at `y + ⌊offset / max_scroll × (h − thumb)⌋`. It is
-  drawn as the track `(x, y, w, h)` in (40, 42, 48) and the thumb `(x + 2, thumb_y + 1, w − 4, thumb − 2)` in
-  (80, 85, 100), or (140, 150, 170) while dragged. `scroll(d)` moves the offset by `−40 × d`, clamped to
+  drawn as the track `(x, y, w, h)` in `scroll_track` and the thumb `(x + 2, thumb_y + 1, w − 4, thumb − 2)` in
+  `scroll_thumb`, or `scroll_thumb_active` while dragged. `scroll(d)` moves the offset by `−40 × d`, clamped to
   `[0, max_scroll]`. Dragging the thumb by `dy` pixels sets `offset = ⌊(thumb_top) / (h − thumb) × max_scroll⌋`
   for the thumb's new top, clamped. Offsets are `i32`, ratios `f32`.
 - **Menu bar** at `(x, y, w, 22)`: menu `i`'s title is `(x_i, y, text_width(label) + 20, 22)`, titles laid left <!-- claim-lint:ok: Normative requirement in docs/gui/gpu.md section 2 and docs/gui/breengel-gpu-rulings.md; not measured lane acceptance. -->

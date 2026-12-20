@@ -2,14 +2,15 @@
 from pathlib import Path
 import unittest
 from gt710_gr_live_unwind_test import item
+from bwm_look_source import LOOK
 from suite_collection_test import run_rust
 ROOT=Path(__file__).resolve().parents[1]
 class Background(unittest.TestCase):
  def test_gradient_and_grid_pixels(self):
   s=(ROOT/'userspace/programs/src/bwm/chrome.rs').read_text()
-  helpers='\n'.join(item(s,k) for k in ['pub(super) fn background_pixel(', 'pub(super) fn background_row(', 'pub(super) fn paint_background('])
+  helpers='\n'.join(item(s,k) for k in ['pub(super) fn background_pixel(', 'pub(super) fn rgb(', 'pub(super) fn paint_background('])
   if 'fn background_runs(' in s: helpers+='\n'+item(s,'pub(super) fn background_runs(')+'\n'+item(s,'\nfn background_rows(')
-  run_rust(self,r'''
+  run_rust(self,LOOK+r'''
 use std::sync::atomic::{AtomicUsize,Ordering};
 static SCALE:AtomicUsize=AtomicUsize::new(1);fn px(n:usize)->usize{n*SCALE.load(Ordering::Relaxed)}
 #[derive(Clone,Copy,Debug,PartialEq)]struct Color(u32);impl Color{fn rgb(r:u8,g:u8,b:u8)->Self{Self(0xff000000|u32::from(r)<<16|u32::from(g)<<8|u32::from(b))}}

@@ -1,8 +1,7 @@
 //! Run with rustc --test; exercise the production, GPU-independent switch plan.
-mod config {
-    pub const TASKBAR_HEIGHT: usize = 28;
-    pub const APPBAR_HEIGHT: usize = 36;
-}
+#[allow(dead_code)] // Only the sizes are read here.
+#[path = "../userspace/programs/src/bwm/look.rs"]
+mod look;
 #[path = "../userspace/programs/src/bwm/placement.rs"]
 pub mod placement;
 #[path = "../userspace/programs/src/bwm/switch_plan.rs"]
@@ -47,7 +46,7 @@ fn unchanged_sizes_send_no_resize_and_refusal_preserves_even_offscreen_windows()
     let fitted = switch_plan(old, Ok(old), &windows);
     assert_eq!(fitted.windows[0].frame, windows[0]);
     assert_eq!(fitted.windows[0].resize, None);
-    assert_eq!(fitted.windows[1].resize, Some([1276, 700]));
+    assert_eq!(fitted.windows[1].resize, Some([fitted.layout.work.width as u32 - 4, fitted.layout.work.height as u32 - 36]));
     let refused = switch_plan(old, Err(22), &windows);
     assert_eq!(refused.mode, old);
     assert_eq!(refused.refusal, Some(22));
