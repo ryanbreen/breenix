@@ -199,7 +199,7 @@ fn apostrophe_with_shell_punctuation_uses_single_quotes() {
     }
 }
 
-// bcapture, GNU ls -1dU --quoting-style=STYLE, C.UTF-8, coreutils 9.1.
+// bcapture, GNU ls -1dU --quoting-style=STYLE, C.UTF-8, the pinned coreutils release.
 #[test]
 fn shown_escapes_controls_only_on_a_terminal() {
     let name = b"a\x1b[2K\n\x7f\xc2\x9b\x9b\xff\\\xc3\xa9";
@@ -226,7 +226,7 @@ fn adjacent_invalid_bytes() {
     }
 }
 
-// GNU ls -1dU, coreutils 9.1, C.UTF-8.
+// GNU ls -1dU, the pinned coreutils release, C.UTF-8.
 #[test]
 fn shell_nonprinting_boundaries() {
     use Style::*;

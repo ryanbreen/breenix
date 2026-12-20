@@ -65,7 +65,7 @@ fn update(
         Err(_) => (),
     }
     if path.as_os_str().as_encoded_bytes().ends_with(b"/") {
-        return Err(("cannot touch", io::Error::from_raw_os_error(2)));
+        return Err(("setting times of", io::Error::from_raw_os_error(2)));
     }
     // Keep the descriptor through the update so a rename cannot redirect it.
     let file = OpenOptions::new()

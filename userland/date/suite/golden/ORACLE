@@ -1,12 +1,12 @@
-epoch	Homebrew gdate	date (GNU coreutils) 9.12
-iso	Homebrew gdate	date (GNU coreutils) 9.12
-rfc	Homebrew gdate	date (GNU coreutils) 9.12
-weekday	Homebrew gdate	date (GNU coreutils) 9.12
-batch	Homebrew gdate	date (GNU coreutils) 9.12
-conflict	Homebrew gdate	date (GNU coreutils) 9.12
-bad	Homebrew gdate	date (GNU coreutils) 9.12
-raw-bytes	Homebrew gdate	date (GNU coreutils) 9.12
-rfc-legacy	Homebrew gdate	date (GNU coreutils) 9.12
-raw-batch	Homebrew gdate	date (GNU coreutils) 9.12
-utc-legacy	Homebrew gdate	date (GNU coreutils) 9.12
-whole-second	Homebrew gdate	date (GNU coreutils) 9.12
+epoch	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 date	coreutils 9.7-3
+iso	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 date	coreutils 9.7-3
+rfc	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 date	coreutils 9.7-3
+weekday	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 date	coreutils 9.7-3
+batch	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 date	coreutils 9.7-3
+conflict	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 date	coreutils 9.7-3
+bad	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 date	coreutils 9.7-3
+raw-bytes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 date	coreutils 9.7-3
+rfc-legacy	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 date	coreutils 9.7-3
+raw-batch	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 date	coreutils 9.7-3
+utc-legacy	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 date	coreutils 9.7-3
+whole-second	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 date	coreutils 9.7-3

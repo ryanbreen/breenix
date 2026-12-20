@@ -1,12 +1,12 @@
-controls	Homebrew gcat	cat (GNU coreutils) 9.12
-number	Homebrew gcat	cat (GNU coreutils) 9.12
-bytes	Homebrew gcat	cat (GNU coreutils) 9.12
-raw-argument	Homebrew gcat	cat (GNU coreutils) 9.12
-raw-name	Homebrew gcat	cat (GNU coreutils) 9.12
-raw-input	Homebrew gcat	cat (GNU coreutils) 9.12
-tabs-long	Homebrew gcat	cat (GNU coreutils) 9.12
-buffer-long	Homebrew gcat	cat (GNU coreutils) 9.12
-space-name	Homebrew gcat	cat (GNU coreutils) 9.12
+controls	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cat	coreutils 9.7-3
+number	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cat	coreutils 9.7-3
+bytes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cat	coreutils 9.7-3
+raw-argument	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cat	coreutils 9.7-3
+raw-name	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cat	coreutils 9.7-3
+raw-input	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cat	coreutils 9.7-3
+tabs-long	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cat	coreutils 9.7-3
+buffer-long	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cat	coreutils 9.7-3
+space-name	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cat	coreutils 9.7-3
 ends	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cat	coreutils 9.7-3
 tabs	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cat	coreutils 9.7-3
 nonprinting	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cat	coreutils 9.7-3

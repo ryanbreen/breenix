@@ -116,7 +116,12 @@ fn yes_prefixes_match_committed_streams_and_sigpipe() {
         }
     }
     fs::write(tmp.path().join("manifest.json"), json.to_string()).unwrap();
-    capture(tmp.path());
+    assert!(Command::new(env!("CARGO_BIN_EXE_bcapture"))
+        .arg("--linux")
+        .arg(tmp.path())
+        .status()
+        .unwrap()
+        .success());
     for required in ["default-y", "multiple-strings"] {
         assert!(ids.iter().any(|id| id == required), "missing {required}");
     }

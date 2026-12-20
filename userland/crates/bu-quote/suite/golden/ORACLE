@@ -1,7 +1,7 @@
-literal	Homebrew gls	ls (GNU coreutils) 9.12
-shell	Homebrew gls	ls (GNU coreutils) 9.12
-shell-always	Homebrew gls	ls (GNU coreutils) 9.12
-shell-escape	Homebrew gls	ls (GNU coreutils) 9.12
-c	Homebrew gls	ls (GNU coreutils) 9.12
-escape	Homebrew gls	ls (GNU coreutils) 9.12
-locale	Homebrew gls	ls (GNU coreutils) 9.12
+literal	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+shell	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+shell-always	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+shell-escape	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+c	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+escape	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+locale	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3

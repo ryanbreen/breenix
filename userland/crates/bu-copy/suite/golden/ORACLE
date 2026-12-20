@@ -1,9 +1,9 @@
-numbered	Homebrew gcp	cp (GNU coreutils) 9.12
-suffix	Homebrew gcp	cp (GNU coreutils) 9.12
-update	Homebrew gcp	cp (GNU coreutils) 9.12
-noclobber	Homebrew gcp	cp (GNU coreutils) 9.12
-repeat-copy	Homebrew gcp	cp (GNU coreutils) 9.12
-repeat-move	Homebrew gmv	mv (GNU coreutils) 9.12
-aliases	Homebrew gcp	cp (GNU coreutils) 9.12
-overlay	Homebrew gcp	cp (GNU coreutils) 9.12
-repeat-numbered	Homebrew gmv	mv (GNU coreutils) 9.12
+numbered	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+suffix	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+update	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+noclobber	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+repeat-copy	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+repeat-move	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3
+aliases	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+overlay	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+repeat-numbered	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3

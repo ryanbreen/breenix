@@ -1,0 +1,15 @@
+{prog}: invalid argument ‘sha2’ for ‘--algorithm’
+Valid arguments are:
+  - ‘bsd’
+  - ‘sysv’
+  - ‘crc’
+  - ‘crc32b’
+  - ‘md5’
+  - ‘sha1’
+  - ‘sha224’
+  - ‘sha256’
+  - ‘sha384’
+  - ‘sha512’
+  - ‘blake2b’
+  - ‘sm3’
+Try '{prog} --help' for more information.

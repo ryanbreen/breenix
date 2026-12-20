@@ -4,23 +4,18 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 
 const ALGORITHMS: &[&str] = &[
-    "bsd", "sysv", "crc", "crc32b", "md5", "sha1", "sha224", "sha256", "sha384", "sha512", "sha2",
-    "sha3", "blake2b", "sm3",
+    "bsd", "sysv", "crc", "crc32b", "md5", "sha1", "sha224", "sha256", "sha384", "sha512",
+    "blake2b", "sm3",
 ];
 
 fn help(name: &str) -> String {
     let mut text=format!("Usage: {name} [OPTION]... [FILE]...\nCompute checksums of files. A dash or no files reads standard input.\n");
     if name == "cksum" {
-        text.push_str("  -a, --algorithm=NAME  Choose crc (default), crc32b, bsd, sysv, md5, sha1,\n                        sha224, sha256, sha384, sha512, sha2, sha3 or blake2b\n      --base64          Encode digest bytes in base64\n      --raw             Write one digest as bytes without a filename\n      --untagged        Put the digest before the filename\n      --debug           Describe the computation on standard error\n");
+        text.push_str("  -a, --algorithm=NAME  Choose crc (default), crc32b, bsd, sysv, md5, sha1,\n                        sha224, sha256, sha384, sha512, or blake2b\n      --base64          Encode digest bytes in base64\n      --raw             Write one digest as bytes without a filename\n      --untagged        Put the digest before the filename\n      --debug           Describe the computation on standard error\n");
     }
     text.push_str("  -b, --binary          Mark files with an asterisk\n  -t, --text            Mark files with a space (default)\n");
     if matches!(name, "cksum" | "b2sum") {
         text.push_str("  -l, --length=BITS     BLAKE2b uses whole bytes up to 512 bits\n");
-        if name == "cksum" {
-            text.push_str(
-                "                        For sha2 and sha3 choose 224, 256, 384 or 512\n",
-            );
-        }
     }
     text.push_str("      --tag             Show the algorithm and enclose the name in parentheses\n  -z, --zero            Use literal names and a NUL record terminator\n  -c, --check           Verify the listed files against saved digests\nVerification options:\n      --ignore-missing  Skip absent files\n      --quiet           Omit successful results\n      --status          Return the outcome without a report\n      --strict          Fail if any record is malformed\n  -w, --warn            Identify malformed records by line number\n      --help            Display usage\n      --version         Display the release\n");
     text
@@ -114,7 +109,16 @@ pub(super) fn parse<'a>(
                     },
                 );
             }
-            "tag" | "untagged" => tag = Some(opt.name == "tag"),
+            "tag" => {
+                tag = Some(true);
+                mode = Some(true);
+            }
+            "untagged" => {
+                if tag == Some(true) {
+                    mode = None;
+                }
+                tag = Some(false);
+            }
             "binary" | "text" => mode = Some(opt.name == "binary"),
             "raw" => opts.raw = true,
             "base64" => opts.base64 = true,
@@ -159,7 +163,7 @@ pub(super) fn parse<'a>(
                 1,
             ));
         }
-        if tag == Some(true) {
+        if tag == Some(true) && name != "cksum" {
             return Err(diag.usage(
                 "the --tag option is meaningless when verifying checksums",
                 1,
@@ -187,11 +191,8 @@ pub(super) fn parse<'a>(
             1,
         ));
     }
-    if bits.is_some_and(|n| n != 0) && !matches!(algorithm, Some("blake2b" | "sha2" | "sha3")) {
-        return Err(diag.error(
-            "--length is only supported with --algorithm blake2b, sha2, or sha3",
-            1,
-        ));
+    if bits.is_some_and(|n| n != 0) && algorithm != Some("blake2b") {
+        return Err(diag.error("--length is only supported with --algorithm=blake2b", 1));
     }
     opts.algorithm = match algorithm {
         None => None,
@@ -202,47 +203,11 @@ pub(super) fn parse<'a>(
         Some("md5") => Some(Algorithm::Md5),
         Some("sha1") => Some(Algorithm::Sha1),
         Some("sm3") => return Err(diag.error("unsupported algorithm: ‘sm3’", 1)),
-        Some(a @ ("sha2" | "sha3")) => {
-            let n = match bits {
-                _ if opts.check => 0,
-                None => {
-                    return Err(diag.error(
-                        format!(
-                            "--algorithm={a} requires specifying --length 224, 256, 384, or 512"
-                        ),
-                        1,
-                    ))
-                }
-                Some(n @ (224 | 256 | 384 | 512)) => n,
-                Some(_) => {
-                    diag.error(format!("invalid length: {length}"), 1);
-                    return Err(diag.error(
-                        format!(
-                            "digest length for ‘{}’ must be 224, 256, 384, or 512",
-                            a.to_uppercase()
-                        ),
-                        1,
-                    ));
-                }
-            };
-            Some(if a == "sha2" {
-                Algorithm::Sha2(n)
-            } else {
-                Algorithm::Sha3(n)
-            })
-        }
         Some("blake2b") => {
-            let n = bits.unwrap_or(0);
-            if n > 512 || !n.is_multiple_of(8) {
+            let n = bits.filter(|&n| n <= 512).unwrap_or(0);
+            if !n.is_multiple_of(8) {
                 diag.error(format!("invalid length: {length}"), 1);
-                return Err(diag.error(
-                    if n > 512 {
-                        "maximum digest length for ‘BLAKE2b’ is 512 bits"
-                    } else {
-                        "length is not a multiple of 8"
-                    },
-                    1,
-                ));
+                return Err(diag.error("length is not a multiple of 8", 1));
             }
             // A check file can mix different BLAKE2b digest sizes.
             Some(Algorithm::Blake(if opts.check {

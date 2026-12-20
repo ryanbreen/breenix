@@ -1,6 +1,5 @@
-//! ls -1 probe. Apply ls control masking after quoting.
+//! ls -1 probe with stdout redirected to a pipe.
 #![forbid(unsafe_code)]
-use bu_bytes::{ByteSlice, ByteString, Unit};
 use bu_quote::Style;
 use std::io::Write;
 fn main() {
@@ -20,15 +19,7 @@ fn main() {
     assert_eq!(Style::Shell.quote(""), "''");
     let mut out = std::io::stdout().lock();
     for name in bu_bytes::args().skip(2) {
-        let text: ByteString = style
-            .quote_bytes(&name)
-            .units()
-            .map(|unit| match unit {
-                Unit::Scalar(c) if c.is_control() => Unit::Scalar('?'),
-                _ => unit,
-            })
-            .collect();
-        out.write_all(&text).unwrap();
+        out.write_all(&style.quote_bytes(&name)).unwrap();
         writeln!(out).unwrap();
     }
 }

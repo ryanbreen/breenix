@@ -1,16 +1,16 @@
-physical	Homebrew grm	rm (GNU coreutils) 9.12
-ask	Homebrew grm	rm (GNU coreutils) 9.12
-once	Homebrew grm	rm (GNU coreutils) 9.12
-force	Homebrew grm	rm (GNU coreutils) 9.12
-dot	Homebrew grm	rm (GNU coreutils) 9.12
-linkdir	Homebrew grm	rm (GNU coreutils) 9.12
-tree	Homebrew grm	rm (GNU coreutils) 9.12
-byte-ff	Homebrew grm	rm (GNU coreutils) 9.12
-byte-latin	Homebrew grm	rm (GNU coreutils) 9.12
-force-never	Homebrew grm	rm (GNU coreutils) 9.12
-long-always	Homebrew grm	rm (GNU coreutils) 9.12
-nonempty	Homebrew grm	rm (GNU coreutils) 9.12
-argument-ff	Homebrew grm	rm (GNU coreutils) 9.12
-input-ff	Homebrew grm	rm (GNU coreutils) 9.12
-argument-latin	Homebrew grm	rm (GNU coreutils) 9.12
-input-latin	Homebrew grm	rm (GNU coreutils) 9.12
+physical	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 rm	coreutils 9.7-3
+ask	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 rm	coreutils 9.7-3
+once	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 rm	coreutils 9.7-3
+force	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 rm	coreutils 9.7-3
+dot	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 rm	coreutils 9.7-3
+linkdir	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 rm	coreutils 9.7-3
+tree	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 rm	coreutils 9.7-3
+byte-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 rm	coreutils 9.7-3
+byte-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 rm	coreutils 9.7-3
+force-never	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 rm	coreutils 9.7-3
+long-always	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 rm	coreutils 9.7-3
+nonempty	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 rm	coreutils 9.7-3
+argument-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 rm	coreutils 9.7-3
+input-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 rm	coreutils 9.7-3
+argument-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 rm	coreutils 9.7-3
+input-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 rm	coreutils 9.7-3

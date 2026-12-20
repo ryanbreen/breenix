@@ -1,0 +1,5 @@
+{prog}: 'no file': No such file or directory
+{prog}: 'standard input': 4: improperly formatted SHA384 checksum line
+{prog}: WARNING: 1 line is improperly formatted
+{prog}: WARNING: 1 listed file could not be read
+{prog}: WARNING: 1 computed checksum did NOT match

@@ -307,7 +307,21 @@ pub fn number(spec: &str, input: &str) -> Option<String> {
         let value = input.parse::<f64>().ok()?;
         negative = value.is_sign_negative();
         zero &= value.is_finite();
-        if matches!(kind, 'a' | 'A') && value.is_finite() {
+        if matches!(kind, 'f' | 'F') && input.parse::<i128>().is_ok() {
+            let mut text = input
+                .trim_start_matches(['+', '-'])
+                .trim_start_matches('0')
+                .to_owned();
+            if text.is_empty() {
+                text.push('0');
+            }
+            let places = precision.unwrap_or(6);
+            if places != 0 || alt {
+                text.push('.');
+                text.extend(std::iter::repeat_n('0', places));
+            }
+            text
+        } else if matches!(kind, 'a' | 'A') && value.is_finite() {
             prefix = "0x";
             hex_float(value.abs(), precision, alt)
         } else {

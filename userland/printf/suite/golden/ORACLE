@@ -1,24 +1,24 @@
-basic	Homebrew gprintf	printf (GNU coreutils) 9.12
-quote	Homebrew gprintf	printf (GNU coreutils) 9.12
-escape	Homebrew gprintf	printf (GNU coreutils) 9.12
-unicode	Homebrew gprintf	printf (GNU coreutils) 9.12
-position	Homebrew gprintf	printf (GNU coreutils) 9.12
-dynamic	Homebrew gprintf	printf (GNU coreutils) 9.12
-bad	Homebrew gprintf	printf (GNU coreutils) 9.12
-partial	Homebrew gprintf	printf (GNU coreutils) 9.12
-missing	Homebrew gprintf	printf (GNU coreutils) 9.12
-hex	Homebrew gprintf	printf (GNU coreutils) 9.12
-invalid	Homebrew gprintf	printf (GNU coreutils) 9.12
-extra	Homebrew gprintf	printf (GNU coreutils) 9.12
-char	Homebrew gprintf	printf (GNU coreutils) 9.12
-hex-float	Homebrew gprintf	printf (GNU coreutils) 9.12
-raw-bytes	Homebrew gprintf	printf (GNU coreutils) 9.12
-missing-quote	Homebrew gprintf	printf (GNU coreutils) 9.12
-empty-constant	Homebrew gprintf	printf (GNU coreutils) 9.12
-bad-grouping	Homebrew gprintf	printf (GNU coreutils) 9.12
-vertical-tab	Homebrew gprintf	printf (GNU coreutils) 9.12
-zero-index	Homebrew gprintf	printf (GNU coreutils) 9.12
+basic	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+quote	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+escape	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+unicode	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+position	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+dynamic	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+bad	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+partial	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+missing	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+hex	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+invalid	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+extra	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+char	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+hex-float	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+raw-bytes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+missing-quote	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+empty-constant	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+bad-grouping	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+vertical-tab	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+zero-index	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
 float-range	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 printf	coreutils 9.7-3
-universal-escapes	Homebrew gprintf	printf (GNU coreutils) 9.12
-short-escape	Homebrew gprintf	printf (GNU coreutils) 9.12
-raw-constant	Homebrew gprintf	printf (GNU coreutils) 9.12
+universal-escapes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+short-escape	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3
+raw-constant	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 printf	coreutils 9.7-3

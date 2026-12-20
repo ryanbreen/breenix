@@ -1,20 +1,20 @@
-literal	Homebrew gtac	tac (GNU coreutils) 9.12
-before	Homebrew gtac	tac (GNU coreutils) 9.12
-regex	Homebrew gtac	tac (GNU coreutils) 9.12
-commit	Homebrew gtac	tac (GNU coreutils) 9.12
-suffix	Homebrew gtac	tac (GNU coreutils) 9.12
-repeat	Homebrew gtac	tac (GNU coreutils) 9.12
-plus	Homebrew gtac	tac (GNU coreutils) 9.12
-overlap	Homebrew gtac	tac (GNU coreutils) 9.12
-prefix	Homebrew gtac	tac (GNU coreutils) 9.12
-lines	Homebrew gtac	tac (GNU coreutils) 9.12
-empty	Homebrew gtac	tac (GNU coreutils) 9.12
-raw-argument	Homebrew gtac	tac (GNU coreutils) 9.12
-raw-name	Homebrew gtac	tac (GNU coreutils) 9.12
-raw-input	Homebrew gtac	tac (GNU coreutils) 9.12
-dot-invalid	Homebrew gtac	tac (GNU coreutils) 9.12
-empty-regex	Homebrew gtac	tac (GNU coreutils) 9.12
-class-bracket	Homebrew gtac	tac (GNU coreutils) 9.12
-reverse-range	Homebrew gtac	tac (GNU coreutils) 9.12
-literal-invalid	Homebrew gtac	tac (GNU coreutils) 9.12
-latin-argument	Homebrew gtac	tac (GNU coreutils) 9.12
+literal	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+before	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+regex	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+commit	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+suffix	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+repeat	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+plus	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+overlap	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+prefix	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+lines	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+empty	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+raw-argument	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+raw-name	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+raw-input	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+dot-invalid	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+empty-regex	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+class-bracket	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+reverse-range	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+literal-invalid	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3
+latin-argument	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tac	coreutils 9.7-3

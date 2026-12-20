@@ -1,1 +1,1 @@
-{prog}: cannot touch 'newdir/': No such file or directory
+{prog}: setting times of 'newdir/': No such file or directory

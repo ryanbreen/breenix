@@ -1,18 +1,18 @@
-empty	Homebrew gtest	[ (GNU coreutils) 9.12
-negate	Homebrew gtest	[ (GNU coreutils) 9.12
-empty-string	Homebrew gtest	[ (GNU coreutils) 9.12
-nonempty	Homebrew gtest	[ (GNU coreutils) 9.12
-numeric	Homebrew gtest	[ (GNU coreutils) 9.12
-big	Homebrew gtest	[ (GNU coreutils) 9.12
-length	Homebrew gtest	[ (GNU coreutils) 9.12
-group	Homebrew gtest	[ (GNU coreutils) 9.12
-types	Homebrew gtest	[ (GNU coreutils) 9.12
-same	Homebrew gtest	[ (GNU coreutils) 9.12
-order	Homebrew gtest	[ (GNU coreutils) 9.12
-dangling	Homebrew gtest	[ (GNU coreutils) 9.12
-integer-error	Homebrew gtest	[ (GNU coreutils) 9.12
-operator-error	Homebrew gtest	[ (GNU coreutils) 9.12
-unary-error	Homebrew gtest	[ (GNU coreutils) 9.12
-raw-bytes	Homebrew gtest	[ (GNU coreutils) 9.12
-missing-right	Homebrew gtest	[ (GNU coreutils) 9.12
-native-name	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e test	[ (GNU coreutils) 9.1
+empty	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 test	coreutils 9.7-3
+negate	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 test	coreutils 9.7-3
+empty-string	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 test	coreutils 9.7-3
+nonempty	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 test	coreutils 9.7-3
+numeric	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 test	coreutils 9.7-3
+big	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 test	coreutils 9.7-3
+length	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 test	coreutils 9.7-3
+group	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 test	coreutils 9.7-3
+types	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 test	coreutils 9.7-3
+same	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 test	coreutils 9.7-3
+order	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 test	coreutils 9.7-3
+dangling	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 test	coreutils 9.7-3
+integer-error	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 test	coreutils 9.7-3
+operator-error	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 test	coreutils 9.7-3
+unary-error	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 test	coreutils 9.7-3
+raw-bytes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 test	coreutils 9.7-3
+missing-right	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 test	coreutils 9.7-3
+native-name	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 test	coreutils 9.7-3

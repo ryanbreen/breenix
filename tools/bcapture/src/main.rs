@@ -152,6 +152,12 @@ impl Oracle {
         if version.contains(['\t', '\n']) || !version.bytes().any(|b| b.is_ascii_digit()) {
             return Err("invalid Linux tool version".into());
         }
+        if let Some(package) = version.strip_prefix("coreutils ") {
+            let release = include_str!("../../../userland/COREUTILS-REFERENCE").trim();
+            if package.split('-').next() != Some(release) {
+                return Err(format!("expected coreutils {release}, found {version}").into());
+            }
+        }
         Ok(Self::Linux {
             path: path.into(),
             image: image.into(),
@@ -332,7 +338,9 @@ impl Oracle {
                 // mandb(8) as root tries to change ownership of the manpath.
                 // Use the unprivileged UID/GID from Debian Policy §9.2.2.
                 // locate and sendmail drop group privileges when invoked as root.
-                if (path == "/usr/bin/man" && scratch.join("whatis").is_file())
+                // chown's --from filter needs an unprivileged fixture owner.
+                if path == "/usr/bin/chown"
+                    || (path == "/usr/bin/man" && scratch.join("whatis").is_file())
                     || matches!(path, "/usr/bin/locate" | "/usr/sbin/sendmail")
                 {
                     cmd.args(["--user", "65534:65534"]);
@@ -358,6 +366,14 @@ impl Oracle {
                         Path::new(&driver).canonicalize()?.display()
                     ));
                 }
+                if matches!(case.map(|c| c.stdout), Some(Stdout::Prefix(_))) {
+                    let driver = scratch.with_file_name("prefix.pl");
+                    fs::write(&driver, include_bytes!("prefix.pl"))?;
+                    cmd.arg("--mount").arg(format!(
+                        "type=bind,src={},dst=/prefix.pl,readonly",
+                        driver.display()
+                    ));
+                }
                 cmd.arg("--mount")
                     .arg(format!(
                         "type=bind,src={},dst=/fixture,readonly",
@@ -378,8 +394,8 @@ impl Oracle {
                         .arg(format!("{key}={}", octal(value.as_encoded_bytes())));
                 }
                 if let Some(case) = case {
-                    if !matches!(case.stdout, Stdout::Capture) {
-                        return Err("pipe-specific cases require Homebrew".into());
+                    if matches!(case.stdout, Stdout::Closed) {
+                        return Err("closed stdout requires direct pipes".into());
                     }
                     if let Some(peer) = peer {
                         cmd.arg("/peer").arg(self.name()).arg(&peer.id);
@@ -391,6 +407,9 @@ impl Oracle {
                     } else {
                         cmd.args(["/usr/bin/timeout", "-s", "KILL"])
                             .arg(format!("{}s", case.timeout.as_secs_f64()));
+                        if let Stdout::Prefix(n) = case.stdout {
+                            cmd.args(["/usr/bin/perl", "/prefix.pl"]).arg(n.to_string());
+                        }
                         if tree {
                             cmd.arg("/tree").arg(&case.id);
                         }
@@ -734,14 +753,19 @@ fn capture(
     }) {
         return Err("usage text must be written manually".into());
     }
-    if !matches!(oracle, Oracle::Brew(_)) && !matches!(status.code(), Some(0..=123)) {
+    let sigpipe = !matches!(oracle, Oracle::Brew(_))
+        && matches!(case.stdout, Stdout::Prefix(_))
+        && status.code() == Some(141);
+    if !matches!(oracle, Oracle::Brew(_)) && !sigpipe && !matches!(status.code(), Some(0..=123)) {
         return Err(format!(
             "container or command failed ({status}): {}",
             String::from_utf8_lossy(&raw)
         )
         .into());
     }
-    let status = if case.script.is_some() {
+    let status = if sigpipe {
+        "signal:13".to_owned()
+    } else if case.script.is_some() {
         let end = out
             .iter()
             .position(|&b| b == b'\n')
@@ -795,12 +819,21 @@ fn run() -> Result<()> {
         return Err("suite has no GNU cases".into());
     }
     let debian = flag == Some("--debian");
-    let oracle = if flag == Some("--linux") {
+    // Keep recaptures of pinned suites on Linux even when the caller
+    // omits the backend flag. Standalone backend probes have no record.
+    let record = dir.join("golden/ORACLE");
+    let coreutils = record.try_exists()? && fs::read_to_string(record)?.contains("\tcoreutils ");
+    let oracle = if flag == Some("--linux") || coreutils {
         Oracle::linux(&suite.binary)?
     } else {
         Oracle::new(&suite.binary, debian)?
     };
     let version = oracle.version()?;
+    if version.contains("coreutils)")
+        && dir.canonicalize()?.ancestors().any(|p| p.join("COREUTILS-REFERENCE").is_file())
+    {
+        return Err("capture coreutils suites with --linux".into());
+    }
     let support = Support::new(dir, &suite, &oracle, decoder)?;
     let golden = dir.join("golden");
     if !golden.exists() {

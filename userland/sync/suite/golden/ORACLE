@@ -1,13 +1,13 @@
-conflict	Homebrew gsync	sync (GNU coreutils) 9.12
-missing	Homebrew gsync	sync (GNU coreutils) 9.12
-data	Homebrew gsync	sync (GNU coreutils) 9.12
-absent	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sync	sync (GNU coreutils) 9.1
-missing-path	Homebrew gsync	sync (GNU coreutils) 9.12
-byte-ff	Homebrew gsync	sync (GNU coreutils) 9.12
-byte-latin	Homebrew gsync	sync (GNU coreutils) 9.12
-filesystem-missing	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sync	sync (GNU coreutils) 9.1
-argument-ff	Homebrew gsync	sync (GNU coreutils) 9.12
-input-ff	Homebrew gsync	sync (GNU coreutils) 9.12
-argument-latin	Homebrew gsync	sync (GNU coreutils) 9.12
-input-latin	Homebrew gsync	sync (GNU coreutils) 9.12
+conflict	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 sync	coreutils 9.7-3
+missing	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 sync	coreutils 9.7-3
+data	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 sync	coreutils 9.7-3
+absent	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 sync	coreutils 9.7-3
+missing-path	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 sync	coreutils 9.7-3
+byte-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 sync	coreutils 9.7-3
+byte-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 sync	coreutils 9.7-3
+filesystem-missing	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 sync	coreutils 9.7-3
+argument-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 sync	coreutils 9.7-3
+input-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 sync	coreutils 9.7-3
+argument-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 sync	coreutils 9.7-3
+input-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 sync	coreutils 9.7-3
 filesystem	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 sync	coreutils 9.7-3

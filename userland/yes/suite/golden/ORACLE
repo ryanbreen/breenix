@@ -1,2 +1,2 @@
-raw-bytes	Homebrew gyes	yes (GNU coreutils) 9.12
-invalid-option	Homebrew gyes	yes (GNU coreutils) 9.12
+raw-bytes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 yes	coreutils 9.7-3
+invalid-option	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 yes	coreutils 9.7-3
