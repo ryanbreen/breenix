@@ -273,7 +273,7 @@ fn play_one_fart(rng: &mut Rng) {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
 
     let mut count: u32 = 1;
     for arg in args.iter().skip(1) {
@@ -283,7 +283,7 @@ fn main() {
             println!("  count  Number of farts (default: 1)");
             return;
         }
-        if let Ok(n) = arg.parse::<u32>() {
+        if let Some(n) = arg.to_str().and_then(|arg| arg.parse::<u32>().ok()) {
             if n > 0 { count = n; }
         }
     }
