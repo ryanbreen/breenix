@@ -1,0 +1,41 @@
+.TH ANACRON 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+anacron \- run overdue periodic jobs
+.SH SYNOPSIS
+.B anacron [-dfnqsuT] [-t TABLE] [-S DIR] [PATTERN ...]
+.SH DESCRIPTION
+Each job line gives a period in days, a delay in minutes, a unique name, and a shell command.
+Use @daily, @weekly, or @monthly for calendar periods.
+Assignments apply to subsequent jobs. A pattern restricts the job names.
+A locked date file keeps concurrent invocations from running the same job.
+The completion date counts even if the command exits with an error.
+.SH OPTIONS
+.TP
+.B \-t TABLE
+Use this schedule instead of /etc/anacrontab.
+.TP
+.B \-S DIR
+Keep date files here instead of /var/spool/anacron.
+.TP
+.B \-T
+Check the schedule without running jobs.
+.TP
+.B \-d
+Stay attached to the terminal.
+.TP
+.B \-q
+Omit progress messages.
+.TP
+.B \-f
+Ignore previous dates.
+.TP
+.B \-u
+Record today's date without starting commands.
+.TP
+.B \-s
+Wait for each command before starting the next.
+.TP
+.B \-n
+Ignore delays and run serially.
+.SH LIMITS
+Job output goes to the inherited streams in foreground mode. Mail delivery and randomized delays are unavailable.

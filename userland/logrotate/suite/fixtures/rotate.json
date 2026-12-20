@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "path": "config",
+      "kind": "file",
+      "mode": "0600",
+      "text": "\"events\" {\n rotate 2\n create 0600\n}\n"
+    },
+    {
+      "path": "events",
+      "kind": "file",
+      "mode": "0600",
+      "text": "fresh\n"
+    },
+    {
+      "path": "events.1",
+      "kind": "file",
+      "mode": "0600",
+      "text": "previous\n"
+    }
+  ]
+}
