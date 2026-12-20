@@ -79,7 +79,10 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                 return Ok(());
             }
             b"-V" | b"--version" => {
-                println!("tload {}", env!("CARGO_PKG_VERSION"));
+                println!(
+                    "{}",
+                    bu_diag::version_line("tload", env!("CARGO_PKG_VERSION"))
+                );
                 return Ok(());
             }
             b"--" => {

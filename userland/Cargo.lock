@@ -107,6 +107,7 @@ dependencies = [
 name = "bbench"
 version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "libbreenix",
 ]
 
@@ -125,6 +126,7 @@ dependencies = [
 name = "beep"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-sys",
 ]
 
@@ -164,6 +166,7 @@ version = "0.1.0"
 name = "bsshd"
 version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-utmp",
  "libbreenix",
 ]
@@ -586,6 +589,7 @@ dependencies = [
 name = "bu-activity"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-proc",
  "bu-regex",
  "bu-sys",
@@ -861,6 +865,7 @@ dependencies = [
 name = "bu-netcfg"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "libbreenix",
 ]
@@ -1009,6 +1014,7 @@ version = "0.1.0"
 name = "bu-terminfo"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-screen",
  "bu-sys",
 ]
@@ -1618,6 +1624,9 @@ dependencies = [
 [[package]]
 name = "clear"
 version = "0.1.2"
+dependencies = [
+ "bu-diag",
+]
 
 [[package]]
 name = "cmp"
@@ -1647,6 +1656,7 @@ name = "colcrt"
 version = "0.1.0"
 dependencies = [
  "bu-bytes",
+ "bu-diag",
  "bu-sys",
 ]
 
@@ -1711,6 +1721,7 @@ name = "crond"
 version = "0.1.0"
 dependencies = [
  "bu-cron",
+ "bu-diag",
  "bu-opt",
  "bu-sys",
  "bu-syslog",
@@ -1721,6 +1732,7 @@ name = "crontab"
 version = "0.1.0"
 dependencies = [
  "bu-cron",
+ "bu-diag",
  "bu-opt",
  "bu-sys",
 ]
@@ -1741,6 +1753,7 @@ dependencies = [
 name = "curl"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-http",
  "bu-inet",
  "bu-opt",
@@ -2239,6 +2252,7 @@ dependencies = [
 name = "ftp"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-ftp",
  "bu-inet",
  "bu-sys",
@@ -2464,6 +2478,7 @@ dependencies = [
 name = "hexedit"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-screen",
  "bu-sys",
 ]
@@ -2551,6 +2566,7 @@ dependencies = [
 name = "inetd"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-opt",
  "bu-sys",
@@ -2577,6 +2593,7 @@ dependencies = [
 name = "init"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-sys",
  "bu-utmp",
  "libbreenix",
@@ -2695,6 +2712,7 @@ dependencies = [
 name = "killall5"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-proc",
  "bu-sys",
 ]
@@ -2703,6 +2721,7 @@ dependencies = [
 name = "klogd"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-machine",
  "bu-opt",
  "bu-sys",
@@ -2743,6 +2762,9 @@ dependencies = [
 [[package]]
 name = "lesskey"
 version = "0.1.0"
+dependencies = [
+ "bu-diag",
+]
 
 [[package]]
 name = "libbreenix"
@@ -2812,6 +2834,7 @@ dependencies = [
 name = "logger"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sys",
  "bu-syslog",
@@ -2885,6 +2908,7 @@ dependencies = [
 name = "lsfd"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-holds",
  "bu-proc",
  "bu-regex",
@@ -2894,6 +2918,7 @@ dependencies = [
 name = "lsipc"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-machine",
  "bu-proc",
  "bu-time",
@@ -2903,6 +2928,7 @@ dependencies = [
 name = "lsirq"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-screen",
  "bu-sys",
 ]
@@ -3153,6 +3179,7 @@ dependencies = [
 name = "mpstat"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-proc",
  "bu-sys",
  "bu-time",
@@ -3254,6 +3281,9 @@ dependencies = [
 [[package]]
 name = "nologin"
 version = "0.1.0"
+dependencies = [
+ "bu-diag",
+]
 
 [[package]]
 name = "nproc"
@@ -3278,6 +3308,7 @@ dependencies = [
 name = "ntpd"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-opt",
  "bu-quote",
@@ -3490,6 +3521,7 @@ dependencies = [
 name = "prtstat"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-proc",
 ]
 
@@ -3523,6 +3555,7 @@ dependencies = [
 name = "pslog"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-proc",
 ]
 
@@ -3615,6 +3648,7 @@ dependencies = [
 name = "reboot"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-sys",
  "init",
 ]
@@ -3653,6 +3687,7 @@ dependencies = [
 name = "resize"
 version = "0.1.4"
 dependencies = [
+ "bu-diag",
  "bu-screen",
  "bu-sys",
 ]
@@ -3707,6 +3742,7 @@ dependencies = [
 name = "run-parts"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-regex",
  "bu-sys",
@@ -3881,6 +3917,7 @@ dependencies = [
 name = "setterm"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-screen",
  "bu-sys",
  "bu-terminfo",
@@ -3974,6 +4011,7 @@ dependencies = [
 name = "shutdown"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-sys",
  "bu-utmp",
  "init",
@@ -3983,6 +4021,7 @@ dependencies = [
 name = "skill"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-holds",
  "bu-proc",
  "bu-sys",
@@ -4053,6 +4092,7 @@ dependencies = [
 name = "ss"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-proc",
  "libbreenix",
@@ -4062,6 +4102,7 @@ dependencies = [
 name = "start-stop-daemon"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-proc",
  "bu-sys",
@@ -4170,6 +4211,7 @@ dependencies = [
 name = "syslogd"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sys",
  "bu-syslog",
@@ -4180,6 +4222,7 @@ dependencies = [
 name = "tabs"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-terminfo",
 ]
 
@@ -4248,6 +4291,7 @@ dependencies = [
 name = "telnetd"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sys",
  "bu-telnet",
@@ -4278,6 +4322,7 @@ dependencies = [
 name = "tftpd"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sys",
  "bu-tftp",
@@ -4311,6 +4356,7 @@ dependencies = [
 name = "tload"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-screen",
  "bu-sys",
 ]
@@ -4764,6 +4810,7 @@ dependencies = [
 name = "watchdog"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sys",
 ]
@@ -4852,6 +4899,7 @@ dependencies = [
 name = "write"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sys",
  "bu-utmp",

@@ -53,10 +53,14 @@ fn kernel_check() -> io::Result<()> {
     }))
 }
 
-pub fn run(name: &'static str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+/// halt, reboot or poweroff; `version` is the command's own.
+pub fn run(name: &'static str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
     if args == ["--help"] {
         return bu_sys::finish(name,writeln!(io::stdout(),"Usage: {name} [-fpwdn]\nAsk init to {name}. Use -f to skip orderly service stops, -p to power off on halt,\n-w to record only, -d to omit wtmp, or -n to omit user sync and wtmp."));
+    }
+    if args == ["--version"] {
+        return bu_sys::finish(name, bu_diag::print_version(name, version));
     }
     #[cfg(target_os = "breenix")]
     if args == ["--kernel-check"] {
@@ -95,5 +99,5 @@ pub fn run(name: &'static str, argv: impl Iterator<Item = OsString>) -> ExitCode
     bu_sys::finish(name, result)
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    run("reboot", argv)
+    run("reboot", env!("CARGO_PKG_VERSION"), argv)
 }

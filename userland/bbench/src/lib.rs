@@ -342,6 +342,15 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         eprintln!("bbench: arguments must be UTF-8");
         return ExitCode::FAILURE;
     };
+    if args == ["--version"] {
+        return match bu_diag::print_version("bbench", env!("CARGO_PKG_VERSION")) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("bbench: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match run(&args) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

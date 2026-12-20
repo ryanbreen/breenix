@@ -14,7 +14,7 @@ import tomllib
 HERE = Path(__file__).resolve().parent
 BU = HERE.parent / "bu"
 MANIFEST = HERE / "Cargo.toml"
-TABLE = HERE / "tests/table.rs"
+TABLE = HERE / "tests/version/table.rs"
 SYSTEM = "cfg(any(target_os = \"linux\", target_os = \"breenix\"))"
 # Installed commands that bu does not dispatch.
 EXTRA = ["bbench", "top"]

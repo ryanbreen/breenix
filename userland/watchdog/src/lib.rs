@@ -22,6 +22,7 @@ const OPTIONS: &[Spec] = &[
     Spec::new("watchdog-timeout", Some('T'), Required),
     Spec::new("loop-exit", Some('X'), Required),
     Spec::new("help", None, Flag),
+    Spec::new("version", None, Flag),
 ];
 struct Settings {
     device: OsString,
@@ -206,6 +207,12 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     };
     if parsed.options.iter().any(|o| o.name == "help") {
         return bu_sys::finish("watchdog", writeln!(io::stdout(), "{HELP}"));
+    }
+    if parsed.options.iter().any(|o| o.name == "version") {
+        return bu_sys::finish(
+            "watchdog",
+            bu_diag::print_version("watchdog", env!("CARGO_PKG_VERSION")),
+        );
     }
     let config = parsed
         .options

@@ -343,8 +343,8 @@ fn run(args: &[OsString]) -> Result<u8> {
     }
     if opts.has("version") {
         println!(
-            "curl {} (Breenix Wonderland)\nProtocols: http https\nFeatures: IPv4 TLS1.3",
-            env!("CARGO_PKG_VERSION")
+            "{}\nProtocols: http https\nFeatures: IPv4 TLS1.3",
+            bu_diag::version_line("curl", env!("CARGO_PKG_VERSION"))
         );
         return Ok(0);
     }

@@ -4,35 +4,6 @@ use std::process::{Command, Stdio};
 use std::{env, fs};
 
 const LICENSE: &str = "license = \"MIT OR Apache-2.0\"";
-// These commands print the command name and release alone.
-const PLAIN: &[&str] = &[
-    "chroot",
-    "flock",
-    "ftp",
-    "hexedit",
-    "inetd",
-    "kill",
-    "lesskey",
-    "logger",
-    "mesg",
-    "nice",
-    "nohup",
-    "nologin",
-    "pinky",
-    "renice",
-    "run-parts",
-    "setsid",
-    "syslogd",
-    "tftpd",
-    "time",
-    "timeout",
-    "tload",
-    "users",
-    "utmpdump",
-    "wall",
-    "who",
-    "write",
-];
 
 /// Each row is a package directory. Rows with a slash are support crates.
 fn core() -> impl Iterator<Item = &'static str> {
@@ -71,7 +42,6 @@ fn core_text_names_the_product_and_each_command_version() {
         String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
     };
     let mut wrong = Vec::new();
-    let mut plain = Vec::new();
     let mut versions = Vec::new();
     for name in core().filter(|s| !s.contains('/')) {
         let option = match name {
@@ -81,7 +51,7 @@ fn core_text_names_the_product_and_each_command_version() {
         };
         let version = text(name, option);
         // Commands that share an implementation still have their own release.
-        // test and unzip have no --version.
+        // test has no --version: POSIX makes its arguments operands.
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let manifest = fs::read_to_string(manifest.join(name).join("Cargo.toml")).unwrap();
         let release = manifest
@@ -89,10 +59,8 @@ fn core_text_names_the_product_and_each_command_version() {
             .find_map(|s| s.strip_prefix("version = \"")?.strip_suffix('"'))
             .unwrap();
         let prints = |line: &str| line.split(' ').next_back() == Some(release);
-        if matches!(name, "test" | "unzip") {
+        if name == "test" {
             assert!(!version.contains("(Breenix Wonderland) "));
-        } else if version == format!("{name} {release}\n") {
-            plain.push(name);
         } else if !version.contains("(Breenix Wonderland) ") || !version.lines().any(prints) {
             versions.push(format!("{name}: expected {release}: {version}"));
         }
@@ -110,5 +78,4 @@ fn core_text_names_the_product_and_each_command_version() {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
     assert!(versions.is_empty(), "{versions:#?}");
-    assert_eq!(plain, PLAIN);
 }

@@ -11,9 +11,9 @@ use std::{
 };
 
 pub fn main(args: impl Iterator<Item = OsString>) -> ExitCode {
-    dispatch(true, args)
+    dispatch(true, env!("CARGO_PKG_VERSION"), args)
 }
-pub fn dispatch(up: bool, args: impl Iterator<Item = OsString>) -> ExitCode {
+pub fn dispatch(up: bool, version: &str, args: impl Iterator<Item = OsString>) -> ExitCode {
     let cmd = if up { "ifup" } else { "ifdown" };
     let help = format!(
         "Usage: {cmd} [-av] [--no-act] [-i FILE] [IFACE[=LOGICAL] ...]
@@ -28,7 +28,7 @@ Use --state-dir=DIR for state, --force to ignore current state, and
             "configured interfaces"
         }
     );
-    entry(cmd, &help, args, |n, a, _| run(n, a, up, cmd))
+    entry(cmd, version, &help, args, |n, a, _| run(n, a, up, cmd))
 }
 
 #[derive(Default)]

@@ -33,13 +33,28 @@ macro_rules! system {
         None
     };
 }
-include!("table.rs");
+include!("version/table.rs");
 
 const CHILD: &str = "BU_VERSIONS_COMMAND";
 // POSIX makes test's arguments operands, so `test --version` is true and silent.
 const NO_VERSION: &[&str] = &["test"];
 // bzip2 writes its version and license to standard error, as its reference does.
 const ON_STDERR: &[&str] = &["bunzip2", "bzcat", "bzip2"];
+// Short options whose reference manual gives them the same meaning.
+const SHORT: &[(&str, &str)] = &[
+    ("chfn", "-V"),
+    ("chsh", "-V"),
+    ("clear", "-V"),
+    ("ip", "-V"),
+    ("ip", "-Version"),
+    ("netstat", "-V"),
+    ("ps", "-V"),
+    ("reset", "-V"),
+    ("resize", "-v"),
+    ("route", "-V"),
+    ("setfont", "-V"),
+    ("ss", "-V"),
+];
 // Members that build no installed command.
 const NOT_INSTALLED: &[&str] = &["demos"];
 
@@ -110,27 +125,30 @@ fn main() -> ExitCode {
             absent.push(name);
             continue;
         }
-        let out = Command::new(&exe)
-            .arg0(name)
-            .arg("--version")
-            .env(CHILD, name)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
         let want = format!("{name} (Breenix Wonderland) {}", release(package));
-        let text = if ON_STDERR.contains(&name) {
-            &out.stderr
-        } else {
-            &out.stdout
-        };
-        let first = text.split(|&b| b == b'\n').next().unwrap_or_default();
-        if first != want.as_bytes() {
-            wrong.push(format!(
-                "{name}: {:?} (status {:?}, stderr {:?})",
-                String::from_utf8_lossy(first),
-                out.status.code(),
-                String::from_utf8_lossy(&out.stderr),
-            ));
+        let short = SHORT.iter().filter(|s| s.0 == name).map(|s| s.1);
+        for option in std::iter::once("--version").chain(short) {
+            let out = Command::new(&exe)
+                .arg0(name)
+                .arg(option)
+                .env(CHILD, name)
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            let text = if ON_STDERR.contains(&name) {
+                &out.stderr
+            } else {
+                &out.stdout
+            };
+            let first = text.split(|&b| b == b'\n').next().unwrap_or_default();
+            if first != want.as_bytes() {
+                wrong.push(format!(
+                    "{name} {option}: {:?} (status {:?}, stderr {:?})",
+                    String::from_utf8_lossy(first),
+                    out.status.code(),
+                    String::from_utf8_lossy(&out.stderr),
+                ));
+            }
         }
         checked += 1;
     }

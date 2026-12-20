@@ -130,6 +130,12 @@ pub fn main(mut argv: impl Iterator<Item = OsString>) -> ExitCode {
     if level == "--help" {
         return bu_sys::finish("init",writeln!(io::stdout(),"Usage: init LEVEL\n0 halts, 6 restarts, and 1 or S selects maintenance mode.\n2 through 5 select multi-user service levels. Q reloads the table."));
     }
+    if level == "--version" {
+        return bu_sys::finish(
+            "init",
+            bu_diag::print_version("init", env!("CARGO_PKG_VERSION")),
+        );
+    }
     let result = if argv.next().is_some() {
         Err(io::Error::other("expected one level"))
     } else {

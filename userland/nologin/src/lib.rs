@@ -14,7 +14,11 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                 return ExitCode::FAILURE;
             }
             b"--version" | b"-V" => {
-                let _ = writeln!(out, "nologin {}", env!("CARGO_PKG_VERSION"));
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    bu_diag::version_line("nologin", env!("CARGO_PKG_VERSION"))
+                );
                 return ExitCode::FAILURE;
             }
             b"-c" | b"--command" | b"--" => break,

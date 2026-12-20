@@ -38,7 +38,11 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             "version" => {
                 return bu_sys::finish(
                     "crond",
-                    writeln!(io::stdout(), "crond {}", env!("CARGO_PKG_VERSION")),
+                    writeln!(
+                        io::stdout(),
+                        "{}",
+                        bu_diag::version_line("crond", env!("CARGO_PKG_VERSION"))
+                    ),
                 )
             }
             _ => (),

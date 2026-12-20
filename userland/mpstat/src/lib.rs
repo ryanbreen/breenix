@@ -224,7 +224,10 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                 return Ok(());
             }
             "--version" | "-V" => {
-                println!("mpstat {}", env!("CARGO_PKG_VERSION"));
+                println!(
+                    "{}",
+                    bu_diag::version_line("mpstat", env!("CARGO_PKG_VERSION"))
+                );
                 return Ok(());
             }
             "-u" => utilization = true,

@@ -10,7 +10,7 @@ Show Internet sockets. Select TCP (-t), UDP (-u), listeners (-l), or all
 states (-a). Include process names with -p and use numbers with -n.
 Use -r for routes, -i for interfaces, and -s for protocol counters.";
 pub fn main(args: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
-    entry("netstat", HELP, args, run)
+    entry("netstat", env!("CARGO_PKG_VERSION"), HELP, args, run)
 }
 fn run(n: &mut Net, a: Args, w: &mut dyn Write) -> Result<()> {
     let mut f = [false; 256];
