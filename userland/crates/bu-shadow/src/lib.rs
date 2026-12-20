@@ -98,7 +98,7 @@ fn run(tool: &str, args: &Args, root: &Path, target: &[u8], live: bool) -> Resul
             _ => edit::user(&mut db, tool, args, root, user, live)?,
         }
     }
-    let result = db.publish(root, &old);
+    let result = ac::replace_set(root, &db.writes(root, &old)?, &mut || Ok(()));
     drop(lock);
     result
 }

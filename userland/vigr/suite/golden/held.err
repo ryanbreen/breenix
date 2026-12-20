@@ -1,0 +1,3 @@
+{prog}: group 'wheel' is in gshadow but not in group
+group changed. Edit gshadow too? [y/N] vigr: group 'next' is in group but not in gshadow
+group changed. Edit gshadow too? [y/N] vigr: no changes

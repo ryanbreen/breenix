@@ -12,7 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub type Result<T> = std::result::Result<T, String>;
-const MAX_DATABASE: u64 = 1024 * 1024;
+pub(super) const MAX_DATABASE: u64 = 1024 * 1024;
 static WRITER: Mutex<()> = Mutex::new(());
 extern "C" {
     fn geteuid() -> u32;
@@ -102,6 +102,7 @@ fn sync_dir(path: &Path) -> Result<()> {
 }
 
 /// Held across the initial read, database publication and home operations.
+/// The holder finds no lost edit: acquisition restores the files from before it, or fails.
 /// POSIX locks are released by close or process exit; a crash leaves no stale lock.
 pub struct Lock {
     file: File,
@@ -138,10 +139,12 @@ impl Lock {
             return Err("password lock changed during open".into());
         }
         lock_fd(file.as_raw_fd(), true)?;
-        Ok(Self {
+        let lock = Self {
             file,
             _thread: thread,
-        })
+        };
+        super::journal::reclaim(root, &mut super::journal::no_hook)?;
+        Ok(lock)
     }
 }
 impl Drop for Lock {
@@ -410,17 +413,28 @@ impl Drop for Scratch {
 
 /// Hold the writer lock throughout. Stage every file before publishing,
 /// and restore the original bytes on a reported rename or sync failure.
-pub fn replace_set(root: &Path, writes: &[(&str, u32, Vec<u8>, Vec<u8>)]) -> Result<()> {
+pub fn replace_set(
+    root: &Path,
+    writes: &[(&str, u32, Vec<u8>, Vec<u8>)],
+    checkpoint: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
     let etc = root.join("etc");
     let mut staged = Vec::new();
     for (name, mode, bytes, original) in writes {
-        let scratch = stage(root, name, bytes, *mode, &mut || Ok(()))?;
+        let scratch = stage(root, name, bytes, *mode, checkpoint)?;
         staged.push((scratch, original));
     }
     for (i, (scratch, _)) in staged.iter().enumerate() {
-        let renamed = io(fs::rename(&scratch.0, etc.join(writes[i].0)));
-        let count = i + usize::from(renamed.is_ok());
-        if let Err(error) = renamed.and_then(|_| sync_dir(&etc)) {
+        let mut count = i;
+        let mut publish = || {
+            checkpoint()?;
+            io(fs::rename(&scratch.0, etc.join(writes[i].0)))?;
+            count += 1;
+            checkpoint()?;
+            sync_dir(&etc)?;
+            checkpoint()
+        };
+        if let Err(error) = publish() {
             let mut failures = vec![error];
             for j in (0..count).rev() {
                 let (name, mode, ..) = writes[j];

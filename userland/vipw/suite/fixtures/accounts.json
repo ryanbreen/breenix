@@ -66,6 +66,42 @@
       "kind": "file",
       "mode": "0700",
       "text": "#!/bin/sh\n[ \"$1\" = shadow ] || exit 1\nprintf \"%s\" 'test:!*:18002:0:90:7:2::\nbase:!:18001:0:90:7:::\n' > \"$1\"\n"
+    },
+    {
+      "path": "edit-add",
+      "kind": "file",
+      "mode": "0700",
+      "text": "#!/bin/sh\ncase \"$1\" in\npasswd) echo 'next:x:2200:2100::/:/bin/sh' >> \"$1\" ;;\nshadow) echo 'next:!:18002:0:90:7:::' >> \"$1\" ;;\n*) exit 1 ;;\nesac\n"
+    },
+    {
+      "path": "edit-delete",
+      "kind": "file",
+      "mode": "0700",
+      "text": "#!/bin/sh\nsed '/^base:/d' \"$1\" > new && cat new > \"$1\"\n"
+    },
+    {
+      "path": "edit-rename",
+      "kind": "file",
+      "mode": "0700",
+      "text": "#!/bin/sh\nsed 's/^base:/next:/' \"$1\" > new && cat new > \"$1\"\n"
+    },
+    {
+      "path": "edit-killed",
+      "kind": "file",
+      "mode": "0700",
+      "text": "#!/bin/sh\nsed '/^base:/d' \"$1\" > new && cat new > \"$1\"\n[ \"$1\" = passwd ] || kill -KILL $PPID\n"
+    },
+    {
+      "path": "edit-held",
+      "kind": "file",
+      "mode": "0700",
+      "text": "#!/bin/sh\nsed '/^base:/d' \"$1\" > new && cat new > \"$1\"\n[ \"$1\" = passwd ] || exit 0\nsleep 60 &\necho $! > ../../../holder\n"
+    },
+    {
+      "path": "check-held",
+      "kind": "file",
+      "mode": "0700",
+      "text": "#!/bin/sh\ncd ../../.. || exit 1\nln -s \"$(readlink /proc/$PPID/exe)\" vipw || exit 1\nmkdir two two/etc && chmod 755 two two/etc || exit 1\ncp -p db/etc/passwd db/etc/shadow db/etc/group db/etc/gshadow two/etc || exit 1\necho y | EDITOR=../../../edit-held ./vipw -R two || exit 1\nread -r holder < holder\ndir=$(readlink /proc/$holder/cwd)\ncase \"$dir\" in\n*/two/etc/.account-edit-*) echo held ;;\n*) echo \"not held: $dir\"; exit 1 ;;\nesac\nls -A \"$dir\" && echo empty\nkill $holder\nwhile readlink /proc/$holder/cwd > /dev/null 2>&1; do sleep 0.05; done\necho y | EDITOR=../../../edit-add ./vipw -R two || exit 1\nls -A two/etc\n"
     }
   ]
 }

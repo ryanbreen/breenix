@@ -1,0 +1,2 @@
+{prog}: group 'next' is in group but not in gshadow
+group changed. Edit gshadow too? [y/N] 

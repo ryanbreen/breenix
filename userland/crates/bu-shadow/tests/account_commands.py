@@ -101,8 +101,13 @@ with tempfile.TemporaryDirectory(dir=".") as temp:
     assert sorted(p.name for p in etc.iterdir()) == [".pwd.lock", "group", "gshadow", "passwd", "shadow"]
     foreign = etc / "group.lock"
     foreign.write_bytes(b"busy")
+    # The staged file belongs to the holder of that lock.
+    staged = etc / "group+"
+    staged.write_bytes(b"staged")
     run("gpasswd", "-a", "b", "wheel", success=False)
     assert foreign.read_bytes() == b"busy" and not (etc / "passwd.lock").exists()
+    assert staged.read_bytes() == b"staged"
+    staged.unlink()
     foreign.unlink()
 
     # The editor announces readiness only after the private copy exists.

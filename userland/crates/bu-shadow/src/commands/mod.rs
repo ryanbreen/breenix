@@ -151,17 +151,26 @@ pub fn renew(login: &str, old: &Secret, new: &Secret) -> Result<()> {
 }
 
 fn publish(root: &Path, old: &Db, db: &Db) -> Result<()> {
+    publish_at(root, old, db, &mut ac::journal::no_hook)
+}
+
+/// Run under `guarded`. Until the commit, the loss of this process leads to
+/// the original files.
+fn publish_at(root: &Path, old: &Db, db: &Db, hook: ac::journal::Hook) -> Result<()> {
     db.preflight()?;
+    let mut old = old.clone();
     if old.secrets.is_none() && db.secrets.is_some() {
-        // First use on systems without gshadow. Install a locked mirror
-        // before applying the requested mutation, including on rollback.
-        let mut baseline = old.clone();
-        let bytes = encode(groups::protected(&mut baseline), "gshadow")?;
-        ac::replace(root, "gshadow", &bytes, 0o600, &mut || Ok(()))?;
-        db.publish(root, &baseline)
-    } else {
-        db.publish(root, old)
+        // First use on a system without gshadow. This locked mirror of the
+        // old groups stays if the edit is undone.
+        let bytes = encode(groups::protected(&mut old), "gshadow")?;
+        ac::replace(root, "gshadow", &bytes, 0o600, &mut || {
+            hook("publish").map_err(ioerr)
+        })?;
     }
+    let writes = db.writes(root, &old)?;
+    ac::journal::begin(root, &writes, hook)?;
+    ac::replace_set(root, &writes, &mut || hook("publish").map_err(ioerr))?;
+    ac::journal::commit(root, hook)
 }
 
 fn guarded(root: &Path, old: &Db, op: impl FnOnce(&Path) -> Result<()>) -> Result<()> {

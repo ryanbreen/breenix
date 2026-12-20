@@ -1,0 +1,6 @@
+{prog}: group 'next' is in group but not in gshadow
+group 'wheel' is in gshadow but not in group
+group changed. Edit gshadow too? [y/N] vigr: group 'next' is in group but not in gshadow
+group 'wheel' is in gshadow but not in group
+Edit again? [y/N] 
+{prog}: the account files are unchanged
