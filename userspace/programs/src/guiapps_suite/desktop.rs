@@ -133,13 +133,13 @@ pub fn launch_each() -> CaseResult {
     let outcomes = [
         ("Terminal", "gui", "Terminal", ""),
         ("System Check", "gui", "Self-Check", ""),
-        ("Log Viewer", "terminal", "Terminal", "bless"),
+        ("Log Viewer", "terminal", "Terminal", "less"),
         ("Bounce", "gui", "Bounce", ""),
         ("Breenix Log", "gui", "Log Viewer", ""),
         ("Font Picker", "gui", "Font Picker", ""),
         ("Gus Kit", "gui", "Gus Kit", ""),
         ("Shell", "terminal", "Terminal", "shell"),
-        ("URL Fetch", "terminal", "Terminal", "burl"),
+        ("URL Fetch", "terminal", "Terminal", "curl"),
         ("cat", "terminal", "Terminal", "cat"),
         ("ls", "terminal", "Terminal", "exit"),
         ("echo", "terminal", "Terminal", "exit"),
@@ -154,6 +154,10 @@ pub fn launch_each() -> CaseResult {
     let entries: Vec<_> = catalog.lines().filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(|line| { let fields: Vec<_> = line.split('\t').collect();
             if fields.len() < 4 { return Err("malformed shipped catalog"); }
+            // The follow prompt identifies the mode but does not show the file name.
+            if fields[0] == "Log Viewer" && fields[3..] != ["/usr/bin/less", "--follow-name", "+F", "/var/log/kernel.log"] {
+                return Err("Log Viewer must follow the kernel log");
+            }
             Ok((fields[0], fields[2]))
         }).collect::<Result<_, _>>()?;
     if entries != outcomes.iter().map(|&(name, mode, _, _)| (name, mode)).collect::<Vec<_>>() {

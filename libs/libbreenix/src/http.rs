@@ -327,7 +327,7 @@ fn build_full_request(
     pos += 2;
 
     // Default headers
-    let defaults = b"Connection: close\r\nUser-Agent: burl/1.0 (Breenix)\r\nAccept-Encoding: identity\r\n";
+    let defaults = b"Connection: close\r\nUser-Agent: libbreenix/1.0 (Breenix)\r\nAccept-Encoding: identity\r\n";
     if pos + defaults.len() > buf.len() {
         return 0;
     }
