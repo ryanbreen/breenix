@@ -150,6 +150,13 @@ fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
         let bytes = word.as_bytes();
         if options && bytes.starts_with(b"-") {
             match bytes {
+                b"--version" => {
+                    return writeln!(
+                        io::stdout(),
+                        "sendmail (Breenix Wonderland) {}",
+                        env!("CARGO_PKG_VERSION")
+                    )
+                }
                 b"--help" => {
                     println!("{HELP}");
                     return Ok(());

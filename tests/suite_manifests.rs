@@ -561,7 +561,8 @@ fn source_suite(source: &str) -> Result<(Entry, Vec<Category>), String> {
 /// such paths, joined in order.
 fn source_suite_files(files: &[(String, String)]) -> Result<(Entry, Vec<Category>), String> {
     // The filesystem runner has two root-dependent views of the same table.
-    // Accept only this complete launch expression, so setup cannot hide a case or exit.
+    // Compare the complete function as Rust tokens so comments and formatting
+    // do not affect the guard. Deferring the VT display must keep the full table.
     const ROOT_MAIN: &str = r#"fn main() {
     let root = match filesystem_root::declared() {
         Ok(root) => root,
@@ -589,15 +590,17 @@ fn source_suite_files(files: &[(String, String)]) -> Result<(Entry, Vec<Category
         }
         return;
     }
-    if root == filesystem_root::RootFs::Breenfs { SUITE.run(); }
+    if root == filesystem_root::RootFs::Breenfs {
+        if matches!(selected, None | Some("breenfs-console" | "test-root" | "test-root/vt-lock")) {
+            suite(SUITE.id, SUITE.title, SUITE.categories).defer_display().run();
+        } else {
+            SUITE.run();
+        }
+    }
     suite(SUITE.id, SUITE.title, &SUITE.categories[..SUITE.categories.len() - 1]).run()
 }"#;
     let mut parsed = Vec::new();
     for (module, text) in files {
-        let normalized = if module.is_empty() && text.contains(ROOT_MAIN) {
-            text.replacen(ROOT_MAIN, "fn main() { SUITE.run() }", 1)
-        } else { text.clone() };
-        let text = &normalized;
         let file = syn::parse_file(text).map_err(|error| format!("{module:?} does not parse as Rust: {error}"))?;
         parsed.push((module.clone(), file));
     }
@@ -610,6 +613,13 @@ fn source_suite_files(files: &[(String, String)]) -> Result<(Entry, Vec<Category
             _ => None,
         })
         .ok_or_else(|| table_error("no fn main"))?;
+    use quote::ToTokens;
+    let normalized;
+    let main = if files[0].1.contains("filesystem_root") && main.to_token_stream().to_string()
+        == syn::parse_str::<syn::ItemFn>(ROOT_MAIN).unwrap().to_token_stream().to_string() {
+        normalized = syn::parse_quote!(fn main() { SUITE.run() });
+        &normalized
+    } else { main };
     let run_target = match main.block.stmts.last() {
         Some(syn::Stmt::Expr(syn::Expr::MethodCall(method), _)) if method.method == "run" && method.args.is_empty() => {
             match &*method.receiver {
@@ -1332,12 +1342,15 @@ fn filesystem_test_root_case_matches_the_guest() {
     let value: Value = serde_json::from_str(&fs::read_to_string(root.join("docs/suites/filesystem.json")).unwrap()).unwrap();
     let category = value["categories"].as_array().unwrap().iter().find(|c| c["id"] == "test-root").unwrap();
     assert_eq!(category["root"], "breenfs");
-    assert_eq!(category["cases"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect::<Vec<_>>(), ["root-is-breenfs", "mtime-ns"]);
+    assert_eq!(category["cases"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["root-is-breenfs", "mtime-ns", "keep-size", "punch-hole", "zero-range", "rmdir-loop",
+         "vt-lock", "seek-holes", "xattr-root", "xattr-user", "noatime"]);
     let mut errors = Vec::new();
     let manifest = read_manifest(&root.join("docs/suites/filesystem.json"), &mut errors).unwrap();
     assert!(errors.is_empty(), "filesystem manifest: {errors:?}");
     let (_, guest) = source_suite(&fs::read_to_string(root.join("userspace/programs/src/suite_filesystem.rs")).unwrap()).unwrap();
-    assert_eq!(guest.iter().find(|c| c.entry.id == "test-root"), manifest.categories.iter().find(|c| c.entry.id == "test-root"));
+    // Non-BreenFS roots omit exactly the last guest category.
+    assert_eq!(guest.last(), manifest.categories.iter().find(|c| c.entry.id == "test-root"));
 }
 
 #[test]
@@ -1362,6 +1375,9 @@ fn filesystem_writer_dispatch_keeps_the_manifest_guard() {
     let bypass = source.replace("if writer_selected {", "if true {");
     assert_ne!(bypass, source);
     assert!(source_suite(&bypass).is_err(), "an unconditional writer would hide the guest suite");
+    let truncated = source.replace("SUITE.categories).defer_display()", "&[]).defer_display()");
+    assert_ne!(truncated, source);
+    assert!(source_suite(&truncated).is_err(), "the deferred display must run the full table");
 }
 
 #[test]

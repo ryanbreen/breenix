@@ -65,7 +65,19 @@ fn installed_names_match_list_and_preserve_existing_files() {
         assert!(names.contains(command), "missing {command}");
     }
     #[cfg(not(target_os = "breenix"))]
-    assert_eq!(names, ["["].into_iter().chain(commands).collect::<Vec<_>>());
+    {
+        // The portable mirror ships core.tsv without the guest layout. The
+        // layout links each fsck-TYPE and mkfs-TYPE under both spellings.
+        let mut expected = vec!["[".to_owned()];
+        for command in commands {
+            expected.push(command.to_owned());
+            if command.starts_with("fsck-") || command.starts_with("mkfs-") {
+                expected.push(command.replacen('-', ".", 1));
+            }
+        }
+        expected.sort_unstable();
+        assert_eq!(names, expected);
+    }
     for mode in ["--symlink", "--hardlink"] {
         let dir = std::env::temp_dir().join(format!("bu-{}-{mode}", std::process::id()));
         fs::create_dir(&dir).unwrap();

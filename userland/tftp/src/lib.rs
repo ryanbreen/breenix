@@ -109,6 +109,13 @@ fn run(args: &[OsString]) -> io::Result<()> {
     let mut a = args.iter().map(|s| s.as_encoded_bytes());
     while let Some(b) = a.next() {
         match b {
+            b"--version" => {
+                return writeln!(
+                    io::stdout(),
+                    "tftp (Breenix Wonderland) {}",
+                    env!("CARGO_PKG_VERSION")
+                )
+            }
             b"--help" => {
                 println!("{HELP}");
                 return Ok(());

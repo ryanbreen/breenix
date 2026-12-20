@@ -33,6 +33,13 @@ impl Drop for Tty {
     }
 }
 fn run(args: &[OsString]) -> io::Result<()> {
+    if args.first().is_some_and(|v| v == "--version") {
+        return writeln!(
+            io::stdout(),
+            "telnet (Breenix Wonderland) {}",
+            env!("CARGO_PKG_VERSION")
+        );
+    }
     if args.first().is_some_and(|v| v == "--help") {
         println!("Usage: telnet HOST [PORT]\nConnect a terminal to a remote service. Press ^] for commands, then enter quit to disconnect.");
         return Ok(());
