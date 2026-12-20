@@ -429,7 +429,12 @@ def e10():
             same(body, bytes(b - (plain[i - n] if i >= n else 0) & 255 for i, b in enumerate(plain)))
     amounts = {n: header(flags=STDIN | 0x800, extra=u32(n)) + block(b"\x12a\x20\xa6\0\0" + END, 200) + ZERO
                for n in (0, 1, 16, 17)}
-    same([r[0] for r in lzop(list(amounts.values()))], [0, 0, 0, 1])
+    def undone(n):
+        out = bytearray(b"a" * 200)
+        for i in range(n or 200, 200):
+            out[i] = out[i] + out[i - n] & 255
+        return bytes(out)
+    same([r[:2] for r in lzop(list(amounts.values()))], [(0, undone(n)) for n in (0, 1, 16)] + [(1, b"")])
     # A filtered block that is stored, under each set of sums. No sum makes it
     # pass with a flag for packed bytes, even in the encoder's own output.
     plain, stored, tried = b"abc", b"a\1\1", {}
@@ -502,10 +507,43 @@ def e12():
     return "18 files, and 8 pairs of input and output"
 
 
+# A member with the stored name f meets something else with that name. /tmp is
+# mounted without devices, so this runs outside it.
+NAMES = """mkdir /w; cd /w; printf new >f; chmod 640 f; lzop -o a.lzo f; rm f; mkdir d
+for o in -dN -x -dfN -xf; do for k in none file link missing null device pipe dirlink dir; do
+rm -rf f t; case $k in
+file) printf old >f;; link) printf old >t; ln -s t f;; missing) ln -s t f;;
+null) ln -s /dev/null f;; device) mknod f c 1 3;; pipe) mkfifo f; timeout 5 cat f >got & ;;
+dirlink) ln -s d f;; dir) mkdir f;; esac
+lzop -q $o a.lzo 2>/dev/null; s=$?; case $k$s in pipe0) wait; t=$(cat got);; *) t=$(cat t 2>/dev/null);; esac
+# After a refusal no writer opens the pipe, so its reader is let go here.
+[ $k$s = pipe1 ] && : >f && wait
+echo $o $k $s $(stat -c '%F' f | tr ' ' -) $( [ $k = device ] && stat -c %a f) $([ -f f ] && cat f) ${t:-.}
+done; done"""
+
+
+def e13():
+    """A stored name that meets a file, link, pipe, device, or directory."""
+    got = container(NAMES).decode().splitlines()
+    want = []
+    for option in ("-dN", "-x"):
+        want += [f"{option} {row}" for row in (
+            "none 0 regular-file new .", "file 1 regular-file old .", "link 1 symbolic-link old old",
+            "missing 1 symbolic-link .", "null 1 symbolic-link .", "device 1 character-special-file 644 .",
+            "pipe 1 fifo .", "dirlink 1 symbolic-link .", "dir 1 directory .")]
+    for option in ("-dfN", "-xf"):
+        want += [f"{option} {row}" for row in (
+            "none 0 regular-file new .", "file 0 regular-file new .", "link 0 symbolic-link new new",
+            "missing 0 symbolic-link new new", "null 0 symbolic-link .", "device 0 character-special-file 640 .",
+            "pipe 0 fifo new", "dirlink 1 symbolic-link .", "dir 1 directory .")]
+    same(got, want)
+    return f"{len(want)} pairs of options and existing entries"
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    for number in range(1, 13):
+    for number in range(1, 14):
         experiment = globals()[f"e{number}"]
         print(f"E{number} {experiment.__doc__.splitlines()[0]}\n    {experiment()}", flush=True)
 

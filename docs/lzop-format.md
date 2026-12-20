@@ -5,7 +5,7 @@ from runs of one binary as a black box: lzop 1.04-2+b1, as the capture image
 installs it. No description of the format or of LZO, and no source code for
 either, was opened for them. The binary's own help and error text was seen.
 
-Each rule names the experiment that settled it. `E1` to `E12` are functions of
+Each rule names the experiment that settled it. `E1` to `E13` are functions of
 `userland/crates/bu-lzo/reference.py`, which checks them again:
 
     python3 userland/crates/bu-lzo/reference.py IMAGE_ID
@@ -180,6 +180,27 @@ the sums of packed bytes when a filter is on. (E10)
 **C9. The end mark** is a plain size of 0. After it, the magic bytes start
 another member. The file can also stop there, or go on with bytes of value 0. The
 reference warns about other bytes and exits with 2. (E11)
+
+## Restored names
+
+This is behavior of the command and not a rule of the format. A container holds
+a member with the stored name `f`, and the directory has an `f` already. E13
+runs the reference with `-dN` and `-x`, with and without `-f`.
+
+| Existing `f` | Without `-f` | With `-f` |
+| --- | --- | --- |
+| A file | Refused | The file gets the data |
+| A link to a file | Refused | The link stays, and the file gets the data |
+| A link to a missing name | Refused | The link stays, and the file is created |
+| A link to `/dev/null` | Refused | The link stays, and the device takes the data |
+| A character device | Refused | The device takes the data, and gets the stored permissions |
+| A FIFO | Refused | The reader gets the data |
+| A directory, or a link to one | Refused | Refused |
+
+A refusal exits with 1 and leaves `f` as it was. Ours does the same in each row,
+with two differences. It leaves the permissions of a device alone, because a
+compressed file should not change those of `/dev/null`. And the data reaches a
+file, link target, device, or FIFO only after the whole input has passed.
 
 ## What ours does differently
 
