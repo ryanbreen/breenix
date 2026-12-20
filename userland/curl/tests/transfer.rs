@@ -69,3 +69,24 @@ fn report_fields_survive_unknown_name() {
         .unwrap();
     assert!(time.parse::<f64>().unwrap() >= 0.);
 }
+
+#[test]
+fn silent_handshake_times_out_before_total_limit() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_curl"))
+        .args([
+            "-sk",
+            "--connect-timeout",
+            "0.1",
+            "-m",
+            "2",
+            "-w",
+            "%{http_code} %{time_total}",
+        ])
+        .arg(format!("https://{}/", listener.local_addr().unwrap()))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(28));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.strip_prefix("000 ").unwrap().parse::<f64>().unwrap() < 1.5);
+}

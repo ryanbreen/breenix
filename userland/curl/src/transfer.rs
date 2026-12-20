@@ -1,9 +1,11 @@
 use super::*;
 use bu_http::{url::Scheme, Response};
 use std::{
+    cell::Cell,
     fs::File,
     io::BufReader,
     net::{SocketAddr, TcpStream},
+    rc::Rc,
     time::{Duration, Instant},
 };
 const URL: Error = (3, "invalid URL");
@@ -28,11 +30,12 @@ fn transport(e: io::Error) -> Error {
 }
 struct Connection {
     tcp: TcpStream,
-    deadline: Option<Instant>,
+    deadline: Rc<Cell<Option<Instant>>>,
 }
 impl Connection {
     fn remaining(&self) -> io::Result<Option<Duration>> {
         self.deadline
+            .get()
             .map(|end| {
                 end.checked_duration_since(Instant::now())
                     .filter(|v| !v.is_zero())
@@ -43,17 +46,13 @@ impl Connection {
 }
 impl Read for Connection {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
-        if self.deadline.is_some() {
-            self.tcp.set_read_timeout(self.remaining()?)?
-        }
+        self.tcp.set_read_timeout(self.remaining()?)?;
         self.tcp.read(b)
     }
 }
 impl Write for Connection {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        if self.deadline.is_some() {
-            self.tcp.set_write_timeout(self.remaining()?)?
-        }
+        self.tcp.set_write_timeout(self.remaining()?)?;
         self.tcp.write(b)
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -61,6 +60,7 @@ impl Write for Connection {
     }
 }
 fn connect(opts: &Options, url: &Url, deadline: Option<Instant>) -> Result<Connection> {
+    let start = Instant::now();
     let mut addresses = Vec::new();
     for entry in opts.0.options.iter().filter(|o| o.name == "resolve") {
         let (host, rest) = split(entry.value.unwrap().as_bytes(), b':');
@@ -79,16 +79,14 @@ fn connect(opts: &Options, url: &Url, deadline: Option<Instant>) -> Result<Conne
         return Err(dns);
     }
     let timeout = duration(opts.get("connect-timeout"))?.unwrap_or(Duration::from_secs(300));
+    let end = start.checked_add(timeout).ok_or(BAD)?;
+    let end = deadline.map_or(end, |total| total.min(end));
     let tcp = bu_inet::try_addresses(&addresses, |addr| {
-        let remaining = deadline.map(|t| t.saturating_duration_since(Instant::now()));
-        let time = remaining.map_or(timeout, |t| t.min(timeout));
+        let time = end.saturating_duration_since(Instant::now());
         if time.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        let tcp = bu_inet::connect(addr, Some(time))?;
-        tcp.set_read_timeout(remaining)?;
-        tcp.set_write_timeout(remaining)?;
-        Ok(tcp)
+        bu_inet::connect(addr, Some(time))
     })
     .map_err(|e| {
         if transport(e) == TIME {
@@ -97,7 +95,14 @@ fn connect(opts: &Options, url: &Url, deadline: Option<Instant>) -> Result<Conne
             (7, "Failed to connect")
         }
     })?;
-    Ok(Connection { tcp, deadline })
+    Ok(Connection {
+        tcp,
+        deadline: Rc::new(Cell::new(if url.scheme == Scheme::Https {
+            Some(end)
+        } else {
+            deadline
+        })),
+    })
 }
 
 fn field(buf: &mut Vec<u8>, name: &[u8], value: &[u8]) -> Result<()> {
@@ -374,6 +379,8 @@ pub(super) fn fetch(
                     io::stderr().write_all(&[b"> ".as_slice(), split(&req, 10).0, b"\n"].concat());
             }
             let mut input = if url.scheme == Scheme::Https {
+                // TLS takes ownership of the stream. Release the connect deadline after negotiation.
+                let limit = tcp.deadline.clone();
                 let tls = bu_tls::Client::connect(tcp, &url.host, !opts.has("insecure")).map_err(
                     |e| {
                         if transport(e) == TIME {
@@ -383,6 +390,7 @@ pub(super) fn fetch(
                         }
                     },
                 )?;
+                limit.set(deadline);
                 send(tls, &req, body)?
             } else {
                 send(tcp, &req, body)?
