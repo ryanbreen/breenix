@@ -291,7 +291,7 @@ impl<'a> Field<'a> {
         self.number(value, 'u')
     }
 
-    fn file(&self, m: &fs::Metadata, code: u8, modifier: u8, zone: &Zone) -> String {
+    fn file(&self, _path: &Path, m: &fs::Metadata, code: u8, modifier: u8, zone: &Zone) -> String {
         let value = match code {
             b'a' => return self.number(u64::from(m.mode() & 0o7777), 'o'),
             b'A' => return self.text(bu_sys::mode_string(m.mode())),
@@ -322,6 +322,12 @@ impl<'a> Field<'a> {
 
             b'w' | b'W' => {
                 let Ok(created) = m.created() else {
+                    #[cfg(target_os = "linux")]
+                    if let Some((sec, ns)) =
+                        bu_sys::birth_time((_path != Path::new("-")).then_some(_path), m)
+                    {
+                        return self.time(zone, sec, ns, code == b'w');
+                    }
                     return if code == b'w' {
                         self.text("-".into())
                     } else {
@@ -477,7 +483,7 @@ impl Format<'_> {
                 }
                 _ => match record {
                     Record::Volume(s) => field.volume(s, code),
-                    Record::File(m) => field.file(m, code, modifier, &self.zone),
+                    Record::File(m) => field.file(path, m, code, modifier, &self.zone),
                 },
             };
             out.write_all(value.as_bytes())?;
