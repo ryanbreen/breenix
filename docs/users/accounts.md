@@ -100,10 +100,12 @@ may keep the name of a user who has no account, and may not add one.
 Two separate runs, vipw and then vipw -s, cannot add, delete, or rename an
 entry. The first would leave an account that the other commands refuse.
 
-Before these commands publish, they copy the four files and the new contents
-into the private directory, and a `publishing` file there then marks the set as
-incomplete. The copies, that file, and the directory are synced before the first
-database changes. The journal has one invariant:
+The private directory has one state file from its first entry to its last. It is
+`editing` at first. Before these commands publish, they save the four files and
+the new contents there. Each saved file gets its name when it is whole. The state
+file then lists them with their lengths and is renamed to `publishing`, which
+marks the set as incomplete. The copies, that file, and the directory are synced
+before the first database changes. The journal has one invariant:
 
 > The recovery copies are deleted only after a restore or a commit has been
 > verified by reading the published files back. Every other outcome keeps every
@@ -114,8 +116,8 @@ database changes. The journal has one invariant:
 
 A commit reads the four files back and compares them with what the writer
 intended. It then renames `publishing` to `settled`, and only a directory with
-that file loses its copies. The locks go first, then the copies, and `settled`
-last, so an interrupted release continues from where it stopped.
+that file loses its copies. `settled` goes last, so an interrupted release
+continues from where it stopped.
 
 If the writer dies before the commit, its cleanup child puts the original bytes
 back. If another command or the boot-time merge of factory accounts gets the
@@ -125,31 +127,35 @@ the private directories themselves and not for the lock files, and the writer's
 process ID does not matter. The holder of the record lock knows that the writer
 of any such directory has stopped.
 
-Recovery reads the four files and their copies before its first change. Each
-file must have its original contents, or the new contents that the copies record
-for it, and the four lock files must still be there. After it has put the
+Recovery reads the four files and their copies before its first change. The
+directory must have each file that `publishing` lists, and the four lock files
+must still be there. Each of the four files must have its original contents, or
+the new contents that the copies record for it. After recovery has put the
 originals back, it reads the four files again, and then settles the journal in
 the same way.
 
-A directory without `publishing` and `settled` should belong to a writer that had
-not replaced a database. Recovery checks that. The new contents are saved after
-the copies, so if the directory has any `replacement-` file, each database must
-equal its saved copy. Recovery then deletes the new contents first and the
-copies after them. Without a `replacement-` file the copies can be cut short, and
-they are deleted only if each is the start of its file.
+With `editing`, the writer had not replaced a database. Each copy must equal its
+database, and the copies that the writer had saved before another file must be
+there. Recovery then renames `editing` to `settled`.
 
-Recovery refuses any other state. An editor that ignores the record lock, or a C
-program that takes it with `lckpwdf`, can change a file before the recovery, or
-someone can remove a lock file or `publishing` by hand. A command that needs the
-record lock then fails and names the private directory, until an administrator
-decides:
+Recovery refuses any other state, and leaves the files as they are. That includes
+a directory that is not empty and has no state file, or that lacks another file
+that its state implies. Such a directory does not say whether a database was
+replaced, and recovery does not infer it from the contents. An editor that
+ignores the record lock, or a C program that takes it with `lckpwdf`, can also
+change a file before the recovery. A command that needs the record lock then
+fails and names the private directory, until an administrator decides:
 
 - To go back to the files from before the lost edit, copy each `original-` file
   in that directory over the database of that name, and run any account command.
-  It checks the files and removes the directory and the locks.
+  If the directory and the locks are whole, it checks the files and removes both.
+  If it still refuses, continue with the next step.
 - To keep the present files, first make the pairs consistent. Then move the
   directory to a name that does not start with `.account-edit-`, and remove
   `passwd.lock`, `shadow.lock`, `group.lock`, and `gshadow.lock`.
+
+A writer from before the state file was introduced leaves a directory without
+`editing`, or with an empty `publishing`. Recovery refuses those too.
 
 An error from the disk is also a refusal. The next command tries again.
 
