@@ -247,7 +247,7 @@ fn tracked_files_hold_no_private_site_value() {
     );
 }
 
-/// Asserts that a rule finds each text of the first list and none of the second.
+/// Runs a rule on texts it must find and texts it must allow.
 fn check_rule(rule: Rule, found: &[String], allowed: &[String]) {
     let missed: Vec<_> = found.iter().filter(|text| rule(text).is_empty()).collect();
     let flagged: Vec<_> = allowed
