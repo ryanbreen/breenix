@@ -210,6 +210,48 @@ fn clear_volatile(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Apply the table's `home` rows. A row whose account the image lacks is skipped.
+fn link_home_commands(root: &Path) -> Result<()> {
+    for line in crate::layout::TABLE.lines() {
+        let row: Vec<_> = line.split_whitespace().collect();
+        let ["home", source, directory, uid] = row[..] else { continue };
+        let uid = uid.parse().map_err(|_| "invalid layout user")?;
+        let Some(account) = crate::accounts::session::account_by_uid(root, uid) else { continue };
+        let home = root.join(account.home.trim_start_matches('/'));
+        link_commands(&root.join(source), &Path::new("/").join(source), &home, directory, (uid, account.gid))?;
+    }
+    Ok(())
+}
+
+/// Link each executable in `source`, under the name it has at `target`, into `directory`
+/// in `home`. A name that is already there stays as it is. Root does this in a directory
+/// that the user controls, so it goes only into real directories that the user owns.
+fn link_commands(source: &Path, target: &Path, home: &Path, directory: &str, owner: (u32, u32)) -> Result<()> {
+    let owned = |path: &Path| -> Result<bool> {
+        Ok(exists(path)? && {
+            let meta = io(fs::symlink_metadata(path), path)?;
+            meta.is_dir() && meta.uid() == owner.0
+        })
+    };
+    if !exists(source)? || !owned(home)? { return Ok(()); }
+    let directory = home.join(directory);
+    if !exists(&directory)? {
+        io(fs::create_dir(&directory), &directory)?;
+        io(fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)), &directory)?;
+        io(std::os::unix::fs::lchown(&directory, Some(owner.0), Some(owner.1)), &directory)?;
+    }
+    if !owned(&directory)? { return Ok(()); }
+    for entry in io(fs::read_dir(source), source)? {
+        let entry = io(entry, source)?;
+        let meta = io(entry.metadata(), &entry.path())?;
+        let link = directory.join(entry.file_name());
+        if !meta.is_file() || meta.mode() & 0o111 == 0 || exists(&link)? { continue; }
+        io(std::os::unix::fs::symlink(target.join(entry.file_name()), &link), &link)?;
+        io(std::os::unix::fs::lchown(&link, Some(owner.0), Some(owner.1)), &link)?;
+    }
+    Ok(())
+}
+
 pub fn prepare(root: &Path) -> Result<Vec<String>> {
     // Writable persistent roots own their configuration. Continue resetting
     // volatile state at boot without applying image factory defaults to /etc.
@@ -220,6 +262,7 @@ pub fn prepare(root: &Path) -> Result<Vec<String>> {
             && fields.next().is_some_and(|options| options.split(',').next() == Some("rw"))
     })) {
         clear_volatile(root)?;
+        link_home_commands(root)?;
         return Ok(Vec::new());
     }
     // Existing generations may predate new standard directories and log modes.
@@ -242,7 +285,9 @@ pub fn prepare(root: &Path) -> Result<Vec<String>> {
         }
     }
     clear_volatile(root)?;
-    reconcile_selected(root)
+    let conflicts = reconcile_selected(root)?;
+    link_home_commands(root)?;
+    Ok(conflicts)
 }
 
 /// Reconcile configuration without clearing live runtime state. This is also
@@ -398,6 +443,39 @@ mod tests {
         tree.factory("sub/file", b"refuse");
         std::os::unix::fs::symlink("..", tree.0.join("etc/sub")).unwrap();
         assert!(reconcile(&tree.0, "b", &mut || Ok(())).is_err());
+    }
+
+    #[test]
+    fn home_commands_are_linked_without_touching_what_the_user_has() {
+        let tree = Tree::new();
+        for name in ["demos", "home/bin"] { fs::create_dir_all(tree.0.join(name)).unwrap(); }
+        let owner = fs::metadata(tree.0.join("home")).map(|m| (m.uid(), m.gid())).unwrap();
+        for (name, mode) in [("new", 0o755), ("mine", 0o755), ("lib.sh", 0o644)] {
+            tree.put(&format!("demos/{name}"), b"shipped");
+            fs::set_permissions(tree.0.join("demos").join(name), fs::Permissions::from_mode(mode)).unwrap();
+        }
+        tree.put("home/bin/mine", b"edited");
+        let target = Path::new("/usr/share/demos");
+        let link = |home: &str, owner| link_commands(&tree.0.join("demos"), target, &tree.0.join(home), "bin", owner).unwrap();
+        let listed = |path: &str| {
+            let mut names: Vec<_> = fs::read_dir(tree.0.join(path)).unwrap().map(|e| e.unwrap().file_name()).collect();
+            names.sort();
+            names
+        };
+        // A home or a directory that belongs to someone else, or is a link, is left alone.
+        link("home", (owner.0 + 1, owner.1));
+        assert_eq!(listed("home/bin"), ["mine"]);
+        fs::create_dir_all(tree.0.join("other/outside")).unwrap();
+        std::os::unix::fs::symlink("outside", tree.0.join("other/bin")).unwrap();
+        link("other", owner);
+        assert!(listed("other/outside").is_empty());
+        // Each boot repeats the work, and the first one may have to make the directory.
+        fs::create_dir(tree.0.join("fresh")).unwrap();
+        for _ in 0..2 { link("home", owner); link("fresh", owner); }
+        assert_eq!(listed("home/bin"), ["mine", "new"]);
+        assert_eq!(tree.read("home/bin/mine"), b"edited");
+        assert_eq!(listed("fresh/bin"), ["mine", "new"]);
+        assert_eq!(fs::read_link(tree.0.join("home/bin/new")).unwrap(), target.join("new"));
     }
 
     #[test]

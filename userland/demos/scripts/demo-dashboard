@@ -1,0 +1,112 @@
+#!/bin/sh
+# demo-dashboard: Watch processor, memory, disks, sockets, and processes live
+#
+# Usage: demo-dashboard [--once | --check] [SECONDS]
+#
+# Redraw every SECONDS (default 2) until q. --once prints one frame, and --check draws
+# a recorded reading, then confirms that each live source answers.
+self=$(readlink -f "$0")
+. "${self%/*}/lib.sh"
+
+if [ -z "$once" ] && [ -t 1 ]; then
+    rm -rf "$work"
+    DEMO_COLOR=always
+    export DEMO_COLOR
+    exec watch --color --no-title --interval "${1:-2}" --exec "$self" --once
+fi
+
+if [ -n "$check" ]; then
+    # One recorded reading of each source, so the frame is the same on every run.
+    read_uptime() { echo ' 18:18:13 up  1:34,  2 users,  load average: 1.23, 0.87, 0.46'; }
+    read_cpu() {
+        cat <<'END'
+procs -----------memory---------- ---swap-- -----io---- -system-- -------cpu-------
+ r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st gu
+ 0  1      0 3149224 126971 464856    0    0    39   118 6484 6784  1  2 97  0  0  0
+ 2  0      0 3149348 126971 464856    0    0     0    20 6133 6357 48 16 36  0  0  0
+END
+    }
+    read_memory() {
+        cat <<'END'
+               total        used        free      shared  buff/cache   available
+Mem:      4160606208  3723542528   125128960      413696   311934720   437063680
+Swap:     1073741824    10737418  1063004406
+END
+    }
+    read_disks() {
+        cat <<'END'
+Filesystem     1024-blocks     Used Available Capacity Mounted on
+/dev/disk0p2      16777216 12079595   4697621      72% /
+/dev/disk1        67108864  2013266  65095598       3% /home
+END
+    }
+    read_processes() {
+        cat <<'END'
+    PID USER     %CPU %MEM   RSS COMMAND
+    412 wrb      41.5  2.1 87040 cargo
+    167 root      9.3  0.5 24268 bwm
+     41 wrb       0.4  0.1  4280 bterm
+      1 root      0.0  0.0   592 init
+END
+    }
+    read_sockets() {
+        cat <<'END'
+State  Recv-Q Send-Q Local Address:Port Peer Address:Port
+LISTEN 0      0      127.0.0.1:22       0.0.0.0:*
+ESTAB  0      0      127.0.0.1:22       127.0.0.1:50222
+ESTAB  0      0      127.0.0.1:50222    127.0.0.1:22
+END
+    }
+else
+    read_uptime() { uptime; }
+    read_cpu() { vmstat 1 2; }
+    read_memory() { free -b; }
+    read_disks() { df -P -k; }
+    read_processes() { ps -eo pid,user,pcpu,pmem,rss,comm --sort=-pcpu; }
+    read_sockets() { ss -tan; }
+fi
+
+read_uptime > "$work/uptime"
+read_processes > "$work/processes"
+read_sockets > "$work/sockets"
+up=$(sed -E 's/.* up +//; s/, +[0-9]+ users?.*//' "$work/uptime")
+load=$(sed -E 's/.*load average: //' "$work/uptime")
+if [ -n "$check" ]; then where=breenix; else where=$(uname -n); fi
+banner "$where    up $up    load $load"
+
+section "Resources"
+{
+    # vmstat's second row covers the last second. Its first covers the whole boot.
+    read_cpu | awk '
+        $1 == "r" { for (i = 1; i <= NF; i++) at[$i] = i }
+        END { printf "cpu\t%d\t%d%% user, %d%% system\n", 100 - $at["id"], $at["us"], $at["sy"] }'
+    read_memory | awk '
+        function size(bytes) { return bytes < 1073741824 ? int(bytes / 1048576) "M" : sprintf("%.1fG", bytes / 1073741824) }
+        $1 == "Mem:" { printf "memory\t%d\t%s of %s\n", $3 * 100 / $2, size($3), size($2) }
+        $1 == "Swap:" && $2 { printf "swap\t%d\t%s of %s\n", $3 * 100 / $2, size($3), size($2) }'
+    read_disks | awk 'NR > 1 { print $6 "\t" $5 "\t" $3 "\t" $2 }' |
+        numfmt --delimiter="$tab" --field=3,4 --from-unit=1024 --to=iec |
+        awk -F '\t' '{ print $1 "\t" $2 "\t" $3 " of " $4 }'
+} | meters
+
+section "Busiest processes"
+rows=$((${LINES:-24} - 17))
+if [ "$rows" -lt 5 ]; then rows=5; fi
+head -n "$((rows + 1))" "$work/processes" |
+    numfmt --header --field=5 --from-unit=1024 --to=iec |
+    awk -v OFS='\t' '{ $1 = $1; print }' | table -R 1,3,4,5
+
+section "Sockets"
+awk 'NR > 1 { print $1 }' "$work/sockets" | sort | uniq -c | counted | chart
+
+if [ -n "$check" ]; then
+    section "Live sources"
+    answers() { [ "$("$@" | wc -l)" -gt 0 ]; }
+    expect uptime answers uptime
+    expect vmstat answers vmstat
+    expect free answers free -b
+    expect df answers df -P -k
+    expect ps answers ps -eo pid,user,pcpu,pmem,rss,comm --sort=-pcpu
+    expect ss answers ss -tan
+fi
+finish "$(($(wc -l < "$work/processes") - 1)) processes, $(($(wc -l < "$work/sockets") - 1)) TCP sockets"

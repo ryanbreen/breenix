@@ -1,0 +1,88 @@
+#!/bin/sh
+# demo-users: Audit accounts, administrators, set-ID programs, and open directories
+#
+# Usage: demo-users [--check] [DIRECTORY]...
+#
+# Look for risky permissions under each DIRECTORY (default /bin /sbin /usr /etc /tmp).
+# --check audits recorded accounts and a small tree of its own.
+self=$(readlink -f "$0")
+. "${self%/*}/lib.sh"
+
+if [ -n "$check" ]; then
+    mkdir "$work/tree"
+    cd "$work/tree" || exit 1
+    mkdir drop private shared
+    for name in helper mailer notes plan secret; do echo "$name" > "$name"; done
+    chmod 4755 helper
+    chmod 2755 mailer
+    chmod 644 notes
+    chmod 666 plan
+    chmod 600 secret
+    chmod 1777 shared
+    chmod 777 drop
+    chmod 700 private
+    set -- .
+    accounts() {
+        cat <<'END'
+root:x:0:0:root:/root:/bin/sh
+daemon:x:1:1:daemon:/:/bin/nologin
+ada:x:1000:1000:Ada:/home/ada:/bin/bsh
+bob:x:1001:1001:Bob:/home/bob:/bin/bsh
+backup:x:34:34:backup:/var/backups:/bin/false
+END
+    }
+    admins() { echo 'wheel:x:10:ada'; }
+else
+    if [ $# -eq 0 ]; then set -- /bin /sbin /usr /etc /tmp; fi
+    accounts() { getent passwd; }
+    admins() { getent group wheel; }
+fi
+
+banner "User and permission audit" "run by $(if [ -n "$check" ]; then echo a fixed account; else id -un; fi)"
+
+section "Accounts"
+accounts | sort -t : -k 3,3n > "$work/accounts"
+awk -F : -v OFS='\t' '{
+    kind = $3 == 0 ? "superuser" : $7 ~ /(nologin|false)$/ ? "no login" : $3 < 1000 ? "system" : "person"
+    print $1, $3, $4, kind, $7
+}' "$work/accounts" | table -N ACCOUNT,UID,GID,KIND,SHELL -R UID,GID
+
+section "Who can become root"
+admins | cut -d : -f 4 | tr ',' '\n' | sort | sed '/^$/d' > "$work/admins"
+if [ -s "$work/admins" ]; then
+    while read -r admin; do
+        field "$admin" "member of wheel"
+    done < "$work/admins"
+else
+    field "wheel" "no members"
+fi
+roots=$(awk -F : '$3 == 0' "$work/accounts" | wc -l | tr -d ' ')
+expect "only root has user ID 0" [ "$roots" -eq 1 ]
+twins=$(cut -d : -f 3 "$work/accounts" | sort | uniq -d | wc -l | tr -d ' ')
+expect "no two accounts share a user ID" [ "$twins" -eq 0 ]
+if [ -n "$check" ]; then
+    expect "getent and id agree about root" \
+        [ "$(getent passwd root | cut -d : -f 3)" = "$(id -u root)" ]
+fi
+
+section "Programs that run as their owner or group"
+find "$@" -xdev -type f -perm /6000 -print0 2>/dev/null | sort -z > "$work/setid"
+if [ -n "$check" ]; then format='%A\t%a\t%n\n'; else format='%A\t%a\t%U:%G\t%n\n'; fi
+xargs -0 -r stat --printf "$format" < "$work/setid" > "$work/rows"
+if [ -n "$check" ]; then
+    table -N MODE,OCTAL,FILE < "$work/rows"
+else
+    table -N MODE,OCTAL,OWNER,FILE < "$work/rows"
+fi
+
+section "Writable by everyone"
+find "$@" -xdev -type d -perm -0002 ! -perm -1000 2>/dev/null | sort > "$work/open"
+find "$@" -xdev -type f -perm -0002 2>/dev/null | sort >> "$work/open"
+open=$(wc -l < "$work/open" | tr -d ' ')
+if [ "$open" -eq 0 ]; then
+    pass "nothing is open to everyone"
+else
+    sed "s/^/  $yellow! $reset/" "$work/open"
+fi
+
+finish "$(wc -l < "$work/accounts" | tr -d ' ') accounts, $(wc -l < "$work/rows" | tr -d ' ') set-ID programs, $open open to everyone"

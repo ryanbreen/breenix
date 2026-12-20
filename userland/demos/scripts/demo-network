@@ -1,0 +1,76 @@
+#!/bin/sh
+# demo-network: Check a site from its name to its page, then the local sockets
+#
+# Usage: demo-network [--check] [NAME]
+#
+# NAME defaults to example.com. --check stays off the network. It reads recorded
+# answers for the name and the echoes, and fetches a page that nc serves on this box.
+self=$(readlink -f "$0")
+. "${self%/*}/lib.sh"
+
+name=${1:-example.com}
+url=https://$name/
+if [ -n "$check" ]; then
+    seq 1 100 > "$work/page"
+    serve "$work/page"
+    dig() {
+        printf ';; ANSWER SECTION:\n'
+        case $2 in
+            AAAA) printf 'example.com.\t\t300\tIN\tAAAA\t2001:db8::10\n' ;;
+            A) printf 'example.com.\t\t300\tIN\tA\t192.0.2.%s\n' 10 11 ;;
+        esac
+        printf '\n;; Query time: 9 msec\n'
+    }
+    host() { echo 'example.com mail is handled by 10 mail.example.com.'; }
+    ping() {
+        echo '4 packets transmitted, 4 received, 0% packet loss, time 3004ms'
+        echo 'rtt min/avg/max/mdev = 9.120/10.415/12.066/1.072 ms'
+    }
+fi
+
+banner "Network check" "$name"
+
+section "Name"
+{
+    dig "$name" A
+    dig "$name" AAAA
+} | sed -n '/^;; ANSWER SECTION:/,/^$/{/^;/d;/^$/d;p;}' > "$work/answers"
+awk -v OFS='\t' '{ print $4, $5, $2 "s" }' "$work/answers" | table -N TYPE,ADDRESS,TTL -R TTL
+addresses=$(wc -l < "$work/answers" | tr -d ' ')
+expect "$name resolves" [ "$addresses" -gt 0 ]
+mail=$(host "$name" | sed -n 's/.*mail is handled by //p' | head -n 1)
+field "Mail" "${mail:-none}"
+
+section "Reachability"
+if ping -c 4 "$name" > "$work/ping" 2>&1; then
+    field "Packets" "$(sed -n -E 's/.*, ([0-9.]+% packet loss).*/\1/p' "$work/ping")"
+    field "Round trip" "$(sed -n -E 's|.*= [0-9.]+/([0-9.]+)/([0-9.]+).*|\1 ms average, \2 ms worst|p' "$work/ping")"
+    pass "$name answers echo requests"
+else
+    fail "$(tail -n 1 "$work/ping")"
+fi
+
+section "Page"
+if [ -n "$check" ]; then tries=1; else tries='1 2 3'; fi
+for try in $tries; do
+    curl -sS -o "$work/body" -w '%{time_total} %{http_code} %{size_download} %{remote_ip}\n' "$url" ||
+        fail "fetch $try of $url"
+done > "$work/fetches"
+read -r seconds status size address < "$work/fetches"
+expect "the page arrives" [ "$status" = 200 ]
+field "Status" "$status"
+field "Size" "$(human "$size")"
+field "Served by" "$address"
+if [ -z "$check" ]; then
+    awk -v OFS='\t' '{ print int($1 * 1000 + 0.5), "fetch " NR " (ms)" }' "$work/fetches" | chart
+fi
+
+section "This box"
+ss -tan > "$work/sockets"
+expect "ss lists the sockets" [ $? -eq 0 ]
+if [ -z "$check" ]; then
+    awk 'NR > 1 { print $1 }' "$work/sockets" | sort | uniq -c | counted | chart
+    awk -v OFS='\t' '$1 == "LISTEN" { print $4 }' "$work/sockets" | sort -u | table -N "LISTENING ON"
+fi
+
+finish "$name has $addresses addresses, and its page is $(human "$size")"

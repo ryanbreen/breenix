@@ -23,6 +23,15 @@ from the home partition. A v1 record continues to select its generation's
 own `/etc`. The namespace's directory lookup, parent traversal and working
 directory reconstruction use the selected bindings.
 
+`/home` is a disk of its own, so an image cannot put files there. A `home` row
+names a source directory, a directory under the account's home, and a user ID.
+At boot, before services start, init links the source's executables into that
+directory. The one row links the [demos](../../userland/demos/README.md)
+from `/usr/share/demos` into `~/bin` of user 1000. Init makes the directory when
+it is missing and leaves a name that is already there alone. It skips a home or
+directory that the account does not own, or that is a symbolic link. A name that
+the user deletes comes back at the next boot.
+
 The install intent carries `previous-userland` from the recorded current
 slot's install identity. On the first v2 install, that complete v1 generation
 supplies the initial `/etc` and `/var`; a legacy flat install supplies its

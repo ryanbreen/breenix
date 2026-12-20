@@ -1,0 +1,25 @@
+╭────────────────────────────────────────────────────────────────────────────╮
+│ Process tree and signals                                                   │
+│ three workers under one shell                                              │
+╰────────────────────────────────────────────────────────────────────────────╯
+
+── The tree ──────────────────────────────────────────────────────────────────
+  Workers          3
+  ✓ pgrep finds both sleepers
+  ✓ kill -0 finds the worker
+
+── Signals ───────────────────────────────────────────────────────────────────
+  USR1 twice       counted 1, then counted 2
+  TERM, caught     cleaned up after 2 signals, exit status 0
+  TERM             exit status 143
+  KILL             exit status 137
+
+── Deadlines ─────────────────────────────────────────────────────────────────
+  timeout          exit status 124 after 0.2 s
+  timeout -s KILL  exit status 137
+  ✓ a quick command keeps its own status
+  ✓ no child is left
+
+╭────────────────────────────────────────────────────────────────────────────╮
+│ 3 workers, 4 signals, 2 deadlines                                          │
+╰────────────────────────────────────────────────────────────────────────────╯

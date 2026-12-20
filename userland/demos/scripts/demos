@@ -1,0 +1,30 @@
+#!/bin/sh
+# demos: List the sysop demos, one line each
+#
+# Usage: demos
+#        demos NAME [ARGUMENT]...
+#
+# With NAME, run that demo. "logs" and "demo-logs" both name demo-logs.
+self=$(readlink -f "$0")
+. "${self%/*}/lib.sh"
+
+if [ $# -gt 0 ]; then
+    name=demo-${1#demo-}
+    shift
+    case $name in
+        */*) ;;
+        *) if [ -x "${self%/*}/$name" ]; then
+               rm -rf "$work"
+               exec "${self%/*}/$name" "$@"
+           fi ;;
+    esac
+    echo "demos: no demo is called ${name#demo-}. Run demos for the list." >&2
+    exit 2
+fi
+
+banner "Breenix sysop demos" "Realistic chains of the system's own commands"
+echo
+for script in "${self%/*}"/demo-*; do
+    sed -n '2s/^# \([^:]*\): /\1\t/p' "$script"
+done | table -N COMMAND,SHOWS
+finish "$(ls "${self%/*}"/demo-* | wc -l | tr -d ' ') demos. Each takes --check for a fixed run and --help for its options."

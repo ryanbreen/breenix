@@ -1,0 +1,69 @@
+#!/bin/sh
+# demo-text: Compare the words of two web pages with tr, sort, comm, and join
+#
+# Usage: demo-text [--check] [URL URL]
+#
+# The pages default to two about the example domains. --check fetches two
+# fixed pages that nc serves on this box.
+self=$(readlink -f "$0")
+. "${self%/*}/lib.sh"
+
+first=${1:-https://example.com/}
+second=${2:-https://www.iana.org/help/example-domains}
+if [ -n "$check" ]; then
+    cat > "$work/first.html" <<'END'
+<html><head><title>Harbor log</title><style>p { color: navy; }</style></head>
+<body><h1>Harbor log</h1>
+<p>The ferry left the harbor at dawn. The tide was low, and the harbor was quiet.</p>
+<p>Two gulls followed the ferry &amp; its crew.</p></body></html>
+END
+    cat > "$work/second.html" <<'END'
+<html><head><title>Ferry notes</title></head>
+<body><h1>Ferry notes</h1>
+<p>The crew painted the ferry at low tide. The paint was blue.</p>
+<p>The ferry returned to the harbor, and the crew rested.</p></body></html>
+END
+    serve "$work/first.html"
+    first=$url
+    serve "$work/second.html"
+    second=$url
+fi
+
+banner "Two pages, word by word"
+
+# words URL NAME: the page's words with their counts, sorted by word
+words() {
+    curl -sSL "$1" > "$work/$2.page" || return 1
+    tr '\n' ' ' < "$work/$2.page" |
+        sed -E -e 's/<(style|script)[^>]*>[^<]*<\/(style|script)>//g' -e 's/<[^>]*>/ /g' -e 's/&[a-z]+;/ /g' |
+        tr '[:upper:]' '[:lower:]' | tr -cs '[:alpha:]' '\n' | sed '/^.\{0,2\}$/d' |
+        sort | uniq -c | awk -v OFS='\t' '{ print $2, $1 }' > "$work/$2"
+}
+
+section "Pages"
+for page in first second; do
+    if [ "$page" = first ]; then url=$first; else url=$second; fi
+    if words "$url" "$page"; then
+        title=$(tr '\n' ' ' < "$work/$page.page" | sed -n -E 's/.*<title>([^<]*)<\/title>.*/\1/p')
+        field "$title" "$(awk '{ sum += $2 } END { print sum + 0 }' "$work/$page") words, $(wc -l < "$work/$page" | tr -d ' ') different"
+    else
+        fail "cannot read $url"
+        : > "$work/$page"
+    fi
+done
+
+section "Most used in both"
+join -t "$tab" "$work/first" "$work/second" | awk -F '\t' -v OFS='\t' '{ print $1, $2, $3, $2 + $3 }' |
+    sort -t "$tab" -k4,4nr -k1,1 | head -n 8 | table -N WORD,FIRST,SECOND,TOTAL -R FIRST,SECOND,TOTAL
+
+section "Vocabulary"
+cut -f 1 "$work/first" > "$work/a"
+cut -f 1 "$work/second" > "$work/b"
+{
+    printf '%s\tonly in the first\n' "$(comm -23 "$work/a" "$work/b" | wc -l)"
+    printf '%s\tonly in the second\n' "$(comm -13 "$work/a" "$work/b" | wc -l)"
+    printf '%s\tin both\n' "$(comm -12 "$work/a" "$work/b" | wc -l)"
+} | chart
+comm -13 "$work/a" "$work/b" | paste -s -d ' ' - | fold -s -w "$((width - 4))" | head -n 3 | sed 's/^/  /'
+
+finish "The pages share $(comm -12 "$work/a" "$work/b" | wc -l | tr -d ' ') of $(sort -u "$work/a" "$work/b" | wc -l | tr -d ' ') words"

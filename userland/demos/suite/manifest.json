@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "program": "demos",
+  "binary": "demos",
+  "cases": [
+    {"id": "index", "argv": ["demos"], "source": "manual", "timeout_ms": 20000},
+    {"id": "backup", "argv": ["demo-backup", "--check"], "source": "manual", "timeout_ms": 20000},
+    {"id": "compress", "argv": ["demo-compress", "--check"], "source": "manual", "timeout_ms": 20000},
+    {"id": "dashboard", "argv": ["demo-dashboard", "--check"], "source": "manual", "timeout_ms": 20000},
+    {"id": "disk", "argv": ["demo-disk", "--check"], "source": "manual", "timeout_ms": 20000},
+    {"id": "logs", "argv": ["demo-logs", "--check"], "source": "manual", "timeout_ms": 20000},
+    {"id": "network", "argv": ["demo-network", "--check"], "source": "manual", "timeout_ms": 20000},
+    {"id": "patch", "argv": ["demo-patch", "--check"], "source": "manual", "timeout_ms": 20000},
+    {"id": "signals", "argv": ["demo-signals", "--check"], "source": "manual", "timeout_ms": 20000},
+    {"id": "text", "argv": ["demo-text", "--check"], "source": "manual", "timeout_ms": 20000},
+    {"id": "users", "argv": ["demo-users", "--check"], "source": "manual", "timeout_ms": 20000}
+  ]
+}

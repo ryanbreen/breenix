@@ -1,0 +1,64 @@
+#!/bin/sh
+# demo-disk: Find what fills a directory, by folder, file, type, and age
+#
+# Usage: demo-disk [--check] [DIRECTORY]
+#
+# DIRECTORY defaults to /usr. --check measures a small tree of its own.
+self=$(readlink -f "$0")
+. "${self%/*}/lib.sh"
+
+root=${1:-/usr}
+if [ -n "$check" ]; then
+    root=$work/tree
+    mkdir -p "$root/logs" "$root/media" "$root/src"
+    seq 1 60000 > "$root/logs/app.log"
+    seq 1 9000 > "$root/logs/old.log"
+    touch -d '2020-01-01' "$root/logs/old.log"
+    head -c 700000 /dev/zero > "$root/media/blank.img"
+    seq 1 2000 | gzip -n > "$root/media/list.gz"
+    printf '#!/bin/sh\necho hello\n' > "$root/src/hello"
+fi
+if ! cd "$root"; then exit 1; fi
+if [ -n "$check" ]; then title="a fixed tree"; else title=$root; fi
+banner "Disk report" "$title"
+
+if [ -z "$check" ]; then
+    section "Filesystem"
+    df -P -k . | awk 'NR > 1 { print $6 "\t" $5 "\t" $3 "\t" $2 }' |
+        numfmt --delimiter="$tab" --field=3,4 --from-unit=1024 --to=iec |
+        awk -F '\t' '{ print $1 "\t" $2 "\t" $3 " of " $4 }' | meters
+fi
+
+section "Largest folders"
+du -h --max-depth=1 . 2>/dev/null | sort -rh | sed 1d | head -n 8 > "$work/folders"
+if [ -n "$check" ]; then
+    # A directory's own blocks depend on the filesystem, so a fixed run shows the order.
+    cut -f 2 "$work/folders" | table -N FOLDER
+else
+    table -N SIZE,FOLDER -R SIZE < "$work/folders"
+fi
+
+section "Largest files"
+find . -type f -printf '%s\t%TY-%Tm-%Td\t%P\n' 2>/dev/null | sort -k1,1nr -k3 > "$work/files"
+head -n 8 "$work/files" | \
+    numfmt --delimiter="$tab" --field=1 --to=iec --suffix=B > "$work/largest"
+if [ -n "$check" ]; then
+    cut -f 1,3 "$work/largest" | table -N SIZE,FILE -R SIZE
+else
+    table -N SIZE,CHANGED,FILE -R SIZE < "$work/largest"
+fi
+
+section "Types in the 200 largest files"
+head -n 200 "$work/files" | cut -f 3- | tr '\n' '\0' | xargs -0 file -b |
+    sed -E 's/,.*//' | sort | uniq -c | sort -k1,1nr -k2 | head -n 6 | counted | chart
+
+section "Links and age"
+stale=$(find . -type f -mtime +365 2>/dev/null | wc -l | tr -d ' ')
+field "Over a year old" "$stale"
+field "Hard-linked" "$(find . -type f -links +1 2>/dev/null | wc -l | tr -d ' ')"
+largest=$(head -n 1 "$work/files" | cut -f 3-)
+field "Largest is" "$(stat -c '%A, %h link, %s bytes' "$largest")"
+
+files=$(wc -l < "$work/files" | tr -d ' ')
+bytes=$(awk -F '\t' '{ sum += $1 } END { printf "%.0f", sum }' "$work/files")
+finish "$files files hold $(human "$bytes")"

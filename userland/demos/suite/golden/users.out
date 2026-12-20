@@ -1,0 +1,31 @@
+╭────────────────────────────────────────────────────────────────────────────╮
+│ User and permission audit                                                  │
+│ run by a fixed account                                                     │
+╰────────────────────────────────────────────────────────────────────────────╯
+
+── Accounts ──────────────────────────────────────────────────────────────────
+  ACCOUNT   UID   GID  KIND       SHELL
+  root        0     0  superuser  /bin/sh
+  daemon      1     1  no login   /bin/nologin
+  backup     34    34  no login   /bin/false
+  ada      1000  1000  person     /bin/bsh
+  bob      1001  1001  person     /bin/bsh
+
+── Who can become root ───────────────────────────────────────────────────────
+  ada              member of wheel
+  ✓ only root has user ID 0
+  ✓ no two accounts share a user ID
+  ✓ getent and id agree about root
+
+── Programs that run as their owner or group ─────────────────────────────────
+  MODE        OCTAL  FILE
+  -rwsr-xr-x  4755   ./helper
+  -rwxr-sr-x  2755   ./mailer
+
+── Writable by everyone ──────────────────────────────────────────────────────
+  ! ./drop
+  ! ./plan
+
+╭────────────────────────────────────────────────────────────────────────────╮
+│ 5 accounts, 2 set-ID programs, 2 open to everyone                          │
+╰────────────────────────────────────────────────────────────────────────────╯

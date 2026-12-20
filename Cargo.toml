@@ -223,6 +223,9 @@ name = "breengel_gpu_only"
 name = "bssh_auth_close_structure"
 
 [[test]]
+name = "bsh_path"
+
+[[test]]
 name = "bterm_exit_row"
 
 [[test]]

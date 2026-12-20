@@ -1,0 +1,53 @@
+#!/bin/sh
+# demo-compress: Race gzip, bzip2, xz, and lzop over the same file
+#
+# Usage: demo-compress [--check] [FILE]
+#
+# FILE defaults to a tar archive of the manual pages. --check packs a fixed text and
+# leaves out sizes and times, which differ between encoders and machines.
+self=$(readlink -f "$0")
+. "${self%/*}/lib.sh"
+
+input=${1-}
+title=$input
+if [ -n "$check" ]; then
+    input=$work/input
+    title="a fixed text"
+    seq -f 'record %05g of the fixed text' 1 8000 > "$input"
+elif [ -z "$input" ]; then
+    input=$work/input
+    title="the manual pages, as one tar archive"
+    tar -C /usr/share -cf "$input" man
+fi
+if [ ! -r "$input" ]; then
+    echo "demo-compress: cannot read $input" >&2
+    exit 1
+fi
+size=$(wc -c < "$input" | tr -d ' ')
+banner "Compression shootout" "$title, $(human "$size")"
+
+section "Packing"
+for tool in gzip bzip2 xz lzop; do
+    env time -f '%e' -o "$work/packing" "$tool" -c < "$input" > "$work/$tool"
+    env time -f '%e' -o "$work/unpacking" "$tool" -dc < "$work/$tool" > "$work/back"
+    expect "$tool returns the same bytes" cmp -s "$input" "$work/back"
+    packed=$(wc -c < "$work/$tool" | tr -d ' ')
+    printf '%s\t%s\t%s\t%s\t%s\n' "$packed" "$tool" "$((packed * 100 / (size + 1)))%" \
+        "$(tail -n 1 "$work/packing")s" "$(tail -n 1 "$work/unpacking")s" >> "$work/results"
+done
+
+if [ -n "$check" ]; then
+    smaller=$(awk -F '\t' -v size="$size" '$1 * 2 < size' "$work/results" | wc -l | tr -d ' ')
+    expect "all four halve it" [ "$smaller" -eq 4 ]
+    finish "4 tools, 4 round trips"
+fi
+
+section "Results, smallest first"
+sort -n "$work/results" > "$work/ranked"
+numfmt --delimiter="$tab" --field=1 --to=iec --suffix=B < "$work/ranked" |
+    awk -F '\t' -v OFS='\t' '{ print $2, $1, $3, $4, $5 }' |
+    table -N TOOL,SIZE,RATIO,PACK,UNPACK -R SIZE,RATIO,PACK,UNPACK
+echo
+cut -f 1,2 "$work/ranked" | chart
+
+finish "$(head -n 1 "$work/ranked" | cut -f 2) is smallest, and $(sort -t "$tab" -k 4,4n "$work/ranked" | head -n 1 | cut -f 2) packs fastest"

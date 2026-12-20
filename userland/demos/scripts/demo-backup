@@ -1,0 +1,63 @@
+#!/bin/sh
+# demo-backup: Archive a directory, restore it, and verify every checksum
+#
+# Usage: demo-backup [--check] [DIRECTORY]
+#
+# Back up DIRECTORY (default /usr/share/man) into a scratch area, restore the archive
+# beside it, and compare. Nothing is written outside the scratch area.
+self=$(readlink -f "$0")
+. "${self%/*}/lib.sh"
+
+quiet=
+source=${1:-/usr/share/man}
+if [ -n "$check" ]; then
+    quiet=--quiet
+    source=$work/source
+    mkdir -p "$source/data" "$source/notes"
+    seq 1 20000 > "$source/data/numbers"
+    seq 1 7 5000 | sha256sum > "$source/data/digest"
+    echo 'Rotate the tapes on Friday.' > "$source/notes/read me"
+    : > "$source/notes/empty"
+fi
+if ! cd "$source"; then exit 1; fi
+if [ -n "$check" ]; then title="a fixed tree"; else title=$source; fi
+banner "Backup run" "$title"
+
+section "Inventory"
+find . -type f -readable -print0 | sort -z > "$work/files"
+xargs -0 sha256sum < "$work/files" > "$work/SHA256SUMS"
+count=$(wc -l < "$work/SHA256SUMS" | tr -d ' ')
+# A tar member takes a 512-byte header and whole 512-byte blocks, and the archive is
+# padded to 10 KiB. That total lets pv show a true percentage.
+set -- $(find . -type f -readable -printf '%s\n' | awk '
+    { bytes += $1; blocks += 1 + int(($1 + 511) / 512) }
+    END { printf "%.0f %.0f", bytes, int((blocks + 2 + 19) / 20) * 10240 }')
+bytes=${1:-0} stream=${2:-10240}
+field Files "$count"
+field Contents "$(human "$bytes")"
+field Manifest "$count SHA-256 digests"
+
+section "Archive"
+tar --null -T "$work/files" --owner=0 --group=0 -cf - |
+    pv $quiet -s "$stream" | xz > "$work/backup.tar.xz"
+expect "xz accepts its own archive" xz -t "$work/backup.tar.xz"
+packed=$(wc -c < "$work/backup.tar.xz" | tr -d ' ')
+members=$(xz -dc "$work/backup.tar.xz" | tar -tf - | wc -l | tr -d ' ')
+expect "the archive lists all $count files" [ "$members" -eq "$count" ]
+
+section "Restore and verify"
+mkdir "$work/restore"
+xz -dc "$work/backup.tar.xz" | pv $quiet -s "$stream" | tar -xf - -C "$work/restore"
+cd "$work/restore" || exit 1
+expect "every restored file matches its digest" sha256sum -c --quiet "$work/SHA256SUMS"
+
+# A check that cannot fail proves nothing, so damage one file and look again.
+victim=$(head -n 1 "$work/SHA256SUMS" | cut -c 67-)
+printf x >> "$victim"
+caught=$(sha256sum -c "$work/SHA256SUMS" 2>/dev/null | grep -c ': FAILED$')
+expect "one added byte is caught" [ "$caught" -eq 1 ]
+
+if [ -n "$check" ]; then
+    finish "$count files, $(human "$bytes") in, restored and verified"
+fi
+finish "$count files, $(human "$bytes") in, $(human "$packed") stored ($((packed * 100 / (bytes + 1)))%), restored and verified"
