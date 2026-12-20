@@ -76,7 +76,13 @@ const KEYS: &[(&[u8], Key)] = &[
     (b"\x1b[24~", Key::Function(12)),
 ];
 
-fn fold_enter(k:Key)->Key{if k==Key::Byte(10){Key::Enter}else{k}}
+fn fold_enter(k: Key) -> Key {
+    if k == Key::Byte(10) {
+        Key::Enter
+    } else {
+        k
+    }
+}
 fn byte_key(byte: u8) -> Key {
     match byte {
         27 => Key::Escape,
@@ -213,7 +219,14 @@ impl Decoder {
             {
                 return None;
             } else {
-                (if first==10 {Key::Byte(10)} else {byte_key(first)}, 1)
+                (
+                    if first == 10 {
+                        Key::Byte(10)
+                    } else {
+                        byte_key(first)
+                    },
+                    1,
+                )
             };
         self.pending.drain(..len);
         self.since = None;
@@ -221,12 +234,12 @@ impl Decoder {
     }
 
     pub fn read(&mut self, tty: &mut Terminal, timeout: Duration) -> io::Result<Input> {
-        Ok(match self.read_distinct_lf(tty,timeout)?{
-            Input::Key(k)=>Input::Key(fold_enter(k)),
-            other=>other,
+        Ok(match self.read_distinct_lf(tty, timeout)? {
+            Input::Key(k) => Input::Key(fold_enter(k)),
+            other => other,
         })
     }
-    pub fn read_distinct_lf(&mut self,tty:&mut Terminal,timeout:Duration)->io::Result<Input>{
+    pub fn read_distinct_lf(&mut self, tty: &mut Terminal, timeout: Duration) -> io::Result<Input> {
         // Local policy: allow 50 ms between Escape and the completed key.
         let start = Instant::now();
         loop {
@@ -253,7 +266,9 @@ impl Decoder {
                         "incomplete paste",
                     ))
                 }
-                Event::Eof => return Ok(self.take_distinct_lf(true).map_or(Input::Eof, Input::Key)),
+                Event::Eof => {
+                    return Ok(self.take_distinct_lf(true).map_or(Input::Eof, Input::Key))
+                }
             }
         }
     }
