@@ -117,7 +117,7 @@ struct Transfer<'a> {
     timeout: Duration,
 }
 
-pub(super) fn error(socket: &UdpSocket, peer: SocketAddr, code: u8) {
+fn error(socket: &UdpSocket, peer: SocketAddr, code: u8) {
     let msg: &[u8] = match code {
         1 => b"File not found",
         2 => b"Access violation",

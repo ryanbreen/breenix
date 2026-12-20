@@ -15,7 +15,7 @@ at least two seconds. Use a datagram wait entry in inetd.conf.
 Both modes allow seven transfers per source address. At either limit, a new
 request can replace the oldest request still waiting for its first valid
 reply, from the same address when that address reached its limit.
-If no such request exists, return a transfer error.
+If no such request exists, leave the new request unanswered so the client can retry.
 The service has no automatic startup and provides no authentication.
 Choose a directory containing only files intended for public transfer.
 .PP

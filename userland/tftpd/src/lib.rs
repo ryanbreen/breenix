@@ -248,6 +248,8 @@ fn run(args: &[OsString], parsed: bu_opt::Parsed<'_>) -> io::Result<()> {
     loop {
         let mut packet = [0; 513];
         let (n, peer) = listener.recv_from(&mut packet)?;
+        // RFC 1350 §2. Leave excess requests unanswered so the peer
+        // can retry when a worker finishes. ERROR ends the transfer.
         if admit(&mut workers, peer) {
             let exports = Arc::clone(&exports);
             let (cancel, wake) = io::pipe()?;
@@ -262,8 +264,6 @@ fn run(args: &[OsString], parsed: bu_opt::Parsed<'_>) -> io::Result<()> {
                 wake,
                 thread,
             });
-        } else {
-            wire::error(&listener, peer, 0);
         }
         if !standalone {
             // inetd.conf(5) defaults to 40 launches per minute. Two idle

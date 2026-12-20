@@ -182,6 +182,41 @@ fn lost_data_is_retransmitted() {
 
 // RFC 1350 §4. Unanswered first packets must yield to a new TID.
 #[test]
+fn busy_listener_allows_retry() {
+    use std::os::fd::AsFd;
+    let root = Export::new("retry");
+    let file = root.0.join("data");
+    fs::write(&file, b"x").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let q = b"\0\x01data\0octet\0timeout\x005\0";
+    let mut client = Client::request(&root.0, &[], q);
+    let listener = client.peer;
+    // ACK each negotiation so none of the seven workers can be evicted.
+    for i in 0..7 {
+        if i != 0 {
+            client.socket.send_to(q, listener).unwrap();
+        }
+        assert_eq!(client.receive(), b"\0\x06timeout\x005\0");
+        client.send(b"\0\x04\0\0");
+        assert_eq!(client.receive(), b"\0\x03\0\x01x");
+    }
+    let next = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    next.send_to(q, listener).unwrap();
+    assert!(!bu_sys::terminal::poll_inputs(&[next.as_fd()], 250).unwrap()[0]);
+    client.send(b"\0\x04\0\x01");
+    for _ in 0..3 {
+        next.send_to(q, listener).unwrap();
+        if bu_sys::terminal::poll_inputs(&[next.as_fd()], 500).unwrap()[0] {
+            let mut buf = [0; 32];
+            let (n, _) = next.recv_from(&mut buf).unwrap();
+            assert_eq!(&buf[..n], b"\0\x06timeout\x005\0");
+            return;
+        }
+    }
+    panic!("retry unanswered after a worker finished");
+}
+
+#[test]
 fn followup_silent_requests() {
     let root = Export::new("silent");
     let file = root.0.join("data");
