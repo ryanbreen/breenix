@@ -540,6 +540,10 @@ name = "sleep_debug_test"
 path = "src/sleep_debug_test.rs"
 
 [[bin]]
+name = "spinner"
+path = "src/spinner.rs"
+
+[[bin]]
 name = "stdin_test"
 path = "src/stdin_test.rs"
 
@@ -594,6 +598,14 @@ path = "src/wc_test.rs"
 [[bin]]
 name = "which_test"
 path = "src/which_test.rs"
+
+[[bin]]
+name = "tones"
+path = "src/tones.rs"
+
+[[bin]]
+name = "fart"
+path = "src/fart.rs"
 
 [[bin]]
 name = "bsh"

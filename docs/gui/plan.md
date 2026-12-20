@@ -2656,9 +2656,9 @@ by gate sizing (section 19), not by splitting.
 | `desktop` | the whole desktop together | `desktop` |
 
 The terminal runs `top`, `less --follow-name +F /var/log/kernel.log`, and `curl --help`.
-Use `fbset -i` for framebuffer information. The `counter` and `hello_time`
-process fixtures live under `/usr/libexec/breenix`. The heartbeat diagnostic
-stays outside the GUI plan. `system_fonts.rs` is a stale helper to delete.
+Use `fbset -i` for framebuffer information. The counter, spinner, hello_time,
+heartbeat, tones, and fart programs stay on the command path, in their utility,
+audio, or diagnostic domains. `system_fonts.rs` is a stale helper to delete.
 Probe and the suite panels are covered by `breengel/panel`.
 
 **Work this effort needs first, with the decisions it settles:**
