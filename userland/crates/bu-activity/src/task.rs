@@ -10,6 +10,8 @@ struct Task {
     counts: [u64; 6],
     stack: (u64, u64),
     fds: usize,
+    // Only displayed observations of the same process incarnation count.
+    memory: (i128, i128, i128),
 }
 type Tasks = BTreeMap<Key, Task>;
 fn value(fields: &bu_proc::Fields, k: &[u8]) -> u64 {
@@ -147,6 +149,7 @@ fn sample(
                     uid,
                     counts,
                     fds,
+                    memory: (0, 0, 0),
                 },
             );
         }
@@ -234,14 +237,19 @@ impl View<'_> {
                             )?
                         }
                         b'r' => {
-                            let rss = stat(24).saturating_mul(4);
+                            let (vsz, rss) = if label == "Average:" {
+                                let (v, r, n) = t.memory;
+                                (v.saturating_add(n / 2) / n, r.saturating_add(n / 2) / n)
+                            } else {
+                                (stat(23) / 1024, stat(24).saturating_mul(4))
+                            };
                             active |= diff(10) + diff(12) > 0.;
                             write!(
                                 fields,
                                 " {:9.dec$} {:9.dec$} {:7} {:7} {:6.dec$}",
                                 diff(10) / dt,
                                 diff(12) / dt,
-                                size(stat(23) / 1024),
+                                size(vsz),
                                 size(rss),
                                 ratio(rss as f64 * 100., self.mem as f64)
                             )?
@@ -364,7 +372,18 @@ pub(super) fn run(o: &Args, w: &mut impl Write) -> Result<()> {
         if o.interval() > 0 {
             wait(o.interval())?
         }
-        let now = get()?;
+        let mut now = get()?;
+        let previous = prev.as_ref().unwrap_or(&first);
+        if o.has(b'r') && o.interval() > 0 {
+            for (key, t) in &mut now {
+                let (v, r, n) = previous.get(key).map(|p| p.memory).unwrap_or_default();
+                t.memory = (
+                    v.saturating_add(t.stat.field(23).unwrap_or(0) / 1024),
+                    r.saturating_add(t.stat.field(24).unwrap_or(0).saturating_mul(4)),
+                    n + 1,
+                );
+            }
+        }
         let dt = if o.interval() == 0 {
             uptime(&p)?
         } else {
@@ -376,7 +395,7 @@ pub(super) fn run(o: &Args, w: &mut impl Write) -> Result<()> {
         } else {
             stamp(seconds()?, "%T")?
         };
-        view.print(w, &now, prev.as_ref().unwrap_or(&first), dt, &label)?;
+        view.print(w, &now, previous, dt, &label)?;
         prev = Some(now);
     }
     if o.interval() > 0 && !o.has(b'h') {

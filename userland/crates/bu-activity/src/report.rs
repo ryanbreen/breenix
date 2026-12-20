@@ -288,6 +288,7 @@ struct Printer<'a, W> {
     format: u8,
     options: &'a Args,
     first: bool,
+    gauges: BTreeMap<&'static str, (Vec<f64>, u64)>,
 }
 impl<W: Write> Printer<'_, W> {
     fn start(&mut self) -> Result<()> {
@@ -342,7 +343,23 @@ impl<W: Write> Printer<'_, W> {
         };
         let dec = self.options.dec;
         let mut last = "";
-        for row in rows {
+        for mut row in rows {
+            if self.format == 0 && matches!(row.kind, "memory" | "swap" | "queue") {
+                let (sums, count) = self
+                    .gauges
+                    .entry(row.kind)
+                    .or_insert_with(|| (vec![0.; row.values.len()], 0));
+                if average {
+                    for (value, sum) in row.values.iter_mut().zip(sums) {
+                        *value = *sum / *count as f64;
+                    }
+                } else {
+                    *count += 1;
+                    for (sum, value) in sums.iter_mut().zip(&row.values) {
+                        *sum += value;
+                    }
+                }
+            }
             let kind = row.kind;
             let label = &row.label;
             let fields = row.columns.split_whitespace().zip(row.values);
@@ -491,6 +508,7 @@ fn playback(o: &Args, path: &Path, printer: &mut Printer<'_, impl Write>) -> Res
         if r.fields.is_empty() || r.fields.contains_key(b"comment".as_slice()) {
             let restart = r.fields.is_empty();
             if restart {
+                printer.gauges.clear();
                 baseline = None;
                 prev = None
             }
@@ -541,6 +559,7 @@ fn playback(o: &Args, path: &Path, printer: &mut Printer<'_, impl Write>) -> Res
                 }
                 continue;
             } else {
+                printer.gauges.clear();
                 baseline = None;
             }
         }
@@ -571,6 +590,7 @@ fn summarize(o: &Args, path: &Path, now: u64) -> Result<()> {
             format: 0,
             options: o,
             first: true,
+            gauges: BTreeMap::new(),
         },
     )?;
     let long = path.file_name().is_some_and(|s| s.as_bytes().len() == 10);
@@ -635,6 +655,7 @@ pub(super) fn run(name: &str, o: &Args, w: &mut impl Write) -> Result<()> {
                 format: fmt,
                 options: o,
                 first: true,
+                gauges: BTreeMap::new(),
             },
         );
     }
@@ -674,6 +695,7 @@ pub(super) fn run(name: &str, o: &Args, w: &mut impl Write) -> Result<()> {
         format: 0,
         options: o,
         first: true,
+        gauges: BTreeMap::new(),
     };
     if o.interval() == 0 {
         let dt = elapsed(&first)?;

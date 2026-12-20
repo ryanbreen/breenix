@@ -78,6 +78,10 @@ class Activity(unittest.TestCase):
             self.assertIn("Average: all 10.00", words)
             self.assertIn("Average: sda 1.00 2.00", words)
 
+    def test_average(self):
+        report = self.output("sar", "-r", "-f", self.archive())
+        self.assertIn("Average: 550.00", " ".join(report.split()))
+
 
 if __name__ == "__main__":
     unittest.main()
