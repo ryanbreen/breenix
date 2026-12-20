@@ -163,30 +163,35 @@ counted() { sed -E "s/^ *([0-9]+) /\\1$tab/"; }
 
 human() { numfmt --to=iec --suffix=B "$1"; }
 
-# net COMMAND...: a step that waits on the network, which gives up after `patience` seconds
+# net COMMAND...: a step that waits on the network. timeout sends it TERM after `patience`
+# seconds, and KILL 2 seconds later if it is still running.
 patience=10
-net() { timeout "$patience" "$@"; }
+net() { timeout -k 2 "$patience" "$@"; }
 
 # serve FILE: answer one HTTP request on the loopback interface and set `url` to reach it.
-# nc names its port once it listens, and reading that line is the signal to go on. The
-# reader behind nc is the only writer of the FIFO. It hands on nc's first line, or an empty
-# one when nc ends without a word, and then takes nc's later lines so that nc does not block
-# on them. Without a port the demo ends, because a check must not go on to fetch something
-# else. nc listens for `patience` seconds at most. A server is three processes, timeout, nc,
-# and the reader, because btest limits how many a case may have.
+# nc names its port on its standard error once it listens, and reading that line is the
+# signal to go on. Its standard error is a FIFO that the demo holds open on a descriptor of
+# its own until it ends, so that nc's later lines neither block it nor end it. The FIFO is
+# nc's first redirection, so the shell's message about a later one that fails is the line
+# read, and the demo does not wait on a FIFO that no one opens. Without a port the demo ends,
+# because a check must not go on to fetch something else. nc listens for `patience` seconds
+# at most and is killed 2 seconds later, as net allows a step, and finish fails the demo if
+# nc does not exit 0. A server is two processes, timeout and nc, because btest limits how
+# many a case may have. Descriptors 3 to 9 leave room for seven.
+servers=
+held=2
 serve() {
     mkfifo "$work/bound" || exit 1
     length=$(wc -c < "$1") &&
         printf 'HTTP/1.1 200 OK\r\nContent-Length: %s\r\nConnection: close\r\n\r\n' \
             "${length##* }" > "$1.response" &&
         cat "$1" >> "$1.response" || exit 1
-    timeout "$patience" nc -l -v 127.0.0.1 0 < "$1.response" 2>&1 > /dev/null | {
-        read -r first
-        printf '%s\n' "$first"
-        while read -r later; do :; done
-    } > "$work/bound" &
-    read -r bound < "$work/bound"
+    timeout -k 2 "$patience" nc -l -v 127.0.0.1 0 2> "$work/bound" < "$1.response" > /dev/null &
+    servers="$servers $!"
+    held=$((held + 1))
+    eval "exec $held< \"\$work/bound\"" || exit 1
     rm "$work/bound"
+    eval "read -r bound <&$held"
     port=${bound##*[: ]}
     case $port in
         '' | *[!0-9]*)
@@ -196,9 +201,13 @@ serve() {
     url=http://127.0.0.1:$port/
 }
 
-# finish TEXT: the closing summary. The demo fails if any of its steps did. So does a check
-# that does not come to `fixed`, the summary of its fixed input.
+# finish TEXT: the closing summary. The demo fails if any of its steps did, or any nc that
+# served it a page. So does a check that does not come to `fixed`, the summary of its fixed
+# input.
 finish() {
+    for server in $servers; do
+        wait "$server" || fail "nc exited with status $?"
+    done
     if [ -n "$check" ] && [ "$1" != "$fixed" ]; then fail "the summary is not: $fixed"; fi
     echo
     if [ "$failures" -eq 0 ]; then

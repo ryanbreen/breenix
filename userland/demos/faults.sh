@@ -104,6 +104,16 @@ for script in demo-network demo-text; do
     stub nc 'exit 1'
     demo "$script" --check
     so "$script fails when nc exits silently" [ "$status" -eq 1 ]
+    # So must one that ignores TERM and stays silent.
+    fresh
+    stub nc "trap '' TERM" 'exec sleep 60'
+    demo "$script" --check
+    so "$script fails when a silent nc ignores TERM" [ "$status" -eq 1 ]
+    # nc's own status counts, even when the page arrived.
+    fresh
+    stub nc 'env PATH="${PATH#*:}" nc "$@"' 'exit 7'
+    demo "$script" --check
+    so "$script fails when nc serves the page and exits 7" [ "$status" -eq 1 ]
 done
 
 # The index hands its options on.
