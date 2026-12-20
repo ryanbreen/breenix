@@ -76,8 +76,11 @@ fn random<const N: usize>() -> io::Result<[u8; N]> {
     Ok(key)
 }
 fn plain(w: &mut impl Write, body: &[u8]) -> io::Result<()> {
-    w.write_all(&[22, 3, 3])?;
-    w.write_all(&sized(2, body))?;
+    // A retry cookie can push a ClientHello past one record (section 5.1).
+    for part in body.chunks(16384) {
+        w.write_all(&[22, 3, 3])?;
+        w.write_all(&sized(2, part))?;
+    }
     w.flush()
 }
 fn client_hello(host: &[u8], public: &[u8; 32], p256: &[u8; 65]) -> io::Result<Vec<u8>> {
@@ -107,6 +110,70 @@ fn client_hello(host: &[u8], public: &[u8; 32], p256: &[u8; 65]) -> io::Result<V
     Ok(message(1, &hello))
 }
 
+// RFC 8446 section 4.1.3: the random value that marks a HelloRetryRequest.
+const RETRY: [u8; 32] = [
+    0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
+    0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
+];
+
+/// The suite and the cookie extension of a HelloRetryRequest. A plain
+/// ServerHello has neither. Both supported groups already have shares, so a
+/// request for another share is an error, and only a cookie can change the
+/// next ClientHello (sections 4.1.4 and 4.2.8).
+fn retry_request(mut body: &[u8]) -> io::Result<Option<(u16, &[u8])>> {
+    ensure(number(&mut body, 2)? == 0x303)?;
+    if take(&mut body, 32)? != RETRY {
+        return Ok(None);
+    }
+    ensure(vector(&mut body, 1)?.is_empty())?;
+    let suite = number(&mut body, 2)? as u16;
+    ensure(matches!(suite, AES | CHACHA) && number(&mut body, 1)? == 0)?;
+    let mut ext = vector(&mut body, 2)?;
+    ensure(body.is_empty())?;
+    let mut version = false;
+    let mut cookie = None;
+    while !ext.is_empty() {
+        let kind = number(&mut ext, 2)?;
+        let value = vector(&mut ext, 2)?;
+        match kind {
+            43 if !version && value == [3, 4] => version = true,
+            44 if cookie.is_none() => {
+                let mut rest = value;
+                ensure(!vector(&mut rest, 2)?.is_empty() && rest.is_empty())?;
+                cookie = Some(value);
+            }
+            _ => return Err(invalid("unexpected HelloRetryRequest extension")),
+        }
+    }
+    ensure(version)?;
+    let cookie = cookie.ok_or_else(|| invalid("HelloRetryRequest changes nothing"))?;
+    Ok(Some((suite, cookie)))
+}
+
+/// The first ClientHello again, with the server's cookie (section 4.1.2).
+fn hello_again(first: &[u8], cookie: &[u8]) -> io::Result<Vec<u8>> {
+    let body = &first[4..];
+    let mut rest = body;
+    take(&mut rest, 34)?;
+    vector(&mut rest, 1)?;
+    vector(&mut rest, 2)?;
+    vector(&mut rest, 1)?;
+    let mut hello = body[..body.len() - rest.len()].to_vec();
+    let mut ext = vector(&mut rest, 2)?.to_vec();
+    ext.extend(extension(44, cookie));
+    ensure(rest.is_empty() && ext.len() <= 0xffff)?;
+    hello.extend(sized(2, &ext));
+    Ok(message(1, &hello))
+}
+
+/// Section 4.4.1: after a retry, a hash stands for the first ClientHello.
+fn retried(first: &[u8], retry: &[u8], second: &[u8]) -> Vec<u8> {
+    let mut log = message(254, &hash(first));
+    log.extend(retry);
+    log.extend(second);
+    log
+}
+
 enum Share {
     X25519([u8; 32]),
     P256(ec::Peer),
@@ -114,12 +181,7 @@ enum Share {
 
 fn server_hello(mut body: &[u8]) -> io::Result<(u16, Share)> {
     ensure(number(&mut body, 2)? == 0x303)?;
-    // RFC 8446 §4.1.3. Both supported groups already have shares.
-    const RETRY: [u8; 32] = [
-        0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8,
-        0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8,
-        0x33, 0x9c,
-    ];
+    // A server gets one retry per connection (RFC 8446 section 4.1.4).
     ensure(take(&mut body, 32)? != RETRY)?;
     ensure(vector(&mut body, 1)?.is_empty())?;
     let suite = number(&mut body, 2)? as u16;
@@ -194,6 +256,11 @@ impl Handshake {
                 data
             } else {
                 let (h, data) = frame(r)?;
+                // Section 5: drop change_cipher_spec, which a server may
+                // send right after its first handshake message.
+                if h[0] == 20 && data == [1] {
+                    continue;
+                }
                 ensure(h[0] == 22 && data.len() <= 16384)?;
                 data
             };

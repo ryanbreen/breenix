@@ -81,47 +81,106 @@ fn identity() -> Vec<u8> {
     );
     der(48, &[&tbs, &alg, &der(3, &[&[0], &proof(&tbs)])])
 }
-fn client_share(mut body: &[u8]) -> io::Result<(Vec<u8>, [u8; 32])> {
+#[derive(Default)]
+struct Offer {
+    session: Vec<u8>,
+    x25519: Option<[u8; 32]>,
+    p256: Option<ec::Peer>,
+    cookie: Vec<u8>,
+    /// The whole message except for a cookie extension.
+    rest: Vec<u8>,
+}
+fn offer(mut body: &[u8]) -> io::Result<Offer> {
+    let mut offer = Offer::default();
+    let whole = body;
     take(&mut body, 34)?;
-    let session = vector(&mut body, 1)?.to_vec();
+    offer.session = vector(&mut body, 1)?.to_vec();
     let suites = vector(&mut body, 2)?;
     ensure(suites.chunks_exact(2).any(|s| s == AES.to_be_bytes()))?;
     vector(&mut body, 1)?;
+    offer.rest = whole[..whole.len() - body.len()].to_vec();
     let mut ext = vector(&mut body, 2)?;
     while !ext.is_empty() {
         let kind = number(&mut ext, 2)?;
         let mut val = vector(&mut ext, 2)?;
+        if kind == 44 {
+            offer.cookie = vector(&mut val, 2)?.to_vec();
+            continue;
+        }
+        offer.rest.extend(extension(kind as u16, val));
         if kind == 51 {
             let mut shares = vector(&mut val, 2)?;
             while !shares.is_empty() {
                 let group = number(&mut shares, 2)?;
                 let key = vector(&mut shares, 2)?;
-                if group == 29 {
-                    return Ok((session, key.try_into().map_err(|_| invalid("bad key"))?));
+                match group {
+                    29 => offer.x25519 = key.try_into().ok(),
+                    23 => offer.p256 = ec::Peer::parse(key),
+                    _ => {}
                 }
             }
         }
     }
-    Err(invalid("fixture requires X25519"))
+    Ok(offer)
+}
+fn hello(random: &[u8; 32], session: &[u8], ext: &[u8]) -> Vec<u8> {
+    let mut hello = vec![3, 3];
+    hello.extend(random);
+    hello.extend(sized(1, session));
+    hello.extend([19, 1, 0]);
+    let mut all = extension(43, &[3, 4]);
+    all.extend(ext);
+    hello.extend(sized(2, &all));
+    message(2, &hello)
 }
 
-pub fn serve(mut stream: std::net::TcpStream) -> io::Result<()> {
+/// Answer with an X25519 key share.
+pub fn serve(stream: std::net::TcpStream) -> io::Result<()> {
+    answer(stream, None).map(drop)
+}
+/// Ask for the first message again with a cookie of `size` bytes, as a
+/// server without state does, and then select secp256r1 if the client sent
+/// such a share. Returns the selected group. The change_cipher_spec record
+/// of the compatibility mode is sent too (RFC 8446 appendix D.4).
+pub fn serve_retry(stream: std::net::TcpStream, size: usize) -> io::Result<u16> {
+    answer(stream, Some(size))
+}
+
+fn answer(mut stream: std::net::TcpStream, cookie: Option<usize>) -> io::Result<u16> {
     ensure(stream.peer_addr()?.ip().is_loopback())?;
     let mut hs = Handshake::default();
     hs.log = hs.next(&mut stream, None, 1)?;
-    let (session, share) = client_share(&hs.log[4..])?;
-    let private = random()?;
-    let mut hello = vec![3, 3];
-    hello.extend(random::<32>()?);
-    hello.extend(sized(1, &session));
-    hello.extend([19, 1, 0]);
-    let mut ext = extension(43, &[3, 4]);
-    ext.extend(extension(51, &extension(29, &x25519_basepoint(&private))));
-    hello.extend(sized(2, &ext));
-    let reply = message(2, &hello);
+    let mut client = offer(&hs.log[4..])?;
+    ensure(client.cookie.is_empty())?;
+    if let Some(size) = cookie {
+        let cookie: Vec<u8> = (0..size).map(|i| i as u8).collect();
+        let retry = hello(&RETRY, &client.session, &extension(44, &sized(2, &cookie)));
+        plain(&mut stream, &retry)?;
+        stream.write_all(&[20, 3, 3, 0, 1, 1])?;
+        let again = hs.next(&mut stream, None, 1)?;
+        let first = client.rest;
+        client = offer(&again[4..])?;
+        // Only the cookie may be new (section 4.1.2).
+        ensure(client.cookie == cookie && client.rest == first)?;
+        hs.log = retried(&hs.log, &retry, &again);
+    }
+    let p256 = client.p256.filter(|_| cookie.is_some());
+    let (group, public, shared) = if let Some(peer) = p256 {
+        let secret = ec::Secret::new(random()?);
+        (23, secret.public().to_vec(), secret.shared(peer))
+    } else {
+        let private = random()?;
+        let peer = client
+            .x25519
+            .ok_or_else(|| invalid("fixture requires X25519"))?;
+        let public = x25519_basepoint(&private).to_vec();
+        (29, public, shared_x25519(&private, &peer)?)
+    };
+    let share = extension(51, &extension(group, &public));
+    let reply = hello(&random()?, &client.session, &share);
     plain(&mut stream, &reply)?;
     hs.log.extend(reply);
-    let mut keys = Schedule::new(AES, shared_x25519(&private, &share)?, &hs.log);
+    let mut keys = Schedule::new(AES, shared, &hs.log);
     let start = hs.log.len();
     hs.log.extend(message(8, &[0, 0]));
     #[cfg(test)]
@@ -160,11 +219,14 @@ pub fn serve(mut stream: std::net::TcpStream) -> io::Result<()> {
         23,
         b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\ntls\n",
     )?;
-    tx.send(&mut stream, 21, &[1, 0])
+    tx.send(&mut stream, 21, &[1, 0])?;
+    Ok(group)
 }
 
-#[test]
-fn optional_certificate() -> io::Result<()> {
+#[cfg(test)]
+fn fetch(
+    serve: impl FnOnce(std::net::TcpStream) -> io::Result<()> + Send + 'static,
+) -> io::Result<()> {
     use std::net::{Ipv4Addr, TcpListener, TcpStream};
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let socket = TcpStream::connect(listener.local_addr()?)?;
@@ -176,5 +238,17 @@ fn optional_certificate() -> io::Result<()> {
     client.read_to_end(&mut response)?;
     worker.join().unwrap()?;
     assert!(response.ends_with(b"tls\n"));
+    Ok(())
+}
+#[test]
+fn optional_certificate() -> io::Result<()> {
+    fetch(serve)
+}
+#[test]
+fn retry_with_a_cookie_and_secp256r1() -> io::Result<()> {
+    // The longer cookie pushes the second ClientHello past one record.
+    for size in [32, 20_000] {
+        fetch(move |stream| ensure(serve_retry(stream, size)? == 23))?;
+    }
     Ok(())
 }

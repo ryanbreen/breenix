@@ -68,6 +68,12 @@ fn transcript_signature_is_mandatory() {
     verify(&chain, b"B", None, 0x403, b"sample", &sig).unwrap();
     assert!(verify(&chain, b"B", None, 0x403, b"other", &sig).is_err());
     assert!(verify(&chain, b"B", None, 0x804, b"sample", &sig).is_err());
+    // The same key's SHA-384 signature is good for X.509, but scheme 0x0503
+    // is only for P-384 keys (RFC 8446 section 4.2.3).
+    let long = bytes("304402200EAFEA039B20E9B42309FB1D89E213057CBF973DC0CFC8F129EDDDC800EF771902204861F0491E6998B9455193E34E7B0D284DDD7149A74B95B9261F13ABDE940954");
+    let leaf = Certificate::parse(&chain[0]).unwrap();
+    assert!(leaf.key.verifies(Algorithm::Ec(384), b"sample", &long));
+    assert!(verify(&chain, b"B", None, 0x503, b"sample", &long).is_err());
 }
 
 // RFC 6979 A.2.6. X.509 can use either digest with this issuer key,

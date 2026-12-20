@@ -23,9 +23,19 @@ impl<S: Read + Write> Client<S> {
             pending: vec![],
         };
         plain(&mut stream, &hs.log)?;
-        let hello = hs.next(&mut stream, None, 2)?;
+        let mut hello = hs.next(&mut stream, None, 2)?;
         ensure(hs.pending.is_empty())?;
+        let mut promised = None;
+        if let Some((suite, cookie)) = retry_request(&hello[4..])? {
+            let again = hello_again(&hs.log, cookie)?;
+            plain(&mut stream, &again)?;
+            hs.log = retried(&hs.log, &hello, &again);
+            promised = Some(suite);
+            hello = hs.next(&mut stream, None, 2)?;
+            ensure(hs.pending.is_empty())?;
+        }
         let (suite, share) = server_hello(&hello[4..])?;
+        ensure(promised.is_none_or(|retry| retry == suite))?;
         hs.log.extend(hello);
         let shared = match share {
             Share::X25519(key) => shared_x25519(&private, &key)?,
