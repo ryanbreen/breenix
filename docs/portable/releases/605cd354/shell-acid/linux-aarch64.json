@@ -1,0 +1,6687 @@
+{
+ "arch": "aarch64",
+ "binary": "da77258f296a77371c18051faf149e60916507863e6f312ec87d065aecff3513",
+ "commit": "605cd3548cc10c14c9be52a2337c664f5e039771",
+ "format": 2,
+ "host": "linux",
+ "image": "sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a",
+ "references": {
+  "bash --posix": {
+   "oils": {
+    "cases": {
+     "arg-parse-01": {
+      "result": "pass"
+     },
+     "arg-parse-02": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "arg-parse-03": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "ble-features-01": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "ble-features-02": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "ble-features-03": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "ble-unset-01": {
+      "result": "pass"
+     },
+     "ble-unset-02": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "ble-unset-03": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU 2.9.1.4"
+     },
+     "ble-unset-04": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "ble-unset-05": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "bool-parse-01": {
+      "result": "pass"
+     },
+     "bool-parse-02": {
+      "result": "pass"
+     },
+     "bool-parse-05": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bool-parse-06": {
+      "result": "pass"
+     },
+     "bool-parse-07": {
+      "result": "pass"
+     },
+     "bugs-01": {
+      "result": "pass"
+     },
+     "bugs-02": {
+      "result": "pass"
+     },
+     "bugs-04": {
+      "differs": [
+       "status"
+      ],
+      "result": "unspecified",
+      "section": "XCU sh EXIT STATUS"
+     },
+     "bugs-05": {
+      "differs": [
+       "status"
+      ],
+      "result": "unspecified",
+      "section": "XCU sh EXIT STATUS"
+     },
+     "bugs-06": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "bugs-07": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "bugs-08": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "bugs-09": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bugs-10": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bugs-13": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bugs-14": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bugs-15": {
+      "result": "pass"
+     },
+     "bugs-18": {
+      "result": "pass"
+     },
+     "bugs-19": {
+      "result": "pass"
+     },
+     "bugs-20": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "bugs-21": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "bugs-23": {
+      "result": "pass"
+     },
+     "bugs-25": {
+      "result": "pass"
+     },
+     "bugs-27": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bugs-29": {
+      "result": "pass"
+     },
+     "builtin-cd-01": {
+      "result": "pass"
+     },
+     "builtin-cd-02": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "builtin-cd-04": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin-cd-05": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU cd OPERANDS"
+     },
+     "builtin-cd-06": {
+      "result": "pass"
+     },
+     "builtin-cd-07": {
+      "result": "pass"
+     },
+     "builtin-cd-08": {
+      "result": "pass"
+     },
+     "builtin-cd-09": {
+      "result": "pass"
+     },
+     "builtin-cd-10": {
+      "result": "pass"
+     },
+     "builtin-cd-11": {
+      "result": "pass"
+     },
+     "builtin-cd-12": {
+      "result": "pass"
+     },
+     "builtin-cd-13": {
+      "result": "pass"
+     },
+     "builtin-cd-14": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "builtin-cd-15": {
+      "result": "pass"
+     },
+     "builtin-cd-16": {
+      "result": "pass"
+     },
+     "builtin-cd-17": {
+      "result": "pass"
+     },
+     "builtin-cd-18": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU cd EXIT STATUS"
+     },
+     "builtin-cd-19": {
+      "result": "pass"
+     },
+     "builtin-cd-20": {
+      "result": "pass"
+     },
+     "builtin-cd-21": {
+      "result": "pass"
+     },
+     "builtin-cd-22": {
+      "result": "pass"
+     },
+     "builtin-cd-23": {
+      "result": "pass"
+     },
+     "builtin-cd-24": {
+      "result": "pass"
+     },
+     "builtin-cd-28": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU 2.9.1.4"
+     },
+     "builtin-cd-29": {
+      "result": "pass",
+      "unasserted": [
+       "stdout"
+      ]
+     },
+     "builtin-echo-01": {
+      "result": "pass"
+     },
+     "builtin-echo-04": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-echo-05": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-getopts-01": {
+      "result": "pass"
+     },
+     "builtin-getopts-02": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-getopts-03": {
+      "result": "pass"
+     },
+     "builtin-getopts-04": {
+      "result": "pass"
+     },
+     "builtin-getopts-05": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin-getopts-06": {
+      "result": "pass"
+     },
+     "builtin-getopts-07": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "builtin-getopts-08": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-getopts-09": {
+      "result": "pass"
+     },
+     "builtin-getopts-10": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-getopts-11": {
+      "result": "pass"
+     },
+     "builtin-getopts-12": {
+      "result": "pass"
+     },
+     "builtin-getopts-13": {
+      "result": "pass"
+     },
+     "builtin-getopts-14": {
+      "result": "pass"
+     },
+     "builtin-getopts-15": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU getopts DESCRIPTION"
+     },
+     "builtin-getopts-16": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU getopts DESCRIPTION"
+     },
+     "builtin-getopts-17": {
+      "result": "pass"
+     },
+     "builtin-getopts-18": {
+      "result": "pass"
+     },
+     "builtin-getopts-19": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU getopts DESCRIPTION",
+      "section_2017": "XCU getopts DESCRIPTION"
+     },
+     "builtin-getopts-21": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU getopts DESCRIPTION",
+      "section_2017": "XCU getopts DESCRIPTION"
+     },
+     "builtin-getopts-22": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU getopts DESCRIPTION",
+      "section_2017": "XCU getopts DESCRIPTION"
+     },
+     "builtin-getopts-26": {
+      "result": "pass"
+     },
+     "builtin-getopts-27": {
+      "result": "pass"
+     },
+     "builtin-getopts-28": {
+      "result": "pass"
+     },
+     "builtin-getopts-29": {
+      "result": "pass"
+     },
+     "builtin-getopts-30": {
+      "result": "pass"
+     },
+     "builtin-getopts-31": {
+      "result": "pass"
+     },
+     "builtin-meta-01": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU command EXIT STATUS"
+     },
+     "builtin-meta-02": {
+      "result": "pass"
+     },
+     "builtin-meta-03": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "builtin-meta-04": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "builtin-meta-05": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "builtin-meta-06": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU command OPTIONS"
+     },
+     "builtin-meta-07": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU command EXIT STATUS"
+     },
+     "builtin-meta-08": {
+      "result": "pass"
+     },
+     "builtin-meta-09": {
+      "result": "pass"
+     },
+     "builtin-meta-10": {
+      "result": "pass"
+     },
+     "builtin-meta-11": {
+      "result": "pass"
+     },
+     "builtin-meta-12": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-meta-13": {
+      "result": "pass"
+     },
+     "builtin-meta-14": {
+      "result": "pass"
+     },
+     "builtin-meta-assign-02": {
+      "result": "pass"
+     },
+     "builtin-meta-assign-03": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "builtin-printf-01": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-printf-09": {
+      "result": "pass"
+     },
+     "builtin-printf-10": {
+      "result": "pass"
+     },
+     "builtin-printf-11": {
+      "result": "pass"
+     },
+     "builtin-printf-12": {
+      "result": "pass"
+     },
+     "builtin-printf-13": {
+      "result": "pass"
+     },
+     "builtin-printf-14": {
+      "result": "pass"
+     },
+     "builtin-printf-15": {
+      "result": "pass"
+     },
+     "builtin-printf-16": {
+      "result": "pass"
+     },
+     "builtin-printf-17": {
+      "result": "pass"
+     },
+     "builtin-printf-18": {
+      "result": "pass"
+     },
+     "builtin-printf-19": {
+      "result": "pass"
+     },
+     "builtin-printf-20": {
+      "result": "pass"
+     },
+     "builtin-printf-21": {
+      "result": "pass"
+     },
+     "builtin-printf-22": {
+      "result": "pass"
+     },
+     "builtin-printf-23": {
+      "result": "pass"
+     },
+     "builtin-printf-25": {
+      "result": "pass"
+     },
+     "builtin-printf-26": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "builtin-printf-29": {
+      "result": "pass"
+     },
+     "builtin-printf-30": {
+      "result": "pass"
+     },
+     "builtin-printf-31": {
+      "result": "pass"
+     },
+     "builtin-printf-32": {
+      "result": "pass"
+     },
+     "builtin-printf-34": {
+      "result": "pass"
+     },
+     "builtin-printf-36": {
+      "result": "pass"
+     },
+     "builtin-printf-37": {
+      "result": "pass"
+     },
+     "builtin-printf-38": {
+      "result": "pass"
+     },
+     "builtin-printf-44": {
+      "result": "pass"
+     },
+     "builtin-printf-45": {
+      "result": "pass"
+     },
+     "builtin-printf-51": {
+      "result": "pass"
+     },
+     "builtin-printf-57": {
+      "result": "pass"
+     },
+     "builtin-printf-58": {
+      "result": "pass"
+     },
+     "builtin-printf-59": {
+      "result": "pass"
+     },
+     "builtin-printf-60": {
+      "result": "pass"
+     },
+     "builtin-printf-61": {
+      "result": "pass"
+     },
+     "builtin-special-01": {
+      "result": "pass"
+     },
+     "builtin-special-02": {
+      "result": "pass"
+     },
+     "builtin-special-03": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU 2.9.1.2"
+     },
+     "builtin-special-04": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU 2.9.1.2"
+     },
+     "builtin-special-05": {
+      "result": "pass"
+     },
+     "builtin-special-06": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-special-07": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-special-08": {
+      "result": "pass"
+     },
+     "builtin-trap-02": {
+      "result": "pass"
+     },
+     "builtin-trap-03": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-trap-04": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin-trap-06": {
+      "result": "pass"
+     },
+     "builtin-trap-07": {
+      "result": "pass"
+     },
+     "builtin-trap-09": {
+      "result": "pass"
+     },
+     "builtin-trap-10": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-trap-11": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin-trap-12": {
+      "result": "pass"
+     },
+     "builtin-trap-14": {
+      "result": "pass"
+     },
+     "builtin-trap-15": {
+      "result": "pass"
+     },
+     "builtin-trap-16": {
+      "result": "pass"
+     },
+     "builtin-trap-18": {
+      "result": "pass"
+     },
+     "builtin-trap-19": {
+      "result": "pass"
+     },
+     "builtin-trap-20": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-trap-21": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-trap-22": {
+      "result": "pass"
+     },
+     "builtin-trap-23": {
+      "result": "pass"
+     },
+     "builtin-trap-24": {
+      "result": "pass"
+     },
+     "builtin-trap-25": {
+      "result": "pass"
+     },
+     "builtin-trap-26": {
+      "result": "pass"
+     },
+     "builtin-trap-27": {
+      "result": "pass"
+     },
+     "builtin-trap-28": {
+      "result": "pass"
+     },
+     "builtin-trap-29": {
+      "result": "pass"
+     },
+     "builtin-trap-30": {
+      "result": "pass"
+     },
+     "builtin-trap-31": {
+      "result": "pass"
+     },
+     "builtin-trap-35": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-trap-36": {
+      "result": "pass"
+     },
+     "builtin-trap-37": {
+      "result": "pass"
+     },
+     "builtin-trap-38": {
+      "result": "pass"
+     },
+     "builtin-type-01": {
+      "result": "pass"
+     },
+     "builtin-type-02": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU type STDOUT"
+     },
+     "builtin-type-03": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin-type-04": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU type EXIT STATUS"
+     },
+     "builtin-type-05": {
+      "result": "pass"
+     },
+     "divergence-01": {
+      "result": "pass"
+     },
+     "divergence-02": {
+      "result": "pass"
+     },
+     "divergence-03": {
+      "result": "pass"
+     },
+     "divergence-04": {
+      "result": "pass"
+     },
+     "errexit-01": {
+      "result": "pass"
+     },
+     "errexit-02": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "errexit-03": {
+      "result": "pass"
+     },
+     "errexit-04": {
+      "result": "pass"
+     },
+     "errexit-05": {
+      "result": "pass"
+     },
+     "errexit-06": {
+      "result": "pass"
+     },
+     "errexit-07": {
+      "result": "pass"
+     },
+     "errexit-08": {
+      "result": "pass"
+     },
+     "errexit-09": {
+      "result": "pass"
+     },
+     "errexit-10": {
+      "result": "pass"
+     },
+     "errexit-11": {
+      "result": "pass"
+     },
+     "errexit-12": {
+      "result": "pass"
+     },
+     "errexit-13": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "errexit-14": {
+      "result": "pass"
+     },
+     "errexit-15": {
+      "result": "pass"
+     },
+     "errexit-16": {
+      "result": "pass"
+     },
+     "errexit-18": {
+      "result": "pass"
+     },
+     "errexit-19": {
+      "result": "pass"
+     },
+     "errexit-20": {
+      "result": "pass"
+     },
+     "errexit-21": {
+      "result": "pass"
+     },
+     "errexit-22": {
+      "result": "pass"
+     },
+     "errexit-23": {
+      "result": "pass"
+     },
+     "errexit-24": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "errexit-25": {
+      "result": "pass"
+     },
+     "errexit-26": {
+      "result": "pass"
+     },
+     "errexit-27": {
+      "result": "pass"
+     },
+     "errexit-33": {
+      "result": "pass"
+     },
+     "errexit-34": {
+      "result": "pass"
+     },
+     "errexit-35": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "errexit-36": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "errexit-osh-06": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "errexit-osh-07": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "errexit-osh-08": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "errexit-osh-15": {
+      "result": "pass"
+     },
+     "errexit-osh-17": {
+      "result": "pass"
+     },
+     "errexit-osh-19": {
+      "result": "pass"
+     },
+     "errexit-osh-21": {
+      "result": "pass"
+     },
+     "errexit-osh-27": {
+      "result": "pass"
+     },
+     "errexit-osh-33": {
+      "result": "pass"
+     },
+     "glob-01": {
+      "result": "pass"
+     },
+     "glob-02": {
+      "result": "pass"
+     },
+     "glob-03": {
+      "result": "pass"
+     },
+     "glob-05": {
+      "result": "pass"
+     },
+     "glob-06": {
+      "result": "pass"
+     },
+     "glob-07": {
+      "result": "pass"
+     },
+     "glob-09": {
+      "result": "pass"
+     },
+     "glob-10": {
+      "result": "pass"
+     },
+     "glob-11": {
+      "result": "pass"
+     },
+     "glob-12": {
+      "result": "pass"
+     },
+     "glob-13": {
+      "result": "pass"
+     },
+     "glob-16": {
+      "result": "pass"
+     },
+     "glob-17": {
+      "result": "pass"
+     },
+     "glob-18": {
+      "result": "pass"
+     },
+     "glob-19": {
+      "result": "pass"
+     },
+     "glob-21": {
+      "result": "pass"
+     },
+     "glob-22": {
+      "result": "pass"
+     },
+     "glob-23": {
+      "result": "pass"
+     },
+     "glob-25": {
+      "result": "pass"
+     },
+     "glob-27": {
+      "result": "pass"
+     },
+     "glob-31": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "glob-33": {
+      "result": "pass"
+     },
+     "glob-34": {
+      "result": "pass"
+     },
+     "glob-35": {
+      "result": "pass"
+     },
+     "glob-36": {
+      "result": "pass"
+     },
+     "glob-37": {
+      "result": "pass"
+     },
+     "glob-38": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU 2.14.3",
+      "section_2017": "XCU 2.13.3"
+     },
+     "known-differences-01": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU 2.15 set"
+     },
+     "known-differences-02": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "nul-bytes-03": {
+      "result": "pass"
+     },
+     "nul-bytes-10": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "nul-bytes-11": {
+      "result": "pass"
+     },
+     "nul-bytes-14": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "nul-bytes-15": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "nul-bytes-16": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "paren-ambiguity-01": {
+      "result": "pass"
+     },
+     "paren-ambiguity-02": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "paren-ambiguity-03": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "paren-ambiguity-04": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "paren-ambiguity-05": {
+      "result": "pass"
+     },
+     "paren-ambiguity-06": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "paren-ambiguity-07": {
+      "result": "pass"
+     },
+     "paren-ambiguity-08": {
+      "result": "pass"
+     },
+     "quote-01": {
+      "result": "pass"
+     },
+     "quote-02": {
+      "result": "pass"
+     },
+     "quote-03": {
+      "result": "pass"
+     },
+     "quote-04": {
+      "result": "pass"
+     },
+     "quote-05": {
+      "result": "pass"
+     },
+     "quote-06": {
+      "result": "pass"
+     },
+     "quote-07": {
+      "result": "pass"
+     },
+     "quote-08": {
+      "result": "pass"
+     },
+     "quote-09": {
+      "result": "pass"
+     },
+     "quote-10": {
+      "result": "pass"
+     },
+     "quote-11": {
+      "result": "pass"
+     },
+     "quote-13": {
+      "result": "pass"
+     },
+     "quote-14": {
+      "result": "pass"
+     },
+     "quote-16": {
+      "result": "pass"
+     },
+     "quote-17": {
+      "result": "pass"
+     },
+     "quote-18": {
+      "result": "pass"
+     },
+     "quote-19": {
+      "result": "pass"
+     },
+     "quote-20": {
+      "result": "pass"
+     },
+     "quote-21": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "quote-22": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "quote-23": {
+      "result": "pass"
+     },
+     "quote-31": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "quote-33": {
+      "result": "pass"
+     },
+     "shell-bugs-01": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "temp-binding-02": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "temp-binding-03": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "temp-binding-04": {
+      "result": "pass"
+     },
+     "toysh-posix-01": {
+      "differs": [
+       "status"
+      ],
+      "result": "unspecified",
+      "section": "XCU sh EXIT STATUS"
+     },
+     "toysh-posix-02": {
+      "differs": [
+       "status"
+      ],
+      "result": "unspecified",
+      "section": "XCU sh EXIT STATUS"
+     },
+     "toysh-posix-03": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "toysh-posix-05": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU 2.9.1.1"
+     },
+     "toysh-posix-06": {
+      "result": "pass"
+     },
+     "toysh-posix-07": {
+      "result": "pass"
+     },
+     "toysh-posix-08": {
+      "result": "pass"
+     },
+     "toysh-posix-11": {
+      "result": "pass"
+     },
+     "toysh-posix-12": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "toysh-posix-13": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "toysh-posix-14": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "toysh-posix-15": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "toysh-posix-16": {
+      "result": "pass"
+     },
+     "toysh-posix-17": {
+      "result": "pass"
+     },
+     "toysh-posix-18": {
+      "result": "pass"
+     },
+     "toysh-posix-19": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "toysh-posix-20": {
+      "result": "pass"
+     },
+     "toysh-posix-21": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "toysh-posix-22": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "toysh-posix-23": {
+      "result": "pass"
+     },
+     "var-op-strip-01": {
+      "result": "pass"
+     },
+     "var-op-strip-02": {
+      "result": "pass"
+     },
+     "var-op-strip-05": {
+      "result": "pass"
+     },
+     "var-op-strip-06": {
+      "result": "pass"
+     },
+     "var-op-strip-07": {
+      "result": "pass"
+     },
+     "var-op-strip-08": {
+      "result": "pass"
+     },
+     "var-op-strip-09": {
+      "result": "pass"
+     },
+     "var-op-strip-10": {
+      "result": "pass"
+     },
+     "var-op-strip-11": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "var-op-strip-12": {
+      "result": "pass"
+     },
+     "var-op-strip-13": {
+      "result": "pass"
+     },
+     "var-op-strip-16": {
+      "result": "pass"
+     },
+     "var-op-strip-17": {
+      "result": "pass"
+     },
+     "var-op-strip-18": {
+      "result": "pass"
+     },
+     "var-op-strip-19": {
+      "result": "pass"
+     },
+     "var-op-strip-21": {
+      "result": "pass"
+     },
+     "var-op-strip-22": {
+      "result": "pass"
+     },
+     "var-op-strip-23": {
+      "result": "pass"
+     },
+     "var-op-strip-24": {
+      "result": "pass"
+     },
+     "var-op-strip-25": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "var-op-strip-26": {
+      "result": "pass"
+     },
+     "var-op-strip-27": {
+      "result": "pass"
+     },
+     "var-op-strip-28": {
+      "result": "pass"
+     },
+     "word-split-01": {
+      "result": "pass"
+     },
+     "word-split-02": {
+      "result": "pass"
+     },
+     "word-split-03": {
+      "result": "pass"
+     },
+     "word-split-04": {
+      "result": "pass"
+     },
+     "word-split-05": {
+      "result": "pass"
+     },
+     "word-split-06": {
+      "result": "pass"
+     },
+     "word-split-07": {
+      "result": "pass"
+     },
+     "word-split-08": {
+      "result": "pass"
+     },
+     "word-split-09": {
+      "result": "pass"
+     },
+     "word-split-10": {
+      "result": "pass"
+     },
+     "word-split-11": {
+      "result": "pass"
+     },
+     "word-split-12": {
+      "result": "pass"
+     },
+     "word-split-13": {
+      "result": "pass"
+     },
+     "word-split-14": {
+      "result": "pass"
+     },
+     "word-split-15": {
+      "result": "pass"
+     },
+     "word-split-16": {
+      "result": "pass"
+     },
+     "word-split-17": {
+      "result": "pass"
+     },
+     "word-split-18": {
+      "result": "pass"
+     },
+     "word-split-19": {
+      "result": "pass"
+     },
+     "word-split-20": {
+      "result": "pass"
+     },
+     "word-split-21": {
+      "result": "pass"
+     },
+     "word-split-22": {
+      "result": "pass"
+     },
+     "word-split-23": {
+      "result": "pass"
+     },
+     "word-split-24": {
+      "result": "pass"
+     },
+     "word-split-27": {
+      "result": "pass"
+     },
+     "word-split-28": {
+      "result": "pass"
+     },
+     "word-split-29": {
+      "result": "pass"
+     },
+     "word-split-30": {
+      "result": "pass"
+     },
+     "word-split-31": {
+      "result": "pass"
+     },
+     "word-split-32": {
+      "result": "pass"
+     },
+     "word-split-33": {
+      "result": "pass"
+     },
+     "word-split-34": {
+      "result": "pass"
+     },
+     "word-split-35": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU 2.5.2"
+     },
+     "word-split-36": {
+      "result": "pass"
+     },
+     "word-split-37": {
+      "result": "pass"
+     },
+     "word-split-38": {
+      "result": "pass"
+     },
+     "word-split-42": {
+      "result": "pass"
+     },
+     "word-split-43": {
+      "result": "pass"
+     },
+     "word-split-44": {
+      "result": "pass"
+     },
+     "word-split-45": {
+      "result": "pass"
+     },
+     "word-split-46": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "word-split-47": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "word-split-48": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "word-split-49": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "word-split-50": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "word-split-51": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "word-split-52": {
+      "result": "pass"
+     },
+     "word-split-54": {
+      "result": "pass"
+     },
+     "word-split-55": {
+      "result": "pass"
+     }
+    },
+    "failed": 43,
+    "passed": 322,
+    "unspecified": 24,
+    "upstream": "d114978ca467143f171a835cbcbe8ab6ccc009a7"
+   },
+   "smoosh": {
+    "cases": {
+     "benchmark.fact5": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "benchmark.while": {
+      "result": "pass"
+     },
+     "builtin.alias.empty": {
+      "result": "pass"
+     },
+     "builtin.break.lexical": {
+      "result": "pass"
+     },
+     "builtin.break.nonlexical": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.cd.pwd": {
+      "result": "pass",
+      "unasserted": [
+       "stdout"
+      ]
+     },
+     "builtin.command.ec": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin.command.exec": {
+      "result": "pass"
+     },
+     "builtin.command.keyword": {
+      "result": "pass"
+     },
+     "builtin.command.nospecial": {
+      "differs": [
+       "stderr"
+      ],
+      "result": "unspecified",
+      "section": "XCU 1.4 STDERR"
+     },
+     "builtin.command.special.assign": {
+      "result": "pass"
+     },
+     "builtin.continue.lexical": {
+      "result": "pass"
+     },
+     "builtin.continue.nonlexical": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.dot.break": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU 2.15 break"
+     },
+     "builtin.dot.nonexistent": {
+      "differs": [
+       "stderr"
+      ],
+      "result": "unspecified",
+      "section": "XCU 1.4 STDERR"
+     },
+     "builtin.dot.path": {
+      "result": "pass"
+     },
+     "builtin.dot.return": {
+      "result": "pass"
+     },
+     "builtin.dot.unreadable": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin.echo.exitcode": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin.eval": {
+      "result": "pass"
+     },
+     "builtin.eval.break": {
+      "result": "pass"
+     },
+     "builtin.eval.trap": {
+      "result": "pass"
+     },
+     "builtin.exec.badredir": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin.exec.modernish.mkfifo.loop": {
+      "result": "pass"
+     },
+     "builtin.exec.noargs.ec": {
+      "result": "pass"
+     },
+     "builtin.exec.true": {
+      "result": "pass"
+     },
+     "builtin.exit0": {
+      "result": "pass"
+     },
+     "builtin.exitcode": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "builtin.export": {
+      "result": "pass"
+     },
+     "builtin.export.override": {
+      "result": "pass"
+     },
+     "builtin.export.unset": {
+      "result": "pass"
+     },
+     "builtin.falsetrue": {
+      "result": "pass"
+     },
+     "builtin.hash.nonposix": {
+      "result": "pass"
+     },
+     "builtin.history.nonposix": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "unspecified",
+      "section": "XCU 2.9.1.4"
+     },
+     "builtin.jobs": {
+      "result": "pass"
+     },
+     "builtin.kill.jobs": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.kill.signame": {
+      "result": "pass"
+     },
+     "builtin.kill0": {
+      "result": "pass"
+     },
+     "builtin.kill0_+5": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin.printf.repeat": {
+      "result": "pass"
+     },
+     "builtin.pwd.exitcode": {
+      "result": "pass"
+     },
+     "builtin.readonly.assign.interactive": {
+      "result": "pass"
+     },
+     "builtin.readonly.assign.noninteractive": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin.set.-m": {
+      "result": "pass"
+     },
+     "builtin.set.quoted": {
+      "result": "pass"
+     },
+     "builtin.source.nonexistent": {
+      "differs": [
+       "stderr"
+      ],
+      "result": "unspecified",
+      "section": "XCU 2.9.1.4"
+     },
+     "builtin.source.nonexistent.earlyexit": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin.source.setvar": {
+      "result": "pass"
+     },
+     "builtin.special.redir.error": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin.test.-nt.-ot.absent": {
+      "result": "pass"
+     },
+     "builtin.test.bigint": {
+      "result": "pass"
+     },
+     "builtin.test.nonposix": {
+      "result": "pass"
+     },
+     "builtin.test.numeric.spaces.nonposix": {
+      "result": "pass"
+     },
+     "builtin.test.symlink": {
+      "result": "pass"
+     },
+     "builtin.times.ioerror": {
+      "differs": [
+       "stdout",
+       "stderr"
+      ],
+      "result": "fail"
+     },
+     "builtin.trap.chained": {
+      "result": "pass"
+     },
+     "builtin.trap.exit.subshell": {
+      "result": "pass"
+     },
+     "builtin.trap.exit3": {
+      "result": "pass"
+     },
+     "builtin.trap.exitcode": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.trap.false": {
+      "result": "pass"
+     },
+     "builtin.trap.kill.undef": {
+      "result": "pass"
+     },
+     "builtin.trap.nested": {
+      "result": "pass"
+     },
+     "builtin.trap.noexit": {
+      "result": "pass"
+     },
+     "builtin.trap.redirect": {
+      "result": "pass"
+     },
+     "builtin.trap.return": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "builtin.trap.subshell.false": {
+      "result": "pass"
+     },
+     "builtin.trap.subshell.false.exit": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.trap.subshell.loud": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.trap.subshell.loud2": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.trap.subshell.quiet": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin.trap.subshell.true.ec1": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.trap.subshell.truefalse": {
+      "result": "pass"
+     },
+     "builtin.trap.supershell": {
+      "result": "pass"
+     },
+     "builtin.unset": {
+      "differs": [
+       "stderr"
+      ],
+      "result": "unspecified",
+      "section": "XCU 1.4 STDERR"
+     },
+     "parse.emptyvar": {
+      "result": "pass"
+     },
+     "parse.error": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "parse.eval.error": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "semantics.-C": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "semantics.-h.nonposix": {
+      "differs": [
+       "status"
+      ],
+      "result": "unspecified",
+      "section": "XCU 2.15 set",
+      "section_2017": "XCU 2.14 set"
+     },
+     "semantics.arith.assign.multi": {
+      "result": "pass"
+     },
+     "semantics.arith.modernish": {
+      "result": "pass"
+     },
+     "semantics.arith.pos": {
+      "result": "pass"
+     },
+     "semantics.arith.var.space": {
+      "result": "pass"
+     },
+     "semantics.arithmetic.bool_to_num": {
+      "result": "pass"
+     },
+     "semantics.arithmetic.tilde": {
+      "result": "pass"
+     },
+     "semantics.assign.noglob": {
+      "result": "pass"
+     },
+     "semantics.assign.visible": {
+      "result": "pass"
+     },
+     "semantics.background": {
+      "result": "pass"
+     },
+     "semantics.background.nojobs.stdin": {
+      "result": "pass"
+     },
+     "semantics.background.pid": {
+      "result": "pass"
+     },
+     "semantics.background.pipe.pid": {
+      "result": "pass"
+     },
+     "semantics.backtick.exit": {
+      "result": "pass"
+     },
+     "semantics.backtick.fds": {
+      "result": "pass"
+     },
+     "semantics.backtick.ppid": {
+      "result": "pass"
+     },
+     "semantics.case.ec": {
+      "result": "pass"
+     },
+     "semantics.case.escape.modernish": {
+      "result": "pass"
+     },
+     "semantics.case.escape.quotes": {
+      "result": "pass"
+     },
+     "semantics.command-subst": {
+      "result": "pass"
+     },
+     "semantics.command-subst.newline": {
+      "result": "pass"
+     },
+     "semantics.command.argv0": {
+      "result": "pass"
+     },
+     "semantics.defun.ec": {
+      "result": "pass"
+     },
+     "semantics.dot.glob": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU 2.14.3",
+      "section_2017": "XCU 2.13.3"
+     },
+     "semantics.empty": {
+      "result": "pass"
+     },
+     "semantics.errexit.carryover": {
+      "result": "pass"
+     },
+     "semantics.errexit.subshell": {
+      "result": "pass"
+     },
+     "semantics.errexit.trap": {
+      "result": "pass"
+     },
+     "semantics.error.noninteractive": {
+      "differs": [
+       "stderr",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "semantics.escaping.backslash": {
+      "result": "pass"
+     },
+     "semantics.escaping.backslash.modernish": {
+      "result": "pass"
+     },
+     "semantics.escaping.heredoc.dollar": {
+      "result": "pass"
+     },
+     "semantics.escaping.newline": {
+      "result": "pass"
+     },
+     "semantics.escaping.quote": {
+      "result": "pass"
+     },
+     "semantics.escaping.single": {
+      "result": "pass"
+     },
+     "semantics.eval.makeadder": {
+      "result": "pass"
+     },
+     "semantics.evalorder.fun": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "semantics.expansion.heredoc.backslash": {
+      "result": "pass"
+     },
+     "semantics.expansion.quotes.adjacent": {
+      "result": "pass"
+     },
+     "semantics.expansion.substring": {
+      "result": "pass"
+     },
+     "semantics.for.readonly": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "semantics.fun.error.restore": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "semantics.ifs.combine.ws": {
+      "result": "pass"
+     },
+     "semantics.interactive.expansion.exit": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "semantics.kill.traps": {
+      "result": "pass"
+     },
+     "semantics.length": {
+      "result": "pass"
+     },
+     "semantics.monitoring.ttou": {
+      "result": "pass"
+     },
+     "semantics.no-command-subst": {
+      "result": "pass"
+     },
+     "semantics.noninteractive.expansion.exit": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "semantics.pattern.bracket.quoted": {
+      "result": "pass"
+     },
+     "semantics.pattern.hyphen": {
+      "result": "pass"
+     },
+     "semantics.pattern.modernish": {
+      "result": "pass",
+      "unasserted": [
+       "stdout"
+      ]
+     },
+     "semantics.pattern.rightbracket": {
+      "result": "pass"
+     },
+     "semantics.pipe.chained": {
+      "result": "pass"
+     },
+     "semantics.quote.backslash": {
+      "result": "pass"
+     },
+     "semantics.quote.tilde": {
+      "result": "pass"
+     },
+     "semantics.redir.close": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "semantics.redir.fds": {
+      "result": "pass"
+     },
+     "semantics.redir.from": {
+      "result": "pass"
+     },
+     "semantics.redir.indirect": {
+      "result": "pass"
+     },
+     "semantics.redir.nonregular": {
+      "result": "pass"
+     },
+     "semantics.redir.to": {
+      "result": "pass"
+     },
+     "semantics.redir.toomany": {
+      "result": "pass"
+     },
+     "semantics.return.and": {
+      "result": "pass"
+     },
+     "semantics.return.if": {
+      "result": "pass"
+     },
+     "semantics.return.not": {
+      "result": "pass",
+      "unasserted": [
+       "stdout"
+      ]
+     },
+     "semantics.return.or": {
+      "result": "pass"
+     },
+     "semantics.return.trap": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "semantics.return.while": {
+      "result": "pass"
+     },
+     "semantics.simple.link": {
+      "result": "pass"
+     },
+     "semantics.slash.glob": {
+      "result": "pass"
+     },
+     "semantics.special.assign.visible.nonposix": {
+      "result": "pass"
+     },
+     "semantics.splitting.ifs": {
+      "result": "pass"
+     },
+     "semantics.subshell.background.traps": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "semantics.subshell.break": {
+      "result": "pass"
+     },
+     "semantics.subshell.redirect": {
+      "result": "pass"
+     },
+     "semantics.subshell.return": {
+      "result": "pass"
+     },
+     "semantics.subshell.return2": {
+      "result": "pass"
+     },
+     "semantics.substring.quotes": {
+      "result": "pass"
+     },
+     "semantics.tilde": {
+      "result": "pass"
+     },
+     "semantics.tilde.colon": {
+      "result": "pass"
+     },
+     "semantics.tilde.no-exp": {
+      "result": "pass"
+     },
+     "semantics.tilde.quoted": {
+      "result": "pass"
+     },
+     "semantics.tilde.quoted.prefix": {
+      "result": "pass"
+     },
+     "semantics.tilde.sep": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "semantics.traps.async": {
+      "result": "pass"
+     },
+     "semantics.traps.inherit": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "semantics.var.alt.null": {
+      "result": "pass"
+     },
+     "semantics.var.alt.nullifs": {
+      "result": "pass"
+     },
+     "semantics.var.builtin.nonspecial": {
+      "result": "pass"
+     },
+     "semantics.var.dashu": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "semantics.var.format.tilde": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "semantics.var.ifs.sep": {
+      "result": "pass"
+     },
+     "semantics.var.star.emptyifs": {
+      "result": "pass"
+     },
+     "semantics.var.star.format": {
+      "result": "pass"
+     },
+     "semantics.var.unset.nofield": {
+      "result": "pass"
+     },
+     "semantics.varassign": {
+      "result": "pass"
+     },
+     "semantics.variable.escape.length": {
+      "result": "pass"
+     },
+     "semantics.wait.alreadydead": {
+      "result": "pass"
+     },
+     "semantics.while": {
+      "result": "pass"
+     },
+     "sh.-c.arg0": {
+      "result": "pass"
+     },
+     "sh.env.ppid": {
+      "result": "pass"
+     },
+     "sh.file.weirdness": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "sh.interactive.ps1": {
+      "differs": [
+       "stderr"
+      ],
+      "result": "fail"
+     },
+     "sh.monitor.bg": {
+      "result": "pass",
+      "unasserted": [
+       "stdout"
+      ]
+     },
+     "sh.monitor.fg": {
+      "result": "pass",
+      "unasserted": [
+       "stdout"
+      ]
+     },
+     "sh.ps1.override": {
+      "differs": [
+       "stderr"
+      ],
+      "result": "fail"
+     },
+     "sh.set.ifs": {
+      "result": "pass"
+     }
+    },
+    "failed": 20,
+    "passed": 158,
+    "unspecified": 8,
+    "upstream": "cc67dbe6a4953e51431997eac025b5e3f46c3d2d"
+   }
+  },
+  "dash": {
+   "oils": {
+    "cases": {
+     "arg-parse-01": {
+      "result": "pass"
+     },
+     "arg-parse-02": {
+      "result": "pass"
+     },
+     "arg-parse-03": {
+      "result": "pass"
+     },
+     "ble-features-01": {
+      "result": "pass"
+     },
+     "ble-features-02": {
+      "result": "pass"
+     },
+     "ble-features-03": {
+      "result": "pass"
+     },
+     "ble-unset-01": {
+      "result": "pass"
+     },
+     "ble-unset-02": {
+      "result": "pass"
+     },
+     "ble-unset-03": {
+      "result": "pass"
+     },
+     "ble-unset-04": {
+      "result": "pass"
+     },
+     "ble-unset-05": {
+      "result": "pass"
+     },
+     "bool-parse-01": {
+      "result": "pass"
+     },
+     "bool-parse-02": {
+      "result": "pass"
+     },
+     "bool-parse-05": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bool-parse-06": {
+      "result": "pass"
+     },
+     "bool-parse-07": {
+      "result": "pass"
+     },
+     "bugs-01": {
+      "result": "pass"
+     },
+     "bugs-02": {
+      "result": "pass"
+     },
+     "bugs-04": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bugs-05": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bugs-06": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bugs-07": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bugs-08": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bugs-09": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bugs-10": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bugs-13": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bugs-14": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bugs-15": {
+      "result": "pass"
+     },
+     "bugs-18": {
+      "result": "pass"
+     },
+     "bugs-19": {
+      "result": "pass"
+     },
+     "bugs-20": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bugs-21": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bugs-23": {
+      "result": "pass"
+     },
+     "bugs-25": {
+      "result": "pass"
+     },
+     "bugs-27": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "bugs-29": {
+      "result": "pass"
+     },
+     "builtin-cd-01": {
+      "result": "pass"
+     },
+     "builtin-cd-02": {
+      "result": "pass"
+     },
+     "builtin-cd-04": {
+      "result": "pass"
+     },
+     "builtin-cd-05": {
+      "result": "pass"
+     },
+     "builtin-cd-06": {
+      "result": "pass"
+     },
+     "builtin-cd-07": {
+      "result": "pass"
+     },
+     "builtin-cd-08": {
+      "result": "pass"
+     },
+     "builtin-cd-09": {
+      "result": "pass"
+     },
+     "builtin-cd-10": {
+      "result": "pass"
+     },
+     "builtin-cd-11": {
+      "result": "pass"
+     },
+     "builtin-cd-12": {
+      "result": "pass"
+     },
+     "builtin-cd-13": {
+      "result": "pass"
+     },
+     "builtin-cd-14": {
+      "result": "pass"
+     },
+     "builtin-cd-15": {
+      "result": "pass"
+     },
+     "builtin-cd-16": {
+      "result": "pass"
+     },
+     "builtin-cd-17": {
+      "result": "pass"
+     },
+     "builtin-cd-18": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-cd-19": {
+      "result": "pass"
+     },
+     "builtin-cd-20": {
+      "result": "pass"
+     },
+     "builtin-cd-21": {
+      "result": "pass"
+     },
+     "builtin-cd-22": {
+      "result": "pass"
+     },
+     "builtin-cd-23": {
+      "result": "pass"
+     },
+     "builtin-cd-24": {
+      "result": "pass"
+     },
+     "builtin-cd-28": {
+      "result": "pass"
+     },
+     "builtin-cd-29": {
+      "result": "pass",
+      "unasserted": [
+       "stdout"
+      ]
+     },
+     "builtin-echo-01": {
+      "result": "pass"
+     },
+     "builtin-echo-04": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-echo-05": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-getopts-01": {
+      "result": "pass"
+     },
+     "builtin-getopts-02": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-getopts-03": {
+      "result": "pass"
+     },
+     "builtin-getopts-04": {
+      "result": "pass"
+     },
+     "builtin-getopts-05": {
+      "result": "pass"
+     },
+     "builtin-getopts-06": {
+      "result": "pass"
+     },
+     "builtin-getopts-07": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-getopts-08": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-getopts-09": {
+      "result": "pass"
+     },
+     "builtin-getopts-10": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-getopts-11": {
+      "result": "pass"
+     },
+     "builtin-getopts-12": {
+      "result": "pass"
+     },
+     "builtin-getopts-13": {
+      "result": "pass"
+     },
+     "builtin-getopts-14": {
+      "result": "pass"
+     },
+     "builtin-getopts-15": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-getopts-16": {
+      "result": "pass"
+     },
+     "builtin-getopts-17": {
+      "result": "pass"
+     },
+     "builtin-getopts-18": {
+      "result": "pass"
+     },
+     "builtin-getopts-19": {
+      "result": "pass"
+     },
+     "builtin-getopts-21": {
+      "result": "pass"
+     },
+     "builtin-getopts-22": {
+      "result": "pass"
+     },
+     "builtin-getopts-26": {
+      "result": "pass"
+     },
+     "builtin-getopts-27": {
+      "result": "pass"
+     },
+     "builtin-getopts-28": {
+      "result": "pass"
+     },
+     "builtin-getopts-29": {
+      "result": "pass"
+     },
+     "builtin-getopts-30": {
+      "result": "pass"
+     },
+     "builtin-getopts-31": {
+      "result": "pass"
+     },
+     "builtin-meta-01": {
+      "result": "pass"
+     },
+     "builtin-meta-02": {
+      "result": "pass"
+     },
+     "builtin-meta-03": {
+      "result": "pass"
+     },
+     "builtin-meta-04": {
+      "result": "pass"
+     },
+     "builtin-meta-05": {
+      "result": "pass"
+     },
+     "builtin-meta-06": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-meta-07": {
+      "result": "pass"
+     },
+     "builtin-meta-08": {
+      "result": "pass"
+     },
+     "builtin-meta-09": {
+      "result": "pass"
+     },
+     "builtin-meta-10": {
+      "result": "pass"
+     },
+     "builtin-meta-11": {
+      "result": "pass"
+     },
+     "builtin-meta-12": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-meta-13": {
+      "result": "pass"
+     },
+     "builtin-meta-14": {
+      "result": "pass"
+     },
+     "builtin-meta-assign-02": {
+      "result": "pass"
+     },
+     "builtin-meta-assign-03": {
+      "result": "pass"
+     },
+     "builtin-printf-01": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-printf-09": {
+      "result": "pass"
+     },
+     "builtin-printf-10": {
+      "result": "pass"
+     },
+     "builtin-printf-11": {
+      "result": "pass"
+     },
+     "builtin-printf-12": {
+      "result": "pass"
+     },
+     "builtin-printf-13": {
+      "result": "pass"
+     },
+     "builtin-printf-14": {
+      "result": "pass"
+     },
+     "builtin-printf-15": {
+      "result": "pass"
+     },
+     "builtin-printf-16": {
+      "result": "pass"
+     },
+     "builtin-printf-17": {
+      "result": "pass"
+     },
+     "builtin-printf-18": {
+      "result": "pass"
+     },
+     "builtin-printf-19": {
+      "result": "pass"
+     },
+     "builtin-printf-20": {
+      "result": "pass"
+     },
+     "builtin-printf-21": {
+      "result": "pass"
+     },
+     "builtin-printf-22": {
+      "result": "pass"
+     },
+     "builtin-printf-23": {
+      "result": "pass"
+     },
+     "builtin-printf-25": {
+      "result": "pass"
+     },
+     "builtin-printf-26": {
+      "result": "pass"
+     },
+     "builtin-printf-29": {
+      "result": "pass"
+     },
+     "builtin-printf-30": {
+      "result": "pass"
+     },
+     "builtin-printf-31": {
+      "result": "pass"
+     },
+     "builtin-printf-32": {
+      "result": "pass"
+     },
+     "builtin-printf-34": {
+      "result": "pass"
+     },
+     "builtin-printf-36": {
+      "result": "pass"
+     },
+     "builtin-printf-37": {
+      "result": "pass"
+     },
+     "builtin-printf-38": {
+      "result": "pass"
+     },
+     "builtin-printf-44": {
+      "result": "pass"
+     },
+     "builtin-printf-45": {
+      "result": "pass"
+     },
+     "builtin-printf-51": {
+      "result": "pass"
+     },
+     "builtin-printf-57": {
+      "result": "pass"
+     },
+     "builtin-printf-58": {
+      "result": "pass"
+     },
+     "builtin-printf-59": {
+      "result": "pass"
+     },
+     "builtin-printf-60": {
+      "result": "pass"
+     },
+     "builtin-printf-61": {
+      "result": "pass"
+     },
+     "builtin-special-01": {
+      "result": "pass"
+     },
+     "builtin-special-02": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-special-03": {
+      "result": "pass"
+     },
+     "builtin-special-04": {
+      "result": "pass"
+     },
+     "builtin-special-05": {
+      "result": "pass"
+     },
+     "builtin-special-06": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-special-07": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-special-08": {
+      "result": "pass"
+     },
+     "builtin-trap-02": {
+      "result": "pass"
+     },
+     "builtin-trap-03": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-trap-04": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-trap-06": {
+      "result": "pass"
+     },
+     "builtin-trap-07": {
+      "result": "pass"
+     },
+     "builtin-trap-09": {
+      "result": "pass"
+     },
+     "builtin-trap-10": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-trap-11": {
+      "result": "pass"
+     },
+     "builtin-trap-12": {
+      "result": "pass"
+     },
+     "builtin-trap-14": {
+      "result": "pass"
+     },
+     "builtin-trap-15": {
+      "result": "pass"
+     },
+     "builtin-trap-16": {
+      "result": "pass"
+     },
+     "builtin-trap-18": {
+      "result": "pass"
+     },
+     "builtin-trap-19": {
+      "result": "pass"
+     },
+     "builtin-trap-20": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-trap-21": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-trap-22": {
+      "result": "pass"
+     },
+     "builtin-trap-23": {
+      "result": "pass"
+     },
+     "builtin-trap-24": {
+      "result": "pass"
+     },
+     "builtin-trap-25": {
+      "result": "pass"
+     },
+     "builtin-trap-26": {
+      "result": "pass"
+     },
+     "builtin-trap-27": {
+      "result": "pass"
+     },
+     "builtin-trap-28": {
+      "result": "pass"
+     },
+     "builtin-trap-29": {
+      "result": "pass"
+     },
+     "builtin-trap-30": {
+      "result": "pass"
+     },
+     "builtin-trap-31": {
+      "result": "pass"
+     },
+     "builtin-trap-35": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-trap-36": {
+      "result": "pass"
+     },
+     "builtin-trap-37": {
+      "result": "pass"
+     },
+     "builtin-trap-38": {
+      "result": "pass"
+     },
+     "builtin-type-01": {
+      "result": "pass"
+     },
+     "builtin-type-02": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin-type-03": {
+      "result": "pass"
+     },
+     "builtin-type-04": {
+      "result": "pass"
+     },
+     "builtin-type-05": {
+      "result": "pass"
+     },
+     "divergence-01": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "divergence-02": {
+      "result": "pass"
+     },
+     "divergence-03": {
+      "result": "pass"
+     },
+     "divergence-04": {
+      "result": "pass"
+     },
+     "errexit-01": {
+      "result": "pass"
+     },
+     "errexit-02": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "errexit-03": {
+      "result": "pass"
+     },
+     "errexit-04": {
+      "result": "pass"
+     },
+     "errexit-05": {
+      "result": "pass"
+     },
+     "errexit-06": {
+      "result": "pass"
+     },
+     "errexit-07": {
+      "result": "pass"
+     },
+     "errexit-08": {
+      "result": "pass"
+     },
+     "errexit-09": {
+      "result": "pass"
+     },
+     "errexit-10": {
+      "result": "pass"
+     },
+     "errexit-11": {
+      "result": "pass"
+     },
+     "errexit-12": {
+      "result": "pass"
+     },
+     "errexit-13": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "errexit-14": {
+      "result": "pass"
+     },
+     "errexit-15": {
+      "result": "pass"
+     },
+     "errexit-16": {
+      "result": "pass"
+     },
+     "errexit-18": {
+      "result": "pass"
+     },
+     "errexit-19": {
+      "result": "pass"
+     },
+     "errexit-20": {
+      "result": "pass"
+     },
+     "errexit-21": {
+      "result": "pass"
+     },
+     "errexit-22": {
+      "result": "pass"
+     },
+     "errexit-23": {
+      "result": "pass"
+     },
+     "errexit-24": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "errexit-25": {
+      "result": "pass"
+     },
+     "errexit-26": {
+      "result": "pass"
+     },
+     "errexit-27": {
+      "result": "pass"
+     },
+     "errexit-33": {
+      "result": "pass"
+     },
+     "errexit-34": {
+      "result": "pass"
+     },
+     "errexit-35": {
+      "result": "pass"
+     },
+     "errexit-36": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "errexit-osh-06": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "errexit-osh-07": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "errexit-osh-08": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "errexit-osh-15": {
+      "result": "pass"
+     },
+     "errexit-osh-17": {
+      "result": "pass"
+     },
+     "errexit-osh-19": {
+      "result": "pass"
+     },
+     "errexit-osh-21": {
+      "result": "pass"
+     },
+     "errexit-osh-27": {
+      "result": "pass"
+     },
+     "errexit-osh-33": {
+      "result": "pass"
+     },
+     "glob-01": {
+      "result": "pass"
+     },
+     "glob-02": {
+      "result": "pass"
+     },
+     "glob-03": {
+      "result": "pass"
+     },
+     "glob-05": {
+      "result": "pass"
+     },
+     "glob-06": {
+      "result": "pass"
+     },
+     "glob-07": {
+      "result": "pass"
+     },
+     "glob-09": {
+      "result": "pass"
+     },
+     "glob-10": {
+      "result": "pass"
+     },
+     "glob-11": {
+      "result": "pass"
+     },
+     "glob-12": {
+      "result": "pass"
+     },
+     "glob-13": {
+      "result": "pass"
+     },
+     "glob-16": {
+      "result": "pass"
+     },
+     "glob-17": {
+      "result": "pass"
+     },
+     "glob-18": {
+      "result": "pass"
+     },
+     "glob-19": {
+      "result": "pass"
+     },
+     "glob-21": {
+      "result": "pass"
+     },
+     "glob-22": {
+      "result": "pass"
+     },
+     "glob-23": {
+      "result": "pass"
+     },
+     "glob-25": {
+      "result": "pass"
+     },
+     "glob-27": {
+      "result": "pass"
+     },
+     "glob-31": {
+      "result": "pass"
+     },
+     "glob-33": {
+      "result": "pass"
+     },
+     "glob-34": {
+      "result": "pass"
+     },
+     "glob-35": {
+      "result": "pass"
+     },
+     "glob-36": {
+      "result": "pass"
+     },
+     "glob-37": {
+      "result": "pass"
+     },
+     "glob-38": {
+      "result": "pass"
+     },
+     "known-differences-01": {
+      "result": "pass"
+     },
+     "known-differences-02": {
+      "result": "pass"
+     },
+     "nul-bytes-03": {
+      "result": "pass"
+     },
+     "nul-bytes-10": {
+      "result": "pass"
+     },
+     "nul-bytes-11": {
+      "result": "pass"
+     },
+     "nul-bytes-14": {
+      "result": "pass"
+     },
+     "nul-bytes-15": {
+      "result": "pass"
+     },
+     "nul-bytes-16": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "paren-ambiguity-01": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "paren-ambiguity-02": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "paren-ambiguity-03": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "paren-ambiguity-04": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "paren-ambiguity-05": {
+      "result": "pass"
+     },
+     "paren-ambiguity-06": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "paren-ambiguity-07": {
+      "result": "pass"
+     },
+     "paren-ambiguity-08": {
+      "result": "pass"
+     },
+     "quote-01": {
+      "result": "pass"
+     },
+     "quote-02": {
+      "result": "pass"
+     },
+     "quote-03": {
+      "result": "pass"
+     },
+     "quote-04": {
+      "result": "pass"
+     },
+     "quote-05": {
+      "result": "pass"
+     },
+     "quote-06": {
+      "result": "pass"
+     },
+     "quote-07": {
+      "result": "pass"
+     },
+     "quote-08": {
+      "result": "pass"
+     },
+     "quote-09": {
+      "result": "pass"
+     },
+     "quote-10": {
+      "result": "pass"
+     },
+     "quote-11": {
+      "result": "pass"
+     },
+     "quote-13": {
+      "result": "pass"
+     },
+     "quote-14": {
+      "result": "pass"
+     },
+     "quote-16": {
+      "result": "pass"
+     },
+     "quote-17": {
+      "result": "pass"
+     },
+     "quote-18": {
+      "result": "pass"
+     },
+     "quote-19": {
+      "result": "pass"
+     },
+     "quote-20": {
+      "result": "pass"
+     },
+     "quote-21": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "quote-22": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "quote-23": {
+      "result": "pass"
+     },
+     "quote-31": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "quote-33": {
+      "result": "pass"
+     },
+     "shell-bugs-01": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "temp-binding-02": {
+      "result": "pass"
+     },
+     "temp-binding-03": {
+      "result": "pass"
+     },
+     "temp-binding-04": {
+      "result": "pass"
+     },
+     "toysh-posix-01": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "toysh-posix-02": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "toysh-posix-03": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "toysh-posix-05": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "toysh-posix-06": {
+      "result": "pass"
+     },
+     "toysh-posix-07": {
+      "result": "pass"
+     },
+     "toysh-posix-08": {
+      "result": "pass"
+     },
+     "toysh-posix-11": {
+      "result": "pass"
+     },
+     "toysh-posix-12": {
+      "result": "pass"
+     },
+     "toysh-posix-13": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "toysh-posix-14": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "toysh-posix-15": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "toysh-posix-16": {
+      "result": "pass"
+     },
+     "toysh-posix-17": {
+      "result": "pass"
+     },
+     "toysh-posix-18": {
+      "result": "pass"
+     },
+     "toysh-posix-19": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "toysh-posix-20": {
+      "result": "pass"
+     },
+     "toysh-posix-21": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "toysh-posix-22": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "toysh-posix-23": {
+      "result": "pass"
+     },
+     "var-op-strip-01": {
+      "result": "pass"
+     },
+     "var-op-strip-02": {
+      "result": "pass"
+     },
+     "var-op-strip-05": {
+      "result": "pass"
+     },
+     "var-op-strip-06": {
+      "result": "pass"
+     },
+     "var-op-strip-07": {
+      "result": "pass"
+     },
+     "var-op-strip-08": {
+      "result": "pass"
+     },
+     "var-op-strip-09": {
+      "result": "pass"
+     },
+     "var-op-strip-10": {
+      "result": "pass"
+     },
+     "var-op-strip-11": {
+      "result": "pass"
+     },
+     "var-op-strip-12": {
+      "result": "pass"
+     },
+     "var-op-strip-13": {
+      "result": "pass"
+     },
+     "var-op-strip-16": {
+      "result": "pass"
+     },
+     "var-op-strip-17": {
+      "result": "pass"
+     },
+     "var-op-strip-18": {
+      "result": "pass"
+     },
+     "var-op-strip-19": {
+      "result": "pass"
+     },
+     "var-op-strip-21": {
+      "result": "pass"
+     },
+     "var-op-strip-22": {
+      "result": "pass"
+     },
+     "var-op-strip-23": {
+      "result": "pass"
+     },
+     "var-op-strip-24": {
+      "result": "pass"
+     },
+     "var-op-strip-25": {
+      "result": "pass"
+     },
+     "var-op-strip-26": {
+      "result": "pass"
+     },
+     "var-op-strip-27": {
+      "result": "pass"
+     },
+     "var-op-strip-28": {
+      "result": "pass"
+     },
+     "word-split-01": {
+      "result": "pass"
+     },
+     "word-split-02": {
+      "result": "pass"
+     },
+     "word-split-03": {
+      "result": "pass"
+     },
+     "word-split-04": {
+      "result": "pass"
+     },
+     "word-split-05": {
+      "result": "pass"
+     },
+     "word-split-06": {
+      "result": "pass"
+     },
+     "word-split-07": {
+      "result": "pass"
+     },
+     "word-split-08": {
+      "result": "pass"
+     },
+     "word-split-09": {
+      "result": "pass"
+     },
+     "word-split-10": {
+      "result": "pass"
+     },
+     "word-split-11": {
+      "result": "pass"
+     },
+     "word-split-12": {
+      "result": "pass"
+     },
+     "word-split-13": {
+      "result": "pass"
+     },
+     "word-split-14": {
+      "result": "pass"
+     },
+     "word-split-15": {
+      "result": "pass"
+     },
+     "word-split-16": {
+      "result": "pass"
+     },
+     "word-split-17": {
+      "result": "pass"
+     },
+     "word-split-18": {
+      "result": "pass"
+     },
+     "word-split-19": {
+      "result": "pass"
+     },
+     "word-split-20": {
+      "result": "pass"
+     },
+     "word-split-21": {
+      "result": "pass"
+     },
+     "word-split-22": {
+      "result": "pass"
+     },
+     "word-split-23": {
+      "result": "pass"
+     },
+     "word-split-24": {
+      "result": "pass"
+     },
+     "word-split-27": {
+      "result": "pass"
+     },
+     "word-split-28": {
+      "result": "pass"
+     },
+     "word-split-29": {
+      "result": "pass"
+     },
+     "word-split-30": {
+      "result": "pass"
+     },
+     "word-split-31": {
+      "result": "pass"
+     },
+     "word-split-32": {
+      "result": "pass"
+     },
+     "word-split-33": {
+      "result": "pass"
+     },
+     "word-split-34": {
+      "result": "pass"
+     },
+     "word-split-35": {
+      "result": "pass"
+     },
+     "word-split-36": {
+      "result": "pass"
+     },
+     "word-split-37": {
+      "result": "pass"
+     },
+     "word-split-38": {
+      "result": "pass"
+     },
+     "word-split-42": {
+      "result": "pass"
+     },
+     "word-split-43": {
+      "result": "pass"
+     },
+     "word-split-44": {
+      "result": "pass"
+     },
+     "word-split-45": {
+      "result": "pass"
+     },
+     "word-split-46": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "word-split-47": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "word-split-48": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "word-split-49": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "word-split-50": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "word-split-51": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "word-split-52": {
+      "result": "pass"
+     },
+     "word-split-54": {
+      "result": "pass"
+     },
+     "word-split-55": {
+      "result": "pass"
+     }
+    },
+    "failed": 0,
+    "passed": 389,
+    "unspecified": 0,
+    "upstream": "d114978ca467143f171a835cbcbe8ab6ccc009a7"
+   },
+   "smoosh": {
+    "cases": {
+     "benchmark.fact5": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "benchmark.while": {
+      "result": "pass"
+     },
+     "builtin.alias.empty": {
+      "result": "pass"
+     },
+     "builtin.break.lexical": {
+      "result": "pass"
+     },
+     "builtin.break.nonlexical": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.cd.pwd": {
+      "result": "pass",
+      "unasserted": [
+       "stdout"
+      ]
+     },
+     "builtin.command.ec": {
+      "result": "pass"
+     },
+     "builtin.command.exec": {
+      "result": "pass"
+     },
+     "builtin.command.keyword": {
+      "result": "pass"
+     },
+     "builtin.command.nospecial": {
+      "differs": [
+       "stdout",
+       "stderr"
+      ],
+      "result": "fail"
+     },
+     "builtin.command.special.assign": {
+      "result": "pass"
+     },
+     "builtin.continue.lexical": {
+      "result": "pass"
+     },
+     "builtin.continue.nonlexical": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.dot.break": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "unspecified",
+      "section": "XCU 2.15 break"
+     },
+     "builtin.dot.nonexistent": {
+      "differs": [
+       "stderr",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.dot.path": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.dot.return": {
+      "result": "pass"
+     },
+     "builtin.dot.unreadable": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin.echo.exitcode": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin.eval": {
+      "result": "pass"
+     },
+     "builtin.eval.break": {
+      "result": "pass"
+     },
+     "builtin.eval.trap": {
+      "result": "pass"
+     },
+     "builtin.exec.badredir": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.exec.modernish.mkfifo.loop": {
+      "result": "pass"
+     },
+     "builtin.exec.noargs.ec": {
+      "result": "pass"
+     },
+     "builtin.exec.true": {
+      "result": "pass"
+     },
+     "builtin.exit0": {
+      "result": "pass"
+     },
+     "builtin.exitcode": {
+      "result": "pass"
+     },
+     "builtin.export": {
+      "result": "pass"
+     },
+     "builtin.export.override": {
+      "result": "pass"
+     },
+     "builtin.export.unset": {
+      "result": "pass"
+     },
+     "builtin.falsetrue": {
+      "result": "pass"
+     },
+     "builtin.hash.nonposix": {
+      "result": "pass"
+     },
+     "builtin.history.nonposix": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "unspecified",
+      "section": "XCU 2.9.1.4"
+     },
+     "builtin.jobs": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.kill.jobs": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.kill.signame": {
+      "result": "pass"
+     },
+     "builtin.kill0": {
+      "result": "pass"
+     },
+     "builtin.kill0_+5": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin.printf.repeat": {
+      "result": "pass"
+     },
+     "builtin.pwd.exitcode": {
+      "result": "pass"
+     },
+     "builtin.readonly.assign.interactive": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.readonly.assign.noninteractive": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.set.-m": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin.set.quoted": {
+      "result": "pass"
+     },
+     "builtin.source.nonexistent": {
+      "differs": [
+       "stderr",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.source.nonexistent.earlyexit": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "unspecified",
+      "section": "XCU 2.9.1.4"
+     },
+     "builtin.source.setvar": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.special.redir.error": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.test.-nt.-ot.absent": {
+      "result": "pass"
+     },
+     "builtin.test.bigint": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin.test.nonposix": {
+      "result": "pass"
+     },
+     "builtin.test.numeric.spaces.nonposix": {
+      "result": "pass"
+     },
+     "builtin.test.symlink": {
+      "result": "pass"
+     },
+     "builtin.times.ioerror": {
+      "differs": [
+       "stdout",
+       "stderr"
+      ],
+      "result": "fail"
+     },
+     "builtin.trap.chained": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.trap.exit.subshell": {
+      "result": "pass"
+     },
+     "builtin.trap.exit3": {
+      "result": "pass"
+     },
+     "builtin.trap.exitcode": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.trap.false": {
+      "result": "pass"
+     },
+     "builtin.trap.kill.undef": {
+      "result": "pass"
+     },
+     "builtin.trap.nested": {
+      "result": "pass"
+     },
+     "builtin.trap.noexit": {
+      "result": "pass"
+     },
+     "builtin.trap.redirect": {
+      "result": "pass"
+     },
+     "builtin.trap.return": {
+      "result": "pass"
+     },
+     "builtin.trap.subshell.false": {
+      "result": "pass"
+     },
+     "builtin.trap.subshell.false.exit": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.trap.subshell.loud": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.trap.subshell.loud2": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.trap.subshell.quiet": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "builtin.trap.subshell.true.ec1": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "builtin.trap.subshell.truefalse": {
+      "result": "pass"
+     },
+     "builtin.trap.supershell": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "builtin.unset": {
+      "differs": [
+       "stderr",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "parse.emptyvar": {
+      "result": "pass"
+     },
+     "parse.error": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "parse.eval.error": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "semantics.-C": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "semantics.-h.nonposix": {
+      "differs": [
+       "status"
+      ],
+      "result": "unspecified",
+      "section": "XCU 2.15 set",
+      "section_2017": "XCU 2.14 set"
+     },
+     "semantics.arith.assign.multi": {
+      "result": "pass"
+     },
+     "semantics.arith.modernish": {
+      "result": "pass"
+     },
+     "semantics.arith.pos": {
+      "result": "pass"
+     },
+     "semantics.arith.var.space": {
+      "result": "pass"
+     },
+     "semantics.arithmetic.bool_to_num": {
+      "result": "pass"
+     },
+     "semantics.arithmetic.tilde": {
+      "result": "pass"
+     },
+     "semantics.assign.noglob": {
+      "result": "pass"
+     },
+     "semantics.assign.visible": {
+      "result": "pass"
+     },
+     "semantics.background": {
+      "result": "pass"
+     },
+     "semantics.background.nojobs.stdin": {
+      "result": "pass"
+     },
+     "semantics.background.pid": {
+      "result": "pass"
+     },
+     "semantics.background.pipe.pid": {
+      "result": "pass"
+     },
+     "semantics.backtick.exit": {
+      "result": "pass"
+     },
+     "semantics.backtick.fds": {
+      "result": "pass"
+     },
+     "semantics.backtick.ppid": {
+      "result": "pass"
+     },
+     "semantics.case.ec": {
+      "result": "pass"
+     },
+     "semantics.case.escape.modernish": {
+      "result": "pass"
+     },
+     "semantics.case.escape.quotes": {
+      "result": "pass"
+     },
+     "semantics.command-subst": {
+      "result": "pass"
+     },
+     "semantics.command-subst.newline": {
+      "result": "pass"
+     },
+     "semantics.command.argv0": {
+      "result": "pass"
+     },
+     "semantics.defun.ec": {
+      "result": "pass"
+     },
+     "semantics.dot.glob": {
+      "result": "pass"
+     },
+     "semantics.empty": {
+      "result": "pass"
+     },
+     "semantics.errexit.carryover": {
+      "result": "pass"
+     },
+     "semantics.errexit.subshell": {
+      "result": "pass"
+     },
+     "semantics.errexit.trap": {
+      "result": "pass"
+     },
+     "semantics.error.noninteractive": {
+      "differs": [
+       "stderr",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "semantics.escaping.backslash": {
+      "result": "pass"
+     },
+     "semantics.escaping.backslash.modernish": {
+      "result": "pass"
+     },
+     "semantics.escaping.heredoc.dollar": {
+      "result": "pass"
+     },
+     "semantics.escaping.newline": {
+      "result": "pass"
+     },
+     "semantics.escaping.quote": {
+      "result": "pass"
+     },
+     "semantics.escaping.single": {
+      "result": "pass"
+     },
+     "semantics.eval.makeadder": {
+      "result": "pass"
+     },
+     "semantics.evalorder.fun": {
+      "result": "pass"
+     },
+     "semantics.expansion.heredoc.backslash": {
+      "result": "pass"
+     },
+     "semantics.expansion.quotes.adjacent": {
+      "result": "pass"
+     },
+     "semantics.expansion.substring": {
+      "result": "pass"
+     },
+     "semantics.for.readonly": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "semantics.fun.error.restore": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "semantics.ifs.combine.ws": {
+      "result": "pass"
+     },
+     "semantics.interactive.expansion.exit": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "semantics.kill.traps": {
+      "result": "pass"
+     },
+     "semantics.length": {
+      "result": "pass"
+     },
+     "semantics.monitoring.ttou": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "semantics.no-command-subst": {
+      "result": "pass"
+     },
+     "semantics.noninteractive.expansion.exit": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "semantics.pattern.bracket.quoted": {
+      "result": "pass"
+     },
+     "semantics.pattern.hyphen": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "semantics.pattern.modernish": {
+      "result": "pass",
+      "unasserted": [
+       "stdout"
+      ]
+     },
+     "semantics.pattern.rightbracket": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "semantics.pipe.chained": {
+      "result": "pass"
+     },
+     "semantics.quote.backslash": {
+      "result": "pass"
+     },
+     "semantics.quote.tilde": {
+      "result": "pass"
+     },
+     "semantics.redir.close": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "semantics.redir.fds": {
+      "result": "pass"
+     },
+     "semantics.redir.from": {
+      "result": "pass"
+     },
+     "semantics.redir.indirect": {
+      "result": "pass"
+     },
+     "semantics.redir.nonregular": {
+      "result": "pass"
+     },
+     "semantics.redir.to": {
+      "result": "pass"
+     },
+     "semantics.redir.toomany": {
+      "result": "pass"
+     },
+     "semantics.return.and": {
+      "result": "pass"
+     },
+     "semantics.return.if": {
+      "result": "pass"
+     },
+     "semantics.return.not": {
+      "result": "pass",
+      "unasserted": [
+       "stdout"
+      ]
+     },
+     "semantics.return.or": {
+      "result": "pass"
+     },
+     "semantics.return.trap": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "semantics.return.while": {
+      "result": "pass"
+     },
+     "semantics.simple.link": {
+      "result": "pass"
+     },
+     "semantics.slash.glob": {
+      "result": "pass"
+     },
+     "semantics.special.assign.visible.nonposix": {
+      "result": "pass"
+     },
+     "semantics.splitting.ifs": {
+      "result": "pass"
+     },
+     "semantics.subshell.background.traps": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "semantics.subshell.break": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "semantics.subshell.redirect": {
+      "result": "pass"
+     },
+     "semantics.subshell.return": {
+      "result": "pass"
+     },
+     "semantics.subshell.return2": {
+      "result": "pass"
+     },
+     "semantics.substring.quotes": {
+      "result": "pass"
+     },
+     "semantics.tilde": {
+      "result": "pass"
+     },
+     "semantics.tilde.colon": {
+      "result": "pass"
+     },
+     "semantics.tilde.no-exp": {
+      "result": "pass"
+     },
+     "semantics.tilde.quoted": {
+      "result": "pass"
+     },
+     "semantics.tilde.quoted.prefix": {
+      "result": "pass"
+     },
+     "semantics.tilde.sep": {
+      "result": "pass"
+     },
+     "semantics.traps.async": {
+      "result": "pass"
+     },
+     "semantics.traps.inherit": {
+      "differs": [
+       "stdout"
+      ],
+      "result": "fail"
+     },
+     "semantics.var.alt.null": {
+      "result": "pass"
+     },
+     "semantics.var.alt.nullifs": {
+      "result": "pass"
+     },
+     "semantics.var.builtin.nonspecial": {
+      "result": "pass"
+     },
+     "semantics.var.dashu": {
+      "differs": [
+       "stdout",
+       "status"
+      ],
+      "result": "fail"
+     },
+     "semantics.var.format.tilde": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "semantics.var.ifs.sep": {
+      "result": "pass"
+     },
+     "semantics.var.star.emptyifs": {
+      "result": "pass"
+     },
+     "semantics.var.star.format": {
+      "result": "pass"
+     },
+     "semantics.var.unset.nofield": {
+      "result": "pass"
+     },
+     "semantics.varassign": {
+      "result": "pass"
+     },
+     "semantics.variable.escape.length": {
+      "result": "pass"
+     },
+     "semantics.wait.alreadydead": {
+      "result": "pass"
+     },
+     "semantics.while": {
+      "result": "pass"
+     },
+     "sh.-c.arg0": {
+      "result": "pass"
+     },
+     "sh.env.ppid": {
+      "result": "pass"
+     },
+     "sh.file.weirdness": {
+      "result": "pass",
+      "unasserted": [
+       "stderr"
+      ]
+     },
+     "sh.interactive.ps1": {
+      "differs": [
+       "stderr"
+      ],
+      "result": "fail"
+     },
+     "sh.monitor.bg": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "sh.monitor.fg": {
+      "differs": [
+       "status"
+      ],
+      "result": "fail"
+     },
+     "sh.ps1.override": {
+      "differs": [
+       "stderr"
+      ],
+      "result": "fail"
+     },
+     "sh.set.ifs": {
+      "result": "pass"
+     }
+    },
+    "failed": 37,
+    "passed": 145,
+    "unspecified": 4,
+    "upstream": "cc67dbe6a4953e51431997eac025b5e3f46c3d2d"
+   }
+  }
+ },
+ "shell": "psh",
+ "suites": {
+  "oils": {
+   "cases": {
+    "arg-parse-01": {
+     "result": "pass"
+    },
+    "arg-parse-02": {
+     "result": "pass"
+    },
+    "arg-parse-03": {
+     "result": "pass"
+    },
+    "ble-features-01": {
+     "result": "pass"
+    },
+    "ble-features-02": {
+     "result": "pass"
+    },
+    "ble-features-03": {
+     "result": "pass"
+    },
+    "ble-unset-01": {
+     "result": "pass"
+    },
+    "ble-unset-02": {
+     "result": "pass"
+    },
+    "ble-unset-03": {
+     "result": "pass"
+    },
+    "ble-unset-04": {
+     "result": "pass"
+    },
+    "ble-unset-05": {
+     "result": "pass"
+    },
+    "bool-parse-01": {
+     "result": "pass"
+    },
+    "bool-parse-02": {
+     "result": "pass"
+    },
+    "bool-parse-05": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "bool-parse-06": {
+     "result": "pass"
+    },
+    "bool-parse-07": {
+     "result": "pass"
+    },
+    "bugs-01": {
+     "result": "pass"
+    },
+    "bugs-02": {
+     "result": "pass"
+    },
+    "bugs-04": {
+     "differs": [
+      "status"
+     ],
+     "result": "unspecified",
+     "section": "XCU sh EXIT STATUS"
+    },
+    "bugs-05": {
+     "differs": [
+      "status"
+     ],
+     "result": "unspecified",
+     "section": "XCU sh EXIT STATUS"
+    },
+    "bugs-06": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "bugs-07": {
+     "differs": [
+      "status"
+     ],
+     "result": "unspecified",
+     "section": "XCU sh EXIT STATUS"
+    },
+    "bugs-08": {
+     "differs": [
+      "status"
+     ],
+     "result": "unspecified",
+     "section": "XCU sh EXIT STATUS"
+    },
+    "bugs-09": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "bugs-10": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "bugs-13": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "bugs-14": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "bugs-15": {
+     "result": "pass"
+    },
+    "bugs-18": {
+     "result": "pass"
+    },
+    "bugs-19": {
+     "result": "pass"
+    },
+    "bugs-20": {
+     "differs": [
+      "status"
+     ],
+     "result": "unspecified",
+     "section": "XCU sh EXIT STATUS"
+    },
+    "bugs-21": {
+     "differs": [
+      "status"
+     ],
+     "result": "unspecified",
+     "section": "XCU sh EXIT STATUS"
+    },
+    "bugs-23": {
+     "result": "pass"
+    },
+    "bugs-25": {
+     "result": "pass"
+    },
+    "bugs-27": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "bugs-29": {
+     "result": "pass"
+    },
+    "builtin-cd-01": {
+     "result": "pass"
+    },
+    "builtin-cd-02": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "fail"
+    },
+    "builtin-cd-04": {
+     "differs": [
+      "status"
+     ],
+     "result": "fail"
+    },
+    "builtin-cd-05": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU cd OPERANDS"
+    },
+    "builtin-cd-06": {
+     "result": "pass"
+    },
+    "builtin-cd-07": {
+     "result": "pass"
+    },
+    "builtin-cd-08": {
+     "result": "pass"
+    },
+    "builtin-cd-09": {
+     "result": "pass"
+    },
+    "builtin-cd-10": {
+     "result": "pass"
+    },
+    "builtin-cd-11": {
+     "result": "pass"
+    },
+    "builtin-cd-12": {
+     "result": "pass"
+    },
+    "builtin-cd-13": {
+     "result": "pass"
+    },
+    "builtin-cd-14": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "fail"
+    },
+    "builtin-cd-15": {
+     "result": "pass"
+    },
+    "builtin-cd-16": {
+     "result": "pass"
+    },
+    "builtin-cd-17": {
+     "result": "pass"
+    },
+    "builtin-cd-18": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU cd EXIT STATUS"
+    },
+    "builtin-cd-19": {
+     "result": "pass"
+    },
+    "builtin-cd-20": {
+     "result": "pass"
+    },
+    "builtin-cd-21": {
+     "result": "pass"
+    },
+    "builtin-cd-22": {
+     "result": "pass"
+    },
+    "builtin-cd-23": {
+     "result": "pass"
+    },
+    "builtin-cd-24": {
+     "result": "pass"
+    },
+    "builtin-cd-28": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU 2.9.1.4"
+    },
+    "builtin-cd-29": {
+     "result": "pass",
+     "unasserted": [
+      "stdout"
+     ]
+    },
+    "builtin-echo-01": {
+     "result": "pass"
+    },
+    "builtin-echo-04": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin-echo-05": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin-getopts-01": {
+     "result": "pass"
+    },
+    "builtin-getopts-02": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin-getopts-03": {
+     "result": "pass"
+    },
+    "builtin-getopts-04": {
+     "result": "pass"
+    },
+    "builtin-getopts-05": {
+     "differs": [
+      "stdout",
+      "status"
+     ],
+     "result": "fail"
+    },
+    "builtin-getopts-06": {
+     "result": "pass"
+    },
+    "builtin-getopts-07": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin-getopts-08": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin-getopts-09": {
+     "result": "pass"
+    },
+    "builtin-getopts-10": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin-getopts-11": {
+     "result": "pass"
+    },
+    "builtin-getopts-12": {
+     "result": "pass"
+    },
+    "builtin-getopts-13": {
+     "result": "pass"
+    },
+    "builtin-getopts-14": {
+     "result": "pass"
+    },
+    "builtin-getopts-15": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU getopts DESCRIPTION"
+    },
+    "builtin-getopts-16": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU getopts DESCRIPTION"
+    },
+    "builtin-getopts-17": {
+     "result": "pass"
+    },
+    "builtin-getopts-18": {
+     "result": "pass"
+    },
+    "builtin-getopts-19": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU getopts DESCRIPTION",
+     "section_2017": "XCU getopts DESCRIPTION"
+    },
+    "builtin-getopts-21": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU getopts DESCRIPTION",
+     "section_2017": "XCU getopts DESCRIPTION"
+    },
+    "builtin-getopts-22": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU getopts DESCRIPTION",
+     "section_2017": "XCU getopts DESCRIPTION"
+    },
+    "builtin-getopts-26": {
+     "result": "pass"
+    },
+    "builtin-getopts-27": {
+     "result": "pass"
+    },
+    "builtin-getopts-28": {
+     "result": "pass"
+    },
+    "builtin-getopts-29": {
+     "result": "pass"
+    },
+    "builtin-getopts-30": {
+     "result": "pass"
+    },
+    "builtin-getopts-31": {
+     "result": "pass"
+    },
+    "builtin-meta-01": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU command EXIT STATUS"
+    },
+    "builtin-meta-02": {
+     "result": "pass"
+    },
+    "builtin-meta-03": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "fail"
+    },
+    "builtin-meta-04": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "fail"
+    },
+    "builtin-meta-05": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "fail"
+    },
+    "builtin-meta-06": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU command OPTIONS"
+    },
+    "builtin-meta-07": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU command EXIT STATUS"
+    },
+    "builtin-meta-08": {
+     "result": "pass"
+    },
+    "builtin-meta-09": {
+     "result": "pass"
+    },
+    "builtin-meta-10": {
+     "result": "pass"
+    },
+    "builtin-meta-11": {
+     "result": "pass"
+    },
+    "builtin-meta-12": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin-meta-13": {
+     "result": "pass"
+    },
+    "builtin-meta-14": {
+     "result": "pass"
+    },
+    "builtin-meta-assign-02": {
+     "result": "pass"
+    },
+    "builtin-meta-assign-03": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "fail"
+    },
+    "builtin-printf-01": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin-printf-09": {
+     "result": "pass"
+    },
+    "builtin-printf-10": {
+     "result": "pass"
+    },
+    "builtin-printf-11": {
+     "result": "pass"
+    },
+    "builtin-printf-12": {
+     "result": "pass"
+    },
+    "builtin-printf-13": {
+     "result": "pass"
+    },
+    "builtin-printf-14": {
+     "result": "pass"
+    },
+    "builtin-printf-15": {
+     "result": "pass"
+    },
+    "builtin-printf-16": {
+     "result": "pass"
+    },
+    "builtin-printf-17": {
+     "result": "pass"
+    },
+    "builtin-printf-18": {
+     "result": "pass"
+    },
+    "builtin-printf-19": {
+     "result": "pass"
+    },
+    "builtin-printf-20": {
+     "result": "pass"
+    },
+    "builtin-printf-21": {
+     "result": "pass"
+    },
+    "builtin-printf-22": {
+     "result": "pass"
+    },
+    "builtin-printf-23": {
+     "result": "pass"
+    },
+    "builtin-printf-25": {
+     "result": "pass"
+    },
+    "builtin-printf-26": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "fail"
+    },
+    "builtin-printf-29": {
+     "result": "pass"
+    },
+    "builtin-printf-30": {
+     "result": "pass"
+    },
+    "builtin-printf-31": {
+     "result": "pass"
+    },
+    "builtin-printf-32": {
+     "result": "pass"
+    },
+    "builtin-printf-34": {
+     "result": "pass"
+    },
+    "builtin-printf-36": {
+     "result": "pass"
+    },
+    "builtin-printf-37": {
+     "result": "pass"
+    },
+    "builtin-printf-38": {
+     "result": "pass"
+    },
+    "builtin-printf-44": {
+     "result": "pass"
+    },
+    "builtin-printf-45": {
+     "result": "pass"
+    },
+    "builtin-printf-51": {
+     "result": "pass"
+    },
+    "builtin-printf-57": {
+     "result": "pass"
+    },
+    "builtin-printf-58": {
+     "result": "pass"
+    },
+    "builtin-printf-59": {
+     "result": "pass"
+    },
+    "builtin-printf-60": {
+     "result": "pass"
+    },
+    "builtin-printf-61": {
+     "result": "pass"
+    },
+    "builtin-special-01": {
+     "result": "pass"
+    },
+    "builtin-special-02": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin-special-03": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU 2.9.1.2"
+    },
+    "builtin-special-04": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU 2.9.1.2"
+    },
+    "builtin-special-05": {
+     "result": "pass"
+    },
+    "builtin-special-06": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin-special-07": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin-special-08": {
+     "result": "pass"
+    },
+    "builtin-trap-02": {
+     "result": "pass"
+    },
+    "builtin-trap-03": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin-trap-04": {
+     "differs": [
+      "stdout",
+      "status"
+     ],
+     "result": "fail"
+    },
+    "builtin-trap-06": {
+     "result": "pass"
+    },
+    "builtin-trap-07": {
+     "result": "pass"
+    },
+    "builtin-trap-09": {
+     "result": "pass"
+    },
+    "builtin-trap-10": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin-trap-11": {
+     "result": "pass"
+    },
+    "builtin-trap-12": {
+     "result": "pass"
+    },
+    "builtin-trap-14": {
+     "result": "pass"
+    },
+    "builtin-trap-15": {
+     "result": "pass"
+    },
+    "builtin-trap-16": {
+     "result": "pass"
+    },
+    "builtin-trap-18": {
+     "result": "pass"
+    },
+    "builtin-trap-19": {
+     "result": "pass"
+    },
+    "builtin-trap-20": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin-trap-21": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin-trap-22": {
+     "result": "pass"
+    },
+    "builtin-trap-23": {
+     "result": "pass"
+    },
+    "builtin-trap-24": {
+     "result": "pass"
+    },
+    "builtin-trap-25": {
+     "result": "pass"
+    },
+    "builtin-trap-26": {
+     "result": "pass"
+    },
+    "builtin-trap-27": {
+     "result": "pass"
+    },
+    "builtin-trap-28": {
+     "result": "pass"
+    },
+    "builtin-trap-29": {
+     "result": "pass"
+    },
+    "builtin-trap-30": {
+     "result": "pass"
+    },
+    "builtin-trap-31": {
+     "result": "pass"
+    },
+    "builtin-trap-35": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin-trap-36": {
+     "result": "pass"
+    },
+    "builtin-trap-37": {
+     "result": "pass"
+    },
+    "builtin-trap-38": {
+     "result": "pass"
+    },
+    "builtin-type-01": {
+     "result": "pass"
+    },
+    "builtin-type-02": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU type STDOUT"
+    },
+    "builtin-type-03": {
+     "differs": [
+      "stdout",
+      "status"
+     ],
+     "result": "fail"
+    },
+    "builtin-type-04": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU type EXIT STATUS"
+    },
+    "builtin-type-05": {
+     "result": "pass"
+    },
+    "divergence-01": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "divergence-02": {
+     "result": "pass"
+    },
+    "divergence-03": {
+     "result": "pass"
+    },
+    "divergence-04": {
+     "result": "pass"
+    },
+    "errexit-01": {
+     "result": "pass"
+    },
+    "errexit-02": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "errexit-03": {
+     "result": "pass"
+    },
+    "errexit-04": {
+     "result": "pass"
+    },
+    "errexit-05": {
+     "result": "pass"
+    },
+    "errexit-06": {
+     "result": "pass"
+    },
+    "errexit-07": {
+     "result": "pass"
+    },
+    "errexit-08": {
+     "result": "pass"
+    },
+    "errexit-09": {
+     "result": "pass"
+    },
+    "errexit-10": {
+     "result": "pass"
+    },
+    "errexit-11": {
+     "result": "pass"
+    },
+    "errexit-12": {
+     "result": "pass"
+    },
+    "errexit-13": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "errexit-14": {
+     "result": "pass"
+    },
+    "errexit-15": {
+     "result": "pass"
+    },
+    "errexit-16": {
+     "result": "pass"
+    },
+    "errexit-18": {
+     "result": "pass"
+    },
+    "errexit-19": {
+     "result": "pass"
+    },
+    "errexit-20": {
+     "result": "pass"
+    },
+    "errexit-21": {
+     "result": "pass"
+    },
+    "errexit-22": {
+     "result": "pass"
+    },
+    "errexit-23": {
+     "result": "pass"
+    },
+    "errexit-24": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "errexit-25": {
+     "result": "pass"
+    },
+    "errexit-26": {
+     "result": "pass"
+    },
+    "errexit-27": {
+     "result": "pass"
+    },
+    "errexit-33": {
+     "result": "pass"
+    },
+    "errexit-34": {
+     "result": "pass"
+    },
+    "errexit-35": {
+     "result": "pass"
+    },
+    "errexit-36": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "errexit-osh-06": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "errexit-osh-07": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "errexit-osh-08": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "errexit-osh-15": {
+     "result": "pass"
+    },
+    "errexit-osh-17": {
+     "result": "pass"
+    },
+    "errexit-osh-19": {
+     "result": "pass"
+    },
+    "errexit-osh-21": {
+     "result": "pass"
+    },
+    "errexit-osh-27": {
+     "result": "pass"
+    },
+    "errexit-osh-33": {
+     "result": "pass"
+    },
+    "glob-01": {
+     "result": "pass"
+    },
+    "glob-02": {
+     "result": "pass"
+    },
+    "glob-03": {
+     "result": "pass"
+    },
+    "glob-05": {
+     "result": "pass"
+    },
+    "glob-06": {
+     "result": "pass"
+    },
+    "glob-07": {
+     "result": "pass"
+    },
+    "glob-09": {
+     "result": "pass"
+    },
+    "glob-10": {
+     "result": "pass"
+    },
+    "glob-11": {
+     "result": "pass"
+    },
+    "glob-12": {
+     "result": "pass"
+    },
+    "glob-13": {
+     "result": "pass"
+    },
+    "glob-16": {
+     "result": "pass"
+    },
+    "glob-17": {
+     "result": "pass"
+    },
+    "glob-18": {
+     "result": "pass"
+    },
+    "glob-19": {
+     "result": "pass"
+    },
+    "glob-21": {
+     "result": "pass"
+    },
+    "glob-22": {
+     "result": "pass"
+    },
+    "glob-23": {
+     "result": "pass"
+    },
+    "glob-25": {
+     "result": "pass"
+    },
+    "glob-27": {
+     "result": "pass"
+    },
+    "glob-31": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "fail"
+    },
+    "glob-33": {
+     "result": "pass"
+    },
+    "glob-34": {
+     "result": "pass"
+    },
+    "glob-35": {
+     "result": "pass"
+    },
+    "glob-36": {
+     "result": "pass"
+    },
+    "glob-37": {
+     "result": "pass"
+    },
+    "glob-38": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU 2.14.3",
+     "section_2017": "XCU 2.13.3"
+    },
+    "known-differences-01": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU 2.15 set"
+    },
+    "known-differences-02": {
+     "differs": [
+      "status"
+     ],
+     "result": "fail"
+    },
+    "nul-bytes-03": {
+     "result": "pass"
+    },
+    "nul-bytes-10": {
+     "result": "pass"
+    },
+    "nul-bytes-11": {
+     "result": "pass"
+    },
+    "nul-bytes-14": {
+     "result": "pass"
+    },
+    "nul-bytes-15": {
+     "result": "pass"
+    },
+    "nul-bytes-16": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "paren-ambiguity-01": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "paren-ambiguity-02": {
+     "differs": [
+      "stdout",
+      "status"
+     ],
+     "result": "fail"
+    },
+    "paren-ambiguity-03": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "paren-ambiguity-04": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "paren-ambiguity-05": {
+     "result": "pass"
+    },
+    "paren-ambiguity-06": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "paren-ambiguity-07": {
+     "result": "pass"
+    },
+    "paren-ambiguity-08": {
+     "result": "pass"
+    },
+    "quote-01": {
+     "result": "pass"
+    },
+    "quote-02": {
+     "result": "pass"
+    },
+    "quote-03": {
+     "result": "pass"
+    },
+    "quote-04": {
+     "result": "pass"
+    },
+    "quote-05": {
+     "result": "pass"
+    },
+    "quote-06": {
+     "result": "pass"
+    },
+    "quote-07": {
+     "result": "pass"
+    },
+    "quote-08": {
+     "result": "pass"
+    },
+    "quote-09": {
+     "result": "pass"
+    },
+    "quote-10": {
+     "result": "pass"
+    },
+    "quote-11": {
+     "result": "pass"
+    },
+    "quote-13": {
+     "result": "pass"
+    },
+    "quote-14": {
+     "result": "pass"
+    },
+    "quote-16": {
+     "result": "pass"
+    },
+    "quote-17": {
+     "result": "pass"
+    },
+    "quote-18": {
+     "result": "pass"
+    },
+    "quote-19": {
+     "result": "pass"
+    },
+    "quote-20": {
+     "result": "pass"
+    },
+    "quote-21": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "quote-22": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "quote-23": {
+     "result": "pass"
+    },
+    "quote-31": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "quote-33": {
+     "result": "pass"
+    },
+    "shell-bugs-01": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "temp-binding-02": {
+     "result": "pass"
+    },
+    "temp-binding-03": {
+     "result": "pass"
+    },
+    "temp-binding-04": {
+     "result": "pass"
+    },
+    "toysh-posix-01": {
+     "differs": [
+      "status"
+     ],
+     "result": "unspecified",
+     "section": "XCU sh EXIT STATUS"
+    },
+    "toysh-posix-02": {
+     "differs": [
+      "status"
+     ],
+     "result": "unspecified",
+     "section": "XCU sh EXIT STATUS"
+    },
+    "toysh-posix-03": {
+     "differs": [
+      "status"
+     ],
+     "result": "unspecified",
+     "section": "XCU sh EXIT STATUS"
+    },
+    "toysh-posix-05": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU 2.9.1.1"
+    },
+    "toysh-posix-06": {
+     "result": "pass"
+    },
+    "toysh-posix-07": {
+     "result": "pass"
+    },
+    "toysh-posix-08": {
+     "result": "pass"
+    },
+    "toysh-posix-11": {
+     "result": "pass"
+    },
+    "toysh-posix-12": {
+     "result": "pass"
+    },
+    "toysh-posix-13": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "toysh-posix-14": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "toysh-posix-15": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "toysh-posix-16": {
+     "result": "pass"
+    },
+    "toysh-posix-17": {
+     "result": "pass"
+    },
+    "toysh-posix-18": {
+     "result": "pass"
+    },
+    "toysh-posix-19": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "toysh-posix-20": {
+     "result": "pass"
+    },
+    "toysh-posix-21": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "toysh-posix-22": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "toysh-posix-23": {
+     "result": "pass"
+    },
+    "var-op-strip-01": {
+     "result": "pass"
+    },
+    "var-op-strip-02": {
+     "result": "pass"
+    },
+    "var-op-strip-05": {
+     "result": "pass"
+    },
+    "var-op-strip-06": {
+     "result": "pass"
+    },
+    "var-op-strip-07": {
+     "result": "pass"
+    },
+    "var-op-strip-08": {
+     "result": "pass"
+    },
+    "var-op-strip-09": {
+     "result": "pass"
+    },
+    "var-op-strip-10": {
+     "result": "pass"
+    },
+    "var-op-strip-11": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "fail"
+    },
+    "var-op-strip-12": {
+     "result": "pass"
+    },
+    "var-op-strip-13": {
+     "result": "pass"
+    },
+    "var-op-strip-16": {
+     "result": "pass"
+    },
+    "var-op-strip-17": {
+     "result": "pass"
+    },
+    "var-op-strip-18": {
+     "result": "pass"
+    },
+    "var-op-strip-19": {
+     "result": "pass"
+    },
+    "var-op-strip-21": {
+     "result": "pass"
+    },
+    "var-op-strip-22": {
+     "result": "pass"
+    },
+    "var-op-strip-23": {
+     "result": "pass"
+    },
+    "var-op-strip-24": {
+     "result": "pass"
+    },
+    "var-op-strip-25": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "fail"
+    },
+    "var-op-strip-26": {
+     "result": "pass"
+    },
+    "var-op-strip-27": {
+     "result": "pass"
+    },
+    "var-op-strip-28": {
+     "result": "pass"
+    },
+    "word-split-01": {
+     "result": "pass"
+    },
+    "word-split-02": {
+     "result": "pass"
+    },
+    "word-split-03": {
+     "result": "pass"
+    },
+    "word-split-04": {
+     "result": "pass"
+    },
+    "word-split-05": {
+     "result": "pass"
+    },
+    "word-split-06": {
+     "result": "pass"
+    },
+    "word-split-07": {
+     "result": "pass"
+    },
+    "word-split-08": {
+     "result": "pass"
+    },
+    "word-split-09": {
+     "result": "pass"
+    },
+    "word-split-10": {
+     "result": "pass"
+    },
+    "word-split-11": {
+     "result": "pass"
+    },
+    "word-split-12": {
+     "result": "pass"
+    },
+    "word-split-13": {
+     "result": "pass"
+    },
+    "word-split-14": {
+     "result": "pass"
+    },
+    "word-split-15": {
+     "result": "pass"
+    },
+    "word-split-16": {
+     "result": "pass"
+    },
+    "word-split-17": {
+     "result": "pass"
+    },
+    "word-split-18": {
+     "result": "pass"
+    },
+    "word-split-19": {
+     "result": "pass"
+    },
+    "word-split-20": {
+     "result": "pass"
+    },
+    "word-split-21": {
+     "result": "pass"
+    },
+    "word-split-22": {
+     "result": "pass"
+    },
+    "word-split-23": {
+     "result": "pass"
+    },
+    "word-split-24": {
+     "result": "pass"
+    },
+    "word-split-27": {
+     "result": "pass"
+    },
+    "word-split-28": {
+     "result": "pass"
+    },
+    "word-split-29": {
+     "result": "pass"
+    },
+    "word-split-30": {
+     "result": "pass"
+    },
+    "word-split-31": {
+     "result": "pass"
+    },
+    "word-split-32": {
+     "result": "pass"
+    },
+    "word-split-33": {
+     "result": "pass"
+    },
+    "word-split-34": {
+     "result": "pass"
+    },
+    "word-split-35": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU 2.5.2"
+    },
+    "word-split-36": {
+     "result": "pass"
+    },
+    "word-split-37": {
+     "result": "pass"
+    },
+    "word-split-38": {
+     "result": "pass"
+    },
+    "word-split-42": {
+     "result": "pass"
+    },
+    "word-split-43": {
+     "result": "pass"
+    },
+    "word-split-44": {
+     "result": "pass"
+    },
+    "word-split-45": {
+     "result": "pass"
+    },
+    "word-split-46": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "fail"
+    },
+    "word-split-47": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "word-split-48": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "word-split-49": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "word-split-50": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "word-split-51": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "word-split-52": {
+     "result": "pass"
+    },
+    "word-split-54": {
+     "result": "pass"
+    },
+    "word-split-55": {
+     "result": "pass"
+    }
+   },
+   "failed": 17,
+   "passed": 344,
+   "unspecified": 28,
+   "upstream": "d114978ca467143f171a835cbcbe8ab6ccc009a7"
+  },
+  "smoosh": {
+   "cases": {
+    "benchmark.fact5": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "benchmark.while": {
+     "result": "pass"
+    },
+    "builtin.alias.empty": {
+     "result": "pass"
+    },
+    "builtin.break.lexical": {
+     "result": "pass"
+    },
+    "builtin.break.nonlexical": {
+     "differs": [
+      "stdout",
+      "status"
+     ],
+     "result": "fail"
+    },
+    "builtin.cd.pwd": {
+     "result": "pass",
+     "unasserted": [
+      "stdout"
+     ]
+    },
+    "builtin.command.ec": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin.command.exec": {
+     "result": "pass"
+    },
+    "builtin.command.keyword": {
+     "result": "pass"
+    },
+    "builtin.command.nospecial": {
+     "differs": [
+      "stderr"
+     ],
+     "result": "unspecified",
+     "section": "XCU 1.4 STDERR"
+    },
+    "builtin.command.special.assign": {
+     "result": "pass"
+    },
+    "builtin.continue.lexical": {
+     "result": "pass"
+    },
+    "builtin.continue.nonlexical": {
+     "differs": [
+      "stdout",
+      "status"
+     ],
+     "result": "fail"
+    },
+    "builtin.dot.break": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU 2.15 break"
+    },
+    "builtin.dot.nonexistent": {
+     "differs": [
+      "stderr"
+     ],
+     "result": "unspecified",
+     "section": "XCU 1.4 STDERR"
+    },
+    "builtin.dot.path": {
+     "result": "pass"
+    },
+    "builtin.dot.return": {
+     "result": "pass"
+    },
+    "builtin.dot.unreadable": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin.echo.exitcode": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin.eval": {
+     "result": "pass"
+    },
+    "builtin.eval.break": {
+     "result": "pass"
+    },
+    "builtin.eval.trap": {
+     "result": "pass"
+    },
+    "builtin.exec.badredir": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin.exec.modernish.mkfifo.loop": {
+     "result": "pass"
+    },
+    "builtin.exec.noargs.ec": {
+     "result": "pass"
+    },
+    "builtin.exec.true": {
+     "result": "pass"
+    },
+    "builtin.exit0": {
+     "result": "pass"
+    },
+    "builtin.exitcode": {
+     "result": "pass"
+    },
+    "builtin.export": {
+     "result": "pass"
+    },
+    "builtin.export.override": {
+     "result": "pass"
+    },
+    "builtin.export.unset": {
+     "result": "pass"
+    },
+    "builtin.falsetrue": {
+     "result": "pass"
+    },
+    "builtin.hash.nonposix": {
+     "result": "pass"
+    },
+    "builtin.history.nonposix": {
+     "differs": [
+      "stdout",
+      "status"
+     ],
+     "result": "unspecified",
+     "section": "XCU 2.9.1.4"
+    },
+    "builtin.jobs": {
+     "result": "pass"
+    },
+    "builtin.kill.jobs": {
+     "differs": [
+      "status"
+     ],
+     "result": "fail"
+    },
+    "builtin.kill.signame": {
+     "result": "pass"
+    },
+    "builtin.kill0": {
+     "result": "pass"
+    },
+    "builtin.kill0_+5": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin.printf.repeat": {
+     "result": "pass"
+    },
+    "builtin.pwd.exitcode": {
+     "result": "pass"
+    },
+    "builtin.readonly.assign.interactive": {
+     "result": "pass"
+    },
+    "builtin.readonly.assign.noninteractive": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin.set.-m": {
+     "result": "pass"
+    },
+    "builtin.set.quoted": {
+     "result": "pass"
+    },
+    "builtin.source.nonexistent": {
+     "differs": [
+      "stderr"
+     ],
+     "result": "unspecified",
+     "section": "XCU 2.9.1.4"
+    },
+    "builtin.source.nonexistent.earlyexit": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin.source.setvar": {
+     "result": "pass"
+    },
+    "builtin.special.redir.error": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin.test.-nt.-ot.absent": {
+     "result": "pass"
+    },
+    "builtin.test.bigint": {
+     "result": "pass"
+    },
+    "builtin.test.nonposix": {
+     "result": "pass"
+    },
+    "builtin.test.numeric.spaces.nonposix": {
+     "result": "pass"
+    },
+    "builtin.test.symlink": {
+     "result": "pass"
+    },
+    "builtin.times.ioerror": {
+     "differs": [
+      "stdout",
+      "stderr"
+     ],
+     "result": "fail"
+    },
+    "builtin.trap.chained": {
+     "result": "pass"
+    },
+    "builtin.trap.exit.subshell": {
+     "result": "pass"
+    },
+    "builtin.trap.exit3": {
+     "result": "pass"
+    },
+    "builtin.trap.exitcode": {
+     "differs": [
+      "status"
+     ],
+     "result": "fail"
+    },
+    "builtin.trap.false": {
+     "result": "pass"
+    },
+    "builtin.trap.kill.undef": {
+     "result": "pass"
+    },
+    "builtin.trap.nested": {
+     "result": "pass"
+    },
+    "builtin.trap.noexit": {
+     "result": "pass"
+    },
+    "builtin.trap.redirect": {
+     "result": "pass"
+    },
+    "builtin.trap.return": {
+     "result": "pass"
+    },
+    "builtin.trap.subshell.false": {
+     "result": "pass"
+    },
+    "builtin.trap.subshell.false.exit": {
+     "differs": [
+      "status"
+     ],
+     "result": "fail"
+    },
+    "builtin.trap.subshell.loud": {
+     "differs": [
+      "status"
+     ],
+     "result": "fail"
+    },
+    "builtin.trap.subshell.loud2": {
+     "differs": [
+      "stdout",
+      "status"
+     ],
+     "result": "fail"
+    },
+    "builtin.trap.subshell.quiet": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "builtin.trap.subshell.true.ec1": {
+     "differs": [
+      "status"
+     ],
+     "result": "fail"
+    },
+    "builtin.trap.subshell.truefalse": {
+     "result": "pass"
+    },
+    "builtin.trap.supershell": {
+     "result": "pass"
+    },
+    "builtin.unset": {
+     "differs": [
+      "stderr"
+     ],
+     "result": "unspecified",
+     "section": "XCU 1.4 STDERR"
+    },
+    "parse.emptyvar": {
+     "result": "pass"
+    },
+    "parse.error": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "parse.eval.error": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "semantics.-C": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "semantics.-h.nonposix": {
+     "differs": [
+      "status"
+     ],
+     "result": "unspecified",
+     "section": "XCU 2.15 set",
+     "section_2017": "XCU 2.14 set"
+    },
+    "semantics.arith.assign.multi": {
+     "result": "pass"
+    },
+    "semantics.arith.modernish": {
+     "result": "pass"
+    },
+    "semantics.arith.pos": {
+     "result": "pass"
+    },
+    "semantics.arith.var.space": {
+     "result": "pass"
+    },
+    "semantics.arithmetic.bool_to_num": {
+     "result": "pass"
+    },
+    "semantics.arithmetic.tilde": {
+     "result": "pass"
+    },
+    "semantics.assign.noglob": {
+     "result": "pass"
+    },
+    "semantics.assign.visible": {
+     "result": "pass"
+    },
+    "semantics.background": {
+     "result": "pass"
+    },
+    "semantics.background.nojobs.stdin": {
+     "result": "pass"
+    },
+    "semantics.background.pid": {
+     "result": "pass"
+    },
+    "semantics.background.pipe.pid": {
+     "result": "pass"
+    },
+    "semantics.backtick.exit": {
+     "result": "pass"
+    },
+    "semantics.backtick.fds": {
+     "result": "pass"
+    },
+    "semantics.backtick.ppid": {
+     "result": "pass"
+    },
+    "semantics.case.ec": {
+     "result": "pass"
+    },
+    "semantics.case.escape.modernish": {
+     "result": "pass"
+    },
+    "semantics.case.escape.quotes": {
+     "result": "pass"
+    },
+    "semantics.command-subst": {
+     "result": "pass"
+    },
+    "semantics.command-subst.newline": {
+     "result": "pass"
+    },
+    "semantics.command.argv0": {
+     "result": "pass"
+    },
+    "semantics.defun.ec": {
+     "result": "pass"
+    },
+    "semantics.dot.glob": {
+     "differs": [
+      "stdout"
+     ],
+     "result": "unspecified",
+     "section": "XCU 2.14.3",
+     "section_2017": "XCU 2.13.3"
+    },
+    "semantics.empty": {
+     "result": "pass"
+    },
+    "semantics.errexit.carryover": {
+     "result": "pass"
+    },
+    "semantics.errexit.subshell": {
+     "result": "pass"
+    },
+    "semantics.errexit.trap": {
+     "result": "pass"
+    },
+    "semantics.error.noninteractive": {
+     "differs": [
+      "stderr"
+     ],
+     "result": "unspecified",
+     "section": "XCU 1.4 STDERR"
+    },
+    "semantics.escaping.backslash": {
+     "result": "pass"
+    },
+    "semantics.escaping.backslash.modernish": {
+     "result": "pass"
+    },
+    "semantics.escaping.heredoc.dollar": {
+     "result": "pass"
+    },
+    "semantics.escaping.newline": {
+     "result": "pass"
+    },
+    "semantics.escaping.quote": {
+     "result": "pass"
+    },
+    "semantics.escaping.single": {
+     "result": "pass"
+    },
+    "semantics.eval.makeadder": {
+     "result": "pass"
+    },
+    "semantics.evalorder.fun": {
+     "result": "pass"
+    },
+    "semantics.expansion.heredoc.backslash": {
+     "result": "pass"
+    },
+    "semantics.expansion.quotes.adjacent": {
+     "result": "pass"
+    },
+    "semantics.expansion.substring": {
+     "result": "pass"
+    },
+    "semantics.for.readonly": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "semantics.fun.error.restore": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "semantics.ifs.combine.ws": {
+     "result": "pass"
+    },
+    "semantics.interactive.expansion.exit": {
+     "differs": [
+      "stdout",
+      "status"
+     ],
+     "result": "fail"
+    },
+    "semantics.kill.traps": {
+     "result": "pass"
+    },
+    "semantics.length": {
+     "result": "pass"
+    },
+    "semantics.monitoring.ttou": {
+     "result": "pass"
+    },
+    "semantics.no-command-subst": {
+     "result": "pass"
+    },
+    "semantics.noninteractive.expansion.exit": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "semantics.pattern.bracket.quoted": {
+     "result": "pass"
+    },
+    "semantics.pattern.hyphen": {
+     "result": "pass"
+    },
+    "semantics.pattern.modernish": {
+     "result": "pass",
+     "unasserted": [
+      "stdout"
+     ]
+    },
+    "semantics.pattern.rightbracket": {
+     "result": "pass"
+    },
+    "semantics.pipe.chained": {
+     "result": "pass"
+    },
+    "semantics.quote.backslash": {
+     "result": "pass"
+    },
+    "semantics.quote.tilde": {
+     "result": "pass"
+    },
+    "semantics.redir.close": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "semantics.redir.fds": {
+     "result": "pass"
+    },
+    "semantics.redir.from": {
+     "result": "pass"
+    },
+    "semantics.redir.indirect": {
+     "result": "pass"
+    },
+    "semantics.redir.nonregular": {
+     "result": "pass"
+    },
+    "semantics.redir.to": {
+     "result": "pass"
+    },
+    "semantics.redir.toomany": {
+     "result": "pass"
+    },
+    "semantics.return.and": {
+     "result": "pass"
+    },
+    "semantics.return.if": {
+     "result": "pass"
+    },
+    "semantics.return.not": {
+     "result": "pass",
+     "unasserted": [
+      "stdout"
+     ]
+    },
+    "semantics.return.or": {
+     "result": "pass"
+    },
+    "semantics.return.trap": {
+     "differs": [
+      "status"
+     ],
+     "result": "fail"
+    },
+    "semantics.return.while": {
+     "result": "pass"
+    },
+    "semantics.simple.link": {
+     "result": "pass"
+    },
+    "semantics.slash.glob": {
+     "result": "pass"
+    },
+    "semantics.special.assign.visible.nonposix": {
+     "result": "pass"
+    },
+    "semantics.splitting.ifs": {
+     "result": "pass"
+    },
+    "semantics.subshell.background.traps": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "semantics.subshell.break": {
+     "result": "pass"
+    },
+    "semantics.subshell.redirect": {
+     "result": "pass"
+    },
+    "semantics.subshell.return": {
+     "result": "pass"
+    },
+    "semantics.subshell.return2": {
+     "result": "pass"
+    },
+    "semantics.substring.quotes": {
+     "result": "pass"
+    },
+    "semantics.tilde": {
+     "result": "pass"
+    },
+    "semantics.tilde.colon": {
+     "result": "pass"
+    },
+    "semantics.tilde.no-exp": {
+     "result": "pass"
+    },
+    "semantics.tilde.quoted": {
+     "result": "pass"
+    },
+    "semantics.tilde.quoted.prefix": {
+     "result": "pass"
+    },
+    "semantics.tilde.sep": {
+     "result": "pass"
+    },
+    "semantics.traps.async": {
+     "result": "pass"
+    },
+    "semantics.traps.inherit": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "semantics.var.alt.null": {
+     "result": "pass"
+    },
+    "semantics.var.alt.nullifs": {
+     "result": "pass"
+    },
+    "semantics.var.builtin.nonspecial": {
+     "result": "pass"
+    },
+    "semantics.var.dashu": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "semantics.var.format.tilde": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "semantics.var.ifs.sep": {
+     "result": "pass"
+    },
+    "semantics.var.star.emptyifs": {
+     "result": "pass"
+    },
+    "semantics.var.star.format": {
+     "result": "pass"
+    },
+    "semantics.var.unset.nofield": {
+     "result": "pass"
+    },
+    "semantics.varassign": {
+     "result": "pass"
+    },
+    "semantics.variable.escape.length": {
+     "result": "pass"
+    },
+    "semantics.wait.alreadydead": {
+     "result": "pass"
+    },
+    "semantics.while": {
+     "result": "pass"
+    },
+    "sh.-c.arg0": {
+     "result": "pass"
+    },
+    "sh.env.ppid": {
+     "result": "pass"
+    },
+    "sh.file.weirdness": {
+     "result": "pass",
+     "unasserted": [
+      "stderr"
+     ]
+    },
+    "sh.interactive.ps1": {
+     "differs": [
+      "stderr"
+     ],
+     "result": "fail"
+    },
+    "sh.monitor.bg": {
+     "result": "pass",
+     "unasserted": [
+      "stdout"
+     ]
+    },
+    "sh.monitor.fg": {
+     "result": "pass",
+     "unasserted": [
+      "stdout"
+     ]
+    },
+    "sh.ps1.override": {
+     "differs": [
+      "stderr"
+     ],
+     "result": "fail"
+    },
+    "sh.set.ifs": {
+     "result": "pass"
+    }
+   },
+   "failed": 13,
+   "passed": 164,
+   "unspecified": 9,
+   "upstream": "cc67dbe6a4953e51431997eac025b5e3f46c3d2d"
+  }
+ }
+}
