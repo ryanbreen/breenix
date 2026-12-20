@@ -153,8 +153,8 @@ fn inherited() -> io::Result<UdpSocket> {
         .map(UdpSocket::from)
 }
 
-// RFC 1350 §4. A request alone does not prove the source received
-// our chosen TID. The first valid response and eviction race for one claim.
+// RFC 1350 §4. The peer confirms receipt of our chosen TID with
+// its first valid response. That response competes with eviction.
 struct Worker {
     peer: std::net::IpAddr,
     claimed: Arc<AtomicBool>,
@@ -177,7 +177,7 @@ fn admit(workers: &mut Vec<Worker>, peer: SocketAddr) -> bool {
     };
     let old = workers.remove(index);
     drop(old.wake);
-    // Never create a ninth worker, even transiently during a burst.
+    // Join before spawning so the replacement uses the vacated slot.
     let _ = old.thread.join();
     true
 }

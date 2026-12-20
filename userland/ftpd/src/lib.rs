@@ -112,7 +112,7 @@ fn accept_session(
                 Err(e) => return Err(e),
             }
         }
-        // RFC 959 §5.4. Never wait for a login slot or for a slow reader.
+        // RFC 959 §5.4. Refuse excess sessions with a nonblocking write.
         if sessions.len() >= LIMIT
             || sessions.iter().filter(|&&(_, ip)| ip == peer.ip()).count() >= 8
         {

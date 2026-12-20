@@ -169,8 +169,8 @@ fn login(stream: TcpStream, opts: Options) -> io::Result<()> {
     let root = Path::new("/");
     let store = Store(root);
     let defs = LoginDefs::read(root);
-    // A peer that never reads even the Telnet refusals must not stall
-    // login. Poll for input against one deadline and fail on backpressure.
+    // Poll for input against one deadline. Nonblocking writes keep a
+    // peer that ignores Telnet refusals from stalling login.
     stream.set_nonblocking(true)?;
     let mut input = BufReader::new(stream);
     input.get_mut().write_all(b"220 FTP service ready\r\n")?;
