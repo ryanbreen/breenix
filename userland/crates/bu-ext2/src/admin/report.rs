@@ -299,9 +299,12 @@ impl Disk {
                 )?;
                 continue;
             }
+            if g == 0 {
+                writeln!(out)?;
+            }
             writeln!(
                 out,
-                "\nGroup {g}: (Blocks {}-{})",
+                "Group {g}: (Blocks {}-{})",
                 num(base),
                 num(base + count - 1)
             )?;

@@ -130,6 +130,13 @@ class Administration(unittest.TestCase):
             self.assertIn(expected, out)
             self.assertIn(expected, self.run_tool("dumpe2fs", "-h", self.disk))
 
+    def test_groups(self):
+        self.run_tool("mke2fs", "-b", "1024", self.disk)
+        out = self.run_tool("dumpe2fs", self.disk)
+        self.assertIn(b"\n\nGroup 0:", out)
+        self.assertIn(b"\nGroup 4:", out)
+        self.assertNotIn(b"\n\nGroup 1:", out)
+
     def test_ext2(self):
         self.run_tool("mke2fs", "-b", "1024", self.disk)
         self.run_tool("e2label", self.disk, b"volume\xff")
