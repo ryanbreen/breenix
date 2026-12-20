@@ -215,15 +215,54 @@ fn an_unlocked_draft_is_preserved_before_starting_the_editor() {
     }
 }
 
+/// A file that the draft's name came to lead to, other than a save of the
+/// draft itself, is neither taken over nor removed.
 #[test]
 fn a_failed_editor_cannot_leave_cleanup_pointing_at_another_file() {
     let dir = Scratch::new("replacement");
     let policy = dir.read("sudoers");
-    dir.put("saved", "# keep this\n", 0o600);
-    let done = dir.run(&["-I", "sudoers"], "mv saved \"$f\" || exit 2; exit 3", "");
-    assert_eq!(done.status.code(), Some(1));
-    assert_eq!(dir.read("sudoers"), policy);
-    assert_eq!(dir.read("sudoers.tmp"), "# keep this\n");
+    dir.put("keep", "# keep this\n", 0o600);
+    for (link, links) in [("ln keep", 2), ("ln -s keep", 1)] {
+        let script = format!("rm \"$f\" && {link} \"$f\" || exit 2; exit 3");
+        let done = dir.run(&["-I", "sudoers"], &script, "");
+        assert_eq!(done.status.code(), Some(1), "{done:?}");
+        assert_eq!(dir.read("sudoers"), policy);
+        assert_eq!(dir.read("keep"), "# keep this\n");
+        assert_eq!(fs::metadata(dir.0.join("keep")).unwrap().nlink(), links);
+        assert!(fs::symlink_metadata(dir.0.join("sudoers.tmp")).is_ok());
+        fs::remove_file(dir.0.join("sudoers.tmp")).unwrap();
+    }
+}
+
+/// An editor that saves by rename and then ends by a hangup, alone or with
+/// visudo: the saved draft is removed, so the next visudo starts.
+#[test]
+fn a_hangup_after_a_save_by_rename_lets_the_next_visudo_start() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = Scratch::new("rename-hup");
+    let policy = dir.read("sudoers");
+    let local = dir.read("local");
+    let save = rename_save("# not kept");
+    for (kill, code, signal) in [
+        ("kill -HUP $$", Some(1), None),
+        ("kill -HUP $PPID; kill -HUP $$", None, Some(1)),
+    ] {
+        let done = dir.run(&["sudoers"], &format!("{save} && {kill}"), "");
+        assert_eq!(
+            (done.status.code(), done.status.signal()),
+            (code, signal),
+            "{done:?}"
+        );
+        assert_eq!(
+            (dir.read("sudoers"), dir.read("local")),
+            (policy.clone(), local.clone())
+        );
+        assert!(!dir.0.join("stage").exists());
+        dir.no_copies();
+    }
+    let next = dir.run(&["-I", "sudoers"], "echo '# ok' >>\"$f\"", "");
+    assert!(next.status.success(), "{next:?}");
+    assert!(dir.read("sudoers").ends_with("# ok\n"));
 }
 
 #[test]

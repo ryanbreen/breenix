@@ -575,9 +575,14 @@ impl Draft {
         match File::open(&path) {
             Ok(file) => {
                 lock(&path, name, &file)?;
+                // The text is the locked file's, read through its descriptor.
                 let meta = file.metadata().map_err(failed(name))?;
-                let bytes = read(&path)
-                    .map_err(|why| fail(&[name.as_os_str().as_bytes(), why.as_bytes()]))?;
+                let bytes = match file.try_clone() {
+                    _ if !meta.is_file() => Err(" is not a regular file".into()),
+                    Ok(copy) => bu_sudoers::bounded(copy),
+                    Err(e) => Err(format!(": {}", bu_diag::file_error(&e))),
+                }
+                .map_err(|why| fail(&[name.as_os_str().as_bytes(), why.as_bytes()]))?;
                 old = Some((bytes, meta, file));
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -638,9 +643,11 @@ impl Draft {
         command.arg(&self.temp);
         let status = command.status().map_err(failed(&editor.path))?;
         signals.forget_keys();
+        // However the editor ended, and whatever signal came while it ran,
+        // what it saved goes when the draft would.
+        let taken = self.take_replacement();
+        signals.check()?;
         if !status.success() {
-            // An editor that a hangup ended.
-            signals.check()?;
             let name = editor.path.as_os_str().as_bytes();
             return Err(fail(&[
                 b"editor (",
@@ -651,9 +658,6 @@ impl Draft {
             ])
             .into());
         }
-        // A signal while the editor ran still removes what it saved.
-        let taken = self.take_replacement();
-        signals.check()?;
         taken?;
         self.check_copy()?;
         let text = read(&self.temp)
@@ -665,16 +669,26 @@ impl Draft {
         Ok(())
     }
 
-    /// Editors such as vi save by rename. Only take the new file after
-    /// success, while it is a regular file with a single name. visudo
-    /// refused to start with a draft in place, so it is this run's draft and
-    /// goes when the draft would.
+    /// Editors such as vi save by rename. The new file is taken over while
+    /// the file that was opened is a regular file with the draft's owner and
+    /// a single name. visudo refused to start with a draft in place, so it is
+    /// this run's draft and goes when the draft would. Anything else at the
+    /// draft's name stays as it is.
     fn take_replacement(&mut self) -> Result<(), u8> {
         if still_here(&self.temp, &self.file) {
             return Ok(());
         }
         let error = failed(&self.temp);
-        let meta = fs::symlink_metadata(&self.temp).map_err(&error)?;
+        // Neither a link nor a device is followed or waited on.
+        let flags = bu_sys::OpenFlags::NOFOLLOW | bu_sys::OpenFlags::NONBLOCK;
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .custom_flags(flags as i32)
+            .open(&self.temp)
+            .map_err(&error)?;
+        // What is judged is the file that was opened, not the name.
+        let meta = file.metadata().map_err(&error)?;
         if !meta.is_file()
             || meta.nlink() != 1
             || meta.uid() != self.file.metadata().map_err(&error)?.uid()
@@ -684,12 +698,6 @@ impl Draft {
                 b": unsafe replacement",
             ]));
         }
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .custom_flags(bu_sys::OpenFlags::NOFOLLOW as i32)
-            .open(&self.temp)
-            .map_err(&error)?;
         lock(&self.temp, &self.temp, &file)?;
         self.file = file;
         Ok(())
