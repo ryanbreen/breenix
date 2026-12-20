@@ -947,7 +947,8 @@ Argument structures (offsets in bytes):
 - `WinInfo` (128): `id: u64 @0`, `owner: u32 @8` (pid), `flags: u32 @12` (bit 0 registered, 1 visible,
   2 minimized, 3 focused), `width: u32 @16`, `height: u32 @20`, `x: i32 @24`, `y: i32 @28`, `z: u32 @32`,
   `title_len: u32 @36`, `title: [u8; 64] @40`, `commit_id: u64 @104`, `pixel_gen: u64 @112`,
-  `backend: u32 @120`, reserved `@124`.
+  `backend: u32 @120`, `owner_uid: u32 @124` (the owner's effective uid when the list was taken,
+  `u32::MAX` if the owner has exited).
 - `Acquire`: `id: u64 @0`, `timeout_ns: u64 @8` (`u64::MAX` waits forever), *out* `buffer: u32 @16`,
   *out* `replay_full: u32 @20`, *out* `base: u64 @24` (0 for none), *out* `replay_count: u32 @32`,
   reserved `@36`, *out* `replay: [Rect; 16] @40`.
@@ -1127,7 +1128,7 @@ Principals: the **owner** (by kernel identity, never by PID number, so PID reuse
 | `COMPOSITE_SNAPSHOT`, `COMPOSITE` | — | only while also current display owner | EPERM | EPERM |
 | `COMPOSITE_RECORD` | — | yes | yes (read only) | EPERM |
 | `SET_CURSOR` | — | yes | EPERM | EPERM |
-| `CLAIM_COMPOSITOR` | — | — | yes if no live claim, else EBUSY | EPERM |
+| `CLAIM_COMPOSITOR` | — | — | yes if no live claim, else EBUSY | EPERM, except the owner of `/dev/seat0`, who claims as root does |
 | `SCANOUT_READBACK`, `PRESENTATION_FD` | — | yes | yes | EPERM |
 | `HOLD_EVIDENCE`, `READ_REMNANT`, `RELEASE_REMNANT` | EPERM | EPERM | yes (EBUSY if another holder) | EPERM |
 
@@ -1168,8 +1169,10 @@ The compositor's keyboard state, once version 1's ops 26 (modifiers) and 31
 ## 18. Compositor, composition and the display
 
 <!-- claim-lint:ok: Normative contract, not lane acceptance; docs/gui/breengel-gpu-rulings.md B1-B8 and docs/gui/gpu-abi.md specify these requirements. -->
-- **Claims and epochs.** `CLAIM_COMPOSITOR` gives root the compositor role with an epoch that increases at
-  every claim; a second claim while one lives is EBUSY; uid 1000 is EPERM. When the holder dies or releases,
+- **Claims and epochs.** `CLAIM_COMPOSITOR` gives root, or the owner of the console seat `/dev/seat0`,
+  the compositor role with an epoch that increases at every claim; a second claim while one lives is
+  EBUSY; any other uid is EPERM. When root assigns the seat again, a claim held by a process that is not
+  root ends at once, as `RELEASE_COMPOSITOR` would end it. When the holder dies or releases,
   the role can be claimed again with a higher epoch. Windows outlive the compositor with their last geometry,
   stacking and visibility. Each claim delivers `CompositorChanged { epoch }` to every window (section 19).
 - **Composition.** `COMPOSITE` composes every visible window at its geometry, in increasing `(z, window_id)` (later over <!-- claim-lint:ok: Normative requirement in docs/gui/gpu.md section 2 and docs/gui/breengel-gpu-rulings.md; not measured lane acceptance. -->
@@ -1196,8 +1199,9 @@ The compositor's keyboard state, once version 1's ops 26 (modifiers) and 31
 - **Display ownership** is a stack: `take_over_display` (431) pushes the caller as owner, `give_back_display`
   (432) pops it, and `GIVE_DISPLAY(pid)` hands it to another process, which becomes owner above the giver. <!-- claim-lint:ok: Normative requirement in docs/gui/gpu.md section 2 and docs/gui/breengel-gpu-rulings.md; not measured lane acceptance. -->
   When an owner dies the display returns to the process that gave it, never to the runner, and the previous
-  owner's frame is restored exactly. Direct take-over requires uid 0; explicit GIVE_DISPLAY retains its
-  owner authority. GPU targets and their backing are retained on the ownership stack; no
+  owner's frame is restored exactly. Direct take-over, and the first mode set while no one owns the
+  display, require uid 0 or the seat's owner; assigning the seat again pops every display owner that is
+  not root, as its exit would. Explicit GIVE_DISPLAY retains its owner authority. GPU targets and their backing are retained on the ownership stack; no
   CPU framebuffer snapshot or firmware copy replaces a saved target. The core's ownership
   depth and cycle refusals stand, and release restores the prior binding and exact pixels.
 - **The display.** `MODES` reports 1280×800 at scale 1 and 2560×1600 at scale 2. This suite <!-- claim-lint:ok: Normative requirement in docs/gui/gpu.md section 2 and docs/gui/breengel-gpu-rulings.md; not measured lane acceptance. -->

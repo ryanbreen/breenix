@@ -191,6 +191,16 @@ absolute axes; relative motion keeps the existing focused-window/chrome policy.
 This query reads the same core device descriptions for xHCI HID and ARM's
 virtio-input counterpart. Policy, capture and repeat work belongs to 21.4.
 
+## Seat admission
+
+Opening `/dev/input/events` admits root and the owner of the console seat,
+`/dev/seat0` (`docs/users/design.md` section 2); anyone else gets EACCES. When
+root assigns the seat again, every reader a non-root process opened is revoked
+in the same step: its queued batches are dropped, read returns end of file,
+poll reports it readable, publication skips it, and its ioctls return EIO. A
+grab held through a revoked reader ends with the `LOST` disposition and reason
+12, `seat-revoked`. Readers root opened are kept.
+
 ## Scripted input origin
 
 The pipeline trace's stage 16 records the device, trace flags and source serial.
