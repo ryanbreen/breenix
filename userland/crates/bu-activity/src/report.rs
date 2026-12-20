@@ -283,18 +283,132 @@ fn escape(w: &mut impl Write, data: &[u8], xml: bool) -> Result<()> {
     }
     Ok(())
 }
+fn precision(key: &str, dec: usize) -> usize {
+    if key.starts_with("kb") || matches!(key, "runq-sz" | "plist-sz" | "blocked") {
+        0
+    } else {
+        dec
+    }
+}
+
+fn structured(
+    w: &mut impl Write,
+    rows: &[Row],
+    time: &str,
+    dt: f64,
+    xml: bool,
+    dec: usize,
+    tz: &str,
+) -> Result<()> {
+    let (date, clock) = time.split_once(' ').ok_or_else(invalid)?;
+    if xml {
+        write!(
+            w,
+            r#"<timestamp date="{date}" time="{clock}" tz="{tz}" interval="{dt:.0}">"#
+        )?;
+    } else {
+        write!(
+            w,
+            r#"{{"timestamp":{{"date":"{date}","time":"{clock}","tz":"{tz}","interval":{dt:.0}}}"#
+        )?;
+    }
+    let group = |row: &Row| match row.kind {
+        "CPU" => "cpu-load",
+        "swap" => "memory",
+        "tasks" => "process-and-context-switch",
+        "DEV" => "disk",
+        "IFACE" => "net-dev",
+        other => other,
+    };
+    for block in rows.chunk_by(|a, b| group(a) == group(b)) {
+        let name = group(&block[0]);
+        let list = !block[0].label.is_empty();
+        let memory = name == "memory";
+        if xml {
+            write!(w, "<{name}")?;
+            if memory {
+                write!(w, " unit=\"kB\">")?;
+            }
+            if list {
+                write!(w, ">")?;
+            }
+        } else {
+            write!(w, ",\"{name}\":{}", if list { "[" } else { "{" })?;
+        }
+        for (i, row) in block.iter().enumerate() {
+            let (element, id) = match row.kind {
+                "CPU" => ("cpu", if xml { "number" } else { "cpu" }),
+                "DEV" => ("disk-device", "disk-device"),
+                "IFACE" => ("net-dev", "iface"),
+                _ => ("irq", "intr"),
+            };
+            if list {
+                if xml {
+                    write!(w, "<{element} {id}=\"")?;
+                } else {
+                    if i > 0 {
+                        write!(w, ",")?;
+                    }
+                    write!(w, "{{\"{id}\":\"")?;
+                }
+                escape(w, &row.label, xml)?;
+                write!(w, "\"")?;
+            }
+            for (j, (key, v)) in row.columns.split_whitespace().zip(&row.values).enumerate() {
+                let digits = precision(key, dec);
+                let mut field = key
+                    .trim_start_matches("kb")
+                    .trim_start_matches('%')
+                    .trim_end_matches("/s")
+                    .to_string();
+                if field == "inact" {
+                    field.push_str("ive");
+                }
+                if key.starts_with('%') && row.kind != "CPU" {
+                    field.push_str("-percent");
+                }
+                if xml && memory {
+                    write!(w, "<{field}>{v:.digits$}</{field}>")?;
+                } else if xml {
+                    write!(w, " {field}=\"{v:.digits$}\"")?;
+                } else {
+                    if list || i + j > 0 {
+                        write!(w, ",")?;
+                    }
+                    write!(w, "\"{field}\":{v:.digits$}")?;
+                }
+            }
+            if list {
+                w.write_all(if xml { b"/>" } else { b"}" })?;
+            }
+        }
+        if xml && (list || memory) {
+            write!(w, "</{name}>")?;
+        } else if xml {
+            write!(w, "/>")?;
+        } else {
+            w.write_all(if list { b"]" } else { b"}" })?;
+        }
+    }
+    w.write_all(if xml { b"</timestamp>" } else { b"}" })
+}
+
 struct Printer<'a, W> {
     w: &'a mut W,
     format: u8,
     options: &'a Args,
     first: bool,
+    headings: std::collections::BTreeSet<&'static str>,
     gauges: BTreeMap<&'static str, (Vec<f64>, u64)>,
 }
 impl<W: Write> Printer<'_, W> {
     fn start(&mut self) -> Result<()> {
         match self.format {
-            b'j' => write!(self.w, "{{\"sysstat\":{{\"statistics\":["),
-            b'x' => writeln!(self.w, "<sysstat>"),
+            b'j' => write!(self.w, "{{\"sysstat\":{{\"hosts\":[{{\"statistics\":["),
+            b'x' => writeln!(
+                self.w,
+                "<sysstat xmlns=\"https://sysstat.github.io\"><host><statistics>"
+            ),
             _ => Ok(()),
         }
     }
@@ -310,10 +424,18 @@ impl<W: Write> Printer<'_, W> {
                     escape(self.w, event, false)?;
                     write!(self.w, "\"}}")?;
                 }
-                writeln!(self.w, "]}}}}")
+                writeln!(self.w, "]}}]}}}}")
             }
-            b'j' => writeln!(self.w, "]}}}}"),
-            b'x' => writeln!(self.w, "</sysstat>"),
+            b'j' => writeln!(self.w, "]}}]}}}}"),
+            b'x' => {
+                write!(self.w, "</statistics>")?;
+                for (time, event) in events {
+                    write!(self.w, "<event timestamp=\"{time}\">")?;
+                    escape(self.w, event, true)?;
+                    write!(self.w, "</event>")?;
+                }
+                writeln!(self.w, "</host></sysstat>")
+            }
             _ => Ok(()),
         }
     }
@@ -321,7 +443,7 @@ impl<W: Write> Printer<'_, W> {
         let w = &mut self.w;
         let time = if average {
             "Average:".into()
-        } else if self.options.has(b'U') {
+        } else if self.options.has(b'U') && !matches!(self.format, b'j' | b'x') {
             r.time.to_string()
         } else if self.format != 0 && !self.options.has(b'T') {
             bu_time::Zone::utc()
@@ -342,6 +464,14 @@ impl<W: Write> Printer<'_, W> {
             )?
         };
         let dec = self.options.dec;
+        if matches!(self.format, b'j' | b'x') {
+            if !self.first && self.format == b'j' {
+                write!(w, ",")?;
+            }
+            self.first = false;
+            let tz = if self.options.has(b'T') { "" } else { "UTC" };
+            return structured(w, &rows, &time, dt, self.format == b'x', dec, tz);
+        }
         let mut last = "";
         for mut row in rows {
             if self.format == 0 && matches!(row.kind, "memory" | "swap" | "queue") {
@@ -364,56 +494,44 @@ impl<W: Write> Printer<'_, W> {
             let label = &row.label;
             let fields = row.columns.split_whitespace().zip(row.values);
             match self.format {
-                b'j' | b'J' | b'x' => {
-                    let xml = self.format == b'x';
-                    if xml {
-                        write!(w, "<sample time=\"{time}\" type=\"{kind}\" name=\"")?
-                    } else {
-                        if !self.first && self.format != b'J' {
-                            write!(w, ",")?
-                        }
-                        write!(
-                            w,
-                            "{{\"timestamp\":\"{time}\",\"type\":\"{kind}\",\"name\":\""
-                        )?
-                    }
-                    escape(w, label, xml)?;
-                    if xml {
-                        writeln!(w, "\">")?
-                    } else {
-                        write!(w, "\"")?
-                    }
+                b'J' => {
+                    write!(
+                        w,
+                        "{{\"timestamp\":\"{time}\",\"type\":\"{kind}\",\"name\":\""
+                    )?;
+                    escape(w, label, false)?;
+                    write!(w, "\"")?;
                     for (key, v) in fields {
-                        if xml {
-                            writeln!(w, "<value field=\"{key}\">{v:.dec$}</value>")?
-                        } else {
-                            write!(w, ",\"{key}\":{v:.dec$}")?
-                        }
+                        write!(w, ",\"{key}\":{v:.dec$}")?;
                     }
-                    if xml {
-                        writeln!(w, "</sample>")?
-                    } else {
-                        write!(w, "}}")?;
-                        if self.format == b'J' {
-                            writeln!(w)?
-                        }
-                    }
+                    writeln!(w, "}}")?;
                 }
                 b'd' | b'p' => {
                     let host = bu_sys::system_fields()?;
                     if self.format == b'd' {
-                        if last != kind {
-                            writeln!(
-                                w,
-                                "# hostname;interval;timestamp;{kind};{}",
-                                row.columns.replace(' ', ";")
-                            )?
+                        if kind != "event" && self.headings.insert(kind) {
+                            write!(w, "# hostname;interval;timestamp")?;
+                            if !label.is_empty() {
+                                write!(w, ";{kind}")?;
+                            }
+                            writeln!(w, ";{}", row.columns.replace(' ', ";"))?;
                         }
                         w.write_all(host[1].as_bytes())?;
-                        write!(w, ";{dt:.0};{time};")?;
-                        w.write_all(label)?;
-                        for (_, v) in fields {
-                            write!(w, ";{v:.dec$}")?
+                        write!(w, ";{dt:.0};{time}")?;
+                        if !self.options.has(b'U') && !self.options.has(b'T') {
+                            write!(w, " UTC")?;
+                        }
+                        if !label.is_empty() {
+                            write!(w, ";")?;
+                            w.write_all(if kind == "CPU" && label == b"all" {
+                                b"-1"
+                            } else {
+                                label
+                            })?;
+                        }
+                        for (key, v) in fields {
+                            let digits = precision(key, dec);
+                            write!(w, ";{v:.digits$}")?;
                         }
                         writeln!(w)?
                     } else {
@@ -518,7 +636,7 @@ fn playback(o: &Args, path: &Path, printer: &mut Printer<'_, impl Write>) -> Res
                 } else {
                     r.get(b"comment")
                 };
-                if printer.format == b'j' {
+                if matches!(printer.format, b'j' | b'x') {
                     events.push((r.time, label.to_vec()));
                     continue;
                 }
@@ -590,6 +708,7 @@ fn summarize(o: &Args, path: &Path, now: u64) -> Result<()> {
             format: 0,
             options: o,
             first: true,
+            headings: Default::default(),
             gauges: BTreeMap::new(),
         },
     )?;
@@ -655,6 +774,7 @@ pub(super) fn run(name: &str, o: &Args, w: &mut impl Write) -> Result<()> {
                 format: fmt,
                 options: o,
                 first: true,
+                headings: Default::default(),
                 gauges: BTreeMap::new(),
             },
         );
@@ -695,6 +815,7 @@ pub(super) fn run(name: &str, o: &Args, w: &mut impl Write) -> Result<()> {
         format: 0,
         options: o,
         first: true,
+        headings: Default::default(),
         gauges: BTreeMap::new(),
     };
     if o.interval() == 0 {

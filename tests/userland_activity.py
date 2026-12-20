@@ -99,6 +99,26 @@ class Activity(unittest.TestCase):
         self.assertNotIn("sdb", self.output("iostat", "-d"))
         self.assertIn("sdb", self.output("iostat", "-d", "ALL"))
 
+    def test_export(self):
+        path = self.archive()
+        db = self.output("sadf", "-d", path, "--", "-u").splitlines()
+        self.assertEqual(sum(line.startswith("#") for line in db), 1)
+        self.assertIn(" UTC;-1;10.00;", db[-1])
+        memory = self.output("sadf", "-d", path, "--", "-r")
+        self.assertIn(" UTC;900;", memory)
+        doc = json.loads(self.output("sadf", "-j", path, "--", "-ur"))
+        stats = doc["sysstat"]["hosts"][0]["statistics"]
+        self.assertEqual(len(stats), 2)
+        self.assertEqual(stats[0]["timestamp"]["interval"], 1)
+        self.assertEqual(stats[0]["cpu-load"][0]["user"], 10)
+        self.assertEqual(stats[1]["memory"]["memfree"], 900)
+        import xml.etree.ElementTree as ET
+        xml = ET.fromstring(self.output("sadf", "-x", path, "--", "-ur"))
+        ns = {"": "https://sysstat.github.io"}
+        ts = xml.find("./host/statistics/timestamp", ns)
+        self.assertEqual(ts.find("cpu-load/cpu", ns).get("user"), "10.00")
+        self.assertEqual(ts.findtext("memory/memfree", namespaces=ns), "200")
+
 
 if __name__ == "__main__":
     unittest.main()
