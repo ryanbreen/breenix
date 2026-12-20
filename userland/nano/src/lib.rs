@@ -152,7 +152,12 @@ fn config(args: &[OsString], restricted: bool) -> io::Result<Option<(Config, Vec
     }
     let mut buffers = Vec::new();
     let mut position = None;
+    let mut query = None;
     for path in p.operands {
+        if let Some(q) = path.as_bytes().strip_prefix(b"+/") {
+            query = Some(q.to_vec());
+            continue;
+        }
         if let Some(pos) = path
             .to_str()
             .and_then(|s| s.strip_prefix('+'))
@@ -165,6 +170,9 @@ fn config(args: &[OsString], restricted: bool) -> io::Result<Option<(Config, Vec
         if let Some((row, col)) = position.take() {
             b.goto(row, col)
         }
+        if let Some(q) = query.take() {
+            b.find_from(&q, false, false, 0, false);
+        }
         buffers.push(b)
     }
     if buffers.is_empty() {
@@ -175,7 +183,11 @@ fn config(args: &[OsString], restricted: bool) -> io::Result<Option<(Config, Vec
 fn location(s: &str) -> Option<(usize, usize)> {
     let (row, col) = s.split_once(',').unwrap_or((s, "1"));
     Some((
-        row.parse::<usize>().ok()?.saturating_sub(1),
+        if row.is_empty() && s.starts_with(',') {
+            0
+        } else {
+            row.parse::<usize>().ok()?.saturating_sub(1)
+        },
         col.parse::<usize>().ok()?.saturating_sub(1),
     ))
 }

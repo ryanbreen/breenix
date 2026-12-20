@@ -143,3 +143,16 @@ fn review_exit() {
     }
     assert!(!closed);
 }
+
+#[test]
+fn review_position() {
+    for (arg, pos) in [("+,3", 2), ("+/second", 6)] {
+        let (_, v) = config(
+            &["-I".into(), arg.into(), "suite/inputs/position".into()],
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!((v.len(), v[0].pos), (1, pos));
+    }
+}
