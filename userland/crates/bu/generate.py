@@ -45,6 +45,7 @@ xz lzcat lzma unlzma unxz xzcat
 zdiff zcmp
 zgrep zegrep zfgrep
 zless zmore
+zstd unzstd zstdcat
 """
 # These families leave std's ignored disposition in place for option parsing.
 # Their entries switch to the default only when starting ordinary output.

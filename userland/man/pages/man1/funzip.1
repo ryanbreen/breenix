@@ -1,0 +1,14 @@
+.TH FUNZIP 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+funzip \- write the first compressed member to standard output
+.SH SYNOPSIS
+.B funzip
+[ input ]
+.SH DESCRIPTION
+Read a ZIP or gzip stream from the named file or standard input.
+Only the first member is decoded. Its name is never used as a destination.
+A following ZIP member causes a warning.
+Check the exit status before using the output, since a checksum failure can follow data.
+Encrypted members are unsupported.
+.SH SEE ALSO
+unzip(1), gunzip(1)

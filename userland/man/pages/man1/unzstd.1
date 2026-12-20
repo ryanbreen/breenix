@@ -1,0 +1,14 @@
+.TH UNZSTD 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+unzstd \- restore files compressed with Zstandard
+.SH SYNOPSIS
+.B unzstd
+[ \-cfktq ] [ \-o output ] [ file ... ]
+.SH DESCRIPTION
+Start zstd in decompression mode. Remove .zst from output names and expand .tzst to .tar.
+Use \-c for standard output, \-t to check without saving, or \-o to name one result.
+Existing files require \-f. Use \-q to quiet errors.
+Keep the source with \-k or remove it after success with \-\-rm.
+With no file names, decode standard input.
+.SH SEE ALSO
+zstd(1), zstdcat(1)

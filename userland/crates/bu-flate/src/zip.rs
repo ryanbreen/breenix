@@ -18,6 +18,24 @@ fn skip(input: &mut impl Read, n: u64, work: &mut Work) -> io::Result<()> {
 }
 
 pub fn unzip(input: &mut impl BufRead, out: &mut impl Write, work: &mut Work) -> io::Result<Stats> {
+    read_zip(input, out, work, false)
+}
+
+/// funzip stops after the first payload and its data descriptor.
+pub fn first_member(
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+    work: &mut Work,
+) -> io::Result<Stats> {
+    read_zip(input, out, work, true)
+}
+
+fn read_zip(
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+    work: &mut Work,
+    first_only: bool,
+) -> io::Result<Stats> {
     let h = read::<30>(input)?;
     if long(&h, 0) != 0x04034b50 {
         return Err(corrupt());
@@ -47,7 +65,10 @@ pub fn unzip(input: &mut impl BufRead, out: &mut impl Write, work: &mut Work) ->
     let mut payload = input.by_ref().take(u64::MAX);
     match method {
         8 => inflate::Inflater::new().inflate(&mut payload, &mut checked, WINDOW, work)?,
-        0 if !descriptor && length == long(&h, 18) => {
+        // funzip can use matching local lengths to delimit stored data.
+        // Verify the following descriptor against the bytes actually read.
+        // gzip's single-file conversion rejects stored descriptors.
+        0 if (!descriptor || first_only) && length == compressed => {
             work.charge(length.into())?;
             if io::copy(&mut payload.by_ref().take(length.into()), &mut checked)?
                 != u64::from(length)
@@ -72,6 +93,9 @@ pub fn unzip(input: &mut impl BufRead, out: &mut impl Write, work: &mut Work) ->
     checked.stats.verify(crc, length)?;
     if u64::from(compressed) != consumed {
         return Err(corrupt());
+    }
+    if first_only {
+        return Ok(checked.stats);
     }
     let multiple = || invalid("has more than one entry -- unchanged");
     let signature = u32::from_le_bytes(read(input)?);

@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "program": "zstdcat",
+  "binary": "zstdcat",
+  "cases": [
+    {
+      "id": "concat",
+      "argv": [
+        "text.zst",
+        "text.zst"
+      ],
+      "source": "gnu",
+      "fixture": "concat"
+    },
+    {
+      "id": "pipe",
+      "argv": [
+        "-q"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

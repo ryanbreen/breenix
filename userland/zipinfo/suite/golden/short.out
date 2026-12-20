@@ -1,0 +1,6 @@
+Archive:  files.zip
+Zip file size: 495 bytes, number of entries: 3
+drwxr-xr-x  3.0 unx        0 bx stor 20000101.000000 src/
+-rwxr-x--x  3.0 unx      640 bX defN 20000101.000000 src/text
+-rwxr-x--x  3.0 unx        2 bX defN 20000101.000000 café
+3 files, 642 bytes uncompressed, 23 bytes compressed:  96.4%

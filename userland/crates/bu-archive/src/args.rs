@@ -98,7 +98,8 @@ fn help(tar: bool, out: &mut bu_diag::Reports) {
   -z gzip   -j bzip2   -J xz   --lzma   -Z compress
   -a   choose by output suffix. Named inputs are detected automatically.
   -I COMMAND, --use-compress-program=COMMAND   use COMMAND (add -d to read)
-  --zstd, --lzip, --lzop   run an external filter
+  --zstd                   use Zstandard compression
+  --lzip, --lzop           run an external filter
   -C DIR   resolve following names under DIR     -v   show members
   -R, --block-number   label archive blocks    -w, --interactive   ask before copying
   --index-file=FILE   save the listing          --show-transformed-names   display rewrites
@@ -459,9 +460,8 @@ impl Options {
                     b"xz" if tar => o.compress(Codec::Xz)?,
                     b"lzma" if tar => o.compress(Codec::Lzma)?,
                     b"compress" | b"uncompress" if tar => o.compress(Codec::Compress)?,
-                    b"zstd" | b"lzip" | b"lzop" if tar => {
-                        o.compress(Codec::Program(key.to_vec()))?
-                    }
+                    b"zstd" if tar => o.compress(Codec::Zstd)?,
+                    b"lzip" | b"lzop" if tar => o.compress(Codec::Program(key.to_vec()))?,
                     b"use-compress-program" if tar => o.compress(Codec::Program(arg()?))?,
                     b"checkpoint" if tar => o.progress.checkpoint(inline.take())?,
                     b"blocking-factor" if tar => o.blocking.factor(&arg()?)?,

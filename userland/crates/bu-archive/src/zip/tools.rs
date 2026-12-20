@@ -1,0 +1,368 @@
+//! Info-ZIP command interfaces. Paths and comments stay in their original bytes.
+use super::*;
+use std::{
+    fs,
+    io::{BufRead, BufReader},
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    path::{Path, PathBuf},
+};
+mod inspect;
+mod record;
+use record::{Archive, Item};
+#[cfg(test)]
+mod tests;
+
+fn zone() -> Zone {
+    Zone::load(std::env::var("TZ").ok().as_deref()).unwrap_or_else(|_| Zone::utc())
+}
+fn matches(patterns: &[Vec<u8>], name: &[u8]) -> bool {
+    patterns
+        .iter()
+        .any(|p| bu_walk::matches_bytes(p, name, false))
+}
+
+#[derive(Default)]
+struct Args {
+    flags: Vec<u8>,
+    paths: Vec<Vec<u8>>,
+    include: Vec<Vec<u8>>,
+    exclude: Vec<Vec<u8>>,
+    dir: PathBuf,
+    level: u8,
+    limit: u64,
+}
+impl Args {
+    fn has(&self, b: u8) -> bool {
+        self.flags.contains(&b)
+    }
+    fn selected(&self, name: &[u8]) -> bool {
+        (self.include.is_empty() || matches(&self.include, name)) && !matches(&self.exclude, name)
+    }
+    fn parse(cmd: &str, mut args: impl Iterator<Item = Vec<u8>>) -> Result<Self> {
+        let mut a = Args {
+            level: 6,
+            limit: 360 * 1024,
+            ..Default::default()
+        };
+        let mut options = true;
+        while let Some(v) = args.next() {
+            if options && v == b"--" {
+                options = false;
+                continue;
+            }
+            if !options || v.len() < 2 || v[0] != b'-' {
+                a.paths.push(v);
+                continue;
+            }
+            let flags: &[u8] = match v.as_slice() {
+                b"--recurse-paths" => b"r",
+                b"--junk-paths" => b"j",
+                b"--quiet" => b"q",
+                b"--delete" => b"d",
+                b"--update" => b"u",
+                b"--freshen" => b"f",
+                b"--symlinks" => b"y",
+                b"--exclude" => b"x",
+                b"--include" => b"i",
+                b"--names-stdin" => b"@",
+                b"--no-dir-entries" => b"D",
+                b"--no-extra" => b"X",
+                b"--archive-comment" => b"z",
+                _ => &v[1..],
+            };
+            for (i, &flag) in flags.iter().enumerate() {
+                let rest = &flags[i + 1..];
+                match (cmd, flag) {
+                    ("zip", b'0'..=b'9') => a.level = flag - b'0',
+                    ("zip" | "zipinfo", b'x') | ("zip", b'i') => {
+                        let list = if flag == b'x' {
+                            &mut a.exclude
+                        } else {
+                            &mut a.include
+                        };
+                        if !rest.is_empty() {
+                            list.push(rest.to_vec())
+                        } else {
+                            for p in args.by_ref() {
+                                if p == b"@" {
+                                    break;
+                                }
+                                list.push(p)
+                            }
+                        }
+                        break;
+                    }
+                    ("zipsplit", b'n' | b'b') | ("zipnote", b'b') => {
+                        let val = if !rest.is_empty() {
+                            rest.to_vec()
+                        } else {
+                            args.next().ok_or_else(|| bad("missing value"))?
+                        };
+                        if flag == b'b' {
+                            a.dir = path(&val).to_owned()
+                        } else {
+                            a.limit = std::str::from_utf8(&val)
+                                .ok()
+                                .and_then(|s| s.parse().ok())
+                                .ok_or_else(|| bad("invalid size"))?
+                        }
+                        break;
+                    }
+                    ("zip", b'@') => {
+                        for line in io::stdin().lock().split(b'\n') {
+                            let line = line?;
+                            if !line.is_empty() {
+                                a.paths.push(line)
+                            }
+                        }
+                    }
+                    (
+                        "zip",
+                        b'r' | b'j' | b'q' | b'd' | b'u' | b'f' | b'y' | b'D' | b'X' | b'z' | b'g',
+                    )
+                    | (
+                        "zipinfo",
+                        b'1' | b'2' | b'h' | b't' | b's' | b'm' | b'l' | b'T' | b'z' | b'C',
+                    )
+                    | ("zipnote", b'w')
+                    | ("zipsplit", b't' | b's' | b'q') => a.flags.push(flag),
+                    _ => return Err(bad("invalid command arguments")),
+                }
+            }
+        }
+        Ok(a)
+    }
+}
+
+fn extract_first(reader: impl Read) -> Result<()> {
+    let mut r = BufReader::new(reader);
+    let mut w = io::stdout().lock();
+    let mut work = bu_flate::Work::default();
+    if r.fill_buf()?.starts_with(&[31, 139]) {
+        bu_flate::decode_member(&mut r, &mut w, &mut work)?;
+    } else {
+        bu_flate::first_member(&mut r, &mut w, &mut work)?;
+        let mut next = [0; 4];
+        if r.read_exact(&mut next).is_ok() && next == *b"PK\x03\x04" {
+            eprintln!("funzip warning: zipfile has more than one entry--rest ignored")
+        }
+    }
+    w.flush()
+}
+
+impl Archive {
+    fn add(&mut self, a: &Args, p: &Path, seen: &mut BTreeSet<(u64, u64)>) -> Result<()> {
+        let meta = if p == Path::new("-") {
+            None
+        } else if a.has(b'y') {
+            Some(fs::symlink_metadata(p)?)
+        } else {
+            Some(fs::metadata(p)?)
+        };
+        let mut name = p.as_os_str().as_bytes().to_vec();
+        while name.starts_with(b"./") || name.starts_with(b"/") {
+            name.drain(..if name[0] == b'/' { 1 } else { 2 });
+        }
+        let dir = meta.as_ref().is_some_and(|m| m.is_dir());
+        if let Some(m) = &meta {
+            if self
+                .source
+                .as_ref()
+                .and_then(|f| f.metadata().ok())
+                .is_some_and(|s| s.dev() == m.dev() && s.ino() == m.ino())
+            {
+                return Ok(());
+            }
+            if !dir && !m.is_file() && !m.is_symlink() {
+                return Err(bad("unsupported file type"));
+            }
+            if dir && !seen.insert((m.dev(), m.ino())) {
+                return Ok(());
+            }
+        }
+        if a.has(b'j') {
+            name = p
+                .file_name()
+                .map(|s| s.as_bytes().to_vec())
+                .unwrap_or_default()
+        }
+        if dir && !name.ends_with(b"/") {
+            name.push(b'/')
+        }
+        let skip = dir && (a.has(b'D') || a.has(b'j') || name == b"./" || name == b"/");
+        if !skip && a.selected(&name) {
+            let index = self.items.iter().position(|i| i.entry.name == name);
+            if a.has(b'j') && index.is_some_and(|i| self.items[i].is_new()) {
+                return Err(bad("duplicate name after removing paths"));
+            }
+            let time = meta.as_ref().map_or(0, MetadataExt::mtime);
+            let update = if let Some(i) = index {
+                let e = &self.items[i].entry;
+                !(a.has(b'f') || a.has(b'u'))
+                    || e.timestamp(&zone()).is_none_or(|t| time > t.seconds())
+            } else {
+                !a.has(b'f')
+            };
+            if update {
+                let mut raw = Vec::new();
+                if let Some(m) = &meta {
+                    if m.is_symlink() {
+                        raw = fs::read_link(p)?.into_os_string().into_vec()
+                    } else if !dir {
+                        raw = fs::read(p)?
+                    }
+                } else {
+                    io::stdin().read_to_end(&mut raw)?;
+                }
+                let mut item = Item::new(
+                    name,
+                    raw,
+                    meta.as_ref().map_or(FILE | 0o600, MetadataExt::mode),
+                    time,
+                    a.level,
+                )?;
+                if !a.has(b'q') {
+                    let mut out: Box<dyn Write> = if a.paths[0] == b"-" {
+                        Box::new(io::stderr())
+                    } else {
+                        Box::new(io::stdout())
+                    };
+                    let e = &item.entry;
+                    out.write_all(if index.is_some() {
+                        b"updating: "
+                    } else {
+                        b"  adding: "
+                    })?;
+                    out.write_all(&e.name)?;
+                    let how = if e.method == 8 { "deflated" } else { "stored" };
+                    writeln!(
+                        out,
+                        " ({how} {}%)",
+                        ((e.size - e.compressed) * 100 + e.size / 2) / e.size.max(1)
+                    )?;
+                }
+                if let Some(i) = index {
+                    item.entry.comment = std::mem::take(&mut self.items[i].entry.comment);
+                    self.items[i] = item
+                } else {
+                    self.items.push(item)
+                }
+            }
+        }
+        if dir && a.has(b'r') {
+            for entry in fs::read_dir(p)? {
+                self.add(a, &entry?.path(), seen)?
+            }
+        }
+        Ok(())
+    }
+    fn update(&mut self, a: &Args) -> Result<()> {
+        if a.has(b'd') {
+            let mut kept = Vec::new();
+            for item in self.items.drain(..) {
+                if matches(&a.paths[1..], &item.entry.name) && a.selected(&item.entry.name) {
+                    if !a.has(b'q') {
+                        let mut w = io::stdout().lock();
+                        w.write_all(b"deleting: ")?;
+                        line(&mut w, &item.entry.name)?
+                    }
+                } else {
+                    kept.push(item)
+                }
+            }
+            self.items = kept;
+        } else {
+            let mut seen = BTreeSet::new();
+            for p in &a.paths[1..] {
+                self.add(a, path(p), &mut seen)?
+            }
+            if self.items.is_empty() {
+                return Err(bad("nothing to do"));
+            }
+        }
+        if a.has(b'z') {
+            self.comment.clear();
+            for s in io::stdin().lock().split(b'\n') {
+                let s = s?;
+                if s == b"." {
+                    break;
+                }
+                if !self.comment.is_empty() {
+                    self.comment.extend(b"\r\n")
+                }
+                self.comment.extend(s)
+            }
+        }
+        Ok(())
+    }
+}
+fn execute(cmd: &str, argv: impl Iterator<Item = OsString>) -> Result<()> {
+    let mut args = argv.skip(1).map(OsString::into_vec).peekable();
+    if args
+        .peek()
+        .is_some_and(|s| s == b"--help" || (s == b"-h" && cmd != "zipinfo"))
+    {
+        let usage=match cmd{
+"zip"=>"[-rqj0-9] ARCHIVE FILE ...\nAdd files, recurse with -r, or delete matching entries with -d.",
+"zipinfo"=>"[-12smlhtTz] ARCHIVE [PATTERN ...]\nList member metadata or use -1 for names.",
+"zipnote"=>"[-w] ARCHIVE\nPrint notes or read changes on standard input.",
+"zipsplit"=>"[-t] [-n BYTES] [-b DIR] ARCHIVE\nPartition whole members into independent archives.",
+_=>"[ARCHIVE]\nWrite the first member of a ZIP or gzip stream.",
+};
+        return writeln!(io::stdout(), "Usage: {cmd} {usage}");
+    }
+    if cmd == "funzip" {
+        let mut input = args.next();
+        if input
+            .as_ref()
+            .is_some_and(|p| p.starts_with(b"-") && p.len() > 1)
+        {
+            input = args.next()
+        }
+        return match input {
+            Some(p) if p != b"-" => extract_first(File::open(path(&p))?),
+            _ => extract_first(io::stdin().lock()),
+        };
+    }
+    let a = Args::parse(cmd, args)?;
+    let mut name = a
+        .paths
+        .first()
+        .ok_or_else(|| bad("archive name required"))?
+        .clone();
+    if name != b"-" && path(&name).extension().is_none() && (cmd == "zip" || !path(&name).exists())
+    {
+        name.extend(b".zip")
+    }
+    let dest = path(&name);
+    let mut ar = if cmd == "zip" && (name == b"-" || !dest.try_exists()?) {
+        Archive::default()
+    } else {
+        Archive::open(File::open(dest)?)?
+    };
+    match cmd {
+        "zipinfo" => return ar.info(&name, &a),
+        "zipsplit" => return ar.split(dest, &a),
+        "zipnote" if !a.has(b'w') => return ar.notes(),
+        "zipnote" => {
+            let mut data = Vec::new();
+            io::stdin().read_to_end(&mut data)?;
+            ar.edit(&data)?
+        }
+        _ => ar.update(&a)?,
+    }
+    ar.save(
+        dest,
+        &(0..ar.items.len()).collect::<Vec<_>>(),
+        ar.source.is_some(),
+    )
+}
+pub fn run(cmd: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+    match execute(cmd, argv) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{cmd}: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
