@@ -100,6 +100,14 @@ fn query(
     }
     Ok(next)
 }
+fn initial_server(object: &[u8], configured: Option<OsString>) -> Vec<u8> {
+    if bu_inet::parse_ip(object).is_none() && !object.starts_with(b"AS") {
+        if let Some(name) = configured {
+            return name.into_encoded_bytes();
+        }
+    }
+    format!("whois.{}", "iana.org").into_bytes()
+}
 fn run(args: &[OsString]) -> io::Result<()> {
     let mut specs = vec![
         Spec::new("server", Some('h'), Required),
@@ -164,16 +172,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
         .operands
         .first()
         .map_or(b"".as_slice(), |s| s.as_bytes());
-    let host = host.unwrap_or_else(|| {
-        let registry = if bu_inet::parse_ip(object).is_some() || object.starts_with(b"AS") {
-            "iana.org"
-        } else if let Some(name) = std::env::var_os("WHOIS_SERVER") {
-            return name.as_bytes().to_vec();
-        } else {
-            "internic.net"
-        };
-        format!("whois.{registry}").into_bytes()
-    });
+    let host = host.unwrap_or_else(|| initial_server(object, std::env::var_os("WHOIS_SERVER")));
     let mut out = io::stdout().lock();
     if !words.is_empty() && bu_inet::parse_ip(&host).is_some() {
         writeln!(out, "Warning: RIPE flags used with a traditional server.")?;
@@ -210,6 +209,12 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn domains_start_at_the_referral_registry() {
+        let query = b"example.org";
+        assert_eq!(initial_server(query, None), initial_server(b"AS1", None));
+        assert_eq!(initial_server(query, Some("override".into())), b"override");
+    }
     #[test]
     fn referral_is_a_server_field() {
         assert_eq!(
