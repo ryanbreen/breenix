@@ -10,6 +10,9 @@ build of crates/bu. The first set is the image's own tools under bash --posix. T
 puts every command that BU has first on PATH and runs psh. The few demos commands that BU
 links only on Breenix, such as ps, then still come from the image.
 
+Both sets run as UID 1000, because a box's user is an ordinary one. Each also runs faults.sh,
+which breaks one thing at a time around the demos and checks that they notice.
+
 btest and breplay run one program from a private PATH, and a demo needs dozens.
 """
 from concurrent.futures import ThreadPoolExecutor
@@ -26,18 +29,20 @@ chmod 755 /ours/sh
 PATH=/ours:/usr/bin:/bin"""
 
 
-def run(image, case, bu=None):
+def run(image, argv, bu=None, faults=False):
     mounts = ['-v', f'{HERE / "scripts"}:/demos:ro']
+    if faults:
+        mounts += ['-v', f'{HERE / "faults.sh"}:/faults.sh:ro', '--tmpfs', '/var/log:mode=1777']
     script = 'PATH=/usr/bin:/bin\nshell="bash --posix"\n'
     if bu:
-        mounts += ['-v', f'{Path(bu).resolve()}:/bu:ro', '--tmpfs', '/ours:exec']
+        mounts += ['-v', f'{Path(bu).resolve()}:/bu:ro', '--tmpfs', '/ours:exec,mode=1777']
         script = OURS + '\nshell=/ours/psh\n'
-    name, *args = case['argv']
-    script += 'export PATH\ncd /tmp\nexec $shell "/demos/$0" "$@"\n'
+    script += 'export PATH\ncd /tmp\n'
+    script += 'exec sh /faults.sh $shell\n' if faults else 'exec $shell "/demos/$0" "$@"\n'
     done = subprocess.run(
-        ['docker', 'run', '--rm', '--init', '--network', 'none', '--env', 'TZ=UTC', *mounts,
-         image, 'sh', '-c', script, name, *args],
-        stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        ['docker', 'run', '--rm', '--init', '--network', 'none', '--user', '1000:1000',
+         '--env', 'TZ=UTC', *mounts, image, 'sh', '-c', script, *argv],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
     return {'out': done.stdout, 'err': done.stderr, 'status': b'%d\n' % done.returncode}
 
 
@@ -47,7 +52,7 @@ def main():
     failed = 0
     for label, bu in [('reference', None)] + ([] if choice == '--write' else [('ours', choice)]):
         with ThreadPoolExecutor(4) as pool:
-            results = list(pool.map(lambda case: run(image, case, bu), cases))
+            results = list(pool.map(lambda case: run(image, case['argv'], bu), cases))
         for case, result in zip(cases, results):
             for kind, text in result.items():
                 golden = HERE / 'suite/golden' / f"{case['id']}.{kind}"
@@ -57,6 +62,11 @@ def main():
                     failed += 1
                     print(f'{label} {case["id"]}.{kind} differs:\n{text.decode(errors="replace")}')
         print(f'{label}: ran {len(cases)} cases')
+        if choice != '--write':
+            faults = run(image, [], bu, faults=True)
+            failed += faults['status'] != b'0\n'
+            print(f'{label}: faults.sh exit {faults["status"].decode()}'
+                  + (faults['out'] + faults['err']).decode(errors='replace'), end='')
     sys.exit(failed > 0)
 
 
