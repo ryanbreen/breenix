@@ -9,7 +9,7 @@ use std::{
         fd::{AsFd, AsRawFd},
         unix::{
             ffi::OsStrExt,
-            fs::{MetadataExt, OpenOptionsExt},
+            fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
         },
     },
     path::{Path, PathBuf},
@@ -247,11 +247,12 @@ fn archive(path: &Path, n: u32, gzip: bool) -> PathBuf {
     s.into()
 }
 fn create_like(path: &Path, original: &fs::Metadata, mode: u32) -> io::Result<File> {
-    let file = safe().create_new(true).write(true).mode(mode).open(path)?;
+    let file = safe().create_new(true).write(true).mode(0o600).open(path)?;
     let created = file.metadata()?;
     if (created.uid(), created.gid()) != (original.uid(), original.gid()) {
         std::os::unix::fs::fchown(&file, Some(original.uid()), Some(original.gid()))?;
     }
+    file.set_permissions(fs::Permissions::from_mode(mode))?;
     Ok(file)
 }
 
