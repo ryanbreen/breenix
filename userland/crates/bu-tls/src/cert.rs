@@ -27,7 +27,8 @@ pub(crate) fn verify(
         .and_then(|der| Certificate::parse(der))
         .ok_or_else(|| bad("invalid server certificate"))?;
     let algorithm = match scheme {
-        0x0403 => Algorithm::Ec(256),
+        0x0403 if matches!(leaf.key, Key::Ec(key) if key.len() == 65) => Algorithm::Ec(256),
+        0x0503 if matches!(leaf.key, Key::Ec(key) if key.len() == 97) => Algorithm::Ec(384),
         0x0804 => Algorithm::Pss(256),
         0x0805 => Algorithm::Pss(384),
         0x0806 => Algorithm::Pss(512),
@@ -287,7 +288,13 @@ fn public_key(mut spki: Der<'_>) -> Option<Key<'_>> {
     spki.end()?;
     match algorithm.oid()? {
         b"\x2a\x86\x48\xce\x3d\x02\x01" => {
-            if algorithm.oid()? != b"\x2a\x86\x48\xce\x3d\x03\x01\x07" {
+            // RFC 5480 §2.1.1.1. Bind each curve OID to its point width.
+            let width = match algorithm.oid()? {
+                b"\x2a\x86\x48\xce\x3d\x03\x01\x07" => 65,
+                b"\x2b\x81\x04\x00\x22" => 97,
+                _ => return None,
+            };
+            if data.len() != width || data[0] != 4 {
                 return None;
             }
             algorithm.end()?;

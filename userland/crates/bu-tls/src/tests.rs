@@ -8,11 +8,66 @@ fn hex(s: &str) -> Vec<u8> {
 }
 #[test]
 fn x25519_rfc7748() {
+    assert!(shared_x25519(&[7; 32], &[0; 32]).is_err());
     let scalar = hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
     assert_eq!(
         x25519_basepoint(&scalar.try_into().unwrap()).as_slice(),
         hex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
     );
+}
+
+fn hello_with_share(share: &[u8]) -> Vec<u8> {
+    let mut hello = vec![3, 3];
+    hello.extend([0; 32]);
+    hello.extend([0, 19, 1, 0]);
+    let mut extensions = extension(43, &[3, 4]);
+    extensions.extend(extension(51, share));
+    hello.extend(sized(2, &extensions));
+    hello
+}
+
+#[test]
+fn p256_rfc5903() {
+    // RFC 5903 section 8.1, encoded per RFC 8446 section 4.2.8.2.
+    let mut peer = hex(concat!(
+        "04D12DFB5289C8D4F81208B70270398C342296970A0BCCB74C736FC7554494BF63",
+        "56FBF3CA366CC23E8157854C13C58D6AAC23F046ADA30F8353E74F33039872AB"
+    ));
+    let offer = |key: &[u8]| hello_with_share(&extension(23, key));
+    let mut seed = [0; 48];
+    // The extra-bits mapping adds one after reduction.
+    seed[16..].copy_from_slice(&hex(
+        "C88F01F510D9AC3F70A292DAA2316DE544E9AAB8AFE84049C62A9C57862D1432",
+    ));
+    let secret = ec::Secret::new(seed);
+    assert_eq!(
+        secret.public().as_slice(),
+        hex(concat!(
+            "04DAD0B65394221CF9B051E1FECA5787D098DFE637FC90B9EF945D0C3772581180",
+            "5271A0461CDB8252D61F1C456FA3E59AB1F45B33ACCF5F58389E0577B8990BB3"
+        ))
+    );
+    let (_, Share::P256(point)) = server_hello(&offer(&peer)).unwrap() else {
+        panic!("wrong key share");
+    };
+    assert_eq!(
+        secret.shared(point).as_slice(),
+        hex("D6840F6B42F6EDAFD13116E0E12565202FEF8E9ECE7DCE03812464D04B9442DE")
+    );
+    let mut invalid = peer.clone();
+    invalid[0] = 2;
+    assert!(server_hello(&offer(&invalid)).is_err());
+    invalid[0] = 4;
+    invalid[1..33].fill(255);
+    assert!(server_hello(&offer(&invalid)).is_err());
+    peer[64] ^= 1;
+    assert!(server_hello(&offer(&peer)).is_err());
+    assert!(server_hello(&offer(&[0])).is_err());
+    let mut retry = hello_with_share(&[0, 24]);
+    retry[2..34].copy_from_slice(&hex(
+        "CF21AD74E59A6111BE1D8C021E65B891C2A211167ABB8C5E079E09E2C8A8339C",
+    ));
+    assert!(server_hello(&retry).is_err());
 }
 
 #[test]
