@@ -27,6 +27,23 @@ class Administration(unittest.TestCase):
             f.seek(pos)
             return f.read(count)
 
+    def test_free_summary(self):
+        self.run_tool("mkfs-msdos", "-F32", "-s1", self.disk)
+        length = int.from_bytes(self.read_at(36, 4), "little")
+        free = int.from_bytes(self.read_at(1000, 4), "little")
+        with self.disk.open("r+b") as f:
+            f.seek(1000)
+            f.write((12345).to_bytes(4, "little"))
+            for start in (32, 32 + length):
+                f.seek(start * 512 + 12)
+                f.write(b"\xff\xff\xff\x0f" * 2)
+        self.assertIn(b"Free cluster summary wrong", self.run_tool(
+            "fsck-fat", "-n", self.disk, status=1))
+        self.assertEqual(self.read_at(1000, 4), (12345).to_bytes(4, "little"))
+        self.run_tool("fsck-fat", "-a", self.disk, status=1)
+        self.assertEqual(self.read_at(1000, 4), (free - 2).to_bytes(4, "little"))
+        self.run_tool("fsck-fat", "-n", self.disk)
+
     def test_ext2(self):
         self.run_tool("mke2fs", "-b", "1024", self.disk)
         self.run_tool("e2label", self.disk, b"volume\xff")

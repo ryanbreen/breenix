@@ -10,6 +10,37 @@ fn plural(n: usize) -> &'static str {
 }
 
 impl Disk {
+    fn summary(&self, f: &mut File, free: usize, out: &mut impl Write) -> Result<Option<usize>> {
+        if self.bits != 32 {
+            return Ok(None);
+        }
+        let sector = word(&self.boot, 48);
+        if matches!(sector, 0 | 65535) {
+            return Ok(None);
+        }
+        if sector >= self.reserved || sector == word(&self.boot, 50) {
+            return Err(bad());
+        }
+        let offset = sector * self.sector;
+        let info = read(f, offset, 512)?;
+        if long(&info, 0) != 0x41615252
+            || long(&info, 484) != 0x61417272
+            || long(&info, 508) != 0xaa550000
+        {
+            return Err(bad());
+        }
+        let old = long(&info, 488);
+        if old == free {
+            return Ok(None);
+        }
+        if old == u32::MAX as usize {
+            writeln!(out, "Free cluster summary uninitialized (should be {free})")?;
+        } else {
+            writeln!(out, "Free cluster summary wrong ({old} vs. really {free})")?;
+        }
+        writeln!(out, "  Auto-correcting.")?;
+        Ok(Some(offset + 488))
+    }
     fn verbose(&self, out: &mut impl Write) -> Result<()> {
         let b = &self.boot;
         let size = self.sector;
@@ -299,19 +330,28 @@ pub(super) fn run(args: &[OsString], out: &mut impl Write) -> Result<u8> {
     let scan = disk.scan(&mut f, out, has("l"), has("v"))?;
     let mut files = scan.files;
     let mut used = scan.allocated;
-    if scan.lost > 0 {
-        let n = scan.lost;
-        let count = scan.chains.len();
-        write!(
-            out,
-            "Reclaimed {n} unused cluster{} ({} bytes)",
-            plural(n),
-            n * disk.cluster
-        )?;
-        if auto || has("f") {
-            write!(out, " in {count} chain{}", plural(count))?
+    let recover = auto || has("f");
+    if !recover {
+        used -= scan.lost;
+    }
+    let free = disk.count - used;
+    let summary = disk.summary(&mut f, free, out)?;
+    let changed = scan.lost != 0 || summary.is_some();
+    if changed {
+        if scan.lost > 0 {
+            let n = scan.lost;
+            let count = scan.chains.len();
+            write!(
+                out,
+                "Reclaimed {n} unused cluster{} ({} bytes)",
+                plural(n),
+                n * disk.cluster
+            )?;
+            if recover {
+                write!(out, " in {count} chain{}", plural(count))?
+            }
+            writeln!(out, ".")?;
         }
-        writeln!(out, ".")?;
         let repair = if auto || readonly {
             auto
         } else {
@@ -323,10 +363,13 @@ pub(super) fn run(args: &[OsString], out: &mut impl Write) -> Result<u8> {
         };
         if repair {
             scan.recover(&mut f)?;
-            files += count;
+            if let Some(offset) = summary {
+                write(&mut f, offset, &(free as u32).to_le_bytes())?;
+                f.sync_all()?;
+            }
+            files += scan.chains.len();
             writeln!(out, "\n*** Filesystem was changed ***\nWriting changes.")?;
         } else {
-            used -= n;
             writeln!(out, "\nLeaving filesystem unchanged.")?;
         }
     }
@@ -339,5 +382,5 @@ pub(super) fn run(args: &[OsString], out: &mut impl Write) -> Result<u8> {
     }
     out.write_all(path.as_bytes())?;
     writeln!(out, ": {files} files, {used}/{} clusters", disk.count)?;
-    Ok(u8::from(scan.lost != 0))
+    Ok(u8::from(changed))
 }
