@@ -11,6 +11,10 @@ signal. bcapture does not record those, because the container can also
 cause them. The messages and statuses of `script-missing`, `script-directory`,
 and `fatal-exec` are the reference's own.
 
+`explicit-path` combines the spelling both dash and bash --posix use for
+`type bin1/zz` (XCU type leaves the format open) with XCU command's
+absolute path requirement for `-v` and `-V`, even after `unset PWD`.
+
 `terminal` writes a word to the terminal from its prompt. Standard error is
 a separate stream in these records, so the screen would not otherwise show
 that the shell is ready for the next key. The other terminal cases begin with
