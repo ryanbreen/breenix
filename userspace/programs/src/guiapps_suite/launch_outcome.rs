@@ -29,9 +29,13 @@ pub(super) fn finish(t: &mut impl Connection, name: &str, outcome: &str, operati
     match outcome {
         "exit" => t.expect_text("[exited 0]")?,
         "shell" => t.expect_text("bsh />")?,
-        "burl" => { t.expect_text("Usage: burl [OPTIONS] URL")?; t.expect_text("[exited 1]")?; }
-        "bless" => t.wait_node("grid", |v| v["lines"].as_array().is_some_and(|lines|
-            lines.iter().any(|line| line.as_str().is_some_and(|line| line.contains("/var/log/kernel.log") && line.contains(" L:")))))?,
+        "curl" => {
+            t.expect_text("Usage: curl [OPTIONS] URL ...")?;
+            t.expect_text("[exited 0]")?;
+        }
+        "less" => t.wait_node("grid", |v| v["lines"].as_array().is_some_and(|lines|
+            lines.last().and_then(Value::as_str).is_some_and(|line|
+                line.contains("Waiting for data... (^X or interrupt to abort)"))))?,
         "cat" => {
             *operation = "cat-type-line";
             t.type_line("launch-each-cat")?;

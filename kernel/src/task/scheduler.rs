@@ -10919,8 +10919,8 @@ pub fn charge_process_cpu(pid: u64) {
 
 /// Get a process display state from its scheduler-owned threads.
 ///
-/// The process manager's coarse state can remain Ready while all of the
-/// process's threads are blocked in syscalls. Procfs consumers such as btop
+/// The process manager's coarse state can remain Ready even when the last
+/// runnable thread blocks in a syscall. Procfs consumers such as top
 /// need the thread-level runtime state to avoid presenting sleepers as CPU-bound.
 pub fn get_process_display_state(owner_pid: u64) -> Option<&'static str> {
     // x86_64: from each thread under its owner's lock, tried, never the whole
