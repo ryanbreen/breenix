@@ -144,15 +144,49 @@ that its state implies. Such a directory does not say whether a database was
 replaced, and recovery does not infer it from the contents. An editor that
 ignores the record lock, or a C program that takes it with `lckpwdf`, can also
 change a file before the recovery. A command that needs the record lock then
-fails and names the private directory, until an administrator decides:
+fails and names the private directory, until an administrator decides.
 
-- To go back to the files from before the lost edit, copy each `original-` file
-  in that directory over the database of that name, and run any account command.
-  If the directory and the locks are whole, it checks the files and removes both.
-  If it still refuses, continue with the next step.
-- To keep the present files, first make the pairs consistent. Then move the
-  directory to a name that does not start with `.account-edit-`, and remove
-  `passwd.lock`, `shadow.lock`, `group.lock`, and `gshadow.lock`.
+A refusal does not say that the `original-` files are good. One of them can be
+the damaged file, and the database of that name can then hold the only whole
+record. So do not copy them over the databases before this rehearsal. It keeps a
+copy of `etc`, and tries the restore and the recovery in a second copy:
+
+```sh
+root=/                      # the root that the command was given
+keep=/root/account-rescue   # a new directory, not under etc
+mkdir -m 700 "$keep" && mkdir "$keep/saved" "$keep/try" &&
+cp -a "$root/etc" "$keep/saved/" && cp -a "$root/etc" "$keep/try/" &&
+( for copy in "$keep"/try/etc/.account-edit-*/original-*; do
+    cp "$copy" "$keep/try/etc/${copy##*/original-}" || exit 1
+done ) &&
+pwck -r -q --root "$keep/try" && grpck -r --root "$keep/try"
+```
+
+The rehearsal passes if the last line succeeds. `pwck` runs the recovery, which
+checks that each file that `publishing` lists is there with its length, and then
+compares passwd with shadow. The length does not show a change that kept it. So
+compare each database in `saved/etc` with the one in `try/etc`, for example with
+`diff`. The restore drops what is only in `saved/etc`, and that must be no more
+than the lost edit.
+
+To go back to the files from before the lost edit, after a rehearsal that passed
+and that comparison, do the same to the live files, in the same shell:
+
+```sh
+( for copy in "$root"/etc/.account-edit-*/original-*; do
+    cp "$copy" "$root/etc/${copy##*/original-}" || exit 1
+done ) &&
+pwck -r -q --root "$root"
+```
+
+If the rehearsal failed, or the comparison shows another loss, do not run that
+block. Take each database that is not whole from a known-good backup, or keep the
+present one. Make the pairs consistent. Then move the private directory out of
+`etc`, and remove `passwd.lock`, `shadow.lock`, `group.lock`, and `gshadow.lock`.
+This is also the way to keep the present files.
+
+Delete `/root/account-rescue` only after the accounts are right. It has password
+hashes.
 
 A writer from before the state file was introduced leaves a directory without
 `editing`, or with an empty `publishing`. Recovery refuses those too.
@@ -178,7 +212,8 @@ The host fixture in `userland/crates/bu-shadow/tests/account_commands.py`
 takes the directory of standalone binaries and checks publication, lock
 contention, and cleanup when the editor's parent is killed. `paired_edits.py`
 in the same directory adds, deletes, and renames entries with vipw and vigr,
-and ends them with a signal at each prompt and editor. The bu-shadow unit tests
+and ends them with a signal at each prompt and editor. `manual_restore.py` there
+runs the shell blocks of the manual restore above. The bu-shadow unit tests
 kill a publication at each of its steps, and check that a change made after a
 lost edit survives the recovery. They also return an I/O error from each step of
 the recovery, the commit, and the release, and check that no record and no saved
