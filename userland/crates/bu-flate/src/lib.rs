@@ -7,7 +7,7 @@ mod framing;
 mod inflate;
 mod zip;
 pub use framing::{decode, decode_member, encode, encode_rsyncable, Stats};
-pub use zip::unzip;
+pub use zip::{first_member, unzip};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Format {

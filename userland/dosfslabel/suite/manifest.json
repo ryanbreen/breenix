@@ -1,0 +1,70 @@
+{
+  "format": 1,
+  "program": "dosfslabel",
+  "binary": "dosfslabel",
+  "cases": [
+    {
+      "id": "label",
+      "argv": [
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "write",
+      "argv": [
+        "disk",
+        "EDIT"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ],
+      "env": {
+        "SOURCE_DATE_EPOCH": "1797803973"
+      }
+    },
+    {
+      "id": "serial",
+      "argv": [
+        "-i",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "set-id",
+      "argv": [
+        "-i",
+        "disk",
+        "a5b6c7d8"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "reset",
+      "argv": [
+        "-r",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    }
+  ]
+}

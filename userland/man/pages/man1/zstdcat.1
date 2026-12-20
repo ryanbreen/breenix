@@ -1,0 +1,14 @@
+.TH ZSTDCAT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+zstdcat \- decode Zstandard files to standard output
+.SH SYNOPSIS
+.B zstdcat
+[ \-q ] [ file ... ]
+.SH DESCRIPTION
+Process operands in order, including concatenated frames.
+A dash or an empty operand list reads standard input.
+Unrecognized input is copied as plain data.
+Use \-q to suppress per\-file diagnostics.
+Source files remain in place.
+.SH SEE ALSO
+zstd(1), unzstd(1)

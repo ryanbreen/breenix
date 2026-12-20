@@ -210,7 +210,6 @@ dependencies = [
  "blkid",
  "blockdev",
  "bracket",
- "btest",
  "bu-archive",
  "bu-pager",
  "bu-sys",
@@ -261,9 +260,14 @@ dependencies = [
  "dmesg",
  "dnsdomainname",
  "dos2unix",
+ "dosfsck",
+ "dosfslabel",
  "du",
+ "dumpe2fs",
  "dumpkeys",
+ "e2freefrag",
  "e2fsck",
+ "e2label",
  "echo",
  "ed",
  "egrep",
@@ -275,6 +279,7 @@ dependencies = [
  "factor",
  "fallocate",
  "false",
+ "fatlabel",
  "fbset",
  "fdisk",
  "fgconsole",
@@ -290,9 +295,13 @@ dependencies = [
  "free",
  "fsck",
  "fsck-ext2",
+ "fsck-fat",
  "fsck-minix",
+ "fsck-msdos",
+ "fsck-vfat",
  "ftp",
  "ftpd",
+ "funzip",
  "fuser",
  "gawk",
  "getconf",
@@ -326,7 +335,6 @@ dependencies = [
  "inetd",
  "infocmp",
  "infotocap",
- "init",
  "install",
  "ionice",
  "iostat",
@@ -379,7 +387,9 @@ dependencies = [
  "mkfs-ext2",
  "mkfs-fat",
  "mkfs-minix",
+ "mkfs-msdos",
  "mkfs-vfat",
+ "mklost-found",
  "mknod",
  "mkpasswd",
  "mktemp",
@@ -459,10 +469,8 @@ dependencies = [
  "sed",
  "sendmail",
  "seq",
- "setconsole",
  "setfont",
  "setkeycodes",
- "setlogcons",
  "setsid",
  "setterm",
  "sfdisk",
@@ -522,6 +530,7 @@ dependencies = [
  "tset",
  "tsort",
  "tty",
+ "tune2fs",
  "ul",
  "umount",
  "uname",
@@ -533,6 +542,7 @@ dependencies = [
  "unlzma",
  "unxz",
  "unzip",
+ "unzstd",
  "updatedb",
  "uptime",
  "useradd",
@@ -577,9 +587,17 @@ dependencies = [
  "zfgrep",
  "zforce",
  "zgrep",
+ "zip",
+ "zipinfo",
+ "zipnote",
+ "zipsplit",
  "zless",
  "zmore",
  "znew",
+ "zstd",
+ "zstdcat",
+ "zstdgrep",
+ "zstdless",
 ]
 
 [[package]]
@@ -616,6 +634,7 @@ dependencies = [
  "bu-time",
  "bu-walk",
  "bu-xz",
+ "bu-zstd",
  "chown",
  "libbreenix",
 ]
@@ -711,12 +730,22 @@ dependencies = [
 name = "bu-ext2"
 version = "0.1.0"
 dependencies = [
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+ "bu-time",
  "bu-uuid",
 ]
 
 [[package]]
 name = "bu-fat"
 version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+ "bu-time",
+]
 
 [[package]]
 name = "bu-flate"
@@ -1074,6 +1103,10 @@ dependencies = [
  "bu-crc",
  "bu-hash",
 ]
+
+[[package]]
+name = "bu-zstd"
+version = "0.1.0"
 
 [[package]]
 name = "bunzip2"
@@ -1533,6 +1566,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dosfsck"
+version = "0.1.0"
+dependencies = [
+ "bu-fat",
+]
+
+[[package]]
+name = "dosfslabel"
+version = "0.1.0"
+dependencies = [
+ "bu-fat",
+]
+
+[[package]]
 name = "du"
 version = "0.1.4"
 dependencies = [
@@ -1547,10 +1594,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dumpe2fs"
+version = "0.1.0"
+dependencies = [
+ "bu-ext2",
+]
+
+[[package]]
 name = "dumpkeys"
 version = "0.1.4"
 dependencies = [
  "bu-keyboard",
+]
+
+[[package]]
+name = "e2freefrag"
+version = "0.1.0"
+dependencies = [
+ "bu-ext2",
 ]
 
 [[package]]
@@ -1562,6 +1623,13 @@ dependencies = [
  "bu-opt",
  "bu-probe",
  "bu-sys",
+]
+
+[[package]]
+name = "e2label"
+version = "0.1.0"
+dependencies = [
+ "bu-ext2",
 ]
 
 [[package]]
@@ -1674,6 +1742,13 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "fatlabel"
+version = "0.1.0"
+dependencies = [
+ "bu-fat",
 ]
 
 [[package]]
@@ -1832,6 +1907,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fsck-fat"
+version = "0.1.0"
+dependencies = [
+ "bu-fat",
+]
+
+[[package]]
 name = "fsck-minix"
 version = "0.1.0"
 dependencies = [
@@ -1840,6 +1922,20 @@ dependencies = [
  "bu-opt",
  "bu-probe",
  "bu-sys",
+]
+
+[[package]]
+name = "fsck-msdos"
+version = "0.1.0"
+dependencies = [
+ "bu-fat",
+]
+
+[[package]]
+name = "fsck-vfat"
+version = "0.1.0"
+dependencies = [
+ "bu-fat",
 ]
 
 [[package]]
@@ -1867,6 +1963,13 @@ dependencies = [
  "bu-utmp",
  "bu-walk",
  "libbreenix",
+]
+
+[[package]]
+name = "funzip"
+version = "0.1.4"
+dependencies = [
+ "bu-archive",
 ]
 
 [[package]]
@@ -2691,10 +2794,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mkfs-msdos"
+version = "0.1.0"
+dependencies = [
+ "mkfs-fat",
+]
+
+[[package]]
 name = "mkfs-vfat"
 version = "0.1.0"
 dependencies = [
  "mkfs-fat",
+]
+
+[[package]]
+name = "mklost-found"
+version = "0.1.0"
+dependencies = [
+ "bu-ext2",
 ]
 
 [[package]]
@@ -4059,6 +4176,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tune2fs"
+version = "0.1.0"
+dependencies = [
+ "bu-ext2",
+]
+
+[[package]]
 name = "ufs-abi"
 version = "0.1.0"
 
@@ -4161,6 +4285,13 @@ name = "unzip"
 version = "0.1.4"
 dependencies = [
  "bu-archive",
+]
+
+[[package]]
+name = "unzstd"
+version = "0.1.4"
+dependencies = [
+ "zstd",
 ]
 
 [[package]]
@@ -4563,8 +4694,37 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-sys",
+ "bu-zstd",
  "grep",
  "gzip",
+]
+
+[[package]]
+name = "zip"
+version = "0.1.4"
+dependencies = [
+ "bu-archive",
+]
+
+[[package]]
+name = "zipinfo"
+version = "0.1.4"
+dependencies = [
+ "bu-archive",
+]
+
+[[package]]
+name = "zipnote"
+version = "0.1.4"
+dependencies = [
+ "bu-archive",
+]
+
+[[package]]
+name = "zipsplit"
+version = "0.1.4"
+dependencies = [
+ "bu-archive",
 ]
 
 [[package]]
@@ -4591,4 +4751,33 @@ dependencies = [
  "bu-lzw",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "zstd"
+version = "0.1.4"
+dependencies = [
+ "bu-sys",
+ "bu-zstd",
+]
+
+[[package]]
+name = "zstdcat"
+version = "0.1.4"
+dependencies = [
+ "zstd",
+]
+
+[[package]]
+name = "zstdgrep"
+version = "0.1.4"
+dependencies = [
+ "zgrep",
+]
+
+[[package]]
+name = "zstdless"
+version = "0.1.4"
+dependencies = [
+ "bu-zstd",
 ]

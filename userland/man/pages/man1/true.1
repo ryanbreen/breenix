@@ -1,0 +1,24 @@
+.TH TRUE 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+true \- return a successful exit status
+.SH SYNOPSIS
+.B true [ARG]...
+.SH DESCRIPTION
+Use true where a shell command must succeed without producing output.
+Arguments are ignored unless the sole argument is one of the options below.
+.SH OPTIONS
+.TP
+.B \-\-help
+Print a usage summary to standard output.
+.TP
+.B \-\-version
+Print version information to standard output.
+.SH EXIT STATUS
+Return 0 on success or 1 if an error prevents completion.
+.SH EXAMPLE
+Ignore a failed search when only the matching lines matter.
+.EX
+grep pattern report || true
+.EE
+.SH SEE ALSO
+false(1), test(1)

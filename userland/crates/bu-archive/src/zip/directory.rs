@@ -191,7 +191,8 @@ fn central_entry(data: &mut &[u8]) -> Result<Member> {
     supported(flags, method)?;
     let name = take(data, short(h, 28) as usize)?;
     check(!name.is_empty() && name.len() <= PATH_LIMIT && !name.contains(&0))?;
-    let mut extra = Extra::parse(take(data, short(h, 30) as usize)?)?;
+    let fields = take(data, short(h, 30) as usize)?;
+    let mut extra = Extra::parse(fields)?;
     let comment = take(data, short(h, 32) as usize)?;
     let size = extra.expand(long(h, 24))?;
     let compressed = extra.expand(long(h, 20))?;
@@ -245,6 +246,12 @@ fn central_entry(data: &mut &[u8]) -> Result<Member> {
         0o644
     };
     Ok(Member {
+        creator: short(h, 4),
+        needed: short(h, 6),
+        attr: short(h, 36),
+        external: long(h, 38),
+        extra: fields.to_vec(),
+        local_extra: (0, 0),
         name: name.to_vec(),
         comment: comment.to_vec(),
         flags,
@@ -301,6 +308,7 @@ impl Member {
             return Err(bad("inconsistent ZIP sizes"));
         }
         self.offset += header;
+        self.local_extra = (self.offset - extra_len as u64, extra_len as u16);
         if descriptor {
             r.seek(SeekFrom::Start(self.offset + self.compressed))?;
             let data = bytes(r, space.min(24), 24)?;

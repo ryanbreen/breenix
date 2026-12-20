@@ -1,0 +1,12 @@
+.TH E2FREEFRAG 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+e2freefrag \- measure free ext2 block runs
+.SH SYNOPSIS
+.B e2freefrag [\-c KIB] IMAGE
+.SH DESCRIPTION
+Read the block allocation bitmaps and summarize contiguous free runs
+by size. Each histogram row gives the number of runs, the number of
+blocks they cover, and their share of free space.
+.PP
+\-c KIB also counts completely free aligned chunks. Choose a power of
+two at least as large as the filesystem block in KiB. Use \-h for usage.

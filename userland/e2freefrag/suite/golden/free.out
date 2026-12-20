@@ -1,0 +1,13 @@
+Device: disk
+Blocksize: 1024 bytes
+Total blocks: 32
+Free blocks: 24 (75.0%)
+
+Min. free extent: 24 KB 
+Max. free extent: 24 KB
+Avg. free extent: 24 KB
+Num. free extent: 1
+
+HISTOGRAM OF FREE EXTENT SIZES:
+Extent Size Range :  Free extents   Free Blocks  Percent
+   16K...   32K-  :             1            24  100.00%

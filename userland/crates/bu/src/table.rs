@@ -27,8 +27,6 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("blockdev", "blockdev", Pipe::Default, blockdev::main),
     ("bracket", "test", Pipe::Default, bracket::main),
-    #[cfg(target_os = "breenix")]
-    ("btest", "btest", Pipe::Ignore, btest::main),
     ("bunzip2", "bzip2", Pipe::Ignore, bunzip2::main),
     ("bzcat", "bzip2", Pipe::Ignore, bzcat::main),
     ("bzip2", "bzip2", Pipe::Ignore, bzip2::main),
@@ -88,10 +86,15 @@ const COMMANDS: &[Command] = &[
     ("dmesg", "dmesg", Pipe::Default, dmesg::main),
     ("dnsdomainname", "dnsdomainname", Pipe::Ignore, dnsdomainname::main),
     ("dos2unix", "dos2unix", Pipe::Ignore, dos2unix::main),
+    ("dosfsck", "fsck-fat", Pipe::Default, dosfsck::main),
+    ("dosfslabel", "fatlabel", Pipe::Default, dosfslabel::main),
     ("du", "du", Pipe::Default, du::main),
+    ("dumpe2fs", "dumpe2fs", Pipe::Default, dumpe2fs::main),
     #[cfg(target_os = "breenix")]
     ("dumpkeys", "dumpkeys", Pipe::Ignore, dumpkeys::main),
+    ("e2freefrag", "e2freefrag", Pipe::Default, e2freefrag::main),
     ("e2fsck", "e2fsck", Pipe::Default, e2fsck::main),
+    ("e2label", "e2label", Pipe::Default, e2label::main),
     ("echo", "echo", Pipe::Default, echo::main),
     ("ed", "ed", Pipe::Ignore, ed::main),
     ("egrep", "grep", Pipe::Default, egrep::main),
@@ -104,6 +107,7 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("fallocate", "fallocate", Pipe::Ignore, fallocate::main),
     ("false", "false", Pipe::Default, r#false::main),
+    ("fatlabel", "fatlabel", Pipe::Default, fatlabel::main),
     #[cfg(target_os = "breenix")]
     ("fbset", "fbset", Pipe::Ignore, fbset::main),
     ("fdisk", "fdisk", Pipe::Default, fdisk::main),
@@ -124,12 +128,19 @@ const COMMANDS: &[Command] = &[
     ("free", "free", Pipe::Default, free::main),
     ("fsck", "fsck", Pipe::Default, fsck::main),
     ("fsck-ext2", "e2fsck", Pipe::Default, fsck_ext2::main),
+    ("fsck-fat", "fsck-fat", Pipe::Default, fsck_fat::main),
     ("fsck-minix", "fsck-minix", Pipe::Default, fsck_minix::main),
+    ("fsck-msdos", "fsck-fat", Pipe::Default, fsck_msdos::main),
+    ("fsck-vfat", "fsck-fat", Pipe::Default, fsck_vfat::main),
     ("fsck.ext2", "e2fsck", Pipe::Default, fsck_ext2::main),
+    ("fsck.fat", "fsck-fat", Pipe::Default, fsck_fat::main),
     ("fsck.minix", "fsck-minix", Pipe::Default, fsck_minix::main),
+    ("fsck.msdos", "fsck-fat", Pipe::Default, fsck_msdos::main),
+    ("fsck.vfat", "fsck-fat", Pipe::Default, fsck_vfat::main),
     ("ftp", "ftp", Pipe::Ignore, ftp::main),
     #[cfg(target_os = "breenix")]
     ("ftpd", "ftpd", Pipe::Ignore, ftpd::main),
+    ("funzip", "funzip", Pipe::Ignore, funzip::main),
     #[cfg(target_os = "breenix")]
     ("fuser", "fuser", Pipe::Default, fuser::main),
     ("gawk", "gawk", Pipe::Default, gawk::main),
@@ -175,8 +186,6 @@ const COMMANDS: &[Command] = &[
     ("inetd", "inetd", Pipe::Ignore, inetd::main),
     ("infocmp", "infocmp", Pipe::Ignore, infocmp::main),
     ("infotocap", "tic", Pipe::Ignore, infotocap::main),
-    #[cfg(target_os = "breenix")]
-    ("init", "init", Pipe::Ignore, init::main),
     ("install", "cp", Pipe::Default, install::main),
     #[cfg(target_os = "breenix")]
     ("ionice", "ionice", Pipe::Inherit, ionice::main),
@@ -253,11 +262,15 @@ const COMMANDS: &[Command] = &[
     ("mkfs-ext2", "mke2fs", Pipe::Default, mkfs_ext2::main),
     ("mkfs-fat", "mkfs-fat", Pipe::Default, mkfs_fat::main),
     ("mkfs-minix", "mkfs-minix", Pipe::Default, mkfs_minix::main),
+    ("mkfs-msdos", "mkfs-fat", Pipe::Default, mkfs_msdos::main),
     ("mkfs-vfat", "mkfs-fat", Pipe::Default, mkfs_vfat::main),
     ("mkfs.ext2", "mke2fs", Pipe::Default, mkfs_ext2::main),
     ("mkfs.fat", "mkfs-fat", Pipe::Default, mkfs_fat::main),
     ("mkfs.minix", "mkfs-minix", Pipe::Default, mkfs_minix::main),
+    ("mkfs.msdos", "mkfs-fat", Pipe::Default, mkfs_msdos::main),
     ("mkfs.vfat", "mkfs-fat", Pipe::Default, mkfs_vfat::main),
+    ("mklost+found", "mklost-found", Pipe::Default, mklost_found::main),
+    ("mklost-found", "mklost-found", Pipe::Default, mklost_found::main),
     ("mknod", "mknod", Pipe::Default, mknod::main),
     ("mkpasswd", "mkpasswd", Pipe::Ignore, mkpasswd::main),
     ("mktemp", "mktemp", Pipe::Default, mktemp::main),
@@ -368,13 +381,9 @@ const COMMANDS: &[Command] = &[
     ("sendmail", "sendmail", Pipe::Ignore, sendmail::main),
     ("seq", "seq", Pipe::Default, seq::main),
     #[cfg(target_os = "breenix")]
-    ("setconsole", "setconsole", Pipe::Ignore, setconsole::main),
-    #[cfg(target_os = "breenix")]
     ("setfont", "setfont", Pipe::Ignore, setfont::main),
     #[cfg(target_os = "breenix")]
     ("setkeycodes", "setkeycodes", Pipe::Ignore, setkeycodes::main),
-    #[cfg(target_os = "breenix")]
-    ("setlogcons", "setlogcons", Pipe::Ignore, setlogcons::main),
     ("setsid", "setsid", Pipe::Inherit, setsid::main),
     ("setterm", "setterm", Pipe::Ignore, setterm::main),
     ("sfdisk", "sfdisk", Pipe::Default, sfdisk::main),
@@ -449,6 +458,7 @@ const COMMANDS: &[Command] = &[
     ("tset", "tset", Pipe::Default, tset::main),
     ("tsort", "tsort", Pipe::Default, tsort::main),
     ("tty", "tty", Pipe::Default, tty::main),
+    ("tune2fs", "tune2fs", Pipe::Default, tune2fs::main),
     ("ul", "ul", Pipe::Default, ul::main),
     #[cfg(target_os = "breenix")]
     ("umount", "umount", Pipe::Default, umount::main),
@@ -461,6 +471,7 @@ const COMMANDS: &[Command] = &[
     ("unlzma", "xz", Pipe::Ignore, unlzma::main),
     ("unxz", "xz", Pipe::Ignore, unxz::main),
     ("unzip", "unzip", Pipe::Ignore, unzip::main),
+    ("unzstd", "zstd", Pipe::Ignore, unzstd::main),
     ("updatedb", "updatedb", Pipe::Default, updatedb::main),
     #[cfg(target_os = "breenix")]
     ("uptime", "uptime", Pipe::Default, uptime::main),
@@ -516,7 +527,15 @@ const COMMANDS: &[Command] = &[
     ("zfgrep", "zgrep", Pipe::Ignore, zfgrep::main),
     ("zforce", "zforce", Pipe::Default, zforce::main),
     ("zgrep", "zgrep", Pipe::Ignore, zgrep::main),
+    ("zip", "zip", Pipe::Ignore, zip::main),
+    ("zipinfo", "zipinfo", Pipe::Ignore, zipinfo::main),
+    ("zipnote", "zipnote", Pipe::Ignore, zipnote::main),
+    ("zipsplit", "zipsplit", Pipe::Ignore, zipsplit::main),
     ("zless", "zless", Pipe::Ignore, zless::main),
     ("zmore", "zless", Pipe::Ignore, zmore::main),
     ("znew", "znew", Pipe::Default, znew::main),
+    ("zstd", "zstd", Pipe::Ignore, zstd::main),
+    ("zstdcat", "zstd", Pipe::Ignore, zstdcat::main),
+    ("zstdgrep", "zstdgrep", Pipe::Ignore, zstdgrep::main),
+    ("zstdless", "zstdless", Pipe::Ignore, zstdless::main),
 ];

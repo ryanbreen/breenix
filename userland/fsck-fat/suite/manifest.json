@@ -1,0 +1,115 @@
+{
+  "format": 1,
+  "program": "fsck-fat",
+  "binary": "fsck-fat",
+  "cases": [
+    {
+      "id": "check",
+      "argv": [
+        "-n",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "auto",
+      "argv": [
+        "-a",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "preen",
+      "argv": [
+        "-p",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "yes",
+      "argv": [
+        "-y",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "verbose",
+      "argv": [
+        "-nv",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "orphan",
+      "argv": [
+        "-n",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "lost",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "repair",
+      "argv": [
+        "-p",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "lost",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "boot",
+      "argv": [
+        "-b",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "verify",
+      "argv": [
+        "-nV",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    }
+  ]
+}

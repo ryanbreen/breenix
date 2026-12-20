@@ -1,0 +1,22 @@
+.TH TUNE2FS 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+tune2fs \- inspect or change classic ext2 settings
+.SH SYNOPSIS
+.B tune2fs [OPTIONS] IMAGE
+.SH DESCRIPTION
+Use \-l to print the superblock. Use \-L NAME to set a volume name of up to
+16 bytes and \-M PATH to record the last mount point. Use \-U with a UUID,
+clear, random, or time to replace the filesystem identifier.
+.PP
+\-C COUNT records the current number of mounts. The maximum set by \-c MAX
+triggers a check on a subsequent mount. A maximum of 0 disables this trigger.
+\-i N sets the check interval in days. Append d, w, or m to specify days,
+weeks, or 30\-day months. Use \-T now or \-T YYYYMMDDhhmm[.ss] to record a check.
+.PP
+Use \-r BLOCKS or \-m PERCENT to reserve up to half the volume.
+\-u UID and \-g GID select the numeric IDs allowed to use that space.
+\-e accepts continue, remount\-ro, or panic as the error policy.
+.SH LIMITS
+Only unmounted regular images should be modified. Settings are written
+to the backup superblocks and then to the primary. Keep a separate copy
+before editing. Journal and feature conversion are unavailable.

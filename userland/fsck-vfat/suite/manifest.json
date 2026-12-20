@@ -1,0 +1,67 @@
+{
+  "format": 1,
+  "program": "fsck-vfat",
+  "binary": "fsck-vfat",
+  "cases": [
+    {
+      "id": "check",
+      "argv": [
+        "-n",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "auto",
+      "argv": [
+        "-a",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "preen",
+      "argv": [
+        "-p",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "yes",
+      "argv": [
+        "-y",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "verbose",
+      "argv": [
+        "-nv",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
+    }
+  ]
+}

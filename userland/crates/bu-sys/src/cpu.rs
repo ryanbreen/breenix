@@ -3,6 +3,13 @@
 //! `fold` is generic over the polynomial, so each caller compiles its own
 //! copy at its own optimization level.
 
+/// Intel SDM volume 2A, CPUID. The caller selects a supported leaf and subleaf.
+#[cfg(target_arch = "x86_64")]
+pub fn cpuid(leaf: u32, index: u32) -> std::arch::x86_64::CpuidResult {
+    // SAFETY: CPUID is available at user privilege on Breenix x86-64.
+    unsafe { std::arch::x86_64::__cpuid_count(leaf, index) }
+}
+
 const STRIDE: usize = 64;
 /// Shorter inputs go to the caller's tables.
 const LEAST: usize = 2 * STRIDE;
