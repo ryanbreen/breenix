@@ -82,6 +82,12 @@ class Activity(unittest.TestCase):
         report = self.output("sar", "-r", "-f", self.archive())
         self.assertIn("Average: 550.00", " ".join(report.split()))
 
+    def test_unavailable(self):
+        (self.proc / "1/io").unlink()
+        for args in ([], ["-p", "1"]):
+            self.assertIn("-1.00 -1.00 -1.00 0 init",
+                          " ".join(self.output("pidstat", "-d", *args).split()))
+
 
 if __name__ == "__main__":
     unittest.main()

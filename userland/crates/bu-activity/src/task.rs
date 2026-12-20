@@ -7,6 +7,7 @@ struct Task {
     stat: Stat,
     uid: u32,
     cmd: Vec<u8>,
+    io_available: bool,
     counts: [u64; 6],
     stack: (u64, u64),
     fds: usize,
@@ -108,8 +109,10 @@ fn sample(
                     );
                 }
             }
+            let mut io_available = false;
             if o.has(b'd') {
                 if let Ok(data) = fs::read(dir.join("io")) {
+                    io_available = true;
                     for line in lines(&data) {
                         let mut fields = words(line);
                         let i = match fields.next() {
@@ -147,6 +150,7 @@ fn sample(
                     stat,
                     cmd,
                     uid,
+                    io_available,
                     counts,
                     fds,
                     memory: (0, 0, 0),
@@ -255,9 +259,15 @@ impl View<'_> {
                             )?
                         }
                         b'd' => {
-                            active |= c[..3].iter().any(|&v| v > 0);
+                            let available = t.io_available && old.is_none_or(|p| p.io_available);
+                            active |= !available || c[..3].iter().any(|&v| v > 0);
                             for n in &c[..3] {
-                                write!(fields, " {:9.dec$}", *n as f64 / 1024. / dt)?
+                                let rate = if available {
+                                    *n as f64 / 1024. / dt
+                                } else {
+                                    -1.
+                                };
+                                write!(fields, " {rate:9.dec$}")?
                             }
                             write!(fields, " {:7.0}", diff(42))?
                         }
