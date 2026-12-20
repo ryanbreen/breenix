@@ -86,13 +86,17 @@ pub fn screen(frame: Frame<'_>, scale: u32, top: usize) -> Result<(), String> {
     let s = scale as usize;
     // Exposed client patches, then a shared overlap patch: lower's panel versus
     // upper's resting Submit fill. Coordinates are independent of either tree.
+    // The widget scene draws with the fixture theme, so these are its colours.
+    let theme = libbui::Theme::fixture();
+    let rgb = |c: libgfx::color::Color| [c.r, c.g, c.b];
+    let (panel, submit) = (rgb(theme.panel_bg), rgb(theme.widget_bg));
     for (name, [x, y, w, h], color) in [
-        ("lower-exposed", [40, 152, 8, 8], 45),
-        ("upper-exposed", [700, 480, 8, 8], 45),
+        ("lower-exposed", [40, 152, 8, 8], panel),
+        ("upper-exposed", [700, 480, 8, 8], panel),
         (
             "overlap-owner",
             [364, 166, 16, 4],
-            if top == 1 { 60 } else { 45 },
+            if top == 1 { submit } else { panel },
         ),
     ] {
         let regions = [Rect {
@@ -109,14 +113,15 @@ pub fn screen(frame: Frame<'_>, scale: u32, top: usize) -> Result<(), String> {
             },
             Predicate::Uniform {
                 region: 0,
-                colour: [color; 3],
+                colour: color,
             },
             None,
         )
         .map_err(|e| format!("WM structural check={name}: {e:?}"))?;
         if !matched {
             return Err(format!(
-                "pixel-mismatch check={name} expected=#{color:02x}{color:02x}{color:02x} top={top}"
+                "pixel-mismatch check={name} expected=#{:02x}{:02x}{:02x} top={top}",
+                color[0], color[1], color[2]
             ));
         }
     }
