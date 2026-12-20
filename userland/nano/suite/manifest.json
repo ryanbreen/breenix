@@ -190,6 +190,43 @@
         "doc",
         "doc~"
       ]
+    },
+    {
+      "id": "locked",
+      "argv": [
+        "-I",
+        "ro/doc"
+      ],
+      "source": "manual",
+      "fixture": "locked",
+      "env": {
+        "TERM": "xterm"
+      },
+      "steps": [
+        {
+          "wait": "first",
+          "row": 2,
+          "col": 1
+        },
+        {
+          "send": "X\u0013"
+        },
+        {
+          "wait": "Wrote file in place",
+          "row": 22,
+          "col": 1
+        },
+        {
+          "send": "\u0018"
+        },
+        {
+          "exit": true,
+          "terminal_only": true
+        }
+      ],
+      "tree": [
+        "ro/doc"
+      ]
     }
   ]
 }

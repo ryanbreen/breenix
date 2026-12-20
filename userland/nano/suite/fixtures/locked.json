@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "path": "ro",
+      "kind": "directory",
+      "mode": "0555"
+    },
+    {
+      "path": "ro/doc",
+      "kind": "file",
+      "text": "first\nsecond\n"
+    }
+  ]
+}
