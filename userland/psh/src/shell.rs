@@ -22,7 +22,7 @@ use std::{
     io::{self, Write},
     os::fd::AsFd,
     rc::Rc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// A transfer of control out of the current command. `Shell::status` holds
@@ -681,16 +681,21 @@ pub fn read_part(
         let want = want.min(most - line.len());
         let part = &mut buffer[..want];
         let read = if let Some(limit) = &limit {
-            if stops() {
+            if limit.interrupted() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             let Some(left) = limit.left() else {
                 return Ok((line, End::Time));
             };
-            match poll_input(Some(io::stdin().as_fd()), left) {
+            // A trap interrupts a wait, but must not split a ready line.
+            let pending = stops();
+            let wait = if pending { Duration::ZERO } else { left };
+            match poll_input(Some(io::stdin().as_fd()), wait) {
                 // The wait can end late, with input that came after the time.
                 Ok(true) if limit.left().is_some() => limit.read(part),
+                Ok(false) if pending => return Err(io::ErrorKind::Interrupted.into()),
                 Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => Err(error),
             }
         } else if deadline.is_some_and(|end| Instant::now() >= end) {

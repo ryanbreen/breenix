@@ -85,6 +85,19 @@ fn a_timed_read_at_proc_eof_returns_file_status() {
     assert_eq!(output.stdout, b"1 [first] [second] []\n");
 }
 
+#[test]
+fn a_trap_does_not_split_a_ready_line() {
+    let (input, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"hello\nnext\n").unwrap();
+    drop(writer);
+    let script = r#"trap 'echo trap' USR1; read -t 5 x; echo "$? [$x]"; read y; echo "[$y]""#;
+    let output = psh(&library("trap"), "trap", script)
+        .stdin(input)
+        .output()
+        .unwrap();
+    assert_eq!(output.stdout, b"trap\n0 [hello]\n[next]\n");
+}
+
 /// A pipe has no echo, so its password needs no terminal.
 #[test]
 fn a_silent_read_takes_a_pipe() {

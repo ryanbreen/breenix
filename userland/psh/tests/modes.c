@@ -106,6 +106,13 @@ static ssize_t read_input(int fd, void *buffer, size_t count)
     // copy of the descriptor.
     if (fstat(fd, &file) || !S_ISFIFO(file.st_mode))
         return read(fd, buffer, count);
+    if (fails("trap")) {
+        static int bytes;
+        ssize_t n = read(fd, buffer, count);
+        if (n == 1 && ++bytes == 2)
+            raise(SIGUSR1);
+        return n;
+    }
     int late = fails("taken-late");
     if ((late || fails("taken")) && !taken++ && read(fd, &byte, 1) != 1)
         abort();
