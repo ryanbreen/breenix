@@ -2,12 +2,15 @@
 //! The caller owns the packet storage. No pointers escape a syscall.
 use std::{io, net::UdpSocket, os::fd::FromRawFd};
 
+unsafe extern "C" {
+    fn setsockopt(fd: i32, level: i32, opt: i32, ptr: *const std::ffi::c_void, len: u32) -> i32;
+}
+
 /// Timestamp messages require a raw IPv4 ICMP socket.
 pub fn timestamp_socket(options: &[u8]) -> io::Result<UdpSocket> {
     use std::os::fd::AsRawFd;
     unsafe extern "C" {
         fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
-        fn setsockopt(fd: i32, level: i32, opt: i32, ptr: *const u8, len: u32) -> i32;
     }
     // SAFETY: AF_INET, SOCK_RAW, and IPPROTO_ICMP are integer arguments.
     let fd = unsafe { socket(2, 3, 1) };
@@ -24,7 +27,7 @@ pub fn timestamp_socket(options: &[u8]) -> io::Result<UdpSocket> {
         };
         let len = u32::try_from(options.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
         // SAFETY: IP_OPTIONS reads at most len live bytes during this call.
-        if unsafe { setsockopt(sock.as_raw_fd(), 0, opt, options.as_ptr(), len) } < 0 {
+        if unsafe { setsockopt(sock.as_raw_fd(), 0, opt, options.as_ptr().cast(), len) } < 0 {
             return Err(io::Error::last_os_error());
         }
     }
@@ -84,14 +87,22 @@ pub mod queue {
     }
     // SAFETY: Linux and Breenix use these socket(2) signatures and msghdr layout.
     unsafe extern "C" {
-        fn setsockopt(fd: i32, level: i32, option: i32, value: *const i32, len: u32) -> i32;
         fn recvmsg(fd: i32, msg: *mut Header, flags: i32) -> isize;
     }
     pub fn enable(socket: &UdpSocket) -> io::Result<()> {
         // IP_RECVERR, IP_RECVTTL, and SO_TIMESTAMP.
         for (level, option) in [(0, 11), (0, 12), (1, 29)] {
             // SAFETY: the option reads one initialized integer for this call.
-            if unsafe { setsockopt(socket.as_raw_fd(), level, option, &1, 4) } < 0 {
+            if unsafe {
+                super::setsockopt(
+                    socket.as_raw_fd(),
+                    level,
+                    option,
+                    std::ptr::from_ref(&1i32).cast(),
+                    4,
+                )
+            } < 0
+            {
                 return Err(io::Error::last_os_error());
             }
         }

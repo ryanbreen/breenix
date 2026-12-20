@@ -499,7 +499,7 @@ mod tests {
             [
                 b"\"".as_slice(),
                 path.as_os_str().as_bytes(),
-                b"\" {\nrotate 2\ncopytruncate\ndaily\n}\n",
+                b"\" {\nrotate 2\ncopytruncate\nsize 8\n}\n",
             ]
             .concat(),
         )

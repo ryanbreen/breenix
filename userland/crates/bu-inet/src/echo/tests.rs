@@ -48,8 +48,11 @@ fn send_sets_udp_ttl() {
     let sink = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let target = SocketAddrV4::new(Ipv4Addr::LOCALHOST, sink.local_addr().unwrap().port());
     let mut probe = Probe::new(target, 32).unwrap();
+    sink.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
     for ttl in [1, 2] {
         probe.send(0, Some(ttl)).unwrap();
+        let mut bytes = [0; 64];
+        assert_eq!(sink.recv(&mut bytes).unwrap(), 32);
         assert_eq!(probe.udp.as_ref().unwrap().ttl().unwrap(), u32::from(ttl));
     }
 }

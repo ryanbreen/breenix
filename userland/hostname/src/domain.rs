@@ -18,11 +18,17 @@ pub fn nis(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> E
     let mut verbose = false;
     for opt in p.options {
         match opt.name {
-            "file"=>file=opt.value,
-            "verbose"=>verbose=true,
-            "help"=>return bu_sys::finish(name,writeln!(io::stdout(),"Usage: {name} [-v] [-F FILE | NAME]\nRead the NIS domain or set it from NAME or the first name in FILE.")),
-            "version"=>return bu_sys::finish(name,writeln!(io::stdout(),"{name} (Breenix Wonderland) {version}")),
-            _=>unreachable!()
+            "file" => file = opt.value,
+            "verbose" => verbose = true,
+            "help" => {
+                let help = "Read the NIS domain or set it from NAME or the first name in FILE.";
+                return bu_sys::finish(
+                    name,
+                    writeln!(io::stdout(), "Usage: {name} [-v] [-F FILE | NAME]\n{help}"),
+                );
+            }
+            "version" => return Diagnostics(name).version(version, 0),
+            _ => unreachable!(),
         }
     }
     let value = match (file, p.operands.as_slice()) {

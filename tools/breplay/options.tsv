@@ -82,6 +82,13 @@ e2fsck,fsck-ext2,fsck.ext2	-f -y -n -p	-f -y -n -p -a -b: -B: -c -C: -d -D -E: -
 #witness	fsck-minix	-a	auto	-a	disk
 #witness	fsck-minix	-r	repair	-r	disk
 #witness	init	@level	reload	q
+#witness	telinit	@level	reload	q
+#witness	tracepath	-l	length	-4	-n	-m	2	-p	44444	-l	-1	invalid
+#witness	tracepath	-m	hops	-b	-m	-1	invalid
+#witness	clockdiff	-T	format	-T	unknown	invalid
+#witness	domainname	-F	missing	-v	-F	absent
+#witness	nisdomainname	-F	missing	-v	-F	absent
+#witness	ypdomainname	-F	missing	-v	-F	absent
 #witness	shutdown	-c	cancel	-c
 #witness	watchdog	-F	foreground	-F	-c	null.conf
 #witness	getopt	-n	name	-n	demo	-o	a	--	-z

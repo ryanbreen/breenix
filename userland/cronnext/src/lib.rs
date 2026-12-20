@@ -39,16 +39,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     for o in &p.options {
         match o.name {
             "help" | "usage" => return bu_sys::finish(NAME, writeln!(io::stdout(), "{HELP}")),
-            "version" => {
-                return bu_sys::finish(
-                    NAME,
-                    writeln!(
-                        io::stdout(),
-                        "{NAME} (Breenix Wonderland) {}",
-                        env!("CARGO_PKG_VERSION")
-                    ),
-                )
-            }
+            "version" => return bu_diag::Diagnostics(NAME).version(env!("CARGO_PKG_VERSION"), 0),
             _ => (),
         }
     }

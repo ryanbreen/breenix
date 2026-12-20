@@ -36,6 +36,7 @@ name = "anacron"
 version = "0.1.0"
 dependencies = [
  "bu-cron",
+ "bu-diag",
  "bu-opt",
  "bu-sys",
 ]
@@ -1288,6 +1289,7 @@ version = "0.1.2"
 name = "clockdiff"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-opt",
  "bu-sys",
@@ -1385,6 +1387,7 @@ dependencies = [
 name = "cron"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "crond",
 ]
 
@@ -1403,6 +1406,7 @@ name = "cronnext"
 version = "0.1.0"
 dependencies = [
  "bu-cron",
+ "bu-diag",
  "bu-opt",
  "bu-sys",
 ]
@@ -2604,6 +2608,7 @@ name = "logrotate"
 version = "0.1.0"
 dependencies = [
  "bu-cron",
+ "bu-diag",
  "bu-opt",
  "bu-sys",
 ]
@@ -4036,6 +4041,7 @@ dependencies = [
 name = "telinit"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "init",
 ]
 
@@ -4179,6 +4185,7 @@ dependencies = [
 name = "tracepath"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-dns",
  "bu-inet",
  "bu-opt",
