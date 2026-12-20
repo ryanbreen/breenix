@@ -1,0 +1,54 @@
+{
+  "format": 1,
+  "program": "e2label",
+  "binary": "e2label",
+  "cases": [
+    {
+      "id": "read",
+      "argv": [
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      },
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "write",
+      "argv": [
+        "disk",
+        "NEW"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      },
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "truncate",
+      "argv": [
+        "disk",
+        "abcdefghijklmnopq"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      },
+      "tree": [
+        "disk"
+      ]
+    }
+  ]
+}

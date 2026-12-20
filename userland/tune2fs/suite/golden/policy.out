@@ -1,0 +1,5 @@
+tune2fs 1.47.2 (1-Jan-2025)
+Setting error behavior to 2
+Setting reserved blocks gid to 8
+Setting interval between checks to 1209600 seconds
+Setting reserved blocks uid to 9

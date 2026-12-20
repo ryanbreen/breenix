@@ -261,9 +261,14 @@ dependencies = [
  "dmesg",
  "dnsdomainname",
  "dos2unix",
+ "dosfsck",
+ "dosfslabel",
  "du",
+ "dumpe2fs",
  "dumpkeys",
+ "e2freefrag",
  "e2fsck",
+ "e2label",
  "echo",
  "ed",
  "egrep",
@@ -275,6 +280,7 @@ dependencies = [
  "factor",
  "fallocate",
  "false",
+ "fatlabel",
  "fbset",
  "fdisk",
  "fgconsole",
@@ -290,7 +296,10 @@ dependencies = [
  "free",
  "fsck",
  "fsck-ext2",
+ "fsck-fat",
  "fsck-minix",
+ "fsck-msdos",
+ "fsck-vfat",
  "ftp",
  "ftpd",
  "funzip",
@@ -380,7 +389,9 @@ dependencies = [
  "mkfs-ext2",
  "mkfs-fat",
  "mkfs-minix",
+ "mkfs-msdos",
  "mkfs-vfat",
+ "mklost-found",
  "mknod",
  "mkpasswd",
  "mktemp",
@@ -523,6 +534,7 @@ dependencies = [
  "tset",
  "tsort",
  "tty",
+ "tune2fs",
  "ul",
  "umount",
  "uname",
@@ -722,12 +734,22 @@ dependencies = [
 name = "bu-ext2"
 version = "0.1.0"
 dependencies = [
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+ "bu-time",
  "bu-uuid",
 ]
 
 [[package]]
 name = "bu-fat"
 version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+ "bu-time",
+]
 
 [[package]]
 name = "bu-flate"
@@ -1548,6 +1570,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dosfsck"
+version = "0.1.0"
+dependencies = [
+ "bu-fat",
+]
+
+[[package]]
+name = "dosfslabel"
+version = "0.1.0"
+dependencies = [
+ "bu-fat",
+]
+
+[[package]]
 name = "du"
 version = "0.1.4"
 dependencies = [
@@ -1562,10 +1598,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dumpe2fs"
+version = "0.1.0"
+dependencies = [
+ "bu-ext2",
+]
+
+[[package]]
 name = "dumpkeys"
 version = "0.1.4"
 dependencies = [
  "bu-keyboard",
+]
+
+[[package]]
+name = "e2freefrag"
+version = "0.1.0"
+dependencies = [
+ "bu-ext2",
 ]
 
 [[package]]
@@ -1577,6 +1627,13 @@ dependencies = [
  "bu-opt",
  "bu-probe",
  "bu-sys",
+]
+
+[[package]]
+name = "e2label"
+version = "0.1.0"
+dependencies = [
+ "bu-ext2",
 ]
 
 [[package]]
@@ -1689,6 +1746,13 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "fatlabel"
+version = "0.1.0"
+dependencies = [
+ "bu-fat",
 ]
 
 [[package]]
@@ -1847,6 +1911,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fsck-fat"
+version = "0.1.0"
+dependencies = [
+ "bu-fat",
+]
+
+[[package]]
 name = "fsck-minix"
 version = "0.1.0"
 dependencies = [
@@ -1855,6 +1926,20 @@ dependencies = [
  "bu-opt",
  "bu-probe",
  "bu-sys",
+]
+
+[[package]]
+name = "fsck-msdos"
+version = "0.1.0"
+dependencies = [
+ "bu-fat",
+]
+
+[[package]]
+name = "fsck-vfat"
+version = "0.1.0"
+dependencies = [
+ "bu-fat",
 ]
 
 [[package]]
@@ -2713,10 +2798,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mkfs-msdos"
+version = "0.1.0"
+dependencies = [
+ "mkfs-fat",
+]
+
+[[package]]
 name = "mkfs-vfat"
 version = "0.1.0"
 dependencies = [
  "mkfs-fat",
+]
+
+[[package]]
+name = "mklost-found"
+version = "0.1.0"
+dependencies = [
+ "bu-ext2",
 ]
 
 [[package]]
@@ -4078,6 +4177,13 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "tune2fs"
+version = "0.1.0"
+dependencies = [
+ "bu-ext2",
 ]
 
 [[package]]
