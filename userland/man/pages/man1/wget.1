@@ -85,7 +85,8 @@ For FTP, walk Unix-style listings.
 .IP
 When a page shares its name with a directory, as /docs and /docs/intro do,
 store the page as docs/index.html. If the download already stored another
-page there, add a number, as in docs/index.html.1.
+page there, add the first free number, as in docs/index.html.1. This never
+replaces a file, so a later run stores that page under another number.
 Only pages of the current download move out of the way of a directory.
 .TP
 .BI "\-l, \-\-level=" DEPTH

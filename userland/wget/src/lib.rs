@@ -347,7 +347,8 @@ impl Target {
     /// `/p` and pages below `/p/` need one name for a file and a directory.
     /// The page is then kept as `p/index.html`, whichever comes first. If
     /// this walk already filled that name, the later page takes the next free
-    /// `index.html.1`, as a plain download does beside an existing file.
+    /// `index.html.1`, as a plain download does beside an existing file. It
+    /// cannot tell whose an existing numbered file is, so it leaves that alone.
     fn new(opt: &Options, url: &Url, walk: &mut spider::Walk) -> Result<Self> {
         let shares = opt.recursive && url.scheme != Scheme::Ftp;
         let mut nested = false;
@@ -382,8 +383,6 @@ impl Target {
                 OsStr::from_bytes(&url.filename()?).to_owned()
             };
             if opt.resume || opt.timestamp || opt.recursive {
-                let mut stem = name.clone();
-                let mut index = 0u64;
                 loop {
                     match entry(&parent, &name).open_write_nofollow() {
                         Ok(f) => {
@@ -395,22 +394,28 @@ impl Target {
                                 file = Some(f);
                                 break;
                             }
-                            index += 1;
-                            name = stem.clone();
-                            name.push(format!(".{index}"));
+                            let stem = name.clone();
+                            for index in 1u64.. {
+                                name = stem.clone();
+                                name.push(format!(".{index}"));
+                                match entry(&parent, &name).status() {
+                                    Ok(_) => {}
+                                    Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                                    Err(e) => return Err(e),
+                                }
+                            }
+                            nested = true;
+                            break;
                         }
                         Err(e) if e.kind() == io::ErrorKind::NotFound => break,
                         Err(e) if shares && e.kind() == io::ErrorKind::IsADirectory => {
                             parent = Some(entry(&parent, &name).open_component(false)?);
                             nested = true;
-                            index = 0;
                             name = "index.html".into();
-                            stem = name.clone();
                         }
                         Err(e) => return Err(e),
                     }
                 }
-                nested |= index > 0;
             }
         }
         let mut target = Self {

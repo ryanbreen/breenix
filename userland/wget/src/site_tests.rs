@@ -136,6 +136,33 @@ fn page_and_directory_share_a_name() {
 }
 
 #[test]
+fn numbered_names_do_not_replace_files() {
+    let site = Site::pages(&[
+        ("/", "<a href=/p>p</a><a href=/p/>i</a>"),
+        (
+            "/all",
+            "<a href=/p>p</a><a href=/p/index.html.1>1</a><a href=/p/>i</a>",
+        ),
+        ("/p", "page"),
+        ("/p/", "index"),
+        ("/p/index.html.1", "one"),
+    ]);
+    // A file from before the download.
+    std::fs::create_dir_all(site.dir().join("p")).unwrap();
+    std::fs::write(site.dir().join("p/index.html.1"), "mine").unwrap();
+    assert_eq!(wget(&["-qr", &format!("http://{}/", site.origin)]), 0);
+    assert_eq!(site.read("p/index.html"), "page");
+    assert_eq!(site.read("p/index.html.1"), "mine");
+    assert_eq!(site.read("p/index.html.2"), "index");
+    // A page of the same download.
+    std::fs::remove_dir_all(site.dir()).unwrap();
+    assert_eq!(wget(&["-qr", &format!("http://{}/all", site.origin)]), 0);
+    assert_eq!(site.read("p/index.html"), "page");
+    assert_eq!(site.read("p/index.html.1"), "one");
+    assert_eq!(site.read("p/index.html.2"), "index");
+}
+
+#[test]
 fn only_pages_of_the_walk_make_room_for_a_directory() {
     let pages = &[
         ("/", "<a href=/p/one.html>1</a>"),
