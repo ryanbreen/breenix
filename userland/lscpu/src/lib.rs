@@ -11,7 +11,7 @@ struct Cpu {
     bogomips: Vec<u8>,
     caches: BTreeMap<String, (u32, u64)>,
 }
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_os = "breenix"))]
 mod intel;
 use bu_opt::{Arg::*, Spec};
 use std::{ffi::OsString, io::Write};
@@ -128,9 +128,23 @@ fn run(argv: impl Iterator<Item = OsString>, out: &mut bu_diag::Reports) -> Resu
         }
         return Ok(());
     }
+    // Reject an unknown column before reading the system, as lscpu(1) does.
+    let known = match mode {
+        "caches" => Some(cache_columns),
+        "extended" | "parse" => Some(cpu_columns),
+        _ => None,
+    };
+    if let (Some(known), Some(text)) = (known, columns.and_then(|v| v.to_str())) {
+        let text = text.trim_start_matches('=');
+        for name in text.strip_prefix('+').unwrap_or(text).split(',') {
+            if !known.split(',').any(|s| s.eq_ignore_ascii_case(name)) {
+                return Err(format!("unknown column: {name}").into());
+            }
+        }
+    }
     let mut summary = BTreeMap::new();
     let mut cpus = read(root, &mut summary)?;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_os = "breenix"))]
     if !has("sysroot") {
         intel::probe(&mut cpus).map_err(|e| e.to_string())?
     }

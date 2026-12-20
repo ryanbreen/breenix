@@ -6,8 +6,8 @@ license = "MIT OR Apache-2.0"
 publish.workspace = true
 
 [dependencies]
+bu-sys = { path = "../crates/bu-sys" }
 bu-time = { path = "../crates/bu-time" }
-bu-machine = { path = "../crates/bu-machine" }
 bu-proc = { path = "../crates/bu-proc" }
 
 [lints]

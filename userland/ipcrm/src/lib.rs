@@ -1,5 +1,5 @@
 //! ipcrm(1)
-use bu_machine::process::{ipc_ctl, ipc_entries, Ipc, Query};
+use bu_sys::sysinfo::{ipc_ctl, ipc_entries, Ipc, Query};
 fn kind(tag: &str) -> Ipc {
     match tag {
         "msg" => Ipc::Queue,
@@ -129,7 +129,7 @@ fn remove(out: &mut bu_diag::Reports, verbose: bool, tag: &str, id: i32) -> bool
         out.line(format_args!("removing {tag} id `{id}'"))
     }
     if let Err(e) = ipc_ctl(kind(tag), id, Query::Remove) {
-        if bu_machine::process::ipc_missing(&e) {
+        if bu_sys::sysinfo::ipc_missing(&e) {
             eprintln!("ipcrm: invalid id ({id})")
         } else {
             eprintln!("ipcrm: {id}: {e}")

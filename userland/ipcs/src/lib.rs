@@ -1,5 +1,5 @@
 //! ipcs(1)
-use bu_machine::process::{ipc_ctl, ipc_entries, Ipc, Query};
+use bu_sys::sysinfo::{ipc_ctl, ipc_entries, Ipc, Query};
 fn kind(tag: &str) -> Ipc {
     match tag {
         "msg" => Ipc::Queue,
@@ -74,13 +74,13 @@ fn run(argv: impl Iterator<Item = OsString>, out: &mut bu_diag::Reports) -> Resu
             "shmems" => tags.push("shm"),
             "semaphores" => tags.push("sem"),
             "id" => {
-                id = Some(
-                    opt.value
-                        .unwrap()
-                        .to_str()
-                        .and_then(|v| v.parse::<i32>().ok())
-                        .ok_or("invalid id")?,
-                )
+                let value = opt.value.unwrap();
+                id = Some(value.to_str().and_then(|v| v.parse::<i32>().ok()).ok_or_else(|| {
+                    let mut e = OsString::from("failed to parse id argument: '");
+                    e.push(value);
+                    e.push("'");
+                    e
+                })?)
             }
             "bytes" => bytes = true,
             "human" => human = true,
@@ -105,7 +105,7 @@ fn run(argv: impl Iterator<Item = OsString>, out: &mut bu_diag::Reports) -> Resu
         if let Some(n) = id {
             match ipc_ctl(kind(tag), n, Query::ById) {
                 Ok((_, r)) => detail(out, tag, n, &r, &zone).map_err(|e| e.to_string())?,
-                Err(e) if bu_machine::process::ipc_missing(&e) => {
+                Err(e) if bu_sys::sysinfo::ipc_missing(&e) => {
                     eprintln!("ipcs: id {n} not found");
                     return Ok(());
                 }
@@ -316,7 +316,7 @@ fn detail(
             ));
             for index in 0..sems(r) {
                 let [value, ncount, zcount, pid] =
-                    bu_machine::process::semaphore_status(id, index)?;
+                    bu_sys::sysinfo::semaphore_status(id, index)?;
                 out.line(format_args!(
                     "{index:<10} {value:<10} {ncount:<10} {zcount:<10} {pid:<10}"
                 ));
