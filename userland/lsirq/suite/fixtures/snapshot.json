@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "path": "interrupts",
+      "kind": "file",
+      "text": "            CPU0       CPU1\n  4:          12         30   GIC   4  serial\n  7:          40          5   GIC   7  disk\n"
+    }
+  ]
+}

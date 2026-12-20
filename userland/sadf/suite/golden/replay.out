@@ -1,0 +1,1 @@
+{"sysstat":{"hosts":[{"statistics":[{"timestamp":{"date":"1970-01-01","time":"00:00:20","tz":"UTC","interval":10},"cpu-load":[{"cpu":"all","user":5.00,"nice":0.00,"system":15.00,"iowait":0.00,"steal":0.00,"idle":80.00}]}]}]}}

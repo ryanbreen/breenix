@@ -1,0 +1,15 @@
+.TH PSLOG 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+pslog \- list open log paths
+.SH SYNOPSIS
+.B pslog PID ...
+.SH DESCRIPTION
+Inspect descriptor links under /proc for each process in turn.
+Print the process ID followed by paths ending in .log, each prefixed by "Log path: ".
+The command reads the links without opening the log files.
+.PP
+Use \-V to display the version.
+.SH ENVIRONMENT
+BREENIX_SYSROOT selects a snapshot directory containing proc.
+.SH SEE ALSO
+ps(1), proc_pid_stat(5)

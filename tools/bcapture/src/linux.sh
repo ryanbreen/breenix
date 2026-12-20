@@ -19,6 +19,9 @@ if [ "$1" = ipcalc ]; then path=/usr/bin/ipcalc-ng; fi
 if [ "$1" = updatedb ]; then path=/usr/bin/updatedb.findutils; fi
 if [ "$1" = rename ] && [ -x /usr/bin/rename.ul ]; then path=/usr/bin/rename.ul; fi
 if [ ! -x "$path" ]; then path=/usr/sbin/$1; fi
+case "$1" in
+    sa1|sa2|sadc) path=/usr/libexec/sysstat/$1 ;;
+esac
 test -f "$path" && test -x "$path" || exit 125
 # Debian alternatives (vi, ex, view) are owned at their destination.
 # Invoke the original path below so the program still sees its alias.

@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "program": "sar",
+  "binary": "sar",
+  "cases": [
+    {
+      "id": "absent",
+      "argv": [
+        "-u",
+        "-r",
+        "-f",
+        "absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "-d",
+        "-f",
+        "bad"
+      ],
+      "source": "gnu",
+      "fixture": "snapshot"
+    }
+  ]
+}
