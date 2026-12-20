@@ -19,6 +19,7 @@ case ${1-} in
 esac
 
 tab=$(printf '\t')
+failures=0
 width=${COLUMNS:-}
 if [ -z "$width" ] && [ -t 1 ]; then
     width=$(tput cols 2>/dev/null)
@@ -82,10 +83,8 @@ field() { printf '  %s%-16s%s %s\n' "$dim" "$1" "$reset" "$2"; }
 
 pass() { printf '  %s✓%s %s\n' "$green" "$reset" "$1"; }
 
-# A failure may come from the end of a pipeline, which is a process of its own, so the count
-# is in a file.
 fail() {
-    echo "$1" >> "$work/failures"
+    failures=$((failures + 1))
     printf '  %s✗ %s%s\n' "$red" "$1" "$reset"
 }
 
@@ -96,22 +95,20 @@ expect() {
     if "$@"; then pass "$label"; else fail "$label"; fi
 }
 
-# drawing COMMAND...: run a command that draws the rows on standard input. The input of a
-# check is fixed, so if it has no rows, a command before this one failed.
-drawing() {
-    cat > "$work/drawing"
-    if [ -n "$check" ] && [ ! -s "$work/drawing" ]; then fail "nothing reached $1"; fi
-    "$@" < "$work/drawing" || fail "$1 failed"
-}
+# table, meters, and chart draw the rows on standard input. Each fails when a command in it
+# does. The input of a check is fixed, so there they also fail without any rows, because a
+# command before them did. They end long pipelines, so they run one command at a time.
 
 # table [COLUMN OPTION]...: align tab-separated rows and pick out the heading
 table() {
-    drawing column -t -s "$tab" "$@" | sed -e "1s/.*/$bold&$reset/" -e 's/^/  /'
+    column -t -s "$tab" "$@" > "$work/table" || return 1
+    if [ -n "$check" ] && [ ! -s "$work/table" ]; then return 1; fi
+    sed -e "1s/.*/$bold&$reset/" -e 's/^/  /' "$work/table"
 }
 
 # meters: rows of NAME, PERCENT, and DETAIL become bars colored by how full they are
 meters() {
-    drawing awk -F '\t' -v size="$((width - 44))" -v low="$green" -v mid="$yellow" -v high="$red" \
+    awk -F '\t' -v check="$check" -v size="$((width - 44))" -v low="$green" -v mid="$yellow" -v high="$red" \
         -v dim="$dim" -v reset="$reset" '{
         filled = int($2 * size / 100 + 0.5)
         if (filled > size) filled = size
@@ -121,12 +118,13 @@ meters() {
         for (; i < size; i++) rest = rest "░"
         color = $2 >= 85 ? high : $2 >= 60 ? mid : low
         printf "  %-10.10s %s%s%s%s%s %3d%%  %s\n", $1, color, bar, dim, rest, reset, $2, $3
-    }'
+    }
+    END { if (check && !NR) exit 1 }'
 }
 
 # chart: rows of COUNT and LABEL become bars scaled to the largest count
 chart() {
-    drawing awk -F '\t' -v size="$((width - 48))" -v color="$cyan" -v reset="$reset" '
+    awk -F '\t' -v check="$check" -v size="$((width - 48))" -v color="$cyan" -v reset="$reset" '
         { count[NR] = $1; label[NR] = $2; if ($1 > most) most = $1 }
         END {
             for (row = 1; row <= NR; row++) {
@@ -136,6 +134,7 @@ chart() {
                 for (i = 0; i < filled; i++) bar = bar "█"
                 printf "  %-30.30s %8d %s%s%s\n", label[row], count[row], color, bar, reset
             }
+            if (check && !NR) exit 1
         }'
 }
 
@@ -171,10 +170,10 @@ serve() {
 finish() {
     if [ -n "$check" ] && [ "$1" != "$fixed" ]; then fail "the summary is not: $fixed"; fi
     echo
-    if [ ! -e "$work/failures" ]; then
+    if [ "$failures" -eq 0 ]; then
         boxed "$bold$green" "$1"
         exit 0
     fi
-    boxed "$bold$red" "$1" "Failed steps: $(wc -l < "$work/failures" | tr -d ' ')"
+    boxed "$bold$red" "$1" "Failed steps: $failures"
     exit 1
 }

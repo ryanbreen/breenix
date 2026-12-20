@@ -27,16 +27,17 @@ if [ -z "$check" ]; then
     section "Filesystem"
     df -P -k . | awk 'NR > 1 { print $6 "\t" $5 "\t" $3 "\t" $2 }' |
         numfmt --delimiter="$tab" --field=3,4 --from-unit=1024 --to=iec |
-        awk -F '\t' '{ print $1 "\t" $2 "\t" $3 " of " $4 }' | meters
+        awk -F '\t' '{ print $1 "\t" $2 "\t" $3 " of " $4 }' | meters ||
+        fail "cannot draw the filesystem"
 fi
 
 section "Largest folders"
 du -h --max-depth=1 . 2>/dev/null | sort -rh | sed 1d | head -n 8 > "$work/folders"
 if [ -n "$check" ]; then
     # A directory's own blocks depend on the filesystem, so a fixed run shows the order.
-    cut -f 2 "$work/folders" | table -N FOLDER
+    cut -f 2 "$work/folders" | table -N FOLDER || fail "cannot draw the folders"
 else
-    table -N SIZE,FOLDER -R SIZE < "$work/folders"
+    table -N SIZE,FOLDER -R SIZE < "$work/folders" || fail "cannot draw the folders"
 fi
 
 section "Largest files"
@@ -44,14 +45,15 @@ find . -type f -printf '%s\t%TY-%Tm-%Td\t%P\n' 2>/dev/null | sort -k1,1nr -k3 > 
 head -n 8 "$work/files" | \
     numfmt --delimiter="$tab" --field=1 --to=iec --suffix=B > "$work/largest"
 if [ -n "$check" ]; then
-    cut -f 1,3 "$work/largest" | table -N SIZE,FILE -R SIZE
+    cut -f 1,3 "$work/largest" | table -N SIZE,FILE -R SIZE || fail "cannot draw the files"
 else
-    table -N SIZE,CHANGED,FILE -R SIZE < "$work/largest"
+    table -N SIZE,CHANGED,FILE -R SIZE < "$work/largest" || fail "cannot draw the files"
 fi
 
 section "Types in the 200 largest files"
 head -n 200 "$work/files" | cut -f 3- | tr '\n' '\0' | xargs -0 file -b -- |
-    sed -E 's/,.*//' | sort | uniq -c | sort -k1,1nr -k2 | head -n 6 | counted | chart
+    sed -E 's/,.*//' | sort | uniq -c | sort -k1,1nr -k2 | head -n 6 | counted | chart ||
+    fail "cannot draw the types"
 
 section "Links and age"
 stale=$(find . -type f -mtime +365 2>/dev/null | wc -l | tr -d ' ')

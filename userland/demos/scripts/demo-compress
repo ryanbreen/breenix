@@ -47,8 +47,9 @@ section "Results, smallest first"
 sort -n "$work/results" > "$work/ranked"
 numfmt --delimiter="$tab" --field=1 --to=iec --suffix=B < "$work/ranked" |
     awk -F '\t' -v OFS='\t' '{ print $2, $1, $3, $4, $5 }' |
-    table -N TOOL,SIZE,RATIO,PACK,UNPACK -R SIZE,RATIO,PACK,UNPACK
+    table -N TOOL,SIZE,RATIO,PACK,UNPACK -R SIZE,RATIO,PACK,UNPACK ||
+    fail "cannot draw the results"
 echo
-cut -f 1,2 "$work/ranked" | chart
+cut -f 1,2 "$work/ranked" | chart || fail "cannot draw the sizes"
 
 finish "$(head -n 1 "$work/ranked" | cut -f 2) is smallest, and $(sort -t "$tab" -k 4,4n "$work/ranked" | head -n 1 | cut -f 2) packs fastest"

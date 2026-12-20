@@ -35,7 +35,7 @@ if [ -n "$check" ]; then
 else
     pstree -p $$ | sed 's/^/  /'
     ps -o pid,ppid,stat,comm -p "$polite,$sleeper,$stubborn" |
-        awk -v OFS='\t' '{ $1 = $1; print }' | table -R 1,2
+        awk -v OFS='\t' '{ $1 = $1; print }' | table -R 1,2 || fail "cannot draw the processes"
 fi
 expect "pgrep finds both sleepers" [ "$(pgrep -c -P $$ -x sleep)" -eq 2 ]
 expect "kill -0 finds the worker" kill -0 "$polite"

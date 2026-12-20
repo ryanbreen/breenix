@@ -28,5 +28,5 @@ banner "Breenix sysop demos" "Realistic chains of the system's own commands"
 echo
 for script in "${self%/*}"/demo-*; do
     sed -n '2s/^# \([^:]*\): /\1\t/p' "$script"
-done | table -N COMMAND,SHOWS
+done | table -N COMMAND,SHOWS || fail "cannot draw the list"
 finish "$(ls "${self%/*}"/demo-* | wc -l | tr -d ' ') demos. Each takes --check for a fixed run and --help for its options."

@@ -37,7 +37,8 @@ section "Name"
     dig "$name" A
     dig "$name" AAAA
 } | sed -n '/^;; ANSWER SECTION:/,/^$/{/^;/d;/^$/d;p;}' > "$work/answers"
-awk -v OFS='\t' '{ print $4, $5, $2 "s" }' "$work/answers" | table -N TYPE,ADDRESS,TTL -R TTL
+awk -v OFS='\t' '{ print $4, $5, $2 "s" }' "$work/answers" | table -N TYPE,ADDRESS,TTL -R TTL ||
+    fail "cannot draw the addresses"
 addresses=$(wc -l < "$work/answers" | tr -d ' ')
 expect "$name resolves" [ "$addresses" -gt 0 ]
 mail=$(host "$name" | sed -n 's/.*mail is handled by //p' | head -n 1)
@@ -64,15 +65,18 @@ field "Status" "$status"
 field "Size" "$(human "$size")"
 field "Served by" "$address"
 if [ -z "$check" ]; then
-    awk -v OFS='\t' '{ print int($1 * 1000 + 0.5), "fetch " NR " (ms)" }' "$work/fetches" | chart
+    awk -v OFS='\t' '{ print int($1 * 1000 + 0.5), "fetch " NR " (ms)" }' "$work/fetches" | chart ||
+        fail "cannot draw the times"
 fi
 
 section "This box"
 ss -tan > "$work/sockets"
 expect "ss lists the sockets" [ $? -eq 0 ]
 if [ -z "$check" ]; then
-    awk 'NR > 1 { print $1 }' "$work/sockets" | sort | uniq -c | counted | chart
-    awk -v OFS='\t' '$1 == "LISTEN" { print $4 }' "$work/sockets" | sort -u | table -N "LISTENING ON"
+    awk 'NR > 1 { print $1 }' "$work/sockets" | sort | uniq -c | counted | chart ||
+        fail "cannot draw the sockets"
+    awk -v OFS='\t' '$1 == "LISTEN" { print $4 }' "$work/sockets" | sort -u | table -N "LISTENING ON" ||
+        fail "cannot draw the listeners"
 fi
 
 finish "$name has $addresses addresses, and its page is $(human "$size")"

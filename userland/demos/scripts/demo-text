@@ -56,7 +56,8 @@ done
 
 section "Most used in both"
 join -t "$tab" "$work/first" "$work/second" | awk -F '\t' -v OFS='\t' '{ print $1, $2, $3, $2 + $3 }' |
-    sort -t "$tab" -k4,4nr -k1,1 | head -n 8 | table -N WORD,FIRST,SECOND,TOTAL -R FIRST,SECOND,TOTAL
+    sort -t "$tab" -k4,4nr -k1,1 | head -n 8 | table -N WORD,FIRST,SECOND,TOTAL -R FIRST,SECOND,TOTAL ||
+    fail "cannot draw the words"
 
 section "Vocabulary"
 cut -f 1 "$work/first" > "$work/a"
@@ -65,7 +66,7 @@ cut -f 1 "$work/second" > "$work/b"
     printf '%s\tonly in the first\n' "$(comm -23 "$work/a" "$work/b" | wc -l)"
     printf '%s\tonly in the second\n' "$(comm -13 "$work/a" "$work/b" | wc -l)"
     printf '%s\tin both\n' "$(comm -12 "$work/a" "$work/b" | wc -l)"
-} | chart
+} | chart || fail "cannot draw the vocabulary"
 comm -13 "$work/a" "$work/b" | paste -s -d ' ' - | fold -s -w "$((width - 4))" | head -n 3 | sed 's/^/  /'
 
 finish "The pages share $(comm -12 "$work/a" "$work/b" | wc -l | tr -d ' ') of $(sort -u "$work/a" "$work/b" | wc -l | tr -d ' ') words"
