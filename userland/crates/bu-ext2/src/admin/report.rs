@@ -76,6 +76,21 @@ impl Disk {
                 ]
             )
         )?;
+        let fs_flags = long(sb, 352);
+        if fs_flags != 0 {
+            writeln!(
+                out,
+                "Filesystem flags:         {} ",
+                features(
+                    fs_flags,
+                    &[
+                        (1, "signed_directory_hash"),
+                        (2, "unsigned_directory_hash"),
+                        (4, "test_filesystem")
+                    ]
+                )
+            )?;
+        }
         writeln!(
             out,
             "Default mount options:    {}",
@@ -127,6 +142,13 @@ impl Disk {
             ("Inode count:", long(sb, 0)),
             ("Block count:", self.blocks),
             ("Reserved block count:", long(sb, 8)),
+        ] {
+            writeln!(out, "{k:<26}{v}")?
+        }
+        if long(sb, 584) != 0 {
+            writeln!(out, "Overhead clusters:        {}", long(sb, 584))?;
+        }
+        for (k, v) in [
             ("Free blocks:", long(sb, 12)),
             ("Free inodes:", long(sb, 16)),
             ("First block:", self.first),
@@ -203,11 +225,16 @@ impl Disk {
         }
         for (key, kind, off) in [("uid", "user", 80), ("gid", "group", 82)] {
             let id = word(sb, off);
-            writeln!(
-                out,
-                "Reserved blocks {key}:      {id} ({kind} {})",
-                if id == 0 { "root" } else { "unknown" }
-            )?
+            let name = if id == 0 {
+                Some(OsString::from("root"))
+            } else if off == 80 {
+                bu_sys::owner_name(id as u32)
+            } else {
+                bu_sys::group_name(id as u32)
+            };
+            write!(out, "Reserved blocks {key}:      {id} ({kind} ")?;
+            out.write_all(name.as_deref().unwrap_or(OsStr::new("unknown")).as_bytes())?;
+            writeln!(out, ")")?
         }
         if rev != 0 {
             writeln!(out, "First inode:              {}", long(sb, 84))?;
@@ -216,6 +243,19 @@ impl Disk {
                 writeln!(out, "Required extra isize:     {}", word(sb, 348))?;
                 writeln!(out, "Desired extra isize:      {}", word(sb, 350))?;
             }
+        }
+        if sb[252] != 0 || long(sb, 92) & 32 != 0 {
+            let hash = match sb[252] {
+                0 => "legacy",
+                1 => "half_md4",
+                2 => "tea",
+                _ => "unknown",
+            };
+            writeln!(out, "Default directory hash:   {hash}")?;
+        }
+        let seed = Uuid(sb[236..252].try_into().unwrap());
+        if seed.0 != [0; 16] {
+            writeln!(out, "Directory Hash Seed:      {seed}")?;
         }
         Ok(())
     }

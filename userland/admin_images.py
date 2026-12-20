@@ -95,6 +95,25 @@ class Administration(unittest.TestCase):
             self.assertEqual(self.read_at(offset, 6), b"\xf8\xff\xff\0\0\0")
         self.run_tool("fsck-fat", "-n", self.disk)
 
+    def test_header(self):
+        self.run_tool("mke2fs", "-b", "1024", self.disk)
+        with self.disk.open("r+b") as f:
+            for offset, data in [(352, b"\x02"), (584, (3054).to_bytes(4, "little")),
+                                 (236, bytes(range(16)) + b"\x01")]:
+                f.seek(1024 + offset)
+                f.write(data)
+        out = self.run_tool("dumpe2fs", "-h", self.disk)
+        self.assertIn(b"Filesystem flags:         unsigned_directory_hash ", out)
+        self.assertIn(b"Overhead clusters:        3054\n", out)
+        self.assertIn(b"Default directory hash:   half_md4\n", out)
+        self.assertIn(b"Directory Hash Seed:      00010203-0405-0607-0809-0a0b0c0d0e0f", out)
+        import grp
+        import pwd
+        self.run_tool("tune2fs", "-u", "1", "-g", "1", self.disk)
+        out = self.run_tool("tune2fs", "-l", self.disk)
+        self.assertIn(f"1 (user {pwd.getpwuid(1).pw_name})".encode(), out)
+        self.assertIn(f"1 (group {grp.getgrgid(1).gr_name})".encode(), out)
+
     def test_ext2(self):
         self.run_tool("mke2fs", "-b", "1024", self.disk)
         self.run_tool("e2label", self.disk, b"volume\xff")
