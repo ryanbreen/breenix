@@ -56,9 +56,19 @@ pub fn modes() -> Result<libbreenix::gpu::Modes, i64> {
             rustc('--crate-name', 'bgl', '--crate-type', 'rlib', str(p / 'bgl.rs'), *extern, '-o', str(p / 'libbgl.rlib'))
             extern += ['--extern', 'bgl=' + str(p / 'libbgl.rlib')]
             programs = ROOT / 'userspace/programs/src'
-            resolution = (programs / 'resolution.rs').read_text()
+            fbset = (ROOT / 'userland/fbset/src/lib.rs').read_text()
+            modes = fbset.split('fn modes()', 1)[1].split('\n}', 1)[0]
             usb = (programs / 'usb_pointer_check.rs').read_text().split('fn screen_size()', 1)[1].split('\nfn observe()', 1)[0]
-            fixtures = {'resolution': resolution,
+            fixtures = {'fbset': '''
+use libbreenix::gpu::{self, Modes};
+mod bu_run {
+    pub fn fail(_: &str, message: impl std::fmt::Display, status: i32) -> ! {
+        eprintln!("{message}");
+        std::process::exit(status)
+    }
+}
+fn main() { assert_eq!(modes().current_mode().unwrap().width, 2560); }
+fn modes()''' + modes + '\n}',
                         'usb': 'fn sample()' + usb + '\nfn main() { assert_eq!(sample().is_err(), std::env::var_os("REFUSE_CAPS").is_some()); }'}
             probe = (programs / 'probe.rs').read_text()
             for name, start, result, tail in [
@@ -83,7 +93,7 @@ pub fn modes() -> Result<libbreenix::gpu::Modes, i64> {
                         if refused:
                             env['REFUSE_CAPS'] = '1'
                         result = subprocess.run([str(p / name)], env=env, capture_output=True, text=True)
-                        expected = 1 if name == 'resolution' and refused else 0
+                        expected = 1 if name == 'fbset' and refused else 0
                         self.assertEqual(result.returncode, expected, name + '\n' + result.stdout + result.stderr)
 
 
