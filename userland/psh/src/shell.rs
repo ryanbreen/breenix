@@ -664,7 +664,14 @@ pub fn read_part(
 ) -> io::Result<(Bytes, End)> {
     let mut line = Vec::new();
     let seekable = sys::seek_back(0, 0).is_ok();
+    // Regular files need no readiness wait. In particular, Breenix procfs
+    // omits POLLIN at EOF, and a duplicate has its own file position.
+    let regular = deadline.is_some()
+        && std::fs::File::from(sys::duplicate_owned(io::stdin().as_fd())?)
+            .metadata()
+            .is_ok_and(|m| m.is_file());
     let limit = deadline
+        .filter(|_| !regular)
         .map(|deadline| TimeLimit::new(io::stdin().as_fd(), deadline))
         .transpose()?;
     let stops = || stops() || limit.as_ref().is_some_and(TimeLimit::interrupted);
@@ -686,6 +693,8 @@ pub fn read_part(
                 Ok(_) => continue,
                 Err(error) => Err(error),
             }
+        } else if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Ok((line, End::Time));
         } else {
             sys::read(0, part)
         };

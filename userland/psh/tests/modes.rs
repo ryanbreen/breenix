@@ -73,6 +73,18 @@ fn a_silent_read_needs_the_modes() {
     }
 }
 
+#[test]
+fn a_timed_read_at_proc_eof_returns_file_status() {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mounts");
+    std::fs::write(&path, b"first\nsecond\n").unwrap();
+    let script = "read -t 1 a; read -t 1 b; read -t 0.1 c; echo \"$? [$a] [$b] [$c]\"";
+    let output = psh(&library("proc"), "proc", script)
+        .stdin(std::fs::File::open(path).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(output.stdout, b"1 [first] [second] []\n");
+}
+
 /// A pipe has no echo, so its password needs no terminal.
 #[test]
 fn a_silent_read_takes_a_pipe() {

@@ -63,6 +63,14 @@ static void late_byte(void)
 
 static int wait_input(struct pollfd *fds, nfds_t n, int ms)
 {
+    // Breenix procfs reports no POLLIN at EOF.
+    if (fails("proc") && n && fds[0].fd == 0) {
+        struct stat file;
+        if (!fstat(0, &file) && lseek(0, 0, SEEK_CUR) == file.st_size) {
+            fds[0].revents = 0;
+            return 0;
+        }
+    }
     int result = poll(fds, n, ms);
     // The time ended, or the shell's alarm came first.
     int expired = result == 0 || (result < 0 && errno == EINTR);
