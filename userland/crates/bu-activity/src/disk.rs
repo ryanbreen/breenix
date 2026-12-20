@@ -246,7 +246,9 @@ pub(super) fn run(o: &Args, w: &mut impl Write) -> Result<()> {
                 writeln!(w)?;
                 let mut sum = [0u64; 17];
                 for (name, value) in &now {
-                    if !selected(o, name) {
+                    if !selected(o, name)
+                        || (o.operands.is_empty() && !o.has(b'p') && value.iter().all(|&n| n == 0))
+                    {
                         continue;
                     }
                     let d = delta(*value, old.get(name).copied().unwrap_or_default());

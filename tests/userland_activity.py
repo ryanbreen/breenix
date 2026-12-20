@@ -93,6 +93,12 @@ class Activity(unittest.TestCase):
             self.assertIn("avg-cpu:", self.output("iostat", option))
         self.assertNotIn("avg-cpu:", self.output("iostat", "-d"))
 
+    def test_unused(self):
+        with (self.proc / "diskstats").open("a") as disk:
+            disk.write("8 1 sdb 0 0 0 0 0 0 0 0 0 0 0\n")
+        self.assertNotIn("sdb", self.output("iostat", "-d"))
+        self.assertIn("sdb", self.output("iostat", "-d", "ALL"))
+
 
 if __name__ == "__main__":
     unittest.main()
