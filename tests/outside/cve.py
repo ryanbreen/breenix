@@ -625,8 +625,8 @@ edit("cve-2016-10713-bare-newline", "a hunk starts with the marker for a missing
 
 case("ed", "cve-2008-3916-long-name", "the f command takes a name of 20,000 bytes", ["-s"],
      stdin=b"f " + b"a" * 20_000 + b"\nf\n", out=(b"a" * 20_000 + b"\n") * 2)
-case("ed", "cve-2017-5357-bad-expression", "a search repeats an expression that was refused", ["-s"],
-     stdin=b"a\none\n.\n/\\(/\n//\ns//x/\n,p\nQ\n", out=b"?\n", err=b"", status=1)
+case("ed", "cve-2017-5357-bad-expression", "a search and a substitution repeat an expression that was refused", ["-s", "-l"],
+     stdin=b"a\none\n.\n/\\(/\n//\ns//x/\n,p\nQ\n", out=b"?\n?\n?\none\n")
 case("grep", "cve-2012-5667-long-line", "one line has a million bytes", ["-c", "b$"],
      stdin=b"a" * 1_000_000 + b"b\n", out=b"1\n")
 case("grep", "cve-2015-1345-short-text", "fixed strings meet input shorter than they are",
