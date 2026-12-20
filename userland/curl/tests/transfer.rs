@@ -90,3 +90,13 @@ fn silent_handshake_times_out_before_total_limit() {
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.strip_prefix("000 ").unwrap().parse::<f64>().unwrap() < 1.5);
 }
+
+#[test]
+fn unmatched_login_is_anonymous() {
+    let (out, request) = peer(
+        &["-n", "--netrc-file", "/dev/null"],
+        b"HTTP/1.1 204 No Content\r\n\r\n",
+    );
+    assert!(out.status.success());
+    assert!(!request.contains("Authorization:"));
+}

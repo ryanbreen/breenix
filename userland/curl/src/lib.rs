@@ -128,11 +128,12 @@ impl Options<'_> {
                 .get("netrc-file")
                 .map(|p| PathBuf::from(OsStr::from_bytes(p)))
                 .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".netrc")));
-            supplied = path
-                .and_then(|p| std::fs::read(p).ok())
-                .and_then(|data| credentials(&data, &url.host));
-            if supplied.is_none() && !self.has("netrc-optional") {
-                return Err((26, "no matching login in netrc"));
+            let data = path.and_then(|p| std::fs::read(p).ok());
+            supplied = data
+                .as_deref()
+                .and_then(|bytes| credentials(bytes, &url.host));
+            if data.is_none() && !self.has("netrc-optional") {
+                return Err((26, "cannot read netrc"));
             }
         }
         let login = if let Some((u, p)) = supplied {
