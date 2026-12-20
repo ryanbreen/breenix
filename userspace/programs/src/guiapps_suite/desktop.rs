@@ -155,7 +155,7 @@ pub fn launch_each() -> CaseResult {
         .map(|line| { let fields: Vec<_> = line.split('\t').collect();
             if fields.len() < 4 { return Err("malformed shipped catalog"); }
             // The follow prompt identifies the mode but does not show the file name.
-            if fields[0] == "Log Viewer" && fields[3..] != ["/usr/bin/less", "+F", "/var/log/kernel.log"] {
+            if fields[0] == "Log Viewer" && fields[3..] != ["/usr/bin/less", "--follow-name", "+F", "/var/log/kernel.log"] {
                 return Err("Log Viewer must follow the kernel log");
             }
             Ok((fields[0], fields[2]))

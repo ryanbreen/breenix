@@ -2641,7 +2641,7 @@ by gate sizing (section 19), not by splitting.
 | `demos` | graphics demos in windows | `demos` |
 | `desktop` | the whole desktop together | `desktop` |
 
-The terminal runs `top`, `less +F /var/log/kernel.log`, and `curl --help`.
+The terminal runs `top`, `less --follow-name +F /var/log/kernel.log`, and `curl --help`.
 Use `fbset -i` for framebuffer information. The `counter` and `hello_time`
 process fixtures live under `/usr/libexec/breenix`. The heartbeat diagnostic
 stays outside the GUI plan. `system_fonts.rs` is a stale helper to delete.
