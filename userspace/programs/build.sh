@@ -989,6 +989,7 @@ STD_BINARIES=(
     "simple_exit0"
     "spawn_smoke_target"
     "counter"
+    "spinner"
     "hello_time"
     "heartbeat"
     "xhci_counters"
@@ -999,6 +1000,7 @@ STD_BINARIES=(
     "demo"
     "rectangles"
     "biconkit"
+    "tones"
     "http_test"
     "register_init_test"
 
@@ -1049,7 +1051,6 @@ STD_BINARIES=(
 
     # Services
     "init"
-    "sudo"
     "probe"
     "persistent-install"
     "persistent-migrate"

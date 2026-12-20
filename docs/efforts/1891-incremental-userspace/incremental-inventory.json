@@ -52,7 +52,6 @@
  "userspace/programs/exec_smoke_target.elf": "09aecce67f3332c4aa0ea69f998296ae87c40321359f95995de440a83b7da1ae",
  "userspace/programs/exec_stack_argv_test.elf": "31b5be635eb289a3e6938bdaffbde84afb4e483208cbfb3512c63a7c43d05b2f",
  "userspace/programs/false_test.elf": "6019962360ca5918abefe466f8d7053124f22a1c8c381809236f70caa41ef162",
- "userspace/programs/fart.elf": "d29679ccd788a2438ba0ee0cdb1fdf2b0fbe9ba2017081c7f5e7f49765277bfb",
  "userspace/programs/fbinfo_test.elf": "b293b1b177c29a029ac0d597ce480db72d7de9c2ce24c03e0909bcf99ae7edc4",
  "userspace/programs/fcntl_test.elf": "8f3695afd868c32eb3801f444d3e1dfd1412a70b8b31ed84ae33a6b6fd8c1e43",
  "userspace/programs/fifo_fs_test.elf": "2e916f9f1a37154e6b1d73a3ee7542cf3792e58e0b920def5f3406337a483cff",

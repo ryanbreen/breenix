@@ -325,6 +325,8 @@ login = { path = "../../login" }
 su = { path = "../../su" }
 runuser = { path = "../../runuser" }
 sulogin = { path = "../../sulogin" }
+sudo = { path = "../../sudo" }
+visudo = { path = "../../visudo" }
 vlock = { path = "../../vlock" }
 deluser = { path = "../../deluser" }
 addgroup = { path = "../../addgroup" }

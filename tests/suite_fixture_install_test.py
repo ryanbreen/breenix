@@ -10,12 +10,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class FixtureInstall(unittest.TestCase):
-    def test_process_fixtures_are_executable_only_under_libexec(self):
+    def test_early_programs_are_executable_on_the_command_path(self):
         with tempfile.TemporaryDirectory() as scratch:
             base = Path(scratch)
             root, binaries = base / 'root', base / 'binaries'
             binaries.mkdir()
-            names = ('counter', 'hello_time')
+            names = ('counter', 'hello_time', 'spinner', 'tones')
             for name in names:
                 (binaries / f'{name}.elf').write_bytes(name.encode())
             subprocess.run(
@@ -24,10 +24,10 @@ class FixtureInstall(unittest.TestCase):
                 env=dict(os.environ, BREENIX_EXT2_OWNERS=str(base / 'owners')), check=True)
             for name in names:
                 with self.subTest(name=name):
-                    fixture = root / 'usr/libexec/breenix' / name
-                    self.assertEqual(list(root.rglob(name)), [fixture])
-                    self.assertEqual(fixture.read_bytes(), name.encode())
-                    self.assertTrue(os.access(fixture, os.X_OK))
+                    program = root / 'usr/bin' / name
+                    self.assertEqual(list(root.rglob(name)), [program])
+                    self.assertEqual(program.read_bytes(), name.encode())
+                    self.assertTrue(os.access(program, os.X_OK))
 
     def test_migrated_directories_keep_table_modes_under_private_umask(self):
         with tempfile.TemporaryDirectory() as scratch:

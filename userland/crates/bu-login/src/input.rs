@@ -160,6 +160,14 @@ impl<'a> Input<'a> {
         self.collect(&mut line, limit)?;
         Ok(line)
     }
+    /// Read a password from a file or a pipe, whose end also ends the line.
+    pub fn secret_line(&self) -> Result<Secret, Stop> {
+        let mut secret = Secret(Vec::with_capacity(bu_crypt::MAX_PASSWORD));
+        match self.collect(&mut secret.0, bu_crypt::MAX_PASSWORD) {
+            Err(Stop::End) if !secret.0.is_empty() => Ok(secret),
+            read => read.map(|()| secret),
+        }
+    }
     /// Print `prompt` and read a password with the echo off.
     pub fn secret(&self, prompt: &[u8]) -> Result<Secret, Stop> {
         // The whole buffer exists up front: growing it would leave a copy of

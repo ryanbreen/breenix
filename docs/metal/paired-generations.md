@@ -482,7 +482,7 @@ So each deploy brings its own tool, built by the host from the metal tools' comm
 as a static program for the box's architecture:
 1. Before any step, the host publishes it with `bput` to `/root/.breenix-flash/tools/<sha256>/persistent-install`,
    mode 0700. `/root` is the default tree's directory, shared by both pairs (vfs/boot.rs:200), and the sudo
-   policy's `permit %wheel as root nopass` (docs/users/design.md, sudo) lets the session run it as root.
+   policy's `%wheel ALL=(root) NOPASSWD: ALL` (docs/users/design.md, sudo) lets the session run it as root. <!-- claim-lint:ok: the rule as scripts/install-layout.sh ships it. -->
 2. The host runs `sudo -n <tool> paired protocol` and requires `BREENIX-PAIRED 1` before any other step.
 3. The steps on the running system (section 4.1 to 4.6), and the trial's cold verify after the reboot, run that same file. It is
    still present on the trial, because `/root` is shared, and the host rechecks its SHA-256 there before using it.

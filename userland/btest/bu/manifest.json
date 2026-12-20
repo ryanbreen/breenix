@@ -35,6 +35,8 @@
     {"id": "su", "argv": ["su", "--help"], "source": "manual"},
     {"id": "runuser", "argv": ["runuser", "--help"], "source": "manual"},
     {"id": "sulogin", "argv": ["sulogin", "--help"], "source": "manual"},
+    {"id": "sudo", "argv": ["sudo", "--help"], "source": "manual"},
+    {"id": "visudo", "argv": ["visudo", "--help"], "source": "manual"},
     {"id": "vlock", "argv": ["vlock", "--help"], "source": "manual"},
     {"id": "deluser", "argv": ["deluser", "--help"], "source": "manual"},
     {"id": "addgroup", "argv": ["addgroup", "--help"], "source": "manual"},

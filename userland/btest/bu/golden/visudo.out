@@ -1,0 +1,18 @@
+Usage: visudo [OPTION]... [[-f] FILE]
+Edit the sudo policy, /etc/sudoers or FILE, and install it if it has no errors.
+
+  -c, --check                  only check the policy; FILE - is standard input
+  -f, --file=FILE              use FILE as the policy
+  -I, --no-includes            do not edit the files that the policy includes
+  -O, --owner                  set the owner and the group to root, or check
+                                 them; the default without FILE
+  -P, --perms                  set the mode to 0440, or check it; the default
+                                 without FILE
+  -q, --quiet                  with -c, print no details
+  -s, --strict                 treat alias problems as errors, as is always done
+  -h, --help                   show this help and exit
+  -V, --version                show version information and exit
+
+The editor is the one SUDO_EDITOR, VISUAL, or EDITOR names, or else the first
+one in the policy's editor setting. After an error, answer e to edit again, x
+to leave without changes, or Q to install the policy anyway.

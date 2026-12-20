@@ -457,7 +457,7 @@ fn stage(
 ) -> Result<Scratch> {
     if !matches!(
         (name, mode),
-        ("passwd" | "group", 0o644) | ("shadow" | "gshadow", 0o600) | ("sudo.policy", 0o440)
+        ("passwd" | "group", 0o644) | ("shadow" | "gshadow", 0o600) | ("sudoers", 0o440)
     ) {
         return Err("invalid account file".into());
     }
