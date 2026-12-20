@@ -224,6 +224,7 @@ mod transport {
     const EBUSY: i32 = 16;
     const EPERM: i32 = 1;
     const ENOENT: i32 = 2;
+    const EIO: i32 = 5;
     const EALREADY: i32 = 114;
     use input_abi::ioctl;
     mod userptr {
@@ -373,6 +374,8 @@ mod transport {
                 events: 0,
                 dropped: None,
                 wake: Arc::new(WaitQueueHead),
+                seat: false,
+                revoked: false,
             },
         );
         s.grab = Some(Grab {

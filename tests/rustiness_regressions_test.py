@@ -113,8 +113,26 @@ pub mod syscall {
 pub mod process {
     pub mod privilege {
         pub enum Operation { Audio }
-        pub fn require(_: Operation) -> Result<(), u64> {
-            crate::REFUSE.get().map_or(Ok(()), Err)
+        impl Operation {
+            pub fn errno(&self) -> u64 { crate::REFUSE.get().unwrap_or(1) }
+        }
+    }
+}
+
+/// The console seat admits the caller unless the test refuses it; no
+/// assignment happens while a test runs, so every admission holds.
+pub mod fs {
+    pub mod devfs {
+        pub mod seat {
+            pub struct Admission;
+            impl Admission {
+                pub fn holds(&self) -> bool { true }
+            }
+            pub fn admit_current() -> Option<Admission> {
+                crate::REFUSE.get().map_or(Some(Admission), |_| None)
+            }
+            pub fn sound_used(_: &Admission) {}
+            pub fn stop_sound() { unreachable!("no assignment happens in these tests") }
         }
     }
 }

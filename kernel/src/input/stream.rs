@@ -79,6 +79,32 @@ fn wake_readers() {
     }
 }
 
+/// The seat changed hands (`fs::devfs::seat`): every reader opened through it
+/// reads end of file from now on and is sent nothing more, and a grab it holds
+/// is released. Readers root opened are untouched.
+pub fn seat_revoked() {
+    retire_descriptors();
+    {
+        let mut s = STATE.lock();
+        for (_, reader) in &mut s.readers.0 {
+            if reader.seat {
+                reader.revoked = true;
+                reader.batches.clear();
+                reader.events = 0;
+                reader.dropped = None;
+            }
+        }
+        if let Some(grab) = s.grab.as_ref().map(|g| g.reader) {
+            if s.readers.get(&grab).is_some_and(|r| r.revoked) {
+                s.release_grab(grab, disposition::LOST, reason::SEAT_REVOKED);
+            }
+        }
+    }
+    // A reader blocked in read or poll wakes to its end of file.
+    wake_readers();
+    wake_service();
+}
+
 /// An open description shared by dup and fork. Descriptor and active-I/O
 /// references own its lifetime; final Drop releases reader custody.
 pub struct InputFile {
@@ -98,7 +124,7 @@ impl core::fmt::Debug for InputFile {
 include!("stream_ioctl.rs");
 
 impl InputFile {
-    pub fn open(injector: bool) -> Result<Arc<dyn IpcFile>, u64> {
+    pub fn open(injector: bool, seat: bool) -> Result<Arc<dyn IpcFile>, u64> {
         retire_descriptors();
         let wake = Arc::try_new(WaitQueueHead::new()).map_err(|_| ENOMEM as u64)?;
         let mut batches = VecDeque::new();
@@ -124,7 +150,7 @@ impl InputFile {
         Arc::get_mut(&mut file).unwrap().retirement = Some(retirement);
         if let (Some(id), Some(next)) = (reader, following) {
             s.next_reader = next;
-            s.readers.insert_reserved(id, Reader { batches, events: 0, dropped: None, wake });
+            s.readers.insert_reserved(id, Reader { batches, events: 0, dropped: None, wake, seat, revoked: false });
         }
         Ok(file)
     }
@@ -320,7 +346,7 @@ impl IpcFile for InputFile {
                     .lock()
                     .readers
                     .get(&id)
-                    .is_some_and(|r| !r.batches.is_empty())
+                    .is_some_and(|r| r.revoked || !r.batches.is_empty())
                 {
                     1
                 } else {
@@ -356,6 +382,10 @@ impl IpcFile for InputFile {
             let taken = {
                 let mut s = STATE.lock();
                 let r = s.readers.get_mut(&id).ok_or(EBADF as u64)?;
+                // Taken back with the seat: end of file.
+                if r.revoked {
+                    return Ok(0);
+                }
                 if let Some(b) = r.batches.front() {
                     let prefix = usize::from(r.dropped.is_some()) * 32;
                     if count < prefix + b.bytes.len() {
@@ -389,14 +419,15 @@ impl IpcFile for InputFile {
                 let result = deliver(&bytes);
                 let mut s = STATE.lock();
                 let r = s.readers.get_mut(&id).ok_or(EBADF as u64)?;
-                if result.is_ok() {
+                // A reader taken back during the copy has had its queue and count reset.
+                if !r.revoked && result.is_ok() {
                     r.events -= batches.iter().map(|b| b.records.len()).sum::<usize>();
                     for batch in &batches {
                         for event in &batch.records {
                             crate::window::pipeline::record(2, event.device as u64, id, event.serial);
                         }
                     }
-                } else {
+                } else if !r.revoked {
                     for b in batches.into_iter().rev() {
                         r.batches.push_front(b);
                     }

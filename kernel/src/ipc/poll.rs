@@ -171,6 +171,7 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
                 DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => { revents |= events & events::POLLOUT; }
                 DeviceType::Rtc => {} // Only RTC_RD_TIME is implemented.
                 DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => {}
+                DeviceType::Seat => {} // Only its ioctl.
                 DeviceType::Disk(_) | DeviceType::Partition(..) => {} // Open as a `DiskFile`.
                 DeviceType::Ptmx => {} // Never an open descriptor: open gives a master.
                 DeviceType::Null => {
