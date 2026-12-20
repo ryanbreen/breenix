@@ -81,6 +81,7 @@
     {"id": "unset", "argv": [], "source": "gnu"},
     {"id": "commands", "argv": [], "source": "gnu", "fixture": "files"},
     {"id": "type", "argv": [], "source": "gnu", "fixture": "files"},
+    {"id": "explicit-path", "argv": [], "source": "manual", "fixture": "files"},
     {"id": "hash", "argv": [], "source": "gnu", "fixture": "files"},
     {"id": "aliases", "argv": [], "source": "gnu"},
     {"id": "alias-blank", "argv": [], "source": "gnu"},

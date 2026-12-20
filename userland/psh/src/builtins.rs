@@ -759,12 +759,20 @@ fn describe(
         match (hashed, exec::search(name, &path)) {
             (Some(path), _) if verbose => [name, b" is hashed (", &path[..], b")\n"].concat(),
             (_, Found::Path(mut path)) if exec::is_executable(&path) => {
-                if !path.starts_with(b"/") {
-                    // A relative directory in PATH. The pathname must be
-                    // good after a `cd` too.
-                    let pwd = shell.value(b"PWD").unwrap_or_default();
+                // Both reference shells preserve explicit paths for type.
+                // XCU command -v and -V require absolute paths.
+                let explicit = command == b"type" && name.contains(&b'/');
+                if !explicit && !path.starts_with(b"/") {
+                    let pwd = match directory::logical(shell) {
+                        Ok(pwd) => pwd,
+                        Err(error) => {
+                            shell.error_about(command, &file_error(&error));
+                            return Ok(false);
+                        }
+                    };
                     let relative = path.strip_prefix(b"./").unwrap_or(&path);
-                    path = [&pwd[..], b"/", relative].concat();
+                    let slash: &[u8] = if pwd.ends_with(b"/") { b"" } else { b"/" };
+                    path = [&pwd[..], slash, relative].concat();
                 }
                 if verbose {
                     [name, b" is ", &path[..], b"\n"].concat()
