@@ -243,10 +243,12 @@ enum Mode {
     Overwrite(bool),
     Help,
 }
-/// One Replace session: where it began, and whether it has wrapped to the top.
+/// One Replace session: the start of the first match it offered before
+/// wrapping to the top, which is where the swept text begins, and whether it
+/// has wrapped.
 #[derive(Clone, Copy)]
 struct Sweep {
-    origin: usize,
+    first: Option<usize>,
     wrapped: bool,
 }
 #[derive(Default)]
@@ -422,8 +424,11 @@ impl Editor<'_> {
         }
     }
     /// Offer the next match from `start`, or from the top once the end is
-    /// reached; after that wrap, only matches that end by the sweep's origin,
-    /// as the text from the origin on was already swept.
+    /// reached. After that wrap, only matches that end by the start of the
+    /// first match offered before it, as the text from there on was already
+    /// swept; with no such match, the sweep runs on to the end, as no text
+    /// was swept before the wrap. A match that spans the starting cursor begins before it, so
+    /// it is reached after the wrap.
     fn next_replacement(&mut self, start: Option<usize>, mut sweep: Sweep) {
         let s = &self.shared;
         let pos = self.b.pos;
@@ -432,20 +437,28 @@ impl Editor<'_> {
             sweep.wrapped = true;
             found = self.b.find_from(&s.query, s.regex, s.case, 0, false);
         }
-        // A wrapped match that starts before the origin and ends past it
-        // covers swept text; a later one may still end by the origin.
-        while let Some(r) = &found {
-            if !sweep.wrapped || r.start >= sweep.origin || r.end <= sweep.origin {
+        if let (true, Some(first)) = (sweep.wrapped, sweep.first) {
+            // A wrapped match that starts before the swept text and ends in
+            // it is passed over; a later one may still end before it.
+            while let Some(r) = &found {
+                if r.start >= first {
+                    found = None;
+                } else if r.end > first {
+                    let next = self.b.next();
+                    found = self.b.find_from(&s.query, s.regex, s.case, next, false);
+                    continue;
+                }
                 break;
             }
-            let next = self.b.next();
-            found = self.b.find_from(&s.query, s.regex, s.case, next, false);
         }
         match found {
-            Some(r) if !sweep.wrapped || (r.start < sweep.origin && r.end <= sweep.origin) => {
+            Some(r) => {
+                if !sweep.wrapped {
+                    sweep.first.get_or_insert(r.start);
+                }
                 self.mode = Mode::Replace(Some((r, sweep)))
             }
-            _ => {
+            None => {
                 self.b.pos = pos;
                 self.mode = Mode::Edit;
                 self.prompt.clear();
@@ -469,10 +482,10 @@ impl Editor<'_> {
                 let (range, mut sweep) = (range.clone(), *sweep);
                 if answer != b'n' {
                     self.b.replace(range.clone(), &self.prompt);
-                    if sweep.wrapped && range.start < sweep.origin {
-                        sweep.origin = sweep.origin.max(range.end) - range.end
-                            + range.start
-                            + self.prompt.len();
+                    // A wrapped match ends before the swept text, which moves
+                    // by the change in length.
+                    if let (true, Some(first)) = (sweep.wrapped, &mut sweep.first) {
+                        *first = *first - range.len() + self.prompt.len();
                     }
                 } else {
                     self.b.pos = range.end;
@@ -590,12 +603,11 @@ impl Editor<'_> {
                     }
                     Mode::Replace(None) => {
                         self.prompt = text;
-                        let origin = self.b.pos;
                         let sweep = Sweep {
-                            origin,
+                            first: None,
                             wrapped: false,
                         };
-                        self.next_replacement(Some(origin), sweep);
+                        self.next_replacement(Some(self.b.pos), sweep);
                     }
                     _ => (),
                 }

@@ -191,9 +191,29 @@ fn replace_all_wraps_once_from_the_cursor() {
 }
 
 #[test]
+fn replace_all_replaces_a_match_that_spans_the_cursor_once() {
+    // The match under the cursor begins before it, so the sweep reaches it
+    // only after the wrap, and the "A" must answer it rather than be typed.
+    for (text, pos, want) in [
+        (&b"cat cat"[..], 1, &b"dog dog"[..]),
+        (b"cat", 1, b"dog"),
+        (b"cat", 2, b"dog"),
+    ] {
+        let mut b = Buffer {
+            data: text.to_vec(),
+            pos,
+            ..Default::default()
+        };
+        keys(&mut b, &Config::default(), b"\x1ccat\rdog\rA");
+        let shown = text.escape_ascii();
+        assert_eq!(b.data, want, "{shown} with the cursor at {pos}");
+    }
+}
+
+#[test]
 fn replace_all_skips_a_wrapped_match_that_reaches_past_the_start() {
     // From offset 1, "ab" is replaced by "b", giving "ab". After the wrap,
-    // that "ab" starts before the start point but ends in the replacement.
+    // that "ab" starts before the first replaced match but ends in it.
     let mut b = Buffer {
         data: b"aab".to_vec(),
         pos: 1,
@@ -355,6 +375,21 @@ fn an_interrupted_in_place_write_keeps_the_copy() {
         Err(io::ErrorKind::Interrupted.into())
     });
     let e = result.err().expect("the injected failure must surface");
+    let copy = only_copy(&s);
+    assert_eq!(fs::read(&copy).unwrap(), b"new old\n");
+    assert!(save_failure(&e).ends_with(copy.as_os_str().as_bytes()));
+}
+
+#[test]
+fn a_failed_reopen_after_the_copy_is_synced_keeps_and_names_it() {
+    let s = Scratch::new("reopen");
+    // The target is gone by the time it is opened for the in-place write.
+    let gone = s.0.join("work/gone");
+    let result = buffer::write_in_place(&gone, b"new old\n", &s.0.join("copies"), |_, _| {
+        panic!("nothing may be written without an open target")
+    });
+    let e = result.expect_err("the failed open must surface");
+    assert_eq!(e.kind(), io::ErrorKind::NotFound);
     let copy = only_copy(&s);
     assert_eq!(fs::read(&copy).unwrap(), b"new old\n");
     assert!(save_failure(&e).ends_with(copy.as_os_str().as_bytes()));

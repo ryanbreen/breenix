@@ -89,9 +89,10 @@ pub(super) fn overwrite(out: &mut fs::File, bytes: &[u8]) -> io::Result<()> {
 /// and links. The new text is written and synced to a private copy under
 /// `copies` first, so the target is overwritten only once the text exists in
 /// full elsewhere. The copy is removed only after `overwrite` has written and
-/// synced the target. If it fails, the copy is kept and named in `Kept`; if
-/// the process dies inside it, the copy stays on disk.
-fn write_in_place(
+/// synced the target. If the target cannot be opened, or `overwrite` fails,
+/// the copy is kept and named in `Kept`; if the process dies inside
+/// `overwrite`, the copy stays on disk.
+pub(super) fn write_in_place(
     target: &Path,
     bytes: &[u8],
     copies: &Path,
@@ -122,10 +123,7 @@ fn write_in_place(
     }
     let mut out = match fs::File::options().write(true).open(target) {
         Ok(out) => out,
-        Err(e) => {
-            let _ = fs::remove_file(&copy);
-            return Err(e);
-        }
+        Err(error) => return Err(io::Error::new(error.kind(), Kept { error, copy })),
     };
     match overwrite(&mut out, bytes) {
         Ok(()) => {
