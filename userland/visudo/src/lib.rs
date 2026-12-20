@@ -5,7 +5,10 @@
 use bu_login::input::Held;
 use bu_opt::{Arg, Spec};
 use bu_sudoers::{Defaults, Error, Policy, POLICY};
-use bu_sys::signal::{Sigaction, SIGINT, SIGQUIT};
+use bu_sys::{
+    handlers::caught,
+    signal::{self, Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIG_IGN},
+};
 use libbreenix::accounts::policy;
 use std::{
     ffi::{OsStr, OsString},
@@ -74,6 +77,70 @@ fn failed(path: &Path) -> impl Fn(io::Error) -> u8 + '_ {
             b": ",
             bu_diag::file_error(&e).as_bytes(),
         ])
+    }
+}
+
+/// Why an edit ended early.
+enum Stop {
+    /// The exit status, after a message.
+    Status(u8),
+    /// A signal from `Signals::ENDING`, raised again once visudo has removed
+    /// what it made.
+    Signal(i32),
+}
+impl From<u8> for Stop {
+    fn from(status: u8) -> Self {
+        Self::Status(status)
+    }
+}
+
+/// The signals that end an edit. Each is counted instead, so that visudo can
+/// remove its own files and put back what it installed before it ends by
+/// that signal. One that was ignored at the start stays ignored.
+struct Signals {
+    _held: Held,
+    /// Each counted signal and its count when it was last looked at.
+    seen: Vec<(i32, u32)>,
+}
+impl Signals {
+    const ENDING: [i32; 4] = [SIGHUP, SIGINT, SIGQUIT, SIGTERM];
+
+    fn hold() -> io::Result<Self> {
+        let mut wanted = Vec::new();
+        for sig in Self::ENDING {
+            let mut now = Sigaction::default();
+            signal::sigaction(sig, None, Some(&mut now))?;
+            if now.handler != SIG_IGN {
+                wanted.push(sig);
+            }
+        }
+        let held = Held::set(&wanted, Sigaction::counted())?;
+        let seen = wanted.iter().map(|&sig| (sig, caught(sig))).collect();
+        Ok(Self { _held: held, seen })
+    }
+
+    fn check(&self) -> Result<(), Stop> {
+        match self.seen.iter().find(|&&(sig, count)| caught(sig) != count) {
+            Some(&(sig, _)) => Err(Stop::Signal(sig)),
+            None => Ok(()),
+        }
+    }
+
+    /// The terminal's keys signal the editor and visudo alike. Those that
+    /// arrived while the editor ran were the editor's to handle. A caught
+    /// signal is back at its default in the editor.
+    fn forget_keys(&mut self) {
+        for (sig, count) in &mut self.seen {
+            if matches!(*sig, SIGINT | SIGQUIT) {
+                *count = caught(*sig);
+            }
+        }
+    }
+
+    /// End by the signal, now that its default action is back.
+    fn raise(self, sig: i32) {
+        drop(self);
+        let _ = signal::kill(std::process::id() as i32, sig);
     }
 }
 
@@ -241,6 +308,20 @@ impl Options {
             policy::migrate(Path::new("/"))
                 .map_err(|why| fail(&[why.as_bytes(), b"; repair or remove it first"]))?;
         }
+        let mut signals = Signals::hold().map_err(failed(&self.path))?;
+        // The drafts are gone, and the installed files put back, when this
+        // returns.
+        match self.edit_held(&mut signals) {
+            Ok(()) => Ok(()),
+            Err(Stop::Status(status)) => Err(status),
+            Err(Stop::Signal(sig)) => {
+                signals.raise(sig);
+                Err(1)
+            }
+        }
+    }
+
+    fn edit_held(&self, signals: &mut Signals) -> Result<(), Stop> {
         let mut drafts = vec![Draft::open(&self.path)?];
         // The first look finds the files to edit, and those with errors.
         let (defaults, files, errors) = match self.load(&drafts, false) {
@@ -260,11 +341,11 @@ impl Options {
             }
         }
         for draft in &mut drafts {
-            draft.edit(&editor, broken(&draft.path))?;
+            draft.edit(&editor, broken(&draft.path), signals)?;
         }
         while let Err((_, errors)) = self.load(&drafts, true) {
             self.report(&errors);
-            match question() {
+            match question(signals)? {
                 b'x' => return Ok(()),
                 b'Q' => break,
                 _ => {}
@@ -291,42 +372,54 @@ impl Options {
                         drafts.len() - 1
                     }
                 };
-                drafts[index].edit(&editor, line)?;
+                drafts[index].edit(&editor, line, signals)?;
             }
         }
-        for index in 0..drafts.len() {
-            if let Err(status) = drafts[index].install(self) {
-                for draft in drafts[..=index].iter_mut().rev() {
+        // A signal during the installation puts back what it installed.
+        for index in 0..=drafts.len() {
+            let done = signals.check().and_then(|()| match drafts.get_mut(index) {
+                Some(draft) => draft.install(self).map_err(Stop::from),
+                None => Ok(()),
+            });
+            if let Err(stop) = done {
+                // restore skips a draft that was not installed.
+                for draft in drafts.iter_mut().rev() {
                     draft.restore();
                 }
-                return Err(status);
+                return Err(stop);
             }
-        }
-        // A successful save accepts the editor's output, including a
-        // replacement with unchanged bytes or a newly linked policy.
-        for draft in &mut drafts {
-            draft.cleanup = true;
         }
         Ok(())
     }
 }
 
 /// "What now?" The answer is `e`, `x`, or `Q`.
-fn question() -> u8 {
+fn question(signals: &Signals) -> Result<u8, Stop> {
+    // A signal can arrive between its check and the read. Waiting for input
+    // a tenth of a second at a time bounds how long it goes unseen.
+    const SLICE_MS: i32 = 100;
+    let stdin = io::stdin();
     loop {
         let _ = io::stderr().lock().write_all(b"What now? ");
         // Unbuffered, so that what is typed ahead reaches the editor.
         let mut answer = Vec::new();
         while !answer.ends_with(b"\n") && answer.len() < 256 {
+            signals.check()?;
+            match bu_sys::terminal::poll_inputs(&[stdin.as_fd()], SLICE_MS) {
+                Ok(ready) if ready.first() == Some(&true) => {}
+                Err(e) if e.kind() != io::ErrorKind::Interrupted => return Ok(b'x'),
+                _ => continue,
+            }
             let mut byte = [0];
             match bu_sys::shell::read(0, &mut byte) {
                 Ok(1) => answer.push(byte[0]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 // The end of the input is an x.
-                _ => return b'x',
+                _ => return Ok(b'x'),
             }
         }
         match answer[..] {
-            [answer @ (b'e' | b'x' | b'Q'), b'\n'] => return answer,
+            [answer @ (b'e' | b'x' | b'Q'), b'\n'] => return Ok(answer),
             _ => {
                 let _ = io::stderr().lock().write_all(
                     b"Options are:\n  e -- edit the policy again\n  x -- leave without changes\n  \
@@ -406,8 +499,8 @@ struct Draft {
     temp: PathBuf,
     /// Keep both files open for their locks and identities.
     old: Option<(Vec<u8>, fs::Metadata, File)>,
+    /// The draft that visudo created, or the editor's replacement for it.
     file: File,
-    cleanup: bool,
     backup: Option<PathBuf>,
     installed: bool,
 }
@@ -426,25 +519,52 @@ fn still_here(path: &Path, file: &File) -> bool {
     }
 }
 
+fn busy(name: &Path) -> u8 {
+    let name = if name == Path::new(POLICY) {
+        &b"sudoers file"[..]
+    } else {
+        name.as_os_str().as_bytes()
+    };
+    fail(&[name, b" busy, try again later."])
+}
+
 /// Lock an open file that is still at this path.
 fn lock(path: &Path, name: &Path, file: &File) -> Result<(), u8> {
-    let busy = || {
-        let name = if name == Path::new(POLICY) {
-            &b"sudoers file"[..]
-        } else {
-            name.as_os_str().as_bytes()
-        };
-        fail(&[name, b" busy, try again later."])
-    };
     bu_sys::lock_exclusive(file.as_fd()).map_err(|e| match e.kind() {
-        io::ErrorKind::WouldBlock => busy(),
+        io::ErrorKind::WouldBlock => busy(name),
         _ => failed(path)(e),
     })?;
     // Another visudo may have replaced the file between the open and the lock.
     if !still_here(path, file) {
-        return Err(busy());
+        return Err(busy(name));
     }
     Ok(())
+}
+
+/// Whether another visudo holds the draft at this path. The open is read
+/// only, and does not wait for a writer.
+fn in_use(path: &Path) -> bool {
+    let flags = bu_sys::OpenFlags::NOFOLLOW | bu_sys::OpenFlags::NONBLOCK;
+    File::options()
+        .read(true)
+        .custom_flags(flags as i32)
+        .open(path)
+        .is_ok_and(|file| {
+            bu_sys::lock_exclusive(file.as_fd())
+                .is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock)
+        })
+}
+
+/// The draft's name as the policy's name was given, when the two are in the
+/// same directory. Otherwise its full name.
+fn shown(name: &Path, temp: &Path) -> PathBuf {
+    let dir = name.parent().filter(|dir| !dir.as_os_str().is_empty());
+    match temp.file_name() {
+        Some(file) if temp.parent() == Some(&real(dir.unwrap_or(Path::new(".")))) => {
+            name.with_file_name(file)
+        }
+        _ => temp.to_owned(),
+    }
 }
 
 impl Draft {
@@ -455,9 +575,14 @@ impl Draft {
         match File::open(&path) {
             Ok(file) => {
                 lock(&path, name, &file)?;
+                // The text is the locked file's, read through its descriptor.
                 let meta = file.metadata().map_err(failed(name))?;
-                let bytes = read(&path)
-                    .map_err(|why| fail(&[name.as_os_str().as_bytes(), why.as_bytes()]))?;
+                let bytes = match file.try_clone() {
+                    _ if !meta.is_file() => Err(" is not a regular file".into()),
+                    Ok(copy) => bu_sudoers::bounded(copy),
+                    Err(e) => Err(format!(": {}", bu_diag::file_error(&e))),
+                }
+                .map_err(|why| fail(&[name.as_os_str().as_bytes(), why.as_bytes()]))?;
                 old = Some((bytes, meta, file));
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -476,9 +601,11 @@ impl Draft {
             .custom_flags(bu_sys::OpenFlags::NOFOLLOW as i32)
             .open(&temp)
             .map_err(|e| {
-                let cwd = std::env::current_dir().ok();
-                let relative = cwd.as_ref().and_then(|dir| temp.strip_prefix(dir).ok());
-                failed(relative.unwrap_or(&temp))(e)
+                // A new file has no original to lock, only its draft.
+                if e.kind() == io::ErrorKind::AlreadyExists && in_use(&temp) {
+                    return busy(name);
+                }
+                failed(&shown(name, &temp))(e)
             })?;
         let mut draft = Self {
             name: name.to_owned(),
@@ -486,7 +613,6 @@ impl Draft {
             temp,
             old,
             file,
-            cleanup: true,
             backup: None,
             installed: false,
         };
@@ -501,7 +627,13 @@ impl Draft {
         Ok(draft)
     }
 
-    fn edit(&mut self, editor: &Editor, line: Option<usize>) -> Result<(), u8> {
+    fn edit(
+        &mut self,
+        editor: &Editor,
+        line: Option<usize>,
+        signals: &mut Signals,
+    ) -> Result<(), Stop> {
+        signals.check()?;
         self.check_copy()?;
         let mut command = Command::new(&editor.path);
         command.args(&editor.args);
@@ -509,13 +641,12 @@ impl Draft {
             command.arg(format!("+{line}"));
         }
         command.arg(&self.temp);
-        let status = {
-            // A caught signal is back at its default in the editor, which
-            // handles the terminal's signals on its own.
-            let _held =
-                Held::set(&[SIGINT, SIGQUIT], Sigaction::counted()).map_err(failed(&self.name))?;
-            command.status().map_err(failed(&editor.path))?
-        };
+        let status = command.status().map_err(failed(&editor.path))?;
+        signals.forget_keys();
+        // However the editor ended, and whatever signal came while it ran,
+        // what it saved goes when the draft would.
+        let taken = self.take_replacement();
+        signals.check()?;
         if !status.success() {
             let name = editor.path.as_os_str().as_bytes();
             return Err(fail(&[
@@ -524,39 +655,51 @@ impl Draft {
                 b") failed, ",
                 self.name.as_os_str().as_bytes(),
                 b" unchanged",
-            ]));
+            ])
+            .into());
         }
-        // Editors such as vi save by rename. Only take the new file after
-        // success, while it is a regular file with a single name.
-        if !still_here(&self.temp, &self.file) {
-            let error = failed(&self.temp);
-            let meta = fs::symlink_metadata(&self.temp).map_err(&error)?;
-            if !meta.is_file()
-                || meta.nlink() != 1
-                || meta.uid() != self.file.metadata().map_err(&error)?.uid()
-            {
-                return Err(fail(&[
-                    self.temp.as_os_str().as_bytes(),
-                    b": unsafe replacement",
-                ]));
-            }
-            let file = File::options()
-                .read(true)
-                .write(true)
-                .custom_flags(bu_sys::OpenFlags::NOFOLLOW as i32)
-                .open(&self.temp)
-                .map_err(&error)?;
-            lock(&self.temp, &self.temp, &file)?;
-            self.file = file;
-            self.cleanup = false;
-        }
+        taken?;
         self.check_copy()?;
         let text = read(&self.temp)
             .map_err(|why| fail(&[self.temp.as_os_str().as_bytes(), why.as_bytes()]))?;
         if text.is_empty() && self.old.as_ref().is_some_and(|(old, ..)| !old.is_empty()) {
             let name = self.name.as_os_str().as_bytes();
-            return Err(fail(&[b"the edited copy is empty, ", name, b" unchanged"]));
+            return Err(fail(&[b"the edited copy is empty, ", name, b" unchanged"]).into());
         }
+        Ok(())
+    }
+
+    /// Editors such as vi save by rename. The new file is taken over while
+    /// the file that was opened is a regular file with the draft's owner and
+    /// a single name. visudo refused to start with a draft in place, so it is
+    /// this run's draft and goes when the draft would. Anything else at the
+    /// draft's name stays as it is.
+    fn take_replacement(&mut self) -> Result<(), u8> {
+        if still_here(&self.temp, &self.file) {
+            return Ok(());
+        }
+        let error = failed(&self.temp);
+        // Neither a link nor a device is followed or waited on.
+        let flags = bu_sys::OpenFlags::NOFOLLOW | bu_sys::OpenFlags::NONBLOCK;
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .custom_flags(flags as i32)
+            .open(&self.temp)
+            .map_err(&error)?;
+        // What is judged is the file that was opened, not the name.
+        let meta = file.metadata().map_err(&error)?;
+        if !meta.is_file()
+            || meta.nlink() != 1
+            || meta.uid() != self.file.metadata().map_err(&error)?.uid()
+        {
+            return Err(fail(&[
+                self.temp.as_os_str().as_bytes(),
+                b": unsafe replacement",
+            ]));
+        }
+        lock(&self.temp, &self.temp, &file)?;
+        self.file = file;
         Ok(())
     }
 
@@ -654,9 +797,12 @@ impl Draft {
         }
     }
 }
+/// visudo removes only the names it made in this run, and only while they
+/// still lead to its own files: the draft that it created or took over from
+/// the editor, and the backup link.
 impl Drop for Draft {
     fn drop(&mut self) {
-        if self.cleanup && still_here(&self.temp, &self.file) {
+        if still_here(&self.temp, &self.file) {
             let _ = fs::remove_file(&self.temp);
         }
         if let (Some(path), Some((.., original))) = (&self.backup, &self.old) {

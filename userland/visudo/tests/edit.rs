@@ -189,46 +189,185 @@ fn an_unlocked_draft_is_preserved_before_starting_the_editor() {
     let dir = Scratch::new("saved");
     let policy = fs::read(dir.0.join("sudoers")).unwrap();
     let saved = b"# unfinished edit \xff\n";
-    for name in ["sudoers.tmp", "local.tmp"] {
+    // The draft is named as the policy was, here by its full name.
+    let whole = format!("{}", dir.0.join("sudoers").display());
+    for (name, given) in [
+        ("sudoers.tmp", "sudoers"),
+        ("local.tmp", "sudoers"),
+        ("sudoers.tmp", &whole),
+    ] {
         let draft = dir.0.join(name);
         fs::write(&draft, saved).unwrap();
-        let done = dir.run(&["-f", "sudoers"], ": >started; exit 3", "");
+        let done = dir.run(&["-f", given], ": >started; exit 3", "");
         assert_eq!(done.status.code(), Some(1));
         assert_eq!(fs::read(dir.0.join("sudoers")).unwrap(), policy);
         assert_eq!(fs::read(&draft).unwrap(), saved);
-        assert!(err(&done).contains(name), "{done:?}");
+        let shown = if given == whole {
+            format!("{whole}.tmp")
+        } else {
+            name.into()
+        };
+        let want = format!("visudo: {shown}: File exists\n");
+        assert_eq!(err(&done), want, "{done:?}");
         assert!(!dir.0.join("started").exists());
         fs::remove_file(draft).unwrap();
         dir.no_copies();
     }
 }
 
+/// A file that the draft's name came to lead to, other than a save of the
+/// draft itself, is neither taken over nor removed.
 #[test]
 fn a_failed_editor_cannot_leave_cleanup_pointing_at_another_file() {
     let dir = Scratch::new("replacement");
     let policy = dir.read("sudoers");
-    dir.put("saved", "# keep this\n", 0o600);
-    let done = dir.run(&["-I", "sudoers"], "mv saved \"$f\" || exit 2; exit 3", "");
-    assert_eq!(done.status.code(), Some(1));
-    assert_eq!(dir.read("sudoers"), policy);
-    assert_eq!(dir.read("sudoers.tmp"), "# keep this\n");
+    dir.put("keep", "# keep this\n", 0o600);
+    for (link, links) in [("ln keep", 2), ("ln -s keep", 1)] {
+        let script = format!("rm \"$f\" && {link} \"$f\" || exit 2; exit 3");
+        let done = dir.run(&["-I", "sudoers"], &script, "");
+        assert_eq!(done.status.code(), Some(1), "{done:?}");
+        assert_eq!(dir.read("sudoers"), policy);
+        assert_eq!(dir.read("keep"), "# keep this\n");
+        assert_eq!(fs::metadata(dir.0.join("keep")).unwrap().nlink(), links);
+        assert!(fs::symlink_metadata(dir.0.join("sudoers.tmp")).is_ok());
+        fs::remove_file(dir.0.join("sudoers.tmp")).unwrap();
+    }
+}
+
+/// An editor that saves by rename and then ends by a hangup, alone or with
+/// visudo: the saved draft is removed, so the next visudo starts.
+#[test]
+fn a_hangup_after_a_save_by_rename_lets_the_next_visudo_start() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = Scratch::new("rename-hup");
+    let policy = dir.read("sudoers");
+    let local = dir.read("local");
+    let save = rename_save("# not kept");
+    for (kill, code, signal) in [
+        ("kill -HUP $$", Some(1), None),
+        ("kill -HUP $PPID; kill -HUP $$", None, Some(1)),
+    ] {
+        let done = dir.run(&["sudoers"], &format!("{save} && {kill}"), "");
+        assert_eq!(
+            (done.status.code(), done.status.signal()),
+            (code, signal),
+            "{done:?}"
+        );
+        assert_eq!(
+            (dir.read("sudoers"), dir.read("local")),
+            (policy.clone(), local.clone())
+        );
+        assert!(!dir.0.join("stage").exists());
+        dir.no_copies();
+    }
+    let next = dir.run(&["-I", "sudoers"], "echo '# ok' >>\"$f\"", "");
+    assert!(next.status.success(), "{next:?}");
+    assert!(dir.read("sudoers").ends_with("# ok\n"));
 }
 
 #[test]
 fn a_save_by_rename_is_installed_only_after_validation() {
     let dir = Scratch::new("rename");
-    let policy = dir.read("sudoers");
     let save = "echo 'ua ALL=ALL' >new && mv new \"$f\"";
     let done = dir.run(&["-I", "sudoers"], save, "");
     assert!(done.status.success(), "{done:?}");
     assert_eq!(dir.read("sudoers"), "ua ALL=ALL\n");
     dir.no_copies();
-    dir.put("sudoers", &policy, 0o440);
-    dir.put("saved", "unfinished\n", 0o600);
-    let done = dir.run(&["-I", "sudoers"], "mv saved \"$f\"", "x\n");
-    assert!(err(&done).contains("What now? "), "{done:?}");
+}
+
+/// Breenix vi, ex, and ed save through a 0600 stage renamed over the draft.
+fn rename_save(line: &str) -> String {
+    format!("cp \"$f\" stage && chmod 600 stage && echo '{line}' >>stage && mv stage \"$f\"")
+}
+
+#[test]
+fn x_after_a_save_by_rename_lets_the_next_visudo_start() {
+    let dir = Scratch::new("rename-x");
+    let policy = dir.read("sudoers");
+    let done = dir.run(&["-I", "sudoers"], &rename_save("uz ALL"), "x\n");
+    assert!(
+        err(&done).contains("What now? ") && done.status.success(),
+        "{done:?}"
+    );
     assert_eq!(dir.read("sudoers"), policy);
-    assert_eq!(dir.read("sudoers.tmp"), "unfinished\n");
+    dir.no_copies();
+    let next = dir.run(&["-I", "sudoers"], "echo '# ok' >>\"$f\"", "");
+    assert!(next.status.success(), "{next:?}");
+    assert!(dir.read("sudoers").ends_with("# ok\n"));
+}
+
+/// Start visudo with a bad edit, wait for its question, and signal it.
+fn signal_at_the_prompt(dir: &Scratch, signal: &str) -> std::process::ExitStatus {
+    use std::io::Read;
+    dir.put(
+        "editor",
+        "#!/bin/sh\nfor f; do :; done\necho 'uz ALL' >>\"$f\"\n",
+        0o755,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_visudo"))
+        .args(["-I", "sudoers"])
+        .current_dir(&dir.0)
+        .env("SUDO_EDITOR", dir.0.join("editor"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let mut seen = Vec::new();
+    let mut byte = [0];
+    while !seen.ends_with(b"What now? ") {
+        assert_eq!(stderr.read(&mut byte).unwrap(), 1, "{seen:?}");
+        seen.push(byte[0]);
+    }
+    let sent = Command::new("kill")
+        .args([signal, &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    child.wait().unwrap()
+}
+
+#[test]
+fn a_signal_at_the_prompt_lets_the_next_visudo_start() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = Scratch::new("prompt-signal");
+    let policy = dir.read("sudoers");
+    for (name, number) in [("-INT", 2), ("-HUP", 1)] {
+        let status = signal_at_the_prompt(&dir, name);
+        assert_eq!(status.signal(), Some(number), "{status:?}");
+        assert_eq!(dir.read("sudoers"), policy);
+        dir.no_copies();
+    }
+    let next = dir.run(&["-I", "sudoers"], "echo '# ok' >>\"$f\"", "");
+    assert!(next.status.success(), "{next:?}");
+}
+
+#[test]
+fn ctrl_c_in_the_editor_is_the_editor_s_but_a_hangup_ends_visudo() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = Scratch::new("editor-signal");
+    let policy = dir.read("sudoers");
+    // The terminal sends its keys' signals to visudo too.
+    let done = dir.run(
+        &["-I", "sudoers"],
+        "kill -INT $PPID; kill -QUIT $PPID; echo '# kept' >>\"$f\"",
+        "",
+    );
+    assert!(done.status.success(), "{done:?}");
+    assert!(dir.read("sudoers").ends_with("# kept\n"));
+    dir.put("sudoers", &policy, 0o440);
+    // Saved in place, and saved by rename after the signal.
+    let rename = format!("kill -TERM $PPID; {}", rename_save("# not kept"));
+    for (save, number) in [
+        ("kill -HUP $PPID; echo '# not kept' >>\"$f\"", 1),
+        (rename.as_str(), 15),
+    ] {
+        let done = dir.run(&["-I", "sudoers"], save, "");
+        assert_eq!(done.status.signal(), Some(number), "{done:?}");
+        assert_eq!(dir.read("sudoers"), policy);
+        dir.no_copies();
+    }
 }
 
 #[test]
@@ -269,15 +408,21 @@ fn an_install_failure_restores_earlier_edits() {
     let dir = Scratch::new("rollback");
     let policy = dir.read("sudoers");
     let local = dir.read("local");
+    let before = fs::metadata(dir.0.join("sudoers")).unwrap();
     dir.put("local.tmp.orig", "saved copy\n", 0o600);
-    let done = dir.run(&["sudoers"], "echo '# edited' >> \"$f\"", "");
-    assert_eq!(done.status.code(), Some(1));
-    assert!(err(&done).contains("local.tmp.orig"), "{done:?}");
-    assert_eq!(dir.read("sudoers"), policy);
-    assert_eq!(dir.read("local"), local);
-    assert_eq!(dir.read("local.tmp.orig"), "saved copy\n");
-    assert!(!dir.0.join("sudoers.tmp.orig").exists());
-    dir.no_copies();
+    // Saved in place, and saved by rename.
+    for save in ["echo '# edited' >> \"$f\"".into(), rename_save("# edited")] {
+        let done = dir.run(&["sudoers"], &save, "");
+        assert_eq!(done.status.code(), Some(1));
+        assert!(err(&done).contains("local.tmp.orig"), "{done:?}");
+        assert_eq!(dir.read("sudoers"), policy);
+        let after = fs::metadata(dir.0.join("sudoers")).unwrap();
+        assert_eq!((after.ino(), after.mode()), (before.ino(), before.mode()));
+        assert_eq!(dir.read("local"), local);
+        assert_eq!(dir.read("local.tmp.orig"), "saved copy\n");
+        assert!(!dir.0.join("sudoers.tmp.orig").exists());
+        dir.no_copies();
+    }
 }
 
 #[test]
@@ -303,6 +448,14 @@ fn a_lost_edit_or_a_busy_file_changes_nothing() {
     );
     drop(held);
     assert_eq!(dir.read("sudoers"), old);
+    // A new file has only its draft to hold, and another visudo holds it.
+    dir.put("new.tmp", "", 0o600);
+    let held = File::open(dir.0.join("new.tmp")).unwrap();
+    bu_sys::lock_exclusive(held.as_fd()).unwrap();
+    let done = dir.run(&["new"], "echo edited >\"$f\"", "");
+    assert_eq!(err(&done), "visudo: new busy, try again later.\n");
+    drop(held);
+    fs::remove_file(dir.0.join("new.tmp")).unwrap();
     // A new file appears only when the editor writes to it.
     assert!(dir.run(&["new"], ":", "").status.success() && !dir.0.join("new").exists());
     assert!(dir
