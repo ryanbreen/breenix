@@ -182,10 +182,14 @@ pub(super) fn parse(data: &[u8], opts: &tools::Options) -> io::Result<Vec<Entry>
             if field.is_empty() || field.starts_with(b".") {
                 continue;
             }
-            let pos = field
-                .iter()
-                .position(|&c| matches!(c, b'@' | b'#' | b'='))
-                .unwrap_or(field.len());
+            let pos = if tc {
+                2.min(field.len())
+            } else {
+                field
+                    .iter()
+                    .position(|&c| matches!(c, b'@' | b'#' | b'='))
+                    .unwrap_or(field.len())
+            };
             let key = &field[..pos];
             let val = field.get(pos + 1..).unwrap_or_default();
             if key == if tc { b"tc".as_slice() } else { b"use" } {
@@ -227,7 +231,18 @@ pub(super) fn parse(data: &[u8], opts: &tools::Options) -> io::Result<Vec<Entry>
                 }
                 _ => {
                     let t = unescape(val);
-                    Value::Text(if tc { parameters(&t, false) } else { t })
+                    Value::Text(if tc {
+                        let n = delay(val);
+                        let mut converted = parameters(&t[n..], false);
+                        if n > 0 {
+                            converted.extend(b"$<");
+                            converted.extend(&val[..n]);
+                            converted.extend(b"/>");
+                        }
+                        converted
+                    } else {
+                        t
+                    })
                 }
             };
             if spec.is_some_and(|k| k.kind != v.kind()) {

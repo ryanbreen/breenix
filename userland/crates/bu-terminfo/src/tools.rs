@@ -396,3 +396,12 @@ fn export_padding() {
         "{text}"
     );
 }
+
+#[test]
+fn import_keys() {
+    let o = Options::read("captoinfo", std::iter::empty()).unwrap();
+    let e = parse(br"term:@7=\EOF:#2=\E[1;2H:cl=50\E[H\E[J:", &o).unwrap();
+    assert_eq!(e[0].text("kend"), Some(&b"\x1bOF"[..]));
+    assert_eq!(e[0].text("kHOM"), Some(&b"\x1b[1;2H"[..]));
+    assert_eq!(e[0].text("clear"), Some(&b"\x1b[H\x1b[J$<50/>"[..]));
+}
