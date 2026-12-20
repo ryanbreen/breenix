@@ -335,8 +335,13 @@ pub(super) fn run(args: &[OsString], out: &mut impl Write) -> Result<u8> {
         used -= scan.lost;
     }
     let free = disk.count - used;
+    let flags = if disk.bits == 32 { 65 } else { 37 };
+    let dirty = disk.boot[flags] & 1 != 0;
+    if dirty {
+        writeln!(out, "Dirty bit is set. Fs was not properly unmounted and some data may be corrupt.\n Automatically removing dirty bit.")?;
+    }
     let summary = disk.summary(&mut f, free, out)?;
-    let changed = scan.lost != 0 || summary.is_some();
+    let changed = dirty || scan.lost != 0 || summary.is_some();
     if changed {
         if scan.lost > 0 {
             let n = scan.lost;
@@ -365,6 +370,10 @@ pub(super) fn run(args: &[OsString], out: &mut impl Write) -> Result<u8> {
             scan.recover(&mut f)?;
             if let Some(offset) = summary {
                 write(&mut f, offset, &(free as u32).to_le_bytes())?;
+                f.sync_all()?;
+            }
+            if dirty {
+                write(&mut f, flags, &[disk.boot[flags] & !1])?;
                 f.sync_all()?;
             }
             files += scan.chains.len();

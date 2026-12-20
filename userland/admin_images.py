@@ -44,6 +44,18 @@ class Administration(unittest.TestCase):
         self.assertEqual(self.read_at(1000, 4), (free - 2).to_bytes(4, "little"))
         self.run_tool("fsck-fat", "-n", self.disk)
 
+    def test_dirty(self):
+        for width, offset in [(16, 37), (32, 65)]:
+            self.run_tool("mkfs-msdos", f"-F{width}", "-s1" if width == 32 else "-s4", self.disk)
+            with self.disk.open("r+b") as f:
+                f.seek(offset)
+                f.write(b"\x03")
+            self.assertIn(b"Dirty bit is set", self.run_tool(
+                "fsck-fat", "-n", self.disk, status=1))
+            self.assertEqual(self.read_at(offset, 1), b"\x03")
+            self.run_tool("fsck-fat", "-p", self.disk, status=1)
+            self.assertEqual(self.read_at(offset, 1), b"\x02")
+
     def test_ext2(self):
         self.run_tool("mke2fs", "-b", "1024", self.disk)
         self.run_tool("e2label", self.disk, b"volume\xff")
