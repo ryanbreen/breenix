@@ -20,7 +20,7 @@ pub fn getpid(loops: usize, metrics: &mut Metrics) -> io::Result<()> {
     let start = Instant::now();
     let mut sum = 0u64;
     for _ in 0..loops {
-        sum = sum.wrapping_add(black_box(bbench::bench::getpid_syscall()));
+        sum = sum.wrapping_add(black_box(crate::bench::getpid_syscall()));
     }
     metrics.insert("getpid_ns", ns(start));
     metrics.insert("calls", loops as u64);
