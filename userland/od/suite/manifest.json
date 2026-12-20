@@ -1,6 +1,7 @@
 {
   "format": 1,
   "program": "od",
+  "provenance": "The pinned od exits 134 for -w0. Breenix diagnoses zero width and returns 1.",
   "binary": "od",
   "cases": [
     {"id": "numeric-offset", "argv": ["+2"], "source": "gnu"},
@@ -44,7 +45,7 @@
     {"id": "raw-argument", "argv": [{"hex": "78ff2de9"}], "source": "gnu"},
     {"id": "raw-name", "argv": [{"hex": "642f78ff2de9"}], "source": "gnu"},
     {"id": "raw-input", "argv": [], "source": "gnu"},
-    {"id": "zero-width", "argv": ["-w0"], "source": "gnu"},
+    {"id": "zero-width", "argv": ["-w0"], "source": "manual"},
     {"id": "suffix", "argv": ["-B", "-N1KiB", "--endian=b"], "source": "gnu"},
     {"id": "round-even", "argv": ["-tf4"], "source": "gnu"},
     {"id": "traditional", "argv": ["--traditional", "+1"], "source": "gnu"},

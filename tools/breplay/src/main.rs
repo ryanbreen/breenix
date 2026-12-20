@@ -1051,6 +1051,27 @@ fn run() -> Result<bool> {
         .op("resolve suite path")?;
     let root = PathBuf::from(args.next().ok_or(USAGE)?);
     let suite = Suite::parse(&fs::read_to_string(path.join("manifest.json")).op("read manifest")?)?;
+    let oracle = path.join("golden/ORACLE");
+    if oracle.try_exists().op("locate reference versions")? {
+        let release = include_str!("../../../userland/COREUTILS-REFERENCE").trim();
+        for row in fs::read_to_string(oracle)
+            .op("read reference versions")?
+            .lines()
+        {
+            let version = row.rsplit('\t').next().unwrap_or_default();
+            if version.contains("coreutils")
+                && version
+                    .strip_prefix("coreutils ")
+                    .and_then(|v| v.split('-').next())
+                    != Some(release)
+            {
+                return Err(format!(
+                    "expected coreutils {release}, recapture with bcapture --linux: {row}"
+                )
+                .into());
+            }
+        }
+    }
     if rooted {
         root_suite(&suite, package.as_deref())?;
     }

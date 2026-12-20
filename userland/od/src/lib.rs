@@ -297,12 +297,15 @@ fn dump(
                 width = Some(if o.value.is_none() {
                     32
                 } else {
-                    number(v).map_err(|_| {
-                        io::Error::other(format!(
-                            "invalid -w argument ‘{}’",
-                            bu_diag::option_value(o.value.unwrap())
-                        ))
-                    })? as usize
+                    let Ok(n) = number(v) else {
+                        let mut err = io::stderr().lock();
+                        err.write_all(b"od: invalid -w argument '")?;
+                        err.write_all(o.value.unwrap().as_encoded_bytes())?;
+                        writeln!(err, "'")?;
+                        status.set(1);
+                        return Ok(());
+                    };
+                    n as usize
                 })
             }
             "output-duplicates" => verbose = true,

@@ -1,16 +1,16 @@
-collision	Homebrew gmv	mv (GNU coreutils) 9.12
-backup	Homebrew gmv	mv (GNU coreutils) 9.12
-skip	Homebrew gmv	mv (GNU coreutils) 9.12
-update	Homebrew gmv	mv (GNU coreutils) 9.12
-decline	Homebrew gmv	mv (GNU coreutils) 9.12
-missing	Homebrew gmv	mv (GNU coreutils) 9.12
-byte-ff	Homebrew gmv	mv (GNU coreutils) 9.12
-byte-latin	Homebrew gmv	mv (GNU coreutils) 9.12
-argument-ff	Homebrew gmv	mv (GNU coreutils) 9.12
-input-ff	Homebrew gmv	mv (GNU coreutils) 9.12
-argument-latin	Homebrew gmv	mv (GNU coreutils) 9.12
-input-latin	Homebrew gmv	mv (GNU coreutils) 9.12
-conflict-0	Homebrew gmv	mv (GNU coreutils) 9.12
-conflict-1	Homebrew gmv	mv (GNU coreutils) 9.12
+collision	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3
+backup	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3
+skip	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3
+update	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3
+decline	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3
+missing	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3
+byte-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3
+byte-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3
+argument-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3
+input-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3
+argument-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3
+input-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3
+conflict-0	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3
+conflict-1	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3
 accept	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3
 target	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mv	coreutils 9.7-3

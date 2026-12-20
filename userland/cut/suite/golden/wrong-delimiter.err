@@ -1,3 +1,2 @@
-{prog}: an input delimiter makes sense
-	only when operating on fields
+{prog}: an input delimiter may be specified only when operating on fields
 Try '{prog} --help' for more information.

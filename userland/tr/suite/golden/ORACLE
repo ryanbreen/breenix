@@ -1,16 +1,16 @@
-case	Homebrew gtr	tr (GNU coreutils) 9.12
-delete	Homebrew gtr	tr (GNU coreutils) 9.12
-squeeze	Homebrew gtr	tr (GNU coreutils) 9.12
-short	Homebrew gtr	tr (GNU coreutils) 9.12
-repeat	Homebrew gtr	tr (GNU coreutils) 9.12
-range	Homebrew gtr	tr (GNU coreutils) 9.12
-raw-argument	Homebrew gtr	tr (GNU coreutils) 9.12
-raw-name	Homebrew gtr	tr (GNU coreutils) 9.12
-raw-input	Homebrew gtr	tr (GNU coreutils) 9.12
-sets-0	Homebrew gtr	tr (GNU coreutils) 9.12
-sets-1	Homebrew gtr	tr (GNU coreutils) 9.12
-sets-2	Homebrew gtr	tr (GNU coreutils) 9.12
-sets-3	Homebrew gtr	tr (GNU coreutils) 9.12
-sets-4	Homebrew gtr	tr (GNU coreutils) 9.12
-sets-5	Homebrew gtr	tr (GNU coreutils) 9.12
-invalid-literal	Homebrew gtr	tr (GNU coreutils) 9.12
+case	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tr	coreutils 9.7-3
+delete	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tr	coreutils 9.7-3
+squeeze	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tr	coreutils 9.7-3
+short	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tr	coreutils 9.7-3
+repeat	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tr	coreutils 9.7-3
+range	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tr	coreutils 9.7-3
+raw-argument	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tr	coreutils 9.7-3
+raw-name	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tr	coreutils 9.7-3
+raw-input	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tr	coreutils 9.7-3
+sets-0	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tr	coreutils 9.7-3
+sets-1	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tr	coreutils 9.7-3
+sets-2	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tr	coreutils 9.7-3
+sets-3	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tr	coreutils 9.7-3
+sets-4	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tr	coreutils 9.7-3
+sets-5	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tr	coreutils 9.7-3
+invalid-literal	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tr	coreutils 9.7-3

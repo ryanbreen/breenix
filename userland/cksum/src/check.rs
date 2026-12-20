@@ -23,7 +23,7 @@ fn length(s: &str) -> Option<usize> {
 }
 
 impl Algorithm {
-    fn tagged(label: &str, cksum: bool) -> Option<Self> {
+    fn tagged(label: &str) -> Option<Self> {
         Some(match label {
             "MD5" => Self::Md5,
             "SHA1" => Self::Sha1,
@@ -35,47 +35,23 @@ impl Algorithm {
                 }
                 Self::Blake(n)
             }
-            _ => {
-                let (sha3, bits) = if let Some(bits) = label.strip_prefix("SHA3-") {
-                    (true, bits)
-                } else if cksum && label.starts_with("SHA2-") {
-                    (false, &label[5..])
-                } else {
-                    (false, label.strip_prefix("SHA")?)
-                };
-                let n = length(bits)?;
-                if !matches!(n, 224 | 256 | 384 | 512) {
-                    return None;
-                }
-                if sha3 {
-                    Self::Sha3(n)
-                } else {
-                    Self::Sha2(n)
-                }
-            }
+            "SHA224" => Self::Sha2(224),
+            "SHA256" => Self::Sha2(256),
+            "SHA384" => Self::Sha2(384),
+            "SHA512" => Self::Sha2(512),
+            _ => return None,
         })
     }
 
     fn accepts(self, other: Self) -> bool {
-        self == other
-            || matches!(
-                (self, other),
-                (Self::Sha2(0), Self::Sha2(_))
-                    | (Self::Sha3(0), Self::Sha3(_))
-                    | (Self::Blake(0), Self::Blake(_))
-            )
+        self == other || matches!((self, other), (Self::Blake(0), Self::Blake(_)))
     }
 
     fn with_size(self, bits: usize) -> Option<Self> {
         match self {
             Self::Md5 if bits == 128 => Some(self),
             Self::Sha1 if bits == 160 => Some(self),
-            Self::Sha2(n) if (n == 0 || n == bits) && matches!(bits, 224 | 256 | 384 | 512) => {
-                Some(Self::Sha2(bits))
-            }
-            Self::Sha3(n) if (n == 0 || n == bits) && matches!(bits, 224 | 256 | 384 | 512) => {
-                Some(Self::Sha3(bits))
-            }
+            Self::Sha2(n) if n == bits => Some(self),
             Self::Blake(n) if (n == 0 || n == bits) && (8..=512).contains(&bits) => {
                 Some(Self::Blake(bits))
             }
@@ -138,16 +114,19 @@ fn parse(
     let line = line.strip_prefix(b"\\").unwrap_or(line);
     let end = line.iter().position(|b| matches!(b, b' ' | b'\t' | b'('))?;
     let first = &line[..end];
-    let tag = std::str::from_utf8(first)
-        .ok()
-        .and_then(|label| Algorithm::tagged(label, cksum));
+    let tag = std::str::from_utf8(first).ok().and_then(Algorithm::tagged);
     let (algorithm, hash, name) = if let Some(alg) = tag {
         if selected.is_some_and(|a| !a.accepts(alg)) {
             return None;
         }
         *current = alg;
         let rest = &line[end..];
-        let rest = rest.strip_prefix(b" ").unwrap_or(rest).strip_prefix(b"(")?;
+        let rest = if cksum {
+            rest.trim_ascii_start()
+        } else {
+            rest.strip_prefix(b" ").unwrap_or(rest)
+        }
+        .strip_prefix(b"(")?;
         // Names may themselves contain parentheses and equals signs.
         let close = rest.iter().rposition(|&b| b == b')')?;
         let digest = rest[close + 1..]
@@ -284,18 +263,8 @@ impl Options {
             if self.status {
                 continue;
             }
-            if diag.0 == "sha256sum" {
-                let escape = record
-                    .name
-                    .iter()
-                    .any(|b| matches!(b, b'\\' | b'\n' | b'\r'));
-                if escape {
-                    out.write_all(b"\\")?;
-                }
-                super::filename(out, &record.name, escape)?;
-            } else {
-                write!(out, "{}", quoted(path))?;
-            }
+            let escape = super::escape_prefix(out, &record.name)?;
+            super::filename(out, &record.name, escape)?;
             writeln!(out, ": {status}")?;
             out.flush()?;
         }

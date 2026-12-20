@@ -1,14 +1,14 @@
-minus	Homebrew ghead	head (GNU coreutils) 9.12
-bytes	Homebrew ghead	head (GNU coreutils) 9.12
-header	Homebrew ghead	head (GNU coreutils) 9.12
-directory	Homebrew ghead	head (GNU coreutils) 9.12
-raw-argument	Homebrew ghead	head (GNU coreutils) 9.12
-raw-name	Homebrew ghead	head (GNU coreutils) 9.12
-raw-input	Homebrew ghead	head (GNU coreutils) 9.12
-old-count	Homebrew ghead	head (GNU coreutils) 9.12
-zero-size	Homebrew ghead	head (GNU coreutils) 9.12
-directory-first	Homebrew ghead	head (GNU coreutils) 9.12
-first	Homebrew ghead	head (GNU coreutils) 9.12
-blocks	Homebrew ghead	head (GNU coreutils) 9.12
-override	Homebrew ghead	head (GNU coreutils) 9.12
-traditional-number	Homebrew ghead	head (GNU coreutils) 9.12
+minus	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 head	coreutils 9.7-3
+bytes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 head	coreutils 9.7-3
+header	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 head	coreutils 9.7-3
+directory	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 head	coreutils 9.7-3
+raw-argument	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 head	coreutils 9.7-3
+raw-name	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 head	coreutils 9.7-3
+raw-input	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 head	coreutils 9.7-3
+old-count	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 head	coreutils 9.7-3
+zero-size	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 head	coreutils 9.7-3
+directory-first	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 head	coreutils 9.7-3
+first	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 head	coreutils 9.7-3
+blocks	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 head	coreutils 9.7-3
+override	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 head	coreutils 9.7-3
+traditional-number	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 head	coreutils 9.7-3

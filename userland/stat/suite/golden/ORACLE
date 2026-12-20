@@ -1,13 +1,13 @@
-fields	Homebrew gstat	stat (GNU coreutils) 9.12
-escapes	Homebrew gstat	stat (GNU coreutils) 9.12
-filesystem	Homebrew gstat	stat (GNU coreutils) 9.12
-invalid	Homebrew gstat	stat (GNU coreutils) 9.12
-precision	Homebrew gstat	stat (GNU coreutils) 9.12
+fields	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 stat	coreutils 9.7-3
+escapes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 stat	coreutils 9.7-3
+filesystem	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 stat	coreutils 9.7-3
+invalid	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 stat	coreutils 9.7-3
+precision	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 stat	coreutils 9.7-3
 raw-bytes	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 stat	coreutils 9.7-3
-invalid-directive	Homebrew gstat	stat (GNU coreutils) 9.12
-padded-percent	Homebrew gstat	stat (GNU coreutils) 9.12
-incomplete-directive	Homebrew gstat	stat (GNU coreutils) 9.12
-unknown-escapes	Homebrew gstat	stat (GNU coreutils) 9.12
-raw-file	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e stat	stat (GNU coreutils) 9.1
-byte-precision	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e stat	stat (GNU coreutils) 9.1
-volume-stdin	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e stat	stat (GNU coreutils) 9.1
+invalid-directive	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 stat	coreutils 9.7-3
+padded-percent	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 stat	coreutils 9.7-3
+incomplete-directive	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 stat	coreutils 9.7-3
+unknown-escapes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 stat	coreutils 9.7-3
+raw-file	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 stat	coreutils 9.7-3
+byte-precision	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 stat	coreutils 9.7-3
+volume-stdin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 stat	coreutils 9.7-3

@@ -330,7 +330,10 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
             "total" => settings.total = true,
             "separate-dirs" => settings.separate = true,
             "summarize" => summary = true,
-            "max-depth" => match value.parse::<usize>() {
+            "max-depth" => match value.strip_prefix('-').map_or_else(
+                || value.parse::<usize>(),
+                |digits| digits.parse::<usize>().map(usize::wrapping_neg),
+            ) {
                 Ok(depth) => settings.depth = Some(depth),
                 Err(_) => {
                     return DIAG.usage(
@@ -379,11 +382,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
                     n.get()
                 } else {
                     return DIAG.error(
-                        format!(
-                            "invalid -t argument {}",
-                            String::from_utf8(Style::Locale.quote_bytes(raw.as_bytes()))
-                                .expect("locale quoting escapes invalid bytes")
-                        ),
+                        format!("invalid -t argument {}", bu_quote::diagnostic(raw)),
                         1,
                     );
                 };
@@ -473,10 +472,9 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
                     format!(
                         "invalid argument {} for ‘time style’
 Valid arguments are:
-  - full-iso
-  - long-iso
-  - iso
-  - +FORMAT (e.g., +%H:%M) for a 'date'-style format",
+  - ‘full-iso’
+  - ‘long-iso’
+  - ‘iso’",
                         String::from_utf8(Style::Locale.quote_bytes(s))
                             .expect("locale quoting escapes invalid bytes")
                     ),

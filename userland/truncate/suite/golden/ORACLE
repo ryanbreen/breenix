@@ -1,11 +1,11 @@
-extend	Homebrew gtruncate	truncate (GNU coreutils) 9.12
-missing	Homebrew gtruncate	truncate (GNU coreutils) 9.12
-reference	Homebrew gtruncate	truncate (GNU coreutils) 9.12
-bad	Homebrew gtruncate	truncate (GNU coreutils) 9.12
-byte-ff	Homebrew gtruncate	truncate (GNU coreutils) 9.12
-byte-latin	Homebrew gtruncate	truncate (GNU coreutils) 9.12
-scaled-zero	Homebrew gtruncate	truncate (GNU coreutils) 9.12
-argument-ff	Homebrew gtruncate	truncate (GNU coreutils) 9.12
-input-ff	Homebrew gtruncate	truncate (GNU coreutils) 9.12
-argument-latin	Homebrew gtruncate	truncate (GNU coreutils) 9.12
-input-latin	Homebrew gtruncate	truncate (GNU coreutils) 9.12
+extend	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 truncate	coreutils 9.7-3
+missing	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 truncate	coreutils 9.7-3
+reference	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 truncate	coreutils 9.7-3
+bad	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 truncate	coreutils 9.7-3
+byte-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 truncate	coreutils 9.7-3
+byte-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 truncate	coreutils 9.7-3
+scaled-zero	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 truncate	coreutils 9.7-3
+argument-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 truncate	coreutils 9.7-3
+input-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 truncate	coreutils 9.7-3
+argument-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 truncate	coreutils 9.7-3
+input-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 truncate	coreutils 9.7-3

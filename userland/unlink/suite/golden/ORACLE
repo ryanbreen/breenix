@@ -1,9 +1,9 @@
-remove	Homebrew gunlink	unlink (GNU coreutils) 9.12
-absent	Homebrew gunlink	unlink (GNU coreutils) 9.12
-extra	Homebrew gunlink	unlink (GNU coreutils) 9.12
-byte-ff	Homebrew gunlink	unlink (GNU coreutils) 9.12
-byte-latin	Homebrew gunlink	unlink (GNU coreutils) 9.12
-argument-ff	Homebrew gunlink	unlink (GNU coreutils) 9.12
-input-ff	Homebrew gunlink	unlink (GNU coreutils) 9.12
-argument-latin	Homebrew gunlink	unlink (GNU coreutils) 9.12
-input-latin	Homebrew gunlink	unlink (GNU coreutils) 9.12
+remove	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 unlink	coreutils 9.7-3
+absent	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 unlink	coreutils 9.7-3
+extra	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 unlink	coreutils 9.7-3
+byte-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 unlink	coreutils 9.7-3
+byte-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 unlink	coreutils 9.7-3
+argument-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 unlink	coreutils 9.7-3
+input-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 unlink	coreutils 9.7-3
+argument-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 unlink	coreutils 9.7-3
+input-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 unlink	coreutils 9.7-3

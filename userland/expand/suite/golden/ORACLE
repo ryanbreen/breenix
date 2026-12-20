@@ -1,10 +1,10 @@
-initial	Homebrew gexpand	expand (GNU coreutils) 9.12
-stops	Homebrew gexpand	expand (GNU coreutils) 9.12
-bad	Homebrew gexpand	expand (GNU coreutils) 9.12
-raw-argument	Homebrew gexpand	expand (GNU coreutils) 9.12
-raw-name	Homebrew gexpand	expand (GNU coreutils) 9.12
-raw-input	Homebrew gexpand	expand (GNU coreutils) 9.12
-old-tabs	Homebrew gexpand	expand (GNU coreutils) 9.12
-bad-tabs	Homebrew gexpand	expand (GNU coreutils) 9.12
-raw-option-value	Homebrew gexpand	expand (GNU coreutils) 9.12
-numeric-stops	Homebrew gexpand	expand (GNU coreutils) 9.12
+initial	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 expand	coreutils 9.7-3
+stops	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 expand	coreutils 9.7-3
+bad	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 expand	coreutils 9.7-3
+raw-argument	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 expand	coreutils 9.7-3
+raw-name	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 expand	coreutils 9.7-3
+raw-input	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 expand	coreutils 9.7-3
+old-tabs	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 expand	coreutils 9.7-3
+bad-tabs	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 expand	coreutils 9.7-3
+raw-option-value	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 expand	coreutils 9.7-3
+numeric-stops	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 expand	coreutils 9.7-3

@@ -1,16 +1,16 @@
-versions	Homebrew gls	ls (GNU coreutils) 9.12
-sizes	Homebrew gls	ls (GNU coreutils) 9.12
-time	Homebrew gls	ls (GNU coreutils) 9.12
-recursive	Homebrew gls	ls (GNU coreutils) 9.12
-long	Homebrew gls	ls (GNU coreutils) 9.12
-fallback	Homebrew gls	ls (GNU coreutils) 9.12
-colors	Homebrew gls	ls (GNU coreutils) 9.12
-offsets	Homebrew gls	ls (GNU coreutils) 9.12
-raw-bytes	Homebrew gls	ls (GNU coreutils) 9.12
-option-prefixes	Homebrew gls	ls (GNU coreutils) 9.12
-raw-entry	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e ls	ls (GNU coreutils) 9.1
-dangling-target	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e ls	ls (GNU coreutils) 9.1
-aligned-quotes	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e ls	ls (GNU coreutils) 9.1
+versions	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+sizes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+time	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+recursive	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+long	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+fallback	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+colors	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+offsets	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+raw-bytes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+option-prefixes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+raw-entry	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+dangling-target	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+aligned-quotes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
 proc-self-fd	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 ls	coreutils 9.7-3
 fd-color	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 ls	coreutils 9.7-3
 fd-classify	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 ls	coreutils 9.7-3
