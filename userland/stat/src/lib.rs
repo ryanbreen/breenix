@@ -320,9 +320,25 @@ impl<'a> Field<'a> {
             b'T' => return self.number(minor(m.rdev()), 'x'),
             b'u' => m.uid().into(),
 
-            // Breenix has no birth-time field in stat.
-            b'w' => return self.text("-".into()),
-            b'W' => return self.time(zone, 0, 0, false),
+            b'w' | b'W' => {
+                let Ok(created) = m.created() else {
+                    return if code == b'w' {
+                        self.text("-".into())
+                    } else {
+                        self.time(zone, 0, 0, false)
+                    };
+                };
+                let nanos = match created.duration_since(std::time::UNIX_EPOCH) {
+                    Ok(t) => t.as_nanos() as i128,
+                    Err(e) => -(e.duration().as_nanos() as i128),
+                };
+                return self.time(
+                    zone,
+                    nanos.div_euclid(1_000_000_000) as i64,
+                    nanos.rem_euclid(1_000_000_000) as i64,
+                    code == b'w',
+                );
+            }
             b'x' | b'X' => return self.time(zone, m.atime(), m.atime_nsec(), code == b'x'),
             b'y' | b'Y' => return self.time(zone, m.mtime(), m.mtime_nsec(), code == b'y'),
             b'z' | b'Z' => return self.time(zone, m.ctime(), m.ctime_nsec(), code == b'z'),
@@ -431,14 +447,18 @@ impl Format<'_> {
                     continue;
                 }
                 b'n' | b'N' if code == b'n' || matches!(record, Record::File(_)) => {
-                    let mut text = self.quote.quote_bytes(name);
+                    // Only an explicit format requests filename quoting.
+                    let style = if self.custom.is_some() {
+                        self.quote
+                    } else {
+                        Style::Literal
+                    };
+                    let mut text = style.quote_bytes(name);
                     if code == b'N' && matches!(record,Record::File(m) if m.is_symlink()) {
                         let target = fs::read_link(path)?;
                         text.extend_from_slice(b" -> ");
                         text.extend_from_slice(
-                            &self
-                                .quote
-                                .quote_bytes(target.as_os_str().as_encoded_bytes()),
+                            &style.quote_bytes(target.as_os_str().as_encoded_bytes()),
                         );
                     }
                     field.write_name(out, &text)?;

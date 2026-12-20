@@ -256,7 +256,6 @@ impl Options {
             report.valid += 1;
             current = record.algorithm;
             let path = OsStr::from_bytes(&record.name);
-            let quoted = quoted(path);
             if self.debug {
                 diag.error(
                     format_args!("{}: portable Rust implementation", record.algorithm.label()),
@@ -278,12 +277,20 @@ impl Options {
                 Err(e) if self.ignore_missing && e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => {
                     report.unreadable += 1;
-                    diag.error(format!("{quoted}: {}", bu_diag::file_error(&e)), 1);
+                    diag.error(format!("{}: {}", quoted(path), bu_diag::file_error(&e)), 1);
                     "FAILED open or read"
                 }
             };
             if !self.status {
-                writeln!(out, "{quoted}: {status}")?;
+                let escape = record
+                    .name
+                    .iter()
+                    .any(|b| matches!(b, b'\\' | b'\n' | b'\r'));
+                if escape {
+                    out.write_all(b"\\")?;
+                }
+                super::filename(out, &record.name, escape)?;
+                writeln!(out, ": {status}")?;
                 out.flush()?;
             }
         }

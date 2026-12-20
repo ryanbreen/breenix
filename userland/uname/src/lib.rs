@@ -113,18 +113,23 @@ pub fn run_with_args(
 
 fn render(fields: &[std::ffi::OsString; 6], selected: &[&str]) -> Vec<u8> {
     let [kernel, node, release, version, machine, _] = fields;
+    let os = if kernel == "Linux" {
+        std::ffi::OsStr::new("GNU/Linux")
+    } else {
+        kernel.as_os_str()
+    };
     let labeled = selected.contains(&"all-labeled");
     let all = labeled || selected.contains(&"all");
     let mut result = Vec::new();
     for (option, label, value) in [
-        ("kernel-name", "Kernel name", Some(kernel)),
+        ("kernel-name", "Kernel name", Some(kernel.as_os_str())),
         ("nodename", "Node name", Some(node)),
         ("kernel-release", "Kernel release", Some(release)),
         ("kernel-version", "Kernel version", Some(version)),
         ("machine", "Machine", Some(machine)),
         ("processor", "Processor", None),
         ("hardware-platform", "Hardware platform", None),
-        ("operating-system", "Operating system", Some(kernel)),
+        ("operating-system", "Operating system", Some(os)),
     ] {
         if if all {
             value.is_some()
