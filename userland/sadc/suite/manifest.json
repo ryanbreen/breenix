@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "program": "sadc",
+  "binary": "sadc",
+  "cases": [
+    {
+      "id": "invalid",
+      "argv": [
+        "-C",
+        "sample",
+        "-L",
+        "bad"
+      ],
+      "source": "gnu",
+      "fixture": "snapshot"
+    },
+    {
+      "id": "metrics",
+      "argv": [
+        "-S",
+        "DISK",
+        "1",
+        "1",
+        "bad"
+      ],
+      "source": "gnu",
+      "fixture": "snapshot"
+    }
+  ]
+}

@@ -330,6 +330,17 @@ slabtop = { path = "../../slabtop" }
 beep = { path = "../../beep" }
 lsipc = { path = "../../lsipc" }
 lsfd = { path = "../../lsfd" }
+iostat = { path = "../../iostat" }
+irqtop = { path = "../../irqtop" }
+lsirq = { path = "../../lsirq" }
+pidstat = { path = "../../pidstat" }
+prtstat = { path = "../../prtstat" }
+pslog = { path = "../../pslog" }
+sa1 = { path = "../../sa1" }
+sa2 = { path = "../../sa2" }
+sadc = { path = "../../sadc" }
+sadf = { path = "../../sadf" }
+sar = { path = "../../sar" }
 mpstat = { path = "../../mpstat" }
 snice = { path = "../../snice" }
 skill = { path = "../../skill" }

@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "program": "pslog",
+  "binary": "pslog",
+  "cases": [
+    {
+      "id": "missing",
+      "argv": [
+        "99999999"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "paths",
+      "argv": [
+        "42"
+      ],
+      "source": "manual",
+      "fixture": "paths",
+      "env": {
+        "BREENIX_SYSROOT": "."
+      }
+    }
+  ]
+}

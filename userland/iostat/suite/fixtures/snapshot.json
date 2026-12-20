@@ -1,0 +1,23 @@
+{
+  "entries": [
+    {
+      "path": "proc",
+      "kind": "directory"
+    },
+    {
+      "path": "proc/stat",
+      "kind": "file",
+      "text": "cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 100 0 100 800 0 0 0 0 0 0\n"
+    },
+    {
+      "path": "proc/uptime",
+      "kind": "file",
+      "text": "10.00 8.00\n"
+    },
+    {
+      "path": "proc/diskstats",
+      "kind": "file",
+      "text": "8 0 sda 100 0 2000 10 300 0 4000 20 0 20 30 0 0 0 0 0 0\n"
+    }
+  ]
+}

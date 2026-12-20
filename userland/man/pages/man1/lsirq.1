@@ -1,0 +1,21 @@
+.TH LSIRQ 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+lsirq \- list interrupt counts
+.SH SYNOPSIS
+.B lsirq [\-nJPS] [\-i FILE] [\-C CPUS] [\-o LIST] [\-s COLUMN] [\-t MIN]
+.SH DESCRIPTION
+Sum the per-CPU columns in /proc/interrupts. Use \-S for soft
+interrupts or \-i to read a saved table. Use \-C to select a
+comma list of CPU numbers and ranges.
+.PP
+Select IRQ, TOTAL, and NAME with \-o, or prefix the list with + to
+append columns. Use \-s to sort and \-t to set the minimum total.
+Use \-n to omit headings, \-J for JSON, or \-P for quoted pairs.
+.SH LIMITATIONS
+Breenix exposes /proc/interrupts on ARM64 only. Live reports on x86-64
+require kernel support for that file. Neither architecture exposes
+/proc/softirqs, so \-S requires a saved snapshot on Breenix.
+.SH ENVIRONMENT
+BREENIX_SYSROOT selects a snapshot directory containing proc.
+.SH SEE ALSO
+proc_interrupts(5)

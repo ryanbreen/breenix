@@ -1,0 +1,20 @@
+.TH SADF 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+sadf \- export archived activity
+.SH SYNOPSIS
+.B sadf [\-d | \-j | \-J | \-x | \-p] [INTERVAL [COUNT]] [FILE] [\-\- REPORTS]
+.SH DESCRIPTION
+Read a Wonderland activity file or the current daily log.
+A directory selects its daily file. Use \-p for tab-separated fields
+(the default), \-d for semicolon-separated rows, \-j for JSON,
+\-J for one JSON object per line, or \-x for XML.
+.PP
+Timestamps use UTC. Use \-T for local time or \-U for epoch seconds.
+Select processors with \-P and include comments with \-C.
+After two dashes, pass sar selectors. For example,
+.B sadf \-j activity \-\- \-r
+exports memory readings.
+.SH ENVIRONMENT
+SA_DIR selects the daily log directory. S_TIME_DEF_TIME=UTC selects UTC for daily names.
+.SH SEE ALSO
+sar(1), sa1(8), sa2(8), sadc(8)
