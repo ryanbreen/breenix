@@ -1,6 +1,7 @@
 """Run Desktop::launch's baseline and acknowledgment against readback records."""
 from pathlib import Path
 import json
+import re
 import tempfile
 import unittest
 
@@ -21,6 +22,8 @@ class LaunchIdentity(unittest.TestCase):
         screen = item(desktop, 'impl Screen {')
         observation = item(desktop, 'impl WaitObservation {')
         fixture = (ROOT / 'tests/fixtures/a3_launch_identity.rs').read_text()
+        # The record carries the pixel the production check waits for, whatever the look's colour.
+        ready = re.search(r'\.pixel\([^)]*\)\.ok\(\) == Some\((0x[0-9a-fA-F_]+)\)', ack).group(1)
         for token, body in {
             '@BASELINE@': baseline,
             '@ACK@': ack,
@@ -29,6 +32,7 @@ class LaunchIdentity(unittest.TestCase):
             '@OBSERVATION@': observation,
             '@VALIDATE@': item(window, 'pub enum ObservationKind') + '\n'
                 + item(window, 'pub fn validate_scanout_observation('),
+            '@READY@': ready,
             '@QUAD@': item(desktop, 'pub fn quad('),
             '@DIAGNOSTIC@': item(desktop, 'pub fn failure_diagnostic('),
         }.items():

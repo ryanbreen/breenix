@@ -372,8 +372,30 @@ static ALT: Theme = Theme {
     icons: ICONS.tinted(Tint::Negative),
 };
 
-static LOOKS: [(&str, &Theme); 3] = [("current", &CURRENT), ("fixture", &FIXTURE), ("alt", &ALT)];
-static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+const NAMES: [&str; 3] = ["current", "fixture", "alt"];
+static LOOKS: [&Theme; 3] = [&CURRENT, &FIXTURE, &ALT];
+static ACTIVE: AtomicUsize = AtomicUsize::new(built_look());
+
+/// The look a build starts with: the one `BREENIX_LOOK` names while it compiles, as
+/// `scripts/gui-style-guard.sh` sets it for host tests, or the product's. Image builds leave it
+/// unset, and a Breenix program takes bwm.conf's `look=` when it opens its first window.
+const fn built_look() -> usize {
+    if let Some(name) = option_env!("BREENIX_LOOK") {
+        let mut index = 0;
+        while index < NAMES.len() {
+            let (look, name) = (NAMES[index].as_bytes(), name.as_bytes());
+            let mut same = look.len() == name.len();
+            let mut at = 0;
+            while same && at < look.len() {
+                same = look[at] == name[at];
+                at += 1;
+            }
+            if same { return index; }
+            index += 1;
+        }
+    }
+    0
+}
 
 impl Theme {
     /// The product's look.
@@ -388,12 +410,12 @@ impl Theme {
     pub fn alt() -> Self { ALT }
 
     /// The look this process draws with.
-    pub fn active() -> &'static Theme { LOOKS[ACTIVE.load(Ordering::Relaxed)].1 }
+    pub fn active() -> &'static Theme { LOOKS[ACTIVE.load(Ordering::Relaxed)] }
 
     /// Draw with the look called `name` from here on. Returns false, and keeps the
     /// look in use, for an unknown name.
     pub fn select(name: &str) -> bool {
-        let found = LOOKS.iter().position(|(look, _)| *look == name);
+        let found = NAMES.iter().position(|look| *look == name);
         if let Some(index) = found { ACTIVE.store(index, Ordering::Relaxed); }
         found.is_some()
     }

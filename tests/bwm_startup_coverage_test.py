@@ -30,7 +30,9 @@ impl Font{fn prepare(&mut self,texts:&[&[u8]],size:f32,lcd:bool)->Result<(),Stri
  @BODY@
  // One batch for each size: the bars' labels, then the titles.
  let font=font.unwrap();assert_eq!(font.seen.len(),2);
- for (size,text) in [(look().label_size,&b"0123456789: ETBreenixTerminalWM client 11"[..]),(look().title_size,b"TerminalWM client 11")]{
+ // The bars draw the look's own text (the desktop's name and a clock's characters) and the titles.
+ let labels=[look::CHROME_TEXT.concat(),b"TerminalWM client 11".to_vec()].concat();
+ for (size,text) in [(look().label_size,&labels[..]),(look().title_size,b"TerminalWM client 11")]{
   let (_,seen)=font.seen.iter().find(|(bits,_)|*bits==text_size(size).to_bits()).expect("a chrome size was not prepared");
   for b in text{assert!(seen.contains(b),"cold startup coverage for {} at {size}",*b as char);}
  }

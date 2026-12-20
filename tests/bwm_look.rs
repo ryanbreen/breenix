@@ -1,10 +1,11 @@
-//! The window chrome's geometry and focus styling (ruling DEV-536), in its three looks.
+//! The window chrome's outline, border and shadow in each focus state (ruling DEV-536), in its
+//! three looks. Which look reads better is the operator's call, not a test's (DEV-543(2)(d)).
 
 #[path = "../userspace/programs/src/bwm/look.rs"]
 #[allow(dead_code)] // The colours bwm draws with are not all read here.
 mod look;
 
-use look::{Look, Piece, Rect, Rgb};
+use look::{Look, Piece, Rect};
 
 const FRAME: Rect = [300, 200, 1111, 777];
 const LOOKS: [&Look; 3] = [&Look::CURRENT, &Look::FIXTURE, &Look::ALT];
@@ -95,30 +96,5 @@ fn the_outline_rounds_all_four_corners_alike() {
         let small = [0, 0, 60, 2 * look.radius - 1];
         assert_eq!(look.outline(small, 1), [small]);
         assert!(look.shadow_pieces(small, true, 1, [-99, -99, 99, 99]).is_empty());
-    }
-}
-
-#[test]
-fn focus_reads_as_light_and_depth_and_not_as_a_saturated_fill() {
-    // The product's look: the fixture is saturated on purpose, and the alternate is light.
-    let look = &Look::CURRENT;
-    let light = |c: Rgb| c.iter().map(|&v| v as i32).sum::<i32>();
-    let spread = |c: Rgb| c.iter().max().unwrap() - c.iter().min().unwrap();
-    let (on, off) = (look.style(true), look.style(false));
-    assert!(light(on.title_text) > light(off.title_text) + 150);
-    assert!(light(on.title_top) > light(off.title_top) && light(on.title_bottom) > light(off.title_bottom));
-    for style in [on, off] {
-        assert!(light(style.title_top) > light(style.title_bottom), "no gradient");
-        assert_eq!(style.title_row(500, 34), style.title_bottom, "the body leaves the title bar's tone");
-        for tone in [style.title_top, style.title_bottom, style.border] {
-            assert!(spread(tone) <= 32, "{tone:?} is a saturated fill");
-        }
-    }
-    // Everywhere the unfocused shadow falls, the focused one is at least as dark.
-    for s in [1, 2] {
-        for x in FRAME[0] - 40 * s..FRAME[0] {
-            let (strong, weak) = (look.shadow_at(FRAME, true, s, x, 500), look.shadow_at(FRAME, false, s, x, 500));
-            assert!(strong >= weak && (weak == 0 || strong > weak), "s={s} x={x}: {strong} and {weak}");
-        }
     }
 }
