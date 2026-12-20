@@ -438,32 +438,39 @@ impl Options<'_> {
         let now = Zone::load(std::env::var("TZ").ok().as_deref())
             .and_then(|z| z.format(Timestamp::new(secs as i64, 0)?, "%Y-%m-%d-%H:%M:%S"))
             .map_err(|_| bad())?;
+        let mut result = Ok(());
         for (path, rule) in rules {
-            let name = path.as_os_str();
-            if name.as_bytes().contains(&b'\n') || name.as_bytes().contains(&b'"') {
-                return Err(bad());
-            }
-            report(b"considering log ", name)?;
-            let m = match fs::symlink_metadata(&path) {
-                Err(e) if rule.missing && e.kind() == io::ErrorKind::NotFound => continue,
-                r => r?,
-            };
-            if !m.is_file() || m.nlink() != 1 {
-                return Err(io::Error::other("refusing linked or special log"));
-            }
-            let last = state.entry(name.to_owned()).or_insert_with(|| now.clone());
-            let rotate = (rule.empty || m.len() != 0)
-                && (self.force
-                    || rule.max.is_some_and(|n| m.len() > n)
-                    || m.len() >= rule.min && due(rule.interval, m.len(), last, &now)?);
-            if rotate {
-                report(b"log needs rotating", OsStr::new(""))?;
-                if !self.debug {
-                    rule.rotate(&path, m.mode() & 0o777)?;
-                    last.clone_from(&now)
+            let attempt = (|| -> io::Result<()> {
+                let name = path.as_os_str();
+                if name.as_bytes().contains(&b'\n') || name.as_bytes().contains(&b'"') {
+                    return Err(bad());
                 }
-            } else {
-                report(b"log does not need rotating", OsStr::new(""))?
+                report(b"considering log ", name)?;
+                let m = match fs::symlink_metadata(&path) {
+                    Err(e) if rule.missing && e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                    r => r?,
+                };
+                if !m.is_file() || m.nlink() != 1 {
+                    return Err(io::Error::other("refusing linked or special log"));
+                }
+                let last = state.entry(name.to_owned()).or_insert_with(|| now.clone());
+                let rotate = (rule.empty || m.len() != 0)
+                    && (self.force
+                        || rule.max.is_some_and(|n| m.len() > n)
+                        || m.len() >= rule.min && due(rule.interval, m.len(), last, &now)?);
+                if rotate {
+                    report(b"log needs rotating", OsStr::new(""))?;
+                    if !self.debug {
+                        rule.rotate(&path, m.mode() & 0o777)?;
+                        last.clone_from(&now)
+                    }
+                } else {
+                    report(b"log does not need rotating", OsStr::new(""))?
+                }
+                Ok(())
+            })();
+            if result.is_ok() {
+                result = attempt;
             }
         }
         if let Some(mut f) = handle.filter(|_| !self.debug) {
@@ -479,13 +486,56 @@ impl Options<'_> {
             f.set_len(bytes.len() as u64)?;
             f.sync_all()?
         }
-        Ok(())
+        result
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_log_preserves_weekly_rotation_on_both_sides() {
+        let root = std::env::temp_dir().join(format!("weekly-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let config = root.join("config");
+        let state = root.join("state");
+        let mut rules = String::new();
+        let mut dates = String::from("logrotate state -- version 2\n");
+        for name in ["a", "b", "c"] {
+            let path = root.join(name);
+            rules.push_str(&format!(
+                "\"{}\" {{\nweekly\nrotate 4\ncreate\n}}\n",
+                path.display()
+            ));
+            if name != "b" {
+                fs::write(&path, b"x").unwrap();
+                dates.push_str(&format!("\"{}\" 2000-1-1-0:0:0\n", path.display()));
+            }
+        }
+        fs::write(&config, rules).unwrap();
+        fs::write(&state, dates).unwrap();
+        let opts = Options {
+            state: &state,
+            force: false,
+            debug: false,
+            verbose: false,
+            wait: false,
+            skip: false,
+            log: None,
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                opts.execute(&[config.as_os_str()]).unwrap_err().kind(),
+                io::ErrorKind::NotFound
+            );
+        }
+        for name in ["a", "c"] {
+            assert_eq!(fs::read(root.join(format!("{name}.1"))).unwrap(), b"x");
+            assert!(!root.join(format!("{name}.2")).exists());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn copied_log_and_state_keep_non_text_names() {
         let root = std::env::temp_dir().join(format!("rotate-{}", std::process::id()));
