@@ -6,7 +6,7 @@ use bu_magic::{Limits, Tests};
 use bu_opt::{Arg, Spec};
 use std::{
     ffi::{OsStr, OsString},
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Read, Write},
     os::unix::ffi::OsStrExt,
     process::ExitCode,
 };
@@ -263,13 +263,37 @@ fn list(settings: &Settings, path: &OsStr, out: &mut impl Write) -> io::Result<b
         let (path, reason) = (bu_diag::option_value(path), bu_diag::file_error(&e));
         io::Error::other(format!("Cannot open `{path}' ({reason})"))
     };
-    let mut input = bu_io::input(path).map_err(failure)?;
+    let input = bu_io::input(path).map_err(failure)?;
+    let (names, failed) = each_name(settings, input, failure, out)?;
+    Ok(failed | group(settings, &names, out)?)
+}
+
+/// No system opens a path this long, so the rest of one is not kept.
+const NAME_LIMIT: usize = 8192;
+/// The memory for names that wait to be aligned. A longer list is aligned in
+/// parts.
+const NAMES_LIMIT: usize = 1 << 20;
+
+/// Gives the names that are still to be answered.
+fn each_name(
+    settings: &Settings,
+    mut input: impl BufRead,
+    failure: impl Fn(io::Error) -> io::Error,
+    out: &mut impl Write,
+) -> io::Result<(Vec<OsString>, bool)> {
     let mut names = Vec::new();
+    let mut held = 0;
     let mut line = Vec::new();
     let mut failed = false;
-    while input.read_until(b'\n', &mut line).map_err(failure)? != 0 {
+    loop {
+        let mut start = (&mut input).take(NAME_LIMIT as u64);
+        if start.read_until(b'\n', &mut line).map_err(&failure)? == 0 {
+            return Ok((names, failed));
+        }
         if line.last() == Some(&b'\n') {
             line.pop();
+        } else if line.len() == NAME_LIMIT {
+            input.skip_until(b'\n').map_err(&failure)?;
         }
         // A name cannot hold a NUL, so one ends it.
         let end = line.iter().position(|&b| b == 0).unwrap_or(line.len());
@@ -277,11 +301,16 @@ fn list(settings: &Settings, path: &OsStr, out: &mut impl Write) -> io::Result<b
         if settings.flush {
             failed |= answer(settings, &name, 0, out)?;
         } else {
+            held += name.len() + size_of::<OsString>();
             names.push(name);
+        }
+        if held >= NAMES_LIMIT {
+            failed |= group(settings, &names, out)?;
+            names.clear();
+            held = 0;
         }
         line.clear();
     }
-    Ok(failed | group(settings, &names, out)?)
 }
 
 fn group(
@@ -376,4 +405,23 @@ fn bad_bytes_in_a_name_are_escaped_and_counted() {
     let name = OsStr::from_bytes(b"caf\xc3\xa9\t\xff");
     assert_eq!(label(name, false), (b"caf\xc3\xa9\\011\\377".to_vec(), 12));
     assert_eq!(label(name, true), (name.as_bytes().to_vec(), 9));
+}
+
+#[test]
+fn a_list_is_read_in_bounded_parts() {
+    let answers = |list: &mut dyn BufRead| {
+        let mut out = Vec::new();
+        let settings = Settings::default();
+        let (names, _) = each_name(&settings, list, |e| e, &mut out).unwrap();
+        group(&settings, &names, &mut out).unwrap();
+        out
+    };
+    // One endless name is cut, and the next line is still a name.
+    let long = io::repeat(b'x').take(16 << 20);
+    let out = answers(&mut io::BufReader::new(long.chain(&b"\n/\n"[..])));
+    assert!(out.len() < 4 * NAME_LIMIT, "{} bytes", out.len());
+    assert!(out.ends_with(b" directory\n"));
+    // The first answers do not wait for the width of the last name.
+    let list = ["/\n".repeat(50_000), "/./././.".into()].concat();
+    assert!(answers(&mut list.as_bytes()).starts_with(b"/: directory\n"));
 }
