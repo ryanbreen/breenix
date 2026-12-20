@@ -17,6 +17,7 @@ Create an ext2 filesystem in a regular file.
   -N COUNT    Request this many inodes, rounded up by group
   -q          Suppress progress output
   --help      Show this guide
+  --version   Show the package version
 ";
 const OPTIONS: &[Spec] = &[
     Spec::new("t", Some('t'), Arg::Required),
@@ -26,8 +27,13 @@ const OPTIONS: &[Spec] = &[
     Spec::new("N", Some('N'), Arg::Required),
     Spec::new("q", Some('q'), Arg::Flag),
     Spec::new("help", None, Arg::Flag),
+    Spec::new("version", None, Arg::Flag),
 ];
-pub fn main(mut argv: impl Iterator<Item = OsString>) -> ExitCode {
+pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    run_with_args(env!("CARGO_PKG_VERSION"), argv)
+}
+
+pub fn run_with_args(version: &str, mut argv: impl Iterator<Item = OsString>) -> ExitCode {
     let prog = argv.next().unwrap_or_default();
     let name = Path::new(&prog)
         .file_name()
@@ -42,6 +48,9 @@ pub fn main(mut argv: impl Iterator<Item = OsString>) -> ExitCode {
         Ok(p) => p,
         Err(e) => return diag.usage_os(&e, 1),
     };
+    if parsed.options.iter().any(|o| o.name == "version") {
+        return diag.version(version, 0);
+    }
     if parsed.options.iter().any(|o| o.name == "help") {
         return diag.help(HELP, 0);
     }

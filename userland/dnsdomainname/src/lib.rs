@@ -30,5 +30,5 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         }
         args.push(arg)
     }
-    hostname::main(args.into_iter())
+    hostname::run_with_args("dnsdomainname", env!("CARGO_PKG_VERSION"), args.into_iter())
 }

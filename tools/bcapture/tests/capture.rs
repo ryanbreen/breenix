@@ -92,7 +92,7 @@ fn fixture_stdin_diagnostic_and_repeatability() {
 fn yes_prefixes_match_committed_streams_and_sigpipe() {
     let original = Path::new("../../userland/yes/suite");
     let tmp = tempdir().unwrap();
-    // Only the two prefix cases are portable. Leave Breenix wording manual.
+    // Capture the prefix cases alongside the GNU cases. Leave Breenix wording manual.
     let manifest = fs::read_to_string(original.join("manifest.json")).unwrap();
     let mut json = bu_case::json::Json::parse(&manifest).unwrap();
     use bu_case::json::Json;
@@ -102,15 +102,27 @@ fn yes_prefixes_match_committed_streams_and_sigpipe() {
     let Some(Json::Array(cases)) = fields.get_mut("cases") else {
         panic!()
     };
+    let mut ids = Vec::new();
     for case in cases {
         let Json::Object(case) = case else { panic!() };
         if case.contains_key("stdout_prefix_bytes") {
             case.insert("source".into(), "gnu".into());
         }
+        if matches!(case.get("source"), Some(Json::String(source)) if source == "gnu") {
+            let Json::String(id) = &case["id"] else {
+                panic!()
+            };
+            ids.push(id.clone());
+        }
     }
     fs::write(tmp.path().join("manifest.json"), json.to_string()).unwrap();
     capture(tmp.path());
-    for id in ["default-y", "multiple-strings"] {
+    for required in ["default-y", "multiple-strings"] {
+        assert!(ids.iter().any(|id| id == required), "missing {required}");
+    }
+    let golden = tmp.path().join("golden");
+    assert!(golden.join("ORACLE").is_file());
+    for id in &ids {
         for ext in ["out", "err", "status"] {
             let file = format!("golden/{id}.{ext}");
             assert_eq!(
@@ -120,7 +132,7 @@ fn yes_prefixes_match_committed_streams_and_sigpipe() {
             );
         }
     }
-    assert_eq!(fs::read_dir(tmp.path().join("golden")).unwrap().count(), 7);
+    assert_eq!(fs::read_dir(golden).unwrap().count(), 3 * ids.len() + 1);
 }
 
 #[test]

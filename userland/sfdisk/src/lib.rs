@@ -15,6 +15,7 @@ Read a sector-based partition script from standard input.
   -l, --list    Display partitions
   -q, --quiet   Omit progress messages
   -h, --help    Show this guide
+  --version     Show the package version
 Use label: dos or label: gpt before the partition lines.
 ";
 const OPTIONS: &[Spec] = &[
@@ -23,6 +24,7 @@ const OPTIONS: &[Spec] = &[
     Spec::new("json", Some('J'), Arg::Flag),
     Spec::new("quiet", Some('q'), Arg::Flag),
     Spec::new("help", Some('h'), Arg::Flag),
+    Spec::new("version", None, Arg::Flag),
 ];
 pub fn main(mut argv: impl Iterator<Item = OsString>) -> ExitCode {
     let prog = argv.next().unwrap_or_default();
@@ -39,6 +41,9 @@ pub fn main(mut argv: impl Iterator<Item = OsString>) -> ExitCode {
         Ok(p) => p,
         Err(e) => return diag.usage_os(&e, 1),
     };
+    if parsed.options.iter().any(|o| o.name == "version") {
+        return diag.version(env!("CARGO_PKG_VERSION"), 0);
+    }
     if parsed.options.iter().any(|o| o.name == "help") {
         return diag.help(HELP, 0);
     }

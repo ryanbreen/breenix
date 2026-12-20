@@ -13,6 +13,7 @@ const HELP: &str = "Usage: mkpasswd [OPTIONS] [PASSWORD [SALT]]
   -R, --rounds N      Select the iteration count, 1000 through 999999999.
   -s, --stdin         Read the first line, up to 1024 bytes.
   -h, --help          Show these options.
+  --version           Show the package version.
 Use standard input or the terminal prompt to keep passwords out of argv.";
 
 fn read_line() -> io::Result<Vec<u8>> {
@@ -62,6 +63,7 @@ fn run(args: &[OsString]) -> Result<String, &'static str> {
         Spec::new("rounds", Some('R'), Arg::Required),
         Spec::new("stdin", Some('s'), Arg::Flag),
         Spec::new("help", Some('h'), Arg::Flag),
+        Spec::new("version", None, Arg::Flag),
     ];
     let parsed = bu_opt::getopt_native(&opts, args).map_err(|_| "invalid option")?;
     let mut method = None;
@@ -88,6 +90,11 @@ fn run(args: &[OsString]) -> Result<String, &'static str> {
             }
             "stdin" => stdin = true,
             "help" => return Ok(HELP.into()),
+            "version" => {
+                return Ok(
+                    concat!("mkpasswd (Breenix Wonderland) ", env!("CARGO_PKG_VERSION")).into(),
+                )
+            }
             _ => unreachable!(),
         }
     }
