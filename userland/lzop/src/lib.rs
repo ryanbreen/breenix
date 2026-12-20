@@ -752,7 +752,6 @@ impl Run {
                 single = Some(Output::stdout());
             }
         }
-        let mut good = true;
         if standard {
             let meta = bu_sys::stdin()
                 .and_then(|f| f.as_fd().try_clone_to_owned())
@@ -761,29 +760,27 @@ impl Run {
                 path: None,
                 meta: meta.ok().filter(Metadata::is_file),
             };
-            good = match bu_sys::stdin() {
-                Ok(input) => self.convert(input, &source, &mut single, false),
-                Err(e) => {
-                    self.error(b"<stdin>", &file_error(&e));
-                    false
+            match bu_sys::stdin() {
+                Ok(input) => {
+                    self.convert(input, &source, &mut single, false);
                 }
-            };
+                Err(e) => self.error(b"<stdin>", &file_error(&e)),
+            }
         } else {
             let several = files.len() > 1 && single.is_some();
             for file in files {
                 if self.stop {
                     break;
                 }
-                let path = Path::new(file);
-                let before = single.as_ref().map(Output::written);
-                let done = self.file(path, &mut single, several);
-                // An input that failed midway leaves a broken member behind.
-                good &= done || before == single.as_ref().map(Output::written);
+                self.file(Path::new(file), &mut single, several);
             }
         }
         if let Some(output) = single {
+            // One failed input keeps the old file and the inputs. An input
+            // skipped with a warning does not count, unless it is the only kind.
+            let good = self.status != Status::Failure;
             // Bytes sent to standard output cannot be taken back.
-            if good || output.is_stdout() {
+            if good && self.members > 0 || output.is_stdout() {
                 let exact = self.members == 1 && files.len() == 1 && !standard;
                 let mut meta = Attributes::default();
                 let mut owner = None;
@@ -791,7 +788,7 @@ impl Run {
                     meta = self.meta;
                     owner = fs::metadata(files[0]).ok();
                 }
-                if self.publish(output, meta, owner.as_ref()) {
+                if self.publish(output, meta, owner.as_ref()) && good {
                     self.remove_inputs();
                 }
             }

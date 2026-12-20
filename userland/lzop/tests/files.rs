@@ -184,6 +184,29 @@ fn a_name_that_is_only_a_suffix_is_compressed() {
 }
 
 #[test]
+fn a_bad_input_keeps_the_shared_output_and_every_input() {
+    let dir = Dir::new("shared-bad");
+    dir.write("good", b"good\n", 0o644);
+    dir.good(&["good"]);
+    dir.write("bad.lzo", b"invalid", 0o644);
+    dir.write("out", b"original", 0o644);
+    fs::create_dir(dir.path("d1")).unwrap();
+    fs::create_dir(dir.path("d2")).unwrap();
+    let names = dir.names();
+    // The inputs that fail do so before their first block.
+    for (args, status) in [
+        (&["-df", "-o", "out", "bad.lzo"][..], 1),
+        (&["-dfU", "-o", "out", "good.lzo", "bad.lzo"], 1),
+        (&["-dfU", "-o", "out", "good.lzo", "missing"], 1),
+        (&["-f", "-o", "out", "d1", "d2"], 2),
+    ] {
+        assert_eq!(dir.lzop(args).status.code(), Some(status), "{args:?}");
+        assert_eq!(fs::read(dir.path("out")).unwrap(), b"original", "{args:?}");
+        assert_eq!(dir.names(), names, "{args:?}");
+    }
+}
+
+#[test]
 fn names_cannot_leave_the_directory() {
     let dir = Dir::new("names");
     dir.write("name", b"data\n", 0o644);

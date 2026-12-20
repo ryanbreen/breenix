@@ -26,7 +26,6 @@ enum Kind {
 
 pub struct Output {
     kind: Kind,
-    written: u64,
 }
 
 pub struct Destination<'a> {
@@ -55,7 +54,6 @@ impl Destination<'_> {
                 let file = OpenOptions::new().write(true).open(target)?;
                 return Ok(Output {
                     kind: Kind::Device(file, target.to_owned()),
-                    written: 0,
                 });
             }
         }
@@ -76,7 +74,6 @@ impl Destination<'_> {
                 target: target.to_owned(),
                 force,
             },
-            written: 0,
         })
     }
 }
@@ -99,16 +96,11 @@ impl Output {
     pub fn stdout() -> Self {
         Self {
             kind: Kind::Stdout(BufWriter::new(FilterOutput)),
-            written: 0,
         }
     }
 
     pub fn is_stdout(&self) -> bool {
         matches!(self.kind, Kind::Stdout(_))
-    }
-
-    pub fn written(&self) -> u64 {
-        self.written
     }
 
     pub fn target(&self) -> Option<PathBuf> {
@@ -175,13 +167,11 @@ impl Output {
 
 impl Write for Output {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let n = match &mut self.kind {
+        match &mut self.kind {
             Kind::Stdout(out) => out.write(bytes),
             Kind::Device(file, _) => file.write(bytes),
             Kind::File { file, .. } => file.write(bytes),
-        }?;
-        self.written += n as u64;
-        Ok(n)
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
