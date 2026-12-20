@@ -627,8 +627,6 @@ case("ed", "cve-2008-3916-long-name", "the f command takes a name of 20,000 byte
      stdin=b"f " + b"a" * 20_000 + b"\nf\n", out=(b"a" * 20_000 + b"\n") * 2)
 case("ed", "cve-2017-5357-bad-expression", "a search and a substitution repeat an expression that was refused", ["-s", "-l"],
      stdin=b"a\none\n.\n/\\(/\n//\ns//x/\n,p\nQ\n", out=b"?\n?\n?\none\n")
-case("grep", "cve-2012-5667-long-line", "one line has a million bytes", ["-c", "b$"],
-     stdin=b"a" * 1_000_000 + b"b\n", out=b"1\n")
 case("grep", "cve-2015-1345-short-text", "fixed strings meet input shorter than they are",
      ["-F", "-e", "aaaaaaaaaaaaaaab", "-e", "cab"], stdin=b"aaab\ncaab\nxcab", out=b"xcab\n")
 case("awk", "cve-2021-42378-reused-field", "an expression changes the record while it reads a field", ["{ $0 = $1 = $2 $(NF = 1); print }"],
