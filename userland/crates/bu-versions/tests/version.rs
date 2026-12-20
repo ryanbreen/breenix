@@ -67,7 +67,7 @@ fn userland() -> &'static Path {
 }
 
 /// The names the image installs: each command package, `[` for bracket, and
-/// the dotted spelling of each fsck-TYPE and mkfs-TYPE.
+/// bu's public names without a package, such as mkfs.ext2 and mklost+found.
 fn installed() -> Vec<String> {
     let manifest = std::fs::read_to_string(userland().join("Cargo.toml")).unwrap();
     let members = manifest
@@ -75,12 +75,10 @@ fn installed() -> Vec<String> {
         .find_map(|line| line.strip_prefix("members = ["))
         .expect("workspace members");
     let mut names = vec!["[".to_owned()];
+    names.extend(PUBLIC.iter().map(|name| name.to_string()));
     for member in members.split('"').skip(1).step_by(2) {
         if member.contains('/') || member == "bracket" || NOT_INSTALLED.contains(&member) {
             continue;
-        }
-        if member.starts_with("fsck-") || member.starts_with("mkfs-") {
-            names.push(member.replacen('-', ".", 1));
         }
         names.push(member.to_owned());
     }
