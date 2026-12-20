@@ -1,4 +1,4 @@
-//! Wget peers. Require each request before returning the corresponding data.
+//! Download peers. Require each request before returning the corresponding data.
 use super::{check, TIME};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -27,6 +27,38 @@ pub(super) fn fields(stream: &TcpStream, verb: &[u8], path: &[u8]) -> io::Result
 
 pub(super) fn serve(mut stream: TcpStream, listener: TcpListener, port: u16) -> io::Result<()> {
     match port {
+        49411 => {
+            let mut input = BufReader::new(&stream).take(8192);
+            let mut data = Vec::new();
+            while !data.ends_with(b"\r\n\r\n") {
+                check(input.read_until(10, &mut data)? != 0)?;
+            }
+            check(data.starts_with(b"PATCH /send HTTP/1.1\r\n"))?;
+            check(data.split(|b| *b == 10).any(|s| s == b"X-Probe: yes\r"))?;
+            let mut body = [0; 3];
+            input.read_exact(&mut body)?;
+            check(body == *b"a=\xff")?;
+            stream.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nok")
+        }
+        49412 => {
+            let initial = fields(&stream, b"GET", b"/start")?;
+            check(
+                initial
+                    .split(|b| *b == 10)
+                    .any(|s| s == b"Authorization: Basic dTpw\r"),
+            )?;
+            let address = std::net::Ipv4Addr::LOCALHOST;
+            write!(stream, "HTTP/1.1 302 Found\r\nLocation: http://{address}:{port}/end\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?;
+            drop(stream);
+            let (mut other, _) = listener.accept()?;
+            let forwarded = request(&other, b"GET", b"/end")?;
+            check(!forwarded.windows(14).any(|s| s == b"authorization:"))?;
+            other.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nsafe")
+        }
+        49414 => {
+            request(&stream, b"GET", b"/gone")?;
+            stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\ngone")
+        }
         49406 => {
             let headers = request(&stream, b"GET", b"/part")?;
             check(

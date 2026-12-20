@@ -1,6 +1,6 @@
 //! Byte-oriented file downloads over HTTP, HTTPS, and FTP.
 #![forbid(unsafe_code)]
-mod auth;
+use bu_http::{auth, url};
 mod ftp;
 mod links;
 #[cfg(test)]
@@ -8,7 +8,6 @@ mod site_tests;
 mod spider;
 #[cfg(test)]
 mod tests;
-mod url;
 mod web;
 use bu_sys::Entry;
 use bu_time::{Timestamp, Zone};

@@ -1,27 +1,34 @@
 //! Answer a 401 challenge (RFC 9110 section 11) with Digest (RFC 7616) or
 //! Basic (RFC 7617). A login belongs to the origin the user named. Another
 //! scheme, host, or port does not get it.
-use super::*;
-use bu_http::Response;
+use crate::{
+    url::{self, split, Url},
+    Response,
+};
+use std::{
+    ffi::OsString,
+    io::{self, Result},
+    os::unix::ffi::OsStrExt,
+};
 
 /// Not transport trouble: the server wants a login we cannot give it.
 #[derive(Debug)]
-pub(super) struct Denied(&'static str);
+pub struct Denied(&'static str);
 impl std::fmt::Display for Denied {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.0)
     }
 }
 impl std::error::Error for Denied {}
-pub(super) fn denied(reason: &'static str) -> io::Error {
+pub fn denied(reason: &'static str) -> io::Error {
     io::Error::other(Denied(reason))
 }
-pub(super) fn is_denied(error: &io::Error) -> bool {
+pub fn is_denied(error: &io::Error) -> bool {
     error.get_ref().is_some_and(|e| e.is::<Denied>())
 }
 
 #[derive(Clone)]
-pub(super) struct Login {
+pub struct Login {
     pub user: Vec<u8>,
     pub password: Vec<u8>,
 }
@@ -224,7 +231,7 @@ impl Digest {
     }
     /// RFC 7616 sections 3.4.1 to 3.4.4. Without qop the response has the
     /// older form of RFC 2617 section 3.2.2.1.
-    fn field(&mut self, login: &Login, method: &[u8], target: &[u8]) -> Vec<u8> {
+    fn field(&mut self, login: &Login, method: &[u8], target: &[u8], body: &[u8]) -> Vec<u8> {
         self.count += 1;
         let count = format!("{:08x}", self.count);
         let mut secret = self.hash(&[&login.user, &self.realm, &login.password]);
@@ -232,7 +239,7 @@ impl Digest {
             secret = self.hash(&[&secret, &self.nonce, &self.cnonce]);
         }
         let request = if self.qop == Some("auth-int") {
-            self.hash(&[method, target, &self.hash(&[])])
+            self.hash(&[method, target, &self.hash(&[body])])
         } else {
             self.hash(&[method, target])
         };
@@ -296,7 +303,7 @@ fn basic(login: &Login) -> Vec<u8> {
 }
 
 /// The login for one starting URL, and the challenge it last answered.
-pub(super) struct Auth {
+pub struct Auth {
     origin: Url,
     login: Option<Login>,
     /// Requests at or below this directory carry credentials unasked
@@ -316,6 +323,16 @@ impl Auth {
     }
     /// The Authorization value for a request, if a session applies to it.
     pub fn field(&mut self, url: &Url, head: bool) -> Option<Vec<u8>> {
+        self.request_field(url, if head { b"HEAD" } else { b"GET" }, &[])
+    }
+    pub fn start_basic(&mut self) -> Result<()> {
+        if self.login.as_ref().is_some_and(|l| l.user.contains(&b':')) {
+            return Err(denied("invalid Basic user name"));
+        }
+        self.session = Some((b"/".to_vec(), Method::Basic));
+        Ok(())
+    }
+    pub fn request_field(&mut self, url: &Url, verb: &[u8], body: &[u8]) -> Option<Vec<u8>> {
         if !self.covers(url) {
             return None;
         }
@@ -326,14 +343,21 @@ impl Auth {
         }
         Some(match method {
             Method::Basic => basic(login),
-            Method::Digest(digest) => {
-                digest.field(login, if head { b"HEAD" } else { b"GET" }, &url.target)
-            }
+            Method::Digest(digest) => digest.field(login, verb, &url.target, body),
         })
     }
     /// Take up the challenge of a 401 reply. `answers` counts the challenges
     /// this request already answered. Only a stale nonce earns another try.
     pub fn answer(&mut self, url: &Url, reply: &Response, answers: usize) -> Result<()> {
+        self.challenge(url, reply, answers, true)
+    }
+    pub fn challenge(
+        &mut self,
+        url: &Url,
+        reply: &Response,
+        answers: usize,
+        allow_basic: bool,
+    ) -> Result<()> {
         self.session = None;
         let Some(login) = &self.login else {
             return Err(denied("the server requires a user name and password"));
@@ -360,9 +384,10 @@ impl Auth {
                 digest.cnonce = hex(&nonce);
                 (Method::Digest(digest), stale)
             }
-            None if challenges
-                .iter()
-                .any(|c| c.scheme.eq_ignore_ascii_case(b"Basic")) =>
+            None if allow_basic
+                && challenges
+                    .iter()
+                    .any(|c| c.scheme.eq_ignore_ascii_case(b"Basic")) =>
             {
                 // RFC 7617 section 2: the first colon ends the user name.
                 if login.user.contains(&b':') {
@@ -440,6 +465,7 @@ mod tests {
                 &login(b"Mufasa", b"Circle of Life"),
                 b"GET",
                 b"/dir/index.html",
+                b"",
             );
             assert_eq!(response(&sent), expected.as_bytes());
             assert!(sent.ends_with(
@@ -469,7 +495,7 @@ mod tests {
     fn quoting_cannot_add_parameters() {
         let c = challenges(b"Digest realm=\"a\\\"b\\\\\", nonce=n");
         let mut digest = Digest::new(&c[0]).unwrap();
-        let sent = digest.field(&login(b"u\", uri=\"x\xff", b"p"), b"GET", b"/");
+        let sent = digest.field(&login(b"u\", uri=\"x\xff", b"p"), b"GET", b"/", b"");
         assert!(sent.starts_with(b"Digest username=\"u\\\", uri=\\\"x\xff\", realm=\"a\\\"b\\\\\""));
         assert!(Login::new(Some(b"u:p%0d%0aX"), None, None).is_err());
     }

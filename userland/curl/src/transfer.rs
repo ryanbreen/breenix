@@ -1,0 +1,478 @@
+use super::*;
+use bu_http::{url::Scheme, Response};
+use std::{
+    cell::Cell,
+    fs::File,
+    io::BufReader,
+    net::{SocketAddr, TcpStream},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+const URL: Error = (3, "invalid URL");
+const TIME: Error = (28, "Operation timed out");
+fn duration(opt: Option<&[u8]>) -> Result<Option<Duration>> {
+    opt.map(|v| {
+        std::str::from_utf8(v)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .and_then(|s| Duration::try_from_secs_f64(s).ok())
+            .ok_or(BAD)
+    })
+    .transpose()
+    .map(|d| d.filter(|v| !v.is_zero()))
+}
+fn transport(e: io::Error) -> Error {
+    match e.kind() {
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => TIME,
+        io::ErrorKind::UnexpectedEof => (18, "partial file"),
+        _ => (56, "failure receiving data"),
+    }
+}
+struct Connection {
+    tcp: TcpStream,
+    deadline: Rc<Cell<Option<Instant>>>,
+}
+impl Connection {
+    fn remaining(&self) -> io::Result<Option<Duration>> {
+        self.deadline
+            .get()
+            .map(|end| {
+                end.checked_duration_since(Instant::now())
+                    .filter(|v| !v.is_zero())
+                    .ok_or_else(|| io::ErrorKind::TimedOut.into())
+            })
+            .transpose()
+    }
+}
+impl Read for Connection {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        self.tcp.set_read_timeout(self.remaining()?)?;
+        self.tcp.read(b)
+    }
+}
+impl Write for Connection {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.tcp.set_write_timeout(self.remaining()?)?;
+        self.tcp.write(b)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
+    }
+}
+fn connect(opts: &Options, url: &Url, deadline: Option<Instant>) -> Result<Connection> {
+    let start = Instant::now();
+    let mut addresses = Vec::new();
+    for entry in opts.0.options.iter().filter(|o| o.name == "resolve") {
+        let (host, rest) = split(entry.value.unwrap().as_bytes(), b':');
+        let (port, ip) = split(rest, b':');
+        if host.eq_ignore_ascii_case(&url.host) && port == url.port.to_string().as_bytes() {
+            let ip = bu_inet::parse_ip(ip).ok_or(BAD)?;
+            addresses.push(SocketAddr::new(ip, url.port));
+        }
+    }
+    let dns = (6, "Could not resolve host");
+    if addresses.is_empty() {
+        addresses = bu_inet::endpoints(&url.host, url.port).map_err(|_| dns)?
+    }
+    addresses.retain(SocketAddr::is_ipv4);
+    if addresses.is_empty() {
+        return Err(dns);
+    }
+    let timeout = duration(opts.get("connect-timeout"))?.unwrap_or(Duration::from_secs(300));
+    let end = start.checked_add(timeout).ok_or(BAD)?;
+    let end = deadline.map_or(end, |total| total.min(end));
+    let tcp = bu_inet::try_addresses(&addresses, |addr| {
+        let time = end.saturating_duration_since(Instant::now());
+        if time.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        bu_inet::connect(addr, Some(time))
+    })
+    .map_err(|e| {
+        if transport(e) == TIME {
+            TIME
+        } else {
+            (7, "Failed to connect")
+        }
+    })?;
+    Ok(Connection {
+        tcp,
+        deadline: Rc::new(Cell::new(if url.scheme == Scheme::Https {
+            Some(end)
+        } else {
+            deadline
+        })),
+    })
+}
+
+fn field(buf: &mut Vec<u8>, name: &[u8], value: &[u8]) -> Result<()> {
+    if !token_name(name) || value.iter().any(|b| b.is_ascii_control() && *b != 9) {
+        return Err(BAD);
+    }
+    buf.extend(name);
+    buf.extend(b": ");
+    buf.extend(value);
+    buf.extend(b"\r\n");
+    Ok(())
+}
+fn token_name(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_|~\x60".contains(b))
+}
+fn request(
+    opts: &Options,
+    origin: &Url,
+    url: &Url,
+    verb: &[u8],
+    body: Option<&[u8]>,
+    auth: &mut Auth,
+) -> Result<Vec<u8>> {
+    if !token_name(verb) {
+        return Err(BAD);
+    }
+    let mut buf = [verb, b" ", &url.target, b" HTTP/1.1\r\n"].concat();
+    let mut custom = Vec::new();
+    for opt in opts.0.options.iter().filter(|o| o.name == "header") {
+        let raw = opt.value.unwrap().as_bytes();
+        let headers = if let Some(path) = raw.strip_prefix(b"@") {
+            read(path)?
+        } else {
+            if raw.contains(&10) || raw.contains(&13) {
+                return Err(BAD);
+            }
+            raw.to_vec()
+        };
+        for row in headers.split(|b| *b == 10).filter(|s| !s.is_empty()) {
+            let empty = !row.contains(&b':');
+            let (key, value) = if empty {
+                let Some(name) = row.strip_suffix(b";") else {
+                    continue;
+                };
+                (name, b"".as_slice())
+            } else {
+                split(row, b':')
+            };
+            let name = key.to_ascii_lowercase();
+            if !token_name(&name) || matches!(&name[..], b"transfer-encoding" | b"content-length") {
+                return Err(BAD);
+            }
+            if !origin.allows(url, false)
+                && matches!(
+                    &name[..],
+                    b"authorization" | b"proxy-authorization" | b"cookie" | b"host"
+                )
+            {
+                continue;
+            }
+            if empty {
+                buf.extend(key);
+                buf.extend(b":\r\n");
+            } else if !value.trim_ascii().is_empty() {
+                field(&mut buf, key, value.trim_ascii())?
+            }
+            custom.push(name);
+        }
+    }
+    let mut default = |name: &[u8], value: &[u8]| {
+        if !custom.iter().any(|s| s.eq_ignore_ascii_case(name)) {
+            field(&mut buf, name, value)?
+        }
+        Ok(())
+    };
+    default(b"Host", &url.authority)?;
+    default(
+        b"User-Agent",
+        opts.get("user-agent")
+            .unwrap_or(concat!("curl/", env!("CARGO_PKG_VERSION")).as_bytes()),
+    )?;
+    default(
+        b"Accept",
+        if opts.has("json") {
+            b"application/json"
+        } else {
+            b"*/*"
+        },
+    )?;
+    default(b"Connection", b"close")?;
+    if let Some(value) = opts.get("referer") {
+        default(b"Referer", value)?
+    }
+    if let Some(range) = opts.get("range") {
+        default(b"Range", &[b"bytes=".as_slice(), range].concat())?
+    }
+    if let Some(value) = opts.get("cookie").filter(|_| origin.allows(url, false)) {
+        if !value.contains(&b'=') {
+            return Err((2, "expected cookie name=value"));
+        }
+        default(b"Cookie", value)?
+    }
+    if let Some(login) = auth.request_field(url, verb, body.unwrap_or_default()) {
+        default(b"Authorization", &login)?
+    }
+    if let Some(bytes) = body {
+        default(b"Content-Length", bytes.len().to_string().as_bytes())?;
+        default(
+            b"Content-Type",
+            if opts.has("json") {
+                b"application/json"
+            } else {
+                b"application/x-www-form-urlencoded"
+            },
+        )?;
+    }
+    buf.extend(b"\r\n");
+    Ok(buf)
+}
+fn send(
+    mut stream: impl Read + Write + 'static,
+    req: &[u8],
+    body: Option<&[u8]>,
+) -> Result<BufReader<Box<dyn Read>>> {
+    stream
+        .write_all(req)
+        .and_then(|()| stream.write_all(body.unwrap_or_default()))
+        .and_then(|()| stream.flush())
+        .map_err(|e| {
+            if transport(e) == TIME {
+                TIME
+            } else {
+                (55, "Failed sending data")
+            }
+        })?;
+    Ok(BufReader::new(Box::new(stream)))
+}
+fn output(path: Option<&OsStr>) -> Result<Box<dyn Write>> {
+    match path {
+        Some(p) if p != "-" => Ok(Box::new(File::create(p).map_err(|_| WRITE)?)),
+        _ => Ok(Box::new(io::stdout())),
+    }
+}
+#[derive(Default)]
+struct Report {
+    elapsed: Duration,
+    remote: Option<std::net::IpAddr>,
+    content_type: Vec<u8>,
+    exitcode: u8,
+    status: u16,
+    size: u64,
+    hops: usize,
+}
+
+fn report(mut format: &[u8], url: &Url, info: &Report) -> Result<()> {
+    let mut out = Vec::new();
+    while let Some((&ch, tail)) = format.split_first() {
+        format = tail;
+        match (ch, tail.split_first()) {
+            (b'%', Some((b'{', s))) if s.contains(&b'}') => {
+                let (key, rest) = split(s, b'}');
+                format = rest;
+                match key {
+                    b"http_code" | b"response_code" => {
+                        out.extend(format!("{:03}", info.status).bytes())
+                    }
+                    b"time_total" => {
+                        out.extend(format!("{:.6}", info.elapsed.as_secs_f64()).bytes())
+                    }
+                    b"content_type" => out.extend(&info.content_type),
+                    b"remote_ip" => {
+                        if let Some(ip) = info.remote {
+                            out.extend(ip.to_string().bytes())
+                        }
+                    }
+                    b"exitcode" => out.extend(info.exitcode.to_string().bytes()),
+                    b"size_download" => out.extend(info.size.to_string().bytes()),
+                    b"num_redirects" => out.extend(info.hops.to_string().bytes()),
+                    b"url_effective" => {
+                        out.extend(if url.scheme == Scheme::Https {
+                            b"https://".as_slice()
+                        } else {
+                            b"http://"
+                        });
+                        out.extend(&url.authority);
+                        out.extend(&url.target)
+                    }
+                    _ => eprintln!(
+                        "curl: unknown --write-out variable: '{}'",
+                        String::from_utf8_lossy(key)
+                    ),
+                }
+            }
+            (b'%', Some((b'%', s))) => {
+                out.push(b'%');
+                format = s
+            }
+            (b'\\', Some((&c, s))) => {
+                format = s;
+                out.push(match c {
+                    b'n' => 10,
+                    b'r' => 13,
+                    b't' => 9,
+                    _ => c,
+                })
+            }
+            _ => out.push(ch),
+        }
+    }
+    io::stdout().write_all(&out).map_err(|_| WRITE)
+}
+pub(super) fn fetch(
+    opts: &Options,
+    raw: &[u8],
+    dest: Option<Option<&OsStr>>,
+    mut body: Option<&[u8]>,
+) -> Result<()> {
+    let start = Instant::now();
+    let deadline = duration(opts.get("max-time"))?
+        .map(|d| Instant::now().checked_add(d).ok_or(BAD))
+        .transpose()?;
+    if raw.iter().any(|b| b"[]{}".contains(b)) {
+        return Err((3, "URL globbing is unsupported"));
+    }
+    let mut origin = Url::parse(raw).map_err(|_| URL)?;
+    if opts.has("get") {
+        if let Some(bytes) = body.take() {
+            origin.target.push(if origin.target.contains(&b'?') {
+                b'&'
+            } else {
+                b'?'
+            });
+            origin.target.extend(bu_http::url::encode(bytes));
+        }
+    }
+    let path = match dest {
+        Some(None) => {
+            let raw_path = split(split(raw, b'#').0, b'?').0;
+            let file = raw_path.rsplit(|b| *b == b'/').next().unwrap();
+            if origin.path().ends_with(b"/") || matches!(file, b"" | b"." | b"..") {
+                return Err((23, "Remote file name has no length"));
+            }
+            Some(OsStr::from_bytes(file))
+        }
+        _ => dest.flatten(),
+    };
+    let mut sink = None;
+    let mut dump = opts
+        .get("dump-header")
+        .map(|p| output(Some(OsStr::from_bytes(p))))
+        .transpose()?;
+    let mut auth = opts.auth(&origin)?;
+    let mut url = origin.clone();
+    let head = opts.has("head");
+    let limit = match opts.get("max-redirs") {
+        None => 50,
+        Some(b"-1") => usize::MAX,
+        Some(n) => std::str::from_utf8(n)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .ok_or(BAD)?,
+    };
+    let mut info = Report::default();
+    let result = (|| {
+        let mut answered = false;
+        loop {
+            if url.scheme == Scheme::Ftp {
+                return Err((1, "unsupported protocol"));
+            }
+            let verb = opts.get("request").unwrap_or(if head {
+                b"HEAD"
+            } else if body.is_some() {
+                b"POST"
+            } else {
+                b"GET"
+            });
+            let req = request(opts, &origin, &url, verb, body, &mut auth)?;
+            let tcp = connect(opts, &url, deadline)?;
+            info.remote = tcp.tcp.peer_addr().ok().map(|a| a.ip());
+            if opts.has("verbose") {
+                let _ =
+                    io::stderr().write_all(&[b"> ".as_slice(), split(&req, 10).0, b"\n"].concat());
+            }
+            let mut input = if url.scheme == Scheme::Https {
+                // TLS takes ownership of the stream. Release the connect deadline after negotiation.
+                let limit = tcp.deadline.clone();
+                let tls = bu_tls::Client::connect(tcp, &url.host, !opts.has("insecure")).map_err(
+                    |e| {
+                        if transport(e) == TIME {
+                            TIME
+                        } else {
+                            (60, "TLS handshake or certificate verification failed")
+                        }
+                    },
+                )?;
+                limit.set(deadline);
+                send(tls, &req, body)?
+            } else {
+                send(tcp, &req, body)?
+            };
+            let mut headers = Vec::new();
+            let reply = Response::read_raw(&mut input, head, &mut headers).map_err(transport)?;
+            let status = reply.status;
+            info.status = status;
+            info.content_type = reply.header(b"content-type").unwrap_or_default().to_vec();
+            if opts.has("verbose") {
+                eprintln!("< HTTP {status}")
+            }
+            if let Some(file) = &mut dump {
+                file.write_all(&headers).map_err(|_| WRITE)?
+            }
+            if status == 401
+                && !answered
+                && (opts.has("digest") || opts.has("anyauth"))
+                && auth.challenge(&url, &reply, 0, opts.has("anyauth")).is_ok()
+            {
+                answered = true;
+                continue;
+            }
+            let fail = status >= 400 && (opts.has("fail") || opts.has("fail-with-body"));
+            if !fail || !opts.has("fail") {
+                if sink.is_none() {
+                    sink = Some(output(path)?)
+                }
+                if head || opts.has("include") {
+                    sink.as_mut()
+                        .unwrap()
+                        .write_all(&headers)
+                        .map_err(|_| WRITE)?
+                }
+            }
+            if opts.has("location") && matches!(status, 301 | 302 | 303 | 307 | 308) {
+                if let Some(location) = reply.header(b"location") {
+                    if info.hops == limit {
+                        return Err((47, "too many redirects"));
+                    }
+                    url = url.resolve(location).map_err(|_| URL)?;
+                    if matches!(status, 301..=303) {
+                        body = None
+                    }
+                    info.hops += 1;
+                    answered = false;
+                    continue;
+                }
+            }
+
+            if !head && (!fail || !opts.has("fail")) {
+                info.size = reply
+                    .copy_body(&mut input, sink.as_mut().unwrap())
+                    .map_err(transport)?;
+            }
+            if let Some(mut out) = sink {
+                out.flush().map_err(|_| WRITE)?
+            }
+            return if fail {
+                Err((22, "The requested URL returned an error"))
+            } else {
+                Ok(())
+            };
+        }
+    })();
+    if let Some(format) = opts.get("write-out") {
+        info.elapsed = start.elapsed();
+        info.exitcode = result.as_ref().err().map_or(0, |e| e.0);
+        let written = report(format, &url, &info);
+        result.and(written)
+    } else {
+        result
+    }
+}
