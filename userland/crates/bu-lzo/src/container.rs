@@ -149,11 +149,22 @@ impl Header {
         })
     }
 
+    /// The flags that the encoder writes. The reference refuses a stored block
+    /// with both a filter and sums of packed bytes, so a filter turns those
+    /// sums off (C8).
+    fn written_flags(&self) -> u32 {
+        if self.filter == 0 {
+            self.flags
+        } else {
+            (self.flags | FILTER) & !(ADLER_PACKED | CRC_PACKED)
+        }
+    }
+
     /// Write the magic bytes and the header.
     fn write(&self, out: &mut impl Write) -> io::Result<()> {
         let name_size = u8::try_from(self.name.len()).map_err(io::Error::other)?;
         let filtered = self.filter != 0;
-        let flags = self.flags | if filtered { FILTER } else { 0 };
+        let flags = self.written_flags();
         // The version that a reader needs (C2).
         let needed: u16 = if flags & (HEADER_CRC | PATH) != 0 {
             0x1001
@@ -375,6 +386,7 @@ impl<R: Read> Reader<R> {
 /// Write one whole member. It holds one block of input and its stream.
 pub fn encode(mut input: impl Read, out: &mut impl Write, header: &Header) -> io::Result<()> {
     header.write(out)?;
+    let flags = header.written_flags();
     let mut plain = Vec::with_capacity(BLOCK);
     loop {
         plain.clear();
@@ -385,7 +397,7 @@ pub fn encode(mut input: impl Read, out: &mut impl Write, header: &Header) -> io
         }
         let mut sums = Vec::with_capacity(16);
         let mut add = |kind, sum: &dyn Fn() -> u32| {
-            if header.flags & kind != 0 {
+            if flags & kind != 0 {
                 sums.extend(sum().to_be_bytes());
             }
         };

@@ -296,8 +296,14 @@ fn encoder_output_reads_back() {
             encode(data, &mut out, &header).unwrap();
             let (read_back, plain) = read(&out, Sums::Check).unwrap();
             assert!(plain == data);
-            let filtered = if filter == 0 { 0 } else { 1 << 11 };
-            assert_eq!(read_back.flags, header.flags | filtered);
+            // The reference refuses a stored block with a filter and sums of
+            // packed bytes, so a filter turns those sums off.
+            let expected = if filter == 0 {
+                header.flags
+            } else {
+                (header.flags | 1 << 11) & !(ADLER_PACKED | CRC_PACKED)
+            };
+            assert_eq!(read_back.flags, expected);
             assert_eq!(
                 (read_back.name, read_back.mtime),
                 (header.name, header.mtime)

@@ -21,6 +21,9 @@ EDGES = [0, 1, 2, 3, 4, 5, 8, 17, 18, 19, 237, 238, 239, 240, 255, 256, 273, 274
 LEVELS = ["-1", "-2", "-3", "-4", "-5", "-6", "-7", "-8", "-9"]
 EXTRAS = [[], ["-F"], ["-CC"], ["--crc32"], ["-CC", "--crc32"], ["--filter=1"],
           ["--filter=4"], ["--filter=16", "--crc32"]]
+# The reference writes stored blocks under these options that it then refuses
+# (C8), so only our streams are tried with them.
+OURS = ["-CC", "--filter=1"]
 
 
 def text(r, n):
@@ -64,6 +67,9 @@ def script(path, jobs, tool, encoded, decoded):
     for i, flags in enumerate(jobs):
         if encoded:
             lines.append(f"\"$T\" {' '.join(flags)} -c {i}.raw > {i}.{encoded} || fail 'encode {i}'")
+        if encoded and encoded != "ref":
+            lines.append(f"\"$T\" {flags[0]} {' '.join(OURS)} -c {i}.raw > {i}.{encoded}-sums "
+                         f"|| fail 'encode {i} with sums'")
         for kind in decoded:
             lines.append(f"\"$T\" -t -q {i}.{kind} || fail 'test {i}.{kind}'")
             lines.append(f"\"$T\" -dc {i}.{kind} | cmp - {i}.raw || fail 'decode {i}.{kind}'")
@@ -98,7 +104,7 @@ def main():
         script(f"{d}/1.sh", jobs, "lzop", "ref", ["ref"])
         script(f"{d}/2.sh", jobs, f"'{os.path.realpath(a.host)}'", "host", ["ref", "host"])
         script(f"{d}/3.sh", jobs, "/ours", "linux", ["ref", "linux"])
-        script(f"{d}/4.sh", jobs, "lzop", None, ours)
+        script(f"{d}/4.sh", jobs, "lzop", None, ours + [f"{k}-sums" for k in ours])
         steps = [docker + ["/w/1.sh"], ["sh", f"{d}/2.sh"]]
         steps += [docker + ["/w/3.sh"]] if a.linux else []
         steps += [docker + ["/w/4.sh"]]
@@ -115,7 +121,7 @@ def main():
     print(f"{a.count} entries, {plain} plain bytes, seed {a.seed}")
     for kind in ours:
         print(f"{kind}: decoded {a.count} of {a.count} reference streams, and the reference "
-              f"decoded {a.count} of {a.count} from {kind}")
+              f"decoded {a.count} of {a.count} from {kind}, and as many with {' '.join(OURS)}")
     print("stream bytes: " + ", ".join(f"{k} {v}" for k, v in sizes.items()))
 
 
