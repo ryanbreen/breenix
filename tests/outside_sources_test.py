@@ -26,14 +26,15 @@ class OutsideSourcesTest(unittest.TestCase):
     def test_lists_name_real_cases(self):
         rows = table(cve.SOURCES)
         for row in rows:
-            self.assertRegex(row["expected-failure"], r"^(-|https://github\.com/ryanbreen/breenix/issues/\d+)$")
+            self.assertRegex(row["expected-failure"], r"^(-|(breenix )?https://github\.com/ryanbreen/breenix/issues/\d+)$")
         known = {row["id"]: row for row in rows}
         self.assertEqual(len(known), len(rows))
         for row in table(ROOT / "docs/portable/safer-than-gnu.tsv"):
             self.assertIn(row["case"], known)
             self.assertEqual((row["command"], row["advisory"]),
                              (known[row["case"]]["command"], known[row["case"]]["source"]))
-            self.assertEqual(known[row["case"]]["expected-failure"], "-", "a failing case proves nothing")
+            # The list compares the commands on the reference's system, so the case must pass there.
+            self.assertRegex(known[row["case"]]["expected-failure"], "^(-$|breenix )")
 
     def test_redirect_ports_are_assigned(self):
         """Without its port a wget case reaches no peer."""

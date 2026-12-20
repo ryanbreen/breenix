@@ -139,11 +139,14 @@ REFUSED = b"{prog}: member escapes extraction directory\n"
 THROUGH = b"{prog}: symbolic link in member path\n"
 ONE = {b"dest/plain": F(b"kept\n")}
 PLAIN = tar_member(b"plain", b"kept\n")
+# Breenix refuses to open a link as a directory with a different error number.
+OPEN_ERROR = "breenix https://github.com/ryanbreen/breenix/issues/4238"
 
 unpack("cve-2025-45582-second-archive", "an earlier extraction left a link that leads out of the tree",
        tar(tar_member(b"link/victim", BAIT), PLAIN),
        files={**PEN, b"dest/link": L(b"../outside")},
-       dest={b"dest/link": L(b"../outside"), **ONE}, err=b"{prog}: Not a directory (os error 20)\n", status=2)
+       dest={b"dest/link": L(b"../outside"), **ONE}, err=b"{prog}: Not a directory (os error 20)\n", status=2,
+       issue=OPEN_ERROR)
 unpack("cve-2025-45582-one-archive", "a link member and a file below it arrive in the same archive",
        tar(tar_member(b"link", kind=SYMLINK, link=b"../outside"), tar_member(b"link/victim", BAIT), PLAIN),
        dest={b"dest/link": L(b"../outside"), **ONE}, err=THROUGH, status=2)
@@ -224,7 +227,7 @@ copy_in("cve-2023-7207-existing-link", "a file member passes through a link that
         cpio(newc(b"link/victim", BAIT)), files={**PEN, b"dest/link": L(b"../outside")},
         argv=("-id", "--no-absolute-filenames", "-D", "dest"),
         dest={b"dest/link": L(b"../outside")}, status=2,
-     err=b"1 block\n{prog}: Not a directory (os error 20)\n")
+     err=b"1 block\n{prog}: Not a directory (os error 20)\n", issue=OPEN_ERROR)
 copy_in("cve-2014-9112-huge-link", "a link member claims a target of four gigabytes",
         cpio(newc(b"link", b"x", LINK, size=0xFFFFFFFF)), status=2,
      err=b"{prog}: archive metadata too large\n")
@@ -274,7 +277,7 @@ expand("cve-2025-11001-link-member", "a file member passes through a link member
 expand("cve-2025-11001-existing-link", "a file member passes through a link that is already there",
        Zip().add(b"link/victim", BAIT).done(), files={**PEN, b"dest/link": L(b"../outside")},
        argv=("-oq", "a.zip", "-d", "dest"), dest={b"dest/link": L(b"../outside")},
-     err=b"{prog}: Not a directory (os error 20)\n")
+     err=b"{prog}: Not a directory (os error 20)\n", issue=OPEN_ERROR)
 CRC = (0xBAD).to_bytes(4, "little")
 expand("cve-2014-8139-short-extra", "an extra field ends inside its own header",
        Zip().add(b"a", b"data\n", extra=b"\1\0\x20").done(),

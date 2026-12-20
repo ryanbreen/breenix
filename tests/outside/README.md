@@ -19,7 +19,9 @@ from the published format descriptions. The replies that the `wget` cases
 receive are in `userland/btest/src/advisory.rs`.
 
 `SOURCES.tsv` maps each case to its advisory. A value in `expected-failure` is
-the issue for a case that fails. `-` means that the case must pass.
+the issue for a case that fails. With `breenix` before it, the case fails only
+on Breenix and must pass on the other hosts. `-` means that the case must pass.
+The runners do not read this column, so they still report such a case as failed.
 
 An escape aims at `outside/victim`. That file is in the case's own directory but
 outside the extraction directory, so the recorded tree shows whether it changed.

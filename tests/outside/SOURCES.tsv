@@ -17,7 +17,7 @@ cpio/cve-2014-9112-huge-link	CVE-2014-9112	https://www.cve.org/CVERecord?id=CVE-
 cpio/cve-2015-1197-link-member	CVE-2015-1197	https://www.cve.org/CVERecord?id=CVE-2015-1197	cpio	a file member passes through a link member	-
 cpio/cve-2016-2037-empty-name	CVE-2016-2037	https://www.cve.org/CVERecord?id=CVE-2016-2037	cpio	a member name has no bytes, not even its terminator	-
 cpio/cve-2023-39810-rooted-parent	CVE-2023-39810	https://www.cve.org/CVERecord?id=CVE-2023-39810	cpio	a rooted member name climbs out with parent components	-
-cpio/cve-2023-7207-existing-link	CVE-2023-7207	https://www.cve.org/CVERecord?id=CVE-2023-7207	cpio	a file member passes through a link that is already there	-
+cpio/cve-2023-7207-existing-link	CVE-2023-7207	https://www.cve.org/CVERecord?id=CVE-2023-7207	cpio	a file member passes through a link that is already there	breenix https://github.com/ryanbreen/breenix/issues/4238
 cpio/cve-2025-46394-list-name	CVE-2025-46394	https://www.cve.org/CVERecord?id=CVE-2025-46394	cpio	a member name erases its own line in a listing	-
 date/cve-2014-9471-broken-zone	CVE-2014-9471	https://www.cve.org/CVERecord?id=CVE-2014-9471	date	a TZ prefix in the date string has too many quotes	-
 date/cve-2017-7476-long-zone	CVE-2017-7476	https://www.cve.org/CVERecord?id=CVE-2017-7476	date	the zone name has 5,000 letters	-
@@ -89,7 +89,7 @@ tar/cve-2021-20193-long-name-size	CVE-2021-20193	https://www.cve.org/CVERecord?i
 tar/cve-2022-48303-blank-time	CVE-2022-48303	https://www.cve.org/CVERecord?id=CVE-2022-48303	tar	an old header has only blanks in the time field	-
 tar/cve-2023-39804-attribute-name	CVE-2023-39804	https://www.cve.org/CVERecord?id=CVE-2023-39804	tar	an extended attribute record has no attribute name	-
 tar/cve-2025-45582-one-archive	CVE-2025-45582	https://www.cve.org/CVERecord?id=CVE-2025-45582	tar	a link member and a file below it arrive in the same archive	-
-tar/cve-2025-45582-second-archive	CVE-2025-45582	https://www.cve.org/CVERecord?id=CVE-2025-45582	tar	an earlier extraction left a link that leads out of the tree	-
+tar/cve-2025-45582-second-archive	CVE-2025-45582	https://www.cve.org/CVERecord?id=CVE-2025-45582	tar	an earlier extraction left a link that leads out of the tree	breenix https://github.com/ryanbreen/breenix/issues/4238
 tar/cve-2025-46394-extract-name	CVE-2025-46394	https://www.cve.org/CVERecord?id=CVE-2025-46394	tar	a member name erases its own line during extraction	-
 tar/cve-2025-46394-list-name	CVE-2025-46394	https://www.cve.org/CVERecord?id=CVE-2025-46394	tar	a member name erases its own line in a listing	-
 tar/cve-2025-46394-list-target	CVE-2025-46394	https://www.cve.org/CVERecord?id=CVE-2025-46394	tar	a link target and the owner names erase the listing line	-
@@ -117,7 +117,7 @@ unzip/cve-2019-13232-shared-data	CVE-2019-13232	https://www.cve.org/CVERecord?id
 unzip/cve-2021-4217-unicode-name	CVE-2021-4217	https://www.cve.org/CVERecord?id=CVE-2021-4217	unzip	a Unicode name field replaces the name with invalid bytes	-
 unzip/cve-2022-0529-odd-name	CVE-2022-0529	https://www.cve.org/CVERecord?id=CVE-2022-0529	unzip	a name marked as UTF-8 holds bytes that are not UTF-8	-
 unzip/cve-2022-0530-odd-local-name	CVE-2022-0530	https://www.cve.org/CVERecord?id=CVE-2022-0530	unzip	the directory and local records disagree on the name	-
-unzip/cve-2025-11001-existing-link	CVE-2025-11001	https://www.cve.org/CVERecord?id=CVE-2025-11001	unzip	a file member passes through a link that is already there	-
+unzip/cve-2025-11001-existing-link	CVE-2025-11001	https://www.cve.org/CVERecord?id=CVE-2025-11001	unzip	a file member passes through a link that is already there	breenix https://github.com/ryanbreen/breenix/issues/4238
 unzip/cve-2025-11001-link-member	CVE-2025-11001	https://www.cve.org/CVERecord?id=CVE-2025-11001	unzip	a file member passes through a link member	-
 unzip/cve-2025-46394-extract-name	CVE-2025-46394	https://www.cve.org/CVERecord?id=CVE-2025-46394	unzip	a member name and the comment erase lines during extraction	-
 unzip/cve-2025-46394-list-name	CVE-2025-46394	https://www.cve.org/CVERecord?id=CVE-2025-46394	unzip	a member name erases its own line in a listing	-

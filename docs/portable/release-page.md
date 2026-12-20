@@ -89,7 +89,7 @@ or escapes something that the reference program accepts. The reference is the GN
 program in the pinned image, or Info-ZIP's for `unzip`. The page prints the rows
 without the case name. Add a row when a command is made stricter on purpose, and run
 the reference in the pinned image to fill in its column. The case must be in
-[SOURCES.tsv](../../tests/outside/SOURCES.tsv) and must pass.
+[SOURCES.tsv](../../tests/outside/SOURCES.tsv) and must pass on Linux.
 
 ## Shell acid battery
 
