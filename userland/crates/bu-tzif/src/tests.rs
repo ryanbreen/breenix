@@ -1,0 +1,58 @@
+use super::*;
+#[test]
+fn localtime_link_under_output_directory() {
+    let root = std::env::temp_dir().join(format!("zic-local-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let file = root.join("zones");
+    fs::write(&file, b"Zone Test/East 9 - JST\n").unwrap();
+    let rc = zic(
+        [
+            "zic".into(),
+            "-d".into(),
+            root.clone().into_os_string(),
+            "-l".into(),
+            "Test/East".into(),
+            file.into_os_string(),
+        ]
+        .into_iter(),
+        "test",
+    );
+    assert_eq!(rc, ExitCode::SUCCESS);
+    let data = fs::read(root.join("localtime")).unwrap();
+    assert!(valid(&data));
+    assert_eq!(fs::read(root.join("Test/East")).unwrap(), data);
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn wall_transition_and_future_footer() {
+    let mut db = Database::default();
+    db.parse(b"Rule X 2000 max - Mar Sun>=8 2 1 D\nRule X 2000 max - Nov Sun>=1 2 0 S\nZone Test/West -5 X E%sT\n").unwrap();
+    let z = db.compile(b"Test/West", 2039).unwrap();
+    for fat in [false, true] {
+        let data = z.encode(fat).unwrap();
+        assert!(valid(&data));
+        let got = Zone::decode(&data, 2051).unwrap();
+        for (year, d) in [(2024, 10), (2050, 13)] {
+            let t = midnight(year, 3, d) + 7 * 3600;
+            assert_eq!(got.at(t - 1).name, b"EST");
+            assert_eq!(got.at(t).name, b"EDT");
+            assert_eq!(got.at(t).offset, -14400);
+        }
+        assert!(!valid(&data[..data.len() - 2]));
+    }
+}
+#[test]
+fn invalid_zone_does_not_escape_directory() {
+    assert!(Database::default()
+        .parse(b"Zone ../outside 0 - UTC\n")
+        .is_err());
+}
+#[test]
+fn change_after_epoch_and_byte_name() {
+    let mut db = Database::default();
+    db.parse(b"Zone Test/\xff 0 - GMT 1970 Jan 1 00:00:01u\n 5:45 - %z\n")
+        .unwrap();
+    let got = db.compile(b"Test/\xff", 2039).unwrap();
+    assert_eq!(got.at(0).name, b"GMT");
+    assert_eq!(got.at(1).name, b"+0545");
+}
