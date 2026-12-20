@@ -4,6 +4,7 @@ import argparse
 import bz2
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -14,12 +15,16 @@ import sys
 import tempfile
 import time
 
+import container_run
+import corpus_v3
+from workloads import Row, add_commands
+
 WORKER = Path(__file__).resolve().with_name("row.sh")
 ROOT = WORKER.parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import host_safety
 
-CACHE = Path.home() / "Library/Caches/breenix/speedbench/v2"
+CACHE = Path.home() / "Library/Caches/breenix/speedbench/v3"
 KERNEL = ROOT / "target/aarch64-breenix-kernel/release/kernel-aarch64"
 MIB = 1 << 20
 # The speed bar for one input: the upper end of the paired ratio's interval.
@@ -41,13 +46,18 @@ GREP = {
     "backref": ["-e", r"\([a-z]\)\1\1"],
 }
 ROWS = {
-    f"{name}.{data}": (name.split("-")[0], data,
-                       "decode" if name.endswith("-d") else "encode", [*args, "-c"])
+    f"{name}.{data}": Row(name.split("-")[0], data, (*args, "-c"), "codec", "roundtrip",
+                         threads="single" if name.endswith("-T1") else "default",
+                         decode=name.endswith("-d"))
     for name, args in CODECS.items() for data in ("busybox", "kernel", "random")
 }
-ROWS.update({f"gzip-d.{data}": ("gzip", data, "decode", [*CODECS["gzip-d"], "-c"])
+ROWS.update({f"gzip-d.{data}": Row("gzip", data, ("-6", "-c"), "codec", "roundtrip", decode=True)
              for data in ("hex", "dna", "decimal")})
-ROWS.update({f"grep-{name}": ("grep", "source", "grep", args) for name, args in GREP.items()})
+ROWS.update({f"grep-{name}": Row("grep", "source", tuple(args), "filter") for name, args in GREP.items()})
+ROWS["grep-fold.utf8"] = Row("grep", "source", tuple(GREP["fold"]), "filter", locale="C.UTF-8")
+add_commands(ROWS)
+ALL_ROWS = ROWS
+ROWS = {name: spec for name, spec in ALL_ROWS.items() if spec.threads == "default"}
 
 
 def digest(path):
@@ -55,6 +65,11 @@ def digest(path):
 
 
 def corpus(cache, kernel):
+    image, _ = linux_image()
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    container_run.preflight(image, cache.parent)
+    if cache.exists():
+        raise ValueError("choose a new corpus directory")
     if kernel is None:
         subprocess.run(["cargo", "build", "--offline", "--release", "-j", "8",
                         "--target", "aarch64-breenix-kernel.json", "-Zbuild-std=core,alloc",
@@ -76,7 +91,6 @@ def corpus(cache, kernel):
         raise ValueError("expected nonempty source text")
     length = 32 * MIB
     source *= 1 + length // len(source)
-    cache.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=cache.parent) as tmp:
         dest = Path(tmp) / "inputs"
         dest.mkdir()
@@ -92,6 +106,7 @@ def corpus(cache, kernel):
                 pairs.write(b"%09d %09d\n" % (rng.randrange(10**9), rng.randrange(10**9)))
         (dest / "busybox").write_bytes(bz2.decompress(archive.read_bytes()))
         shutil.copyfile(kernel, dest / "kernel")
+        corpus_v3.generate(dest, container_run.command(image, dest))
         hashes = {p.name: digest(p) for p in sorted(dest.iterdir())}
         (dest / "sha256.json").write_text(json.dumps(hashes, indent=2))
         dest.rename(cache)
@@ -106,13 +121,21 @@ def load_gate():
     return load
 
 
+def extend(result):
+    low, high = result["ci"]
+    return len(result["samples"]) == 15 and any(low < x < high for x in (1.10, BAR))
+
+
 def summary(samples, ours, ref):
     ratios = [p["ours"]["wall"] / p["ref"]["wall"] for p in samples]
     rng = random.Random(466)
     draws = sorted(median(rng.choices(ratios, k=len(ratios))) for _ in range(10000))
     ci = [draws[250], draws[9749]]
+    cpu = [p["ours"]["cpu"] / p["ref"]["cpu"] for p in samples if p["ref"]["cpu"]]
     return {
-        "ratio": median(ratios), "ci": ci, "size_ratio": ours / ref,
+        "ratio": median(ratios), "ci": ci, "size_ratio": ours / ref if ref else None,
+        "cpu_ratio": median(cpu) if len(cpu) == len(samples) else None,
+        "gap": median(ratios) > 1.10 and ci[0] > 1.00,
         "ours_bytes": ours, "ref_bytes": ref,
         "bar": "pass" if ci[1] <= BAR and 100 * ours <= 101 * ref else "miss",
         **{f"{side}_{key}": median(p[side][key] for p in samples)
@@ -121,7 +144,7 @@ def summary(samples, ours, ref):
     }
 
 
-def parse(output, order):
+def parse(output, order, smoke=False):
     fields = output.split()
     if len(fields) != 2 + 6 * len(order):
         raise ValueError("incomplete worker output")
@@ -138,6 +161,8 @@ def parse(output, order):
                 raise ValueError("nonpositive wall time")
             pair[side] = {"wall": wall, "cpu": cpu}
         pairs.append(pair)
+    if smoke:
+        return {"pairs": len(pairs), "ours_bytes": int(ours), "ref_bytes": int(ref)}
     return summary(pairs, int(ours), int(ref))
 
 
@@ -161,99 +186,139 @@ def linux_image():
     # tag may predate the addition of the archive packages.
     oracle = ROOT / "userland/xz/suite/golden/ORACLE"
     os.environ.setdefault("BCAPTURE_LINUX_IMAGE", oracle.read_text().split()[1])
-    return host_safety.linux_image()
+    image, target = host_safety.linux_image()
+    label = subprocess.check_output(["docker", "image", "inspect", "--format",
+                                     '{{index .Config.Labels "speedbench.diagnostic"}}', image],
+                                    text=True).strip()
+    if label == "true":
+        raise ValueError("diagnostic image cannot serve as the reference")
+    return image, target
 
 
-def measure(image, source, binary, reference, mode, args, order):
+def measure(image, cache, binary, reference, spec, order, smoke):
+    settings = {"SB_DATA": spec.data, "SB_VERIFY": spec.verify, "SB_LIST": spec.names,
+                "SB_LOCALE": spec.locale, "SB_SETUP": spec.setup, "SB_STATUS": str(spec.status),
+                "SB_DECODE": str(int(spec.decode))}
     with tempfile.TemporaryDirectory() as tmp:
         if image:
-            cmd = [
-                "docker", "run", "--rm", "--pull=never", "--network=none", "--read-only",
-                "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=65534:65534",
-                "--tmpfs=/tmp:mode=1777", "--workdir=/tmp", "--env=RAYON_NUM_THREADS=8",
-                "-v", f"{source}:/source:ro", "-v", f"{binary}:/ours/{binary.name}:ro",
-                "-v", f"{WORKER}:/row.sh:ro", image, "/usr/bin/nice", "-n", "15",
-                "/bin/bash", "/row.sh", "/source", f"/ours/{binary.name}", reference,
-            ]
+            cmd = [*container_run.command(image, cache, binary, settings),
+                   "/bin/bash", "/worker/row.sh", "/inputs", f"/ours/{binary.name}"]
         else:
-            cmd = ["bash", WORKER, source, binary, reference]
-        output = subprocess.check_output([*cmd, mode, order, *args], cwd=tmp, text=True)
-    return parse(output, order)
+            cmd = ["bash", WORKER, cache, binary]
+        output = subprocess.check_output([*cmd, reference, spec.mode, order, *spec.args],
+                                         cwd=tmp, env={**os.environ, **settings}, text=True)
+    return parse(output, order, smoke)
+
+
+def ranking(rows):
+    groups = {}
+    for row in rows:
+        if not row.get("scored") or not row.get("gap"):
+            continue
+        group = groups.setdefault(row["owner"], {"owner": row["owner"], "score": 0,
+                                                "release_miss": False, "rows": []})
+        group["score"] += (4 - row["tier"]) * math.log(row["ci"][0])
+        group["release_miss"] |= row["bar"] == "miss"
+        group["rows"].append([row["host"], row["name"]])
+    return sorted(groups.values(), key=lambda g: (not g["release_miss"], -g["score"], g["owner"]))
 
 
 def markdown(rows):
-    lines = ["| Host | Row | Wall s (ours/ref) | CPU s (ours/ref) | Paired wall ratio [95% CI] | Size ratio | Bar |",
-             "|---|---|---:|---:|---:|---:|---|"]
+    lines = ["| Host | Row | Locale | Verifier | Pairs | Result |", "|---|---|---|---|---:|---|"]
     for row in rows:
-        label = f"| {row['host']} | {row['name']} |"
-        if "bar" not in row:
-            lines.append(label + f" — | — | — | — | {row['status']} |")
-            continue
-        lo, hi = row["ci"]
-        lines.append(label + f" {row['ours_wall']:.5f}/{row['ref_wall']:.5f} |"
-                     f" {row['ours_cpu']:.3f}/{row['ref_cpu']:.3f} |"
-                     f" {row['ratio']:.3f} [{lo:.3f}, {hi:.3f}] |"
-                     f" {row['size_ratio']:.4f} | {row['bar']} |")
+        result = row.get("bar", row["status"])
+        lines.append(f"| {row['host']} | {row['name']} | {row['locale']} | {row['verifier']} | "
+                     f"{row.get('pairs', len(row.get('samples', [])))} | {result} |")
     return "\n".join(lines) + "\n"
 
 
+def native_reference(tool):
+    brew = "/opt/homebrew/bin:/usr/local/bin"
+    gnu = shutil.which("g" + tool, path=brew)
+    if gnu or tool == "awk":
+        return gnu, True
+    return shutil.which(tool, path="/usr/bin:/bin:" + brew), False
+
+
 def run(opts, cache):
-    load_gate()
-    names = opts.rows or list(ROWS)
+    names = opts.rows or list(ALL_ROWS)
+    if opts.smoke:
+        opts.rounds = 3
     if len(set(names)) != len(names) or opts.rounds < 1:
         raise ValueError("select distinct rows and a positive round count")
     hashes = json.loads((cache / "sha256.json").read_text())
-    for key in {ROWS[name][1] for name in names}:
-        if digest(cache / key) != hashes[key]:
+    for key, expected in hashes.items():
+        if digest(cache / key) != expected:
             raise ValueError(f"changed corpus input: {key}")
-    tools = {ROWS[name][0] for name in names}
+    tools = {ALL_ROWS[name].tool for name in names}
     hosts = {}
+    versions = []
     if opts.host != "macos":
         image, target = linux_image()
-        hosts["linux"] = (image, build(target, tools, False),
-                          {tool: f"/usr/bin/{tool}" for tool in tools})
-    if opts.host != "linux":
-        refs = {tool: shutil.which(tool, path="/usr/bin:/opt/homebrew/bin:/usr/local/bin")
+        versions = container_run.preflight(image, cache)
+        refs = {tool: ("/usr/bin/gawk" if tool == "awk" else f"/usr/bin/{tool}", True)
                 for tool in tools}
-        present = {tool for tool in refs if refs[tool]}
+        load_gate()
+        hosts["linux"] = (image, build(target, tools, False), refs)
+    if opts.host != "linux":
+        refs = {tool: native_reference(tool) for tool in tools}
+        present = {tool for tool in refs if refs[tool][0]}
+        load_gate()
         native = build(host_safety.native_target(), present, True) if present else None
         hosts["macos"] = (None, native, refs)
 
     rows = []
     report = {"head": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
-              "load": load_gate(), "started": time.time(), "sha256": hashes,
-              "rounds": opts.rounds, "rows": rows}
+              "load": load_gate(), "started": time.time(), "sha256": hashes, "versions": versions,
+              "rounds": opts.rounds, "smoke": opts.smoke, "rows": rows}
     opts.out.mkdir(parents=True)
     failed = False
     for host, (image, directory, refs) in hosts.items():
         for name in names:
-            tool, data, mode, args = ROWS[name]
-            ref = refs[tool]
+            spec = ALL_ROWS[name]
+            ref, eligible = refs[spec.tool]
+            scored = eligible and spec.threads == "default" and not opts.smoke
             row = {"host": host, "name": name, "image": image, "reference": ref,
-                   "mode": mode, "input": data, "args": ["-d", "-c"] if mode == "decode" else args}
-            if mode == "decode":
-                row["encoder_args"] = args
+                   "mode": spec.mode, "input": spec.data, "args": ["-d", "-c"] if spec.decode else spec.args,
+                   "verifier": spec.verify, "locale": spec.locale, "threads": spec.threads,
+                   "argument_list": spec.names, "tier": spec.tier, "owner": spec.owner,
+                   "load": load_gate(), "scored": scored}
+            if spec.decode:
+                row["encoder_args"] = spec.args
             print(host, name, flush=True)
-            if ref is None:
+            if not ref or (not image and spec.setup in ("cross", "ps", "df")):
                 row["status"] = "unavailable"
+                failed |= opts.smoke
             else:
                 rng = random.Random(f"470/{name}")
                 order = "".join(rng.choice("OR") for _ in range(opts.rounds))
-                binary = directory / tool
+                binary = directory / spec.tool
                 row["binary_sha256"] = digest(binary)
                 try:
-                    row.update(measure(image, cache / data, binary, ref, mode, args, order))
-                    row["status"] = "verified"
+                    result = measure(image, cache, binary, ref, spec, order, opts.smoke)
+                    if scored and extend(result):
+                        row["extension_load"] = load_gate()
+                        more = measure(image, cache, binary, ref, spec,
+                                       "".join(rng.choice("OR") for _ in range(16)), False)
+                        if any(result[k] != more[k] for k in ("ours_bytes", "ref_bytes")):
+                            raise ValueError("output sizes changed across batches")
+                        result = summary(result["samples"] + more["samples"],
+                                         result["ours_bytes"], result["ref_bytes"])
+                    if not scored:
+                        result.pop("bar", None)
+                        result.pop("gap", None)
+                    row.update(result, status="verified")
                 except (subprocess.CalledProcessError, ValueError) as exc:
                     print(f"{name}: {exc}", file=sys.stderr)
                     row["status"] = "error"
                     failed = True
             rows.append(row)
             report["updated"] = time.time()
+            if not opts.smoke:
+                report["ranking"] = ranking(rows)
             (opts.out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
             (opts.out / "table.md").write_text(markdown(rows))
-    print(markdown(rows))
-    return int(failed or not any("bar" in r for r in rows))
+    return int(failed or not any(r["status"] == "verified" for r in rows))
 
 
 def main():
@@ -265,12 +330,13 @@ def main():
     prep.add_argument("--kernel", type=Path)
     bench = actions.add_parser("run")
     bench.add_argument("--host", choices=["linux", "macos", "both"], default="both")
-    bench.add_argument("--rows", nargs="+", choices=ROWS)
+    bench.add_argument("--rows", nargs="+", choices=ALL_ROWS)
     bench.add_argument("--rounds", type=int, default=15)
+    bench.add_argument("--smoke", action="store_true", help="verify three pairs without scoring")
     bench.add_argument("--out", type=Path, required=True)
     opts = parser.parse_args()
     if opts.action == "list":
-        print("\n".join(ROWS))
+        print("\n".join(ALL_ROWS))
         return
     cache = opts.cache.resolve()
     if cache.is_relative_to(ROOT):
