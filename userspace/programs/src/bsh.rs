@@ -1455,30 +1455,30 @@ impl LineEditor {
 
     /// Delete the character before the cursor (backspace).
     fn delete_back(&mut self) {
-        if self.cursor > 0 {
-            self.cursor -= 1;
-            self.buffer.remove(self.cursor);
-        }
+        let end = self.cursor;
+        self.move_left();
+        self.buffer.drain(self.cursor..end);
     }
 
     /// Delete the character at the cursor (delete key).
     fn delete_at(&mut self) {
-        if self.cursor < self.buffer.len() {
-            self.buffer.remove(self.cursor);
-        }
+        let start = self.cursor;
+        self.move_right();
+        self.buffer.drain(start..self.cursor);
+        self.cursor = start;
     }
 
     /// Move cursor one position to the left.
     fn move_left(&mut self) {
-        if self.cursor > 0 {
-            self.cursor -= 1;
+        if let Some((_, bytes)) = bu_locale::units(&self.buffer[..self.cursor]).last() {
+            self.cursor -= bytes.len();
         }
     }
 
     /// Move cursor one position to the right.
     fn move_right(&mut self) {
-        if self.cursor < self.buffer.len() {
-            self.cursor += 1;
+        if let Some((_, bytes)) = bu_locale::units(&self.buffer[self.cursor..]).next() {
+            self.cursor += bytes.len();
         }
     }
 

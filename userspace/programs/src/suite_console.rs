@@ -1417,7 +1417,9 @@ fn check_bsh(shell: &str) -> CaseResult {
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()
             .map_err(|e| format!("start bsh: {e}"))?;
         // Move back over the suffix. Only the second Tab should list the names.
-        child.stdin.take().unwrap().write_all(b"echo $BSH_C!\x1b[D\t\tA\n echo raw\xff\n\x04")
+        // Backspace over é, cross 界 in both directions, and delete it.
+        child.stdin.take().unwrap().write_all(
+            b"echo $BSH_C!\x1b[D\t\tA\n echo raw\xff\n echo edit\xc3\xa9\x7f\xe7\x95\x8c\x1b[D\x1b[C\x1b[D\x1b[3~ok\n\x04")
             .map_err(|e| format!("send keys: {e}"))?;
         let output = child.wait_with_output().map_err(|e| format!("wait: {e}"))?;
         require(output.status.success(), "bsh failed")?;
@@ -1426,6 +1428,7 @@ fn check_bsh(shell: &str) -> CaseResult {
             "missing prefix, choices, or prompt")?;
         require(has(b"echo $BSH_CASE_!\x1b[K\x1b[1D\rbsh ") && has(b"echo $BSH_CASE_A!\x1b[K\x1b[1D"),
             "cursor was not restored before the suffix")?;
+        require(has(b"\neditok\n"), "editing split a UTF-8 character")?;
         require(has(b"\nraw\xff\n"), "raw argument changed on Enter")
     })
 }
