@@ -79,9 +79,9 @@ fn wake_readers() {
     }
 }
 
-/// The seat changed hands (`fs::devfs::seat`): every reader opened through it
-/// reads end of file from now on and is sent nothing more, and a grab it holds
-/// is released. Readers root opened are untouched.
+/// The seat changed hands (`fs::devfs::seat`): each reader opened through it
+/// reads end of file from now on and is sent no further events, and a grab it
+/// holds is released. Readers root opened are untouched.
 pub fn seat_revoked() {
     retire_descriptors();
     {

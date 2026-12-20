@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts/metal'))
 import gt710_upload as upload
 API = runpy.run_path(str(ROOT / 'scripts/metal/gt710-suite'))
-# Every BreenGL case, as the suite runs them.
+# The BreenGL case count, as the suite runs them.
 TOTAL = len(API['breengel_names']())
 PRIORITY = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
 

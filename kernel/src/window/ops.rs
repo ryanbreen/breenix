@@ -1403,8 +1403,8 @@ pub fn map_tree_readers(caller: &Caller, m: &mut MapTree, out: u64) -> Result<u6
     Ok(0)
 }
 
-/// `CLAIM_COMPOSITOR` (root or the seat's owner, with no live claim): a new epoch, told to every
-/// window. The claim is held while its epoch is copied to `out`, and given up, epoch and all,
+/// `CLAIM_COMPOSITOR` (root or the seat's owner, with no live claim): a new epoch, which each
+/// window is told. The claim is held while its epoch is copied to `out`, and given up with its epoch
 /// when that fails; only then is it told.
 pub fn claim(caller: &Caller, c: &mut Claim, out: u64) -> Result<u64, i32> {
     let Some(admission) = crate::fs::devfs::seat::admit_current() else {
@@ -1474,9 +1474,9 @@ pub fn claim(caller: &Caller, c: &mut Claim, out: u64) -> Result<u64, i32> {
 }
 
 /// The seat changed hands (`fs::devfs::seat`): a claim whose holder does not act as root ends, as
-/// `RELEASE_COMPOSITOR` ends it, so every window is told `COMPOSITOR_CHANGED`.
+/// `RELEASE_COMPOSITOR` ends it, so each window is told `COMPOSITOR_CHANGED`.
 pub fn seat_revoked() {
-    // The process manager is never taken under the registry.
+    // The registry lock is dropped before the process manager is taken.
     let Some((holder, epoch)) = REGISTRY.lock().claim.map(|c| (c.holder, c.epoch)) else {
         return;
     };

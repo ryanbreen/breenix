@@ -26,8 +26,8 @@ impl Seat {
         self.0.fd()
     }
 
-    /// Give the seat to `uid` and `gid` at mode 0600 (root only). Every right
-    /// a non-root process held through the seat is taken back first.
+    /// Give the seat to `uid` and `gid` at mode 0600 (root only). The rights
+    /// non-root processes held through the seat are taken back first.
     pub fn assign(&self, uid: u32, gid: u32) -> Result<(), Error> {
         let assign = Assign { uid, gid };
         // SAFETY: the kernel reads one `Assign` from a live local.

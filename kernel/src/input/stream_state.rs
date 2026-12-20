@@ -16,7 +16,7 @@ struct Reader {
     wake: Arc<WaitQueueHead>,
     /// Opened by a non-root caller through the seat (`fs::devfs::seat`).
     seat: bool,
-    /// The seat changed hands since: the reader is at end of file and gets nothing more.
+    /// The seat changed hands since: the reader is at end of file and gets no further events.
     revoked: bool,
 }
 struct Device {

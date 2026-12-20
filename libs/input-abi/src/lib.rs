@@ -188,7 +188,7 @@ layout!(Disposition, 32, serial @ 0, window @ 8, disposition @ 16, reason @ 20, 
 pub mod seat {
     /// The device's path.
     pub const PATH: &str = "/dev/seat0";
-    /// ioctl, root only: take every right the seat's previous owner holds,
+    /// ioctl, root only: take back the rights the seat's previous owner holds,
     /// then give the seat to `Assign`'s account at mode 0600.
     pub const ASSIGN: u64 = 0x534501;
 

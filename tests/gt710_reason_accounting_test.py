@@ -127,7 +127,7 @@ fn main(){census::capacity_probe();census::prepare().unwrap();
         with self.assertRaises(ValueError):check(serial(lines,row).replace('resources=0','resources=1'))
         with self.assertRaises(ValueError):check(serial(lines,row).replace('CASE panel/cursor-restore FAIL','CASE panel/cursor-restore PASS'))
         with self.assertRaises(ValueError):check(serial(lines,row).replace('allowance=48','allowance=64'))
-        # A run that passes every case must reclaim memory without the intermediate exception.
+        # A run with no failed case must reclaim memory without the intermediate exception.
         all_pass=[re.sub(r'FAIL ms=1 msg=.*','PASS ms=1',l).replace(f'passed={TOTAL - 2} failed=2',f'passed={TOTAL} failed=0') for l in lines]
         with self.assertRaises(ValueError):check(serial(all_pass,dict(row,count=0,entries=[])))
 

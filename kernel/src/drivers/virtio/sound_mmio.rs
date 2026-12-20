@@ -680,7 +680,7 @@ pub fn setup_stream() -> Result<(), &'static str> {
 }
 
 /// Stop the PCM stream and release it (PCM STOP, then RELEASE); the next
-/// `setup_stream` sets it up again. Nothing to do when it is not started.
+/// `setup_stream` sets it up again. A stream that is not started is left as it is.
 pub fn stop_stream() -> Result<(), &'static str> {
     if !irq_completion_available() {
         return Err("Sound MMIO IRQ completion unavailable before interrupts are enabled");

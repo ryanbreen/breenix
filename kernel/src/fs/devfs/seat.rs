@@ -1,12 +1,12 @@
 //! `/dev/seat0`, the console seat (`docs/users/design.md`, section 2).
 //!
 //! The display, the first mode set, the compositor claim, the input event
-//! reader and sound admit root, as they always have, and a caller that may
+//! reader and sound admit root, as they did before the seat, and a caller that may
 //! read and write this node under its current owner and mode. Only root
 //! changes the owner and mode, as for a virtual terminal. `input_abi::seat::ASSIGN`
-//! gives the seat to an account and, in the same call, takes back every right
-//! a non-root process holds through it: the compositor claim ends, every
-//! non-root display owner is popped, every input reader opened through the
+//! gives the seat to an account and, in the same call, takes back the rights
+//! non-root processes hold through it: the compositor claim ends, each
+//! non-root display owner is popped, each input reader opened through the
 //! seat reads end of file, and a stream a non-root caller played is stopped.
 //!
 //! A right is checked when it is taken, and checked again once it is held
@@ -23,7 +23,7 @@ use crate::sync::SpinLock;
 /// assigns it.
 static METADATA: SpinLock<(u32, u32, u32)> = SpinLock::new((0, 0, 0o600));
 
-/// Raised by every change of owner, before anything is taken back.
+/// Raised by each change of owner, before the revocation runs.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// A non-root caller has used the sound stream since the last assignment.
@@ -37,8 +37,8 @@ pub struct Admission {
 }
 
 impl Admission {
-    /// Whether the right is still the caller's: root's always is, and the
-    /// seat owner's is until the seat changes hands.
+    /// Whether the right is still the caller's: root's stays root's, and the
+    /// seat owner's lasts until the seat changes hands.
     pub fn holds(&self) -> bool {
         self.root || GENERATION.load(Ordering::SeqCst) == self.generation
     }
@@ -121,8 +121,8 @@ pub fn ioctl(request: u64, arg: u64) -> Result<u64, u64> {
     Ok(0)
 }
 
-/// Give the seat to `uid` and `gid` at `mode`, then take back every right a
-/// non-root process holds through it.
+/// Give the seat to `uid` and `gid` at `mode`, then take back the rights
+/// non-root processes hold through it.
 fn reassign(uid: u32, gid: u32, mode: u32) {
     {
         let mut metadata = METADATA.lock();
@@ -137,7 +137,7 @@ fn reassign(uid: u32, gid: u32, mode: u32) {
     }
 }
 
-/// Pop every display owner whose thread group is not root's, as if it had
+/// Pop each display owner whose thread group is not root's, as if it had
 /// exited; the display returns to the next owner or to the console.
 fn revoke_display() {
     let mut groups = [0u64; 16];

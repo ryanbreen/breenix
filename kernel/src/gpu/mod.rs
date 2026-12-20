@@ -7147,8 +7147,8 @@ pub fn take_display(vt: usize) -> SyscallResult {
 }
 
 /// The thread groups that own the display, on the GPU core's ownership stack or in the
-/// console's custody, each once, written to `out`; the count written. A full `out` leaves the
-/// rest for the caller's next call (`fs::devfs::seat`).
+/// console's custody, each once, stored in the slice `out`; returns how many it stored. A full
+/// slice leaves the rest for the caller's next call (`fs::devfs::seat`).
 pub fn display_groups(out: &mut [u64]) -> usize {
     let mut count = crate::console::vt::display_owners(out);
     with_core(|c| {

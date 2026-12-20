@@ -1,5 +1,5 @@
 //! isolation: the console seat, `/dev/seat0` (`docs/users/design.md` section 2; contract
-//! section 17.4). Root keeps every right it has; a caller that is not root takes the display,
+//! section 17.4). Root keeps the rights it has; a caller that is not root takes the display,
 //! the first mode set, the compositor claim, the input event reader and sound only as the
 //! seat's owner, and loses each of them when root assigns the seat again.
 

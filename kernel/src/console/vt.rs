@@ -986,7 +986,7 @@ pub fn display_owner() -> Option<(u64, usize)> {
 }
 
 /// The process groups in display custody, the owner and those stacked under it, each once,
-/// written to `out`; the count written.
+/// stored in the slice `out`; returns how many it stored.
 pub fn display_owners(out: &mut [u64]) -> usize {
     with_terminals(|terminals, _| {
         let mut count = 0;
