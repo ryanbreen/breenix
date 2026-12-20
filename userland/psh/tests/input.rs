@@ -82,8 +82,7 @@ fn a_timeout_ends_a_read_with_more_to_come() {
     assert!(output.stderr.is_empty());
 }
 
-/// The clock of `read -t` uses SIGALRM, and one from elsewhere still does what
-/// the script wants.
+/// A SIGALRM during `read -t` still does what the script wants.
 #[test]
 fn a_timeout_leaves_other_alarms() {
     let wait = Duration::from_secs(20);
