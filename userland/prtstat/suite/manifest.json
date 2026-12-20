@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "program": "prtstat",
+  "binary": "prtstat",
+  "cases": [
+    {
+      "id": "missing",
+      "argv": [
+        "-r",
+        "99999999"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

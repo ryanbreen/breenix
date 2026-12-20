@@ -116,11 +116,11 @@ fn full(term:&mut TermEmu,font:&mut CachedFont)->Surface{
 fn main(){
     ttf_font::errors();ttf_font::exercise_run();ttf_font::glyph_id();
     let mut term=TermEmu::new(123,38);
-    // The launch-each Log Viewer uses bless: 37 rows, truncation to the width,
-    // erase-line per row and an inverse status row. A fixed log makes counts stable.
+    // The launch-each Log Viewer uses less +F with 37 rows of content,
+    // erase-line per row, and an inverse status row. A fixed log makes counts stable.
     let mut screen=String::from("\x1b[2J\x1b[H");
     for y in 0..37{screen.push_str(&format!("\x1b[{};1H\x1b[2K[ INFO] kernel::elf: Loaded program {y:02}; image ready; process waiting for input",y+1));}
-    screen.push_str("\x1b[38;1H\x1b[7m\x1b[2K /var/log/kernel.log  L:1-37/37  100%  [FOLLOW]\x1b[0m");
+    screen.push_str("\x1b[38;1H\x1b[7m\x1b[2KWaiting for data... (^X or interrupt to abort)\x1b[0m");
     term.feed(screen.as_bytes(),0);
     let mut fb=Surface::new();let mut font=CachedFont::new();
     ALLOCS.store(0,Ordering::Relaxed);let started=std::time::Instant::now();draw(&mut term,&mut fb,&mut font);let elapsed=started.elapsed();let allocations=ALLOCS.load(Ordering::Relaxed);
