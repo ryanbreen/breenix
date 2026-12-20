@@ -93,7 +93,8 @@ Write to FILE. A dash selects standard output.
 Use the final path component of the original URL.
 .TP
 .B \-\-create-dirs
-Create missing parent directories when opening the output file.
+Create missing parent directories with mode 0750, subject to the
+umask, when opening the output file.
 .TP
 .B \-C \-, \-\-continue-at \-
 Resume a download from the length of the local file.

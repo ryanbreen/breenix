@@ -124,6 +124,26 @@ fn failed_resume() {
     failed_redirect(&["-C", "-", "-o", "out"], "out");
 }
 #[test]
+fn created_parents_limit_access() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, out) = fixture(|_, base, cmd| {
+        cmd.args(["--create-dirs", "-o", "one/two/out"])
+            .arg(format!("{base}/first"))
+            .output()
+            .unwrap()
+    });
+    assert!(out.status.success());
+    for parent in ["one", "one/two"] {
+        let mode = fs::metadata(dir.0.join(parent))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o027, 0, "{parent} mode {mode:o}");
+    }
+}
+
+#[test]
 fn failed_create_dirs() {
     let (dir, out) = fixture(|_, base, cmd| {
         cmd.args(["-fL", "--create-dirs", "-o", "new/out"])

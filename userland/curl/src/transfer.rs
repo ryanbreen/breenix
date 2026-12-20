@@ -5,6 +5,7 @@ use std::{
     fs::File,
     io::BufReader,
     net::{SocketAddr, TcpStream},
+    os::unix::fs::DirBuilderExt,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -305,7 +306,11 @@ fn destination(opts: &Options, path: Option<&OsStr>, offset: u64) -> Result<Box<
     if let Some(p) = path {
         if opts.has("create-dirs") {
             if let Some(parent) = std::path::Path::new(p).parent() {
-                std::fs::create_dir_all(parent).map_err(|_| WRITE)?;
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o750)
+                    .create(parent)
+                    .map_err(|_| WRITE)?;
             }
         }
         if opts.has("continue-at") {
