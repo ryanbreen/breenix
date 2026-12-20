@@ -25,7 +25,7 @@ class Archives(unittest.TestCase):
 
     def invoke(self, cmd, *args, data=b"", status=0):
         result = subprocess.run([BIN / cmd, *args], cwd=self.dir, input=data,
-                                capture_output=True, umask=0o027)
+                                capture_output=True, umask=0o027, env={**os.environ, "PATH": str(BIN)})
         self.assertEqual(result.returncode, status, result.stderr)
         return result
 
@@ -116,6 +116,8 @@ class Archives(unittest.TestCase):
         with zipfile.ZipFile(self.dir / "a.zip") as archive:
             self.assertIn(b"UT\x05\x00\x01" + (1577880001).to_bytes(4, "little"),
                           archive.getinfo("odd").extra)
+        for flag in ("-u", "-f"):
+            self.invoke("zip", flag, "a.zip", "odd", status=12)
 
     def test_no_work(self):
         src = self.dir / "even"

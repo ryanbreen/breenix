@@ -156,7 +156,11 @@ impl Archive {
         let meta = if p == Path::new("-") {
             None
         } else {
-            let result = if a.has(b'y') { fs::symlink_metadata(p) } else { fs::metadata(p) };
+            let result = if a.has(b'y') {
+                fs::symlink_metadata(p)
+            } else {
+                fs::metadata(p)
+            };
             match result {
                 Ok(m) => Some(m),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -306,7 +310,6 @@ impl Archive {
             for p in &a.paths[1..] {
                 self.add(a, path(p), &mut seen)?
             }
-
         }
         if a.has(b'z') {
             self.comment.clear();
@@ -321,7 +324,11 @@ impl Archive {
                 self.comment.extend(s)
             }
         }
-        Ok(a.has(b'z') || self.items.len() != original_count || self.items.iter().any(Item::is_new))
+        Ok(
+            a.has(b'z')
+                || self.items.len() != original_count
+                || self.items.iter().any(Item::is_new),
+        )
     }
 }
 fn execute(cmd: &str, argv: impl Iterator<Item = OsString>) -> Result<u8> {
@@ -350,7 +357,8 @@ _=>"[ARCHIVE]\nWrite the first member of a ZIP or gzip stream.",
         return match input {
             Some(p) if p != b"-" => extract_first(File::open(path(&p))?),
             _ => extract_first(io::stdin().lock()),
-        }.map(|()| 0);
+        }
+        .map(|()| 0);
     }
     let mut a = Args::parse(cmd, args)?;
     if cmd == "zip" && a.paths.is_empty() && !io::stdout().is_terminal() {

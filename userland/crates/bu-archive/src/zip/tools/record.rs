@@ -190,7 +190,8 @@ impl Archive {
         if temp == dest {
             return Err(bad("reserved temporary path"));
         }
-        let (guard, mut f) = bu_sys::ScratchFile::create_with_mode(temp, if replace { 0o600 } else { 0o666 })?;
+        let (guard, mut f) =
+            bu_sys::ScratchFile::create_with_mode(temp, if replace { 0o600 } else { 0o666 })?;
         self.write(&mut f, indices)?;
         if replace {
             if let Some(file) = &self.source {
