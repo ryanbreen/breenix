@@ -98,3 +98,11 @@ fn the_outline_rounds_all_four_corners_alike() {
         assert!(look.shadow_pieces(small, true, 1, [-99, -99, 99, 99]).is_empty());
     }
 }
+
+#[test]
+fn a_host_test_runs_in_the_look_its_build_was_given() {
+    // scripts/gui-style-guard.sh sets BREENIX_LOOK for the build and the run. A runner that
+    // drops it from the run's environment would test the product's look under another name.
+    let built = option_env!("BREENIX_LOOK").and_then(Look::named).unwrap_or(&Look::CURRENT);
+    assert!(std::ptr::eq(look::active(), built), "the run's look is not the build's");
+}
