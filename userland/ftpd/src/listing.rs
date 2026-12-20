@@ -131,7 +131,11 @@ pub(super) fn list(file: &Path, home: &Path, verb: &[u8], mut out: impl Write) -
                     } else {
                         &parent
                     };
-                    for item in fs::read_dir(dir)? {
+                    let entries = match fs::read_dir(dir) {
+                        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => continue,
+                        result => result?,
+                    };
+                    for item in entries {
                         let base = item?.file_name();
                         if base.as_bytes().starts_with(b".") && !part.starts_with(b".") {
                             continue;
@@ -142,8 +146,11 @@ pub(super) fn list(file: &Path, home: &Path, verb: &[u8], mut out: impl Write) -
                     }
                 } else {
                     let child = parent.join(pattern);
-                    if file_exists(&child)? {
-                        visit(child)?
+                    match file_exists(&child) {
+                        Ok(true) => visit(child)?,
+                        Ok(false) => (),
+                        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => continue,
+                        Err(e) => return Err(e),
                     }
                 }
             }
@@ -157,6 +164,32 @@ pub(super) fn list(file: &Path, home: &Path, verb: &[u8], mut out: impl Write) -
         return Err(io::ErrorKind::NotFound.into());
     }
     Ok(())
+}
+
+#[test]
+fn wildcard_crosses_private_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("glob-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    for dir in ["a", "b", "c"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    for file in ["a/d.txt", "c/d.txt"] {
+        fs::write(root.join(file), []).unwrap();
+    }
+    fs::set_permissions(root.join("b"), fs::Permissions::from_mode(0o000)).unwrap();
+    let results = ["*/d.txt", "*/*.txt"].map(|pattern| {
+        let mut out = Vec::new();
+        list(&root.join(pattern), &root, b"NLST", &mut out).map(|()| out)
+    });
+    fs::set_permissions(root.join("b"), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    for result in results {
+        let out = result.unwrap();
+        for name in [b"a/d.txt\r\n", b"c/d.txt\r\n"] {
+            assert!(out.windows(name.len()).any(|w| w == name));
+        }
+    }
 }
 
 fn file_exists(file: &Path) -> io::Result<bool> {
