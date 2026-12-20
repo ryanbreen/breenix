@@ -1,0 +1,4 @@
+gz-plain:  ASCII text
+bz2:       ASCII text
+xz:        ASCII text
+cpio-newc: ASCII cpio archive (SVR4 with no CRC)

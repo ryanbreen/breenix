@@ -1,0 +1,7 @@
+Usage: envsubst [OPTION] [SHELL-FORMAT]
+Copy standard input, with $NAME and ${NAME} replaced by their values in the
+environment. A name that is not set gives nothing.
+  -v, --variables   Print the names in SHELL-FORMAT, one per line.
+  -h, --help        Show this summary.
+  -V, --version     Print the release.
+With SHELL-FORMAT, replace only the names that it refers to.

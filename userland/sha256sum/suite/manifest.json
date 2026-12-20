@@ -79,6 +79,8 @@
       "id": "byte-input",
       "argv": [],
       "source": "gnu"
-    }
+    },
+    {"id": "paths-ok", "argv": ["-c"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "paths"},
+    {"id": "paths-bad", "argv": ["-c"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "paths"}
   ]
 }

@@ -9,7 +9,8 @@ use std::{
 fn label(file: &Path) -> std::ffi::OsString {
     let m = std::fs::metadata(file).ok();
     let stdin = file == Path::new("-");
-    let mut file = file.as_os_str().to_owned();
+    let path = super::header_path(file.as_os_str().as_bytes());
+    let mut file = std::ffi::OsString::from_vec(path.into_owned());
     let now = if stdin {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

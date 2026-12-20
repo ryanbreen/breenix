@@ -139,6 +139,11 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     };
     let mut sums = [0u128; 5];
     let mut failed = false;
+    let single_byte = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .find(|v| !v.is_empty())
+        .is_none_or(|v| v == "C" || v == "POSIX");
     let result = bu_diag::stdout(|out| {
         let mut print = |counts: [u128; 5], label: Option<&OsStr>| -> io::Result<()> {
             let mut sep = "";
@@ -156,7 +161,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
         };
         for name in &names {
             let result = if name == "-" {
-                count(io::stdin().lock())
+                count(io::stdin().lock(), single_byte)
             } else {
                 fs::File::open(name).and_then(|f| {
                     if show == [false, false, false, true, false] {
@@ -165,7 +170,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
                             return Ok([0, 0, 0, m.len() as u128, 0]);
                         }
                     }
-                    count(io::BufReader::new(f))
+                    count(io::BufReader::new(f), single_byte)
                 })
             };
             match result {
@@ -204,7 +209,7 @@ use std::{
     os::unix::ffi::{OsStrExt, OsStringExt},
 };
 
-fn count(mut input: impl Read) -> io::Result<[u128; 5]> {
+fn count(mut input: impl Read, single_byte: bool) -> io::Result<[u128; 5]> {
     let mut counts = [0; 5];
     let mut column = 0;
     let mut word = false;
@@ -217,6 +222,24 @@ fn count(mut input: impl Read) -> io::Result<[u128; 5]> {
             break;
         }
         counts[3] += n as u128;
+        if single_byte {
+            counts[2] += n as u128;
+            for &b in &buf[..n] {
+                // GNU wc's extra separators include 0xa0 even in byte mode.
+                let space = matches!(b, b' ' | b'\t'..=b'\r') || (!posix && b == 0xa0);
+                counts[1] += u128::from(!word && !space);
+                word = !space;
+                counts[0] += u128::from(b == b'\n');
+                match b {
+                    b'\n' | b'\r' | 0x0c => column = 0,
+                    b'\t' => column += 8 - column % 8,
+                    b' '..=b'~' => column += 1,
+                    _ => (),
+                }
+                counts[4] = counts[4].max(column);
+            }
+            continue;
+        }
         let mut bytes = &buf[..carry + n];
         while !bytes.is_empty() {
             let (text, skip) = match std::str::from_utf8(bytes) {

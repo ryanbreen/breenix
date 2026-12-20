@@ -1,0 +1,4 @@
+ascii:   text/plain
+png-2-8: image/png
+dir:     inode/directory
+link:    inode/symlink

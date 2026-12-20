@@ -1,0 +1,3 @@
+tar-ustar: application/x-ustar; charset=binary
+tar-gnu:   application/x-gtar; charset=binary
+tar-v7:    application/x-tar; charset=binary

@@ -1,0 +1,15 @@
+gz-plain:    application/gzip; charset=binary
+gz-name:     application/gzip; charset=binary
+gz-gz:       application/gzip; charset=binary
+bz2:         application/x-bzip2; charset=binary
+xz:          application/x-xz; charset=binary
+xz-crc32:    application/x-xz; charset=binary
+zst:         application/zstd; charset=binary
+tar-gnu:     application/x-tar; charset=binary
+tar-ustar:   application/x-tar; charset=binary
+tar-v7:      application/x-tar; charset=binary
+cpio-newc:   application/x-cpio; charset=binary
+cpio-crc:    application/x-cpio; charset=binary
+cpio-odc:    application/x-cpio; charset=binary
+cpio-binle:  application/x-cpio; charset=binary
+zip-deflate: application/zip; charset=binary

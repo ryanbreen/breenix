@@ -8,3 +8,6 @@ from-missing	Homebrew gwc	wc (GNU coreutils) 9.12
 space-name	Homebrew gwc	wc (GNU coreutils) 9.12
 dir-row	Homebrew gwc	wc (GNU coreutils) 9.12
 raw-option-value	Homebrew gwc	wc (GNU coreutils) 9.12
+ctype-c	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 wc	coreutils 9.7-3
+ctype-utf8	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 wc	coreutils 9.7-3
+source-c	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 wc	coreutils 9.7-3

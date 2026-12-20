@@ -1,0 +1,16 @@
+{"entries": [
+  {"path": "ascii", "kind": "file", "text": "plain words\nsecond line\n"},
+  {"path": "utf8", "kind": "file", "hex": "6e61c3af766520636166c3a90a7365636f6e640a"},
+  {"path": "gz-plain", "kind": "file", "hex": "1f8b08000000000000ff2bcf2f4a29e6020086b4a8d606000000"},
+  {"path": "png-2-8", "kind": "file", "hex": "89504e470d0a1a0a0000000d49484452000000030000000208020000001216f14d0000000b49444154789c636080020000090001fb52b8a90000000049454e44ae426082"},
+  {"path": "script", "kind": "file", "text": "#!/bin/sh\necho words\n"},
+  {"path": "set-id", "kind": "file", "text": "plain words\nsecond line\n", "mode": "4755"},
+  {"path": "list", "kind": "file", "text": "ascii\nutf8\nmissing\n"},
+  {"path": "long-list", "kind": "file", "text": "gz-plain"},
+  {"path": "dir", "kind": "directory"},
+  {"path": "sticky", "kind": "directory", "mode": "1777"},
+  {"path": "link", "kind": "symlink", "target": "ascii"},
+  {"path": "dir-link", "kind": "symlink", "target": "dir"},
+  {"path": "dangling", "kind": "symlink", "target": "nothing"},
+  {"path": "loop", "kind": "symlink", "target": "loop"}
+]}

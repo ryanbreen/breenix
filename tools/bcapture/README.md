@@ -98,7 +98,9 @@ image (see `userland/crates/bu-crc/suite/golden/ORACLE`) were
 | ncompress | 5.0-3 |
 | lzip | 1.25-3 |
 
-The lzop suite was captured later, with lzop 1.04-2+b1.
+The lzop suite was captured later, with lzop 1.04-2+b1. The suites of file,
+envsubst, gettext, and ngettext used file 1:5.46-5 and gettext-base 0.23.1-2.
+The catalogs in the last two were built with msgfmt from gettext 0.23.1-2.
 
 ## Homebrew and existing captures
 
@@ -144,6 +146,9 @@ All backends use bu-case's manifest and fixture code, optional
 `HOME=.` (the scratch tree), `TZ=UTC` and `LC_ALL=C.UTF-8` as in btest.
 Case variables can extend this base. Set `"env":{"LC_ALL":"C"}` for
 byte-oriented cases.
+
+With `--linux`, a case can also set `LC_ALL` to `fr_FR.UTF-8`, which the image has
+for message catalogs, or to an empty string.
 
 Each run stages the suite's GNU cases before replacing files in
 `golden/`. Review the byte streams, normalized `{prog}:` diagnostics,

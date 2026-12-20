@@ -1,0 +1,15 @@
+gz-plain:    gzip compressed data, original size modulo 2^32 6
+gz-name:     gzip compressed data, was "member.txt", last modified: Sun Sep 13 12:26:40 2020, from Unix, original size modulo 2^32 6
+gz-gz:       gzip compressed data, original size modulo 2^32 26
+bz2:         bzip2 compressed data, block size = 900k
+xz:          XZ compressed data, checksum CRC64
+xz-crc32:    XZ compressed data, checksum CRC32
+zst:         Zstandard compressed data (v0.8+), Dictionary ID: None
+tar-gnu:     POSIX tar archive (GNU)
+tar-ustar:   POSIX tar archive
+tar-v7:      tar archive
+cpio-newc:   ASCII cpio archive (SVR4 with no CRC)
+cpio-crc:    ASCII cpio archive (SVR4 with CRC)
+cpio-odc:    ASCII cpio archive (pre-SVR4 or odc)
+cpio-binle:  cpio archive; device 0, inode 1, mode 100644, uid 0, gid 0, modified Thu Jan  1 00:00:00 1970, 6 bytes "member"
+zip-deflate: Zip archive data, made by v2.0 UNIX, extract using at least v2.0, last modified Feb 03 2020 04:05:06, uncompressed size 120, method=deflate

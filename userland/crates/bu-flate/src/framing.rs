@@ -131,6 +131,25 @@ pub fn decode(
     format: Format,
     work: &mut Work,
 ) -> io::Result<Stats> {
+    decode_inner(input, out, format, work, false)
+}
+
+/// Decode one gzip member, and leave what follows it in the reader.
+pub fn decode_member(
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+    work: &mut Work,
+) -> io::Result<Stats> {
+    decode_inner(input, out, Format::Gzip, work, true)
+}
+
+fn decode_inner(
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+    format: Format,
+    work: &mut Work,
+    single: bool,
+) -> io::Result<Stats> {
     let mut first = Stats::default();
     let mut inflater = inflate::Inflater::new();
     loop {
@@ -180,6 +199,9 @@ pub fn decode(
                     u32::from_le_bytes(read(input)?),
                     u32::from_le_bytes(read(input)?),
                 )?;
+                if single {
+                    return Ok(result);
+                }
                 // The two magic bytes may straddle a buffer boundary.
                 if input.fill_buf()?.first() == Some(&31) {
                     input.consume(1);
