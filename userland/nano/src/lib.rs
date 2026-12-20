@@ -391,7 +391,7 @@ impl Editor<'_> {
     }
     fn write(&mut self, exit: bool) -> bool {
         self.prompt = self.b.path.as_os_str().as_bytes().to_vec();
-        if !self.prompt.is_empty() && (self.o.restricted || exit) {
+        if !self.prompt.is_empty() && (self.o.restricted || self.o.save && exit) {
             self.save(self.b.path.clone(), exit)
         } else {
             self.mode = Mode::Write(exit);

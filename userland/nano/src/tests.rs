@@ -129,3 +129,17 @@ fn review_conflict() {
     fs::remove_file(p).unwrap();
     assert_eq!(data, b"new\n");
 }
+
+#[test]
+fn review_exit() {
+    let p = env::temp_dir().join(format!("exit-{}", std::process::id()));
+    let mut b = Buffer {
+        path: p.clone(),
+        ..Default::default()
+    };
+    let closed = keys(&mut b, &Config::default(), b"X\x18y");
+    if p.exists() {
+        fs::remove_file(p).unwrap()
+    }
+    assert!(!closed);
+}
