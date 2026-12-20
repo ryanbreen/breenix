@@ -241,7 +241,7 @@ fn describe(o: &Options, out: &mut dyn Write) -> io::Result<()> {
                 } {
                     out.write_all(b"\t")?;
                     out.write_all(k)?;
-                    for (sep, v) in [(": ", a), (", ", b)] {
+                    for (sep, v) in [(": ", a), (if kind == 0 { ":" } else { ", " }, b)] {
                         write!(out, "{sep}")?;
                         match v {
                             Some(Value::Flag) => write!(out, "T")?,
