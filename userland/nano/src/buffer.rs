@@ -9,6 +9,7 @@ pub(super) struct Change {
 }
 #[derive(Default)]
 pub(super) struct Buffer {
+    pub disk: Option<fs::Metadata>,
     pub data: Vec<u8>,
     pub pos: usize,
     pub path: PathBuf,
@@ -21,6 +22,7 @@ pub(super) struct Buffer {
 }
 impl Buffer {
     pub fn open(path: PathBuf, o: &Config) -> io::Result<Self> {
+        let mut disk = None;
         let mut data = if path.as_os_str() == "-" && !o.restricted {
             let mut bytes = vec![];
             io::stdin().read_to_end(&mut bytes)?;
@@ -28,8 +30,13 @@ impl Buffer {
         } else if path.as_os_str().is_empty() {
             vec![]
         } else {
-            match fs::read(&path) {
-                Ok(v) => v,
+            match fs::File::open(&path) {
+                Ok(mut f) => {
+                    disk = Some(f.metadata()?);
+                    let mut v = Vec::new();
+                    f.read_to_end(&mut v)?;
+                    v
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
                 Err(e) => return Err(e),
             }
@@ -51,6 +58,7 @@ impl Buffer {
             data.truncate(write);
         }
         Ok(Self {
+            disk,
             data,
             dos,
             saved: Some(0),
@@ -109,6 +117,22 @@ impl Buffer {
         }
         Err(io::ErrorKind::AlreadyExists.into())
     }
+    pub fn changed(&self, path: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let stamp = |m: &fs::Metadata| {
+            (
+                m.dev(),
+                m.ino(),
+                m.len(),
+                m.mtime(),
+                m.mtime_nsec(),
+                m.ctime(),
+                m.ctime_nsec(),
+            )
+        };
+        self.path == path
+            && self.disk.as_ref().map(stamp) != fs::metadata(path).ok().as_ref().map(stamp)
+    }
     pub fn save(&mut self, path: &Path, o: &Config) -> io::Result<()> {
         if o.view || o.restricted && !self.path.as_os_str().is_empty() && self.path != path {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -152,7 +176,9 @@ impl Buffer {
         } else {
             None
         };
-        let tmp = target.with_file_name(format!(".nano-write-{}", std::process::id()));
+        let mut name = target.as_os_str().to_owned();
+        name.push(format!(".nano-write-{}", std::process::id()));
+        let tmp = PathBuf::from(name);
         let mut file = fs::File::options()
             .write(true)
             .create_new(true)
@@ -178,6 +204,7 @@ impl Buffer {
             let _ = fs::remove_file(tmp);
         }
         result?;
+        self.disk = Some(file.metadata()?);
         self.path = path.to_owned();
         self.saved = Some(self.undo.len());
         Ok(())

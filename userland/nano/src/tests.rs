@@ -116,3 +116,16 @@ fn review_mixed() {
     fs::remove_file(p).unwrap();
     assert_eq!(data, b"Xa\nb\n");
 }
+
+#[test]
+fn review_conflict() {
+    let p = env::temp_dir().join(format!("changed-{}", std::process::id()));
+    let o = Config::default();
+    fs::write(&p, b"old\n").unwrap();
+    let mut b = Buffer::open(p.clone(), &o).unwrap();
+    fs::write(&p, b"new\n").unwrap();
+    keys(&mut b, &o, b"X\x13");
+    let data = fs::read(&p).unwrap();
+    fs::remove_file(p).unwrap();
+    assert_eq!(data, b"new\n");
+}

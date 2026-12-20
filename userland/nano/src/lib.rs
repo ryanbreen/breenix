@@ -340,6 +340,9 @@ impl Editor<'_> {
             Mode::Replace(Some(_)) => "Replace this instance? Y/N/All or ^C ",
             Mode::Go => "Enter line,column: ",
             Mode::Exit => "Save modified buffer? Y/N or ^C",
+            Mode::Overwrite(_) if self.prompt == b.path.as_os_str().as_bytes() => {
+                "File on disk has changed. Overwrite? Y/N "
+            }
             Mode::Overwrite(_) => "Overwrite file? Y/N",
             Mode::Help => {
                 for (slot, line) in lines[first..bottom].iter_mut().zip(HELP.lines()) {
@@ -367,6 +370,14 @@ impl Editor<'_> {
         screen.draw_at(rows, cols, &lines, cursor.0, cursor.1.min(cols))
     }
     fn save(&mut self, path: PathBuf, exit: bool) -> bool {
+        if self.b.changed(&path) {
+            self.prompt = path.as_os_str().as_bytes().to_vec();
+            self.mode = Mode::Overwrite(exit);
+            return false;
+        }
+        self.confirmed_save(path, exit)
+    }
+    fn confirmed_save(&mut self, path: PathBuf, exit: bool) -> bool {
         match self.b.save(&path, self.o) {
             Ok(()) => {
                 self.status = "Wrote file".into();
@@ -445,7 +456,7 @@ impl Editor<'_> {
                     let mode = std::mem::replace(&mut self.mode, Mode::Edit);
                     if let Mode::Overwrite(exit) = mode {
                         let p = std::mem::take(&mut self.prompt);
-                        return self.save(OsStr::from_bytes(&p).into(), exit);
+                        return self.confirmed_save(OsStr::from_bytes(&p).into(), exit);
                     }
                     return self.write(true);
                 }
