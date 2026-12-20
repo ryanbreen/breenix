@@ -74,10 +74,31 @@ class VendoredTest(unittest.TestCase):
             self.assertEqual(int(row["cases"]), int(row["selected"]) + dropped, row["#file"])
         self.assertEqual(sum(int(row["selected"]) for row in rows), len(spec.cases))
 
-    def test_a_stream_without_a_smoosh_file_is_expected_empty(self):
-        case = acid["load"]("smoosh").cases["builtin.cd.pwd"]
-        self.assertEqual(case.expected, {"stdout": b"", "stderr": b"", "status": "exit 0"})
-        self.assertEqual(case.absent, ("stdout", "stderr"))
+    def test_smoosh_is_scored_by_its_own_runner(self):
+        cases = acid["load"]("smoosh").cases
+        case = cases["builtin.cd.pwd"]
+        self.assertEqual((case.unasserted, case.expected["status"], case.limit), (("stdout", "stderr"), "exit 0", 5))
+        # An empty file is a file, and so it is compared.
+        self.assertEqual(cases["builtin.source.nonexistent"].unasserted, ())
+        upstream = (BATTERY / "smoosh/COMMIT").read_text().strip()
+        self.assertEqual(release_records.SMOOSH_RUNNER,
+                         f"https://github.com/mgree/smoosh/blob/{upstream}/tests/shell_tests.sh")
+
+    def test_the_plan_gives_each_suite_its_limit(self):
+        cases = [acid["Case"](suite, name, {}, limit=limit) for suite, name, limit in
+                 (("smoosh", "builtin.cd.pwd", 5), ("oils", "builtin-cd-10", 60))]
+        with tempfile.TemporaryDirectory() as directory:
+            acid["stage"](Path(directory), cases)
+            rows = [line.split("\t") for line in (Path(directory) / "plan").read_text().splitlines()]
+        self.assertEqual([(row[1], row[-1]) for row in rows], [("file", "5"), ("stdin", "60")])
+
+    def test_a_mark_must_cover_compared_streams(self):
+        with tempfile.TemporaryDirectory() as directory:
+            shutil.copytree(BATTERY / "smoosh", Path(directory) / "smoosh")
+            with (Path(directory) / "smoosh/unspecified.tsv").open("a") as stream:
+                stream.write("builtin.cd.pwd\tstderr\tXCU 1.4 STDERR\t-\twording\n")
+            with self.assertRaisesRegex(ValueError, "not compared: builtin.cd.pwd"):
+                acid["load"]("smoosh", Path(directory))
 
     def test_a_missing_file_is_named(self):
         for suite, file in (("smoosh", "benchmark.while.test"), ("smoosh", "benchmark.while.out"),
@@ -114,11 +135,6 @@ class ScoreTest(unittest.TestCase):
                             (("timeout", b"a\n", b""), "status")):
             self.assertEqual(self.score(*got), {"result": "fail", "differs": [stream]})
 
-    def test_a_stream_without_a_file_is_flagged_but_fails(self):
-        row = self.score("exit 0", b"a\n", b"x", absent=("stderr",))
-        self.assertEqual(row, {"result": "fail", "differs": ["stderr"], "unrecorded": True})
-        self.assertNotIn("unrecorded", self.score("exit 1", b"a\n", b"x", absent=("stderr",)))
-
     def test_an_unasserted_stream_is_not_compared_but_is_flagged(self):
         row = self.score("exit 0", b"a\n", b"x", unasserted=("stderr",))
         self.assertEqual(row, {"result": "pass", "unasserted": ["stderr"]})
@@ -130,15 +146,22 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(self.score("exit 0", b"b\n", b"x", **mark)["result"], "fail")
         self.assertEqual(self.score("signal 11", b"a\n", b"x", **mark)["result"], "fail")
         self.assertEqual(self.score("timeout", b"a\n", b"x", **mark)["result"], "fail")
+        self.assertNotIn("section_2017", self.score("exit 2", b"a\n", b"", **mark))
+        changed = self.score("exit 2", b"a\n", b"", section_2017="XCU sh", **mark)
+        self.assertEqual((changed["section"], changed["section_2017"]), ("XCU 1.4 STDERR", "XCU sh"))
 
 
 class RecordTest(unittest.TestCase):
     def record(self):
-        cases = {"a": {"result": "pass"}, "b": {"result": "fail", "differs": ["stderr"], "unrecorded": True},
-                 "c": {"result": "unspecified", "differs": ["status"], "section": "XCU sh EXIT STATUS"}}
-        return {"format": 1, "commit": "1" * 40, "host": "linux", "arch": "aarch64", "shell": "psh",
-                "binary": "2" * 64, "suites": {
-                    "smoosh": {"upstream": "3" * 40, **release_records.tally_acid(cases), "cases": cases}}}
+        def suites(first):
+            cases = {"a": {"result": "pass", "unasserted": ["stderr"]} if first else {"result": "fail", "differs": ["stdout"]},
+                     "b": {"result": "fail", "differs": ["stderr"]},
+                     "c": {"result": "unspecified", "differs": ["status"], "section": "XCU 2.15 set",
+                           "section_2017": "XCU 2.14 set"}}
+            return {"smoosh": {"upstream": "3" * 40, **release_records.tally_acid(cases), "cases": cases}}
+        return {"format": 2, "commit": "1" * 40, "host": "linux", "arch": "aarch64", "shell": "psh",
+                "binary": "2" * 64, "suites": suites(True),
+                "references": {"dash": suites(False), "bash --posix": suites(True)}}
 
     def test_a_misleading_record_is_refused(self):
         def change(path, value):
@@ -156,7 +179,12 @@ class RecordTest(unittest.TestCase):
                        change((*cases, "b", "result"), "pass"),
                        change((*cases, "a", "differs"), ["stdout"]),
                        change((*cases, "c", "section"), ""),
+                       change((*cases, "c", "section_2017"), ""),
                        change((*cases, "b", "differs"), []),
+                       change((*cases, "b", "unrecorded"), True),
+                       change(("references", "dash", "smoosh", "passed"), 1),
+                       change(("references", "dash"), {}),
+                       change(("references",), {}),
                        change(("suites",), {})):
             with self.assertRaises(ValueError):
                 release_records.check_acid(record)
@@ -170,10 +198,19 @@ class RecordTest(unittest.TestCase):
                 release_records.save_acid(self.record())
             rows = page["load_acid"](saved.parent)
             self.assertEqual(page["load_acid"](Path(directory)), [])
-        self.assertEqual(rows, [["Linux ARM64", "Smoosh", "1 of 3", "1", "1", "1", "1" * 12]])
+        self.assertEqual(rows, [["Linux ARM64", shell, "Smoosh", f"{passed} of 3", str(2 - passed), "1", "1" * 12]
+                                for shell, passed in (("psh", 1), ("dash", 0), ("bash --posix", 1))])
         data = {"commit": "1" * 40, "mirror": None, "runs": [], "speed": [], "artifacts": [], "acid": rows}
         sections = list(page["tables"](data, page["Core"](ROOT / "userland")))
-        self.assertIn("| Linux ARM64 | Smoosh | 1 of 3 |", page["render_markdown"](data, sections))
+        text = page["render_markdown"](data, sections)
+        self.assertIn("| Linux ARM64 | dash | Smoosh | 0 of 3 |", text)
+        self.assertIn(f"]({release_records.SMOOSH_RUNNER})", text)
+        self.assertIn(f'<a href="{release_records.SMOOSH_RUNNER}">', page["render_html"](data, sections))
+
+    def test_the_page_refuses_a_score_by_the_withdrawn_rule(self):
+        page = runpy.run_path(str(ROOT / "scripts/release-page.py"))
+        with self.assertRaisesRegex(ValueError, "withdrawn"):
+            page["load_acid"](ROOT / "docs/portable/releases/654ca396/shell-acid")
 
     def test_every_saved_record_is_valid(self):
         for path in (ROOT / "docs/portable/releases").glob("*/shell-acid/*.json"):

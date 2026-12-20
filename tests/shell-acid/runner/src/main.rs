@@ -1,14 +1,17 @@
 //! Runs the shell acid battery's scripts and reports exactly what they did.
 //!
-//! `shell-acid-runner STAGE WORK` reads `STAGE/plan`, runs each script in it
-//! under a copy of `STAGE/psh` named `sh`, and writes one line per case: the
-//! path, how the shell ended, and its standard output and error in hex. It
-//! does not compare them. `scripts/shell-acid.py` does that for each host.
+//! `shell-acid-runner STAGE WORK SHELL [OPTION...]` reads `STAGE/plan`, runs
+//! each script in it under a copy of SHELL named `sh`, with those options, and
+//! writes one line per case: the path, how the shell ended, and its standard
+//! output and error in hex. It does not compare them. `scripts/shell-acid.py`
+//! does that for each host.
 //!
 //! Under the name of a helper it is that helper. The cases expect these
 //! programs, and they are written here from how the cases use them.
 use std::{
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     io::{self, Read, Write},
     os::unix::{ffi::OsStrExt, fs::PermissionsExt, process::CommandExt, process::ExitStatusExt},
     path::{Path, PathBuf},
@@ -20,8 +23,6 @@ use std::{
 
 /// Smoosh's and then the Oils spec files' helpers.
 const HELPERS: [&str; 6] = ["argv", "fds", "getenv", "readdir", "argv.py", "printenv.py"];
-/// The longest case sleeps for ten seconds or so, twice.
-const LIMIT: Duration = Duration::from_secs(60);
 /// How long a background process may keep the output open after the shell ends.
 const GRACE: Duration = Duration::from_secs(3);
 const CAPTURE: usize = 1 << 20;
@@ -62,11 +63,13 @@ fn main() -> ExitCode {
             &name.to_string_lossy(),
             &args,
         )
-    } else if let [stage, work] = &args[..] {
+    } else if let [stage, work, shell, options @ ..] = &args[..] {
         let path = |bytes: &[u8]| PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
-        run(&path(stage), &path(work))
+        run(&path(stage), &path(work), &path(shell), options)
     } else {
-        Err(io::Error::other("usage: shell-acid-runner STAGE WORK"))
+        Err(io::Error::other(
+            "usage: shell-acid-runner STAGE WORK SHELL [OPTION...]",
+        ))
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -75,6 +78,14 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// How the plan says to run a case.
+struct Case<'a> {
+    from_stdin: bool,
+    locale: &'a str,
+    directory: &'a str,
+    limit: Duration,
 }
 
 /// Directories that this run created, removed when it ends.
@@ -106,7 +117,7 @@ fn take<'a>(paths: impl IntoIterator<Item = &'a Path>) -> io::Result<Taken> {
     Ok(taken)
 }
 
-fn run(stage: &Path, work: &Path) -> io::Result<()> {
+fn run(stage: &Path, work: &Path, shell: &Path, options: &[Vec<u8>]) -> io::Result<()> {
     // SAFETY: These calls change only this process's own settings, before it
     // starts a thread or a child. Each signal number is valid, and 0 is SIG_DFL.
     unsafe {
@@ -143,27 +154,27 @@ fn run(stage: &Path, work: &Path) -> io::Result<()> {
     let util = work.join("util");
     fs::create_dir(&bin)?;
     fs::create_dir(&util)?;
-    copy_program(&stage.join("psh"), &bin.join("sh"))?;
+    copy_program(shell, &bin.join("sh"))?;
     let own = env::current_exe()?;
     for helper in HELPERS {
         let dir = if helper.ends_with(".py") { &bin } else { &util };
         copy_program(&own, &dir.join(helper))?;
     }
     for (number, line) in plan.lines().enumerate() {
-        let [case, input, locale, directory] = line.split('\t').collect::<Vec<_>>()[..] else {
-            return Err(io::Error::other(format!("bad plan line: {line}")));
+        let bad = || io::Error::other(format!("bad plan line: {line}"));
+        let [case, input, locale, directory, limit] = line.split('\t').collect::<Vec<_>>()[..]
+        else {
+            return Err(bad());
         };
-        let home = work.join(format!("case-{number}"));
-        let (end, out, err) = run_case(
-            &stage.join(case),
-            input == "stdin",
+        let how = Case {
+            from_stdin: input == "stdin",
             locale,
             directory,
-            &home,
-            &bin,
-            &util,
-        )
-        .map_err(|error| io::Error::other(format!("{case}: {error}")))?;
+            limit: Duration::from_secs(limit.parse().map_err(|_| bad())?),
+        };
+        let home = work.join(format!("case-{number}"));
+        let (end, out, err) = run_case(&stage.join(case), &how, options, &home, &bin, &util)
+            .map_err(|error| io::Error::other(format!("{case}: {error}")))?;
         writeln!(io::stdout(), "{case}\t{end}\t{}\t{}", hex(&out), hex(&err))?;
         if let Err(error) = remove(&home) {
             eprintln!("shell-acid-runner: {case}: cannot remove its directory: {error}");
@@ -197,9 +208,8 @@ fn remove(path: &Path) -> io::Result<()> {
 
 fn run_case(
     script: &Path,
-    from_stdin: bool,
-    locale: &str,
-    directory: &str,
+    case: &Case,
+    options: &[Vec<u8>],
     root: &Path,
     bin: &Path,
     util: &Path,
@@ -208,15 +218,16 @@ fn run_case(
     let home = root.join("home");
     fs::create_dir_all(&cwd)?;
     fs::create_dir(&home)?;
-    if directory != "-" {
-        fs::create_dir(cwd.join(directory))?;
+    if case.directory != "-" {
+        fs::create_dir(cwd.join(case.directory))?;
     }
     let shell = bin.join("sh");
     let mut path = bin.as_os_str().to_owned();
     path.push(":");
     path.push(PATH);
     let mut command = Command::new(&shell);
-    if from_stdin {
+    command.args(options.iter().map(|option| OsStr::from_bytes(option)));
+    if case.from_stdin {
         command.stdin(fs::File::open(script)?);
     } else {
         command.arg(script).stdin(Stdio::null());
@@ -234,7 +245,7 @@ fn run_case(
             ("TEST_SHELL", shell.as_os_str()),
             ("TEST_UTIL", util.as_os_str()),
         ])
-        .envs([("LOGNAME", "acid"), ("LC_ALL", locale), ("TZ", "UTC")])
+        .envs([("LOGNAME", "acid"), ("LC_ALL", case.locale), ("TZ", "UTC")])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // SAFETY: setsid is async-signal-safe and does not allocate.
@@ -248,7 +259,7 @@ fn run_case(
     let (done, finished) = mpsc::channel();
     let out = capture(child.stdout.take(), done.clone());
     let err = capture(child.stderr.take(), done);
-    let end = wait(&mut child)?;
+    let end = wait(&mut child, case.limit)?;
     // A background job can still write for a moment after the shell ends.
     let mut open = 2;
     for limit in [GRACE, Duration::from_secs(1)] {
@@ -297,8 +308,8 @@ fn capture(
 }
 
 /// How the shell ended: `exit N`, `signal N`, or `timeout`.
-fn wait(child: &mut Child) -> io::Result<String> {
-    let deadline = Instant::now() + LIMIT;
+fn wait(child: &mut Child, limit: Duration) -> io::Result<String> {
+    let deadline = Instant::now() + limit;
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(match (status.code(), status.signal()) {

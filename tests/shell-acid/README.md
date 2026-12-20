@@ -10,7 +10,8 @@ Breenix. Each suite is a directory here.
 | `fuzz` | 0 so far | Reduced cases from [our differential fuzzer](fuzz/README.md) |
 
 Each vendored suite holds its license and a `COMMIT` file with the upstream
-commit. Only Smoosh's `tests/shell` files and README, and only Oils'
+commit. Only Smoosh's `tests/shell` files, README, and
+[test runner](https://github.com/mgree/smoosh/blob/cc67dbe6a4953e51431997eac025b5e3f46c3d2d/tests/shell_tests.sh), and only Oils'
 `spec/*.test.sh` files and its documentation of that format, were read. The Oils
 repository has no NOTICE file at its root, so `oils/COPYRIGHT` gives the
 attribution. Smoosh ships
@@ -22,8 +23,8 @@ A case is `SUITE/NAME.test` with up to three files for the result.
 
 | File | Holds | When it is absent |
 |---|---|---|
-| `NAME.out` | standard output | empty |
-| `NAME.err` | standard error | empty |
+| `NAME.out` | standard output | not compared for Smoosh, and otherwise empty |
+| `NAME.err` | standard error | not compared for Smoosh, and otherwise empty |
 | `NAME.ec` | the exit status | 0 |
 
 Each vendored suite lists these files in `files.tsv`. A run stops and names the
@@ -60,38 +61,49 @@ score to `docs/portable/releases/COMMIT/shell-acid/HOST-ARCH.json`, and refuses
 to replace one. [The release page](../../docs/portable/release-page.md) shows
 those scores.
 
-`linux --reference dash` and `--reference bash` score the image's own shells
-instead and write no record. dash passes 389 of 389 Oils cases, which checks the
-conversion.
+`linux` also scores the image's own `dash` and `bash --posix`, in the same run and
+by the same rules. Their scores go into the Linux record under `references`, and
+the page shows them beside psh's. The Oils cases are the ones where dash and ash
+agree, so dash should pass 389 of 389. That checks the conversion.
 
 ## Scoring
 
-Standard output, standard error, and the exit status are compared byte for byte.
-The bytes are not normalized.
+The exit status and each stream that the suite records are compared byte for byte.
+The bytes are not normalized. Each shell is scored by the same rules.
 
-- **Passed.** The three match. The score is the number passed out of the suite's
-  full count.
-- **Failed.** Something differs, or the case hit the 60-second limit.
+Smoosh is scored by the rules of
+[its own runner](https://github.com/mgree/smoosh/blob/cc67dbe6a4953e51431997eac025b5e3f46c3d2d/tests/shell_tests.sh).
+
+- Standard output is compared only when the case has a `.out` file, and standard
+  error only when it has a `.err` file. An empty file is compared.
+- The exit status is 0 when the case has no `.ec` file.
+- A case fails if it is still running after 5 seconds.
+
+An Oils case asserts only the streams that it names, and one without a status
+asserts 0. An Oils or fuzz case has 60 seconds.
+
+- **Passed.** What is compared matches. The score is the number passed out of
+  the suite's full count.
+- **Failed.** Something differs, or the case hit its time limit.
 - **Unspecified.** Something differs, but only in streams that POSIX.1-2024
   leaves open. `unspecified.tsv` names the case, those streams, the section, and
   the reason. A marked case is not counted as a pass, and it stays in the total.
-  A difference in another stream, a crash, or a timeout still fails.
+  A difference in another stream, a crash, or a timeout still fails. Smoosh
+  targets POSIX.1-2017. Where POSIX.1-2024 changed the rule that a case tests, the
+  row names the section of each version. Otherwise `section-2017` is `-`.
 
 A case gets a mark only if `bash --posix` does not give the recorded result
 either. Where POSIX leaves a detail open, psh follows `bash --posix`, so a
 difference from both is worth fixing. Marks were considered for the cases that
-psh failed. A case that passes does not need one.
+psh failed. A case that passes does not need one. So the failures of a reference
+shell can include more cases that POSIX leaves open.
 
-Two kinds of case are counted but not excused.
+A passing case that wrote to a stream that is not compared is marked `unasserted`
+in the record. It still counts as a pass.
 
-- **Unrecorded.** Smoosh leaves out the file for many results that a shell must
-  write, such as a time or a diagnostic. The layout reads a missing file as
-  empty, so those cases fail here whichever shell runs them. A failure is marked
-  `unrecorded` when it differs only in streams without a file. A missing `.ec` is
-  read as 0 and does not count as unrecorded.
-- **Unasserted.** An Oils case asserts only the streams it names. The others are
-  not compared, and a passing case that wrote to one is marked `unasserted`. A
-  case without a status asserts 0.
+Records of format 1 read a stream without a Smoosh file as empty, which is not
+Smoosh's rule. They stay as they were written, and the release page refuses
+their Smoosh scores.
 
 ## How a case runs
 
@@ -99,8 +111,8 @@ Two kinds of case are counted but not excused.
 `scripts/shell-acid.py`. Each case gets
 
 - a new session and an empty working directory, with `HOME` and `TMP` set to it
-- `sh` first on `PATH`, which is the psh under test, and `SH` and `TEST_SHELL`
-  naming it
+- `sh` first on `PATH`, which is the shell under test, and `SH` and `TEST_SHELL`
+  naming it. bash also gets `--posix`
 - `LC_ALL=C.UTF-8` (`C` for fuzz cases), `TZ=UTC`, umask 022, default signal
   actions, an empty standard input, and no other variables beyond `LOGNAME`,
   `PATH`, and `TEST_UTIL`

@@ -85,14 +85,19 @@ a missing declared case. Listing an issue grants no exemption.
 ## Shell acid battery
 
 The page reads each `shell-acid/HOST-ARCH.json` beside the manifest and shows
-psh's score for every suite, for example "133 of 186". Set `shell_acid` in
+psh's score for every suite, for example "133 of 186". The Linux record also holds
+the scores of dash and `bash --posix`, which ran beside psh and are scored by the
+same rules. The page gives each shell a row. Set `shell_acid` in
 the manifest to a directory with another path. Each row names its own commit,
 because the battery can run between releases. The scores are not a release
 criterion.
 
-Where Smoosh ships no file for a case's standard output or standard error, the
-case expects that stream to be empty. A case that fails only on such a stream
-counts as failed, and the page also counts it in a separate column.
+Smoosh is scored by the rules of
+[its own test runner](https://github.com/mgree/smoosh/blob/cc67dbe6a4953e51431997eac025b5e3f46c3d2d/tests/shell_tests.sh).
+Standard output and standard error are compared only when the case has a file for
+them, the exit status is 0 when it has no `.ec` file, and a case has 5 seconds. The
+page says so and links the runner. It refuses a Smoosh score from a record of
+format 1, which followed another rule.
 
 `scripts/shell-acid.py` writes these records to
 `docs/portable/releases/COMMIT/shell-acid/`, where COMMIT is the first eight

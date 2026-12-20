@@ -16,6 +16,11 @@ CASE_FIELDS = ["command", "case", "status", "reason", "origin"]
 # The shell acid battery's suites, in the order that the page shows them.
 ACID_SUITES = ("smoosh", "oils", "fuzz")
 ACID_STREAMS = ("stdout", "stderr", "status")
+# The shells that the Linux run scores beside psh.
+ACID_REFERENCES = ("dash", "bash --posix")
+# Smoosh's own runner, whose rules decide its score, at the commit that the cases come from.
+SMOOSH_RUNNER = ("https://github.com/mgree/smoosh/blob/cc67dbe6a4953e51431997eac025b5e3f46c3d2d"
+                 "/tests/shell_tests.sh")
 
 
 @dataclass(frozen=True)
@@ -226,16 +231,29 @@ def tally_acid(cases):
     """A suite's counts. Only an exact match passes, and an unspecified difference is not a failure."""
     results = [row["result"] for row in cases.values()]
     return {"passed": results.count("pass"), "failed": results.count("fail"),
-            "unspecified": results.count("unspecified"),
-            "unrecorded": sum("unrecorded" in row for row in cases.values())}
+            "unspecified": results.count("unspecified")}
 
 
 def check_acid(record):
     """Refuse a shell acid record whose counts or rows could mislead."""
     directory(record["commit"], record["host"], record["arch"], "individual")
-    if record["format"] != 1 or record["shell"] != "psh" or not re.fullmatch(r"[0-9a-f]{64}", record["binary"]):
+    # Format 1 read a stream without a Smoosh file as empty, which is not Smoosh's rule.
+    if record["format"] not in (1, 2) or record["shell"] != "psh" or not re.fullmatch(r"[0-9a-f]{64}", record["binary"]):
         raise ValueError("invalid shell acid record")
-    suites = record["suites"]
+    suites, references = record["suites"], record.get("references", {})
+    check_acid_suites(suites, record["format"])
+    wanted = ACID_REFERENCES if record["format"] == 2 and record["host"] == "linux" and "smoosh" in suites else ()
+    if set(references) != set(wanted):
+        raise ValueError("wrong reference shells in a shell acid record")
+    for scores in references.values():
+        check_acid_suites(scores, record["format"])
+        if {name: set(suite["cases"]) for name, suite in scores.items()} != {
+                name: set(suite["cases"]) for name, suite in suites.items()}:
+            raise ValueError("a reference shell ran other cases than psh")
+    return record
+
+
+def check_acid_suites(suites, version):
     if not suites or not set(suites) <= set(ACID_SUITES):
         raise ValueError("unknown shell acid suite")
     for name, suite in suites.items():
@@ -243,16 +261,17 @@ def check_acid(record):
             result, differs = row["result"], row.get("differs", [])
             shape = {"pass": {"result"}, "fail": {"result", "differs"},
                      "unspecified": {"result", "differs", "section"}}[result]
-            optional = {"pass": {"unasserted"}, "fail": {"unrecorded"}, "unspecified": set()}[result]
+            optional = {"pass": {"unasserted"}, "fail": {"unrecorded"} if version == 1 else set(),
+                        "unspecified": {"section_2017"}}[result]
             if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", case)
                     or not shape <= row.keys() <= shape | optional
                     or not set(differs) | set(row.get("unasserted", [])) <= set(ACID_STREAMS)
                     or (result == "pass") == bool(differs)
-                    or result == "unspecified" and not re.fullmatch(r"X[A-Z]+ [\w.,; ()]+", row["section"])):
+                    or any(key in row and not re.fullmatch(r"X[A-Z]+ [\w.,; ()]+", row[key])
+                           for key in ("section", "section_2017"))):
                 raise ValueError(f"invalid shell acid row {name}/{case}")
         if not suite["cases"] or {key: suite[key] for key in tally_acid({})} != tally_acid(suite["cases"]):
             raise ValueError(f"{name}'s counts disagree with its cases")
-    return record
 
 
 def save_acid(record):

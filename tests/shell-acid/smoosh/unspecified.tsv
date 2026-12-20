@@ -1,11 +1,11 @@
-#case	streams	section	reason
-builtin.command.nospecial	stderr	XCU 1.4 STDERR	the wording of a diagnostic message is unspecified
-builtin.dot.break	stdout	XCU 2.15 break	whether a loop encloses a break in a dot script that it runs is unspecified
-builtin.dot.nonexistent	stderr	XCU 1.4 STDERR	the wording of a diagnostic message is unspecified
-builtin.history.nonposix	stdout,status	XCU 2.9.1.4	the results are unspecified when the command name is history, which the table there lists
-builtin.source.nonexistent	stderr	XCU 2.9.1.4	the results are unspecified when the command name is source, which the table there lists
-builtin.source.nonexistent.earlyexit	stdout,stderr,status	XCU 2.9.1.4	the results are unspecified when the command name is source, which the table there lists
-builtin.unset	stderr	XCU 1.4 STDERR	the wording of a diagnostic message is unspecified
-semantics.-h.nonposix	status	XCU 2.15 set	-h may speed up PATH searches, and nothing says which utilities it remembers
-semantics.dot.glob	stdout	XCU 2.14.3	a pattern may ignore the entries for dot and dot-dot
-semantics.error.noninteractive	stderr	XCU 1.4 STDERR	the wording of a diagnostic message is unspecified
+#case	streams	section	section-2017	reason
+builtin.command.nospecial	stderr	XCU 1.4 STDERR	-	the wording of a diagnostic message is unspecified
+builtin.dot.break	stdout	XCU 2.15 break	-	whether a loop encloses a break in a dot script that it runs is unspecified
+builtin.dot.nonexistent	stderr	XCU 1.4 STDERR	-	the wording of a diagnostic message is unspecified
+builtin.history.nonposix	stdout,status	XCU 2.9.1.4	-	the results are unspecified when the command name is history, which the table there lists
+builtin.source.nonexistent	stderr	XCU 2.9.1.4	-	the results are unspecified when the command name is source, which the table there lists
+builtin.source.nonexistent.earlyexit	stdout,status	XCU 2.9.1.4	-	the results are unspecified when the command name is source, which the table there lists
+builtin.unset	stderr	XCU 1.4 STDERR	-	the wording of a diagnostic message is unspecified
+semantics.-h.nonposix	status	XCU 2.15 set	XCU 2.14 set	-h may speed up PATH searches, and nothing says which utilities it remembers; the earlier -h remembered the utilities that a function invokes
+semantics.dot.glob	stdout	XCU 2.14.3	XCU 2.13.3	a pattern may ignore the entries for dot and dot-dot; the earlier version did not say so
+semantics.error.noninteractive	stderr	XCU 1.4 STDERR	-	the wording of a diagnostic message is unspecified
