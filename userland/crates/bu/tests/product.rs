@@ -4,10 +4,34 @@ use std::process::{Command, Stdio};
 use std::{env, fs};
 
 const LICENSE: &str = "license = \"MIT OR Apache-2.0\"";
-// These print the command and release alone, or have no --version.
-const UNNAMED: &[&str] = &[
-    "chroot", "flock", "kill", "nice", "nohup", "renice", "setsid", "test", "time", "timeout",
-    "unzip",
+// These commands print the command name and release alone.
+const PLAIN: &[&str] = &[
+    "chroot",
+    "flock",
+    "ftp",
+    "hexedit",
+    "inetd",
+    "kill",
+    "lesskey",
+    "logger",
+    "mesg",
+    "nice",
+    "nohup",
+    "nologin",
+    "pinky",
+    "renice",
+    "run-parts",
+    "setsid",
+    "syslogd",
+    "tftpd",
+    "time",
+    "timeout",
+    "tload",
+    "users",
+    "utmpdump",
+    "wall",
+    "who",
+    "write",
 ];
 
 /// Each row is a package directory. Rows with a slash are support crates.
@@ -47,7 +71,7 @@ fn core_text_names_the_product_and_each_command_version() {
         String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
     };
     let mut wrong = Vec::new();
-    let mut unnamed = Vec::new();
+    let mut plain = Vec::new();
     let mut versions = Vec::new();
     for name in core().filter(|s| !s.contains('/')) {
         let option = match name {
@@ -56,9 +80,6 @@ fn core_text_names_the_product_and_each_command_version() {
             _ => "--version",
         };
         let version = text(name, option);
-        if !version.contains("(Breenix Wonderland) ") {
-            unnamed.push(name);
-        }
         // Commands that share an implementation still have their own release.
         // test and unzip have no --version.
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -68,7 +89,11 @@ fn core_text_names_the_product_and_each_command_version() {
             .find_map(|s| s.strip_prefix("version = \"")?.strip_suffix('"'))
             .unwrap();
         let prints = |line: &str| line.split(' ').next_back() == Some(release);
-        if !matches!(name, "test" | "unzip") && !version.lines().any(prints) {
+        if matches!(name, "test" | "unzip") {
+            assert!(!version.contains("(Breenix Wonderland) "));
+        } else if version == format!("{name} {release}\n") {
+            plain.push(name);
+        } else if !version.contains("(Breenix Wonderland) ") || !version.lines().any(prints) {
             versions.push(format!("{name}: expected {release}: {version}"));
         }
         // Other hosts must not read about the Breenix system.
@@ -84,6 +109,6 @@ fn core_text_names_the_product_and_each_command_version() {
     if !cfg!(target_os = "breenix") {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
-    assert_eq!(unnamed, UNNAMED);
     assert!(versions.is_empty(), "{versions:#?}");
+    assert_eq!(plain, PLAIN);
 }

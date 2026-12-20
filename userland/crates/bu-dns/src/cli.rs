@@ -403,8 +403,17 @@ impl Options {
         Ok(ExitCode::SUCCESS)
     }
 }
-pub fn lookup(tool: Tool, argv: impl Iterator<Item = OsString>) -> ExitCode {
+pub fn lookup(tool: Tool, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let mut args = argv.skip(1).peekable();
+    if args.peek().is_some_and(|a| a == "--version") {
+        let name = match tool {
+            Dig => "dig",
+            Host => "host",
+            Nslookup => "nslookup",
+        };
+        let result = writeln!(io::stdout(), "{name} (Breenix Wonderland) {version}");
+        return ExitCode::from(u8::from(result.is_err()));
+    }
     if args.peek().is_some_and(|a| a == "--help") {
         println!("{}", usage(tool));
         return ExitCode::SUCCESS;

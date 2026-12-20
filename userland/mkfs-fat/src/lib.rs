@@ -15,6 +15,7 @@ Format a regular file with two FAT copies and 512-byte sectors.
   -s SECTORS  Use a power of two from 1 through 128 per cluster
   -i HEX      Supply the 32-bit volume identifier
   --help      Show this guide
+  --version   Show the package version
 ";
 const OPTIONS: &[Spec] = &[
     Spec::new("F", Some('F'), Arg::Required),
@@ -22,8 +23,13 @@ const OPTIONS: &[Spec] = &[
     Spec::new("s", Some('s'), Arg::Required),
     Spec::new("i", Some('i'), Arg::Required),
     Spec::new("help", None, Arg::Flag),
+    Spec::new("version", None, Arg::Flag),
 ];
-pub fn main(mut argv: impl Iterator<Item = OsString>) -> ExitCode {
+pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    run_with_args(env!("CARGO_PKG_VERSION"), argv)
+}
+
+pub fn run_with_args(version: &str, mut argv: impl Iterator<Item = OsString>) -> ExitCode {
     let prog = argv.next().unwrap_or_default();
     let name = Path::new(&prog)
         .file_name()
@@ -38,6 +44,9 @@ pub fn main(mut argv: impl Iterator<Item = OsString>) -> ExitCode {
         Ok(p) => p,
         Err(e) => return diag.usage_os(&e, 1),
     };
+    if parsed.options.iter().any(|o| o.name == "version") {
+        return diag.version(version, 0);
+    }
     if parsed.options.iter().any(|o| o.name == "help") {
         return diag.help(HELP, 0);
     }

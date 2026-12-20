@@ -173,7 +173,15 @@ fn execute(
 }
 
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
-    let diag = Diagnostics("hostname");
+    run_with_args("hostname", env!("CARGO_PKG_VERSION"), argv)
+}
+
+pub fn run_with_args(
+    name: &str,
+    version: &str,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> ExitCode {
+    let diag = Diagnostics(name);
     let args: Vec<_> = argv.skip(1).collect();
     let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
         Ok(p) => p,
@@ -186,7 +194,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     for opt in parsed.options {
         match opt.name {
             "help" => return diag.help(HELP, 0),
-            "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
+            "version" => return diag.version(version, 0),
             "file" => file = opt.value,
             "boot" => boot = true,
             "verbose" => verbose = true,

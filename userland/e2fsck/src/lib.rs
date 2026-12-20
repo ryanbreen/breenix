@@ -15,6 +15,7 @@ Check a classic ext2 image. Without a repair mode, ask before changes.
   -p       Apply safe repairs without questions
   -y       Accept proposed repairs
   --help   Show this guide
+  --version Show the package version
 ";
 const OPTIONS: &[Spec] = &[
     Spec::new("f", Some('f'), Arg::Flag),
@@ -23,8 +24,13 @@ const OPTIONS: &[Spec] = &[
     Spec::new("y", Some('y'), Arg::Flag),
     Spec::new("a", Some('a'), Arg::Flag),
     Spec::new("help", None, Arg::Flag),
+    Spec::new("version", None, Arg::Flag),
 ];
-pub fn main(mut argv: impl Iterator<Item = OsString>) -> ExitCode {
+pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    run_with_args(env!("CARGO_PKG_VERSION"), argv)
+}
+
+pub fn run_with_args(version: &str, mut argv: impl Iterator<Item = OsString>) -> ExitCode {
     let prog = argv.next().unwrap_or_default();
     let name = Path::new(&prog)
         .file_name()
@@ -39,6 +45,9 @@ pub fn main(mut argv: impl Iterator<Item = OsString>) -> ExitCode {
         Ok(p) => p,
         Err(e) => return diag.usage_os(&e, 8),
     };
+    if parsed.options.iter().any(|o| o.name == "version") {
+        return diag.version(version, 0);
+    }
     if parsed.options.iter().any(|o| o.name == "help") {
         return diag.help(&HELP.replacen("e2fsck", name, 1), 0);
     }

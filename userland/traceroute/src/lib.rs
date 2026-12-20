@@ -192,6 +192,16 @@ fn trace(
 
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
+    if matches!(args.as_slice(), [arg] if arg == "--version") {
+        return bu_sys::finish(
+            "traceroute",
+            writeln!(
+                io::stdout(),
+                "traceroute (Breenix Wonderland) {}",
+                env!("CARGO_PKG_VERSION")
+            ),
+        );
+    }
     if matches!(args.as_slice(),[arg] if arg=="--help" || arg=="-?") {
         println!("{HELP}");
         return ExitCode::SUCCESS;

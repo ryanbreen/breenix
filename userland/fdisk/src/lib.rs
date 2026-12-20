@@ -12,6 +12,7 @@ const HELP: &str = "Usage: fdisk [-l] IMAGE
 Edit a regular file with 512-byte sectors.
   -l, --list  Show image geometry and partitions
   -h, --help  Show this guide
+  --version   Show the package version
 In the editor, use o or g to replace the table with MBR or GPT.
 Use n to add, d to delete, p to list, and t to change a type.
 Write with w or quit without saving with q.
@@ -19,6 +20,7 @@ Write with w or quit without saving with q.
 const OPTIONS: &[Spec] = &[
     Spec::new("list", Some('l'), Arg::Flag),
     Spec::new("help", Some('h'), Arg::Flag),
+    Spec::new("version", None, Arg::Flag),
 ];
 pub fn main(mut argv: impl Iterator<Item = OsString>) -> ExitCode {
     let prog = argv.next().unwrap_or_default();
@@ -35,6 +37,9 @@ pub fn main(mut argv: impl Iterator<Item = OsString>) -> ExitCode {
         Ok(p) => p,
         Err(e) => return diag.usage_os(&e, 1),
     };
+    if parsed.options.iter().any(|o| o.name == "version") {
+        return diag.version(env!("CARGO_PKG_VERSION"), 0);
+    }
     if parsed.options.iter().any(|o| o.name == "help") {
         return diag.help(HELP, 0);
     }
