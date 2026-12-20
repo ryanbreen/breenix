@@ -14,6 +14,7 @@
     {"id": "expand-controls", "argv": ["-e", "\\a\\b\\f\\r\\v\\777"], "source": "gnu"},
     {"id": "expand-stop", "argv": ["-s", "-e", "one\\c", "two"], "source": "gnu"},
     {"id": "expand-nul", "argv": ["-s", "-e", "one\\0gone", "two"], "source": "gnu"},
+    {"id": "expand-nul-stop", "argv": ["-s", "-e", "A\\0B\\c", "end"], "source": "gnu"},
     {"id": "ignored", "argv": ["-E", "a\\tb"], "source": "gnu"},
     {"id": "shell-script", "argv": ["-s", "hello", "big world"], "source": "gnu"},
     {"id": "shell-script-empty", "argv": ["-s"], "source": "gnu"},

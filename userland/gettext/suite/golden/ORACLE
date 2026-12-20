@@ -9,6 +9,7 @@ expand	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f g
 expand-controls	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f gettext	gettext-base 0.23.1-2
 expand-stop	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f gettext	gettext-base 0.23.1-2
 expand-nul	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f gettext	gettext-base 0.23.1-2
+expand-nul-stop	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f gettext	gettext-base 0.23.1-2
 ignored	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f gettext	gettext-base 0.23.1-2
 shell-script	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f gettext	gettext-base 0.23.1-2
 shell-script-empty	sha256:3c71fd51117e3951e9c5ca272e7057978ac01433ae07c5e1892a0ea559d7eb8f gettext	gettext-base 0.23.1-2

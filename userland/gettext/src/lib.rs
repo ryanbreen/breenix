@@ -73,11 +73,12 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
 }
 
 /// Expand the escapes of echo(1): one letter, or up to three octal digits. With
-/// `cut`, a `\c` goes away, and the second result reports it. A NUL byte ends
-/// the message. Any other escape stays as it is.
+/// `cut`, a `\c` goes away, and the second result reports it, also after a NUL
+/// byte, which ends the message. Any other escape stays as it is.
 pub fn expand(text: &[u8], cut: bool) -> (Vec<u8>, bool) {
     let mut out = Vec::with_capacity(text.len());
     let mut stop = false;
+    let mut end = None;
     let mut rest = text;
     while let Some((&byte, tail)) = rest.split_first() {
         rest = tail;
@@ -92,7 +93,7 @@ pub fn expand(text: &[u8], cut: bool) -> (Vec<u8>, bool) {
         if len != 0 {
             // Three digits reach 777, and the low byte is kept.
             if value as u8 == 0 {
-                break;
+                end.get_or_insert(out.len());
             }
             out.push(value as u8);
             rest = &tail[len..];
@@ -120,5 +121,6 @@ pub fn expand(text: &[u8], cut: bool) -> (Vec<u8>, bool) {
         out.push(expanded);
         rest = &tail[1..];
     }
+    out.truncate(end.unwrap_or(out.len()));
     (out, stop)
 }
