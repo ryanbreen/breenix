@@ -53,7 +53,8 @@ expectations stop the run. Existing cases remain for the shared harness.
 
 From a clean checkout the launcher also writes the Linux ARM64 score
 through `scripts/release_records.py` to the [release page's record
-directory](../../../docs/portable/release-page.md#shell-acid-battery).
+directory](../../../docs/portable/release-page.md#shell-acid-battery)
+under `shell-acid/seeds/`, alongside the battery for the same commit.
 Choose one seed count per commit. The writer refuses to replace a host's
 record. The denominator is seeds, including unspecified seeds, even if
 several reduce to one script or no scripts are saved. For an unspecified

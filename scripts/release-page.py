@@ -409,21 +409,24 @@ def known_issues(path, commit):
 
 
 def load_acid(path):
-    """Scores of the shell acid battery, one record per host. psh comes first, then the reference shells."""
+    """Keep the standalone seed count separate from the cases replayed on each host."""
     rows, seen = [], set()
-    for file in sorted(path.glob("*.json")):
+    for file in sorted(path.glob("*.json")) + sorted(path.glob("seeds/*.json")):
         record = check_acid(json.loads(file.read_text()))
         target = choice(record, "host", SYSTEMS), choice(record, "arch", ARCHES)
-        if target in seen:
+        seeds = file.parent != path
+        if seeds and (record["format"] != 1 or set(record["suites"]) != {"fuzz"}):
+            raise ValueError("expected a standalone fuzz score")
+        if (target, seeds) in seen:
             raise ValueError("two shell acid records for one host")
-        seen.add(target)
+        seen.add((target, seeds))
         if record["format"] == 1 and "smoosh" in record["suites"]:
             raise ValueError("a Smoosh score by the withdrawn rule: run the battery again")
         shells = {"psh": record["suites"], **record.get("references", {})}
         for shell in filter(shells.get, ("psh", *ACID_REFERENCES)):
             for name in ACID_SUITES:
                 if suite := shells[shell].get(name):
-                    rows.append([target_name(target), shell, name.capitalize(),
+                    rows.append([target_name(target), shell, "Fuzz seeds" if seeds else name.capitalize(),
                                  f"{suite['passed']} of {len(suite['cases'])}", str(suite["failed"]),
                                  str(suite["unspecified"]), record["commit"][:12]])
     return rows
@@ -778,7 +781,8 @@ def tables(data, core):
                     "by the same rules. A case passes when its exit status and each stream that the suite records "
                     "match. An unspecified case differs where POSIX.1-2024 leaves the result open, and it is neither "
                     "passed nor failed. Those cases were looked for among the failures of psh, so a reference "
-                    "shell's failures can include more of them. Smoosh is scored by its own rules: standard output "
+                    "shell's failures can include more of them. In the Fuzz seeds row, unspecified counts seeds "
+                    "where the reference shells disagree. Smoosh follows its own rules. Standard output "
                     "and standard error are compared only when the case has a file for them, the exit status is 0 "
                     "when the case does not give one, and a case has 5 seconds. Those are the rules of",
                     ["Host", "Shell", "Suite", "Passed", "Failed", "Unspecified", "Commit"], data["acid"],

@@ -207,6 +207,21 @@ class RecordTest(unittest.TestCase):
         self.assertIn(f"]({release_records.SMOOSH_RUNNER})", text)
         self.assertIn(f'<a href="{release_records.SMOOSH_RUNNER}">', page["render_html"](data, sections))
 
+    def test_generated_seeds_and_shell_cases_share_a_release(self):
+        page = runpy.run_path(str(ROOT / "scripts/release-page.py"))
+        run = self.record()
+        seeds = dict(run, format=1, binary="4" * 64, references={},
+                     suites={"fuzz": {"cases": {"seed-0": {"result": "pass"}},
+                                      "passed": 1, "failed": 0, "unspecified": 0}})
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(release_records, "ROOT", Path(directory)):
+            saved = release_records.save_acid(run)
+            release_records.save_acid(seeds)
+            with self.assertRaises(FileExistsError):
+                release_records.save_acid(seeds)
+            rows = page["load_acid"](saved.parent)
+            self.assertEqual([row[2] for row in rows], ["Smoosh", "Smoosh", "Smoosh", "Fuzz seeds"])
+            self.assertEqual(rows[-1][3:6], ["1 of 1", "0", "0"])
+
     def test_the_page_refuses_a_score_by_the_withdrawn_rule(self):
         page = runpy.run_path(str(ROOT / "scripts/release-page.py"))
         with self.assertRaisesRegex(ValueError, "withdrawn"):
