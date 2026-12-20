@@ -1,0 +1,6 @@
+fsck.fat 4.2 (2021-01-31)
+Reclaimed 1 unused cluster (512 bytes) in 1 chain.
+
+*** Filesystem was changed ***
+Writing changes.
+disk: 2 files, 1/60 clusters

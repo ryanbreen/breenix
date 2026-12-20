@@ -1,0 +1,69 @@
+{
+  "format": 1,
+  "program": "zip",
+  "binary": "zip",
+  "cases": [
+    {
+      "id": "create",
+      "argv": [
+        "-q9",
+        "out.zip",
+        "text"
+      ],
+      "source": "gnu",
+      "fixture": "create"
+    },
+    {
+      "id": "store",
+      "argv": [
+        "-0j",
+        "out.zip",
+        "sub/text"
+      ],
+      "source": "gnu",
+      "fixture": "store"
+    },
+    {
+      "id": "recurse",
+      "argv": [
+        "-r",
+        "out.zip",
+        "sub",
+        "-x",
+        "*.tmp"
+      ],
+      "source": "gnu",
+      "fixture": "recurse"
+    },
+    {
+      "id": "delete",
+      "argv": [
+        "-d",
+        "files.zip",
+        "src/text"
+      ],
+      "source": "gnu",
+      "fixture": "delete"
+    },
+    {
+      "id": "deflate",
+      "argv": [
+        "-q9",
+        "-",
+        "-"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "update",
+      "argv": [
+        "-qu",
+        "files.zip",
+        "text"
+      ],
+      "source": "gnu",
+      "fixture": "delete"
+    }
+  ]
+}

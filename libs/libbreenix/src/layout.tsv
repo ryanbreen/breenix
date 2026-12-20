@@ -117,6 +117,16 @@ bin cal usr/bin 0755 0
 bin cp bin 0755 0
 bin cpio usr/bin 0755 0
 bin unzip usr/bin 0755 0
+bin zip usr/bin 0755 0
+bin zipinfo usr/bin 0755 0
+bin funzip usr/bin 0755 0
+bin zipnote usr/bin 0755 0
+bin zipsplit usr/bin 0755 0
+bin zstd usr/bin 0755 0
+bin unzstd usr/bin 0755 0
+bin zstdcat usr/bin 0755 0
+bin zstdgrep usr/bin 0755 0
+bin zstdless usr/bin 0755 0
 bin tar bin 0755 0
 bin mv bin 0755 0
 bin install bin 0755 0
@@ -287,6 +297,18 @@ bin findmnt usr/bin 0755 0
 bin fsck-ext2 usr/sbin 0755 0
 bin lsblk usr/bin 0755 0
 bin partprobe usr/sbin 0755 0
+bin dosfsck usr/sbin 0755 0
+bin dosfslabel usr/sbin 0755 0
+bin dumpe2fs usr/sbin 0755 0
+bin e2freefrag usr/sbin 0755 0
+bin e2label usr/sbin 0755 0
+bin fatlabel usr/sbin 0755 0
+bin fsck-fat usr/sbin 0755 0
+bin fsck-msdos usr/sbin 0755 0
+bin fsck-vfat usr/sbin 0755 0
+bin mkfs-msdos usr/sbin 0755 0
+bin mklost-found usr/sbin 0755 0
+bin tune2fs usr/sbin 0755 0
 bin e2fsck usr/sbin 0755 0
 bin fdisk usr/sbin 0755 0
 bin mkdosfs usr/sbin 0755 0
@@ -443,6 +465,7 @@ bin * usr/bin 0755 0
 # These are the names in userland/crates/bu/src/table.rs, kept off PATH. The programs
 # above stay the installed commands.
 links usr/libexec/breenix/bu bu blockdev findfs findmnt fsck-ext2 lsblk mount partprobe fsck.ext2
+links usr/libexec/breenix/bu bu tune2fs dumpe2fs e2label e2freefrag mklost-found fsck-fat dosfsck fsck-msdos fsck-vfat fatlabel dosfslabel mkfs-msdos mklost+found fsck.fat fsck.msdos fsck.vfat mkfs.msdos
 links usr/libexec/breenix/bu bu fdisk sfdisk mkfs-fat mkfs-vfat mkdosfs mke2fs mkfs-ext2 e2fsck mkfs.fat mkfs.vfat mkfs.ext2
 links usr/libexec/breenix/bu bu blkid fsck fsck-minix mkfs mkfs-minix mountpoint umount wipefs mkfs.minix fsck.minix
 links usr/libexec/breenix/bu bu mkpasswd useradd userdel usermod groupadd groupdel groupmod pwck grpck chage
@@ -480,3 +503,5 @@ links usr/libexec/breenix/bu bu pathchk sum tsort ul zforce znew
 links usr/libexec/breenix/bu bu csplit fmt namei numfmt pr ptx rename shred uuidgen whereis
 links usr/libexec/breenix/bu bu diff3 fincore ipcalc locate pv sdiff ts updatedb uuidparse
 links usr/libexec/breenix/bu bu envsubst file gettext ngettext
+links usr/libexec/breenix/bu bu zip zipinfo funzip zipnote zipsplit
+links usr/libexec/breenix/bu bu zstd unzstd zstdcat zstdgrep zstdless

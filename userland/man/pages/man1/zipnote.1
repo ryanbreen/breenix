@@ -1,0 +1,22 @@
+.TH ZIPNOTE 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+zipnote \- read or change ZIP comments and member names
+.SH SYNOPSIS
+.B zipnote
+[ \-w ] archive
+.SH DESCRIPTION
+Print a text form with an @ line for each member and a final section for the archive comment.
+Keep the marker lines when editing. To rename a member, put @= followed by the new name on a line directly after its name.
+Escape literal @ and backslash characters in comments with a backslash.
+.SH OPTIONS
+.TP
+.B \-w
+Read the edited form on standard input. Rebuild the directory while copying the compressed member data.
+.SH EXAMPLE
+.nf
+zipnote photos.zip > notes
+vi notes
+zipnote \-w photos.zip < notes
+.fi
+.SH SEE ALSO
+zip(1), zipinfo(1)

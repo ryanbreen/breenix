@@ -19,6 +19,28 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+funzip = { path = "../../funzip" }
+unzstd = { path = "../../unzstd" }
+zip = { path = "../../zip" }
+zipinfo = { path = "../../zipinfo" }
+zipnote = { path = "../../zipnote" }
+zipsplit = { path = "../../zipsplit" }
+zstd = { path = "../../zstd" }
+zstdcat = { path = "../../zstdcat" }
+zstdgrep = { path = "../../zstdgrep" }
+zstdless = { path = "../../zstdless" }
+dosfsck = { path = "../../dosfsck" }
+dosfslabel = { path = "../../dosfslabel" }
+dumpe2fs = { path = "../../dumpe2fs" }
+e2freefrag = { path = "../../e2freefrag" }
+e2label = { path = "../../e2label" }
+fatlabel = { path = "../../fatlabel" }
+fsck-fat = { path = "../../fsck-fat" }
+fsck-msdos = { path = "../../fsck-msdos" }
+fsck-vfat = { path = "../../fsck-vfat" }
+mkfs-msdos = { path = "../../mkfs-msdos" }
+mklost-found = { path = "../../mklost-found" }
+tune2fs = { path = "../../tune2fs" }
 captoinfo = { path = "../../captoinfo" }
 colcrt = { path = "../../colcrt" }
 infocmp = { path = "../../infocmp" }

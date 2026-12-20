@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "program": "zstdgrep",
+  "binary": "zstdgrep",
+  "cases": [
+    {
+      "id": "find",
+      "argv": [
+        "-in",
+        "three",
+        "text.zst"
+      ],
+      "source": "gnu",
+      "fixture": "find"
+    },
+    {
+      "id": "count",
+      "argv": [
+        "-cF",
+        "four",
+        "text.zst"
+      ],
+      "source": "gnu",
+      "fixture": "count"
+    },
+    {
+      "id": "miss",
+      "argv": [
+        "-q",
+        "absent",
+        "text.zst"
+      ],
+      "source": "gnu",
+      "fixture": "miss"
+    },
+    {
+      "id": "quiet",
+      "argv": [
+        "-q",
+        "three",
+        "text.zst"
+      ],
+      "source": "gnu",
+      "fixture": "find"
+    },
+    {
+      "id": "hit",
+      "argv": [
+        "-q",
+        "four",
+        "text.zst"
+      ],
+      "source": "gnu",
+      "fixture": "find"
+    }
+  ]
+}

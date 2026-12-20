@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "program": "zstdless",
+  "binary": "zstdless",
+  "cases": [
+    {
+      "id": "page",
+      "argv": [
+        "text.zst"
+      ],
+      "source": "gnu",
+      "fixture": "page"
+    },
+    {
+      "id": "flags",
+      "argv": [
+        "-S",
+        "text.zst"
+      ],
+      "source": "gnu",
+      "fixture": "flags"
+    }
+  ]
+}

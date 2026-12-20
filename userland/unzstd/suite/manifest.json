@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "program": "unzstd",
+  "binary": "unzstd",
+  "cases": [
+    {
+      "id": "decode",
+      "argv": [
+        "-dc",
+        "text.zst"
+      ],
+      "source": "gnu",
+      "fixture": "decode"
+    },
+    {
+      "id": "test",
+      "argv": [
+        "-qt"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "file",
+      "argv": [
+        "-kf",
+        "-q",
+        "-o",
+        "out",
+        "text.zst"
+      ],
+      "source": "gnu",
+      "fixture": "file"
+    },
+    {
+      "id": "entropy",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "replace",
+      "argv": [
+        "-q",
+        "-f",
+        "--rm",
+        "text.zst"
+      ],
+      "source": "gnu",
+      "tree": [
+        "text",
+        "text.zst"
+      ],
+      "fixture": "file"
+    }
+  ]
+}

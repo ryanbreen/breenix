@@ -45,8 +45,13 @@ dircolors
 dirname
 dnsdomainname
 dos2unix
+dosfsck
+dosfslabel
 du
+dumpe2fs
+e2freefrag
 e2fsck
+e2label
 echo
 ed
 egrep
@@ -57,6 +62,7 @@ expand
 expr
 factor
 false
+fatlabel
 fdisk
 fgrep
 file
@@ -67,8 +73,12 @@ fmt
 fold
 fsck
 fsck-ext2
+fsck-fat
 fsck-minix
+fsck-msdos
+fsck-vfat
 ftp
+funzip
 gawk
 getconf
 getent
@@ -118,7 +128,9 @@ mkfs
 mkfs-ext2
 mkfs-fat
 mkfs-minix
+mkfs-msdos
 mkfs-vfat
+mklost-found
 mknod
 mkpasswd
 mktemp
@@ -212,6 +224,7 @@ ts
 tset
 tsort
 tty
+tune2fs
 ul
 uname
 uncompress
@@ -222,6 +235,7 @@ unlink
 unlzma
 unxz
 unzip
+unzstd
 updatedb
 users
 utmpdump
@@ -255,9 +269,17 @@ zegrep
 zfgrep
 zforce
 zgrep
+zip
+zipinfo
+zipnote
+zipsplit
 zless
 zmore
 znew
+zstd
+zstdcat
+zstdgrep
+zstdless
 # Dispatcher and support packages
 crates/bu
 crates/bu-ar
@@ -313,3 +335,4 @@ crates/bu-utmp
 crates/bu-uuid
 crates/bu-walk
 crates/bu-xz
+crates/bu-zstd

@@ -1,0 +1,2 @@
+# Literal spaces are part of the compression corpus.
+golden/entropy.out binary
