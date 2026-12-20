@@ -682,16 +682,19 @@ The colours of the toolkit and the apps, and the sizes a look may change, are fi
 drawing primitives; and `Theme::alt()`, a light look unlike the product's. `look=` in `bwm.conf` names the one bwm and
 Breengel's windows use, `current` by default, and `Theme::active()` returns it.
 
-`Theme::current()`, the theme of the widget cases:
+The widget and text-entry cases, and the ui-testing widget scene with its stored pictures, draw with
+`Theme::fixture()`, not with the product's look:
 
 | Field | Value | Field | Value |
 |---|---|---|---|
-| `widget_bg` | (60, 60, 60) | `text_primary` | (255, 255, 255) |
-| `widget_bg_hover` | (80, 80, 80) | `text_secondary` | (180, 180, 180) |
-| `widget_bg_active` | (100, 140, 220) | `border` | (120, 120, 120) |
-| `accent` | (70, 130, 220) | `panel_bg` | (45, 45, 45) |
-| `padding`, `spacing`, `border_width` | 4, 4, 1 | `focus_ring` | (255, 200, 60) |
-| `content_inset` | 8 | | |
+| `widget_bg` | (0, 96, 32) | `text_primary` | (255, 255, 0) |
+| `widget_bg_hover` | (0, 160, 255) | `text_secondary` | (0, 255, 160) |
+| `widget_bg_active` | (255, 0, 128) | `border` | (160, 0, 255) |
+| `accent` | (255, 128, 0) | `panel_bg` | (0, 0, 96) |
+| `text_active` | (0, 32, 64) | `separator` | (255, 64, 64) |
+| `scroll_track` | (64, 0, 32) | `scroll_thumb` | (128, 255, 0) |
+| `padding`, `spacing`, `border_width` | 6, 3, 2 | `focus_ring` | (0, 255, 255) |
+| `content_inset` | 5 | | |
 
 `content_inset` is the space an app that draws to its window's edges keeps between an edge and its content.
 `layout::content_rect(area, scale)` applies it, and the app's background still reaches the edge. The terminal insets its

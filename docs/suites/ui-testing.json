@@ -512,7 +512,7 @@
       },
       "reference": {
         "path": "ui-testing/form-initial-s1.png",
-        "sha256": "d8f7ad649ead61d0f61a3cdc309455a55ee91bae3ce2dc3dc52a1793523248d6"
+        "sha256": "36681e39baa7b5ef89f51a0d80d69a23d4afbeb437524a2a047ae5299710c43b"
       },
       "regions": [
         {
@@ -544,7 +544,7 @@
       },
       "reference": {
         "path": "ui-testing/form-typed-s1.png",
-        "sha256": "0faeeb4ea2334b440b782ff73488bf86e8fc66aad837c6ac93cd986256044747"
+        "sha256": "b240f48262af64ec80e19b67ce8f2341a37645f9d544c80d2dde4b3b0b240616"
       },
       "regions": [
         {
@@ -576,7 +576,7 @@
       },
       "reference": {
         "path": "ui-testing/form-checked-s1.png",
-        "sha256": "ddcd973d2c5f099772e48b5820066d706f9edc54e6ad7a36509d243b1de60e5c"
+        "sha256": "b9c53703a5606e29d4d7b4e8da66d40290c726dbe467b9b9808a28ba09f8179b"
       },
       "regions": [
         {
@@ -608,7 +608,7 @@
       },
       "reference": {
         "path": "ui-testing/form-slider-s1.png",
-        "sha256": "d27af51ceec4e3fdcae1f079f6dbd06bb9a358305403300e0531ec8980aa39e6"
+        "sha256": "588783e51dc8648494c6d9afb20b590ac6f0d0eddfda974bd988abc0315f77eb"
       },
       "regions": [
         {
@@ -640,7 +640,7 @@
       },
       "reference": {
         "path": "ui-testing/form-submitted-s1.png",
-        "sha256": "934fe85e25d94a2e27d01242226117cbe4e73f0af7f32db9d8604fcd886f982b"
+        "sha256": "2f4fbb56988e8fa5f995bd6af3b84b91e72a3734a4491a82e5da874986d27926"
       },
       "regions": [
         {
@@ -672,7 +672,7 @@
       },
       "reference": {
         "path": "ui-testing/menu-initial-s1.png",
-        "sha256": "d8f7ad649ead61d0f61a3cdc309455a55ee91bae3ce2dc3dc52a1793523248d6"
+        "sha256": "36681e39baa7b5ef89f51a0d80d69a23d4afbeb437524a2a047ae5299710c43b"
       },
       "regions": [
         {
@@ -704,7 +704,7 @@
       },
       "reference": {
         "path": "ui-testing/menu-opened-s1.png",
-        "sha256": "eb1acf47f87dc9bde259251423b0dddac1c3f4d1dc48441eed32adbde3577599"
+        "sha256": "e1ec96abcb571ada16f17b135ce3fce78d3d4296855706e9afb4240c17191ee4"
       },
       "regions": [
         {
@@ -736,7 +736,7 @@
       },
       "reference": {
         "path": "ui-testing/menu-chosen-s1.png",
-        "sha256": "d8f7ad649ead61d0f61a3cdc309455a55ee91bae3ce2dc3dc52a1793523248d6"
+        "sha256": "36681e39baa7b5ef89f51a0d80d69a23d4afbeb437524a2a047ae5299710c43b"
       },
       "regions": [
         {
@@ -768,7 +768,7 @@
       },
       "reference": {
         "path": "ui-testing/list-initial-s1.png",
-        "sha256": "d8f7ad649ead61d0f61a3cdc309455a55ee91bae3ce2dc3dc52a1793523248d6"
+        "sha256": "36681e39baa7b5ef89f51a0d80d69a23d4afbeb437524a2a047ae5299710c43b"
       },
       "regions": [
         {
@@ -800,7 +800,7 @@
       },
       "reference": {
         "path": "ui-testing/list-scrolled-s1.png",
-        "sha256": "8b2e39218097c34f34674f27a064c34ce0abc6d5fffe716ccee085bd4d837e76"
+        "sha256": "5e04898fb47ed4ed3f53299df3c48cd5112136ce74cc4e225a253f4c2df2dc0f"
       },
       "regions": [
         {
@@ -832,7 +832,7 @@
       },
       "reference": {
         "path": "ui-testing/list-selected-s1.png",
-        "sha256": "b5110279f12a107247448a803b63fe0944f2f41c5577a28f09ccc888d1bc8646"
+        "sha256": "d4824b6e5eadf5d1fd756670ede8285987909692bfa39b414803c53d57749f23"
       },
       "regions": [
         {

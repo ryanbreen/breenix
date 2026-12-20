@@ -3,7 +3,7 @@ use libgfx::color::Color;
 pub fn run() {
     let scale=super::ui_scale();
     for bitmap in [false, true] {
-        let mut theme = Theme::current();
+        let mut theme = Theme::fixture();
         theme.use_bitmap_font = bitmap;
         let paper = Color::rgb(13, 27, 41);
         let mut fb=super::ui_frame(160,60);fb.reset(paper);

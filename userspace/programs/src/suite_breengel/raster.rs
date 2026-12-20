@@ -3074,7 +3074,7 @@ fn text_hidpi_sizes() -> CaseResult {
     let glyph=font.glyph_index('H');
     let large=reference_bitmap(font.rasterize_glyph(glyph,32.0).cite("8.3")?);
     let small=reference_bitmap(font.rasterize_glyph(glyph,16.0).cite("8.3")?);
-    let theme=Theme::current();
+    let theme=Theme::fixture();
     let before=crate::gpu_checks::counters().cite("8.3")?;
     // The production UI text entry point takes logical coordinates and the theme's
     // logical 16 px size. The case must not perform the implementation's scaling.

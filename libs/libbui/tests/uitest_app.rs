@@ -164,7 +164,7 @@ fn each_fault_changes_only_its_named_behavior() {
         clean.key(&KeyInput::text(expected));
         assert_eq!(scene.tree(), clean.tree());
         assert_eq!(scene.drawing_scene().tree(), if stale {initial} else {scene.tree()});
-        let mut theme = libbui::Theme::current();
+        let mut theme = libbui::Theme::fixture();
         if color { theme.widget_bg = libgfx::color::Color::rgb(0xd0,0x20,0x40); }
         assert_eq!(format!("{:?}",scene.submit_theme()),format!("{theme:?}"));
     }

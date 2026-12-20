@@ -683,7 +683,7 @@ fn same_as(
 
 // gpu-text: R3 centers the certified DejaVu Sans 16 px label using 26.6 advances.
 fn widgets_button_draw() -> CaseResult {
-    let theme = Theme::current();
+    let theme = Theme::fixture();
     let mut g = ui_frame(100, 40);
     g.reset(PAPER);
     Button::new(Rect::new(10, 8, 60, 20), b"OK").draw(&mut g.fb(), &theme);
@@ -779,7 +779,7 @@ fn widgets_button_cancel() -> CaseResult {
 
 // gpu-text: R3 changes only the label metrics and certified text pixels; disabled input and colours remain exact.
 fn widgets_button_disabled() -> CaseResult {
-    let theme = Theme::current();
+    let theme = Theme::fixture();
     let mut b = Button::new(Rect::new(10, 8, 60, 20), b"OK");
     b.set_enabled(false);
     ensure(
@@ -805,7 +805,7 @@ fn widgets_button_disabled() -> CaseResult {
 
 // gpu-text: R3 uses DejaVu Sans label pixels; both toggle events and checkbox geometry stay exact.
 fn widgets_checkbox_toggle() -> CaseResult {
-    let theme = Theme::current();
+    let theme = Theme::fixture();
     let mut c = Checkbox::new(Rect::new(10, 10, 120, 20), b"Opt");
     let got = events(
         |i| c.update(i),
@@ -829,7 +829,7 @@ fn widgets_checkbox_toggle() -> CaseResult {
         shapes::draw_line(fb, bx + 3, by + 7, bx + 5, by + 10, theme.text_primary);
         shapes::draw_line(fb, bx + 5, by + 10, bx + 11, by + 3, theme.text_primary);
         shapes::draw_rect(fb, bx, by, 14, 14, theme.border);
-        sans_draw(fb,b"Opt",28,12,theme.text_primary);
+        sans_draw(fb,b"Opt",bx+14+theme.spacing,12,theme.text_primary);
     })?;
     let got = events(|i| c.update(i), &[press(15, 18), release(15, 18)]);
     ensure(
@@ -961,7 +961,7 @@ fn widgets_label_clip() -> CaseResult {
     let scale=ui_scale();
     label_pixels::run()?;
 
-    let theme = Theme::current();
+    let theme = Theme::fixture();
     let mut g = ui_frame(80, 40);
     g.reset(PAPER);
     Label::new(Rect::new(10, 8, 35, 16), b"ABCDEFGHIJKLM").draw(&mut g.fb(), &theme);
@@ -1018,7 +1018,7 @@ fn widgets_label_clip() -> CaseResult {
 fn widgets_tabbar_select() -> CaseResult {
     let mut t = TabBar::new(
         Rect::new(0, 0, 300, 24),
-        vec![&b"One"[..], &b"Two"[..], &b"Three"[..]], &Theme::current());
+        vec![&b"One"[..], &b"Two"[..], &b"Three"[..]], &Theme::fixture());
     let got = events(|i| t.update(i), &[press(150, 12), release(150, 12)]);
     ensure(got == vec![WidgetEvent::ValueChanged(1.0)] && t.selected() == 1, "14.3",
         format!("clicking the second tab reported {got:?} and selected {}; the contract reports ValueChanged(1) and selects 1", t.selected()))?;
@@ -1041,7 +1041,7 @@ fn widgets_tabbar_overflow() -> CaseResult {
 
     let mut tabs = TabBar::new(
         Rect::new(10, 8, 70, 24),
-        vec![b"First", b"Second", b"Third", b"Fourth", b"Fifth"], &Theme::current());
+        vec![b"First", b"Second", b"Third", b"Fourth", b"Fifth"], &Theme::fixture());
     for i in 0..5 {
         tabs.scroll_by(if i == 0 { 0 } else { 1 });
         pointer_event("tabs", press(20, 18), |i| tabs.update(i));
@@ -1070,10 +1070,10 @@ fn widgets_tabbar_overflow() -> CaseResult {
     )?;
     let mut g = ui_frame(100, 50);
     g.reset(PAPER);
-    tabs.draw(&mut g.fb(), &Theme::current());
+    tabs.draw(&mut g.fb(), &Theme::fixture());
     snapshot(&g)?;
-    ensure(g.color(12*scale, 10*scale) == Theme::current().widget_bg_active
-        && g.color(12*scale, 30*scale) == Theme::current().accent, "14.3", "tab fill or selected highlight missing")?;
+    ensure(g.color(12*scale, 10*scale) == Theme::fixture().widget_bg_active
+        && g.color(12*scale, 30*scale) == Theme::fixture().accent, "14.3", "tab fill or selected highlight missing")?;
     for y in 0..50*scale {
         for x in 0..100*scale {
             if !in_rect(x as i64, y as i64, 10*scale as i64, 8*scale as i64, 70*scale as i64, 24*scale as i64) {
@@ -1136,10 +1136,10 @@ fn widgets_scrollbar_thumb() -> CaseResult {
         let s = ScrollBar::new(Rect::new(4, 0, 12, 200), content, view);
         let mut g = ui_frame(20, 200);
         g.reset(PAPER);
-        s.draw(&mut g.fb(), &Theme::current());
+        s.draw(&mut g.fb(), &Theme::fixture());
         snapshot(&g)?;
         let rows = (0..200*scale)
-            .filter(|&y| g.color(9*scale, y) == Color::rgb(80, 85, 100))
+            .filter(|&y| g.color(9*scale, y) == Theme::fixture().scroll_thumb)
             .count();
         ensure(rows == (thumb - 2)*scale, "14.3", format!(
             "content {content} with view {view}: the thumb is drawn {rows} rows tall; a {thumb} px thumb draws {} rows", thumb - 2))?;
@@ -1171,7 +1171,7 @@ fn test_menus() -> Vec<Menu> {
 
 /// A menu bar at (10, 5), 300 wide, with File open; the File title is (10, 5, 43, 22).
 fn open_menu() -> (MenuBar, Theme) {
-    let theme = Theme::current();
+    let theme = Theme::fixture();
     let mut m = MenuBar::new(Rect::new(10, 5, 300, 22), test_menus());
     m.layout(&theme);
     pointer_event("menu", press(30, 15), |i| m.update(i, &theme));
@@ -1355,16 +1355,16 @@ fn widgets_layout_stack() -> CaseResult {
 fn widgets_focus_ring() -> CaseResult {
     let scale=ui_scale();
     let rect = Rect::new(20, 20, 100, 24);
-    let theme = Theme::current();
+    let theme = Theme::fixture();
     ensure(
-        theme.focus_ring == Color::rgb(255, 200, 60),
+        theme.focus_ring == Color::rgb(0, 255, 255),
         "14.1",
         "focus ring colour differs from literal theme",
     )?;
     let mut b = Button::new(rect, b"OK");
     let mut c = Checkbox::new(rect, b"Opt");
     let mut slider = Slider::new(rect, 0.0, 1.0);
-    let mut tabs = TabBar::new(rect, vec![b"One", b"Two"], &Theme::current());
+    let mut tabs = TabBar::new(rect, vec![b"One", b"Two"], &Theme::fixture());
     let mut field = TextField::new(rect, 30);
     let mut g = ui_frame(150, 70);
     for focused in [false, true] {
@@ -1498,7 +1498,7 @@ fn widgets_no_change_ack() -> CaseResult {
         "14.2",
         "unchanged menu requested redraw",
     )?;
-    let mut tabs = TabBar::new(Rect::new(10, 10, 200, 24), vec![b"One", b"Two"], &Theme::current());
+    let mut tabs = TabBar::new(Rect::new(10, 10, 200, 24), vec![b"One", b"Two"], &Theme::fixture());
     pointer_event("tabs", hover(20, 20), |i| tabs.update(i));
     pointer_event("tabs", hover(21, 20), |i| tabs.update(i));
     ensure(
@@ -1648,11 +1648,11 @@ fn text_entry_scroll_to_cursor() -> CaseResult {
     )?;
     let mut g = ui_frame(100, 50);
     g.reset(PAPER);
-    f.draw(&mut g.fb(), &Theme::current());
+    f.draw(&mut g.fb(), &Theme::fixture());
     snapshot(&g)?;
-    ensure(g.color(10*scale, 10*scale) == Theme::current().border
-        && g.color(14*scale, 16*scale) == Color::WHITE
-        && g.color(65*scale, 12*scale) == Theme::current().widget_bg, "15", "focused field border or interior drawing missing")?;
+    ensure(g.color(10*scale, 10*scale) == Theme::fixture().border
+        && g.color(14*scale, 16*scale) == Theme::fixture().text_primary
+        && g.color(65*scale, 12*scale) == Theme::fixture().widget_bg, "15", "focused field border or interior drawing missing")?;
     for y in 0..50*scale {
         for x in 0..100*scale {
             if !in_rect(x as i64, y as i64, 8*scale as i64, 8*scale as i64, 64*scale as i64, 24*scale as i64) {
@@ -1759,7 +1759,7 @@ fn text_entry_focus_click() -> CaseResult {
 }
 
 fn text_entry_filepicker_list() -> CaseResult {
-    let theme = Theme::current();
+    let theme = Theme::fixture();
     let entry = |name: &[u8], is_dir: bool| FileEntry {
         name: name.to_vec(),
         is_dir,
@@ -1899,12 +1899,12 @@ fn text_entry_filepicker_errors() -> CaseResult {
     )?;
     let mut g = ui_frame(320, 250);
     g.reset(PAPER);
-    p.draw(&mut g.fb(), &Theme::current());
+    p.draw(&mut g.fb(), &Theme::fixture());
     snapshot(&g)?;
     let width = sans_width(b"Permission denied") as usize;
     let mut expected = Guarded::bgrx(width*scale, 16*scale);
-    expected.reset(Theme::current().panel_bg);
-    sans_draw(&mut expected.fb(), b"Permission denied", 0, 0, Theme::current().text_primary);
+    expected.reset(Theme::fixture().panel_bg);
+    sans_draw(&mut expected.fb(), b"Permission denied", 0, 0, Theme::fixture().text_primary);
     for y in 0..16*scale {
         for x in 0..width*scale {
             ensure(g.color(x + 5*scale, y + 29*scale) == expected.color(x, y), "15",
@@ -2592,7 +2592,7 @@ fn picker_fixture(files: usize) -> FilePicker {
         Rect::new(0, 0, 300, 240),
         b"/data".to_vec(),
         entries,
-        &Theme::current(),
+        &Theme::fixture(),
     )
 }
 
@@ -2748,7 +2748,7 @@ fn widgets_scale_2()->CaseResult {
     crate::show::scale2_mode()?;
     let modes=bgl::modes().map_err(|r|format!("gpu-display: MODES {}",outcome(r))).cite("14")?;
     ensure(modes.current_mode().expect("MODES current index is listed").scale==2,"14","gpu-display: widget case is not in scale-2 mode")?;
-    let theme=Theme::current();let mut g=Drawn::bgrx(400,160);g.reset(PAPER);
+    let theme=Theme::fixture();let mut g=Drawn::bgrx(400,160);g.reset(PAPER);
     Button::new(Rect::new(20,16,120,40),b"OK").draw(&mut g.fb(),&theme);
     let bytes=std::fs::read("/usr/share/fonts/DejaVuSans.ttf").map_err(|e|e.to_string())?;
     let mut font=CachedFont::new(Font::parse(&bytes).cite("14")?,256);

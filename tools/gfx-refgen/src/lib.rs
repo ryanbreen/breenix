@@ -30,6 +30,12 @@ pub mod surface {
         pub fn from_frame(frame: FrameBuf) -> Self {
             Self { frame, scale: 1 }
         }
+        /// A `width` x `height` device-pixel target that draws logical geometry at `scale`,
+        /// as a BreenGL widget case's surface does.
+        pub fn sized(width: usize, height: usize, scale: u32) -> Self {
+            assert!((1..=2).contains(&scale));
+            Self { frame: FrameBuf::new(width, height, Format::BGRX).unwrap(), scale }
+        }
         pub fn into_frame(self) -> FrameBuf {
             self.frame
         }

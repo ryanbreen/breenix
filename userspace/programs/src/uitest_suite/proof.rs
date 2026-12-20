@@ -20,8 +20,9 @@ fn pixels(session: &mut Session, id: u64) -> Result<(u32, u32, Vec<u8>), String>
 }
 fn submit_color(session: &mut Session, id: u64, scale: usize) -> Result<ScenarioOutcome, String> {
     let (width, height, got) = pixels(session, id)?;
-    // A literal flat patch inside the button, away from its border and text.
-    let want = [60, 60, 60, 255].repeat(width as usize * height as usize);
+    // A flat patch inside the button, away from its border and text, in the scene's theme.
+    let fill = libbui::Theme::fixture().widget_bg;
+    let want = [fill.b, fill.g, fill.r, 255].repeat(width as usize * height as usize);
     let regions = [Rect {
         x: 282 * scale,
         y: 44 * scale,
@@ -97,10 +98,14 @@ pub fn fault_wrong_color() -> CaseResult {
                 })
             },
         });
+        let want = libbui::Theme::fixture().widget_bg;
         let evidence = format!(
-            "first={},{} got=#d02040 want=#3c3c3c",
+            "first={},{} got=#d02040 want=#{:02x}{:02x}{:02x}",
             282 * scale,
-            44 * scale
+            44 * scale,
+            want.r,
+            want.g,
+            want.b
         );
         let expected = if fault {
             Expected::Fault {
@@ -154,7 +159,7 @@ fn entry_reference(width: u32, height: u32, text: &str) -> Result<Vec<u8>, Strin
     if !field.insert_str(text) && !text.is_empty() {
         return Err("reference text refused".into());
     }
-    surface.batch(|s| field.draw(s, &libbui::Theme::current()));
+    surface.batch(|s| field.draw(s, &libbui::Theme::fixture()));
     let mut pixels = vec![0; width as usize * height as usize * 4];
     surface
         .read(&mut pixels, width as usize * 4)
