@@ -115,3 +115,13 @@ class Archives(unittest.TestCase):
         with zipfile.ZipFile(self.dir / "a.zip") as archive:
             self.assertIn(b"UT\x05\x00\x01" + (1577880001).to_bytes(4, "little"),
                           archive.getinfo("odd").extra)
+
+    def test_no_work(self):
+        src = self.dir / "even"
+        src.write_bytes(b"x")
+        os.utime(src, (1577880000, 1577880000))
+        self.invoke("zip", "-q", "a.zip", "even")
+        dest = self.dir / "a.zip"
+        before = dest.stat().st_ino
+        self.invoke("zip", "-u", "a.zip", "even", status=12)
+        self.assertEqual(dest.stat().st_ino, before)

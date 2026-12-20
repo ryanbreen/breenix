@@ -270,7 +270,8 @@ impl Archive {
         }
         Ok(())
     }
-    fn update(&mut self, a: &Args) -> Result<()> {
+    fn update(&mut self, a: &Args) -> Result<bool> {
+        let original_count = self.items.len();
         if a.has(b'd') {
             let mut kept = Vec::new();
             for item in self.items.drain(..) {
@@ -290,9 +291,7 @@ impl Archive {
             for p in &a.paths[1..] {
                 self.add(a, path(p), &mut seen)?
             }
-            if self.items.is_empty() {
-                return Err(bad("nothing to do"));
-            }
+
         }
         if a.has(b'z') {
             self.comment.clear();
@@ -307,10 +306,10 @@ impl Archive {
                 self.comment.extend(s)
             }
         }
-        Ok(())
+        Ok(a.has(b'z') || self.items.len() != original_count || self.items.iter().any(Item::is_new))
     }
 }
-fn execute(cmd: &str, argv: impl Iterator<Item = OsString>) -> Result<()> {
+fn execute(cmd: &str, argv: impl Iterator<Item = OsString>) -> Result<u8> {
     let mut args = argv.skip(1).map(OsString::into_vec).peekable();
     if args
         .peek()
@@ -323,7 +322,7 @@ fn execute(cmd: &str, argv: impl Iterator<Item = OsString>) -> Result<()> {
 "zipsplit"=>"[-t] [-n BYTES] [-b DIR] ARCHIVE\nPartition whole members into independent archives.",
 _=>"[ARCHIVE]\nWrite the first member of a ZIP or gzip stream.",
 };
-        return writeln!(io::stdout(), "Usage: {cmd} {usage}");
+        return writeln!(io::stdout(), "Usage: {cmd} {usage}").map(|()| 0);
     }
     if cmd == "funzip" {
         let mut input = args.next();
@@ -336,7 +335,7 @@ _=>"[ARCHIVE]\nWrite the first member of a ZIP or gzip stream.",
         return match input {
             Some(p) if p != b"-" => extract_first(File::open(path(&p))?),
             _ => extract_first(io::stdin().lock()),
-        };
+        }.map(|()| 0);
     }
     let a = Args::parse(cmd, args)?;
     let mut name = a
@@ -355,25 +354,30 @@ _=>"[ARCHIVE]\nWrite the first member of a ZIP or gzip stream.",
         Archive::open(File::open(dest)?)?
     };
     match cmd {
-        "zipinfo" => return ar.info(&name, &a),
-        "zipsplit" => return ar.split(dest, &a),
-        "zipnote" if !a.has(b'w') => return ar.notes(),
+        "zipinfo" => return ar.info(&name, &a).map(|()| 0),
+        "zipsplit" => return ar.split(dest, &a).map(|()| 0),
+        "zipnote" if !a.has(b'w') => return ar.notes().map(|()| 0),
         "zipnote" => {
             let mut data = Vec::new();
             io::stdin().read_to_end(&mut data)?;
             ar.edit(&data)?
         }
-        _ => ar.update(&a)?,
+        _ => {
+            if !ar.update(&a)? {
+                return Ok(12);
+            }
+        }
     }
     ar.save(
         dest,
         &(0..ar.items.len()).collect::<Vec<_>>(),
         ar.source.is_some(),
-    )
+    )?;
+    Ok(0)
 }
 pub fn run(cmd: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     match execute(cmd, argv) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(status) => status.into(),
         Err(e) => {
             eprintln!("{cmd}: {e}");
             ExitCode::FAILURE
