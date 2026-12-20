@@ -118,6 +118,13 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
     let mut o = Options::default();
     let mut operands = vec![];
     while let Some(s) = args.next() {
+        if s == "--version" {
+            return writeln!(
+                io::stdout(),
+                "nc (Breenix Wonderland) {}",
+                env!("CARGO_PKG_VERSION")
+            );
+        }
         if s == "--help" {
             println!("{HELP}");
             return Ok(());

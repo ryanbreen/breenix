@@ -3,7 +3,7 @@
 use bu_time::{Timestamp, Zone};
 use std::{
     ffi::OsString,
-    io::{self, Read},
+    io::{self, Read, Write},
     process::ExitCode,
     time::Duration,
 };
@@ -15,6 +15,13 @@ fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
     let usage = || io::Error::other("usage: rdate [-ps] [-o port] host");
     while let Some(arg) = args.next() {
         match arg.as_encoded_bytes() {
+            b"--version" => {
+                return writeln!(
+                    io::stdout(),
+                    "rdate (Breenix Wonderland) {}",
+                    env!("CARGO_PKG_VERSION")
+                )
+            }
             b"--help" => {
                 println!("Usage: rdate [-ps] [-o PORT] HOST\nRead the remote clock over TCP. Use -p to leave the clock unchanged, -s for silence, and -o to select a service port.");
                 return Ok(());
