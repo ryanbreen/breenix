@@ -212,7 +212,7 @@ impl Options {
         if temp == dest {
             return Err(bad("reserved temporary path"));
         }
-        let (guard, mut f) = bu_sys::ScratchFile::create(temp)?;
+        let (guard, mut f) = bu_sys::ScratchFile::create_with_mode(temp, if !stdin { 0o600 } else { 0o666 })?;
         self.convert(input, &mut f)?;
         if !stdin {
             f.set_permissions(fs::Permissions::from_mode(

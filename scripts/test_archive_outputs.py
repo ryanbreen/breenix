@@ -98,3 +98,10 @@ class Archives(unittest.TestCase):
         self.invoke("unzstd", *args, data=data)
         self.assertEqual((self.dir / "out").read_bytes(), original)
         self.assertTrue((self.dir / "text.zst").exists())
+
+    def test_permissions(self):
+        self.invoke("zip", "-q", "new.zip", "-", data=b"x")
+        self.invoke("zstd", "-q", "-o", "s.zst", data=b"x")
+        for name in ("new.zip", "s.zst"):
+            with self.subTest(name=name):
+                self.assertEqual((self.dir / name).stat().st_mode & 0o777, 0o640)
