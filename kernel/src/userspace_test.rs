@@ -318,12 +318,13 @@ pub fn test_multiple_processes() {
                     pid1.as_u64()
                 );
 
-                // Give both processes the same yielding workload in separate address spaces.
-                log::info!("Creating second process (counter2)...");
-                match crate::process::create_user_process(String::from("counter2"), &counter_elf) {
+                // Create and schedule second process (spinner)
+                log::info!("Creating second process (spinner)...");
+                let spinner_elf = get_test_binary("spinner");
+                match crate::process::create_user_process(String::from("spinner"), &spinner_elf) {
                     Ok(pid2) => {
                         log::info!(
-                            "✓ Created and scheduled process 2 (counter2) with PID {}",
+                            "✓ Created and scheduled process 2 (spinner) with PID {}",
                             pid2.as_u64()
                         );
 
@@ -335,7 +336,7 @@ pub fn test_multiple_processes() {
                         log::info!("Both processes scheduled - they will run concurrently");
                         log::info!("Processes will alternate execution based on timer interrupts");
                         log::info!(
-                            "Both counters will count from 0-9"
+                            "Counter will count from 0-9, Spinner will show a spinning animation"
                         );
                         log::info!(
                             "Each process yields after each output to allow the other to run"
