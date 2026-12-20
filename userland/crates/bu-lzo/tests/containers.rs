@@ -239,7 +239,9 @@ fn endings() {
         (&b""[..], "end"),
         (&[0; 9000], "end"),
         (b"junk", "garbage"),
-        (&MAGIC[..4], "garbage"),
+        (b"\x89LZOP\r\n\x1a\n", "garbage"),
+        (&MAGIC[..1], "cut"),
+        (&MAGIC[..8], "cut"),
         (&[&[0; 9000][..], b"x"].concat(), "garbage"),
         (&[&[0; 9], &one[..]].concat(), "garbage"),
         (&one, "member"),
@@ -250,7 +252,8 @@ fn endings() {
         while reader.skip().unwrap().is_some() {}
         let got = match reader.after().unwrap() {
             After::End => "end",
-            After::Garbage => "garbage",
+            After::Garbage { cut: false } => "garbage",
+            After::Garbage { cut: true } => "cut",
             After::Member(_) => "member",
         };
         assert_eq!(got, want);

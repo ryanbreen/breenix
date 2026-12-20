@@ -96,6 +96,9 @@ struct Run {
     meta: Attributes,
     /// Inputs to remove once their output is complete.
     done: Vec<(PathBuf, u64, u64)>,
+    /// An input of the current output had other bytes after its last member.
+    /// They could be a lost member, so no file is replaced or removed.
+    leftover: bool,
 }
 
 /// The permissions and modification time of a new file.
@@ -405,16 +408,22 @@ impl Run {
         false
     }
 
-    /// Give the finished files their names.
-    fn publish(&mut self, waiting: Vec<Finished>) -> bool {
-        let mut good = true;
-        for file in waiting {
-            if let Err(e) = file.publish() {
-                self.refused(file.target(), &e);
-                good = false;
+    /// Give the finished files their names together, or not at all.
+    fn publish(&mut self, mut waiting: Vec<Finished>) -> bool {
+        if self.leftover {
+            waiting.iter_mut().for_each(Finished::keep_existing);
+        }
+        let Err(errors) = output::publish(&waiting) else {
+            return true;
+        };
+        for (target, e) in errors {
+            if self.leftover && e.kind() == io::ErrorKind::AlreadyExists {
+                self.error(bytes(target), "not replaced because of the garbage");
+            } else {
+                self.refused(target, &e);
             }
         }
-        good
+        false
     }
 
     fn finish_one(&mut self, output: Output, meta: Attributes, owner: Option<&Metadata>) -> bool {
@@ -491,7 +500,7 @@ impl Run {
         let mut naming = self.naming(source);
         let mut first = true;
         let mut good = true;
-        // No member replaces a file before the last one has passed.
+        // No member reaches its target before the last one has passed.
         let mut waiting = Vec::new();
         loop {
             let (path, origin) = self.name(source, &header, first, &mut naming);
@@ -551,12 +560,21 @@ impl Run {
                 self.members += 1;
                 self.meta = meta;
             }
+            let several = !first || header.flags & MULTIPART != 0;
             first = false;
             match reader.after() {
-                Ok(After::End) => return self.publish(waiting) && good,
-                Ok(After::Garbage) => {
+                // A member that failed keeps the others from their names.
+                Ok(After::End) => return good && self.publish(waiting),
+                Ok(After::Garbage { cut }) => {
                     self.warning(source.name(), b"ignoring trailing garbage in lzop file");
-                    return self.publish(waiting) && good;
+                    self.leftover = true;
+                    let saves =
+                        to_files || single.as_ref().is_some_and(|output| !output.is_stdout());
+                    if saves && (cut || several) {
+                        self.error(source.name(), "a later member is damaged; nothing restored");
+                        return false;
+                    }
+                    return good && self.publish(waiting);
                 }
                 Ok(After::Member(next)) => header = next,
                 Err(e) => {
@@ -623,7 +641,7 @@ impl Run {
             match reader.after()? {
                 After::Member(next) => header = next,
                 After::End => return Ok(()),
-                After::Garbage => {
+                After::Garbage { .. } => {
                     self.warning(source.name(), b"ignoring trailing garbage in lzop file");
                     return Ok(());
                 }
@@ -744,7 +762,10 @@ impl Run {
             path: Some(path),
             meta: Some(meta),
         };
-        let good = self.convert(input, &source, single, several);
+        if single.is_none() {
+            self.leftover = false;
+        }
+        let good = self.convert(input, &source, single, several) && !self.leftover;
         if good && self.opts.unlink && matches!(self.opts.mode, Mode::Compress | Mode::Decompress) {
             self.done.push((path.to_owned(), dev, ino));
             if single.is_none() {
@@ -911,6 +932,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         members: 0,
         meta: Attributes::default(),
         done: Vec::new(),
+        leftover: false,
     };
     run.all(&files);
     if let Err(e) = run.total() {

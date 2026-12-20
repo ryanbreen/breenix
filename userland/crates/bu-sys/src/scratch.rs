@@ -102,13 +102,24 @@ impl ScratchFile {
     /// Install process-wide termination cleanup on first use. Only the
     /// creating process should own the guard or drop it after a fork.
     pub fn create(path: PathBuf) -> io::Result<(Self, File)> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        Self::register(path, |path| options.open(path))
+    }
+
+    /// Create the file as `entry`, so that a change of a directory in its
+    /// path cannot redirect it. Cleanup removes it by `path`.
+    pub fn create_at(entry: &crate::Entry, path: PathBuf) -> io::Result<(Self, File)> {
+        Self::register(path, |_| entry.create_new(0o600))
+    }
+
+    fn register(
+        path: PathBuf,
+        open: impl FnOnce(&Path) -> io::Result<File>,
+    ) -> io::Result<(Self, File)> {
         let name = CString::new(path.as_os_str().as_bytes())?;
         edit(|paths| {
-            let file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)?;
+            let file = open(&path)?;
             paths.push(name);
             Ok((Self(path), file))
         })

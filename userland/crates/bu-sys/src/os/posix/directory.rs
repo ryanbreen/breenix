@@ -50,8 +50,8 @@ extern "C" {
 }
 
 /// A path relative to an open directory, or to the current one. No call
-/// except `is_writable`, `pin_directory`, and `open_component(true)`
-/// follows a final symbolic link. Std resolves whole paths, so it has no
+/// except `is_writable`, `pin_directory`, `open_write`, and
+/// `open_component(true)` follows a final symbolic link. Std resolves whole paths, so it has no
 /// safe equivalent of these calls.
 #[derive(Clone, Copy)]
 pub struct Entry<'a> {
@@ -135,6 +135,12 @@ impl Entry<'_> {
     /// Inspect the opened file before truncating. A substituted FIFO must not block.
     pub fn open_write_nofollow(&self) -> io::Result<File> {
         self.output(abi::O_NONBLOCK, 0)
+    }
+
+    /// Open a device or pipe for writing. This follows links, and waits for
+    /// the reader of a FIFO.
+    pub fn open_write(&self) -> io::Result<File> {
+        self.open(abi::O_WRONLY, 0)
     }
 
     fn output(&self, extra: u32, mode: u32) -> io::Result<File> {

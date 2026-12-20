@@ -1,8 +1,8 @@
 //! Effects on files that a suite case cannot set up or record.
 use std::{
     fs,
-    io::Write,
-    os::unix::fs::{symlink, FileTypeExt, MetadataExt, PermissionsExt},
+    io::{Read, Write},
+    os::unix::fs::{symlink, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
@@ -94,7 +94,7 @@ fn devices_take_output_in_place() {
 }
 
 #[test]
-fn links_are_followed_for_input_and_replaced_for_output() {
+fn links_are_followed_for_input_and_output() {
     let dir = Dir::new("links");
     dir.write("target", b"target\n", 0o600);
     dir.write("other", b"other\n", 0o644);
@@ -105,9 +105,9 @@ fn links_are_followed_for_input_and_replaced_for_output() {
     assert_eq!(refused.status.code(), Some(1));
     dir.good(&["-df", "-o", "out", "in.lzo"]);
     let out = fs::symlink_metadata(dir.path("out")).unwrap();
-    assert!(out.is_file());
-    assert_eq!(fs::read(dir.path("out")).unwrap(), b"target\n");
-    assert_eq!(fs::read(dir.path("other")).unwrap(), b"other\n");
+    assert!(out.is_symlink());
+    assert_eq!(fs::read(dir.path("other")).unwrap(), b"target\n");
+    assert_eq!(dir.names(), ["in", "in.lzo", "other", "out", "target"]);
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn stored_paths_do_not_go_through_links() {
         assert!(!outside.exists(), "{args:?}");
         assert_eq!(fs::read_dir(dir.path("outside/deep")).unwrap().count(), 0);
     }
-    // Missing directories are made, and a link as the last part is replaced.
+    // Missing directories are made, and a link as the last part is followed.
     fs::remove_file(dir.path("in/sub")).unwrap();
     dir.good(&["-dP", "in/a.lzo"]);
     let restored = dir.path("in/sub/deep/data");
@@ -249,7 +249,8 @@ fn stored_paths_do_not_go_through_links() {
     fs::remove_file(&restored).unwrap();
     symlink("/dev/null", &restored).unwrap();
     dir.good(&["-dfP", "in/a.lzo"]);
-    assert!(fs::symlink_metadata(&restored).unwrap().is_file());
+    assert!(fs::symlink_metadata(&restored).unwrap().is_symlink());
+    assert!(!fs::metadata("/dev/null").unwrap().is_file());
 }
 
 #[test]
@@ -305,4 +306,203 @@ fn pipe(args: &[&str], input: &[u8]) -> Vec<u8> {
         assert!(out.status.success());
         out.stdout
     })
+}
+
+/// One archive of `one`, `two`, and `three`, and where each member ends.
+fn archive(dir: &Dir) -> (Vec<u8>, Vec<usize>) {
+    for name in ["one", "two", "three"] {
+        dir.write(name, name.as_bytes(), 0o644);
+    }
+    dir.good(&["-o", "all.lzo", "one", "two", "three"]);
+    let whole = fs::read(dir.path("all.lzo")).unwrap();
+    let magic = &whole[..9];
+    let mut ends: Vec<_> = (1..whole.len())
+        .filter(|at| whole[*at..].starts_with(magic))
+        .collect();
+    ends.push(whole.len());
+    assert_eq!(ends.len(), 3);
+    fs::remove_file(dir.path("all.lzo")).unwrap();
+    (whole, ends)
+}
+
+#[test]
+fn a_damaged_later_member_changes_nothing() {
+    let dir = Dir::new("later-member");
+    let (whole, ends) = archive(&dir);
+    let flipped = |at: usize| {
+        let mut bytes = whole.clone();
+        bytes[at] ^= 1;
+        bytes
+    };
+    // The last plain byte of a stored block comes before the end mark.
+    for (what, bytes) in [
+        (
+            "one byte of the second magic",
+            whole[..ends[0] + 1].to_vec(),
+        ),
+        (
+            "eight bytes of the second magic",
+            whole[..ends[0] + 8].to_vec(),
+        ),
+        (
+            "eight bytes of the third magic",
+            whole[..ends[1] + 8].to_vec(),
+        ),
+        ("a changed second magic", flipped(ends[0] + 1)),
+        ("a changed third magic", flipped(ends[1] + 1)),
+        ("a changed second header", flipped(ends[0] + 12)),
+        ("a changed third block", flipped(ends[2] - 5)),
+        (
+            "a third member without its end",
+            whole[..ends[2] - 1].to_vec(),
+        ),
+    ] {
+        for name in ["one", "two", "three", "out"] {
+            dir.write(name, b"original", 0o644);
+        }
+        dir.write("bad.lzo", &bytes, 0o644);
+        let names = dir.names();
+        for args in [
+            &["-dfNU", "bad.lzo"][..],
+            &["-dfU", "-o", "out", "bad.lzo"],
+            &["-dfNUq", "--ignore-warn", "bad.lzo"],
+        ] {
+            let status = dir.lzop(args).status.code();
+            assert_eq!(status, Some(1), "{what}: {args:?}");
+            assert_eq!(dir.names(), names, "{what}: {args:?}");
+            for name in ["one", "two", "three", "out"] {
+                let data = fs::read(dir.path(name)).unwrap();
+                assert_eq!(data, b"original", "{what}: {args:?}: {name}");
+            }
+            assert_eq!(fs::read(dir.path("bad.lzo")).unwrap(), bytes, "{what}");
+        }
+        // New names do not appear either.
+        for name in ["one", "two", "three"] {
+            fs::remove_file(dir.path(name)).unwrap();
+        }
+        assert_eq!(dir.lzop(&["-dNU", "bad.lzo"]).status.code(), Some(1));
+        assert_eq!(dir.names(), ["bad.lzo", "out"], "{what}");
+    }
+}
+
+#[test]
+fn a_destination_that_fails_changes_nothing() {
+    let dir = Dir::new("bad-destination");
+    let (whole, _) = archive(&dir);
+    dir.write("all.lzo", &whole, 0o644);
+    for last in ["two", "three"] {
+        for name in ["one", "two", "three"] {
+            dir.write(name, b"original", 0o644);
+        }
+        fs::remove_file(dir.path(last)).unwrap();
+        fs::create_dir(dir.path(last)).unwrap();
+        let failed = dir.lzop(&["-dfNU", "all.lzo"]);
+        assert_eq!(failed.status.code(), Some(1));
+        assert_eq!(dir.names(), ["all.lzo", "one", "three", "two"]);
+        for name in ["one", "two", "three"].iter().filter(|n| **n != last) {
+            assert_eq!(fs::read(dir.path(name)).unwrap(), b"original", "{name}");
+        }
+        fs::remove_dir(dir.path(last)).unwrap();
+    }
+    // Two members with one name collide only when the files get their names.
+    for name in ["a", "b"] {
+        fs::create_dir(dir.path(name)).unwrap();
+        dir.write(&format!("{name}/f"), name.as_bytes(), 0o644);
+    }
+    dir.good(&["-o", "same.lzo", "a/f", "b/f"]);
+    let names = dir.names();
+    assert_eq!(dir.lzop(&["-dNU", "same.lzo"]).status.code(), Some(1));
+    assert_eq!(dir.names(), names);
+    dir.good(&["-dfN", "same.lzo"]);
+    assert_eq!(fs::read(dir.path("f")).unwrap(), b"b");
+}
+
+#[test]
+fn bytes_after_the_last_member_keep_the_input_and_old_files() {
+    let dir = Dir::new("trailing");
+    dir.write("f", b"data", 0o644);
+    dir.good(&["f"]);
+    let mut bytes = fs::read(dir.path("f.lzo")).unwrap();
+    bytes.extend(b"junk");
+    dir.write("f.lzo", &bytes, 0o644);
+    dir.write("f", b"original", 0o644);
+    for args in [&["-dfU", "f.lzo"][..], &["-dfU", "-o", "f", "f.lzo"]] {
+        assert_eq!(dir.lzop(args).status.code(), Some(1), "{args:?}");
+        assert_eq!(fs::read(dir.path("f")).unwrap(), b"original", "{args:?}");
+        assert_eq!(dir.names(), ["f", "f.lzo"], "{args:?}");
+    }
+    // A new file replaces no data, so the status is the reference's.
+    fs::remove_file(dir.path("f")).unwrap();
+    assert_eq!(dir.lzop(&["-dU", "f.lzo"]).status.code(), Some(2));
+    assert_eq!(fs::read(dir.path("f")).unwrap(), b"data");
+    let out = dir.lzop(&["-dcfU", "f.lzo"]);
+    assert_eq!(
+        (out.status.code(), &out.stdout[..]),
+        (Some(2), &b"data"[..])
+    );
+    assert_eq!(dir.names(), ["f", "f.lzo"]);
+}
+
+#[test]
+fn names_of_links_and_devices_lead_to_their_targets() {
+    let dir = Dir::new("stored-targets");
+    let (whole, ends) = archive(&dir);
+    dir.write("all.lzo", &whole, 0o644);
+    fs::create_dir(dir.path("d")).unwrap();
+    dir.write("d/old", b"original", 0o600);
+    for name in ["one", "two", "three"] {
+        fs::remove_file(dir.path(name)).unwrap();
+    }
+    // A link to a link to a file, a link without a target, and a device.
+    symlink("d/next", dir.path("one")).unwrap();
+    symlink("old", dir.path("d/next")).unwrap();
+    symlink("d/new", dir.path("two")).unwrap();
+    symlink("/dev/null", dir.path("three")).unwrap();
+    let names = dir.names();
+    let refused = dir.lzop(&["-dN", "all.lzo"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(fs::read(dir.path("d/old")).unwrap(), b"original");
+    dir.write("bad.lzo", &whole[..ends[2] - 1], 0o644);
+    assert_eq!(dir.lzop(&["-dfN", "bad.lzo"]).status.code(), Some(1));
+    assert_eq!(fs::read(dir.path("d/old")).unwrap(), b"original");
+    assert!(!dir.path("d/new").exists());
+    fs::remove_file(dir.path("bad.lzo")).unwrap();
+    for args in [["-dfN", "all.lzo"], ["-xf", "all.lzo"]] {
+        dir.good(&args);
+        assert_eq!(fs::read(dir.path("d/old")).unwrap(), b"one");
+        assert_eq!(fs::read(dir.path("d/new")).unwrap(), b"two");
+        for name in ["one", "two", "three", "d/next"] {
+            assert!(fs::symlink_metadata(dir.path(name)).unwrap().is_symlink());
+        }
+        assert_eq!(dir.names(), names);
+        assert_eq!(fs::read_dir(dir.path("d")).unwrap().count(), 3);
+    }
+}
+
+#[test]
+fn a_pipe_gets_data_only_after_the_last_check() {
+    let dir = Dir::new("pipe-target");
+    let (whole, ends) = archive(&dir);
+    dir.write("all.lzo", &whole, 0o644);
+    dir.write("bad.lzo", &whole[..ends[2] - 1], 0o644);
+    fs::remove_file(dir.path("one")).unwrap();
+    let made = Command::new("mkfifo").arg(dir.path("one")).status();
+    assert!(made.unwrap().success());
+    // Both ends are open here, so neither side waits for the other.
+    let mut pipe = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(bu_sys::OpenFlags::NONBLOCK as i32)
+        .open(dir.path("one"))
+        .unwrap();
+    for (input, want) in [("bad.lzo", &b""[..]), ("all.lzo", b"one")] {
+        let done = dir.lzop(&["-dfN", input]);
+        assert_eq!(done.status.success(), !want.is_empty(), "{input}");
+        let mut got = [0; 16];
+        // A read from an empty pipe is an error here.
+        let n = pipe.read(&mut got).unwrap_or(0);
+        assert_eq!(&got[..n], want, "{input}");
+        let kind = fs::symlink_metadata(dir.path("one")).unwrap().file_type();
+        assert!(kind.is_fifo(), "{input}");
+    }
 }

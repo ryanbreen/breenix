@@ -72,13 +72,15 @@ Accepted for compatibility. One thread does the work.
 Write to standard output.
 .TP
 .B \-o, \-\-output=FILE
-Write everything to FILE. It appears only after all inputs succeed.
+Write everything to FILE. It appears only after all inputs succeed. Data for
+an existing device or pipe waits in TMPDIR, or in /tmp, until then.
 .TP
 .B \-p[DIR], \-\-path=DIR
 Put output files in DIR. Without DIR, use the current directory.
 .TP
 .B \-f, \-\-force
-Replace existing output files. Also allow compressed data on a terminal.
+Replace existing output files. If the name is a symbolic link, replace what it
+leads to. Also allow compressed data on a terminal.
 .TP
 .B \-S, \-\-suffix=SUFFIX
 Use SUFFIX in place of .lzo. Suffixes of other archive formats, such as .gz,
@@ -103,7 +105,8 @@ the stored ones.
 Keep the inputs. This is the default, and it overrides \-U.
 .TP
 .B \-U, \-\-unlink, \-\-delete
-Remove each input after its output is complete. With \-c, this needs \-f.
+Remove each input after its output is complete. With \-c, this needs \-f. An
+input with other bytes after its last member stays.
 .TP
 .B \-\-no\-stdin
 Fail if no FILE is named.
@@ -128,6 +131,10 @@ Exit 0 on success, 1 after an error, and 2 after a warning. An input that ends
 too early stops the run. After other errors, the remaining inputs still run.
 .SH NOTES
 Set-user-ID and set-group-ID bits are never restored.
+.PP
+If one member of a compressed file is damaged, or cannot have its name, no
+member is restored and existing files stay as they were. Use \-c to see the
+members before the damage.
 .SH EXAMPLE
 .EX
 lzop -9 notes

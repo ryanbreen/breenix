@@ -35,15 +35,23 @@ Other differences have no row:
 - After `-tv`, the reference counts a file that failed among those
   "successfully tested". Ours counts only files that passed.
 - The reference restores set-ID bits from the header. Ours drops them.
-- With `-f`, the reference writes through a symbolic link. Ours replaces a link
-  to a file, as our bzip2 does, and writes through a link to a device or pipe.
+- With `-f`, the reference writes into an existing file and sets the permissions
+  of an existing device. Ours gives the target of a link a new file, so another
+  hard link keeps the old data, and it leaves devices as they are.
 - With `-CC` and `--filter`, the reference writes stored blocks that it then
   refuses. Ours leaves out the sums of the compressed data.
 - The reference replaces a file before it reads the next member. Ours waits
-  until the whole input has passed. An input that fails also keeps the old
-  output of `-o`.
-- Ours follows no link in a stored path. Under `-f` a stored name replaces a
-  device or a link to one.
+  until the whole input has passed. One member that fails, or whose name is
+  taken, keeps the others from their names. An input that fails also keeps the
+  old output of `-o`. Data for a device or FIFO waits in TMPDIR.
+- For other bytes after the last member, both print a warning and exit with 2.
+  Ours then keeps the input despite `-U`, and replaces no file despite `-f`. If
+  the input has several members, or stops inside the magic bytes of another
+  one, the bytes can be a damaged member. Ours then restores no file and exits
+  with 1. With `-c` and `-t` the status is the reference's.
+- An input that was cut exactly between two members looks complete to both.
+- Ours follows no link to a directory in a stored path. A link at the stored
+  name itself is followed under `-f`, as in the reference.
 - For input that differs from the magic bytes in some places, the reference
   guesses at a cause, such as text mode. Ours says `not a lzop file`.
 - `--ls`, `--info`, `--sysinfo` (`-I`), and the color options are not supported.

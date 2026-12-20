@@ -1,9 +1,10 @@
-//! Output files. Data goes to a scratch file that takes the place of the
-//! target only after the last check, so a failure leaves the target alone.
+//! Output files. Data goes to a scratch file first. `publish` moves it to the
+//! target after the last check, so a failure leaves the targets alone.
 use bu_diag::FilterOutput;
-use bu_sys::Entry;
+use bu_sys::{Entry, Status};
 use std::{
-    fs::{self, File, Metadata, OpenOptions, Permissions},
+    ffi::{OsStr, OsString},
+    fs::{self, File, Metadata, Permissions},
     io::{self, BufWriter, Write},
     os::unix::{
         ffi::OsStrExt,
@@ -14,19 +15,18 @@ use std::{
     time::SystemTime,
 };
 
-/// Keeps apart the scratch files of members that wait for the same input.
-static SCRATCH: AtomicU32 = AtomicU32::new(0);
+/// Keeps apart the files that this process puts beside its targets.
+static SERIAL: AtomicU32 = AtomicU32::new(0);
+
+/// The most links that lead to one target.
+const LINKS: usize = 40;
 
 enum Kind {
     Stdout(BufWriter<FilterOutput>),
-    /// An existing device or FIFO, which takes the data directly.
-    Device(File, PathBuf),
     File {
         scratch: bu_sys::ScratchFile,
         file: BufWriter<File>,
-        target: PathBuf,
-        root: Option<PathBuf>,
-        force: bool,
+        goal: Goal,
     },
 }
 
@@ -34,13 +34,20 @@ pub struct Output {
     kind: Kind,
 }
 
-/// Complete output that still has to get its name.
-pub struct Finished {
-    scratch: bu_sys::ScratchFile,
-    id: (u64, u64),
+/// What complete output becomes.
+struct Goal {
     target: PathBuf,
     root: Option<PathBuf>,
     force: bool,
+    /// An existing device or FIFO, which takes a copy of the data.
+    device: Option<File>,
+}
+
+/// Complete output that still has to reach its target.
+pub struct Finished {
+    scratch: bu_sys::ScratchFile,
+    id: (u64, u64),
+    goal: Goal,
 }
 
 pub struct Destination<'a> {
@@ -52,24 +59,32 @@ pub struct Destination<'a> {
 }
 
 /// A path as the last call names it: relative to an open directory, or whole.
-struct Place<'a> {
+struct Place {
     dir: Option<File>,
-    name: &'a Path,
+    name: PathBuf,
 }
 
-impl<'a> Place<'a> {
+/// What a name leads to.
+enum Found {
+    Nothing,
+    Entry(Status),
+    /// A link such as /dev/stdout can lead to a pipe that has no name.
+    Nameless(File),
+}
+
+impl Place {
     /// Directories below `root` are opened one by one without following links,
     /// and stay open, so that a stored path cannot lead out of `root`.
-    fn find(root: Option<&Path>, path: &'a Path, create: bool) -> io::Result<Self> {
+    fn find(root: Option<&Path>, path: &Path, create: bool) -> io::Result<Self> {
         let Some(root) = root else {
             return Ok(Self {
                 dir: None,
-                name: path,
+                name: path.to_owned(),
             });
         };
         let outside = || io::Error::other("path outside the directory");
         let below = path.strip_prefix(root).map_err(|_| outside())?;
-        let name = Path::new(below.file_name().ok_or_else(outside)?);
+        let name = below.file_name().ok_or_else(outside)?;
         let start = if root.as_os_str().is_empty() {
             Path::new(".")
         } else {
@@ -96,35 +111,70 @@ impl<'a> Place<'a> {
         }
         Ok(Self {
             dir: Some(dir),
-            name,
+            name: name.into(),
         })
     }
 
-    fn entry(&self) -> Entry<'_> {
-        Entry {
-            parent: self.dir.as_ref(),
-            name: self.name,
-        }
-    }
-
-    /// Another name in the same directory.
-    fn beside<'b>(&'b self, path: &'b Path) -> Entry<'b> {
-        let name = match &self.dir {
-            Some(_) => path.file_name().map_or(path, Path::new),
-            None => path,
-        };
+    fn at<'a>(&'a self, name: &'a Path) -> Entry<'a> {
         Entry {
             parent: self.dir.as_ref(),
             name,
         }
     }
 
-    fn holds(&self, scratch: &Path, id: (u64, u64)) -> io::Result<()> {
-        let status = self.beside(scratch).status()?;
+    fn entry(&self) -> Entry<'_> {
+        self.at(&self.name)
+    }
+
+    /// Another name in the directory that holds the target.
+    fn beside(&self, name: &OsStr) -> PathBuf {
+        self.name.with_file_name(name)
+    }
+
+    /// Follow links at the name itself. The place then names the file that
+    /// they lead to, or the one that is missing.
+    fn follow(&mut self) -> io::Result<Found> {
+        let mut link = None;
+        for _ in 0..LINKS {
+            let status = match self.entry().status() {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    let nameless = link.map(|link: PathBuf| self.at(&link).open_write());
+                    return Ok(match nameless {
+                        Some(Ok(file)) => Found::Nameless(file),
+                        _ => Found::Nothing,
+                    });
+                }
+                other => other?,
+            };
+            if !status.is_symlink() {
+                return Ok(Found::Entry(status));
+            }
+            let target = self.entry().read_link(4096)?;
+            let next = self.beside(OsStr::from_bytes(&target));
+            link = Some(std::mem::replace(&mut self.name, next));
+        }
+        Err(io::Error::other("Too many levels of symbolic links"))
+    }
+
+    fn holds(&self, name: &Path, id: (u64, u64)) -> io::Result<()> {
+        let status = self.at(name).status()?;
         if (status.st_dev, status.st_ino) == id {
             Ok(())
         } else {
             Err(io::Error::other("output changed"))
+        }
+    }
+
+    /// A name that is free now.
+    fn spare(&self) -> io::Result<OsString> {
+        loop {
+            let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+            let name = OsString::from(format!(".lzop-{}-{serial}", std::process::id()));
+            match self.at(&self.beside(&name)).status() {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(name),
+                Ok(_) => {}
+                Err(e) => return Err(e),
+            }
         }
     }
 }
@@ -136,41 +186,44 @@ impl Destination<'_> {
             force,
             root,
         } = *self;
-        let place = Place::find(root, target, true)?;
-        match place.entry().status() {
-            Ok(_) if !force => return Err(io::ErrorKind::AlreadyExists.into()),
-            Ok(status) if status.is_dir() => return Err(io::ErrorKind::IsADirectory.into()),
-            _ => {}
+        let mut place = Place::find(root, target, true)?;
+        // Without -f, a link is in the way whether or not it leads somewhere.
+        if !force && place.entry().status().is_ok() {
+            return Err(io::ErrorKind::AlreadyExists.into());
         }
-        // Follow links here. /dev/stdout is often a link to a device or pipe.
-        // A stored name does not choose a device, and replaces one.
-        if let (None, Ok(meta)) = (root, fs::metadata(target)) {
-            if meta.is_dir() {
-                return Err(io::ErrorKind::IsADirectory.into());
+        let device = match place.follow()? {
+            Found::Nothing => None,
+            Found::Entry(status) if status.is_file() => None,
+            Found::Entry(status) if status.is_dir() => {
+                return Err(io::ErrorKind::IsADirectory.into())
             }
-            if !meta.is_file() {
-                let file = OpenOptions::new().write(true).open(target)?;
-                return Ok(Output {
-                    kind: Kind::Device(file, target.to_owned()),
-                });
-            }
-        }
-        let serial = SCRATCH.fetch_add(1, Ordering::Relaxed);
-        let mut temp = target.with_file_name(format!(".lzop-{}-{serial}", std::process::id()));
-        if temp == target {
-            temp.set_extension("tmp");
-        }
-        let (scratch, file) = bu_sys::ScratchFile::create(temp)?;
-        // The scratch file was made by its path, so look for it in the directory.
-        let meta = file.metadata()?;
-        place.holds(scratch.path(), (meta.dev(), meta.ino()))?;
+            Found::Entry(_) => Some(place.entry().open_write()?),
+            Found::Nameless(file) => Some(file),
+        };
+        let (scratch, file) = if device.is_some() {
+            let temp = Place {
+                dir: None,
+                name: std::env::temp_dir().join("lzop"),
+            };
+            bu_sys::ScratchFile::create(temp.beside(&temp.spare()?))?
+        } else {
+            let name = place.beside(&place.spare()?);
+            let shown = match root {
+                Some(_) => target.parent().unwrap_or(Path::new("")).join(&name),
+                None => name.clone(),
+            };
+            bu_sys::ScratchFile::create_at(&place.at(&name), shown)?
+        };
         Ok(Output {
             kind: Kind::File {
                 scratch,
                 file: BufWriter::new(file),
-                target: target.to_owned(),
-                root: root.map(Path::to_owned),
-                force,
+                goal: Goal {
+                    target: target.to_owned(),
+                    root: root.map(Path::to_owned),
+                    force,
+                    device,
+                },
             },
         })
     }
@@ -199,7 +252,7 @@ impl Output {
     pub fn target(&self) -> Option<PathBuf> {
         match &self.kind {
             Kind::Stdout(_) => None,
-            Kind::Device(_, target) | Kind::File { target, .. } => Some(target.clone()),
+            Kind::File { goal, .. } => Some(goal.target.clone()),
         }
     }
 
@@ -208,26 +261,32 @@ impl Output {
             .map_or(b"<stdout>".to_vec(), |t| t.as_os_str().as_bytes().to_vec())
     }
 
-    /// Finish the data and set the metadata. A file then waits for its name,
-    /// without an open descriptor.
+    /// Finish the data and set the metadata of a new file. The data then waits
+    /// for `publish`, without an open descriptor unless it is for a device.
     pub fn finish(
         self,
         source: Option<&Metadata>,
         mode: Option<u32>,
         time: Option<SystemTime>,
     ) -> io::Result<Option<Finished>> {
-        let (scratch, file, target, root, force) = match self.kind {
+        let (scratch, file, goal) = match self.kind {
             Kind::Stdout(mut out) => return out.flush().map(|()| None),
-            Kind::Device(..) => return Ok(None),
             Kind::File {
                 scratch,
                 file,
-                target,
-                root,
-                force,
-            } => (scratch, file, target, root, force),
+                goal,
+            } => (scratch, file, goal),
         };
         let file = file.into_inner().map_err(io::IntoInnerError::into_error)?;
+        let meta = file.metadata()?;
+        let finished = Finished {
+            scratch,
+            id: (meta.dev(), meta.ino()),
+            goal,
+        };
+        if finished.goal.device.is_some() {
+            return Ok(Some(finished));
+        }
         if let Some(source) = source {
             // Another user's input may be readable, but its owner not ours to set.
             let _ = fchown(&file, Some(source.uid()), Some(source.gid()));
@@ -248,33 +307,150 @@ impl Output {
             let _ = file.set_modified(time);
         }
         file.sync_all()?;
-        let meta = file.metadata()?;
-        Ok(Some(Finished {
-            scratch,
-            id: (meta.dev(), meta.ino()),
-            target,
-            root,
-            force,
-        }))
+        Ok(Some(finished))
     }
+}
+
+/// A target that has its new file, and the old one under another name.
+struct Change<'a> {
+    file: &'a Finished,
+    old: Option<OsString>,
 }
 
 impl Finished {
     pub fn target(&self) -> &Path {
-        &self.target
+        &self.goal.target
     }
 
-    /// Give the file its name.
-    pub fn publish(&self) -> io::Result<()> {
-        let place = Place::find(self.root.as_deref(), &self.target, false)?;
-        place.holds(self.scratch.path(), self.id)?;
-        let from = place.beside(self.scratch.path());
-        if self.force {
-            from.rename(&place.entry())
-        } else {
-            // Unlike rename, this fails if the target has appeared meanwhile.
-            from.link_to(&place.entry())
+    /// Leave an existing target alone, in spite of -f.
+    pub fn keep_existing(&mut self) {
+        self.goal.force = false;
+    }
+
+    fn place(&self) -> io::Result<Place> {
+        let mut place = Place::find(self.goal.root.as_deref(), self.target(), false)?;
+        if self.goal.force {
+            place.follow()?;
         }
+        Ok(place)
+    }
+
+    /// Give the file its name. `undo` sets an existing file aside.
+    fn install(&self, undo: bool) -> io::Result<Change<'_>> {
+        let place = self.place()?;
+        let name = place.beside(self.scratch.path().file_name().unwrap_or_default());
+        place.holds(&name, self.id)?;
+        let from = place.at(&name);
+        let mut change = Change {
+            file: self,
+            old: None,
+        };
+        if !self.goal.force {
+            // Unlike rename, this fails if the target exists.
+            from.link_to(&place.entry())?;
+            return Ok(change);
+        }
+        let exists = match place.entry().status() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Ok(status) if status.is_file() => true,
+            Ok(status) if status.is_dir() => return Err(io::ErrorKind::IsADirectory.into()),
+            Ok(_) => return Err(io::Error::other("output changed")),
+            Err(e) => return Err(e),
+        };
+        if undo && exists {
+            let old = place.spare()?;
+            let path = place.beside(&old);
+            // A second name keeps the target in place. Some file systems have
+            // no second names, so the target moves away for a moment there.
+            if place.entry().link_to(&place.at(&path)).is_err() {
+                place.entry().rename(&place.at(&path))?;
+            }
+            change.old = Some(old);
+        }
+        if let Err(e) = from.rename(&place.entry()) {
+            return Err(change.undo().err().unwrap_or(e));
+        }
+        Ok(change)
+    }
+
+    fn copy(&self, device: &File) -> io::Result<()> {
+        if !self.goal.force {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let mut data = File::open(self.scratch.path())?;
+        let meta = data.metadata()?;
+        if (meta.dev(), meta.ino()) != self.id {
+            return Err(io::Error::other("output changed"));
+        }
+        // A pipe without a reader has to be an error here, so that files with
+        // new names can be restored. Standard output is not in use here.
+        bu_sys::ignore_sigpipe()?;
+        if device.metadata()?.is_file() {
+            device.set_len(0)?;
+        }
+        io::copy(&mut data, &mut &*device).map(|_| ())
+    }
+}
+
+impl Change<'_> {
+    /// Put the old file back, or remove a file that is new.
+    fn undo(&self) -> io::Result<()> {
+        let place = self.file.place()?;
+        let Some(old) = &self.old else {
+            return match place.holds(&place.name, self.file.id) {
+                Ok(()) => place.entry().remove(false),
+                Err(_) => Ok(()),
+            };
+        };
+        let path = place.beside(old);
+        place.at(&path).rename(&place.entry()).map_err(|e| {
+            let old = old.display();
+            io::Error::other(format!("cannot put the old file {old} back: {e}"))
+        })?;
+        // Rename keeps both names if they still lead to the same file.
+        let _ = place.at(&path).remove(false);
+        Ok(())
+    }
+
+    fn keep(&self) -> io::Result<()> {
+        match &self.old {
+            Some(old) => {
+                let place = self.file.place()?;
+                place.at(&place.beside(old)).remove(false)
+            }
+            None => Ok(()),
+        }
+    }
+}
+
+/// Move the data to its targets, or restore them after a failure. Data
+/// cannot be taken back from a device, so devices come last.
+pub fn publish(files: &[Finished]) -> Result<(), Vec<(&Path, io::Error)>> {
+    let mut changes = Vec::new();
+    let mut errors = Vec::new();
+    for file in files.iter().filter(|f| f.goal.device.is_none()) {
+        match file.install(files.len() > 1) {
+            Ok(change) => changes.push(change),
+            Err(e) => {
+                errors.push((file.target(), e));
+                break;
+            }
+        }
+    }
+    for file in files {
+        if let (true, Some(device)) = (errors.is_empty(), &file.goal.device) {
+            errors.extend(file.copy(device).err().map(|e| (file.target(), e)));
+        }
+    }
+    let failed = !errors.is_empty();
+    for change in changes.iter().rev() {
+        let result = if failed { change.undo() } else { change.keep() };
+        errors.extend(result.err().map(|e| (change.file.target(), e)));
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
     }
 }
 
@@ -282,7 +458,6 @@ impl Write for Output {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         match &mut self.kind {
             Kind::Stdout(out) => out.write(bytes),
-            Kind::Device(file, _) => file.write(bytes),
             Kind::File { file, .. } => file.write(bytes),
         }
     }
@@ -290,7 +465,6 @@ impl Write for Output {
     fn flush(&mut self) -> io::Result<()> {
         match &mut self.kind {
             Kind::Stdout(out) => out.flush(),
-            Kind::Device(file, _) => file.flush(),
             Kind::File { file, .. } => file.flush(),
         }
     }
@@ -313,5 +487,38 @@ impl<W: Write> Write for Tracked<'_, W> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.inner.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A target can change between the last check and its new name.
+    #[test]
+    fn a_name_that_fails_restores_the_earlier_ones() {
+        let dir = std::env::temp_dir().join(format!("lzop-publish-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("old"), b"original").unwrap();
+        let finished = ["old", "new", "blocked"].map(|name| {
+            let target = dir.join(name);
+            let destination = Destination {
+                target: &target,
+                force: true,
+                root: None,
+            };
+            let mut output = destination.create().unwrap();
+            output.write_all(b"restored").unwrap();
+            output.finish(None, None, None).unwrap().unwrap()
+        });
+        fs::create_dir(dir.join("blocked")).unwrap();
+        let errors = publish(&finished).unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].0, dir.join("blocked"));
+        drop(finished);
+        assert_eq!(fs::read(dir.join("old")).unwrap(), b"original");
+        // No new file and no scratch file stays.
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

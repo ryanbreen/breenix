@@ -229,7 +229,11 @@ pub enum After {
     Member(Header),
     /// The input stops, or goes on with bytes of value 0.
     End,
-    Garbage,
+    /// Other bytes. `cut` is set if the input stops inside the magic bytes of
+    /// another member.
+    Garbage {
+        cut: bool,
+    },
 }
 
 /// Whether the reader compares the sums of the blocks.
@@ -307,9 +311,10 @@ impl<R: Read> Reader<R> {
         if buf[..n] == MAGIC {
             return self.header().map(After::Member);
         }
+        let cut = n > 0 && MAGIC.starts_with(&buf[..n]);
         while n > 0 {
             if buf[..n].iter().any(|b| *b != 0) {
-                return Ok(After::Garbage);
+                return Ok(After::Garbage { cut });
             }
             n = self.fill(&mut buf)?;
         }
