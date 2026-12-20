@@ -7,13 +7,27 @@ TIERS = (
     "join base64 od ps df",
 )
 TOP = {tool: i for i, line in enumerate(TIERS, 1) for tool in line.split()}
+# The crate whose code a workload spends its time in, read from the sources and
+# checked against user-mode samples. A command owns the loops it keeps itself.
 OWNERS = {
-    "grep": "bu-regex", "cat": "bu-io", "ls": "bu-walk", "cp": "bu-copy",
-    "mv": "bu-copy", "find": "bu-walk", "du": "bu-walk", "awk": "gawk",
-    "sort": "bu-collate", "diff": "bu-diff", "tar": "bu-archive",
-    "sha256sum": "bu-hash", "md5sum": "bu-hash", "gzip": "bu-flate",
-    "xz": "bu-xz", "bzip2": "bu-bzip2",
+    "grep": "bu-regex", "cp": "bu-copy", "mv": "bu-copy", "awk": "gawk",
+    "sha256sum": "bu-hash", "md5sum": "bu-hash", "tar": "bu-archive", "gzip": "bu-flate",
+    "xz": "bu-xz", "bzip2": "bu-bzip2", "du": "bu-walk", "chmod": "chown",
+    "date": "bu-time", "base64": "basenc",
 }
+# Rows that leave the command's usual path.
+ROW_OWNERS = {
+    # The literal set and the per-file scan are grep's own.
+    "grep-patterns": "grep", "grep-tree": "grep",
+    "sed-replace": "bu-regex", "sed-swap": "bu-regex", "sed-inplace": "bu-regex",
+    # Splitting on blanks runs the regex matcher. A single byte does not.
+    "awk-sum": "bu-regex", "awk-length": "bu-regex", "awk-fields": "bu-regex",
+    "awk-report": "bu-regex",
+    "diff-pair": "bu-diff", "diff-unified": "bu-diff",
+    "tar-compress": "bu-flate",
+}
+# A startup sample is the command's own main. These crates only name it.
+MAINS = {"awk": "gawk", "mv": "cp"}
 
 
 @dataclass(frozen=True)
@@ -29,19 +43,22 @@ class Row:
     status: int = 0
     threads: str = "default"
     decode: bool = False
+    owner: str = ""
+
+    def __post_init__(self):
+        if not self.owner:
+            owners = MAINS if self.mode == "startup" else OWNERS
+            object.__setattr__(self, "owner", owners.get(self.tool, self.tool))
 
     @property
     def tier(self):
         return TOP.get(self.tool, 1)
 
-    @property
-    def owner(self):
-        return OWNERS.get(self.tool, self.tool)
-
 
 def add_commands(rows):
     def add(name, data, *args, mode="args", both=False, twin=False, **kwargs):
         tool = name.split("-")[0]
+        kwargs.setdefault("owner", ROW_OWNERS.get(name, ""))
         for locale in (["C", "C.UTF-8"] if both else ["C"]):
             key = name if locale == "C" else name + ".utf8"
             rows[key] = Row(tool, data, args, mode, locale=locale, **kwargs)
@@ -64,7 +81,7 @@ def add_commands(rows):
     add("ls-medium", "medium", "-la", "medium", both=True)
     tree("cp-big", "big", "big", "dst")
     tree("cp-tree", "tree", "-r", "tree", "dst")
-    tree("cp-archive", "tree", "-a", "tree", "dst")
+    tree("cp-archive", "tree", "-a", "tree", "dst", setup="archive")
     tree("mv-cross", "tree", "tree", "/other/dst", setup="cross")
     tree("rm-tree", "tree", "-r", "tree")
     tree("rm-wide", "wide", "-r", "wide")
@@ -74,7 +91,8 @@ def add_commands(rows):
     add("find-newer", "tree", "tree", "-type", "f", "-size", "+8k", "-newer", "REF",
         setup="older", verify="sorted")
     add("find-wide", "wide", "wide", "-print0", verify="sorted")
-    add("xargs-fork", "fork", "-0", "-n", "1", "/bin/true", mode="filter")
+    # Each child prints its name, and the worker counts the new processes.
+    add("xargs-fork", "fork", "-0", "-n", "1", "/bin/echo", mode="filter", setup="fork")
     # wc prints a total per child, so the default batch boundaries must agree.
     add("xargs-batch", "paths tree", "-0", "/usr/bin/wc", "-c", mode="filter")
     add("sed-replace", "source", "s/a/b/g", mode="filter")
@@ -125,13 +143,14 @@ def add_commands(rows):
     add("du-tree", "tree", "-s", "tree")
     add("du-all", "tree", "-ah", "tree", verify="sorted")
     add("du-wide", "wide", "-s", "wide")
-    add("cmp-equal", "big", "big", "big.copy", setup="copy")
+    # Equal files print no evidence. A difference in the last byte needs a full read.
+    add("cmp-last", "big", "big", "big.copy", setup="copy", status=1)
     add("cmp-list", "source pair", "-l", "source", "pair", status=1)
     add("md5sum-big", "big", "big")
     add("stat-many", "tree", "-c", "%n %s %Y", names="paths")
-    add("stat-default", "tree", names="first")
-    tree("touch-create", "", names="new", setup="destination")
-    tree("touch-update", "tree", "-t", "202001010000", names="paths", setup="mtime")
+    add("stat-default", "tree", names="first", verify="live")
+    tree("touch-create", "", names="new", setup="create")
+    tree("touch-update", "tree", "-t", "202001010000", names="paths", setup="update")
     tree("chmod-tree", "tree", "-R", "u+w,go-w", "tree")
     tree("ln-many", "tree", "-s", "-t", "dst", names="paths", setup="destination")
     add("seq-many", "", "10000000")
@@ -146,10 +165,11 @@ def add_commands(rows):
     add("od-hex", "random", "-An", "-tx1", "-v", "random")
     for name, args in {
         "basename": ("dir/file",), "dirname": ("dir/file",), "true": (), "echo": ("hello",),
-        "printf": ("%s", "hello"), "mkdir": ("-p", "empty"), "mktemp": ("temp.XXXXXXXXXX",),
-        "date": ("+%s",), "uname": ("-a",), "env": ("-u", "_"), "id": (), "ls": ("empty",),
+        "printf": ("%s", "hello"), "mkdir": ("-p",), "mktemp": ("temp.XXXXXXXXXX",),
+        "date": ("+%s",), "uname": ("-a",), "env": ("-u", "_"), "id": (), "ls": (),
         "cat": ("tiny",), "wc": ("tiny",), "sort": ("tiny",), "sed": ("p", "tiny"),
-        "awk": ("BEGIN{}",), "ps": ("-ef",), "df": ("-P", "/dev/shm"), "mv": (),
+        "awk": ("BEGIN{print 42}",), "ps": ("-ef",), "df": ("-P", "/dev/shm"), "mv": (),
     }.items():
-        verify = "structural" if name in ("ps", "date", "mktemp") else "exact"
+        verify = {"ps": "structural", "date": "structural", "mktemp": "structural",
+                  "mkdir": "tree-digest", "mv": "tree-digest"}.get(name, "exact")
         add(name + "-startup", "tiny", *args, mode="startup", setup=name, verify=verify)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One isolated working directory per row. Only invoke runs under the clock.
+# One fresh working directory per sample. Only the command runs under the clock.
 set -euo pipefail
 if (( BASH_VERSINFO[0] < 5 )); then
     echo 'speedbench needs Bash 5 for EPOCHREALTIME' >&2
@@ -16,133 +16,183 @@ args=("$@")
 verify=${SB_VERIFY:-exact} setup=${SB_SETUP:-} expected_status=${SB_STATUS:-0}
 root=$PWD
 scripts=$(cd "$(dirname "$0")" && pwd)
-input=/dev/null
 read -ra inputs <<< "${SB_DATA:-}"
 if [[ -n ${SB_LIST:-} ]]; then
     mapfile -d '' -t extra < "$cache/$SB_LIST"
     args+=("${extra[@]}")
 fi
-
-fail() { echo "$*" >&2; exit 1; }
-
-# The original filter interface also accepts a single file.
-if [[ -f $cache ]]; then
-    cp "$cache" input
-    input=$root/input
-else
-    mkdir -p work
-    cd work
-    if [[ $mode == filter || $mode == codec ]]; then input=$PWD/${inputs[0]}; fi
-fi
+input=/dev/null
+if [[ $mode == filter || $mode == codec ]]; then input=${inputs[0]}; fi
+encoded=
 if [[ $verify == roundtrip && $mode != codec || ${args[0]:-} == xf || ${args[0]:-} == xzf ]]; then
     # Preserve the group write bit on the archived fixture files.
     umask 002
 fi
 
+fail() { echo "$*" >&2; exit 1; }
+
+# Start from the cache again, whatever the last command did to its copy.
 restore() {
-    if [[ $mode == tree ]]; then
-        cd "$root"
-        rm -rf work
-        mkdir work
-        cd work
-    fi
+    local file i
+    cd "$root"
+    rm -rf work sample
+    mkdir work
+    cd work
     for file in "${inputs[@]}"; do
         case "$file" in
             tree|tree.b|medium|wide) tar -xpf "$cache/$file.tar" ;;
             *) cp -p "$cache/$file" "$file" ;;
         esac
     done
+    if [[ -n $encoded ]]; then cp -p "$root/encoded" encoded; fi
     case "$setup" in
-        cross) rm -rf /other/dst ;;
-        copy) cp big big.copy ;;
+        # The last byte differs, so a comparison has to read both files.
+        copy)
+            cp big big.copy
+            printf a >> big
+            printf b >> big.copy ;;
         older) touch -t 201001010000 REF ;;
-        # The scratch directory is outside the archive but inside the digest.
-        mtime) touch -t 201001010000 . ;;
-        destination) mkdir dst ;;
+        destination|create) mkdir dst ;;
+        mv)
+            for (( i=0; i<500; i++ )); do echo "$i" > "from.$i"; done
+            touch -t 201001010000 from.* ;;
+        # A copy that preserves times has to reproduce this access time.
+        archive|cross)
+            rm -rf /other/dst
+            find tree -type f -print0 > "$root/names"
+            xargs -0 touch -a -t 201801010000 < "$root/names" ;;
     esac
-    if [[ $mode == startup ]]; then mkdir empty; fi
+    # The scratch directory is outside the archives but inside the digests.
+    touch -t 201001010000 .
+    if [[ -n $intact ]]; then state > "$root/before"; fi
+    touch "$root/began"
 }
 
-prepare() {
-    case "$mode" in
-        tree) restore ;;
-        startup)
-            case "$setup" in
-                mktemp) rm -f temp.* ;;
-                mv) cp tiny even ;;
-            esac ;;
-        filter) if [[ $setup == tee ]]; then rm -f out1 out2; fi ;;
-    esac
-}
+native() { python3 "$scripts/native_listing.py" "$@"; }
 
-invoke() {
-    local tool=$1 i rc=0
-    if [[ $mode == startup ]]; then
-        for (( i=0; i<500; i++ )); do
-            if [[ $setup == mv ]]; then
-                if (( i % 2 )); then "$tool" odd even; else "$tool" even odd; fi
-            else
-                "$tool" "${args[@]}"
-            fi
-        done
+# The run's own file times, from the clock that stamps files.
+window() {
+    if [[ $OSTYPE == darwin* ]]; then
+        window=("$root/began" "$root/ended")
     else
-        "$tool" "${args[@]}" || rc=$?
-        [[ $rc == "$expected_status" ]] || fail "unexpected status $rc from $tool"
+        mapfile -t window < <(find "$root/began" "$root/ended" -printf '%T@\n')
     fi
 }
 
+# Times inside the run print as "now". Any other time is compared exactly.
+stamps() {
+    LC_ALL=C gawk -v RS='\0' -v ORS='\0' -F '\t' -v OFS='\t' -v a="${window[0]}" -v b="${window[1]}" \
+        '{ if ($NF "" >= a "" && $NF "" <= b "") $NF = "now" } 1' | LC_ALL=C sort -z
+}
+
+# Paths, types, modes, links, owners, lengths, targets, modification times, and contents.
 listing() {
     if [[ $OSTYPE == darwin* ]]; then
-        python3 "$scripts/native_listing.py" "$setup" "$@"
+        native tree "${window[@]}" "$@"
         return
     fi
-    local fmt='%p\t%y\t%m\t%s\t%l'
-    if [[ $setup == mtime ]]; then fmt+='\t%T@'; fi
-    LC_ALL=C find "$@" -printf "$fmt\0" | LC_ALL=C sort -z
+    find "$@" -printf '%p\t%y\t%m\t%n\t%U:%G\t%s\t%l\t%T@\0' | stamps
     find "$@" -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum --zero
 }
 
-# Use the other implementation to unpack, then compare to the source tree.
+# Take access times before anything reads the files.
+accessed() {
+    if [[ $OSTYPE == darwin* ]]; then
+        native accessed "${window[@]}" "$@"
+    else
+        find "$@" -type f -printf '%p\t%A@\0' | stamps
+    fi
+}
+
+# Inode and change time expose a rewrite that puts the old times back.
+state() {
+    if [[ $OSTYPE == darwin* ]]; then
+        native state '' '' .
+    else
+        find . -printf '%p\t%i\t%m\t%s\t%T@\t%C@\0'
+    fi
+}
+
+members() { "$ref" --numeric-owner -tvf "$1" | LC_ALL=C sort; }
+entries() (
+    shopt -s dotglob nullglob
+    window=('' '')
+    listing ./*
+)
+
+# The other implementation unpacks. Compare everything it produced with the
+# source tree, and the members themselves with the reference's archive.
 unpack() {
     local peer=$1 stream=$2
     rm -rf "$root/unpack"
     mkdir "$root/unpack"
-    (cd "$root/unpack" && "$peer" "$extract" "$stream" && listing tree) > "$root/restored"
+    (cd "$root/unpack" && "$peer" "$extract" "$stream" && entries) > "$root/restored" ||
+        fail 'archive does not unpack'
     cmp -s "$root/original" "$root/restored" || fail 'archive roundtrip mismatch'
+    members "$stream" > "$root/listed"
+    cmp -s "$root/members" "$root/listed" || fail 'archive member mismatch'
+}
+
+# Sorting would supply a missing final delimiter.
+terminated() {
+    local last
+    last=$(tail -c 1 "$1" | od -An -tx1 | tr -d ' ')
+    [[ ! -s $1 || $last == "$2" ]] || fail 'unterminated final record'
+}
+
+children() {
+    if [[ -r /proc/loadavg ]]; then read -r _ _ _ _ pid < /proc/loadavg; else pid=0; fi
 }
 
 normalize() {
-    local file=$1 peer=$2
+    local file=$1 peer=$2 count
+    if [[ -n $intact ]]; then
+        state > "$root/after"
+        cmp -s "$root/before" "$root/after" || fail 'command changed its input'
+    fi
     case "$verify" in
         exact)
             if [[ $setup == tee ]]; then
                 cmp -s "$file" out1 || fail 'first tee file mismatch'
                 cmp -s "$file" out2 || fail 'second tee file mismatch'
-            elif [[ $setup == mv ]]; then
-                [[ ! -e odd ]] || fail 'rename left source'
-                cmp -s tiny even || fail 'rename mismatch'
+            elif [[ $setup == fork && $forks != 0 ]]; then
+                # One new process per name, besides xargs itself.
+                count=$(tr -cd '\0' < "$input" | wc -c)
+                (( forks > count )) || fail 'missing child processes'
             fi ;;
         sorted)
             if [[ " ${args[*]} " == *" -print0 "* ]]; then
+                terminated "$file" 00
                 LC_ALL=C sort -z -o "$file" "$file"
             else
+                terminated "$file" 0a
                 LC_ALL=C sort -o "$file" "$file"
             fi ;;
         tree-digest)
             [[ ! -s $file ]] || fail 'unexpected stdout'
-            if [[ $setup == cross ]]; then
-                listing . /other/dst > "$file"
-            else
-                listing . > "$file"
-            fi ;;
+            case "$setup" in
+                create) accessed dst ;;
+                update) accessed tree ;;
+                archive) accessed dst ;;
+                cross) accessed /other/dst; listing /other/dst ;;
+            esac > "$file"
+            listing . >> "$file" ;;
+        # Inodes and change times belong to this copy. Ask the reference about it.
+        live)
+            "$ref" "${args[@]}" > "$root/expected"
+            cmp -s "$file" "$root/expected" || fail "$mode output mismatch"
+            wc -l < "$root/expected" > "$file" ;;
         structural)
-            gawk -v kind="$setup" -v start="$before" -v end="${EPOCHREALTIME%.*}" \
-                -f "$scripts/verify.awk" "$file" > "$root/structure"
+            terminated "$file" 0a
             if [[ $setup == mktemp ]]; then
-                while IFS= read -r name; do
-                    [[ -f $name && ! -s $name ]] || fail 'missing temporary file'
-                done < "$file"
+                sed 's|^|./|' "$file" | LC_ALL=C sort > "$root/names"
+                find . -mindepth 1 ! -name tiny | LC_ALL=C sort > "$root/created"
+                cmp -s "$root/names" "$root/created" || fail 'missing temporary file'
+                find . -name 'temp.*' -type f -perm 600 -links 1 -size 0 | LC_ALL=C sort > "$root/created"
+                cmp -s "$root/names" "$root/created" || fail 'temporary file is not private'
             fi
+            gawk -v kind="$setup" -v start="${start%.*}" -v end="${end%.*}" -v shell="$$" \
+                -f "$scripts/verify.awk" "$file" > "$root/structure" || fail "invalid $setup output"
             mv "$root/structure" "$file" ;;
         roundtrip)
             if [[ $mode != codec ]]; then unpack "$peer" "$file"; fi ;;
@@ -150,65 +200,92 @@ normalize() {
     esac
 }
 
-if [[ $mode != tree ]]; then restore; fi
+once() { "$tool" "${args[@]}" || rc=$?; }
+repeated() { for (( i=0; i<500; i++ )); do "$tool" "${args[@]}" || rc=$?; done; }
+renames() { for (( i=0; i<500; i++ )); do "$tool" "from.$i" "to.$i" || rc=$?; done; }
+creates() { for (( i=0; i<500; i++ )); do "$tool" "${args[@]}" "made.$i" || rc=$?; done; }
+case "$mode/$setup" in
+    startup/mv) run=renames ;;
+    startup/mkdir) run=creates ;;
+    startup/*) run=repeated ;;
+    *) run=once ;;
+esac
+# These commands write beside their input. The other checks cover the result.
+intact=1
+if [[ $verify == tree-digest || $setup == mktemp || $setup == tee ]]; then intact=; fi
+
+# Redirections open and the old output is gone before the first clock read.
+# Bash prints the CPU times after the second one.
+TIMEFORMAT='%3U %3S'
+timed() {
+    start=$EPOCHREALTIME
+    "$run"
+    end=$EPOCHREALTIME
+}
+exec 3>&2
+sample() {
+    local output=$2 first i
+    tool=$1 rc=0
+    restore
+    rm -f "$output"
+    children
+    first=$pid
+    { time timed 2>&3; } < "$input" > "$output" 2> "$root/cpu"
+    children
+    forks=$(( pid - first ))
+    touch "$root/ended"
+    [[ $rc == "$expected_status" ]] || fail "unexpected status $rc from $tool"
+    window
+    normalize "$output" "$3"
+}
+baseline() {
+    sample "$ours" "$root/candidate" "$ref"
+    sample "$ref" "$root/reference" "$ours"
+}
+measure() {
+    local expected=$1 cpu
+    sample "$2" "$root/sample" "$3"
+    cmp -s "$root/sample" "$root/$expected" || fail "timed $expected output mismatch"
+    cpu=$(< "$root/cpu")
+    printf '%s %s\n' "$cpu" "$(( 10#${end/./} - 10#${start/./} ))"
+}
+
 if [[ $verify == roundtrip && $mode != codec ]]; then
     extract=xf
     if [[ ${args[0]} == czf ]]; then extract=xzf; fi
-    listing tree > "$root/original"
+    restore
+    entries > "$root/original"
+    "$ref" cf "$root/pristine" tree
+    members "$root/pristine" > "$root/members"
 fi
-candidate=$root/candidate
-reference=$root/reference
-sample=$root/sample
-capture() {
-    prepare
-    before=${EPOCHREALTIME%.*}
-    invoke "$1" < "$input" > "$2"
-    normalize "$2" "$3"
-}
-capture "$ours" "$candidate" "$ref"
-capture "$ref" "$reference" "$ours"
+baseline
 if [[ $mode == codec ]]; then
-    "$ref" -d -c < "$candidate" > decoded
-    cmp -s decoded "$input" || fail 'reference could not restore our stream'
-    "$ours" -d -c < "$reference" > ours.decoded
-    cmp -s ours.decoded "$input" || fail 'we could not restore reference stream'
+    "$ref" -d -c < "$root/candidate" > "$root/decoded" || fail 'reference could not read our stream'
+    cmp -s "$root/decoded" "$cache/${inputs[0]}" || fail 'reference could not restore our stream'
+    "$ours" -d -c < "$root/reference" > "$root/decoded" || fail 'we could not read the reference stream'
+    cmp -s "$root/decoded" "$cache/${inputs[0]}" || fail 'we could not restore the reference stream'
     if [[ ${SB_DECODE:-0} == 1 ]]; then
-        args=(-d -c)
-        "$ref" -d -c < "$reference" > ref.decoded
-        cmp -s ref.decoded "$input" || fail 'reference decode mismatch'
-        mv "$reference" "$input"
-        mv ours.decoded "$candidate"
-        mv ref.decoded "$reference"
+        mv "$root/reference" "$root/encoded"
+        encoded=1 input=encoded args=(-d -c)
+        baseline
+        cmp -s "$root/candidate" "$cache/${inputs[0]}" || fail 'decoded output mismatch'
+        cmp -s "$root/reference" "$cache/${inputs[0]}" || fail 'reference decode mismatch'
     fi
 elif [[ $verify != roundtrip ]]; then
-    cmp -s "$candidate" "$reference" || fail "$mode output mismatch"
+    cmp -s "$root/candidate" "$root/reference" || fail "$mode output mismatch"
 fi
-wc -c < "$candidate"
-wc -c < "$reference"
-capture "$ours" "$sample" "$ref"
-cmp -s "$sample" "$candidate" || fail 'warm candidate output mismatch'
-capture "$ref" "$sample" "$ours"
-cmp -s "$sample" "$reference" || fail 'warm reference output mismatch'
-
-exec 3>&2
-TIMEFORMAT='%3U %3S'
-measure_command() {
-    local expected=$1 tool=$2 peer=$3 start end
-    prepare
-    before=${EPOCHREALTIME%.*}
-    start=$EPOCHREALTIME
-    { time invoke "$tool" < "$input" > "$sample" 2>&3; } 2>&1
-    end=$EPOCHREALTIME
-    normalize "$sample" "$peer"
-    cmp -s "$sample" "$root/$expected" || fail "timed $expected output mismatch"
-    printf '%s\n' "$(( 10#${end/./} - 10#${start/./} ))"
-}
+# An empty result cannot tell a command that worked from an immediate exit.
+[[ -s $root/reference || $setup == true ]] || fail 'row leaves no evidence'
+wc -c < "$root/candidate"
+wc -c < "$root/reference"
+measure candidate "$ours" "$ref" > "$root/warm"
+measure reference "$ref" "$ours" > "$root/warm"
 for (( i=0; i<${#order}; ++i )); do
     if [[ ${order:i:1} == O ]]; then
-        measure_command candidate "$ours" "$ref"
-        measure_command reference "$ref" "$ours"
+        measure candidate "$ours" "$ref"
+        measure reference "$ref" "$ours"
     else
-        measure_command reference "$ref" "$ours"
-        measure_command candidate "$ours" "$ref"
+        measure reference "$ref" "$ours"
+        measure candidate "$ours" "$ref"
     fi
 done

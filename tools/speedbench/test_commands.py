@@ -18,7 +18,7 @@ class CommandTest(unittest.TestCase):
             (root / "data/tiny").write_bytes(b"same file")
             command = ["bash", bench.WORKER, root / "data", "/usr/bin/touch", "/usr/bin/touch",
                        "tree", "O", "-t", "202001010000", "tiny"]
-            env = dict(os.environ, SB_DATA="tiny", SB_VERIFY="tree-digest", SB_SETUP="mtime")
+            env = dict(os.environ, SB_DATA="tiny", SB_VERIFY="tree-digest")
             result = subprocess.run(command, env=env, cwd=root, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -81,6 +81,28 @@ class CommandTest(unittest.TestCase):
         self.assertFalse(bench.extend(bench.summary([pair(1, 1), pair(2, 1)] * 15
                                                     + [pair(1, 1)], 0, 0)))
         self.assertFalse(bench.summary([pair(11, 10)] * 15, 0, 0)["gap"])
+
+    def test_owners_are_linked_into_their_commands(self):
+        meta = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--offline", "--locked", "--format-version", "1",
+             "--manifest-path", bench.ROOT / "userland/Cargo.toml"]))
+        names = {p["id"]: p["name"] for p in meta["packages"]}
+        edges = {names[n["id"]]: {names[d] for d in n["dependencies"]} for n in meta["resolve"]["nodes"]}
+
+        def closure(name, seen):
+            if name not in seen:
+                seen.add(name)
+                for child in edges[name]:
+                    closure(child, seen)
+            return seen
+
+        for name, spec in bench.ALL_ROWS.items():
+            self.assertIn(spec.owner, closure(spec.tool, set()), name)
+        owners = {name: spec.owner for name, spec in bench.ALL_ROWS.items()}
+        self.assertEqual([owners[n] for n in ("sort-words", "sort-numeric", "ls-wide", "cat-big")],
+                         ["sort", "sort", "ls", "cat"])
+        self.assertEqual([owners[n] for n in ("sha256sum-big", "grep-literal", "grep-patterns")],
+                         ["bu-hash", "bu-regex", "grep"])
 
     def test_release_evidence(self):
         load = runpy.run_path(str(bench.ROOT / "scripts/release-page.py"))["load_speed"]

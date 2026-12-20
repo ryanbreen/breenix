@@ -29,6 +29,7 @@ KERNEL = ROOT / "target/aarch64-breenix-kernel/release/kernel-aarch64"
 MIB = 1 << 20
 # The speed bar for one input: the upper end of the paired ratio's interval.
 BAR = 1.20
+GAP = 1.10
 CODECS = {
     "gzip-1": ["-1"], "gzip-6": ["-6"], "gzip-9": ["-9"], "gzip-d": ["-6"],
     "bzip2-9": ["-9"], "bzip2-d": ["-9"],
@@ -123,23 +124,32 @@ def load_gate():
 
 def extend(result):
     low, high = result["ci"]
-    return len(result["samples"]) == 15 and any(low < x < high for x in (1.10, BAR))
+    return len(result["samples"]) == 15 and any(low < x < high for x in (GAP, BAR))
+
+
+def middle(values):
+    values = sorted(values)
+    return (values[(len(values) - 1) // 2] + values[len(values) // 2]) // 2
 
 
 def summary(samples, ours, ref):
-    ratios = [p["ours"]["wall"] / p["ref"]["wall"] for p in samples]
+    # Scale the ratios of whole microseconds to one even denominator. The
+    # medians, the interval, and both decisions then stay exact integers.
+    unit = 2 * math.lcm(*(p["ref"]["wall_us"] for p in samples))
+    ratios = [p["ours"]["wall_us"] * (unit // p["ref"]["wall_us"]) for p in samples]
     rng = random.Random(466)
-    draws = sorted(median(rng.choices(ratios, k=len(ratios))) for _ in range(10000))
-    ci = [draws[250], draws[9749]]
-    cpu = [p["ours"]["cpu"] / p["ref"]["cpu"] for p in samples if p["ref"]["cpu"]]
+    draws = sorted(middle(rng.choices(ratios, k=len(ratios))) for _ in range(10000))
+    center, low, high = middle(ratios), draws[250], draws[9749]
+    cpu = [p["ours"]["cpu_ms"] / p["ref"]["cpu_ms"] for p in samples if p["ref"]["cpu_ms"]]
     return {
-        "ratio": median(ratios), "ci": ci, "size_ratio": ours / ref if ref else None,
+        "ratio": center / unit, "ci": [low / unit, high / unit],
+        "size_ratio": ours / ref if ref else None,
         "cpu_ratio": median(cpu) if len(cpu) == len(samples) else None,
-        "gap": median(ratios) > 1.10 and ci[0] > 1.00,
+        "gap": 10 * center > 11 * unit and low > unit,
         "ours_bytes": ours, "ref_bytes": ref,
-        "bar": "pass" if ci[1] <= BAR and 100 * ours <= 101 * ref else "miss",
+        "bar": "pass" if 5 * high <= 6 * unit and 100 * ours <= 101 * ref else "miss",
         **{f"{side}_{key}": median(p[side][key] for p in samples)
-           for side in ("ours", "ref") for key in ("wall", "cpu")},
+           for side in ("ours", "ref") for key in ("wall_us", "cpu_ms")},
         "samples": samples,
     }
 
@@ -155,11 +165,12 @@ def parse(output, order, smoke=False):
         sides = ("ours", "ref") if first == "O" else ("ref", "ours")
         pair = {"first": sides[0]}
         for side in sides:
-            cpu = float(next(values)) + float(next(values))
-            wall = int(next(values)) / 1_000_000
+            # Bash prints user and system seconds with three decimals.
+            cpu = sum(int(next(values).replace(".", "")) for _ in range(2))
+            wall = int(next(values))
             if wall <= 0:
                 raise ValueError("nonpositive wall time")
-            pair[side] = {"wall": wall, "cpu": cpu}
+            pair[side] = {"wall_us": wall, "cpu_ms": cpu}
         pairs.append(pair)
     if smoke:
         return {"pairs": len(pairs), "ours_bytes": int(ours), "ref_bytes": int(ref)}
@@ -195,7 +206,7 @@ def linux_image():
     return image, target
 
 
-def measure(image, cache, binary, reference, spec, order, smoke):
+def worker(image, cache, binary, reference, spec, order):
     settings = {"SB_DATA": spec.data, "SB_VERIFY": spec.verify, "SB_LIST": spec.names,
                 "SB_LOCALE": spec.locale, "SB_SETUP": spec.setup, "SB_STATUS": str(spec.status),
                 "SB_DECODE": str(int(spec.decode))}
@@ -205,9 +216,16 @@ def measure(image, cache, binary, reference, spec, order, smoke):
                    "/bin/bash", "/worker/row.sh", "/inputs", f"/ours/{binary.name}"]
         else:
             cmd = ["bash", WORKER, cache, binary]
-        output = subprocess.check_output([*cmd, reference, spec.mode, order, *spec.args],
-                                         cwd=tmp, env={**os.environ, **settings}, text=True)
-    return parse(output, order, smoke)
+        return subprocess.run([*cmd, reference, spec.mode, order, *spec.args],
+                              cwd=tmp, env={**os.environ, **settings}, capture_output=True)
+
+
+def measure(image, cache, binary, reference, spec, order, smoke):
+    result = worker(image, cache, binary, reference, spec, order)
+    if result.returncode:
+        reason = result.stderr.decode(errors="replace").strip()
+        raise ValueError(f"worker exit {result.returncode}: {reason[-600:]}")
+    return parse(result.stdout.decode(), order, smoke)
 
 
 def ranking(rows):
