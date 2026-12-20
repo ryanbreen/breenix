@@ -43,7 +43,9 @@ def expected():
         # Binary targets in the library crates are test adapters.
         if Path(package['manifest_path']).is_relative_to(ROOT / 'userland/crates'):
             continue
-        if not any('bin' in target['kind'] for target in package['targets']):
+        # So is a command package's program that is only in src/bin, as for the demos.
+        if not any('bin' in target['kind'] and Path(target['src_path']).parent.name != 'bin'
+                   for target in package['targets']):
             continue
         name = package['name']
         if name in applets and next(row[1] for row in rules if fnmatchcase(name, row[1])) != name:

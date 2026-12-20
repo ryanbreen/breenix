@@ -8,6 +8,7 @@
 //!   bsh script.js    # Execute a script file
 //!   bsh -e 'code'    # Evaluate a string
 
+mod bsh_path;
 mod bsh_words;
 
 use std::io::{self, Read, Write};
@@ -1919,6 +1920,11 @@ fn prepare_shell_context() -> Context {
 
     // Load startup scripts
     load_rc_file(&mut ctx, "/etc/bshrc");
+    if let (Some(path), Some(home)) = (std::env::var_os("PATH"), std::env::var_os("HOME")) {
+        if let Some(path) = bsh_path::with_user_bin(&path, std::path::Path::new(&home)) {
+            std::env::set_var("PATH", path);
+        }
+    }
     ctx
 }
 
