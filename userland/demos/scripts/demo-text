@@ -8,8 +8,6 @@
 self=$(readlink -f "$0")
 . "${self%/*}/lib.sh"
 
-first=${1:-https://example.com/}
-second=${2:-https://www.iana.org/help/example-domains}
 if [ -n "$check" ]; then
     cat > "$work/first.html" <<'END'
 <html><head><title>Harbor log</title><style>p { color: navy; }</style></head>
@@ -27,6 +25,9 @@ END
     first=$url
     serve "$work/second.html"
     second=$url
+else
+    first=${1:-https://example.com/}
+    second=${2:-https://www.iana.org/help/example-domains}
 fi
 
 banner "Two pages, word by word"

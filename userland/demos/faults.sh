@@ -83,4 +83,16 @@ so "demo-disk reads a file that is named like an option" \
     grep -q 'Largest is .*, 1 link, 5 bytes' "$area/out"
 so "demo-disk writes nothing beside it" [ "$(ls -A "$area/odd")" = -C ]
 
+# The loopback page: without one, a check must not reach for a live address.
+for script in demo-network demo-text; do
+    for broken in mkfifo nc; do
+        fresh
+        stub curl 'echo "curl $*" >> "$area/calls"' 'exit 1'
+        stub "$broken" 'echo "refused" >&2' 'exit 1'
+        demo "$script" --check
+        so "$script fetches nothing without $broken" [ ! -e "$area/calls" ]
+        so "$script fails without $broken" [ "$status" -eq 1 ]
+    done
+done
+
 [ "$failed" -eq 0 ]

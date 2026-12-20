@@ -124,9 +124,10 @@ counted() { sed -E "s/^ *([0-9]+) /\\1$tab/"; }
 human() { numfmt --to=iec --suffix=B "$1"; }
 
 # serve FILE: answer one HTTP request on the loopback interface and set `url` to reach it.
-# nc names its port once it listens, and reading that line is the signal to go on.
+# nc names its port once it listens, and reading that line is the signal to go on. Without a
+# port the demo ends, because a check must not go on to fetch something else.
 serve() {
-    mkfifo "$work/bound" || return 1
+    mkfifo "$work/bound" || exit 1
     exec 5<> "$work/bound"
     rm "$work/bound"
     {
@@ -135,7 +136,13 @@ serve() {
         cat "$1"
     } | nc -l -v 127.0.0.1 0 2>&5 > /dev/null &
     read -r bound <&5
-    url=http://127.0.0.1:${bound##*[: ]}/
+    port=${bound##*[: ]}
+    case $port in
+        '' | *[!0-9]*)
+            echo "${self##*/}: nc did not listen: $bound" >&2
+            exit 1 ;;
+    esac
+    url=http://127.0.0.1:$port/
 }
 
 # finish TEXT...: the closing summary. The demo fails if any of its steps did.

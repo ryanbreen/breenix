@@ -9,7 +9,6 @@ self=$(readlink -f "$0")
 . "${self%/*}/lib.sh"
 
 name=${1:-example.com}
-url=https://$name/
 if [ -n "$check" ]; then
     seq 1 100 > "$work/page"
     serve "$work/page"
@@ -26,6 +25,8 @@ if [ -n "$check" ]; then
         echo '4 packets transmitted, 4 received, 0% packet loss, time 3004ms'
         echo 'rtt min/avg/max/mdev = 9.120/10.415/12.066/1.072 ms'
     }
+else
+    url=https://$name/
 fi
 
 banner "Network check" "$name"
