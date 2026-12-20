@@ -11,6 +11,19 @@ from test_bench import pair
 
 
 class CommandTest(unittest.TestCase):
+    def test_manifest_must_cover_argument_lists_and_archives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tree.tar").write_bytes(b"fixture")
+            (root / "paths").write_bytes(b"name\0")
+            hashes = {"tree.tar": bench.digest(root / "tree.tar")}
+            with self.assertRaisesRegex(ValueError, "paths"):
+                bench.check_inputs(root, hashes, ["sha256sum-many"])
+            hashes["paths"] = bench.digest(root / "paths")
+            (root / "tree.tar").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "tree.tar"):
+                bench.check_inputs(root, hashes, ["sha256sum-many"])
+
     def test_restores_destructive_rows_and_detects_a_leftover(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

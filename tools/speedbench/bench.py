@@ -240,6 +240,19 @@ def native_reference(tool):
     return shutil.which(tool, path="/usr/bin:/bin:" + brew), False
 
 
+def check_inputs(cache, hashes, names):
+    required = set()
+    for name in names:
+        spec = ALL_ROWS[name]
+        if spec.names:
+            required.add(spec.names)
+        for key in spec.data.split():
+            required.add(key + ".tar" if key in ("tree", "tree.b", "wide", "medium") else key)
+    for key in sorted(required):
+        if key not in hashes or digest(cache / key) != hashes[key]:
+            raise ValueError(f"missing or changed corpus input: {key}")
+
+
 def run(opts, cache):
     names = opts.rows or list(ALL_ROWS)
     if opts.smoke:
@@ -247,9 +260,7 @@ def run(opts, cache):
     if len(set(names)) != len(names) or opts.rounds < 1:
         raise ValueError("select distinct rows and a positive round count")
     hashes = json.loads((cache / "sha256.json").read_text())
-    for key, expected in hashes.items():
-        if digest(cache / key) != expected:
-            raise ValueError(f"changed corpus input: {key}")
+    check_inputs(cache, hashes, names)
     tools = {ALL_ROWS[name].tool for name in names}
     hosts = {}
     versions = []
