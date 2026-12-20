@@ -79,6 +79,22 @@ class Administration(unittest.TestCase):
         for start in (1, 1 + length):
             self.assertEqual(self.read_at(start * 512 + 4, 4), b"\xff\xff\0\0")
 
+    def test_interactive(self):
+        import json
+        fixture = Path(__file__).parent / "fsck-fat/suite/fixtures/lost.json"
+        original = bytes.fromhex(json.loads(fixture.read_text())["entries"][0]["hex"])
+        self.disk.write_bytes(original)
+        for flags, answer in [(["-r"], b"2\n"), ([], b"1\n")]:
+            result = subprocess.run([BIN / "fsck-fat", *flags, self.disk],
+                                    input=answer, capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(b"1) Write changes", result.stdout)
+            if flags:
+                self.assertEqual(self.disk.read_bytes(), original)
+        for offset in (512, 1024):
+            self.assertEqual(self.read_at(offset, 6), b"\xf8\xff\xff\0\0\0")
+        self.run_tool("fsck-fat", "-n", self.disk)
+
     def test_ext2(self):
         self.run_tool("mke2fs", "-b", "1024", self.disk)
         self.run_tool("e2label", self.disk, b"volume\xff")

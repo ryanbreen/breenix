@@ -39,9 +39,12 @@ impl Disk {
         }
     }
     fn free_chain(&mut self, mut n: usize) {
-        while self.valid(n) && n < self.end() {
+        loop {
             let next = self.entry(n);
             self.set_entry(n, 0);
+            if next >= self.end() {
+                break;
+            }
             n = next;
         }
     }
@@ -337,7 +340,7 @@ impl Scan {
         for (off, e) in changes {
             write(f, off, &e)?
         }
-        f.sync_all()
+        Ok(())
     }
 }
 pub(super) fn run(args: &[OsString], out: &mut impl Write) -> Result<u8> {
@@ -404,38 +407,53 @@ pub(super) fn run(args: &[OsString], out: &mut impl Write) -> Result<u8> {
     if dirty {
         writeln!(out, "Dirty bit is set. Fs was not properly unmounted and some data may be corrupt.\n Automatically removing dirty bit.")?;
     }
+    if scan.lost > 0 {
+        let n = scan.lost;
+        let count = scan.chains.len();
+        write!(
+            out,
+            "Reclaimed {n} unused cluster{} ({} bytes)",
+            plural(n),
+            n * disk.cluster
+        )?;
+        if recover {
+            write!(out, " in {count} chain{}", plural(count))?
+        }
+        writeln!(out, ".")?;
+    }
     let summary = disk.summary(&mut f, free, out)?;
     let changed = !scan.sizes.is_empty()
         || !scan.tails.is_empty()
         || dirty
         || scan.lost != 0
         || summary.is_some();
+    let mut repair = false;
     if changed {
-        if scan.lost > 0 {
-            let n = scan.lost;
-            let count = scan.chains.len();
-            write!(
-                out,
-                "Reclaimed {n} unused cluster{} ({} bytes)",
-                plural(n),
-                n * disk.cluster
-            )?;
-            if recover {
-                write!(out, " in {count} chain{}", plural(count))?
-            }
-            writeln!(out, ".")?;
-        }
-        let repair = if auto || readonly {
-            auto
+        if readonly {
+            writeln!(out, "\nLeaving filesystem unchanged.")?;
         } else {
-            write!(out, "Recover unused chains to files (y/n)? ")?;
-            out.flush()?;
-            let mut answer = Vec::new();
-            io::BufRead::read_until(&mut io::stdin().lock(), b'\n', &mut answer)?;
-            matches!(answer.first(), Some(b'y' | b'Y'))
-        };
+            writeln!(out, "\n*** Filesystem was changed ***")?;
+            if auto {
+                writeln!(out, "Writing changes.")?;
+                repair = true;
+            } else {
+                write!(out, "The changes have not yet been written, you can still choose to leave the\nfilesystem unmodified:\n1) Write changes\n2) Leave filesystem unchanged\n[12?q]? ")?;
+                out.flush()?;
+                let mut answer = String::new();
+                io::stdin().read_line(&mut answer)?;
+                writeln!(out, "{}", answer.trim())?;
+                repair = answer.trim() == "1";
+            }
+        }
         if repair {
-            scan.recover(&mut f)?;
+            if recover {
+                scan.recover(&mut f)?;
+                files += scan.chains.len();
+            } else {
+                for &(head, _) in &scan.chains {
+                    disk.free_chain(head);
+                }
+            }
             // All chains have been checked for cycles and shared clusters.
             for &(offset, size) in &scan.sizes {
                 write(&mut f, offset, &size.to_le_bytes())?;
@@ -451,7 +469,7 @@ pub(super) fn run(args: &[OsString], out: &mut impl Write) -> Result<u8> {
                 }
                 disk.free_chain(tail);
             }
-            if !scan.tails.is_empty() {
+            if !scan.tails.is_empty() || (!recover && scan.lost != 0) {
                 for i in 0..disk.copies {
                     write(
                         &mut f,
@@ -462,23 +480,22 @@ pub(super) fn run(args: &[OsString], out: &mut impl Write) -> Result<u8> {
             }
             if let Some(offset) = summary {
                 write(&mut f, offset, &(free as u32).to_le_bytes())?;
-                f.sync_all()?;
             }
             if dirty {
                 write(&mut f, flags, &[disk.boot[flags] & !1])?;
-                f.sync_all()?;
             }
             f.sync_all()?;
-            files += scan.chains.len();
-            writeln!(out, "\n*** Filesystem was changed ***\nWriting changes.")?;
-        } else {
-            writeln!(out, "\nLeaving filesystem unchanged.")?;
         }
     }
     if has("V") {
         writeln!(out, "Starting verification pass.")?;
         let verified = Disk::load(&mut f)?.scan(&mut f, out, false, false)?;
-        if verified.lost != 0 && files != scan.files {
+        if repair
+            && (verified.lost != 0
+                || !verified.sizes.is_empty()
+                || !verified.tails.is_empty()
+                || verified.allocated != used)
+        {
             return Err(Error::other("verification failed"));
         }
     }
