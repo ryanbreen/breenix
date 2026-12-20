@@ -178,6 +178,11 @@ fn serve(paths: &[&OsStr], debug: bool, once: bool) -> io::Result<()> {
     let mut generation = bu_sys::handlers::caught(SIGHUP);
     let mut listeners = Vec::new();
     reload(paths, &mut listeners, debug)?;
+    // Only an empty startup exits. After a reload, even an empty poll
+    // must keep reaping children and waiting for the next SIGHUP.
+    if listeners.is_empty() {
+        return Ok(());
+    }
     let mut children: Vec<(Key, Child)> = Vec::new();
     loop {
         if generation != bu_sys::handlers::caught(SIGHUP) {
@@ -185,9 +190,6 @@ fn serve(paths: &[&OsStr], debug: bool, once: bool) -> io::Result<()> {
             if let Err(e) = reload(paths, &mut listeners, debug) {
                 report(&format!("reload: {e}"))
             }
-        }
-        if listeners.is_empty() {
-            return Ok(());
         }
         for i in (0..children.len()).rev() {
             if children[i].1.try_wait()?.is_some() {
