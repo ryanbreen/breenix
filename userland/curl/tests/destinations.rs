@@ -38,6 +38,8 @@ fn serve(listener: TcpListener) {
             "/second" => [SECOND, b"B"].concat(),
             "/bad" => b"HTTP/1.1 302 Found\r\nLocation: /missing\r\nContent-Length: 0\r\n\r\n".to_vec(),
             "/missing" => b"HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\ngone".to_vec(),
+            "/complete" if range => b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */4\r\nContent-Length: 4\r\n\r\ndone".to_vec(),
+            "/short" if range => b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */3\r\nContent-Length: 0\r\n\r\n".to_vec(),
             "/resume" if range => b"HTTP/1.1 302 Found\r\nLocation: /tail\r\nContent-Length: 0\r\n\r\n".to_vec(),
             "/tail" if range => b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-5/6\r\nContent-Length: 2\r\n\r\nab".to_vec(),
             _ => panic!("unexpected request for {path} with range={range}"),
@@ -132,6 +134,26 @@ fn failed_create_dirs() {
     assert_eq!(out.status.code(), Some(22));
     assert!(out.stdout.is_empty());
     assert!(!dir.0.join("new").exists());
+}
+
+#[test]
+fn resume_requires_matching_total_for_416() {
+    for (name, flags, code) in [
+        ("complete", "-O", 0),
+        ("complete", "-fO", 0),
+        ("short", "-O", 33),
+        ("short", "-fO", 22),
+    ] {
+        let (dir, out) = fixture(|dir, base, cmd| {
+            fs::write(dir.join(name), KEEP).unwrap();
+            cmd.args([flags, "-C", "-"])
+                .arg(format!("{base}/{name}"))
+                .output()
+                .unwrap()
+        });
+        assert_eq!(out.status.code(), Some(code), "{flags} {name}");
+        assert_eq!(fs::read(dir.0.join(name)).unwrap(), KEEP);
+    }
 }
 
 #[test]

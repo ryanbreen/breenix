@@ -98,7 +98,9 @@ Create missing parent directories when opening the output file.
 .B \-C \-, \-\-continue-at \-
 Resume a download from the length of the local file.
 Before appending, check that the server returned a partial response
-starting at that offset. Numeric offsets and combining this option
+starting at that offset. A 416 response reporting the same total
+length as the local file succeeds without appending.
+Numeric offsets and combining this option
 with \-r are unsupported.
 .TP
 .B \-i, \-\-include

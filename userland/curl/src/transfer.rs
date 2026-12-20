@@ -283,10 +283,14 @@ fn check_range(reply: &Response, offset: u64) -> Result<()> {
             .and_then(|s| s.parse::<u64>().ok())
             .ok_or(RANGE)
     };
+    if fields.next().is_some() || !unit.eq_ignore_ascii_case(b"bytes") {
+        return Err(RANGE);
+    }
+    if reply.status == 416 && bounds == b"*" && total.iter().all(u8::is_ascii_digit) {
+        return (number(total)? == offset).then_some(()).ok_or(RANGE);
+    }
     let end = number(end)?;
     if reply.status != 206
-        || fields.next().is_some()
-        || !unit.eq_ignore_ascii_case(b"bytes")
         || number(start)? != offset
         || end < offset
         || (total != b"*" && end >= number(total)?)
@@ -527,6 +531,12 @@ pub(super) fn fetch(
             }
 
             let http_error = (22, "The requested URL returned an error");
+            if offset > 0 && status == 416 && check_range(&reply, offset).is_ok() {
+                // The requested range starts at EOF. Discard any error body.
+                return (resume_offset(opts, path)? == offset)
+                    .then_some(())
+                    .ok_or(RANGE);
+            }
             if status >= 400 && opts.has("fail") {
                 return Err(http_error);
             }
