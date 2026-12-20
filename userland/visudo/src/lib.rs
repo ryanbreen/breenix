@@ -14,7 +14,7 @@ use std::{
     os::{
         fd::AsFd,
         unix::{
-            ffi::{OsStrExt, OsStringExt},
+            ffi::OsStrExt,
             fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt},
         },
     },
@@ -294,8 +294,18 @@ impl Options {
                 drafts[index].edit(&editor, line)?;
             }
         }
+        for index in 0..drafts.len() {
+            if let Err(status) = drafts[index].install(self) {
+                for draft in drafts[..=index].iter_mut().rev() {
+                    draft.restore();
+                }
+                return Err(status);
+            }
+        }
+        // A successful save accepts the editor's output, including a
+        // replacement with unchanged bytes or a newly linked policy.
         for draft in &mut drafts {
-            draft.install(self)?;
+            draft.cleanup = true;
         }
         Ok(())
     }
@@ -394,9 +404,11 @@ struct Draft {
     /// draft.
     path: PathBuf,
     temp: PathBuf,
-    old: Option<(Vec<u8>, fs::Metadata)>,
-    /// Both stay open, because they hold the locks.
-    _locks: Vec<File>,
+    /// Keep both files open for their locks and identities.
+    old: Option<(Vec<u8>, fs::Metadata, File)>,
+    file: File,
+    cleanup: bool,
+    backup: Option<PathBuf>,
     installed: bool,
 }
 
@@ -405,6 +417,13 @@ fn real(path: &Path) -> PathBuf {
     fs::canonicalize(path)
         .or_else(|_| std::path::absolute(path))
         .unwrap_or_else(|_| path.to_owned())
+}
+
+fn still_here(path: &Path, file: &File) -> bool {
+    match (fs::symlink_metadata(path), file.metadata()) {
+        (Ok(now), Ok(held)) => (now.dev(), now.ino()) == (held.dev(), held.ino()),
+        _ => false,
+    }
 }
 
 /// Lock an open file that is still at this path.
@@ -422,18 +441,16 @@ fn lock(path: &Path, name: &Path, file: &File) -> Result<(), u8> {
         _ => failed(path)(e),
     })?;
     // Another visudo may have replaced the file between the open and the lock.
-    let held = file.metadata().map_err(failed(path))?;
-    match fs::symlink_metadata(path) {
-        Ok(now) if (now.dev(), now.ino()) == (held.dev(), held.ino()) => Ok(()),
-        _ => Err(busy()),
+    if !still_here(path, file) {
+        return Err(busy());
     }
+    Ok(())
 }
 
 impl Draft {
     fn open(name: &Path) -> Result<Self, u8> {
         // The rename at the end must not replace a link with a file.
         let path = real(name);
-        let mut locks = Vec::new();
         let mut old = None;
         match File::open(&path) {
             Ok(file) => {
@@ -441,44 +458,51 @@ impl Draft {
                 let meta = file.metadata().map_err(failed(name))?;
                 let bytes = read(&path)
                     .map_err(|why| fail(&[name.as_os_str().as_bytes(), why.as_bytes()]))?;
-                old = Some((bytes, meta));
-                locks.push(file);
+                old = Some((bytes, meta, file));
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(failed(name)(e)),
         }
-        let mut temp = path.clone().into_os_string().into_vec();
-        temp.extend(b".tmp");
-        let temp = PathBuf::from(OsString::from_vec(temp));
-        // An interrupted visudo leaves its copy behind. Nobody uses it when
-        // the lock is free.
-        let mut file = File::options()
+        let mut temp = path.clone().into_os_string();
+        temp.push(".tmp");
+        let temp = PathBuf::from(temp);
+        // An unlocked draft may contain an interrupted edit. Only exclusive
+        // creation gives this run a file it can write and clean up.
+        let file = File::options()
             .read(true)
             .write(true)
-            .create(true)
-            .truncate(false)
+            .create_new(true)
             .mode(0o600)
             .custom_flags(bu_sys::OpenFlags::NOFOLLOW as i32)
             .open(&temp)
-            .map_err(failed(&temp))?;
-        lock(&temp, &temp, &file)?;
-        let bytes = old.as_ref().map_or(&[][..], |(bytes, _)| bytes);
-        file.set_permissions(Permissions::from_mode(0o600))
-            .and_then(|()| file.set_len(0))
-            .and_then(|()| file.write_all(bytes))
-            .map_err(failed(&temp))?;
-        locks.push(file);
-        Ok(Self {
+            .map_err(|e| {
+                let cwd = std::env::current_dir().ok();
+                let relative = cwd.as_ref().and_then(|dir| temp.strip_prefix(dir).ok());
+                failed(relative.unwrap_or(&temp))(e)
+            })?;
+        let mut draft = Self {
             name: name.to_owned(),
             path,
             temp,
             old,
-            _locks: locks,
+            file,
+            cleanup: true,
+            backup: None,
             installed: false,
-        })
+        };
+        lock(&draft.temp, &draft.temp, &draft.file)?;
+        draft
+            .file
+            .set_permissions(Permissions::from_mode(0o600))
+            .map_err(failed(&draft.temp))?;
+        if let Some((bytes, ..)) = &draft.old {
+            draft.file.write_all(bytes).map_err(failed(&draft.temp))?;
+        }
+        Ok(draft)
     }
 
     fn edit(&mut self, editor: &Editor, line: Option<usize>) -> Result<(), u8> {
+        self.check_copy()?;
         let mut command = Command::new(&editor.path);
         command.args(&editor.args);
         if let Some(line) = line {
@@ -502,23 +526,61 @@ impl Draft {
                 b" unchanged",
             ]));
         }
+        // Editors such as vi save by rename. Only take the new file after
+        // success, while it is a regular file with a single name.
+        if !still_here(&self.temp, &self.file) {
+            let error = failed(&self.temp);
+            let meta = fs::symlink_metadata(&self.temp).map_err(&error)?;
+            if !meta.is_file()
+                || meta.nlink() != 1
+                || meta.uid() != self.file.metadata().map_err(&error)?.uid()
+            {
+                return Err(fail(&[
+                    self.temp.as_os_str().as_bytes(),
+                    b": unsafe replacement",
+                ]));
+            }
+            let file = File::options()
+                .read(true)
+                .write(true)
+                .custom_flags(bu_sys::OpenFlags::NOFOLLOW as i32)
+                .open(&self.temp)
+                .map_err(&error)?;
+            lock(&self.temp, &self.temp, &file)?;
+            self.file = file;
+            self.cleanup = false;
+        }
+        self.check_copy()?;
         let text = read(&self.temp)
             .map_err(|why| fail(&[self.temp.as_os_str().as_bytes(), why.as_bytes()]))?;
-        if text.is_empty() && self.old.as_ref().is_some_and(|(old, _)| !old.is_empty()) {
+        if text.is_empty() && self.old.as_ref().is_some_and(|(old, ..)| !old.is_empty()) {
             let name = self.name.as_os_str().as_bytes();
             return Err(fail(&[b"the edited copy is empty, ", name, b" unchanged"]));
         }
         Ok(())
     }
 
+    fn check_copy(&self) -> Result<(), u8> {
+        if !still_here(&self.temp, &self.file)
+            || self.file.metadata().map_err(failed(&self.temp))?.nlink() != 1
+        {
+            return Err(fail(&[
+                self.temp.as_os_str().as_bytes(),
+                b": draft changed",
+            ]));
+        }
+        Ok(())
+    }
+
     /// Put the copy in the file's place, complete and on disk.
     fn install(&mut self, options: &Options) -> Result<(), u8> {
+        self.check_copy()?;
         let text = read(&self.temp)
             .map_err(|why| fail(&[self.temp.as_os_str().as_bytes(), why.as_bytes()]))?;
         let error = failed(&self.name);
         let (mut uid, mut gid, mut mode) = (None, None, MODE);
         match &self.old {
-            Some((old, meta)) => {
+            Some((old, meta, _)) => {
                 let (had, wants) = ((meta.uid(), meta.gid()), (0, 0));
                 let right = (!options.owner || had == wants)
                     && (!options.mode || meta.mode() & 0o7777 == MODE);
@@ -538,28 +600,69 @@ impl Draft {
         if options.owner {
             (uid, gid) = (Some(0), Some(0));
         }
-        // The editor may have written a new file under the name.
-        let file = File::options()
-            .write(true)
-            .custom_flags(bu_sys::OpenFlags::NOFOLLOW as i32)
-            .open(&self.temp)
+        fchown(&self.file, uid, gid)
+            .and_then(|()| self.file.set_permissions(Permissions::from_mode(mode)))
+            .and_then(|()| self.file.sync_all())
             .map_err(&error)?;
-        fchown(&file, uid, gid)
-            .and_then(|()| file.set_permissions(Permissions::from_mode(mode)))
-            .and_then(|()| file.sync_all())
-            .and_then(|()| fs::rename(&self.temp, &self.path))
-            .map_err(&error)?;
+        if let Some((.., original)) = &self.old {
+            // Keep the original inode until the last include is durable.
+            // link refuses an existing backup without changing it.
+            let backup = self.temp.with_extension("tmp.orig");
+            fs::hard_link(&self.path, &backup).map_err(failed(&backup))?;
+            self.backup = Some(backup.clone());
+            if !still_here(&backup, original) || !still_here(&self.path, original) {
+                return Err(fail(&[self.name.as_os_str().as_bytes(), b": file changed"]));
+            }
+            fs::rename(&self.temp, &self.path).map_err(&error)?;
+        } else {
+            // A new policy must not replace a file created during the edit.
+            fs::hard_link(&self.temp, &self.path).map_err(&error)?;
+        }
         self.installed = true;
+        self.sync_directory().map_err(&error)
+    }
+
+    fn sync_directory(&self) -> io::Result<()> {
         let dir = self.path.parent().unwrap_or(Path::new("/"));
-        File::open(dir)
-            .and_then(|dir| dir.sync_all())
-            .map_err(&error)
+        File::open(dir)?.sync_all()
+    }
+
+    fn restore(&mut self) {
+        if !self.installed {
+            return;
+        }
+        // Leave the backup for recovery if restoration itself fails.
+        let backup = self.backup.take();
+        let result = if !still_here(&self.path, &self.file) {
+            Err(io::Error::other("installed file changed"))
+        } else if let (Some(path), Some((.., original))) = (&backup, &self.old) {
+            if still_here(path, original) {
+                fs::rename(path, &self.path)
+            } else {
+                Err(io::Error::other("backup changed"))
+            }
+        } else {
+            fs::remove_file(&self.path)
+        };
+        if let Err(e) = result.and_then(|()| self.sync_directory()) {
+            say(&[
+                b"unable to restore ",
+                self.name.as_os_str().as_bytes(),
+                b": ",
+                bu_diag::file_error(&e).as_bytes(),
+            ]);
+        }
     }
 }
 impl Drop for Draft {
     fn drop(&mut self) {
-        if !self.installed {
+        if self.cleanup && still_here(&self.temp, &self.file) {
             let _ = fs::remove_file(&self.temp);
+        }
+        if let (Some(path), Some((.., original))) = (&self.backup, &self.old) {
+            if still_here(path, original) {
+                let _ = fs::remove_file(path);
+            }
         }
     }
 }
