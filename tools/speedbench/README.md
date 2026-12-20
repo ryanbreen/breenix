@@ -59,7 +59,10 @@ read-only cache, opens the input, and removes the previous output. Between
 the two clock reads it starts only the command. A startup sample adds the
 Bash loop around its 500 invocations, the same loop for both sides.
 
-* Exact checks compare bytes, including both additional files for tee.
+* Standard output must still be the file the worker opened, with one link.
+* Exact checks compare bytes. Both additional files for tee must hold the
+  same bytes, and each must be a regular file of its own: its link count and
+  inode show a link to the input or to the other output.
 * Unordered records must end with their delimiter. They are then sorted
   bytewise with duplicates retained. The wide find row uses NUL delimiters.
 * A command that only reads must leave inodes, sizes, modes, modification
@@ -69,6 +72,10 @@ Bash loop around its 500 invocations, the same loop for both sides.
   the run counts as new, and the other times must match exactly. The touch
   rows, the archive copy, and the cross-mount move also compare access
   times. The move uses a second tmpfs.
+* Those commands also compare where each file came from. The worker records
+  devices and inodes before the run and names the path that held each. A
+  move within one filesystem must keep its source's inode, and a copy must
+  have a new one.
 * Default stat output holds inodes and change times, so the reference
   describes the same files again right after the sample.
 * Codec streams must cross-decode to the original bytes. Decoder rows
@@ -88,7 +95,8 @@ one exception, because an immediate successful exit is its whole job.
 
 [test_hostile.py](test_hostile.py) keeps the candidates that once passed:
 commands that exit at once, skip the children, truncate the input, drop the
-last delimiter, add an archive member, or lose a time or mode. It runs an
+last delimiter, add an archive member, lose a time or mode, link an output
+to the input, or copy a file instead of renaming it. It runs an
 immediate exit against the whole catalog in the pinned image, and the named
 candidates both there and natively. The reference must pass the same rows.
 

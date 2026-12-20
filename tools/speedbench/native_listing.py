@@ -17,6 +17,8 @@ def emit(kind, began, ended, path):
     children = sorted(path.iterdir(), key=os.fsencode) if stat.S_ISDIR(meta.st_mode) else []
     if kind == "state":
         fields = [meta.st_ino, meta.st_mode, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns]
+    elif kind == "identity":
+        fields = [meta.st_nlink, f"{meta.st_dev}:{meta.st_ino}"]
     elif kind == "accessed":
         fields = [stamp(meta.st_atime_ns, began, ended)] if stat.S_ISREG(meta.st_mode) else []
     else:

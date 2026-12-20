@@ -64,7 +64,11 @@ restore() {
     esac
     # The scratch directory is outside the archives but inside the digests.
     touch -t 201001010000 .
-    if [[ -n $intact ]]; then state > "$root/before"; fi
+    if [[ -n $intact ]]; then
+        state > "$root/before"
+    else
+        identities . > "$root/sources"
+    fi
     touch "$root/began"
 }
 
@@ -113,6 +117,29 @@ state() {
     fi
 }
 
+# Path, link count, and the device and inode that hold it.
+identities() {
+    if [[ $OSTYPE == darwin* ]]; then
+        native identity '' '' "$@"
+    else
+        find "$@" -printf '%p\t%n\t%D:%i\0'
+    fi
+}
+
+# Name the path each file had before the run, or "new". A rename keeps the
+# source's inode. A copy does not, and a link shares one.
+origins() {
+    local record
+    local -A source=()
+    while IFS= read -r -d '' record; do
+        source[${record##*$'\t'}]=${record%$'\t'*$'\t'*}
+    done < "$root/sources"
+    identities "$@" > "$root/found"
+    while IFS= read -r -d '' record; do
+        printf '%s\t%s\0' "${record%$'\t'*$'\t'*}" "${source[${record##*$'\t'}]-new}"
+    done < "$root/found" | LC_ALL=C sort -z
+}
+
 members() { "$ref" --numeric-owner -tvf "$1" | LC_ALL=C sort; }
 entries() (
     shopt -s dotglob nullglob
@@ -145,7 +172,9 @@ children() {
 }
 
 normalize() {
-    local file=$1 peer=$2 count
+    local file=$1 peer=$2 count name
+    identities "$file" > "$root/closed"
+    cmp -s "$root/opened" "$root/closed" || fail 'output file was replaced'
     if [[ -n $intact ]]; then
         state > "$root/after"
         cmp -s "$root/before" "$root/after" || fail 'command changed its input'
@@ -153,8 +182,13 @@ normalize() {
     case "$verify" in
         exact)
             if [[ $setup == tee ]]; then
-                cmp -s "$file" out1 || fail 'first tee file mismatch'
-                cmp -s "$file" out2 || fail 'second tee file mismatch'
+                for name in out1 out2; do
+                    [[ -f $name && ! -L $name ]] || fail 'tee output is not a regular file'
+                    cmp -s "$file" "$name" || fail "tee $name mismatch"
+                done
+                # Link counts and inodes show whether each file is its own.
+                listing . >> "$file"
+                origins . >> "$file"
             elif [[ $setup == fork && $forks != 0 ]]; then
                 # One new process per name, besides xargs itself.
                 count=$(tr -cd '\0' < "$input" | wc -c)
@@ -174,9 +208,10 @@ normalize() {
                 create) accessed dst ;;
                 update) accessed tree ;;
                 archive) accessed dst ;;
-                cross) accessed /other/dst; listing /other/dst ;;
+                cross) accessed /other/dst; listing /other/dst; origins /other/dst ;;
             esac > "$file"
-            listing . >> "$file" ;;
+            listing . >> "$file"
+            origins . >> "$file" ;;
         # Inodes and change times belong to this copy. Ask the reference about it.
         live)
             "$ref" "${args[@]}" > "$root/expected"
@@ -228,6 +263,8 @@ sample() {
     tool=$1 rc=0
     restore
     rm -f "$output"
+    : > "$output"
+    identities "$output" > "$root/opened"
     children
     first=$pid
     { time timed 2>&3; } < "$input" > "$output" 2> "$root/cpu"
