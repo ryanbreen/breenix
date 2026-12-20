@@ -38,11 +38,23 @@ if [ -z "$check" ] && { [ -t 1 ] || [ "${DEMO_COLOR-}" = always ]; }; then
     fi
 fi
 
-work=$(mktemp -d) || exit 1
+# The commands that a demo runs put their own temporary files in its scratch directory too.
+# Its path is absolute, because a demo may change directory.
+outer=${TMPDIR-}
+work=$(mktemp -d) && work=$(CDPATH='' cd -- "$work" && pwd -P) || exit 1
+TMPDIR=$work
+export TMPDIR
 # POSIX lets rmdir refuse a directory that a process is working in, and Breenix does.
 trap 'cd / && rm -rf "$work"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# become COMMAND...: give up the scratch directory and run the command instead of this demo
+become() {
+    rm -rf "$work"
+    if [ -n "$outer" ]; then TMPDIR=$outer; else unset TMPDIR; fi
+    exec "$@"
+}
 
 # line COUNT: that many horizontal strokes
 line() {

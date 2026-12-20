@@ -103,4 +103,19 @@ demo demos --check network
 so "demos --check network stays off the network" [ ! -e "$area/calls" ]
 so "demos --check network passes" [ "$status" -eq 0 ]
 
+# The scratch area: the commands a demo runs put their own files in it.
+fresh
+stub sort 'echo "$TMPDIR" >> "$area/calls"' 'exec env PATH="${PATH#*:}" sort "$@"'
+demo demo-logs --check
+so "sort spills inside the scratch directory" [ "$(sort -u "$area/calls" | grep -c "^$area/tmp/.")" -eq 1 ]
+so "which is gone afterward" [ -z "$(ls "$area/tmp")" ]
+fresh
+mkdir "$area/sample"
+echo one > "$area/sample/one"
+scratch=.
+demo demo-backup sample
+unset scratch
+so "a relative TMPDIR works" [ "$status" -eq 0 ]
+so "a relative TMPDIR is left clean" [ "$(ls "$area" | tr '\n' ' ')" = 'bin out sample tmp ' ]
+
 [ "$failed" -eq 0 ]

@@ -16,8 +16,7 @@ if [ $# -gt 0 ]; then
     case $name in
         */*) ;;
         *) if [ -x "${self%/*}/$name" ]; then
-               rm -rf "$work"
-               exec "${self%/*}/$name" "$@"
+               become "${self%/*}/$name" "$@"
            fi ;;
     esac
     echo "demos: no demo is called ${name#demo-}. Run demos for the list." >&2

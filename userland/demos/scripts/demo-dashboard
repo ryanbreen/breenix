@@ -9,10 +9,9 @@ self=$(readlink -f "$0")
 . "${self%/*}/lib.sh"
 
 if [ -z "$once" ] && [ -t 1 ]; then
-    rm -rf "$work"
     DEMO_COLOR=always
     export DEMO_COLOR
-    exec watch --color --no-title --interval "${1:-2}" --exec "$self" --once
+    become watch --color --no-title --interval "${1:-2}" --exec "$self" --once
 fi
 
 if [ -n "$check" ]; then
