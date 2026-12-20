@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "program": "getent",
+  "binary": "getent",
+  "cases": [
+    {
+      "id": "missing",
+      "argv": [
+        "-i",
+        "-s",
+        "files",
+        "passwd",
+        {
+          "hex": "ff"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "group",
+      "argv": [
+        "--service=group:files",
+        "group",
+        "4294967294"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "ethers",
+      "argv": [
+        "ethers"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "database",
+      "argv": [
+        "unknown"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

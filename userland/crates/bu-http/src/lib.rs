@@ -2,8 +2,10 @@
 //! No pipelining. Headers (including interim responses) and trailers each
 //! have a 64 KiB budget. Entity bytes go directly to the caller's writer.
 #![forbid(unsafe_code)]
+pub mod auth;
 #[cfg(test)]
 mod tests;
+pub mod url;
 use std::io::{self, BufRead, Read, Write};
 
 fn bad() -> io::Error {
@@ -118,6 +120,31 @@ impl Response {
         }
     }
     pub fn read(input: &mut impl BufRead, head: bool, mut display: impl Write) -> io::Result<Self> {
+        Self::parse(input, head, |row| {
+            if row.is_empty() {
+                Ok(())
+            } else {
+                show(&mut display, row)
+            }
+        })
+    }
+    /// Preserve status lines, original field spelling, and CRLF for header dumps.
+    pub fn read_raw(
+        input: &mut impl BufRead,
+        head: bool,
+        headers: &mut Vec<u8>,
+    ) -> io::Result<Self> {
+        Self::parse(input, head, |row| {
+            headers.extend_from_slice(row);
+            headers.extend_from_slice(b"\r\n");
+            Ok(())
+        })
+    }
+    fn parse(
+        input: &mut impl BufRead,
+        head: bool,
+        mut display: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<Self> {
         let mut budget = 65536;
         loop {
             let first = line(input, &mut budget)?;
@@ -131,17 +158,18 @@ impl Response {
             if !(100..600).contains(&status) || status == 101 {
                 return Err(bad());
             }
-            show(&mut display, &first)?;
+            display(&first)?;
             let mut fields = Vec::new();
             let mut length = None;
             let mut chunked = false;
             loop {
                 let row = line(input, &mut budget)?;
                 if row.is_empty() {
+                    display(&row)?;
                     break;
                 }
                 let (key, value) = field(&row)?;
-                show(&mut display, &row)?;
+                display(&row)?;
                 if key.eq_ignore_ascii_case(b"content-length") {
                     for n in value.split(|&b| b == b',') {
                         let len = number(n.trim_ascii(), 10)?;

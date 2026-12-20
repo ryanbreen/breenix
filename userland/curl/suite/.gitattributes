@@ -1,0 +1,3 @@
+# These captures include the HTTP header terminator and literal CRLF bytes.
+golden/head.out binary
+golden/post.out binary

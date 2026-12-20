@@ -12,7 +12,6 @@ workspace = true
 bu-http = { path = "../crates/bu-http" }
 bu-tls = { path = "../crates/bu-tls" }
 bu-inet = { path = "../crates/bu-inet" }
-bu-hash = { path = "../crates/bu-hash" }
 bu-quote = { path = "../crates/bu-quote" }
 bu-ftp = { path = "../crates/bu-ftp" }
 bu-sys = { path = "../crates/bu-sys" }
