@@ -12,6 +12,7 @@ pub mod handlers;
 pub mod icmp;
 pub mod klog;
 pub mod netcfg;
+pub mod nis;
 pub mod procinfo;
 pub mod sysinfo;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
