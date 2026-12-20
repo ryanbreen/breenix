@@ -8,7 +8,7 @@ use bu_diag::file_error;
 use bu_lzo::{After, Error, Header, Reader, Sums, Work, MULTIPART};
 use bu_time::{Timestamp, Zone};
 use options::{Mode, Names, Options, Warnings};
-use output::{Destination, Output};
+use output::{Destination, Finished, Output};
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, File, Metadata},
@@ -370,10 +370,21 @@ impl Run {
         Attributes { mode, time }
     }
 
-    fn publish(&mut self, output: Output, meta: Attributes, owner: Option<&Metadata>) -> bool {
+    /// Complete one output. Adds it to `waiting` if it still needs its name.
+    fn finish(
+        &mut self,
+        output: Output,
+        meta: Attributes,
+        owner: Option<&Metadata>,
+        waiting: &mut Vec<Finished>,
+    ) -> bool {
         let target = output.target();
-        let Err(e) = output.publish(owner, meta.mode, meta.time) else {
-            return true;
+        let e = match output.finish(owner, meta.mode, meta.time) {
+            Ok(finished) => {
+                waiting.extend(finished);
+                return true;
+            }
+            Err(e) => e,
         };
         match target {
             Some(target) => self.refused(&target, &e),
@@ -382,6 +393,23 @@ impl Run {
             None => self.error(b"<stdout>", &file_error(&e)),
         }
         false
+    }
+
+    /// Give the finished files their names.
+    fn publish(&mut self, waiting: Vec<Finished>) -> bool {
+        let mut good = true;
+        for file in waiting {
+            if let Err(e) = file.publish() {
+                self.refused(file.target(), &e);
+                good = false;
+            }
+        }
+        good
+    }
+
+    fn finish_one(&mut self, output: Output, meta: Attributes, owner: Option<&Metadata>) -> bool {
+        let mut waiting = Vec::new();
+        self.finish(output, meta, owner, &mut waiting) && self.publish(waiting)
     }
 
     /// Where the names of the members of one input come from, at first.
@@ -454,6 +482,8 @@ impl Run {
         let mut naming = self.naming(source);
         let mut first = true;
         let mut good = true;
+        // No member replaces a file before the last one has passed.
+        let mut waiting = Vec::new();
         loop {
             let (path, known) = self.name(source, &header, first, &mut naming);
             let mut own = None;
@@ -505,17 +535,19 @@ impl Run {
             }
             let meta = self.attributes(source, Some(&header));
             if let Some(output) = own {
-                good &= self.publish(output, meta, source.meta.as_ref());
+                if !self.finish(output, meta, source.meta.as_ref(), &mut waiting) {
+                    return false;
+                }
             } else if !skipped {
                 self.members += 1;
                 self.meta = meta;
             }
             first = false;
             match reader.after() {
-                Ok(After::End) => return good,
+                Ok(After::End) => return self.publish(waiting) && good,
                 Ok(After::Garbage) => {
                     self.warning(source.name(), b"ignoring trailing garbage in lzop file");
-                    return good;
+                    return self.publish(waiting) && good;
                 }
                 Ok(After::Member(next)) => header = next,
                 Err(e) => {
@@ -671,7 +703,7 @@ impl Run {
                 }
                 let meta = self.attributes(source, None);
                 if let Some(output) = own {
-                    return self.publish(output, meta, source.meta.as_ref());
+                    return self.finish_one(output, meta, source.meta.as_ref());
                 }
                 self.members += 1;
                 self.meta = meta;
@@ -788,7 +820,7 @@ impl Run {
                     meta = self.meta;
                     owner = fs::metadata(files[0]).ok();
                 }
-                if self.publish(output, meta, owner.as_ref()) && good {
+                if self.finish_one(output, meta, owner.as_ref()) && good {
                     self.remove_inputs();
                 }
             }

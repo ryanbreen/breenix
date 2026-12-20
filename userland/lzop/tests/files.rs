@@ -207,6 +207,26 @@ fn a_bad_input_keeps_the_shared_output_and_every_input() {
 }
 
 #[test]
+fn members_replace_nothing_until_the_whole_input_passes() {
+    let dir = Dir::new("members");
+    dir.write("one", b"first\n", 0o644);
+    dir.write("two", b"second\n", 0o644);
+    dir.good(&["-o", "both.lzo", "one", "two"]);
+    let whole = fs::read(dir.path("both.lzo")).unwrap();
+    dir.write("cut.lzo", &whole[..whole.len() - 1], 0o644);
+    dir.write("one", b"saved\n", 0o644);
+    fs::remove_file(dir.path("two")).unwrap();
+    let failed = dir.lzop(&["-dfNU", "cut.lzo"]);
+    assert_eq!(failed.status.code(), Some(1));
+    assert_eq!(fs::read(dir.path("one")).unwrap(), b"saved\n");
+    assert_eq!(dir.names(), ["both.lzo", "cut.lzo", "one"]);
+    dir.good(&["-dfNU", "both.lzo"]);
+    assert_eq!(fs::read(dir.path("one")).unwrap(), b"first\n");
+    assert_eq!(fs::read(dir.path("two")).unwrap(), b"second\n");
+    assert_eq!(dir.names(), ["cut.lzo", "one", "two"]);
+}
+
+#[test]
 fn names_cannot_leave_the_directory() {
     let dir = Dir::new("names");
     dir.write("name", b"data\n", 0o644);

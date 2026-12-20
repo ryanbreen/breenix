@@ -9,8 +9,12 @@ use std::{
         fs::{fchown, MetadataExt, PermissionsExt},
     },
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU32, Ordering},
     time::SystemTime,
 };
+
+/// Keeps apart the scratch files of members that wait for the same input.
+static SCRATCH: AtomicU32 = AtomicU32::new(0);
 
 enum Kind {
     Stdout(BufWriter<FilterOutput>),
@@ -26,6 +30,14 @@ enum Kind {
 
 pub struct Output {
     kind: Kind,
+}
+
+/// Complete output that still has to get its name.
+pub struct Finished {
+    scratch: bu_sys::ScratchFile,
+    id: (u64, u64),
+    target: PathBuf,
+    force: bool,
 }
 
 pub struct Destination<'a> {
@@ -62,7 +74,8 @@ impl Destination<'_> {
                 fs::create_dir_all(parent)?;
             }
         }
-        let mut temp = target.with_file_name(format!(".lzop-{}", std::process::id()));
+        let serial = SCRATCH.fetch_add(1, Ordering::Relaxed);
+        let mut temp = target.with_file_name(format!(".lzop-{}-{serial}", std::process::id()));
         if temp == target {
             temp.set_extension("tmp");
         }
@@ -76,11 +89,6 @@ impl Destination<'_> {
             },
         })
     }
-}
-
-fn same_file(path: &Path, file: &File) -> io::Result<bool> {
-    let (a, b) = (fs::symlink_metadata(path)?, file.metadata()?);
-    Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
 }
 
 /// Remove the input unless another file has taken its name.
@@ -115,16 +123,17 @@ impl Output {
             .map_or(b"<stdout>".to_vec(), |t| t.as_os_str().as_bytes().to_vec())
     }
 
-    /// Finish the data, set the metadata, and give the file its name.
-    pub fn publish(
+    /// Finish the data and set the metadata. A file then waits for its name,
+    /// without an open descriptor.
+    pub fn finish(
         self,
         source: Option<&Metadata>,
         mode: Option<u32>,
         time: Option<SystemTime>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<Finished>> {
         let (scratch, file, target, force) = match self.kind {
-            Kind::Stdout(mut out) => return out.flush(),
-            Kind::Device(..) => return Ok(()),
+            Kind::Stdout(mut out) => return out.flush().map(|()| None),
+            Kind::Device(..) => return Ok(None),
             Kind::File {
                 scratch,
                 file,
@@ -153,14 +162,32 @@ impl Output {
             let _ = file.set_modified(time);
         }
         file.sync_all()?;
-        if !same_file(scratch.path(), &file)? {
+        let meta = file.metadata()?;
+        Ok(Some(Finished {
+            scratch,
+            id: (meta.dev(), meta.ino()),
+            target,
+            force,
+        }))
+    }
+}
+
+impl Finished {
+    pub fn target(&self) -> &Path {
+        &self.target
+    }
+
+    /// Give the file its name.
+    pub fn publish(&self) -> io::Result<()> {
+        let meta = fs::symlink_metadata(self.scratch.path())?;
+        if (meta.dev(), meta.ino()) != self.id {
             return Err(io::Error::other("output changed"));
         }
-        if force {
-            fs::rename(scratch.path(), target)
+        if self.force {
+            fs::rename(self.scratch.path(), &self.target)
         } else {
             // Unlike rename, this fails if the target has appeared meanwhile.
-            fs::hard_link(scratch.path(), target)
+            fs::hard_link(self.scratch.path(), &self.target)
         }
     }
 }
