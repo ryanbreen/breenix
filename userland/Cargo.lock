@@ -711,6 +711,7 @@ version = "0.1.0"
 dependencies = [
  "bu-flate",
  "bu-sys",
+ "bu-syslog",
  "bu-time",
  "bu-walk",
 ]

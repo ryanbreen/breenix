@@ -9,6 +9,7 @@ publish.workspace = true
 bu-flate = { path = "../bu-flate" }
 bu-walk = { path = "../bu-walk" }
 bu-sys = { path = "../bu-sys" }
+bu-syslog = { path = "../bu-syslog" }
 bu-time = { path = "../bu-time" }
 
 [lints]

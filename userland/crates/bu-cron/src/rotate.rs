@@ -382,7 +382,8 @@ fn due(interval: Interval, len: u64, last: &str, now: &str) -> io::Result<bool> 
 }
 impl Options<'_> {
     pub fn execute(&self, files: &[&OsStr]) -> io::Result<()> {
-        let mut log = if self.debug {
+        let syslog = !self.debug && self.log == Some(OsStr::new("syslog"));
+        let mut log = if self.debug || syslog {
             None
         } else {
             self.log
@@ -403,6 +404,10 @@ impl Options<'_> {
             let msg = [label, name.as_bytes(), b"\n"].concat();
             if self.verbose {
                 io::stderr().write_all(&msg)?
+            }
+            if syslog {
+                // LOG_USER | LOG_INFO
+                bu_syslog::local(14, b"logrotate", &msg[..msg.len() - 1])?;
             }
             if let Some(out) = log.as_mut() {
                 out.write_all(&msg)?
