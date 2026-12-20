@@ -21,7 +21,8 @@ Wonderland's. It then runs `cargo generate-lockfile --offline` and writes the pi
 userland/WONDERLAND:
 
     commit <Wonderland commit>
-    digest <SHA-256 over the sorted "mode object path" lines of the imported files>
+    digest <SHA-256 over the sorted "mode object path" lines of the imported files and
+            of Wonderland's userland/Cargo.toml>
     repository <URL>
 
 A --from import of a worktree with uncommitted edits adds a `worktree` line. It is for
@@ -30,14 +31,21 @@ guest proofs only, and the guard refuses it.
 The import refuses, and writes nothing, when Wonderland contains a path Breenix owns,
 lacks an import root, or adds a program with no placement in
 libs/libbreenix/src/layout.tsv. A program is placed by a `bin` row other than the bare
-`*` default, or by a `links` row that names it; the same PR adds the rows.
+`*` default, or by a `links` row that names it; the same PR adds the rows. It also
+refuses, before any write, when any destination (an imported or removed path, the
+manifest, the lock, or the pin) is not a plain path under a root, passes through a
+symlinked directory, or, for the three files it writes itself, is a symlink: it never
+writes or removes through a symlink.
 
-The guard checks that userland/Cargo.toml is Wonderland's part followed by the overlay,
-that the overlay's members are the owned packages, and that Cargo.lock is current
-(`cargo metadata --locked`). Once userland/WONDERLAND exists, it also recomputes the
-digest from Breenix's working tree, so an edit to an imported path fails; imported
-paths change only through a Wonderland commit and a new pin. With --repo it also checks
-that the pinned commit's files and manifest are the ones in Breenix's tree.
+The guard reads the committed tree, HEAD (git ls-tree and git cat-file), not the
+working tree. It checks that userland/Cargo.toml is Wonderland's part followed by the
+overlay, that the overlay's members are the owned packages, and that Cargo.lock is
+current (`cargo metadata --locked`). Once HEAD has userland/WONDERLAND, it also
+recomputes the digest from HEAD's imported files and Wonderland's part of HEAD's
+manifest, so a commit that edits an imported path or Wonderland's manifest fails;
+those change only through a Wonderland commit and a new pin. It then also refuses a
+working tree that differs from HEAD under the roots, so cargo reads HEAD's files. With
+--repo it also checks that the pinned commit's files and manifest are HEAD's.
 """
 
 from __future__ import annotations
@@ -117,16 +125,32 @@ class Rules:
         return (self.root_of(path) is not None and not self.is_owned(path)
                 and path not in self.generated)
 
+    def pinned(self, path):
+        """Whether the pin's digest covers path: every imported file, and Wonderland's
+        userland/Cargo.toml (in Breenix, its part of the generated manifest)."""
+        return path == MANIFEST or self.imported(path)
+
+    def unsafe_destination(self, path):
+        """Why the import may not write or remove path, or None: it must be a plain
+        relative path under an import root, with no ".", "..", or ".git" part."""
+        parts = path.split(b"/")
+        if any(part in (b"", b".", b"..") or part.lower() == b".git" for part in parts):
+            return f"{show(path)} is not a plain path in the tree"
+        if self.root_of(path) is None:
+            return f"{show(path)} is not under an import root"
+        return None
+
     def pathspecs(self):
         return [root.rstrip(b"/") for root in self.roots]
 
-    def owned_packages(self, breenix):
-        """Owned package directories directly under userland/, as member names."""
+    def owned_packages(self, has_file):
+        """Owned package directories directly under userland/, as member names.
+        has_file(path) says whether the tree being read has that file."""
         names = []
         for entry in self.owned:
             name = entry[len(b"userland/"):-1]
             if (entry.startswith(b"userland/") and entry.endswith(b"/") and b"/" not in name
-                    and (Path(breenix) / os.fsdecode(entry) / "Cargo.toml").is_file()):
+                    and has_file(entry + b"Cargo.toml")):
                 names.append(os.fsdecode(name))
         return names
 
@@ -241,16 +265,24 @@ def read_blobs(repo, oids):
 
 
 def digest(listing, rules):
-    lines = sorted((path, mode, oid) for path, (mode, oid) in listing.items() if rules.imported(path))
+    """SHA-256 over the sorted "mode object path" lines of the pinned paths: the imported
+    files and Wonderland's userland/Cargo.toml."""
+    lines = sorted((path, mode, oid) for path, (mode, oid) in listing.items() if rules.pinned(path))
     hasher = hashlib.sha256()
     for path, mode, oid in lines:
         hasher.update(f"{mode} {oid} ".encode() + path + b"\n")
     return hasher.hexdigest()
 
 
+def as_wonderland(listing, wonderland, algorithm):
+    """A Breenix listing with its generated manifest replaced by Wonderland's part of it,
+    as the regular file Wonderland commits, so it compares with Wonderland's listing."""
+    return {**listing, MANIFEST: (REGULAR, object_id(wonderland.encode(), algorithm))}
+
+
 def differences(want, got, rules, limit=10):
     paths = sorted(path for path in want.keys() | got.keys()
-                   if rules.imported(path) and want.get(path) != got.get(path))
+                   if rules.pinned(path) and want.get(path) != got.get(path))
     return [show(path) for path in paths[:limit]], len(paths)
 
 
@@ -399,12 +431,9 @@ def unplaced_programs(breenix, before_members, after_members, load, owned):
 
 # ----- the pin -----
 
-def read_pin(breenix):
-    path = Path(breenix) / os.fsdecode(PIN)
-    if not path.exists():
-        return None
+def parse_pin(text):
     pin = {}
-    for line in path.read_text().splitlines():
+    for line in text.splitlines():
         key, _, value = line.partition(" ")
         pin[key] = value
     for key in ("commit", "digest", "repository"):
@@ -413,11 +442,19 @@ def read_pin(breenix):
     return pin
 
 
+def write_file(full, data, mode=0o644):
+    """Write a regular file, never through a symlink (O_NOFOLLOW refuses one)."""
+    descriptor = os.open(full, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+    with os.fdopen(descriptor, "wb") as file:
+        file.write(data)
+    os.chmod(full, mode)
+
+
 def write_pin(breenix, commit, value, repository, worktree):
     lines = [f"commit {commit}", f"digest {value}", f"repository {repository}"]
     if worktree:
         lines.append("worktree uncommitted edits included; pin a Wonderland commit before merging")
-    (Path(breenix) / os.fsdecode(PIN)).write_text("\n".join(lines) + "\n")
+    write_file(os.path.join(os.fsencode(breenix), PIN), ("\n".join(lines) + "\n").encode())
 
 
 # ----- import -----
@@ -435,18 +472,33 @@ def write_entry(full, mode, data):
     if mode == SYMLINK:
         os.symlink(data, full)
         return
-    with open(full, "wb") as file:
-        file.write(data)
-    os.chmod(full, 0o755 if mode == EXECUTABLE else 0o644)
+    write_file(full, data, 0o755 if mode == EXECUTABLE else 0o644)
 
 
-def refuse_unsafe_writes(breenix, changed, removed):
-    """Refuse, before anything is written, a write or deletion that would pass through a
-    symlinked directory (and so leave the tree) or land on a directory that keeps files
-    the import does not remove."""
+def refuse_unsafe_writes(breenix, rules, changed, removed):
+    """Refuse, before anything is written, any destination the import would write or
+    remove that is not a plain path under an import root, that would pass through a
+    symlinked directory (and so leave the tree), or that would land on a directory that
+    keeps files the import does not remove. The files the import writes itself (the
+    manifest, the lock, and the pin) must not be symlinks or directories: the import
+    never writes through a symlink. An imported path that is a symlink is replaced, not
+    followed, as Wonderland's commit says."""
     base = os.fsencode(breenix)
+    outputs = [MANIFEST, LOCK, PIN]
+    destinations = [*changed, *removed, *outputs]
+    for path in destinations:
+        reason = rules.unsafe_destination(path)
+        if reason:
+            raise Refused(f"{reason}; the import writes only under {RULES}'s roots")
+    for path in outputs:
+        full = os.path.join(base, path)
+        if os.path.islink(full):
+            raise Refused(f"{show(path)} is a symlink in Breenix's tree; the import never "
+                          f"writes through one")
+        if os.path.isdir(full):
+            raise Refused(f"{show(path)} is a directory in Breenix's tree; it must be a file")
     linked = {}
-    for path in [*changed, *removed]:
+    for path in destinations:
         parts = path.split(b"/")[:-1]
         for depth in range(1, len(parts) + 1):
             prefix = b"/".join(parts[:depth])
@@ -488,6 +540,9 @@ def run_import(breenix, rules, source, commit, worktree):
         raise Refused(f"Wonderland {commit[:12]} contains Breenix's paths: {', '.join(owned[:10])}")
     if MANIFEST not in listing:
         raise Refused(f"Wonderland {commit[:12]} has no {show(MANIFEST)}")
+    if listing[MANIFEST][0] != REGULAR:
+        raise Refused(f"Wonderland {commit[:12]}'s {show(MANIFEST)} is not a regular, "
+                      f"non-executable file")
 
     def load(paths):
         if contents is not None:
@@ -504,7 +559,8 @@ def run_import(breenix, rules, source, commit, worktree):
     overlay = read_text(Path(breenix) / os.fsdecode(OVERLAY), show(OVERLAY))
     manifest = compose(wonderland_text, overlay)
     owned_members, _ = parse_overlay(overlay)
-    if sorted(owned_members) != sorted(rules.owned_packages(breenix)):
+    if sorted(owned_members) != sorted(rules.owned_packages(
+            lambda path: (Path(breenix) / os.fsdecode(path)).is_file())):
         raise Refused(f"{show(OVERLAY)}'s members are not the owned packages of {RULES}")
     current_manifest = read_text(Path(breenix) / os.fsdecode(MANIFEST), show(MANIFEST))
     _, _, before_members = members_line(current_manifest, show(MANIFEST))
@@ -521,7 +577,7 @@ def run_import(breenix, rules, source, commit, worktree):
     removed = sorted((path for path in current if rules.imported(path) and path not in imported),
                      reverse=True)
     changed = [path for path, entry in imported.items() if current.get(path) != entry]
-    refuse_unsafe_writes(breenix, changed, removed)
+    refuse_unsafe_writes(breenix, rules, changed, removed)
     for path in removed:
         os.unlink(os.path.join(base, path))
         remove_empty_parents(breenix, path, rules)
@@ -529,17 +585,19 @@ def run_import(breenix, rules, source, commit, worktree):
     for path in sorted(changed):
         write_entry(os.path.join(base, path), imported[path][0], data[path])
     if manifest != current_manifest:
-        (Path(breenix) / os.fsdecode(MANIFEST)).write_text(manifest)
+        write_file(os.path.join(base, MANIFEST), manifest.encode())
     result = subprocess.run(["cargo", "generate-lockfile", "--offline"], env=ENV,
                             cwd=Path(breenix) / "userland")
     if result.returncode != 0:
         raise Refused("cargo generate-lockfile failed; the files are imported, so fix the "
                       "manifest and run the import again")
 
-    value = digest(imported, rules)
+    value = digest(listing, rules)
     after, _ = worktree_listing(breenix, rules)
+    written = read_text(Path(breenix) / os.fsdecode(MANIFEST), show(MANIFEST))
+    after = as_wonderland(after, split(written, overlay), object_format(breenix))
     if digest(after, rules) != value:
-        paths, count = differences(imported, after, rules)
+        paths, count = differences(listing, after, rules)
         raise Refused(f"after the import, {count} imported paths differ from Wonderland "
                       f"(a .gitignore rule may hide them): {', '.join(paths)}")
     write_pin(breenix, commit, value, rules.repository, worktree)
@@ -548,6 +606,14 @@ def run_import(breenix, rules, source, commit, worktree):
 
 
 # ----- the guard -----
+
+def uncommitted(breenix, rules):
+    """Paths under the roots where the index or the working tree differs from HEAD,
+    untracked files included and ignored ones not."""
+    out = git(breenix, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames",
+              "--", *rules.pathspecs())
+    return sorted(record[3:] for record in out.split(b"\0") if record)
+
 
 def check(breenix, rules, repo):
     problems = []
@@ -559,18 +625,40 @@ def check(breenix, rules, repo):
             problems.append(str(error))
             return None
 
+    # The guard reads the committed tree, HEAD: its modes and blob IDs (git ls-tree) and
+    # its blobs (git cat-file). Cargo's lock check below reads the working tree.
+    head = attempt(lambda: commit_listing(breenix, "HEAD", rules)) or {}
+
+    def committed_text(path):
+        if path not in head:
+            raise Refused(f"{show(path)} is not in HEAD")
+        mode, oid = head[path]
+        if mode == SYMLINK:
+            raise Refused(f"{show(path)} is a symlink in HEAD; it must be a file")
+        try:
+            return read_blobs(breenix, [oid])[oid].decode("utf-8")
+        except UnicodeDecodeError:
+            raise Refused(f"{show(path)} in HEAD is not UTF-8, which it must be") from None
+
+    def committed_file(path):
+        return path in head and head[path][0] != SYMLINK
+
     for entry in rules.owned:
-        if entry != PIN and not (Path(breenix) / os.fsdecode(entry)).exists():
-            problems.append(f"{RULES} names {show(entry)}, which does not exist")
-    overlay = attempt(lambda: read_text(Path(breenix) / os.fsdecode(OVERLAY), show(OVERLAY)))
-    manifest = attempt(lambda: read_text(Path(breenix) / os.fsdecode(MANIFEST), show(MANIFEST)))
+        present = (any(path.startswith(entry) for path in head) if entry.endswith(b"/")
+                   else entry in head)
+        if entry != PIN and not present:
+            problems.append(f"{RULES} names {show(entry)}, which HEAD does not have")
+    overlay = attempt(lambda: committed_text(OVERLAY))
+    manifest = attempt(lambda: committed_text(MANIFEST))
     wonderland = None
     if overlay is not None and manifest is not None:
         wonderland = attempt(lambda: split(manifest, overlay))
         owned = attempt(lambda: parse_overlay(overlay)[0])
-        if owned is not None and sorted(owned) != sorted(rules.owned_packages(breenix)):
+        packages = sorted(rules.owned_packages(committed_file))
+        if owned is not None and sorted(owned) != packages:
             problems.append(f"{show(OVERLAY)}'s members {sorted(owned)} are not the owned "
-                            f"packages of {RULES} {sorted(rules.owned_packages(breenix))}")
+                            f"packages of {RULES} {packages}")
+    # Cargo reads the working tree; with a pin, the check below makes it HEAD's.
     result = subprocess.run(["cargo", "metadata", "--format-version", "1", "--offline", "--locked"],
                             cwd=Path(breenix) / "userland", env=ENV,
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -578,37 +666,44 @@ def check(breenix, rules, repo):
         tail = result.stderr.decode(errors="backslashreplace").strip().splitlines()[-1:]
         problems.append(f"{show(LOCK)} is not what the manifest resolves to: {' '.join(tail)}")
 
-    pin = attempt(lambda: read_pin(breenix))
+    pin = attempt(lambda: parse_pin(committed_text(PIN))) if PIN in head else None
     if pin is not None:
+        dirty = attempt(lambda: uncommitted(breenix, rules))
+        if dirty:
+            problems.append(f"the working tree differs from HEAD under the import roots: "
+                            f"{', '.join(map(show, dirty[:10]))}; the guard checks the "
+                            f"committed tree, so commit or discard these first")
         if "worktree" in pin:
             problems.append(f"{show(PIN)} pins a worktree with uncommitted edits; pin a commit")
         if pin["repository"] != rules.repository:
             problems.append(f"{show(PIN)} names {pin['repository']}, not {rules.repository}")
-        here, _ = worktree_listing(breenix, rules)
-        if digest(here, rules) != pin["digest"]:
-            problems.append(f"imported paths differ from the pin {pin['commit'][:12]}: imported "
-                            f"paths change only through a Wonderland commit and a new pin"
-                            + ("" if repo else "; run with --repo CLONE to list them"))
-        if repo:
-            def against_clone():
-                commit = resolve_commit(repo, pin["commit"])
-                theirs = commit_listing(repo, commit, rules)
-                if digest(theirs, rules) != pin["digest"]:
-                    problems.append(f"{show(PIN)}'s digest is not that of {commit[:12]}")
-                paths, count = differences(theirs, here, rules)
-                if count:
-                    problems.append(f"{count} imported paths differ from {commit[:12]}: {', '.join(paths)}")
-                if MANIFEST in theirs and wonderland is not None:
-                    blob = read_blobs(repo, [theirs[MANIFEST][1]])[theirs[MANIFEST][1]]
-                    if blob != wonderland.encode():
-                        problems.append(f"Wonderland's part of {show(MANIFEST)} is not {commit[:12]}'s")
-            attempt(against_clone)
-    elif not (Path(breenix) / os.fsdecode(PIN)).exists():
-        if attempt(lambda: git(breenix, "rev-list", "-1", "HEAD", "--", os.fsdecode(PIN)).strip()):
+        if wonderland is not None:
+            here = as_wonderland(head, wonderland, object_format(breenix))
+            if digest(here, rules) != pin["digest"]:
+                problems.append(f"imported paths or Wonderland's part of {show(MANIFEST)} differ "
+                                f"from the pin {pin['commit'][:12]}: they change only through a "
+                                f"Wonderland commit and a new pin"
+                                + ("" if repo else "; run with --repo CLONE to list them"))
+            if repo:
+                def against_clone():
+                    commit = resolve_commit(repo, pin["commit"])
+                    theirs = commit_listing(repo, commit, rules)
+                    if digest(theirs, rules) != pin["digest"]:
+                        problems.append(f"{show(PIN)}'s digest is not that of {commit[:12]}")
+                    paths, count = differences(theirs, here, rules)
+                    if count:
+                        problems.append(f"{count} pinned paths differ from {commit[:12]}: "
+                                        f"{', '.join(paths)}")
+                attempt(against_clone)
+    elif PIN not in head:
+        if os.path.lexists(os.path.join(os.fsencode(breenix), PIN)):
+            problems.append(f"{show(PIN)} is not committed; the guard checks the committed "
+                            f"tree, so commit the import first")
+        elif attempt(lambda: git(breenix, "rev-list", "-1", "HEAD", "--", os.fsdecode(PIN)).strip()):
             problems.append(f"{show(PIN)} is gone, but Breenix's history has pinned Wonderland, "
                             f"and the guard checks imported paths only against a pin")
         if repo:
-            problems.append(f"--repo needs a pin, and {show(PIN)} does not exist")
+            problems.append(f"--repo needs a pin, and HEAD has no {show(PIN)}")
 
     for problem in problems:
         print(f"wonderland-import: {problem}", file=sys.stderr)

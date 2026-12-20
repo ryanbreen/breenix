@@ -148,20 +148,31 @@ class WonderlandImportTest(unittest.TestCase):
         pin = (self.breenix / "userland/WONDERLAND").read_text().splitlines()
         self.assertEqual(pin[0], f"commit {self.first}")
         self.assertEqual(pin[2], "repository https://example.invalid/wonderland")
+        # The guard reads HEAD, so an uncommitted pin is not yet a pin.
+        result = tool(self.breenix, "--check")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"userland/WONDERLAND is not committed", result.stderr)
+        commit_all(self.breenix)
         self.assertEqual(tool(self.breenix, "--check", "--repo", self.wonderland).returncode, 0)
 
-        # An edit to an imported path in Breenix fails the guard, with or without the clone.
+        # An edit to an imported path in Breenix fails the guard, uncommitted or
+        # committed, with or without the clone.
         (self.breenix / "userland/cat/src/main.rs").write_text("fn main() { }\n")
         result = tool(self.breenix, "--check")
         self.assertEqual(result.returncode, 1)
-        self.assertIn(b"imported paths differ from the pin", result.stderr)
+        self.assertIn(b"differs from HEAD under the import roots: userland/cat/src/main.rs",
+                      result.stderr)
+        commit_all(self.breenix)
+        result = tool(self.breenix, "--check")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"differ from the pin", result.stderr)
         result = tool(self.breenix, "--check", "--repo", self.wonderland)
-        self.assertIn(b"userland/cat/src/main.rs", result.stderr)
+        self.assertIn(b": userland/cat/src/main.rs", result.stderr)
 
         # Once Breenix has pinned Wonderland, removing the pin does not turn the guard off.
         (self.breenix / "userland/cat/src/main.rs").write_text("fn main() {}\n")
-        commit_all(self.breenix)
         (self.breenix / "userland/WONDERLAND").unlink()
+        commit_all(self.breenix)
         result = tool(self.breenix, "--check")
         self.assertEqual(result.returncode, 1)
         self.assertIn(b"history has pinned Wonderland", result.stderr)
@@ -204,6 +215,7 @@ class WonderlandImportTest(unittest.TestCase):
         self.assertIn('members = ["btest", "cat", "crates/bu-x", "tac", "yes"]', text)
         self.assertTrue(text.endswith("[profile.release.package.btest]\nopt-level = 3\n"))
         self.assertIn('name = "tac"', (self.breenix / "userland/Cargo.lock").read_text())
+        commit_all(self.breenix)
         self.assertEqual(tool(self.breenix, "--check", "--repo", self.wonderland).returncode, 0)
 
     def test_refusals_write_nothing(self):
@@ -247,6 +259,97 @@ class WonderlandImportTest(unittest.TestCase):
         self.assertIn(b"libs/libvt is a symlink", result.stderr)
         self.assertEqual((outside / "src/lib.rs").read_text(), "pub fn vt() {}\n")
 
+    def test_import_refuses_unsafe_destinations_before_writing(self):
+        # Wonderland changes its manifest and drops a file, so a write or a deletion made
+        # before a refusal shows in Breenix's status.
+        outside = self.scratch / "outside"
+        outside.mkdir()
+        path = self.wonderland / "userland/Cargo.toml"
+        path.write_text(path.read_text().replace('panic = "abort"', 'panic = "unwind"'))
+        (self.wonderland / "userland/NOTICE").unlink()
+        change = commit_all(self.wonderland)
+        for name in ("userland/Cargo.toml", "userland/Cargo.lock", "userland/WONDERLAND"):
+            with self.subTest(name):
+                inside = self.breenix / name
+                saved = inside.read_bytes() if inside.exists() else None
+                target = outside / Path(name).name
+                target.write_bytes(b"outside\n" if saved is None else saved)
+                if saved is not None:
+                    inside.unlink()
+                os.symlink(target, inside)
+                before = self.status()
+                result = tool(self.breenix, "--commit", change, "--repo", self.wonderland)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"{name} is a symlink".encode(), result.stderr)
+                self.assertEqual(self.status(), before)
+                self.assertEqual(target.read_bytes(), b"outside\n" if saved is None else saved)
+                inside.unlink()
+                if saved is not None:
+                    inside.write_bytes(saved)
+
+        # git mktree takes a ".." entry, so a Wonderland commit can name a path that
+        # leaves the roots.
+        blob = git(self.wonderland, "hash-object", "-w", "--stdin", input_bytes=b"escaped\n").strip()
+        up = git(self.wonderland, "mktree", input_bytes=b"100644 blob " + blob + b"\tescaped.txt\n").strip()
+        userland = git(self.wonderland, "ls-tree", f"{self.first}:userland")
+        userland = git(self.wonderland, "mktree",
+                       input_bytes=userland + b"040000 tree " + up + b"\t..\n").strip()
+        top = b"".join(line for line in git(self.wonderland, "ls-tree", self.first).splitlines(True)
+                       if not line.endswith(b"\tuserland\n"))
+        tree = git(self.wonderland, "mktree",
+                   input_bytes=top + b"040000 tree " + userland + b"\tuserland\n").strip()
+        escape = git(self.wonderland, "commit-tree", tree.decode(), "-p", self.first,
+                     "-m", "escape").decode().strip()
+        before = self.status()
+        result = tool(self.breenix, "--commit", escape, "--repo", self.wonderland)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(b"userland/../escaped.txt", result.stderr)
+        self.assertFalse((self.breenix / "escaped.txt").exists())
+        self.assertEqual(self.status(), before)
+
+    def pin_first(self):
+        result = tool(self.breenix, "--commit", self.first, "--repo", self.wonderland)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commit_all(self.breenix)
+        self.assertEqual(tool(self.breenix, "--check").returncode, 0)
+
+    def test_guard_pins_wonderlands_manifest(self):
+        # The review's panic change fails the guard offline, uncommitted and committed.
+        self.pin_first()
+        manifest = self.breenix / "userland/Cargo.toml"
+        saved = manifest.read_bytes()
+        manifest.write_bytes(saved.replace(b'panic = "abort"', b'panic = "unwind"'))
+        result = tool(self.breenix, "--check")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"differs from HEAD", result.stderr)
+        commit_all(self.breenix)
+        result = tool(self.breenix, "--check")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"differ from the pin", result.stderr)
+        result = tool(self.breenix, "--check", "--repo", self.wonderland)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"differ from " + self.first[:12].encode() + b": userland/Cargo.toml",
+                      result.stderr)
+        manifest.write_bytes(saved)
+        commit_all(self.breenix)
+        self.assertEqual(tool(self.breenix, "--check", "--repo", self.wonderland).returncode, 0)
+
+    def test_guard_checks_the_committed_tree(self):
+        # The review's masked commit: HEAD changes userland/NOTICE, and the working tree
+        # keeps the pinned bytes with git status quiet (skip-worktree).
+        self.pin_first()
+        notice = self.breenix / "userland/NOTICE"
+        notice.write_text("different\n")
+        commit_all(self.breenix)
+        git(self.breenix, "update-index", "--skip-worktree", "userland/NOTICE")
+        notice.write_text("notice\n")
+        self.assertEqual(self.status(), "")
+        for extra in ((), ("--repo", self.wonderland)):
+            result = tool(self.breenix, "--check", *extra)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(b"differ from the pin", result.stderr)
+        self.assertIn(b"differ from " + self.first[:12].encode() + b": userland/NOTICE", result.stderr)
+
     def test_guard_rejects_manifest_drift(self):
         path = self.breenix / "userland/Cargo.toml"
         good = path.read_text()
@@ -257,13 +360,16 @@ class WonderlandImportTest(unittest.TestCase):
                                  b"must be sorted"),
             "an owned member dropped": (good.replace('"btest", ', ""), b"lacks the overlay's members"),
         }
+        # The guard reads HEAD, so each drift is committed.
         for name, (text, message) in cases.items():
             with self.subTest(name):
                 path.write_text(text)
+                commit_all(self.breenix, name)
                 result = tool(self.breenix, "--check")
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(message, result.stderr)
         path.write_text(good)
+        commit_all(self.breenix)
         self.assertEqual(tool(self.breenix, "--check").returncode, 0)
 
     def test_worktree_import_is_marked_and_refused_by_the_guard(self):
@@ -273,6 +379,7 @@ class WonderlandImportTest(unittest.TestCase):
         self.assertEqual((self.breenix / "userland/yes/src/main.rs").read_text(),
                          "fn main() { loop {} }\n")
         self.assertIn("worktree", (self.breenix / "userland/WONDERLAND").read_text())
+        commit_all(self.breenix)
         result = tool(self.breenix, "--check")
         self.assertEqual(result.returncode, 1)
         self.assertIn(b"pins a worktree with uncommitted edits", result.stderr)
