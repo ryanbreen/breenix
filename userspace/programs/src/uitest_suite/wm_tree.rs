@@ -26,8 +26,8 @@ fn status() -> Result<abi::CompositorStatus, String> {
     window::call(op::COMPOSITOR_STATUS, &mut status).map_err(|e| e.to_string())?;
     Ok(status)
 }
-/// Two windows of one client size, the second cascaded 50 logical pixels down and right of the
-/// first. Where bwm's chrome puts their frames is bwm's to say.
+/// Two windows of one client size, in unscaled pixels, the second cascaded 50 logical
+/// pixels down and right of the first. Where bwm's chrome puts their frames is bwm's to say.
 fn expect(tree: &Tree, owners: [u64; 2], scale: i64, screen: [i64; 2], minimized: bool) -> Result<(), String> {
     let shown = desktop_snapshot(tree)?;
     let top = usize::from(!minimized);
@@ -44,7 +44,7 @@ fn expect(tree: &Tree, owners: [u64; 2], scale: i64, screen: [i64; 2], minimized
         std::array::from_fn(|i| shown["windows"][index]["content"][i].as_i64().unwrap_or(i64::MIN))
     };
     let ([x, y, w, h], upper) = (content(0), content(1));
-    if tree.root.bounds != [0, 0, screen[0], screen[1]] || [w, h] != [320 * scale, 200 * scale]
+    if tree.root.bounds != [0, 0, screen[0], screen[1]] || [w, h] != [320, 200]
         || upper != [x + 50 * scale, y + 50 * scale, w, h] {
         return Err(format!("tree-mismatch desktop screen={:?} content={:?} and {upper:?}", tree.root.bounds, [x, y, w, h]));
     }
