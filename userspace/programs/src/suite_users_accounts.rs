@@ -501,16 +501,26 @@ fn accounts_password() -> CaseResult {
     )
 }
 fn password_budget() -> CaseResult {
+    use std::time::{Duration, Instant};
+
+    let limit = Duration::from_secs(1);
     let password = b"fixture password";
     let setting = format!("$6$rounds={}$abcdefghijklmnop", bu_crypt::DEFAULT_ROUNDS);
+    // Password writers and the login decoy use bu-crypt. Account checks
+    // use the library verifier. Each must fit the budget independently.
+    let start = Instant::now();
     let hash = bu_crypt::crypt(password, &setting)?;
+    let hashing = start.elapsed();
     check(hash.starts_with("$6$rounds=500000$"), "wrong password cost")?;
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let valid = libbreenix::crypto::sha512_crypt::verify(password, &hash);
     let elapsed = start.elapsed();
-    breenix_suite::suite::value("verify", elapsed.as_micros() as i64, "us", Some((0, 1_000_000)));
+    for (name, time) in [("hash", hashing), ("verify", elapsed)] {
+        breenix_suite::suite::value(name, time.as_micros() as i64, "us", Some((0, 1_000_000)));
+    }
     check(valid, "default password did not verify")?;
-    check(elapsed <= std::time::Duration::from_secs(1), "password check exceeded one second")
+    check(hashing <= limit, "password hashing exceeded one second")?;
+    check(elapsed <= limit, "password check exceeded one second")
 }
 fn accounts_password_refused() -> CaseResult {
     let a = password_fixture("pw_a")?;

@@ -28,8 +28,10 @@ shipped file says `ROOT_LOGIN no`, so root logs in on the console only. bsshd re
 
 `login` and `su` use the cost stored in the account's hash. When the account
 is missing or locked, they perform a decoy SHA-512-crypt calculation at the
-default cost of 500,000 rounds. Renewing an expired password writes a fresh
-salt and uses that same default. The shadow file stays root-owned at mode 0600.
+default cost of 500,000 rounds. An older hash with fewer rounds can take
+less time to check than the decoy. Renewing an expired password writes a
+fresh salt and uses the current default. The shadow file stays root-owned
+at mode 0600.
 
 ## Programs
 
