@@ -21,9 +21,11 @@ impl File<'_> {
         let (offset, address) = if self.wide { (wide, 8) } else { (narrow, 4) };
         self.number(bytes, offset, len.unwrap_or(address))
     }
+    /// The file sets the size of a row, but the fields end within 64 bytes.
     fn table(&self, offset: u64, size: usize, count: usize) -> Vec<Vec<u8>> {
+        let start = |i| offset.checked_add(i * size as u64);
         (0..count as u64)
-            .map_while(|i| self.input.slice(offset.checked_add(i * size as u64)?, size))
+            .map_while(|i| self.input.slice(start(i)?, size.min(64)))
             .collect()
     }
 }
@@ -178,26 +180,13 @@ pub fn identify(input: &Input, details: bool, limits: &Limits) -> Option<Match> 
         return Some(Match::new(text, mime));
     }
 
-    let notes = |tables: &[Vec<u8>], kind: u64, offset: (usize, usize), size: (usize, usize)| {
-        tables
-            .iter()
-            .filter(|row| file.number(row, kind_offset(kind), 4) == Some(kind))
-            .filter_map(|row| {
-                let offset = file.field(row, offset.0, offset.1, None)?;
-                let size = file.field(row, size.0, size.1, None)?;
-                if size > limits.elf_shsize {
-                    return None;
-                }
-                input.slice(offset, usize::try_from(size).ok()?)
-            })
-            .collect::<Vec<_>>()
-    };
     // Section headers list each note. A file without any has only segments.
-    let mut found = notes(&sections, SHT_NOTE, (16, 24), (20, 32));
-    if found.is_empty() {
-        found = notes(&programs, PT_NOTE, (4, 8), (16, 32));
+    let mut notes = Notes::new(limits);
+    if !notes.read(&file, &sections, SHT_NOTE, (16, 24), (20, 32)) {
+        notes.read(&file, &programs, PT_NOTE, (4, 8), (16, 32));
     }
-    let (notes, cut) = describe_notes(&file, &found, limits.elf_notes);
+    let cut = notes.cut;
+    let notes = notes.build + &notes.system;
     let finish = |mut text: Vec<u8>| {
         if cut {
             text.extend(format!(", too many notes ({})", limits.elf_notes).bytes());
@@ -320,28 +309,83 @@ impl Segments {
     }
 }
 
-/// gABI "Note Section": three words, a name, and a descriptor, each padded to
-/// four bytes. The GNU types are in the Linux Standard Base, "Vendor Note".
-/// The second result says that the limit left some out.
-fn describe_notes(file: &File, notes: &[Vec<u8>], limit: usize) -> (String, bool) {
-    let (mut build, mut system) = (String::new(), String::new());
-    let mut left = limit;
-    for note in notes {
-        let mut rest = &note[..];
-        while !rest.is_empty() {
-            if left == 0 {
-                return (build + &system, true);
+/// What the notes say, and how much more of them may be read.
+struct Notes {
+    build: String,
+    system: String,
+    left: usize,
+    bytes: u64,
+    /// The limit on the number of notes left some out.
+    cut: bool,
+}
+impl Notes {
+    fn new(limits: &Limits) -> Self {
+        Self {
+            build: String::new(),
+            system: String::new(),
+            left: limits.elf_notes,
+            bytes: limits.elf_shsize,
+            cut: false,
+        }
+    }
+    /// Read the notes that a table lists, one range at a time. Rows can name the
+    /// same range again, so all of them share `bytes`. Says if there were any.
+    fn read(
+        &mut self,
+        file: &File,
+        table: &[Vec<u8>],
+        kind: u64,
+        offset: (usize, usize),
+        size: (usize, usize),
+    ) -> bool {
+        let mut any = false;
+        for row in table {
+            if file.number(row, kind_offset(kind), 4) != Some(kind) {
+                continue;
             }
-            left -= 1;
+            let range = file
+                .field(row, offset.0, offset.1, None)
+                .zip(file.field(row, size.0, size.1, None));
+            let Some((offset, size)) = range.filter(|&(_, size)| size <= self.bytes) else {
+                continue;
+            };
+            if self.left == 0 && size != 0 {
+                self.cut = true;
+                return true;
+            }
+            let Some(content) = usize::try_from(size)
+                .ok()
+                .and_then(|size| file.input.slice(offset, size))
+            else {
+                continue;
+            };
+            self.bytes -= size;
+            any = true;
+            self.describe(file, &content);
+            if self.cut {
+                break;
+            }
+        }
+        any
+    }
+    /// gABI "Note Section": three words, a name, and a descriptor, each padded to
+    /// four bytes. The GNU types are in the Linux Standard Base, "Vendor Note".
+    fn describe(&mut self, file: &File, mut rest: &[u8]) {
+        while !rest.is_empty() {
+            if self.left == 0 {
+                self.cut = true;
+                return;
+            }
+            self.left -= 1;
             let word = |i: usize| file.number(rest, 4 * i, 4).map(|n| n as usize);
             let (Some(name_len), Some(len), Some(kind)) = (word(0), word(1), word(2)) else {
-                break;
+                return;
             };
             let start = 12 + name_len.next_multiple_of(4);
             let (Some(name), Some(content)) =
                 (rest.get(12..12 + name_len), rest.get(start..start + len))
             else {
-                break;
+                return;
             };
             match (name, kind) {
                 (b"GNU\0", 1) => {
@@ -356,7 +400,7 @@ fn describe_notes(file: &File, notes: &[Vec<u8>], limit: usize) -> (String, bool
                             3 => "kFreeBSD",
                             _ => "<unknown>",
                         };
-                        system = format!(", for GNU/{os} {a}.{b}.{c}");
+                        self.system = format!(", for GNU/{os} {a}.{b}.{c}");
                     }
                 }
                 (b"GNU\0", 3) if (4..=20).contains(&len) => {
@@ -367,7 +411,7 @@ fn describe_notes(file: &File, notes: &[Vec<u8>], limit: usize) -> (String, bool
                         _ => "unknown",
                     };
                     let hex: String = content.iter().map(|b| format!("{b:02x}")).collect();
-                    build = format!(", BuildID[{method}]={hex}");
+                    self.build = format!(", BuildID[{method}]={hex}");
                 }
                 _ => {}
             }
@@ -376,7 +420,6 @@ fn describe_notes(file: &File, notes: &[Vec<u8>], limit: usize) -> (String, bool
                 .unwrap_or_default();
         }
     }
-    (build + &system, false)
 }
 
 /// DWARF 5 section 7.5: the debugging entries are in `.debug_info`.
@@ -398,4 +441,54 @@ fn has_debug_info(file: &File, sections: &[Vec<u8>], names: usize, limits: &Limi
             .and_then(|start| table.get(start as usize..))
             .is_some_and(|name| name.starts_with(b".debug_info\0"))
     })
+}
+
+/// Section rows can all name one range, and can claim any size for themselves.
+#[test]
+fn repeated_notes_share_one_budget() {
+    use std::cell::Cell;
+    const ROWS: usize = 64;
+    let size = 1 << 20;
+    let mut file = vec![0; size];
+    file[..8].copy_from_slice(b"\x7fELF\x02\x01\x01\0");
+    let mut put = |at: usize, bytes: &[u8]| file[at..at + bytes.len()].copy_from_slice(bytes);
+    put(16, &1u16.to_le_bytes());
+    put(18, &62u16.to_le_bytes());
+    put(20, &1u32.to_le_bytes());
+    put(40, &64u64.to_le_bytes());
+    put(58, &64u16.to_le_bytes());
+    put(60, &(ROWS as u16 + 1).to_le_bytes());
+    for row in 1..=ROWS {
+        let at = 64 + 64 * row;
+        put(at + 4, &7u32.to_le_bytes());
+        put(at + 24, &8192u64.to_le_bytes());
+        put(at + 32, &(size as u64 - 8192).to_le_bytes());
+    }
+    let read = Cell::new(0);
+    let read_at = |offset: u64, buffer: &mut [u8]| {
+        read.set(read.get() + buffer.len());
+        buffer.copy_from_slice(&file[offset as usize..][..buffer.len()]);
+        Ok(())
+    };
+    let input = Input {
+        head: &file[..8192],
+        size: Some(size as u64),
+        read_at: Some(&read_at),
+    };
+    let check = |elf_notes, elf_shsize| {
+        read.set(0);
+        let limits = Limits {
+            elf_notes,
+            elf_shsize,
+            ..Limits::default()
+        };
+        let found = identify(&input, true, &limits).unwrap();
+        (
+            found.description.ends_with(b"too many notes (0)"),
+            read.get(),
+        )
+    };
+    assert_eq!(check(0, 128 << 20), (true, 0));
+    let (_, total) = check(usize::MAX, 3 << 20);
+    assert!((1..=3 << 20).contains(&total), "{total} bytes were read");
 }
