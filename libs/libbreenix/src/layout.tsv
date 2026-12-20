@@ -415,6 +415,16 @@ bin deluser usr/sbin 0755 0
 bin delgroup usr/sbin 0755 0
 bin sudo usr/bin 4755 0
 bin crontab usr/bin 4755 0
+bin logrotate usr/sbin 0755 0
+bin anacron usr/sbin 0755 0
+bin cron usr/sbin 0755 0
+bin cronnext usr/bin 0755 0
+bin telinit sbin 0755 0
+bin tracepath usr/bin 0755 0
+bin clockdiff usr/bin 0755 0
+bin domainname bin 0755 0
+bin nisdomainname bin 0755 0
+bin ypdomainname bin 0755 0
 bin crond usr/sbin 0755 0
 bin logger usr/bin 0755 0
 bin run-parts usr/bin 0755 0
@@ -469,7 +479,7 @@ links usr/libexec/breenix/bu bu blkid fsck fsck-minix mkfs mkfs-minix mountpoint
 links usr/libexec/breenix/bu bu mkpasswd useradd userdel usermod groupadd groupdel groupmod pwck grpck chage
 links usr/libexec/breenix/bu bu passwd chpasswd chsh chfn gpasswd newgrp sg vipw vigr adduser
 links usr/libexec/breenix/bu bu [ adjtimex ar arch awk b2sum base32 base64 basename basenc bc
-links usr/libexec/breenix/bu bu bracket btest bunzip2 bzcat bzip2 cal cat chgrp chmod chown chroot
+links usr/libexec/breenix/bu bu bracket bunzip2 bzcat bzip2 cal cat chgrp chmod chown chroot
 links usr/libexec/breenix/bu bu chrt chvt cksum clear cmp column comm cp cpio cut date dc dd
 links usr/libexec/breenix/bu bu deallocvt df diff dir dircolors dirname dmesg dos2unix du dumpkeys
 links usr/libexec/breenix/bu bu echo ed egrep env ex expand expr false fbset fgconsole fgrep find
@@ -479,11 +489,12 @@ links usr/libexec/breenix/bu bu kbd_mode kill killall less link ln loadkeys logn
 links usr/libexec/breenix/bu bu lspci lsusb lzcat lzma lzop man md5sum mkdir mkfifo mknod mktemp more mv
 links usr/libexec/breenix/bu bu nice nl nohup nproc od openvt paste patch pgrep pidof pidwait pkill
 links usr/libexec/breenix/bu bu pmap printenv printf ps psh pstree pwd pwdx readlink realpath
-links usr/libexec/breenix/bu bu renice reset resize rev rm rmdir script scriptreplay sed seq setconsole
-links usr/libexec/breenix/bu bu setfont setkeycodes setlogcons setsid sha1sum sha224sum sha256sum
+links usr/libexec/breenix/bu bu renice reset resize rev rm rmdir script scriptreplay sed seq
+links usr/libexec/breenix/bu bu setfont setkeycodes setsid sha1sum sha224sum sha256sum
 links usr/libexec/breenix/bu bu sha384sum sha512sum showkey shuf sleep sort split stat stdbuf
 links usr/libexec/breenix/bu bu curl dig dnsdomainname ftp ftpd getent host inetd nc nslookup ntpd ping rdate sendmail ss telnet telnetd tftp tftpd traceroute wget whois
-links usr/libexec/breenix/bu bu init shutdown reboot halt poweroff killall5 watchdog
+links usr/libexec/breenix/bu bu shutdown reboot halt poweroff killall5 watchdog
+links usr/libexec/breenix/bu bu logrotate anacron cron cronnext telinit tracepath clockdiff domainname nisdomainname ypdomainname
 links usr/libexec/breenix/bu bu crond crontab klogd logger run-parts start-stop-daemon syslogd
 links usr/libexec/breenix/bu bu arp ifconfig ifdown ifup ip netstat route
 links usr/libexec/breenix/bu bu fallocate lslocks slabtop
