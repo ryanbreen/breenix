@@ -3,6 +3,7 @@
 use bu_diag::FilterOutput;
 use bu_sys::{Entry, Status};
 use std::{
+    collections::HashSet,
     ffi::{OsStr, OsString},
     fs::{self, File, Metadata, Permissions},
     io::{self, BufWriter, Write},
@@ -20,6 +21,9 @@ static SERIAL: AtomicU32 = AtomicU32::new(0);
 
 /// The most links that lead to one target.
 const LINKS: usize = 40;
+
+/// The device and inode of a file.
+pub type Id = (u64, u64);
 
 enum Kind {
     Stdout(BufWriter<FilterOutput>),
@@ -46,16 +50,32 @@ struct Goal {
 /// Complete output that still has to reach its target.
 pub struct Finished {
     scratch: bu_sys::ScratchFile,
-    id: (u64, u64),
+    id: Id,
     goal: Goal,
 }
 
 pub struct Destination<'a> {
     pub target: &'a Path,
     pub force: bool,
+    /// Files that must not be replaced, also with `force`.
+    pub inputs: &'a HashSet<Id>,
     /// Set if the part of the target below this directory comes from a
     /// compressed file.
     pub root: Option<&'a Path>,
+}
+
+/// Why there is no output file.
+#[derive(Debug)]
+pub enum Refusal {
+    /// The target is this input.
+    Input(Id),
+    Io(io::Error),
+}
+
+impl From<io::Error> for Refusal {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
 }
 
 /// A path as the last call names it: relative to an open directory, or whole.
@@ -156,7 +176,7 @@ impl Place {
         Err(io::Error::other("Too many levels of symbolic links"))
     }
 
-    fn holds(&self, name: &Path, id: (u64, u64)) -> io::Result<()> {
+    fn holds(&self, name: &Path, id: Id) -> io::Result<()> {
         let status = self.at(name).status()?;
         if (status.st_dev, status.st_ino) == id {
             Ok(())
@@ -180,22 +200,35 @@ impl Place {
 }
 
 impl Destination<'_> {
-    pub fn create(&self) -> io::Result<Output> {
+    pub fn create(&self) -> Result<Output, Refusal> {
         let Self {
             target,
             force,
+            inputs,
             root,
         } = *self;
         let mut place = Place::find(root, target, true)?;
         // Without -f, a link is in the way whether or not it leads somewhere.
         if !force && place.entry().status().is_ok() {
-            return Err(io::ErrorKind::AlreadyExists.into());
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
         }
-        let device = match place.follow()? {
+        let found = place.follow()?;
+        let id = match &found {
+            Found::Nothing => None,
+            Found::Entry(status) => Some((status.st_dev, status.st_ino)),
+            Found::Nameless(file) => {
+                let meta = file.metadata()?;
+                Some((meta.dev(), meta.ino()))
+            }
+        };
+        if let Some(id) = id.filter(|id| inputs.contains(id)) {
+            return Err(Refusal::Input(id));
+        }
+        let device = match found {
             Found::Nothing => None,
             Found::Entry(status) if status.is_file() => None,
             Found::Entry(status) if status.is_dir() => {
-                return Err(io::ErrorKind::IsADirectory.into())
+                return Err(io::Error::from(io::ErrorKind::IsADirectory).into())
             }
             Found::Entry(_) => Some(place.entry().open_write()?),
             Found::Nameless(file) => Some(file),
@@ -229,13 +262,16 @@ impl Destination<'_> {
     }
 }
 
-/// Remove the input unless another file has taken its name.
-pub fn remove_input(path: &Path, opened: (u64, u64)) -> io::Result<()> {
+/// Remove the input unless another file has taken its name. The result is
+/// true if that was the last name, so that a new file can get the same inode.
+pub fn remove_input(path: &Path, opened: Id) -> io::Result<bool> {
     let meta = fs::metadata(path)?;
     if (meta.dev(), meta.ino()) != opened {
         return Err(io::Error::other("file changed during conversion"));
     }
-    fs::remove_file(path)
+    let last = meta.nlink() == 1 && !fs::symlink_metadata(path)?.is_symlink();
+    fs::remove_file(path)?;
+    Ok(last)
 }
 
 impl Output {
@@ -494,6 +530,22 @@ impl<W: Write> Write for Tracked<'_, W> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_input_is_gone_with_its_last_name() {
+        let dir = std::env::temp_dir().join(format!("lzop-remove-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let [file, hard, link] = ["file", "hard", "link"].map(|name| dir.join(name));
+        fs::write(&file, b"data").unwrap();
+        fs::hard_link(&file, &hard).unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let meta = fs::metadata(&file).unwrap();
+        let id = (meta.dev(), meta.ino());
+        assert!(!remove_input(&hard, id).unwrap());
+        assert!(!remove_input(&link, id).unwrap());
+        assert!(remove_input(&file, id).unwrap());
+        fs::remove_dir(dir).unwrap();
+    }
+
     /// A target can change between the last check and its new name.
     #[test]
     fn a_name_that_fails_restores_the_earlier_ones() {
@@ -505,6 +557,7 @@ mod tests {
             let destination = Destination {
                 target: &target,
                 force: true,
+                inputs: &HashSet::new(),
                 root: None,
             };
             let mut output = destination.create().unwrap();

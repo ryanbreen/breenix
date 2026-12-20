@@ -8,8 +8,9 @@ use bu_diag::file_error;
 use bu_lzo::{After, Error, Header, Reader, Sums, Work, MULTIPART};
 use bu_time::{Timestamp, Zone};
 use options::{Mode, Names, Options, Warnings};
-use output::{Destination, Finished, Output};
+use output::{Destination, Finished, Id, Output, Refusal};
 use std::{
+    collections::HashSet,
     ffi::{OsStr, OsString},
     fs::{self, File, Metadata},
     io::{self, BufReader, IsTerminal, Read, Write},
@@ -95,7 +96,9 @@ struct Run {
     members: u64,
     meta: Attributes,
     /// Inputs to remove once their output is complete.
-    done: Vec<(PathBuf, u64, u64)>,
+    done: Vec<(PathBuf, Id)>,
+    /// The files that the operands name. Output must not replace them.
+    inputs: HashSet<Id>,
     /// An input of the current output had other bytes after its last member.
     /// They could be a lost member, so no file is replaced or removed.
     leftover: bool,
@@ -113,6 +116,10 @@ fn print(parts: &[&[u8]]) {
     if let Ok(mut err) = bu_sys::stderr() {
         let _ = err.write_all(&parts.concat());
     }
+}
+
+fn id(meta: &Metadata) -> Id {
+    (meta.dev(), meta.ino())
 }
 
 fn bytes(path: &Path) -> &[u8] {
@@ -232,26 +239,24 @@ impl Run {
         let destination = Destination {
             target,
             force: self.opts.force,
+            inputs: &self.inputs,
             root,
         };
-        let same = source.meta.as_ref().is_some_and(|from| {
-            fs::metadata(target).is_ok_and(|to| (from.dev(), from.ino()) == (to.dev(), to.ino()))
-        });
-        if same && self.opts.force {
-            let verb = match self.opts.mode {
-                Mode::Compress => "can't compress to same file",
-                _ => "can't decompress to same file",
-            };
-            self.error(source.name(), verb);
-            return None;
-        }
         match destination.create() {
-            Ok(output) => Some(output),
-            Err(e) => {
-                self.refused(target, &e);
-                None
+            Ok(output) => return Some(output),
+            Err(Refusal::Input(other)) if source.meta.as_ref().map(id) == Some(other) => {
+                let verb = match self.opts.mode {
+                    Mode::Compress => "can't compress to same file",
+                    _ => "can't decompress to same file",
+                };
+                self.error(source.name(), verb);
             }
+            Err(Refusal::Input(_)) => {
+                self.error(bytes(target), "is another input file; not overwritten");
+            }
+            Err(Refusal::Io(e)) => self.refused(target, &e),
         }
+        None
     }
 
     fn refused(&mut self, target: &Path, e: &io::Error) {
@@ -757,7 +762,8 @@ impl Run {
         let Some((input, meta)) = self.open(path) else {
             return false;
         };
-        let (dev, ino) = (meta.dev(), meta.ino());
+        let id = id(&meta);
+        self.inputs.insert(id);
         let source = Source {
             path: Some(path),
             meta: Some(meta),
@@ -767,7 +773,7 @@ impl Run {
         }
         let good = self.convert(input, &source, single, several) && !self.leftover;
         if good && self.opts.unlink && matches!(self.opts.mode, Mode::Compress | Mode::Decompress) {
-            self.done.push((path.to_owned(), dev, ino));
+            self.done.push((path.to_owned(), id));
             if single.is_none() {
                 self.remove_inputs();
             }
@@ -776,9 +782,13 @@ impl Run {
     }
 
     fn remove_inputs(&mut self) {
-        for (path, dev, ino) in std::mem::take(&mut self.done) {
-            if let Err(e) = output::remove_input(&path, (dev, ino)) {
-                self.error(bytes(&path), &file_error(&e));
+        for (path, id) in std::mem::take(&mut self.done) {
+            match output::remove_input(&path, id) {
+                Ok(true) => {
+                    self.inputs.remove(&id);
+                }
+                Ok(false) => {}
+                Err(e) => self.error(bytes(&path), &file_error(&e)),
             }
         }
     }
@@ -788,6 +798,10 @@ impl Run {
         let converts = matches!(self.opts.mode, Mode::Compress | Mode::Decompress);
         let mut single = None;
         if converts {
+            // Output replaces files one input at a time, so the later inputs
+            // have to be known before the first one.
+            let named = files.iter().filter_map(|f| fs::metadata(f).ok());
+            self.inputs = named.map(|meta| id(&meta)).collect();
             if let Some(target) = self.opts.output.clone() {
                 let source = Source {
                     path: files.first().map(Path::new).filter(|_| !standard),
@@ -850,7 +864,9 @@ impl Run {
                     meta = self.meta;
                     owner = fs::metadata(files[0]).ok();
                 }
-                if self.finish_one(output, meta, owner.as_ref()) && good {
+                let complete = self.finish_one(output, meta, owner.as_ref());
+                // Other bytes in one input keep the others too.
+                if complete && good && !self.leftover {
                     self.remove_inputs();
                 }
             }
@@ -932,6 +948,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         members: 0,
         meta: Attributes::default(),
         done: Vec::new(),
+        inputs: HashSet::new(),
         leftover: false,
     };
     run.all(&files);

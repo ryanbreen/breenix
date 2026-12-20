@@ -198,9 +198,10 @@ runs the reference with `-dN` and `-x`, with and without `-f`.
 | A directory, or a link to one | Refused | Refused |
 
 A refusal exits with 1 and leaves `f` as it was. Ours does the same in each row,
-with two differences. It leaves the permissions of a device alone, because a
-compressed file should not change those of `/dev/null`. And the data reaches a
-file, link target, device, or FIFO only after the whole input has passed.
+with three differences. It leaves the permissions of a device alone, because a
+compressed file should not change those of `/dev/null`. The data reaches a
+file, link target, device, or FIFO only after the whole input has passed. And if
+`f` is one of the input files, or a link to one, ours refuses it despite `-f`.
 
 ## What ours does differently
 

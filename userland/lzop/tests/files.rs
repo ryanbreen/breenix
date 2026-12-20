@@ -506,3 +506,82 @@ fn a_pipe_gets_data_only_after_the_last_check() {
         assert!(kind.is_fifo(), "{input}");
     }
 }
+
+/// Compress each name on its own. The file `one.lzo` then holds `one`.
+fn singles(dir: &Dir, names: &[&str]) {
+    for name in names {
+        dir.write(name, name.as_bytes(), 0o644);
+        dir.good(&["-U", name]);
+    }
+}
+
+#[test]
+fn a_stored_name_that_leads_to_another_input_is_refused() {
+    // The input behind the link comes later, and then earlier.
+    for (options, inputs) in [
+        ("-dfNU", ["one.lzo", "two.lzo"]),
+        ("-dfN", ["one.lzo", "two.lzo"]),
+        ("-dfN", ["two.lzo", "one.lzo"]),
+    ] {
+        let dir = Dir::new("other-input");
+        singles(&dir, &["one", "two"]);
+        let [one, two] = ["one.lzo", "two.lzo"].map(|name| fs::read(dir.path(name)).unwrap());
+        symlink("two.lzo", dir.path("one")).unwrap();
+        let run = dir.lzop(&[&[options][..], &inputs].concat());
+        assert_eq!(run.status.code(), Some(1), "{options} {inputs:?}");
+        assert!(fs::symlink_metadata(dir.path("one")).unwrap().is_symlink());
+        assert_eq!(fs::read(dir.path("one.lzo")).unwrap(), one);
+        // The other input still has its own conversion.
+        assert_eq!(fs::read(dir.path("two")).unwrap(), b"two");
+        if options == "-dfNU" {
+            assert_eq!(dir.names(), ["one", "one.lzo", "two"]);
+        } else {
+            assert_eq!(fs::read(dir.path("two.lzo")).unwrap(), two);
+        }
+    }
+}
+
+#[test]
+fn a_shared_output_that_is_any_input_changes_nothing() {
+    let dir = Dir::new("shared-input");
+    singles(&dir, &["one", "two", "three"]);
+    let inputs = ["one.lzo", "two.lzo", "three.lzo"];
+    let before = inputs.map(|name| fs::read(dir.path(name)).unwrap());
+    for target in inputs {
+        symlink(target, dir.path("out")).unwrap();
+        for options in ["-dfU", "-df", "-fU"] {
+            let run = dir.lzop(&[&[options, "-o", "out"], &inputs[..]].concat());
+            assert_eq!(run.status.code(), Some(1), "{options}: {target}");
+            assert_eq!(dir.names(), ["one.lzo", "out", "three.lzo", "two.lzo"]);
+            let after = inputs.map(|name| fs::read(dir.path(name)).unwrap());
+            assert!(after == before, "{options}: {target}");
+        }
+        fs::remove_file(dir.path("out")).unwrap();
+    }
+}
+
+#[test]
+fn bytes_after_any_input_of_a_shared_output_keep_every_input() {
+    let dir = Dir::new("shared-trailing");
+    singles(&dir, &["one", "two", "three"]);
+    let two = fs::read(dir.path("two.lzo")).unwrap();
+    let mut next = fs::read(dir.path("three.lzo")).unwrap();
+    next[1] ^= 1;
+    for tail in [&next[..], b"junk"] {
+        dir.write("two.lzo", &[&two, tail].concat(), 0o644);
+        for args in [
+            &["-dfU", "-o", "out", "one.lzo", "two.lzo", "three.lzo"][..],
+            &["-dfUq", "-o", "out", "two.lzo", "one.lzo", "three.lzo"],
+        ] {
+            assert_eq!(dir.lzop(args).status.code(), Some(2), "{args:?}");
+            assert_eq!(fs::read(dir.path("out")).unwrap().len(), 11, "{args:?}");
+            let names = dir.names();
+            assert_eq!(
+                names,
+                ["one.lzo", "out", "three.lzo", "two.lzo"],
+                "{args:?}"
+            );
+            fs::remove_file(dir.path("out")).unwrap();
+        }
+    }
+}

@@ -44,11 +44,15 @@ Other differences have no row:
   until the whole input has passed. One member that fails, or whose name is
   taken, keeps the others from their names. An input that fails also keeps the
   old output of `-o`. Data for a device or FIFO waits in TMPDIR.
+- Ours replaces no file that is also an input, whether by name, by a link, or by
+  a second hard link. That output is refused despite `-f`, and the status is 1.
+  So `lzop -f f f.lzo` leaves an older `f.lzo` as it is.
 - For other bytes after the last member, both print a warning and exit with 2.
-  Ours then keeps the input despite `-U`, and replaces no file despite `-f`. If
-  the input has several members, or stops inside the magic bytes of another
-  one, the bytes can be a damaged member. Ours then restores no file and exits
-  with 1. With `-c` and `-t` the status is the reference's.
+  Ours then keeps the input despite `-U`, and replaces no file despite `-f`. With
+  `-o`, such bytes in one input keep the others too. If the input has several
+  members, or stops inside the magic bytes of another one, the bytes can be a
+  damaged member. Ours then restores no file and exits with 1. With `-c` and
+  `-t` the status is the reference's.
 - An input that was cut exactly between two members looks complete to both.
 - Ours follows no link to a directory in a stored path. A link at the stored
   name itself is followed under `-f`, as in the reference.

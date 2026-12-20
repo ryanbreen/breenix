@@ -80,7 +80,8 @@ Put output files in DIR. Without DIR, use the current directory.
 .TP
 .B \-f, \-\-force
 Replace existing output files. If the name is a symbolic link, replace what it
-leads to. Also allow compressed data on a terminal.
+leads to. Also allow compressed data on a terminal. A file that is itself an
+input is never replaced.
 .TP
 .B \-S, \-\-suffix=SUFFIX
 Use SUFFIX in place of .lzo. Suffixes of other archive formats, such as .gz,
@@ -106,7 +107,8 @@ Keep the inputs. This is the default, and it overrides \-U.
 .TP
 .B \-U, \-\-unlink, \-\-delete
 Remove each input after its output is complete. With \-c, this needs \-f. An
-input with other bytes after its last member stays.
+input with other bytes after its last member stays. With \-o, all inputs then
+stay.
 .TP
 .B \-\-no\-stdin
 Fail if no FILE is named.
