@@ -151,6 +151,25 @@ fn listing_and_testing_win_over_restoring() {
 }
 
 #[test]
+fn a_test_checks_sums_even_without_checksums() {
+    let dir = Dir::new("test-sums");
+    dir.write("f", b"abc", 0o644);
+    dir.good(&["f"]);
+    let mut bad = fs::read(dir.path("f.lzo")).unwrap();
+    let last = bad.len() - 5;
+    bad[last] = b'b';
+    dir.write("f.lzo", &bad, 0o644);
+    for args in [["-tF", "f.lzo"], ["-Ft", "f.lzo"]] {
+        let out = dir.lzop(&args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(err.contains("Checksum error"), "{args:?}: {err}");
+    }
+    // Restoring still takes -F at its word.
+    assert_eq!(dir.lzop(&["-dcF", "f.lzo"]).stdout, b"abb");
+}
+
+#[test]
 fn names_cannot_leave_the_directory() {
     let dir = Dir::new("names");
     dir.write("name", b"data\n", 0o644);

@@ -436,7 +436,8 @@ impl Run {
         source: &Source,
         single: &mut Option<Output>,
     ) -> bool {
-        let sums = if self.opts.sums == 0 {
+        // As in the reference, -F does not weaken a test.
+        let sums = if self.opts.sums == 0 && self.opts.mode != Mode::Test {
             Sums::Skip
         } else {
             Sums::Check
