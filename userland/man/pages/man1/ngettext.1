@@ -1,0 +1,43 @@
+.TH NGETTEXT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+ngettext \- print the singular or plural of a message
+.SH SYNOPSIS
+.B ngettext [\-eE] [\-d TEXTDOMAIN] [\-c CONTEXT] [TEXTDOMAIN] MSGID MSGID-PLURAL COUNT
+.SH DESCRIPTION
+Print MSGID if COUNT is 1, and MSGID-PLURAL otherwise, without a newline. A COUNT
+that is not a whole number selects the plural.
+.PP
+Breenix reads no message catalogs, so the text is never translated. GNU ngettext
+prints the same text when it finds no catalog.
+.PP
+Options end at the first operand.
+.SH OPTIONS
+.TP
+.B \-e
+Expand these escapes in the message: \\a, \\b, \\f, \\n, \\r, \\t, \\v, \\\\,
+and a backslash with one to three octal digits. A NUL byte ends the message.
+.TP
+.B \-E
+Accepted for compatibility. Escapes stay as they are without \-e.
+.TP
+.B \-d, \-\-domain=TEXTDOMAIN
+Accepted. It would name the catalog.
+.TP
+.B \-c, \-\-context=CONTEXT
+Accepted. It would choose between messages with the same text.
+.TP
+.B \-h, \-\-help
+Print a summary of the options.
+.TP
+.B \-V, \-\-version
+Print the release.
+.SH ENVIRONMENT
+TEXTDOMAIN, TEXTDOMAINDIR, and LANGUAGE have no effect.
+.SH EXIT STATUS
+Exit 0 on success, and 1 after an error.
+.SH EXAMPLE
+.nf
+printf "$(ngettext '%d file' '%d files' "$n")\\n" "$n"
+.fi
+.SH SEE ALSO
+gettext(1), printf(1)

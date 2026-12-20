@@ -1,0 +1,3 @@
+png-2-8:  PNG image data, 3 x 2, 8-bit/color RGB, non-interlaced\012- data
+gz-plain: gzip compressed data, original size modulo 2^32 6\012- data
+ascii:    ASCII text

@@ -1,0 +1,4 @@
+{"entries": [
+  {"path": "no-read", "kind": "file", "text": "words\n", "mode": "0000"},
+  {"path": "run-only", "kind": "file", "text": "words\n", "mode": "0111"}
+]}

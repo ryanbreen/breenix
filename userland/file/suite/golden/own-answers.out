@@ -1,0 +1,9 @@
+usr-sh:        POSIX shell script, ASCII text executable
+env-sh:        POSIX shell script, ASCII text executable
+gz-name-extra: gzip compressed data, extra field, was "member", max speed, from Unix, original size modulo 2^32 6
+page.html:     ASCII text
+data.json:     ASCII text
+main.c:        ASCII text
+utf32le:       data
+java.class:    data
+zst-old:       data

@@ -1,0 +1,17 @@
+sh:          POSIX shell script, ASCII text executable
+bash:        Bourne-Again shell script, ASCII text executable
+env-bash:    Bourne-Again shell script, ASCII text executable
+dash:        Dash shell script, ASCII text executable
+python3:     Python script, ASCII text executable
+env-python3: Python script, ASCII text executable
+perl:        Perl script text executable
+ruby:        Ruby script, ASCII text executable
+awk:         awk script, ASCII text executable
+node:        Node.js script executable, ASCII text
+lua:         Lua script, ASCII text executable
+php:         PHP script, ASCII text executable
+other-arg:   a /opt/tool/runner -x y script, ASCII text executable
+env-other:   a runner script, ASCII text executable
+sh-utf8:     POSIX shell script, Unicode text, UTF-8 text executable
+sh-crlf:     POSIX shell script, ASCII text executable, with CRLF line terminators
+sh-nul:      POSIX shell script executable (binary data)

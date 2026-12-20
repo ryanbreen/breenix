@@ -1,0 +1,8 @@
+elf-interp:     application/x-executable; charset=binary
+elf-pie:        application/x-pie-executable; charset=binary
+elf-abitag-bid: application/x-executable; charset=binary
+elf-bid8:       application/x-executable; charset=binary
+pe-64:          application/vnd.microsoft.portable-executable; charset=binary
+coff-64:        application/x-coff; charset=binary
+macho:          application/x-mach-binary; charset=binary
+macho-fat:      application/x-mach-binary; charset=binary

@@ -1,0 +1,6 @@
+link:     symbolic link to ascii
+dir-link: symbolic link to dir
+dangling: broken symbolic link to nothing
+loop:     broken symbolic link to loop
+dir:      directory
+sticky:   sticky, directory

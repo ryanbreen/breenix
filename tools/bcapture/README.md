@@ -98,7 +98,8 @@ image (see `userland/crates/bu-crc/suite/golden/ORACLE`) were
 | ncompress | 5.0-3 |
 | lzip | 1.25-3 |
 
-The lzop suite was captured later, with lzop 1.04-2+b1.
+The lzop suite was captured later, with lzop 1.04-2+b1. The suites of file,
+envsubst, gettext, and ngettext used file 1:5.46-5 and gettext-base 0.23.1-2.
 
 ## Homebrew and existing captures
 

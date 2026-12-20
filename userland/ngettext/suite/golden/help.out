@@ -1,0 +1,9 @@
+Usage: ngettext [OPTION]... [TEXTDOMAIN] MSGID MSGID-PLURAL COUNT
+Print MSGID when COUNT is 1, and MSGID-PLURAL otherwise. Breenix reads no
+message catalogs, so the text stays untranslated.
+  -d, --domain=TEXTDOMAIN   Accepted. No catalog is looked up.
+  -c, --context=CONTEXT     Accepted. No catalog is looked up.
+  -e                        Expand backslash escapes, as echo -e does.
+  -E                        Accepted for compatibility.
+  -h, --help                Show this summary.
+  -V, --version             Print the release.

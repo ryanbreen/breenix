@@ -265,6 +265,7 @@ dependencies = [
  "ed",
  "egrep",
  "env",
+ "envsubst",
  "ex",
  "expand",
  "expr",
@@ -275,6 +276,7 @@ dependencies = [
  "fdisk",
  "fgconsole",
  "fgrep",
+ "file",
  "fincore",
  "find",
  "findfs",
@@ -292,6 +294,7 @@ dependencies = [
  "gawk",
  "getconf",
  "getopt",
+ "gettext",
  "getty",
  "gpasswd",
  "grep",
@@ -380,6 +383,7 @@ dependencies = [
  "nc",
  "netstat",
  "newgrp",
+ "ngettext",
  "nice",
  "nl",
  "nohup",
@@ -789,6 +793,13 @@ version = "0.1.0"
 dependencies = [
  "bu-sys",
  "libbreenix",
+]
+
+[[package]]
+name = "bu-magic"
+version = "0.1.0"
+dependencies = [
+ "bu-time",
 ]
 
 [[package]]
@@ -1502,6 +1513,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "envsubst"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "ex"
 version = "0.1.4"
 dependencies = [
@@ -1598,6 +1619,22 @@ name = "fgrep"
 version = "0.1.4"
 dependencies = [
  "grep",
+]
+
+[[package]]
+name = "file"
+version = "0.1.0"
+dependencies = [
+ "bu-bzip2",
+ "bu-diag",
+ "bu-flate",
+ "bu-io",
+ "bu-locale",
+ "bu-magic",
+ "bu-mount",
+ "bu-opt",
+ "bu-sys",
+ "bu-xz",
 ]
 
 [[package]]
@@ -1783,6 +1820,15 @@ version = "0.1.4"
 dependencies = [
  "bu-diag",
  "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "gettext"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sys",
 ]
@@ -2625,6 +2671,16 @@ name = "newgrp"
 version = "0.1.0"
 dependencies = [
  "bu-shadow",
+]
+
+[[package]]
+name = "ngettext"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+ "gettext",
 ]
 
 [[package]]

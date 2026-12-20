@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "program": "envsubst",
+  "binary": "envsubst",
+  "cases": [
+    {"id": "plain", "argv": [], "source": "gnu", "env": {"NAME": "box", "_x1": "two words", "EMPTY": "", "DOLLAR": "$NAME"}},
+    {"id": "literals", "argv": [], "source": "gnu", "env": {"NAME": "box", "_x1": "two words", "EMPTY": "", "DOLLAR": "$NAME"}},
+    {"id": "no-newline", "argv": [], "source": "gnu", "env": {"NAME": "box", "_x1": "two words", "EMPTY": "", "DOLLAR": "$NAME"}},
+    {"id": "bytes", "argv": [], "source": "gnu", "env": {"NAME": {"hex": "fffe"}}},
+    {"id": "empty-input", "argv": [], "source": "gnu", "env": {"NAME": "box", "_x1": "two words", "EMPTY": "", "DOLLAR": "$NAME"}},
+    {"id": "shell-format", "argv": ["$NAME ${UNSET}"], "source": "gnu", "env": {"NAME": "box", "_x1": "two words", "EMPTY": "", "DOLLAR": "$NAME"}},
+    {"id": "shell-format-words", "argv": ["NAME"], "source": "gnu", "env": {"NAME": "box", "_x1": "two words", "EMPTY": "", "DOLLAR": "$NAME"}},
+    {"id": "shell-format-empty", "argv": [""], "source": "gnu", "env": {"NAME": "box", "_x1": "two words", "EMPTY": "", "DOLLAR": "$NAME"}},
+    {"id": "variables", "argv": ["-v", "$NAME ${_x1}$NAME ${a:-1} $1 text"], "source": "gnu"},
+    {"id": "variables-long", "argv": ["--variables", {"hex": "2441ff2442"}], "source": "gnu"},
+    {"id": "variables-missing", "argv": ["-v"], "source": "gnu"},
+    {"id": "too-many", "argv": ["$A", "$B"], "source": "gnu"},
+    {"id": "bad-option", "argv": ["-x"], "source": "gnu"},
+    {"id": "ambiguous", "argv": ["--v"], "source": "gnu"},
+    {"id": "help", "argv": ["--help"], "source": "manual"},
+    {"id": "version", "argv": ["--version"], "source": "manual"}
+  ]
+}

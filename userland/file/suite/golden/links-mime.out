@@ -1,0 +1,3 @@
+link:     inode/symlink; charset=binary
+dangling: inode/symlink
+dir-link: inode/symlink; charset=binary

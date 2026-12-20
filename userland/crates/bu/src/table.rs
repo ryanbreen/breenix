@@ -93,6 +93,7 @@ const COMMANDS: &[Command] = &[
     ("ed", "ed", Pipe::Ignore, ed::main),
     ("egrep", "grep", Pipe::Default, egrep::main),
     ("env", "env", Pipe::Inherit, env::main),
+    ("envsubst", "envsubst", Pipe::Default, envsubst::main),
     ("ex", "vi", Pipe::Ignore, ex::main),
     ("expand", "expand", Pipe::Default, expand::main),
     ("expr", "expr", Pipe::Default, expr::main),
@@ -106,6 +107,7 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("fgconsole", "chvt", Pipe::Default, fgconsole::main),
     ("fgrep", "grep", Pipe::Default, fgrep::main),
+    ("file", "file", Pipe::Default, file::main),
     ("fincore", "fincore", Pipe::Default, fincore::main),
     ("find", "find", Pipe::Default, find::main),
     #[cfg(target_os = "breenix")]
@@ -130,6 +132,7 @@ const COMMANDS: &[Command] = &[
     ("gawk", "gawk", Pipe::Default, gawk::main),
     ("getconf", "getconf", Pipe::Default, getconf::main),
     ("getopt", "getopt", Pipe::Default, getopt::main),
+    ("gettext", "gettext", Pipe::Default, gettext::main),
     #[cfg(target_os = "breenix")]
     ("getty", "agetty", Pipe::Ignore, getty::main),
     #[cfg(target_os = "breenix")]
@@ -259,6 +262,7 @@ const COMMANDS: &[Command] = &[
     ("netstat", "netstat", Pipe::Ignore, netstat::main),
     #[cfg(target_os = "breenix")]
     ("newgrp", "newgrp", Pipe::Ignore, newgrp::main),
+    ("ngettext", "ngettext", Pipe::Default, ngettext::main),
     ("nice", "nice", Pipe::Inherit, nice::main),
     ("nl", "nl", Pipe::Default, nl::main),
     ("nohup", "nohup", Pipe::Inherit, nohup::main),
