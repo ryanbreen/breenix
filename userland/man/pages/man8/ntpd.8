@@ -14,7 +14,9 @@ valid samples and weight the survivors by inverse distance.
 .PP
 The client normally starts a new session and polls every 64 seconds.
 After the first update, corrections over 128 milliseconds must persist
-for 900 seconds of successful polls before the clock changes.
+for 900 seconds before the clock changes. Each reply adds the time since the
+previous one, but at most 256 seconds. Lost replies delay the correction and
+do not restart the wait. A reply within 128 milliseconds ends it.
 It steps the realtime clock using
 .BR clock_settime (2).
 This requires permission to change system time. A correction can move
@@ -40,11 +42,19 @@ Use one
 .B server
 or
 .B pool
-directive per line followed by an address or name.
+directive per line followed by an address or name. Put
+.B \-4
+or
+.B \-6
+before it to select the address family.
+.B peer
+means the same as
+.BR server ,
+since this client never serves time.
 A server uses the first resolved address. A pool uses all resolved
 addresses. Address resolution occurs at startup.
-The client accepts up to 64 KiB of configuration, 16 directives, and
-16 distinct server addresses.
+The client accepts up to 64 KiB of configuration, 16 of these directives, and
+16 distinct server addresses. Pools fill the places that servers leave.
 .PP
 Append
 .B iburst
@@ -53,8 +63,63 @@ a responsive server and use the closest sample.
 The optional extension
 .BI "port " number
 selects a destination port other than 123.
+A server with
+.B noselect
+is not used, and neither is a reference clock address (127.127.x.y).
+.TP
+.BI "includefile " FILE
+Read FILE at this point, up to five levels deep. A relative name starts at
+the directory of the including file.
+.TP
+.BI "tos minsane " NUMBER
+Leave the clock alone in a poll with fewer usable replies than NUMBER.
+.SS Ignored words
+A configuration for a full NTP server also starts this client. Each word
+below has no effect here. The client names its line on standard error and
+continues.
+.TP
+.B Options of server, pool, and peer
+bias, burst, maxpoll, minpoll, mode, prefer, preempt, true, ttl, version, and
+xleave. The client always polls every 64 seconds, or less often when a server
+asks for that.
+.TP
+.B Directives
+broadcast, broadcastclient, broadcastdelay, calldelay, controlkey, discard,
+driftfile, dscp, extra, filegen, fudge, interface, keys, leapfile,
+leapsmearinterval, limit, logconfig, logfile, manycastclient, manycastserver,
+mdnstries, mru, multicastclient, nic, nonvolatile, phone, pidfile, refclock,
+requestkey, reset, rlimit, saveconfigdir, setvar, statistics, statsdir,
+tinker, trap, trustedkey, ttl, and unrestrict. The keys directives only name
+keys. A server that requires one is refused, as described below.
+.TP
+.B tos
+beacon, ceiling, cohort, floor, maxclock, maxdist, minclock, mindist, orphan,
+and orphanwait.
+.TP
+.B enable and disable
+auth, bclient, calibrate, kernel, mode7, monitor, ntp (with enable), and stats.
+.TP
+.B restrict
+Rules with epeer, flake, ippeerlimit, kod, limited, lowpriotrap, mask, mssntp,
+noepeer, nomodify, nomrulist, non\-ntpport, nopeer, noquery, notrap, ntpport,
+and version. They limit requests to a server, and this client answers none.
+.SS Refused words
+The client does not start if ignoring a word would give less protection than
+the file asks for.
+.TP
+.B Authentication
+The nts and crypto directives, and the options aead, ask, autokey, ca, cert,
+key, noval, nts, and require.
+.TP
+.B Choice of time servers
+The restrict flags ignore, noserve, and notrust, which also cover replies.
+.TP
+.B disable ntp
+It asks to leave the clock alone.
+.PP
+An unknown word is an error too.
 .SH REFERENCES
-RFC 5905, sections 6, 7, 8, and 11.
+RFC 5905, sections 6, 7, 8, and 11, and appendix A.5.5.
 .SH SEE ALSO
 .BR adjtimex (8),
 .BR rdate (8)

@@ -9,8 +9,10 @@ fn isolated_spike() {
         (0, NS / 1000),
         (64, 500 * NS),
         (128, NS / 1000),
+        // A second bad reply after 900 seconds of silence is still a spike.
         (1024, 500 * NS),
         (1924, 500 * NS),
+        (1988, NS / 1000),
     ] {
         adjust(
             0,
@@ -26,7 +28,147 @@ fn isolated_spike() {
         )
         .unwrap();
     }
-    assert_eq!(applied, [0, 0, 500]);
+    assert_eq!(applied, [0, 0, 0]);
+}
+
+/// Polls at intervals of `step` seconds for a day with a clock that is 10 s
+/// wrong.
+/// Returns when the clock was corrected.
+fn corrected(step: u64, lost: impl Fn(u64) -> bool) -> Option<u64> {
+    let start = Instant::now();
+    let mut clock = Clock {
+        gate: false,
+        synchronized: true,
+        spike: None,
+    };
+    for n in 1..=86_400 / step {
+        let result = if lost(n) {
+            Err(io::Error::other("no time server replied"))
+        } else {
+            Ok(Some(10 * NS))
+        };
+        let mut set = false;
+        let at = start + Duration::from_secs(n * step);
+        clock
+            .poll(&result, 0, at, |_| {
+                set = true;
+                Ok(())
+            })
+            .unwrap();
+        if set {
+            return Some(n * step);
+        }
+    }
+    None
+}
+
+#[test]
+fn lost_polls_do_not_restart_the_wait() {
+    assert_eq!(corrected(64, |_| false), Some(1024));
+    for every in [20, 15, 10] {
+        let at = corrected(64, |n| n % every == 0).unwrap();
+        assert!((1024..=1088).contains(&at), "1 in {every}: {at}");
+    }
+    // One server is dead, and the other asked for half of the polls.
+    assert!(corrected(64, |n| n % 2 == 0).unwrap() <= 1088);
+    // A server that asked for the longest interval still sets the clock.
+    assert_eq!(corrected(1024, |_| false), Some(5 * 1024));
+    // Silence is not agreement.
+    assert_eq!(corrected(64, |n| (2..1000).contains(&n)), Some(1011 * 64));
+}
+
+fn configure(name: &str, text: &[u8]) -> (io::Result<Config>, Vec<String>) {
+    let path = std::env::temp_dir().join(format!("ntpd-{name}-{}", std::process::id()));
+    std::fs::write(&path, text).unwrap();
+    let mut warnings = Vec::new();
+    let result = config::load(path.as_os_str(), &mut |w| warnings.push(w));
+    std::fs::remove_file(path).unwrap();
+    (result, warnings)
+}
+
+#[test]
+fn server_configuration_starts_with_warnings() {
+    let (config, warnings) = configure(
+        "full",
+        b"# comment\n\ndriftfile /var/lib/ntp.drift\nleapfile /usr/share/leap\n\
+          tos maxclock 11\ntos minclock 4 minsane 3\n\
+          server 127.0.0.1 prefer minpoll 4\nserver 127.0.0.2 iburst noselect\n\
+          server 127.127.1.0\nfudge 127.127.1.0 stratum 10\npeer 127.0.0.3\n\
+          keys /etc/ntp/\xff\ndisable monitor\n\
+          restrict default kod nomodify noquery limited\nrestrict -6 ::1\n\
+          restrict 127.0.0.0 mask 255.0.0.0 nopeer\n",
+    );
+    let config = config.unwrap();
+    let hosts: Vec<_> = config
+        .peers
+        .iter()
+        .map(|p| p.address.ip().to_string())
+        .collect();
+    assert_eq!(hosts, ["127.0.0.1", "127.0.0.3"]);
+    assert_eq!(config.minsane, 3);
+    let words = |line: &str| -> Vec<&str> {
+        warnings
+            .iter()
+            .filter_map(|w| w.strip_prefix(line)?.strip_prefix(": "))
+            .map(|w| w.split([' ', ',']).next().unwrap())
+            .collect()
+    };
+    assert_eq!(words("line 3"), ["driftfile"]);
+    assert_eq!(words("line 6"), ["minclock"]);
+    assert_eq!(words("line 7"), ["prefer", "minpoll"]);
+    assert_eq!(words("line 8"), ["noselect"]);
+    assert_eq!(words("line 9"), ["reference"]);
+    assert_eq!(words("line 13"), ["monitor"]);
+    assert_eq!(warnings.len(), 14);
+}
+
+#[test]
+fn lost_protection_and_unknown_words_stop_the_client() {
+    for (line, word) in [
+        ("server 127.0.0.1 key 1", "key"),
+        ("server 127.0.0.1 nts", "nts"),
+        ("nts ca /etc/ca", "nts"),
+        ("crypto pw x", "crypto"),
+        ("restrict default ignore", "ignore"),
+        ("restrict default noserve", "noserve"),
+        ("restrict source notrust", "notrust"),
+        ("disable ntp", "disable ntp"),
+        ("drfitfile /x", "drfitfile"),
+        ("server 127.0.0.1 perfer", "perfer"),
+        ("restrict default nomodfy", "nomodfy"),
+        ("server 127.0.0.1 minpoll 18", "exponent"),
+        ("tos minsane x", "minsane"),
+    ] {
+        let (result, _) = configure("bad", format!("server 127.0.0.9\n{line}\n").as_bytes());
+        let error = result.err().expect(line).to_string();
+        assert!(error.starts_with("line 2: "), "{error}");
+        assert!(error.contains(word), "{error}");
+    }
+}
+
+#[test]
+fn includes_are_relative_to_their_file() {
+    let dir = std::env::temp_dir().join(format!("ntpd-include-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("a"), "includefile b\nserver 127.0.0.1\n").unwrap();
+    std::fs::write(dir.join("b"), "server 127.0.0.2\n").unwrap();
+    std::fs::write(dir.join("loop"), "includefile loop\n").unwrap();
+    let load = |name| config::load(dir.join(name).as_os_str(), &mut |_| {});
+    let (both, endless) = (load("a"), load("loop"));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(both.unwrap().peers.len(), 2);
+    assert!(endless.is_err());
+}
+
+#[test]
+fn minsane_needs_enough_replies() {
+    let reading = || Sample {
+        offset: 5,
+        distance: 10,
+    };
+    assert!(combine(&[reading(), reading()], 3).is_err());
+    assert_eq!(combine(&[reading(), reading()], 2).unwrap(), Some(5));
+    assert_eq!(combine(&[], 3).unwrap(), None);
 }
 use wire::{sample, stamp};
 

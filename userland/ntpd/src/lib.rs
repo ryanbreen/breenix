@@ -6,7 +6,7 @@ mod config;
 mod tests;
 mod wire;
 use bu_opt::{Arg, Spec};
-use config::Association;
+use config::{Association, Config};
 use std::{
     ffi::{OsStr, OsString},
     io::{self, Write},
@@ -25,6 +25,7 @@ Set the system clock from configured unicast NTPv4 servers.
   -c, --configfile    read FILE instead of /etc/ntp.conf
       --help          show this usage
 Use server ADDRESS or pool NAME, optionally followed by iburst or port NUMBER.
+Other ntp.conf words that have no effect here give a warning.
 Use trusted sources only. Replies are unauthenticated.";
 
 // Collect independent samples under one deadline. No packet from one
@@ -143,12 +144,24 @@ fn select(samples: &[Sample]) -> io::Result<i128> {
     Ok(weighted / weights)
 }
 
+/// How long offsets over the step threshold have lasted (SPIK in RFC 5905
+/// Figure 28), and when the last one arrived.
+struct Spike {
+    last: Instant,
+    agreed: Duration,
+}
+/// The stepout threshold, WATCH.
+const STEPOUT: Duration = Duration::from_secs(900);
+/// The most that one interval between replies adds to the wait. Lost polls
+/// only lengthen it, and one reply after a long silence does not end it.
+const INTERVAL: Duration = Duration::from_secs(256);
+
 fn adjust(
     now: i128,
     offset: i128,
     gate: &mut bool,
     first: bool,
-    spike: &mut Option<Instant>,
+    spike: &mut Option<Spike>,
     at: Instant,
     set: impl FnOnce(bu_sys::Timespec) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -159,11 +172,16 @@ fn adjust(
     }
     // RFC 5905 Figure 28. After synchronization, suppress a large
     // correction until it persists for WATCH on the monotonic clock.
-    if !first
-        && offset.abs() > 128_000_000
-        && at.duration_since(*spike.get_or_insert(at)) < Duration::from_secs(900)
-    {
-        return Ok(());
+    if !first && offset.abs() > 128_000_000 {
+        let wait = spike.get_or_insert(Spike {
+            last: at,
+            agreed: Duration::ZERO,
+        });
+        wait.agreed += at.duration_since(wait.last).min(INTERVAL);
+        wait.last = at;
+        if wait.agreed < STEPOUT {
+            return Ok(());
+        }
     }
     *spike = None;
     let target = now + offset;
@@ -175,48 +193,73 @@ fn adjust(
     Ok(())
 }
 
-fn synchronize(mut peers: Vec<Association>, quit: bool, mut gate: bool) -> io::Result<()> {
+struct Clock {
+    /// Permit one correction over the panic threshold.
+    gate: bool,
+    synchronized: bool,
+    spike: Option<Spike>,
+}
+impl Clock {
+    /// Act on one poll. Only an offset within the step threshold or the end
+    /// of the wait leaves the SPIK state (RFC 5905 appendix A.5.5.6). A poll
+    /// without a usable reply is neither, so the state stays.
+    fn poll(
+        &mut self,
+        result: &io::Result<Option<i128>>,
+        now: i128,
+        at: Instant,
+        set: impl FnOnce(bu_sys::Timespec) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if let Ok(Some(offset)) = *result {
+            adjust(
+                now,
+                offset,
+                &mut self.gate,
+                !self.synchronized,
+                &mut self.spike,
+                at,
+                set,
+            )?;
+            self.synchronized = true;
+        }
+        Ok(())
+    }
+}
+
+fn combine(samples: &[Sample], minsane: usize) -> io::Result<Option<i128>> {
+    match samples.len() {
+        // The live peers are backing off, so this was not a poll.
+        0 => Ok(None),
+        n if n < minsane => Err(io::Error::other("fewer time servers replied than minsane")),
+        _ => select(samples).map(Some),
+    }
+}
+
+fn synchronize(config: Config, quit: bool, gate: bool) -> io::Result<()> {
+    let Config { mut peers, minsane } = config;
     let mut first = true;
-    let mut spike = None;
-    let mut synchronized = false;
+    let mut clock = Clock {
+        gate,
+        synchronized: false,
+        spike: None,
+    };
     loop {
         let next = Instant::now() + Duration::from_secs(64);
-        // When all live peers are backing off, no poll occurred. Keep WATCH running.
-        let result = collect(&mut peers, first).and_then(|samples| {
-            if samples.is_empty() {
-                Ok(None)
-            } else {
-                select(&samples).map(Some)
-            }
-        });
-        match result {
-            Ok(None) => {}
-            Ok(Some(offset)) => {
-                adjust(
-                    now()?,
-                    offset,
-                    &mut gate,
-                    !synchronized,
-                    &mut spike,
-                    Instant::now(),
-                    |t| {
-                        bu_sys::set_clock_time(0, &t).map_err(|e| {
-                            if e.raw_os_error() == Some(bu_sys::errno::EPERM) {
-                                io::Error::other("clock_settime: operation not permitted")
-                            } else {
-                                io::Error::other(format!("clock_settime: {e}"))
-                            }
-                        })
-                    },
-                )?;
-                synchronized = true;
-                if quit {
-                    return Ok(());
+        let result = collect(&mut peers, first).and_then(|samples| combine(&samples, minsane));
+        clock.poll(&result, now()?, Instant::now(), |t| {
+            bu_sys::set_clock_time(0, &t).map_err(|e| {
+                if e.raw_os_error() == Some(bu_sys::errno::EPERM) {
+                    io::Error::other("clock_settime: operation not permitted")
+                } else {
+                    io::Error::other(format!("clock_settime: {e}"))
                 }
-            }
+            })
+        })?;
+        match result {
+            Ok(Some(_)) if quit => return Ok(()),
+            Ok(_) => {}
             Err(e) if quit || peers.iter().all(|p| p.disabled) => return Err(e),
             Err(e) => {
-                spike = None;
                 let _ = bu_syslog::local(100, b"ntpd", e.to_string().as_bytes());
             }
         }
@@ -265,9 +308,11 @@ fn run(args: &[OsString], options: bu_opt::Parsed<'_>) -> io::Result<()> {
     if !options.operands.is_empty() {
         return Err(io::Error::other("unexpected operand"));
     }
-    let peers = config::load(path)?;
+    let config = config::load(path, &mut |warning| {
+        let _ = writeln!(io::stderr(), "ntpd: {warning}");
+    })?;
     if quit || foreground {
-        return synchronize(peers, quit, gate);
+        return synchronize(config, quit, gate);
     }
     let mut child = Command::new(std::env::current_exe()?);
     child
