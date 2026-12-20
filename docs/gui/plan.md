@@ -2657,7 +2657,7 @@ by gate sizing (section 19), not by splitting.
 
 The terminal runs `top`, `less --follow-name +F /var/log/kernel.log`, and `curl --help`.
 Use `fbset -i` for framebuffer information. The counter, spinner, hello_time,
-heartbeat, tones, and fart programs stay on the command path, in their utility,
+heartbeat, and tones programs stay on the command path, in their utility,
 audio, or diagnostic domains. `system_fonts.rs` is a stale helper to delete.
 Probe and the suite panels are covered by `breengel/panel`.
 
