@@ -112,7 +112,7 @@ pub fn serve(mut stream: std::net::TcpStream) -> io::Result<()> {
     let (session, share) = client_share(&hs.log[4..])?;
     let private = random()?;
     let mut hello = vec![3, 3];
-    hello.extend(random()?);
+    hello.extend(random::<32>()?);
     hello.extend(sized(1, &session));
     hello.extend([19, 1, 0]);
     let mut ext = extension(43, &[3, 4]);
@@ -121,7 +121,7 @@ pub fn serve(mut stream: std::net::TcpStream) -> io::Result<()> {
     let reply = message(2, &hello);
     plain(&mut stream, &reply)?;
     hs.log.extend(reply);
-    let mut keys = Schedule::new(AES, x25519(&private, &share), &hs.log)?;
+    let mut keys = Schedule::new(AES, shared_x25519(&private, &share)?, &hs.log);
     let start = hs.log.len();
     hs.log.extend(message(8, &[0, 0]));
     #[cfg(test)]

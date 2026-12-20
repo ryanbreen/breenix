@@ -17,8 +17,9 @@ impl<S: Read + Write> Client<S> {
     pub fn connect(mut stream: S, host: &[u8], check_certificate: bool) -> io::Result<Self> {
         let roots = check_certificate.then(cert::anchors).transpose()?;
         let private = random()?;
+        let p256 = ec::Secret::new(random()?);
         let mut hs = Handshake {
-            log: client_hello(host, &x25519_basepoint(&private))?,
+            log: client_hello(host, &x25519_basepoint(&private), &p256.public())?,
             pending: vec![],
         };
         plain(&mut stream, &hs.log)?;
@@ -26,7 +27,11 @@ impl<S: Read + Write> Client<S> {
         ensure(hs.pending.is_empty())?;
         let (suite, share) = server_hello(&hello[4..])?;
         hs.log.extend(hello);
-        let mut keys = Schedule::new(suite, x25519(&private, &share), &hs.log)?;
+        let shared = match share {
+            Share::X25519(key) => shared_x25519(&private, &key)?,
+            Share::P256(point) => p256.shared(point),
+        };
+        let mut keys = Schedule::new(suite, shared, &hs.log);
 
         let ee = hs.next(&mut stream, Some(&mut keys.server), 8)?;
         let mut body = &ee[4..];
@@ -76,7 +81,7 @@ impl<S: Read + Write> Client<S> {
         let proof = hs.next(&mut stream, Some(&mut keys.server), 15)?;
         let mut body = &proof[4..];
         let scheme = number(&mut body, 2)? as u16;
-        ensure(matches!(scheme, 0x403 | 0x804..=0x806))?;
+        ensure(matches!(scheme, 0x403 | 0x503 | 0x804..=0x806))?;
         let sig = vector(&mut body, 2)?;
         ensure(body.is_empty())?;
         cert::verify(

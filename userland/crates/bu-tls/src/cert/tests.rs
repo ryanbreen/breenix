@@ -29,7 +29,11 @@ fn certificate(key: &[u8], ca: bool, signature: &[u8]) -> Vec<u8> {
     let spki = tlv(
         48,
         &[
-            &bytes("301306072a8648ce3d020106082a8648ce3d030107"),
+            &bytes(if key.len() == 97 {
+                "301006072a8648ce3d020106052b81040022"
+            } else {
+                "301306072a8648ce3d020106082a8648ce3d030107"
+            }),
             &tlv(3, &[&[0], key]),
         ],
     );
@@ -64,6 +68,30 @@ fn transcript_signature_is_mandatory() {
     verify(&chain, b"B", None, 0x403, b"sample", &sig).unwrap();
     assert!(verify(&chain, b"B", None, 0x403, b"other", &sig).is_err());
     assert!(verify(&chain, b"B", None, 0x804, b"sample", &sig).is_err());
+}
+
+// RFC 6979 A.2.6. X.509 can use either digest with this issuer key,
+// but TLS 1.3 binds CertificateVerify's digest to the named curve.
+#[test]
+fn p384_rfc6979() {
+    let key = bytes(concat!(
+        "04EC3A4E415B4E19A4568618029F427FA5DA9A8BC4AE92E02E06AAE5286B300C64DEF8F0EA9055866064A254515480BC13",
+        "8015D9B72D7D57244EA8EF9AC0C621896708A59367F9DFB9F54CA84B3F1C9DB1288B231C3AE0D4FE7344FD2533264720"
+    ));
+    let sig = bytes(concat!(
+        "306602310094EDBB92A5ECB8AAD4736E56C691916B3F88140666CE9FA73D64C4EA95AD133C81A648152E44ACF96E36DD1E80FABE46",
+        "02310099EF4AEB15F178CEA1FE40DB2603138F130E740A19624526203B6351D0A3A94FA329C145786E679E7B82C71A38628AC8"
+    ));
+    let short = bytes(concat!(
+        "3065023021B13D1E013C7FA1392D03C5F99AF8B30C570C6F98D4EA8E354B63A21D3DAA33BDE1E888E63355D92FA2B3C36D8FB2CD",
+        "023100F3AA443FB107745BF4BD77CB3891674632068A10CA67E3D45DB2266FA7D1FEEBEFDC63ECCD1AC42EC0CB8668A4FA0AB0"
+    ));
+    let chain = [certificate(&key, false, &sig)];
+    verify(&chain, b"B", None, 0x503, b"sample", &sig).unwrap();
+    assert!(verify(&chain, b"B", None, 0x503, b"other", &sig).is_err());
+    let leaf = Certificate::parse(&chain[0]).unwrap();
+    assert!(leaf.key.verifies(Algorithm::Ec(256), b"sample", &short));
+    assert!(verify(&chain, b"B", None, 0x403, b"sample", &short).is_err());
 }
 
 #[test]
