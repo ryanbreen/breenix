@@ -132,6 +132,14 @@ class Activity(unittest.TestCase):
         self.assertEqual(self.output(*args).split(), ["TIMER", "BLOCK", "HI"])
         self.assertEqual(self.output(*args, "-s", "IRQ").split(), ["BLOCK", "HI", "TIMER"])
 
+    def test_bound(self):
+        table = self.proc / "interrupts"
+        with table.open("ab") as file:
+            file.truncate(16 * 1024 * 1024 + 1)
+        result = self.command("lsirq", "-i", table, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("too large", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

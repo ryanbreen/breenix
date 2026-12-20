@@ -3,7 +3,7 @@ use bu_screen::{Event, InputMode, Terminal};
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
-    io::{self, Result, Write},
+    io::{self, Read, Result, Write},
     os::{fd::AsFd, unix::ffi::OsStrExt},
     path::PathBuf,
     process::ExitCode,
@@ -342,7 +342,14 @@ fn run(mut o: Options) -> Result<()> {
     let mut old = Counts::new();
     let mut out = io::stdout().lock();
     loop {
-        let data = std::fs::read(&path)?;
+        const LIMIT: u64 = 16 * 1024 * 1024;
+        let mut data = Vec::new();
+        std::fs::File::open(&path)?
+            .take(LIMIT + 1)
+            .read_to_end(&mut data)?;
+        if data.len() as u64 > LIMIT {
+            return Err(io::Error::other("interrupt table too large (16 MiB limit)"));
+        }
         let (rows, cpus) = read(&data, &o, &old)?;
         if term.is_some() {
             write!(out, "\x1b[H\x1b[2J")?
