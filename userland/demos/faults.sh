@@ -48,4 +48,18 @@ fresh
 : > "$area/out"
 so "the demos run as an ordinary user" [ "$(id -u)" -ne 0 ]
 
+# The logs: reading one must never ask for more privilege.
+fresh
+stub sudo 'echo "sudo $*" >> "$area/calls"' 'exit 1'
+echo 'sshd[1] refused' > /var/log/open.log
+echo hidden > /var/log/auth.log
+chmod 0 /var/log/auth.log
+demo demo-logs
+so "demo-logs leaves sudo alone" [ ! -e "$area/calls" ]
+so "a default log it cannot read is reported" grep -q 'auth.log.*not readable' "$area/out"
+so "and the rest are still read" [ "$status" -eq 0 ]
+demo demo-logs /var/log/auth.log
+so "demo-logs leaves sudo alone for a named log" [ ! -e "$area/calls" ]
+so "a named log it cannot read is a failure" [ "$status" -eq 1 ]
+
 [ "$failed" -eq 0 ]
