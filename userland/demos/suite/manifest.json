@@ -3,7 +3,7 @@
   "program": "demos",
   "binary": "demos",
   "cases": [
-    {"id": "index", "argv": ["demos"], "source": "manual", "timeout_ms": 20000},
+    {"id": "index", "argv": ["demos", "--check"], "source": "manual", "timeout_ms": 20000},
     {"id": "backup", "argv": ["demo-backup", "--check"], "source": "manual", "timeout_ms": 20000},
     {"id": "compress", "argv": ["demo-compress", "--check"], "source": "manual", "timeout_ms": 20000},
     {"id": "dashboard", "argv": ["demo-dashboard", "--check"], "source": "manual", "timeout_ms": 20000},

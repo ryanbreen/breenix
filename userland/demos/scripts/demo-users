@@ -7,6 +7,7 @@
 # --check audits recorded accounts and a small tree of its own.
 self=$(readlink -f "$0")
 . "${self%/*}/lib.sh"
+fixed="5 accounts, 2 set-ID programs, 2 open to everyone"
 
 if [ -n "$check" ]; then
     mkdir "$work/tree"

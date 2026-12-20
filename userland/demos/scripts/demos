@@ -7,6 +7,7 @@
 # With NAME, run that demo, and hand it the option. "logs" and "demo-logs" both name demo-logs.
 self=$(readlink -f "$0")
 . "${self%/*}/lib.sh"
+fixed="10 demos. Each takes --check for a fixed run and --help for its options."
 
 if [ $# -gt 0 ]; then
     name=demo-${1#demo-}

@@ -6,6 +6,7 @@
 # DIRECTORY defaults to /usr. --check measures a small tree of its own.
 self=$(readlink -f "$0")
 . "${self%/*}/lib.sh"
+fixed="5 files hold 1.1MB"
 
 root=${1:-/usr}
 if [ -n "$check" ]; then
@@ -57,7 +58,13 @@ stale=$(find . -type f -mtime +365 2>/dev/null | wc -l | tr -d ' ')
 field "Over a year old" "$stale"
 field "Hard-linked" "$(find . -type f -links +1 2>/dev/null | wc -l | tr -d ' ')"
 largest=$(head -n 1 "$work/files" | cut -f 3-)
-field "Largest is" "$(stat -c '%A, %h link, %s bytes' -- "$largest")"
+if [ -z "$largest" ]; then
+    field "Largest is" "none"
+elif about=$(stat -c '%A, %h link, %s bytes' -- "$largest"); then
+    field "Largest is" "$about"
+else
+    fail "cannot read $largest"
+fi
 
 files=$(wc -l < "$work/files" | tr -d ' ')
 bytes=$(awk -F '\t' '{ sum += $1 } END { printf "%.0f", sum }' "$work/files")

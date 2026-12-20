@@ -6,6 +6,7 @@
 # The processes are children of this script, and it ends them all.
 self=$(readlink -f "$0")
 . "${self%/*}/lib.sh"
+fixed="3 workers, 4 signals, 2 deadlines"
 mkfifo "$work/ready" || exit 1
 
 # A polite worker counts USR1 and cleans up on TERM. It writes to the pipe after it sets

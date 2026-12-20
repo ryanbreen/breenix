@@ -7,6 +7,7 @@
 # fixed pages that nc serves on this box.
 self=$(readlink -f "$0")
 . "${self%/*}/lib.sh"
+fixed="The pages share 8 of 22 words"
 
 if [ -n "$check" ]; then
     cat > "$work/first.html" <<'END'

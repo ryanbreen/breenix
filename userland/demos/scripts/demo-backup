@@ -7,6 +7,7 @@
 # beside it, and compare. Nothing is written outside the scratch area.
 self=$(readlink -f "$0")
 . "${self%/*}/lib.sh"
+fixed="4 files, 107KB in, restored and verified"
 
 quiet=
 source=${1:-/usr/share/man}

@@ -6,6 +6,7 @@
 # Everything happens to a sample service file in a scratch area.
 self=$(readlink -f "$0")
 . "${self%/*}/lib.sh"
+fixed="1 hunk made, rehearsed, applied, merged, and undone"
 cd "$work" || exit 1
 
 cat > original <<'END'

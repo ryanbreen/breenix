@@ -7,6 +7,7 @@
 # answers for the name and the echoes, and fetches a page that nc serves on this box.
 self=$(readlink -f "$0")
 . "${self%/*}/lib.sh"
+fixed="${1:-example.com} has 3 addresses, and its page is 292B"
 
 name=${1:-example.com}
 if [ -n "$check" ]; then

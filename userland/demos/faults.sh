@@ -118,4 +118,26 @@ unset scratch
 so "a relative TMPDIR works" [ "$status" -eq 0 ]
 so "a relative TMPDIR is left clean" [ "$(ls "$area" | tr '\n' ' ')" = 'bin out sample tmp ' ]
 
+# A check fails when a command that it demonstrates does.
+while read -r script commands; do
+    for command in $commands; do
+        fresh
+        stub "$command" 'exit 1'
+        demo "$script" --check
+        so "$script --check fails without $command" [ "$status" -ne 0 ]
+    done
+done <<'END_OF_LIST'
+demos column sed
+demo-backup find sort xargs sha256sum tar pv xz
+demo-compress gzip bzip2 xz lzop cmp
+demo-dashboard column numfmt ps ss sort uniq vmstat
+demo-disk column du file find head numfmt sort stat uniq xargs
+demo-logs column grep sort uniq
+demo-network column curl nc ss
+demo-patch cmp diff diff3 patch
+demo-signals pgrep timeout
+demo-text column comm curl join sort tr uniq
+demo-users column find getent sort stat xargs
+END_OF_LIST
+
 [ "$failed" -eq 0 ]

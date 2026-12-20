@@ -7,6 +7,7 @@
 # leaves out sizes and times, which differ between encoders and machines.
 self=$(readlink -f "$0")
 . "${self%/*}/lib.sh"
+fixed="4 tools, 4 round trips"
 
 input=${1-}
 title=$input

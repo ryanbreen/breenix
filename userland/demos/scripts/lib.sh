@@ -19,7 +19,6 @@ case ${1-} in
 esac
 
 tab=$(printf '\t')
-failures=0
 width=${COLUMNS:-}
 if [ -z "$width" ] && [ -t 1 ]; then
     width=$(tput cols 2>/dev/null)
@@ -83,8 +82,10 @@ field() { printf '  %s%-16s%s %s\n' "$dim" "$1" "$reset" "$2"; }
 
 pass() { printf '  %s✓%s %s\n' "$green" "$reset" "$1"; }
 
+# A failure may come from the end of a pipeline, which is a process of its own, so the count
+# is in a file.
 fail() {
-    failures=$((failures + 1))
+    echo "$1" >> "$work/failures"
     printf '  %s✗ %s%s\n' "$red" "$1" "$reset"
 }
 
@@ -95,14 +96,22 @@ expect() {
     if "$@"; then pass "$label"; else fail "$label"; fi
 }
 
+# drawing COMMAND...: run a command that draws the rows on standard input. The input of a
+# check is fixed, so if it has no rows, a command before this one failed.
+drawing() {
+    cat > "$work/drawing"
+    if [ -n "$check" ] && [ ! -s "$work/drawing" ]; then fail "nothing reached $1"; fi
+    "$@" < "$work/drawing" || fail "$1 failed"
+}
+
 # table [COLUMN OPTION]...: align tab-separated rows and pick out the heading
 table() {
-    column -t -s "$tab" "$@" | sed -e "1s/.*/$bold&$reset/" -e 's/^/  /'
+    drawing column -t -s "$tab" "$@" | sed -e "1s/.*/$bold&$reset/" -e 's/^/  /'
 }
 
 # meters: rows of NAME, PERCENT, and DETAIL become bars colored by how full they are
 meters() {
-    awk -F '\t' -v size="$((width - 44))" -v low="$green" -v mid="$yellow" -v high="$red" \
+    drawing awk -F '\t' -v size="$((width - 44))" -v low="$green" -v mid="$yellow" -v high="$red" \
         -v dim="$dim" -v reset="$reset" '{
         filled = int($2 * size / 100 + 0.5)
         if (filled > size) filled = size
@@ -117,7 +126,7 @@ meters() {
 
 # chart: rows of COUNT and LABEL become bars scaled to the largest count
 chart() {
-    awk -F '\t' -v size="$((width - 48))" -v color="$cyan" -v reset="$reset" '
+    drawing awk -F '\t' -v size="$((width - 48))" -v color="$cyan" -v reset="$reset" '
         { count[NR] = $1; label[NR] = $2; if ($1 > most) most = $1 }
         END {
             for (row = 1; row <= NR; row++) {
@@ -157,13 +166,15 @@ serve() {
     url=http://127.0.0.1:$port/
 }
 
-# finish TEXT...: the closing summary. The demo fails if any of its steps did.
+# finish TEXT: the closing summary. The demo fails if any of its steps did. So does a check
+# that does not come to `fixed`, the summary of its fixed input.
 finish() {
+    if [ -n "$check" ] && [ "$1" != "$fixed" ]; then fail "the summary is not: $fixed"; fi
     echo
-    if [ "$failures" -eq 0 ]; then
-        boxed "$bold$green" "$@"
+    if [ ! -e "$work/failures" ]; then
+        boxed "$bold$green" "$1"
         exit 0
     fi
-    boxed "$bold$red" "$@" "Failed steps: $failures"
+    boxed "$bold$red" "$1" "Failed steps: $(wc -l < "$work/failures" | tr -d ' ')"
     exit 1
 }

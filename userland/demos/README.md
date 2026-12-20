@@ -23,6 +23,7 @@ the step as failed. File an issue for the command instead of working around it h
 | `suite/` | one case for each script |
 | `src/bin/demos.rs` | the suite's adapter, which is not installed |
 | `linux.py`, `linux.Dockerfile` | the same cases on the Linux reference image |
+| `faults.sh` | one broken command or hostile name at a time, which `linux.py` runs too |
 
 ## Installing
 
@@ -51,6 +52,7 @@ userland/demos/linux.py breenix-demos --write
 userland/demos/linux.py breenix-demos userland/target/aarch64-unknown-linux-musl/release/bu
 ```
 
-The last command runs the 11 cases twice, with the image's tools and with ours first on `PATH`.
+The last command runs the 11 cases twice, with the image's tools and with ours first on `PATH`,
+as an ordinary user. It also runs `faults.sh` with each.
 A few commands of ours build only for Breenix, such as `ps` and `free`. The image's versions
 stand in for those on Linux, and the suite on a box runs ours.

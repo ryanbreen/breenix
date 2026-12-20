@@ -7,6 +7,7 @@
 # A FILE that it may not read is a failure. --check reads a fixed log instead.
 self=$(readlink -f "$0")
 . "${self%/*}/lib.sh"
+fixed="18 lines read, 6 of them errors or refusals"
 
 named=$#
 if [ -n "$check" ]; then
