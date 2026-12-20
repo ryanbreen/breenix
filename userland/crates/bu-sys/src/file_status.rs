@@ -187,3 +187,63 @@ fn display_names_do_not_require_login_credentials() {
     );
     assert_eq!(Table::Groups.entry(b"g\xe9::5:"), Some((5, &b"g\xe9"[..])));
 }
+
+// statx(2), Linux LP64. None selects standard input via AT_EMPTY_PATH.
+#[cfg(target_os = "linux")]
+pub fn birth_time(
+    path: Option<&std::path::Path>,
+    metadata: &std::fs::Metadata,
+) -> Option<(i64, i64)> {
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+    #[cfg(target_arch = "aarch64")]
+    const STATX: i64 = 291;
+    #[cfg(target_arch = "x86_64")]
+    const STATX: i64 = 332;
+    const AT_EMPTY_PATH: i32 = 0x1000;
+    const INO: u32 = 0x100;
+    const BTIME: u32 = 0x800;
+    extern "C" {
+        fn syscall(number: i64, ...) -> i64;
+    }
+    let (fd, flags, name) = match path {
+        None => (0, AT_EMPTY_PATH, &b""[..]),
+        Some(p) => (
+            crate::os::fs::AT_FDCWD,
+            if metadata.is_symlink() {
+                crate::os::fs::AT_SYMLINK_NOFOLLOW
+            } else {
+                0
+            },
+            p.as_os_str().as_bytes(),
+        ),
+    };
+    let name = std::ffi::CString::new(name).ok()?;
+    let mut result = [0u64; 32];
+    // SAFETY: the name is terminated, and statx writes a 256-byte record
+    // into the exclusive, eight-byte-aligned buffer.
+    if unsafe {
+        syscall(
+            STATX,
+            fd,
+            name.as_ptr(),
+            flags,
+            INO | BTIME,
+            result.as_mut_ptr(),
+        )
+    } != 0
+    {
+        return None;
+    }
+    // stx_mask, stx_ino, and stx_dev_major/minor. Reject a replaced path.
+    let dev = metadata.dev();
+    let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & 0xfffff000);
+    let minor = (dev & 0xff) | ((dev >> 12) & 0xffffff00);
+    if result[0] as u32 & (INO | BTIME) != INO | BTIME
+        || result[4] != metadata.ino()
+        || result[17] != major | (minor << 32)
+    {
+        return None;
+    }
+    // stx_btime starts at byte 80 on both little-endian targets.
+    Some((result[10] as i64, i64::from(result[11] as u32)))
+}

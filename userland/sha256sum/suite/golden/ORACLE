@@ -7,3 +7,5 @@ stdinlist	Homebrew gsha256sum	sha256sum (GNU coreutils) 9.12
 byte-operand	Homebrew gsha256sum	sha256sum (GNU coreutils) 9.12
 byte-file	Homebrew gsha256sum	sha256sum (GNU coreutils) 9.12
 byte-input	Homebrew gsha256sum	sha256sum (GNU coreutils) 9.12
+paths-ok	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 sha256sum	coreutils 9.7-3
+paths-bad	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 sha256sum	coreutils 9.7-3
