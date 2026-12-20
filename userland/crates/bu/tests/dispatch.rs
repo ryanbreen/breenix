@@ -68,7 +68,7 @@ fn installed_names_match_list_and_preserve_existing_files() {
     {
         // The portable mirror ships core.tsv without the guest layout. The
         // layout links each fsck-TYPE and mkfs-TYPE under both spellings.
-        let mut expected = vec!["[".to_owned()];
+        let mut expected = vec!["[".to_owned(), "mklost+found".to_owned()];
         for command in commands {
             expected.push(command.to_owned());
             if command.starts_with("fsck-") || command.starts_with("mkfs-") {

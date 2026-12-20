@@ -1,0 +1,90 @@
+{
+  "format": 1,
+  "program": "tune2fs",
+  "binary": "tune2fs",
+  "cases": [
+    {
+      "id": "list",
+      "argv": [
+        "-l",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      },
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "limits",
+      "argv": [
+        "-c",
+        "12",
+        "-C",
+        "3",
+        "-m",
+        "5",
+        "-L",
+        "EDIT",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      },
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "reserve",
+      "argv": [
+        "-r",
+        "2",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      },
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "policy",
+      "argv": [
+        "-e",
+        "remount-ro",
+        "-i",
+        "2w",
+        "-g",
+        "8",
+        "-u",
+        "9",
+        "-M",
+        "/data",
+        "-U",
+        "clear",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      },
+      "tree": [
+        "disk"
+      ]
+    }
+  ]
+}

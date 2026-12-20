@@ -1,0 +1,13 @@
+.TH MKFS.MSDOS 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+mkfs.msdos \- format an image with a FAT filesystem
+.SH SYNOPSIS
+.B mkfs.msdos [\-F BITS] [\-n NAME] [\-s SECTORS] [\-i HEX] IMAGE [KIB]
+.SH DESCRIPTION
+This spelling invokes the mkfs.fat formatter. Supply an existing regular
+image. Formatting replaces filesystem metadata and can destroy access to
+existing files. KIB limits the volume size in units of 1024 bytes.
+.PP
+\-F chooses 12, 16, or 32 bits per FAT entry. \-s sets the number of
+512\-byte sectors per cluster to a power of two from 1 through 128.
+Use \-n for a label and \-i for a hexadecimal serial number.

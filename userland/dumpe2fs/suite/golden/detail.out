@@ -1,0 +1,42 @@
+Filesystem volume name:   DATA
+Last mounted on:          <not available>
+Filesystem UUID:          00010203-0405-0607-0809-0a0b0c0d0e0f
+Filesystem magic number:  0xEF53
+Filesystem revision #:    1 (dynamic)
+Filesystem features:      filetype
+Default mount options:    (none)
+Filesystem state:         clean
+Errors behavior:          Continue
+Filesystem OS type:       Linux
+Inode count:              16
+Block count:              32
+Reserved block count:     0
+Free blocks:              24
+Free inodes:              6
+First block:              1
+Block size:               1024
+Fragment size:            1024
+Blocks per group:         8192
+Fragments per group:      8192
+Inodes per group:         16
+Inode blocks per group:   2
+Last mount time:          n/a
+Last write time:          Thu Jan  1 00:00:00 1970
+Mount count:              0
+Maximum mount count:      -1
+Last checked:             Thu Jan  1 00:00:00 1970
+Check interval:           0 (<none>)
+Reserved blocks uid:      0 (user root)
+Reserved blocks gid:      0 (group root)
+First inode:              11
+Inode size:               128
+
+
+Group 0: (Blocks 1-31)
+  Primary superblock at 1, Group descriptors at 2-2
+  Block bitmap at 3 (+2)
+  Inode bitmap at 4 (+3)
+  Inode table at 5-6 (+4)
+  24 free blocks, 6 free inodes, 1 directories
+  Free blocks: 8-31
+  Free inodes: 11-16

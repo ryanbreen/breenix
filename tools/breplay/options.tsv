@@ -68,6 +68,14 @@ ifdown	-a -v	-a,--all -v,--verbose
 #witness	e2fsck	-p	preen	-fp	disk
 fdisk	-l	-l,--list -b:,--sector-size: -B,--protect-boot -c?,--compatibility? -L?,--color? -x,--list-details --lock? -n,--noauto-pt --nocheck-collisions -o:,--output: --bytes -s,--getsz -t:,--type: -u?,--units? -C:,--cylinders: -H:,--heads: -S:,--sectors: -w:,--wipe: -W:,--wipe-partitions: -V,--version
 sfdisk	-d -l	-d,--dump -l,--list -J,--json -q,--quiet -a,--append -A,--activate -b,--backup --bytes -f,--force -F,--list-free -g,--show-geometry -n,--no-act -N:,--partno: -o:,--output: -s,--show-size -T,--list-types -u:,--unit: -V,--verify -X:,--label: --delete
+tune2fs	-l -L -c -C -m -r	-l -L: -c: -C: -m: -r: -e: -f -i: -I: -j -J: -o: -u: -g: -E: -M: -O: -Q: -T: -U: -z:
+dumpe2fs	-h -g	-h -g -b -f -i -m -x -V -o:
+e2label	@file @source-dest	@file @source-dest
+e2freefrag	-c	-c: -h
+mklost-found,mklost+found	@no-args	@no-args
+fsck-fat,fsck.fat,fsck-msdos,fsck.msdos,fsck-vfat,fsck.vfat,dosfsck	-n -a -p -y -v	-n -a -p -y -v -A -b -c: -d: -f -F: -l -r -S -t -u: -U -V --variant: -w --help
+fatlabel,dosfslabel	-i -r	-i,--volume-id -r,--reset -c:,--codepage: -h,--help -V,--version
+mkfs-msdos,mkfs.msdos	-F -n -s	-F: -n: -s: -a -A -b: -c -C -D: -f: -g: -h: -i: -I -l: -m: -M: --mbr? --codepage: -r: -R: -S: -v --offset: --variant: --invariant --help
 mkfs-fat,mkfs.fat,mkfs-vfat,mkfs.vfat,mkdosfs	-F -n -s	-F: -n: -s: -a -A -b: -c -C -D: -f: -g: -h: -i: -I -l: -m: -M: --mbr? --codepage: -r: -R: -S: -v --offset: --variant: --invariant
 mke2fs,mkfs-ext2,mkfs.ext2	-t -L -m -b -N	-t: -L: -m: -b: -N: -c -C: -d: -D -e: -E: -F -g: -G: -i: -I: -j -J: -l: -M: -n -o: -O: -q -r: -S -T: -U: -v -V -z:
 e2fsck,fsck-ext2,fsck.ext2	-f -y -n -p	-f -y -n -p -a -b: -B: -c -C: -d -D -E: -F -j: -k -l: -L: -r -t -v -V -z:
