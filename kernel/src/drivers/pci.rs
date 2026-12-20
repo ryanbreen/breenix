@@ -1325,7 +1325,7 @@ pub fn find_virtio_sound_devices() -> Result<Vec<Device>, &'static str> {
 /// assert against these lines.
 /// claim-lint:ok: mechanical description of the function defined
 /// immediately below in this file; the measured per-profile visibility is
-/// in docs/planning/green-program/bus/BUS-X86-ENUM-GATE-2026-09-04.md.
+/// in planning/green-program/bus/BUS-X86-ENUM-GATE-2026-09-04.md (#784).
 ///
 /// Line shape, one per enumerated function, in enumeration order:
 ///

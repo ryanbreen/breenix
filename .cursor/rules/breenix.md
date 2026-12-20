@@ -9,7 +9,6 @@ These rules govern how the assistant works in this repository. Follow them stric
   - `kernel/` core kernel implementation
   - `libs/` supporting libraries
   - `tests/` integration tests
-  - `docs/planning/` roadmap and design docs
 
 ### Critical Command Line Policy
 - **Never** generate unique ad-hoc shell commands that require user approval.
@@ -136,7 +135,7 @@ gh pr create --title "Brief description" --body "Detailed description with testi
 - This file intentionally avoids MCP-specific agent invocation details.
 
 ### Documentation and Roadmap
-- Master roadmap: `docs/planning/PROJECT_ROADMAP.md`
+- Master roadmap: `planning/PROJECT_ROADMAP.md`, in the local planning repository (not published)
   - Update after each PR merge (Recently Completed)
   - Update when starting new work (Currently Working On)
   - Weekly review (Immediate Next Steps)

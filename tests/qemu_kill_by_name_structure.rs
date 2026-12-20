@@ -73,7 +73,7 @@
 //! `scripts/breenix_runner.py`'s own `start()` (invoked by
 //! `scripts/ci/ring3_check.sh`, one of #849's own ten) sits outside any
 //! walk this file performs; filed as #854 rather than silently absorbed.
-//! See `docs/planning/green-program/gates/KILL-BY-NAME-829-2026-09-05.md`
+//! See `planning/green-program/gates/KILL-BY-NAME-829-2026-09-05.md`
 //! (the #829 round) and this file's own #849 round doc for both rounds'
 //! full evidence.
 

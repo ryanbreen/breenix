@@ -74,7 +74,7 @@ BREENIX_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # and the ERR trap below can fire before OUTPUT_DIR is even assigned its
 # real value (review finding F6 on #797).
 # claim-lint:ok: #797, diff-empty against origin/main once substituted -- see
-# docs/planning/green-program/gates/GATE-TMP-BASEDIR-2026-09-05.md
+# planning/green-program/gates/GATE-TMP-BASEDIR-2026-09-05.md
 #
 # The VALUE is not judged here -- that check is spent in the BASE-DIR
 # PREFLIGHT block right after the ERR trap is installed below (#802/#805
@@ -100,7 +100,7 @@ trap 'report_gate_failure "$LINENO" "$BASH_COMMAND"' ERR
 # `return N` inside a function called as a plain statement fires the ERR
 # trap with `$?` equal to `N` (unlike a bare `exit N`, which escapes it --
 # see the "Verified" section of
-# docs/planning/green-program/gates/GATE-VERDICT-DISCIPLINE-2026-09-05.md).
+# planning/green-program/gates/GATE-VERDICT-DISCIPLINE-2026-09-05.md).
 # This lets the two usage-error sites below preserve their pre-existing
 # `exit 2` contract (distinct from a runtime FAIL's `exit 1`) without a bare
 # `exit` statement; report_gate_failure's own `exit "$exit_code"` re-raise

@@ -53,17 +53,17 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-const SERIAL_DIR: &str = "docs/planning/green-program/failure-capture/serials/pr3";
+const SERIAL_DIR: &str = "testdata/serials/capture/pr3";
 /// PR-4's fixtures: the terminal edges. Kept in their own directory rather
 /// than mixed into PR-3's, so a reader can see which round produced which
 /// capture and so the two rounds' anchored counts stay independent.
-const SERIAL_DIR_PR4: &str = "docs/planning/green-program/failure-capture/serials/pr4";
+const SERIAL_DIR_PR4: &str = "testdata/serials/capture/pr4";
 /// PR-4's RED baselines: real boots that reach the same terminal edge and
 /// emit no capture at all. They are not captures and are not decoded; what
 /// they are checked for is the absence the green fixtures are measured
 /// against.
 const SERIAL_DIR_PR4_RED: &str =
-    "docs/planning/green-program/failure-capture/serials/pr4-red";
+    "testdata/serials/capture/pr4-red";
 const RECORD_SOURCE: &str = "kernel/src/capture/record.rs";
 
 /// The only schema major version this decoder understands.
@@ -1138,9 +1138,9 @@ fn a_capture_that_overran_the_budget_is_caught() {
 // advancing.
 // ---------------------------------------------------------------------------
 
-const SERIAL_DIR_PR7: &str = "docs/planning/green-program/failure-capture/serials/pr7";
+const SERIAL_DIR_PR7: &str = "testdata/serials/capture/pr7";
 const SERIAL_DIR_PR7_RED: &str =
-    "docs/planning/green-program/failure-capture/serials/pr7-red";
+    "testdata/serials/capture/pr7-red";
 
 fn fixture_pr7(name: &str) -> String {
     read(&format!("{SERIAL_DIR_PR7}/{name}"))
@@ -1200,7 +1200,7 @@ fn assert_two_episode_run(serial: &str) -> Vec<String> {
 /// then waits past the detector's threshold, so a `complete` verdict would mean
 /// the guard was not actually held and the run showed nothing.
 /// claim-lint:ok: 2 of 2 episodes came back verdict=partial sections_skipped=0x20
-/// in docs/planning/green-program/failure-capture/serials/pr7/aarch64-lockup-two-episodes.txt
+/// in testdata/serials/capture/pr7/aarch64-lockup-two-episodes.txt
 fn assert_lockup_capture(name: &str, capture: &Capture) {
     assert_capture_contract(name, capture);
     assert_untruncated_sections(name, capture);

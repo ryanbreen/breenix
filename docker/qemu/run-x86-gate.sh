@@ -574,7 +574,7 @@ while [ "$i" -le "$COUNT" ]; do
   # on census failure would remove that distinction from exactly the gate #702
   # lives on. Both consumers run on every boot, pass or fail.
   # claim-lint:ok: #775 ruling R134 items 1-2; the boots behind the census and
-  # overflow arms are in docs/planning/green-program/sockets/775-CENSUS-EQUIVALENCE-2026-09-04.md
+  # overflow arms are in planning/green-program/sockets/775-CENSUS-EQUIVALENCE-2026-09-04.md
   #
   # The snapshots are on COM2, so serial_kernel.log below is the argument that
   # actually carries them (kernel/src/task/dispatch_strand_census.rs). The COM1

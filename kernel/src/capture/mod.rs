@@ -2,7 +2,7 @@
 //!
 //! This module owns the `BXCAP v1` wire format and the emitter that writes
 //! it. It is PR-3 of
-//! `docs/planning/green-program/failure-capture/PLAN-2026-09-05.md`, whose
+//! `planning/green-program/failure-capture/PLAN-2026-09-05.md`, whose
 //! section 4 defines the schema and whose section 6 defines this PR's scope.
 //!
 //! # What a capture is
@@ -83,7 +83,7 @@
 //! was considered and not taken: it buys the second capture only in the case
 //! where the inner fault RETURNS, which the outer frame already handles by
 //! clearing the latch itself. See
-//! docs/planning/green-program/failure-capture/PR-4-2026-09-05.md.
+//! planning/green-program/failure-capture/PR-4-2026-09-05.md.
 //!
 //! # What is wired, PR by PR
 //!
@@ -111,7 +111,7 @@
 //! keeps the latch as it is and states that consequence rather than adding a
 //! depth counter or a timer-driven reset; no fault-containment redesign is
 //! claimed. See
-//! docs/planning/green-program/failure-capture/PR-7-2026-09-06.md.
+//! planning/green-program/failure-capture/PR-7-2026-09-06.md.
 
 pub mod record;
 pub mod sections;
@@ -208,7 +208,7 @@ pub(crate) fn current_cpu_id() -> usize {
 /// claim-lint:ok: the trigger word is inside the attribute name
 /// `#[inline(never)]`, not a claim; the cost claim itself is stated as
 /// instruction shape and disclaimed as unmeasured in
-/// docs/planning/green-program/failure-capture/PR-3-2026-09-05.md section 8.
+/// planning/green-program/failure-capture/PR-3-2026-09-05.md (#873) section 8.
 /// `#[cold]` and `#[inline(never)]`: a capture is a failure-edge dump, not
 /// something a hot path calls, and keeping it out of line keeps its stack
 /// frame and its constants out of the callers that merely reference it.

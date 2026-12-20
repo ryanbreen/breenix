@@ -3,14 +3,14 @@
 # four boot gates R191/PR-1 (the gate-tooling round) wires it into:
 # run-aarch64-boot-test-strict.sh, run-aarch64-prod-profile-boot-test.sh,
 # run-x86-boot-tests.sh and run-x86-prod-profile-boot-test.sh. See
-# docs/planning/green-program/gates/GATE-TOOLING-STRUCTURE-PREFLIGHT-PR1-2026-09-06.md.
+# planning/green-program/gates/GATE-TOOLING-STRUCTURE-PREFLIGHT-PR1-2026-09-06.md.
 #
 # Before this round, no gate script under docker/qemu/ invoked
 # scripts/run-structure-tests.sh or `cargo test --test <structure-suite>`, so
 # the tests/*_structure.rs ratchets -- including tests/
 # critical_path_logging_census_structure.rs's pin on `scripts/
 # check-critical-path-violations.sh` -- were enforced only by a person or an
-# agent running them by hand (docs/planning/green-program/gates/
+# agent running them by hand (planning/green-program/gates/
 # CRITICAL-PATH-DEBT-PR0-ROUND-2026-09-06.md, "What this round deliberately
 # did not do"). This file is that separate, reviewed wiring.
 #
@@ -44,7 +44,7 @@
 # ~331s (5m31s) wall-clock in the beast x86 build environment (Linux, the
 # actual host run-x86-boot-tests.sh and run-x86-prod-profile-boot-test.sh
 # execute in for merge-gating) -- see the "Isolated preflight time cost"
-# section of docs/planning/green-program/gates/
+# section of planning/green-program/gates/
 # GATE-TOOLING-STRUCTURE-PREFLIGHT-PR1-2026-09-06.md for the full method
 # and both hosts' numbers. This is paid in full on every one of the four
 # gates' runs; on the x86 host it adds several minutes on top of that

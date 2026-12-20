@@ -19,7 +19,7 @@
 # commit if it exits nonzero. This body delegates to
 # scripts/lint-commit-msg.sh, which is also the standalone entry point for a
 # `git commit -F <file>` workflow — one implementation, two call sites. See
-# docs/planning/green-program/claim-linting.md's "`--commit-msg` mode (R21)"
+# docs/claim-linting.md's "`--commit-msg` mode (R21)"
 # section for what it checks and the incident (commit `e6dd14a6`) it exists
 # to catch on the next occurrence.
 

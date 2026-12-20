@@ -62,7 +62,7 @@
 #   is staleness at the completion marker, and that is asserted (see AGE
 #   below). The observed gaps are printed too.
 #   claim-lint:ok: both holes are re-derivable from the `ms=` fields of
-#   docs/planning/green-program/sockets/serials/775/round4/gate-green/
+#   planning/green-program/sockets/serials/775/round4/gate-green/
 #   boot{1,2}/serial_kernel.txt.
 #
 # AGE AT THE COMPLETION MARKER
@@ -84,7 +84,7 @@
 #   measured the x86 wake-to-dispatch overrun this cadence rides on -- min
 #   84 ms, p50 426.5 ms, p90 2592 ms, max 10318 ms over 324 re-derivable
 #   trials, recorded in
-#   docs/planning/green-program/sockets/693-RCA-2026-09-02.md -- and the bound
+#   planning/green-program/sockets/693-RCA-2026-09-02.md -- and the bound
 #   is that measured maximum plus margin. It tightens when #766 lands, which is
 #   why no second copy of the VALUE exists anywhere: this script's own age line
 #   prints it, and scripts/x86-gate-verdict.sh's rc=4 sentence, the tests and
@@ -147,7 +147,7 @@ awk '
 BEGIN {
     census_re = "\\[DISPATCH_STRAND_CENSUS:[^]]*\\]"
     # Derived from #766, not chosen: max measured wake-to-dispatch overrun
-    # 10318 ms (324 trials, docs/planning/green-program/sockets/
+    # 10318 ms (324 trials, planning/green-program/sockets/
     # 693-RCA-2026-09-02.md) plus margin. Tightens when #766 lands. This
     # assignment is the single copy of the value in the repository outside
     # captured tool output; consumers read it back from what is printed.
@@ -162,7 +162,7 @@ BEGIN {
     # dispatch-path publication census and not to the strand verdict this
     # script computes. Accepting rather than requiring them is deliberate. The
     # committed round-4 captures of 775 under
-    # docs/planning/green-program/sockets/serials/775/ carry the eight-field
+    # planning/green-program/sockets/serials/775/ carry the eight-field
     # form and are replayed verbatim by tests/x86_gate_verdict_test.rs, so a
     # shape check that demanded eighteen fields would score those real
     # captures malformed. What holds the ten new fields on live bytes is the

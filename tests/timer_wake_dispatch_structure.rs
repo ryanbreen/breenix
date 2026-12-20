@@ -33,7 +33,7 @@
 //! assertion bodies against in-memory sources carrying the pre-#766 shape and
 //! assert that the assertions fail. The mutation applied to the real file on
 //! disk, and its exit status, is recorded in
-//! `docs/planning/green-program/timekeeping/766-TIMER-WAKE-DISPATCH-2026-09-06.md`.
+//! `planning/green-program/timekeeping/766-TIMER-WAKE-DISPATCH-2026-09-06.md`.
 
 use std::fs;
 use std::path::PathBuf;

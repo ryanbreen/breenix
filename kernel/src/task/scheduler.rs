@@ -241,7 +241,7 @@ const TRACE_SCHED_DIAG_WAKE_TIMER_ALREADY_QUEUED: u16 = 9;
 /// at 16384: 896, 938, and 936 ms. GDB then found only 6-9 SCHED_DIAG
 /// events per 1024-slot peer ring: ordinary switch/queue/IPI events limit
 /// retention. Keep 8192: 16384 gave no material gain; enlarge the ring instead.
-/// Evidence: docs/planning/green-program/tracing/serials/855/ (sched16384).
+/// Evidence: planning/green-program/tracing/serials/855/ (sched16384).
 #[cfg(target_arch = "aarch64")]
 const TRACE_SCHED_DIAG_SAMPLE: u64 = 8192;
 
@@ -1024,7 +1024,7 @@ fn try_lock_scheduler() -> Option<SchedulerGuard> {
 /// per-CPU state.
 /// claim-lint:ok: 3 of 3 strict boots and 3 of 3 production boots at this head
 /// read this field at 0 --
-/// docs/planning/green-program/aarch64-testing/serials/slice3d/01-strict-x3.txt
+/// planning/green-program/aarch64-testing/serials/slice3d/01-strict-x3.txt
 /// and 02-prod-boot1.txt with its 2 siblings
 ///
 /// A hold does not consume the wake. `hold_pinned_wake_for_home` takes `&self`
@@ -1970,7 +1970,7 @@ pub fn try_liveness_snapshot(cpu_id: usize) -> Option<SchedulerLivenessSnapshot>
 /// about the arm it claims to repair.
 /// claim-lint:ok: the hold is measured -- rcpt_acquired=1, rcpt_cpu=1 and
 /// rcpt_held_ticks=5128 on 2 of 2 episodes in
-/// docs/planning/green-program/failure-capture/serials/pr7/receipts.txt
+/// testdata/serials/capture/pr7/receipts.txt
 ///
 /// Shape, deliberately: the guard is taken with `try_lock_scheduler` inside
 /// `without_interrupts`, `guard.as_ref()` must yield an initialized scheduler,
@@ -6606,7 +6606,7 @@ impl Scheduler {
                 // 0 further snapshots across a 2-minute boot carrying 3158
                 // context switches.
                 // claim-lint:ok: 6 of 6 pre-fix production boots under
-                // docs/planning/green-program/sockets/serials/775/round4/
+                // planning/green-program/sockets/serials/775/round4/
                 // kstrandd-lost-wake/ carry 1 or 2 census markers, never a
                 // cadence; 3 of the 6 carry only the pre-init pump snapshot.
                 //
@@ -6629,7 +6629,7 @@ impl Scheduler {
                 // the consumers.
                 // claim-lint:ok: the bucketing rules, the 202-line
                 // breakdown and the 30 branch sites by file:line are in
-                // docs/planning/green-program/sockets/
+                // planning/green-program/sockets/
                 // 775-CENSUS-EQUIVALENCE-2026-09-04.md.
                 thread.blocked_in_syscall = thread.owner_pid.is_some();
             }
@@ -8468,7 +8468,7 @@ impl Scheduler {
     /// into that unrelated (still-alive) thread's context -- the confirmed
     /// "idle register file leaking into a non-idle thread's dispatch frame"
     /// mechanism behind the ERET_ANOMALY / EC=0x0 crash family (see
-    /// docs/planning/aarch64-launcher-spawn-crash/ROOT_CAUSE.md, candidate #1:
+    /// planning/aarch64-launcher-spawn-crash/ROOT_CAUSE.md, candidate #1:
     /// "cpu_state / `old_id` save-target skew"). Callers must invoke this
     /// BEFORE the scheduling decision (`schedule_deferred_requeue`) runs.
     #[cfg(target_arch = "aarch64")]
@@ -8577,7 +8577,7 @@ pub fn init(idle_thread: Box<Thread>) {
 /// acquisition changed by #790's repair that a shipped AArch64 kernel actually
 /// executes -- it runs on the boot path -- so the masked window here is the one
 /// part of that repair with runtime coverage. See
-/// docs/planning/green-program/aarch64-testing/789-SLICE2-2026-09-04.md.
+/// planning/green-program/aarch64-testing/789-SLICE2-2026-09-04.md.
 pub fn init_with_current(current_thread: Box<Thread>) {
     without_interrupts(|| {
         let mut scheduler_lock = lock_scheduler();
@@ -9324,7 +9324,7 @@ mod idle_release_probe {
 /// Dropping a `Box<Thread>` reaches `KernelStack::drop`, which takes the
 /// kernel-stack window's lock in `kva` (E1-10; until then the slot bitmap
 /// `ARM64_STACK_BITMAP`). Doing that preemptibly is link 1 of the `#609` chain
-/// (docs/planning/teardown-unification/609-RCA-RETRACTION-2026-08-21.md §2.3,
+/// (planning/teardown-unification/609-RCA-RETRACTION-2026-08-21.md §2.3,
 /// which names this exact drop): a timer interrupt taken part-way through
 /// leaves a lock holder preemptible, and builds its exception frame on
 /// whatever stack the reaper is standing on. Masking closes that link, and the

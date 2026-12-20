@@ -720,7 +720,7 @@ pub extern "C" fn timer_interrupt_handler(frame: *const Aarch64ExceptionFrame) {
     // A panic is intentionally loud: this regression SHOULD make the
     // system unbootable because silent degradation was the whole problem.
     //
-    // Background: docs/planning/cpu0-user-guard-autopsy/README.md.
+    // Background: planning/cpu0-user-guard-autopsy/README.md.
     if cpu_id >= 1 && cpu_id < 8 {
         let this_cpu_ticks = TIMER_TICK_COUNT[cpu_id].load(Ordering::Relaxed);
         if this_cpu_ticks == 30000 {
@@ -788,7 +788,7 @@ pub extern "C" fn timer_interrupt_handler(frame: *const Aarch64ExceptionFrame) {
     //
     // Diagnostic proof of the IMASK-death class is in the e4e16b68 commit
     // message: `timer_ctl[0]=0x7 (ENABLE=1, IMASK=1, ISTATUS=1)` on a dead
-    // CPU0 before the fix. See also docs/planning/cpu0-user-guard-autopsy
+    // CPU0 before the fix. See also planning/cpu0-user-guard-autopsy
     // for the broader CPU0-liveness story.
     let ticks = fine_interval(TICKS_PER_INTERRUPT.load(Ordering::Relaxed), true);
     if crate::platform_config::is_vmware() {
@@ -1203,10 +1203,10 @@ fn report_cpu0_regression(cpu0: u64, max_peer: u64) -> ! {
     line.dec(cpu0);
     line.bytes(b", max peer = ");
     line.dec(max_peer);
-    line.bytes(b"\nSee docs/planning/cpu0-user-guard-autopsy/README.md\n");
+    line.bytes(b"\nSee planning/cpu0-user-guard-autopsy/README.md\n");
     panic!(
         "CPU0 timer regression: tick_count={} but peer max={}; \
-         read docs/planning/cpu0-user-guard-autopsy/README.md \
+         read planning/cpu0-user-guard-autopsy/README.md \
          before touching anything",
         cpu0, max_peer
     );

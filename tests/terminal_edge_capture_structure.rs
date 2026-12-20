@@ -34,7 +34,7 @@
 //! it sits relative to the terminating construct beside it; it cannot see
 //! that the capture ran or that its bytes reached the wire. That evidence is
 //! the committed serials under
-//! `docs/planning/green-program/failure-capture/serials/pr4/`, decoded by
+//! `testdata/serials/capture/pr4/`, decoded by
 //! `tests/capture_bxcap_schema_structure.rs`.
 
 use std::fs;

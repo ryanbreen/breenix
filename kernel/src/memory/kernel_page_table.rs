@@ -35,7 +35,7 @@ use crate::memory::kva_map::{self, Format, TableMemory, X86};
 /// interrupt performs then spins on it forever with IF=0, so no later
 /// interrupt can run to resume the holder.
 /// claim-lint:ok: that deadlock is the GDB specimen recorded in
-/// docs/planning/green-program/sockets/787-REGRESSION-RCA-2026-09-04.md.
+/// planning/green-program/sockets/787-REGRESSION-RCA-2026-09-04.md.
 ///
 /// `0` means "not built yet". The frame this cell holds comes from
 /// `allocate_frame()` in `build_master_kernel_pml4()`, and the boot frame

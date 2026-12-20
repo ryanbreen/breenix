@@ -1,6 +1,6 @@
 #!/bin/bash
 # VMware Fusion e1000-fallback boot capture (green arc 5, bus+NIC blended,
-# leg 4b). See docs/planning/green-program/nic-bus/ for the evidence artifact
+# leg 4b). See planning/green-program/nic-bus/ for the evidence artifact
 # this script produces.
 #
 # What this proves: on VMware Fusion, run.sh's own VMX generation never

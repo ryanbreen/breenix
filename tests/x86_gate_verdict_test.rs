@@ -171,7 +171,7 @@ fn marker_with_facts(
 /// modelling a TRUNCATED capture, not a finished boot.
 /// claim-lint:ok: the 4 are round3/r3-head-green, round3/r3-idle-cadence and
 /// round4/gate-green/boot{1,2} under
-/// docs/planning/green-program/sockets/serials/775/.
+/// planning/green-program/sockets/serials/775/.
 fn tail_pass_with(completion: &str) -> String {
     format!(
         "USERSPACE TEST COMPLETE\n{completion}\n\
@@ -549,7 +549,7 @@ fn a_fresh_census_at_the_completion_marker_passes_and_prints_the_age() {
     // VALUE is not restated here: it is read out of the one place that holds
     // it (finding F4).
     // claim-lint:ok: the distribution is
-    // docs/planning/green-program/sockets/693-RCA-2026-09-02.md lines 109-110.
+    // planning/green-program/sockets/693-RCA-2026-09-02.md lines 109-110.
     assert!(
         text.contains(&format!("bound {} ms", census_bound_ms())),
         "the derived bound was not printed with the age: {text}"
@@ -597,7 +597,7 @@ fn a_capture_without_a_completion_marker_says_the_age_is_not_measurable() {
     // carry no completion marker and no late kernel timestamp. The census must
     // say so rather than invent a reference.
     // claim-lint:ok: 6 of 6 round-4 production captures under
-    // docs/planning/green-program/sockets/serials/775/round4/production/
+    // planning/green-program/sockets/serials/775/round4/production/
     // carry 0 completion markers.
     let kernel = format!(
         "{}\n{}\n",
@@ -640,7 +640,7 @@ fn age_line(text: &str) -> String {
 
 /// The committed round-4 gate capture this file's two order tests read.
 const GATE_GREEN_BOOT1: &str =
-    "docs/planning/green-program/sockets/serials/775/round4/gate-green/boot1";
+    "testdata/serials/775-gate-green-boot1";
 
 /// The committed round-4 gate capture with the snapshots from `seq=29` -- the
 /// completion snapshot -- upwards deleted: the reviewer's R4-5/F1 repro. The

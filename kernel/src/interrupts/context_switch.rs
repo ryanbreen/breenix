@@ -337,7 +337,7 @@ pub extern "C" fn check_need_resched_and_switch(
     // This used to be a refusal: candidate A spent a one-shot per dispatch,
     // re-armed `need_resched` and returned to the thread. R115 removed that arm.
     // Ruling R113 (2026-09-03) retired the proxy, because
-    // docs/planning/green-program/sockets/772-DIAG-2026-09-03.md symbolised the
+    // planning/green-program/sockets/772-DIAG-2026-09-03.md symbolised the
     // two addresses this population sits on as the wait loop's own park points
     // -- so an identical frame records a thread that went once around its wait
     // loop and re-parked, not a dispatch that retired no instruction. What is
@@ -611,7 +611,7 @@ pub extern "C" fn check_need_resched_and_switch(
 /// means the frame is byte-identical.
 ///
 /// A byte-identical frame is a wait-loop revisit census, not a defect census
-/// (docs/planning/green-program/sockets/772-DIAG-2026-09-03.md, and ruling
+/// (planning/green-program/sockets/772-DIAG-2026-09-03.md, and ruling
 /// R113 (2026-09-03), which retired the proxy). This function no longer leaves
 /// the two cases indistinguishable, which is what that ruling asked for: the
 /// `NoProgress` arm mints a `DispatchNoProgressKind` from the witness
@@ -621,7 +621,7 @@ pub extern "C" fn check_need_resched_and_switch(
 /// instructions" hold only where the mark's RIP is that wait loop's own
 /// post-halt resume point, which these counters do not record -- with
 /// `Unknown` for an observation neither answer fits.
-// claim-lint:ok: docs/planning/green-program/sockets/772-DIAG-2026-09-03.md
+// claim-lint:ok: #772, planning/green-program/sockets/772-DIAG-2026-09-03.md
 ///
 /// Cost: four GS-relative loads and one `PER_CPU_INITIALIZED` Acquire load
 /// inside `classify_dispatch_progress`; on a byte-identical frame, five more
@@ -1150,7 +1150,7 @@ fn setup_kernel_thread_return(
     // ENABLED. Any future lock added to this path must have the masked-holder
     // property or it re-arms #791.
     // claim-lint:ok: the deadlock this hazard class produced is issue #791 and
-    // docs/planning/green-program/sockets/787-REGRESSION-RCA-2026-09-04.md.
+    // planning/green-program/sockets/787-REGRESSION-RCA-2026-09-04.md.
     let thread_info = scheduler::with_thread_mut(thread_id, |thread| thread.context.clone());
 
     if let Some(context) = thread_info {

@@ -12,7 +12,7 @@
 #      scripts/hooks/commit-msg.sh for the hook BODY to symlink; that file
 #      does not install anything into anyone's .git on its own.
 #
-# See docs/planning/green-program/claim-linting.md's "`--commit-msg` mode
+# See docs/claim-linting.md's "`--commit-msg` mode
 # (R21)" section for what this catches, why auto-close-keyword is checked
 # even inside a fenced/quoted example here, and the incident (commit
 # `e6dd14a6`) it exists to catch on the next occurrence.

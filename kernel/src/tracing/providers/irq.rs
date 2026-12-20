@@ -99,7 +99,7 @@ pub const HEARTBEAT_MARKER: u16 = ((PROVIDER_ID as u16) << 8) | (PROBE_HEARTBEAT
 /// reintroducing the division.
 ///
 /// claim-lint:ok: measured on this branch -- PR-2's original round
-/// (docs/planning/green-program/failure-capture/PR-2-2026-09-05.md, 3 boots
+/// (planning/green-program/failure-capture/PR-2-2026-09-05.md, 3 boots
 /// per configuration at `TICK_SAMPLE = 20`) and this file's fix round (same
 /// doc, section 9, at `TICK_SAMPLE = 16`).
 /// The shared per-CPU ring also carries other providers' traffic (scheduler,
@@ -114,7 +114,7 @@ pub const HEARTBEAT_MARKER: u16 = ((PROVIDER_ID as u16) << 8) | (PROBE_HEARTBEAT
 /// sampling factor does not appear as an equal span factor once the ring is
 /// shared. The exact measured spans, which differ by checkpoint and by
 /// architecture, are recorded in
-/// docs/planning/green-program/failure-capture/PR-2-2026-09-05.md section 9
+/// planning/green-program/failure-capture/PR-2-2026-09-05.md section 9
 /// (fix round, current) and section 2.2 (original calibration, at the prior
 /// `TICK_SAMPLE = 20` value, superseded by section 9's numbers but kept for
 /// the record of how the checkpoint was originally chosen). See also the
@@ -251,7 +251,7 @@ pub fn trace_heartbeat_marker(payload: u32) {
 /// constants.
 ///
 /// claim-lint:ok: measured on this branch,
-/// docs/planning/green-program/failure-capture/PR-2-2026-09-05.md.
+/// planning/green-program/failure-capture/PR-2-2026-09-05.md.
 /// `span_ms` below is computed over the `TIMER_TICK`-typed entries currently
 /// live in CPU 0's ring specifically, not the ring's raw oldest-to-newest
 /// span. The ring is shared with other providers (scheduler, syscalls,
@@ -291,8 +291,8 @@ pub fn trace_heartbeat_marker(payload: u32) {
 /// framework's `[TEST:...]` markers go through -- so the two serialize
 /// against each other instead of racing.
 ///
-/// See docs/planning/green-program/failure-capture/PR-2-2026-09-05.md and
-/// docs/planning/green-program/failure-capture/847-RING-SPAN-THREAD-PRINT-2026-09-06.md.
+/// See planning/green-program/failure-capture/PR-2-2026-09-05.md and
+/// planning/green-program/failure-capture/847-RING-SPAN-THREAD-PRINT-2026-09-06.md.
 #[cfg(feature = "boot_tests")]
 pub(crate) mod ring_span_self_check {
     use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};

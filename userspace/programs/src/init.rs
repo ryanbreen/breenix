@@ -729,6 +729,15 @@ fn run_bssh_autorun_if_enabled() {
         return;
     }
 
+    // The peers and the account are site values, so the build environment names them.
+    let (Some(hosts), Some(user)) = (
+        option_env!("BREENIX_BSSH_AUTORUN_HOSTS"),
+        option_env!("BREENIX_BSSH_AUTORUN_USER"),
+    ) else {
+        print!("[init] bssh autorun: BREENIX_BSSH_AUTORUN_HOSTS (comma-separated) or BREENIX_BSSH_AUTORUN_USER was not set at build time\n");
+        return;
+    };
+
     print!("[init] bssh autorun enabled by build environment and /etc gate\n");
 
     let ts = libbreenix::types::Timespec {
@@ -737,33 +746,28 @@ fn run_bssh_autorun_if_enabled() {
     };
     let _ = libbreenix::time::nanosleep(&ts);
 
-    run_bssh_exec_autorun("10.0.1.210");
-    run_bssh_exec_autorun("10.211.55.2");
+    for host in hosts.split(',').filter(|host| !host.is_empty()) {
+        run_bssh_exec_autorun(host, user);
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
-fn run_bssh_exec_autorun(host: &str) {
+fn run_bssh_exec_autorun(host: &str, user: &str) {
     let path = b"/usr/bin/bssh\0";
     let arg0 = b"bssh\0";
     let port = b"22\0";
-    let user = b"wrb\0";
     let auth = b"--publickey\0";
     let exec = b"--exec\0";
     let command = b"uname\0";
 
-    let mut host_buf = [0u8; 32];
-    let host_bytes = host.as_bytes();
-    if host_bytes.len() + 1 > host_buf.len() {
-        print!("[init] bssh autorun host too long: {}\n", host);
-        return;
-    }
-    host_buf[..host_bytes.len()].copy_from_slice(host_bytes);
+    let host_arg = format!("{host}\0");
+    let user_arg = format!("{user}\0");
 
     let argv = [
         arg0.as_ptr(),
-        host_buf.as_ptr(),
+        host_arg.as_ptr(),
         port.as_ptr(),
-        user.as_ptr(),
+        user_arg.as_ptr(),
         auth.as_ptr(),
         exec.as_ptr(),
         command.as_ptr(),
@@ -904,7 +908,7 @@ fn run_spawn_smoke() {
 /// claim-lint:ok: the observed effect of the refusal this replaced
 /// (`[FORK_SMOKE:FORK_FAILED ENOMEM]`) is in the pre-fix negative control,
 /// and the post-fix markers are in the passing run:
-/// docs/planning/745-x86-fork/serials/anti-vacuity-pre-fix-refused-gate-2026-09-02.txt
+/// planning/745-x86-fork/serials/anti-vacuity-pre-fix-refused-gate-2026-09-02.txt
 /// Placed after `run_spawn_smoke()` and strictly before `start_bsshd()`, so
 /// the oracle stays fully independent of init's boot-script chain (#722)
 /// and the production processes that already run sequentially before it
@@ -941,7 +945,7 @@ fn run_tty_oracle() {
 }
 
 /// claim-lint:ok: the round's own negative control shows this launcher's
-/// markers absent on the pre-fix kernel, docs/planning/745-x86-fork/serials/anti-vacuity-pre-fix-refused-gate-2026-09-02.txt
+/// markers absent on the pre-fix kernel, planning/745-x86-fork/serials/anti-vacuity-pre-fix-refused-gate-2026-09-02.txt
 /// Run the fork smoke test (#745) -- proves a real fork()+CoW+forced-
 /// reschedule+exit+reap round trip works end to end in production. Placed
 /// after `run_exec_smoke()` (this file's own launch order, not this

@@ -25,7 +25,7 @@ source "$SCRIPT_DIR/lib/qemu-host-lock.sh"
 # to /tmp keeps every existing caller byte-identical; a concurrent-lane
 # launcher sets this to a per-clone directory instead.
 # claim-lint:ok: #797, diff-empty against origin/main -- see
-# docs/planning/green-program/gates/GATE-TMP-BASEDIR-2026-09-05.md
+# planning/green-program/gates/GATE-TMP-BASEDIR-2026-09-05.md
 BREENIX_GATE_TMP="${BREENIX_GATE_TMP:-/tmp}"
 # Must be absolute: a relative value resolves against whatever directory is
 # current at the point each command runs (review finding F6 on #797).

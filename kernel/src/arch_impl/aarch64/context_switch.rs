@@ -1749,7 +1749,7 @@ aarch64_enter_exception_frame:
     // them there precisely because they caused timer death), and don't inline
     // extra instructions between this isb and the eret below without checking.
     //
-    // Background: docs/planning/cpu0-user-guard-autopsy/README.md.
+    // Background: planning/cpu0-user-guard-autopsy/README.md.
     isb
     mrs x16, mpidr_el1
     and x16, x16, #0xFF
@@ -1923,7 +1923,7 @@ static LAST_DEFER_REQUEUE_X30: CacheLineAligned<[AtomicU64; 8]> =
 // ─────────────────────────────────────────────────────────────────────────
 // SAVE-SKEW detection (diagnostic for the launcher-spawn EC=0x0 / EC=0xe crash)
 //
-// Confirmed proximate cause (docs/planning/aarch64-launcher-spawn-crash/ROOT_CAUSE.md):
+// Confirmed proximate cause (planning/aarch64-launcher-spawn-crash/ROOT_CAUSE.md):
 // idle_loop_arm64's live register file gets saved into a NON-idle thread's
 // Thread.context, which is later ERETed into .bss → EC=0x0 / EC=0xe.
 //
@@ -2481,7 +2481,7 @@ pub fn dump_all_inline_save_skew_snapshots() {
 //
 // Confirms/refutes the "frame was never rebuilt from context" half of the
 // launcher-spawn EC=0x0/EC=0xe stale-frame hypothesis
-// (docs/planning/aarch64-launcher-spawn-crash/ROOT_CAUSE.md): if a frame is
+// (planning/aarch64-launcher-spawn-crash/ROOT_CAUSE.md): if a frame is
 // about to be consumed for ERET or ret-based kernel resume but its elr
 // diverges from the dispatched thread's authoritative `context.elr_el1`, the
 // frame was not (fully) rebuilt from context before consumption -- exactly
@@ -2489,7 +2489,7 @@ pub fn dump_all_inline_save_skew_snapshots() {
 // a reused kstack slot could reach ERET/branch instead of the thread's real
 // saved state. Placed in the RUST callers only -- keep the timing-sensitive
 // aarch64_enter_exception_frame / idle_loop_arm64 / EL0 dispatch site
-// sequences (see docs/planning/cpu0-user-guard-autopsy/README.md for why they
+// sequences (see planning/cpu0-user-guard-autopsy/README.md for why they
 // are shaped the way they are) untouched, never instrumenting inside those
 // regions. Strictly lock-free atomics, last-wins per CPU; record-and-continue
 // only, no behavior change.
@@ -2583,7 +2583,7 @@ pub fn dump_all_dispatch_mismatch_snapshots() {
 // `frame_is_idle_register_file` even when its elr happens to equal the
 // dispatched thread's context.elr_el1. Placed in the RUST callers only --
 // keep the timing-sensitive aarch64_enter_exception_frame / idle_loop_arm64 /
-// EL0 dispatch site sequences (see docs/planning/cpu0-user-guard-autopsy/
+// EL0 dispatch site sequences (see planning/cpu0-user-guard-autopsy/
 // README.md for why they are shaped the way they are) untouched, never
 // instrumenting inside those regions. Strictly lock-free atomics, last-wins per CPU; record-and-
 // continue only, no behavior change.
@@ -2883,7 +2883,7 @@ static INLINE_SCHEDULE_STATE: [InlineScheduleState;
 ];
 
 /// Core-proof Component H's own instrument (rung 3,
-/// `docs/planning/coreproof/rung3/spec.md` §1.4 — `#605`'s "open question B" turned into
+/// `planning/coreproof/rung3/spec.md` §1.4 — `#605`'s "open question B" turned into
 /// a measured, gate-readable bucket). Plain `#[cfg(feature = "coreproof")]`-gated atomics,
 /// observation only, no perturbation — the same category as `strand_oracle::inject_if_armed`
 /// above, which is why this is not subject to the seam-placement ratchet
@@ -3383,7 +3383,7 @@ fn install_thread_registers(tpidr_el0: u64, thread_id: u64) {
 /// Takes the identity token rather than an index: this is the address a CPU
 /// runs on for the whole inline-schedule transaction, and the round-3 specimens
 /// reached it with an index captured on another CPU
-/// (`docs/planning/t3g-prb/PRB-R4-RCA-IDENTITY.md`).
+/// (`planning/t3g-prb/PRB-R4-RCA-IDENTITY.md`).
 #[inline(always)]
 fn scheduler_stack_top(cpu_id: CpuId) -> u64 {
     let top = super::constants::percpu_sched_stack_top(cpu_id.index());
@@ -3401,7 +3401,7 @@ fn scheduler_stack_top(cpu_id: CpuId) -> u64 {
 /// requires it to name slot `cpu_id`. It used to be returned verbatim for every
 /// non-zero value, which is how a `percpu_kernel_stack_top(0)` reached CPU 3's
 /// per-CPU words, CPU 3's idle `context.sp` and CPU 3's SP in the #635
-/// acceptance battery (docs/planning/t3g-prb/PRB-R2-RCA-ALIEN.md).
+/// acceptance battery (planning/t3g-prb/PRB-R2-RCA-ALIEN.md).
 ///
 /// The result is now always an address this CPU owns: `preferred` when custody
 /// attributes it to `cpu_id`, and `cpu_id`'s own exception-stack top otherwise,
@@ -4824,7 +4824,7 @@ fn dispatch_thread_locked(
     // CPUs on one stack in a single step — this campaign's producer-corruption
     // family. It is not hypothetical: the round-3 leg serials caught a kernel
     // thread carrying an EL1 frame SP from CPU 3's slot being restored on CPU 1
-    // (`docs/planning/t3g-prb/PRB-R4-RCA-IDENTITY.md` §7), because nothing on
+    // (`planning/t3g-prb/PRB-R4-RCA-IDENTITY.md` §7), because nothing on
     // the dispatch path adjudicated `context.sp` and the ready queues are
     // work-stealing.
     //
@@ -5044,7 +5044,7 @@ fn dispatch_thread_locked(
         // CPU0 tick_count < 10% of max peer at 30s) will catch a change here
         // that reintroduces the loop.
         //
-        // Background: docs/planning/cpu0-user-guard-autopsy/README.md.
+        // Background: planning/cpu0-user-guard-autopsy/README.md.
 
         let restore_ok = if !has_started {
             if let Some(thread) = sched.get_thread_mut(thread_id) {
@@ -6864,7 +6864,7 @@ pub fn schedule_from_kernel() {
         // target. Otherwise idle's live register file would be saved into
         // that stale, unrelated non-idle thread's context. See
         // Scheduler::fix_stale_current_thread_when_idle_executing and
-        // docs/planning/aarch64-launcher-spawn-crash/ROOT_CAUSE.md.
+        // planning/aarch64-launcher-spawn-crash/ROOT_CAUSE.md.
         sched.fix_stale_current_thread_when_idle_executing();
     }
 
@@ -7322,7 +7322,7 @@ fn idle_enter_scheduler_if_needed() -> bool {
 //   - Don't change the DAIF mask width without citing Linux arch_local_irq_disable
 //   - Don't add a CPU0-specific branch here (the previous guard was what
 //     caused the week-long "CPU0 regression" — see
-//     docs/planning/cpu0-user-guard-autopsy/README.md)
+//     planning/cpu0-user-guard-autopsy/README.md)
 //
 // The regression alarm in timer_interrupt.rs fires if CPU0 tick_count
 // diverges from peer CPUs at 30s uptime.

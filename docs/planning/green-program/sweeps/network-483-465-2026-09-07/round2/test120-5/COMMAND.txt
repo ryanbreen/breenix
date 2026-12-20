@@ -1,1 +1,0 @@
-./run.sh --parallels --test 120

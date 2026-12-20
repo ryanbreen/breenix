@@ -10,7 +10,7 @@
 //! temporary lifetime -- left the lock held, and the dispatch performed by that
 //! very interrupt spun on it forever with interrupts disabled. The two GDB
 //! specimens are in
-//! docs/planning/green-program/sockets/787-REGRESSION-RCA-2026-09-04.md.
+//! planning/green-program/sockets/787-REGRESSION-RCA-2026-09-04.md.
 //!
 //! Note what this suite does NOT assert: that the dispatch path takes no lock
 //! at all. It still takes `SCHEDULER.lock()` through

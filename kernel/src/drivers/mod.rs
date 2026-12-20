@@ -40,7 +40,7 @@ pub fn init() -> usize {
     let device_count = pci::enumerate();
 
     // Fact dump for the "Bus / device infrastructure" gate row
-    // (docs/planning/green-program/bus/BUS-X86-ENUM-GATE-2026-09-04.md): one
+    // (planning/green-program/bus/BUS-X86-ENUM-GATE-2026-09-04.md): one
     // PCI_FN line per enumerated function plus one PCI_FN_TOTAL line, on
     // COM1, in every x86-64 build profile. The kernel states facts here and
     // holds no expectation: no expected-device set, no PASS/FAIL verdict, no
@@ -52,7 +52,7 @@ pub fn init() -> usize {
     // claim-lint:ok: mechanical description of this call site and of
     // kernel/src/drivers/pci.rs::dump_enumerated_functions(); the measured
     // per-profile visibility is in
-    // docs/planning/green-program/bus/BUS-X86-ENUM-GATE-2026-09-04.md.
+    // planning/green-program/bus/BUS-X86-ENUM-GATE-2026-09-04.md.
     pci::dump_enumerated_functions();
 
     // Initialize VirtIO block driver if device was found

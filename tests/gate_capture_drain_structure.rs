@@ -1,9 +1,9 @@
 //! Structural ratchet + functional oracle for failure-trace-capture PR-5:
 //! `docker/qemu/lib/gate-capture-drain.sh` and its wiring into the gates
 //! that source it. See
-//! docs/planning/green-program/failure-capture/PLAN-2026-09-05.md section 6
+//! planning/green-program/failure-capture/PLAN-2026-09-05.md section 6
 //! (PR-5) and this round's own doc,
-//! docs/planning/green-program/failure-capture/PR-5-2026-09-06.md.
+//! planning/green-program/failure-capture/PR-5-2026-09-06.md.
 //!
 //! Three things are checked here, deliberately kept apart:
 //!

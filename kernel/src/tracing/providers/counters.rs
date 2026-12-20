@@ -263,16 +263,16 @@ pub static RECV_WAIT_STILL_BLOCKED_FALSE: TraceCounter = TraceCounter::new(
 /// neither blocked nor terminated.
 ///
 // claim-lint:ok: 186 of 226 frame-changed pairs re-park on the two symbolised
-// wait sites -- docs/planning/green-program/sockets/772-DIAG-2026-09-03.md
+// wait sites -- planning/green-program/sockets/772-DIAG-2026-09-03.md
 /// What it does NOT mean: that the dispatch retired no instruction.
-/// `docs/planning/green-program/sockets/772-DIAG-2026-09-03.md` symbolised the
+/// `planning/green-program/sockets/772-DIAG-2026-09-03.md` symbolised the
 /// two addresses this population sits on -- the `ret` after `sti; hlt` inside
 /// `enable_and_hlt`, and the `jmp` after `call interrupts::enable` inside
 /// `without_interrupts` -- as the park points of the blocked-in-syscall wait
 /// loops. A thread that goes once around its wait loop, finds its condition
 /// still unmet and re-parks is saved at a byte-identical frame, and this
 /// counter cannot tell it apart from one that never ran
-/// (docs/planning/green-program/sockets/772-DIAG-2026-09-03.md). Ruling R113
+/// (planning/green-program/sockets/772-DIAG-2026-09-03.md). Ruling R113
 /// (2026-09-03) therefore retired the proxy and R115 removed the refusal that
 /// used to act on it; the counter itself stays, as the cheapest available
 /// measure of how often the wait loops re-park. The
@@ -314,7 +314,7 @@ pub static DISPATCH_KERNEL_RESTORE_TOTAL: TraceCounter = TraceCounter::new(
 // dispatch path's context saves on (save flavour x which gate admitted the
 // switch) and counting the identical-frame subset of each reason separately.
 // The 40-boot battery they were built for is reported in
-// docs/planning/green-program/sockets/772-DIAG-2026-09-03.md: the
+// planning/green-program/sockets/772-DIAG-2026-09-03.md: the
 // blocked/terminated arm produces 84.7-97.6% of the kernel-blocked
 // identical-frame saves across its 4 arms, which is why the refusal -- whose
 // `!current_thread_blocked_or_terminated` conjunct excluded exactly that arm
@@ -675,9 +675,9 @@ pub fn note_park_skipped() {
 //
 // This is what the DIAG document asked for and could not supply: it recorded a
 // revisit and a zero-instruction dispatch identically
-// (docs/planning/green-program/sockets/772-DIAG-2026-09-03.md, "Report:
+// (planning/green-program/sockets/772-DIAG-2026-09-03.md, "Report:
 // confidence"). Census only -- no control flow reads any of these.
-// claim-lint:ok: docs/planning/green-program/sockets/772-DIAG-2026-09-03.md
+// claim-lint:ok: planning/green-program/sockets/772-DIAG-2026-09-03.md
 /// Identical-frame saves, park count advanced (#772 R113)
 ///
 /// GDB: `print DISPATCH_NOPROGRESS_REVISIT`

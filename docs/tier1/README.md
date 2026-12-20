@@ -10,4 +10,4 @@ body is not enough on its own once the pull request has merged.
 | Record | Files | Commits |
 |---|---|---|
 | [#1634: x86 timer entries tell timer ticks from IPIs](1634-x86-timer-tick-kind.md) | `kernel/src/interrupts/timer_entry.asm`, `kernel/src/interrupts/timer.rs` | `eb89c4c0`, `0ef4c689`, `d3fe5f2b`, `e6e9ce46` |
-| [#737: one `cld` on the timer interrupt gate](../planning/green-program/nic-bus/737-FIX-2026-09-04.md) | `kernel/src/interrupts/timer_entry.asm` | `e1622d7f` |
+| #737: one `cld` on the timer interrupt gate (`planning/green-program/nic-bus/737-FIX-2026-09-04.md`, in the local planning repository) | `kernel/src/interrupts/timer_entry.asm` | `e1622d7f` |

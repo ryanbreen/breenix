@@ -17,7 +17,7 @@
 #         line at all, indistinguishable from an ordinary FAIL to a
 #         $?-only caller (see the three CAPTURE_MISSING tests in
 #         tests/parallels_capture_structure.rs, #917:
-#         docs/planning/green-program/gui/PARALLELS-CAPTURE-2026-09-07.md).
+#         planning/green-program/gui/PARALLELS-CAPTURE-2026-09-07.md).
 #         A caller must not treat exit 2 the same as VERDICT=FAIL -- FAIL
 #         means "captured the desktop and it looks wrong", CAPTURE_MISSING
 #         means "did not capture the desktop".

@@ -81,7 +81,8 @@ def key(repo):
             if path.is_file():
                 result.update(str(path.relative_to(sysroot)).encode() + b'\0' + digest(path).encode())
     variables = {'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'BREENIX_TRACE_DIAG_EARLY',
-                 'BREENIX_BSSH_AUTORUN', 'BREENIX_WAIT_STRESS', 'RUSTUP_TOOLCHAIN',
+                 'BREENIX_BSSH_AUTORUN', 'BREENIX_BSSH_AUTORUN_HOSTS',
+                 'BREENIX_BSSH_AUTORUN_USER', 'BREENIX_WAIT_STRESS', 'RUSTUP_TOOLCHAIN',
                  'BREENIX_RUST_FORK_LIBRARY', 'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER', 'MKE2FS_CONFIG', 'BREENIX_EXT2_BLOCK_SIZE'}
     variables.update(name for name in os.environ if name.startswith(('CARGO_PROFILE_', 'CARGO_TARGET_')))
     for variable in sorted(variables):

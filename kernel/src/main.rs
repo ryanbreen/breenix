@@ -747,7 +747,7 @@ extern "C" fn kernel_main_on_kernel_stack_checked(
     // overflow provider test already exists and already runs on aarch64
     // through the staged registry executor, but that executor is off by
     // default on x86 (see
-    // docs/planning/green-program/tracing/X86-533-2026-08-28.md). This is
+    // planning/green-program/tracing/X86-533-2026-08-28.md). This is
     // the same direct-call shape as `run_x86_ring_span_gate` immediately
     // above: call the existing provider test function directly and print its
     // own `[TEST:...]` markers, rather than turning the staged executor on.
@@ -1429,7 +1429,7 @@ fn run_x86_boot_programs() {
                 // #693's x86 batteries DID need it launched, so they ran on bytes
                 // carrying an investigation patch that adds this launch site back,
                 // committed as an apply/revert pair next to the drivers
-                // (docs/planning/green-program/sockets/serials/693-fix/
+                // (planning/green-program/sockets/serials/693-fix/
                 // x86-launch-site-apply.sh and -revert.sh). That patch is NOT in
                 // the branch's bytes, because with it applied this file's own x86
                 // boot gate cannot satisfy the census assertion at
@@ -3102,7 +3102,7 @@ fn kernel_main_continue() -> ! {
 /// The idle task's stored entry point. THIS BODY IS NEVER DISPATCHED on x86.
 /// claim-lint:ok: #775 round 3 finding N1 measured this; the boot-level
 /// evidence is in
-/// docs/planning/green-program/sockets/775-CENSUS-EQUIVALENCE-2026-09-04.md
+/// planning/green-program/sockets/775-CENSUS-EQUIVALENCE-2026-09-04.md
 ///
 /// `kernel_main_continue` builds `init_task` with this as its entry point and
 /// then immediately marks it Running on the boot context (see the
@@ -3170,7 +3170,7 @@ fn panic(info: &PanicInfo) -> ! {
     // stack-segment, GPF, divide-by-0, stack overflow), so this one call
     // site carries those 6; `invalid_opcode_handler` does not panic and is
     // NOT covered -- see
-    // docs/planning/green-program/failure-capture/PR-4-2026-09-05.md.
+    // planning/green-program/failure-capture/PR-4-2026-09-05.md.
     //
     // The two words are the panic site's line and column, which is what
     // `[BXCAP:EDGE a0= a1=]` can carry without formatting anything.

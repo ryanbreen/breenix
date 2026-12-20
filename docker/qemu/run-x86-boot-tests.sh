@@ -100,7 +100,7 @@ BREENIX_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # failure-trace-capture PR-5: on a non-PASS outcome, drains the guest's
 # BXCAP capture (if one is open) before this gate's own kill line runs, and
 # reports what ended up on the wire. See that file's own header and
-# docs/planning/green-program/failure-capture/PLAN-2026-09-05.md section 6.
+# planning/green-program/failure-capture/PLAN-2026-09-05.md section 6.
 # shellcheck source=lib/gate-capture-drain.sh
 source "$SCRIPT_DIR/lib/gate-capture-drain.sh"
 # #826/#834/#865/R181: this gate's qemu-system-x86_64 boot(s) run behind the
@@ -131,7 +131,7 @@ source "$SCRIPT_DIR/lib/gate-structure-preflight.sh"
 # /tmp keeps every existing caller byte-identical; a concurrent-lane launcher
 # sets this to a per-clone directory instead.
 # claim-lint:ok: #797, diff-empty against origin/main -- see
-# docs/planning/green-program/gates/GATE-TMP-BASEDIR-2026-09-05.md
+# planning/green-program/gates/GATE-TMP-BASEDIR-2026-09-05.md
 BREENIX_GATE_TMP="${BREENIX_GATE_TMP:-/tmp}"
 # Must be absolute: OUTPUT_DIR (below, post-cd) is built from this value
 # after `cd "$BREENIX_ROOT"`, but the ERR trap above is installed before that
@@ -178,7 +178,7 @@ CLONE_ADMISSION_ORACLE_LITERAL='[CLONE_ADMISSION_ORACLE:x86:admitted=1:refused=2
 # reserved_collisions, which is the absolute boot-wide count of ordinary
 # allocations that landed on the reserved init PID and must be zero.
 # construct_undecided=0 and construct_residual=0 hold for the two failures this oracle actually drives: both land in load_elf_into_page_table, the UnpublishedPageTable-owned boundary (issue 588's boundary table in the round doc). The oracle injects no failure at any UnpublishedProcess-owned boundary (stack allocation, stack mapping, TLS, argv, main-thread creation) on this run, so these zeros cover construction-time failures, not every error exit in the builders. construct_leaf_balance and construct_commit_balance are the leaf-return and commit-preservation deltas of the same two driven boundaries. None of these is architecture-specific any more.
-# claim-lint:ok: docs/planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md
+# claim-lint:ok: planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md (#588)
 INIT_DESIGNATION_ORACLE_LITERAL='[INIT_DESIGNATION_ORACLE:x86:construct_failed=2:construct_undecided=0:construct_residual=0:construct_roots_retired=2:construct_leaf_balance=0:construct_commit_balance=0:refused=4:accepted=1:published=1:retired=1:held_error_removals=1:reparented=1:reparent_skipped=1:ordinary_allocated=5:reserved_collisions=0:designation_balance=0]'
 INIT_GROUP_REFUSAL_ORACLE_LITERAL='[INIT_GROUP_REFUSAL_ORACLE:x86:none_probes=3:none_refusals=0:init_refused=1:alias_refused=1:alias_pid_refused=0:nonit_probes=2:nonit_refusals=0:rows_delta=0:refusal_counter_delta=0:designation_residual=0:balance=0]'
 # driven=2 proves both handoff seams ran; stage1/2 return, wake, and park fields
@@ -247,7 +247,7 @@ readonly TOMBSTONE_FIXTURE_REMOVALS=2
 # restatement of #697 (#697's own body records main as green here --
 # "Main emits removed=6 exactly" -- and never mentions #731): both of the 2
 # unpatched-main boots run this round at 509802e5 fail at this exact
-# assertion (docs/planning/green-program/gates/serials/697-2026-09-02/
+# assertion (planning/green-program/gates/serials/697-2026-09-02/
 # main-unpatched/boot1-gate.txt:426-427, main-unpatched/boot2-gate.txt:407-408,
 # both a FAIL at :548 on this same `test` line); the branch's minimum possible
 # CENSUS_REMOVED value never satisfies the old literal, which is why every
@@ -456,7 +456,7 @@ TTY_IRQ_PM_ORACLE_PATTERN='\[TTY_IRQ_PM_ORACLE:x86:fg_unset_before=1:pm_blocking
 # `entry_us` is pinned loosely here for the reason the pattern above gives.
 TTY_IRQ_FG_ORACLE_PATTERN='\[TTY_IRQ_FG_ORACLE:x86:fg_known=822:target_absent=1:fg_lock_touches=0:fg_blocking_acquires=0:snapshot_reads=[1-9][0-9]*:processed=2:buffered=[1-9][0-9]*:irqs_enabled_before=1:fg_busy_probe=1:entry_us=[0-9]+:sig_calls=1:sig_pid=822:sig_num=2:snapshot_agrees=1:restored=1:PASS:local_hold\]'
 # Critical-path logging drain PR-1
-# (docs/planning/green-program/gates/CRITICAL-PATH-DEBT-PR1-2026-09-06.md).
+# (planning/green-program/gates/CRITICAL-PATH-DEBT-PR1-2026-09-06.md).
 # PR-1 deleted 16 `log::*!` calls from kernel/src/interrupts/context_switch.rs;
 # ten of the arms had no counter of any kind, so each got one relaxed
 # `DispatchLogFact` counter, appended to the `[DISPATCH_STRAND_CENSUS:...]`
@@ -713,7 +713,7 @@ while [ "$i" -le "$COUNT" ]; do
         # conjunction from ever setting passed=true, so a live boot can
         # exercise the drain path below deterministically instead of
         # waiting on a rare fault. See
-        # docs/planning/green-program/failure-capture/PR-5-2026-09-06.md.
+        # planning/green-program/failure-capture/PR-5-2026-09-06.md.
         if [ -z "${BREENIX_X86_BOOT_FORCE_FAIL:-}" ] \
             && grep -q '\[TEST:process:frame_custody_refusal_gate:PASS\]' \
             "$OUTPUT_DIR"/serial_*.txt 2>/dev/null \
@@ -959,7 +959,7 @@ while [ "$i" -le "$COUNT" ]; do
     echo "  Device census: $PCI_CENSUS_LINE"
 
     # Per-function PCI facts, asserted against this script's own bytes
-    # (green arc, docs/planning/green-program/bus/
+    # (green arc, planning/green-program/bus/
     # BUS-X86-ENUM-GATE-2026-09-04.md).
     #
     # The kernel prints facts and nothing else:
@@ -978,7 +978,7 @@ while [ "$i" -le "$COUNT" ]; do
     # kernel/src/drivers/pci.rs::dump_enumerated_functions() and of the
     # derivation immediately below, both readable in this repo; the
     # measured profile visibility is in
-    # docs/planning/green-program/bus/BUS-X86-ENUM-GATE-2026-09-04.md.
+    # planning/green-program/bus/BUS-X86-ENUM-GATE-2026-09-04.md.
     #
     # The one table in this script that maps a QEMU device model to the
     # identity the kernel's PCI_FN line prints for it:
@@ -1020,7 +1020,7 @@ while [ "$i" -le "$COUNT" ]; do
     # the next two lines; the implicit-default-NIC rule is the same one
     # the CENSUS_NETWORK leg above already documents, and the measured
     # 8086:100e reading is in
-    # docs/planning/green-program/bus/BUS-X86-ENUM-GATE-2026-09-04.md.
+    # planning/green-program/bus/BUS-X86-ENUM-GATE-2026-09-04.md (#784).
     EXPECTED_E1000_FLAGS=$(grep -cE -- '^[[:space:]]*-device e1000,' "${BASH_SOURCE[0]}") || true
     NIC_OPTION_FLAGS=$(grep -cE -- '^[[:space:]]*-(net|netdev|nic)[[:space:]]' "${BASH_SOURCE[0]}") || true
     if [ "$NIC_OPTION_FLAGS" -eq 0 ]; then
@@ -1066,7 +1066,7 @@ while [ "$i" -le "$COUNT" ]; do
     # address==0, which is the state an unassigned BAR is in.
     # claim-lint:ok: mechanical description of the awk predicate on the
     # next lines; the mutation that reddens it is recorded in
-    # docs/planning/green-program/bus/BUS-X86-ENUM-GATE-2026-09-04.md.
+    # planning/green-program/bus/BUS-X86-ENUM-GATE-2026-09-04.md (#784).
     PCI_FN_FACT_VIOLATIONS=$(printf '%s\n' "$PCI_FN_LINES" \
         | grep -F -e "$PCI_FN_VIRTIO_BLK_ID" -e "$PCI_FN_E1000_ID" \
         | awk '
@@ -1330,7 +1330,7 @@ while [ "$i" -le "$COUNT" ]; do
     # so a preserved copy of this driver's stdout showed the verdict and not
     # the evidence behind it.
     # claim-lint:ok: the citation and its correction are recorded in
-    # docs/planning/green-program/syscalls/819-ORACLE-ARMING-2026-09-05.md
+    # planning/green-program/syscalls/819-ORACLE-ARMING-2026-09-05.md
     FCNTL_PM_CONTENTION_ORACLE_LINE=$(grep -h -F "$FCNTL_PM_CONTENTION_ORACLE_LITERAL" \
         "$OUTPUT_DIR"/serial_*.txt | tail -1)
     echo "$FCNTL_PM_CONTENTION_ORACLE_LINE"

@@ -2,11 +2,11 @@
 # Thin compatibility wrapper. Superseded by capture-display.sh (#917: this
 # script's own CGWindowList lookup matched on kCGWindowName, which is
 # documented empty in 12/12 Parallels-owned windows inventoried in
-# docs/planning/green-program/gui/evidence/windowlist-no-vm.txt for a VM
+# planning/green-program/gui/evidence/windowlist-no-vm.txt for a VM
 # started via `prlctl start`, and this script had no `prlctl capture`
 # fallback of its own, matching the 6/6 identical failures (of the runs
 # that reached this step) in
-# docs/planning/green-program/sweeps/input-gui-aarch64-2026-09-06/evidence/).
+# planning/green-program/sweeps/input-gui-aarch64-2026-09-06/evidence/).
 # No longer called from run.sh; kept only so a direct invocation still
 # produces a real screenshot instead of that window-title match.
 # claim-lint:ok: #917, counts above
