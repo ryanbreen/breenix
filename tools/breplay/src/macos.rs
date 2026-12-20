@@ -145,6 +145,10 @@ pub fn command(
         ) {
             profile.push_str("(allow network-bind (local udp \"*:*\") )");
         }
+        if program == "ntpd" {
+            // Replies reach a socket that is not connected.
+            profile.push_str("(allow network-inbound (local udp \"localhost:*\"))");
+        }
         if program == "tftp" {
             // The server selects its transfer port after receiving the request.
             profile.push_str("(allow network-inbound (local udp \"localhost:*\"))");
