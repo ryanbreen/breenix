@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "path": "policy",
+      "kind": "file",
+      "text": "ua ALL=ALL\n",
+      "mode": "0640"
+    },
+    {
+      "path": "policy.tmp",
+      "kind": "file",
+      "text": "unfinished draft\n",
+      "mode": "0640"
+    },
+    {
+      "path": "fail",
+      "kind": "file",
+      "text": "#!/bin/sh\nexit 3\n",
+      "mode": "0755"
+    }
+  ]
+}

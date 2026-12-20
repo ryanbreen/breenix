@@ -8,6 +8,8 @@ visudo \- edit the sudo policy safely
 .SH DESCRIPTION
 visudo edits /etc/sudoers, or FILE, and then each file that it includes. It locks the files against a second visudo, gives the editor a copy with the suffix .tmp, and checks the whole policy with the edited copies in place. Only a policy without errors is installed. For /etc/sudoers, or with both \-O and \-P, a file or include directory that sudo does not trust is an error too. Each file is then replaced in one step.
 .PP
+If a .tmp file already exists, visudo names it and stops before starting the editor. Check the saved draft before moving it aside. If the editor replaces the draft and the edit is abandoned, visudo leaves that replacement in place.
+.PP
 A file in an include directory is edited only when it has an error. Use \-f to edit such a file on its own.
 .PP
 After an error visudo names the file, the line, and the column, and asks what to do:
@@ -61,6 +63,9 @@ The policy.
 .TP
 .I /etc/sudoers.tmp
 The copy being edited.
+.TP
+.I /etc/sudoers.tmp.orig
+A temporary link to the original during installation. If installation fails, visudo uses this link to restore the policy. An existing link or file at this name prevents replacement.
 .SH EXIT STATUS
 0 for success, and 1 for an error in the policy, a busy file, or a failed edit.
 .SH SEE ALSO
