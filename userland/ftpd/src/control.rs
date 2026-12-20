@@ -29,6 +29,8 @@ struct Decoder {
     state: Telnet,
     count: usize,
     interrupted: bool,
+    // Complete lines retained during a transfer precede the current line.
+    start: usize,
 }
 
 impl Decoder {
@@ -53,7 +55,7 @@ impl Decoder {
             SubCommand if b != 240 => self.state = Sub,
             SubCommand => (),
             Command if b == 244 => {
-                bytes.clear();
+                bytes.truncate(self.start);
                 self.interrupted = true;
             }
             Command if (236..IAC).contains(&b) => self.interrupted = false,
@@ -69,7 +71,8 @@ impl Decoder {
                     if bytes.last() == Some(&b'\r') {
                         bytes.pop();
                     }
-                    if bytes.contains(&0) || bytes.contains(&b'\r') {
+                    let line = &bytes[self.start..];
+                    if line.contains(&0) || line.contains(&b'\r') {
                         return Err(io::ErrorKind::InvalidData.into());
                     }
                     return Ok(true);
@@ -131,6 +134,13 @@ impl Control {
         }
     }
     pub fn next(&mut self) -> io::Result<Option<Vec<u8>>> {
+        if self.decoder.start != 0 {
+            let end = self.bytes.iter().position(|&b| b == b'\n').unwrap();
+            let line = self.bytes[..end].to_vec();
+            self.bytes.drain(..=end);
+            self.decoder.start -= end + 1;
+            return Ok(Some(line));
+        }
         loop {
             match self.decoder.chunk(&mut self.input, &mut self.bytes) {
                 Ok(true) => return Ok(Some(std::mem::take(&mut self.bytes))),
@@ -167,14 +177,20 @@ impl Data<'_> {
             return Ok(());
         }
         let mut stream = ctl.input.get_ref();
-        if ctl.bytes.eq_ignore_ascii_case(b"ABOR") {
+        let line = &ctl.bytes[ctl.decoder.start..];
+        if line.eq_ignore_ascii_case(b"ABOR") {
             self.aborted = true;
-        } else if ctl.bytes.eq_ignore_ascii_case(b"STAT") {
+        } else if line.eq_ignore_ascii_case(b"STAT") {
             write!(stream, "213 {} bytes transferred\r\n", self.count)?;
+        } else if ctl.bytes.len() < ctl.input.capacity() {
+            // RFC 959 §4.1.1. Deliver QUIT and other ordinary commands
+            // after the transfer result, retaining at most one buffer.
+            ctl.bytes.push(b'\n');
+            ctl.decoder.start = ctl.bytes.len();
         } else {
             stream.write_all(b"503 Transfer in progress\r\n")?;
         }
-        ctl.bytes.clear();
+        ctl.bytes.truncate(ctl.decoder.start);
         Ok(())
     }
 

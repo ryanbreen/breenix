@@ -188,6 +188,25 @@ fn followup_telnet() {
 }
 
 #[test]
+fn pipelined_commands_follow_transfer_reply() {
+    let mut c = raw_control();
+    c.get_mut().write_all(b"EPSV\r\n").unwrap();
+    let port = bu_ftp::passive_port(&bu_ftp::reply(&mut c, std::io::sink()).unwrap()).unwrap();
+    let mut data = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    c.get_mut()
+        .write_all(b"RETR Cargo.toml\r\nNOOP\r\nQUIT\r\n")
+        .unwrap();
+    let mut got = Vec::new();
+    data.read_to_end(&mut got).unwrap();
+    assert_eq!(got, fs::read("Cargo.toml").unwrap());
+    for code in [b"150", b"226", b"200", b"221"] {
+        let line = bu_ftp::reply(&mut c, std::io::sink()).unwrap();
+        assert_eq!(&line[..3], code);
+    }
+    assert_eq!(c.read(&mut [0]).unwrap(), 0);
+}
+
+#[test]
 fn followup_interrupt() {
     let path = format!("big-{}", std::process::id());
     fs::File::create(&path).unwrap().set_len(40 << 30).unwrap();
