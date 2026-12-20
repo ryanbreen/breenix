@@ -8,7 +8,8 @@ mod look;
 use look::{Look, Piece, Rect};
 
 const FRAME: Rect = [300, 200, 1111, 777];
-const LOOKS: [&Look; 3] = [&Look::CURRENT, &Look::FIXTURE, &Look::ALT];
+// The outline and shadow formulas hold in each look.
+const LOOKS: [&Look; 3] = [&Look::CURRENT, &Look::FIXTURE, &Look::ALT]; // look-guard:ok: every look
 
 fn atlas_texels(look: &Look, s: i32) -> (Vec<u32>, i32) {
     let [w, h] = look.atlas_size(s);
@@ -103,6 +104,6 @@ fn the_outline_rounds_all_four_corners_alike() {
 fn a_host_test_runs_in_the_look_its_build_was_given() {
     // scripts/gui-style-guard.sh sets BREENIX_LOOK for the build and the run. A runner that
     // drops it from the run's environment would test the product's look under another name.
-    let built = option_env!("BREENIX_LOOK").and_then(Look::named).unwrap_or(&Look::CURRENT);
+    let built = option_env!("BREENIX_LOOK").and_then(Look::named).unwrap_or(&Look::CURRENT); // look-guard:ok: the default an unset BREENIX_LOOK means
     assert!(std::ptr::eq(look::active(), built), "the run's look is not the build's");
 }

@@ -3,7 +3,10 @@
 # the product's (ruling DEV-541(4)(e)). A behaviour test that fails here and passes under the
 # product's look has a style value written into it: fix the test, not the look.
 #
-# Usage: scripts/gui-style-guard.sh [--look alt|fixture|current] [--list] [--jobs N]
+# Usage: scripts/gui-style-guard.sh [--look alt|fixture|current] [--list | --scan] [--jobs N]
+#
+# --list prints the checks it would run; --scan only looks for test code that names the
+# product's look (below), without running anything.
 #
 # BREENIX_LOOK selects the look. bwm's look module (userspace/programs/src/bwm/look.rs) reads it
 # when a host test first asks for the look; libbui's theme (libs/libbui/src/theme.rs) reads it
@@ -22,13 +25,15 @@ cd "$ROOT"
 
 look=alt
 list=0
+scan=0
 jobs=8
 while [ $# -gt 0 ]; do
     case "$1" in
         --look) look="${2:?--look needs a name}"; shift 2 ;;
         --list) list=1; shift ;;
+        --scan) scan=1; shift ;;
         --jobs) jobs="${2:?--jobs needs a number}"; shift 2 ;;
-        *) echo "usage: $0 [--look alt|fixture|current] [--list] [--jobs N]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--look alt|fixture|current] [--list | --scan] [--jobs N]" >&2; exit 2 ;;
     esac
 done
 case "$look" in
@@ -78,13 +83,29 @@ if [ "$list" = 1 ]; then
     exit 0
 fi
 
+# Running under another look cannot reach a test, or a scene a test renders, that names the
+# product's look itself: a restyle would still change what it draws. Tests and their scenes
+# take the fixture look or the active one. A line that names the product's look on purpose,
+# to compare it with the others, carries `look-guard:ok` and says why.
+named=$(grep -rnE 'Theme::current\(\)|Look::CURRENT' --include='*.rs' \
+    tests tools/ui-host-tests/tests tools/ui-host-tests/src tools/gfx-refgen/src libs/*/tests \
+    userspace/programs/src/uitest_widgets.rs userspace/programs/src/suite_breengel \
+    userspace/programs/src/uitest_suite userspace/programs/src/wm_suite \
+    | grep -v 'look-guard:ok' || true)
+status=0
+if [ -n "$named" ]; then
+    echo "gui-style-guard: $(printf '%s\n' "$named" | wc -l | tr -d ' ') test lines name the product's look:"
+    printf '%s\n' "$named"
+    status=1
+fi
+if [ "$scan" = 1 ]; then exit "$status"; fi
+
 args=()
 for check in "${checks[@]}"; do args+=(--check "$check"); done
 results="target/gui-style-guard/$look"
 mkdir -p "$results"
 echo "gui-style-guard: $((${#checks[@]} + ${#native[@]})) checks under look '$look'; logs in $results"
 export BREENIX_LOOK="$look" RAYON_NUM_THREADS=8 CARGO_BUILD_JOBS=8
-status=0
 nice -n 15 python3 scripts/host-checks.py run --results "$results" --jobs "$jobs" "${args[@]}" || status=1
 for name in "${native[@]}"; do
     log="$results/cargo-test-$name.log"
