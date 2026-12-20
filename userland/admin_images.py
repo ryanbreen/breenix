@@ -121,6 +121,15 @@ class Administration(unittest.TestCase):
             self.run_tool("tune2fs", "-c", count, self.disk, status=1)
         self.assertEqual(self.read_at(1078, 2), (16000).to_bytes(2, "little"))
 
+    def test_last_check(self):
+        self.run_tool("mke2fs", self.disk)
+        for digits, time in [("", "00:00:00"), ("13", "13:00:00"),
+                             ("1345", "13:45:00"), ("134556", "13:45:56")]:
+            out = self.run_tool("tune2fs", "-T", "20241220" + digits, self.disk)
+            expected = f"Fri Dec 20 {time} 2024".encode()
+            self.assertIn(expected, out)
+            self.assertIn(expected, self.run_tool("dumpe2fs", "-h", self.disk))
+
     def test_ext2(self):
         self.run_tool("mke2fs", "-b", "1024", self.disk)
         self.run_tool("e2label", self.disk, b"volume\xff")

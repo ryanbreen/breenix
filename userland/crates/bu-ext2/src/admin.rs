@@ -302,15 +302,26 @@ fn tune(p: &Parsed<'_>, sb: &mut [u8], out: &mut impl Write) -> Result<()> {
         let n = if t == "now" {
             current
         } else {
+            let invalid = || Error::other("invalid time");
+            let digits = t.to_str().ok_or_else(invalid)?;
+            if !matches!(digits.len(), 8 | 10 | 12 | 14)
+                || !digits.bytes().all(|c| c.is_ascii_digit())
+            {
+                return Err(invalid());
+            }
+            let mut numeric = format!("{digits:0<14}");
+            numeric.insert(12, '.');
             zone()
-                .parse_numeric(t.to_str().ok_or_else(bad)?, current, true)
-                .map_err(|_| Error::other("invalid time"))?
+                .parse_numeric(&numeric, current, true)
+                .map_err(|_| invalid())?
         };
         put32(
             sb,
             64,
             u32::try_from(n.seconds()).map_err(|_| bad())? as usize,
-        )
+        );
+        let date = zone().format(n, "%a %b %e %T %Y").map_err(|_| bad())?;
+        writeln!(out, "Setting time filesystem last checked to {date}\n")?;
     }
     Ok(())
 }
