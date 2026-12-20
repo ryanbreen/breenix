@@ -1,4 +1,4 @@
-"""E25 u3: retain 401 boundaries and exact pictures through bounded G12 uploads."""
+"""E25 u3: retain every case boundary and exact pictures through bounded G12 uploads."""
 import hashlib
 import io
 import json
@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts/metal'))
 import gt710_upload as upload
 API = runpy.run_path(str(ROOT / 'scripts/metal/gt710-suite'))
+# Every BreenGL case, as the suite runs them.
+TOTAL = len(API['breengel_names']())
 PRIORITY = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
 
 
@@ -114,7 +116,7 @@ fn main(){
             # The production timing module also exposes unrelated diagnostics.
             rust(code, Path(tmp), 'scanout', ['-Adead_code'])
 
-    def test_401_heap_boundaries_round_trip_and_refuse_over_bound(self):
+    def test_every_case_heap_boundary_round_trips_and_refuses_over_bound(self):
         source = (ROOT / 'userspace/programs/src/gt710_heap.rs').read_text()
         code = r'''
 extern crate self as libbreenix;
@@ -124,21 +126,21 @@ pub fn fixture()->Vec<u8>{
  let _=boundary as fn(usize,usize,&str);assert!(encode().is_err());
  let mut values=[u64::MAX;wire::WORDS];values[0]=1;
  for i in 2..wire::WORDS{values[i]-=i as u64;}
- let mut s=Store::new();s.prepare(401).unwrap();
- assert_eq!(s.rows.len(),402,"baseline preparation must initialize the full first-touch store");
- let capacity=s.rows.capacity();s.record(0,401,"",Ok(values));
- for n in 1..=401{s.record(n,401,&format!("raster/case-{n}"),Ok(values));}
+ let mut s=Store::new();s.prepare(@TOTAL@).unwrap();
+ assert_eq!(s.rows.len(),@ROWS@,"baseline preparation must initialize the full first-touch store");
+ let capacity=s.rows.capacity();s.record(0,@TOTAL@,"",Ok(values));
+ for n in 1..=@TOTAL@{s.record(n,@TOTAL@,&format!("raster/case-{n}"),Ok(values));}
  assert_eq!(s.rows.capacity(),capacity);
  for (index,row) in s.rows.iter_mut().enumerate(){
   row.scanout[0]=1;row.scanout[1]=index as u64;row.scanout[2]=index as u64;
  }
- let bytes=s.encode().expect("401 cases plus the initial boundary must fit");
+ let bytes=s.encode().expect("every case plus the initial boundary must fit");
  let mut bad=Store::new();bad.record(0,usize::MAX,"",Ok(values));
  assert!(bad.encode().is_err(),"overflow must refuse, never truncate");
  bytes
 }}
 fn main(){print!("{}",String::from_utf8(heap::fixture()).unwrap());}
-'''.replace('SOURCE', source)
+'''.replace('SOURCE', source).replace('@TOTAL@', str(TOTAL)).replace('@ROWS@', str(TOTAL + 1))
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             subprocess.run(PRIORITY + ['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
@@ -148,11 +150,11 @@ fn main(){print!("{}",String::from_utf8(heap::fixture()).unwrap());}
         self.assertTrue('words_v1' in text, 'compact the complete ABI words so allocation evidence fits the final slot')
         rows = [API['expand_case_heap'](json.loads(line.removeprefix('GT710_CASE_HEAP ')))
                 for line in text.splitlines()]
-        self.assertEqual([r['boundary'] for r in rows], list(range(402)))
-        self.assertEqual([r['case'] for r in rows], [''] + [f'raster/case-{n}' for n in range(1, 402)])
+        self.assertEqual([r['boundary'] for r in rows], list(range(TOTAL + 1)))
+        self.assertEqual([r['case'] for r in rows], [''] + [f'raster/case-{n}' for n in range(1, TOTAL + 1)])
         self.assertTrue(all(set(r['values']) == API['CASE_HEAP_FIELDS'] for r in rows))
         self.assertEqual(rows[-1]['values']['heap_free'], 2**64 - 1)
-        self.assertEqual(rows[-1]['scanout']['observations'], 401)
+        self.assertEqual(rows[-1]['scanout']['observations'], TOTAL)
         wire=(ROOT/'libs/gpu-abi/src/heap_trace.rs').read_text()
         import re
         names=re.findall(r'"([a-z0-9_]+)"',wire[wire.index('pub const NAMES'):])[:84]
@@ -168,14 +170,14 @@ fn main(){print!("{}",String::from_utf8(heap::fixture()).unwrap());}
                             bytes=len(payload), width=4, height=1, encoding="rle") for n in [1]]
             manifest = ''.join('GT710_BREENGL_PICTURE '+json.dumps(e,separators=(',', ':'))+'\n' for e in entries).encode()
             startup = b'GT710_PIX 0 1:ff003039\n'
-            allocations = b'GT710_BREENGL_ALLOCATIONS {"schema":1,"phase":401,"dropped":0,"count":0,"entries":[]}\n'
+            allocations = f'GT710_BREENGL_ALLOCATIONS {{"schema":1,"phase":{TOTAL},"dropped":0,"count":0,"entries":[]}}\n'.encode()
             final = text.encode() + manifest + allocations
             def anchor(label, data):
                 return f'{label} {len(data)} {hashlib.sha256(data).hexdigest()}\n'
             serial = 'GT710_MODE {"schema":1}\n'+anchor('GT710_BULK', startup)
-            serial += 'SUITE breengel START cases=401\n'+anchor('GT710_BREENGL_CHUNK 0', payload)
-            serial += ''.join(f'SUITE breengel CASE raster/case-{n} PASS ms=1 sha256={digest}\n' for n in range(1, 402))
-            serial += 'SUITE breengel DONE passed=401 failed=0 skipped=0 total=401\n'
+            serial += f'SUITE breengel START cases={TOTAL}\n'+anchor('GT710_BREENGL_CHUNK 0', payload)
+            serial += ''.join(f'SUITE breengel CASE raster/case-{n} PASS ms=1 sha256={digest}\n' for n in range(1, TOTAL + 1))
+            serial += f'SUITE breengel DONE passed={TOTAL} failed=0 skipped=0 total={TOTAL}\n'
             serial += 'SUITE breengel MEMORY reclaimed=PASS free_before=100 free_after=100 allowance=48\n'
             serial += anchor('GT710_CASE_HEAP_BULK', text.encode())+anchor('GT710_BREENGL_MANIFEST_BULK', manifest)+anchor('GT710_ALLOCATIONS_BULK', allocations)+anchor('GT710_FINAL_BULK', final)
             serial += f'GT710_BREENGL_TOTAL bytes={len(startup)+len(payload)+len(final)} uploads=3 picture_bytes={len(payload)} pictures=1 unique=1\n'
@@ -184,7 +186,7 @@ fn main(){print!("{}",String::from_utf8(heap::fixture()).unwrap());}
                 (p/name).write_bytes(data)
             (p/'serial.txt').write_text(serial)
             recovered = API['capture_serial'](p)
-            self.assertEqual(recovered.count('GT710_CASE_HEAP {'), 402)
+            self.assertEqual(recovered.count('GT710_CASE_HEAP {'), TOTAL + 1)
             decoded = [json.loads(line.removeprefix('GT710_CASE_HEAP ')) for line in recovered.splitlines() if line.startswith('GT710_CASE_HEAP ')]
             self.assertEqual(decoded[-1]['scanout'], rows[-1]['scanout'])
             self.assertEqual(recovered.count('GT710_BREENGL_ALLOCATIONS {'),1)
