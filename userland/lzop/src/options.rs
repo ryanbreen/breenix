@@ -112,7 +112,8 @@ const NOT_IN_ENVIRONMENT: &[&str] = &[
     "version",
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// The greatest of the modes given wins, in any order of the options.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Mode {
     Compress,
     Decompress,
@@ -200,23 +201,27 @@ impl Options {
         Ok(())
     }
 
+    fn select(&mut self, mode: Mode) {
+        self.mode = self.mode.max(mode);
+    }
+
     fn apply(&mut self, option: &OptionValue) -> Result<(), OsString> {
         let value = option.value.unwrap_or_default();
         match option.name {
             "fast" => self.level = 1,
             "best" => self.level = 9,
-            "decompress" | "uncompress" => self.mode = Mode::Decompress,
+            "decompress" | "uncompress" => self.select(Mode::Decompress),
             "extract" => {
                 self.once(1)?;
-                self.mode = Mode::Decompress;
+                self.select(Mode::Decompress);
                 self.names = Names::Path;
                 self.dir = Some(PathBuf::new());
             }
-            "test" => self.mode = Mode::Test,
-            "list" => self.mode = Mode::List,
-            "help" => self.mode = Mode::Help,
-            "license" => self.mode = Mode::License,
-            "version" => self.mode = Mode::Version,
+            "test" => self.select(Mode::Test),
+            "list" => self.select(Mode::List),
+            "help" => self.select(Mode::Help),
+            "license" => self.select(Mode::License),
+            "version" => self.select(Mode::Version),
             "stdout" | "to-stdout" => self.stdout = true,
             "output" => {
                 self.once(0)?;

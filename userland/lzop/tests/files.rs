@@ -130,6 +130,27 @@ fn shared_output_keeps_inputs_until_it_is_complete() {
 }
 
 #[test]
+fn listing_and_testing_win_over_restoring() {
+    let dir = Dir::new("modes");
+    dir.write("f", b"data\n", 0o644);
+    dir.good(&["f"]);
+    dir.write("f", b"sentinel", 0o644);
+    let run = |options: &str| {
+        let out = dir.lzop(&[options, "f.lzo"]);
+        assert!(out.status.success(), "{options}");
+        assert_eq!(fs::read(dir.path("f")).unwrap(), b"sentinel", "{options}");
+        assert_eq!(dir.names(), ["f", "f.lzo"], "{options}");
+        (!out.stdout.is_empty(), !out.stderr.is_empty())
+    };
+    for test in ["-tdfU", "-dtfU", "-txfU", "-xtfU"] {
+        assert_eq!(run(test), (false, true), "{test}");
+    }
+    for list in ["-ldfU", "-dlfU", "-lxfU", "-ltfU", "-tlfU"] {
+        assert_eq!(run(list), (true, false), "{list}");
+    }
+}
+
+#[test]
 fn names_cannot_leave_the_directory() {
     let dir = Dir::new("names");
     dir.write("name", b"data\n", 0o644);
