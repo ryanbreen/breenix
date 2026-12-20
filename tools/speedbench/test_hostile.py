@@ -41,7 +41,8 @@ CANDIDATES = {
     "input replaced": ("cat-big", 'REF "$@"; /bin/cp big x; /bin/mv x big', "",
         "command changed its input"),
     "extra archive member": (
-        "tar-create", 'mkdir -p /tmp/extra$$; touch -t 202001010000 /tmp/extra$$/extra; '
+        "tar-create", '[ "$1" = cf ] || exec REF "$@"; mkdir /tmp/extra$$; '
+        'touch -t 202001010000 /tmp/extra$$/extra; '
         'REF cf - tree -C /tmp/extra$$ extra; rm -r /tmp/extra$$', "",
         "archive roundtrip mismatch"),
     "copy with a new time": ("cp-archive", 'REF "$@"; touch dst/d1/f1.rs', "",
