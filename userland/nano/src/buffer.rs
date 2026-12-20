@@ -60,10 +60,7 @@ impl Buffer {
     pub fn dirty(&self) -> bool {
         self.saved != Some(self.undo.len())
     }
-    pub fn save(&mut self, path: &Path, o: &Config) -> io::Result<()> {
-        if o.view || o.restricted && !self.path.as_os_str().is_empty() && self.path != path {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
+    fn encoded(&self, o: &Config) -> Vec<u8> {
         let mut bytes = Vec::new();
         for &c in &self.data {
             if self.dos && !o.unix && c == 10 {
@@ -77,6 +74,41 @@ impl Buffer {
             }
             bytes.push(10)
         }
+        bytes
+    }
+    pub fn recover(&self, o: &Config) -> io::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut base = self.path.as_os_str().to_owned();
+        if base.is_empty() {
+            base.push("nano")
+        }
+        base.push(".save");
+        for i in 0..1000 {
+            let mut path = base.clone();
+            if i > 0 {
+                path.push(format!(".{i}"))
+            }
+            match fs::File::options()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+            {
+                Ok(mut file) => {
+                    file.write_all(&self.encoded(o))?;
+                    return file.sync_all();
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::ErrorKind::AlreadyExists.into())
+    }
+    pub fn save(&mut self, path: &Path, o: &Config) -> io::Result<()> {
+        if o.view || o.restricted && !self.path.as_os_str().is_empty() && self.path != path {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let bytes = self.encoded(o);
         let new = o.restricted && self.path.as_os_str().is_empty();
         if o.backup && !o.restricted && path.try_exists()? {
             let mut backup = path.as_os_str().to_owned();

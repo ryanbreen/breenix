@@ -638,25 +638,34 @@ fn run(argv: impl Iterator<Item = OsString>, restricted: bool) -> io::Result<()>
             meta: false,
             chain: false,
         };
-        loop {
-            let (rows, cols) = tty.window();
-            if rows < 7 || cols < 4 {
-                return Err(io::Error::other("terminal too small"));
-            }
-            editor.draw(&mut screen, rows, cols)?;
-            match decoder.read(&mut tty, Duration::from_secs(3600))? {
-                Input::Key(k) => {
-                    if editor.key(k, rows - 4) {
-                        break;
+        let result = (|| -> io::Result<()> {
+            loop {
+                let (rows, cols) = tty.window();
+                if rows < 7 || cols < 4 {
+                    return Err(io::Error::other("terminal too small"));
+                }
+                editor.draw(&mut screen, rows, cols)?;
+                match decoder.read(&mut tty, Duration::from_secs(3600))? {
+                    Input::Key(k) => {
+                        if editor.key(k, rows - 4) {
+                            break;
+                        }
                     }
+                    Input::Resize => screen.invalidate(),
+                    Input::Suspend if !o.restricted => screen.suspend(&tty, false)?,
+                    Input::Eof | Input::Signal(_) => {
+                        return Err(io::Error::other("terminal disconnected"))
+                    }
+                    _ => (),
                 }
-                Input::Resize => screen.invalidate(),
-                Input::Suspend if !o.restricted => screen.suspend(&tty, false)?,
-                Input::Eof | Input::Signal(_) => {
-                    return Err(io::Error::other("terminal disconnected"))
-                }
-                _ => (),
             }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            if editor.b.dirty() {
+                editor.b.recover(&o)?;
+            }
+            return Err(error);
         }
     }
     Ok(())
