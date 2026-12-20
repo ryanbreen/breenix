@@ -1976,14 +1976,14 @@ dependencies = [
 
 [[package]]
 name = "dosfsck"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-fat",
 ]
 
 [[package]]
 name = "dosfslabel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-fat",
 ]
@@ -2004,7 +2004,7 @@ dependencies = [
 
 [[package]]
 name = "dumpe2fs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-ext2",
 ]
@@ -2018,7 +2018,7 @@ dependencies = [
 
 [[package]]
 name = "e2freefrag"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-ext2",
 ]
@@ -2036,7 +2036,7 @@ dependencies = [
 
 [[package]]
 name = "e2label"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-ext2",
 ]
@@ -2155,7 +2155,7 @@ dependencies = [
 
 [[package]]
 name = "fatlabel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-fat",
 ]
@@ -2317,7 +2317,7 @@ dependencies = [
 
 [[package]]
 name = "fsck-fat"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-fat",
 ]
@@ -2335,14 +2335,14 @@ dependencies = [
 
 [[package]]
 name = "fsck-msdos"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-fat",
 ]
 
 [[package]]
 name = "fsck-vfat"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-fat",
 ]
@@ -3210,7 +3210,7 @@ dependencies = [
 
 [[package]]
 name = "mkfs-msdos"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mkfs-fat",
 ]
@@ -3224,7 +3224,7 @@ dependencies = [
 
 [[package]]
 name = "mklost-found"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-ext2",
 ]
@@ -4612,7 +4612,7 @@ dependencies = [
 
 [[package]]
 name = "tune2fs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-ext2",
 ]
