@@ -10,8 +10,6 @@ Valid arguments are:
   - ‘sha256’
   - ‘sha384’
   - ‘sha512’
-  - ‘sha2’
-  - ‘sha3’
   - ‘blake2b’
   - ‘sm3’
 Try '{prog} --help' for more information.

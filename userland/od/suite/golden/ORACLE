@@ -1,14 +1,13 @@
-mixed	LC_ALL=C Homebrew god	od (GNU coreutils) 9.12
-squeeze	Homebrew god	od (GNU coreutils) 9.12
-chars	LC_ALL=C Homebrew god	od (GNU coreutils) 9.12
-sizes	Homebrew god	od (GNU coreutils) 9.12
-raw-argument	Homebrew god	od (GNU coreutils) 9.12
-raw-name	Homebrew god	od (GNU coreutils) 9.12
-raw-input	Homebrew god	od (GNU coreutils) 9.12
-zero-width	Homebrew god	od (GNU coreutils) 9.12
-suffix	Homebrew god	od (GNU coreutils) 9.12
-round-even	Homebrew god	od (GNU coreutils) 9.12
-traditional	Homebrew god	od (GNU coreutils) 9.12
-raw-option-value	Homebrew god	od (GNU coreutils) 9.12
-numeric-offset	Homebrew god	od (GNU coreutils) 9.12
-numeric-label	Homebrew god	od (GNU coreutils) 9.12
+numeric-offset	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 od	coreutils 9.7-3
+numeric-label	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 od	coreutils 9.7-3
+mixed	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 od	coreutils 9.7-3
+squeeze	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 od	coreutils 9.7-3
+chars	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 od	coreutils 9.7-3
+sizes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 od	coreutils 9.7-3
+raw-argument	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 od	coreutils 9.7-3
+raw-name	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 od	coreutils 9.7-3
+raw-input	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 od	coreutils 9.7-3
+suffix	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 od	coreutils 9.7-3
+round-even	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 od	coreutils 9.7-3
+traditional	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 od	coreutils 9.7-3
+raw-option-value	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 od	coreutils 9.7-3

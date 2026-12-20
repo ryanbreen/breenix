@@ -86,6 +86,14 @@
         "-cw"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "check-paths",
+      "argv": [
+        "-cw"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
     }
   ]
 }

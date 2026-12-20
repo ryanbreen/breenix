@@ -596,7 +596,7 @@ fn execute(name: &str, version: &str, argv: impl Iterator<Item = std::ffi::OsStr
                         && !dst.exists() =>
                     {
                         format!(
-                            "cannot create regular file {}: No such file or directory",
+                            "cannot create regular file {}: Not a directory",
                             quote(&dst)
                         )
                     }

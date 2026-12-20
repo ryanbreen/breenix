@@ -1,9 +1,17 @@
 # Capturing reference output with bcapture
 
-Use **`--linux`** whenever output depends on the platform, including
-errno text, syscall names, account lookup failures and locale data.
-Use the Homebrew default only for platform-independent output. If in
-doubt, capture on Linux. Existing portable captures can stay in place.
+Use **`--linux`** for GNU coreutils, including library suites that use
+a coreutils command as their reference. The upstream release lives in
+[`userland/COREUTILS-REFERENCE`](../../userland/COREUTILS-REFERENCE).
+bcapture checks the installed package against it, and breplay checks the
+recorded versions before replay. The Debian revision and image ID stay
+in each ORACLE row for reproducibility. When upgrading, check the version
+banner in the image, update the reference file, rebuild both tools, and
+recapture the affected rows together.
+
+Also use Linux for platform-specific results such as errno text, syscall
+names, account lookup failures, and locale data. Reserve Homebrew for
+portable results from other packages.
 
 Install with `cargo install --locked --path tools/bcapture`. Build the
 reference from the repository root and select it with
@@ -104,7 +112,7 @@ The catalogs in the last two were built with msgfmt from gettext 0.23.1-2.
 
 ## Homebrew and existing captures
 
-Run `bcapture userland/<program>/suite` for portable GNU cases.
+Run `bcapture userland/<program>/suite` for portable cases outside coreutils.
 Use a reviewed suite with deterministic inputs. Keep help, host-specific
 diagnostics and other hand-written expectations marked `"source":"manual"`.
 
@@ -118,8 +126,8 @@ For `clear`, bcapture uses Homebrew ncurses and verifies its version with
 For `bc` and `dc`, use the Homebrew `bc` formula. Both binaries are
 unprefixed. The GNU bc version banner identifies the publisher after
 the version line.
-The default oracle uses the g-prefixed binary from Homebrew coreutils,
-findutils, grep, gnu-sed, gawk or diffutils. Install the formula for the
+The Homebrew backend uses the g-prefixed binary from findutils, grep,
+gnu-sed, gawk, or diffutils. Install the formula for the
 suite's binary. The Mac sandbox permits writes to the fresh fixture
 directory, a private `TMPDIR` and `/dev/null`. It denies forks and
 network access and allows execution only of the selected oracle.
@@ -133,8 +141,9 @@ fixture mount and networking disabled. Each command works on a writable
 tmpfs copy with a private `/tmp`. Both backends reject diagnostics
 reporting operation denials, read-only filesystems or failed command
 launches. Write such expectations manually. Exit codes above 123 are
-reserved for execution errors and signals. Prefix and closed-stdout
-cases require the direct Homebrew pipes.
+reserved for execution errors and signals. The Linux prefix reader
+closes the pipe inside the container and reports SIGPIPE separately.
+Closed-stdout cases require direct pipes.
 
 Use `--debian` for util-linux rev and column. For column, build a local
 image from the pinned Debian base with the bsdextrautils binary package
@@ -175,8 +184,9 @@ Fedora's util-linux package because Debian's cal has a different interface.
     docker build -t breenix-p2c-oracle -f dump.Dockerfile .
     docker build -t breenix-p2c-util -f cal.Dockerfile .
 
-Use Homebrew for portable od, basenc, base32 and base64 cases. For cases
-that seek, supply a named fixture file because Docker pipes standard input.
+Capture od, basenc, base32, and base64 on Linux. For cases that seek,
+supply a named fixture file because Docker pipes standard input. For wc,
+the wrapper restores regular-file stdin so column widths match replay.
 
 For native argument bytes use the hex object in the btest suite format.
 Docker transports arguments as JSON, so the Debian wrapper decodes octal

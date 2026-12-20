@@ -1,4 +1,4 @@
-paths	Homebrew gdirname	dirname (GNU coreutils) 9.12
-zero	Homebrew gdirname	dirname (GNU coreutils) 9.12
-missing	Homebrew gdirname	dirname (GNU coreutils) 9.12
-raw-bytes	Homebrew gdirname	dirname (GNU coreutils) 9.12
+paths	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 dirname	coreutils 9.7-3
+zero	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 dirname	coreutils 9.7-3
+missing	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 dirname	coreutils 9.7-3
+raw-bytes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 dirname	coreutils 9.7-3

@@ -18,21 +18,20 @@ fn linux_records_exact_image_and_preserves_native_environment() {
     let golden = suite.path().join("golden");
     assert_eq!(fs::read(golden.join("native.out")).unwrap(), b"\xff\n\n");
     let image = Command::new("docker")
-        .args([
-            "image",
-            "inspect",
-            "--format",
-            "{{.Id}}",
-            "breenix-bcapture-linux",
-        ])
+        .args(["image", "inspect", "--format", "{{.Id}}"])
+        .arg(
+            std::env::var_os("BCAPTURE_LINUX_IMAGE")
+                .unwrap_or_else(|| "breenix-bcapture-linux".into()),
+        )
         .output()
         .unwrap();
     assert!(image.status.success());
     let id = String::from_utf8(image.stdout).unwrap();
     let record = fs::read_to_string(golden.join("ORACLE")).unwrap();
     let prefix = format!("native\t{} printenv\tcoreutils ", id.trim());
-    assert!(record
-        .strip_prefix(&prefix)
-        .unwrap()
-        .starts_with(|c: char| c.is_ascii_digit()));
+    let package = record.strip_prefix(&prefix).unwrap().trim_end();
+    assert_eq!(
+        package.split('-').next().unwrap(),
+        include_str!("../../../userland/COREUTILS-REFERENCE").trim()
+    );
 }

@@ -261,7 +261,7 @@ impl Diagnostics<'_> {
     }
 }
 
-// bcapture, GNU rm and stat -c %N, C.UTF-8, coreutils 9.1.
+// bcapture, GNU rm and stat -c %N, C.UTF-8, the pinned coreutils release.
 #[test]
 fn operand_diagnostic_quotes_bad_bytes() {
     use std::os::unix::ffi::OsStrExt;

@@ -1,9 +1,9 @@
-operand	Homebrew gdf	df (GNU coreutils) 9.12
-total	Homebrew gdf	df (GNU coreutils) 9.12
-conflict	Homebrew gdf	df (GNU coreutils) 9.12
-duplicate	Homebrew gdf	df (GNU coreutils) 9.12
-filter	Homebrew gdf	df (GNU coreutils) 9.12
-unknown	Homebrew gdf	df (GNU coreutils) 9.12
-raw-bytes	Homebrew gdf	df (GNU coreutils) 9.12
-types	Homebrew gdf	df (GNU coreutils) 9.12
-inodes	Homebrew gdf	df (GNU coreutils) 9.12
+operand	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 df	coreutils 9.7-3
+total	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 df	coreutils 9.7-3
+conflict	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 df	coreutils 9.7-3
+duplicate	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 df	coreutils 9.7-3
+filter	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 df	coreutils 9.7-3
+unknown	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 df	coreutils 9.7-3
+raw-bytes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 df	coreutils 9.7-3
+types	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 df	coreutils 9.7-3
+inodes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 df	coreutils 9.7-3

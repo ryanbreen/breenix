@@ -1,57 +1,57 @@
-crc	Homebrew gcksum	cksum (GNU coreutils) 9.12
-crc32b	Homebrew gcksum	cksum (GNU coreutils) 9.12
-sha2	Homebrew gcksum	cksum (GNU coreutils) 9.12
-sha3	Homebrew gcksum	cksum (GNU coreutils) 9.12
-sha3bits	Homebrew gcksum	cksum (GNU coreutils) 9.12
-sha256	Homebrew gcksum	cksum (GNU coreutils) 9.12
-b64	Homebrew gcksum	cksum (GNU coreutils) 9.12
-raw	Homebrew gcksum	cksum (GNU coreutils) 9.12
-rawcrc	Homebrew gcksum	cksum (GNU coreutils) 9.12
-blake	Homebrew gcksum	cksum (GNU coreutils) 9.12
-invalid	Homebrew gcksum	cksum (GNU coreutils) 9.12
-length	Homebrew gcksum	cksum (GNU coreutils) 9.12
-reverse	Homebrew gcksum	cksum (GNU coreutils) 9.12
-rawmix	Homebrew gcksum	cksum (GNU coreutils) 9.12
-nocheck	Homebrew gcksum	cksum (GNU coreutils) 9.12
-crcverify	Homebrew gcksum	cksum (GNU coreutils) 9.12
-crc64	Homebrew gcksum	cksum (GNU coreutils) 9.12
-defaultsha	Homebrew gcksum	cksum (GNU coreutils) 9.12
-fixed	Homebrew gcksum	cksum (GNU coreutils) 9.12
-sysvraw	Homebrew gcksum	cksum (GNU coreutils) 9.12
-badcheck	Homebrew gcksum	cksum (GNU coreutils) 9.12
-tagcheck	Homebrew gcksum	cksum (GNU coreutils) 9.12
-checkzero	Homebrew gcksum	cksum (GNU coreutils) 9.12
-sysv	Homebrew gcksum	cksum (GNU coreutils) 9.12
-bsd	Homebrew gcksum	cksum (GNU coreutils) 9.12
-zero	Homebrew gcksum	cksum (GNU coreutils) 9.12
-many	Homebrew gcksum	cksum (GNU coreutils) 9.12
-dash	Homebrew gcksum	cksum (GNU coreutils) 9.12
-mixed	Homebrew gcksum	cksum (GNU coreutils) 9.12
-untagged	Homebrew gcksum	cksum (GNU coreutils) 9.12
-encoded	Homebrew gcksum	cksum (GNU coreutils) 9.12
-blakecheck	Homebrew gcksum	cksum (GNU coreutils) 9.12
-shortcheck	Homebrew gcksum	cksum (GNU coreutils) 9.12
-restrict	Homebrew gcksum	cksum (GNU coreutils) 9.12
-list	Homebrew gcksum	cksum (GNU coreutils) 9.12
-warnlist	Homebrew gcksum	cksum (GNU coreutils) 9.12
-sha2tag	Homebrew gcksum	cksum (GNU coreutils) 9.12
-byte-operand	Homebrew gcksum	cksum (GNU coreutils) 9.12
-byte-file	Homebrew gcksum	cksum (GNU coreutils) 9.12
-byte-input	Homebrew gcksum	cksum (GNU coreutils) 9.12
-tag-spaces	Homebrew gcksum	cksum (GNU coreutils) 9.12
-reverse-0	Homebrew gcksum	cksum (GNU coreutils) 9.12
-reverse-1	Homebrew gcksum	cksum (GNU coreutils) 9.12
-ignore-length	Homebrew gcksum	cksum (GNU coreutils) 9.12
-binary-mode	Homebrew gcksum	cksum (GNU coreutils) 9.12
-text-mode	Homebrew gcksum	cksum (GNU coreutils) 9.12
-warn-tag	Homebrew gcksum	cksum (GNU coreutils) 9.12
-warn-family	Homebrew gcksum	cksum (GNU coreutils) 9.12
-byte-record	Homebrew gcksum	cksum (GNU coreutils) 9.12
-empty-nul	Homebrew gcksum	cksum (GNU coreutils) 9.12
-zero-length	Homebrew gcksum	cksum (GNU coreutils) 9.12
-bad-length	Homebrew gcksum	cksum (GNU coreutils) 9.12
-huge-length	Homebrew gcksum	cksum (GNU coreutils) 9.12
-blank-length	Homebrew gcksum	cksum (GNU coreutils) 9.12
-byte-algorithm	Homebrew gcksum	cksum (GNU coreutils) 9.12
-directory	Homebrew gcksum	cksum (GNU coreutils) 9.12
-tagged-text	Homebrew gcksum	cksum (GNU coreutils) 9.12
+crc	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+crc32b	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+sha2	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+sha3	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+sha3bits	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+sha256	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+b64	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+raw	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+rawcrc	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+blake	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+invalid	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+length	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+reverse	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+rawmix	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+nocheck	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+crcverify	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+crc64	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+defaultsha	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+fixed	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+sysvraw	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+badcheck	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+tagcheck	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+checkzero	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+sysv	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+bsd	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+zero	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+many	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+dash	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+mixed	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+untagged	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+encoded	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+blakecheck	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+shortcheck	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+restrict	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+list	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+warnlist	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+sha2tag	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+byte-operand	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+byte-file	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+byte-input	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+tag-spaces	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+reverse-0	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+reverse-1	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+ignore-length	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+binary-mode	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+text-mode	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+warn-tag	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+warn-family	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+byte-record	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+empty-nul	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+zero-length	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+bad-length	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+huge-length	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+blank-length	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+byte-algorithm	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+directory	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+tagged-text	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3

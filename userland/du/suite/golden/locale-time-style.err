@@ -1,7 +1,6 @@
 {prog}: invalid argument ‘locale’ for ‘time style’
 Valid arguments are:
-  - full-iso
-  - long-iso
-  - iso
-  - +FORMAT (e.g., +%H:%M) for a 'date'-style format
+  - ‘full-iso’
+  - ‘long-iso’
+  - ‘iso’
 Try '{prog} --help' for more information.

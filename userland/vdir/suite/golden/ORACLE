@@ -1,6 +1,6 @@
-long	Homebrew gvdir	vdir (GNU coreutils) 9.12
-escape	Homebrew gvdir	vdir (GNU coreutils) 9.12
-raw-bytes	Homebrew gvdir	vdir (GNU coreutils) 9.12
-native-name	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e vdir	vdir (GNU coreutils) 9.1
+long	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 vdir	coreutils 9.7-3
+escape	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 vdir	coreutils 9.7-3
+raw-bytes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 vdir	coreutils 9.7-3
+native-name	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 vdir	coreutils 9.7-3
 empty	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 vdir	coreutils 9.7-3
 defaults	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 vdir	coreutils 9.7-3

@@ -1,16 +1,16 @@
-classes	Homebrew gchmod	chmod (GNU coreutils) 9.12
-recursive	Homebrew gchmod	chmod (GNU coreutils) 9.12
-reference	Homebrew gchmod	chmod (GNU coreutils) 9.12
-numeric	Homebrew gchmod	chmod (GNU coreutils) 9.12
-minus	Homebrew gchmod	chmod (GNU coreutils) 9.12
-invalid	Homebrew gchmod	chmod (GNU coreutils) 9.12
-recursive-change	Homebrew gchmod	chmod (GNU coreutils) 9.12
-byte-ff	Homebrew gchmod	chmod (GNU coreutils) 9.12
-byte-latin	Homebrew gchmod	chmod (GNU coreutils) 9.12
-minus-modes	Homebrew gchmod	chmod (GNU coreutils) 9.12
-long-h	Homebrew gchmod	chmod (GNU coreutils) 9.12
-argument-ff	Homebrew gchmod	chmod (GNU coreutils) 9.12
-input-ff	Homebrew gchmod	chmod (GNU coreutils) 9.12
-argument-latin	Homebrew gchmod	chmod (GNU coreutils) 9.12
-input-latin	Homebrew gchmod	chmod (GNU coreutils) 9.12
-conflict-0	Homebrew gchmod	chmod (GNU coreutils) 9.12
+classes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 chmod	coreutils 9.7-3
+recursive	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 chmod	coreutils 9.7-3
+reference	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 chmod	coreutils 9.7-3
+numeric	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 chmod	coreutils 9.7-3
+minus	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 chmod	coreutils 9.7-3
+invalid	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 chmod	coreutils 9.7-3
+recursive-change	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 chmod	coreutils 9.7-3
+byte-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 chmod	coreutils 9.7-3
+byte-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 chmod	coreutils 9.7-3
+minus-modes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 chmod	coreutils 9.7-3
+long-h	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 chmod	coreutils 9.7-3
+argument-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 chmod	coreutils 9.7-3
+input-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 chmod	coreutils 9.7-3
+argument-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 chmod	coreutils 9.7-3
+input-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 chmod	coreutils 9.7-3
+conflict-0	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 chmod	coreutils 9.7-3

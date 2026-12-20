@@ -1,17 +1,17 @@
-calendar	Homebrew gtouch	touch (GNU coreutils) 9.12
-bad-day	Homebrew gtouch	touch (GNU coreutils) 9.12
-reference	Homebrew gtouch	touch (GNU coreutils) 9.12
-no-create	Homebrew gtouch	touch (GNU coreutils) 9.12
-link	Homebrew gtouch	touch (GNU coreutils) 9.12
-missing-link	Homebrew gtouch	touch (GNU coreutils) 9.12
-conflict	Homebrew gtouch	touch (GNU coreutils) 9.12
-byte-ff	Homebrew gtouch	touch (GNU coreutils) 9.12
-byte-latin	Homebrew gtouch	touch (GNU coreutils) 9.12
-leap-second	Homebrew gtouch	touch (GNU coreutils) 9.12
-bad-date	Homebrew gtouch	touch (GNU coreutils) 9.12
-missing-slash	Homebrew gtouch	touch (GNU coreutils) 9.12
-argument-ff	Homebrew gtouch	touch (GNU coreutils) 9.12
-input-ff	Homebrew gtouch	touch (GNU coreutils) 9.12
-argument-latin	Homebrew gtouch	touch (GNU coreutils) 9.12
-input-latin	Homebrew gtouch	touch (GNU coreutils) 9.12
+calendar	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 touch	coreutils 9.7-3
+bad-day	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 touch	coreutils 9.7-3
+reference	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 touch	coreutils 9.7-3
+no-create	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 touch	coreutils 9.7-3
+link	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 touch	coreutils 9.7-3
+missing-link	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 touch	coreutils 9.7-3
+conflict	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 touch	coreutils 9.7-3
+byte-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 touch	coreutils 9.7-3
+byte-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 touch	coreutils 9.7-3
+leap-second	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 touch	coreutils 9.7-3
+bad-date	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 touch	coreutils 9.7-3
+missing-slash	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 touch	coreutils 9.7-3
+argument-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 touch	coreutils 9.7-3
+input-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 touch	coreutils 9.7-3
+argument-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 touch	coreutils 9.7-3
+input-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 touch	coreutils 9.7-3
 traditional-number	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 touch	coreutils 9.7-3

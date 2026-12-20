@@ -151,7 +151,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
                 first = false;
                 out.write_all(b"==> ")?;
                 out.write_all(if file == "-" {
-                    b"'standard input'"
+                    b"standard input"
                 } else {
                     file.as_encoded_bytes()
                 })?;

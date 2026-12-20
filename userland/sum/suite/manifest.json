@@ -26,6 +26,13 @@
         "-"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "check-paths",
+      "argv": [
+        "-c"
+      ],
+      "source": "gnu"
     }
   ]
 }

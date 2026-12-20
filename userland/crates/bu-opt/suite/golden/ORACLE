@@ -1,14 +1,14 @@
-cluster	Homebrew gls	ls (GNU coreutils) 9.12
-prefix	Homebrew gls	ls (GNU coreutils) 9.12
-permute	Homebrew gls	ls (GNU coreutils) 9.12
-posix	Homebrew gls	ls (GNU coreutils) 9.12
-end	Homebrew gls	ls (GNU coreutils) 9.12
-optional	Homebrew gls	ls (GNU coreutils) 9.12
-optional-value	Homebrew gls	ls (GNU coreutils) 9.12
-required	Homebrew gls	ls (GNU coreutils) 9.12
-attached	Homebrew gls	ls (GNU coreutils) 9.12
-ambiguous	Homebrew gls	ls (GNU coreutils) 9.12
-missing	Homebrew gls	ls (GNU coreutils) 9.12
-unknown	Homebrew gls	ls (GNU coreutils) 9.12
-unexpected	Homebrew gls	ls (GNU coreutils) 9.12
-unknown-long	Homebrew gls	ls (GNU coreutils) 9.12
+cluster	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+prefix	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+permute	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+posix	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+end	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+optional	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+optional-value	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+required	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+attached	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+ambiguous	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+missing	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+unknown	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+unexpected	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3
+unknown-long	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 ls	coreutils 9.7-3

@@ -1,1 +1,1 @@
-{prog}: --length is only supported with --algorithm blake2b, sha2, or sha3
+{prog}: --length is only supported with --algorithm=blake2b

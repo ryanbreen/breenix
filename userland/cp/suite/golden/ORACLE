@@ -1,29 +1,29 @@
-archive	Homebrew gcp	cp (GNU coreutils) 9.12
-parents	Homebrew gcp	cp (GNU coreutils) 9.12
-collision	Homebrew gcp	cp (GNU coreutils) 9.12
-backup	Homebrew gcp	cp (GNU coreutils) 9.12
-update	Homebrew gcp	cp (GNU coreutils) 9.12
-decline	Homebrew gcp	cp (GNU coreutils) 9.12
-same	Homebrew gcp	cp (GNU coreutils) 9.12
-attributes	Homebrew gcp	cp (GNU coreutils) 9.12
-hard	Homebrew gcp	cp (GNU coreutils) 9.12
-soft	Homebrew gcp	cp (GNU coreutils) 9.12
-tree	Homebrew gcp	cp (GNU coreutils) 9.12
-byte-ff	Homebrew gcp	cp (GNU coreutils) 9.12
-byte-latin	Homebrew gcp	cp (GNU coreutils) 9.12
-long-h	Homebrew gcp	cp (GNU coreutils) 9.12
-ambiguous-p	Homebrew gcp	cp (GNU coreutils) 9.12
-symbolic-existing	Homebrew gcp	cp (GNU coreutils) 9.12
-hard-existing	Homebrew gcp	cp (GNU coreutils) 9.12
-trailing-slash	Homebrew gcp	cp (GNU coreutils) 9.12
-parent-dotdot	Homebrew gcp	cp (GNU coreutils) 9.12
-skip-relative	Homebrew gcp	cp (GNU coreutils) 9.12
-archive-link	Homebrew gcp	cp (GNU coreutils) 9.12
-attributes-remove	Homebrew gcp	cp (GNU coreutils) 9.12
-argument-ff	Homebrew gcp	cp (GNU coreutils) 9.12
-input-ff	Homebrew gcp	cp (GNU coreutils) 9.12
-argument-latin	Homebrew gcp	cp (GNU coreutils) 9.12
-input-latin	Homebrew gcp	cp (GNU coreutils) 9.12
-conflict-0	Homebrew gcp	cp (GNU coreutils) 9.12
-conflict-1	Homebrew gcp	cp (GNU coreutils) 9.12
+archive	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+parents	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+collision	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+backup	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+update	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+decline	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+same	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+attributes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+hard	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+soft	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+tree	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+byte-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+byte-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+long-h	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+ambiguous-p	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+symbolic-existing	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+hard-existing	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+trailing-slash	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+parent-dotdot	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+skip-relative	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+archive-link	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+attributes-remove	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+argument-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+input-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+argument-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+input-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+conflict-0	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
+conflict-1	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3
 accept	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cp	coreutils 9.7-3

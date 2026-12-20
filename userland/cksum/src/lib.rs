@@ -20,7 +20,6 @@ enum Algorithm {
     Md5,
     Sha1,
     Sha2(usize),
-    Sha3(usize),
     Blake(usize),
 }
 
@@ -33,10 +32,7 @@ impl Algorithm {
             Self::Crc32b => "CRC32B".into(),
             Self::Md5 => "MD5".into(),
             Self::Sha1 => "SHA1".into(),
-            Self::Sha2(0) => "SHA2".into(),
-            Self::Sha3(0) => "SHA3".into(),
             Self::Sha2(n) => format!("SHA{n}"),
-            Self::Sha3(n) => format!("SHA3-{n}"),
             Self::Blake(0 | 512) => "BLAKE2b".into(),
             Self::Blake(n) => format!("BLAKE2b-{n}"),
         }
@@ -55,7 +51,6 @@ impl Algorithm {
             Self::Md5 => ("md5", None),
             Self::Sha1 => ("sha1", None),
             Self::Sha2(n) => ("sha2", Some(n)),
-            Self::Sha3(n) => ("sha3", Some(n)),
             Self::Blake(n) => ("blake2b", Some(n)),
         };
         let mut engine = bu_hash::new(name, bits).ok_or(io::ErrorKind::InvalidInput)?;
@@ -144,10 +139,7 @@ impl Options {
                 out.write_all(name)?;
             }
         } else {
-            let escape = !self.zero && name.iter().any(|b| matches!(b, b'\\' | b'\n' | b'\r'));
-            if escape {
-                out.write_all(b"\\")?;
-            }
+            let escape = !self.zero && escape_prefix(out, name)?;
             if self.tag {
                 write!(out, "{} (", alg.label())?;
                 filename(out, name, escape)?;
@@ -167,6 +159,14 @@ impl Options {
         }
         out.write_all(if self.zero { b"\0" } else { b"\n" })
     }
+}
+
+fn escape_prefix(out: &mut impl Write, name: &[u8]) -> io::Result<bool> {
+    let escape = name.iter().any(|b| matches!(b, b'\\' | b'\n' | b'\r'));
+    if escape {
+        out.write_all(b"\\")?;
+    }
+    Ok(escape)
 }
 
 fn filename(out: &mut impl Write, name: &[u8], escape: bool) -> io::Result<()> {

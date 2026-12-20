@@ -146,10 +146,7 @@ impl Zone {
                     let n = if width == 0 { 9 } else { width };
                     let mut v = format!("{:09}", t.nano);
                     v.truncate(n);
-                    if pad == Some('-') && width == 0 {
-                        // Bare %-N uses the capture reference's microsecond resolution.
-                        v.truncate(6);
-                    } else if matches!(pad, Some('_' | '-')) {
+                    if pad == Some('_') || (pad == Some('-') && width != 0) {
                         v.truncate(v.trim_end_matches('0').len().max(1));
                     }
                     if pad != Some('-') {
@@ -235,10 +232,13 @@ fn nanosecond_padding() {
         )
         .unwrap()
     };
-    assert_eq!(render(0), "1000000|0        |0|0  |0|000000000");
-    assert_eq!(render(120_000_000), "1120000|12       |12|12 |12|120000000");
+    assert_eq!(render(0), "1000000000|0        |0|0  |0|000000000");
+    assert_eq!(
+        render(120_000_000),
+        "1120000000|12       |12|12 |12|120000000"
+    );
     assert_eq!(
         render(123_456_789),
-        "1123456|123456789|123|123|123456789|123456789"
+        "1123456789|123456789|123|123|123456789|123456789"
     );
 }

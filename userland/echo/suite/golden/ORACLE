@@ -1,9 +1,9 @@
-literal	Homebrew gecho	echo (GNU coreutils) 9.12
-group	Homebrew gecho	echo (GNU coreutils) 9.12
-disable	Homebrew gecho	echo (GNU coreutils) 9.12
-cancel	Homebrew gecho	echo (GNU coreutils) 9.12
-escapes	Homebrew gecho	echo (GNU coreutils) 9.12
-invalid	Homebrew gecho	echo (GNU coreutils) 9.12
-posix	Homebrew gecho	echo (GNU coreutils) 9.12
-posix-n	Homebrew gecho	echo (GNU coreutils) 9.12
-raw-bytes	Homebrew gecho	echo (GNU coreutils) 9.12
+literal	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 echo	coreutils 9.7-3
+group	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 echo	coreutils 9.7-3
+disable	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 echo	coreutils 9.7-3
+cancel	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 echo	coreutils 9.7-3
+escapes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 echo	coreutils 9.7-3
+invalid	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 echo	coreutils 9.7-3
+posix	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 echo	coreutils 9.7-3
+posix-n	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 echo	coreutils 9.7-3
+raw-bytes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 echo	coreutils 9.7-3
