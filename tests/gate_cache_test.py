@@ -46,7 +46,6 @@ class CacheTests(unittest.TestCase):
 
     def build(self, repo, logs, label, targets=None):
         for name, data in {'userspace/programs/example.elf': b'ELF bytes',
-                           'userspace/programs/libc-busybox.links': b'cat\nsh\n',
                            'target/test_binaries.img': b'test bytes',
                            'testdata/ext2.img': b'ext2 bytes'}.items():
             path = repo / name
@@ -69,13 +68,10 @@ class CacheTests(unittest.TestCase):
             self.assertEqual([call.args[2] for call in build.call_args_list], ['candidate', 'clean-verification'])
             elf = self.repo / 'userspace/programs/example.elf'
             elf.write_bytes(b'stale')
-            links = elf.parent / 'libc-busybox.links'
-            links.unlink()
             (elf.parent / 'obsolete.elf').write_bytes(b'obsolete')
             self.call()
             self.assertEqual(build.call_count, 2)
             self.assertEqual(elf.read_bytes(), b'ELF bytes')
-            self.assertEqual(links.read_bytes(), b'cat\nsh\n')
             self.assertFalse((elf.parent / 'obsolete.elf').exists())
 
     def test_fresh_checkout_compares_against_existing_verified_entry(self):
@@ -128,12 +124,11 @@ class CacheTests(unittest.TestCase):
                 self.call()
             self.assertEqual(build.call_count, 2)
 
-    def test_content_key_tracks_source_script_busybox_toolchain_and_external_library(self):
-        names = ['Cargo.lock', 'userspace/programs/Cargo.lock', 'userspace/source.rs', 'scripts/create_ext2_disk.sh', 'scripts/install-libc-busybox.sh', 'scripts/libc-clean-archive.py', 'vendor/busybox/manifest.json', 'rust-toolchain.toml']
+    def test_content_key_tracks_source_script_toolchain_and_external_library(self):
+        names = ['Cargo.lock', 'userspace/programs/Cargo.lock', 'userspace/source.rs', 'scripts/create_ext2_disk.sh', 'scripts/libc-clean-archive.py', 'rust-toolchain.toml']
         names += ['userland/bsshd/src/main.rs', 'userland/Cargo.toml', 'userland/Cargo.lock']
         names += ['scripts/userland_programs.py', 'userspace/programs/userland-image.py',
-                  'userland/bsshd/Cargo.toml', 'libs/libbreenix/src/layout.tsv',
-                  'vendor/busybox/required-applets']
+                  'userland/bsshd/Cargo.toml', 'libs/libbreenix/src/layout.tsv']
         console = ROOT / 'userspace/programs/src/suite_breengel/console_picture.rs'
         names += [str((console.parent / name).resolve().relative_to(ROOT))
                   for name in re.findall(r'#\[path = "([^"]+)"\]', console.read_text())]
@@ -177,7 +172,7 @@ class CacheTests(unittest.TestCase):
             with patch.dict(os.environ, BREENIX_RUST_FORK_LIBRARY=str(alias)):
                 self.assertNotEqual(previous, artifacts.key(self.repo))
 
-    def test_repack_uses_breenix_userspace_without_foreign_busybox_installer(self):
+    def test_repack_uses_breenix_userspace_and_the_image_script(self):
         disk = self.repo / 'testdata/ext2.img'
         disk.parent.mkdir()
         disk.write_bytes(b'disk')

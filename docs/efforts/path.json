@@ -1088,12 +1088,12 @@
           }
         },
         {
-          "id": "busybox",
-          "title": "BusyBox built on our libc",
+          "id": "posix-sys",
+          "title": "Processes, files, regex, and time through libc",
           "measure": {
             "suite": "libc",
             "categories": [
-              "busybox"
+              "posix-sys"
             ]
           }
         }
@@ -2410,7 +2410,7 @@
     {
       "id": "toolchain",
       "title": "Building on the box",
-      "outcome": "Breenix builds its own programs: our clean-room C compiler, assembler, static linker and make run on Breenix, rebuild themselves to identical bytes, compile the libc suite and BusyBox, and until then programs cross-built on the Mac are delivered over SSH.",
+      "outcome": "Breenix builds its own programs: our clean-room C compiler, assembler, static linker and make run on Breenix, rebuild themselves to identical bytes, compile the libc suite and Breenix's own C workload, and until then programs cross-built on the Mac are delivered over SSH.",
       "suite": "toolchain",
       "milestones": [
         {
@@ -2518,13 +2518,13 @@
           }
         },
         {
-          "id": "busybox-on-box",
-          "title": "BusyBox built on the box",
+          "id": "c-workload-on-box",
+          "title": "Our C workload built on the box",
           "measure": {
             "suite": "toolchain",
             "categories": [
               "gnu-workloads",
-              "busybox"
+              "c-workload"
             ]
           }
         },

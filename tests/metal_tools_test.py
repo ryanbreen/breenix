@@ -2156,17 +2156,17 @@ class DriverTest(StateTest):
         self.assertEqual(boot.mode_deadline_seconds(d.args), 300)
         self.assertEqual(boot.ceiling_seconds(d.args), 900)
 
-    def test_busybox_sizing_and_sequence_deadlines(self):
+    def test_workload_sizing_and_sequence_deadlines(self):
         args = self.driver.args
         args.mode = 'suite'
-        args.milestone = 'toolchain/busybox-on-box'
+        args.milestone = 'toolchain/c-workload-on-box'
         args.suite = 'toolchain'
-        self.assertEqual(boot.mode_deadline_seconds(args), 1969)
-        self.assertGreaterEqual(boot.ceiling_seconds(args), 1969 + 420)
+        self.assertEqual(boot.mode_deadline_seconds(args), 1569)
+        self.assertGreaterEqual(boot.ceiling_seconds(args), 1569 + 420)
         args.suite = 'toolchain,libc,utilities'
         self.assertEqual([boot.mode_deadline_seconds(args, name) for name in args.suite.split(',')],
-                         [1969, 3250, 2425])
-        self.assertGreaterEqual(boot.ceiling_seconds(args), 7644 + 420)
+                         [1569, 2988, 2425])
+        self.assertGreaterEqual(boot.ceiling_seconds(args), 6982 + 420)
         args.milestone = 'toolchain/c17-libc-suite'
         self.assertEqual(boot.mode_deadline_seconds(args), 420)
 
@@ -2184,38 +2184,16 @@ class DriverTest(StateTest):
         self.assertEqual(boot.mode_deadline_seconds(args), 420)
         self.assertGreaterEqual(boot.mode_deadline_seconds(args) * 1000 * 4, sum(allowances) * 5)
 
-    def test_busybox_sequence_gate_covers_registered_case_allowances(self):
+    def test_workload_sequence_gate_covers_registered_case_allowances(self):
         root = TOOLS.parents[1]
         runner = (root / 'libs/libbreenix/src/suite.rs').read_text()
         default = int(re.search(r'DEFAULT_CASE_LIMIT_MS: u64 = ([\d_]+);', runner)[1])
         table = runner.split('pub const NAMED_CASE_ALLOWANCES', 1)[1].split('];', 1)[0]
-        named = {(suite, case): int(ms) for suite, case, ms in
+        named = {(suite, case): int(ms.replace('_', '')) for suite, case, ms in
                  re.findall(r'\("([^"]+)", "([^"]+)", ([\d_]+)\)', table)}
-        # Ruling 68 bounds configure and inventory from serial timestamps and
-        # reserves two thirds of the observed applet-group time for each half.
-        # Source: boot 20261123T234655Z-metal. Serial seconds: configure started
-        # (oldconfig) at 1795478939 and inventory at 1795478958, so the 20 s and
-        # 13 s figures are bounds with 1 s resolution; build-applets-3 objects
-        # 65-94 took 34.280 s. Each 50 s applet-half allowance exceeds the whole
-        # 34.28 s group, so either half fits even if the split is uneven.
-        busybox_ms = {
-            'unpack': 6941, 'patch': 4908, 'generators': 22189,
-            'configure': 20000, 'inventory': 13000,
-            'build-libbb-1': 22734, 'build-libbb-2': 20269,
-            'build-libbb-3': 22132, 'build-libbb-4': 29606,
-            'build-applets-1': 23997, 'build-applets-2': 23476,
-            'build-applets-3': 22854, 'build-applets-4': 22854,
-            'link-and-list': 5963, 'required-usage': 83,
-        }
-        self.assertEqual(
-            {case: ms for (suite, case), ms in named.items()
-             if suite == 'toolchain' and case.startswith('busybox/')},
-            {f'busybox/{case}': min(60000, ((2 * ms + 9999) // 10000) * 10000)
-             for case, ms in busybox_ms.items()},
-        )
         args = self.driver.args
         args.mode = 'suite'
-        args.milestone = 'toolchain/busybox-on-box'
+        args.milestone = 'toolchain/c-workload-on-box'
         args.suite = 'toolchain,libc,utilities'
         sequence_ms = 0
         for suite in boot.suites(args):
@@ -2233,14 +2211,14 @@ class DriverTest(StateTest):
         runner = TOOLS.parents[1] / 'libs/libbreenix/src/suite.rs'
         read_text = Path.read_text
         original = read_text(runner)
-        patch_case = '("toolchain", "busybox/patch", 10_000),'
+        link_case = '("toolchain", "c-workload/link", 30_000),'
         for replacement in (
-            patch_case.replace('10_000', '60_000'),
-            patch_case + '\n    ("time", "clocks/realtime", 20_000),',
+            link_case.replace('30_000', '60_000'),
+            link_case + '\n    ("time", "clocks/realtime", 20_000),',
         ):
             with self.subTest(replacement=replacement):
                 start = original.index('pub const NAMED_CASE_ALLOWANCES')
-                changed = original[:start] + original[start:].replace(patch_case, replacement, 1)
+                changed = original[:start] + original[start:].replace(link_case, replacement, 1)
                 self.assertNotEqual(original, changed)
 
                 def read_with_edit(path, *args, **kwargs):
@@ -2248,41 +2226,33 @@ class DriverTest(StateTest):
 
                 with patch.object(Path, 'read_text', new=read_with_edit):
                     with self.assertRaisesRegex(AssertionError, 'shared case allowance table changed'):
-                        self.test_arm_busybox_allowances_match_acceptance()
+                        self.test_workload_allowances_match_acceptance()
 
-    def test_arm_busybox_allowances_match_acceptance(self):
+    def test_workload_allowances_match_acceptance(self):
         root = TOOLS.parents[1]
         runner = (root / 'libs/libbreenix/src/suite.rs').read_text()
         shared = runner.split('pub const NAMED_CASE_ALLOWANCES', 1)[1].split('];', 1)[0]
         self.assertEqual(hashlib.sha256(shared.encode()).hexdigest(),
-                         'ac32db39150413344c0f56941aabf601ce11409c2433cb0eaa916747c992030f',
+                         '07e0e88befcd9c6b1394a5c5d2871ba255ef33c5152fae7781ee5a2a45c401ec',
                          'shared case allowance table changed')
-        table = runner.split('pub const ARM_BUSYBOX_CASE_ALLOWANCES', 1)[1].split('];', 1)[0]
-        entries = re.findall(r'\("([^"]+)", "([^"]+)", ([\d_]+)\)', table)
+        entries = [(suite, case, int(ms.replace('_', ''))) for suite, case, ms in
+                   re.findall(r'\("([^"]+)", "([^"]+)", ([\d_]+)\)', shared)
+                   if case.startswith('c-workload/')]
         manifest = json.loads((root / 'docs/suites/toolchain.json').read_text())
         cases = {f'{category["id"]}/{case["id"]}' for category in manifest['categories']
-                 if category['id'] == 'busybox' for case in category['cases']}
-        self.assertEqual(len(cases), 15)
-        self.assertEqual(len(entries), 15)
-        # ARM64 QEMU 20261124T035533Z-qemu-55077. The regrouped
-        # build cases use per-goal averages from the observed group times.
-        measured_limits = {
-            'unpack': 10_000, 'patch': 10_000, 'generators': 40_000,
-            'configure': 40_000, 'inventory': 20_000,
-            'build-libbb-1': 60_000, 'build-libbb-2': 60_000,
-            'build-libbb-3': 60_000, 'build-libbb-4': 60_000,
-            'build-applets-1': 60_000, 'build-applets-2': 60_000,
-            'build-applets-3': 50_000, 'build-applets-4': 50_000,
-            'link-and-list': 20_000, 'required-usage': 10_000,
-        }
-        self.assertEqual({f'busybox/{phase}' for phase in measured_limits}, cases)
-        self.assertEqual({(suite, case, int(ms.replace('_', ''))) for suite, case, ms in entries},
-                         {('toolchain', f'busybox/{phase}', ms) for phase, ms in measured_limits.items()})
+                 if category['id'] == 'c-workload' for case in category['cases']}
+        self.assertEqual(len(cases), 11)
+        # Host bcc compiles the workload in 3 s. Each quarter of the modules gets
+        # 60 s, the cap on any measured toolchain build case; the steps
+        # around them get 30 s. sources, selftest and usage keep the default.
+        limits = {'generate': 30_000, 'library': 30_000, 'group-1': 60_000, 'group-2': 60_000,
+                  'group-3': 60_000, 'group-4': 60_000, 'commands': 30_000, 'link': 30_000}
+        self.assertTrue({f'c-workload/{phase}' for phase in limits} <= cases)
+        self.assertEqual(set(entries), {('toolchain', f'c-workload/{phase}', ms) for phase, ms in limits.items()})
         spec = importlib.util.spec_from_file_location('boot_progress', root / 'scripts/boot_progress.py')
         progress = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(progress)
-        for _, _, ms in entries:
-            limit = int(ms.replace('_', ''))
+        for _, _, limit in entries:
             self.assertLessEqual(limit, 60_000)
             self.assertLess(limit, progress.STALL_SECONDS * 1000)
 
@@ -2938,7 +2908,7 @@ class BuildSlotTest(unittest.TestCase):
                         path = Path(command[command.index('--kernel-assembly-record') + 1])
                         record['kernelAssembly'] = dict(line.split('=', 1) for line in path.read_text().splitlines())
                     if any(isinstance(call, list) and '--toolchain-companions' in call for call in order):
-                        (bundle / 'toolchain-scratch.img').write_bytes(b'BusyBox scratch fixture')
+                        (bundle / 'toolchain-scratch.img').write_bytes(b'C workload scratch fixture')
                     (bundle / 'build.json').write_text(json.dumps(record))
                 if command[1:2] == [str(clone / 'scripts/sdk-suite.py')]:
                     Path(command[-1]).write_bytes(b'staged')
@@ -3000,10 +2970,10 @@ class BuildSlotTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'kernel ELF'):
             self.build_inner('toolchain', self.KERNEL_ASSEMBLY, bad_kernel_digest=True)
 
-    def test_kernel_assembly_sequence_has_busybox_scratch_and_time_to_run(self):
+    def test_kernel_assembly_sequence_has_workload_scratch_and_time_to_run(self):
         suite = 'toolchain,processes,signals,time'
         _, _, _, _, _, built = self.build_inner(suite, self.KERNEL_ASSEMBLY)
-        self.assertEqual(built['scratch'], b'BusyBox scratch fixture')
+        self.assertEqual(built['scratch'], b'C workload scratch fixture')
         root = TOOLS.parents[1]
         allowances = (root / 'libs/libbreenix/src/suite.rs').read_text()
         default = int(re.search(r'DEFAULT_CASE_LIMIT_MS: u64 = ([\d_]+);', allowances)[1])

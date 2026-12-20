@@ -24,6 +24,7 @@ source_dirent-glob=dirent_glob
 source_getopt-env=getopt_env
 source_locale-wchar=locale_wchar
 source_math=math
+source_posix-sys=posix_sys
 source_pthread=pthread
 source_stdio=stdio
 source_string-stdlib=string_stdlib

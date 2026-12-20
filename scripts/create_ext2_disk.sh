@@ -4,7 +4,6 @@
 # This script creates an ext2 filesystem image (payload-sized, at least 256MB) with:
 #   - Test files for filesystem testing
 #   - psh as /bin/sh and /bin/ash, and the commands of userland/
-#   - Breenix-libc BusyBox in /usr/libexec/breenix/libc/bin, for the libc suite only
 #   - hello_world binary for exec testing
 #   - Test binaries in /usr/libexec/breenix
 #
@@ -113,13 +112,11 @@ fi
 OUTPUT_FILE="$TARGET_DIR/.$(basename "$SEED_FILE").partial"
 
 # Both native and gate disks use the exact output of the local libc build.
-# Required-applet validation rejects an incomplete BusyBox build.
 # The seed records the checked generation for suite staging (toolchain-image.py).
 GENERATION_RECORD="$TARGET_DIR/userspace-generation-$ARCH.json"
 mkdir -p "$TARGET_DIR"
 rm -f "$GENERATION_RECORD"
 python3 "$PROJECT_ROOT/scripts/userspace-manifest.py" check --arch "$ARCH" --generation-record "$GENERATION_RECORD"
-"$SCRIPT_DIR/install-libc-busybox.sh" --check "$USERSPACE_DIR" "$PROJECT_ROOT/vendor/busybox/required-applets"
 rm -f "$OUTPUT_FILE"
 
 echo "Creating ext2 disk image..."
@@ -267,14 +264,12 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
         -v "$PROJECT_ROOT/docs/suites/frames:/suite-frames:ro" \
         -v "$SCRIPT_DIR/install-ui-references.sh:/install-ui-references.sh:ro" \
         "${BREENGEL_MOUNTS[@]}" \
-        -v "$SCRIPT_DIR/install-libc-busybox.sh:/install-libc-busybox.sh:ro" \
         -v "$SCRIPT_DIR/install-layout.sh:/install-layout.sh:ro" \
         -v "$MAN_STAGE:/manuals:ro" \
         -v "$PROJECT_ROOT/userland/demos/scripts:/demos:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv:/layout.tsv:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/service-tables:/service-tables:ro" \
         -v "$GENERATION_RECORD:/generation-record:ro" \
-        -v "$PROJECT_ROOT/vendor/busybox/required-applets:/required-applets:ro" \
         -v "$TEST_SSH_DIR:/test-ssh:ro" \
         -e "OUTPUT_FILENAME=$OUTPUT_FILENAME" \
         -e "BREENIX_WAIT_STRESS=${BREENIX_WAIT_STRESS:-0}" \
@@ -301,8 +296,6 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
             mkdir -p /mnt/ext2/sbin
             mkdir -p /mnt/ext2/usr/libexec/breenix
             mkdir -p /mnt/ext2/usr/bin
-
-            sh /install-libc-busybox.sh /binaries /required-applets /mnt/ext2
 
             # Create /etc with passwd and group for libc getpwuid/getgrgid
             mkdir -p /mnt/ext2/etc
@@ -600,8 +593,6 @@ else
     mkdir -p "$MOUNT_DIR/usr/libexec/breenix"
     mkdir -p "$MOUNT_DIR/usr/bin"
 
-    "$SCRIPT_DIR/install-libc-busybox.sh" "$USERSPACE_DIR" "$PROJECT_ROOT/vendor/busybox/required-applets" "$MOUNT_DIR"
-
     # Create /etc with passwd and group for libc getpwuid/getgrgid
     mkdir -p "$MOUNT_DIR/etc"
     printf '127.0.0.1 localhost\n' > "$MOUNT_DIR/etc/hosts"
@@ -894,7 +885,6 @@ if [[ -f "$OUTPUT_FILE" ]]; then
     echo "Contents:"
     echo "  /bin/{sh,ash} - links to /usr/bin/psh"
     echo "  /bin/*, /usr/bin/* - commands of userland/ and other programs"
-    echo "  /usr/libexec/breenix/libc/bin/* - BusyBox applets for the libc suite"
     echo "  /usr/libexec/breenix/* - Test binaries (*_test, test_*)"
     echo "  /usr/sbin/telnetd - telnet daemon (disabled by default)"
     echo "  /etc/breenix/test-ssh/id_ed25519 - this image's test-only SSH key"

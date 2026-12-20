@@ -30,10 +30,6 @@ const ROOTS: [&str; 3] = ["/bin", "/sbin", "/usr"];
 const IMAGE_RECORDS: &str = "/usr/lib/breenix";
 /// A command belongs in one of these. PATH lists several, so a moved command's old copy goes.
 const COMMANDS: [&str; 4] = ["/bin", "/sbin", "/usr/bin", "/usr/sbin"];
-/// Images from before psh was the shell have a second name on PATH for the libc suite's
-/// BusyBox, as a hard link. While it is one, the image put it there, and it goes.
-const OLD_BUSYBOX: &str = "/bin/busybox";
-const BUSYBOX: &str = "/usr/libexec/breenix/libc/bin/busybox";
 
 /// What the boot image holds besides the userland: the kernel, the files it compiles
 /// from outside kernel/, its linker and assembler, the x86 boot configuration, the
@@ -328,8 +324,7 @@ fn split(wanted: &Tree, live: &Tree) -> BTreeSet<String> {
 }
 
 /// The differences to install. Directories are created when missing and otherwise left alone.
-/// An old copy of a moved command goes only if it is still what a recorded sync put there,
-/// or is the old image's link to BusyBox.
+/// An old copy of a moved command goes only if it is still what a recorded sync put there.
 pub(super) fn select(
     wanted: &Tree,
     live: &Tree,
@@ -364,15 +359,11 @@ pub(super) fn select(
         BTreeSet::new()
     };
     let mut changes = Vec::new();
-    let busybox = live.get(BUSYBOX).map(|entry| &entry.inode);
     let moved = candidates(wanted)
         .into_iter()
         .filter(|path| !wanted.contains_key(path))
         .filter(|path| {
-            live.get(path).is_some_and(|entry| {
-                placed.get(path) == Some(entry)
-                    || path == OLD_BUSYBOX && busybox == Some(&entry.inode)
-            })
+            live.get(path).is_some_and(|entry| placed.get(path) == Some(entry))
         })
         .map(|path| (path, None));
     let installed = wanted
@@ -403,13 +394,9 @@ pub(super) fn select(
     Ok(changes)
 }
 
-/// The paths to look at on the box: the wanted ones, their names in each command directory,
-/// and BusyBox's old name.
+/// The paths to look at on the box: the wanted ones and their names in each command directory.
 pub(super) fn candidates(wanted: &Tree) -> BTreeSet<String> {
     let mut paths: BTreeSet<_> = wanted.keys().cloned().collect();
-    if wanted.contains_key(BUSYBOX) {
-        paths.insert(OLD_BUSYBOX.to_owned());
-    }
     for path in wanted.keys() {
         if let Some((parent, name)) = path.rsplit_once('/') {
             if COMMANDS.contains(&parent) {

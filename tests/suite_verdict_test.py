@@ -82,8 +82,8 @@ class ToolchainTargetVerdictTests(unittest.TestCase):
                 # self-host is still planned. A milestone scores the complete guest
                 # case order and counts while requiring its own categories to pass.
                 for scorer, args, milestone in (
-                    ("suite-verdict.py", [str(path)], "toolchain/busybox-on-box"),
-                    ("suite-sequence.py", ["score", "toolchain"], "toolchain=toolchain/busybox-on-box"),
+                    ("suite-verdict.py", [str(path)], "toolchain/c-workload-on-box"),
+                    ("suite-sequence.py", ["score", "toolchain"], "toolchain=toolchain/c-workload-on-box"),
                 ):
                     for arch in ("aarch64", "x86_64"):
                         with self.subTest(recorded_arch=recorded_arch, scorer=scorer, arch=arch):

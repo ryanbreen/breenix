@@ -196,9 +196,7 @@ package whose file a sync has replaced.
 A sync does not remove a command that the target commit no longer has. If the command
 moved to another of those four directories, the old copy goes only when it is still what
 a recorded sync installed. Otherwise the sync prints `KEEP` and leaves it, as the first
-sync after an image does. An image from before psh was the shell also has
-`/bin/busybox`. A whole sync removes that name while it is a hard link to the libc suite's
-BusyBox, and a rollback brings it back. A sync does not touch `/etc`, `/lib`,
+sync after an image does. A sync does not touch `/etc`, `/lib`,
 or the image's own records in `/usr/lib/breenix`. New services and configuration
 therefore arrive with the next image.
 

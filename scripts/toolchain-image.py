@@ -21,11 +21,12 @@ from userspace_generation import require_e6_libc, require_legacy
 ROOT = Path(__file__).resolve().parents[1]
 DEV = Path("opt/breenix-dev/25.2")
 CORPUS = Path("usr/share/breenix/toolchain")
-BUSYBOX = CORPUS / "busybox"
-BUSYBOX_MILESTONE = "toolchain/busybox-on-box"
-BUSYBOX_SCRATCH = "toolchain-scratch.img"
+WORKLOAD = CORPUS / "c-workload"
+WORKLOAD_SOURCE = Path("toolchain/corpus/c-workload")
+WORKLOAD_MILESTONE = "toolchain/c-workload-on-box"
+WORKLOAD_SCRATCH = "toolchain-scratch.img"
 KERNEL_ASSEMBLY_MILESTONE = "toolchain/kernel-assembly"
-BUSYBOX_MILESTONES = (BUSYBOX_MILESTONE, KERNEL_ASSEMBLY_MILESTONE)
+WORKLOAD_MILESTONES = (WORKLOAD_MILESTONE, KERNEL_ASSEMBLY_MILESTONE)
 KERNEL_ASSEMBLY = CORPUS / "kernel-asm"
 KERNEL_ASSEMBLY_RECORD = "kernel-assembly.record"
 KERNEL_ASM_CORPUS = ("privileged.s", "privileged.hex")
@@ -58,13 +59,11 @@ def breenfs_journal_bytes():
     return int(blocks[1]) * int(block[1])
 
 
-# 25.11d2-driver measured 39,576 KiB. E24's 64 MiB scratch geometry
-# leaves 25,960 KiB for filesystem overhead (its global reserve among it)
-# and guest allocation differences, and R240 boot 20261123T234655Z-metal
-# built BusyBox in it. The v2 journal, default since 346bfdb05, takes its
-# region from the same volume (boot 20261211T225032Z-metal ran out of space
-# in build-applets-2), so the scratch carries the region on top.
-BUSYBOX_SCRATCH_BYTES = (64 << 20) + breenfs_journal_bytes()
+# E24's 64 MiB scratch geometry. The C workload's generated sources,
+# 219 objects, archives and program take a few MiB of it. The v2 journal,
+# default since 346bfdb05, takes its region from the same volume, so the
+# scratch carries the region on top.
+WORKLOAD_SCRATCH_BYTES = (64 << 20) + breenfs_journal_bytes()
 SUITE = Path("sbin/suite-toolchain")
 LIBEXEC = Path("usr/libexec/breenix")
 TOOLS = ("bas", "bld", "bar", "bnm")
@@ -188,71 +187,43 @@ def manifest_bytes(tree, files):
     return "".join(f"{digest(tree / path)}  {path.as_posix()}\n" for path in files).encode()
 
 
-# The 25.11d2 workload measures a fixed applet list. The image's libc
-# configuration and patch series have since dropped ps and timeout.
-# Keep the original Breenix build inputs pinned with their C inventory.
-BUSYBOX_REVISION = "2da78a561c60f59c3fdc0250176022fe594d953e"
-BUSYBOX_ARCHIVE = Path("vendor/busybox/busybox-1.37.0.tar.bz2")
+def workload_files():
+    """Breenix's own C workload: every tracked file under toolchain/corpus/c-workload."""
+    source = ROOT / WORKLOAD_SOURCE
+    files = {WORKLOAD / path.relative_to(source): path
+             for path in sorted(source.rglob("*")) if path.is_file()}
+    if not files or any(not GUEST_PATH.fullmatch(path.as_posix()) for path in files):
+        raise ValueError("invalid C workload file set")
+    return files
 
 
-def busybox_files():
-    return {
-        BUSYBOX / "busybox.sh": ROOT / "toolchain/corpus/busybox.sh",
-        BUSYBOX / "mac-applets.txt": ROOT / "toolchain/corpus/busybox-mac-applets.txt",
-    }
+def workload_inputs():
+    return {path: digest(source) for path, source in workload_files().items()}
 
 
-def busybox_inputs():
-    pins = json.loads((ROOT / "toolchain/docs/busybox-c-inventory.json").read_text())["inputs"]
-    vendor = BUSYBOX / "vendor/busybox"
-    if any(not re.fullmatch(r"[A-Za-z0-9_-]+\.patch", name) for name in pins["patches"]):
-        raise ValueError("invalid BusyBox workload patch name")
-    return {
-        **{path: digest(source) for path, source in busybox_files().items()},
-        BUSYBOX / BUSYBOX_ARCHIVE: pins["archive"],
-        vendor / "breenix-libc.config": pins["config"],
-        vendor / "patches/series": pins["series"],
-        **{vendor / "patches" / name: sha for name, sha in pins["patches"].items()},
-    }
-
-
-def stage_busybox(corpus):
-    files = busybox_files()
-    files[BUSYBOX / BUSYBOX_ARCHIVE] = ROOT / BUSYBOX_ARCHIVE
-    # Git 2.43 rejects the equivalent option. Builds that know this variable
-    # can still restrict the pinned export to local objects.
-    git_env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
-    for path, expected in busybox_inputs().items():
+def stage_workload(corpus):
+    for path, source in workload_files().items():
         destination = corpus / path.relative_to(CORPUS)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        if path in files:
-            shutil.copyfile(files[path], destination)
-        else:
-            # A shallow clone needs the pinned revision.
-            relative = path.relative_to(BUSYBOX)
-            with destination.open("wb") as output:
-                subprocess.run(["git", "cat-file", "blob", f"{BUSYBOX_REVISION}:{relative}"],
-                               cwd=ROOT, env=git_env, stdout=output, check=True)
-        if digest(destination) != expected:
-            raise ValueError(f"BusyBox workload digest mismatch for {path}")
+        shutil.copyfile(source, destination)
 
 
-def format_busybox_scratch(path):
+def format_workload_scratch(path):
     # Use the same native formatter as breenfs-suite-fixtures.sh (E24 24.20).
     tools = ROOT / "tools/breenfs"
     target = tools / "target"
     subprocess.run(["cargo", "build", "--locked", "--release", "--quiet", "--bin", "breenfs-mkfs",
                     "--target-dir", str(target)], cwd=tools, check=True)
-    with tempfile.TemporaryDirectory(prefix="busybox-scratch-") as contents:
-        (Path(contents) / "busybox-scratch").write_bytes(b"toolchain/busybox-on-box\n")
+    with tempfile.TemporaryDirectory(prefix="workload-scratch-") as contents:
+        (Path(contents) / "toolchain-scratch").write_bytes(f"{WORKLOAD_MILESTONE}\n".encode())
         subprocess.run([str(target / "release/breenfs-mkfs"), "--size",
-                        str(BUSYBOX_SCRATCH_BYTES), "--populate", contents, str(path)], check=True)
+                        str(WORKLOAD_SCRATCH_BYTES), "--populate", contents, str(path)], check=True)
 
 
-def busybox_scratch_record(path):
-    if path.is_symlink() or path.stat().st_size != BUSYBOX_SCRATCH_BYTES:
-        raise ValueError("invalid BusyBox scratch image")
-    return {"size": BUSYBOX_SCRATCH_BYTES, "sha256": digest(path)}
+def workload_scratch_record(path):
+    if path.is_symlink() or path.stat().st_size != WORKLOAD_SCRATCH_BYTES:
+        raise ValueError("invalid C workload scratch image")
+    return {"size": WORKLOAD_SCRATCH_BYTES, "sha256": digest(path)}
 
 
 def read_kernel_assembly_record(path, arch="x86_64"):
@@ -369,12 +340,12 @@ def seal(bundle, commit, arch, tool_record, milestone=None):
     sources.update({CORPUS / path: source for path, source in c17_libc_inputs().items()})
     required.update((*libc_references(), CORPUS / "libc-functions.txt"))
 
-    busybox = busybox_inputs() if milestone in BUSYBOX_MILESTONES else {}
-    if {path for path in files if path.is_relative_to(BUSYBOX)} != busybox.keys():
-        raise ValueError("BusyBox inputs differ from the selected fixture file set")
-    for path, expected in busybox.items():
+    workload = workload_inputs() if milestone in WORKLOAD_MILESTONES else {}
+    if {path for path in files if path.is_relative_to(WORKLOAD)} != workload.keys():
+        raise ValueError("C workload inputs differ from the selected fixture file set")
+    for path, expected in workload.items():
         if digest(tree / path) != expected:
-            raise ValueError(f"staged bytes differ from the pinned workload for {path}")
+            raise ValueError(f"staged bytes differ from the C workload source for {path}")
 
     if arch == "x86_64":
         fixtures = corpus / "assembler"
@@ -436,11 +407,11 @@ def seal(bundle, commit, arch, tool_record, milestone=None):
                        manifestSha256=digest(tree / MANIFEST))
     record_data["candidateProducer"] = "mac-bcc" if sys.platform == "darwin" else "host-bcc"
     record_data.update(archives)
-    if busybox:
-        record_data["busyboxInputs"] = {str(path): digest(tree / path) for path in busybox}
-        scratch = bundle / BUSYBOX_SCRATCH
-        format_busybox_scratch(scratch)
-        record_data["busyboxScratch"] = busybox_scratch_record(scratch)
+    if workload:
+        record_data["workloadInputs"] = {str(path): digest(tree / path) for path in workload}
+        scratch = bundle / WORKLOAD_SCRATCH
+        format_workload_scratch(scratch)
+        record_data["workloadScratch"] = workload_scratch_record(scratch)
     if assembly is not None:
         record_data["kernelAssembly"] = assembly
     record = json.dumps(record_data, indent=2) + "\n"
@@ -468,16 +439,16 @@ def install(debugfs, image, bundle, arch, scratch, milestone=None):
     files = payload(tree)
     references = libc_references()
     record = json.loads((bundle / "build.json").read_text())
-    busybox = {path for path in files if path.is_relative_to(BUSYBOX)}
-    disk = bundle / BUSYBOX_SCRATCH
+    workload = {path for path in files if path.is_relative_to(WORKLOAD)}
+    disk = bundle / WORKLOAD_SCRATCH
     assembly = kernel_assembly_record(tree, files, arch, milestone)
-    if milestone in BUSYBOX_MILESTONES:
-        if (busybox != busybox_inputs().keys()
-                or record.get("busyboxInputs") != {str(path): digest(tree / path) for path in busybox}
-                or record.get("busyboxScratch") != busybox_scratch_record(disk)):
-            raise ValueError("BusyBox fixture differs from its build record")
-    elif busybox or "busyboxInputs" in record or "busyboxScratch" in record or disk.exists() or disk.is_symlink():
-        raise ValueError("BusyBox fixture requires toolchain/busybox-on-box or toolchain/kernel-assembly")
+    if milestone in WORKLOAD_MILESTONES:
+        if (workload != workload_inputs().keys()
+                or record.get("workloadInputs") != {str(path): digest(tree / path) for path in workload}
+                or record.get("workloadScratch") != workload_scratch_record(disk)):
+            raise ValueError("C workload fixture differs from its build record")
+    elif workload or "workloadInputs" in record or "workloadScratch" in record or disk.exists() or disk.is_symlink():
+        raise ValueError("C workload fixture requires toolchain/c-workload-on-box or toolchain/kernel-assembly")
     if ((assembly is None and "kernelAssembly" in record)
             or (assembly is not None and record.get("kernelAssembly") != assembly)):
         raise ValueError("kernel assembly fixture differs from its build record")
@@ -553,7 +524,7 @@ def stage(base, output, suites, bundle, arch, milestone=None):
             or output.resolve() in {seed.resolve() for seed in seeds}):
         raise ValueError("suite staging requires a separate output image")
     toolchain = "toolchain" in suites.split(",")
-    if milestone in BUSYBOX_MILESTONES and not toolchain:
+    if milestone in WORKLOAD_MILESTONES and not toolchain:
         raise ValueError(f"{milestone} requires the toolchain suite")
     debugfs, = require_e2fsprogs("debugfs")
     for path in (*PREFIXES, SUITE):

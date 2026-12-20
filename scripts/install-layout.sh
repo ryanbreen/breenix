@@ -39,8 +39,7 @@ for elf in "$binaries"/*.elf; do
     [ -f "$elf" ] || continue
     name=${elf##*/}; name=${name%.elf}
     case "$name" in
-        libc-busybox|suite-transfer-fixture|suite-toolchain|suite-rust-host|suite-cxx-runtime) continue ;;
-        userland-*) name=${name#userland-} ;;
+        suite-transfer-fixture|suite-toolchain|suite-rust-host|suite-cxx-runtime) continue ;;
     esac
     while read -r kind pattern destination mode gid; do
         [ "$kind" = bin ] || continue
@@ -107,10 +106,6 @@ for fixture in test deep; do
         mv "$root/$fixture" "$root/usr/libexec/breenix/$fixture"
     fi
 done
-if [ -d "$root/usr/local/libc" ]; then
-    rmdir "$root/usr/libexec/breenix/libc/bin" "$root/usr/libexec/breenix/libc"
-    mv "$root/usr/local/libc" "$root/usr/libexec/breenix/libc"
-fi
 if [ -f "$root/usr/libexec/breenix/rust-std-child_test" ]; then
     if [ -n "${BREENIX_EXT2_OWNERS:-}" ]; then
         # APFS refuses this byte in a host filename. Create the same fixture

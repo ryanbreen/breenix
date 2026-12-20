@@ -1966,7 +1966,7 @@ The ARM64 runner prints its source commit and dirty state before building.
 instrument under the ground-truth ruling, not a driver reference or a Breenix boot. Its source archive is pinned
 by the SHA-256 published in kernel.org's `v6.x/sha256sums.asc`. Build it on a low-priority Linux host restricted to
 shared CPUs, outside the gate VM, with a small memory ceiling. Dependencies: gcc, make, flex, bison, bc,
-libelf-dev, libssl-dev, xz-utils and busybox-static. Export `CARGO_BUILD_JOBS=4`; the recipe permits one or two
+libelf-dev, libssl-dev, and xz-utils, with static glibc for the two C programs. Export `CARGO_BUILD_JOBS=4`; the recipe permits one or two
 compiler jobs (one by default) and runs compilation at nice 15. The artifact directory must be outside the public checkout.
 
 ```sh
@@ -1976,7 +1976,7 @@ scripts/metal/metal-linux "$PRIVATE_BUILD_DIRECTORY" --jobs 1
 The recipe starts from `tinyconfig`, disables modules, networking, block devices, ATA, SCSI, NVMe and USB, and
 checks the resolved configuration before compiling and again before staging. CPU hotplug remains enabled
 as required by this Linux version with SMP; it does not enable device drivers. The forced console is `ttyS0` at 115200 baud. The initramfs
-contains a static BusyBox, the census init and a small raw CPUID reader. It mounts proc, sysfs and devtmpfs in RAM;
+contains two static C programs of our own: the census init and a small raw CPUID reader. It mounts proc, sysfs and devtmpfs in RAM;
 no disk root or network connection is used. Readback of a bound PCI network, storage or USB-controller driver
 fails the census. Linux's interrupt-controller initialization means this census cannot establish firmware's APIC
 handoff mode; that observation belongs to Breenix first light.
@@ -1992,7 +1992,7 @@ The driver verifies the staged EFI's size and SHA-256 against `build.json`, reta
 configuration in the private boot record, serves it as `application/efi`, and uses the existing console, pre-flight,
 deadline, reaper and power-off paths. The record kind is `platform-census`, separate from Breenix milestone evidence.
 
-`metal-linux-init` emits ACPI table bytes, firmware memory-map entries, PCI configuration and resource files,
+`metal-linux-init.c` emits ACPI table bytes, firmware memory-map entries, PCI configuration and resource files,
 CPU flags and raw CPUID leaves, the physical map and interrupt listing, and the kernel log with a separate
 ACPI/APIC/CPU/timer selection. A file has a `FILE name size sha256` header, `BEGIN name`, base64 bytes and `END name`.
 `census/manifest` lists the preceding files. Completion requires `metal-linux-files-done` followed by the exact

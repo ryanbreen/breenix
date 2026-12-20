@@ -856,7 +856,7 @@ fn start_bounce() {
 }
 
 /// #713: exercise x86 spawn, execution, exit and reap before the boot-script chain.
-/// The dedicated /usr/bin/spawn_smoke_target exits 0; it does not depend on BusyBox.
+/// The dedicated /usr/bin/spawn_smoke_target exits 0; it does not depend on another command.
 /// Wait for this child directly: the default x86 boot script enters the getty
 /// supervisor, so it does not return to main's general reap loop.
 ///

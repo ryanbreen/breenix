@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compare the release commands with the bcapture Linux and native macOS tools."""
 import argparse
-import bz2
 import hashlib
+import io
 import json
 import math
 import os
@@ -12,6 +12,7 @@ import shutil
 from statistics import median
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
@@ -50,7 +51,7 @@ ROWS = {
     f"{name}.{data}": Row(name.split("-")[0], data, (*args, "-c"), "codec", "roundtrip",
                          threads="single" if name.endswith("-T1") else "default",
                          decode=name.endswith("-d"))
-    for name, args in CODECS.items() for data in ("busybox", "kernel", "random")
+    for name, args in CODECS.items() for data in ("tar", "kernel", "random")
 }
 ROWS.update({f"gzip-d.{data}": Row("gzip", data, ("-6", "-c"), "codec", "roundtrip", decode=True)
              for data in ("hex", "dna", "decimal")})
@@ -63,6 +64,25 @@ ROWS = {name: spec for name, spec in ALL_ROWS.items() if spec.threads == "defaul
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def source_tar():
+    """A ustar stream of the tracked userland Rust sources, with fixed metadata."""
+    files = subprocess.check_output(["git", "ls-files", "-z", "--", "userland/*.rs"], cwd=ROOT)
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+        for name in sorted(files.rstrip(b"\0").split(b"\0")):
+            path = ROOT / os.fsdecode(name)
+            if path.is_symlink():
+                continue
+            data = path.read_bytes()
+            info = tarfile.TarInfo(os.fsdecode(name))
+            info.size, info.mode, info.mtime = len(data), 0o644, 0
+            archive.addfile(info, io.BytesIO(data))
+    data = stream.getvalue()
+    if len(data) < 4 * MIB:
+        raise ValueError("expected at least 4 MiB of tracked userland source")
+    return data
 
 
 def corpus(cache, kernel):
@@ -79,8 +99,6 @@ def corpus(cache, kernel):
         kernel = KERNEL
     if kernel.read_bytes()[:4] != b"\x7fELF":
         raise ValueError("expected a release kernel ELF")
-    # Treat the decompressed tar as an opaque byte stream.
-    archive = ROOT / "vendor/busybox/busybox-1.37.0.tar.bz2"
     files = subprocess.check_output(["git", "ls-files", "-z", "--", "kernel/src/*.rs"])
     source = bytearray()
     for name in sorted(files.rstrip(b"\0").split(b"\0")):
@@ -105,7 +123,8 @@ def corpus(cache, kernel):
         with (dest / "decimal").open("wb") as pairs:
             for _ in range(1_200_000):
                 pairs.write(b"%09d %09d\n" % (rng.randrange(10**9), rng.randrange(10**9)))
-        (dest / "busybox").write_bytes(bz2.decompress(archive.read_bytes()))
+        # Treat the tar as an opaque byte stream.
+        (dest / "tar").write_bytes(source_tar())
         shutil.copyfile(kernel, dest / "kernel")
         corpus_v3.generate(dest, container_run.command(image, dest))
         hashes = {p.name: digest(p) for p in sorted(dest.iterdir())}

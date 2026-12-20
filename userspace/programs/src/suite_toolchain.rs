@@ -7,7 +7,7 @@ use libbreenix::{io, signal, types::Fd};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
@@ -19,8 +19,8 @@ use std::time::{Duration, SystemTime};
 #[path = "fixture/ssh_lease.rs"]
 mod ssh_lease;
 
-#[path = "suite_support/busybox_record.rs"]
-mod busybox_record;
+#[path = "suite_support/scratch_mount.rs"]
+mod scratch_mount;
 
 const DEV: &str = "opt/breenix-dev/25.2";
 const CORPUS: &str = "usr/share/breenix/toolchain";
@@ -291,39 +291,36 @@ static SUITE: Suite = suite(
                 case("getopt-env", "Build getopt-env and compare each result with the reference", libc_category),
                 case("locale-wchar", "Build locale-wchar and compare each result with the reference", libc_category),
                 case("math", "Build math and compare each result with the reference", libc_category),
+                case("posix-sys", "Build posix-sys and compare each result with the reference", libc_category),
                 case("pthread", "Build pthread and compare each result with the reference", libc_category),
                 case("stdio", "Build stdio and compare each result with the reference", libc_category),
                 case("string-stdlib", "Build string-stdlib and compare each result with the reference", libc_category),
             ],
         ),
         category(
-            "busybox",
-            "BusyBox rebuilt offline on the box with its required applets",
+            "c-workload",
+            "Breenix's own C workload rebuilt offline on the box",
             &[
-                case("unpack", "Verify and unpack the pinned BusyBox archive", busybox_phase),
-                case("patch", "Apply the pinned patch series", busybox_phase),
-                case("generators", "Build and run the native Kbuild configuration programs", busybox_phase),
-                case("configure", "Apply the config and generate the applet build inputs", busybox_phase),
-                case("inventory", "Record the pinned Kbuild object goals in recipe order", busybox_phase),
-                case("build-libbb-1", "Build libbb object group 1", busybox_phase),
-                case("build-libbb-2", "Build libbb object group 2", busybox_phase),
-                case("build-libbb-3", "Build libbb object group 3", busybox_phase),
-                case("build-libbb-4", "Build libbb object group 4", busybox_phase),
-                case("build-applets-1", "Build applet object group 1", busybox_phase),
-                case("build-applets-2", "Build applet object group 2", busybox_phase),
-                case("build-applets-3", "Build applet object group 3", busybox_phase),
-                case("build-applets-4", "Build applet object group 4", busybox_phase),
-                case("link-and-list", "Link BusyBox, compare its applets and publish its paths", busybox_link_and_list),
-                case("required-usage", "Run required applets through the newly linked BusyBox", busybox_required_usage),
+                case("sources", "Verify the staged workload sources against the build record", workload_sources),
+                case("generate", "Build the module generator with the native compiler and write the modules", workload_make),
+                case("library", "Build the support library archive", workload_make),
+                case("group-1", "Build module group 1", workload_make),
+                case("group-2", "Build module group 2", workload_make),
+                case("group-3", "Build module group 3", workload_make),
+                case("group-4", "Build module group 4", workload_make),
+                case("commands", "Build the command objects and archive", workload_make),
+                case("link", "Link the multi-call program from its archives", workload_make),
+                case("selftest", "Every generated module's result matches the pinned digests", workload_selftest),
+                case("usage", "The program's commands print what their specifications give", workload_usage),
             ],
         ),
         category(
             "gnu-workloads",
-            "The GNU C and make extensions BusyBox's build needs",
+            "The GNU C and make extensions the C workload's build uses",
             &[
                 case("gnu-c-extensions", "Build and run a program using GNU C extensions", gnu_c_extensions),
                 case("gnu-make-features", "Build and run recipes using GNU make extensions", gnu_make_features),
-                case("kbuild-host-programs", "Run the newly built Kbuild host generators", kbuild_host_programs),
+                case("generator-repeatable", "The newly built module generator writes the same modules again", generator_repeatable),
             ],
         ),
         category(
@@ -349,23 +346,13 @@ static SUITE: Suite = suite(
         ),
     ],
 )
-.with_setup(prepare_busybox_scratch)
-.with_teardown(release_busybox_scratch);
+.with_setup(prepare_workload_scratch)
+.with_teardown(release_workload_scratch);
 
 fn main() {
     let mut nonce = [0; 16];
     if getrandom_bytes(&mut nonce) == Ok(nonce.len()) {
         let _ = LIBC_NONCE.set(nonce);
-    }
-    // A later suite that reads the record published on the scratch (libc,
-    // utilities) needs it mounted before the sequence records its baseline:
-    // the reset then keeps the mount's contents when exec hands off to it.
-    // Otherwise the suite's setup mounts it (`prepare_busybox_scratch`), after
-    // the baseline and before the before reading, and the teardown unmounts it.
-    let consumed = breenix_suite::suite::sequence::read(SUITE.id)
-        .is_some_and(|(ids, index)| busybox_record::consumed_after(&ids, index));
-    if consumed && busybox_fixture().join("busybox.sh").is_file() {
-        let _ = BUSYBOX_SCRATCH.set(busybox_mount());
     }
     SUITE.run()
 }
@@ -1597,26 +1584,15 @@ fn c17_program() -> CaseResult {
 }
 
 fn build_in_group(scratch: &Scratch, command: &mut Command, description: &str) -> CaseResult {
-    build_in_group_at(scratch.join("build.log").as_path(), command, description, false)
+    build_in_group_at(scratch.join("build.log").as_path(), command, description)
 }
 
-fn build_in_group_at(path: &Path, command: &mut Command, description: &str, progress: bool) -> CaseResult {
+fn build_in_group_at(path: &Path, command: &mut Command, description: &str) -> CaseResult {
     let log = io_at(path, File::create(path))?;
-    let mut reader = BufReader::new(io_at(path, File::open(path))?);
-    let mut line = String::new();
     command.process_group(0).stdout(io_at(path, log.try_clone())?).stderr(log);
     let mut child = command.spawn().map_err(|error| format!("{description}: {error}"))?;
     loop {
         let status = child.try_wait().map_err(|error| format!("{description}: {error}"))?;
-        if progress {
-            if let Err(error) = build_progress(&mut reader, &mut line) {
-                if status.is_none() {
-                    let _ = signal::kill(-(child.id() as i32), signal::SIGKILL);
-                    let _ = child.wait();
-                }
-                return Err(format!("{}: reading build progress: {error}", path.display()).into());
-            }
-        }
         if let Some(status) = status {
             if status.success() {
                 return Ok(());
@@ -1634,19 +1610,6 @@ fn build_in_group_at(path: &Path, command: &mut Command, description: &str, prog
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-}
-
-fn build_progress(reader: &mut impl BufRead, line: &mut String) -> std::io::Result<()> {
-    while reader.read_line(line)? > 0 {
-        if !line.ends_with('\n') {
-            break;
-        }
-        if line.starts_with("BUSYBOX_PHASE ") {
-            case_diagnostic(line.trim_end());
-        }
-        line.clear();
-    }
-    Ok(())
 }
 
 fn libc_cases() -> &'static [breenix_suite::suite::Case] {
@@ -1761,7 +1724,7 @@ fn libc_result(scratch: &Scratch, binary: &Path, id: &str) -> Result<String, Cas
         .arg0(binary.file_stem().ok_or("libc ELF is missing a name")?)
         .arg(id).arg(fd.to_string())
         .current_dir(&directory.0)
-        .env_clear().env("PATH", "/usr/libexec/breenix/libc/bin")
+        .env_clear().env("PATH", "/usr/libexec/breenix")
         .env("HOME", "/tmp").env("LIBC_SUITE", "1")
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .status();
@@ -1889,24 +1852,26 @@ int main(void) {
 }
 
 /// The scratch mount's device (st_dev) as this process mounted it.
-static BUSYBOX_SCRATCH: OnceLock<Result<u64, String>> = OnceLock::new();
-const BUSYBOX_MOUNT: &str = "/mnt/breenix-toolchain";
-const BUSYBOX_RECORD: &str = "/mnt/breenix-toolchain/busybox-under-test";
+static WORKLOAD_SCRATCH: OnceLock<Result<u64, String>> = OnceLock::new();
+const WORKLOAD_MOUNT: &str = "/mnt/breenix-toolchain";
+/// The file and contents scripts/toolchain-image.py writes on the scratch companion.
+const WORKLOAD_MARKER: (&str, &[u8]) = ("toolchain-scratch", b"toolchain/c-workload-on-box\n");
 
-fn busybox_fixture() -> PathBuf {
-    Path::new("/").join(CORPUS).join("busybox")
+fn workload_fixture() -> PathBuf {
+    Path::new("/").join(CORPUS).join("c-workload")
 }
 
-fn busybox_run() -> Result<PathBuf, String> {
+/// This boot's build directory on the scratch.
+fn workload_run() -> Result<PathBuf, String> {
     let nonce = LIBC_NONCE.get().ok_or("could not get a toolchain boot nonce")?;
-    Ok(Path::new(BUSYBOX_MOUNT).join(hex(nonce)))
+    Ok(Path::new(WORKLOAD_MOUNT).join(hex(nonce)))
 }
 
-fn busybox_mount() -> Result<u64, String> {
+fn workload_mount() -> Result<u64, String> {
     use libbreenix::fs as sysfs;
     use std::os::unix::fs::MetadataExt;
 
-    io_at(Path::new(BUSYBOX_MOUNT), fs::create_dir_all(BUSYBOX_MOUNT))?;
+    io_at(Path::new(WORKLOAD_MOUNT), fs::create_dir_all(WORKLOAD_MOUNT))?;
     let mut companions = Vec::new();
     for disk in io_at(Path::new("/dev"), fs::read_dir("/dev"))? {
         let disk = io_at(Path::new("/dev"), disk)?;
@@ -1919,207 +1884,212 @@ fn busybox_mount() -> Result<u64, String> {
         let path = disk.path();
         let device = path.to_str().ok_or("invalid scratch disk path")?;
         // Probe read-only before binding the selected disk for writes.
-        if unsafe { sysfs::mount(device, BUSYBOX_MOUNT, "breenfs", 1, std::ptr::null()) }.is_err() {
+        if unsafe { sysfs::mount(device, WORKLOAD_MOUNT, "breenfs", 1, std::ptr::null()) }.is_err() {
             continue;
         }
-        let marker = Path::new(BUSYBOX_MOUNT).join("busybox-scratch");
-        let matches = fs::read(marker).is_ok_and(|bytes| bytes == b"toolchain/busybox-on-box\n");
-        sysfs::umount2(BUSYBOX_MOUNT, 0).map_err(|error| format!("detach {device}: {error}"))?;
+        let marker = Path::new(WORKLOAD_MOUNT).join(WORKLOAD_MARKER.0);
+        let matches = fs::read(marker).is_ok_and(|bytes| bytes == WORKLOAD_MARKER.1);
+        sysfs::umount2(WORKLOAD_MOUNT, 0).map_err(|error| format!("detach {device}: {error}"))?;
         if matches {
             companions.push(path);
         }
     }
     let [disk] = companions.as_slice() else {
-        return Err(format!("expected one BusyBox scratch companion, found {companions:?}"));
+        return Err(format!("expected one C workload scratch companion, found {companions:?}"));
     };
     let device = disk.to_str().ok_or("invalid scratch disk path")?;
-    unsafe { sysfs::mount(device, BUSYBOX_MOUNT, "breenfs", 0, std::ptr::null()) }
-        .map_err(|error| format!("mount {device} at {BUSYBOX_MOUNT}: {error}"))?;
-    io_at(Path::new(BUSYBOX_MOUNT), fs::metadata(BUSYBOX_MOUNT)).map(|mount| mount.dev())
+    unsafe { sysfs::mount(device, WORKLOAD_MOUNT, "breenfs", 0, std::ptr::null()) }
+        .map_err(|error| format!("mount {device} at {WORKLOAD_MOUNT}: {error}"))?;
+    io_at(Path::new(WORKLOAD_MOUNT), fs::metadata(WORKLOAD_MOUNT)).map(|mount| mount.dev())
 }
 
-/// The scratch, mounted by `main` or the suite's setup; a case mounts it at
-/// first use only when neither ran (a selected case's own run).
-fn busybox_scratch() -> Result<(), String> {
-    BUSYBOX_SCRATCH.get_or_init(busybox_mount).clone().map(|_| ())
+/// The scratch, mounted by the suite's setup; a case mounts it at first use
+/// only when the setup did not run (a selected case's own run).
+fn workload_scratch() -> Result<(), String> {
+    WORKLOAD_SCRATCH.get_or_init(workload_mount).clone().map(|_| ())
 }
 
 /// The suite's setup: mount the scratch after the sequence baseline and the
-/// before reading, in the suite's process, so each case inherits the record,
-/// and the teardown unmounts it before the after reading: the mount falls in
-/// neither reading, so its state offsets no memory a case kept (the review
-/// of 663a8f790, Major 2: mounted before the before reading, its 1.3 MB of
-/// heap freed at the unmount let up to about 370 pages kept elsewhere pass).
-/// The state the boot's first BreenFS mount kept past its unmount, the path
+/// before reading, in the suite's process, so each case inherits it, and the
+/// teardown unmounts it before the after reading: the mount falls in neither
+/// reading, so its state offsets no memory a case kept (the review of
+/// 663a8f790, Major 2: mounted before the before reading, its 1.3 MB of heap
+/// freed at the unmount let up to about 370 pages kept elsewhere pass). The
+/// state the boot's first BreenFS mount kept past its unmount, the path
 /// cache's sets (1,769,472 bytes in R240 boot 20261212T025243Z-metal, where
 /// toolchain counted 468 pages), is now allocated at boot (`mount_root`). A
-/// failed mount is the unpack case's to report.
-fn prepare_busybox_scratch() {
-    if busybox_fixture().join("busybox.sh").is_file() {
-        let _ = busybox_scratch();
+/// failed mount is the sources case's to report.
+fn prepare_workload_scratch() {
+    if workload_fixture().join("Makefile").is_file() {
+        let _ = workload_scratch();
     }
 }
 
-/// Whether the filesystem at `BUSYBOX_MOUNT` is the scratch this process
+/// Whether the filesystem at `WORKLOAD_MOUNT` is the scratch this process
 /// mounted: its device is the one the mount reported, and differs from its
-/// parent directory's (`busybox_record::owns_mount`).
-fn busybox_scratch_mounted() -> bool {
+/// parent directory's (`scratch_mount::owns_mount`).
+fn workload_scratch_mounted() -> bool {
     use std::os::unix::fs::MetadataExt;
-    let mounted = BUSYBOX_SCRATCH.get().and_then(|mount| mount.as_ref().ok().copied());
-    let parent = Path::new(BUSYBOX_MOUNT).parent().unwrap_or(Path::new("/"));
-    match (fs::metadata(BUSYBOX_MOUNT), fs::metadata(parent)) {
-        (Ok(mount), Ok(parent)) => busybox_record::owns_mount(mounted, mount.dev(), parent.dev()),
+    let mounted = WORKLOAD_SCRATCH.get().and_then(|mount| mount.as_ref().ok().copied());
+    let parent = Path::new(WORKLOAD_MOUNT).parent().unwrap_or(Path::new("/"));
+    match (fs::metadata(WORKLOAD_MOUNT), fs::metadata(parent)) {
+        (Ok(mount), Ok(parent)) => scratch_mount::owns_mount(mounted, mount.dev(), parent.dev()),
         _ => false,
     }
 }
 
-/// Unmount the BusyBox scratch after the last case, unless a later suite in
-/// this boot's sequence reads the record published on it (libc, utilities).
-/// The build tree's cached pages and the mount's own state are this suite's
-/// fixture, not memory it retained: left mounted, they were held at the after
-/// reading (R240 boot 20261211T225032Z-metal: page_cache 477 to 8,945 pages,
-/// kernel heap live bytes 10.9 MB to 39.9 MB). The setup mounted it after the
-/// sequence baseline (`main`) and the before reading, so the next suite's
-/// reset finds the mount point as the baseline recorded it. It unmounts only the mount this process
-/// made (the setup, before the cases fork), the device it reported then:
-/// a filesystem someone else mounted at the path, before the suite or in
-/// its place since, is not the suite's (the reviews of 663a8f790 and
-/// a3160cb0c). Mount ids only grow, so a replacement reports another
-/// device. Mounting the same device again kept a mount
-/// whose state grew through the later suites (boot 20261212T015903Z-metal: the
-/// kernel heap's live bytes up 151 to 497 kB in each of processes, signals and
-/// time).
-fn release_busybox_scratch() -> Result<(), String> {
+/// Unmount the C workload's scratch after the last case. The build tree's
+/// cached pages and the mount's own state are this suite's fixture, not memory
+/// it retained: left mounted, they were held at the after reading (R240 boot
+/// 20261211T225032Z-metal: page_cache 477 to 8,945 pages, kernel heap live
+/// bytes 10.9 MB to 39.9 MB). It unmounts only the mount this process made
+/// (the setup, before the cases fork), the device it reported then: a
+/// filesystem someone else mounted at the path, before the suite or in its
+/// place since, is not the suite's (the reviews of 663a8f790 and a3160cb0c).
+/// Mount ids only grow, so a replacement reports another device. Mounting the
+/// same device again kept a mount whose state grew through the later suites
+/// (boot 20261212T015903Z-metal: the kernel heap's live bytes up 151 to 497 kB
+/// in each of processes, signals, and time).
+fn release_workload_scratch() -> Result<(), String> {
     use libbreenix::fs as sysfs;
 
-    let place = breenix_suite::suite::sequence::read(SUITE.id);
-    if place.is_some_and(|(ids, index)| busybox_record::consumed_after(&ids, index)) {
+    if !workload_scratch_mounted() {
         return Ok(());
     }
-    if !busybox_scratch_mounted() {
-        return Ok(());
-    }
-    sysfs::umount2(BUSYBOX_MOUNT, 0)
-        .map_err(|error| format!("unmount the BusyBox scratch at {BUSYBOX_MOUNT}: {error}"))
+    sysfs::umount2(WORKLOAD_MOUNT, 0)
+        .map_err(|error| format!("unmount the C workload scratch at {WORKLOAD_MOUNT}: {error}"))
 }
 
-fn busybox_driver(phase: &str, run: &Path) -> CaseResult {
-    let fixture = busybox_fixture();
-    let driver = fixture.join("busybox.sh");
-    if !driver.is_file() {
-        return Err(format!("{} is required for toolchain/busybox-on-box", driver.display()).into());
+/// Check each staged workload file against the digests the build record
+/// holds, then create this boot's build directory on the scratch.
+fn workload_sources() -> CaseResult {
+    let fixture = workload_fixture();
+    let record_path = Path::new("/").join(RECORD);
+    let record: Value = serde_json::from_slice(&io_at(&record_path, fs::read(&record_path))?)
+        .map_err(|error| format!("{}: {error}", record_path.display()))?;
+    let inputs = record["workloadInputs"].as_object()
+        .ok_or("the toolchain build record has no workloadInputs: toolchain/c-workload-on-box was not staged")?;
+    // tree_files names each file by its path from the root, as the record does.
+    let mut staged = BTreeSet::new();
+    tree_files(&fixture, &mut staged)?;
+    let listed: BTreeSet<String> = inputs.keys().cloned().collect();
+    if listed != staged {
+        return Err(format!("staged workload files {staged:?} differ from the record's {listed:?}").into());
     }
-    if phase == "unpack" {
-        busybox_scratch()?;
-        io_at(run, fs::create_dir(run))?;
-    }
-    let arch = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
-    let mut command = Command::new("/bin/sh");
-    command
-        .env_clear()
-        .env("BUSYBOX_BUNDLE", Path::new("/").join(DEV))
-        .env("BMAKE_INHERIT_PROCESS_GROUP", "1")
-        .args([driver.as_os_str(), phase.as_ref(), fixture.as_os_str(), run.join("build").as_os_str(), arch.as_ref()])
-        .stdin(Stdio::null());
-    build_in_group_at(&run.join(format!("{phase}.log")), &mut command, phase, true)
-}
-
-fn busybox_phase() -> CaseResult {
-    let name = running_case().and_then(|name| name.strip_prefix("busybox/"))
-        .ok_or("missing BusyBox phase case name")?;
-    busybox_driver(name, &busybox_run()?)
-}
-
-fn applet_list(text: &str) -> Result<BTreeSet<&str>, String> {
-    let mut names = BTreeSet::new();
-    for name in text.lines() {
-        if name.is_empty() || !names.insert(name) {
-            return Err(format!("invalid applet list entry {name:?}"));
+    for (path, digest) in inputs {
+        let file = Path::new("/").join(path);
+        if Some(file_sha256(&file)?.as_str()) != digest.as_str() {
+            return Err(format!("{}: SHA-256 differs from the build record", file.display()).into());
         }
     }
-    if names.is_empty() {
-        return Err("empty applet list".into());
-    }
-    Ok(names)
-}
-
-fn busybox_link_and_list() -> CaseResult {
-    let run = busybox_run()?;
-    busybox_driver("link-and-list", &run)?;
-    let build = run.join("build");
-    let binary = build.join("busybox.elf");
-    io_at(&binary, fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)))?;
-    let report = build.join("applets.json");
-    let report = serde_json::from_slice::<Value>(&io_at(&report, fs::read(&report))?)
-        .map_err(|error| format!("bad on-box applets.json: {error}"))?;
-    let verdicts = report["applets"].as_object().ok_or("missing per-applet results")?;
-    let reference = busybox_fixture().join("mac-applets.txt");
-    let expected = io_at(&reference, fs::read_to_string(&reference))?;
-    let expected = applet_list(&expected)?;
-    let mut command = Command::new(&binary);
-    command.arg0("busybox").arg("--list").env_clear();
-    let listing = run.join("applets.list");
-    build_in_group_at(&listing, &mut command, "fresh BusyBox --list", false)?;
-    let output = io_at(&listing, fs::read_to_string(&listing))?;
-    let actual = applet_list(&output)?;
-    if actual != expected {
-        return Err(format!("BusyBox applet list: missing {:?}, additional {:?}",
-            expected.difference(&actual).collect::<Vec<_>>(),
-            actual.difference(&expected).collect::<Vec<_>>()).into());
-    }
-    if verdicts.len() != expected.len() || expected.iter().any(|name| {
-        verdicts.get(*name).is_none_or(|row| row["compiles"] != true || row["links"] != true)
-    }) {
-        return Err("on-box applets.json differs from the executable's applet list".into());
-    }
-    let names: Vec<_> = actual.into_iter().collect();
-    busybox_record::publish(Path::new(BUSYBOX_RECORD), &binary, &names)?;
+    workload_scratch()?;
+    let run = workload_run()?;
+    io_at(&run, fs::create_dir(&run))?;
     Ok(())
 }
 
-fn busybox_required_usage() -> CaseResult {
-    let build = busybox_run()?.join("build");
-    let bin = build.join("bin");
-    let expected = include_str!("../../../vendor/busybox/required-applets");
-    for applet in expected.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
-        if !bin.join(applet).is_file() {
-            return Err(format!("built BusyBox is missing required applet {applet}").into());
-        }
-    }
-    let scratch = Scratch::new("busybox-required-usage")?;
-    let mut command = Command::new(bin.join("sh"));
-    command.env_clear().env("PATH", bin)
-        .current_dir(&scratch.0)
-        .args(["-ec", "printf '%s\\n' 'BusyBox 42' > input; awk '{ print $2 }' input; sha256sum input"]);
-    let log = scratch.join("usage.log");
-    build_in_group_at(&log, &mut command, "fresh BusyBox sh and required applets", false)?;
-    let expected = format!("42\n{}  input\n", hex(&sha256(b"BusyBox 42\n")));
-    expect_bytes(&log, expected.as_bytes())
+/// Run the workload Makefile's target named by the running case, with the
+/// bundle's tools, in this boot's build directory.
+fn workload_make() -> CaseResult {
+    let target = running_case().and_then(|name| name.strip_prefix("c-workload/"))
+        .ok_or("missing C workload case name")?;
+    let run = workload_run()?;
+    let fixture = workload_fixture();
+    let dev = Path::new("/").join(DEV);
+    let bin = dev.join("bin");
+    let mut command = Command::new(bin.join("make"));
+    command
+        .current_dir(&run)
+        .env_clear()
+        .env("PATH", format!("{}:/bin", bin.display()))
+        .env("BMAKE_INHERIT_PROCESS_GROUP", "1")
+        .stdin(Stdio::null())
+        .args(["-j", "4", "-f"]).arg(fixture.join("Makefile"))
+        .arg(format!("SRC={}", fixture.display()))
+        .arg("OUT=build")
+        .arg(format!("CC=cc --target={}", std::env::consts::ARCH))
+        .arg("AR=ar")
+        .arg(format!("CPPFLAGS=-I {} -I {}", dev.join("include").display(), dev.join("include-support").display()))
+        .arg(target);
+    build_in_group_at(&run.join(format!("{target}.log")), &mut command, &format!("make {target}"))
 }
 
-fn kbuild_host_programs() -> CaseResult {
-    let source = busybox_run()?.join("build/busybox-1.37.0");
-    let scratch = Scratch::new("kbuild-host-programs")?;
-    let deps = scratch.join("probe.d");
-    io_at(&deps, fs::write(&deps, "probe.o: probe.c\n"))?;
-    io_at(&scratch.join("probe.c"), fs::write(scratch.join("probe.c"), b"int probe;\n"))?;
-    let output = require_success(
-        "native Kbuild fixdep",
-        command_output(Command::new(source.join("scripts/basic/fixdep"))
-            .current_dir(&scratch.0).args(["probe.d", "probe.o", "cc -c probe.c"]))?,
-    )?;
-    let text = std::str::from_utf8(&output).map_err(|error| error.to_string())?;
-    if !(text.contains("cmd_probe.o := cc -c probe.c") && text.contains("probe.c")) {
-        return Err(format!("unexpected fixdep dependency record {text:?}").into());
+/// Run the newly linked cwork with `args` and `input` on standard input.
+fn cwork(name: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>, CaseError> {
+    use std::io::Write;
+    let binary = workload_run()?.join("build/cwork");
+    let mut child = Command::new(&binary)
+        .arg0(name).args(args).env_clear()
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|error| format!("{}: {error}", binary.display()))?;
+    let mut stdin = child.stdin.take().ok_or("cwork's standard input is missing")?;
+    let written = stdin.write_all(input);
+    drop(stdin);
+    let output = child.wait_with_output().map_err(|error| format!("cwork {name}: {error}"))?;
+    written.map_err(|error| format!("cwork {name}: writing standard input: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("cwork {name} {args:?}: {}: {}", output.status,
+            String::from_utf8_lossy(&output.stderr).trim_end()).into());
     }
-    let receipt = source.parent().unwrap().join("generators.sha256");
-    for executable in ["scripts/basic/split-include", "scripts/kconfig/conf", "applets/usage", "applets/applet_tables"] {
-        if !source.join(executable).is_file() {
-            return Err(format!("native Kbuild generator {executable} missing").into());
+    Ok(output.stdout)
+}
+
+/// Each generated module's result, and their chain, match the digests the
+/// host's compilers give (tests/c_workload_test.py pins them).
+fn workload_selftest() -> CaseResult {
+    let actual = cwork("selftest", &[], b"")?;
+    let path = workload_fixture().join("expected-selftest.out");
+    let expected = io_at(&path, fs::read(&path))?;
+    if actual == expected {
+        return Ok(());
+    }
+    let actual = String::from_utf8_lossy(&actual);
+    let expected = String::from_utf8_lossy(&expected);
+    let (index, (got, want)) = actual.lines().chain(std::iter::repeat(""))
+        .zip(expected.lines().chain(std::iter::repeat("")))
+        .enumerate().find(|(_, (got, want))| got != want)
+        .ok_or("selftest output differs only in its line endings")?;
+    Err(format!("selftest line {}: got {got:?}, expected {want:?}", index + 1).into())
+}
+
+/// The commands, reached as `cwork NAME` and, for wc, through argv[0].
+fn workload_usage() -> CaseResult {
+    let check = |what: &str, got: Vec<u8>, want: &[u8]| -> CaseResult {
+        if got != want {
+            return Err(format!("{what}: got {:?}, expected {:?}",
+                String::from_utf8_lossy(&got), String::from_utf8_lossy(want)).into());
         }
+        Ok(())
+    };
+    let data: Vec<u8> = (0..=255u8).cycle().take(700).collect();
+    check("sha256sum", cwork("cwork", &["sha256sum"], &data)?, format!("{}  -\n", hex(&sha256(&data))).as_bytes())?;
+    let encoded = cwork("cwork", &["base64"], &data)?;
+    check("base64 -d of base64", cwork("cwork", &["base64", "-d"], &encoded)?, &data)?;
+    check("sort -n -r -u", cwork("cwork", &["sort", "-n", "-r", "-u"], b"10\n9\n100\n9\nb\n")?, b"100\n10\n9\nb\n")?;
+    check("calc", cwork("cwork", &["calc", "-(6 * 7) + 100 % 7 - 9 / 2"], b"")?, b"-44\n")?;
+    check("wc through argv[0]", cwork("wc", &[], b"one two\nthree\n")?, b"2 3 14\n")?;
+    check("list", cwork("cwork", &["list"], b"")?, b"base64\ncalc\nlist\nselftest\nsha256sum\nsort\nwc\n")
+}
+
+/// The generator the generate case built writes the same modules a second time.
+fn generator_repeatable() -> CaseResult {
+    let generated = workload_run()?.join("build/gen");
+    let scratch = Scratch::new("generator-repeatable")?;
+    let output = command_output(Command::new(generated.join("gen")).arg(&scratch.0).arg("208").env_clear())?;
+    require_success("the newly built generator", output)?;
+    let mut names = BTreeSet::new();
+    for entry in io_at(&scratch.0, fs::read_dir(&scratch.0))? {
+        names.insert(io_at(&scratch.0, entry)?.file_name());
     }
-    if !receipt.is_file() {
-        return Err("native Kbuild generator receipt missing".into());
+    if names.len() != 211 {
+        return Err(format!("the generator wrote {} files, expected 211", names.len()).into());
+    }
+    for name in &names {
+        let again = scratch.join(name);
+        let first = generated.join(name);
+        if io_at(&again, fs::read(&again))? != io_at(&first, fs::read(&first))? {
+            return Err(format!("{} differs between the two generator runs", again.display()).into());
+        }
     }
     Ok(())
 }

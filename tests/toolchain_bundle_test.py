@@ -26,9 +26,9 @@ def digest(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-class BusyBoxStagingTest(unittest.TestCase):
-    milestone = "toolchain/busybox-on-box"
-    prefix = Path("usr/share/breenix/toolchain/busybox")
+class WorkloadStagingTest(unittest.TestCase):
+    milestone = "toolchain/c-workload-on-box"
+    prefix = Path("usr/share/breenix/toolchain/c-workload")
 
     def setUp(self):
         script = ROOT / "scripts/toolchain-image.py"
@@ -38,7 +38,7 @@ class BusyBoxStagingTest(unittest.TestCase):
         self.mkfs, self.debugfs = self.image.require_e2fsprogs("mke2fs", "debugfs")
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.seed = self.directory / "seed.img"
-        # An E6 x86-64 seed, as create_ext2_disk.sh records it; the BusyBox fixture is x86-64.
+        # An E6 x86-64 seed, as create_ext2_disk.sh records it; the bundle under test is x86-64.
         tree = self.directory / "seed"
         record = tree / self.image.SEED_GENERATION
         record.parent.mkdir(parents=True)
@@ -56,26 +56,24 @@ class BusyBoxStagingTest(unittest.TestCase):
             command.extend(["--milestone", milestone])
         return output, subprocess.run(command, text=True, capture_output=True)
 
-    def test_scratch_image_identifies_busybox_fixture(self):
+    def test_scratch_image_identifies_workload_fixture(self):
         scratch = self.directory / "scratch.img"
-        self.image.format_busybox_scratch(scratch)
+        self.image.format_workload_scratch(scratch)
         extract = ROOT / "tools/breenfs/target/release/breenfs-extract"
-        result = subprocess.run([extract, scratch, "cat", "/busybox-scratch"],
+        result = subprocess.run([extract, scratch, "cat", "/toolchain-scratch"],
                                 capture_output=True, timeout=3)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, b"toolchain/busybox-on-box\n")
+        self.assertEqual(result.stdout, b"toolchain/c-workload-on-box\n")
 
-    def test_scratch_gives_the_build_the_space_it_last_passed_in(self):
-        # R240 boot 20261123T234655Z-metal built BusyBox in a 64 MiB scratch
-        # that carried no journal. The v2 journal (DEFAULT_REGION_BLOCKS,
-        # default since 346bfdb05) then took its region from the same 64 MiB,
-        # and boot 20261211T225032Z-metal ran out of space in build-applets-2.
+    def test_scratch_carries_the_journal_on_top_of_64_mib(self):
+        # The v2 journal (DEFAULT_REGION_BLOCKS, default since 346bfdb05) takes
+        # its region from the same volume, so the scratch adds it to 64 MiB.
         journal = (ROOT / "kernel/src/fs/breenfs/journal.rs").read_text()
         blocks = int(journal.split("pub const DEFAULT_REGION_BLOCKS: u64 = ", 1)[1].split(";", 1)[0])
-        self.assertEqual(self.image.BUSYBOX_SCRATCH_BYTES, (64 << 20) + blocks * 4096)
+        self.assertEqual(self.image.WORKLOAD_SCRATCH_BYTES, (64 << 20) + blocks * 4096)
         scratch = self.directory / "sized.img"
-        self.image.format_busybox_scratch(scratch)
-        self.assertEqual(scratch.stat().st_size, self.image.BUSYBOX_SCRATCH_BYTES)
+        self.image.format_workload_scratch(scratch)
+        self.assertEqual(scratch.stat().st_size, self.image.WORKLOAD_SCRATCH_BYTES)
         dump = subprocess.run([ROOT / "tools/breenfs/target/release/breenfs-extract", scratch, "dump"],
                               capture_output=True, text=True, timeout=10)
         self.assertEqual(dump.returncode, 0, dump.stderr)
@@ -85,19 +83,14 @@ class BusyBoxStagingTest(unittest.TestCase):
         reserve = max(4096, min(int(superblock["total_blocks"]) // 200, 262_144))
         self.assertGreaterEqual(int(superblock["free_blocks"]) - reserve, (64 << 20) // 4096 - 4096 - 64)
 
-    def busybox_inputs_staged_with_digests(self):
+    def workload_inputs_staged_with_digests(self):
         record = json.loads((self.bundle / "build.json").read_text())
-        vendor = ROOT / "vendor/busybox"
-        sources = {
-            Path("busybox.sh"): WORKSPACE / "corpus/busybox.sh",
-            Path("vendor/busybox/busybox-1.37.0.tar.bz2"): vendor / "busybox-1.37.0.tar.bz2",
-            Path("vendor/busybox/breenix-libc.config"): vendor / "breenix-libc.config",
-            **{Path("vendor/busybox/patches") / path.name: path
-               for path in (vendor / "patches").iterdir()},
-            Path("mac-applets.txt"): ROOT / "target/libc-busybox-reference/x86_64/out/libc-busybox.links",
-        }
+        source = WORKSPACE / "corpus/c-workload"
+        sources = {path.relative_to(source): path for path in source.rglob("*") if path.is_file()}
+        self.assertIn(Path("Makefile"), sources)
+        self.assertIn(Path("expected-selftest.out"), sources)
         expected = {str(self.prefix / name): digest(source) for name, source in sources.items()}
-        self.assertEqual(record.get("busyboxInputs"), expected)
+        self.assertEqual(record.get("workloadInputs"), expected)
         tree = self.bundle / "root"
         manifest = dict(line.split("  ", 1)[::-1] for line in
                         (tree / "opt/breenix-dev/25.2/manifest.sha256").read_text().splitlines())
@@ -107,16 +100,16 @@ class BusyBoxStagingTest(unittest.TestCase):
             self.assertEqual(digest(tree / path), sha256, path)
             self.assertEqual(manifest.get(path), sha256, path)
         scratch = self.bundle / "toolchain-scratch.img"
-        self.assertEqual(scratch.stat().st_size, self.image.BUSYBOX_SCRATCH_BYTES)
-        self.assertEqual(record.get("busyboxScratch"),
-                         {"size": self.image.BUSYBOX_SCRATCH_BYTES, "sha256": digest(scratch)})
+        self.assertEqual(scratch.stat().st_size, self.image.WORKLOAD_SCRATCH_BYTES)
+        self.assertEqual(record.get("workloadScratch"),
+                         {"size": self.image.WORKLOAD_SCRATCH_BYTES, "sha256": digest(scratch)})
         _, result = self.stage(self.bundle, "toolchain,libc,utilities", self.milestone)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def busybox_inputs_absent_unless_selected(self):
+    def workload_inputs_absent_unless_selected(self):
         record = json.loads((self.baseline / "build.json").read_text())
-        self.assertNotIn("busyboxInputs", record)
-        self.assertNotIn("busyboxScratch", record)
+        self.assertNotIn("workloadInputs", record)
+        self.assertNotIn("workloadScratch", record)
         self.assertFalse((self.baseline / "root" / self.prefix).exists())
         self.assertFalse((self.baseline / "toolchain-scratch.img").exists())
         output, result = self.stage(self.baseline, "toolchain", "toolchain/c17-libc-suite")
@@ -125,12 +118,12 @@ class BusyBoxStagingTest(unittest.TestCase):
             output.unlink()
             _, result = self.stage(self.bundle, "toolchain", "toolchain/c17-libc-suite")
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("BusyBox fixture requires toolchain/busybox-on-box", result.stderr)
+            self.assertIn("C workload fixture requires toolchain/c-workload-on-box", result.stderr)
             self.assertFalse(output.exists())
         with self.subTest(selection="toolchain suite without milestone"):
             _, result = self.stage(self.bundle, "toolchain")
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("BusyBox fixture requires toolchain/busybox-on-box", result.stderr)
+            self.assertIn("C workload fixture requires toolchain/c-workload-on-box", result.stderr)
             self.assertFalse(output.exists())
         with self.subTest(selection="unrelated suite"):
             output, result = self.stage(self.bundle, "libc,utilities")
@@ -147,7 +140,7 @@ class ToolchainGuestBuildTest(unittest.TestCase):
             builder = importlib.import_module("toolchain-build-tools")
             image = importlib.import_module("toolchain-image")
             for arch in ("x86_64", "aarch64"):
-                for milestone in (None, "toolchain/busybox-on-box"):
+                for milestone in (None, "toolchain/c-workload-on-box"):
                     with self.subTest(arch=arch, milestone=milestone), tempfile.TemporaryDirectory() as temp:
                         root = Path(temp)
                         dev = root / image.DEV
@@ -594,7 +587,7 @@ class ToolchainBundleTest(unittest.TestCase):
 
         categories = [line.split()[0] for line in (ROOT / "userspace/libc-suite/categories").read_text().splitlines()
                       if line.strip() and not line.lstrip().startswith("#")]
-        self.assertEqual(len(categories), 7)
+        self.assertEqual(len(categories), 8)
         for category in categories:
             name = f"libc-{category}_test.elf"
             relative = Path("usr/libexec/breenix") / name
@@ -784,8 +777,8 @@ if __name__ == "__main__":
     ToolchainBundleTest.bundle = args.bundle
     ToolchainBundleTest.probe = args.probe
     ToolchainBundleTest.baseline = args.baseline
-    BusyBoxStagingTest.bundle = args.bundle
-    BusyBoxStagingTest.baseline = args.baseline
+    WorkloadStagingTest.bundle = args.bundle
+    WorkloadStagingTest.baseline = args.baseline
     checks = ["ToolchainBundleTest.tools_built_by_rustc",
               "ToolchainBundleTest.receipts_from_cargo_host_bas",
               "ToolchainBundleTest.c11_inputs_staged",

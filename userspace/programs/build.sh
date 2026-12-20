@@ -806,10 +806,6 @@ if ! "$PROJECT_ROOT/userspace/libc-suite/build.sh" --arch "$ARCH"; then
     echo "  ERROR: libc suite C build FAILED"
     exit 1
 fi
-if ! "$PROJECT_ROOT/scripts/build-libc-busybox.sh" --arch "$ARCH"; then
-    echo "  ERROR: BusyBox build against Breenix's libc FAILED"
-    exit 1
-fi
 echo ""
 
 # Additional POSIX C utilities are built only with Breenix's C driver.
@@ -819,9 +815,7 @@ UTILITY_NAMES=" "
 for source in "$PROJECT_ROOT/userspace/utilities"/*.c; do
     [ -f "$source" ] || continue
     name="$(basename "$source" .c)"
-    if [ "$name" = libc-busybox ] || [ "$name" = busybox ] ||
-        grep -Fqx "$name" "$TESTS_DIR/libc-busybox.links" ||
-        awk -v name="$name" '
+    if awk -v name="$name" '
             $1 !~ /^#/ && name == "libc-" $1 "_test" { found=1 }
             END { exit !found }
         ' "$PROJECT_ROOT/userspace/libc-suite/categories"; then
@@ -834,8 +828,8 @@ for source in "$PROJECT_ROOT/userspace/utilities"/*.c; do
     UTILITY_NAMES+="$name "
 done
 
-# Ordinary seeds use the applet inventory produced for this architecture.
-USERLAND_LIST="$(python3 "$SCRIPT_DIR/userland-image.py" "$TESTS_DIR/libc-busybox.links")"
+# Ordinary seeds install each userland package.
+USERLAND_LIST="$(python3 "$SCRIPT_DIR/userland-image.py")"
 USERLAND_BINS=()
 while IFS= read -r entry; do
     USERLAND_BINS+=("$entry")
@@ -1157,15 +1151,14 @@ if missing:
 STD_BINARIES+=("${USERLAND_BINS[@]}")
 
 # Check producer names before copying outputs into the shared ELF directory.
-SEEN_NAMES="$UTILITY_NAMES libc-busybox "
+SEEN_NAMES="$UTILITY_NAMES "
 while read -r category _; do
     case "$category" in ''|'#'*) continue ;; esac
     SEEN_NAMES+="libc-${category}_test "
 done < "$PROJECT_ROOT/userspace/libc-suite/categories"
 for entry in "${STD_BINARIES[@]}"; do
     name="${entry##*:}"
-    if [[ "$SEEN_NAMES" == *" $name "* ]] || [ "$name" = busybox ] ||
-        grep -Fqx "$name" "$TESTS_DIR/libc-busybox.links"; then
+    if [[ "$SEEN_NAMES" == *" $name "* ]]; then
         echo "ERROR: ELF output name collision: $name" >&2
         exit 1
     fi
@@ -1195,9 +1188,7 @@ INSTALL_NAMES="$UTILITY_NAMES"
 for entry in "${STD_BINARIES[@]}"; do
     INSTALL_NAMES+="${entry##*:} "
 done
-# The C programs userspace/libc-suite/build.sh and scripts/build-libc-busybox.sh
-# installed above.
-INSTALL_NAMES+="libc-busybox "
+# The C programs userspace/libc-suite/build.sh installed above.
 while read -r category _; do
     case "$category" in ''|'#'*) continue ;; esac
     INSTALL_NAMES+="libc-${category}_test "

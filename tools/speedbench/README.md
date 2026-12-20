@@ -31,7 +31,7 @@ Build the v3 cache once per series. The default directory is
 subcommand to keep a separate series outside the checkout. Supply a cached
 release ELF with `corpus --kernel PATH` to avoid rebuilding it.
 
-The v2 inputs remain the kernel, an opaque decompressed BusyBox tar stream,
+The v2 inputs remain the kernel, an opaque ustar stream of the tracked userland Rust sources,
 16 MiB of random bytes (seed 472), 32 MiB of tracked kernel Rust source,
 and three 24-million-byte inputs (hex, DNA, and decimal pairs, seed 507).
 [corpus_v3.py](corpus_v3.py) uses seed 534 for the access log, CSV, sorted
