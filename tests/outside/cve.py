@@ -469,6 +469,14 @@ case("less", "cve-2022-46663-open-link", "an unfinished hyperlink hides a title 
 case("less", "cve-2014-9488-odd-bytes", "a line holds cut and overlong UTF-8 sequences",
      ["page"], **page(b"a\xf8\x88\xc0\xafb\xe2\x82\nend\n",
                       "", "", "", "a<F8><88><C0><AF>b<E2><82>", "end", "page (END)"))
+case("less", "cve-2022-46663-struck-escape", "a backspace before ESC hides it from the check for controls",
+     ["page"], **page(b"ax\b\x1b[2Jb\nend\n", "", "", "", "a^[[2Jb", "end", "page (END)"))
+case("less", "cve-2022-46663-struck-csi", "a one-character CSI is on either side of a backspace",
+     ["-R", "page"], **page(b"ax\b\xc2\x9b2Jb\xc2\x9b\b_2Jc\nend\n",
+                            "", "", "", "a<U+009B>2Jb<U+009B>^H_2Jc", "end", "page (END)"))
+case("less", "cve-2014-9488-struck-byte", "a byte that is not UTF-8 is on either side of a backspace",
+     ["page"], **page(b"ax\b\xffb\xff\b_c\nend\n",
+                      "", "", "", "a<FF>b<FF>^H_c", "end", "page (END)"))
 
 # --- coreutils ---------------------------------------------------------------
 

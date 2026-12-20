@@ -1212,6 +1212,103 @@
           "exit": true
         }
       ]
+    },
+    {
+      "id": "cve-2022-46663-struck-escape",
+      "argv": [
+        "page"
+      ],
+      "source": "manual",
+      "fixture": "cve-2022-46663-struck-escape",
+      "env": {
+        "TERM": "xterm"
+      },
+      "steps": [
+        {
+          "resize": true,
+          "rows": 6,
+          "cols": 60
+        },
+        {
+          "wait": "(END)",
+          "row": 6,
+          "any_col": true
+        },
+        {
+          "screen": true
+        },
+        {
+          "send": "q"
+        },
+        {
+          "exit": true
+        }
+      ]
+    },
+    {
+      "id": "cve-2022-46663-struck-csi",
+      "argv": [
+        "-R",
+        "page"
+      ],
+      "source": "manual",
+      "fixture": "cve-2022-46663-struck-csi",
+      "env": {
+        "TERM": "xterm"
+      },
+      "steps": [
+        {
+          "resize": true,
+          "rows": 6,
+          "cols": 60
+        },
+        {
+          "wait": "(END)",
+          "row": 6,
+          "any_col": true
+        },
+        {
+          "screen": true
+        },
+        {
+          "send": "q"
+        },
+        {
+          "exit": true
+        }
+      ]
+    },
+    {
+      "id": "cve-2014-9488-struck-byte",
+      "argv": [
+        "page"
+      ],
+      "source": "manual",
+      "fixture": "cve-2014-9488-struck-byte",
+      "env": {
+        "TERM": "xterm"
+      },
+      "steps": [
+        {
+          "resize": true,
+          "rows": 6,
+          "cols": 60
+        },
+        {
+          "wait": "(END)",
+          "row": 6,
+          "any_col": true
+        },
+        {
+          "screen": true
+        },
+        {
+          "send": "q"
+        },
+        {
+          "exit": true
+        }
+      ]
     }
   ]
 }
