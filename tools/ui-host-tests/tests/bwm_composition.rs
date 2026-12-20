@@ -105,6 +105,14 @@ fn epochs(mut step: impl FnMut(usize)) {
 }
 
 #[test]
+fn the_run_takes_the_look_its_build_was_given() {
+    // This crate's tests run in a Linux image. scripts/gui-style-guard.sh sets BREENIX_LOOK for
+    // the build and the run; an image that drops it would test the product's look instead.
+    let built = option_env!("BREENIX_LOOK").and_then(look::Look::named).unwrap_or(&look::Look::CURRENT);
+    assert!(std::ptr::eq(look::active(), built), "the run's look is not the build's");
+}
+
+#[test]
 fn memory_bound_sampled_eight_window_frames_reuse_retained_capacity() {
     let mut gpu = compositor::Compositor::open(800, 600, 36, 1).unwrap_or_else(|e| panic!("{e}"));
     let layers: Vec<_> = (1..=8)
