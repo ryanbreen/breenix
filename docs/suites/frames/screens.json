@@ -5239,6 +5239,26 @@
     {
       "approval": {
         "by": "agent",
+        "candidates": "a1489ed7c782578fcf5e70b9c6bc02b0e21b6f3c65922475d273d9bbc38b2710",
+        "capture_commit": "ebb0980ef431958d9f07d6865834b2651c3a80a3",
+        "capture_run": "20261220T213925Z-qemu-36127",
+        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
+        "evidence": "DEV-543(2)(b) and DEV-544(3) lane L5, exact-pixel match under the DEV-362 pattern. The case's only change is the swap from Theme::current() to Theme::fixture(). Case text-entry/filepicker-errors PASS in boot 20261220T213925Z-qemu-36127 at ebb0980ef431958d9f07d6865834b2651c3a80a3. Candidate 446077580526f839fd56d5af0fff30de8837f4fc467ef48d6c7a5ea2f543d242 equals the host reference from tools/gfx-refgen breengel-widgets fixture (real libbui widget code on the CPU raster, intent frame composed as suite_intent.rs does): identical, 0 of 4096000 pixels differ. The same host renderer under Theme::current() gives fcee1ed1b5253da909c1abea06209827624b34fd75b7b7bf7a8a128aca630049, the digest approved before the swap. verify_expect: 0 failed claims; the Expect sentence is unparseable to it.",
+        "file": "approvals/approval-41f3203f37ff06163812fe3da50299282ec9be275ccbc2ebd472ea17ab53aaa5.json"
+      },
+      "case": "text-entry/filepicker-errors",
+      "checkpoint": "intent",
+      "intent": "A directory that cannot be read shows its error in the picker",
+      "mode": "2560x1600",
+      "sha256": "446077580526f839fd56d5af0fff30de8837f4fc467ef48d6c7a5ea2f543d242",
+      "suite": "breengel",
+      "targets": [
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "agent",
         "candidates": "1a611b9136e33426f6ffa35209f2dfbce2b8130226ac325f1f0fbbd79b1bb77b",
         "capture_commit": "611124b18d8d2577d421357ef77aebd74c7bb50c",
         "capture_run": "20261107T152251Z-metal",
@@ -5266,8 +5286,27 @@
       "sha256": "fcee1ed1b5253da909c1abea06209827624b34fd75b7b7bf7a8a128aca630049",
       "suite": "breengel",
       "targets": [
-        "arm64",
         "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "agent",
+        "candidates": "a1489ed7c782578fcf5e70b9c6bc02b0e21b6f3c65922475d273d9bbc38b2710",
+        "capture_commit": "ebb0980ef431958d9f07d6865834b2651c3a80a3",
+        "capture_run": "20261220T213925Z-qemu-36127",
+        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
+        "evidence": "DEV-543(2)(b) and DEV-544(3) lane L5, exact-pixel match under the DEV-362 pattern. The case's only change is the swap from Theme::current() to Theme::fixture(). Case text-entry/scroll-to-cursor PASS in boot 20261220T213925Z-qemu-36127 at ebb0980ef431958d9f07d6865834b2651c3a80a3. Candidate a9b9bc48c542b0a450191e6dd3f8219791e8c0130f7773dd47ef09f58501bfe3 equals the host reference from tools/gfx-refgen breengel-widgets fixture (real libbui widget code on the CPU raster, intent frame composed as suite_intent.rs does): identical, 0 of 4096000 pixels differ. The same host renderer under Theme::current() gives 09642b47a250ba21f3c5f7392a97f2559959c5e378800324d5a771255da9d458, the digest approved before the swap. verify_expect: 0 failed claims; the Expect sentence is unparseable to it.",
+        "file": "approvals/approval-41f3203f37ff06163812fe3da50299282ec9be275ccbc2ebd472ea17ab53aaa5.json"
+      },
+      "case": "text-entry/scroll-to-cursor",
+      "checkpoint": "intent",
+      "intent": "Text wider than the field scrolls to keep the cursor visible",
+      "mode": "2560x1600",
+      "sha256": "a9b9bc48c542b0a450191e6dd3f8219791e8c0130f7773dd47ef09f58501bfe3",
+      "suite": "breengel",
+      "targets": [
+        "arm64"
       ]
     },
     {
@@ -5300,7 +5339,6 @@
       "sha256": "09642b47a250ba21f3c5f7392a97f2559959c5e378800324d5a771255da9d458",
       "suite": "breengel",
       "targets": [
-        "arm64",
         "gt710"
       ]
     },
@@ -6123,6 +6161,26 @@
     {
       "approval": {
         "by": "agent",
+        "candidates": "a1489ed7c782578fcf5e70b9c6bc02b0e21b6f3c65922475d273d9bbc38b2710",
+        "capture_commit": "ebb0980ef431958d9f07d6865834b2651c3a80a3",
+        "capture_run": "20261220T213925Z-qemu-36127",
+        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
+        "evidence": "DEV-543(2)(b) and DEV-544(3) lane L5, exact-pixel match under the DEV-362 pattern. The case's only change is the swap from Theme::current() to Theme::fixture(). Case widgets/button-disabled PASS in boot 20261220T213925Z-qemu-36127 at ebb0980ef431958d9f07d6865834b2651c3a80a3. Candidate 99a3177905e562e8efcab020ff03f911dae47a39c1c974622828e232e8041766 equals the host reference from tools/gfx-refgen breengel-widgets fixture (real libbui widget code on the CPU raster, intent frame composed as suite_intent.rs does): identical, 0 of 4096000 pixels differ. The same host renderer under Theme::current() gives b8113733c9bb41f876ad8664b45734607b0a495249783690c08ac942cb4e5654, the digest approved before the swap. verify_expect: 0 failed claims; the Expect sentence is unparseable to it.",
+        "file": "approvals/approval-41f3203f37ff06163812fe3da50299282ec9be275ccbc2ebd472ea17ab53aaa5.json"
+      },
+      "case": "widgets/button-disabled",
+      "checkpoint": "intent",
+      "intent": "A disabled button draws dimmed and reports no click",
+      "mode": "2560x1600",
+      "sha256": "99a3177905e562e8efcab020ff03f911dae47a39c1c974622828e232e8041766",
+      "suite": "breengel",
+      "targets": [
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "agent",
         "candidates": "1a611b9136e33426f6ffa35209f2dfbce2b8130226ac325f1f0fbbd79b1bb77b",
         "capture_commit": "611124b18d8d2577d421357ef77aebd74c7bb50c",
         "capture_run": "20261107T152251Z-metal",
@@ -6150,8 +6208,27 @@
       "sha256": "b8113733c9bb41f876ad8664b45734607b0a495249783690c08ac942cb4e5654",
       "suite": "breengel",
       "targets": [
-        "arm64",
         "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "agent",
+        "candidates": "a1489ed7c782578fcf5e70b9c6bc02b0e21b6f3c65922475d273d9bbc38b2710",
+        "capture_commit": "ebb0980ef431958d9f07d6865834b2651c3a80a3",
+        "capture_run": "20261220T213925Z-qemu-36127",
+        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
+        "evidence": "DEV-543(2)(b) and DEV-544(3) lane L5, exact-pixel match under the DEV-362 pattern. The case's only change is the swap from Theme::current() to Theme::fixture(). Case widgets/button-draw PASS in boot 20261220T213925Z-qemu-36127 at ebb0980ef431958d9f07d6865834b2651c3a80a3. Candidate 0ffae8d6a2f7c01ef0ff2f1a63bd2441c0791ce2265e86c86ec995fd59c1a6db equals the host reference from tools/gfx-refgen breengel-widgets fixture (real libbui widget code on the CPU raster, intent frame composed as suite_intent.rs does): identical, 0 of 4096000 pixels differ. The same host renderer under Theme::current() gives 4e43e05359e23db51a46411251a7b73bc1cbab23ca28c6d2768e7728d8ef9141, the digest approved before the swap. verify_expect: 0 failed claims; the Expect sentence is unparseable to it.",
+        "file": "approvals/approval-41f3203f37ff06163812fe3da50299282ec9be275ccbc2ebd472ea17ab53aaa5.json"
+      },
+      "case": "widgets/button-draw",
+      "checkpoint": "intent",
+      "intent": "A button draws its label and frame in the theme's literal colours and positions",
+      "mode": "2560x1600",
+      "sha256": "0ffae8d6a2f7c01ef0ff2f1a63bd2441c0791ce2265e86c86ec995fd59c1a6db",
+      "suite": "breengel",
+      "targets": [
+        "arm64"
       ]
     },
     {
@@ -6184,8 +6261,27 @@
       "sha256": "4e43e05359e23db51a46411251a7b73bc1cbab23ca28c6d2768e7728d8ef9141",
       "suite": "breengel",
       "targets": [
-        "arm64",
         "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "agent",
+        "candidates": "a1489ed7c782578fcf5e70b9c6bc02b0e21b6f3c65922475d273d9bbc38b2710",
+        "capture_commit": "ebb0980ef431958d9f07d6865834b2651c3a80a3",
+        "capture_run": "20261220T213925Z-qemu-36127",
+        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
+        "evidence": "DEV-543(2)(b) and DEV-544(3) lane L5, exact-pixel match under the DEV-362 pattern. The case's only change is the swap from Theme::current() to Theme::fixture(). Case widgets/checkbox-toggle PASS in boot 20261220T213925Z-qemu-36127 at ebb0980ef431958d9f07d6865834b2651c3a80a3. Candidate 41f40ef94f46027c551ad08cae42d2cf7b0727cd85e30dec476237a8a12a5447 equals the host reference from tools/gfx-refgen breengel-widgets fixture (real libbui widget code on the CPU raster, intent frame composed as suite_intent.rs does): identical, 0 of 4096000 pixels differ. The same host renderer under Theme::current() gives fc07efb5242a6e5b3783b0e96bf0d8e892a1aecbb43b35d12448d4a3dd506373, the digest approved before the swap. verify_expect: 0 failed claims; the Expect sentence is unparseable to it.",
+        "file": "approvals/approval-41f3203f37ff06163812fe3da50299282ec9be275ccbc2ebd472ea17ab53aaa5.json"
+      },
+      "case": "widgets/checkbox-toggle",
+      "checkpoint": "intent",
+      "intent": "Clicking a checkbox toggles it and redraws the mark",
+      "mode": "2560x1600",
+      "sha256": "41f40ef94f46027c551ad08cae42d2cf7b0727cd85e30dec476237a8a12a5447",
+      "suite": "breengel",
+      "targets": [
+        "arm64"
       ]
     },
     {
@@ -6218,8 +6314,27 @@
       "sha256": "fc07efb5242a6e5b3783b0e96bf0d8e892a1aecbb43b35d12448d4a3dd506373",
       "suite": "breengel",
       "targets": [
-        "arm64",
         "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "agent",
+        "candidates": "a1489ed7c782578fcf5e70b9c6bc02b0e21b6f3c65922475d273d9bbc38b2710",
+        "capture_commit": "ebb0980ef431958d9f07d6865834b2651c3a80a3",
+        "capture_run": "20261220T213925Z-qemu-36127",
+        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
+        "evidence": "DEV-543(2)(b) and DEV-544(3) lane L5, exact-pixel match under the DEV-362 pattern. The case's only change is the swap from Theme::current() to Theme::fixture(). Case widgets/focus-ring PASS in boot 20261220T213925Z-qemu-36127 at ebb0980ef431958d9f07d6865834b2651c3a80a3. Candidate 1677e56a59dd684bc61e28d7be75b354fb4b3eb52146a8aa6bf274514d75f1dc equals the host reference from tools/gfx-refgen breengel-widgets fixture (real libbui widget code on the CPU raster, intent frame composed as suite_intent.rs does): identical, 0 of 4096000 pixels differ. The same host renderer under Theme::current() gives 20f5e45ace2e0d3df087eb53e0a9e53ae3519ebd0f620998e468b700f275bdae, the digest approved before the swap. verify_expect: 0 failed claims; the Expect sentence is unparseable to it.",
+        "file": "approvals/approval-41f3203f37ff06163812fe3da50299282ec9be275ccbc2ebd472ea17ab53aaa5.json"
+      },
+      "case": "widgets/focus-ring",
+      "checkpoint": "intent",
+      "intent": "Each focusable widget draws the theme's focus ring when focused and none otherwise",
+      "mode": "2560x1600",
+      "sha256": "1677e56a59dd684bc61e28d7be75b354fb4b3eb52146a8aa6bf274514d75f1dc",
+      "suite": "breengel",
+      "targets": [
+        "arm64"
       ]
     },
     {
@@ -6252,8 +6367,27 @@
       "sha256": "20f5e45ace2e0d3df087eb53e0a9e53ae3519ebd0f620998e468b700f275bdae",
       "suite": "breengel",
       "targets": [
-        "arm64",
         "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "agent",
+        "candidates": "a1489ed7c782578fcf5e70b9c6bc02b0e21b6f3c65922475d273d9bbc38b2710",
+        "capture_commit": "ebb0980ef431958d9f07d6865834b2651c3a80a3",
+        "capture_run": "20261220T213925Z-qemu-36127",
+        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
+        "evidence": "DEV-543(2)(b) and DEV-544(3) lane L5, exact-pixel match under the DEV-362 pattern. The case's only change is the swap from Theme::current() to Theme::fixture(). Case widgets/label-clip PASS in boot 20261220T213925Z-qemu-36127 at ebb0980ef431958d9f07d6865834b2651c3a80a3. Candidate 150fc0d264bce24c3703b0e4408289f0fbc7a32a7f9573c55ee3e8c31f01bc0a equals the host reference from tools/gfx-refgen breengel-widgets fixture (real libbui widget code on the CPU raster, intent frame composed as suite_intent.rs does): identical, 0 of 4096000 pixels differ. The same host renderer under Theme::current() gives 3906e288beb3b71a3f6fd38505577c4e6870b3b67c9b9078a3096bbbcc803a06, the digest approved before the swap. verify_expect: 0 failed claims; the Expect sentence is unparseable to it.",
+        "file": "approvals/approval-41f3203f37ff06163812fe3da50299282ec9be275ccbc2ebd472ea17ab53aaa5.json"
+      },
+      "case": "widgets/label-clip",
+      "checkpoint": "intent",
+      "intent": "A label wider than its bounds is clipped at the bounds with an ellipsis",
+      "mode": "2560x1600",
+      "sha256": "150fc0d264bce24c3703b0e4408289f0fbc7a32a7f9573c55ee3e8c31f01bc0a",
+      "suite": "breengel",
+      "targets": [
+        "arm64"
       ]
     },
     {
@@ -6286,8 +6420,27 @@
       "sha256": "3906e288beb3b71a3f6fd38505577c4e6870b3b67c9b9078a3096bbbcc803a06",
       "suite": "breengel",
       "targets": [
-        "arm64",
         "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "agent",
+        "candidates": "a1489ed7c782578fcf5e70b9c6bc02b0e21b6f3c65922475d273d9bbc38b2710",
+        "capture_commit": "ebb0980ef431958d9f07d6865834b2651c3a80a3",
+        "capture_run": "20261220T213925Z-qemu-36127",
+        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
+        "evidence": "DEV-543(2)(b) and DEV-544(3) lane L5, exact-pixel match under the DEV-362 pattern. The case's only change is the swap from Theme::current() to Theme::fixture(). Case widgets/menu-disabled PASS in boot 20261220T213925Z-qemu-36127 at ebb0980ef431958d9f07d6865834b2651c3a80a3. Candidate e42c0596b488f8849b97f6112ded4429058acd8756cd3a426c42869ffb92d786 equals the host reference from tools/gfx-refgen breengel-widgets fixture (real libbui widget code on the CPU raster, intent frame composed as suite_intent.rs does): identical, 0 of 4096000 pixels differ. The same host renderer under Theme::current() gives 5be8b4a6a46904b8fd9f9c35a4c97ed2ebb505ae0c1454d15f8b81149d4d0806, the digest approved before the swap. verify_expect: 0 failed claims; the Expect sentence is unparseable to it.",
+        "file": "approvals/approval-41f3203f37ff06163812fe3da50299282ec9be275ccbc2ebd472ea17ab53aaa5.json"
+      },
+      "case": "widgets/menu-disabled",
+      "checkpoint": "intent",
+      "intent": "A disabled item draws dimmed and cannot be chosen",
+      "mode": "2560x1600",
+      "sha256": "e42c0596b488f8849b97f6112ded4429058acd8756cd3a426c42869ffb92d786",
+      "suite": "breengel",
+      "targets": [
+        "arm64"
       ]
     },
     {
@@ -6320,8 +6473,27 @@
       "sha256": "5be8b4a6a46904b8fd9f9c35a4c97ed2ebb505ae0c1454d15f8b81149d4d0806",
       "suite": "breengel",
       "targets": [
-        "arm64",
         "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "agent",
+        "candidates": "a1489ed7c782578fcf5e70b9c6bc02b0e21b6f3c65922475d273d9bbc38b2710",
+        "capture_commit": "ebb0980ef431958d9f07d6865834b2651c3a80a3",
+        "capture_run": "20261220T213925Z-qemu-36127",
+        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
+        "evidence": "DEV-543(2)(b) and DEV-544(3) lane L5, exact-pixel match under the DEV-362 pattern. The case's only change is the swap from Theme::current() to Theme::fixture(). Case widgets/menubar-open PASS in boot 20261220T213925Z-qemu-36127 at ebb0980ef431958d9f07d6865834b2651c3a80a3. Candidate e42c0596b488f8849b97f6112ded4429058acd8756cd3a426c42869ffb92d786 equals the host reference from tools/gfx-refgen breengel-widgets fixture (real libbui widget code on the CPU raster, intent frame composed as suite_intent.rs does): identical, 0 of 4096000 pixels differ. The same host renderer under Theme::current() gives 5be8b4a6a46904b8fd9f9c35a4c97ed2ebb505ae0c1454d15f8b81149d4d0806, the digest approved before the swap. verify_expect: 0 failed claims; the Expect sentence is unparseable to it.",
+        "file": "approvals/approval-41f3203f37ff06163812fe3da50299282ec9be275ccbc2ebd472ea17ab53aaa5.json"
+      },
+      "case": "widgets/menubar-open",
+      "checkpoint": "intent",
+      "intent": "Clicking a menu title opens its menu below it",
+      "mode": "2560x1600",
+      "sha256": "e42c0596b488f8849b97f6112ded4429058acd8756cd3a426c42869ffb92d786",
+      "suite": "breengel",
+      "targets": [
+        "arm64"
       ]
     },
     {
@@ -6354,8 +6526,27 @@
       "sha256": "5be8b4a6a46904b8fd9f9c35a4c97ed2ebb505ae0c1454d15f8b81149d4d0806",
       "suite": "breengel",
       "targets": [
-        "arm64",
         "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "agent",
+        "candidates": "a1489ed7c782578fcf5e70b9c6bc02b0e21b6f3c65922475d273d9bbc38b2710",
+        "capture_commit": "ebb0980ef431958d9f07d6865834b2651c3a80a3",
+        "capture_run": "20261220T213925Z-qemu-36127",
+        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
+        "evidence": "DEV-543(2)(b) and DEV-544(3) lane L5, exact-pixel match under the DEV-362 pattern. The case's only change is the swap from Theme::current() to Theme::fixture(). Case widgets/scale-2 PASS in boot 20261220T213925Z-qemu-36127 at ebb0980ef431958d9f07d6865834b2651c3a80a3. Candidate fb36adec18c4f82dfb39f2ba07689ed5def853add48bb25003a0f611d7b0dc79 equals the host reference from tools/gfx-refgen breengel-widgets fixture (real libbui widget code on the CPU raster, intent frame composed as suite_intent.rs does): identical, 0 of 4096000 pixels differ. The same host renderer under Theme::current() gives faf9c30a81090e3a0bd723c33952d5b1db62b7bac8a1cf9bb90eb64f1b30f761, the digest approved before the swap. verify_expect: 0 failed claims; the Expect sentence is unparseable to it.",
+        "file": "approvals/approval-41f3203f37ff06163812fe3da50299282ec9be275ccbc2ebd472ea17ab53aaa5.json"
+      },
+      "case": "widgets/scale-2",
+      "checkpoint": "intent",
+      "intent": "Scale-2 widgets double logical geometry and rasterize TrueType labels at twice the size",
+      "mode": "2560x1600",
+      "sha256": "fb36adec18c4f82dfb39f2ba07689ed5def853add48bb25003a0f611d7b0dc79",
+      "suite": "breengel",
+      "targets": [
+        "arm64"
       ]
     },
     {
@@ -6388,8 +6579,27 @@
       "sha256": "faf9c30a81090e3a0bd723c33952d5b1db62b7bac8a1cf9bb90eb64f1b30f761",
       "suite": "breengel",
       "targets": [
-        "arm64",
         "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "agent",
+        "candidates": "a1489ed7c782578fcf5e70b9c6bc02b0e21b6f3c65922475d273d9bbc38b2710",
+        "capture_commit": "ebb0980ef431958d9f07d6865834b2651c3a80a3",
+        "capture_run": "20261220T213925Z-qemu-36127",
+        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
+        "evidence": "DEV-543(2)(b) and DEV-544(3) lane L5, exact-pixel match under the DEV-362 pattern. The case's only change is the swap from Theme::current() to Theme::fixture(). Case widgets/scrollbar-thumb PASS in boot 20261220T213925Z-qemu-36127 at ebb0980ef431958d9f07d6865834b2651c3a80a3. Candidate 8c598b0abcead1bfb1584b7364979ca38d68dc12d4c734ed2912f0ce637536bc equals the host reference from tools/gfx-refgen breengel-widgets fixture (real libbui widget code on the CPU raster, intent frame composed as suite_intent.rs does): identical, 0 of 4096000 pixels differ. The same host renderer under Theme::current() gives 5ac570f6fb530aeee0582ddd5933614d2fd1c8d970a383697438ea38a991940e, the digest approved before the swap. verify_expect: 0 failed claims; the Expect sentence is unparseable to it.",
+        "file": "approvals/approval-41f3203f37ff06163812fe3da50299282ec9be275ccbc2ebd472ea17ab53aaa5.json"
+      },
+      "case": "widgets/scrollbar-thumb",
+      "checkpoint": "intent",
+      "intent": "The thumb's length is proportional to visible over total",
+      "mode": "2560x1600",
+      "sha256": "8c598b0abcead1bfb1584b7364979ca38d68dc12d4c734ed2912f0ce637536bc",
+      "suite": "breengel",
+      "targets": [
+        "arm64"
       ]
     },
     {
@@ -6422,8 +6632,27 @@
       "sha256": "5ac570f6fb530aeee0582ddd5933614d2fd1c8d970a383697438ea38a991940e",
       "suite": "breengel",
       "targets": [
-        "arm64",
         "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "agent",
+        "candidates": "a1489ed7c782578fcf5e70b9c6bc02b0e21b6f3c65922475d273d9bbc38b2710",
+        "capture_commit": "ebb0980ef431958d9f07d6865834b2651c3a80a3",
+        "capture_run": "20261220T213925Z-qemu-36127",
+        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
+        "evidence": "DEV-543(2)(b) and DEV-544(3) lane L5, exact-pixel match under the DEV-362 pattern. The case's only change is the swap from Theme::current() to Theme::fixture(). Case widgets/tabbar-overflow PASS in boot 20261220T213925Z-qemu-36127 at ebb0980ef431958d9f07d6865834b2651c3a80a3. Candidate be572eb8d70a19e6c1c152ac0f55c7daf07ea91f328de457567b1c16c664a028 equals the host reference from tools/gfx-refgen breengel-widgets fixture (real libbui widget code on the CPU raster, intent frame composed as suite_intent.rs does): identical, 0 of 4096000 pixels differ. The same host renderer under Theme::current() gives 3aa61567eda6f0af59928872f9a95ccbdfdb2df3b857c00ad97807f3e60abfca, the digest approved before the swap. verify_expect: 0 failed claims; the Expect sentence is unparseable to it.",
+        "file": "approvals/approval-41f3203f37ff06163812fe3da50299282ec9be275ccbc2ebd472ea17ab53aaa5.json"
+      },
+      "case": "widgets/tabbar-overflow",
+      "checkpoint": "intent",
+      "intent": "More tabs than fit scroll, and every tab stays reachable",
+      "mode": "2560x1600",
+      "sha256": "be572eb8d70a19e6c1c152ac0f55c7daf07ea91f328de457567b1c16c664a028",
+      "suite": "breengel",
+      "targets": [
+        "arm64"
       ]
     },
     {
@@ -6456,7 +6685,6 @@
       "sha256": "3aa61567eda6f0af59928872f9a95ccbdfdb2df3b857c00ad97807f3e60abfca",
       "suite": "breengel",
       "targets": [
-        "arm64",
         "gt710"
       ]
     },
