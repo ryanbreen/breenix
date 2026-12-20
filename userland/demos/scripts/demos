@@ -2,15 +2,17 @@
 # demos: List the sysop demos, one line each
 #
 # Usage: demos
-#        demos NAME [ARGUMENT]...
+#        demos [--check | --once] NAME [ARGUMENT]...
 #
-# With NAME, run that demo. "logs" and "demo-logs" both name demo-logs.
+# With NAME, run that demo, and hand it the option. "logs" and "demo-logs" both name demo-logs.
 self=$(readlink -f "$0")
 . "${self%/*}/lib.sh"
 
 if [ $# -gt 0 ]; then
     name=demo-${1#demo-}
     shift
+    # lib.sh has already taken the option.
+    if [ -n "$check" ]; then set -- --check "$@"; elif [ -n "$once" ]; then set -- --once "$@"; fi
     case $name in
         */*) ;;
         *) if [ -x "${self%/*}/$name" ]; then

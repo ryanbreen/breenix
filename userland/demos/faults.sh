@@ -95,4 +95,12 @@ for script in demo-network demo-text; do
     done
 done
 
+# The index hands its options on.
+fresh
+stub dig 'echo "dig $*" >> "$area/calls"' 'exit 1'
+stub ping 'echo "ping $*" >> "$area/calls"' 'exit 1'
+demo demos --check network
+so "demos --check network stays off the network" [ ! -e "$area/calls" ]
+so "demos --check network passes" [ "$status" -eq 0 ]
+
 [ "$failed" -eq 0 ]
