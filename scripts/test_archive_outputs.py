@@ -125,3 +125,10 @@ class Archives(unittest.TestCase):
         before = dest.stat().st_ino
         self.invoke("zip", "-u", "a.zip", "even", status=12)
         self.assertEqual(dest.stat().st_ino, before)
+
+    def test_default_split(self):
+        with zipfile.ZipFile(self.dir / "big.zip", "w") as archive:
+            for i in range(4):
+                archive.writestr(str(i), b"x" * 20000)
+        result = self.invoke("zipsplit", "-t", "big.zip")
+        self.assertTrue(result.stdout.startswith(b"4 zip files"), result.stdout)

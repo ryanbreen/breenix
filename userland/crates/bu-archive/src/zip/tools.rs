@@ -41,7 +41,7 @@ impl Args {
     fn parse(cmd: &str, mut args: impl Iterator<Item = Vec<u8>>) -> Result<Self> {
         let mut a = Args {
             level: 6,
-            limit: 360 * 1024,
+            limit: 36_000,
             ..Default::default()
         };
         let mut options = true;
