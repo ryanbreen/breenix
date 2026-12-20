@@ -1,4 +1,4 @@
-//! File-backed databases from getent(1). Keys and names are byte strings.
+//! File and DNS lookups from getent(1). Keys and names are byte strings.
 use bu_opt::{Arg::*, Spec};
 use std::{
     ffi::OsString,
@@ -153,6 +153,70 @@ fn print_record(
     Ok(true)
 }
 fn lookup(db: &str, data: &[u8], keys: &[&[u8]], out: &mut impl Write) -> io::Result<u8> {
+    lookup_with_dns(db, data, keys, out, &[])
+}
+fn dns_host(
+    key: &[u8],
+    servers: &[std::net::SocketAddr],
+    out: &mut impl Write,
+) -> io::Result<bool> {
+    let Some(&server) = servers.first() else {
+        return Ok(false);
+    };
+    let mut client = bu_dns::Client {
+        server,
+        timeout: std::time::Duration::from_secs(2),
+        tcp: false,
+        edns: false,
+    };
+    let ip = bu_inet::parse_ip(key);
+    let name = ip.map(bu_dns::reverse).unwrap_or_else(|| key.to_vec());
+    let types: &[u16] = if ip.is_some() { &[12] } else { &[28, 1] };
+    for &ty in types {
+        let Ok(reply) = client.ask_servers(servers, &name, ty, true) else {
+            continue;
+        };
+        if reply.flags & 15 != 0 {
+            continue;
+        }
+        let mut found = false;
+        let mut owner = name.strip_suffix(b".").unwrap_or(&name);
+        for record in reply.records.iter().filter(|r| r.section == 0) {
+            if !record
+                .name
+                .strip_suffix(b".")
+                .unwrap_or(&record.name)
+                .eq_ignore_ascii_case(owner)
+            {
+                continue;
+            }
+            let value = record.data.strip_suffix(b".").unwrap_or(&record.data);
+            if record.ty == 5 {
+                owner = value;
+            } else if record.ty == ty {
+                let address = ip.map(|v| v.to_string());
+                let (addr, host) = match &address {
+                    Some(a) => (a.as_bytes(), value),
+                    None => (value, owner),
+                };
+                let row = [addr, b" ", host].concat();
+                found |= print_record("hosts", &row, None, out)?;
+            }
+        }
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn lookup_with_dns(
+    db: &str,
+    data: &[u8],
+    keys: &[&[u8]],
+    out: &mut impl Write,
+    servers: &[std::net::SocketAddr],
+) -> io::Result<u8> {
     let lines = data.split(|b| *b == 10);
     if keys.is_empty() {
         for line in lines {
@@ -170,6 +234,9 @@ fn lookup(db: &str, data: &[u8], keys: &[&[u8]], out: &mut impl Write) -> io::Re
                     break;
                 }
             }
+        }
+        if !found && db == "hosts" {
+            found = dns_host(key, servers, out)?;
         }
         if !found {
             status = 2
@@ -197,7 +264,7 @@ fn run(args: &[OsString], etc: &std::path::Path, out: &mut impl Write) -> io::Re
             return Ok(1);
         }
     };
-    let mut files = true;
+    let mut service = None;
     for o in opts.options {
         match o.name {
             "version" => {
@@ -205,7 +272,7 @@ fn run(args: &[OsString], etc: &std::path::Path, out: &mut impl Write) -> io::Re
                 return Ok(0);
             }
             "help" | "usage" => {
-                println!("Usage: getent [-i] [-s [DATABASE:]files] DATABASE [KEY ...]\nPrint local records in file or key order. Names are read literally.\nDatabases: {}",DATABASES.join(" "));
+                println!("Usage: getent [-i] [-s [DATABASE:]SERVICE] DATABASE [KEY ...]\nPrint records in file or key order. Names are read literally.\nDatabases: {}",DATABASES.join(" "));
                 return Ok(0);
             }
             "service" => {
@@ -213,9 +280,9 @@ fn run(args: &[OsString], etc: &std::path::Path, out: &mut impl Write) -> io::Re
                 let mut p = value.splitn(2, |b| *b == b':');
                 let name = p.next().unwrap();
                 match p.next() {
-                    None => files = name == b"files",
+                    None => service = Some(name),
                     Some(s) if opts.operands.first().is_some_and(|d| d.as_bytes() == name) => {
-                        files = s == b"files"
+                        service = Some(s)
                     }
                     _ => {}
                 }
@@ -238,13 +305,18 @@ fn run(args: &[OsString], etc: &std::path::Path, out: &mut impl Write) -> io::Re
         eprintln!("Enumeration not supported on ethers");
         return Ok(3);
     }
-    let data = if files {
+    let data = if service.is_none_or(|s| s == b"files") {
         std::fs::read(etc.join(db)).unwrap_or_default()
     } else {
         Vec::new()
     };
     let keys: Vec<_> = keys.iter().map(|s| s.as_bytes()).collect();
-    lookup(db, &data, &keys, out)
+    if db == "hosts" && !keys.is_empty() && service.is_none_or(|s| s == b"dns") {
+        let resolver = bu_dns::Resolver::load(53);
+        lookup_with_dns(db, &data, &keys, out, &resolver.servers)
+    } else {
+        lookup(db, &data, &keys, out)
+    }
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     ExitCode::from(
@@ -260,6 +332,43 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hosts_misses_use_address_and_pointer_queries() {
+        use std::net::{Ipv4Addr, UdpSocket};
+        let ip = Ipv4Addr::LOCALHOST;
+        let socket = UdpSocket::bind((ip, 0)).unwrap();
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        let server = socket.local_addr().unwrap();
+        let peer = std::thread::spawn(move || {
+            for ty in [28, 1, 12] {
+                let mut packet = [0; 512];
+                let (len, addr) = socket.recv_from(&mut packet).unwrap();
+                assert_eq!(packet[len - 3], ty);
+                let mut response = packet[..len].to_vec();
+                response[2] = 0x81;
+                if ty != 28 {
+                    response[7] = 1;
+                    response.extend([192, 12, 0, ty, 0, 1, 0, 0, 0, 1, 0, 4]);
+                    response.extend(if ty == 1 {
+                        ip.octets()
+                    } else {
+                        [2, b'n', b's', 0]
+                    });
+                }
+                socket.send_to(&response, addr).unwrap();
+            }
+        });
+        let mut out = Vec::new();
+        let addr = ip.to_string();
+        assert_eq!(
+            lookup_with_dns("hosts", b"", &[b"ns", addr.as_bytes()], &mut out, &[server]).unwrap(),
+            0
+        );
+        peer.join().unwrap();
+        assert_eq!(out, format!("{addr:<16}ns\n").repeat(2).as_bytes());
+    }
     #[test]
     fn database_specific_keys_and_aliases() {
         for (db, row, key, expected) in [
