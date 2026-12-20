@@ -207,7 +207,7 @@ fn shell(program: &str, case: &Case) -> bool {
             "top" => case.id == "inspect-shell",
             "run-parts" => case.id == "report",
             "cron" => case.id == "startup",
-            "anacron" => case.id == "run",
+            "anacron" => matches!(case.id.as_str(), "run" | "serial"),
             "sed" => matches!(case.id.as_str(), "mode" | "permissions" | "shell"),
             "split" => case
                 .argv

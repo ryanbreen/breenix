@@ -20,7 +20,6 @@
         "-q",
         "-n",
         "-f",
-        "-s",
         "-t",
         "tab",
         "-S",
@@ -32,6 +31,20 @@
       "tree": [
         "result"
       ]
+    },
+    {
+      "id": "serial",
+      "argv": [
+        "-d",
+        "-q",
+        "-s",
+        "-t",
+        "tab",
+        "-S",
+        "spool"
+      ],
+      "source": "manual",
+      "fixture": "serial"
     }
   ]
 }

@@ -9,7 +9,7 @@
       "path": "spool/crontab",
       "kind": "file",
       "mode": "0600",
-      "text": "MAILTO=\"\"\n@reboot echo now\n@daily echo later\n"
+      "text": "MAILTO=\"\"\n@reboot case \"$PATH\" in /usr/bin:/bin) echo reset ;; *) echo now ;; esac\n@daily echo later\n"
     }
   ]
 }
