@@ -23,24 +23,33 @@ fn length(s: &str) -> Option<usize> {
 }
 
 impl Algorithm {
-    fn tagged(label: &str) -> Option<Self> {
-        Some(match label {
-            "MD5" => Self::Md5,
-            "SHA1" => Self::Sha1,
-            "BLAKE2b" => Self::Blake(512),
-            _ if label.starts_with("BLAKE2b-") => {
-                let n = length(&label[8..])?;
-                if !(8..=512).contains(&n) || !n.is_multiple_of(8) {
-                    return None;
-                }
-                Self::Blake(n)
-            }
-            "SHA224" => Self::Sha2(224),
-            "SHA256" => Self::Sha2(256),
-            "SHA384" => Self::Sha2(384),
-            "SHA512" => Self::Sha2(512),
+    fn tagged(label: &str, cksum: bool) -> Option<(Self, usize)> {
+        let (name, suffix) = label
+            .split_once('-')
+            .map_or((label, None), |(name, n)| (name, Some(n)));
+        let (algorithm, full) = match name {
+            "MD5" => (Self::Md5, 128),
+            "SHA1" => (Self::Sha1, 160),
+            "SHA224" => (Self::Sha2(224), 224),
+            "SHA256" => (Self::Sha2(256), 256),
+            "SHA384" => (Self::Sha2(384), 384),
+            "SHA512" => (Self::Sha2(512), 512),
+            "BLAKE2b" => (Self::Blake(512), 512),
             _ => return None,
-        })
+        };
+        let Some(n) = suffix else {
+            return Some((algorithm, full));
+        };
+        let bits = length(n)?;
+        if bits > full || !bits.is_multiple_of(8) {
+            return None;
+        }
+        // BLAKE2b configures the hash itself. Other tags select a prefix.
+        match algorithm {
+            Self::Blake(_) => Some((Self::Blake(bits), bits)),
+            _ if cksum => Some((algorithm, bits)),
+            _ => None,
+        }
     }
 
     fn accepts(self, other: Self) -> bool {
@@ -114,8 +123,10 @@ fn parse(
     let line = line.strip_prefix(b"\\").unwrap_or(line);
     let end = line.iter().position(|b| matches!(b, b' ' | b'\t' | b'('))?;
     let first = &line[..end];
-    let tag = std::str::from_utf8(first).ok().and_then(Algorithm::tagged);
-    let (algorithm, hash, name) = if let Some(alg) = tag {
+    let tag = std::str::from_utf8(first)
+        .ok()
+        .and_then(|label| Algorithm::tagged(label, cksum));
+    let (algorithm, hash, name) = if let Some((alg, _)) = tag {
         if selected.is_some_and(|a| !a.accepts(alg)) {
             return None;
         }
@@ -152,7 +163,11 @@ fn parse(
     };
     let expected = decode(hash, cksum)?;
     let record = Record {
-        algorithm: algorithm.with_size(expected.len() * 8)?,
+        algorithm: match tag {
+            Some((_, bits)) if expected.len() * 8 == bits => algorithm,
+            Some(_) => return None,
+            None => algorithm.with_size(expected.len() * 8)?,
+        },
         expected,
         name: if escaped {
             unescape(name)?
@@ -242,7 +257,7 @@ impl Options {
                 );
             }
             let status = match record.algorithm.digest(path) {
-                Ok((bytes, _)) if bytes == record.expected => {
+                Ok((bytes, _)) if bytes.starts_with(&record.expected) => {
                     report.verified += 1;
                     if self.quiet {
                         continue;
