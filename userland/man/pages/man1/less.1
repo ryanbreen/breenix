@@ -13,6 +13,8 @@ Start at the end. With +F keep displaying new data as it arrives.
 .TP
 .B \-R
 Allow color sequences through to the terminal.
+Without it, control characters show as ^X, U+0080 to U+009F as
+<U+009B>, and bytes that are not UTF-8 as <FF>.
 .TP
 .B \-S
 Clip long lines at the right edge instead of folding them.

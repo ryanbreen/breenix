@@ -64,16 +64,25 @@ fn escape(s: &[u8]) -> Option<usize> {
     }
 }
 
+/// U+0080 to U+009F. A terminal reads U+009B as the start of a sequence.
+fn upper_control(c: char) -> bool {
+    matches!(c, '\u{80}'..='\u{9f}')
+}
+
 pub fn printable(s: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
-    for &b in s {
-        if b.is_ascii_control() {
-            out.extend([b'^', b ^ 0x40]);
-        } else {
-            out.push(b);
+    for (i, unit) in s.unit_indices() {
+        match unit {
+            Unit::Scalar(c) if c.is_ascii_control() => out.extend([b'^', s[i] ^ 0x40]),
+            Unit::Scalar(c) if upper_control(c) => out.extend(code_point(c)),
+            _ => out.extend_from_slice(&s[i..i + unit.width()]),
         }
     }
     out
+}
+
+fn code_point(c: char) -> Vec<u8> {
+    format!("<U+{:04X}>", u32::from(c)).into_bytes()
 }
 
 impl Layout<'_, '_> {
@@ -190,6 +199,7 @@ impl Layout<'_, '_> {
             let mut consumed = bytes.len();
             let mut effect = None;
             let control;
+            let code;
             let spaces;
             let (part, cols) = match unit {
                 Unit::Scalar('\t') if tab != Processing::Control => {
@@ -228,7 +238,18 @@ impl Layout<'_, '_> {
                     }
                     (display, bu_screen::columns(display))
                 }
+                // The less 668 capture shows both as codes, and more(1) shows neither.
+                Unit::Scalar(c) if upper_control(c) && !opt.raw && !opt.more => {
+                    effect = Some(b'B');
+                    code = code_point(c);
+                    (&code[..], code.len())
+                }
                 Unit::Scalar(c) => (bytes, bu_locale::wcwidth(c).max(0) as usize),
+                Unit::Invalid(b) if !opt.more => {
+                    effect = Some(b'C');
+                    code = format!("<{b:02X}>").into_bytes();
+                    (&code[..], code.len())
+                }
                 Unit::Invalid(_) => (bytes, 1),
             };
             let pinned = original < opt.columns;
@@ -296,7 +317,7 @@ impl Layout<'_, '_> {
             let mut standout = selected && !opt.use_color;
             if let Some(kind) = effect {
                 let style = opt.style(kind);
-                standout |= kind == b'C' && *style == *b"\x1b[7m";
+                standout |= matches!(kind, b'B' | b'C') && *style == *b"\x1b[7m";
                 line.extend_from_slice(&style)
             }
             line.extend_from_slice(part);
