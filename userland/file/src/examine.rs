@@ -15,7 +15,8 @@ use std::{
     },
 };
 
-/// The text, and whether this operand makes the command fail.
+/// The text, and whether this operand makes the command fail. Bytes from inside
+/// a file are escaped, and names are not.
 pub fn describe(settings: &Settings, name: &OsStr) -> (Vec<u8>, bool) {
     let shown: &[u8] = if name == "-" {
         b"/dev/stdin"
@@ -28,7 +29,7 @@ pub fn describe(settings: &Settings, name: &OsStr) -> (Vec<u8>, bool) {
     };
     if name == "-" {
         return match standard_input(settings) {
-            Ok(text) => (text, false),
+            Ok(text) => (settings.escaped(text), false),
             Err(e) => (failure("ERROR: cannot read", &e), true),
         };
     }
@@ -68,7 +69,7 @@ pub fn describe(settings: &Settings, name: &OsStr) -> (Vec<u8>, bool) {
         }
     }
     match result {
-        Ok(text) => (text, false),
+        Ok(text) => (settings.escaped(text), false),
         Err(e) => (failure("ERROR: cannot read", &e), true),
     }
 }

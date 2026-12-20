@@ -39,6 +39,8 @@ Other differences have no row:
 - A ZIP file that has only local headers is still a ZIP file. The reference can
   call it data.
 - With `-e tar`, the reference adds fields of the first member.
+- The word in `BuildID[...]` follows from the length alone, as in the reference. A
+  linker can be given any bytes, so 8 of them are called `xxHash` by convention.
 - `-k` puts the same words in the first answer as without it. The reference
   drops the kind of text from a script's first answer.
 - `--extension` lists `gz/tgz` for gzip, where the reference adds names of other

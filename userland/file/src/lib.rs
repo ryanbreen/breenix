@@ -239,6 +239,18 @@ impl Settings {
         }
         Ok(())
     }
+    /// Escape each byte that is not printing ASCII. What a file holds is shown so.
+    fn escaped(&self, text: Vec<u8>) -> Vec<u8> {
+        if self.raw {
+            return text;
+        }
+        let mut shown = Vec::with_capacity(text.len());
+        for b in text {
+            let plain = b == b' ' || b.is_ascii_graphic();
+            octal(b, plain, &mut shown).expect("a vector takes every write");
+        }
+        shown
+    }
     fn exclude(&mut self, test: &[u8]) -> bool {
         match test {
             b"ascii" | b"text" => self.tests.text = false,
@@ -356,7 +368,8 @@ fn answer(
 ) -> io::Result<bool> {
     let (text, failed) = examine::describe(settings, name);
     let (label, width) = label(name, settings.raw);
-    if !settings.brief && widest.max(width) != 0 {
+    // A name of combining marks has no width, and still has a label.
+    if !settings.brief && (widest != 0 || !label.is_empty()) {
         out.write_all(if name == "-" { b"/dev/stdin" } else { &label })?;
         if settings.nuls > 0 {
             out.write_all(b"\0")?;
@@ -371,13 +384,13 @@ fn answer(
             bu_io::pad(out, b' ', pad + 1)?;
         }
     }
-    if settings.raw {
-        out.write_all(&text)?;
-    } else {
-        for &b in &text {
-            octal(b, b == b' ' || b.is_ascii_graphic(), out)?;
-        }
-    }
+    // The names and link targets in an answer are shown like labels, but only if
+    // all of it is UTF-8.
+    let text = match std::str::from_utf8(&text) {
+        Ok(text) => self::label(text.as_ref(), settings.raw).0,
+        Err(_) => settings.escaped(text),
+    };
+    out.write_all(&text)?;
     out.write_all(if settings.nuls < 2 { b"\n" } else { b"\0" })?;
     if settings.flush {
         out.flush()?;
