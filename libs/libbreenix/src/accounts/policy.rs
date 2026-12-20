@@ -157,20 +157,31 @@ fn exists(path: &Path) -> bool {
     !matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
-/// The sudoers text for an old policy that still waits for its migration. An
-/// old policy that sudo refused, because it is unsafe or does not parse, still
-/// gives no grants.
-pub fn unmigrated(root: &Path) -> Option<String> {
+/// The old policy, while it waits for its migration.
+fn waiting(root: &Path) -> Option<Result<Vec<Rule>, String>> {
     let etc = root.join("etc");
     let old = etc.join("sudo.policy");
     if exists(&etc.join("sudoers")) || exists(&etc.join(MIGRATED)) || !exists(&old) {
         return None;
     }
-    Some(translate(&read_policy(&old).unwrap_or_default()))
+    Some(read_policy(&old))
+}
+
+/// The sudoers text for an old policy that still waits for its migration. An
+/// old policy that sudo refused, because it is unsafe or does not parse, still
+/// gives no grants.
+pub fn unmigrated(root: &Path) -> Option<String> {
+    waiting(root).map(|rules| translate(&rules.unwrap_or_default()))
+}
+
+/// Why the old policy cannot be migrated. It waits, so that its repair brings
+/// its grants back.
+pub fn unusable(root: &Path) -> Option<String> {
+    waiting(root)?.err()
 }
 
 /// Write `/etc/sudoers` from the old policy, once. The old file stays for the
-/// generations that read it.
+/// generations that read it. An unusable one is an error, and it is left as it was.
 pub fn migrate(root: &Path) -> Result<(), String> {
     let etc = root.join("etc");
     let done = etc.join(MIGRATED);
@@ -178,7 +189,8 @@ pub fn migrate(root: &Path) -> Result<(), String> {
         return Ok(());
     }
     let _lock = super::Lock::acquire(root)?;
-    if let Some(text) = unmigrated(root) {
+    if let Some(rules) = waiting(root) {
+        let text = translate(&rules?);
         super::replace(root, "sudoers", text.as_bytes(), 0o440, &mut || Ok(()))?;
     }
     let io = |e: std::io::Error| format!("{}: {e}", done.display());

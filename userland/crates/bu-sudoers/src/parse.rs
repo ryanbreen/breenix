@@ -224,8 +224,22 @@ impl<'a> Parser<'a> {
         self.at += 2;
         Ok(byte)
     }
+    /// The same in a name, where `\xHH` is the byte with that number.
+    fn escaped_in_name(&mut self) -> Parsed<u8> {
+        let hex = |byte: u8| char::from(byte).to_digit(16).map(|digit| digit as u8);
+        if let Some(&[b'x', high, low]) = self.bytes.get(self.at + 1..self.at + 4) {
+            if let (Some(high), Some(low)) = (hex(high), hex(low)) {
+                self.at += 4;
+                return Ok(high << 4 | low);
+            }
+        }
+        self.escaped()
+    }
     /// The rest of a quoted string.
     fn quoted(&mut self) -> Parsed<Vec<u8>> {
+        self.quoted_with(Self::escaped)
+    }
+    fn quoted_with(&mut self, escaped: fn(&mut Self) -> Parsed<u8>) -> Parsed<Vec<u8>> {
         let mut text = Vec::new();
         loop {
             match self.peek() {
@@ -234,7 +248,7 @@ impl<'a> Parser<'a> {
                     self.at += 1;
                     return Ok(text);
                 }
-                Some(b'\\') => text.push(self.escaped()?),
+                Some(b'\\') => text.push(escaped(self)?),
                 Some(byte) => {
                     text.push(byte);
                     self.at += 1;
@@ -343,7 +357,7 @@ impl<'a> Parser<'a> {
                 b' ' | b'\t' | b'\n' | b',' | b':' | b'=' | b'(' | b')' | b'!' | b'"' | b'#' => {
                     break
                 }
-                b'\\' => name.push(self.escaped()?),
+                b'\\' => name.push(self.escaped_in_name()?),
                 _ => {
                     name.push(byte);
                     self.at += 1;
@@ -367,7 +381,7 @@ impl<'a> Parser<'a> {
     fn who(&mut self, kind: &str) -> Parsed<Who> {
         let start = self.at;
         let who = if self.next_is(b'"') {
-            self.quoted().and_then(|text| {
+            self.quoted_with(Self::escaped_in_name).and_then(|text| {
                 // Quotes hold the prefix too.
                 let mut inner = Parser {
                     bytes: &text,
@@ -546,6 +560,8 @@ impl<'a> Parser<'a> {
         }
         let path = self.pattern()?;
         let mut args: Option<Vec<u8>> = None;
+        // Escaped quotes are an argument.
+        let mut quotes = false;
         loop {
             self.blank();
             if matches!(self.peek(), None | Some(b'\n' | b'#' | b',' | b':')) {
@@ -554,7 +570,9 @@ impl<'a> Parser<'a> {
             if args.is_none() && self.peek() == Some(b'^') {
                 return Err("regular expressions are not supported".into());
             }
+            let start = self.at;
             let word = self.pattern()?;
+            quotes = args.is_none() && self.bytes[start..self.at] == *b"\"\"";
             let args = args.get_or_insert_with(Vec::new);
             if !args.is_empty() {
                 args.push(b' ');
@@ -568,7 +586,7 @@ impl<'a> Parser<'a> {
             path,
             match args {
                 None => Args::Any,
-                Some(args) if args == b"\"\"" => Args::None,
+                Some(_) if quotes => Args::None,
                 Some(args) => Args::Like(args),
             },
         ))

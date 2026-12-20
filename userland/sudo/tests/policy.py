@@ -105,6 +105,34 @@ def test_wrong_passwords():
     assert log().count("refused:password ") == count + 1, log()
 
 
+def test_a_guess_cannot_be_hidden():
+    policy("%wheel ALL=(root) ALL\n")
+    t = Terminal(SUDO, "true", uid=2002).expect(ASK)
+    kill = subprocess.run(["/bin/sh", "-c", f"kill -KILL {t.child.pid}"], user=2002, group=2002, extra_groups=(),
+                          capture_output=True)
+    assert kill.returncode != 0 and t.child.poll() is None, kill
+    t.send(GOOD + b"\n").end(0)
+
+
+def test_a_signal_during_the_check_ends_sudo():
+    policy("%wheel ALL=(root) ALL\n")
+    t = Terminal(SUDO, "-k", "sh", "-c", "echo RAN", uid=2002).password(GOOD, ASK)
+    # The echo comes back between the last byte of the password and the check.
+    end = time.monotonic() + 20
+    while not t.echo():
+        assert t.child.poll() is None and time.monotonic() < end, t.seen
+    t.child.send_signal(signal.SIGINT)
+    assert b"RAN" not in t.end(-signal.SIGINT)
+
+
+def test_a_password_that_must_be_changed():
+    policy("%wheel ALL=(root) ALL\n")
+    shadow("ub", 2, "0")
+    seen = Terminal(SUDO, "id", uid=2002).password(GOOD, ASK).end(1)
+    assert b"has expired; change it with passwd" in seen and b"uid=" not in seen, seen
+    assert "refused:password-expired" in last()
+
+
 def test_signals_restore_the_echo():
     policy("%wheel ALL=(root) ALL\n")
     t = Terminal(SUDO, "true", uid=2002).expect(ASK)
@@ -174,6 +202,15 @@ def test_unsafe_policies_refuse_everyone():
     assert plain("-n", "id", "-u")[0] == 1
     os.chmod("/etc/sudoers.d", 0o777)
     refused(b"/etc/sudoers.d is world writable")
+    # The name in the message has its own bytes.
+    odd = b"/etc/d\xff"
+    os.mkdir(odd)
+    os.chmod(odd, 0o777)
+    try:
+        policy(ROOT_RULE.encode() + b"@includedir " + odd + b"\n")
+        refused(odd + b" is world writable")
+    finally:
+        os.rmdir(odd)
 
 
 def test_identities():
@@ -281,6 +318,17 @@ def test_the_old_policy_is_migrated():
     # From here on the old file has no effect.
     Path("/etc/sudoers").unlink()
     assert b"no valid sudoers sources" in plain("-n", "-u", "ua", "id", **wheel)[2]
+    # An unusable one waits for its repair.
+    policy("")
+    Path("/etc/sudoers").unlink()
+    put(OLD, "permit ub as ua cmd /usr/bin/id nopass\n", 0o644)
+    done = subprocess.run(["/usr/sbin/visudo"], env={"EDITOR": "/bin/true"}, capture_output=True)
+    assert done.returncode == 1 and b"repair or remove it first" in done.stderr, done
+    assert plain("-n", "-u", "ua", "id", **wheel)[0] == 1
+    assert not Path("/etc/sudoers").exists() and not DONE.exists()
+    OLD.chmod(0o440)
+    assert subprocess.run(["/usr/sbin/visudo"], env={"EDITOR": "/bin/true"}, capture_output=True).returncode == 0
+    assert DONE.exists() and plain("-n", "-u", "ua", "id", "-u", **wheel)[1] == b"2001\n"
 
 
 def test_visudo():
@@ -301,6 +349,16 @@ def test_visudo():
     status, err = visudo(good + "ua ALL=(root\n", b"x\n")
     assert b"/etc/sudoers:3:" in err and b"What now? " in err, err
     assert Path("/etc/sudoers").read_text() == good and not Path("/etc/sudoers.tmp").exists()
+    # An include that sudo would refuse is an error, not a lockout.
+    put("/etc/sudoers.extra", "", 0o664)
+    os.makedirs("/etc/sudoers.more", exist_ok=True)
+    os.chmod("/etc/sudoers.more", 0o775)
+    for line, name in (("@include /etc/sudoers.extra\n", b"/etc/sudoers.extra"),
+                       ("@includedir /etc/sudoers.more\n", b"/etc/sudoers.more")):
+        status, err = visudo(good + line, b"x\n")
+        assert name + b" is group writable" in err and b"What now? " in err, err
+        assert Path("/etc/sudoers").read_text() == good
+        assert plain("-n", "id", "-u")[1] == b"0\n"
     done = subprocess.run(["/usr/sbin/visudo"], user=2001, group=2001, extra_groups=(), capture_output=True,
                           env={"EDITOR": "/tmp/edit"})
     assert done.returncode == 1 and Path("/etc/sudoers").read_text() == good, done

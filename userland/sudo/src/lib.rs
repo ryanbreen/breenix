@@ -21,11 +21,14 @@ use bu_login::{
 };
 use bu_sudoers::{Grant, Person, Policy, Wish};
 use bu_sys::{
+    handlers::caught,
     shell::{self, Fork},
     signal::{Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP},
 };
 use libbreenix::accounts::{
-    self, policy,
+    self,
+    parse::PasswordAge,
+    policy,
     session::{self, LoginDefs},
     Account, Database,
 };
@@ -600,6 +603,9 @@ impl Call<'_> {
         let error = |e: io::Error| fail(&[e.to_string().as_bytes()]);
         let _stop = Held::set(&[SIGTSTP], Sigaction::ignore()).map_err(error)?;
         let _ending = Held::set(&ENDING, Sigaction::counted()).map_err(error)?;
+        // The caller may send signals to a process with the caller's real ID,
+        // and a SIGKILL would hide a wrong guess from the log.
+        bu_sys::process::setuid(0).map_err(error)?;
         let prompt = self.prompt();
         let mut wrong = 0;
         while wrong < self.policy.defaults.passwd_tries {
@@ -622,20 +628,23 @@ impl Call<'_> {
                     return Err(self.refuse("password-input", &[why.as_bytes()]));
                 }
             };
-            // From here to the record the caller cannot end sudo and hide a
-            // guess.
+            // From here to the record a signal from the terminal has to wait.
             let unblock = input::all_signals().block().map_err(error)?;
             let found = session::inspect(root(), &self.caller.account.name);
             let checked = su::check(found, &secret).and_then(|status| {
-                if status.entry.password_matches(&secret.0) {
+                if status.age == PasswordAge::Current && status.entry.password_matches(&secret.0) {
                     return Ok(());
                 }
-                // The right password, but too old to be used.
+                // The right password, but it has to be changed first.
                 Err("password expired".into())
             });
             drop(secret);
             let Err(why) = checked else {
-                return unblock.restore().map_err(error);
+                unblock.restore().map_err(error)?;
+                return match ENDING.into_iter().find(|&sig| caught(sig) != 0) {
+                    Some(sig) => input::die(sig),
+                    None => Ok(()),
+                };
             };
             let logged = self.log(Some(&why.replace(' ', "-")));
             unblock.restore().map_err(error)?;

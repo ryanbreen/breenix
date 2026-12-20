@@ -216,26 +216,34 @@ impl Options {
         .map_err(|e| fail(&[b"write error: ", bu_diag::file_error(&e).as_bytes()]))
     }
 
-    /// Load the policy with the edited copies in place.
-    fn load(&self, drafts: &[Draft]) -> Result<Policy, (Vec<bu_sudoers::File>, Vec<Error>)> {
-        bu_sudoers::load(&self.path, &host(), &mut |path, directory| {
-            if directory {
-                return Ok(Vec::new());
-            }
-            match drafts.iter().find(|draft| draft.path == real(path)) {
-                Some(draft) => read(&draft.temp),
-                None => read(path),
-            }
+    /// Load the policy with the edited copies in place. `strict` also refuses
+    /// the owners and modes that sudo refuses. A copy gets the right ones when
+    /// it is installed.
+    fn load(
+        &self,
+        drafts: &[Draft],
+        strict: bool,
+    ) -> Result<Policy, (Vec<bu_sudoers::File>, Vec<Error>)> {
+        let strict = strict && self.owner && self.mode;
+        bu_sudoers::load(&self.path, &host(), &mut |path, directory| match drafts
+            .iter()
+            .find(|draft| draft.path == real(path))
+        {
+            Some(draft) => read(&draft.temp),
+            None if strict => bu_sudoers::trusted(path, directory),
+            None if directory => Ok(Vec::new()),
+            None => read(path),
         })
     }
 
     fn edit(&self) -> Result<(), u8> {
         if self.default {
-            policy::migrate(Path::new("/")).map_err(|why| fail(&[why.as_bytes()]))?;
+            policy::migrate(Path::new("/"))
+                .map_err(|why| fail(&[why.as_bytes(), b"; repair or remove it first"]))?;
         }
         let mut drafts = vec![Draft::open(&self.path)?];
         // The first look finds the files to edit, and those with errors.
-        let (defaults, files, errors) = match self.load(&drafts) {
+        let (defaults, files, errors) = match self.load(&drafts, false) {
             Ok(policy) => (policy.defaults, policy.files, Vec::new()),
             Err((files, errors)) => (Defaults::default(), files, errors),
         };
@@ -254,7 +262,7 @@ impl Options {
         for draft in &mut drafts {
             draft.edit(&editor, broken(&draft.path))?;
         }
-        while let Err((_, errors)) = self.load(&drafts) {
+        while let Err((_, errors)) = self.load(&drafts, true) {
             self.report(&errors);
             match question() {
                 b'x' => return Ok(()),

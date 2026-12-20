@@ -105,9 +105,19 @@ impl Loader<'_> {
             if fs::metadata(&target).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
                 return Ok(());
             }
-            let shown = target.to_string_lossy();
-            (self.read)(&target, true).map_err(|why| format!("{shown}{why}"))?;
-            let files = directory_files(&target).map_err(|e| format!("{shown}: {e}"))?;
+            let found = (self.read)(&target, true)
+                .and_then(|_| directory_files(&target).map_err(|e| format!(": {e}")));
+            let files = match found {
+                Ok(files) => files,
+                Err(why) => {
+                    errors.push(Error {
+                        file: target,
+                        at: None,
+                        why,
+                    });
+                    return Ok(());
+                }
+            };
             for file in files {
                 self.file(&file, (depth + 1, true), defaults, specs, errors);
             }

@@ -49,7 +49,7 @@ gets `/etc/sudoers` from it once. Reconciliation writes the same grants in
 reverse order, because the last matching rule decides in sudoers and the first
 one decided before. It adds the rule for root, which needed no rule before, and
 the include of `/etc/sudoers.d`. An old policy that sudo refused as a whole
-gives no grants. The marker `/etc/.sudo-policy-migrated` keeps the migration
+gives no grants and waits: after its repair the next reconciliation migrates it. The marker `/etc/.sudo-policy-migrated` keeps the migration
 from running again, and the old file stays for a rollback. Until the migration
 has run, sudo and visudo read the old file as its translation. <!-- claim-lint:ok: userland/sudo/tests/policy.py test_the_old_policy_is_migrated, and libs/libbreenix/src/etc_reconcile.rs -->
 

@@ -5,7 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use crate::crypto::sha256::sha256;
+use crate::{accounts::policy, crypto::sha256::sha256};
 
 const RECORD: &str = ".breenix-factory";
 type Result<T> = std::result::Result<T, String>;
@@ -118,6 +118,12 @@ fn parse_record(bytes: &[u8]) -> Result<(String, BTreeMap<String, String>)> {
     Ok((generation, hashes))
 }
 
+/// An old policy that cannot be read must not hold up the rest of `/etc`.
+fn migrate_sudo_policy(root: &Path) -> Result<()> {
+    if policy::unusable(root).is_some() { return Ok(()); }
+    policy::migrate(root)
+}
+
 pub fn reconcile(root: &Path, generation: &str, checkpoint: &mut dyn FnMut() -> Result<()>) -> Result<Vec<String>> {
     let factory = root.join("usr/share/factory/etc");
     let etc = root.join("etc");
@@ -127,13 +133,15 @@ pub fn reconcile(root: &Path, generation: &str, checkpoint: &mut dyn FnMut() -> 
     walk(&factory, "", &mut files)?;
     crate::accounts::reconcile_system(root, checkpoint)?;
     // Before the factory default could take the place of a local policy.
-    crate::accounts::policy::migrate(root)?;
+    migrate_sudo_policy(root)?;
     let mut writer = Writer(checkpoint);
     let mut conflicts = Vec::new();
     for (name, (bytes, mode)) in &files {
         if previous.0 == generation && !machine_owned(name) { continue; }
         let path = writer.parents(&etc, name)?;
         if matches!(name.as_str(), "passwd" | "group" | "shadow") { continue; }
+        // The default could grant what the waiting policy does not.
+        if name == "sudoers" && policy::unusable(root).is_some() { continue; }
         if !exists(&path)? { writer.write(&path, bytes, *mode)?; continue; }
         if machine_owned(name) { continue; }
         // A symlink or another kind is a local edit. Do not follow it.
@@ -193,7 +201,7 @@ pub fn prepare(root: &Path) -> Result<Vec<String>> {
             && fields.next().is_some_and(|options| options.split(',').next() == Some("rw"))
     })) {
         clear_volatile(root)?;
-        crate::accounts::policy::migrate(root)?;
+        migrate_sudo_policy(root)?;
         return Ok(Vec::new());
     }
     // Existing generations may predate new standard directories and log modes.
@@ -223,7 +231,7 @@ pub fn prepare(root: &Path) -> Result<Vec<String>> {
 /// the public etc-reconcile command's entry point after an administrator edit.
 pub fn reconcile_selected(root: &Path) -> Result<Vec<String>> {
     if !exists(&root.join("usr/share/factory/etc"))? {
-        crate::accounts::policy::migrate(root)?;
+        migrate_sudo_policy(root)?;
         return Ok(Vec::new());
     }
     let identity = root.join("usr/share/factory/generation");
@@ -306,21 +314,21 @@ mod tests {
     }
 
     #[test]
-    fn the_sudo_policy_migrates_once_and_before_the_factory_default() {
-        // Only root's own file is a policy, so this test's one, whoever runs
-        // it, gives no grants. The container test of sudo has the other case.
+    fn an_unusable_sudo_policy_waits_and_the_factory_default_does_not_replace_it() {
+        // Only root's own file with mode 0440 is a policy, so this test's one
+        // is unusable. The container test of sudo migrates a good one.
         let tree = Tree::new();
         fs::set_permissions(tree.0.join("etc"), fs::Permissions::from_mode(0o755)).unwrap();
         tree.factory("sudoers", b"%wheel ALL=(root) NOPASSWD: ALL\n");
         tree.put("etc/sudo.policy", b"permit %wheel as root\n");
         tree.apply("new");
-        let migrated = crate::accounts::policy::translate(&[]);
-        assert_eq!(tree.read("etc/sudoers"), migrated.as_bytes());
-        assert_eq!(tree.read("etc/sudo.policy"), b"permit %wheel as root\n");
-        // An administrator's policy stays, and a removed one is not migrated again.
-        fs::remove_file(tree.0.join("etc/sudoers")).unwrap();
-        assert_eq!(crate::accounts::policy::unmigrated(&tree.0), None);
+        assert!(policy::unusable(&tree.0).is_some() && policy::migrate(&tree.0).is_err());
+        assert!(!tree.0.join("etc/sudoers").exists() && !tree.0.join("etc/.sudo-policy-migrated").exists());
+        // sudo gives no grants meanwhile.
+        assert_eq!(policy::unmigrated(&tree.0), Some(policy::translate(&[])));
+        // An administrator's policy ends the wait and stays.
         tree.put("etc/sudoers", b"local\n");
+        assert_eq!(policy::unmigrated(&tree.0), None);
         tree.apply("later");
         assert_eq!(tree.read("etc/sudoers"), b"local\n");
     }

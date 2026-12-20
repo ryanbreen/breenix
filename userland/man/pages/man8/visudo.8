@@ -6,7 +6,7 @@ visudo \- edit the sudo policy safely
 .br
 .B visudo \-c [\-IOPqs] [[\-f] FILE]
 .SH DESCRIPTION
-visudo edits /etc/sudoers, or FILE, and then each file that it includes. It locks the files against a second visudo, gives the editor a copy with the suffix .tmp, and checks the whole policy with the edited copies in place. Only a policy without errors is installed. Each file is then replaced in one step.
+visudo edits /etc/sudoers, or FILE, and then each file that it includes. It locks the files against a second visudo, gives the editor a copy with the suffix .tmp, and checks the whole policy with the edited copies in place. Only a policy without errors is installed. For /etc/sudoers, or with both \-O and \-P, a file or include directory that sudo does not trust is an error too. Each file is then replaced in one step.
 .PP
 A file in an include directory is edited only when it has an error. Use \-f to edit such a file on its own.
 .PP

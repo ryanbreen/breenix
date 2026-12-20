@@ -134,6 +134,21 @@ fn the_last_matching_rule_decides() {
 }
 
 #[test]
+fn a_name_can_have_hexadecimal_escapes() {
+    let ua = person("ua", 2001, &[("ua", 2001), ("ops", 2100)]);
+    for (rule, allowed) in [
+        ("u\\x61 ALL=ALL", true),
+        ("\"\\x75a\" ALL=ALL", true),
+        ("%\\x6Fps ALL=ALL", true),
+        ("ALL, !u\\x61 ALL=ALL", false),
+        ("ua ALL=(ALL, !r\\x6fot) ALL", false),
+    ] {
+        let found = decide(&policy(rule), &ua, &root(), "/nowhere/a", &[]);
+        assert_eq!(found.is_some(), allowed, "{rule}");
+    }
+}
+
+#[test]
 fn runas_lists_cover_users_and_groups() {
     let ua = person("ua", 2001, &[("ua", 2001), ("ops", 2100)]);
     let ub = person("ub", 2002, &[("ub", 2002), ("tape", 26)]);
@@ -215,6 +230,8 @@ fn commands_match_by_real_directory_pattern_and_arguments() {
     assert!(
         ask("/n/a -x *", "/n/a", &["-x", "/y z"]) && !ask("/n/a -x *", "/n/a", &["-y", "-x", "z"])
     );
+    // Escaped quotes are an argument.
+    assert!(ask("/n/a \\\"\\\"", "/n/a", &["\"\""]) && !ask("/n/a \\\"\\\"", "/n/a", &[]));
     // Bytes that are not text match themselves and one `?`.
     let rules = read(b"ua ALL=/n/\xff, /n/b \xfe?").unwrap();
     let (ua, zero) = (person("ua", 1, &[]), root());

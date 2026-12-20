@@ -15,7 +15,7 @@ USERS ALL = [(RUNAS)] [TAG:]... COMMAND [, ...]
 When several rules match, the last one decides. So general rules come first, and exceptions follow them.
 .TP
 .B USERS
-A list, separated by commas, of user names, #UID, %GROUP, %#GID, and ALL. An exclamation mark before a member excludes it. Double quotes can hold a name with special characters.
+A list, separated by commas, of user names, #UID, %GROUP, %#GID, and ALL. An exclamation mark before a member excludes it. Double quotes can hold a name with special characters, and \exHH in a name is the byte with that hexadecimal number.
 .TP
 .B ALL
 The host. It is the only host that this version supports. A colon after the commands starts another host list for the same users.

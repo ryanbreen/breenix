@@ -7,6 +7,9 @@ fn run(root: &Path, args: &[String]) -> Result<(), String> {
     for name in libbreenix::etc_reconcile::reconcile_selected(root)? {
         println!("[etc-reconcile] kept local /etc/{}; wrote .factory sibling", name);
     }
+    if let Some(why) = libbreenix::accounts::policy::unusable(root) {
+        eprintln!("etc-reconcile: {why}; sudo refuses everyone but root until it is repaired");
+    }
     Ok(())
 }
 
