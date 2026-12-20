@@ -31,3 +31,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && ln -sf inetutils-inetd /usr/sbin/inetd \
     && test -x /usr/sbin/hwclock && test -x /usr/bin/ssh && test -x /usr/bin/openssl \
     && rm -rf /var/lib/apt/lists/*
+
+# The catalog cases of gettext and ngettext need a locale that is not C. The
+# fixture's catalog was built with msgfmt.
+RUN apt-get update && apt-get install -y --no-install-recommends gettext locales \
+    && dpkg-query -W -f='${Package}\t${Version}\n' gettext locales >> /usr/share/bcapture-versions \
+    && localedef -i fr_FR -f UTF-8 fr_FR.UTF-8 \
+    && rm -rf /var/lib/apt/lists/*

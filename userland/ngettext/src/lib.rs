@@ -1,16 +1,18 @@
 #![forbid(unsafe_code)]
 use bu_opt::{Arg, Spec};
-use std::{ffi::OsString, io::Write, os::unix::ffi::OsStrExt, process::ExitCode};
+use std::{borrow::Cow, ffi::OsString, io::Write, os::unix::ffi::OsStrExt, process::ExitCode};
 
 const HELP: &str = "Usage: ngettext [OPTION]... [TEXTDOMAIN] MSGID MSGID-PLURAL COUNT
-Print MSGID when COUNT is 1, and MSGID-PLURAL otherwise. Breenix reads no
-message catalogs, so the text stays untranslated.
-  -d, --domain=TEXTDOMAIN   Accepted. No catalog is looked up.
-  -c, --context=CONTEXT     Accepted. No catalog is looked up.
+Print the translation of a message in the form for COUNT. Without a translation,
+print MSGID when COUNT is 1, and MSGID-PLURAL otherwise.
+  -d, --domain=TEXTDOMAIN   Look in the catalogs of TEXTDOMAIN.
+  -c, --context=CONTEXT     Look for the message with this context.
   -e                        Expand backslash escapes, as echo -e does.
   -E                        Accepted for compatibility.
   -h, --help                Show this summary.
   -V, --version             Print the release.
+The variable TEXTDOMAIN also names the domain. TEXTDOMAINDIR names the directory
+of the catalogs, which is /usr/share/locale without it.
 ";
 
 const OPTIONS: &[Spec] = &[
@@ -39,21 +41,48 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     if has("version") {
         return diag.version(env!("CARGO_PKG_VERSION"), 0);
     }
-    let (one, many, count) = match parsed.operands[..] {
-        [one, many, count] | [_, one, many, count] => (one, many, count),
+    let value = |name| parsed.options.iter().rfind(|o| o.name == name)?.value;
+    let (domain, one, many, n) = match parsed.operands[..] {
+        [one, many, n] => (value("domain"), one, many, n),
+        [domain, one, many, n] => (Some(domain), one, many, n),
         [] | [_] | [_, _] => return diag.error("missing arguments", 1),
         _ => return diag.error("too many arguments", 1),
     };
-    // A count that is not a number, or does not fit, takes the plural.
-    let count = std::str::from_utf8(count.as_bytes().trim_ascii_start());
-    let single = count.is_ok_and(|count| count.parse() == Ok(1u64));
-    let message = if single { one } else { many }.as_bytes();
-    let result = bu_diag::stdout(|out| {
+    let n = count(n.as_bytes());
+    let text = |id| {
         if has("expand") {
-            out.write_all(&gettext::expand(message, false).0)
+            Cow::Owned(gettext::expand(id, false).0)
         } else {
-            out.write_all(message)
+            Cow::Borrowed(id)
         }
+    };
+    let id = text(one.as_bytes());
+    let translation = gettext::Messages::new(domain).translate(value("context"), &id, Some(n));
+    let message = match translation {
+        Some(translation) => translation.into(),
+        None if n == 1 => id,
+        None => text(many.as_bytes()),
+    };
+    diag.finish(bu_diag::stdout(|out| out.write_all(&message)), 0)
+}
+
+/// COUNT as strtoul(3) reads it, where a minus sign wraps. Text that is not a
+/// number, or does not fit, counts as 99, as observed with the reference.
+fn count(text: &[u8]) -> u64 {
+    let space = |b: &&u8| matches!(b, b' ' | b'\t'..=b'\r');
+    let text = &text[text.iter().take_while(space).count()..];
+    let (negative, digits) = match text {
+        [b'-', digits @ ..] => (true, digits),
+        [b'+', digits @ ..] => (false, digits),
+        digits => (false, digits),
+    };
+    let value = digits.iter().try_fold(0u64, |value, b| {
+        let digit = b.is_ascii_digit().then(|| u64::from(b - b'0'))?;
+        value.checked_mul(10)?.checked_add(digit)
     });
-    diag.finish(result, 0)
+    match value.filter(|_| !digits.is_empty()) {
+        Some(value) if negative => value.wrapping_neg(),
+        Some(value) => value,
+        None => 99,
+    }
 }

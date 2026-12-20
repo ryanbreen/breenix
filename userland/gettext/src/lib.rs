@@ -1,18 +1,24 @@
 #![forbid(unsafe_code)]
+mod catalog;
+mod messages;
+mod plural;
 use bu_opt::{Arg, Spec};
+pub use messages::Messages;
 use std::{borrow::Cow, ffi::OsString, io::Write, os::unix::ffi::OsStrExt, process::ExitCode};
 
 const HELP: &str = "Usage: gettext [OPTION]... [TEXTDOMAIN] MSGID
        gettext [OPTION]... -s [MSGID]...
-Print a message. Breenix reads no message catalogs, so it stays untranslated.
-  -d, --domain=TEXTDOMAIN   Accepted. No catalog is looked up.
-  -c, --context=CONTEXT     Accepted. No catalog is looked up.
+Print the translation of a message, or the message if there is none.
+  -d, --domain=TEXTDOMAIN   Look in the catalogs of TEXTDOMAIN.
+  -c, --context=CONTEXT     Look for the message with this context.
   -e                        Expand backslash escapes, as echo -e does.
   -E                        Accepted for compatibility.
   -n                        With -s, leave out the final newline.
   -s                        Print every MSGID, then a newline.
   -h, --help                Show this summary.
   -V, --version             Print the release.
+The variable TEXTDOMAIN also names the domain. TEXTDOMAINDIR names the directory
+of the catalogs, which is /usr/share/locale without it.
 ";
 
 const OPTIONS: &[Spec] = &[
@@ -43,24 +49,35 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     if has("version") {
         return diag.version(env!("CARGO_PKG_VERSION"), 0);
     }
+    let value = |name| parsed.options.iter().rfind(|o| o.name == name)?.value;
     let script = has("shell-script");
-    let messages = match &parsed.operands[..] {
+    let mut domain = value("domain");
+    let ids = match &parsed.operands[..] {
         all if script => all,
         [] => return diag.error("missing arguments", 1),
-        [message] | [_, message] => std::slice::from_ref(message),
+        [id] => std::slice::from_ref(id),
+        [operand, id] => {
+            domain = Some(*operand);
+            std::slice::from_ref(id)
+        }
         _ => return diag.error("too many arguments", 1),
     };
+    let mut catalogs = Messages::new(domain);
     let mut newline = script && !has("no-newline");
     let result = bu_diag::stdout(|out| {
-        for (i, message) in messages.iter().enumerate() {
+        for (i, id) in ids.iter().enumerate() {
             if i != 0 {
                 out.write_all(b" ")?;
             }
-            let mut text = Cow::Borrowed(message.as_bytes());
+            let mut text = Cow::Borrowed(id.as_bytes());
             if has("expand") {
                 let (expanded, stop) = expand(&text, true);
                 text = expanded.into();
                 newline &= !stop;
+            }
+            // Escapes in a translation stay as they are.
+            if let Some(translation) = catalogs.translate(value("context"), &text, None) {
+                text = translation.into();
             }
             out.write_all(&text)?;
         }
