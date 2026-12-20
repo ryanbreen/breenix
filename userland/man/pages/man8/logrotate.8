@@ -1,0 +1,45 @@
+.TH LOGROTATE 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+logrotate \- rotate numbered log archives
+.SH SYNOPSIS
+.B logrotate [-dfv] [-s STATE] [-l LOG] CONFIG ...
+.SH DESCRIPTION
+Each block names logs before an opening brace. Put each directive and the closing brace on a separate line.
+Use absolute paths or double quotes around relative names. A pattern in the last component selects matching files.
+An include directive reads a file or a directory in name order.
+.PP
+Use hourly, daily, weekly, monthly, yearly, or size N to choose a trigger.
+The size suffixes k, M, and G count powers of 1024.
+Use minsize and maxsize to constrain time triggers.
+A new time record starts at the current time.
+.PP
+Set rotate N to keep N generations. The default discards the old log.
+Use create with an optional octal mode to replace a renamed file, copy to keep the original, or copytruncate to empty it after copying.
+Writers can lose data between copying and truncating.
+Compress writes gzip archives. Delaycompress leaves the newest one plain.
+Missingok tolerates absent files, and notifempty leaves empty logs alone.
+Write directive names in lowercase.
+.SH OPTIONS
+.TP
+.B \-f, \-\-force
+Rotate eligible files regardless of size or the last rotation.
+.TP
+.B \-d, \-\-debug
+Explain decisions on standard error without modifying logs or state.
+.TP
+.B \-s, \-\-state FILE
+Store dates here. The default is /var/lib/logrotate/status. Use /dev/null to disable persistence.
+.TP
+.B \-\-skip-state-lock
+Leave coordination to the caller.
+.TP
+.B \-\-wait-for-state-lock
+Wait for the current state writer. Otherwise lock contention exits with status 3.
+.TP
+.B \-v, \-\-verbose
+Explain each decision.
+.TP
+.B \-l, \-\-log FILE
+Write progress to a fresh log.
+.SH LIMITS
+Use trusted directories. Linked logs, mail delivery, ownership directives, date suffixes, and rotation scripts are unsupported.

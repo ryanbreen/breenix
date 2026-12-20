@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "path": "tab",
+      "kind": "file",
+      "mode": "0600",
+      "text": "@monthly 0 month echo ok\n"
+    }
+  ]
+}

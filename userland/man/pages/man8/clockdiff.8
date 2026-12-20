@@ -1,0 +1,24 @@
+.TH CLOCKDIFF 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+clockdiff \- measure clock offset with ICMP
+.SH SYNOPSIS
+.B clockdiff [-o | \-o1] [-I | \-T FORMAT] DESTINATION
+.SH DESCRIPTION
+Send an IPv4 timestamp request and compare the remote receive and transmit times with the local endpoints.
+Positive values mean the remote clock leads. A raw socket requires permission.
+A pipe receives epoch seconds and two offsets in milliseconds, using both remote timestamps and then the receive timestamp alone.
+.SH OPTIONS
+.TP
+.B \-o
+Request four prespecified IPv4 timestamps on an echo exchange.
+.TP
+.B \-o1
+Use one remote timestamp between two local stamps.
+.TP
+.B \-T, \-\-time-format FORMAT
+Choose ctime or iso for terminal dates.
+.TP
+.B \-I
+Select iso.
+.SH LIMITS
+One exchange supplies the estimate. IP timestamp options require kernel and peer support.
