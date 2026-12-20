@@ -1,15 +1,19 @@
 //! Expand the start of a compressed file, for -z and -Z.
-use std::io::{self, Write};
+use std::{
+    cell::Cell,
+    io::{self, Write},
+};
 
-/// Keeps the first bytes, and then fails to stop the decoder.
-struct Start {
+/// Keeps the first bytes of the first member, and then fails to stop the decoder.
+struct Start<'a> {
     bytes: Vec<u8>,
     limit: usize,
+    ended: &'a Cell<bool>,
 }
-impl Write for Start {
+impl Write for Start<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         let room = self.limit - self.bytes.len();
-        if room == 0 && !data.is_empty() {
+        if self.ended.get() || room == 0 && !data.is_empty() {
             return Err(io::ErrorKind::WriteZero.into());
         }
         let taken = data.len().min(room);
@@ -22,11 +26,14 @@ impl Write for Start {
 }
 
 /// Gives the contents if these bytes are compressed. A damaged file still gives
-/// the part before the damage, and it fails only without one.
+/// the part before the damage, and it fails only without one. Later members can
+/// hold something else, so only the first one counts, as in the reference.
 pub fn unpack(head: &[u8], limit: usize) -> Option<Result<Vec<u8>, String>> {
+    let ended = Cell::new(false);
     let mut out = Start {
         bytes: Vec::new(),
         limit,
+        ended: &ended,
     };
     let reason = |e: io::Error| match e.kind() {
         io::ErrorKind::UnexpectedEof => "File too short".to_owned(),
@@ -35,12 +42,14 @@ pub fn unpack(head: &[u8], limit: usize) -> Option<Result<Vec<u8>, String>> {
     let (library, result) = match head {
         [0x1f, 0x8b, ..] => {
             let mut work = bu_flate::Work::default();
-            let format = bu_flate::Format::Gzip;
-            let result = bu_flate::decode(&mut &head[..], &mut out, format, &mut work);
+            let result = bu_flate::decode_member(&mut &head[..], &mut out, &mut work);
             ("zlib", result.map(drop).map_err(reason))
         }
         [b'B', b'Z', b'h', ..] => {
-            let result = bu_bzip2::decode(head, &mut out, &mut Default::default());
+            let mut meter = Default::default();
+            // Only the end of a member has no block number.
+            let seen = |block: Option<u64>, _, _| ended.set(ended.get() || block.is_none());
+            let result = bu_bzip2::decode_observed(head, &mut out, &mut meter, false, seen);
             let reason = |e| match e {
                 bu_bzip2::DecodeError::Io(e) => reason(e),
                 bu_bzip2::DecodeError::Truncated => "File too short".to_owned(),
@@ -52,15 +61,29 @@ pub fn unpack(head: &[u8], limit: usize) -> Option<Result<Vec<u8>, String>> {
             let options = bu_xz::Options {
                 format: bu_xz::Format::Xz,
                 memory: 128 * bu_xz::MIB,
+                single: true,
                 ..Default::default()
             };
             let result = bu_xz::decode(head, &mut out, options, &mut Default::default());
             ("xzlib", result.map_err(reason))
         }
+        [b'P', b'K', 3, 4, ..] => {
+            let mut work = bu_flate::Work::default();
+            match bu_flate::unzip(&mut &head[..], &mut out, &mut work) {
+                // Several files have no one answer, and some methods no decoder.
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                    let reason = e.to_string();
+                    let reason = reason.split(" -- ").next().unwrap_or_default();
+                    return Some(Err(format!("zip: {reason}")));
+                }
+                result => ("zip", result.map(drop).map_err(reason)),
+            }
+        }
+        [0x28, 0xb5, 0x2f, 0xfd, ..] => return Some(Err("zstd: not supported".to_owned())),
         _ => return None,
     };
     Some(match result {
-        Err(reason) if out.bytes.is_empty() => Err(format!("{library}: {reason}")),
+        Err(reason) if out.bytes.is_empty() && !ended.get() => Err(format!("{library}: {reason}")),
         _ => Ok(out.bytes),
     })
 }

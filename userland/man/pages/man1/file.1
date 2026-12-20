@@ -73,7 +73,9 @@ Follow symbolic links. This is the default if POSIXLY_CORRECT is set.
 Describe symbolic links themselves. This is the default otherwise.
 .TP
 .B \-z, \-\-uncompress
-Look inside gzip, bzip2, and xz files, and put the compression in parentheses.
+Look inside gzip, bzip2, and xz files, and ZIP files that hold one file. Put the
+compression in parentheses. Only the first member of a stream counts. The answer
+for a Zstandard file, and for a ZIP file with more files, is an ERROR.
 .TP
 .B \-Z, \-\-uncompress\-noreport
 Look inside, and leave the compression out.
