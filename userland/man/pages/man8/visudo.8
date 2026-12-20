@@ -8,7 +8,9 @@ visudo \- edit the sudo policy safely
 .SH DESCRIPTION
 visudo edits /etc/sudoers, or FILE, and then each file that it includes. It locks the files against a second visudo, gives the editor a copy with the suffix .tmp, and checks the whole policy with the edited copies in place. Only a policy without errors is installed. For /etc/sudoers, or with both \-O and \-P, a file or include directory that sudo does not trust is an error too. Each file is then replaced in one step.
 .PP
-If a .tmp file already exists, visudo names it and stops before starting the editor. Check the saved draft before moving it aside. If the editor replaces the draft and the edit is abandoned, visudo leaves that replacement in place.
+If a .tmp file already exists, visudo names it and stops before starting the editor. Check the saved draft before moving it aside. If another visudo is editing a new file, visudo reports that file as busy instead.
+.PP
+Every .tmp file that remains when visudo ends was made during this run, either by visudo or by the editor saving over the draft. visudo removes each one when it leaves without changes, when an installation fails, and when SIGHUP, SIGINT, SIGQUIT, or SIGTERM ends it. In the last case visudo then ends by that signal. A failed installation also puts back every file already installed, so the edits are lost. Only a replacement left by an editor that failed, or one that is not a regular file with a single name, stays in place. visudo ignores SIGINT and SIGQUIT while the editor runs, because the terminal sends them to the editor too.
 .PP
 A file in an include directory is edited only when it has an error. Use \-f to edit such a file on its own.
 .PP
