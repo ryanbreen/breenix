@@ -451,6 +451,24 @@
     {"id": "level-4", "argv": ["-4", "-T1"], "source": "gnu"},
     {"id": "level-5", "argv": ["-5", "-T1"], "source": "gnu"},
     {"id": "level-7", "argv": ["-7", "-T1"], "source": "gnu"},
-    {"id": "level-8", "argv": ["-8", "-T1"], "source": "gnu"}
+    {"id": "level-8", "argv": ["-8", "-T1"], "source": "gnu"},
+    {
+      "id": "cve-2020-22916-bomb",
+      "argv": [
+        "-t",
+        "bomb.xz"
+      ],
+      "source": "manual",
+      "fixture": "cve-2020-22916-bomb",
+      "timeout_ms": 20000
+    },
+    {
+      "id": "cve-2025-31115-threads",
+      "argv": [
+        "-t",
+        "-T2"
+      ],
+      "source": "manual"
+    }
   ]
 }

@@ -343,6 +343,67 @@
       ],
       "source": "gnu",
       "cross_decode": true
+    },
+    {
+      "id": "cve-2005-1228-parent-name",
+      "argv": [
+        "-dN",
+        "dest/a.gz"
+      ],
+      "source": "manual",
+      "fixture": "cve-2005-1228-parent-name",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2005-1228-rooted-name",
+      "argv": [
+        "-dN",
+        "dest/a.gz"
+      ],
+      "source": "manual",
+      "fixture": "cve-2005-1228-rooted-name",
+      "tree": [
+        "dest",
+        "outside"
+      ]
+    },
+    {
+      "id": "cve-2010-0001-first-code",
+      "argv": [
+        "-dc"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "cve-2006-4334-huffman-tree",
+      "argv": [
+        "-dc"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "cve-2006-4335-lzh-table",
+      "argv": [
+        "-dc"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "cve-2009-2624-crowded-codes",
+      "argv": [
+        "-dc"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "cve-2021-28831-far-match",
+      "argv": [
+        "-dc"
+      ],
+      "source": "manual"
     }
   ]
 }

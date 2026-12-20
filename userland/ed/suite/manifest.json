@@ -207,6 +207,20 @@
         "-s"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "cve-2008-3916-long-name",
+      "argv": [
+        "-s"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "cve-2017-5357-bad-expression",
+      "argv": [
+        "-s"
+      ],
+      "source": "manual"
     }
   ]
 }

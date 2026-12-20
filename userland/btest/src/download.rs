@@ -8,7 +8,7 @@ use std::{
 fn request(stream: &TcpStream, verb: &[u8], path: &[u8]) -> io::Result<Vec<u8>> {
     Ok(fields(stream, verb, path)?.to_ascii_lowercase())
 }
-fn fields(stream: &TcpStream, verb: &[u8], path: &[u8]) -> io::Result<Vec<u8>> {
+pub(super) fn fields(stream: &TcpStream, verb: &[u8], path: &[u8]) -> io::Result<Vec<u8>> {
     stream.set_read_timeout(Some(TIME))?;
     stream.set_write_timeout(Some(TIME))?;
     let mut input = BufReader::new(stream).take(8192);

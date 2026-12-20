@@ -131,6 +131,47 @@
       ],
       "source": "gnu"
     },
-    {"id": "number", "argv": ["-an", "hi", "raw"], "source": "gnu", "fixture": "members"}
+    {"id": "number", "argv": ["-an", "hi", "raw"], "source": "gnu", "fixture": "members"},
+    {
+      "id": "cve-2022-1271-newline-name",
+      "argv": [
+        "-H",
+        "hit",
+        {
+          "hex": "610a772070776e65640a3b6563686f2078203e70776e65643b2e677a"
+        }
+      ],
+      "source": "manual",
+      "fixture": "cve-2022-1271-newline-name",
+      "tree": [
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2005-0758-shell-name",
+      "argv": [
+        "-H",
+        "hit",
+        "a|;echo x >pwned;&.gz"
+      ],
+      "source": "manual",
+      "fixture": "cve-2005-0758-shell-name",
+      "tree": [
+        "pwned"
+      ]
+    },
+    {
+      "id": "cve-2015-4035-semicolon-name",
+      "argv": [
+        "-H",
+        "hit",
+        "a;echo x >pwned"
+      ],
+      "source": "manual",
+      "fixture": "cve-2015-4035-semicolon-name",
+      "tree": [
+        "pwned"
+      ]
+    }
   ]
 }

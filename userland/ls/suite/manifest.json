@@ -120,6 +120,28 @@
       "argv": ["-R", "--color=always", "-I[012]", "/proc/self/fd"],
       "source": "gnu",
       "env": {"LS_COLORS": "ln=target:di=34:or=31"}
+    },
+    {
+      "id": "cve-2003-0853-width",
+      "argv": [
+        "-C",
+        "-w",
+        "18446744073709551615",
+        "d"
+      ],
+      "source": "manual",
+      "fixture": "cve-2003-0853-width"
+    },
+    {
+      "id": "cve-2003-0854-width-memory",
+      "argv": [
+        "-x",
+        "-w",
+        "2147483647",
+        "d"
+      ],
+      "source": "manual",
+      "fixture": "cve-2003-0854-width-memory"
     }
   ]
 }

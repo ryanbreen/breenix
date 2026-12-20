@@ -823,6 +823,25 @@
       ],
       "source": "gnu",
       "fixture": "fragments"
+    },
+    {
+      "id": "cve-2012-5667-long-line",
+      "argv": [
+        "-c",
+        "b$"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "cve-2015-1345-short-text",
+      "argv": [
+        "-F",
+        "-e",
+        "aaaaaaaaaaaaaaab",
+        "-e",
+        "cab"
+      ],
+      "source": "manual"
     }
   ]
 }

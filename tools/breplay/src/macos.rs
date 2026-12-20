@@ -164,6 +164,10 @@ pub fn command(
         if program == "wget" && case.id == "binary" {
             profile.push_str(r#"(allow network-outbound (remote tcp "localhost:49408"))"#);
         }
+        if program == "wget" && case.id == "cve-2021-31879-redirect-login" {
+            // The redirect names localhost, so the second host differs.
+            profile.push_str(r#"(allow file-read-data (literal "/private/etc/hosts"))"#);
+        }
     }
     if program == "inetd" && case.id == "dispatch" {
         profile.push_str(r#"(allow network-bind network-inbound (local tcp "localhost:*"))"#);

@@ -37,6 +37,20 @@
       ],
       "source": "gnu"
     },
-    {"id": "defaults", "argv": ["-fc", "a.lzma", "b.xz"], "source": "gnu", "fixture": "defaults", "tree": ["a.lzma", "b.xz"]}
+    {"id": "defaults", "argv": ["-fc", "a.lzma", "b.xz"], "source": "gnu", "fixture": "defaults", "tree": ["a.lzma", "b.xz"]},
+    {
+      "id": "cve-2021-42374-first-match",
+      "argv": [
+        "-c"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "cve-2021-42374-dictionary",
+      "argv": [
+        "-c"
+      ],
+      "source": "manual"
+    }
   ]
 }
