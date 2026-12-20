@@ -352,7 +352,10 @@ _=>"[ARCHIVE]\nWrite the first member of a ZIP or gzip stream.",
             _ => extract_first(io::stdin().lock()),
         }.map(|()| 0);
     }
-    let a = Args::parse(cmd, args)?;
+    let mut a = Args::parse(cmd, args)?;
+    if cmd == "zip" && a.paths.is_empty() && !io::stdout().is_terminal() {
+        a.paths.extend([b"-".to_vec(), b"-".to_vec()]);
+    }
     let mut name = a
         .paths
         .first()

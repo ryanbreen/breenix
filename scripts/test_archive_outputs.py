@@ -1,4 +1,5 @@
 """Run with python3 -m unittest scripts.test_archive_outputs after a host release build."""
+import io
 import json
 import os
 from pathlib import Path
@@ -144,3 +145,7 @@ class Archives(unittest.TestCase):
         result = self.invoke("zip", "x.zip", "-x", "*.tmp", "-i", "ok", "-q", "ok")
         self.assertEqual(result.stdout, b"")
         self.assertEqual(members(self.dir / "x.zip"), {"ok": b"x"})
+
+    def test_filter(self):
+        result = self.invoke("zip", "-7", data=b"abc\n")
+        self.assertEqual(members(io.BytesIO(result.stdout)), {"-": b"abc\n"})
