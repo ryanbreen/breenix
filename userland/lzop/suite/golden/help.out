@@ -1,0 +1,37 @@
+Usage: lzop [OPTION]... [FILE]...
+Compress each FILE into FILE.lzo, or reverse that, and keep the input.
+With no FILE, or with -, read standard input and write standard output.
+  -1, --fast             Use the fastest level
+  -2 to -6               Use the default level, 3
+  -7, -8, -9, --best     Search longer for smaller output
+  -d, --decompress       Restore the original data
+  -x, --extract          Like -d -P -p: restore stored paths here
+  -t, --test             Check the data and write nothing
+  -l, --list             Print the sizes, ratio, and name of each member
+  -c, --stdout           Write to standard output
+  -o, --output FILE      Write everything to FILE
+  -p[DIR], --path DIR    Put output files in DIR (default: the current one)
+  -f, --force            Replace output files, and allow output to a terminal
+  -k, --keep             Keep the input files (default)
+  -U, --unlink           Remove each input file after success
+  -n, --no-name          Name the output after the input file (default)
+  -N, --name             Name the output as the compressed file says
+  -P                     Store and restore relative paths
+  -S, --suffix SUFFIX    Use SUFFIX in place of .lzo
+  -F, --no-checksum      Neither store nor check sums of the data
+  -C, --checksum         Store an Adler-32 sum (default). Twice: also of
+                         the compressed data
+      --crc32            Store CRC-32 sums in place of Adler-32 sums
+      --filter NUMBER    Compress differences between bytes NUMBER apart
+      --no-mode          Do not restore permissions from the compressed file
+      --no-time          Do not restore the time from the compressed file
+      --no-stdin         Do not read standard input when no FILE is named
+      --no-warn          Print no warnings
+      --ignore-warn      Print no warnings, and exit with 0 despite them
+  -T, --threads NUMBER   Accepted for compatibility. One thread does the work
+  -q, --quiet            Print errors only
+  -v, --verbose          Name each file
+  -h, --help             Print this text
+  -L, --license          Print the license
+  -V, --version          Print the release
+The variable LZOP can hold options that do not select an operation or file.

@@ -353,6 +353,7 @@ dependencies = [
  "lsusb",
  "lzcat",
  "lzma",
+ "lzop",
  "man",
  "mcookie",
  "md5sum",
@@ -768,6 +769,13 @@ dependencies = [
  "bu-utmp",
  "bu-vt",
  "libbreenix",
+]
+
+[[package]]
+name = "bu-lzo"
+version = "0.1.0"
+dependencies = [
+ "bu-crc",
 ]
 
 [[package]]
@@ -2375,6 +2383,17 @@ name = "lzma"
 version = "0.1.4"
 dependencies = [
  "xz",
+]
+
+[[package]]
+name = "lzop"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-lzo",
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
 ]
 
 [[package]]

@@ -1,0 +1,2 @@
+{prog}: invalid number of threads: 0
+Try '{prog} --help' for more information.

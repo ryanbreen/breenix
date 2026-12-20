@@ -1,0 +1,2 @@
+{prog}: cannot use both '-o' and '-S'
+Try '{prog} --help' for more information.

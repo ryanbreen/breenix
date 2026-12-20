@@ -1,0 +1,2 @@
+{prog}: both '-c' and '-U' given (use '-f' to force)
+Try '{prog} --help' for more information.

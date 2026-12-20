@@ -1,0 +1,5 @@
+method      compressed  uncompr. ratio uncompressed_name
+LZO1X-1            34        38  89.5% stored
+LZO1X-1             4         4 100.0% rÿw
+LZO1X-1            28        28 100.0% one
+                   66        70  94.3% (totals -- 3 files)

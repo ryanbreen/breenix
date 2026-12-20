@@ -1,0 +1,5 @@
+method      compressed  uncompr. ratio uncompressed_name
+LZO1X-1            34        38  89.5% a
+LZO1X-1             0         0   0.0% empty
+LZO1X-1            34        38  89.5% odd.raw
+                   68        76  89.5% (totals -- 3 files)

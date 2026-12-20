@@ -1,0 +1,148 @@
+.TH LZOP 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+lzop \- compress files quickly or restore lzop files
+.SH SYNOPSIS
+.B lzop [\-dxtl1\-9cfkUnNPqvFC] [\-o FILE] [\-p[DIR]] [\-S SUFFIX] [FILE ...]
+.SH DESCRIPTION
+Compress each FILE into a new file with the suffix .lzo, and keep the input.
+The new file gets the permissions and the time of its input. With no FILE, or
+with a single dash, read standard input and write standard output.
+.PP
+An existing output file stops that conversion unless you give \-f. Output gets
+its final name only after all checks pass. If the data is damaged, an existing
+file stays as it was, even with \-f.
+.PP
+To restore, strip .lzo or .lzop, in any letter case, or change .tzo to .tar.
+A file can hold several members. When these go to separate files, their names
+come from the compressed file.
+.SH OPTIONS
+.SS Operations
+.TP
+.B \-d, \-\-decompress, \-\-uncompress
+Restore the original data.
+.TP
+.B \-x, \-\-extract
+Restore the stored paths below the current directory, like \-dPp.
+.TP
+.B \-t, \-\-test
+Check the data and write nothing. Each result goes to standard error.
+.TP
+.B \-l, \-\-list
+Print the method, sizes, ratio, and output name of each member. With \-v,
+print its time as well. With \-q, omit the headings and totals.
+.TP
+.B \-h, \-\-help
+Print a summary of the options.
+.TP
+.B \-V, \-\-version
+Print the release.
+.TP
+.B \-L, \-\-license
+Print the license.
+.SS Compression
+.TP
+.B \-1, \-\-fast
+Use the fastest level.
+.TP
+.B \-2 through \-6
+Use the default level, which is \-3. These five are the same.
+.TP
+.B \-7, \-8, \-9, \-\-best
+Search longer for smaller output. All levels restore at about the same speed.
+.TP
+.B \-C, \-\-checksum
+Store an Adler-32 sum of the data in each block. This is the default. Give it
+twice to store a sum of the compressed data too, except with \-\-filter.
+.TP
+.B \-F, \-\-no\-checksum
+Store no sums. When restoring, do not check them. A test still does.
+.TP
+.B \-\-crc32
+Store CRC-32 sums in place of Adler-32 sums.
+.TP
+.B \-\-filter=NUMBER
+Compress the differences between bytes that are NUMBER apart, from 1 to 16.
+This can help with samples of a fixed size, such as sound.
+.TP
+.B \-T, \-\-threads=NUMBER
+Accepted for compatibility. One thread does the work.
+.SS Output files
+.TP
+.B \-c, \-\-stdout, \-\-to\-stdout
+Write to standard output.
+.TP
+.B \-o, \-\-output=FILE
+Write everything to FILE. It appears only after all inputs succeed. Data for
+an existing device or pipe waits in TMPDIR, or in /tmp, until then.
+.TP
+.B \-p[DIR], \-\-path=DIR
+Put output files in DIR. Without DIR, use the current directory.
+.TP
+.B \-f, \-\-force
+Replace existing output files. If the name is a symbolic link, replace what it
+leads to. Also allow compressed data on a terminal. A file that is itself an
+input is never replaced.
+.TP
+.B \-S, \-\-suffix=SUFFIX
+Use SUFFIX in place of .lzo. Suffixes of other archive formats, such as .gz,
+are refused.
+.TP
+.B \-n, \-\-no\-name
+Name each restored file after its compressed file. This is the default.
+.TP
+.B \-N, \-\-name
+Use the name stored in the compressed file, without its directories.
+.TP
+.B \-P
+Store the path of each input, or restore it and create its directories. A
+stored path with an empty, dot, or dot-dot part is ignored.
+.TP
+.B \-\-no\-mode, \-\-no\-time
+Give a restored file the permissions or the time of the compressed file, not
+the stored ones.
+.SS Input files
+.TP
+.B \-k, \-\-keep
+Keep the inputs. This is the default, and it overrides \-U.
+.TP
+.B \-U, \-\-unlink, \-\-delete
+Remove each input after its output is complete. With \-c, this needs \-f. An
+input with other bytes after its last member stays. With \-o, all inputs then
+stay.
+.TP
+.B \-\-no\-stdin
+Fail if no FILE is named.
+.SS Messages
+.TP
+.B \-q, \-\-quiet, \-\-silent
+Print errors only. The later of \-q and \-v wins.
+.TP
+.B \-v, \-\-verbose
+Name each file. With \-t, repeat it to print output names too.
+.TP
+.B \-\-no\-warn
+Print no warnings. The exit status stays the same.
+.TP
+.B \-\-ignore\-warn
+Print no warnings, and do not let them change the exit status.
+.SH ENVIRONMENT
+LZOP can hold options, separated by white space. They apply before those on
+the command line. Options that select an operation or an output are refused.
+.SH EXIT STATUS
+Exit 0 on success, 1 after an error, and 2 after a warning. An input that ends
+too early stops the run. After other errors, the remaining inputs still run.
+.SH NOTES
+Set-user-ID and set-group-ID bits are never restored.
+.PP
+If one member of a compressed file is damaged, or cannot have its name, no
+member is restored and existing files stay as they were. Use \-c to see the
+members before the damage.
+.SH EXAMPLE
+.EX
+lzop -9 notes
+lzop -tv notes.lzo
+tar -cf - project | lzop > project.tzo
+lzop -dc project.tzo | tar -xf -
+.EE
+.SH SEE ALSO
+gzip(1), bzip2(1), xz(1), tar(1)

@@ -1,0 +1,5 @@
+testing bad.lzo
+{prog}: bad.lzo: Checksum error
+ FAILED
+{prog}: not.lzo: not a lzop file
+testing a.lzo OK

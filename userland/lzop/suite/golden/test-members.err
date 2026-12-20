@@ -1,0 +1,7 @@
+{prog}: two.lzo: warning: this is a multipart archive (try option '-N')
+testing two.lzo [one] OK
+testing two.lzo [two] OK
+testing joined.lzo [joined] OK
+{prog}: joined.lzo: warning: this is a multipart archive (try option '-N')
+testing joined.lzo [two] OK
+2 files were successfully tested [containing 4 files]

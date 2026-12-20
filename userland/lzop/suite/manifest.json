@@ -1,0 +1,1221 @@
+{
+ "format": 1,
+ "program": "lzop",
+ "binary": "lzop",
+ "cases": [
+  {
+   "id": "level-1",
+   "argv": [
+    "-1c",
+    "member"
+   ],
+   "source": "gnu",
+   "fixture": "compressed-member"
+  },
+  {
+   "id": "level-2",
+   "argv": [
+    "-2c",
+    "member"
+   ],
+   "source": "gnu",
+   "fixture": "compressed-member"
+  },
+  {
+   "id": "level-3",
+   "argv": [
+    "-3c",
+    "member"
+   ],
+   "source": "gnu",
+   "fixture": "compressed-member"
+  },
+  {
+   "id": "level-4",
+   "argv": [
+    "-4c",
+    "member"
+   ],
+   "source": "gnu",
+   "fixture": "compressed-member"
+  },
+  {
+   "id": "level-5",
+   "argv": [
+    "-5c",
+    "member"
+   ],
+   "source": "gnu",
+   "fixture": "compressed-member"
+  },
+  {
+   "id": "level-6",
+   "argv": [
+    "-6c",
+    "member"
+   ],
+   "source": "gnu",
+   "fixture": "compressed-member"
+  },
+  {
+   "id": "level-7",
+   "argv": [
+    "-7c",
+    "member"
+   ],
+   "source": "gnu",
+   "fixture": "compressed-member"
+  },
+  {
+   "id": "level-8",
+   "argv": [
+    "-8c",
+    "member"
+   ],
+   "source": "gnu",
+   "fixture": "compressed-member"
+  },
+  {
+   "id": "level-9",
+   "argv": [
+    "-9c",
+    "member"
+   ],
+   "source": "gnu",
+   "fixture": "compressed-member"
+  },
+  {
+   "id": "fast",
+   "argv": [
+    "--fast",
+    "--stdout",
+    "member"
+   ],
+   "source": "gnu",
+   "fixture": "compressed-member"
+  },
+  {
+   "id": "best",
+   "argv": [
+    "--best",
+    "--to-stdout",
+    "member"
+   ],
+   "source": "gnu",
+   "fixture": "compressed-member"
+  },
+  {
+   "id": "packed-sums",
+   "argv": [
+    "-CC",
+    "--crc32",
+    "-c",
+    "member"
+   ],
+   "source": "gnu",
+   "fixture": "compressed-member"
+  },
+  {
+   "id": "filtered",
+   "argv": [
+    "--filter=4",
+    "-F",
+    "-c",
+    "member"
+   ],
+   "source": "gnu",
+   "fixture": "compressed-member"
+  },
+  {
+   "id": "compress",
+   "argv": [
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "tree": [
+    "f",
+    {
+     "path": "f.lzo",
+     "mtime": true
+    }
+   ]
+  },
+  {
+   "id": "several",
+   "argv": [
+    "f",
+    "g",
+    "e"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "tree": [
+    {
+     "path": "f.lzo",
+     "mtime": true
+    },
+    {
+     "path": "g.lzo",
+     "mtime": true
+    },
+    {
+     "path": "e.lzo",
+     "mtime": true
+    }
+   ]
+  },
+  {
+   "id": "keep",
+   "argv": [
+    "-kU",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "tree": [
+    "f",
+    "f.lzo"
+   ]
+  },
+  {
+   "id": "unlink",
+   "argv": [
+    "-U",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "tree": [
+    "f",
+    {
+     "path": "f.lzo",
+     "mtime": true
+    }
+   ]
+  },
+  {
+   "id": "delete",
+   "argv": [
+    "--delete",
+    "-v",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "tree": [
+    "f",
+    "f.lzo"
+   ]
+  },
+  {
+   "id": "output",
+   "argv": [
+    "-o",
+    "out",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "tree": [
+    "f",
+    {
+     "path": "out",
+     "mtime": true
+    }
+   ]
+  },
+  {
+   "id": "output-force",
+   "argv": [
+    "-f",
+    "--output=g",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "tree": [
+    {
+     "path": "g",
+     "mtime": true
+    }
+   ]
+  },
+  {
+   "id": "directory",
+   "argv": [
+    "-pd",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "tree": [
+    "d",
+    "f.lzo"
+   ]
+  },
+  {
+   "id": "directory-long",
+   "argv": [
+    "--path=d",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "tree": [
+    "d"
+   ]
+  },
+  {
+   "id": "here",
+   "argv": [
+    "-p",
+    "d/h"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "tree": [
+    "h.lzo",
+    "d"
+   ]
+  },
+  {
+   "id": "suffix",
+   "argv": [
+    "-S.new",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "tree": [
+    "f",
+    {
+     "path": "f.new",
+     "mtime": true
+    }
+   ]
+  },
+  {
+   "id": "suffix-known",
+   "argv": [
+    "-S",
+    "q",
+    "f.q",
+    "f.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "tree": [
+    "f.q",
+    "f.q.q"
+   ]
+  },
+  {
+   "id": "stored-path",
+   "argv": [
+    "-P",
+    "-c",
+    "./d/h"
+   ],
+   "source": "gnu",
+   "fixture": "plain"
+  },
+  {
+   "id": "stored-name",
+   "argv": [
+    "-N",
+    "-c",
+    "d/h"
+   ],
+   "source": "gnu",
+   "fixture": "plain"
+  },
+  {
+   "id": "no-sum",
+   "argv": [
+    "-F",
+    "-c",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain"
+  },
+  {
+   "id": "adler",
+   "argv": [
+    "-C",
+    "-c",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain"
+  },
+  {
+   "id": "adler-twice",
+   "argv": [
+    "-CC",
+    "-c",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain"
+  },
+  {
+   "id": "crc",
+   "argv": [
+    "--crc32",
+    "-c",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain"
+  },
+  {
+   "id": "accepted",
+   "argv": [
+    "-T2",
+    "--no-stdin",
+    "--no-warn",
+    "-c",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain"
+  },
+  {
+   "id": "quiet-last",
+   "argv": [
+    "-v",
+    "--silent",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "tree": [
+    "f.lzo"
+   ]
+  },
+  {
+   "id": "verbose-last",
+   "argv": [
+    "-qv",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "tree": [
+    "f.lzo"
+   ]
+  },
+  {
+   "id": "members",
+   "argv": [
+    "-c",
+    "f",
+    "g"
+   ],
+   "source": "gnu",
+   "fixture": "plain"
+  },
+  {
+   "id": "verbose",
+   "argv": [
+    "-v",
+    "f",
+    "g"
+   ],
+   "source": "gnu",
+   "fixture": "plain"
+  },
+  {
+   "id": "quiet",
+   "argv": [
+    "-q",
+    "f",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "tree": [
+    "f.lzo"
+   ]
+  },
+  {
+   "id": "exists",
+   "argv": [
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "damaged",
+   "tree": [
+    "f",
+    {
+     "path": "f.lzo",
+     "mtime": true
+    }
+   ]
+  },
+  {
+   "id": "force",
+   "argv": [
+    "-f",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "damaged",
+   "tree": [
+    {
+     "path": "f.lzo",
+     "mtime": true
+    }
+   ]
+  },
+  {
+   "id": "missing",
+   "argv": [
+    {
+     "hex": "78ff"
+    },
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "tree": [
+    "f.lzo"
+   ]
+  },
+  {
+   "id": "folder",
+   "argv": [
+    "d",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "tree": [
+    "d",
+    "f.lzo"
+   ]
+  },
+  {
+   "id": "packed-already",
+   "argv": [
+    "a.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed",
+   "tree": [
+    "a.lzo",
+    "a.lzo.lzo"
+   ]
+  },
+  {
+   "id": "same-file",
+   "argv": [
+    "-f",
+    "-o",
+    "f",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "tree": [
+    {
+     "path": "f",
+     "mtime": true
+    }
+   ]
+  },
+  {
+   "id": "environment",
+   "argv": [
+    "-c",
+    "f"
+   ],
+   "source": "gnu",
+   "fixture": "plain",
+   "env": {
+    "LZOP": "-9 --crc32\t-v"
+   }
+  },
+  {
+   "id": "corpus",
+   "argv": [
+    "-dc",
+    "--ignore-warn"
+   ],
+   "source": "gnu"
+  },
+  {
+   "id": "decompress",
+   "argv": [
+    "-d",
+    "a.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed",
+   "tree": [
+    "a.lzo",
+    {
+     "path": "a",
+     "mtime": true
+    }
+   ]
+  },
+  {
+   "id": "decompress-unlink",
+   "argv": [
+    "-dvU",
+    "a.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed",
+   "tree": [
+    "a.lzo",
+    "a"
+   ]
+  },
+  {
+   "id": "named",
+   "argv": [
+    "-dN",
+    "a.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed",
+   "tree": [
+    "a",
+    {
+     "path": "stored",
+     "mtime": true
+    }
+   ]
+  },
+  {
+   "id": "unnamed",
+   "argv": [
+    "-dNn",
+    "a.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed",
+   "tree": [
+    "a",
+    "stored"
+   ]
+  },
+  {
+   "id": "extract",
+   "argv": [
+    "-x",
+    "path.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed",
+   "tree": [
+    "sub",
+    "path"
+   ]
+  },
+  {
+   "id": "path",
+   "argv": [
+    "-dP",
+    "-pd",
+    "path.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed",
+   "tree": [
+    "d",
+    "sub"
+   ]
+  },
+  {
+   "id": "no-mode",
+   "argv": [
+    "-d",
+    "--no-mode",
+    "a.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed",
+   "tree": [
+    {
+     "path": "a",
+     "mtime": true
+    }
+   ]
+  },
+  {
+   "id": "no-time",
+   "argv": [
+    "-d",
+    "--no-time",
+    "a.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed",
+   "tree": [
+    {
+     "path": "a",
+     "mtime": true
+    }
+   ]
+  },
+  {
+   "id": "restore-output",
+   "argv": [
+    "-d",
+    "-o",
+    "out",
+    "a.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed",
+   "tree": [
+    {
+     "path": "out",
+     "mtime": true
+    },
+    "a"
+   ]
+  },
+  {
+   "id": "suffixes",
+   "argv": [
+    "-d",
+    "b.LZOP",
+    "t.tzo",
+    "odd"
+   ],
+   "source": "gnu",
+   "fixture": "packed",
+   "tree": [
+    "b",
+    "t.tar",
+    "odd.raw"
+   ]
+  },
+  {
+   "id": "restore-suffix",
+   "argv": [
+    "-d",
+    "-S",
+    "zz",
+    "x.zz"
+   ],
+   "source": "gnu",
+   "fixture": "packed",
+   "tree": [
+    "x"
+   ]
+  },
+  {
+   "id": "multipart",
+   "argv": [
+    "-d",
+    "two.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed",
+   "tree": [
+    "two",
+    {
+     "path": "one",
+     "mtime": true
+    }
+   ]
+  },
+  {
+   "id": "multipart-named",
+   "argv": [
+    "-dN",
+    "joined.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed",
+   "tree": [
+    "joined",
+    "one",
+    "two"
+   ]
+  },
+  {
+   "id": "multipart-joined",
+   "argv": [
+    "-d",
+    "joined.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed",
+   "tree": [
+    "joined",
+    "one",
+    "two"
+   ]
+  },
+  {
+   "id": "multipart-stdout",
+   "argv": [
+    "-dc",
+    "two.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed"
+  },
+  {
+   "id": "restore-exists",
+   "argv": [
+    "-d",
+    "a.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "damaged",
+   "tree": [
+    {
+     "path": "a",
+     "mtime": true
+    }
+   ]
+  },
+  {
+   "id": "restore-force",
+   "argv": [
+    "-df",
+    "a.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "damaged",
+   "tree": [
+    {
+     "path": "a",
+     "mtime": true
+    }
+   ]
+  },
+  {
+   "id": "unchecked",
+   "argv": [
+    "-dcF",
+    "bad.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "damaged"
+  },
+  {
+   "id": "stdin",
+   "argv": [
+    "-d"
+   ],
+   "source": "gnu"
+  },
+  {
+   "id": "dash",
+   "argv": [
+    "-dc",
+    "-"
+   ],
+   "source": "gnu"
+  },
+  {
+   "id": "verbose-stdin",
+   "argv": [
+    "-dv"
+   ],
+   "source": "gnu"
+  },
+  {
+   "id": "test",
+   "argv": [
+    "-t",
+    "a.lzo",
+    "two.lzo",
+    "zeros.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed"
+  },
+  {
+   "id": "test-verbose",
+   "argv": [
+    "-tv",
+    "a.lzo",
+    "empty.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed"
+  },
+  {
+   "id": "test-names",
+   "argv": [
+    "-tvvN",
+    "a.lzo",
+    "raw.lzo",
+    "two.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed"
+  },
+  {
+   "id": "test-members",
+   "argv": [
+    "-tvv",
+    "two.lzo",
+    "joined.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed"
+  },
+  {
+   "id": "test-bad",
+   "argv": [
+    "-t",
+    "bad.lzo",
+    "not.lzo",
+    "a.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "damaged"
+  },
+  {
+   "id": "test-quiet",
+   "argv": [
+    "-tq",
+    "bad.lzo",
+    "a.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "damaged"
+  },
+  {
+   "id": "test-cut",
+   "argv": [
+    "-t",
+    "cut.lzo",
+    "a.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "damaged"
+  },
+  {
+   "id": "garbage",
+   "argv": [
+    "-t",
+    "junk.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed"
+  },
+  {
+   "id": "no-warn",
+   "argv": [
+    "-t",
+    "--no-warn",
+    "junk.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed"
+  },
+  {
+   "id": "ignore-warn",
+   "argv": [
+    "-t",
+    "--ignore-warn",
+    "junk.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed"
+  },
+  {
+   "id": "list",
+   "argv": [
+    "-l",
+    "a.lzo",
+    "empty.lzo",
+    "odd"
+   ],
+   "source": "gnu",
+   "fixture": "packed"
+  },
+  {
+   "id": "list-one",
+   "argv": [
+    "-l",
+    "t.tzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed"
+  },
+  {
+   "id": "list-quiet",
+   "argv": [
+    "-ql",
+    "a.lzo",
+    "two.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed"
+  },
+  {
+   "id": "list-long",
+   "argv": [
+    "-lv",
+    "a.lzo",
+    "two.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed"
+  },
+  {
+   "id": "list-members",
+   "argv": [
+    "-l",
+    "joined.lzo",
+    "junk.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed"
+  },
+  {
+   "id": "list-names",
+   "argv": [
+    "-lN",
+    "a.lzo",
+    "raw.lzo",
+    "path.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed"
+  },
+  {
+   "id": "list-paths",
+   "argv": [
+    "-lP",
+    "path.lzo"
+   ],
+   "source": "gnu",
+   "fixture": "packed"
+  },
+  {
+   "id": "list-stdin",
+   "argv": [
+    "-l"
+   ],
+   "source": "gnu"
+  },
+  {
+   "id": "flip",
+   "argv": [
+    "-t"
+   ],
+   "source": "gnu",
+   "fuzz": {
+    "seed": 2,
+    "count": 8,
+    "mutation": "flip",
+    "status": 1,
+    "steps": 100000,
+    "memory": 33554432
+   }
+  },
+  {
+   "id": "truncate",
+   "argv": [
+    "-t"
+   ],
+   "source": "manual",
+   "fuzz": {
+    "seed": 17,
+    "count": 4,
+    "mutation": "truncate",
+    "status": 1,
+    "steps": 100000,
+    "memory": 33554432
+   }
+  },
+  {
+   "id": "failure-keeps-output",
+   "argv": [
+    "-df",
+    "bad.lzo"
+   ],
+   "source": "manual",
+   "fixture": "damaged",
+   "tree": [
+    {
+     "path": "bad",
+     "mtime": true
+    },
+    "bad.lzo"
+   ]
+  },
+  {
+   "id": "cut-keeps-output",
+   "argv": [
+    "-dfU",
+    "cut.lzo"
+   ],
+   "source": "manual",
+   "fixture": "damaged",
+   "tree": [
+    {
+     "path": "cut",
+     "mtime": true
+    },
+    "cut.lzo"
+   ]
+  },
+  {
+   "id": "output-conflict",
+   "argv": [
+    "-c",
+    "-o",
+    "x",
+    "f"
+   ],
+   "source": "manual",
+   "fixture": "plain"
+  },
+  {
+   "id": "suffix-conflict",
+   "argv": [
+    "-o",
+    "x",
+    "-S.y",
+    "f"
+   ],
+   "source": "manual",
+   "fixture": "plain"
+  },
+  {
+   "id": "path-twice",
+   "argv": [
+    "-p",
+    "-x",
+    "f"
+   ],
+   "source": "manual",
+   "fixture": "plain"
+  },
+  {
+   "id": "suffix-bad",
+   "argv": [
+    "-S",
+    {
+     "hex": "2fff"
+    },
+    "f"
+   ],
+   "source": "manual",
+   "fixture": "plain"
+  },
+  {
+   "id": "suffix-archive",
+   "argv": [
+    "-S.gz",
+    "f"
+   ],
+   "source": "manual",
+   "fixture": "plain"
+  },
+  {
+   "id": "filter-bad",
+   "argv": [
+    "--filter=17",
+    "f"
+   ],
+   "source": "manual",
+   "fixture": "plain"
+  },
+  {
+   "id": "threads-bad",
+   "argv": [
+    "-T0",
+    "f"
+   ],
+   "source": "manual",
+   "fixture": "plain"
+  },
+  {
+   "id": "unknown",
+   "argv": [
+    "--wrong",
+    "f"
+   ],
+   "source": "manual",
+   "fixture": "plain"
+  },
+  {
+   "id": "stdin-and-file",
+   "argv": [
+    "f",
+    "-"
+   ],
+   "source": "manual",
+   "fixture": "plain"
+  },
+  {
+   "id": "no-stdin",
+   "argv": [
+    "--no-stdin"
+   ],
+   "source": "manual",
+   "fixture": "plain"
+  },
+  {
+   "id": "stdout-unlink",
+   "argv": [
+    "-cU",
+    "f"
+   ],
+   "source": "manual",
+   "fixture": "plain"
+  },
+  {
+   "id": "environment-refused",
+   "argv": [
+    "f"
+   ],
+   "source": "manual",
+   "fixture": "plain",
+   "env": {
+    "LZOP": "-d"
+   }
+  },
+  {
+   "id": "environment-word",
+   "argv": [
+    "f"
+   ],
+   "source": "manual",
+   "fixture": "plain",
+   "env": {
+    "LZOP": {
+     "hex": "66ff"
+    }
+   }
+  },
+  {
+   "id": "help",
+   "argv": [
+    "--help"
+   ],
+   "source": "manual"
+  },
+  {
+   "id": "version",
+   "argv": [
+    "-V"
+   ],
+   "source": "manual"
+  },
+  {
+   "id": "license",
+   "argv": [
+    "-L"
+   ],
+   "source": "manual"
+  }
+ ]
+}
