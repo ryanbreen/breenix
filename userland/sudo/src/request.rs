@@ -218,6 +218,15 @@ pub fn parse(args: &[OsString]) -> Result<Request, Refusal> {
     if matches!(mode, Mode::List | Mode::Validate) && !set.is_empty() {
         return usage("environment variables may be set only when running a command");
     }
+    if matches!(mode, Mode::List | Mode::Validate | Mode::Reset) {
+        for name in ["background", "preserve-env", "preserve-groups", "set-home"] {
+            if has(name) {
+                return usage(format!(
+                    "the --{name} option may be used only when running a command"
+                ));
+            }
+        }
+    }
     let mut keep = Vec::new();
     for (_, list) in seen.iter().filter(|(name, _)| *name == "preserve-env") {
         let list = list.clone().unwrap_or_default().into_vec();
@@ -370,6 +379,21 @@ mod tests {
             assert!(matches!(mode(bad), Err(Refusal::Usage(_))), "{bad:?}");
         }
         assert!(matches!(mode(&["-e", "f"]), Err(Refusal::Policy(_))));
+    }
+
+    #[test]
+    fn options_of_a_run_need_one() {
+        let mode = |args: &[&str]| parse(&words(args)).map(|request| request.mode);
+        for option in ["-b", "-E", "--preserve-env=A", "-H", "-P"] {
+            for other in ["-l", "-v", "-k"] {
+                let got = mode(&[other, option]);
+                assert!(matches!(got, Err(Refusal::Usage(_))), "{other} {option}");
+            }
+            assert_eq!(mode(&["-k", option, "ls"]), Ok(Mode::Run));
+        }
+        let listing = ["-lkNnSB", "-g", "a", "-h", "b", "-p", "c", "-U", "d", "-u", "e"];
+        assert_eq!(mode(&listing), Ok(Mode::List));
+        assert_eq!(mode(&["-vkNnSB", "-p", "c"]), Ok(Mode::Validate));
     }
 
     #[test]

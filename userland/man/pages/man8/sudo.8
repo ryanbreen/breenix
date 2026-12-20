@@ -88,6 +88,8 @@ Show the version.
 .B \-\-
 End the options. A word behind it that has an equals sign is a command.
 .PP
+\-b, \-E, \-\-preserve\-env=LIST, \-H, and \-P are errors with \-l or \-v, and with \-k when no command follows.
+.PP
 sudo refuses \-A (askpass), \-C (close\-from), \-D (chdir), \-R (chroot), \-T (command\-timeout), and \-e (edit), because no policy can allow them here.
 .SH ENVIRONMENT
 The command gets a fresh environment. HOME, LOGNAME, MAIL, SHELL, and USER describe the target. PATH is the policy's secure_path. The variables that env_keep names come from the caller. VAR=VALUE words add variables, with the permission that \-\-preserve\-env=LIST needs.
