@@ -92,9 +92,9 @@
       },
       "steps": [
         {
-          "wait": "first",
-          "row": 2,
-          "col": 1
+          "wait": "line 1",
+          "row": 22,
+          "any_col": true
         },
         {
           "send": "\u0017second\r\u0001\u000b\u0010\u0001X"
@@ -132,7 +132,7 @@
           "col": 1
         },
         {
-          "send": "\u0005"
+          "send": "X\u0005"
         },
         {
           "wait": "first",
@@ -140,12 +140,55 @@
           "col": 1
         },
         {
-          "send": "\u0018n"
+          "send": "\u0018"
         },
         {
           "exit": true,
           "terminal_only": true
         }
+      ]
+    },
+    {
+      "id": "save",
+      "argv": [
+        "-I",
+        "-B",
+        "-i",
+        "-E",
+        "-T",
+        "4",
+        "doc"
+      ],
+      "source": "manual",
+      "fixture": "doc",
+      "env": {
+        "TERM": "xterm"
+      },
+      "steps": [
+        {
+          "wait": "first",
+          "row": 2,
+          "col": 1
+        },
+        {
+          "send": "\t"
+        },
+        {
+          "wait": "    first",
+          "row": 2,
+          "col": 1
+        },
+        {
+          "send": "\r\u0013\u0018"
+        },
+        {
+          "exit": true,
+          "terminal_only": true
+        }
+      ],
+      "tree": [
+        "doc",
+        "doc~"
       ]
     }
   ]

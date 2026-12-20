@@ -150,7 +150,11 @@ impl Buffer {
                 .write(true)
                 .create_new(true)
                 .open(&tmp)?;
-            if let Err(e) = file.write_all(&old).and_then(|_| fs::rename(&tmp, &backup)) {
+            if let Err(e) = file
+                .write_all(&old)
+                .and_then(|_| file.set_permissions(fs::metadata(path)?.permissions()))
+                .and_then(|_| fs::rename(&tmp, &backup))
+            {
                 let _ = fs::remove_file(tmp);
                 return Err(e);
             }
