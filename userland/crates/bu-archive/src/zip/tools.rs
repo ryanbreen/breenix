@@ -199,7 +199,13 @@ impl Archive {
             let update = if let Some(i) = index {
                 let e = &self.items[i].entry;
                 !(a.has(b'f') || a.has(b'u'))
-                    || e.timestamp(&zone()).is_none_or(|t| time > t.seconds())
+                    || e.timestamp(&zone()).is_none_or(|t| {
+                        if e.modified.is_some() {
+                            time > t.seconds()
+                        } else {
+                            time.div_euclid(2) > t.seconds().div_euclid(2)
+                        }
+                    })
             } else {
                 !a.has(b'f')
             };
@@ -221,6 +227,14 @@ impl Archive {
                     time,
                     a.level,
                 )?;
+                // The DOS field alone loses odd seconds. The directory reader
+                // prefers the extended timestamp when present.
+                if !a.has(b'X') && meta.is_some() {
+                    if let Ok(seconds) = i32::try_from(time) {
+                        item.entry.extra.extend(b"UT\x05\x00\x01");
+                        item.entry.extra.extend(seconds.to_le_bytes());
+                    }
+                }
                 if !a.has(b'q') {
                     let mut out: Box<dyn Write> = if a.paths[0] == b"-" {
                         Box::new(io::stderr())

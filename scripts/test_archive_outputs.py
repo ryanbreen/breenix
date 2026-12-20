@@ -1,5 +1,6 @@
 """Run with python3 -m unittest scripts.test_archive_outputs after a host release build."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -105,3 +106,12 @@ class Archives(unittest.TestCase):
         for name in ("new.zip", "s.zst"):
             with self.subTest(name=name):
                 self.assertEqual((self.dir / name).stat().st_mode & 0o777, 0o640)
+
+    def test_odd_second(self):
+        src = self.dir / "odd"
+        src.write_bytes(b"x")
+        os.utime(src, (1577880001, 1577880001))
+        self.invoke("zip", "-q", "a.zip", "odd")
+        with zipfile.ZipFile(self.dir / "a.zip") as archive:
+            self.assertIn(b"UT\x05\x00\x01" + (1577880001).to_bytes(4, "little"),
+                          archive.getinfo("odd").extra)
