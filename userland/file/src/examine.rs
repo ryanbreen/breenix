@@ -1,6 +1,7 @@
 //! Turn one operand into its description.
 use crate::{inside, Inside, Settings};
 use bu_magic::{Input, Report};
+use bu_sys::OpenFlags;
 use std::{
     ffi::OsStr,
     fs::{self, File, FileTimes, Metadata},
@@ -9,7 +10,7 @@ use std::{
         fd::AsFd,
         unix::{
             ffi::{OsStrExt, OsStringExt},
-            fs::{FileExt, FileTypeExt, MetadataExt},
+            fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt},
         },
     },
 };
@@ -44,8 +45,9 @@ pub fn describe(settings: &Settings, name: &OsStr) -> (Vec<u8>, bool) {
     if let Some(text) = special(settings, name, &metadata) {
         return (text, false);
     }
-    let file = match File::open(name) {
-        Ok(file) => file,
+    let (file, metadata) = match open(settings, name, &metadata) {
+        Ok(Opened::File(file, metadata)) => (file, metadata),
+        Ok(Opened::Special(text)) => return (text, false),
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
             return (unreadable(name, &metadata), false)
         }
@@ -63,6 +65,41 @@ pub fn describe(settings: &Settings, name: &OsStr) -> (Vec<u8>, bool) {
         Ok(text) => (text, false),
         Err(e) => (failure("ERROR: cannot read", &e), true),
     }
+}
+
+enum Opened {
+    File(File, Metadata),
+    Special(Vec<u8>),
+}
+
+/// Another process can replace the path after `checked` was read, so the file
+/// that opens is checked again. A link in its place is described, not followed,
+/// and a pipe in its place does not block.
+fn open(settings: &Settings, name: &OsStr, checked: &Metadata) -> io::Result<Opened> {
+    let mut flags = 0;
+    if !settings.follow {
+        flags |= OpenFlags::NOFOLLOW;
+    }
+    if checked.is_file() {
+        flags |= OpenFlags::NONBLOCK;
+    }
+    let mut options = File::options();
+    let (file, metadata) = match options.read(true).custom_flags(flags as i32).open(name) {
+        Ok(file) => {
+            let metadata = file.metadata()?;
+            (Some(file), metadata)
+        }
+        // Systems disagree about the error for a link, so look at the path.
+        Err(e) if !settings.follow => match fs::symlink_metadata(name) {
+            Ok(metadata) if metadata.is_symlink() => (None, metadata),
+            _ => return Err(e),
+        },
+        Err(e) => return Err(e),
+    };
+    Ok(match (special(settings, name, &metadata), file) {
+        (None, Some(file)) => Opened::File(file, metadata),
+        (text, _) => Opened::Special(text.unwrap_or_default()),
+    })
 }
 
 fn standard_input(settings: &Settings) -> io::Result<Vec<u8>> {
@@ -310,4 +347,61 @@ fn unreadable(name: &OsStr, metadata: &Metadata) -> Vec<u8> {
         }
     }
     (text + "no read permission").into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    /// An empty directory that goes away at the end of the test.
+    struct Scratch(std::path::PathBuf);
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let name = format!("file-{name}-{}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_link_that_takes_the_place_of_a_file_is_not_followed() {
+        let dir = Scratch::new("swap");
+        let item = dir.0.join("item");
+        fs::write(&item, "words\n").unwrap();
+        let checked = fs::symlink_metadata(&item).unwrap();
+        fs::remove_file(&item).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &item).unwrap();
+        let settings = Settings::default();
+        let Opened::Special(text) = open(&settings, item.as_os_str(), &checked).unwrap() else {
+            panic!("the link was followed");
+        };
+        assert_eq!(text, b"symbolic link to /dev/null");
+    }
+
+    #[test]
+    fn preserve_date_puts_the_access_time_back() {
+        let dir = Scratch::new("atime");
+        let item = dir.0.join("item");
+        fs::write(&item, "words\n").unwrap();
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(946_684_800);
+        let accessed = |keep_time| {
+            let file = File::options().write(true).open(&item).unwrap();
+            file.set_times(FileTimes::new().set_accessed(old)).unwrap();
+            let settings = Settings {
+                keep_time,
+                ..Settings::default()
+            };
+            assert_eq!(describe(&settings, item.as_os_str()).0, b"ASCII text");
+            fs::metadata(&item).unwrap().accessed().unwrap()
+        };
+        assert_ne!(accessed(false), old, "reading has to move the time here");
+        assert_eq!(accessed(true), old);
+    }
 }

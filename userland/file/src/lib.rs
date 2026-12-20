@@ -110,6 +110,32 @@ struct Settings {
     limits: Limits,
 }
 
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            brief: false,
+            mime_type: false,
+            charset: false,
+            apple: false,
+            extension: false,
+            keep_going: false,
+            follow: false,
+            devices: false,
+            raw: false,
+            pad: true,
+            flush: false,
+            keep_time: false,
+            strict: false,
+            nuls: 0,
+            separator: ":".into(),
+            inside: Inside::No,
+            compressed: true,
+            tests: Tests::default(),
+            limits: Limits::default(),
+        }
+    }
+}
+
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let diag = bu_diag::Diagnostics("file");
     if let Err(e) = bu_sys::default_sigpipe() {
@@ -136,25 +162,8 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         return diag.usage("missing file operand", 1);
     }
     let mut settings = Settings {
-        brief: false,
-        mime_type: false,
-        charset: false,
-        apple: false,
-        extension: false,
-        keep_going: false,
         follow: std::env::var_os("POSIXLY_CORRECT").is_some(),
-        devices: false,
-        raw: false,
-        pad: true,
-        flush: false,
-        keep_time: false,
-        strict: false,
-        nuls: 0,
-        separator: ":".into(),
-        inside: Inside::No,
-        compressed: true,
-        tests: Tests::default(),
-        limits: Limits::default(),
+        ..Settings::default()
     };
     let mut failed = false;
     let result = bu_diag::stdout(|out| {
