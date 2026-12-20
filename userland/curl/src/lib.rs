@@ -20,6 +20,8 @@ const WRITE: Error = (23, "Failed writing received data");
 const HELP: &str = "Usage: curl [OPTIONS] URL ...
 Transfer over HTTP or HTTPS using IPv4. Write the body to stdout by default.
  -o FILE, -O     save as FILE or the last path component
+ --create-dirs   make missing output directories
+ -C -            resume from the local file size
  -L, -f          follow redirects or fail on HTTP errors
  -s, -S, -v      silence diagnostics, retain errors, or show transfer details
  -I, -i, -D FILE request headers only, include headers, or save them
@@ -69,6 +71,8 @@ const OPTIONS: &[Spec] = &[
     Spec::new("max-time", Some('m'), Required),
     Spec::new("verbose", Some('v'), Flag),
     Spec::new("output", Some('o'), Required),
+    Spec::new("create-dirs", None, Flag),
+    Spec::new("continue-at", Some('C'), Required),
     Spec::new("remote-name", Some('O'), Flag),
     Spec::new("url", None, Required),
     Spec::new("http1.1", None, Flag),
@@ -294,13 +298,45 @@ fn credentials(mut data: &[u8], host: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     }
     None
 }
+fn parse(args: &[OsString]) -> std::result::Result<Options<'_>, OsString> {
+    let mut parsed = bu_opt::Parsed::default();
+    // End each group at the first possible operand. The option parser decides
+    // whether that word is a URL or a value consumed by the preceding option.
+    let mut literal = false;
+    for group in args.split_inclusive(|a| !a.as_bytes().starts_with(b"-") || a == "-" || a == "--")
+    {
+        if literal {
+            parsed
+                .operands
+                .extend(group.iter().map(OsString::as_os_str));
+            continue;
+        }
+        let part = bu_opt::parse_native(OPTIONS, group, false, |_| false)?;
+        let last = group.last().unwrap().as_os_str();
+        // A required option argument can itself be a literal "--".
+        literal = last == "--"
+            && !part
+                .options
+                .last()
+                .and_then(|o| o.value)
+                .is_some_and(|v| std::ptr::eq(v, last));
+        for option in part.options {
+            if option.name == "url" {
+                parsed.operands.push(option.value.unwrap());
+            } else {
+                parsed.options.push(option);
+            }
+        }
+        parsed.operands.extend(part.operands);
+    }
+    Ok(Options(parsed))
+}
 fn run(args: &[OsString]) -> Result<u8> {
-    let parsed = bu_opt::parse_native(OPTIONS, args, false, |_| false).map_err(|e| {
+    let opts = parse(args).map_err(|e| {
         let _ = io::stderr().write_all(e.as_bytes());
         eprintln!();
         (2, "use --help for the option list")
     })?;
-    let opts = Options(parsed);
     if opts.has("help") {
         println!("{HELP}");
         return Ok(0);
@@ -319,23 +355,20 @@ fn run(args: &[OsString]) -> Result<u8> {
         .iter()
         .filter(|o| matches!(o.name, "output" | "remote-name"));
     let mut status = None;
-    for raw in opts.0.operands.iter().map(|a| a.as_bytes()).chain(
-        opts.0
-            .options
-            .iter()
-            .filter(|o| o.name == "url")
-            .map(|o| o.value.unwrap().as_bytes()),
-    ) {
+    let mut dump = None;
+    for raw in &opts.0.operands {
         let output = outputs.next().map(|o| o.value);
-        status = Some(match transfer::fetch(&opts, raw, output, data.as_deref()) {
-            Ok(()) => 0,
-            Err((code, msg)) => {
-                if !opts.has("silent") || opts.has("show-error") {
-                    eprintln!("curl: ({code}) {msg}")
+        status = Some(
+            match transfer::fetch(&opts, raw.as_bytes(), output, data.as_deref(), &mut dump) {
+                Ok(()) => 0,
+                Err((code, msg)) => {
+                    if !opts.has("silent") || opts.has("show-error") {
+                        eprintln!("curl: ({code}) {msg}")
+                    }
+                    code
                 }
-                code
-            }
-        })
+            },
+        )
     }
     status.ok_or((2, "no URL specified"))
 }
