@@ -1,0 +1,13 @@
+.TH TABS 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+tabs \- set hardware tab stops
+.SH SYNOPSIS
+.B tabs [\-dn] [\-T type] [\-interval | list]
+.SH DESCRIPTION
+Send the tab controls from the selected terminal description to standard output.
+An interval starts at column one and repeats up to the right margin.
+The default interval is eight. Use \-0 to clear the stops.
+.PP
+A list gives increasing column numbers separated by commas or spaces.
+A leading plus adds to the previous column.
+Use \-d for a ruler, \-n to avoid changing stops, and \-T to override TERM.

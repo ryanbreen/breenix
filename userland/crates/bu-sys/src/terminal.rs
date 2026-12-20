@@ -1,7 +1,8 @@
 //! Terminal state is copied by field. The kernel's shorter ioctl record stays private.
 #[cfg(target_os = "linux")]
 pub use crate::os::abi::tty::{
-    cfmakeraw, poll_inputs, poll_output, poll_terminal, pty_closed, set_window_size, window_size,
+    cfmakeraw, console_blank, poll_inputs, poll_output, poll_terminal, pty_closed, set_window_size,
+    window_size,
 };
 #[cfg(target_os = "linux")]
 pub use crate::os::posix::flags::*;

@@ -14,6 +14,7 @@ bunzip2
 bzcat
 bzip2
 cal
+captoinfo
 cat
 chgrp
 chmod
@@ -23,6 +24,7 @@ cksum
 clear
 cmp
 col
+colcrt
 colrm
 column
 comm
@@ -86,6 +88,8 @@ hostid
 hostname
 id
 inetd
+infocmp
+infotocap
 install
 ipcalc
 join
@@ -122,6 +126,7 @@ more
 mountpoint
 mv
 namei
+nano
 nc
 ngettext
 nice
@@ -154,14 +159,17 @@ resize
 rev
 rm
 rmdir
+rnano
 run-parts
 script
+scriptlive
 scriptreplay
 sdiff
 sed
 sendmail
 seq
 setsid
+setterm
 sfdisk
 sha1sum
 sha224sum
@@ -179,6 +187,7 @@ stty
 sum
 sync
 syslogd
+tabs
 tac
 tail
 tar
@@ -187,9 +196,11 @@ telnet
 test
 tftp
 tftpd
+tic
 time
 timeout
 tload
+toe
 touch
 tput
 tr
@@ -294,6 +305,7 @@ crates/bu-screen
 crates/bu-sys
 crates/bu-syslog
 crates/bu-telnet
+crates/bu-terminfo
 crates/bu-tftp
 crates/bu-time
 crates/bu-tls

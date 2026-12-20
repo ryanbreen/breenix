@@ -1,0 +1,10 @@
+.TH CAPTOINFO 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+captoinfo \- translate termcap into terminfo
+.SH SYNOPSIS
+.B captoinfo [\-1x] [\-e names] [\-wN] source
+.SH DESCRIPTION
+Read a termcap description and print the corresponding terminfo fields.
+Use a lone dash for standard input.
+Use \-1 to separate fields onto lines, \-wN to set the output width, and \-e to select names from a comma\-separated list.
+The converter uses the same parser as tic(1).

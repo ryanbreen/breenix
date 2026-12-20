@@ -1,0 +1,18 @@
+{
+  "entries": [
+    {
+      "path": "s",
+      "kind": "directory"
+    },
+    {
+      "path": "s/sample",
+      "kind": "file",
+      "hex": "1e021200000003000600040073616d706c657c5465737420656e7472790065000000ffffffff2a000000ffffffffffffffffffff0000434c5200"
+    },
+    {
+      "path": "s/second",
+      "kind": "file",
+      "hex": "1e02120002000300060004007365636f6e647c5465737420656e74727900000165000000ffffffff2a000000ffffffffffffffffffff0000434c5200"
+    }
+  ]
+}

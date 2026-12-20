@@ -1,0 +1,62 @@
+{
+  "format": 1,
+  "program": "tic",
+  "binary": "tic",
+  "cases": [
+    {
+      "id": "compile",
+      "argv": [
+        "-o",
+        "db",
+        "desc"
+      ],
+      "source": "gnu",
+      "fixture": "src",
+      "tree": [
+        "db/s/sample"
+      ]
+    },
+    {
+      "id": "validate",
+      "argv": [
+        "-cx",
+        "uses"
+      ],
+      "source": "gnu",
+      "fixture": "uses"
+    },
+    {
+      "id": "translate",
+      "argv": [
+        "-I1",
+        "desc"
+      ],
+      "source": "gnu",
+      "fixture": "src"
+    },
+    {
+      "id": "wide",
+      "argv": [
+        "-x",
+        "-o",
+        "db",
+        "wide"
+      ],
+      "source": "gnu",
+      "fixture": "wide",
+      "tree": [
+        "db/w/wide"
+      ]
+    },
+    {
+      "id": "hex",
+      "argv": [
+        "-Q1",
+        "-x",
+        "wide"
+      ],
+      "source": "gnu",
+      "fixture": "wide"
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+# Preserve terminal bytes and line endings in the captured output.
+golden/list.out binary
+golden/interval.out binary
+golden/clear.out binary

@@ -1,0 +1,23 @@
+.TH SETTERM 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+setterm \- change terminal settings
+.SH SYNOPSIS
+.B setterm [\-\-term type] [setting ...]
+.SH DESCRIPTION
+Use TERM unless \-\-term selects a different terminal description.
+Write the selected controls to standard output.
+.PP
+Use \-\-cursor, \-\-linewrap, \-\-bold, \-\-reverse, or \-\-underline with on or off.
+Use \-\-foreground and \-\-background with a color name or default.
+Use \-\-clear with all or rest to erase the screen or the area after the cursor.
+.\" claim-lint:ok: userland/setterm/src/lib.rs takes "all" and "rest" as the --clear operands.
+Use \-\-reset to request the terminal reset sequence.
+On a console, \-\-blank followed by minutes sets the idle timeout.
+Zero disables blanking.
+.SH NOTES
+On Breenix, \-\-blank with no value, \-\-blank force, and \-\-blank poke exit 1
+with "console blanking unavailable", because the console does not yet take
+the requests that blank, unblank, or report a blanked screen
+(https://github.com/ryanbreen/breenix/issues/4266).
+The other settings on the same command line are still written first.
+\-\-blank with minutes writes the timeout request and is not affected.

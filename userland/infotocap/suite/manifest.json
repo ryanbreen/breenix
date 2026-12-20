@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "program": "infotocap",
+  "binary": "infotocap",
+  "cases": [
+    {
+      "id": "convert",
+      "argv": [
+        "desc"
+      ],
+      "source": "gnu",
+      "fixture": "src"
+    },
+    {
+      "id": "single",
+      "argv": [
+        "-1",
+        "desc"
+      ],
+      "source": "gnu",
+      "fixture": "src"
+    },
+    {
+      "id": "select",
+      "argv": [
+        "-e",
+        "sample",
+        "-w",
+        "40",
+        "desc"
+      ],
+      "source": "gnu",
+      "fixture": "src"
+    },
+    {
+      "id": "width",
+      "argv": [
+        "-e",
+        "sample",
+        "-w40",
+        "desc"
+      ],
+      "source": "gnu",
+      "fixture": "src"
+    }
+  ]
+}

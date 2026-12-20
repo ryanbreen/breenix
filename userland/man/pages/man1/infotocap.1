@@ -1,0 +1,10 @@
+.TH INFOTOCAP 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+infotocap \- translate terminfo into termcap
+.SH SYNOPSIS
+.B infotocap [\-1x] [\-e names] [\-wN] source
+.SH DESCRIPTION
+Read a terminfo description and print the corresponding termcap fields.
+Use a lone dash for standard input.
+Use \-1 to separate fields onto lines, \-wN to set the output width, and \-e to select names from a comma\-separated list.
+The converter uses the same parser as tic(1).
