@@ -18,6 +18,18 @@ pub(super) struct Sha {
     output: usize,
 }
 
+impl Drop for Sha {
+    fn drop(&mut self) {
+        bu_sys::wipe(&mut self.block);
+        match &mut self.state {
+            State::One(h) => bu_sys::wipe(h),
+            State::Narrow(h) => bu_sys::wipe(h),
+            State::Wide(h) => bu_sys::wipe(h),
+        }
+        bu_sys::wipe(std::slice::from_mut(&mut self.bytes));
+    }
+}
+
 impl Sha {
     pub(super) fn new(bits: usize) -> Self {
         let state = match bits {
@@ -109,10 +121,10 @@ impl crate::Digest for Sha {
         let bits = (self.bytes * 8).to_be_bytes();
         self.block[width - suffix..width].copy_from_slice(&bits[16 - suffix..]);
         self.compress();
-        let mut out: Vec<u8> = match self.state {
-            State::One(h) => h.into_iter().flat_map(u32::to_be_bytes).collect(),
-            State::Narrow(h) => h.into_iter().flat_map(u32::to_be_bytes).collect(),
-            State::Wide(h) => h.into_iter().flat_map(u64::to_be_bytes).collect(),
+        let mut out: Vec<u8> = match &self.state {
+            State::One(h) => h.iter().copied().flat_map(u32::to_be_bytes).collect(),
+            State::Narrow(h) => h.iter().copied().flat_map(u32::to_be_bytes).collect(),
+            State::Wide(h) => h.iter().copied().flat_map(u64::to_be_bytes).collect(),
         };
         out.truncate(self.output);
         out

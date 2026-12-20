@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn passwd_default_cost() {
+    let secret = Secret(b"new\xffpassword".to_vec());
+    let field = passwords::confirmed(&secret, &secret).unwrap();
+    assert!(field.starts_with(b"$6$rounds=500000$"));
+}
+
+#[test]
+fn chpasswd_default_cost() {
+    let mut db = password_db();
+    let args = Args(bu_opt::Parsed {
+        options: vec![],
+        operands: vec![],
+    });
+    passwords::batch_from(&mut db, &args, &b"ann:new\xffpassword\n"[..]).unwrap();
+    assert!(db.passwords[0][1].starts_with(b"$6$rounds=500000$"));
+}
+
+fn password_db() -> Db {
+    Db {
+        users: decode(b"ann:x:1:10::/:/bin/sh\n", "passwd").unwrap(),
+        passwords: decode(b"ann:!:0::::::\n", "shadow").unwrap(),
+        groups: decode(b"staff:x:10:\n", "group").unwrap(),
+        secrets: None,
+    }
+}
+
+#[test]
+fn renewal_default_cost() {
+    let mut db = password_db();
+    let old = Secret(b"old password".to_vec());
+    let new = Secret(b"new\xffpassword".to_vec());
+    db.passwords[0][1] = passwords::hash(&old.0, 100_000).unwrap();
+    renew_row(&mut db, "ann", &old, &new).unwrap();
+    assert!(db.passwords[0][1].starts_with(b"$6$rounds=500000$"));
+    passwords::verify(&db.passwords[0][1], &new).unwrap();
+}
+
+#[test]
 fn a_group_admin_cannot_delegate_or_change_another_login() {
     let mut db = Db {
         users: decode(

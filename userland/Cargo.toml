@@ -35,6 +35,12 @@ incremental = false
 [profile.release.package.libbreenix]
 opt-level = 3
 
+[profile.release.package.bu-hash]
+opt-level = 3
+
+[profile.release.package.bu-crypt]
+opt-level = 3
+
 [profile.release.package.bu-bzip2]
 opt-level = 3
 

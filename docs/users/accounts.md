@@ -17,6 +17,12 @@ no duplicate store and no generation pointer of its own. Generation factory
 files remain defaults. Factory reconciliation adds missing required entries
 through this library and retains existing lines.
 
+The login screen uses the system account `greeter` (UID and GID 101).
+Its home is `/nonexistent`, its shell is `/bin/nologin`, and its shadow
+field is `*`. Existing installations gain the account from the factory
+files at boot. Test images also have a locked desktop fixture, `ud`
+(UID and GID 2004), outside wheel. The installer omits that fixture.
+
 Each update holds an exclusive POSIX record lock on `/etc/.pwd.lock` (0600,
 root:root) before reading the databases, and holds it through publication.
 A process-local mutex also serializes library writers in one process, because
@@ -75,7 +81,10 @@ The passwd library operation reads the real caller ID from the kernel, requires
 effective root, checks the old password for a non-root caller changing their
 own password, and refuses changes to another account. New passwords contain
 8 to 1024 bytes and use SHA-512-crypt with a random 16-character salt and
-100000 rounds. The set-ID commands determine authority from the real UID.
+500,000 rounds. This is the default for `passwd`, `chpasswd`, and expired
+password renewal. An explicit `chpasswd --sha-rounds` selects a different
+cost. Verification uses the rounds recorded in each hash, so existing
+passwords keep working. The set-ID commands determine authority from the real UID.
 They check the database again under the lock after interactive input.
 The standalone programs carry the modes in [the design](design.md).
 The multi-call binary has no privilege. The ordinary sg executable passes

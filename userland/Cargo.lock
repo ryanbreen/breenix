@@ -680,6 +680,7 @@ version = "0.1.0"
 dependencies = [
  "bu-hash",
  "bu-sys",
+ "libbreenix",
 ]
 
 [[package]]
@@ -741,6 +742,7 @@ name = "bu-hash"
 version = "0.1.0"
 dependencies = [
  "bu-crc",
+ "bu-sys",
 ]
 
 [[package]]

@@ -53,7 +53,7 @@ Change a password or inspect its status.
 Read login:password pairs from standard input and commit them together.
   -e, --encrypted  Import stored password fields.
   -c, --crypt-method METHOD  Choose SHA256 or SHA512 (default).
-  -s, --sha-rounds N  Set the SHA iteration count (default 100000).
+  -s, --sha-rounds N  Set the SHA iteration count (default 500000).
   -P, --prefix DIR  Read and update account files below DIR.
   -h, --help  Show usage.
   -R, --root DIR  Use an offline account tree owned by the caller.
