@@ -177,6 +177,13 @@ fn host_map(program: &str, host: &[&str]) -> String {
 }
 
 #[test]
+fn a_lone_h_of_sudo_is_help() {
+    let map = option_map("sudo");
+    assert!(map.contains(r#""help-short":["--help"]"#), "{map}");
+    assert!(map.contains(r#""host-lists":[]"#), "{map}");
+}
+
+#[test]
 fn usage_errors_do_not_exercise_options_but_differences_do() {
     for (program, case) in [
         ("mktemp", "short"),

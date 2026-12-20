@@ -1,6 +1,6 @@
 """The operator category and the power requests under the shipped sudo policy (#3195, #3196).
 
-The persistent install's operator is in wheel, and `permit %wheel as root nopass`
+The persistent install's operator is in wheel, and `%wheel ALL=(root) NOPASSWD: ALL`
 runs its sudo without a password. A synthetic guest applies that policy. The prompt and
 `sudo -n` refusal cases must reach an account that a password rule governs, which
 the runner sets up and removes. No QEMU is launched.
@@ -17,13 +17,13 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = runpy.run_path(str(ROOT / 'scripts/metal/server-suite'))
-SHIPPED = 'permit %wheel as root nopass\n'
-ALICE = 'permit alice as root cmd /usr/bin/id\n'
+SHIPPED = '%wheel ALL=(root) NOPASSWD: ALL\n'
+ALICE = 'alice ALL=(root) /usr/bin/id\n'
 OPERATOR_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostTestOnlyOperatorKey'
 
 
 class Guest:
-    """Accounts, keys and /etc/sudo.policy, with sudo's decision for each caller."""
+    """Accounts, keys and /etc/sudoers, with sudo's decision for each caller."""
 
     def __init__(self, policy=SHIPPED):
         self.policy = policy
@@ -35,15 +35,15 @@ class Guest:
         self.edits_before_write = []
 
     def password_needed(self, user):
-        """True or False for the first matching rule, None when no rule matches (denied)."""
+        """True or False for the last matching rule, None when no rule matches (denied)."""
+        needed = None
         for line in self.policy.splitlines():
             words = line.split()
             if not words or words[0].startswith('#'):
                 continue
-            who = words[1]
-            if who == user or (who == '%wheel' and user in self.wheel):
-                return 'nopass' not in words
-        return None
+            if words[0] == user or (words[0] == '%wheel' and user in self.wheel):
+                needed = 'NOPASSWD:' not in words
+        return needed
 
 
 def done(stdout='', stderr='', code=0):
@@ -75,7 +75,7 @@ class Probe:
             return done(stderr='Permission denied (publickey).', code=255)
         sudo = script.startswith('sudo -n ')
         if sudo and guest.password_needed(user) is not False:
-            refusal = 'a password is required' if guest.password_needed(user) else user + ' may not run it'
+            refusal = 'a password is required' if guest.password_needed(user) else user + ' is not in the sudoers file.'
             if script.endswith('echo "sudo-status=$?"'):
                 return done(stdout='sudo-status=1\n', stderr='sudo: ' + refusal + '\n')
             return done(stderr='sudo: ' + refusal + '\n', code=1)
@@ -83,7 +83,7 @@ class Probe:
             return done('uid=1000(operator) gid=1000(operator) groups=1000(operator),10(wheel)\n')
         if script == 'sudo -n id -u':
             return done('0\n')
-        if script == 'sudo -n /bin/cat /etc/sudo.policy':
+        if script == 'sudo -n /bin/cat /etc/sudoers':
             return done(guest.policy)
         if script.startswith('sudo -n /usr/sbin/useradd -m '):
             name = script.split()[-1]
@@ -96,7 +96,7 @@ class Probe:
             guest.passwords.pop(name)
             guest.keys.pop(name, None)
             return done()
-        if script.startswith('sudo -n /bin/sh -c ') and '/etc/sudo.policy' in script:
+        if script.startswith('sudo -n /bin/sh -c ') and '/etc/sudoers' in script:
             while guest.edits_before_write:
                 guest.policy = guest.edits_before_write.pop(0)(guest.policy)
             # A guarded write renames only over the bytes it was computed from.
@@ -169,7 +169,7 @@ class Session:
             if needed is None:
                 self.output += 'sudo: refused\r\nbsh ~> '
             elif needed:
-                self.reply = lambda typed: root if typed == self.guest.passwords[self.user] else 'sudo: Authentication failure\r\nbsh ~> '
+                self.reply = lambda typed: root if typed == self.guest.passwords[self.user] else 'sudo: 3 incorrect password attempts\r\nbsh ~> '
                 self.output += '[sudo] password for ' + self.user + ': '
             else:
                 self.output += root
@@ -207,9 +207,9 @@ class OperatorSudoTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             operator = self.operator(guest, Path(directory))
             operator.run_case('sudo-n-refused')
-            guest.policy += 'permit alice as root cmd /usr/bin/id\n'
+            guest.policy += 'alice ALL=(root) /usr/bin/id\n'
             operator.cleanup()
-        self.assertEqual(guest.policy, SHIPPED + 'permit alice as root cmd /usr/bin/id\n')
+        self.assertEqual(guest.policy, SHIPPED + 'alice ALL=(root) /usr/bin/id\n')
 
     def test_cleanup_keeps_an_edit_saved_between_its_read_and_its_write(self):
         # The fix review's first reproduction: the rule is saved after cleanup has read the policy.
@@ -248,7 +248,7 @@ class OperatorSudoTest(unittest.TestCase):
 
     def test_operator_must_hold_the_shipped_passwordless_rule(self):
         # A policy that still asks wheel for a password fails ssh-id instead of passing.
-        guest = Guest(policy='permit %wheel as root\n')
+        guest = Guest(policy='%wheel ALL=(root) ALL\n')
         with tempfile.TemporaryDirectory() as directory:
             operator = self.operator(guest, Path(directory))
             with self.assertRaisesRegex(ValueError, 'remote output differs|OpenSSH failed'):

@@ -9,6 +9,7 @@ import fcntl
 import os
 from pathlib import Path
 import pty
+import re
 import resource
 import select
 import shutil
@@ -512,7 +513,8 @@ def test_account_removal():
     assert not Path("/home/ub").exists() and Path("/etc/passwd").exists()
     for name in ("passwd", "shadow", "group"):
         text = Path("/etc", name).read_text()
-        assert "ub" not in text and "extra" not in text, text
+        # Whole fields: a random hash can contain the letters of a name.
+        assert not {"ub", "extra"} & set(re.split("[:,\n]", text)), text
     assert os.stat("/etc/shadow").st_mode & 0o777 == 0o600
     assert subprocess.run([BINS / "deluser", "ua"], user=2001, capture_output=True).returncode == 54
 
@@ -565,16 +567,22 @@ def test_interrupted_writer():
             assert state() == old
     assert -signal.SIGKILL in ends, ends
 
-install()
-failed = False
-for name, case in list(globals().items()):
-    if name.startswith("test_") and (len(sys.argv) < 3 or name in sys.argv[2:]):
-        reset()
-        try:
-            case()
-            print("ok", name, flush=True)
-        except Exception:
-            failed = True
-            print("FAILED", name, flush=True)
-            traceback.print_exc()
-sys.exit(failed)
+
+def run_all(cases):
+    failed = False
+    for name, case in list(cases.items()):
+        if name.startswith("test_") and (len(sys.argv) < 3 or name in sys.argv[2:]):
+            reset()
+            try:
+                case()
+                print("ok", name, flush=True)
+            except Exception:
+                failed = True
+                print("FAILED", name, flush=True)
+                traceback.print_exc()
+    sys.exit(failed)
+
+
+if __name__ == "__main__":
+    install()
+    run_all(globals())

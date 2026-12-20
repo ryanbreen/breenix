@@ -1,0 +1,33 @@
+Usage: sudo [OPTION]... [VAR=VALUE]... COMMAND [ARGUMENT]...
+  or:  sudo [OPTION]... [VAR=VALUE]... -i|-s [COMMAND [ARGUMENT]...]
+  or:  sudo -l [-U USER] [-u USER] [-g GROUP] [COMMAND [ARGUMENT]...]
+  or:  sudo -v | -k | -K | -V | -h
+Run COMMAND as another user, root by default, if /etc/sudoers allows it.
+
+  -u, --user=USER              run as USER, a name or #UID
+  -g, --group=GROUP            run with the primary group GROUP, a name or #GID
+  -i, --login                  run the target's shell as a login shell, or
+                                 COMMAND through it
+  -s, --shell                  run the shell $SHELL names, or COMMAND through it
+  -E, --preserve-env           keep the caller's environment, if allowed
+      --preserve-env=LIST      keep the variables in LIST, separated by commas
+  -H, --set-home               set HOME to the target's home directory
+  -P, --preserve-groups        keep the caller's supplementary groups
+  -b, --background             run COMMAND in the background
+  -l, --list                   list the caller's rules, or check COMMAND
+                                 against them; -ll shows more
+  -U, --other-user=USER        with -l, list the rules of USER
+  -v, --validate               authenticate, and renew the remembered answer
+  -k, --reset-timestamp        forget this session's authentication, or ignore
+                                 it for COMMAND
+  -K, --remove-timestamp       forget all of the caller's authentications
+  -N, --no-update              do not remember this authentication
+  -n, --non-interactive        fail instead of asking for a password
+  -p, --prompt=PROMPT          ask with PROMPT; %H, %h, %p, %U, %u, and %% are
+                                 replaced
+  -S, --stdin                  read the password from standard input
+  -B, --bell                   ring the bell with the prompt
+  -h, --host=HOST              with -l, name HOST in the listing
+      --help                   show this help and exit; so does -h alone
+  -V, --version                show version information and exit
+      --                       end the options

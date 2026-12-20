@@ -92,16 +92,6 @@ path = "../../tests/reset_termios.rs"
 required-features = ["std"]
 
 [[test]]
-name = "sudo"
-path = "../../userspace/programs/src/sudo.rs"
-required-features = ["std"]
-
-[[test]]
-name = "etc_reconcile"
-path = "../../userspace/programs/src/etc_reconcile.rs"
-required-features = ["std"]
-
-[[test]]
 name = "ssh_cipher_throughput"
 path = "../../tests/ssh_cipher_throughput.rs"
 required-features = ["std"]
