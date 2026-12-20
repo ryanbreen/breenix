@@ -3,6 +3,7 @@
 //! entry participates in the physical overlap check.
 mod decode;
 mod directory;
+pub mod tools;
 
 use super::{bad, bytes, extract, path, DIR, FILE, PATH_LIMIT, SYM, TYPE};
 use bu_time::{Timestamp, Zone};
@@ -16,6 +17,12 @@ use std::{
 };
 
 struct Member {
+    creator: u16,
+    needed: u16,
+    attr: u16,
+    external: u32,
+    extra: Vec<u8>,
+    local_extra: (u64, u16),
     name: Vec<u8>,
     comment: Vec<u8>,
     flags: u16,

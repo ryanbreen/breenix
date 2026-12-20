@@ -102,8 +102,13 @@ impl ScratchFile {
     /// Install process-wide termination cleanup on first use. Only the
     /// creating process should own the guard or drop it after a fork.
     pub fn create(path: PathBuf) -> io::Result<(Self, File)> {
+        Self::create_with_mode(path, 0o600)
+    }
+
+    /// Request creation permissions subject to the process umask.
+    pub fn create_with_mode(path: PathBuf, mode: u32) -> io::Result<(Self, File)> {
         let mut options = OpenOptions::new();
-        options.write(true).create_new(true).mode(0o600);
+        options.write(true).create_new(true).mode(mode);
         Self::register(path, |path| options.open(path))
     }
 

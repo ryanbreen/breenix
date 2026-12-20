@@ -9,6 +9,7 @@ use std::thread;
 
 #[derive(PartialEq, Eq, Clone)]
 pub enum Codec {
+    Zstd,
     Gzip,
     Bzip,
     Xz,
@@ -28,7 +29,7 @@ pub(super) fn suffix(name: &[u8]) -> Option<Codec> {
         b"lzma" | b"tlz" => Lzma,
         b"lz" => Program(b"lzip".to_vec()),
         b"lzo" => Program(b"lzop".to_vec()),
-        b"zst" | b"tzst" => Program(b"zstd".to_vec()),
+        b"zst" | b"tzst" => Zstd,
         _ => return None,
     })
 }
@@ -49,7 +50,7 @@ pub(super) fn detect(prefix: &[u8], name: &[u8]) -> Option<Codec> {
         // bcapture --linux, tar 1.35: this prefix padded to 512 bytes
         // on stdin produced the --lzop hint with -tf -.
         _ if prefix.starts_with(b"\x89LZO\0\r\n\x1a\n") => Program(b"lzop".to_vec()),
-        _ if prefix.starts_with(&0xfd2fb528u32.to_le_bytes()) => Program(b"zstd".to_vec()), // RFC 8878 §3.1
+        _ if prefix.starts_with(&0xfd2fb528u32.to_le_bytes()) => Zstd, // RFC 8878 §3.1
         // The legacy LZMA header has no magic. Use the codec's bounded
         // property and dictionary probe before falling back to the suffix.
         _ if bu_xz::check_format(prefix, Default::default()).is_ok() => Lzma,
@@ -67,7 +68,7 @@ impl Codec {
             Compress => "-Z",
             Program(p) if p == b"lzip" => "--lzip",
             Program(p) if p == b"lzop" => "--lzop",
-            Program(_) => "--zstd",
+            Zstd | Program(_) => "--zstd",
         }
     }
     fn xz_options(&self) -> bu_xz::Options {
@@ -90,6 +91,7 @@ impl Codec {
             Gzip => {
                 bu_flate::encode(&mut r, &mut w, bu_flate::Format::Gzip, 6, None, 0)?;
             }
+            Zstd => bu_zstd::encode(r, &mut w, 3, true)?,
             Bzip => bu_bzip2::encode(r, &mut w, 9)?,
             Xz | Lzma => bu_xz::encode(r, &mut w, self.xz_options())?,
             _ => return Err(bad("expected an internal compressor")),
@@ -118,6 +120,7 @@ impl Codec {
                     return Err(child_error(2));
                 }
             }
+            Zstd => bu_zstd::decode(r, &mut w)?,
             Bzip => {
                 let trailing = bu_bzip2::decode(r, &mut w, &mut bu_bzip2::Meter::limited(limit))
                     .map_err(bzip_error)?;

@@ -117,6 +117,16 @@ bin cal usr/bin 0755 0
 bin cp bin 0755 0
 bin cpio usr/bin 0755 0
 bin unzip usr/bin 0755 0
+bin zip usr/bin 0755 0
+bin zipinfo usr/bin 0755 0
+bin funzip usr/bin 0755 0
+bin zipnote usr/bin 0755 0
+bin zipsplit usr/bin 0755 0
+bin zstd usr/bin 0755 0
+bin unzstd usr/bin 0755 0
+bin zstdcat usr/bin 0755 0
+bin zstdgrep usr/bin 0755 0
+bin zstdless usr/bin 0755 0
 bin tar bin 0755 0
 bin mv bin 0755 0
 bin install bin 0755 0
@@ -493,3 +503,5 @@ links usr/libexec/breenix/bu bu pathchk sum tsort ul zforce znew
 links usr/libexec/breenix/bu bu csplit fmt namei numfmt pr ptx rename shred uuidgen whereis
 links usr/libexec/breenix/bu bu diff3 fincore ipcalc locate pv sdiff ts updatedb uuidparse
 links usr/libexec/breenix/bu bu envsubst file gettext ngettext
+links usr/libexec/breenix/bu bu zip zipinfo funzip zipnote zipsplit
+links usr/libexec/breenix/bu bu zstd unzstd zstdcat zstdgrep zstdless
