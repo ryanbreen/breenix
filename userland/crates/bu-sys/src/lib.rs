@@ -1,6 +1,8 @@
 //! Process and I/O support for Breenix userland commands.
 
+pub mod accounts;
 pub mod configuration;
+pub mod console;
 pub mod cpu;
 pub mod errno;
 mod file_status;
@@ -8,6 +10,10 @@ mod file_status;
 pub use file_status::birth_time;
 pub mod handlers;
 pub mod icmp;
+pub mod klog;
+pub mod netcfg;
+pub mod procinfo;
+pub mod sysinfo;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 pub mod utmpx;
 #[cfg(any(target_os = "breenix", target_os = "linux"))]

@@ -379,7 +379,6 @@ snice = { path = "../../snice" }
 skill = { path = "../../skill" }
 last = { path = "../../last" }
 lastb = { path = "../../lastb" }
-init = { path = "../../init" }
 shutdown = { path = "../../shutdown" }
 reboot = { path = "../../reboot" }
 halt = { path = "../../halt" }
@@ -390,7 +389,6 @@ runlevel = { path = "../../runlevel" }
 lastlog = { path = "../../lastlog" }
 w = { path = "../../w" }
 adjtimex = { path = "../../adjtimex" }
-btest = { path = "../../btest" }
 chrt = { path = "../../chrt" }
 chvt = { path = "../../chvt" }
 deallocvt = { path = "../../deallocvt" }
@@ -420,10 +418,8 @@ pmap = { path = "../../pmap" }
 ps = { path = "../../ps" }
 pstree = { path = "../../pstree" }
 pwdx = { path = "../../pwdx" }
-setconsole = { path = "../../setconsole" }
 setfont = { path = "../../setfont" }
 setkeycodes = { path = "../../setkeycodes" }
-setlogcons = { path = "../../setlogcons" }
 showkey = { path = "../../showkey" }
 stdbuf = { path = "../../stdbuf" }
 sysctl = { path = "../../sysctl" }
