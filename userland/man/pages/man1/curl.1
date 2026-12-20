@@ -102,7 +102,9 @@ Use \-v to see method, target, and status.
 .TP
 .B \-w, \-\-write-out FORMAT
 Print transfer details on standard output. Use %{http_code},
-%{response_code}, %{url_effective}, %{size_download}, or %{num_redirects}.
+%{response_code}, %{url_effective}, %{size_download}, %{num_redirects},
+%{content_type}, %{remote_ip}, %{exitcode}, or %{time_total}.
+Unknown names produce a warning. Before any response the status is 000.
 Use \en for a newline.
 .SH EXIT STATUS
 The final transfer sets the status. Success returns 0.

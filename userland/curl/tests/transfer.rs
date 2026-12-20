@@ -51,3 +51,21 @@ fn partial_response_reports_status() {
     assert_eq!(out.status.code(), Some(18));
     assert_eq!(out.stdout, b"x200");
 }
+
+#[test]
+fn report_fields_survive_unknown_name() {
+    let (out, _) = peer(
+        &[
+            "-w",
+            "%{content_type} %{unknown}%{remote_ip} %{exitcode} %{time_total}",
+        ],
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n\r\n",
+    );
+    assert!(out.status.success());
+    assert!(String::from_utf8(out.stderr).unwrap().contains("unknown"));
+    let text = String::from_utf8(out.stdout).unwrap();
+    let time = text
+        .strip_prefix(&format!("text/plain {} 0 ", Ipv4Addr::LOCALHOST))
+        .unwrap();
+    assert!(time.parse::<f64>().unwrap() >= 0.);
+}

@@ -238,6 +238,10 @@ fn output(path: Option<&OsStr>) -> Result<Box<dyn Write>> {
 }
 #[derive(Default)]
 struct Report {
+    elapsed: Duration,
+    remote: Option<std::net::IpAddr>,
+    content_type: Vec<u8>,
+    exitcode: u8,
     status: u16,
     size: u64,
     hops: usize,
@@ -255,6 +259,16 @@ fn report(mut format: &[u8], url: &Url, info: &Report) -> Result<()> {
                     b"http_code" | b"response_code" => {
                         out.extend(format!("{:03}", info.status).bytes())
                     }
+                    b"time_total" => {
+                        out.extend(format!("{:.6}", info.elapsed.as_secs_f64()).bytes())
+                    }
+                    b"content_type" => out.extend(&info.content_type),
+                    b"remote_ip" => {
+                        if let Some(ip) = info.remote {
+                            out.extend(ip.to_string().bytes())
+                        }
+                    }
+                    b"exitcode" => out.extend(info.exitcode.to_string().bytes()),
                     b"size_download" => out.extend(info.size.to_string().bytes()),
                     b"num_redirects" => out.extend(info.hops.to_string().bytes()),
                     b"url_effective" => {
@@ -266,7 +280,10 @@ fn report(mut format: &[u8], url: &Url, info: &Report) -> Result<()> {
                         out.extend(&url.authority);
                         out.extend(&url.target)
                     }
-                    _ => return Err((2, "unknown write-out variable")),
+                    _ => eprintln!(
+                        "curl: unknown --write-out variable: '{}'",
+                        String::from_utf8_lossy(key)
+                    ),
                 }
             }
             (b'%', Some((b'%', s))) => {
@@ -293,6 +310,7 @@ pub(super) fn fetch(
     dest: Option<Option<&OsStr>>,
     mut body: Option<&[u8]>,
 ) -> Result<()> {
+    let start = Instant::now();
     let deadline = duration(opts.get("max-time"))?
         .map(|d| Instant::now().checked_add(d).ok_or(BAD))
         .transpose()?;
@@ -350,6 +368,7 @@ pub(super) fn fetch(
             });
             let req = request(opts, &origin, &url, verb, body, &mut auth)?;
             let tcp = connect(opts, &url, deadline)?;
+            info.remote = tcp.tcp.peer_addr().ok().map(|a| a.ip());
             if opts.has("verbose") {
                 let _ =
                     io::stderr().write_all(&[b"> ".as_slice(), split(&req, 10).0, b"\n"].concat());
@@ -372,6 +391,7 @@ pub(super) fn fetch(
             let reply = Response::read_raw(&mut input, head, &mut headers).map_err(transport)?;
             let status = reply.status;
             info.status = status;
+            info.content_type = reply.header(b"content-type").unwrap_or_default().to_vec();
             if opts.has("verbose") {
                 eprintln!("< HTTP {status}")
             }
@@ -429,6 +449,8 @@ pub(super) fn fetch(
         }
     })();
     if let Some(format) = opts.get("write-out") {
+        info.elapsed = start.elapsed();
+        info.exitcode = result.as_ref().err().map_or(0, |e| e.0);
         let written = report(format, &url, &info);
         result.and(written)
     } else {
