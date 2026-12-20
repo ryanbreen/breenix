@@ -50,7 +50,8 @@ pub fn gif(head: &[u8]) -> Option<Match> {
 /// ITU-T T.81 Annex B. SOI is the first marker (B.2.1), and another follows it.
 pub fn jpeg(head: &[u8]) -> Option<Match> {
     let mut rest = head.strip_prefix(b"\xff\xd8")?;
-    if !matches!(rest, [0xff, 0xc0..=0xfe, ..]) {
+    let marker = rest.iter().position(|&b| b != 0xff)?;
+    if marker == 0 || rest[marker] < 0xc0 {
         return None;
     }
     let mut text = b"JPEG image data".to_vec();

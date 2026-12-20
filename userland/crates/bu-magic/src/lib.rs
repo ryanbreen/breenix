@@ -138,7 +138,7 @@ pub fn identify(input: &Input, tests: Tests, limits: &Limits) -> Report {
         plain_text: false,
     };
     if head.is_empty() {
-        report.matches = vec![Match::new("empty", "inode/x-empty")];
+        report.matches = vec![Match::new("empty", "application/x-empty")];
         return report;
     }
     let data = Match::new("data", "application/octet-stream");

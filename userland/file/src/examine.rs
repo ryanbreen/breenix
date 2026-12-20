@@ -53,7 +53,13 @@ pub fn describe(settings: &Settings, name: &OsStr) -> (Vec<u8>, bool) {
         }
         Err(e) => return (failure("cannot open", &e), false),
     };
-    let result = contents(settings, &file, &metadata);
+    let result = head(&file, settings).map(|head| {
+        // A generated file can have contents and still report no size.
+        if head.is_empty() && metadata.is_file() && metadata.len() == 0 {
+            return entry(settings, &metadata, "empty", "inode/x-empty");
+        }
+        contents(settings, &file, &head, &metadata)
+    });
     // Reading moved the access time. Putting it back is a courtesy that a
     // read-only file system or another owner can refuse.
     if settings.keep_time {
@@ -109,9 +115,9 @@ fn standard_input(settings: &Settings) -> io::Result<Vec<u8>> {
     // is a stream.
     if metadata.is_file() && file.stream_position()? == 0 {
         // A second - describes the same file again.
-        let text = contents(settings, &file, &metadata);
+        let head = head(&file, settings)?;
         file.rewind()?;
-        return text;
+        return Ok(contents(settings, &file, &head, &metadata));
     }
     let head = head(&file, settings)?;
     Ok(identify(settings, &head, None, None, None))
@@ -124,18 +130,11 @@ fn head(file: &File, settings: &Settings) -> io::Result<Vec<u8>> {
     Ok(head)
 }
 
-fn contents(settings: &Settings, file: &File, metadata: &Metadata) -> io::Result<Vec<u8>> {
-    let head = head(file, settings)?;
+fn contents(settings: &Settings, file: &File, head: &[u8], metadata: &Metadata) -> Vec<u8> {
     // Generated files report no size.
     let size = Some(metadata.len()).filter(|&n| metadata.is_file() && n != 0);
     let read_at = |offset, buffer: &mut [u8]| file.read_exact_at(buffer, offset);
-    Ok(identify(
-        settings,
-        &head,
-        size,
-        Some(&read_at),
-        Some(metadata),
-    ))
+    identify(settings, head, size, Some(&read_at), Some(metadata))
 }
 
 type ReadAt<'a> = dyn Fn(u64, &mut [u8]) -> io::Result<()> + 'a;
@@ -165,13 +164,7 @@ fn identify(
     };
     let mut text = match unpacked {
         Ok(bytes) => {
-            let mut inner = report(&bytes, None, None);
-            // There is no file here, so an empty stream has no inode type.
-            for found in &mut inner.matches {
-                if found.mime == "inode/x-empty" {
-                    found.mime = "application/x-empty";
-                }
-            }
+            let inner = report(&bytes, None, None);
             prefixed(settings, metadata, &inner, render(settings, &inner))
         }
         Err(reason) if settings.mime_type => {
@@ -287,7 +280,11 @@ fn special(settings: &Settings, name: &OsStr, metadata: &Metadata) -> Option<Vec
     } else {
         return None;
     };
-    Some(if settings.mime_type || settings.charset {
+    Some(entry(settings, metadata, &text, mime_type))
+}
+
+fn entry(settings: &Settings, metadata: &Metadata, text: &str, mime_type: &str) -> Vec<u8> {
+    if settings.mime_type || settings.charset {
         mime(settings, mime_type.as_bytes(), "binary")
     } else if let Some(unknown) = no_code(settings) {
         unknown
@@ -296,8 +293,8 @@ fn special(settings: &Settings, name: &OsStr, metadata: &Metadata) -> Option<Vec
         if !modes.is_empty() {
             modes.push_str(", ");
         }
-        (modes + &text).into_bytes()
-    })
+        (modes + text).into_bytes()
+    }
 }
 
 fn no_code(settings: &Settings) -> Option<Vec<u8>> {
