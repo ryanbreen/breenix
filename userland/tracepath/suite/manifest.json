@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "program": "tracepath",
+  "binary": "tracepath",
+  "cases": [
+    {
+      "id": "length",
+      "argv": [
+        "-4",
+        "-n",
+        "-m",
+        "2",
+        "-p",
+        "44444",
+        "-l",
+        "-1",
+        "invalid"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "hops",
+      "argv": [
+        "-b",
+        "-m",
+        "-1",
+        "invalid"
+      ],
+      "source": "gnu"
+    }
+  ]
+}
