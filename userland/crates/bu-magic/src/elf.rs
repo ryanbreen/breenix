@@ -152,10 +152,12 @@ pub fn identify(input: &Input, details: bool, limits: &Limits) -> Option<Match> 
     let (phentsize, phnum) = (half(42, 54)?, half(44, 56)?);
     let (shentsize, shnum, shstrndx) = (half(46, 58)?, half(48, 60)?, half(50, 62)?);
 
-    let programs = file.table(phoff, phentsize, phnum.min(limits.elf_phnum));
-    let sections = match details {
-        true => file.table(shoff, shentsize, shnum.min(limits.elf_shnum)),
-        false => Vec::new(),
+    let (programs, sections) = match details {
+        true => (
+            file.table(phoff, phentsize, phnum.min(limits.elf_phnum)),
+            file.table(shoff, shentsize, shnum.min(limits.elf_shnum)),
+        ),
+        false => Default::default(),
     };
     let segments = Segments::read(&file, &programs);
     // A position-independent executable is a shared object with DF_1_PIE.

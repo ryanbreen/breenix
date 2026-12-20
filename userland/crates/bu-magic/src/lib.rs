@@ -43,7 +43,8 @@ pub struct Tests {
     pub elf_details: bool,
     pub tar: bool,
     pub text: bool,
-    /// Without this, a script is named but its text is not described.
+    /// Without this, a script is named but its text is not described, and no
+    /// character set is.
     pub encoding: bool,
 }
 impl Default for Tests {
@@ -130,7 +131,10 @@ pub fn identify(input: &Input, tests: Tests, limits: &Limits) -> Report {
     );
     let mut report = Report {
         matches: Vec::new(),
-        charset: text.as_ref().map_or("binary", |text| text.charset()),
+        charset: text
+            .as_ref()
+            .filter(|_| tests.encoding)
+            .map_or("binary", |text| text.charset()),
         plain_text: false,
     };
     if head.is_empty() {
@@ -143,10 +147,13 @@ pub fn identify(input: &Input, tests: Tests, limits: &Limits) -> Report {
         report.matches = vec![Match::new("very short file (no magic)", data.mime)];
         return report;
     }
-    if tests.tar || tests.formats {
+    if tests.tar {
         report.matches.extend(pack::tar(head));
     }
     if tests.formats {
+        if report.matches.is_empty() {
+            report.matches.extend(pack::tar_magic(head));
+        }
         // Only the parts of an ELF file, which have their own limits, and the
         // size at the end of a gzip file are read from beyond the head.
         let start = &Input {

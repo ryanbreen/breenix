@@ -158,6 +158,19 @@ pub fn tar(head: &[u8]) -> Option<Match> {
     Some(Match::new(text, "application/x-tar").extensions(extensions))
 }
 
+/// The magic in the same header, without the checksum. The MIME types tell that
+/// this rule answered. A V7 header has no magic, so there the checksum decides.
+pub fn tar_magic(head: &[u8]) -> Option<Match> {
+    let (text, mime, extensions) = match head.get(257..265)? {
+        b"ustar  \0" => ("POSIX tar archive (GNU)", "application/x-gtar", "tar/gtar"),
+        [b'u', b's', b't', b'a', b'r', 0, ..] => {
+            ("POSIX tar archive", "application/x-ustar", "tar/ustar")
+        }
+        _ => return tar(head),
+    };
+    Some(Match::new(text, mime).extensions(extensions))
+}
+
 /// cpio(5), and POSIX pax(1), "cpio Interchange Format", for the octal one.
 pub fn cpio(head: &[u8]) -> Option<Match> {
     const MIME: &str = "application/x-cpio";

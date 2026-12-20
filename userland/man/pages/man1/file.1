@@ -91,10 +91,11 @@ Report a file that cannot be found as an error, and exit 1 at the end.
 .SS Tests
 .TP
 .B \-e, \-\-exclude=TEST
-Skip a test. soft covers the formats and scripts, tar covers tar archives, and
-ascii or text covers text and scripts. compress turns off \-z, elf leaves out the
-details of ELF files, and encoding leaves out the text of scripts. apptype, cdf,
-csv, json, simh, and tokens are accepted and change nothing.
+Skip a test. soft covers the formats and scripts, tar covers the checksum of tar
+archives, and ascii or text covers text and scripts. compress turns off \-z, elf
+leaves out the details of ELF files, and encoding leaves out the text of scripts
+and the character set. apptype, cdf, csv, json, simh, and tokens are accepted and
+change nothing.
 .TP
 .B \-\-exclude\-quiet=TEST
 The same, but ignore a name that is not known.

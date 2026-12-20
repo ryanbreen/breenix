@@ -38,8 +38,7 @@ Other differences have no row:
 - The fields of a cpio header need valid digits.
 - A ZIP file that has only local headers is still a ZIP file. The reference can
   call it data.
-- With `-e tar`, the reference adds fields of the first member. With `-e elf`, it
-  calls shared objects PIEs.
+- With `-e tar`, the reference adds fields of the first member.
 - `-k` puts the same words in the first answer as without it. The reference
   drops the kind of text from a script's first answer.
 - `--extension` lists `gz/tgz` for gzip, where the reference adds names of other
