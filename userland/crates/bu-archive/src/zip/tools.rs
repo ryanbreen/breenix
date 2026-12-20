@@ -38,7 +38,8 @@ impl Args {
     fn selected(&self, name: &[u8]) -> bool {
         (self.include.is_empty() || matches(&self.include, name)) && !matches(&self.exclude, name)
     }
-    fn parse(cmd: &str, mut args: impl Iterator<Item = Vec<u8>>) -> Result<Self> {
+    fn parse(cmd: &str, args: impl Iterator<Item = Vec<u8>>) -> Result<Self> {
+        let mut args = args.peekable();
         let mut a = Args {
             level: 6,
             limit: 36_000,
@@ -83,7 +84,7 @@ impl Args {
                         if !rest.is_empty() {
                             list.push(rest.to_vec())
                         } else {
-                            for p in args.by_ref() {
+                            while let Some(p) = args.next_if(|p| p.len() < 2 || p[0] != b'-') {
                                 if p == b"@" {
                                     break;
                                 }

@@ -138,3 +138,9 @@ class Archives(unittest.TestCase):
         result = self.invoke("zip", "m.zip", "exists", "missing")
         self.assertIn(b"name not matched: missing", result.stdout)
         self.assertEqual(members(self.dir / "m.zip"), {"exists": b"x"})
+
+    def test_list_end(self):
+        (self.dir / "ok").write_bytes(b"x")
+        result = self.invoke("zip", "x.zip", "-x", "*.tmp", "-i", "ok", "-q", "ok")
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(members(self.dir / "x.zip"), {"ok": b"x"})
