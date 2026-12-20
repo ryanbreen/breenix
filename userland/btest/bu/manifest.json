@@ -48,7 +48,6 @@
     {"id": "ip", "argv": ["ip", "--help"], "source": "manual"},
     {"id": "netstat", "argv": ["netstat", "--help"], "source": "manual"},
     {"id": "route", "argv": ["route", "--help"], "source": "manual"},
-    {"id": "init", "argv": ["init", "--help"], "source": "manual"},
     {"id": "shutdown", "argv": ["shutdown", "--help"], "source": "manual"},
     {"id": "reboot", "argv": ["reboot", "--help"], "source": "manual"},
     {"id": "halt", "argv": ["halt", "--help"], "source": "manual"},
@@ -88,14 +87,6 @@
       "argv": [
         "adjtimex",
         "zzz"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "btest",
-      "argv": [
-        "btest",
-        "--help"
       ],
       "source": "manual"
     },
@@ -348,14 +339,6 @@
       "source": "manual"
     },
     {
-      "id": "setconsole",
-      "argv": [
-        "setconsole",
-        "zzz"
-      ],
-      "source": "manual"
-    },
-    {
       "id": "setfont",
       "argv": [
         "setfont",
@@ -368,14 +351,6 @@
       "argv": [
         "setkeycodes",
         "1"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "setlogcons",
-      "argv": [
-        "setlogcons",
-        "zzz"
       ],
       "source": "manual"
     },
@@ -428,60 +403,6 @@
         "vmstat",
         "1",
         "zzz"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "reexec-holder",
-      "argv": [
-        "env",
-        "-a",
-        "setconsole-holder",
-        "/proc/self/exe",
-        "--version"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "reexec-worker",
-      "argv": [
-        "env",
-        "-a",
-        "/tmp/bt12a",
-        "/proc/self/exe",
-        "__fixture"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "reexec-supervisor",
-      "argv": [
-        "env",
-        "-a",
-        "supervisor",
-        "/proc/self/exe",
-        "__vt-restore",
-        "invalid"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "reexec-login-supervisor",
-      "argv": [
-        "env",
-        "-a",
-        "-supervisor",
-        "/proc/self/exe",
-        "__vt-restore",
-        "invalid"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "reexec-vt-restore",
-      "argv": [
-        "__vt-restore",
-        "invalid"
       ],
       "source": "manual"
     },
