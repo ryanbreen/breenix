@@ -26,7 +26,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            bytes: 1 << 20,
+            bytes: 7 << 20,
             encoding: 1 << 16,
             elf_notes: 256,
             elf_phnum: 2048,
@@ -147,22 +147,28 @@ pub fn identify(input: &Input, tests: Tests, limits: &Limits) -> Report {
         report.matches.extend(pack::tar(head));
     }
     if tests.formats {
+        // Only the parts of an ELF file, which have their own limits, and the
+        // size at the end of a gzip file are read from beyond the head.
+        let start = &Input {
+            read_at: None,
+            ..*input
+        };
         // Signatures come first. A COFF object lacks one, so it is tried last.
         report.matches.extend(
             elf::identify(input, tests.elf_details, limits)
-                .or_else(|| macho::identify(input))
+                .or_else(|| macho::identify(start))
                 .or_else(|| image::png(head))
                 .or_else(|| image::jpeg(head))
                 .or_else(|| image::gif(head))
                 .or_else(|| pdf::identify(head))
-                .or_else(|| pack::zip(input))
+                .or_else(|| pack::zip(start))
                 .or_else(|| pack::gzip(input))
                 .or_else(|| pack::bzip2(head))
                 .or_else(|| pack::xz(head))
                 .or_else(|| pack::zstd(head))
                 .or_else(|| pack::cpio(head))
-                .or_else(|| pe::image(input))
-                .or_else(|| pe::object(input)),
+                .or_else(|| pe::image(start))
+                .or_else(|| pe::object(start)),
         );
     }
     if tests.text {

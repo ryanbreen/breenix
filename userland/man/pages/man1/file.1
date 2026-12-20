@@ -100,7 +100,8 @@ csv, json, simh, and tokens are accepted and change nothing.
 The same, but ignore a name that is not known.
 .TP
 .B \-P, \-\-parameter=NAME=VALUE
-Set a limit. bytes is how much of a file is read (1048576), and encoding is how
+Set a limit. bytes is how much of a file is read (7340032), apart from the tables
+of an ELF file and the size at the end of a gzip file. encoding is how
 much of that decides the character set (65536). elf_notes (256), elf_phnum
 (2048), elf_shnum (32768), and elf_shsize (134217728) bound the parts of an ELF
 file. indir, magwarn, name, and regex are accepted and change nothing.

@@ -51,8 +51,10 @@ Other differences have no row:
   ours names it (`uncompress-refused`).
 - If the first 64 KiB end inside the first multibyte character, the text is still
   UTF-8.
-- `bytes` is 1 MiB by default, as the manual page says. The reference uses 7 MiB.
-  A negative value counts as 0.
+- `bytes` is 7 MiB by default, as `file --help` says. file(1) says 1 MiB. A
+  negative value counts as 0. An ELF file and the size at the end of a gzip file
+  are read past the limit, as in the reference, which needs a little more than
+  the ELF header to do so.
 - `-s` describes a pipe. The reference fails.
 - `-f` aligns a long list in parts, each of at most 1 MiB of names, and cuts a
   name after 8192 bytes.
