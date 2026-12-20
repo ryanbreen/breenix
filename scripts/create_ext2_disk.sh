@@ -270,6 +270,7 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
         -v "$SCRIPT_DIR/install-libc-busybox.sh:/install-libc-busybox.sh:ro" \
         -v "$SCRIPT_DIR/install-layout.sh:/install-layout.sh:ro" \
         -v "$MAN_STAGE:/manuals:ro" \
+        -v "$PROJECT_ROOT/userland/demos/scripts:/demos:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv:/layout.tsv:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/service-tables:/service-tables:ro" \
         -v "$GENERATION_RECORD:/generation-record:ro" \
@@ -528,6 +529,7 @@ INITJS
 
             sh /install-layout.sh /mnt/ext2 /binaries /layout.tsv
             cp -R /manuals/* /mnt/ext2/usr/share/man/
+            cp /demos/* /mnt/ext2/usr/share/demos/
 
             # Show what was created
             echo ""
@@ -831,6 +833,7 @@ INITJS
 
     sh "$SCRIPT_DIR/install-layout.sh" "$MOUNT_DIR" "$USERSPACE_DIR" "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv"
     cp -R "$MAN_STAGE"/* "$MOUNT_DIR/usr/share/man/"
+    cp "$PROJECT_ROOT"/userland/demos/scripts/* "$MOUNT_DIR/usr/share/demos/"
 
     # Show what was created
     echo ""

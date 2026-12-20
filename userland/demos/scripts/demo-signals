@@ -1,0 +1,68 @@
+#!/bin/sh
+# demo-signals: Grow a process tree, find its members, and signal each one
+#
+# Usage: demo-signals [--check]
+#
+# The processes are children of this script, and it ends them all.
+self=$(readlink -f "$0")
+. "${self%/*}/lib.sh"
+fixed="3 workers, 4 signals, 2 deadlines"
+mkfifo "$work/ready" || exit 1
+
+# A polite worker counts USR1 and cleans up on TERM. It writes to the pipe after it sets
+# its traps and after each signal, so the script never has to guess when it is done.
+cat > "$work/worker" <<'END'
+count=0
+trap 'count=$((count + 1)); echo "counted $count" >&3' USR1
+trap 'echo "cleaned up after $count signals" >&3; kill "$nap"; exit 0' TERM
+sleep 600 3>&- &
+nap=$!
+echo started >&3
+while :; do wait "$nap"; done
+END
+
+banner "Process tree and signals" "three workers under one shell"
+
+exec 4<> "$work/ready"
+sh "$work/worker" 3>&4 & polite=$!
+read -r word <&4
+sleep 600 & sleeper=$!
+sleep 600 & stubborn=$!
+
+section "The tree"
+if [ -n "$check" ]; then
+    field "Workers" "$(pgrep -c -P $$ -x 'sleep|sh|bash|psh')"
+else
+    pstree -p $$ | sed 's/^/  /'
+    ps -o pid,ppid,stat,comm -p "$polite,$sleeper,$stubborn" |
+        awk -v OFS='\t' '{ $1 = $1; print }' | table -R 1,2 || fail "cannot draw the processes"
+fi
+expect "pgrep finds both sleepers" [ "$(pgrep -c -P $$ -x sleep)" -eq 2 ]
+expect "kill -0 finds the worker" kill -0 "$polite"
+
+section "Signals"
+kill -USR1 "$polite"
+read -r first <&4
+kill -USR1 "$polite"
+read -r second <&4
+field "USR1 twice" "$first, then $second"
+kill -TERM "$polite"
+read -r answer <&4
+wait "$polite"
+field "TERM, caught" "$answer, exit status $?"
+kill -TERM "$sleeper"
+wait "$sleeper" 2>/dev/null
+field "TERM" "exit status $?"
+kill -KILL "$stubborn"
+wait "$stubborn" 2>/dev/null
+field "KILL" "exit status $?"
+
+section "Deadlines"
+timeout 0.2 sleep 600
+field "timeout" "exit status $? after 0.2 s"
+{ timeout -s KILL 0.2 sleep 600; } 2>/dev/null
+field "timeout -s KILL" "exit status $?"
+expect "a quick command keeps its own status" timeout 5 true
+
+expect "no child is left" [ "$(pgrep -c -P $$ -x sleep)" -eq 0 ]
+finish "3 workers, 4 signals, 2 deadlines"

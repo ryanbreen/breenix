@@ -1,0 +1,37 @@
+#!/bin/sh
+# demos: List the sysop demos, one line each
+#
+# Usage: demos
+#        demos [--check | --once] NAME [ARGUMENT]...
+#
+# With NAME, run that demo, and hand it the option. "logs" and "demo-logs" both name demo-logs.
+self=$(readlink -f "$0")
+. "${self%/*}/lib.sh"
+fixed="10 demos. Each takes --check for a fixed run and --help for its options."
+
+if [ $# -gt 0 ]; then
+    name=demo-${1#demo-}
+    shift
+    # lib.sh has already taken the option.
+    if [ -n "$check" ]; then set -- --check "$@"; elif [ -n "$once" ]; then set -- --once "$@"; fi
+    case $name in
+        */*) ;;
+        *) if [ -x "${self%/*}/$name" ]; then
+               become "${self%/*}/$name" "$@"
+           fi ;;
+    esac
+    echo "demos: no demo is called ${name#demo-}. Run demos for the list." >&2
+    exit 2
+fi
+
+banner "Breenix sysop demos" "Realistic chains of the system's own commands"
+echo
+# The count is of the rows that the list shows, so a demo whose line cannot be read is missing
+# from both.
+: > "$work/rows"
+for script in "${self%/*}"/demo-*; do
+    sed -n '2s/^# \([^:]*\): /\1\t/p' "$script" >> "$work/rows" || fail "cannot read ${script##*/}"
+done
+table -N COMMAND,SHOWS < "$work/rows" || fail "cannot draw the list"
+count=$(lines "$work/rows") || fail "cannot count the demos"
+finish "${count-} demos. Each takes --check for a fixed run and --help for its options."
