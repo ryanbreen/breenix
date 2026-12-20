@@ -1,0 +1,53 @@
+#!/bin/sh
+# demo-patch: Make a patch, rehearse it, apply it, merge an edit, and undo it
+#
+# Usage: demo-patch [--check]
+#
+# Everything happens to a sample service file in a scratch area.
+self=$(readlink -f "$0")
+. "${self%/*}/lib.sh"
+fixed="1 hunk made, rehearsed, applied, merged, and undone"
+cd "$work" || exit 1
+
+cat > original <<'END'
+# web service
+listen 8080
+address any
+workers 2
+log /var/log/web.log
+timeout 30
+cache off
+user www
+END
+sed -e 's/^workers 2$/workers 8/' -e 's/^cache off$/cache 256M/' -e '/^timeout/a\
+keepalive 5' original > wanted
+cp original live
+
+banner "Diff and patch round trip" "a service file, its update, and a local edit"
+
+section "The change"
+diff -u --label service.conf.old --label service.conf original wanted > change.patch
+sed -E -e "s/^-.*/$red&$reset/" -e "s/^\\+.*/$green&$reset/" -e "s/^@.*/$cyan&$reset/" -e 's/^/  /' change.patch
+field "Added" "$(grep -c '^+[^+]' change.patch) lines"
+field "Removed" "$(grep -c '^-[^-]' change.patch) lines"
+
+section "Apply"
+patch --dry-run -s live change.patch
+expect "the rehearsal finds every hunk" [ $? -eq 0 ]
+expect "the rehearsal leaves the file alone" cmp -s live original
+patch -s live change.patch
+expect "the patched file is the wanted one" cmp -s live wanted
+
+section "Merge with a local edit"
+sed 's/^listen 8080$/listen 9090/' original > edited
+diff3 -m edited original wanted > merged
+expect "both edits fit without a conflict" [ $? -eq 0 ]
+expect "the local edit survives" grep -q "^listen 9090$" merged
+diff -y -W "$((width - 2))" original merged | expand |
+    sed -E -e 's/ *$//' -e "s/.*[|<>].*/$yellow&$reset/" -e 's/^/  /'
+
+section "Undo"
+patch -R -s live change.patch
+expect "the file is back where it started" cmp -s live original
+
+finish "$(grep -c '^@@' change.patch) hunk made, rehearsed, applied, merged, and undone"

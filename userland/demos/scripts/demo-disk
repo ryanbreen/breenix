@@ -1,0 +1,102 @@
+#!/bin/sh
+# demo-disk: Find what fills a directory, by folder, file, type, and age
+#
+# Usage: demo-disk [--check] [DIRECTORY]
+#
+# DIRECTORY defaults to /usr. --check measures a small tree of its own.
+self=$(readlink -f "$0")
+. "${self%/*}/lib.sh"
+fixed="5 files hold 1.1MB"
+
+root=${1:-/usr}
+if [ -n "$check" ]; then
+    root=$work/tree
+    mkdir -p "$root/logs" "$root/media" "$root/src" &&
+        seq 1 60000 > "$root/logs/app.log" &&
+        seq 1 9000 > "$root/logs/old.log" &&
+        touch -d '2020-01-01' "$root/logs/old.log" &&
+        head -c 700000 /dev/zero > "$root/media/blank.img" &&
+        seq 1 2000 > "$work/list" &&
+        gzip -n < "$work/list" > "$root/media/list.gz" &&
+        printf '#!/bin/sh\necho hello\n' > "$root/src/hello" ||
+        fail "cannot build the fixed tree"
+fi
+if ! cd "$root"; then exit 1; fi
+if [ -n "$check" ]; then title="a fixed tree"; else title=$root; fi
+banner "Disk report" "$title"
+
+# walk COMMAND...: run du or find over the tree. A check fails when the command does. A live
+# run may meet folders that this account cannot read, and only notes them.
+unread=
+walk() {
+    "$@" 2> /dev/null
+    case $?,$check in
+        0,*) ;;
+        1,) unread=1 ;;
+        *) return 1 ;;
+    esac
+}
+
+if [ -z "$check" ]; then
+    section "Filesystem"
+    df -P -k . > "$work/stage" &&
+        step awk 'NR > 1 { print $6 "\t" $5 "\t" $3 "\t" $2 }' &&
+        step numfmt --delimiter="$tab" --field=3,4 --from-unit=1024 --to=iec &&
+        step awk -F '\t' '{ print $1 "\t" $2 "\t" $3 " of " $4 }' &&
+        meters < "$work/stage" ||
+        fail "cannot draw the filesystem"
+fi
+
+section "Largest folders"
+walk du -h --max-depth=1 . > "$work/stage" && step sort -rh && step sed 1d && step head -n 8 &&
+    if [ -n "$check" ]; then
+        # A directory's own blocks depend on the filesystem, so a fixed run shows the order.
+        step cut -f 2 && table -N FOLDER < "$work/stage"
+    else
+        table -N SIZE,FOLDER -R SIZE < "$work/stage"
+    fi || fail "cannot draw the folders"
+
+section "Largest files"
+walk find . -type f -printf '%s\t%TY-%Tm-%Td\t%P\n' > "$work/found" &&
+    sort -k1,1nr -k3 "$work/found" > "$work/files" || fail "cannot list the files"
+head -n 8 "$work/files" > "$work/stage" &&
+    step numfmt --delimiter="$tab" --field=1 --to=iec --suffix=B &&
+    if [ -n "$check" ]; then
+        step cut -f 1,3 && table -N SIZE,FILE -R SIZE < "$work/stage"
+    else
+        table -N SIZE,CHANGED,FILE -R SIZE < "$work/stage"
+    fi || fail "cannot draw the files"
+
+section "Types in the 200 largest files"
+head -n 200 "$work/files" > "$work/stage" && step cut -f 3- && step tr '\n' '\0' &&
+    step xargs -0 -r file -b -- && step sed -E 's/,.*//' && step sort && step uniq -c &&
+    step sort -k1,1nr -k2 && step head -n 6 && step counted && chart < "$work/stage" ||
+    fail "cannot draw the types"
+
+section "Links and age"
+if walk find . -type f -mtime +365 > "$work/stage" && stale=$(lines "$work/stage"); then
+    field "Over a year old" "$stale"
+else
+    fail "cannot count the old files"
+fi
+if walk find . -type f -links +1 > "$work/stage" && linked=$(lines "$work/stage"); then
+    field "Hard-linked" "$linked"
+else
+    fail "cannot count the hard links"
+fi
+if [ -n "$unread" ]; then field "Not readable" "some folders, which the counts leave out"; fi
+if ! largest=$(sed -n "1s/^[^$tab]*$tab[^$tab]*$tab//p" "$work/files"); then
+    fail "cannot name the largest file"
+elif [ -z "$largest" ]; then
+    field "Largest is" "none"
+elif about=$(stat -c '%A, %h link, %s bytes' -- "$largest"); then
+    field "Largest is" "$about"
+else
+    fail "cannot read $largest"
+fi
+
+files=$(lines "$work/files") || fail "cannot count the files"
+size=
+bytes=$(awk -F '\t' '{ sum += $1 } END { printf "%.0f", sum }' "$work/files") &&
+    size=$(human "$bytes") || fail "cannot add up the files"
+finish "$files files hold $size"
