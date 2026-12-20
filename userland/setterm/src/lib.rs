@@ -48,6 +48,7 @@ fn run(args: impl Iterator<Item = OsString>) -> io::Result<()> {
             .ok_or_else(|| io::Error::other(format!("terminal lacks {k}")))
     };
     let mut out = Vec::<u8>::new();
+    let mut blank = None;
     for (key, v) in options {
         let s = match &v {
             Some(x) => x.to_str().ok_or_else(invalid)?,
@@ -119,6 +120,7 @@ fn run(args: impl Iterator<Item = OsString>) -> io::Result<()> {
                 };
                 write!(out, "\x1b[?{mode}{}", if on()? { 'h' } else { 'l' })?;
             }
+            "blank" if v.is_none() || matches!(s, "force" | "poke") => blank = Some(s.to_owned()),
             "blank" | "powerdown" | "bfreq" | "blength" => {
                 let (code, max) = match key.as_str() {
                     "blank" => (9, 60),
@@ -152,6 +154,27 @@ fn run(args: impl Iterator<Item = OsString>) -> io::Result<()> {
             }
             _ => return Err(invalid()),
         }
+    }
+    if let Some(action) = blank {
+        let operation = match action.as_str() {
+            "force" => "force blank",
+            "poke" => "force unblank",
+            _ => "get blank status",
+        };
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsFd;
+            let status = bu_sys::terminal::console_blank(io::stdin().as_fd(), &action)
+                .map_err(|e| io::Error::other(format!("cannot {operation}: {e}")))?;
+            if action.is_empty() {
+                writeln!(out, "{status}")?
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("cannot {operation}: console blanking unavailable"),
+        ));
     }
     io::stdout().write_all(&bu_terminfo::unpadded(&out))
 }
