@@ -225,6 +225,7 @@ const COMMANDS: &[Command] = &[
     ("lsusb", "lsusb", Pipe::Inherit, lsusb::main),
     ("lzcat", "xz", Pipe::Ignore, lzcat::main),
     ("lzma", "xz", Pipe::Ignore, lzma::main),
+    ("lzop", "lzop", Pipe::Default, lzop::main),
     ("man", "man", Pipe::Ignore, man::main),
     ("mcookie", "mcookie", Pipe::Default, mcookie::main),
     ("md5sum", "cksum", Pipe::Default, md5sum::main),

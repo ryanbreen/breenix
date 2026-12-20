@@ -140,6 +140,7 @@ look = { path = "../../look" }
 ls = { path = "../../ls" }
 lzcat = { path = "../../lzcat" }
 lzma = { path = "../../lzma" }
+lzop = { path = "../../lzop" }
 man = { path = "../../man" }
 mcookie = { path = "../../mcookie" }
 md5sum = { path = "../../md5sum" }

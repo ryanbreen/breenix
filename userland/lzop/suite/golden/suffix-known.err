@@ -1,0 +1,2 @@
+{prog}: f.q: warning: already has user suffix -- unchanged
+{prog}: f.lzo: warning: already has .lzo suffix -- unchanged

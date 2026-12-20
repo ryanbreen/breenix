@@ -1,0 +1,92 @@
+level-1	Breenix lzop aarch64-unknown-linux-musl	decoded by sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+level-2	Breenix lzop aarch64-unknown-linux-musl	decoded by sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+level-3	Breenix lzop aarch64-unknown-linux-musl	decoded by sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+level-4	Breenix lzop aarch64-unknown-linux-musl	decoded by sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+level-5	Breenix lzop aarch64-unknown-linux-musl	decoded by sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+level-6	Breenix lzop aarch64-unknown-linux-musl	decoded by sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+level-7	Breenix lzop aarch64-unknown-linux-musl	decoded by sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+level-8	Breenix lzop aarch64-unknown-linux-musl	decoded by sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+level-9	Breenix lzop aarch64-unknown-linux-musl	decoded by sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+fast	Breenix lzop aarch64-unknown-linux-musl	decoded by sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+best	Breenix lzop aarch64-unknown-linux-musl	decoded by sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+packed-sums	Breenix lzop aarch64-unknown-linux-musl	decoded by sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+filtered	Breenix lzop aarch64-unknown-linux-musl	decoded by sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+compress	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+several	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+keep	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+unlink	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+delete	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+output	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+output-force	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+directory	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+directory-long	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+here	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+suffix	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+suffix-known	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+stored-path	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+stored-name	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+no-sum	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+adler	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+adler-twice	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+crc	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+accepted	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+quiet-last	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+verbose-last	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+members	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+verbose	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+quiet	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+exists	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+force	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+missing	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+folder	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+packed-already	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+same-file	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+environment	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+corpus	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+decompress	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+decompress-unlink	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+named	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+unnamed	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+extract	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+path	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+no-mode	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+no-time	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+restore-output	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+suffixes	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+restore-suffix	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+multipart	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+multipart-named	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+multipart-joined	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+multipart-stdout	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+restore-exists	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+restore-force	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+unchecked	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+stdin	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+dash	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+verbose-stdin	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+test	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+test-verbose	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+test-names	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+test-members	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+test-bad	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+test-quiet	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+test-cut	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+garbage	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+no-warn	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+ignore-warn	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+list	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+list-one	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+list-quiet	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+list-long	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+list-members	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+list-names	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+list-paths	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+list-stdin	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+flip-0	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+flip-1	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+flip-2	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+flip-3	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+flip-4	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+flip-5	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+flip-6	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1
+flip-7	sha256:4e93286e0a52f3bee6df285ca36f14c1adf45f9ccf0e7b274f0cb8bd8917fcbe lzop	lzop 1.04-2+b1

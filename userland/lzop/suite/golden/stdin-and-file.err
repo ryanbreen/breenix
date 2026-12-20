@@ -1,0 +1,2 @@
+{prog}: no filename allowed when reading from stdin
+Try '{prog} --help' for more information.

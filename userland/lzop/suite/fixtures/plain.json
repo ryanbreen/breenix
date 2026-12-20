@@ -1,0 +1,43 @@
+{
+  "entries": [
+    {
+      "path": "f",
+      "kind": "file",
+      "text": "hello\n",
+      "mode": "0640",
+      "mtime": 1234567890
+    },
+    {
+      "path": "g",
+      "kind": "file",
+      "text": "other\n",
+      "mode": "0600",
+      "mtime": 1200000000
+    },
+    {
+      "path": "d",
+      "kind": "directory"
+    },
+    {
+      "path": "d/h",
+      "kind": "file",
+      "text": "nested\n",
+      "mode": "0604",
+      "mtime": 1234567890
+    },
+    {
+      "path": "f.q",
+      "kind": "file",
+      "text": "tail\n",
+      "mode": "0640",
+      "mtime": 1234567890
+    },
+    {
+      "path": "e",
+      "kind": "file",
+      "text": "",
+      "mode": "0640",
+      "mtime": 1234567890
+    }
+  ]
+}

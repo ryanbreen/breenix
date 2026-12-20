@@ -1,0 +1,5 @@
+method      compressed  uncompr. ratio uncompressed_name
+LZO1X-1            28        28 100.0% joined
+LZO1X-999/9         4         4 100.0% two
+LZO1X-1            34        38  89.5% junk
+                   66        70  94.3% (totals -- 3 files)

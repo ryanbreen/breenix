@@ -86,6 +86,7 @@ bin unxz usr/bin 0755 0
 bin xzcat usr/bin 0755 0
 bin lzma usr/bin 0755 0
 bin unlzma usr/bin 0755 0
+bin lzop usr/bin 0755 0
 bin lzcat usr/bin 0755 0
 bin xxd usr/bin 0755 0
 bin strings usr/bin 0755 0
@@ -429,7 +430,7 @@ links usr/libexec/breenix/bu bu echo ed egrep env ex expand expr false fbset fgc
 links usr/libexec/breenix/bu bu flock fold free fuser gawk getconf getopt grep groups gunzip gzip hd
 links usr/libexec/breenix/bu bu head hexdump hostname hwclock id install ionice ipcrm ipcs join
 links usr/libexec/breenix/bu bu kbd_mode kill killall less link ln loadkeys logname ls lscpu lsof
-links usr/libexec/breenix/bu bu lspci lsusb lzcat lzma man md5sum mkdir mkfifo mknod mktemp more mv
+links usr/libexec/breenix/bu bu lspci lsusb lzcat lzma lzop man md5sum mkdir mkfifo mknod mktemp more mv
 links usr/libexec/breenix/bu bu nice nl nohup nproc od openvt paste patch pgrep pidof pidwait pkill
 links usr/libexec/breenix/bu bu pmap printenv printf ps psh pstree pwd pwdx readlink realpath
 links usr/libexec/breenix/bu bu renice reset resize rev rm rmdir script scriptreplay sed seq setconsole

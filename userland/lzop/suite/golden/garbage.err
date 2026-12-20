@@ -1,0 +1,2 @@
+testing junk.lzo OK
+{prog}: junk.lzo: warning: ignoring trailing garbage in lzop file

@@ -136,7 +136,7 @@ impl Support {
                 "tar" | "cpio" => name == suite.binary,
                 _ => matches!(
                     name,
-                    "gzip" | "bzip2" | "xz" | "lzma" | "base64" | "uudecode"
+                    "gzip" | "bzip2" | "xz" | "lzma" | "lzop" | "base64" | "uudecode"
                 ),
             };
             if !supported {
@@ -250,5 +250,5 @@ pub fn archive_member(case: &Case, binary: &str) -> bool {
 }
 
 pub fn compressed_member(case: &Case, binary: &str) -> bool {
-    binary == "tar" && case.fixture.as_deref() == Some("compressed-member")
+    matches!(binary, "tar" | "lzop") && case.fixture.as_deref() == Some("compressed-member")
 }

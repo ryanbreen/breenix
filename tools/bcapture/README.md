@@ -63,7 +63,10 @@ a separate `-z`, `-j`, `-J`, or `--lzma` argument. Run with
 `--linux --cross-decode tar`. The workspace supplies the compressed
 bytes, and reference tar must extract the complete `member` file.
 
-For streams the decoder name is gzip, bzip2, xz, lzma, base64, or uudecode.
+lzop uses the same fixture name with `-c member`, because its header holds the
+time of the input. Run with `--linux --cross-decode lzop`.
+
+For streams the decoder name is gzip, bzip2, xz, lzma, lzop, base64, or uudecode.
 A marked row runs the workspace encoder. Other GNU rows still run the
 reference. The encoder must succeed. For compressed streams the named
 reference must accept `-t`, then `-dc` must reproduce the input byte for
@@ -94,6 +97,8 @@ image (see `userland/crates/bu-crc/suite/golden/ORACLE`) were
 | zip | 3.0-15+deb13u1 |
 | ncompress | 5.0-3 |
 | lzip | 1.25-3 |
+
+The lzop suite was captured later, with lzop 1.04-2+b1.
 
 ## Homebrew and existing captures
 

@@ -1,0 +1,5 @@
+testing a.lzo OK
+{prog}: two.lzo: warning: this is a multipart archive (try option '-N')
+testing two.lzo OK
+testing two.lzo OK
+testing zeros.lzo OK
