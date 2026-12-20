@@ -34,6 +34,13 @@ END
     admins() { echo 'wheel:x:10:ada'; }
 else
     if [ $# -eq 0 ]; then set -- /bin /sbin /usr /etc /tmp; fi
+    # find reads a name such as -delete as part of its expression, so no operand may start
+    # with anything but a slash or a dot and a slash.
+    for directory; do
+        shift
+        case $directory in /*) ;; *) directory=./$directory ;; esac
+        set -- "$@" "$directory"
+    done
     accounts() { getent passwd; }
     admins() { getent group wheel; }
 fi

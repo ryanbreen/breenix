@@ -62,4 +62,25 @@ demo demo-logs /var/log/auth.log
 so "demo-logs leaves sudo alone for a named log" [ ! -e "$area/calls" ]
 so "a named log it cannot read is a failure" [ "$status" -eq 1 ]
 
+# The audit: a directory's name is never part of find's expression.
+for name in -delete -print '!'; do
+    fresh
+    mkdir -p "$area/reports" "$area/./$name"
+    for file in "$area/reports/tool" "$area/./$name/tool"; do
+        echo tool > "$file"
+        chmod 4755 "$file"
+    done
+    demo demo-users reports "$name"
+    so "demo-users $name keeps the tree" [ -e "$area/reports/tool" -a -e "$area/./$name/tool" ]
+    so "demo-users $name audits both directories" grep -q ' 2 set-ID programs' "$area/out"
+done
+
+fresh
+mkdir "$area/odd"
+echo text > "$area/odd/-C"
+demo demo-disk odd
+so "demo-disk reads a file that is named like an option" \
+    grep -q 'Largest is .*, 1 link, 5 bytes' "$area/out"
+so "demo-disk writes nothing beside it" [ "$(ls -A "$area/odd")" = -C ]
+
 [ "$failed" -eq 0 ]

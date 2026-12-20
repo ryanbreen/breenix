@@ -49,7 +49,7 @@ else
 fi
 
 section "Types in the 200 largest files"
-head -n 200 "$work/files" | cut -f 3- | tr '\n' '\0' | xargs -0 file -b |
+head -n 200 "$work/files" | cut -f 3- | tr '\n' '\0' | xargs -0 file -b -- |
     sed -E 's/,.*//' | sort | uniq -c | sort -k1,1nr -k2 | head -n 6 | counted | chart
 
 section "Links and age"
@@ -57,7 +57,7 @@ stale=$(find . -type f -mtime +365 2>/dev/null | wc -l | tr -d ' ')
 field "Over a year old" "$stale"
 field "Hard-linked" "$(find . -type f -links +1 2>/dev/null | wc -l | tr -d ' ')"
 largest=$(head -n 1 "$work/files" | cut -f 3-)
-field "Largest is" "$(stat -c '%A, %h link, %s bytes' "$largest")"
+field "Largest is" "$(stat -c '%A, %h link, %s bytes' -- "$largest")"
 
 files=$(wc -l < "$work/files" | tr -d ' ')
 bytes=$(awk -F '\t' '{ sum += $1 } END { printf "%.0f", sum }' "$work/files")
