@@ -11,7 +11,7 @@ pub(super) enum Action {
 
 pub(super) fn message(name: &[u8], reason: &str) -> io::Error {
     let mut err = io::stderr().lock();
-    let _ = err.write_all(&[b"tar: ", name].concat());
+    let _ = err.write_all(&[b"tar: ", &reporting::named(name)[..]].concat());
     let _ = writeln!(err, ": {reason}");
     failed()
 }
@@ -82,7 +82,12 @@ impl Root {
             Some("skip-old-files") => {
                 if o.warn("existing-file", false) {
                     io::stderr().write_all(
-                        &[b"tar: ", &e.name[..], b": skipping existing file\n"].concat(),
+                        &[
+                            b"tar: ",
+                            &reporting::named(&e.name)[..],
+                            b": skipping existing file\n",
+                        ]
+                        .concat(),
                     )?;
                 }
                 return Ok(Action::Skip);
@@ -94,7 +99,7 @@ impl Root {
                 io::stderr().write_all(
                     &[
                         "tar: Current ‘".as_bytes(),
-                        &e.name,
+                        &reporting::named(&e.name),
                         "’ is newer or same age\n".as_bytes(),
                     ]
                     .concat(),

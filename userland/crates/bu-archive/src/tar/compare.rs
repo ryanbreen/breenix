@@ -2,6 +2,7 @@
 //! A difference returns 1. A damaged archive or missing operand returns 2.
 use super::*;
 use extract::Accounts;
+use std::io::IsTerminal;
 use std::{
     fs::{self, File},
     os::unix::fs::MetadataExt,
@@ -18,7 +19,7 @@ impl Comparison {
     fn difference(&mut self, name: &[u8], reason: &str) -> Result<()> {
         self.differs = true;
         let mut out = io::stdout().lock();
-        out.write_all(name)?;
+        out.write_all(&bu_quote::shown(name, out.is_terminal()))?;
         writeln!(out, ": {reason}")
     }
 
@@ -44,7 +45,7 @@ impl Comparison {
                 let action = if e.kind() == SYM { "readlink" } else { "stat" };
                 let mut err = io::stderr().lock();
                 err.write_all(b"tar: ")?;
-                err.write_all(name)?;
+                err.write_all(&reporting::named(name))?;
                 return writeln!(err, ": Warning: Cannot {action}: No such file or directory");
             }
             Err(err) => return Err(err),
@@ -53,8 +54,10 @@ impl Comparison {
             let target = o.source_metadata(&local(&e.link, 2)?);
             if !target.is_ok_and(|t| (t.dev(), t.ino()) == (m.dev(), m.ino())) {
                 self.differs = true;
-                io::stdout()
-                    .write_all(&[name.as_slice(), b": Not linked to ", &e.link, b"\n"].concat())?;
+                let mut out = io::stdout().lock();
+                let line = [name.as_slice(), b": Not linked to ", &e.link].concat();
+                out.write_all(&bu_quote::shown(&line, out.is_terminal()))?;
+                out.write_all(b"\n")?;
             }
             return Ok(());
         }

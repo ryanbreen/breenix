@@ -554,6 +554,9 @@ dependencies = [
 [[package]]
 name = "bu-ar"
 version = "0.1.0"
+dependencies = [
+ "bu-quote",
+]
 
 [[package]]
 name = "bu-archive"

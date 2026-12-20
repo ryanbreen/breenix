@@ -82,10 +82,16 @@ impl Options {
         let q = &self.display.quote;
         // Preserve the raw index stream unless the caller requested quoting.
         if !self.tar || self.display.has_index() && q.style.is_none() && q.force.is_empty() {
-            return Cow::Borrowed(name);
+            return self.plain(name);
         }
         Cow::Owned(q.render(name))
     }
+}
+
+/// The name of a member in a diagnostic.
+pub(super) fn named(name: &[u8]) -> Cow<'_, [u8]> {
+    use std::io::IsTerminal;
+    bu_quote::shown(name, io::stderr().is_terminal())
 }
 
 #[derive(Default)]

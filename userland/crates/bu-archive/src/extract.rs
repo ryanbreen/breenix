@@ -326,7 +326,7 @@ impl Root {
                 io::stderr().write_all(
                     &[
                         b"cpio: ",
-                        &e.name[..],
+                        &reporting::named(&e.name)[..],
                         b" not created: newer or same age version exists\n",
                     ]
                     .concat(),

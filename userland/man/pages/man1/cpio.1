@@ -26,6 +26,8 @@ bits even for the superuser. This differs from GNU cpio.
 .TP
 .B \-t, \-\-list
 Print selected names without extracting them.
+On a terminal, control characters in names appear as backslash escapes.
+Other output keeps the exact bytes.
 .TP
 .B \-H FORMAT, \-\-format=FORMAT
 Choose bin (default output), odc, newc, or crc. Input normally detects
