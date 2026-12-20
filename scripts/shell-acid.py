@@ -8,11 +8,13 @@
 The suites are the directories of tests/shell-acid that hold *.test files. This
 builds psh for the host, runs each case once, compares standard output, standard
 error, and the exit status byte for byte, and writes the score record through
-release_records.py. tests/shell-acid/README.md describes the layout, the rules,
-and the record.
+release_records.py. Smoosh is scored by the rules of its own runner. The linux
+host also scores dash and bash --posix, by the same rules and in the same run.
+tests/shell-acid/README.md describes the layout, the rules, and the record.
 
 Only a full run from a clean checkout writes a record. Each run writes what every
-case expected and did to target/shell-acid/HOST.json, which git ignores.
+case expected and did to target/shell-acid/HOST.json, which git ignores, and for
+a reference shell to dash.json or bash.json there.
 """
 import argparse
 from dataclasses import dataclass, field
@@ -39,6 +41,10 @@ SUFFIX = {"stdout": ".out", "stderr": ".err"}
 DATA = (".test", ".ec", *SUFFIX.values())
 # The image that psh's own expected output and the fuzz suite come from.
 IMAGE = "sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a"
+# The image's own shells, which the linux host scores beside psh.
+REFERENCES = {"dash": ("/bin/dash",), "bash --posix": ("/bin/bash", "--posix")}
+# Seconds for each case. Smoosh's runner sets its own. An Oils case can sleep for longer.
+LIMIT = {"smoosh": 5, "oils": 60, "fuzz": 60}
 # What the score depends on. A record names the commit, so these must match it.
 INPUTS = ("userland", "libs", "toolchain", "tools/bdev", "tests/shell-acid", "scripts/shell-acid.py",
           "scripts/release_records.py")
@@ -49,14 +55,15 @@ class Case:
     suite: str
     name: str
     expected: dict
-    # Streams that the spec file does not assert. They are not compared.
+    # Streams that the suite does not assert. They are not compared.
     unasserted: tuple = ()
-    # Streams that upstream ships no file for. The layout reads them as empty.
-    absent: tuple = ()
     directory: str = "-"
+    limit: int = 60
     # The POSIX.1-2024 section that leaves the case open, and the streams it leaves open.
     section: str | None = None
     open: tuple = ()
+    # The POSIX.1-2017 section, where the later version changed the rule that the case tests.
+    section_2017: str | None = None
 
     @property
     def path(self):
@@ -94,7 +101,7 @@ def load(name, battery=BATTERY):
         if not listed or listed != held:
             raise ValueError(f"{name}/files.tsv disagrees with the suite's files: {sorted(listed ^ held)}")
     index = table(root / "cases.tsv", 7)
-    unspecified = table(root / "unspecified.tsv", 4)
+    unspecified = table(root / "unspecified.tsv", 5)
     for path in sorted(root.glob("*.test")):
         case = path.name.removesuffix(".test")
         files = {stream: root / (case + suffix) for stream, suffix in SUFFIX.items()}
@@ -102,13 +109,18 @@ def load(name, battery=BATTERY):
         expected = {stream: file.read_bytes() if file.is_file() else b"" for stream, file in files.items()}
         expected["status"] = f"exit {int(status.read_text()) if status.is_file() else 0}"
         row = index.get(case)
+        if name == "smoosh":
+            # Smoosh's runner compares a stream only when the case has a file for it.
+            unasserted = tuple(s for s, file in files.items() if not file.is_file())
+        else:
+            unasserted = tuple(s for s in SUFFIX if row and s in row[3].split(","))
+        streams, section, section_2017, _ = unspecified.get(case, ("", None, "-", ""))
+        marked = tuple(streams.split(",")) if streams else ()
+        if not set(marked) <= {*SUFFIX, "status"} - set(unasserted):
+            raise ValueError(f"{name}/unspecified.tsv marks a stream that is not compared: {case}")
         suite.cases[case] = Case(
-            name, case, expected,
-            unasserted=tuple(s for s in SUFFIX if row and s in row[3].split(",")),
-            absent=() if index else tuple(s for s, file in files.items() if not file.is_file()),
-            directory=row[4] if row else "-",
-            section=unspecified[case][1] if case in unspecified else None,
-            open=tuple(unspecified[case][0].split(",")) if case in unspecified else ())
+            name, case, expected, unasserted=unasserted, directory=row[4] if row else "-", limit=LIMIT[name],
+            section=section, open=marked, section_2017=None if section_2017 == "-" else section_2017)
     for kind, rows in (("cases.tsv", index), ("unspecified.tsv", unspecified)):
         if unknown := sorted(set(rows) - set(suite.cases)):
             raise ValueError(f"{name}/{kind} names cases that do not exist: {unknown}")
@@ -124,12 +136,11 @@ def score(case, status, stdout, stderr):
                if key not in case.unasserted and actual[key] != case.expected[key]]
     # A mark covers only its own streams, and no section leaves a crash or a hang open.
     if differs and set(differs) <= set(case.open) and status.startswith("exit "):
-        return {"result": "unspecified", "differs": differs, "section": case.section}
+        return {"result": "unspecified", "differs": differs, "section": case.section,
+                **({"section_2017": case.section_2017} if case.section_2017 else {})}
     row = {"result": "fail" if differs else "pass"}
     if differs:
         row["differs"] = differs
-        if set(differs) <= set(case.absent):
-            row["unrecorded"] = True
     elif wrote := [stream for stream in case.unasserted if actual[stream]]:
         row["unasserted"] = wrote
     return row
@@ -171,7 +182,7 @@ def stage(directory, cases, programs=()):
     # does. The others are script files.
     # The fuzz suite records its results in the C locale.
     lines = [f"{c.path}\t{'stdin' if c.suite == 'oils' else 'file'}\t"
-             f"{'C' if c.suite == 'fuzz' else 'C.UTF-8'}\t{c.directory}\n" for c in cases]
+             f"{'C' if c.suite == 'fuzz' else 'C.UTF-8'}\t{c.directory}\t{c.limit}\n" for c in cases]
     (directory / "plan").write_text("".join(lines))
     for name, path in programs:
         shutil.copy(path, directory / name)
@@ -210,7 +221,8 @@ def run_macos(cases, args):
         stage(scratch / "stage", cases, [("psh", psh), ("runner", runner)])
         facts = {"arch": {"arm64": "aarch64"}.get(platform.machine(), platform.machine()),
                  "binary": digest(psh), "version": platform.mac_ver()[0]}
-        return collect([scratch / "stage/runner", scratch / "stage", scratch / "work"], cases), facts
+        words = [scratch / "stage/runner", scratch / "stage", scratch / "work", scratch / "stage/psh"]
+        return {"psh": collect(words, cases)}, facts
     finally:
         shutil.rmtree(scratch)
 
@@ -222,17 +234,15 @@ def run_linux(cases, args):
     with tempfile.TemporaryDirectory(prefix="shell-acid-") as scratch:
         scratch = Path(scratch)
         psh, runner = build(f"{arch}-unknown-linux-musl")
-        programs = [("psh", psh), ("runner", runner)]
-        if args.reference:
-            (scratch / "psh").symlink_to(f"/bin/{args.reference}")
-            programs = programs[1:]
-        stage(scratch, cases, programs)
+        stage(scratch, cases, [("psh", psh), ("runner", runner)])
         # An unprivileged account, no network, and a private writable directory.
         # --init reaps the processes that a case leaves behind.
         words = ["docker", "run", "--rm", "--init", "--pull=never", "--network=none", "--cap-drop=ALL",
                  "--user=1000:1000", "--read-only", "--tmpfs=/tmp:exec,mode=1777,size=512m",
                  f"--volume={scratch}:/stage:ro", "--entrypoint=/stage/runner", image, "/stage", "/tmp/work"]
-        return collect(words, cases), {"arch": arch, "binary": digest(psh), "image": image}
+        results = {shell: collect([*words, *program], cases)
+                   for shell, program in {"psh": ("/stage/psh",), **REFERENCES}.items()}
+        return results, {"arch": arch, "binary": digest(psh), "image": image}
 
 
 def run_breenix(cases, args):
@@ -272,7 +282,8 @@ def run_breenix(cases, args):
         command(*script(f"cp {cache}/target/{built}/psh {place}/psh"))
         binary = output(*remote("sha256sum", f"{place}/psh"), text=True).split()[0]
         arch = output(*remote("uname", "-m"), text=True).strip()
-        results = collect(script(f"exec {place}/target/{built}/shell-acid-runner {place} {work}"), cases)
+        run = f"exec {place}/target/{built}/shell-acid-runner {place} {work} {place}/psh"
+        results = {"psh": collect(script(run), cases)}
     finally:
         command(*script(f"rm -rf {place} {work}"))
     return results, {"arch": arch, "binary": binary}
@@ -286,18 +297,35 @@ def show(data):
     return data if isinstance(data, str) else data.decode("utf-8", "backslashreplace")
 
 
+def tabulate(results, suites, cases, name):
+    """Score one shell. Write its details to NAME.json, print its counts, and return its suites."""
+    rows, details = {}, {}
+    for case in cases:
+        got = results[case.path]
+        row = rows.setdefault(case.suite, {})[case.name] = score(case, *got)
+        details[f"{case.suite}/{case.name}"] = {
+            **row, "expected": {k: show(v) for k, v in case.expected.items() if k not in case.unasserted},
+            "actual": dict(zip(("status", "stdout", "stderr"), map(show, got)))}
+    report = ROOT / "target/shell-acid" / f"{name}.json"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(json.dumps(details, indent=1))
+    scores = {suite.name: {"upstream": suite.upstream, **tally_acid(rows[suite.name]), "cases": rows[suite.name]}
+              for suite in suites if suite.name in rows}
+    for suite, row in scores.items():
+        print(f"{name} {suite}: {row['passed']} of {len(row['cases'])} passed, {row['failed']} failed, "
+              f"{row['unspecified']} unspecified")
+    print(f"details: {report.relative_to(ROOT)}")
+    return scores
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     hosts = {"macos": run_macos, "linux": run_linux, "breenix": run_breenix}
     parser.add_argument("host", choices=hosts)
     parser.add_argument("--image", default=IMAGE, help="the container image, by ID or name")
     parser.add_argument("--guest", default="arm64-dev", help="the bdev host alias")
-    parser.add_argument("--reference", choices=("dash", "bash"),
-                        help="score a reference shell of the image instead, to check the battery (linux only)")
     parser.add_argument("--only", nargs="+", metavar="SUITE[/CASE]", help="run part of the battery")
     args = parser.parse_args()
-    if args.reference and args.host != "linux":
-        parser.error("--reference needs the linux host")
 
     suites = [suite for suite in map(load, ACID_SUITES) if suite.cases]
     cases = [case for suite in suites for case in suite.cases.values()
@@ -308,24 +336,12 @@ def main():
     commit = output("git", "rev-parse", "HEAD", cwd=ROOT, text=True).strip()
     results, facts = hosts[args.host](cases, args)
 
-    rows, details = {}, {}
-    for case in cases:
-        got = results[case.path]
-        row = rows.setdefault(case.suite, {})[case.name] = score(case, *got)
-        details[f"{case.suite}/{case.name}"] = {
-            **row, "expected": {k: show(v) for k, v in case.expected.items()},
-            "actual": dict(zip(("status", "stdout", "stderr"), map(show, got)))}
-    record = {"format": 1, "commit": commit, "host": args.host, "shell": "psh", **facts, "suites": {
-        suite.name: {"upstream": suite.upstream, **tally_acid(rows[suite.name]), "cases": rows[suite.name]}
-        for suite in suites if suite.name in rows}}
-    report = ROOT / "target/shell-acid" / f"{args.reference or args.host}.json"
-    report.parent.mkdir(parents=True, exist_ok=True)
-    report.write_text(json.dumps(details, indent=1))
-    for name, suite in record["suites"].items():
-        print(f"{name}: {suite['passed']} of {len(suite['cases'])} passed, {suite['failed']} failed, "
-              f"{suite['unspecified']} unspecified")
-    print(f"details: {report.relative_to(ROOT)}")
-    if args.reference or args.only:
+    scores = {shell: tabulate(got, suites, cases, args.host if shell == "psh" else shell.split()[0])
+              for shell, got in results.items()}
+    record = {"format": 2, "commit": commit, "host": args.host, "shell": "psh", **facts, "suites": scores.pop("psh")}
+    if scores:
+        record["references"] = scores
+    if args.only:
         print("no record: this was not a full run of psh")
     elif status:
         print("no record: the checkout has changes")
