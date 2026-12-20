@@ -93,12 +93,17 @@ impl Links {
     }
 
     fn reference(&mut self, value: &[u8], href: bool) {
-        if value.is_empty() || value.len() > REFERENCE || value.starts_with(b"#") {
+        if value.len() > REFERENCE {
             return;
         }
         let mut raw = Vec::with_capacity(value.len());
         let mut rest = value;
         while let Some((&byte, tail)) = rest.split_first() {
+            if let Some((char, tail)) = numeric(rest) {
+                raw.extend(char.encode_utf8(&mut [0; 4]).as_bytes());
+                rest = tail;
+                continue;
+            }
             raw.push(byte);
             rest = if byte == b'&' {
                 tail.strip_prefix(b"amp;").unwrap_or(tail)
@@ -106,12 +111,40 @@ impl Links {
                 tail
             };
         }
+        if raw.is_empty() || raw.starts_with(b"#") {
+            return;
+        }
         if !(self.in_base && href) {
             self.found.push(raw.into());
         } else if self.base.is_none() {
             self.base = Some(raw);
         }
     }
+}
+
+/// Take an HTML numeric character reference such as `&#38;` or `&#x26;` from
+/// the front. The semicolon is optional, and a number that is not a character
+/// gives U+FFFD.
+fn numeric(text: &[u8]) -> Option<(char, &[u8])> {
+    let digits = text.strip_prefix(b"&#")?;
+    let (base, digits) = match digits {
+        [b'x' | b'X', digits @ ..] => (16, digits),
+        _ => (10, digits),
+    };
+    let digit = |b: &u8| char::from(*b).to_digit(base);
+    let n = digits.iter().take_while(|b| digit(b).is_some()).count();
+    if n == 0 {
+        return None;
+    }
+    let (digits, rest) = digits.split_at(n);
+    let code = digits
+        .iter()
+        .filter_map(digit)
+        .fold(0u32, |n, d| n.saturating_mul(base).saturating_add(d));
+    let char = char::from_u32(code)
+        .filter(|c| *c != '\0')
+        .unwrap_or(char::REPLACEMENT_CHARACTER);
+    Some((char, rest.strip_prefix(b";").unwrap_or(rest)))
 }
 
 impl Write for Links {
@@ -154,4 +187,25 @@ fn links_beyond_four_mebibytes() {
     links.write_all(b"<a href='late'>").unwrap();
     links.finish();
     assert_eq!(links.found, [Box::from(b"late".as_slice())]);
+}
+
+#[test]
+fn numeric_references() {
+    for (value, url) in [
+        ("/p?x=1&#38;y=2", "/p?x=1&y=2"),
+        ("/p?x=1&#x26;y&#X3D;2", "/p?x=1&y=2"),
+        ("/p?a&#38b", "/p?a&b"),
+        // One pass only, and no digits means no reference.
+        ("/p?a&amp;#38;b", "/p?a&#38;b"),
+        ("/p?a&#;b&#x;&", "/p?a&#;b&#x;&"),
+        (
+            "/&#233;&#0;&#xD800;&#99999999999;",
+            "/\u{e9}\u{fffd}\u{fffd}\u{fffd}",
+        ),
+    ] {
+        let mut links = Links::default();
+        write!(links, "<a href=\"{value}\"><a href='&#35;top'>").unwrap();
+        links.finish();
+        assert_eq!(links.found, [Box::from(url.as_bytes())], "{value}");
+    }
 }
