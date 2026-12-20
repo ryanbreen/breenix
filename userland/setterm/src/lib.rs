@@ -153,7 +153,7 @@ fn run(args: impl Iterator<Item = OsString>) -> io::Result<()> {
             _ => return Err(invalid()),
         }
     }
-    io::stdout().write_all(&out)
+    io::stdout().write_all(&bu_terminfo::unpadded(&out))
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     if let Err(e) = run(argv.skip(1)) {
