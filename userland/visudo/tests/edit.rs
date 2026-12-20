@@ -318,14 +318,17 @@ fn ctrl_c_in_the_editor_is_the_editor_s_but_a_hangup_ends_visudo() {
     assert!(done.status.success(), "{done:?}");
     assert!(dir.read("sudoers").ends_with("# kept\n"));
     dir.put("sudoers", &policy, 0o440);
-    let done = dir.run(
-        &["-I", "sudoers"],
-        "kill -HUP $PPID; echo '# not kept' >>\"$f\"",
-        "",
-    );
-    assert_eq!(done.status.signal(), Some(1), "{done:?}");
-    assert_eq!(dir.read("sudoers"), policy);
-    dir.no_copies();
+    // Saved in place, and saved by rename after the signal.
+    let rename = format!("kill -TERM $PPID; {}", rename_save("# not kept"));
+    for (save, number) in [
+        ("kill -HUP $PPID; echo '# not kept' >>\"$f\"", 1),
+        (rename.as_str(), 15),
+    ] {
+        let done = dir.run(&["-I", "sudoers"], save, "");
+        assert_eq!(done.status.signal(), Some(number), "{done:?}");
+        assert_eq!(dir.read("sudoers"), policy);
+        dir.no_copies();
+    }
 }
 
 #[test]

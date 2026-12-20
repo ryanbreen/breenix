@@ -638,8 +638,9 @@ impl Draft {
         command.arg(&self.temp);
         let status = command.status().map_err(failed(&editor.path))?;
         signals.forget_keys();
-        signals.check()?;
         if !status.success() {
+            // An editor that a hangup ended.
+            signals.check()?;
             let name = editor.path.as_os_str().as_bytes();
             return Err(fail(&[
                 b"editor (",
@@ -650,30 +651,10 @@ impl Draft {
             ])
             .into());
         }
-        // Editors such as vi save by rename. Only take the new file after
-        // success, while it is a regular file with a single name. visudo
-        // refused to start with a draft in place, so it is this run's draft
-        // and goes when the draft would.
-        if !still_here(&self.temp, &self.file) {
-            let error = failed(&self.temp);
-            let meta = fs::symlink_metadata(&self.temp).map_err(&error)?;
-            if !meta.is_file()
-                || meta.nlink() != 1
-                || meta.uid() != self.file.metadata().map_err(&error)?.uid()
-            {
-                return Err(
-                    fail(&[self.temp.as_os_str().as_bytes(), b": unsafe replacement"]).into(),
-                );
-            }
-            let file = File::options()
-                .read(true)
-                .write(true)
-                .custom_flags(bu_sys::OpenFlags::NOFOLLOW as i32)
-                .open(&self.temp)
-                .map_err(&error)?;
-            lock(&self.temp, &self.temp, &file)?;
-            self.file = file;
-        }
+        // A signal while the editor ran still removes what it saved.
+        let taken = self.take_replacement();
+        signals.check()?;
+        taken?;
         self.check_copy()?;
         let text = read(&self.temp)
             .map_err(|why| fail(&[self.temp.as_os_str().as_bytes(), why.as_bytes()]))?;
@@ -681,6 +662,36 @@ impl Draft {
             let name = self.name.as_os_str().as_bytes();
             return Err(fail(&[b"the edited copy is empty, ", name, b" unchanged"]).into());
         }
+        Ok(())
+    }
+
+    /// Editors such as vi save by rename. Only take the new file after
+    /// success, while it is a regular file with a single name. visudo
+    /// refused to start with a draft in place, so it is this run's draft and
+    /// goes when the draft would.
+    fn take_replacement(&mut self) -> Result<(), u8> {
+        if still_here(&self.temp, &self.file) {
+            return Ok(());
+        }
+        let error = failed(&self.temp);
+        let meta = fs::symlink_metadata(&self.temp).map_err(&error)?;
+        if !meta.is_file()
+            || meta.nlink() != 1
+            || meta.uid() != self.file.metadata().map_err(&error)?.uid()
+        {
+            return Err(fail(&[
+                self.temp.as_os_str().as_bytes(),
+                b": unsafe replacement",
+            ]));
+        }
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .custom_flags(bu_sys::OpenFlags::NOFOLLOW as i32)
+            .open(&self.temp)
+            .map_err(&error)?;
+        lock(&self.temp, &self.temp, &file)?;
+        self.file = file;
         Ok(())
     }
 
