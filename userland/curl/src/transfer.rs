@@ -501,11 +501,14 @@ pub(super) fn fetch(
             }
             if opts.has("location") && matches!(status, 301 | 302 | 303 | 307 | 308) {
                 if let Some(location) = reply.header(b"location") {
+                    if include && path.is_none() {
+                        io::stdout().write_all(&headers).map_err(|_| WRITE)?;
+                    }
                     if info.hops == limit {
                         return Err((47, "too many redirects"));
                     }
                     url = url.resolve(location).map_err(|_| URL)?;
-                    if include {
+                    if include && path.is_some() {
                         // Keep -i and -I out of the destination until success.
                         // Even with unlimited hops, retain at most the default
                         // chain's worth of full-size bu-http header blocks.

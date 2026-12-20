@@ -33,6 +33,7 @@ fn serve(listener: TcpListener) {
         }
         let response = match path.as_str() {
             "/start" => REDIRECT.to_vec(),
+            "/loop" => b"HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n".to_vec(),
             "/first" => [FIRST, b"A"].concat(),
             "/second" => [SECOND, b"B"].concat(),
             "/bad" => b"HTTP/1.1 302 Found\r\nLocation: /missing\r\nContent-Length: 0\r\n\r\n".to_vec(),
@@ -175,6 +176,21 @@ fn header_dump_spans_redirects_and_urls() {
         fs::read(dir.0.join("headers")).unwrap(),
         [REDIRECT, FIRST, SECOND].concat()
     );
+}
+
+#[test]
+fn redirect_headers_survive_limit_on_stdout() {
+    let block = b"HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n";
+    for flag in ["-IL", "-iL"] {
+        let (_dir, out) = fixture(|_, base, cmd| {
+            cmd.args([flag, "--max-redirs", "1"])
+                .arg(format!("{base}/loop"))
+                .output()
+                .unwrap()
+        });
+        assert_eq!(out.status.code(), Some(47));
+        assert_eq!(out.stdout, block.repeat(2));
+    }
 }
 
 #[test]

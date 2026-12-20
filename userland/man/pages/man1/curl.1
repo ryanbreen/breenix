@@ -102,8 +102,9 @@ starting at that offset. Numeric offsets and combining this option
 with \-r are unsupported.
 .TP
 .B \-i, \-\-include
-Include response headers. With \-L, both \-i and \-I hold redirect
-headers until the final response, up to 3200 KiB per transfer.
+Include response headers. With \-L, both \-i and \-I print redirect
+headers immediately on standard output. For named files, they hold
+up to 3200 KiB per transfer until the final response.
 .TP
 .B \-D, \-\-dump-header FILE
 Write each response's headers in arrival order across redirects and
