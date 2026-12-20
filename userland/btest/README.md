@@ -62,13 +62,13 @@ summary, `links` holds the directory, and each suite has a `binary` with the
 `path` and `sha256` of the file that ran in place of a build digest.
 
 The suite named `bu` lives in `btest/bu` and exists only in this mode. It
-runs the 41 commands that `bu` links only on Breenix, with an argument that
+runs each command that `bu` links only on Breenix, with an argument that
 changes the result if the command reads the process arguments instead of the
 ones `bu` passes. `ionice` and `pidof` have no such argument. Their cases show
 only that the name reaches the command, and the source check in
 `tests/userland_entry_test.py` covers their arguments. That test also keeps
-the cases equal to the command table. The remaining cases run the names that
-`setconsole` and `btest` give to their own child processes.
+the cases equal to the command table. Breenix's own programs (`init`, `btest`,
+`setconsole`, and `setlogcons`) are not in `bu`; each runs as its own binary.
 
 ## Install and rollback
 

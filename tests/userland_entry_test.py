@@ -1,3 +1,4 @@
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -9,6 +10,12 @@ import unittest
 
 WORKSPACE = Path(__file__).resolve().parents[1] / "userland"
 TABLE_ROW = r'^(?:    #\[cfg\((.+)\)\]\n)?    \("([^"]+)", '
+_SPEC = importlib.util.spec_from_file_location(
+    "userland_workspace_test", Path(__file__).with_name("userland_workspace_test.py"))
+_WORKSPACE_TEST = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_WORKSPACE_TEST)
+# Breenix's own programs, which bu's table leaves out.
+BREENIX_OWNED = _WORKSPACE_TEST.BREENIX_OWNED
 
 
 class UserlandEntryTest(unittest.TestCase):
@@ -30,7 +37,7 @@ class UserlandEntryTest(unittest.TestCase):
         manifest = json.loads((suite / "manifest.json").read_text())
         cases = {case["id"]: case["argv"] for case in manifest["cases"]}
         guest = {name for cfg, name in self.table() if cfg == 'target_os = "breenix"'}
-        self.assertIn("setconsole", guest)
+        self.assertIn("mount", guest)
         for name in sorted(guest):
             self.assertEqual(cases.pop(name.replace("_", "-"), [None])[0], name)
         # These act on processes and segments the suite does not own, so their
@@ -38,8 +45,8 @@ class UserlandEntryTest(unittest.TestCase):
         argv = {case["id"]: case["argv"] for case in manifest["cases"]}
         self.assertEqual(argv["killall"], ["killall", "-s", "0"])
         self.assertEqual(argv["ipcrm"], ["ipcrm", "-m", "invalid"])
-        # The rest reach the names a running command gives its own child.
-        self.assertTrue(cases and all(id.startswith("reexec-") for id in cases))
+        # Breenix's own programs run as their own binaries, not through bu.
+        self.assertEqual(cases, {})
         golden = {f"{case['id']}.{kind}" for case in manifest["cases"]
                   for kind in ("out", "err", "status")}
         self.assertEqual({path.name for path in (suite / "golden").iterdir()}, golden)
@@ -77,8 +84,9 @@ class UserlandEntryTest(unittest.TestCase):
         for target in manifest["target"].values():
             dependencies.update(target["dependencies"])
         for source in WORKSPACE.glob("*/src/lib.rs"):
+            package = source.parents[1].name
             if "pub fn main(" in source.read_text():
-                self.assertIn(source.parents[1].name, dependencies)
+                self.assertNotEqual(package in dependencies, package in BREENIX_OWNED, package)
         for command, dependency in dependencies.items():
             src = (bu / dependency["path"] / "src").resolve()
             self.assertTrue((src / "lib.rs").is_file(), command)
