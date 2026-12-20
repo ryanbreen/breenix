@@ -19,6 +19,16 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+funzip = { path = "../../funzip" }
+unzstd = { path = "../../unzstd" }
+zip = { path = "../../zip" }
+zipinfo = { path = "../../zipinfo" }
+zipnote = { path = "../../zipnote" }
+zipsplit = { path = "../../zipsplit" }
+zstd = { path = "../../zstd" }
+zstdcat = { path = "../../zstdcat" }
+zstdgrep = { path = "../../zstdgrep" }
+zstdless = { path = "../../zstdless" }
 dosfsck = { path = "../../dosfsck" }
 dosfslabel = { path = "../../dosfslabel" }
 dumpe2fs = { path = "../../dumpe2fs" }

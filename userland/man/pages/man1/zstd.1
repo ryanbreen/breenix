@@ -1,0 +1,48 @@
+.TH ZSTD 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+zstd \- compress files or check Zstandard frames
+.SH SYNOPSIS
+.B zstd
+[ \-dctfqkr ] [ \-o output ] [ file ... ]
+.SH DESCRIPTION
+With no files, read standard input and write standard output.
+By default, append .zst to each input name and keep the original.
+A dash selects standard input. Use two dashes before names starting with a dash.
+.SH OPTIONS
+.TP
+.B \-d, \-\-decompress
+Decode successive frames. Check the size and checksum when present.
+.TP
+.B \-t, \-\-test
+Validate by decoding to a sink.
+.TP
+.B \-c, \-\-stdout
+Send results to standard output.
+.TP
+.B \-o file
+Select an output name for a single input.
+.TP
+.B \-f, \-\-force
+Allow replacement of existing regular files. With \-dc, also pass through unrecognized data.
+.TP
+.B \-k, \-\-keep
+Retain source files. Use \-\-rm to remove a source after successful file output.
+.TP
+.B \-q, \-\-quiet
+Suppress diagnostics for individual files.
+.TP
+.B \-r
+Descend into directories.
+.TP
+.B \-1 ... \-22, \-\-fast
+Select a compression level. Levels adjust the match table size. Several levels share the same size.
+.TP
+.B \-C, \-\-check, \-\-no\-check
+Enable or omit the output checksum. The default is enabled.
+.SH ENVIRONMENT
+ZSTD_CLEVEL supplies a default compression level.
+.SH LIMITS
+The encoder uses one worker and searches within each block.
+Decoding supports windows up to 128 MiB. External dictionaries are unsupported.
+.SH SEE ALSO
+unzstd(1), zstdcat(1), tar(1)

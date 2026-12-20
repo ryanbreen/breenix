@@ -134,6 +134,8 @@ impl Support {
         let (decoder, encoder) = if let Some(name) = decoder {
             let supported = match suite.binary.as_str() {
                 "tar" | "cpio" => name == suite.binary,
+                "zip" => name == "unzip",
+                "zstd" => name == "zstd",
                 _ => matches!(
                     name,
                     "gzip" | "bzip2" | "xz" | "lzma" | "lzop" | "base64" | "uudecode"
@@ -169,11 +171,25 @@ impl Support {
 
     pub fn verify(&self, dir: &Path, case: &Case, data: &[u8], name: &str) -> Result<String> {
         let decoder = self.decoder.as_ref().ok_or("missing decoder")?;
+        // unzip seeks to the central directory. Only expose the encoded
+        // archive, read-only, to its isolated decoder.
+        let archive = if name == "zip" {
+            let mut file = tempfile::NamedTempFile::new()?;
+            file.write_all(data)?;
+            Some(file)
+        } else {
+            None
+        };
         let mut encoded = tempfile::tempfile()?;
         encoded.write_all(data)?;
         let mut decode = |flags: &[&str], output: Stdio| -> Result<_> {
             encoded.rewind()?;
-            Ok(container(false)
+            let mut cmd = container(false);
+            if let Some(file) = &archive {
+                cmd.arg("-v")
+                    .arg(format!("{}:/archive.zip:ro", file.path().display()));
+            }
+            Ok(cmd
                 .args([decoder.image(), "/usr/bin/timeout", "-s", "KILL"])
                 .arg(format!("{}s", case.timeout.as_secs_f64()))
                 .arg(decoder.path())
@@ -195,6 +211,7 @@ impl Support {
             }
             "tar" => &["-xOf", "-", "member"],
             "cpio" => &["-i", "--to-stdout", "--quiet", "member"],
+            "unzip" => &["-p", "/archive.zip"],
             "base64" => &["-d"],
             "uudecode" => &["-o", "-"],
             _ => &["-dc"],

@@ -59,6 +59,8 @@ Provide the uncompressed bytes as `inputs/<id>.in` and choose stdin and
 stdout options for the encoder. For example, run
 
     bcapture --linux --cross-decode gzip userland/gzip/suite
+    bcapture --linux --cross-decode zstd userland/zstd/suite
+    bcapture --linux --cross-decode unzip userland/zip/suite
 
 For tar and cpio, pass the command name as the decoder and use a GNU
 row with the fixture named `archive-member` containing one regular file

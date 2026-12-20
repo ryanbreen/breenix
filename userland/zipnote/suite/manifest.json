@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "program": "zipnote",
+  "binary": "zipnote",
+  "cases": [
+    {
+      "id": "read",
+      "argv": [
+        "files.zip"
+      ],
+      "source": "gnu",
+      "fixture": "read"
+    },
+    {
+      "id": "edit",
+      "argv": [
+        "-w",
+        "files.zip"
+      ],
+      "source": "gnu",
+      "fixture": "edit"
+    }
+  ]
+}

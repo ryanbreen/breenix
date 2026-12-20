@@ -302,6 +302,7 @@ dependencies = [
  "fsck-vfat",
  "ftp",
  "ftpd",
+ "funzip",
  "fuser",
  "gawk",
  "getconf",
@@ -545,6 +546,7 @@ dependencies = [
  "unlzma",
  "unxz",
  "unzip",
+ "unzstd",
  "updatedb",
  "uptime",
  "useradd",
@@ -589,9 +591,17 @@ dependencies = [
  "zfgrep",
  "zforce",
  "zgrep",
+ "zip",
+ "zipinfo",
+ "zipnote",
+ "zipsplit",
  "zless",
  "zmore",
  "znew",
+ "zstd",
+ "zstdcat",
+ "zstdgrep",
+ "zstdless",
 ]
 
 [[package]]
@@ -628,6 +638,7 @@ dependencies = [
  "bu-time",
  "bu-walk",
  "bu-xz",
+ "bu-zstd",
  "chown",
  "libbreenix",
 ]
@@ -1096,6 +1107,10 @@ dependencies = [
  "bu-crc",
  "bu-hash",
 ]
+
+[[package]]
+name = "bu-zstd"
+version = "0.1.0"
 
 [[package]]
 name = "bunzip2"
@@ -1952,6 +1967,13 @@ dependencies = [
  "bu-utmp",
  "bu-walk",
  "libbreenix",
+]
+
+[[package]]
+name = "funzip"
+version = "0.1.4"
+dependencies = [
+ "bu-archive",
 ]
 
 [[package]]
@@ -4270,6 +4292,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "unzstd"
+version = "0.1.4"
+dependencies = [
+ "zstd",
+]
+
+[[package]]
 name = "updatedb"
 version = "0.1.0"
 dependencies = [
@@ -4669,8 +4698,37 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-sys",
+ "bu-zstd",
  "grep",
  "gzip",
+]
+
+[[package]]
+name = "zip"
+version = "0.1.4"
+dependencies = [
+ "bu-archive",
+]
+
+[[package]]
+name = "zipinfo"
+version = "0.1.4"
+dependencies = [
+ "bu-archive",
+]
+
+[[package]]
+name = "zipnote"
+version = "0.1.4"
+dependencies = [
+ "bu-archive",
+]
+
+[[package]]
+name = "zipsplit"
+version = "0.1.4"
+dependencies = [
+ "bu-archive",
 ]
 
 [[package]]
@@ -4697,4 +4755,33 @@ dependencies = [
  "bu-lzw",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "zstd"
+version = "0.1.4"
+dependencies = [
+ "bu-sys",
+ "bu-zstd",
+]
+
+[[package]]
+name = "zstdcat"
+version = "0.1.4"
+dependencies = [
+ "zstd",
+]
+
+[[package]]
+name = "zstdgrep"
+version = "0.1.4"
+dependencies = [
+ "zgrep",
+]
+
+[[package]]
+name = "zstdless"
+version = "0.1.4"
+dependencies = [
+ "bu-zstd",
 ]

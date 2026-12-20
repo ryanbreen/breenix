@@ -175,10 +175,20 @@ impl Search {
             cmd.arg("--label").arg(file);
         }
         let mut child = cmd.args(&self.options).stdin(Stdio::piped()).spawn()?;
-        let decode = gzip::filter(file, child.stdin.take().unwrap());
+        let stream = child.stdin.take().unwrap();
+        let decode = if name == "zstdgrep" {
+            bu_zstd::filter(file, stream)
+        } else {
+            gzip::filter(file, stream)
+        };
         let status = child.wait()?;
-        if decode.is_err_and(|e| e.kind() != io::ErrorKind::BrokenPipe) {
-            return Ok(2);
+        if let Err(e) = decode {
+            if e.kind() != io::ErrorKind::BrokenPipe {
+                if name == "zstdgrep" {
+                    eprintln!("{name}: {}: {e}", file.to_string_lossy());
+                }
+                return Ok(2);
+            }
         }
         Ok(match status.code() {
             Some(0) => 0,
