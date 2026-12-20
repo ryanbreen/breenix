@@ -95,6 +95,26 @@ expect() {
     if "$@"; then pass "$label"; else fail "$label"; fi
 }
 
+# step COMMAND...: one stage of a chain that checks each of its commands, which a pipeline
+# cannot do. The command reads the output of the stage before it from $work/stage and puts
+# its own there. The first command of the chain writes $work/stage itself.
+step() {
+    "$@" < "$work/stage" > "$work/stage.next" || return 1
+    mv "$work/stage.next" "$work/stage"
+}
+
+# lines FILE: how many lines the file holds
+lines() {
+    wc_out=$(wc -l < "$1") || return 1
+    echo "${wc_out##* }"
+}
+
+# selects GREP-ARGUMENT...: grep, whose status 1 means only that no line matched
+selects() {
+    grep "$@"
+    [ $? -le 1 ]
+}
+
 # table, meters, and chart draw the rows on standard input. Each fails when a command in it
 # does. The input of a check is fixed, so there they also fail without any rows, because a
 # command before them did. They end long pipelines, so they run one command at a time.
@@ -143,23 +163,33 @@ counted() { sed -E "s/^ *([0-9]+) /\\1$tab/"; }
 
 human() { numfmt --to=iec --suffix=B "$1"; }
 
+# net COMMAND...: a step that waits on the network, which gives up after `patience` seconds
+patience=10
+net() { timeout "$patience" "$@"; }
+
 # serve FILE: answer one HTTP request on the loopback interface and set `url` to reach it.
-# nc names its port once it listens, and reading that line is the signal to go on. Without a
-# port the demo ends, because a check must not go on to fetch something else.
+# nc names its port once it listens, and reading that line is the signal to go on. The
+# reader behind nc is the only writer of the FIFO. It hands on nc's first line, or an empty
+# one when nc ends without a word, and then takes nc's later lines so that nc never blocks
+# on them. Without a port the demo ends, because a check must not go on to fetch something
+# else. nc listens for `patience` seconds at most.
 serve() {
     mkfifo "$work/bound" || exit 1
-    exec 5<> "$work/bound"
-    rm "$work/bound"
     {
         printf 'HTTP/1.1 200 OK\r\nContent-Length: %s\r\nConnection: close\r\n\r\n' \
             "$(wc -c < "$1" | tr -d ' ')"
         cat "$1"
-    } | nc -l -v 127.0.0.1 0 2>&5 > /dev/null &
-    read -r bound <&5
+    } | net nc -l -v 127.0.0.1 0 2>&1 > /dev/null | {
+        read -r first
+        printf '%s\n' "$first"
+        cat > /dev/null
+    } > "$work/bound" &
+    read -r bound < "$work/bound"
+    rm "$work/bound"
     port=${bound##*[: ]}
     case $port in
         '' | *[!0-9]*)
-            echo "${self##*/}: nc did not listen: $bound" >&2
+            echo "${self##*/}: nc did not listen${bound:+: $bound}" >&2
             exit 1 ;;
     esac
     url=http://127.0.0.1:$port/

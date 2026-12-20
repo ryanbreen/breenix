@@ -26,7 +26,12 @@ fi
 
 banner "Breenix sysop demos" "Realistic chains of the system's own commands"
 echo
+# The count is of the rows that the list shows, so a demo whose line cannot be read is missing
+# from both.
+: > "$work/rows"
 for script in "${self%/*}"/demo-*; do
-    sed -n '2s/^# \([^:]*\): /\1\t/p' "$script"
-done | table -N COMMAND,SHOWS || fail "cannot draw the list"
-finish "$(ls "${self%/*}"/demo-* | wc -l | tr -d ' ') demos. Each takes --check for a fixed run and --help for its options."
+    sed -n '2s/^# \([^:]*\): /\1\t/p' "$script" >> "$work/rows" || fail "cannot read ${script##*/}"
+done
+table -N COMMAND,SHOWS < "$work/rows" || fail "cannot draw the list"
+count=$(lines "$work/rows") || fail "cannot count the demos"
+finish "${count-} demos. Each takes --check for a fixed run and --help for its options."

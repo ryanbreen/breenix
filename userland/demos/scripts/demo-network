@@ -28,6 +28,11 @@ if [ -n "$check" ]; then
     }
 else
     url=https://$name/
+    # Each of these gives up after `patience` seconds. timeout runs the command, not the
+    # function, so none of them calls itself.
+    dig() { net dig "$@"; }
+    host() { net host "$@"; }
+    ping() { net ping "$@"; }
 fi
 
 banner "Network check" "$name"
@@ -50,13 +55,13 @@ if ping -c 4 "$name" > "$work/ping" 2>&1; then
     field "Round trip" "$(sed -n -E 's|.*= [0-9.]+/([0-9.]+)/([0-9.]+).*|\1 ms average, \2 ms worst|p' "$work/ping")"
     pass "$name answers echo requests"
 else
-    fail "$(tail -n 1 "$work/ping")"
+    fail "$name does not answer echo requests: $(tail -n 1 "$work/ping")"
 fi
 
 section "Page"
 if [ -n "$check" ]; then tries=1; else tries='1 2 3'; fi
 for try in $tries; do
-    curl -sS -o "$work/body" -w '%{time_total} %{http_code} %{size_download} %{remote_ip}\n' "$url" ||
+    net curl -sS -o "$work/body" -w '%{time_total} %{http_code} %{size_download} %{remote_ip}\n' "$url" ||
         fail "fetch $try of $url"
 done > "$work/fetches"
 read -r seconds status size address < "$work/fetches"

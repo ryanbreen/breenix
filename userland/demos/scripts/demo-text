@@ -35,7 +35,7 @@ banner "Two pages, word by word"
 
 # words URL NAME: the page's words with their counts, sorted by word
 words() {
-    curl -sSL "$1" > "$work/$2.page" || return 1
+    net curl -sSL "$1" > "$work/$2.page" || return 1
     tr '\n' ' ' < "$work/$2.page" |
         sed -E -e 's/<(style|script)[^>]*>[^<]*<\/(style|script)>//g' -e 's/<[^>]*>/ /g' -e 's/&[a-z]+;/ /g' |
         tr '[:upper:]' '[:lower:]' | tr -cs '[:alpha:]' '\n' | sed '/^.\{0,2\}$/d' |

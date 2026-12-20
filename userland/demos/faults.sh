@@ -21,6 +21,12 @@ stub() {
     chmod 755 "$area/bin/$name"
 }
 
+# fails NAME STATUS PATTERN: NAME exits with STATUS when its arguments match the case
+# pattern, and is the real NAME for every other call
+fails() {
+    stub "$1" "case \"\$*\" in $3) exit $2 ;; esac" "exec env PATH=\"\${PATH#*:}\" $1 \"\$@\""
+}
+
 # demo SCRIPT [ARGUMENT]...: run one, keeping its output and status
 demo() {
     script=$1
@@ -93,6 +99,11 @@ for script in demo-network demo-text; do
         so "$script fetches nothing without $broken" [ ! -e "$area/calls" ]
         so "$script fails without $broken" [ "$status" -eq 1 ]
     done
+    # An nc that ends without a word must end the check too, not leave it waiting.
+    fresh
+    stub nc 'exit 1'
+    demo "$script" --check
+    so "$script fails when nc exits silently" [ "$status" -eq 1 ]
 done
 
 # The index hands its options on.
@@ -138,6 +149,23 @@ demo-patch cmp diff diff3 patch
 demo-signals pgrep timeout
 demo-text column comm curl join sort tr uniq
 demo-users column find getent sort stat xargs
+END_OF_LIST
+
+# One failing call among others of the same command fails the check too. Each line is the
+# demo, the command, the status it fails with, and the case pattern of the failing call.
+while read -r script command code pattern; do
+    fresh
+    fails "$command" "$code" "$pattern"
+    demo "$script" --check
+    so "$script --check fails when only $command $pattern does" [ "$status" -eq 1 ]
+done <<'END_OF_LIST'
+demos sed 1 */demos/demo-logs*
+demo-disk find 1 *-mtime*
+demo-disk find 1 *-links*
+demo-disk touch 1 *
+demo-disk gzip 1 *
+demo-logs grep 2 *-i\ -c\ warn*
+demo-logs numfmt 1 *
 END_OF_LIST
 
 [ "$failed" -eq 0 ]
