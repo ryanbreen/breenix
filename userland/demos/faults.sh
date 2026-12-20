@@ -22,7 +22,7 @@ stub() {
 }
 
 # fails NAME STATUS PATTERN: NAME exits with STATUS when its arguments match the case
-# pattern, and is the real NAME for every other call
+# pattern, and is the real NAME for the other calls
 fails() {
     stub "$1" "case \"\$*\" in $3) exit $2 ;; esac" "exec env PATH=\"\${PATH#*:}\" $1 \"\$@\""
 }

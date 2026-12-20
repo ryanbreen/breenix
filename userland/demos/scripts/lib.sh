@@ -170,7 +170,7 @@ net() { timeout "$patience" "$@"; }
 # serve FILE: answer one HTTP request on the loopback interface and set `url` to reach it.
 # nc names its port once it listens, and reading that line is the signal to go on. The
 # reader behind nc is the only writer of the FIFO. It hands on nc's first line, or an empty
-# one when nc ends without a word, and then takes nc's later lines so that nc never blocks
+# one when nc ends without a word, and then takes nc's later lines so that nc does not block
 # on them. Without a port the demo ends, because a check must not go on to fetch something
 # else. nc listens for `patience` seconds at most. A server is three processes, timeout, nc,
 # and the reader, because btest limits how many a case may have.
