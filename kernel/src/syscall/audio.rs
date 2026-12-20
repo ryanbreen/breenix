@@ -2,7 +2,7 @@
 //!
 //! Provides syscalls for initializing audio playback and writing PCM data.
 //! Root plays sound, and so does the owner of the console seat
-//! (`fs::devfs::seat`); a reassignment of the seat stops a stream its owner
+//! (`fs::devfs::seat`); a reassignment of the seat stops the stream, so its owner
 //! played, and its next call is refused.
 
 use super::SyscallResult;
@@ -14,9 +14,7 @@ const MAX_PCM_WRITE: usize = 16 * 1024;
 
 /// The caller's admission to the sound device, or its refusal.
 fn admit() -> Result<Admission, u64> {
-    let admission = seat::admit_current().ok_or(Operation::Audio.errno())?;
-    seat::sound_used(&admission);
-    Ok(admission)
+    seat::admit_current().ok_or(Operation::Audio.errno())
 }
 
 /// After the device call: an assignment since the admission has stopped, or

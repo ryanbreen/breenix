@@ -374,7 +374,6 @@ mod transport {
                 events: 0,
                 dropped: None,
                 wake: Arc::new(WaitQueueHead),
-                seat: false,
                 revoked: false,
             },
         );

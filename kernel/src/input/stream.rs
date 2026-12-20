@@ -79,20 +79,18 @@ fn wake_readers() {
     }
 }
 
-/// The seat changed hands (`fs::devfs::seat`): each reader opened through it
+/// The seat changed hands (`fs::devfs::seat`): each reader opened before now
 /// reads end of file from now on and is sent no further events, and a grab it
-/// holds is released. Readers root opened are untouched.
+/// holds is released. Root, which may still open the stream, opens a new reader.
 pub fn seat_revoked() {
     retire_descriptors();
     {
         let mut s = STATE.lock();
         for (_, reader) in &mut s.readers.0 {
-            if reader.seat {
-                reader.revoked = true;
-                reader.batches.clear();
-                reader.events = 0;
-                reader.dropped = None;
-            }
+            reader.revoked = true;
+            reader.batches.clear();
+            reader.events = 0;
+            reader.dropped = None;
         }
         if let Some(grab) = s.grab.as_ref().map(|g| g.reader) {
             if s.readers.get(&grab).is_some_and(|r| r.revoked) {
@@ -124,7 +122,7 @@ impl core::fmt::Debug for InputFile {
 include!("stream_ioctl.rs");
 
 impl InputFile {
-    pub fn open(injector: bool, seat: bool) -> Result<Arc<dyn IpcFile>, u64> {
+    pub fn open(injector: bool) -> Result<Arc<dyn IpcFile>, u64> {
         retire_descriptors();
         let wake = Arc::try_new(WaitQueueHead::new()).map_err(|_| ENOMEM as u64)?;
         let mut batches = VecDeque::new();
@@ -150,7 +148,7 @@ impl InputFile {
         Arc::get_mut(&mut file).unwrap().retirement = Some(retirement);
         if let (Some(id), Some(next)) = (reader, following) {
             s.next_reader = next;
-            s.readers.insert_reserved(id, Reader { batches, events: 0, dropped: None, wake, seat, revoked: false });
+            s.readers.insert_reserved(id, Reader { batches, events: 0, dropped: None, wake, revoked: false });
         }
         Ok(file)
     }

@@ -195,11 +195,12 @@ virtio-input counterpart. Policy, capture and repeat work belongs to 21.4.
 
 Opening `/dev/input/events` admits root and the owner of the console seat,
 `/dev/seat0` (`docs/users/design.md` section 2); anyone else gets EACCES. When
-root assigns the seat again, each reader a non-root process opened is revoked
+root assigns the seat again, each reader opened before the assignment is revoked
 in the same step: its queued batches are dropped, read returns end of file,
 poll reports it readable, publication skips it, and its ioctls return EIO. A
 grab held through a revoked reader ends with the `LOST` disposition and reason
-12, `seat-revoked`. Readers root opened are kept.
+12, `seat-revoked`. Root may open a new reader afterwards; the seat's new owner
+may too.
 
 ## Scripted input origin
 

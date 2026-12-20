@@ -2929,8 +2929,8 @@ fn open_ptmx(
 }
 
 /// Each input open creates one independently queued reader or virtual device.
-/// A reader opened under a non-root `seat` admission is taken back when the
-/// seat is next assigned.
+/// A reader is taken back when the seat is next assigned; `seat` is the
+/// admission an event reader was opened under.
 fn open_input(
     injector: Option<bool>, seat: Option<crate::fs::devfs::seat::Admission>, flags: u32,
     namespace_node: Option<crate::ipc::fd::MountedNode>, reserved: Option<ReservedSlot>,
@@ -2944,8 +2944,7 @@ fn open_input(
     }
     let object: alloc::sync::Arc<dyn crate::ipc::object::IpcFile> = match injector {
         Some(injector) => {
-            let through_seat = seat.is_some_and(|admission| !admission.root());
-            let file = match crate::input::stream::InputFile::open(injector, through_seat) {
+            let file = match crate::input::stream::InputFile::open(injector) {
                 Ok(file) => file,
                 Err(e) => return SyscallResult::Err(e),
             };

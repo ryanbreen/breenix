@@ -14,8 +14,6 @@ struct Reader {
     events: usize,
     dropped: Option<Event>,
     wake: Arc<WaitQueueHead>,
-    /// Opened by a non-root caller through the seat (`fs::devfs::seat`).
-    seat: bool,
     /// The seat changed hands since: the reader is at end of file and gets no further events.
     revoked: bool,
 }

@@ -131,7 +131,6 @@ pub mod fs {
             pub fn admit_current() -> Option<Admission> {
                 crate::REFUSE.get().map_or(Some(Admission), |_| None)
             }
-            pub fn sound_used(_: &Admission) {}
             pub fn stop_sound() { unreachable!("no assignment happens in these tests") }
         }
     }

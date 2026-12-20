@@ -6,8 +6,8 @@
 //! changes the owner and mode, as for a virtual terminal. `input_abi::seat::ASSIGN`
 //! gives the seat to an account and, in the same call, takes back the rights
 //! non-root processes hold through it: the compositor claim ends, each
-//! non-root display owner is popped, each input reader opened through the
-//! seat reads end of file, and a stream a non-root caller played is stopped.
+//! non-root display owner is popped, each input reader opened before it
+//! reads end of file, and the sound stream is stopped.
 //!
 //! A right is checked when it is taken, and checked again once it is held
 //! (`Admission::holds`): an assignment raises the generation before it takes
@@ -16,7 +16,7 @@
 
 use crate::fs::permissions::Credentials;
 use crate::syscall::errno::{EINVAL, EPERM};
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use crate::sync::SpinLock;
 
 /// The seat's owner, group and permission bits: root's at 0600 until root
@@ -25,9 +25,6 @@ static METADATA: SpinLock<(u32, u32, u32)> = SpinLock::new((0, 0, 0o600));
 
 /// Raised by each change of owner, before the revocation runs.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-
-/// A non-root caller has used the sound stream since the last assignment.
-static SOUND_USED: AtomicBool = AtomicBool::new(false);
 
 /// What the seat granted a caller when it took a right.
 #[derive(Clone, Copy, Debug)]
@@ -74,13 +71,6 @@ pub fn admit(cred: &Credentials) -> Option<Admission> {
 /// `admit` for the calling process's effective credentials.
 pub fn admit_current() -> Option<Admission> {
     Credentials::current(false).ok().and_then(|cred| admit(&cred))
-}
-
-/// A non-root caller played sound under `admission`.
-pub fn sound_used(admission: &Admission) {
-    if !admission.root {
-        SOUND_USED.store(true, Ordering::SeqCst);
-    }
 }
 
 /// chmod and chown on the seat: root only. A change of owner or group takes
@@ -132,9 +122,7 @@ fn reassign(uid: u32, gid: u32, mode: u32) {
     crate::window::ops::seat_revoked();
     revoke_display();
     crate::input::stream::seat_revoked();
-    if SOUND_USED.swap(false, Ordering::SeqCst) {
-        stop_sound();
-    }
+    stop_sound();
 }
 
 /// Pop each display owner whose thread group is not root's, as if it had
