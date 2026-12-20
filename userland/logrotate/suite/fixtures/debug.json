@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "path": "config",
+      "kind": "file",
+      "mode": "0600",
+      "text": "\"events\" {\n size 1\n rotate 1\n}\n"
+    },
+    {
+      "path": "events",
+      "kind": "file",
+      "mode": "0600",
+      "text": "fresh\n"
+    }
+  ]
+}

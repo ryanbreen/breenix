@@ -11,6 +11,7 @@ use std::{
 mod queue;
 #[cfg(test)]
 mod tests;
+pub mod timestamp;
 
 pub fn destination(host: &OsStr) -> io::Result<Ipv4Addr> {
     crate::endpoints(host.as_encoded_bytes(), 0)?
@@ -179,7 +180,9 @@ impl Probe {
             socket.set_ttl(n.into())?
         }
         let bytes = if self.udp.is_some() {
-            seq.to_be_bytes().to_vec()
+            let mut payload = seq.to_be_bytes().to_vec();
+            payload.resize(self.size.max(2), 0);
+            payload
         } else {
             request(self.id, seq, self.size)
         };
