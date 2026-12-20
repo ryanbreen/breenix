@@ -13,7 +13,7 @@ impl std::fmt::Display for Denied {
     }
 }
 impl std::error::Error for Denied {}
-fn denied(reason: &'static str) -> io::Error {
+pub(super) fn denied(reason: &'static str) -> io::Error {
     io::Error::other(Denied(reason))
 }
 pub(super) fn is_denied(error: &io::Error) -> bool {

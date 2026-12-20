@@ -45,6 +45,9 @@ impl Session {
 fn check(line: &[u8], class: u8) -> Result<()> {
     if line.first() == Some(&class) {
         Ok(())
+    } else if line.starts_with(b"530") || line.starts_with(b"332") {
+        // RFC 959 section 4.2: not logged in, and an account is needed.
+        Err(auth::denied("the FTP server refused the login"))
     } else {
         Err(io::Error::new(
             io::ErrorKind::NotFound,

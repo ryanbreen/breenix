@@ -255,6 +255,33 @@ fn login_never_reaches_another_server() {
 }
 
 #[test]
+fn ftp_login_refusal_has_its_own_status() {
+    // The replies to USER, PASS, TYPE, and SIZE.
+    for (replies, code) in [
+        (["331 word", "530 no", "", ""], 6),
+        (["530 no", "", "", ""], 6),
+        (["331 word", "332 account", "", ""], 6),
+        (["331 word", "230 in", "200 ok", "550 missing"], 8),
+    ] {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let origin = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut stream = listener.accept().unwrap().0;
+            let mut input = BufReader::new(stream.try_clone().unwrap());
+            stream.write_all(b"220 ready\r\n").unwrap();
+            for reply in replies.iter().filter(|reply| !reply.is_empty()) {
+                input.read_line(&mut String::new()).unwrap();
+                stream.write_all(format!("{reply}\r\n").as_bytes()).unwrap();
+            }
+        });
+        let url = format!("ftp://{origin}/f");
+        let args = ["-q", "--spider", "--user=u", "--password=p", &url];
+        assert_eq!(wget(&args), code, "{replies:?}");
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn both_origins_of_a_site_that_moved_to_https() -> Result<()> {
     let mut walk = spider::Walk::new(Url::parse(b"http://a:8080/")?, None);
     let mut links = links::Links::default();
