@@ -123,6 +123,28 @@ pub fn parse_native<'a>(
     operand: impl Fn(&[u8]) -> bool,
 ) -> Result<Parsed<'a>, OsString> {
     let mut result = Parsed::default();
+    read(table, args, stop_at_operand, operand, &mut result).map(|()| result)
+}
+
+/// For a command that acts on its options in order: what comes before an error
+/// is given with it.
+pub fn getopt_partial<'a>(
+    table: &[Spec],
+    args: &'a [OsString],
+) -> (Parsed<'a>, Result<(), OsString>) {
+    let mut parsed = Parsed::default();
+    let posix = std::env::var_os("POSIXLY_CORRECT").is_some();
+    let result = read(table, args, posix, |_| false, &mut parsed);
+    (parsed, result)
+}
+
+fn read<'a>(
+    table: &[Spec],
+    args: &'a [OsString],
+    stop_at_operand: bool,
+    operand: impl Fn(&[u8]) -> bool,
+    result: &mut Parsed<'a>,
+) -> Result<(), OsString> {
     let mut words = args.iter().map(OsString::as_os_str);
     while let Some(word) = words.next() {
         if word == "--" {
@@ -181,7 +203,7 @@ pub fn parse_native<'a>(
         }
     }
     result.operands.extend(words);
-    Ok(result)
+    Ok(())
 }
 
 /// Commands such as true and false only accept a single, exact information option.

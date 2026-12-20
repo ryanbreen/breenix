@@ -81,6 +81,15 @@ const OPTIONS: &[Spec] = &[
     Spec::short_only("errors", 'E'),
 ];
 
+/// These choose or print the reference's database of formats.
+const FORMAT_OPTIONS: [&str; 5] = [
+    "magic-file",
+    "checking-printout",
+    "list",
+    "compile",
+    "debug",
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Inside {
     No,
@@ -143,26 +152,24 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         return diag.error(e, 1);
     }
     let args: Vec<_> = argv.skip(1).collect();
-    let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
-        Ok(p) => p,
-        Err(e) => return diag.usage_os(&e, 1),
-    };
+    // Lists that come before a wrong option are still answered.
+    let (parsed, usage) = bu_opt::getopt_partial(OPTIONS, &args);
     let mut information = None;
+    let mut listed = false;
+    let mut refused = false;
     for option in &parsed.options {
         match option.name {
             "help" | "version" => {
                 information = Some(option.name);
                 break;
             }
-            name @ ("magic-file" | "checking-printout" | "list" | "compile" | "debug") => {
-                let reason = "is not supported: the formats are built in";
-                return diag.error(format_args!("option '--{name}' {reason}"), 1);
-            }
+            "files-from" => listed = true,
+            name if FORMAT_OPTIONS.contains(&name) => refused = true,
             _ => {}
         }
     }
-    let listed = parsed.options.iter().any(|o| o.name == "files-from");
-    if parsed.operands.is_empty() && !listed && information.is_none() {
+    let nothing = parsed.operands.is_empty() && !listed && !refused;
+    if nothing && usage.is_ok() && information.is_none() {
         return diag.usage("missing file operand", 1);
     }
     let mut settings = Settings {
@@ -181,6 +188,10 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                     detection_is_set = true;
                 }
                 "help" | "version" => return Ok(()),
+                name if FORMAT_OPTIONS.contains(&name) => {
+                    let reason = "is not supported: the formats are built in";
+                    return Err(io::Error::other(format!("option '--{name}' {reason}")));
+                }
                 // The first list settles how files are examined. Options that
                 // arrange the answers still count after it.
                 "brief" | "no-buffer" | "no-pad" | "parameter" | "print0" | "separator" => {
@@ -191,13 +202,18 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                 _ => settings.set(option.name, value)?,
             }
         }
-        failed |= group(&settings, &parsed.operands, out)?;
+        if usage.is_ok() {
+            failed |= group(&settings, &parsed.operands, out)?;
+        }
         Ok(())
     });
     match information {
         Some("help") if result.is_ok() => diag.help(HELP, 0),
         Some(_) if result.is_ok() => diag.version(env!("CARGO_PKG_VERSION"), 0),
-        _ => diag.finish(result, failed.into()),
+        _ => match usage {
+            Err(e) if result.is_ok() => diag.usage_os(&e, 1),
+            _ => diag.finish(result, failed.into()),
+        },
     }
 }
 

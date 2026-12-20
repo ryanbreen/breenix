@@ -22,6 +22,8 @@ These rows are manual:
   refused. `MAGIC` is ignored.
 - `exclude-unknown`, `no-operand`, `bad-option`, and `ambiguous`. The reference
   prints its usage.
+- `files-from-bad-option` and `files-from-refused`. As in the reference, lists that
+  come before a wrong option are answered. The message is ours.
 - `unreadable`. bcapture cannot copy a file without read permission. The
   expected lines match a separate run of the reference.
 

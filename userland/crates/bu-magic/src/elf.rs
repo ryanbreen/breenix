@@ -116,6 +116,8 @@ pub fn identify(input: &Input, details: bool, limits: &Limits) -> Option<Match> 
         wide: class == 2,
         little: data == 1,
     };
+    // The reference looks for the parts only with more than the header to read.
+    let details = details && input.head.len() > if file.wide { 64 } else { 52 };
     let class_name = match class {
         1 => " 32-bit",
         2 => " 64-bit",
