@@ -77,7 +77,7 @@ fn run(p: Parsed<'_>, three: bool) -> io::Result<u8> {
     } else {
         0
     };
-    let (offset, delta) = bu_inet::echo::timestamp::measure(ip, terms)?;
+    let sample @ (offset, delta, _) = bu_inet::echo::timestamp::measure(ip, terms)?;
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(io::Error::other)?
@@ -98,9 +98,25 @@ fn run(p: Parsed<'_>, three: bool) -> io::Result<u8> {
             .map_err(|_| io::Error::other("invalid date"))?;
         write!(out, "host=")?;
         out.write_all(dest.as_encoded_bytes())?;
-        writeln!(out, " delta={offset}ms/{delta}ms {date}")?;
+        terminal(&mut out, sample, &date)?;
     } else {
         writeln!(out, "{seconds} {offset} {delta}")?
     }
     Ok(0)
+}
+
+fn terminal(mut out: impl Write, sample: (i64, i64, i64), date: &str) -> io::Result<()> {
+    let (offset, delta, rtt) = sample;
+    // One exchange has zero deviation and its own RTT as the minimum.
+    writeln!(
+        out,
+        " rtt={rtt}(0)ms/{rtt}ms delta={offset}ms/{delta}ms {date}"
+    )
+}
+
+#[test]
+fn terminal_reports_single_sample_round_trip() {
+    let mut out = Vec::new();
+    terminal(&mut out, (5, 4, 20), "date").unwrap();
+    assert_eq!(out, b" rtt=20(0)ms/20ms delta=5ms/4ms date\n");
 }

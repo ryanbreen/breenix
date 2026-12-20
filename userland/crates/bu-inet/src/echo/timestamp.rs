@@ -8,7 +8,7 @@ fn millis() -> io::Result<u32> {
         .as_millis()
         % DAY as u128) as u32)
 }
-fn offset([a, b, c, d]: [u32; 4]) -> Option<(i64, i64)> {
+fn offset([a, b, c, d]: [u32; 4]) -> Option<(i64, i64, i64)> {
     if [a, b, c, d].iter().any(|t| i64::from(*t) >= DAY) {
         return None;
     }
@@ -16,6 +16,7 @@ fn offset([a, b, c, d]: [u32; 4]) -> Option<(i64, i64)> {
     Some((
         (difference(b, a) + difference(c, d)) / 2,
         (difference(b, a) + difference(b, d)) / 2,
+        difference(d, a),
     ))
 }
 fn stamps(packet: &[u8], terms: u8, id: u16, orig: u32, end: u32) -> Option<[u32; 4]> {
@@ -64,7 +65,7 @@ fn stamps(packet: &[u8], terms: u8, id: u16, orig: u32, end: u32) -> Option<[u32
         last,
     ])
 }
-pub fn measure(ip: Ipv4Addr, terms: u8) -> io::Result<(i64, i64)> {
+pub fn measure(ip: Ipv4Addr, terms: u8) -> io::Result<(i64, i64, i64)> {
     let mut opts = Vec::new();
     if terms != 0 {
         if !matches!(terms, 3 | 4) {
@@ -130,7 +131,7 @@ mod tests {
         reply[2..4].copy_from_slice(&sum.to_be_bytes());
         assert_eq!(
             stamps(&reply, 0, 42, 86_399_990, 10).and_then(offset),
-            Some((5, 4))
+            Some((5, 4, 20))
         );
         reply[15] ^= 1;
         assert!(stamps(&reply, 0, 42, 86_399_990, 10).is_none());
