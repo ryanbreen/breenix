@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 bu-tls = { path = "../../userland/crates/bu-tls", features = ["fixture"] }
 bu-case = { path = "../../userland/crates/bu-case" }
+bu-hash = { path = "../../userland/crates/bu-hash" }
 bu-locale = { path = "../../userland/crates/bu-locale" }
 libvt = { path = "../../libs/libvt" }
 
@@ -16,7 +17,6 @@ libvt = { path = "../../libs/libvt" }
 bu-sys = { path = "../../userland/crates/bu-sys" }
 
 [target.'cfg(target_os = "freebsd")'.dependencies]
-bu-hash = { path = "../../userland/crates/bu-hash" }
 bu-sys = { path = "../../userland/crates/bu-sys" }
 
 [target.'cfg(target_os = "linux")'.dependencies]

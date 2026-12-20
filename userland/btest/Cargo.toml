@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+bu-hash = { path = "../crates/bu-hash" }
 bu-tls = { path = "../crates/bu-tls", features = ["fixture"] }
 bu-utmp = { path = "../crates/bu-utmp" }
 bu-diag = { path = "../crates/bu-diag" }

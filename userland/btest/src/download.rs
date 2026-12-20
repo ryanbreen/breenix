@@ -6,6 +6,9 @@ use std::{
 };
 
 fn request(stream: &TcpStream, verb: &[u8], path: &[u8]) -> io::Result<Vec<u8>> {
+    Ok(fields(stream, verb, path)?.to_ascii_lowercase())
+}
+fn fields(stream: &TcpStream, verb: &[u8], path: &[u8]) -> io::Result<Vec<u8>> {
     stream.set_read_timeout(Some(TIME))?;
     stream.set_write_timeout(Some(TIME))?;
     let mut input = BufReader::new(stream).take(8192);
@@ -17,7 +20,7 @@ fn request(stream: &TcpStream, verb: &[u8], path: &[u8]) -> io::Result<Vec<u8>> 
         let n = input.read_until(10, &mut fields)?;
         check(n >= 2 && fields.ends_with(b"\r\n"))?;
         if n == 2 {
-            return Ok(fields.to_ascii_lowercase());
+            return Ok(fields);
         }
     }
 }
@@ -34,6 +37,7 @@ pub(super) fn serve(mut stream: TcpStream, listener: TcpListener, port: u16) -> 
             stream.write_all(b"HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n")
         }
         49407 => binary(stream),
+        49409 => digest(stream, listener),
         49401 => {
             request(&stream, b"GET", b"/bytes")?;
             stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n\0\xff\r\n1\r\nx\r\n0\r\n\r\n")
@@ -68,6 +72,44 @@ pub(super) fn serve(mut stream: TcpStream, listener: TcpListener, port: u16) -> 
             item.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok")
         }
     }
+}
+
+fn md5(parts: &[&[u8]]) -> Vec<u8> {
+    let mut hash = bu_hash::new("md5", None).expect("fixed digest name");
+    hash.update(&parts.join(&b':'));
+    let bytes = hash.finish();
+    let hex = bytes.iter().flat_map(|b| format!("{b:02x}").into_bytes());
+    hex.collect()
+}
+/// Offer only Digest, then compute the response of RFC 7616
+/// section 3.4.1 from the client's own nonce.
+fn digest(mut stream: TcpStream, listener: TcpListener) -> io::Result<()> {
+    let open = request(&stream, b"GET", b"/locked")?;
+    check(!open.windows(14).any(|w| w == b"authorization:"))?;
+    stream.write_all(
+        b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"r\", qop=\"auth\", algorithm=MD5, nonce=\"n0\", opaque=\"o\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+    )?;
+    drop(stream);
+    let (mut stream, _) = listener.accept()?;
+    let login = fields(&stream, b"GET", b"/locked")?;
+    let login = login
+        .split(|b| *b == b'\n')
+        .find_map(|line| line.strip_prefix(b"Authorization: Digest "))
+        .ok_or_else(|| io::Error::other("missing Digest login"))?;
+    let value = |name: &[u8]| -> io::Result<&[u8]> {
+        login
+            .split(|b| *b == b',')
+            .find_map(|part| part.trim_ascii().strip_prefix(name)?.strip_prefix(b"="))
+            .map(|v| v.strip_prefix(b"\"").unwrap_or(v))
+            .map(|v| v.strip_suffix(b"\"").unwrap_or(v))
+            .ok_or_else(|| io::Error::other("missing Digest parameter"))
+    };
+    check(value(b"username")? == b"u" && value(b"nonce")? == b"n0" && value(b"opaque")? == b"o")?;
+    let secret = md5(&[b"u", b"r", b"p"]);
+    let (count, own) = (value(b"nc")?, value(b"cnonce")?);
+    let target = md5(&[b"GET", b"/locked"]);
+    check(value(b"response")? == md5(&[&secret, b"n0", count, own, b"auth", &target]))?;
+    stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 5\r\n\r\nopen\n")
 }
 
 fn binary(stream: TcpStream) -> io::Result<()> {

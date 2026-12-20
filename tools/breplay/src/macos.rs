@@ -139,8 +139,15 @@ pub fn command(
         if program == "nc" && case.id == "stream" {
             profile.push_str("(allow network-bind (local tcp \"*:49362\"))");
         }
-        if matches!(program, "tftp" | "nc" | "dig" | "nslookup" | "host") {
+        if matches!(
+            program,
+            "tftp" | "nc" | "dig" | "nslookup" | "host" | "ntpd"
+        ) {
             profile.push_str("(allow network-bind (local udp \"*:*\") )");
+        }
+        if program == "ntpd" {
+            // Replies reach a socket that is not connected.
+            profile.push_str("(allow network-inbound (local udp \"localhost:*\"))");
         }
         if program == "tftp" {
             // The server selects its transfer port after receiving the request.

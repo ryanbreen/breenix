@@ -48,6 +48,21 @@ impl Sha {
         }
     }
 
+    /// SHA-512/256. Section 5.3.6 derives its initial state by hashing the
+    /// name with SHA-512 from a modified state.
+    pub(super) fn truncated() -> Self {
+        let mut seed = Box::new(Self::new(512));
+        seed.state = State::Wide(IV512.map(|word| word ^ 0xa5a5a5a5a5a5a5a5));
+        crate::Digest::update(&mut *seed, b"SHA-512/256");
+        let iv = crate::Digest::finish(seed);
+        let mut sha = Self::new(512);
+        sha.state = State::Wide(std::array::from_fn(|i| {
+            u64::from_be_bytes(iv[8 * i..][..8].try_into().unwrap())
+        }));
+        sha.output = 32;
+        sha
+    }
+
     fn width(&self) -> usize {
         if matches!(self.state, State::Wide(_)) {
             128

@@ -71,6 +71,46 @@ fn p256_rfc5903() {
 }
 
 #[test]
+fn retry_request_rules() {
+    let request = |extensions: &[(u16, &[u8])]| {
+        let mut hello = vec![3, 3];
+        hello.extend(RETRY);
+        hello.extend([0, 19, 1, 0]);
+        let list: Vec<u8> = extensions
+            .iter()
+            .flat_map(|(kind, value)| extension(*kind, value))
+            .collect();
+        hello.extend(sized(2, &list));
+        hello
+    };
+    let version = (43, [3, 4].as_slice());
+    let cookie = (44, [0, 2, 7, 8].as_slice());
+    assert_eq!(
+        retry_request(&request(&[version, cookie])).unwrap(),
+        Some((AES, cookie.1))
+    );
+    for bad in [
+        // The next ClientHello would be the same.
+        vec![version],
+        vec![cookie],
+        // Both groups already have a share.
+        vec![version, (51, &[0, 23])],
+        vec![version, cookie, (51, &[0, 24])],
+        vec![version, cookie, cookie],
+        vec![version, (44, &[0, 0])],
+        vec![version, (44, &[0, 1, 7, 8])],
+        vec![version, cookie, (0, &[])],
+    ] {
+        assert!(retry_request(&request(&bad)).is_err(), "{bad:?}");
+    }
+    // A second request is refused where a ServerHello is required.
+    assert!(server_hello(&request(&[version, cookie])).is_err());
+    assert!(retry_request(&hello_with_share(&[0, 23]))
+        .unwrap()
+        .is_none());
+}
+
+#[test]
 fn hkdf_rfc5869_and_8448() {
     let prk = hmac(&(0..=12).collect::<Vec<_>>(), &[11; 22]);
     assert_eq!(

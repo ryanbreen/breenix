@@ -38,7 +38,7 @@ pub fn port(program: &str, id: &str) -> Option<u16> {
         ("sendmail", "headers") => 49366,
         ("sendmail", "keep") => 49367,
         ("sendmail", "stop") => 49368,
-        ("ntpd", "clock" | "panic") => 49369,
+        ("ntpd", "clock" | "panic" | "ignored") => 49369,
         ("wget", "chunk") => 49401,
         ("wget", "spider") => 49402,
         ("wget", "resume") => 49403,
@@ -46,6 +46,9 @@ pub fn port(program: &str, id: &str) -> Option<u16> {
         ("wget", "secure") => 49405,
         ("wget", "fresh") => 49406,
         ("wget", "binary") => 49407,
+        // 49408 carries the data of the FTP download.
+        ("wget", "digest") => 49409,
+        ("wget", "retry") => 49410,
         _ => return None,
     })
 }
@@ -65,7 +68,7 @@ impl Peer {
             return Ok(p);
         };
         let addr = (Ipv4Addr::LOCALHOST, port);
-        if matches!(port, 49355 | 49357 | 49360 | 49363..=49368 | 49401..=49407) {
+        if matches!(port, 49355 | 49357 | 49360 | 49363..=49368 | 49401..=49407 | 49409..=49410) {
             let listener = TcpListener::bind(addr)?;
             p.listener = Some(listener.try_clone()?);
             p.worker = Some(thread::spawn(move || {
@@ -73,8 +76,11 @@ impl Peer {
                 stream.set_read_timeout(Some(TIME))?;
                 stream.set_write_timeout(Some(TIME))?;
                 match port {
-                    49401..=49404 | 49406..=49407 => download::serve(stream, listener, port),
+                    49401..=49404 | 49406..=49407 | 49409 => {
+                        download::serve(stream, listener, port)
+                    }
                     49405 => bu_tls::fixture::serve(stream),
+                    49410 => bu_tls::fixture::serve_retry(stream, 32).map(drop),
                     49363..=49365 => submission::ftp(stream, port),
                     49366..=49368 => submission::smtp(stream, port),
                     49355 => {

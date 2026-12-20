@@ -8,7 +8,7 @@ pub(crate) enum Scheme {
     Ftp,
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, Hash)]
 pub(crate) struct Url {
     pub scheme: Scheme,
     pub host: Vec<u8>,
@@ -101,7 +101,11 @@ fn path(raw: &[u8]) -> Result<Vec<u8>> {
     Ok(target)
 }
 impl Url {
+    /// A URL the user typed or listed, which can carry a login.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
+        Self::read(bytes, true)
+    }
+    fn read(bytes: &[u8], trusted: bool) -> Result<Self> {
         if bytes.len() > 8192 {
             return Err(invalid());
         }
@@ -114,9 +118,9 @@ impl Url {
             },
             None => (Scheme::Http, bytes),
         };
-        Self::absolute(scheme, raw)
+        Self::absolute(scheme, raw, trusted)
     }
-    fn absolute(scheme: Scheme, raw: &[u8]) -> Result<Self> {
+    fn absolute(scheme: Scheme, raw: &[u8], trusted: bool) -> Result<Self> {
         let end = raw
             .iter()
             .position(|b| b"/?#".contains(b))
@@ -124,7 +128,9 @@ impl Url {
         let mut authority = &raw[..end];
         let mut login = None;
         if let Some(i) = authority.iter().rposition(|b| *b == b'@') {
-            if scheme != Scheme::Ftp {
+            // RFC 9110 section 4.2.4: an HTTP login in a reference from the
+            // network is an error, not an instruction.
+            if scheme != Scheme::Ftp && !trusted {
                 return Err(invalid());
             }
             login = Some(authority[..i].to_vec());
@@ -207,13 +213,13 @@ impl Url {
     pub fn resolve(&self, reference: &[u8]) -> Result<Self> {
         let raw = split(reference.trim_ascii(), b'#').0;
         if let Some(rest) = raw.strip_prefix(b"//") {
-            return Self::absolute(self.scheme, rest);
+            return Self::absolute(self.scheme, rest, false);
         }
         if split(split(raw, b'/').0, b'?').0.contains(&b':') {
             if !raw.windows(3).any(|w| w == b"://") {
                 return Err(invalid());
             }
-            return Self::parse(raw);
+            return Self::read(raw, false);
         }
         let mut new = self.clone();
         new.target = match raw.first() {

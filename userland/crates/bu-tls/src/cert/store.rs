@@ -152,5 +152,14 @@ fn bundled_anchors() {
         include_bytes!("../../../../../libs/libbreenix/src/x509/ca-certificates.der"),
         &mut roots,
     );
-    assert!(roots.len() > 1);
+    let count = |size| {
+        roots
+            .iter()
+            .filter_map(|der| super::Certificate::parse(der))
+            .filter(|root| matches!(root.key, super::Key::Ec(key) if key.len() == size))
+            .count()
+    };
+    // Update the counts with the bundle. A root that fails to load is an
+    // unsupported key, and sites below it would stop working.
+    assert_eq!((roots.len(), count(97)), (144, 39));
 }

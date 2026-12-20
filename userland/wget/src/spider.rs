@@ -1,144 +1,211 @@
-//! Bounded breadth-first traversal, with a single origin per input URL.
+//! Breadth-first traversal of the site named by one input URL.
+//!
+//! No fixed count ends a walk. A queued link keeps the reference as the page
+//! spelled it and shares the page's URL, and a visited URL keeps 16 bytes, so
+//! memory grows in proportion to the pages read. The user bounds those with
+//! --quota and --level.
 use super::*;
-use std::collections::{HashSet, VecDeque};
+use links::Links;
+use std::{
+    collections::{hash_map::RandomState, HashMap, HashSet, VecDeque},
+    hash::BuildHasher,
+    rc::Rc,
+};
+
+struct Link {
+    base: Rc<Url>,
+    reference: Box<[u8]>,
+    depth: usize,
+}
+
+/// What this walk knows about a file it saved.
+#[derive(Clone, Copy, Default)]
+struct Saved {
+    /// The whole file is a page of this walk.
+    page: bool,
+    /// A page that shares its name with a directory, stored inside it.
+    nested: bool,
+}
 
 pub(super) struct Walk {
     root: Url,
-    seen: HashSet<Url>,
-    pub pending: VecDeque<(Url, usize)>,
-    budget: usize,
+    /// The same host over HTTPS, once a redirect has led there.
+    secure: Option<Url>,
+    seen: HashSet<[u64; 2]>,
+    keys: [RandomState; 2],
+    pending: VecDeque<Link>,
+    saved: HashMap<(u64, u64), Saved>,
     pub robots: Option<Vec<u8>>,
+    pub auth: auth::Auth,
 }
 impl Walk {
-    pub fn new(root: Url) -> Self {
-        Self {
+    pub fn new(root: Url, login: Option<auth::Login>) -> Self {
+        let mut walk = Self {
             root: root.clone(),
-            seen: HashSet::from([root.clone()]),
-            pending: VecDeque::from([(root, 0)]),
-            budget: 4 * 1024 * 1024,
+            secure: None,
+            seen: HashSet::new(),
+            keys: Default::default(),
+            pending: VecDeque::new(),
+            saved: HashMap::new(),
             robots: None,
+            auth: auth::Auth::new(root.clone(), login),
+        };
+        walk.visit(&root);
+        walk.pending.push_back(Link {
+            base: Rc::new(root),
+            reference: Box::default(),
+            depth: 0,
+        });
+        walk
+    }
+    pub fn next(&mut self) -> Option<(Url, usize)> {
+        while let Some(link) = self.pending.pop_front() {
+            // enqueue admits only references that resolve.
+            if let Ok(url) = link.base.resolve(&link.reference) {
+                return Some((url, link.depth));
+            }
         }
+        None
+    }
+    /// Whether the URL is new. Two keyed hashes stand for it: a site cannot
+    /// choose URLs that collide, and 128 bits leave chance no room.
+    fn visit(&mut self, url: &Url) -> bool {
+        let id = [0, 1].map(|i| self.keys[i].hash_one(url));
+        self.seen.insert(id)
     }
     pub fn descend(&self, opt: &Options, depth: usize) -> bool {
-        opt.recursive && (depth < 5 || opt.mirror)
+        opt.recursive
+            && match opt.level {
+                None => depth < 5,
+                Some(0) => true,
+                Some(level) => depth < level,
+            }
     }
-    pub fn enqueue(&mut self, url: Url, depth: usize, opt: &Options) -> Result<()> {
-        if !self.root.allows(&url, opt.no_parent) || self.seen.contains(&url) {
-            return Ok(());
-        }
-        let size = url.target.len()
-            + url.authority.len()
-            + url.host.len()
-            + url.login.as_ref().map_or(0, Vec::len);
-        if self.seen.len() >= 4096 || size > self.budget {
-            return Err(io::Error::other("recursive URL limit exceeded"));
-        }
-        self.budget -= size;
-        if self
-            .robots
-            .as_deref()
-            .is_some_and(|rules| blocked(rules, url.path()))
-        {
-            self.seen.insert(url);
-            return Ok(());
-        }
-        self.seen.insert(url.clone());
-        self.pending.push_back((url, depth + 1));
-        Ok(())
-    }
-    pub fn scan(&mut self, base: &Url, page: &[u8], depth: usize, opt: &Options) -> Result<()> {
-        if depth == 0
-            && self.root.scheme == Scheme::Http
-            && base.scheme == Scheme::Https
-            && self.root.host == base.host
-        {
-            self.root.scheme = base.scheme;
-            self.root.port = base.port;
-            self.seen.insert(base.clone());
-        }
-        let document = self.references(base, page, depth, opt, true)?;
-        self.references(document.as_ref().unwrap_or(base), page, depth, opt, false)?;
-        Ok(())
-    }
-    fn references(
+    pub fn enqueue(
         &mut self,
-        base: &Url,
-        mut page: &[u8],
+        base: &Rc<Url>,
+        reference: &[u8],
         depth: usize,
         opt: &Options,
-        find_base: bool,
-    ) -> Result<Option<Url>> {
-        let mut in_base = false;
-        // Common HTML links and embedded CSS url(...) references. Preserve octets.
-        while !page.is_empty() {
-            if page[0] == b'<' {
-                in_base = page
-                    .get(1..5)
-                    .is_some_and(|tag| tag.eq_ignore_ascii_case(b"base"))
-                    && page.get(5).is_some_and(u8::is_ascii_whitespace);
-            } else if page[0] == b'>' {
-                in_base = false;
-            }
-            let start = page;
-            let n = page
-                .iter()
-                .take_while(|b| b.is_ascii_alphanumeric() || **b == b'-')
-                .count();
-            let key = &page[..n];
-            page = &page[n..];
-            let css = key.eq_ignore_ascii_case(b"url");
-            if !css && !key.eq_ignore_ascii_case(b"href") && !key.eq_ignore_ascii_case(b"src") {
-                if n == 0 {
-                    page = &start[1..]
+    ) -> Result<()> {
+        let Ok(url) = base.resolve(reference) else {
+            return Ok(());
+        };
+        if !self.root.allows(&url, opt.no_parent)
+            && !self
+                .secure
+                .as_ref()
+                .is_some_and(|root| root.allows(&url, opt.no_parent))
+        {
+            return Ok(());
+        }
+        let full = |_| io::Error::other("not enough memory to follow more links");
+        self.seen.try_reserve(1).map_err(full)?;
+        self.pending.try_reserve(1).map_err(full)?;
+        if self.visit(&url)
+            && !self
+                .robots
+                .as_deref()
+                .is_some_and(|rules| blocked(rules, url.path()))
+        {
+            self.pending.push_back(Link {
+                base: base.clone(),
+                reference: reference.into(),
+                depth: depth + 1,
+            });
+        }
+        Ok(())
+    }
+    /// Queue the links of a page read from `page`.
+    pub fn follow(&mut self, page: &Url, links: Links, depth: usize, opt: &Options) -> Result<()> {
+        // A site that moved to HTTPS often still writes http:// links. Accept
+        // the origin the user gave and the one its redirect led to.
+        if self.secure.is_none()
+            && self.root.scheme == Scheme::Http
+            && page.scheme == Scheme::Https
+            && self.root.host == page.host
+        {
+            let mut root = self.root.clone();
+            root.scheme = page.scheme;
+            root.port = page.port;
+            self.secure = Some(root);
+        }
+        if depth == 0 {
+            self.visit(page);
+        }
+        let base = links.base.and_then(|base| page.resolve(&base).ok());
+        let base = Rc::new(base.unwrap_or_else(|| page.clone()));
+        for link in links.found {
+            self.enqueue(&base, &link, depth, opt)?;
+        }
+        Ok(())
+    }
+    /// Remember a file once its transfer ended, complete or not. `page` says
+    /// that the transfer wrote the file or found it up to date.
+    pub fn record(&mut self, file: &File, page: bool, nested: bool) -> Result<()> {
+        let saved = self.saved.entry(identity(file)?).or_default();
+        saved.page |= page;
+        saved.nested = nested;
+        Ok(())
+    }
+    /// Whether another page of this walk needs the file kept as it is. Plain
+    /// pages with one local name replace each other, as `/` and `/index.html`
+    /// do. A nested page and the directory's own index can differ.
+    pub fn holds(&self, file: &File, nested: bool) -> Result<bool> {
+        Ok(self
+            .saved
+            .get(&identity(file)?)
+            .is_some_and(|saved| nested || saved.nested))
+    }
+    /// A directory needs the name of a page this walk saved. Turn the page
+    /// into the directory's index.html. Leave other files alone.
+    pub fn make_room(&mut self, parent: &Option<File>, name: &OsStr) -> Result<()> {
+        let page = entry(parent, name);
+        let id = identity(&page.open_read_nofollow()?)?;
+        let Some(saved) = self.saved.get_mut(&id).filter(|saved| saved.page) else {
+            return Err(io::Error::other(
+                "a file that is not a page of this download has the name of a directory",
+            ));
+        };
+        let mut aside = OsString::new();
+        for index in 0.. {
+            aside = format!(".wget-{}-{index}", std::process::id()).into();
+            match page.publish(&entry(parent, &aside), false) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                result => {
+                    result?;
+                    break;
                 }
-                continue;
-            }
-            let Some(tail) = page
-                .trim_ascii_start()
-                .strip_prefix(if css { b"(" } else { b"=" })
-            else {
-                continue;
-            };
-            page = tail.trim_ascii_start();
-            let delim = page.first().copied().filter(|b| matches!(b, 39 | 34));
-            if delim.is_some() {
-                page = &page[1..]
-            }
-            let end = page
-                .iter()
-                .position(|b| match delim {
-                    Some(q) => *b == q,
-                    None => b.is_ascii_whitespace() || *b == b'>' || css && *b == b')',
-                })
-                .unwrap_or(page.len());
-            let value = page[..end].trim_ascii();
-            page = &page[end..];
-            if find_base != (in_base && key.eq_ignore_ascii_case(b"href")) {
-                continue;
-            }
-            if value.is_empty() || value.len() > 8192 || value.starts_with(b"#") {
-                continue;
-            }
-            let mut raw = Vec::new();
-            let mut rest = value;
-            while !rest.is_empty() {
-                if let Some(t) = rest.strip_prefix(b"&amp;") {
-                    raw.push(b'&');
-                    rest = t
-                } else {
-                    raw.push(rest[0]);
-                    rest = &rest[1..]
-                }
-            }
-            if find_base {
-                return Ok(base.resolve(&raw).ok());
-            }
-            if let Ok(next) = base.resolve(&raw) {
-                self.enqueue(next, depth, opt)?
             }
         }
-        Ok(None)
+        let aside = entry(parent, &aside);
+        let made = page.create_directory(0o777);
+        let empty = made.is_ok();
+        let moved = made.and_then(|()| {
+            let directory = Some(page.open_component(false)?);
+            aside.publish(&entry(&directory, OsStr::new("index.html")), false)
+        });
+        if moved.is_err() {
+            // Put the page back under its own name.
+            if empty {
+                let _ = page.remove(true);
+            }
+            let _ = aside.publish(&page, false);
+        }
+        saved.nested = true;
+        moved
     }
+    #[cfg(test)]
+    pub fn queue(&self) -> Vec<Url> {
+        self.pending
+            .iter()
+            .map(|link| link.base.resolve(&link.reference).unwrap())
+            .collect()
+    }
+}
+fn identity(file: &File) -> Result<(u64, u64)> {
+    let meta = file.metadata()?;
+    Ok((meta.dev(), meta.ino()))
 }
 fn blocked(rules: &[u8], path: &[u8]) -> bool {
     let specific = rules.split(|b| *b == 10).any(|line| {

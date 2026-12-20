@@ -28,6 +28,7 @@ pub fn new(name: &str, bits: Option<usize>) -> Option<Box<dyn Digest>> {
         ("sha256", None) => Box::new(sha::Sha::new(256)),
         ("sha384", None) => Box::new(sha::Sha::new(384)),
         ("sha512", None) => Box::new(sha::Sha::new(512)),
+        ("sha512-256", None) => Box::new(sha::Sha::truncated()),
         ("sha2", Some(n @ (224 | 256 | 384 | 512))) => Box::new(sha::Sha::new(n)),
         ("sha3", Some(n @ (224 | 256 | 384 | 512))) => Box::new(sha3::Sha3::new(n / 8)),
         ("blake2b", None | Some(0)) => Box::new(blake2b::Blake::new(64)),

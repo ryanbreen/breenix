@@ -1,6 +1,10 @@
 //! Byte-oriented file downloads over HTTP, HTTPS, and FTP.
 #![forbid(unsafe_code)]
+mod auth;
 mod ftp;
+mod links;
+#[cfg(test)]
+mod site_tests;
 mod spider;
 #[cfg(test)]
 mod tests;
@@ -27,7 +31,13 @@ Retrieve files over HTTP, HTTPS, or FTP.
   -c, --continue               resume a partial file
   -i, --input-file=FILE        read one URL per line (- for stdin)
   -S, --server-response        show server replies
+  -Q, --quota=SIZE             stop -r and -i once SIZE bytes have arrived
+      --user=NAME              log in to HTTP and FTP servers as NAME
+      --password=WORD          log in with WORD
+      --http-user=NAME         use NAME instead of --user for HTTP
+      --http-password=WORD     use WORD instead of --password for HTTP
   -r, --recursive              follow links to depth five
+  -l, --level=DEPTH            follow links to DEPTH (0 or inf for no limit)
   -np, --no-parent             stay under the starting directory
   -N, --timestamping           skip unchanged files
   -m, --mirror                 recurse without a depth limit and timestamp files
@@ -47,13 +57,104 @@ struct Options {
     spider: bool,
     insecure: bool,
     show: bool,
+    /// Link depth. The default is five, and 0 means unlimited.
+    level: Option<usize>,
+    /// Bytes, or 0 for unlimited.
+    quota: u64,
+    user: Option<OsString>,
+    password: Option<OsString>,
+    http_user: Option<OsString>,
+    http_password: Option<OsString>,
 }
+
+fn invalid() -> io::Error {
+    io::Error::other("invalid option or missing argument\nTry 'wget --help' for usage.")
+}
+/// A byte count with an optional fraction and a binary suffix.
+fn size(spec: &[u8]) -> Option<u64> {
+    if spec == b"inf" {
+        return Some(0);
+    }
+    let (number, unit) = match spec.split_last()? {
+        (b'k' | b'K', number) => (number, 1u64 << 10),
+        (b'm' | b'M', number) => (number, 1 << 20),
+        (b'g' | b'G', number) => (number, 1 << 30),
+        (b't' | b'T', number) => (number, 1 << 40),
+        _ => (spec, 1),
+    };
+    let (whole, part) = split(number, b'.');
+    if whole.len() + part.len() == 0 || !whole.iter().chain(part).all(u8::is_ascii_digit) {
+        return None;
+    }
+    let whole = whole.iter().try_fold(0u64, |n, b| {
+        n.checked_mul(10)?.checked_add(u64::from(b - b'0'))
+    })?;
+    let part = part
+        .iter()
+        .rev()
+        .fold(0.0, |n, b| (n + f64::from(b - b'0')) / 10.0);
+    whole
+        .checked_mul(unit)?
+        .checked_add((part * unit as f64) as u64)
+}
+/// One decimal below ten units, as GNU's quota message has it.
+fn human(bytes: u64) -> String {
+    let mut scaled = bytes as f64;
+    let mut unit = 0;
+    while scaled >= 1024.0 && unit < 6 {
+        scaled /= 1024.0;
+        unit += 1;
+    }
+    let digits = usize::from(unit > 0 && scaled < 10.0);
+    let suffix = ["", "K", "M", "G", "T", "P", "E"][unit];
+    format!("{scaled:.digits$}{suffix}")
+}
+
 impl Options {
+    /// Store the value of an option that takes one.
+    fn value(&mut self, name: &[u8], value: OsString) -> Result<()> {
+        let quoted = |value: &OsStr| bu_quote::locale(value);
+        match name {
+            b"--output-document" => self.output = Some(value),
+            b"--input-file" => self.input = Some(value),
+            b"--user" => self.user = Some(value),
+            b"--password" => self.password = Some(value),
+            b"--http-user" => self.http_user = Some(value),
+            b"--http-password" => self.http_password = Some(value),
+            b"--quota" => {
+                self.quota = size(value.as_bytes()).ok_or_else(|| {
+                    io::Error::other(format!("--quota: Invalid byte value {}", quoted(&value)))
+                })?
+            }
+            b"--level" => {
+                let depth = match value.as_bytes() {
+                    b"inf" => Some(0),
+                    v => std::str::from_utf8(v).ok().and_then(|v| v.parse().ok()),
+                };
+                self.level = Some(depth.ok_or_else(|| {
+                    io::Error::other(format!("--level: Invalid number {}.", quoted(&value)))
+                })?)
+            }
+            _ => return Err(invalid()),
+        }
+        Ok(())
+    }
+    /// GNU's -m stands for -r -N -l inf, so a later -l changes the depth.
+    fn mirror(&mut self) {
+        self.mirror = true;
+        self.level = Some(0);
+    }
+    fn login(&self, url: &Url) -> Result<Option<auth::Login>> {
+        let (mut user, mut password) = (self.user.as_ref(), self.password.as_ref());
+        if url.scheme != Scheme::Ftp {
+            user = self.http_user.as_ref().or(user);
+            password = self.http_password.as_ref().or(password);
+        }
+        auth::Login::new(url.login.as_deref(), user, password)
+    }
     fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Self, Vec<OsString>)> {
         let mut opt = Self::default();
         let mut urls = Vec::new();
-        let invalid =
-            || io::Error::other("invalid option or missing argument\nTry 'wget --help' for usage.");
         while let Some(arg) = args.next() {
             let raw = arg.as_bytes();
             let expanded;
@@ -73,6 +174,12 @@ impl Options {
                     "--help",
                     "--output-document",
                     "--input-file",
+                    "--level",
+                    "--quota",
+                    "--user",
+                    "--password",
+                    "--http-user",
+                    "--http-password",
                 ]
                 .into_iter()
                 .filter(|name| name.as_bytes().starts_with(key));
@@ -98,7 +205,7 @@ impl Options {
                 b"--recursive" => opt.recursive = true,
                 b"-np" | b"--no-parent" => opt.no_parent = true,
                 b"--timestamping" => opt.timestamp = true,
-                b"--mirror" => opt.mirror = true,
+                b"--mirror" => opt.mirror(),
                 b"--server-response" => opt.show = true,
                 b"--version" | b"-V" => {
                     println!("wget (Breenix Wonderland) {}", env!("CARGO_PKG_VERSION"));
@@ -110,16 +217,12 @@ impl Options {
                 }
                 [b'-', b'-', ..] => {
                     let (key, value) = split(raw, b'=');
-                    let dst = match key {
-                        b"--output-document" => &mut opt.output,
-                        b"--input-file" => &mut opt.input,
-                        _ => return Err(invalid()),
-                    };
-                    *dst = Some(if raw.contains(&b'=') {
+                    let value = if raw.contains(&b'=') {
                         OsStr::from_bytes(value).to_owned()
                     } else {
                         args.next().ok_or_else(invalid)?
-                    })
+                    };
+                    opt.value(key, value)?
                 }
                 [b'-', flags @ ..] => {
                     let mut cluster = flags.iter().enumerate();
@@ -133,19 +236,21 @@ impl Options {
                             b'r' => opt.recursive = true,
                             b'c' => opt.resume = true,
                             b'N' => opt.timestamp = true,
-                            b'm' => opt.mirror = true,
+                            b'm' => opt.mirror(),
                             b'S' => opt.show = true,
-                            b'O' | b'i' => {
-                                let dst = if *flag == b'O' {
-                                    &mut opt.output
-                                } else {
-                                    &mut opt.input
-                                };
-                                *dst = Some(if i + 1 == flags.len() {
+                            b'O' | b'i' | b'l' | b'Q' => {
+                                let value = if i + 1 == flags.len() {
                                     args.next().ok_or_else(invalid)?
                                 } else {
                                     OsStr::from_bytes(&flags[i + 1..]).to_owned()
-                                });
+                                };
+                                let name: &[u8] = match flag {
+                                    b'O' => b"--output-document",
+                                    b'i' => b"--input-file",
+                                    b'l' => b"--level",
+                                    _ => b"--quota",
+                                };
+                                opt.value(name, value)?;
                                 break;
                             }
                             _ => return Err(invalid()),
@@ -226,6 +331,10 @@ struct Target {
     file: Option<File>,
     offset: u64,
     modified: Option<SystemTime>,
+    /// This run wrote to the file.
+    written: bool,
+    /// The file holds a page named like a directory.
+    nested: bool,
 }
 fn entry<'a>(parent: &'a Option<File>, name: &'a OsStr) -> Entry<'a> {
     Entry {
@@ -234,7 +343,15 @@ fn entry<'a>(parent: &'a Option<File>, name: &'a OsStr) -> Entry<'a> {
     }
 }
 impl Target {
-    fn new(opt: &Options, url: &Url) -> Result<Self> {
+    /// Open the local file for a URL. In a recursive HTTP download a page
+    /// `/p` and pages below `/p/` need one name for a file and a directory.
+    /// The page is then kept as `p/index.html`, whichever comes first. If
+    /// this walk already filled that name, the later page takes the next free
+    /// `index.html.1`, as a plain download does beside an existing file. It
+    /// cannot tell whose an existing numbered file is, so it leaves that alone.
+    fn new(opt: &Options, url: &Url, walk: &mut spider::Walk) -> Result<Self> {
+        let shares = opt.recursive && url.scheme != Scheme::Ftp;
+        let mut nested = false;
         let mut parent = None;
         let mut name = OsString::new();
         let mut file = None;
@@ -248,7 +365,16 @@ impl Target {
                             return Err(e);
                         }
                     }
-                    parent = Some(dir.open_component(false)?)
+                    let mut opened = dir.open_component(false);
+                    if shares
+                        && opened
+                            .as_ref()
+                            .is_err_and(|e| e.kind() == io::ErrorKind::NotADirectory)
+                    {
+                        walk.make_room(&parent, OsStr::from_bytes(&part))?;
+                        opened = dir.open_component(false);
+                    }
+                    parent = Some(opened?)
                 }
             }
             name = if opt.mirror && url.scheme == Scheme::Ftp && url.path().ends_with(b"/") {
@@ -257,22 +383,38 @@ impl Target {
                 OsStr::from_bytes(&url.filename()?).to_owned()
             };
             if opt.resume || opt.timestamp || opt.recursive {
-                match entry(&parent, &name).open_write_nofollow() {
-                    Ok(f) => {
-                        let meta = f.metadata()?;
-                        if !meta.is_file() || meta.nlink() != 1 {
-                            return Err(io::Error::other("unsafe output file"));
+                loop {
+                    match entry(&parent, &name).open_write_nofollow() {
+                        Ok(f) => {
+                            let meta = f.metadata()?;
+                            if !meta.is_file() || meta.nlink() != 1 {
+                                return Err(io::Error::other("unsafe output file"));
+                            }
+                            if !shares || !walk.holds(&f, nested)? {
+                                file = Some(f);
+                                break;
+                            }
+                            let stem = name.clone();
+                            for index in 1u64.. {
+                                name = stem.clone();
+                                name.push(format!(".{index}"));
+                                match entry(&parent, &name).status() {
+                                    Ok(_) => {}
+                                    Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                                    Err(e) => return Err(e),
+                                }
+                            }
+                            nested = true;
+                            break;
                         }
-                        file = Some(f)
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                        Err(e) if shares && e.kind() == io::ErrorKind::IsADirectory => {
+                            parent = Some(entry(&parent, &name).open_component(false)?);
+                            nested = true;
+                            name = "index.html".into();
+                        }
+                        Err(e) => return Err(e),
                     }
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    // A previous recursive fetch may have followed a trailing-slash
-                    // redirect. Let HTTP resolve it before trying to create the file.
-                    Err(e)
-                        if opt.recursive
-                            && url.scheme != Scheme::Ftp
-                            && e.kind() == io::ErrorKind::IsADirectory => {}
-                    Err(e) => return Err(e),
                 }
             }
         }
@@ -282,6 +424,8 @@ impl Target {
             file,
             offset: 0,
             modified: None,
+            written: false,
+            nested,
         };
         if let Some(f) = &target.file {
             if opt.resume {
@@ -328,6 +472,7 @@ impl Target {
                     }
                 }
             }
+            self.written = true;
             self.file.as_mut().unwrap()
         };
         if append {
@@ -352,8 +497,15 @@ struct Job<'a> {
     opt: &'a Options,
     output: Option<File>,
     status: u8,
+    /// Bytes of file data received, for --quota.
+    received: u64,
 }
 impl Job<'_> {
+    /// The quota stops -r and -i between files. The current file is completed,
+    /// and URLs given as operands are still fetched.
+    fn spent(&self) -> bool {
+        self.opt.quota != 0 && self.received > self.opt.quota
+    }
     fn fail(&mut self, code: u8, error: io::Error) {
         if !self.opt.quiet {
             eprintln!("wget: {error}")
@@ -363,13 +515,22 @@ impl Job<'_> {
         }
     }
     fn fetch(&mut self, raw: &[u8]) {
-        let root = match Url::parse(raw) {
-            Ok(u) => u,
+        let (root, login) = match Url::parse(raw).and_then(|mut url| {
+            let login = self.opt.login(&url)?;
+            if url.scheme != Scheme::Ftp {
+                url.login = None;
+            }
+            Ok((url, login))
+        }) {
+            Ok(v) => v,
             Err(e) => return self.fail(2, e),
         };
-        let mut walk = spider::Walk::new(root);
-        while let Some((url, depth)) = walk.pending.pop_front() {
-            let mut target = match Target::new(self.opt, &url) {
+        let mut walk = spider::Walk::new(root, login);
+        while let Some((url, depth)) = walk.next() {
+            if self.opt.recursive && self.spent() {
+                return;
+            }
+            let mut target = match Target::new(self.opt, &url, &mut walk) {
                 Ok(t) => t,
                 Err(e) => {
                     self.fail(3, e);
@@ -397,9 +558,17 @@ impl Job<'_> {
             } else {
                 web::get(self, &url, &mut target, &mut walk, depth)
             };
+            let result = match &target.file {
+                Some(file) => {
+                    let page = target.written || result.is_ok();
+                    result.and(walk.record(file, page, target.nested))
+                }
+                None => result,
+            };
             if let Err(e) = result {
                 self.fail(
                     match e.kind() {
+                        _ if auth::is_denied(&e) => 6,
                         io::ErrorKind::PermissionDenied => 5,
                         io::ErrorKind::NotFound => 8,
                         io::ErrorKind::InvalidData => 7,
@@ -425,6 +594,10 @@ impl Job<'_> {
                 return Err(io::Error::other("input URL exceeds 8192 bytes"));
             }
             if !url.is_empty() {
+                if self.spent() {
+                    self.status = 1;
+                    return Ok(());
+                }
                 self.fetch(url)
             }
         }
@@ -478,9 +651,13 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         opt: &opt,
         output: None,
         status: 0,
+        received: 0,
     };
     if let Err(e) = job.run(urls) {
         job.fail(3, e)
+    }
+    if job.spent() && !opt.quiet {
+        eprintln!("Download quota of {} EXCEEDED!", human(opt.quota));
     }
     ExitCode::from(job.status)
 }
