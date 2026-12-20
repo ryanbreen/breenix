@@ -115,3 +115,19 @@ fn a_timeout_ends_a_read_without_input() {
     input.read_to_end(&mut rest).unwrap();
     assert_eq!(rest, b"B");
 }
+
+/// A wakeup with data at expiry must leave that data for the next read.
+#[test]
+fn a_byte_after_the_deadline_belongs_to_the_next_read() {
+    let (mut input, writer) = std::io::pipe().unwrap();
+    let script = r#"read -t 0.2 -n 1 x; echo "$? [$x]""#;
+    let output = psh(&library("late"), "late", script)
+        .stdin(input.try_clone().unwrap())
+        .stderr(writer)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let mut next = Vec::new();
+    input.read_to_end(&mut next).unwrap();
+    assert_eq!((output.stdout, next), (b"142 []\n".to_vec(), b"B".to_vec()));
+}

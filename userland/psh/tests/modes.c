@@ -3,8 +3,10 @@
 // nothing. With "taken", another reader gets the first byte of the input just
 // before the shell's first read(2).
 #include <errno.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -46,10 +48,40 @@ static int is_terminal(int fd)
     return get_modes(fd, &modes) == 0;
 }
 
+// The test lends us the pipe writer on fd 2. Deliver B just after the
+// wait expires, before the shell can inspect the clock again.
+static int sent;
+static void late_byte(void)
+{
+    if (write(2, "B", 1) != 1)
+        abort();
+    sent = 1;
+}
+
+static int wait_input(struct pollfd *fds, nfds_t n, int ms)
+{
+    int result = poll(fds, n, ms);
+    if (!sent && fails("late") && n && fds[0].fd == 0 && ms > 0 && result == 0) {
+        late_byte();
+        // Return real readiness, as when the writer ran before we woke.
+        return poll(fds, n, 0);
+    }
+    return result;
+}
+
 static ssize_t read_input(int fd, void *buffer, size_t count)
 {
     static int taken;
     char byte;
+    if (fd == 0 && fails("late") && !sent) {
+        // #4213: the old shell went straight into read. Let its first
+        // alarm run in the gap before kernel entry.
+        struct itimerval timer;
+        if (getitimer(ITIMER_REAL, &timer) || !timerisset(&timer.it_value))
+            abort();
+        pause();
+        late_byte();
+    }
     if (fd == 0 && fails("taken") && !taken++ && read(fd, &byte, 1) != 1)
         abort();
     return read(fd, buffer, count);
@@ -64,4 +96,5 @@ __attribute__((used, section("__DATA,__interpose"))) static const struct {
     {(const void *)set_modes, (const void *)tcsetattr},
     {(const void *)is_terminal, (const void *)isatty},
     {(const void *)read_input, (const void *)read},
+    {(const void *)wait_input, (const void *)poll},
 };
