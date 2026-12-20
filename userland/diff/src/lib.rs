@@ -297,6 +297,24 @@ fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
     Ok(status)
 }
 
+// Recursive diff headers use double quotes for spaces, control bytes,
+// quotes, and backslashes. All other path bytes are literal.
+fn header_path(path: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if !path.iter().any(|&b| b <= b' ' || matches!(b, b'"' | b'\\')) {
+        return path.into();
+    }
+    let mut out = vec![b'"'];
+    for &b in path {
+        match b {
+            0..=31 => out.extend(bu_quote::Style::Escape.quote_bytes(&[b])),
+            b'"' | b'\\' => out.extend([b'\\', b]),
+            _ => out.push(b),
+        }
+    }
+    out.push(b'"');
+    out.into()
+}
+
 fn output_error(e: io::Error) -> String {
     format!("standard output: {}", bu_diag::file_error(&e))
 }
@@ -593,8 +611,8 @@ impl Job<'_> {
                     .iter()
                     .filter(|o| o.name == "label")
                     .filter_map(|o| o.value.map(OsStrExt::as_bytes));
-                let left = bu_quote::Style::Shell.quote_bytes(labels.next().unwrap_or(a));
-                let right = bu_quote::Style::Shell.quote_bytes(labels.next().unwrap_or(b));
+                let left = header_path(labels.next().unwrap_or(a));
+                let right = header_path(labels.next().unwrap_or(b));
                 emit(out, &[&self.header, b" ", &left, b" ", &right, b"\n"])?;
             }
             out.write_all(&bytes).map_err(output_error)?;

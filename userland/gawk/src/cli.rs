@@ -451,6 +451,12 @@ fn parse_options(
         config.bytes = false;
         config.non_decimal = false;
     }
+    // --posix cancels -b, but the C locale itself is single-byte.
+    config.bytes |= ["LC_ALL", "LC_CTYPE", "LANG"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .find(|v| !v.is_empty())
+        .is_none_or(|v| v == "C" || v == "POSIX");
     for (kind, value) in assignments {
         let bytes = value.as_slice();
         let s = syntax(bytes);

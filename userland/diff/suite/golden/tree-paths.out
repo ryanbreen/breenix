@@ -1,0 +1,20 @@
+diff -r "left/a\tb" "right/a\tb"
+1c1
+< left
+---
+> right
+diff -r "left/a café" "right/a café"
+1c1
+< left
+---
+> right
+diff -r "left/a\"b" "right/a\"b"
+1c1
+< left
+---
+> right
+diff -r left/ok right/ok
+1c1
+< left
+---
+> right

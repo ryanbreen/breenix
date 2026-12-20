@@ -107,15 +107,24 @@ fn delimiter(bytes: &[u8]) -> Result<u8, String> {
     }
     Ok(out[0])
 }
+fn argument_limit() -> usize {
+    // execve(2) on Linux uses the soft stack limit. A static sysconf
+    // can report only the 128 KiB floor, before xargs reserves any space.
+    #[cfg(target_os = "linux")]
+    if let Ok([soft, _]) = bu_sys::shell::limit(bu_sys::shell::Limit::Stack) {
+        return (soft.unwrap_or(u64::MAX) / 4).clamp(128 * 1024, 6 * 1024 * 1024) as usize;
+    }
+    bu_sys::configuration::system(0)
+        .ok()
+        .flatten()
+        .unwrap_or(524288) as usize
+}
+
 fn parse(argv: impl Iterator<Item = OsString>) -> Result<Result<Options, ExitCode>, String> {
     let args: Vec<_> = argv.skip(1).collect();
     let parsed = bu_opt::parse(SPECS, &args, true)?;
     let env_size: usize = env::vars_os().map(|(k, v)| k.len() + v.len() + 2).sum();
-    let capacity = (bu_sys::configuration::system(0)
-        .ok()
-        .flatten()
-        .unwrap_or(524288) as usize)
-        .saturating_sub(env_size + 2048);
+    let capacity = argument_limit().saturating_sub(env_size + 2048);
     let mut o = Options {
         size: capacity.min(131072),
         ..Default::default()

@@ -94,12 +94,27 @@ pub(super) fn named(name: &[u8]) -> Cow<'_, [u8]> {
     bu_quote::shown(name, io::stderr().is_terminal())
 }
 
-#[derive(Default)]
 pub(super) struct Quoting {
     style: Option<Style>,
     maybe: bool,
     always: bool,
     force: Vec<u8>,
+    single_byte: bool,
+}
+impl Default for Quoting {
+    fn default() -> Self {
+        Self {
+            style: None,
+            maybe: false,
+            always: false,
+            force: Vec::new(),
+            single_byte: ["LC_ALL", "LC_CTYPE", "LANG"]
+                .into_iter()
+                .filter_map(std::env::var_os)
+                .find(|v| !v.is_empty())
+                .is_none_or(|v| v == "C" || v == "POSIX"),
+        }
+    }
 }
 impl Quoting {
     pub fn style(&mut self, key: &[u8]) -> Result<()> {
@@ -172,6 +187,10 @@ impl Quoting {
                     out.push(b'\\');
                 }
                 out.push(b' ');
+            } else if self.single_byte && !bytes.is_ascii() {
+                for b in bytes {
+                    write!(out, "\\{b:03o}").expect("writing to a vector");
+                }
             } else if bytes.len() == 1 && bytes[0].is_ascii_graphic() && bytes != b"\\" {
                 out.push(bytes[0]);
             } else {
