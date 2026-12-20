@@ -88,6 +88,11 @@ class Activity(unittest.TestCase):
             self.assertIn("-1.00 -1.00 -1.00 0 init",
                           " ".join(self.output("pidstat", "-d", *args).split()))
 
+    def test_cpu_selection(self):
+        for option in ("-x", "-p", "sda"):
+            self.assertIn("avg-cpu:", self.output("iostat", option))
+        self.assertNotIn("avg-cpu:", self.output("iostat", "-d"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -151,8 +151,7 @@ fn body(w: &mut impl Write, o: &Args, name: &[u8], d: &Disk, dt: f64, scale: f64
 }
 pub(super) fn run(o: &Args, w: &mut impl Write) -> Result<()> {
     let p = root();
-    let show_cpu =
-        o.has(b'c') || !o.has(b'd') && !o.has(b'x') && !o.has(b'p') && o.operands.is_empty();
+    let show_cpu = o.has(b'c') || !o.has(b'd');
     let show_disk = !o.has(b'c') || o.has(b'd') || o.has(b'x') || o.has(b'p');
     if o.value(b'+').is_some() && o.has(b'f')
         || o.has(b'H') && !o.has(b'g')
