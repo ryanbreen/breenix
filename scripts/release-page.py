@@ -28,7 +28,7 @@ from release_records import (ACID_REFERENCES, ACID_SUITES, ALIASES, CASE_FIELDS,
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/speedbench"))
-from bench import ROWS
+from bench import ALL_ROWS, ROWS
 
 UNEXPLAINED = "no recorded reason"
 # The daily options that need root or change other processes.
@@ -355,21 +355,27 @@ def load_run(row, base, core):
 
 def load_speed(row, base, seen):
     report = json.loads((base / row["results"]).read_text())
+    if report.get("smoke"):
+        return []
     arch = choice(row, "arch", ARCHES)
     commit = checked(report, "head", COMMIT)
     rows = []
     for item in report["rows"]:
         target = (choice(item, "host", SYSTEMS), arch)
-        name = choice(item, "name", ROWS)
+        name = choice(item, "name", ALL_ROWS)
+        if name not in ROWS:
+            continue
         if (target, name) in seen:
             raise ValueError("two records for one speed row")
         seen.add((target, name))
         entry = {"target": target, "name": name, "commit": commit, "state": "not measured"}
-        if item["status"] == "verified":
+        if target[0] == "macos" and not item.get("scored", True):
+            entry["state"] = "information only"
+        elif item["status"] == "verified":
             values = [float(item["ratio"]), *map(float, item["ci"])]
-            size = count(item["ours_bytes"]) / count(item["ref_bytes"])
-            # speedbench scores against 1.00. The release bar is wider.
-            good = values[2] <= SPEED_BAR and 100 * item["ours_bytes"] <= 101 * item["ref_bytes"]
+            ours, ref = count(item["ours_bytes"]), count(item["ref_bytes"])
+            size = ours / ref if ref else None
+            good = values[2] <= SPEED_BAR and 100 * ours <= 101 * ref
             entry.update(values=values, size=size, state="pass" if good else "miss")
         elif item["status"] == "error":
             entry["state"] = "error"
@@ -671,7 +677,7 @@ def criteria(data, core):
     gaps = []
     for target in TIMED:
         timed = [s for s in data["speed"] if s["target"] == target]
-        misses = sum(s["state"] != "pass" for s in timed)
+        misses = sum(s["state"] not in ("pass", "information only") for s in timed)
         if not timed:
             gaps.append(f"{target_name(target)}: no timings")
             continue
@@ -683,7 +689,8 @@ def criteria(data, core):
         if len(timed) < len(ROWS):
             gaps.append(f"{target_name(target)}: {len(ROWS) - len(timed)} of {len(ROWS)} rows not recorded")
     passed = sum(s["state"] == "pass" for s in data["speed"])
-    rows.append(("Speed", f"{passed} of {len(data['speed'])} recorded rows pass.", gaps))
+    scored = sum(s["state"] != "information only" for s in data["speed"])
+    rows.append(("Speed", f"{passed} of {scored} scored rows pass.", gaps))
     return rows
 
 
@@ -807,7 +814,8 @@ def tables(data, core):
         cells = ["—", "—"]
         if "values" in s:
             ratio, low, high = s["values"]
-            cells = [f"{ratio:.3f} [{low:.3f}, {high:.3f}]", f"{100 * s['size']:.2f}%"]
+            cells = [f"{ratio:.3f} [{low:.3f}, {high:.3f}]",
+                     f"{100 * s['size']:.2f}%" if s["size"] is not None else "—"]
         rows.append([target_name(s["target"]), s["name"], *cells, s["state"], s["commit"][:12]])
     yield Table("Speed against the reference tools",
                 f"Time is ours divided by the reference, with its 95% interval. A row passes when the interval's "
