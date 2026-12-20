@@ -207,13 +207,15 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitCode, Strin
     } else {
         0
     };
-    // Explicit floating formats use the oracle's binary64 progression.
-    // Keep decimal iteration exact everywhere else, including large integers.
-    let floating = fmt.as_ref().and_then(|_| {
-        let as_float = |n: &Number| n.to_string().parse::<f64>().ok().filter(|v| v.is_finite());
-        let (a, b, z) = (as_float(&x)?, as_float(&by)?, as_float(end.as_ref()?)?);
-        (b != 0.0).then_some((a, b, z))
-    });
+    // Integer progressions can exceed the exact range of binary64.
+    let floating = fmt
+        .as_ref()
+        .filter(|_| scale != 0 || end.as_ref().is_some_and(|n| n.scale() != 0))
+        .and_then(|_| {
+            let as_float = |n: &Number| n.to_string().parse::<f64>().ok().filter(|v| v.is_finite());
+            let (a, b, z) = (as_float(&x)?, as_float(&by)?, as_float(end.as_ref()?)?);
+            (b != 0.0).then_some((a, b, z))
+        });
     Ok(d.finish(
         bu_io::stdout(|out| {
             // Common positive integer sequences need no big-number allocations.

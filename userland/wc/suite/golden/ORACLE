@@ -1,13 +1,13 @@
-counts	Homebrew gwc	wc (GNU coreutils) 9.12
-list	Homebrew gwc	wc (GNU coreutils) 9.12
-lines	Homebrew gwc	wc (GNU coreutils) 9.12
-raw-argument	Homebrew gwc	wc (GNU coreutils) 9.12
-raw-name	Homebrew gwc	wc (GNU coreutils) 9.12
-raw-input	Homebrew gwc	wc (GNU coreutils) 9.12
-from-missing	Homebrew gwc	wc (GNU coreutils) 9.12
-space-name	Homebrew gwc	wc (GNU coreutils) 9.12
-dir-row	Homebrew gwc	wc (GNU coreutils) 9.12
-raw-option-value	Homebrew gwc	wc (GNU coreutils) 9.12
+counts	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 wc	coreutils 9.7-3
+list	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 wc	coreutils 9.7-3
+lines	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 wc	coreutils 9.7-3
+raw-argument	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 wc	coreutils 9.7-3
+raw-name	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 wc	coreutils 9.7-3
+raw-input	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 wc	coreutils 9.7-3
+from-missing	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 wc	coreutils 9.7-3
+space-name	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 wc	coreutils 9.7-3
+dir-row	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 wc	coreutils 9.7-3
+raw-option-value	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 wc	coreutils 9.7-3
 ctype-c	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 wc	coreutils 9.7-3
 ctype-utf8	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 wc	coreutils 9.7-3
 source-c	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 wc	coreutils 9.7-3

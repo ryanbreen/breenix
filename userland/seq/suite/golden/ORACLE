@@ -1,25 +1,25 @@
-reverse	Homebrew gseq	seq (GNU coreutils) 9.12
-format	Homebrew gseq	seq (GNU coreutils) 9.12
-hex	Homebrew gseq	seq (GNU coreutils) 9.12
-large	Homebrew gseq	seq (GNU coreutils) 9.12
-zero	Homebrew gseq	seq (GNU coreutils) 9.12
-empty	Homebrew gseq	seq (GNU coreutils) 9.12
-exp	Homebrew gseq	seq (GNU coreutils) 9.12
-bad-format	Homebrew gseq	seq (GNU coreutils) 9.12
-conflict	Homebrew gseq	seq (GNU coreutils) 9.12
-precision	Homebrew gseq	seq (GNU coreutils) 9.12
-hex-default	Homebrew gseq	seq (GNU coreutils) 9.12
-missing-field	Homebrew gseq	seq (GNU coreutils) 9.12
-byte-operand	Homebrew gseq	seq (GNU coreutils) 9.12
-byte-file	Homebrew gseq	seq (GNU coreutils) 9.12
-byte-input	Homebrew gseq	seq (GNU coreutils) 9.12
-inf-start	Homebrew gseq	seq (GNU coreutils) 9.12
-inf-step	Homebrew gseq	seq (GNU coreutils) 9.12
-minus-zero	Homebrew gseq	seq (GNU coreutils) 9.12
-large-integer	Homebrew gseq	seq (GNU coreutils) 9.12
-rounded-end	Homebrew gseq	seq (GNU coreutils) 9.12
-byte-option	Homebrew gseq	seq (GNU coreutils) 9.12
-pad-first	Homebrew gseq	seq (GNU coreutils) 9.12
-pad-last	Homebrew gseq	seq (GNU coreutils) 9.12
-pad-decimal	Homebrew gseq	seq (GNU coreutils) 9.12
-pad-zero	Homebrew gseq	seq (GNU coreutils) 9.12
+reverse	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+format	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+hex	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+large	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+zero	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+empty	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+exp	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+bad-format	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+conflict	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+precision	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+hex-default	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+missing-field	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+byte-operand	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+byte-file	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+byte-input	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+inf-start	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+inf-step	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+minus-zero	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+large-integer	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+rounded-end	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+byte-option	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+pad-first	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+pad-last	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+pad-decimal	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3
+pad-zero	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 seq	coreutils 9.7-3

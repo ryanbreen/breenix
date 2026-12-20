@@ -201,7 +201,13 @@ fn expand(
             if b < a {
                 let mut err = io::stderr().lock();
                 err.write_all(b"tr: range-endpoints of '")?;
-                err.write_all(&[a, b'-', b])?;
+                for endpoint in [a, b'-', b] {
+                    if endpoint.is_ascii_graphic() || endpoint == b' ' {
+                        err.write_all(&[endpoint])?;
+                    } else {
+                        write!(err, "\\{endpoint:03o}")?;
+                    }
+                }
                 err.write_all(b"' are in reverse collating sequence order\n")?;
                 return Err(io::Error::other(Reported));
             }

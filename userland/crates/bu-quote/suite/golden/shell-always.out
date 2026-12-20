@@ -2,7 +2,8 @@
 'a b'
 "a'b"
 'x'\''$y'
-'line?end'
+'line
+end'
 'a"b'
 'a\b'
 'a=b'

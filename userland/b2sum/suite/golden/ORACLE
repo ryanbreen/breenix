@@ -1,10 +1,11 @@
-binary	Homebrew gb2sum	b2sum (GNU coreutils) 9.12
-tag	Homebrew gb2sum	b2sum (GNU coreutils) 9.12
-verify	Homebrew gb2sum	b2sum (GNU coreutils) 9.12
-short	Homebrew gb2sum	b2sum (GNU coreutils) 9.12
-badbits	Homebrew gb2sum	b2sum (GNU coreutils) 9.12
-variable	Homebrew gb2sum	b2sum (GNU coreutils) 9.12
-byte-operand	Homebrew gb2sum	b2sum (GNU coreutils) 9.12
-byte-file	Homebrew gb2sum	b2sum (GNU coreutils) 9.12
-byte-input	Homebrew gb2sum	b2sum (GNU coreutils) 9.12
-warn-family	Homebrew gb2sum	b2sum (GNU coreutils) 9.12
+binary	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 b2sum	coreutils 9.7-3
+tag	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 b2sum	coreutils 9.7-3
+verify	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 b2sum	coreutils 9.7-3
+short	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 b2sum	coreutils 9.7-3
+badbits	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 b2sum	coreutils 9.7-3
+variable	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 b2sum	coreutils 9.7-3
+byte-operand	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 b2sum	coreutils 9.7-3
+byte-file	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 b2sum	coreutils 9.7-3
+byte-input	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 b2sum	coreutils 9.7-3
+warn-family	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 b2sum	coreutils 9.7-3
+check-paths	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 b2sum	coreutils 9.7-3

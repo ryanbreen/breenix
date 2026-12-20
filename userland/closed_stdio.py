@@ -1,5 +1,5 @@
-"""Run against a directory of built commands. Expected bytes from Debian
-bcapture (diffutils 3.8 and coreutils 9.1), closing the fd just before exec.
+"""Run against a directory of built commands. Expected bytes from bcapture
+(diffutils 3.8 and the pinned coreutils release), closing the fd just before exec.
 The suite's stdout_closed pipe still has an open fd, so cannot test startup.
 """
 import os

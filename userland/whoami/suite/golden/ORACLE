@@ -1,2 +1,2 @@
-extra	Homebrew gwhoami	whoami (GNU coreutils) 9.12
-raw-bytes	Homebrew gwhoami	whoami (GNU coreutils) 9.12
+extra	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 whoami	coreutils 9.7-3
+raw-bytes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 whoami	coreutils 9.7-3

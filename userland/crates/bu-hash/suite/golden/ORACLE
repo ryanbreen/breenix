@@ -1,14 +1,10 @@
-crc	Homebrew gcksum	cksum (GNU coreutils) 9.12
-crc32b	Homebrew gcksum	cksum (GNU coreutils) 9.12
-md5	Homebrew gcksum	cksum (GNU coreutils) 9.12
-sha1	Homebrew gcksum	cksum (GNU coreutils) 9.12
-sha224	Homebrew gcksum	cksum (GNU coreutils) 9.12
-sha256	Homebrew gcksum	cksum (GNU coreutils) 9.12
-sha384	Homebrew gcksum	cksum (GNU coreutils) 9.12
-sha512	Homebrew gcksum	cksum (GNU coreutils) 9.12
-sha3-224	Homebrew gcksum	cksum (GNU coreutils) 9.12
-sha3-256	Homebrew gcksum	cksum (GNU coreutils) 9.12
-sha3-384	Homebrew gcksum	cksum (GNU coreutils) 9.12
-sha3-512	Homebrew gcksum	cksum (GNU coreutils) 9.12
-blake2b	Homebrew gcksum	cksum (GNU coreutils) 9.12
-blake2b-160	Homebrew gcksum	cksum (GNU coreutils) 9.12
+crc	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+crc32b	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+md5	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+sha1	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+sha224	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+sha256	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+sha384	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+sha512	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+blake2b	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3
+blake2b-160	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cksum	coreutils 9.7-3

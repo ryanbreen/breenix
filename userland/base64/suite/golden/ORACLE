@@ -1,8 +1,8 @@
-wrap	Homebrew gbase64	base64 (GNU coreutils) 9.12
-noise	Homebrew gbase64	base64 (GNU coreutils) 9.12
-bad	Homebrew gbase64	base64 (GNU coreutils) 9.12
-raw-argument	Homebrew gbase64	base64 (GNU coreutils) 9.12
-raw-name	Homebrew gbase64	base64 (GNU coreutils) 9.12
-raw-input	Homebrew gbase64	base64 (GNU coreutils) 9.12
-padding-bits	Homebrew gbase64	base64 (GNU coreutils) 9.12
-raw-option-value	Homebrew gbase64	base64 (GNU coreutils) 9.12
+wrap	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 base64	coreutils 9.7-3
+noise	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 base64	coreutils 9.7-3
+bad	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 base64	coreutils 9.7-3
+raw-argument	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 base64	coreutils 9.7-3
+raw-name	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 base64	coreutils 9.7-3
+raw-input	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 base64	coreutils 9.7-3
+padding-bits	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 base64	coreutils 9.7-3
+raw-option-value	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 base64	coreutils 9.7-3

@@ -1,9 +1,9 @@
-first	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
-all	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
-single	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
-raw-argument	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
-raw-name	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
-raw-input	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
-raw-option-value	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
-numeric-stops	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
-numeric-interior	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
+first	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 unexpand	coreutils 9.7-3
+all	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 unexpand	coreutils 9.7-3
+single	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 unexpand	coreutils 9.7-3
+raw-argument	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 unexpand	coreutils 9.7-3
+raw-name	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 unexpand	coreutils 9.7-3
+raw-input	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 unexpand	coreutils 9.7-3
+raw-option-value	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 unexpand	coreutils 9.7-3
+numeric-stops	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 unexpand	coreutils 9.7-3
+numeric-interior	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 unexpand	coreutils 9.7-3

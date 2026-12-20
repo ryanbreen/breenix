@@ -1,11 +1,10 @@
-parents	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
-exists	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
-bad	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
-label	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
-byte-ff	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
-byte-latin	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
-parent-file	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
-argument-ff	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
-input-ff	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
-argument-latin	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
-input-latin	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
+exists	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mkdir	coreutils 9.7-3
+bad	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mkdir	coreutils 9.7-3
+label	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mkdir	coreutils 9.7-3
+byte-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mkdir	coreutils 9.7-3
+byte-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mkdir	coreutils 9.7-3
+parent-file	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mkdir	coreutils 9.7-3
+argument-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mkdir	coreutils 9.7-3
+input-ff	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mkdir	coreutils 9.7-3
+argument-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mkdir	coreutils 9.7-3
+input-latin	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 mkdir	coreutils 9.7-3

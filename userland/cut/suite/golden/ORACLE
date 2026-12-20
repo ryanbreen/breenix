@@ -1,14 +1,14 @@
-fields	Homebrew gcut	cut (GNU coreutils) 9.12
-ranges	Homebrew gcut	cut (GNU coreutils) 9.12
-characters	Homebrew gcut	cut (GNU coreutils) 9.12
-invalid	Homebrew gcut	cut (GNU coreutils) 9.12
-raw-argument	Homebrew gcut	cut (GNU coreutils) 9.12
-raw-name	Homebrew gcut	cut (GNU coreutils) 9.12
-raw-input	Homebrew gcut	cut (GNU coreutils) 9.12
-empty-selection	Homebrew gcut	cut (GNU coreutils) 9.12
-trim	Homebrew gcut	cut (GNU coreutils) 9.12
-bad-list	Homebrew gcut	cut (GNU coreutils) 9.12
-wrong-delimiter	Homebrew gcut	cut (GNU coreutils) 9.12
-empty-list	Homebrew gcut	cut (GNU coreutils) 9.12
-whole-range	Homebrew gcut	cut (GNU coreutils) 9.12
-raw-output	Homebrew gcut	cut (GNU coreutils) 9.12
+fields	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cut	coreutils 9.7-3
+ranges	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cut	coreutils 9.7-3
+characters	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cut	coreutils 9.7-3
+invalid	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cut	coreutils 9.7-3
+raw-argument	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cut	coreutils 9.7-3
+raw-name	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cut	coreutils 9.7-3
+raw-input	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cut	coreutils 9.7-3
+empty-selection	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cut	coreutils 9.7-3
+trim	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cut	coreutils 9.7-3
+bad-list	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cut	coreutils 9.7-3
+wrong-delimiter	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cut	coreutils 9.7-3
+empty-list	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cut	coreutils 9.7-3
+whole-range	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cut	coreutils 9.7-3
+raw-output	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 cut	coreutils 9.7-3

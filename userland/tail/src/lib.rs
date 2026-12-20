@@ -506,7 +506,7 @@ fn header(out: &mut impl Write, path: &OsStr, separator: bool) -> io::Result<()>
     }
     out.write_all(b"==> ")?;
     out.write_all(if path == "-" {
-        b"'standard input'"
+        b"standard input"
     } else {
         path.as_encoded_bytes()
     })?;

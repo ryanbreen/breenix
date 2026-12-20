@@ -5,9 +5,13 @@ use bu_opt::{Arg, Spec};
 use bu_quote::Style;
 use bu_time::{Timestamp, Zone};
 use std::{
+    ffi::OsStr,
     fs,
     io::{self, Write},
-    os::{fd::AsFd, unix::fs::MetadataExt},
+    os::{
+        fd::AsFd,
+        unix::{ffi::OsStrExt, fs::MetadataExt},
+    },
     path::Path,
     process::ExitCode,
 };
@@ -359,7 +363,7 @@ struct Format<'a> {
     terse: bool,
     escapes: bool,
     zone: Zone,
-    quote: Style,
+    quote: Option<Style>,
 }
 
 impl Format<'_> {
@@ -367,6 +371,8 @@ impl Format<'_> {
         let mut input = self
             .custom
             .unwrap_or_else(|| record.layout(self.terse).as_bytes());
+        // A bare %N enables quoting for the entire custom format.
+        let quote_names = self.custom.is_some() && input.windows(2).any(|w| w == b"%N");
         let name = path.as_os_str().as_encoded_bytes();
         let mut failed = false;
         while let Some((&byte, tail)) = input.split_first() {
@@ -453,21 +459,21 @@ impl Format<'_> {
                     continue;
                 }
                 b'n' | b'N' if code == b'n' || matches!(record, Record::File(_)) => {
-                    // Only an explicit format requests filename quoting.
-                    let style = if self.custom.is_some() {
-                        self.quote
-                    } else {
-                        Style::Literal
+                    let quote = |bytes: &[u8]| {
+                        if self.custom.is_none() || (code == b'N' && !quote_names) {
+                            bytes.to_vec()
+                        } else if let Some(style) = self.quote {
+                            style.quote_bytes(bytes)
+                        } else {
+                            bu_quote::diagnostic(OsStr::from_bytes(bytes)).into_bytes()
+                        }
                     };
-                    let mut text = style.quote_bytes(name);
+                    field.write_name(out, &quote(name))?;
                     if code == b'N' && matches!(record,Record::File(m) if m.is_symlink()) {
                         let target = fs::read_link(path)?;
-                        text.extend_from_slice(b" -> ");
-                        text.extend_from_slice(
-                            &style.quote_bytes(target.as_os_str().as_encoded_bytes()),
-                        );
+                        out.write_all(b" -> ")?;
+                        field.write_name(out, &quote(target.as_os_str().as_encoded_bytes()))?;
                     }
-                    field.write_name(out, &text)?;
                     continue;
                 }
                 b'C' if matches!(record, Record::File(_)) => {
@@ -514,8 +520,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
         quote: std::env::var("QUOTING_STYLE")
             .ok()
             .as_deref()
-            .and_then(Style::parse)
-            .unwrap_or(Style::ShellEscape),
+            .and_then(Style::parse),
     };
     for option in parsed.options {
         let value = option.value.and_then(|s| s.to_str()).unwrap_or_default();

@@ -4,7 +4,7 @@ if [ "$0" = /usr/bin/man ] && [ -f /fixture/whatis ]; then
     mkdir /tmp/pages && cd /tmp/pages || exit 125
     cp -a /fixture/. . || exit 125
     mandb -quc "$PWD" || exit 125
-elif [ "$0" = /usr/bin/locate ] || [ "$0" = /usr/sbin/sendmail ]; then
+elif [ "$0" = /usr/bin/locate ] || [ "$0" = /usr/sbin/sendmail ] || [ "$0" = /usr/bin/chown ]; then
     # The unprivileged reader needs an owned directory for its fixtures.
     mkdir /tmp/index && cd /tmp/index || exit 125
     cp -a /fixture/. . || exit 125
@@ -53,4 +53,9 @@ for word do
     fi
     set -- "$@" "$word"
 done
+# Match btest's regular input file for commands that inspect its size.
+if [ "$0" = /usr/bin/wc ]; then
+    cat > /tmp/input || exit 125
+    exec < /tmp/input
+fi
 exec /usr/bin/env -i "$@"
