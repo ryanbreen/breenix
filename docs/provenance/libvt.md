@@ -6,13 +6,18 @@ DEV-560(2) Q4 relicenses `libs/libvt` under MIT OR Apache-2.0 and moves it to
 Wonderland, after a provenance read confirms that it is our own clean-room code.
 This document is that read.
 
-**Verdict: stopped, not relicensed.** The read found one sign of copying, as
-the brief defines it: the 8-entry base ANSI palette in `src/lib.rs` has the
-same eight values, in the same slot order, as the default dark-theme ANSI
-palette of the VS Code integrated terminal. The brief says to stop and report
-on any such sign, so libvt's license is unchanged by this document. Everything
-else in the crate reads as our own code, written from interface documentation.
-The decision in "What is needed" below is the coordinator's or the operator's.
+**Verdict at the read: stopped, not relicensed.** The read found one sign of
+copying, as the brief defines it: the 8-entry base ANSI palette in `src/lib.rs`
+had the same eight values, in the same slot order, as the default dark-theme
+ANSI palette of the VS Code integrated terminal. The brief said to stop and
+report on any such sign. Everything else in the crate reads as our own code,
+written from interface documentation.
+
+**Resolution (rulings DEV-561(3) and DEV-560(2)).** DEV-561(3) took option 1 of
+"What is needed": replace the palette with our own, then relicense. Both are
+done in one change, recorded in "Palette replacement" and "Relicense" at the
+end of this document. libvt is now licensed under MIT OR Apache-2.0. It stays
+at `libs/libvt` until the Wonderland cut moves it.
 
 ## Files
 
@@ -79,7 +84,7 @@ libvt commit messages, and the two predecessor commits acf1f022 and 5efde89c.
 
 ### The palette
 
-`src/lib.rs` lines 20 to 30:
+At 8df3b1da, `src/lib.rs` lines 20 to 30 held these values (replaced since, see "Palette replacement"):
 
 ```text
 0 black   (0, 0, 0)        #000000
@@ -136,4 +141,70 @@ One decision, then the relicense can go ahead as DEV-560(2) Q4 planned:
   emulator names.
 - One web search, for the six hex values only. No other project's source was
   read.
-- This change adds one document, so no build or test ran for it.
+- The read added only this document, so no build or test ran for it.
+
+## Palette replacement (ruling DEV-561(3))
+
+Changed 20 Dec 2026, on origin/main at 27d1ed27. The eight base colors are now
+our own, chosen by a rule that is written beside the table in `src/lib.rs`:
+
+- **Black, yellow, blue, and white** take the desktop theme's own tone in that
+  hue. The theme module on origin/main is `libs/libbui/src/theme.rs`, and its
+  `Theme::dark()` gives `Color::BLACK`, `focus_ring` (255, 200, 60), `accent`
+  (70, 130, 220), and `text_secondary` (180, 180, 180). The look the operator
+  approved in DEV-544 (#4252, still a draft) keeps those three
+  non-black values (3 of 3) in its libbui theme, and uses the same accent in bwm's look.
+- **Red, green, cyan, and magenta** take the accent's HSL saturation (0.682)
+  and lightness (0.569) at the slot's own hue: 0, 120, 180, and 300 degrees.
+- **Contrast.** A color other than black that is under 4.5:1 against the
+  default background (30, 30, 40) is lightened in steps of 0.01 HSL lightness,
+  keeping its hue and saturation, until it reaches 4.5:1 (WCAG 2 AA for normal
+  text). Red took 5 steps and blue took 2.
+
+| Slot | Value | Hex | Contrast | Bright (+60, saturating) | Bright contrast |
+|---|---|---|---|---|---|
+| 0 black | (0, 0, 0) | #000000 | 1.27:1 | (60, 60, 60) | 1.50:1 |
+| 1 red | (224, 91, 91) | #e05b5b | 4.57:1 | (255, 151, 151) | 7.96:1 |
+| 2 green | (70, 220, 70) | #46dc46 | 9.11:1 | (130, 255, 130) | 13.04:1 |
+| 3 yellow | (255, 200, 60) | #ffc83c | 10.68:1 | (255, 255, 120) | 15.59:1 |
+| 4 blue | (79, 136, 222) | #4f88de | 4.65:1 | (139, 196, 255) | 9.00:1 |
+| 5 magenta | (220, 70, 220) | #dc46dc | 4.68:1 | (255, 130, 255) | 7.78:1 |
+| 6 cyan | (70, 220, 220) | #46dcdc | 9.86:1 | (130, 255, 255) | 13.92:1 |
+| 7 white | (180, 180, 180) | #b4b4b4 | 7.97:1 | (240, 240, 240) | 14.49:1 |
+
+- Black stays (0, 0, 0), the theme's `Color::BLACK`. It is the one color under
+  4.5:1, because it serves as a background, not as text.
+- The values came from the rule alone. No other terminal's palette was looked
+  up or compared while choosing them.
+- The bright rule (each channel plus 60, saturating), the 256-color cube, the
+  gray ramp, and the default foreground and background are unchanged. The
+  bright values change only because their base colors did.
+- A new check-first test,
+  `base_colors_other_than_black_reach_4_5_to_1_on_the_background` in
+  `tests/conformance.rs`, computes each SGR 31 to 37 color's WCAG 2 contrast
+  through the emulator. It failed on the old palette and passes on this one.
+- The five files that spelled the old values now spell the new ones:
+  `src/lib.rs`, `tests/conformance.rs`, and `tests/vt_scripts.rs` in the crate,
+  and `tests/bterm_terminal_node.rs` and
+  `userspace/programs/src/guiapps_suite/terminal_emulation.rs` outside it.
+- Per DEV-561(3), the operator sees the new colors in the dev VM after the
+  merge. A later change of taste is a theme edit.
+
+## Relicense (rulings DEV-560(2) and DEV-561(3))
+
+With the palette replaced, DEV-561(3) relicenses libvt as DEV-560(2) Q4
+planned:
+
+- `Cargo.toml` declares `license = "MIT OR Apache-2.0"`.
+- `LICENSE-MIT` and `LICENSE-APACHE` are byte copies of `userland/`'s, the
+  SPDX License List 3.27.0 texts that the Wonderland crates use.
+- `NOTICE` follows `userland/NOTICE`'s form. It states the license choice and,
+  per DEV-560(2) Q5, that the copyright holder also licenses the earlier
+  versions of these files under the same terms. It also carries the Unicode License V3
+  for the `COMBINING` table, which lists ranges from UnicodeData.txt.
+- No per-file headers. In `userland/`, 4 Rust files contain
+  `SPDX-License-Identifier`, 4 of 4 as license text or its tests, 0 as a header.
+- `.gitignore` now allows `libs/libvt/` the way it allows the other maintained
+  libraries, so the three new files are tracked.
+- The README's license section names libvt.
+- libvt stays at `libs/libvt`. The Wonderland cut moves it (plan section 2.1).

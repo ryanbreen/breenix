@@ -23,7 +23,7 @@ fn history_view_publishes_the_cells_being_drawn() {
     assert_eq!(value["scrollback"], 1);
     assert_eq!(value["offset"], 1);
     assert_eq!(value["lines"], serde_json::json!(["one", "two"]));
-    assert_eq!(value["runs"][0][0]["fg"], serde_json::json!([205, 49, 49]));
+    assert_eq!(value["runs"][0][0]["fg"], serde_json::json!([224, 91, 91]));
     vt.feed(b"!");
     let value = terminal_node::terminal_value(&vt, 0, 1, "/fonts/mono.ttf", 18.0);
     assert_eq!(value["offset"], 0);
