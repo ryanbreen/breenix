@@ -1028,7 +1028,7 @@ fn sudo_wrong_password() -> CaseResult {
     let _policy = sudo_password_policy()?;
     let caller = User::probe("sdp", &["wheel"])?;
     let prompt = sudo_prompt(&caller);
-    let run = as_caller(&caller, &["/usr/bin/sudo", PROBE], &[], "/", &[(&prompt, "not-the-password"); 3])?;
+    let run = as_caller(&caller, &["/usr/bin/sudo", PROBE], &[], "/", &[(prompt.as_str(), "not-the-password"); 3])?;
     run.exited(1)?;
     run.says("Sorry, try again.")?;
     run.says("3 incorrect password attempts")?;
@@ -1168,7 +1168,7 @@ fn sudo_logged() -> CaseResult {
     let prompt = sudo_prompt(&caller);
     as_caller(&caller, &["/usr/bin/sudo", "-n", PROBE], &[], "/", &[])?.probe()?;
     let _policy = sudo_password_policy()?;
-    as_caller(&caller, &["/usr/bin/sudo", PROBE], &[], "/", &[(&prompt, "not-the-password"); 3])?.exited(1)?;
+    as_caller(&caller, &["/usr/bin/sudo", PROBE], &[], "/", &[(prompt.as_str(), "not-the-password"); 3])?.exited(1)?;
     let log = fs::read_to_string(AUTH_LOG).map_err(|e| e.to_string())?;
     let mine: Vec<&str> = log.lines().filter(|l| l.contains(" sudo[") && l.contains(&format!(" user={} ", caller.name))).collect();
     want(mine.iter().any(|l| l.contains(" result=ok ") && l.ends_with(&format!(" cmd={PROBE}"))),
