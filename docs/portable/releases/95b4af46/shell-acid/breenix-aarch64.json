@@ -1,7 +1,7 @@
 {
  "arch": "aarch64",
  "binary": "e8f8a879e0c59bc454c934a9e53b73283ec1a5933a34c3801251091f96beef72",
- "commit": "d1655f2d1d9b59708d80478837954cec1ee5dd08",
+ "commit": "95b4af469591ed5d12533d5748573affc8c5608b",
  "format": 2,
  "host": "breenix",
  "shell": "psh",

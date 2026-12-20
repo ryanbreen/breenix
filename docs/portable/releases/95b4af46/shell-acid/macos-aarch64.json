@@ -1,7 +1,7 @@
 {
  "arch": "aarch64",
  "binary": "a94e3134c5c46b6278ff0d6a5ab807475b0d6cc8180e94b4a239ffa5ba555eeb",
- "commit": "d1655f2d1d9b59708d80478837954cec1ee5dd08",
+ "commit": "95b4af469591ed5d12533d5748573affc8c5608b",
  "format": 2,
  "host": "macos",
  "shell": "psh",
