@@ -103,3 +103,16 @@ fn review_undo() {
     b.undo(true);
     assert_eq!(b.data, "helloé".as_bytes());
 }
+
+#[test]
+fn review_mixed() {
+    let p = env::temp_dir().join(format!("mixed-{}", std::process::id()));
+    let o = Config::default();
+    fs::write(&p, b"a\nb\r\n").unwrap();
+    let mut b = Buffer::open(p.clone(), &o).unwrap();
+    b.insert(b"X");
+    b.save(&p, &o).unwrap();
+    let data = fs::read(&p).unwrap();
+    fs::remove_file(p).unwrap();
+    assert_eq!(data, b"Xa\nb\n");
+}

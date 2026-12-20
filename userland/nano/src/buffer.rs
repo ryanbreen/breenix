@@ -34,8 +34,13 @@ impl Buffer {
                 Err(e) => return Err(e),
             }
         };
-        let dos = !o.raw && data.windows(2).any(|b| b == b"\r\n");
-        if dos {
+        let dos = !o.raw
+            && data
+                .split_inclusive(|&c| c == 10)
+                .filter(|l| l.ends_with(b"\n"))
+                .all(|l| l.ends_with(b"\r\n"))
+            && data.contains(&10);
+        if !o.raw {
             let mut write = 0;
             for i in 0..data.len() {
                 if data.get(i..i + 2) != Some(b"\r\n") {
