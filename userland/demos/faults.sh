@@ -48,7 +48,7 @@ fresh
 : > "$area/out"
 so "the demos run as an ordinary user" [ "$(id -u)" -ne 0 ]
 
-# The logs: reading one must never ask for more privilege.
+# The logs: reading one must not ask for more privilege.
 fresh
 stub sudo 'echo "sudo $*" >> "$area/calls"' 'exit 1'
 echo 'sshd[1] refused' > /var/log/open.log
@@ -62,7 +62,7 @@ demo demo-logs /var/log/auth.log
 so "demo-logs leaves sudo alone for a named log" [ ! -e "$area/calls" ]
 so "a named log it cannot read is a failure" [ "$status" -eq 1 ]
 
-# The audit: a directory's name is never part of find's expression.
+# The audit: a directory's name must not become part of find's expression.
 for name in -delete -print '!'; do
     fresh
     mkdir -p "$area/reports" "$area/./$name"
