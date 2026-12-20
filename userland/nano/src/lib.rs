@@ -641,13 +641,14 @@ fn run(argv: impl Iterator<Item = OsString>, restricted: bool) -> io::Result<()>
         let result = (|| -> io::Result<()> {
             loop {
                 let (rows, cols) = tty.window();
-                if rows < 7 || cols < 4 {
-                    return Err(io::Error::other("terminal too small"));
+                if rows >= 5 + usize::from(o.empty) && cols >= 4 {
+                    editor.draw(&mut screen, rows, cols)?;
+                } else {
+                    screen.invalidate();
                 }
-                editor.draw(&mut screen, rows, cols)?;
                 match decoder.read(&mut tty, Duration::from_secs(3600))? {
                     Input::Key(k) => {
-                        if editor.key(k, rows - 4) {
+                        if editor.key(k, rows.saturating_sub(4).max(1)) {
                             break;
                         }
                     }
