@@ -9,7 +9,43 @@ fn plural(n: usize) -> &'static str {
     }
 }
 
+fn file_path(path: &[u8], e: &[u8]) -> Vec<u8> {
+    let mut full = Vec::from(path);
+    full.push(b'/');
+    let trim = |s: &[u8]| s.iter().rposition(|&b| b != 32).map_or(0, |i| i + 1);
+    full.extend(&e[..trim(&e[..8])]);
+    if e[8] != 32 {
+        full.push(b'.');
+        full.extend(&e[8..8 + trim(&e[8..11])])
+    }
+
+    full
+}
+
 impl Disk {
+    fn set_entry(&mut self, n: usize, value: usize) {
+        match self.bits {
+            12 => {
+                let offset = n + n / 2;
+                let shift = 4 * (n % 2);
+                let other = word(&self.fat, offset) & !(0xfff << shift);
+                put(&mut self.fat, offset, other | (value << shift));
+            }
+            16 => put(&mut self.fat, n * 2, value),
+            _ => {
+                let high = long(&self.fat, n * 4) & 0xf0000000;
+                put32(&mut self.fat, n * 4, high | value);
+            }
+        }
+    }
+    fn free_chain(&mut self, mut n: usize) {
+        while self.valid(n) && n < self.end() {
+            let next = self.entry(n);
+            self.set_entry(n, 0);
+            n = next;
+        }
+    }
+
     fn summary(&self, f: &mut File, free: usize, out: &mut impl Write) -> Result<Option<usize>> {
         if self.bits != 32 {
             return Ok(None);
@@ -125,6 +161,9 @@ impl Disk {
         let mut used = vec![false; self.count + 2];
         let mut dirs = vec![(self.root_cluster(), Vec::new())];
         let mut files = 0;
+        let mut sizes = Vec::new();
+        let mut tails = Vec::new();
+        let mut released = 0;
         let mut names = BTreeSet::new();
         let mut slots = Vec::new();
         while let Some((start, path)) = dirs.pop() {
@@ -157,14 +196,7 @@ impl Disk {
                 let bytes = long(e, 28);
                 let mut full = Vec::new();
                 if list || dir {
-                    full.extend(&path);
-                    full.push(b'/');
-                    let trim = |s: &[u8]| s.iter().rposition(|&b| b != 32).map_or(0, |i| i + 1);
-                    full.extend(&e[..trim(&e[..8])]);
-                    if e[8] != 32 {
-                        full.push(b'.');
-                        full.extend(&e[8..8 + trim(&e[8..11])])
-                    }
+                    full = file_path(&path, e);
                     if full.len() > 4096 {
                         return Err(bad());
                     }
@@ -183,15 +215,43 @@ impl Disk {
                     if entries.len() >= 1 << 20 {
                         return Err(bad());
                     }
-                    entries.push((cluster, bytes))
+                    entries.push((cluster, bytes, pos, <[u8; 11]>::try_from(&e[..11]).unwrap()))
                 }
                 Ok(())
             })?;
-            for (cluster, bytes) in entries {
-                let n = self.walk(cluster, &mut used, |_| Ok(()))?;
-                if n != bytes.div_ceil(self.cluster) {
-                    return Err(Error::other("file size does not match cluster chain"));
+            for (cluster, bytes, pos, name) in entries {
+                let need = bytes.div_ceil(self.cluster);
+                let mut keep = 0;
+                let mut seen = 0;
+                let n = if cluster == 0 {
+                    0
+                } else {
+                    self.walk(cluster, &mut used, |c| {
+                        seen += 1;
+                        if seen == need {
+                            keep = c
+                        }
+                        Ok(())
+                    })?
+                };
+                if n == need {
+                    continue;
                 }
+                out.write_all(&file_path(&path, &name))?;
+                let size = bytes.min(n * self.cluster);
+                let prefix = if n < need {
+                    sizes.push((pos + 28, size as u32));
+                    ""
+                } else {
+                    released += n - need;
+                    tails.push((
+                        pos,
+                        keep,
+                        if keep == 0 { cluster } else { self.entry(keep) },
+                    ));
+                    "> "
+                };
+                writeln!(out, "\n  File size is {bytes} bytes, cluster chain length is {prefix}{} bytes.\n  Truncating file to {size} bytes.", n.min(need) * self.cluster)?;
             }
         }
         if verbose {
@@ -236,7 +296,9 @@ impl Disk {
         }
         Ok(Scan {
             files,
-            allocated,
+            allocated: allocated - released,
+            sizes,
+            tails,
             lost,
             chains,
             slots,
@@ -246,6 +308,8 @@ impl Disk {
 }
 
 struct Scan {
+    sizes: Vec<(usize, u32)>,
+    tails: Vec<(usize, usize, usize)>,
     files: usize,
     allocated: usize,
     lost: usize,
@@ -317,7 +381,7 @@ pub(super) fn run(args: &[OsString], out: &mut impl Write) -> Result<u8> {
     } else {
         bu_probe::image(Path::new(path), true)?
     };
-    let disk = Disk::load(&mut f)?;
+    let mut disk = Disk::load(&mut f)?;
     if has("v") {
         disk.verbose(out)?
     }
@@ -341,7 +405,11 @@ pub(super) fn run(args: &[OsString], out: &mut impl Write) -> Result<u8> {
         writeln!(out, "Dirty bit is set. Fs was not properly unmounted and some data may be corrupt.\n Automatically removing dirty bit.")?;
     }
     let summary = disk.summary(&mut f, free, out)?;
-    let changed = dirty || scan.lost != 0 || summary.is_some();
+    let changed = !scan.sizes.is_empty()
+        || !scan.tails.is_empty()
+        || dirty
+        || scan.lost != 0
+        || summary.is_some();
     if changed {
         if scan.lost > 0 {
             let n = scan.lost;
@@ -368,6 +436,30 @@ pub(super) fn run(args: &[OsString], out: &mut impl Write) -> Result<u8> {
         };
         if repair {
             scan.recover(&mut f)?;
+            // All chains have been checked for cycles and shared clusters.
+            for &(offset, size) in &scan.sizes {
+                write(&mut f, offset, &size.to_le_bytes())?;
+            }
+            for &(pos, keep, tail) in &scan.tails {
+                if keep == 0 {
+                    if disk.bits == 32 {
+                        write(&mut f, pos + 20, &[0; 2])?;
+                    }
+                    write(&mut f, pos + 26, &[0; 2])?;
+                } else {
+                    disk.set_entry(keep, disk.end() + 7);
+                }
+                disk.free_chain(tail);
+            }
+            if !scan.tails.is_empty() {
+                for i in 0..disk.copies {
+                    write(
+                        &mut f,
+                        disk.reserved * disk.sector + i * disk.fat.len(),
+                        &disk.fat,
+                    )?;
+                }
+            }
             if let Some(offset) = summary {
                 write(&mut f, offset, &(free as u32).to_le_bytes())?;
                 f.sync_all()?;
@@ -376,6 +468,7 @@ pub(super) fn run(args: &[OsString], out: &mut impl Write) -> Result<u8> {
                 write(&mut f, flags, &[disk.boot[flags] & !1])?;
                 f.sync_all()?;
             }
+            f.sync_all()?;
             files += scan.chains.len();
             writeln!(out, "\n*** Filesystem was changed ***\nWriting changes.")?;
         } else {

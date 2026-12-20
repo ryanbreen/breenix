@@ -56,6 +56,29 @@ class Administration(unittest.TestCase):
             self.run_tool("fsck-fat", "-p", self.disk, status=1)
             self.assertEqual(self.read_at(offset, 1), b"\x02")
 
+    def test_file_size(self):
+        self.run_tool("mkfs-msdos", "-F16", "-s4", self.disk)
+        length = int.from_bytes(self.read_at(22, 2), "little")
+        root = (1 + 2 * length) * 512
+        with self.disk.open("r+b") as f:
+            for start in (1, 1 + length):
+                f.seek(start * 512 + 4)
+                f.write(b"\xff\xff")
+            f.seek(root)
+            f.write(b"FILE    TXT " + bytes(14) + b"\x02\0" + (50000).to_bytes(4, "little"))
+        self.assertIn(b"/FILE.TXT", self.run_tool("fsck-fat", "-n", self.disk, status=1))
+        self.assertEqual(self.read_at(root + 28, 4), (50000).to_bytes(4, "little"))
+        self.run_tool("fsck-fat", "-y", self.disk, status=1)
+        self.assertEqual(self.read_at(root + 28, 4), (2048).to_bytes(4, "little"))
+        self.run_tool("fsck-fat", "-n", self.disk)
+        with self.disk.open("r+b") as f:
+            for start in (1, 1 + length):
+                f.seek(start * 512 + 4)
+                f.write(b"\x03\0\xff\xff")
+        self.run_tool("fsck-fat", "-a", self.disk, status=1)
+        for start in (1, 1 + length):
+            self.assertEqual(self.read_at(start * 512 + 4, 4), b"\xff\xff\0\0")
+
     def test_ext2(self):
         self.run_tool("mke2fs", "-b", "1024", self.disk)
         self.run_tool("e2label", self.disk, b"volume\xff")
