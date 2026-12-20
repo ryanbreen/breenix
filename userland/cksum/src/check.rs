@@ -281,7 +281,10 @@ impl Options {
                     "FAILED open or read"
                 }
             };
-            if !self.status {
+            if self.status {
+                continue;
+            }
+            if diag.0 == "sha256sum" {
                 let escape = record
                     .name
                     .iter()
@@ -290,9 +293,11 @@ impl Options {
                     out.write_all(b"\\")?;
                 }
                 super::filename(out, &record.name, escape)?;
-                writeln!(out, ": {status}")?;
-                out.flush()?;
+            } else {
+                write!(out, "{}", quoted(path))?;
             }
+            writeln!(out, ": {status}")?;
+            out.flush()?;
         }
         if report.valid == 0 {
             diag.error(
