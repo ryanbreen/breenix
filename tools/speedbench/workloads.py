@@ -75,7 +75,9 @@ def add_commands(rows):
         setup="older", verify="sorted")
     add("find-wide", "wide", "wide", "-print0", verify="sorted")
     add("xargs-fork", "fork", "-0", "-n", "1", "/bin/true", mode="filter")
-    add("xargs-batch", "paths tree", "-0", "/usr/bin/wc", "-c", mode="filter")
+    # wc prints a total per child. Pin the buffer below both runtime limits
+    # so the two commands hand it identical batches of the same paths.
+    add("xargs-batch", "paths tree", "-0", "-s", "122880", "/usr/bin/wc", "-c", mode="filter")
     add("sed-replace", "source", "s/a/b/g", mode="filter")
     add("sed-select", "source", "-n", "/re/p", mode="filter")
     add("sed-swap", "log", "-E", r"s/^([^ ]+) (.*)$/\2 \1/", mode="filter")

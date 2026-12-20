@@ -41,6 +41,11 @@ the edited copy, and prepares the checksum list. NUL-delimited files supply
 argument vectors without shell expansion. The report records input and
 binary hashes, the image ID, package versions, locale, and thread settings.
 
+The xargs batching workload pins the command buffer to 120 KiB on both
+sides. Default buffer sizes differ between runtimes (#4235), which changes
+where the common wc child writes totals. Compare the entire output,
+including those totals, byte for byte.
+
 ## Verification
 
 Both sides share a worker, a local filesystem, and regular-file output.
