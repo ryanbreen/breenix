@@ -2534,7 +2534,7 @@ fn strand_census_progress_axes_and_ordering_cannot_shrink() {
 
     // claim-lint:ok: the 9 observed cpu_silence_ms readings (0, 1, 2, 2, 2, 3, 4,
     // 6, 7) and the strict-gate pattern that rejects the 0 are quoted in section
-    // 3a of docs/planning/green-program/aarch64-testing/SLICE3-PLAN-2026-09-05.md
+    // 3a of planning/green-program/aarch64-testing/SLICE3-PLAN-2026-09-05.md (#786)
     // The silence scan used to stop at `online_cpu_count`, which made the field
     // named for CPU scheduler silence structurally unable to see the CPU the
     // widening exists to report: `queued_on_nondispatching_cpu` counts a thread

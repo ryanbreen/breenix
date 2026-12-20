@@ -32,7 +32,7 @@
 //!      0, distinguishing a real `simple_exit0` run from a silently failed
 //!      `exec()` -- the latter exits 1 and would otherwise look identical
 //!      to "the fd leaked" on the ref-count check below (see
-//!      docs/planning/green-program/sockets/serials/707-2026-09-02/mutation1-apply.sh
+//!      planning/green-program/sockets/serials/707-2026-09-02/mutation1-apply.sh
 //!      for the single-arm revert that is the actual red/green evidence).
 //!   6. Parent closes its OWN copy of the listener fd. If `close_cloexec()`
 //!      correctly decremented at step 4, ref_count is 1 at this point and
@@ -63,7 +63,7 @@
 //! #724's sibling -- runs in zero aarch64 gates today, independent of the
 //! separate #562/#761 runtime blockers that also currently stop the
 //! `testing` profile from booting far enough to reach either test. See
-//! docs/planning/green-program/sockets/serials/707-2026-09-02/README.md's
+//! planning/green-program/sockets/serials/707-2026-09-02/README.md's
 //! aarch64 section and the tracking issue filed for this gap.
 
 use std::process;

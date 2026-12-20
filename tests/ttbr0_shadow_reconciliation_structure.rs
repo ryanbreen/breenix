@@ -24,11 +24,11 @@
 //!
 //! The 10 routed sites are absent from the 6 precisely because they no longer
 //! write the register themselves. Both accountings are enumerated in
-//! docs/planning/green-program/aarch64-testing/TTBR0-SLICE1B-2026-09-04.md
+//! planning/green-program/aarch64-testing/TTBR0-SLICE1B-2026-09-04.md
 //! claim-lint:ok: the 6 censused functions and their dispositions are printed
 //! by `every_ttbr0_install_settles_the_per_cpu_shadows -- --nocapture`, which
 //! is recorded verbatim under
-//! docs/planning/green-program/aarch64-testing/serials/slice1b/
+//! planning/green-program/aarch64-testing/serials/slice1b/
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -234,7 +234,7 @@ fn function_body_with_mask<'a>(source: &'a str, name: &str, mask: &[bool]) -> &'
 // disagree with the register -- it decides which root the next return to EL0
 // runs on.
 // claim-lint:ok: the corridor reads are cited in
-// docs/planning/green-program/aarch64-testing/TTBR0-SHADOW-SLICE-2026-09-04.md
+// planning/green-program/aarch64-testing/TTBR0-SHADOW-SLICE-2026-09-04.md (#786)
 //
 // The census below walks the Rust functions under `kernel/src` that write
 // TTBR0_EL1 -- its coverage floor is documented on `ttbr0_install_census` -- and
@@ -250,7 +250,7 @@ fn function_body_with_mask<'a>(source: &'a str, name: &str, mask: &[bool]) -> &'
 //     file, so this census requires zero unreconciled installs kernel-wide.
 // claim-lint:ok: the censused functions and their dispositions are printed by
 // `every_ttbr0_install_settles_the_per_cpu_shadows -- --nocapture` and recorded
-// in docs/planning/green-program/aarch64-testing/TTBR0-SLICE1B-2026-09-04.md
+// in planning/green-program/aarch64-testing/TTBR0-SLICE1B-2026-09-04.md (#786)
 
 fn identifiers(text: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
@@ -388,7 +388,7 @@ fn function_signature(source: &str, name: &str) -> String {
 /// catch is a file whose installs the name walk missed outright.
 /// claim-lint:ok: 7 of 7 install-writing functions are censused at this head,
 /// enumerated in
-/// docs/planning/green-program/aarch64-testing/TTBR0-SHADOW-SLICE-2026-09-04.md
+/// planning/green-program/aarch64-testing/TTBR0-SHADOW-SLICE-2026-09-04.md
 fn ttbr0_install_census(sources: &[(String, String)]) -> Vec<TtbrInstall> {
     const INSTALL: &str = "msr ttbr0_el1";
     let mut out = Vec::new();
@@ -683,7 +683,7 @@ fn every_ttbr0_install_settles_the_per_cpu_shadows() {
     // assertion below is on the whole list.
     // claim-lint:ok: 6 of 6 censused functions are printed by this run at the
     // slice-1b head; recorded in
-    // docs/planning/green-program/aarch64-testing/serials/slice1b/anti-vacuity/04-post-fix-green.txt
+    // planning/green-program/aarch64-testing/serials/slice1b/anti-vacuity/04-post-fix-green.txt
     eprintln!(
         "TTBR0 install census ({} functions): {disposition:#?}",
         disposition.len()
@@ -697,7 +697,7 @@ fn every_ttbr0_install_settles_the_per_cpu_shadows() {
     // documented on `ttbr0_install_census`: they install a value their caller
     // chose, so the caller owns the shadows.
     // claim-lint:ok: 0 of 6 censused installs are unreconciled at this head;
-    // docs/planning/green-program/aarch64-testing/serials/slice1b/anti-vacuity/04-post-fix-green.txt
+    // planning/green-program/aarch64-testing/serials/slice1b/anti-vacuity/04-post-fix-green.txt
     assert!(
         unreconciled.is_empty(),
         "these TTBR0 installs leave one or both per-CPU shadows naming another root: \
@@ -1106,7 +1106,7 @@ fn no_ttbr0_installer_claims_it_touches_no_memory() {
     // Same disposition as the shadow census, and no file-scoped exemption
     // beside it: every censused install kernel-wide must be free of `nomem`.
     // claim-lint:ok: 0 of 6 censused installs carry `nomem` at this head;
-    // docs/planning/green-program/aarch64-testing/serials/slice1b/anti-vacuity/04-post-fix-green.txt
+    // planning/green-program/aarch64-testing/serials/slice1b/anti-vacuity/04-post-fix-green.txt
     assert!(
         nomem.is_empty(),
         "these TTBR0 installs are declared `nomem`, so the compiler may move the surrounding \
@@ -1325,7 +1325,7 @@ fn every_non_primitive_ttbr0_install_performs_the_install_sequence() {
     // sequence in order.
     // claim-lint:ok: 0 of 4 non-primitive censused installs are out of order at
     // this head;
-    // docs/planning/green-program/aarch64-testing/serials/slice1b/anti-vacuity/04-post-fix-green.txt
+    // planning/green-program/aarch64-testing/serials/slice1b/anti-vacuity/04-post-fix-green.txt
     assert!(
         out_of_order.is_empty(),
         "these TTBR0 installs do not run {INSTALL_SEQUENCE:?} in order, so the root can be \
@@ -1577,7 +1577,7 @@ fn the_kernel_root_caller_census_catches_a_caller_that_leaves_the_shadows_armed(
 // claim-lint:ok: 1 of 1 dispatch tag (`set_next_ttbr0_for_thread`) and 1 of 1
 // corridor arm (`.Lrestore_saved_ttbr`) are the two sites this paragraph is
 // about; both are cited by path in
-// docs/planning/green-program/aarch64-testing/TTBR0-SLICE1B-2026-09-04.md
+// planning/green-program/aarch64-testing/TTBR0-SLICE1B-2026-09-04.md
 // The checks below pin the tag as a property of the discipline: one constant,
 // equal to the dispatch path's own tag, applied to the value that is both
 // installed and published.
@@ -1866,7 +1866,7 @@ fn the_blocking_resume_census_catches_an_unguarded_restore() {
 // return went to EL0 on ASID 0 while a dispatch return went on ASID 1.
 // claim-lint:ok: 25 of 27 tests in this file still pass with that value
 // defect restored, and the 2 that redden are named in
-// docs/planning/green-program/aarch64-testing/serials/asid-ratchet/01-structural-anti-vacuity-raw-adopt.txt
+// planning/green-program/aarch64-testing/serials/asid-ratchet/01-structural-anti-vacuity-raw-adopt.txt
 //
 // The brief for this round cites coordinator ruling R19 for why the shape
 // ratchet could not see it. That ruling's text is not recorded in this
@@ -1877,7 +1877,7 @@ fn the_blocking_resume_census_catches_an_unguarded_restore() {
 // fails no check in this file.
 // claim-lint:ok: 1 of 1 function that check reads is `adopt_process_ttbr0`,
 // and the census below reaches 17 publishes across 5 functions --
-// docs/planning/green-program/aarch64-testing/serials/asid-ratchet/05-suite-green-with-census.txt
+// planning/green-program/aarch64-testing/serials/asid-ratchet/05-suite-green-with-census.txt
 //
 // This census is the value ratchet. It walks every call to the two per-CPU
 // shadow accessors in aarch64-scoped code under `kernel/src` and requires
@@ -1888,7 +1888,7 @@ fn the_blocking_resume_census_catches_an_unguarded_restore() {
 // is exactly what has no provenance here.
 // claim-lint:ok: 17 of 17 publishes and their dispositions are printed by
 // `every_shadow_publish_has_an_accounted_asid -- --nocapture` in
-// docs/planning/green-program/aarch64-testing/serials/asid-ratchet/05-suite-green-with-census.txt
+// planning/green-program/aarch64-testing/serials/asid-ratchet/05-suite-green-with-census.txt
 //
 // Two disclosed narrowings, both covered by the RUNTIME census rather than by
 // this one:
@@ -2158,7 +2158,7 @@ impl ShadowPublish {
 /// shadow word, with the provenance of the value each publishes.
 /// claim-lint:ok: 17 of 17 at this head, printed by
 /// `every_shadow_publish_has_an_accounted_asid -- --nocapture` in
-/// docs/planning/green-program/aarch64-testing/serials/asid-ratchet/05-suite-green-with-census.txt
+/// planning/green-program/aarch64-testing/serials/asid-ratchet/05-suite-green-with-census.txt
 fn shadow_publish_census(
     sources: &[(String, String)],
     dispatch_tag: (u64, u32),
@@ -2301,7 +2301,7 @@ fn every_shadow_publish_has_an_accounted_asid() {
     // the census prints which call carries which.
     // claim-lint:ok: 4 of 4 accounted provenances appear among the 17
     // publishes printed in
-    // docs/planning/green-program/aarch64-testing/serials/asid-ratchet/09-suite-green-after-r157.txt
+    // planning/green-program/aarch64-testing/serials/asid-ratchet/09-suite-green-after-r157.txt
     for expected in [
         Provenance::Cleared,
         Provenance::Normalised,
@@ -2374,7 +2374,7 @@ fn the_publication_census_catches_an_untagged_root() {
     // this arm, a predicate that rejected every publish would pass leg 1.
     // claim-lint:ok: 5 legs in this test, and the in-tree mutation that
     // reverts the discipline is recorded in
-    // docs/planning/green-program/aarch64-testing/serials/asid-ratchet/01-structural-anti-vacuity-raw-adopt.txt
+    // planning/green-program/aarch64-testing/serials/asid-ratchet/01-structural-anti-vacuity-raw-adopt.txt (#786)
     let normalised = raw.replace(
         "Aarch64PerCpu::set_next_cr3(root)",
         "Aarch64PerCpu::set_next_cr3(bind_process_root(root))",
@@ -2459,7 +2459,7 @@ fn the_shadow_setters_feed_the_runtime_census() {
     // can only say so while both writes still go through it.
     // claim-lint:ok: 2 of 2 per-CPU setters are checked below; the 3 boots
     // that read the counter are in
-    // docs/planning/green-program/aarch64-testing/serials/asid-ratchet/04-prod-boot1.txt
+    // planning/green-program/aarch64-testing/serials/asid-ratchet/04-prod-boot1.txt
     // and its 2 siblings
     let percpu = repo_text("kernel/src/arch_impl/aarch64/percpu.rs");
     for setter in SHADOW_WRITERS {
@@ -2569,7 +2569,7 @@ fn both_aarch64_gates_fail_on_an_untagged_publish() {
     // mutations of it, and the exit status is the measurement.
     // claim-lint:ok: 4 legs against each of the 2 gates; the equivalent legs
     // run by hand against 1 of them are in
-    // docs/planning/green-program/aarch64-testing/serials/asid-ratchet/07-strict-score-legs.txt
+    // planning/green-program/aarch64-testing/serials/asid-ratchet/07-strict-score-legs.txt (#786)
     let gates = [
         (
             "docker/qemu/run-aarch64-boot-test-strict.sh",
@@ -2579,7 +2579,7 @@ fn both_aarch64_gates_fail_on_an_untagged_publish() {
         (
             "docker/qemu/run-aarch64-prod-profile-boot-test.sh",
             "BREENIX_PROD_SCORE_ONLY",
-            "docs/planning/green-program/aarch64-testing/serials/slice3e/02-prod-boot1-serial.txt",
+            "testdata/serials/slice3e/02-prod-boot1-serial.txt",
         ),
     ];
 
@@ -2682,7 +2682,7 @@ fn both_aarch64_gates_fail_on_an_untagged_publish() {
 // forward -- and nothing failed, because the publish census scored a
 // hand-spelled tag as an ACCOUNTED disposition.
 // claim-lint:ok: 3 of 3 or-only sites in the tree at the previous head are listed here,
-// and section 14 of docs/planning/green-program/aarch64-testing/TTBR0-ASID-
+// and section 14 of planning/green-program/aarch64-testing/TTBR0-ASID-
 // RATCHET-2026-09-05.md records the change to each
 //
 // Disclosed narrowing: this predicate reads the tag's two spellings, the

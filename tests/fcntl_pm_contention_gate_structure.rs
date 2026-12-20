@@ -50,7 +50,7 @@
 //! a contended process-manager lock to userspace" -- a sentence the same line
 //! contradicted, because `calls=0` says no `fcntl` was issued at all:
 //! claim-lint:ok: 2 of 40 boots, serials preserved at
-//! docs/planning/green-program/syscalls/serials/819-oracle-arming/
+//! planning/green-program/syscalls/serials/819-oracle-arming/
 //!
 //! 3. `oracle_arming_is_a_rendezvous_not_an_attempt_count` reads the emitted
 //!    marker's format string and requires it to carry `arm_wait_us=` and not

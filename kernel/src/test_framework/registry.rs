@@ -1936,7 +1936,7 @@ pub fn run_x86_ring_span_gate() {
 /// Same reason and same shape as `run_x86_ring_span_gate` immediately above:
 /// x86 does not dispatch the staged registry executor by default
 /// (`x86_staged_registry`, off because of #533/#680/#681 -- see
-/// docs/planning/green-program/tracing/X86-533-2026-08-28.md), so the
+/// planning/green-program/tracing/X86-533-2026-08-28.md), so the
 /// registry entry on its own does not run there. Call the existing provider
 /// test function directly and emit its own `[TEST:...]` markers instead.
 ///
@@ -2600,7 +2600,7 @@ const LOOPBACK_WAKE_BUDGET_MS: u64 = 200;
 /// clear of the worst value the population showed, rounded outward to a whole
 /// number. The smallest `ctx_delta` observed was 60, so the floor is 30. The
 /// table, the run and the arithmetic are in
-/// docs/planning/green-program/network/586-PR2-2026-09-07.md.
+/// planning/green-program/network/586-PR2-2026-09-07.md.
 const LOOPBACK_WAKE_CTX_FLOOR: u64 = 30;
 
 /// The largest counter-clock/tick-clock ratio a budget window may show before
@@ -2982,7 +2982,7 @@ fn run_loopback_recv_wake_test_inner(
     // statement is the 2-file diff of this branch -- this file and
     // kernel/src/task/scheduler.rs, neither of which is in CLAUDE.md's Tier-1
     // or Tier-2 tables. See #586 and
-    // docs/planning/green-program/network/586-PR2-2026-09-07.md.
+    // planning/green-program/network/586-PR2-2026-09-07.md.
     let tick_before_ms = crate::time::get_monotonic_time();
     let ctr_before_ns = monotonic_now_ns();
     let ctx_before = crate::tracing::providers::counters::CTX_SWITCH_TOTAL.aggregate();
@@ -3047,7 +3047,7 @@ fn run_loopback_recv_wake_test_inner(
     // claim-lint:ok: the misreport is 1 of 1 preserved specimen -- the
     // service-sequence max boot 24 at 5c53ba59 printed reader_state=Ready on
     // the same line as the "never woken" text; the specimen is not
-    // committed in-repo -- see docs/planning/green-program/network/
+    // committed in-repo -- see planning/green-program/network/
     // 586-PR1-2026-09-07.md Step 0 for its path and the exact bytes quoted
     // verbatim. See #586.
     //
@@ -3230,7 +3230,7 @@ fn run_loopback_recv_wake_test_inner(
     // claim-lint:ok: `extensions` is the literal 0 at the 1 of 1 call site of
     // this format string, and 20 of 20 lines in the measured population read
     // extensions=0 -- see
-    // docs/planning/green-program/network/586-PR2-2026-09-07.md and #586.
+    // planning/green-program/network/586-PR2-2026-09-07.md and #586.
     struct CensusSlot(Option<u64>);
     impl core::fmt::Display for CensusSlot {
         fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -4854,7 +4854,7 @@ pub fn run_census_widen_oracle() -> bool {
 /// eighth of this window, which leaves the margin for a stall between the
 /// request and the call. The measured spread is in the round doc.
 /// claim-lint:ok: the per-boot readings are tabulated in
-/// docs/planning/green-program/syscalls/819-ORACLE-ARMING-2026-09-05.md
+/// planning/green-program/syscalls/819-ORACLE-ARMING-2026-09-05.md
 #[cfg(target_arch = "aarch64")]
 const FCNTL_PM_HOLD_OVERLAP_US: u64 = 8_000;
 /// Microseconds the holder spins for the lock before reporting a failed arm.
@@ -4891,7 +4891,7 @@ const FCNTL_PM_ACQUIRE_US: u64 = 20_000;
 /// claim-lint:ok: the two acquire shapes are readable at `manager()` and
 /// `with_process_manager()` in kernel/src/process/mod.rs; the per-boot notice
 /// times are tabulated in
-/// docs/planning/green-program/syscalls/819-ORACLE-ARMING-2026-09-05.md
+/// planning/green-program/syscalls/819-ORACLE-ARMING-2026-09-05.md
 #[cfg(target_arch = "aarch64")]
 const FCNTL_PM_HOLD_SAFETY_US: u64 = 250_000;
 /// Microseconds the driver waits for the holder to publish its hold.
@@ -4917,7 +4917,7 @@ const FCNTL_PM_ARM_WAIT_US: u64 = 2_000_000;
 /// halting is the friendlier way to see the deadline out. The measured spread,
 /// outliers included, is in the round doc.
 /// claim-lint:ok: the per-boot readings are tabulated in
-/// docs/planning/green-program/syscalls/819-ORACLE-ARMING-2026-09-05.md
+/// planning/green-program/syscalls/819-ORACLE-ARMING-2026-09-05.md
 #[cfg(target_arch = "aarch64")]
 const FCNTL_PM_ARM_SPIN_US: u64 = 20_000;
 /// Microseconds the driver waits for the holder thread to exit.

@@ -699,7 +699,7 @@ assert missing_kernel.returncode != 0 and '--kernel is required' in missing_kern
     );
 }
 
-// Q-1/PR-6 fix pass: docs/planning/green-program/failure-capture/PR-6-2026-09-07.md
+// Q-1/PR-6 fix pass: planning/green-program/failure-capture/PR-6-2026-09-07.md
 // section 5 hit AF_UNIX's sun_path ceiling under this repo's own mandated
 // worktree convention (BREENIX_GATE_TMP=<worktree>/.gate-tmp) and worked
 // around it with a manual, unshipped /tmp symlink. These checks cover the

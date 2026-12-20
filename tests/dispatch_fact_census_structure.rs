@@ -171,7 +171,7 @@ fn every_deleted_site_still_publishes_its_fact() {
 /// being a live acquisition -- is stated in the round doc under what is NOT
 /// claimed.
 /// claim-lint:ok: the Trace early return is quoted from kernel/src/logger.rs
-/// by docs/planning/green-program/gates/CRITICAL-PATH-DEBT-2026-09-06.md §2.
+/// by planning/green-program/gates/CRITICAL-PATH-DEBT-2026-09-06.md §2.
 #[test]
 fn the_touched_functions_carry_no_emitting_logging_macro() {
     let source = read(CONTEXT_SWITCH);

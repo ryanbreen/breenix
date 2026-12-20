@@ -1105,7 +1105,7 @@ or output excerpt that showed the fact. Reproduce commands match the runs they c
 record's commands use exactly the flags the cited runs used, run folders keep `host-renderer.json`, and
 `scripts/vigil-record.sh` records whether the boot had a display window.
 
-`docs/planning/gpu-rendering-attack-plan.md` proposes capturing and porting exact byte sequences; that
+`planning/gpu-rendering-attack-plan.md` proposes capturing and porting exact byte sequences; that
 approach is void.
 
 **The provenance audit comes first and gates reuse.** It is the first G0 task, and it covers every file the

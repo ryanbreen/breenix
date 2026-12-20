@@ -1277,10 +1277,10 @@ if [ "$PARALLELS" = true ]; then
         # verified-frame code path (7/7 tests in
         # tests/parallels_capture_structure.rs) -- on failure it writes
         # nothing and exits non-zero. See scripts/parallels/capture-display.sh
-        # and docs/planning/green-program/gui/PARALLELS-CAPTURE-2026-09-07.md
+        # and planning/green-program/gui/PARALLELS-CAPTURE-2026-09-07.md
         # (#917: the old fallback matched window titles that Parallels does
         # not set -- 0/12 non-empty in
-        # docs/planning/green-program/gui/evidence/windowlist-no-vm.txt --
+        # planning/green-program/gui/evidence/windowlist-no-vm.txt --
         # failed in 6/6 historical runs that reached this step, then
         # reported "Screenshot: ..."
         # success regardless of whether the fallback captured a black or

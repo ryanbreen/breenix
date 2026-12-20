@@ -10,9 +10,9 @@
 //! `docker/qemu/run-aarch64-percpu-stack-custody-gate.sh`, which shipped with
 //! no lost-wake detector at all until this round's F1 fix (see the
 //! committed specimen
-//! `docs/planning/green-program/sockets/serials/693-fix-r3/aarch64-mutK-boot1-serial-20260903.txt`,
+//! `planning/green-program/sockets/serials/693-fix-r3/aarch64-mutK-boot1-serial-20260903.txt`,
 //! which has 1 `[POLL_TCP_READY_LOST]` and 0 `[POLL_TCP_ORACLE:FAIL` and
-//! would have PASSED that one gate).
+//! would have PASSED that one gate). claim-lint:ok: #693
 //!
 //! R96 is the standing rule that this kind of wiring must be proved by a
 //! CENSUS over the gate scripts, never by a literal list of their names --

@@ -598,7 +598,7 @@ pub fn arch_halt() {
 /// arithmetic that follows from it. All of it on a path that is about to halt
 /// the CPU: no lock, no allocation, no formatting, and no control flow
 /// depends on any of the values.
-// claim-lint:ok: docs/planning/green-program/sockets/772-DIAG-2026-09-03.md
+// claim-lint:ok: planning/green-program/sockets/772-DIAG-2026-09-03.md (#772)
 #[inline(always)]
 pub fn arch_halt_with_interrupts() {
     per_cpu::note_wait_loop_park();

@@ -41,7 +41,7 @@ tools/             # Run Inspector, gdb-chat, MCP server, host-test crates, Linu
 tests/             # Host tests, structural guards and fixtures
 vendor/            # Pinned BusyBox and Unicode sources
 fonts/             # TrueType fonts installed into guest images
-docs/              # boot-path, efforts, suites, gui, sdk, user guide, historical planning
+docs/              # boot-path, efforts, suites, gui, sdk, user guide
 .agents/skills/    # Agent skills (see .agents/skills/README.md)
 ```
 
@@ -173,7 +173,7 @@ All commits co-authored by Ryan Breen and Claude Code.
 When features are completed, invoke the skill to update progress percentages and feature lists.
 
 ### Master Roadmap
-`docs/planning/PROJECT_ROADMAP.md` tracks:
+`planning/PROJECT_ROADMAP.md`, in the local planning repository, tracks:
 - Current development status
 - Completed phases (✅)
 - In progress (🚧)
@@ -187,7 +187,8 @@ Update after each PR merge and when starting new work.
 - `docs/suites/` - Suite manifests and the suite runner contract
 - `docs/gui/` - Graphics, window manager, UI testing and GUI apps plan
 - `docs/sdk/` - Developer SDK documentation
-- `docs/planning/` - Historical investigations and campaign records
+- `planning/` - Historical investigations and campaign records, kept in the maintainers' local planning
+  repository and not published; a `planning/...` path in a comment or document names a file there
 
 ## Userland Development Stages
 
@@ -273,7 +274,7 @@ The following files carry the tightest constraints in the tree. They are hot pat
 <!-- claim-lint:ok: the next item is an instruction to a future author, not a
      measurement of this tree. The worked example it points at is #737's, whose
      reproduction and mutation-tested ratchet are recorded at
-     docs/planning/green-program/nic-bus/737-DF-ORACLE-2026-09-04.md sections 3
+     planning/green-program/nic-bus/737-DF-ORACLE-2026-09-04.md sections 3
      and 4. #737. -->
 5. **Prove it on the hardware path.** A Tier-1 edit lands with boot evidence, not with a build. Use GDB and the tracing framework to understand the defect; never add a log statement to one of these files to find it.
 
@@ -307,7 +308,7 @@ Worked example: #737's fix is a single `cld` in `kernel/src/interrupts/timer_ent
          necessary". What replaces the gate is the five conditions above.
        * Tier 2 -- operator, 2026-08-12, "Tier-2 files are editable when the
          approach needs it; do not contort to avoid them", recorded in-repo at
-         docs/planning/teardown-unification/P3-RERATIFICATION-2026-08-15.md
+         planning/teardown-unification/P3-RERATIFICATION-2026-08-15.md
          lines 82-83, 99 and 180. That ruling predates this file's wording by
          three weeks; this edit is CLAUDE.md catching up to it, and R156 is not
          what authorises it.
@@ -330,9 +331,9 @@ Before editing a Tier-1 or Tier-2 file:
 
 **Neither tier requires operator approval as a precondition any more** (Tier 1: operator ruling R156, 2026-09-04; Tier 2: operator ruling of 2026-08-12). What replaces it is the rest of this section: Tier 1 additionally carries the five numbered conditions above - defect lives here, minimal and committed alone, explained in the PR body and separately reviewed, absolute constraints unchanged, and it lands with boot evidence rather than with a build. Tier 2 carries this list. The absolute constraints below bind on both tiers regardless.
 <!-- claim-lint:ok: 2 of 2 rulings named here are cited, not asserted: R156 is
-     quoted verbatim in docs/planning/green-program/nic-bus/
+     quoted verbatim in planning/green-program/nic-bus/
      737-FIX-2026-09-04.md section 2, and the 2026-08-12 Tier-2 ruling is
-     recorded at docs/planning/teardown-unification/
+     recorded at planning/teardown-unification/
      P3-RERATIFICATION-2026-08-15.md:82. The boot-evidence clause is condition
      5 of the Tier-1 list restated, an instruction to a future author, not a
      measurement. #737. -->

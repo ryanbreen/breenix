@@ -163,7 +163,7 @@ for dir in "$BREENGEL_DATA" "$BREENGEL_FRAMES" "$UITEST_FRAMES"; do
 done
 
 # Headroom arithmetic (measured empirically against a real Docker mke2fs
-# build of the actual aarch64 payload -- see docs/planning/green-program/
+# build of the actual aarch64 payload -- see planning/green-program/
 # gates/ for the round that derived this):
 #   - mke2fs/ext2 metadata (inode tables, block group descriptors, reserved
 #     GDT blocks for future resize, block-size rounding per file) cost

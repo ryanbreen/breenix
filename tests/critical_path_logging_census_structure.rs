@@ -2,7 +2,7 @@
 //!
 //! The shell script greps a fixed file list for a fixed spelling list and
 //! exits 1 today (`CRITICAL_PATH_LOG_TOTAL` distinct call sites -- 135 at
-//! the classification snapshot in `docs/planning/green-program/gates/
+//! the classification snapshot in `planning/green-program/gates/
 //! CRITICAL-PATH-DEBT-2026-09-06.md` §1-4, less the 16 PR-1 of that
 //! document's drain plan deleted from
 //! `kernel/src/interrupts/context_switch.rs` and the 4 first-userspace-entry
@@ -22,7 +22,7 @@
 //! one-directional ratchet: a DECREASE at an existing anchor fails the same
 //! run, with its own `~ <file> :: <item>  (expected N, found N-1)` diff
 //! line, so a drain PR has to update the table consciously rather than
-//! coast on a stale higher count. See "Direction" in `docs/planning/
+//! coast on a stale higher count. See "Direction" in `planning/
 //! green-program/gates/CRITICAL-PATH-DEBT-2026-09-06.md` for the fuller
 //! statement of this.
 //!

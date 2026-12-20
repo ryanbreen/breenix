@@ -1730,7 +1730,7 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
     // this point.
     // claim-lint:ok: 4 of 4 census lines in a strict boot and 1 of 1 in a
     // production boot --
-    // docs/planning/green-program/aarch64-testing/serials/slice3d/01-strict-boot1-serial.txt
+    // planning/green-program/aarch64-testing/serials/slice3d/01-strict-boot1-serial.txt
     // and 02-prod-boot1-serial.txt
     // Slice 3e's oracle: three of the eleven migration sites, driven against a
     // thread that carries a per-CPU worker pin, reporting the CPU each one put
@@ -2543,7 +2543,7 @@ fn panic(info: &PanicInfo) -> ! {
     // 32 nonzero counters (kernel/src/capture/sections.rs) where this dumps
     // the whole registry -- 196 of 196 on the aarch64 boot_tests profile, as
     // the committed baseline serial
-    // docs/planning/green-program/failure-capture/serials/pr4-red/main-aarch64-panic-no-capture.txt
+    // testdata/serials/capture/pr4-red/main-aarch64-panic-no-capture.txt
     // shows -- so dropping it would narrow the evidence on the one path that
     // has it today.
     kernel::tracing::output::trace_dump_counters();

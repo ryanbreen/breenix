@@ -1136,7 +1136,7 @@ fn scheduler_lock_irq_shape_failures(sources: &[(String, String)]) -> Vec<String
 /// sites in 30 functions below `kernel/src`, of which 25 are admitted by a
 /// local mask shape and 6 by reverse-call-graph derivation. The instrumented
 /// per-site classification is recorded at
-/// docs/planning/green-program/aarch64-testing/789-slice2/.
+/// planning/green-program/aarch64-testing/789-slice2/.
 ///
 /// Those numbers are a running measurement, not a pin: nothing here asserts
 /// them, so a new masked acquisition is admitted by its SHAPE and this prose
@@ -11405,9 +11405,9 @@ fn all_phase_zero_counters_have_registered_readers_and_honest_runtime_gates() {
     assert!(registry.contains("name: \"exit_kick_protocol_gate\""));
     assert!(registry.contains("name: \"retirement_receipt_drop_gate\""));
 
-    let plan = repo_text("docs/planning/teardown-unification/PLAN.md");
-    assert!(plan.contains("./docker/qemu/run-aarch64-full-test.sh --rebuild --boot-tests-only"));
     let aarch64_gate = repo_text("docker/qemu/run-aarch64-full-test.sh");
+    assert!(aarch64_gate.contains("./run-aarch64-full-test.sh [--rebuild] [--boot-tests-only]"));
+    assert!(aarch64_gate.contains("--rebuild) REBUILD=true"));
     assert!(aarch64_gate.contains("cargo build --release --features boot_tests"));
     assert!(aarch64_gate.contains("--boot-tests-only"));
     assert!(aarch64_gate.contains("grep -q \"\\[BOOT_TESTS:PASS\\]\""));
@@ -15300,7 +15300,7 @@ fn check_kernel_stack_allocator_live_guards(kernel_stack: &str) -> Result<(), St
 /// Freeing one runs `KernelStack::drop`. On aarch64 that reaches
 /// `free_kernel_stack`, which takes `ARM64_STACK_BITMAP`; doing that with
 /// interrupts ENABLED is link 1 of the #609 chain — see
-/// `docs/planning/teardown-unification/609-RCA-RETRACTION-2026-08-21.md` §2.3,
+/// `planning/teardown-unification/609-RCA-RETRACTION-2026-08-21.md` §2.3,
 /// which names this exact drop as the way a holder of that lock became
 /// preemptible. Masking the free closes that link, and #632 having made the
 /// bitmap lock an `IrqSafeMutex` is what bounds the masked wait.
@@ -17304,7 +17304,7 @@ fn x86_production_profile_gate_verdict_discipline_holds() {
 /// element texts silently stops emptying it (R157, after #796 added a 20th
 /// marker the old list did not name).
 /// claim-lint:ok: R157 finding, recorded in
-/// docs/planning/green-program/syscalls/796-FCNTL-EAGAIN-2026-09-05.md; the
+/// planning/green-program/syscalls/796-FCNTL-EAGAIN-2026-09-05.md; the
 /// caller's `report_vacuity` asserts both that the mutation applies and that it
 /// reddens, so a mutation that stops applying fails this suite.
 fn empty_shell_array(script: &str, name: &str) -> String {
@@ -17505,7 +17505,7 @@ fn x86_production_profile_gate_ratchet_is_not_vacuous() {
 /// `x86_production_profile_gate_verdict_discipline_holds` and
 /// `gate_scripts_with_verdict_trap_have_no_preempting_exits` (both this
 /// file), and directly by the shell-level proof in
-/// docs/planning/green-program/gates/X86-PROD-GATE-884-ROUND-2026-09-06.md.
+/// planning/green-program/gates/X86-PROD-GATE-884-ROUND-2026-09-06.md.
 /// What a bare `test` does NOT do is say which liveness fact failed, or
 /// correct the GATE_BOOT_FACTS line already written before this liveness
 /// window even starts, whose `ended_by` field otherwise stays stuck at
@@ -18774,7 +18774,7 @@ fn function_body_raw_string_close_preserves_next_byte() {
 /// unpublished-construction ownership across the whole fallible middle (issue
 /// 588): UnpublishedPageTable before a local Process exists, UnpublishedProcess
 /// after, and a commit that disarms the release only at the row insert.
-/// claim-lint:ok: docs/planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md
+/// claim-lint:ok: planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md (#588)
 ///
 /// The census is shape-derived: a builder is a function in the process manager
 /// that loads an ELF into a page table and inserts a process row. Removing the
@@ -18895,7 +18895,7 @@ fn fallible_process_construction_holds_unpublished_ownership() {
 
     // Drop the guard on one path: nothing then owns the address space between
     // the publish and the row insert, which is the defect issue 588 reports.
-    // claim-lint:ok: docs/planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md
+    // claim-lint:ok: planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md (#588)
     let unguarded = manager.replacen(
         "UnpublishedProcess::new(",
         "core::convert::identity(",
@@ -19032,7 +19032,7 @@ fn test_phase_budget_is_anchored_at_test_phase_entry() {
     // run_all_tests; the kernel entry path in main_aarch64.rs must not
     // publish or read it.
     // claim-lint:ok: #522 C5; the mutation transcript is
-    // docs/planning/green-program/tracing/serials/522-c5-fixpass/mutation-kernel-entry-anchor-red.txt.
+    // planning/green-program/tracing/serials/522-c5-fixpass/mutation-kernel-entry-anchor-red.txt.
     let executor = repo_text("kernel/src/test_framework/executor.rs");
     let run_all_tests = function_body(&executor, "run_all_tests");
     assert!(run_all_tests.contains("super::begin_test_phase_liveness_budget("));
@@ -19049,7 +19049,7 @@ fn test_phase_budget_is_anchored_at_test_phase_entry() {
     // budget so a real whole-gate overrun is still classified as the gate
     // ceiling.
     // claim-lint:ok: #522 C5; read back in 3 of 3 boots in
-    // docs/planning/green-program/tracing/522-C5-2026-09-07.md.
+    // planning/green-program/tracing/522-C5-2026-09-07.md.
     let provider = repo_text("kernel/src/tracing/providers/teardown.rs");
     assert!(provider.contains("crate::test_framework::test_phase_liveness_started_at()"));
     assert!(provider.contains("crate::test_framework::TEST_PHASE_LIVENESS_BUDGET_MILLISECONDS"));

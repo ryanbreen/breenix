@@ -43,7 +43,7 @@ source "$SCRIPT_DIR/lib/gate-boot-facts.sh"
 # failure-trace-capture PR-5: on a non-PASS outcome, drains the guest's
 # BXCAP capture (if one is open) before this gate's own kill line runs, and
 # reports what ended up on the wire. See that file's own header and
-# docs/planning/green-program/failure-capture/PLAN-2026-09-05.md section 6.
+# planning/green-program/failure-capture/PLAN-2026-09-05.md section 6.
 # shellcheck source=lib/gate-capture-drain.sh
 source "$SCRIPT_DIR/lib/gate-capture-drain.sh"
 source "$SCRIPT_DIR/lib/gate-qmp-backstop.sh"
@@ -71,7 +71,7 @@ case "$BREENIX_GATE_TMP" in
     *) echo "GATE: FAIL (BREENIX_GATE_TMP must be an absolute path, got: $BREENIX_GATE_TMP)"; exit 1 ;;
 esac
 # construct_undecided=0 and construct_residual=0 hold for the two failures this oracle actually drives: both land in load_elf_into_page_table, the UnpublishedPageTable-owned boundary (issue 588's boundary table in the round doc). The oracle injects no failure at any UnpublishedProcess-owned boundary (stack allocation, stack mapping, TLS, argv, main-thread creation) on this run, so these zeros cover construction-time failures, not every error exit in the builders. construct_leaf_balance and construct_commit_balance are the leaf-return and commit-preservation deltas of the same two driven boundaries. None of these is architecture-specific any more.
-# claim-lint:ok: docs/planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md
+# claim-lint:ok: planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md (#588)
 INIT_DESIGNATION_ORACLE_LITERAL='[INIT_DESIGNATION_ORACLE:aarch64:construct_failed=2:construct_undecided=0:construct_residual=0:construct_roots_retired=2:construct_leaf_balance=0:construct_commit_balance=0:refused=4:accepted=1:published=1:retired=1:held_error_removals=1:reparented=1:reparent_skipped=1:ordinary_allocated=5:reserved_collisions=0:designation_balance=0]'
 INIT_GROUP_REFUSAL_ORACLE_LITERAL='[INIT_GROUP_REFUSAL_ORACLE:aarch64:none_probes=3:none_refusals=0:init_refused=1:alias_refused=1:alias_pid_refused=0:nonit_probes=2:nonit_refusals=0:rows_delta=0:refusal_counter_delta=0:designation_residual=0:balance=0]'
 # driven=2 proves both handoff seams ran; stage1/2 return, wake, and park fields
@@ -225,14 +225,14 @@ fi
 # hold -- and the selfcheck below runs that pin against both readings before it
 # is used to score a boot.
 # claim-lint:ok: the 13 scoring legs behind this pin are recorded in
-# docs/planning/green-program/irq-locks/serials/821/05-a64-gate-mutations.txt
+# planning/green-program/irq-locks/serials/821/05-a64-gate-mutations.txt
 TTY_IRQ_PM_ORACLE_PATTERN='\[TTY_IRQ_PM_ORACLE:aarch64:fg_unset_before=1:pm_blocking_acquires=0:deferred=2:pgrp_set_by_entry=0:processed=2:buffered=2:irqs_enabled_before=1:holder_cpu=[0-9]+:pm_busy_probe=1:hold_us=[2-9][0-9]{4,}:entry_us=[0-9]{1,3}:joined=1:adopted=1:adopted_pgrp=821:restored=1:PASS:peer_hold\]'
 # TTY_IRQ_PM_SELFCHECK, for the reason IRQ_HOLD_SELFCHECK below gives: entry_us
 # is this gate's only gate-side reading that the entry did not sit out the
 # remote hold, so check that the pattern separates the two cases BEFORE it
 # scores any boot. The two samples are the values this branch actually
 # recorded: 2 us repaired, 20022 us with the blocking call restored
-# (docs/planning/green-program/irq-locks/serials/821/).
+# (planning/green-program/irq-locks/serials/821/).
 tty_irq_pm_oracle_sample() {
     printf '[TTY_IRQ_PM_ORACLE:aarch64:fg_unset_before=1:pm_blocking_acquires=0:deferred=2:pgrp_set_by_entry=0:processed=2:buffered=2:irqs_enabled_before=1:holder_cpu=1:pm_busy_probe=1:hold_us=20000:entry_us=%s:joined=1:adopted=1:adopted_pgrp=821:restored=1:PASS:peer_hold]\n' "$1"
 }
@@ -262,7 +262,7 @@ fi
 # hold -- and the selfcheck below runs that pin against both readings before it
 # is used to score a boot.
 # claim-lint:ok: the scoring legs behind this pin are recorded in
-# docs/planning/green-program/irq-locks/serials/822/05-a64-gate-mutations.txt
+# planning/green-program/irq-locks/serials/822/05-a64-gate-mutations.txt
 TTY_IRQ_FG_ORACLE_PATTERN='\[TTY_IRQ_FG_ORACLE:aarch64:fg_known=822:target_absent=1:fg_lock_touches=0:fg_blocking_acquires=0:snapshot_reads=[1-9][0-9]*:processed=2:buffered=[1-9][0-9]*:irqs_enabled_before=1:holder_cpu=[0-9]+:fg_busy_probe=1:hold_us=[2-9][0-9]{4,}:entry_us=[0-9]{1,3}:joined=1:sig_calls=1:sig_pid=822:sig_num=2:snapshot_agrees=1:restored=1:PASS:peer_hold\]'
 # TTY_IRQ_FG_SELFCHECK, for the reason TTY_IRQ_PM_SELFCHECK above gives. The two
 # samples are the values this branch actually recorded: 116 us repaired -- the
@@ -290,7 +290,7 @@ CENSUS_WIDEN_ORACLE_PATTERN='\[CENSUS_WIDEN_ORACLE:aarch64:arm_target=[0-9]+:bas
 # for the same reason a dead counter does.
 # claim-lint:ok: 3 of 3 boots of this gate at this head print untagged=0 with
 # tagged above 17000, and the raw-operand mutation reddens the sibling gate --
-# docs/planning/green-program/aarch64-testing/serials/asid-ratchet/03-strict-x3.txt
+# planning/green-program/aarch64-testing/serials/asid-ratchet/03-strict-x3.txt
 # and 02-runtime-anti-vacuity-prod-gate.txt
 ASID_CENSUS_PATTERN='\[TTBR0_ASID_CENSUS:untagged=[0-9]+:tagged=[0-9]+:kernel=[0-9]+:cleared=[0-9]+\]'
 ASID_CENSUS_UNTAGGED_PATTERN='\[TTBR0_ASID_CENSUS:untagged=[1-9][0-9]*:'
@@ -305,7 +305,7 @@ ASID_CENSUS_PUBLISHED_PATTERN='\[TTBR0_ASID_CENSUS:untagged=[0-9]+:tagged=[1-9][
 # the day it appears rather than on the day someone remembers to widen a regex.
 # claim-lint:ok: 3 of 3 strict boots and 3 of 3 production boots at this head
 # read the all-zero literal, and the forced-hold leg reddens this gate --
-# docs/planning/green-program/aarch64-testing/serials/slice3d/01-strict-x3.txt,
+# planning/green-program/aarch64-testing/serials/slice3d/01-strict-x3.txt,
 # 02-prod-boot1.txt and its 2 siblings, 05-runtime-anti-vacuity-strict-gate.txt
 PINNED_CENSUS_PATTERN='\[PINNED_HOME_CPU_UNAVAILABLE:count=[0-9]+:publish_discarded=[0-9]+:hold_pen_migrated=[0-9]+:delivered=[0-9]+:migration_refused=[0-9]+:stack_home_conflict=[0-9]+\]'
 PINNED_CENSUS_ZERO_LITERAL='[PINNED_HOME_CPU_UNAVAILABLE:count=0:publish_discarded=0:hold_pen_migrated=0:delivered=0:migration_refused=0:stack_home_conflict=0]'
@@ -324,7 +324,7 @@ PINNED_FIRST_HOLD_LITERAL='[PINNED_HOME_CPU_UNAVAILABLE:first:'
 # string: the failing reading of the oracle below is the PASS suffix absent.
 # claim-lint:ok: 20 of 20 strict boots at this head print a passing verdict, and
 # the unconditional-move mutation of the guard prints a failing one --
-# docs/planning/green-program/aarch64-testing/serials/slice3e/
+# planning/green-program/aarch64-testing/serials/slice3e/
 PIN_GUARD_ORACLE_PATTERN='\[PIN_GUARD_ORACLE:aarch64:'
 PIN_GUARD_ORACLE_PASS_LITERAL=':verdict=PASS]'
 
@@ -594,7 +594,7 @@ score_serial() {
     # scores each boot it runs as FAIL regardless of what the serial
     # actually contains -- which is what lets a real, live boot exercise the
     # drain path below deterministically instead of waiting on a rare
-    # fault. See docs/planning/green-program/failure-capture/PR-5-2026-09-06.md.
+    # fault. See planning/green-program/failure-capture/PR-5-2026-09-06.md.
     if [ -n "${BREENIX_STRICT_FORCE_FAIL:-}" ]; then
         echo "Forced failure (BREENIX_STRICT_FORCE_FAIL set)"
         return 1

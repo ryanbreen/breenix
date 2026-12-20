@@ -27,7 +27,7 @@
 //!
 //! They exercise the ANALYSIS. They are not the PR's binary evidence: that is
 //! the real linked kernel comparison, preserved under
-//! `docs/planning/green-program/failure-capture/serials/pr7/` (green) and
+//! `testdata/serials/capture/pr7/` (green) and
 //! `serials/pr7-red/binary-guard-red.txt` (the unfixed-main allocating
 //! witness), and re-checked here without needing any toolchain.
 
@@ -37,9 +37,9 @@ use std::process::Command;
 
 const GUARD: &str = "scripts/check-aarch64-lockup-no-alloc.sh";
 const RED_EVIDENCE: &str =
-    "docs/planning/green-program/failure-capture/serials/pr7-red/binary-guard-red.txt";
+    "testdata/serials/capture/pr7-red/binary-guard-red.txt";
 const GREEN_EVIDENCE: &str =
-    "docs/planning/green-program/failure-capture/serials/pr7/binary-guard-boottests.txt";
+    "testdata/serials/capture/pr7/binary-guard-boottests.txt";
 
 fn repo_path(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel)
@@ -169,7 +169,7 @@ fn the_guard_passes_a_clean_nonallocating_helper_chain() {
 /// kernels, and they are what the round note cites.
 /// kernels. claim-lint:ok: the two files are the 1 red and 1 green real-kernel
 /// result recorded in section 4 of
-/// docs/planning/green-program/failure-capture/PR-7-2026-09-06.md
+/// planning/green-program/failure-capture/PR-7-2026-09-06.md (#896)
 #[test]
 fn the_preserved_binary_evidence_is_a_red_and_a_green_on_real_kernels() {
     let red = read(RED_EVIDENCE);

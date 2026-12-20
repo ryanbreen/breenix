@@ -1,7 +1,7 @@
 //! #917 Parallels screenshot capture path: no fallback image write, and the
 //! render verdict refuses to score a capture that did not happen.
 //!
-//! Live diagnosis (docs/planning/green-program/gui/PARALLELS-CAPTURE-2026-09-07.md)
+//! Live diagnosis (planning/green-program/gui/PARALLELS-CAPTURE-2026-09-07.md)
 //! found two structural bugs in the capture path `run.sh --parallels --test N`
 //! actually exercised:
 //!
@@ -10,13 +10,13 @@
 //!    name as a substring of `kCGWindowName`. Live inspection of
 //!    `Quartz.CGWindowListCopyWindowInfo` during a running boot, and with no
 //!    Breenix VM running at all
-//!    (docs/planning/green-program/gui/evidence/windowlist-no-vm.txt: 12/12
+//!    (planning/green-program/gui/evidence/windowlist-no-vm.txt: 12/12
 //!    Parallels-owned windows, 0/12 with a non-empty `kCGWindowName`), showed
 //!    Parallels sets no per-VM window title when the VM is started via
 //!    `prlctl start` with no GUI open (this harness's normal mode) -- the
 //!    match cannot succeed by construction, matching the 6/6 identical
 //!    failures (of the runs that reached this step) in
-//!    docs/planning/green-program/sweeps/input-gui-aarch64-2026-09-06/evidence/.
+//!    planning/green-program/sweeps/input-gui-aarch64-2026-09-06/evidence/.
 //! 2. `run.sh`'s test-mode screenshot step then fell back to a bare
 //!    `prlctl capture "$PARALLELS_VM" --file "$SCREENSHOT" 2>/dev/null`
 //!    with no retry and no content check, and reported
@@ -263,7 +263,7 @@ fn f24_render_verdict_rejects_missing_capture() {
 }
 
 /// Synthesizes a real solid-black 1280x960 PNG (the same shape as the #917
-/// evidence capture -- see docs/planning/green-program/sweeps/
+/// evidence capture -- see planning/green-program/sweeps/
 /// input-gui-aarch64-2026-09-06/evidence/run3-test120-1/screenshot.png,
 /// same dominant color and dimensions though not byte-for-byte, since this
 /// test does not depend on this repository's evidence files continuing to

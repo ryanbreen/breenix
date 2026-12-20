@@ -48,7 +48,7 @@ pub const BXCAP_VERSION: u64 = 1;
 /// (`BXCAP_MAX_EVENTS` + `BXCAP_MAX_COUNTERS` + one row per CPU + three
 /// fixed rows) against the widest record shape each of those emits: 4752 to
 /// 4799 bytes measured on the 2 committed aarch64 fixtures under
-/// docs/planning/green-program/failure-capture/serials/pr3/. 8 KiB leaves
+/// testdata/serials/capture/pr3/. 8 KiB leaves
 /// headroom for longer counter names without the ordinary case reaching the
 /// cap, and still bounds a runaway at a size a serial log absorbs.
 #[cfg(not(feature = "capture_selftest_budget_mutation"))]
@@ -71,7 +71,7 @@ pub const BXCAP_BUDGET_BYTES: u32 = 512;
 /// `0xbb8` -- 3 hex digits each. 30 bytes therefore stops the writer
 /// part-way through `a0=`, and
 /// claim-lint:ok: the 3-digit width was read off the 3 committed truncation
-/// fixtures under docs/planning/green-program/failure-capture/serials/pr3/,
+/// fixtures under testdata/serials/capture/pr3/,
 /// and it holds for any tick between 0x400 and 0xfff;
 /// `EDGE` -- a single-record section, whose loop-less shape means no later
 /// `open()` refusal can speak for it -- has to report that itself.

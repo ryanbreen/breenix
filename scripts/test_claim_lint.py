@@ -281,7 +281,7 @@ class MechanicsTests(unittest.TestCase):
         self.assertTrue(any(f.rule == "absolute-guarantee" for f in findings))
 
     def test_artifact_path_missing_is_flagged(self):
-        text = "Full serial preserved at `docs/planning/green-program/tty/serials/does-not-exist-19700101.txt`.\n"
+        text = "Full serial preserved at `planning/green-program/tty/serials/does-not-exist-19700101.txt`.\n"
         findings = cl.lint_text("x.md", text, repo_root=REPO_ROOT)
         self.assertTrue(any(f.rule == "artifact-path-missing" for f in findings))
 
@@ -355,7 +355,7 @@ class MechanicsTests(unittest.TestCase):
         # Review r2-m1: `archived` is the verb both of sweep2 B1's dangling
         # in-repo citations use, and it was not in the verb list.
         text = ("Every failing serial was archived at "
-                "`docs/planning/green-program/tty/serials/no-such-file.txt`.\n")
+                "`planning/green-program/tty/serials/no-such-file.txt`.\n")
         findings = cl.lint_text("x.md", text, REPO_ROOT)
         self.assertTrue(
             any(f.rule == "artifact-path-missing" for f in findings))
@@ -720,7 +720,7 @@ class CommitMsgModeTests(unittest.TestCase):
     with every rule, regardless of the file's extension -- a commit message
     saved to a temp file for `git commit -F` typically has none. The
     fixture set below is the round's own anti-vacuity leg for this mode; see
-    docs/planning/green-program/claim-linting.md's `--commit-msg` section
+    docs/claim-linting.md's `--commit-msg` section
     for the incident it exists to catch: commit `e6dd14a6` quoted this
     rule's own trigger vocabulary immediately in front of three real, open
     issue numbers inside its own commit message while describing a
@@ -910,7 +910,7 @@ class CommitMsgModeTests(unittest.TestCase):
     def test_prove_inside_a_filename_does_not_fire(self):
         text = (
             "claim-lint: python3 scripts/claim-lint.py --files "
-            "docs/planning/green-program/aarch64-testing/"
+            "planning/green-program/aarch64-testing/"
             "789-SLICE2-PROVE-2026-09-04.md -> exit 0\n"
         )
         findings = cl.lint_commit_msg_text(text, REPO_ROOT)
@@ -1198,11 +1198,11 @@ class RealDocumentReportTests(unittest.TestCase):
         )
         return findings, paragraphs
 
-    def test_workload_envelopes(self):
-        self._report("docs/planning/green-program/WORKLOAD-ENVELOPES.md")
+    def test_polling_allowlist(self):
+        self._report("docs/polling-allowlist.md")
 
-    def test_tty_evidence(self):
-        self._report("docs/planning/green-program/tty/EVIDENCE-2026-08-30.md")
+    def test_metal_contract(self):
+        self._report("docs/metal/README.md")
 
 
 class PerRoundLoadReportTests(unittest.TestCase):

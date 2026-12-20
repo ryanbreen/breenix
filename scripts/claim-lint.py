@@ -13,8 +13,8 @@ named mutation next to it, an "observed live" with no artifact path next to it,
 or a "preserved/attached/committed at <path>" citing a path that does not exist
 in the tree. Every rule below was reverse-engineered from a verbatim quote in
 the review corpus -- see scripts/claim_lint_corpus/historical_false_claims.json
-for the specimen each rule was built to catch, and docs/planning/green-program/
-claim-linting.md for how to run this, what it measurably does not reach, and how
+for the specimen each rule was built to catch, and docs/claim-linting.md for
+how to run this, what it measurably does not reach, and how
 to discharge a hit honestly.
 
 Usage:
@@ -32,7 +32,7 @@ auto-close-keyword against the UNFENCED text, so the phrase cannot hide from
 this rule inside a ``` example the way it can inside a real doc's fenced
 code. `scripts/lint-commit-msg.sh <file>` wraps this for `git commit -F`
 workflows and for a `.git/hooks/commit-msg` hook; see
-docs/planning/green-program/claim-linting.md's `--commit-msg` section.
+docs/claim-linting.md's `--commit-msg` section.
 
 Diff mode reports only findings whose paragraph overlaps a line this branch
 actually changed (`--changed-only`, the default; `--whole-file` restores the
@@ -57,7 +57,7 @@ keyword sitting directly in front of "#N", which GitHub reads and acts on
 (auto-closing the referenced issue) independently of anything a human writes
 next to it. A `claim-lint:ok` annotation cannot discharge that finding --
 see check_auto_close_keyword()'s docstring below and
-docs/planning/green-program/claim-linting.md.
+docs/claim-linting.md.
 
 Exit codes: 0 = clean, 1 = un-discharged findings, 2 = usage/internal error.
 """
@@ -219,7 +219,7 @@ ARTIFACT_CLAIM_RE = re.compile(
 # close/fix/resolve keyword directly in front of it, so an explicit close
 # stays a deliberate act rather than a side effect of prose. #737 auto-closed
 # at the exact moment PR #799 (2026-09-05) merged, ahead of the round's own,
-# later, explicit close -- see docs/planning/green-program/claim-linting.md
+# later, explicit close -- see docs/claim-linting.md
 # for what is and is not recoverable about which mechanism actually fired.
 AUTO_CLOSE_KEYWORD_RE = re.compile(
     r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+"
@@ -257,8 +257,8 @@ class Paragraph:
 
 
 # claim-lint:ok: this design choice and its cost are measured, not asserted --
-# see the "unit is the paragraph" section of docs/planning/green-program/
-# claim-linting.md and RealDocumentReportTests in scripts/test_claim_lint.py
+# see the "unit is the paragraph" section of
+# docs/claim-linting.md and RealDocumentReportTests in scripts/test_claim_lint.py
 # for the actual counts, re-derived in R2.
 # ---------------------------------------------------------------------------
 # Extraction: turn a source file into a list of prose paragraphs worth
@@ -688,7 +688,7 @@ def check_auto_close_keyword(p: Paragraph, repo_root: str) -> Optional[Finding]:
         "the bytes are exactly as dangerous -- break the adjacency instead, "
         "e.g. 'resolve issue #N' or lead with the number ('#N is not "
         "resolved by this change'); see "
-        "docs/planning/green-program/claim-linting.md." % m.group(0),
+        "docs/claim-linting.md." % m.group(0),
         p.end_line,
     )
 
@@ -729,7 +729,7 @@ def lint_file(path: str, repo_root: str = None,
     COMMIT_EDITMSG` run (no recognized extension) reported "clean (1 file(s)
     checked)" and exit 0 having never opened the file. `--files` is the
     round checklist's own required step for linting a PR body or a
-    scratchpad doc (see docs/planning/green-program/claim-linting.md), and
+    scratchpad doc (see docs/claim-linting.md), and
     those surfaces are not guaranteed to carry a `.md`/`.txt` extension --
     `git commit`'s own `COMMIT_EDITMSG` has none. `assume_text=True` (main()
     sets it whenever the caller named files explicitly via `--files`) treats
@@ -813,7 +813,7 @@ def lint_commit_msg_text(content: str, repo_root: str = None,
     the round checklist's two mandated runs would have caught it: diff mode
     lints the tree the commit changes, not the message describing the
     change, and a `--files` PR-body run does not read a commit message
-    either. See docs/planning/green-program/claim-linting.md's
+    either. See docs/claim-linting.md's
     `--commit-msg` section (R21) for the incident in full -- its text is not
     reproduced here, on purpose: reproducing it would place the same
     keyword-adjacent-to-a-real-issue-number shape in this file too.
@@ -988,7 +988,7 @@ def run_commit_msg_mode(path: str, repo_root: str, fmt: str) -> int:
             "legitimate claim with a same-paragraph "
             "`claim-lint:ok: <citation>` annotation naming an N-of-M count, "
             "a resolving path, an issue, or a review. See "
-            "docs/planning/green-program/claim-linting.md."
+            "docs/claim-linting.md."
             % (len(findings), rel)
         )
         if any(f.rule == "auto-close-keyword" for f in findings):
@@ -1091,7 +1091,7 @@ def main(argv: list) -> int:
                 "legitimate claim with a same-paragraph "
                 "`claim-lint:ok: <citation>` annotation naming an N-of-M count, "
                 "a resolving path, an issue, or a review. See "
-                "docs/planning/green-program/claim-linting.md."
+                "docs/claim-linting.md."
                 % (len(all_findings), checked, scope)
             )
             if any(f.rule == "auto-close-keyword" for f in all_findings):

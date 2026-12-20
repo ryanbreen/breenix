@@ -2,15 +2,15 @@
 //!
 //! claim-lint:ok: the pre-#745 refusal's observed effect
 //! (`[FORK_SMOKE:FORK_FAILED ENOMEM]`) is quoted verbatim in
-//! docs/planning/745-x86-fork/serials/anti-vacuity-pre-fix-refused-gate-2026-09-02.txt
+//! planning/745-x86-fork/serials/anti-vacuity-pre-fix-refused-gate-2026-09-02.txt
 //! x86 userland otherwise has no live production caller of `fork()` proven
 //! to run on a per-boot basis (`bsh`'s own three fork() call sites had never
 //! executed on x86 in production before this program existed -- #745
-//! precheck C13; the refusal's observed effect is quoted in docs/planning/745-x86-fork/serials/anti-vacuity-pre-fix-refused-gate-2026-09-02.txt).
+//! precheck C13; the refusal's observed effect is quoted in planning/745-x86-fork/serials/anti-vacuity-pre-fix-refused-gate-2026-09-02.txt).
 //! This process forces a real fork()+CoW+voluntary-yield+
 //! exit+reap round trip so #745's fix (the interrupt-masking restructure of
 //! `sys_fork_with_parent_context` and the de-gated CoW block, see
-//! `docs/planning/745-x86-fork/`) is proven by a live boot, not just a
+//! `planning/745-x86-fork/`) is proven by a live boot, not just a
 //! build. Arch-neutral, no `target_arch` cfg -- mirrors `exec_smoke.rs`'s
 //! own precedent (#721).
 //!
@@ -30,7 +30,7 @@
 //! reaping the child the parent reads it and requires the PRE-FORK zero.
 //! claim-lint:ok: both sides' faults and the receipt's own failure mode were
 //! observed, not assumed -- see the mutation run cited two paragraphs below,
-//! docs/planning/745-x86-fork/serials/review-round-2/m2-mutation-cow-isolation-broken-serial_user.txt
+//! planning/745-x86-fork/serials/review-round-2/m2-mutation-cow-isolation-broken-serial_user.txt (#745)
 //!
 //! The two-probe split is what makes the receipt order-independent (#745
 //! review round 2, M2). Reading back the parent's own sentinel from a probe
@@ -46,7 +46,7 @@
 //! well, as the check that the parent's copy is private *and* writable.
 //! claim-lint:ok: the "reports OK on a genuinely broken kernel" half is a run,
 //! not a hypothetical --
-//! docs/planning/745-x86-fork/serials/review-round-2/m2-mutation-cow-isolation-broken-serial_user.txt
+//! planning/745-x86-fork/serials/review-round-2/m2-mutation-cow-isolation-broken-serial_user.txt (#745)
 //!
 //! claim-lint:ok: the two-probe receipt was run against a deliberately broken
 //! kernel (child mapped with the parent's original writable flags) before it
@@ -54,7 +54,7 @@
 //! `[FORK_SMOKE:COW_ISOLATION_CORRUPTED probe=0xfeedfeed child_only=0xc0ffeeee]`
 //! -- probe=0xfeedfeed is the parent reading its OWN sentinel back, i.e. the
 //! single-probe receipt this replaced would have reported OK on that kernel.
-//! docs/planning/745-x86-fork/serials/review-round-2/m2-mutation-cow-isolation-broken-serial_user.txt
+//! planning/745-x86-fork/serials/review-round-2/m2-mutation-cow-isolation-broken-serial_user.txt
 //!
 //! The child takes the mirror-image reading first, before it writes anything:
 //! a kernel that left the PARENT's page writable (so the parent's post-fork
@@ -74,7 +74,7 @@
 //! `side=child` never printed; only the `CHILD_ONLY_PROBE`-backed
 //! `side`-less line did (see the artifact below).
 //! claim-lint:ok: same mutation run as above --
-//! docs/planning/745-x86-fork/serials/review-round-2/m2-mutation-cow-isolation-broken-serial_user.txt
+//! planning/745-x86-fork/serials/review-round-2/m2-mutation-cow-isolation-broken-serial_user.txt (#745)
 //!
 //! This is what makes the isolation proof functional rather than "some CoW
 //! fault log line appeared": the x86 CoW *fault* path
@@ -86,7 +86,7 @@
 //! OCCURRENCE separately through /proc/breenix/stat's cow_faults counter, backed by
 //! COW_FAULT_TOTAL; this program answers the other half, what the fault handler DID.
 //! claim-lint:ok: "had never executed in a zero-feature x86 build" is precheck
-//! C3's own census, docs/planning/745-x86-fork/precheck.md; the receipt's
+//! C3's own census, planning/745-x86-fork/precheck.md (#745); the receipt's
 //! ability to fail is the mutation run cited above.
 
 use libbreenix::process::{fork, getpid, waitpid, wexitstatus, wifexited, yield_now, ForkResult};
@@ -109,7 +109,7 @@ static mut SHARED_WRITE_PROBE: u64 = 0;
 /// of the isolation receipt (see module doc).
 /// claim-lint:ok: this file is the only writer of this symbol, and the receipt
 /// was reddened by mutation --
-/// docs/planning/745-x86-fork/serials/review-round-2/m2-mutation-cow-isolation-broken-serial_user.txt
+/// planning/745-x86-fork/serials/review-round-2/m2-mutation-cow-isolation-broken-serial_user.txt (#745)
 static mut CHILD_ONLY_PROBE: u64 = 0;
 
 /// Set once the child branch has begun its own work. If fork() were to
@@ -143,7 +143,7 @@ fn main() {
             // (the parent would still read its own value back).
             // claim-lint:ok: that exact parent-side blindness was observed on a
             // mutated kernel (probe=0xfeedfeed, the parent's own sentinel) --
-            // docs/planning/745-x86-fork/serials/review-round-2/m2-mutation-cow-isolation-broken-serial_user.txt
+            // planning/745-x86-fork/serials/review-round-2/m2-mutation-cow-isolation-broken-serial_user.txt (#745)
             let pre = unsafe { SHARED_WRITE_PROBE };
             if pre == PARENT_PROBE_VALUE {
                 println!(

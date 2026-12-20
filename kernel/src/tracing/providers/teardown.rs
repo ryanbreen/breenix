@@ -5553,7 +5553,7 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
     // The unpublished-construction guard owns every error exit in the builders
     // (issue 588), so each failed build releases the leaves it mapped and
     // retires its own table frames and root.
-    // claim-lint:ok: docs/planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md
+    // claim-lint:ok: planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md (#588)
     let construct_leaf_recorded =
         LEAF_MAPPINGS_RECORDED.aggregate() - construct_leaf_recorded_before;
     let construct_leaf_released =
@@ -6113,7 +6113,7 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
     // constructions, and construct_undecided the number of page tables dropped
     // without a disposition. Both are zero because the unpublished-construction
     // guard owns every error exit in the process builders (issue 588).
-    // claim-lint:ok: docs/planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md
+    // claim-lint:ok: planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md (#588)
     crate::serial_println!(
         "[INIT_DESIGNATION_ORACLE:{}:construct_failed={}:construct_undecided={}:construct_residual={}:construct_roots_retired={}:construct_leaf_balance={}:construct_commit_balance={}:refused={}:accepted={}:published={}:retired={}:held_error_removals={}:reparented={}:reparent_skipped={}:ordinary_allocated={}:reserved_collisions={}:designation_balance={}]",
         arch,
@@ -10298,7 +10298,7 @@ pub fn exit_kick_budget_anchor_isolation_test() -> crate::test_framework::regist
     /// healthy-but-unfinished target whose counter advances each iteration and
     /// so keeps the no-progress window re-armed.
     /// claim-lint:ok: #522 C5; all three legs are read back in
-    /// docs/planning/green-program/tracing/522-C5-2026-09-07.md (3 of 3 boots).
+    /// planning/green-program/tracing/522-C5-2026-09-07.md (3 of 3 boots).
     fn classify_wait(
         counter_frequency_hz: u64,
         budget_anchor: u64,
@@ -10444,7 +10444,7 @@ pub fn exit_kick_budget_anchor_isolation_test() -> crate::test_framework::regist
             // window stays re-armed and the whole-gate overrun is still
             // reported as the gate ceiling.
             // claim-lint:ok: #522 C5; 3 of 3 boots read gate_ceiling here in
-            // docs/planning/green-program/tracing/522-C5-2026-09-07.md.
+            // planning/green-program/tracing/522-C5-2026-09-07.md.
             _ => {
                 cause == FixtureCause::GateCeiling
                     && target.is_none()

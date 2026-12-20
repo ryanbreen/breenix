@@ -237,7 +237,7 @@ pub fn emit_asid_state() {
 // claim-lint:ok: the shape ratchet's own census -- 17 of 17 publishes and
 // their dispositions -- is printed by
 // `every_shadow_publish_has_an_accounted_asid -- --nocapture` in
-// docs/planning/green-program/aarch64-testing/serials/asid-ratchet/05-suite-green-with-census.txt
+// planning/green-program/aarch64-testing/serials/asid-ratchet/05-suite-green-with-census.txt
 //
 // So the shadow publishes are counted where they are WRITTEN -- both per-CPU
 // setters in `super::percpu` call `note_shadow_publish` -- and sorted into the
@@ -263,7 +263,7 @@ pub fn emit_asid_state() {
 // code they branch to is not. Saying otherwise is what licensed adding an RMW
 // here without measuring it.
 // claim-lint:ok: 4 of 4 corridor-reached publish sites are named in this paragraph,
-// each appearing in the census table of docs/planning/green-
+// each appearing in the census table of planning/green-
 // program/aarch64-testing/TTBR0-ASID-RATCHET-2026-09-05.md
 //
 // WHAT IT COSTS. Measured, not asserted: disassembling the shipped
@@ -273,7 +273,7 @@ pub fn emit_asid_state() {
 // in the round document. It is a static instruction count on one function, not
 // a cycle measurement, and it does not measure LL/SC retry under contention.
 // claim-lint:ok: the two objdumps, the counts and the delta are in
-// docs/planning/green-program/aarch64-testing/serials/asid-ratchet/08-corridor-instruction-delta.txt
+// planning/green-program/aarch64-testing/serials/asid-ratchet/08-corridor-instruction-delta.txt
 //
 // What this cannot see: the two stores `syscall_entry.S` makes itself. The
 // entry path copies the live `ttbr0_el1` into `saved_process_cr3` and the
@@ -332,7 +332,7 @@ pub(crate) fn note_shadow_publish(value: u64) {
 /// census saw no process-root publish at all.
 /// claim-lint:ok: 3 of 3 production boots end at `tagged` above 19000 with
 /// `untagged=0`, in
-/// docs/planning/green-program/aarch64-testing/serials/asid-ratchet/04-prod-boot1-serial.txt
+/// planning/green-program/aarch64-testing/serials/asid-ratchet/04-prod-boot1-serial.txt
 /// and its 2 siblings
 pub fn emit_asid_census() {
     let mut line = [0u8; 160];
@@ -498,7 +498,7 @@ fn restore_local_interrupts(daif: u64) {
 /// alone is therefore not "just" out of sync -- it lets the next return to
 /// EL0 install whatever root the shadows still name.
 /// claim-lint:ok: the corridor reads are cited in
-/// docs/planning/green-program/aarch64-testing/TTBR0-SHADOW-SLICE-2026-09-04.md
+/// planning/green-program/aarch64-testing/TTBR0-SHADOW-SLICE-2026-09-04.md (#786)
 ///
 /// That is issue #786: `launch_init_from_elf` installed init's root with a raw
 /// `msr`, the shadows still held the kernel root a preceding idle redirect had
@@ -507,7 +507,7 @@ fn restore_local_interrupts(daif: u64) {
 /// `0x8200000e`, a level-2 permission fault: the page is mapped by the kernel
 /// root's identity map but is not EL0-executable).
 /// claim-lint:ok: the corridor reads and the 7-function install census are in
-/// docs/planning/green-program/aarch64-testing/TTBR0-SHADOW-SLICE-2026-09-04.md
+/// planning/green-program/aarch64-testing/TTBR0-SHADOW-SLICE-2026-09-04.md
 ///
 /// Clearing `next_cr3` is part of the install, not a separate courtesy: after
 /// this call the architectural register is the decision, so a pending "switch

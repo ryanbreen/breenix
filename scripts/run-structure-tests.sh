@@ -17,7 +17,7 @@
 #
 # WHAT THIS DOES AND DOES NOT DO
 #
-# As of R191/PR-1 (docs/planning/green-program/gates/
+# As of R191/PR-1 (planning/green-program/gates/
 # GATE-TOOLING-STRUCTURE-PREFLIGHT-PR1-2026-09-06.md), this script DOES run in
 # a gate: docker/qemu/lib/gate-structure-preflight.sh's
 # gate_structure_preflight function calls it once per discovered

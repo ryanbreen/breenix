@@ -15,7 +15,7 @@ Clean room (O6, DEV-34(5), DEV-36(2)). The waitqueue (assessment area A1) is SUB
 design used only brief B1 (`docs/cleanroom/derivation-assessment.md`, Part B), the public signatures of
 `kernel/src/task/waitqueue.rs` (its `pub` lines) and its callers. It did not read that file's function
 bodies, the bodies of `block_current_for_io_publish`, `block_current_for_io_with_timeout` or
-`wake_waitqueue_thread` in `kernel/src/task/scheduler.rs`, the `docs/planning/f32*` documents, or Part A of
+`wake_waitqueue_thread` in `kernel/src/task/scheduler.rs`, the `planning/f32*` documents, or Part A of
 the assessment. Everything else here comes from:
 
 - our own code, which was read freely apart from the bodies listed above;

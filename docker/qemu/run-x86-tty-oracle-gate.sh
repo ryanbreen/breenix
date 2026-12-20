@@ -17,7 +17,7 @@ BREENIX_HOST_ARGS=("$@")
 # virtio-blk devices: UEFI image, placeholder, ext2 at index 2).
 #
 # claim-lint:ok: the arc's negative control,
-# docs/planning/745-x86-fork/serials/anti-vacuity-pre-fix-refused-gate-2026-09-02.txt,
+# planning/745-x86-fork/serials/anti-vacuity-pre-fix-refused-gate-2026-09-02.txt,
 # does NOT carry arm 14's own failure -- that boot ran a 13-arm build in
 # which cloexec_exec never executed (`[TTY_ORACLE:COMPLETE:pass=13:fail=0]`,
 # no cloexec_exec verdict line at all). What it carries is fork_smoke's own
@@ -62,7 +62,7 @@ source "$SCRIPT_DIR/lib/qemu-host-lock.sh"
 # happens to be current when each command runs (review finding F6 on #797).
 # claim-lint:ok: #797, diff-empty against origin/main except one line
 # (BUILD_LOG) that only gained quotes -- see
-# docs/planning/green-program/gates/GATE-TMP-BASEDIR-2026-09-05.md
+# planning/green-program/gates/GATE-TMP-BASEDIR-2026-09-05.md
 #
 # The absolute-path VALUE is not judged here -- that check is spent in the
 # BASE-DIR PREFLIGHT block right after the ERR trap is installed below
@@ -78,7 +78,7 @@ CURRENT_RUN_DIR=""
 # Every arm the oracle is required to report PASS for on x86 -- all 14,
 # matching aarch64 (see the header, #721/#745). 14 of 14 observed green on the
 # shipped profile, 25 boots running:
-# docs/planning/745-x86-fork/serials/tty-oracle-25boot-soak-2026-09-02.txt
+# planning/745-x86-fork/serials/tty-oracle-25boot-soak-2026-09-02.txt
 # tests/tty_oracle_structure.rs holds this list to the arms the oracle
 # actually drives on x86 (its own arch-aware census reads run()'s cfg
 # gates, not this array), so an arm can neither be dropped from the

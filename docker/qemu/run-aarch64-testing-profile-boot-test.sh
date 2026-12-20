@@ -48,7 +48,7 @@ BOOT_SECONDS="${BREENIX_TESTING_PROFILE_BOOT_SECONDS:-45}"
 # byte-for-byte, and the two per-gate overrides below still win when set.
 # claim-lint:ok: the pattern is copied from
 # docker/qemu/run-x86-boot-tests.sh:79-87 -- see
-# docs/planning/green-program/gates/GATE-TMP-BASEDIR-2026-09-05.md
+# planning/green-program/gates/GATE-TMP-BASEDIR-2026-09-05.md
 BREENIX_GATE_TMP="${BREENIX_GATE_TMP:-/tmp}"
 # Must be absolute: OUTPUT_ROOT is read both before and after the `cd` into
 # $BREENIX_ROOT that the build step performs, and a relative value would

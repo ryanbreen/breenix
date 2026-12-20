@@ -647,5 +647,5 @@ echo -e "${RED}FAIL:${NC} $ROOT_NAME runs inside CPU0's timer interrupt." >&2
 echo -e "${YELLOW}An allocation reached from there takes the heap allocator's" >&2
 echo -e "lock from interrupt context, and a report that has to allocate to be" >&2
 echo -e "written cannot be trusted to be written at all. See" >&2
-echo -e "docs/planning/green-program/failure-capture/PR-7-2026-09-06.md${NC}" >&2
+echo -e "planning/green-program/failure-capture/PR-7-2026-09-06.md${NC}" >&2
 exit 1

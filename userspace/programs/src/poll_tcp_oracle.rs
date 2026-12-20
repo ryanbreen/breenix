@@ -224,7 +224,7 @@ const LATE_MAX_LOST_SUSPECTED_ATTEMPTS: u32 = 2;
 /// correct, on-time return produces (#766): `returned` is stamped only once
 /// the parent is rescheduled, and that gap alone reached 543 ms past the
 /// nominal deadline in the specimen this arm used to fail the gate on
-/// (`docs/planning/green-program/sockets/serials/693-rca/x86-693rca-tcg3-boot18-late_woken_by_clock-user-20260902.txt`,
+/// (`planning/green-program/sockets/serials/693-rca/x86-693rca-tcg3-boot18-late_woken_by_clock-user-20260902.txt`,
 /// read by RCA section 5's own positive control as "late … but not lost").
 /// The kernel-side `[POLL_TCP_READY_LOST]` cannot speak to this boot either:
 /// it is gated on `ready_count == 0` (`kernel/src/syscall/handlers.rs:4165`)
@@ -631,7 +631,7 @@ const LATE_DRAIN_TIMEOUT_MS: i32 = 2_000;
 /// branch it took; these two stamps say WHEN it published, which is what
 /// separates a lost publication from one that had not happened yet.
 /// <!-- claim-lint:ok: the quoted sentence is #693's own text, verbatim; the
-///      RCA decided it 13 of 13 reproductions, docs/planning/green-program/
+///      RCA decided it 13 of 13 reproductions, planning/green-program/
 ///      sockets/693-RCA-2026-09-02.md §5. -->
 fn collect_late_payload(client: Fd, probe: &LostWakeProbe) -> Result<PeerStamps, Failure> {
     let mut buf = [0u8; LATE_MSG_LEN];

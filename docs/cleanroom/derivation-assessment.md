@@ -11,6 +11,8 @@ touches. It also covers the comments in current kernel code that say they
 "follow", "match" or "mirror" another system, which the scan's citation rules
 did not catch.
 
+The `planning/...` paths below name files in the local planning repository, which is not published.
+
 How to read it:
 
 - **Part A** gives the verdicts and their evidence. It is for the coordinator and
@@ -90,20 +92,20 @@ system.
 
 Signal 1 (a design doc walks the other system's code, then adopts its approach):
 
-- `docs/planning/f32-waitqueue/design.md:14-16` says the replacement "should look
+- `planning/f32-waitqueue/design.md:14-16` says the replacement "should look
   more like" the other system's waitqueues. Lines 18-42 then set out that system's
   two structures and the semantics of its prepare, wake and finish routines. Our
   design follows from that description (lines 125-134 and 159-216), using a TID
   queue in place of intrusive entries.
-- `docs/planning/f32c-waitqueue/ordering-audit.md:18-38` sets the cited source
+- `planning/f32c-waitqueue/ordering-audit.md:18-38` sets the cited source
   side by side with ours, routine by routine, by file and line. Lines 60-80 frame
   the fix as restoring that system's "ordering invariant" and finish "as in
   Linux".
-- `docs/planning/f32e-linux-prepare-to-wait/audit.md:31-46`: "shrink the waitqueue
+- `planning/f32e-linux-prepare-to-wait/audit.md:31-46`: "shrink the waitqueue
   critical section to the exact Linux shape". Each of its four steps cites the
   routine it mirrors: the state-publish barrier, the same-lock wake path, and the
   schedule-side state check.
-- `docs/planning/f32f-immediate-wake/decisions.md:4` scopes that run to "Linux-parity
+- `planning/f32f-immediate-wake/decisions.md:4` scopes that run to "Linux-parity
   immediate task-context waitqueue wake".
 
 Signal 2 (a commit or comment says the code matches or mirrors another system):
@@ -160,13 +162,13 @@ little there.
   - killable waits (9e0dd9b4);
   - the take-back of `BlockedOnIO` for #1244 (fe5a83bd).
 - The F32h design that would have adopted the other system's IRQ completion path
-  (`docs/planning/f32h-ahci-wake/proposal.md:127-195`, Option C) is not in the tree at 368e8c36.
+  (`planning/f32h-ahci-wake/proposal.md:127-195`, Option C) is not in the tree at 368e8c36.
   Interrupt wakes now go through our task-owned inbox (9520a3b0, R17).
 - The comments at `completion.rs:117`, `548` and `678` are comparison notes.
 
 ### A3. ARM64 idle/WFI gate and reschedule IPIs: TRIVIAL
 
-- `docs/planning/f32i-cpu0-wfi-wake/linux-audit.md` walks the other system's idle
+- `planning/f32i-cpu0-wfi-wake/linux-audit.md` walks the other system's idle
   loop, barriers, IPI dispatch and SGI send by file and line. `proposal.md:20-38`
   then proposes "a real Linux-style sleep gate", and F32j built it
   (`f32j-idle-sgi-admission/exit.md:29-51`).
@@ -180,10 +182,10 @@ little there.
 - The one design that would have followed the other system's structure, a
   target-CPU wake list driven by a function-call IPI (`proposal.md:52-80`; F32k), is
   not merged. Branch `f32k-ttwu-input-cursor` (91aa574d, 8cb108a9) is not an
-  ancestor of origin/main, and `docs/planning/f32k-validate/exit.md:9` records
+  ancestor of origin/main, and `planning/f32k-validate/exit.md:9` records
   "FAIL. Do not merge."
 - F16 found that our ISR wake path sent an SGI to each online CPU that looked idle
-  (`docs/planning/f16-scheduler-audit.md:156-183`). The fix removed that scan
+  (`planning/f16-scheduler-audit.md:156-183`). The fix removed that scan
   (lines 185-209). That is a bug found by comparison and fixed our own way.
 
 ### A4. GICv3 and the ARM generic timer: TRIVIAL
@@ -191,7 +193,7 @@ little there.
 The GIC work:
 
 - The sweeps compared register values and orders with the other system's GIC
-  driver (`docs/planning/ARM64_CPU0_SMP_INVESTIGATION.md:2786-2799, 2880-2892,
+  driver (`planning/ARM64_CPU0_SMP_INVESTIGATION.md:2786-2799, 2880-2892,
   2990-3002, 3087-3105`).
 - The results are spec-dictated programming:
   - redistributor discovery walks 128 KiB RD frames, matches `GICR_TYPER`
@@ -219,7 +221,7 @@ The timer work:
 - Choosing to mask rather than disable is one bit among the three acknowledge
   methods the manual offers. That is not substantive expression.
 - The comments at `timer_interrupt.rs:432`, `533`, `557` and `712` are comparison
-  notes. `docs/planning/f20e-audit-bisect/exit.md:68-72` likewise only notes that
+  notes. `planning/f20e-audit-bisect/exit.md:68-72` likewise only notes that
   the other system writes CVAL before CTL.
 
 This is the closest call in the TRIVIAL set. E9's tickless one-shot deadlines
@@ -241,7 +243,7 @@ rewrite this file anyway.
 
 - 5780377f (2026-04-21, "Linux-order PCI MSI programming") rewrote
   `Device::configure_msi` as a ten-step sequence that cited the other system's MSI
-  source by line (`docs/planning/f32t-xhci-msi/linux-ground-truth.md:44-81`). That
+  source by line (`planning/f32t-xhci-msi/linux-ground-truth.md:44-81`). That
   was SUBSTANTIVE when written.
 - e63a5ed6 (2026-10-17, #1695, closed) re-derived it from PCI Local Bus 3.0
   §6.8.1, with constants named for the specification's fields. It dropped the
@@ -253,12 +255,12 @@ rewrite this file anyway.
   91d5f17e (2026-10-18, #1743). A clean-room xHCI/HID driver replaced it
   (1e7c1496). The tracked `ehci-hcd.c` copy (361c5a6c) had no live consumer, and
   `kernel/src/drivers/usb/` no longer exists.
-- `docs/planning/green-program/sweeps/input-gui-aarch64-2026-09-06/` only records
+- `planning/green-program/sweeps/input-gui-aarch64-2026-09-06/` only records
   that history.
 
 ### A7. AHCI and block queuing: TRIVIAL
 
-- `docs/planning/f32h-ahci-wake/audit.md` walks the other system's AHCI interrupt,
+- `planning/f32h-ahci-wake/audit.md` walks the other system's AHCI interrupt,
   block-completion and wake paths. It concludes with a design that is not in the
   tree at 368e8c36 (A2).
 - `docs/artifacts/turn53-artifacts/p12-ahci-classification.md:92-120, 198-204`
@@ -368,7 +370,7 @@ Why this is a removal and not a rewrite:
   - synchronous signals are taken first (`constants.rs:168`);
   - stop handling (`delivery.rs:1542`);
   - group exit status (`1727`);
-  - the protected-init drop (`docs/planning/teardown-unification/DESIGN.md:1224-1236`,
+  - the protected-init drop (`planning/teardown-unification/DESIGN.md:1224-1236`,
     `PLAN.md:2634-2640`; kill(2): only signals init has handlers for reach it).
 - The teardown design's structure (tranches and registers) is ours.
 
@@ -385,7 +387,7 @@ Why this is a removal and not a rewrite:
 
 Facts:
 
-- `docs/planning/KTHREAD_IMPLEMENTATION_PLAN.md:495-513` lists the other system's
+- `planning/KTHREAD_IMPLEMENTATION_PLAN.md:495-513` lists the other system's
   kthread, workqueue, softirq and reclaim source files (and the FreeBSD kthread
   files) as references. It has no line-level citations and no routine-by-routine
   walk.
@@ -419,7 +421,7 @@ dispatch), or a standalone PR.
 
 ### A14. PTY and terminal job control: TRIVIAL
 
-- `docs/planning/PTY_IMPLEMENTATION_PLAN.md:846-851` is a references list (the
+- `planning/PTY_IMPLEMENTATION_PLAN.md:846-851` is a references list (the
   other system's and FreeBSD's PTY sources, POSIX and "The TTY Demystified").
 - The code is POSIX's General Terminal Interface plus documented behaviour.
   `kernel/src/tty/jobctl.rs:5` names the other system's access-check routine for
@@ -460,7 +462,7 @@ dispatch), or a standalone PR.
 
 ### A18. QEMU fork docs: out of scope
 
-`docs/planning/arm64-catchup/a3-*.md` and `a4-u7-ui-testing-baseline.md` analyse
+`planning/arm64-catchup/a3-*.md` and `a4-u7-ui-testing-baseline.md` analyse
 host-side QEMU behaviour for our separately built GPL QEMU fork (DEV-34(3) keeps
 it as a separate program). No Breenix code is built from them.
 
@@ -475,7 +477,7 @@ guidance DEV-35(3a) fixed. #3246 is merged at 368e8c36.
 Each brief stands alone. The rewriter reads only their brief, the specifications
 it names, the public signatures and callers it lists, and the tests it names. They
 do not open the existing function bodies of the files being replaced, the planning
-docs under `docs/planning/f16-*`, `f32*` or `f20e-*`, or Part A.
+docs under `planning/f16-*`, `f32*` or `f20e-*`, or Part A.
 
 ### B1. Thread sleep and wake primitive (inside E2)
 
@@ -741,23 +743,23 @@ Keep the guest-side cases in `kernel/src/task/softirq_tests.rs`, reworded.
 
 | Area | Files from the scan list |
 | --- | --- |
-| A1 | `docs/planning/f32-waitqueue/design.md`; `f32c-waitqueue/exit.md`, `ordering-audit.md`; `f32e-linux-prepare-to-wait/audit.md`, `exit.md`; `f32f-immediate-wake/audit.md`, `decisions.md`, `exit.md`, `scratchpad.md`; `kernel/src/task/waitqueue.rs`; `docs/planning/green-program/ipc/serials/813-c/{land2,reverify-960}/citation-audit.txt`, `813-c/source-citations.txt` (grep output that quotes our own waitqueue comment) |
-| A2 | `kernel/src/task/completion.rs`; `docs/planning/f32h-ahci-wake/proposal.md` (completion part) |
-| A3 | `docs/planning/f32i-cpu0-wfi-wake/linux-audit.md`, `linux-probe-validation.md`, `proposal.md`; `f32j-idle-sgi-admission/exit.md`, `prompt.md`; `f16-scheduler-audit.md`; `kernel/src/arch_impl/aarch64/context_switch.rs` (7313) |
-| A4 | `docs/planning/ARM64_CPU0_SMP_INVESTIGATION.md` (1660-1666, 2797-3096); `f20e-audit-bisect/exit.md`; `kernel/src/arch_impl/aarch64/gic.rs`; `kernel/src/arch_impl/aarch64/timer_interrupt.rs`; `docs/polling-allowlist.md` (38, 59) |
+| A1 | `planning/f32-waitqueue/design.md`; `f32c-waitqueue/exit.md`, `ordering-audit.md`; `f32e-linux-prepare-to-wait/audit.md`, `exit.md`; `f32f-immediate-wake/audit.md`, `decisions.md`, `exit.md`, `scratchpad.md`; `kernel/src/task/waitqueue.rs`; `planning/green-program/ipc/serials/813-c/{land2,reverify-960}/citation-audit.txt`, `813-c/source-citations.txt` (grep output that quotes our own waitqueue comment) |
+| A2 | `kernel/src/task/completion.rs`; `planning/f32h-ahci-wake/proposal.md` (completion part) |
+| A3 | `planning/f32i-cpu0-wfi-wake/linux-audit.md`, `linux-probe-validation.md`, `proposal.md`; `f32j-idle-sgi-admission/exit.md`, `prompt.md`; `f16-scheduler-audit.md`; `kernel/src/arch_impl/aarch64/context_switch.rs` (7313) |
+| A4 | `planning/ARM64_CPU0_SMP_INVESTIGATION.md` (1660-1666, 2797-3096); `f20e-audit-bisect/exit.md`; `kernel/src/arch_impl/aarch64/gic.rs`; `kernel/src/arch_impl/aarch64/timer_interrupt.rs`; `docs/polling-allowlist.md` (38, 59) |
 | A5 | `kernel/src/arch_impl/aarch64/context_switch.rs` (7022); `kernel/src/task/scheduler.rs` (2118, 5893, 7058); `kernel/src/task/thread.rs` |
-| A6 | `docs/planning/f32t-xhci-msi/linux-ground-truth.md` (MSI part); `docs/planning/green-program/sweeps/input-gui-aarch64-2026-09-06/EVIDENCE.md`, `evidence/source/482.txt`; `docs/polling-allowlist.md` (18) |
-| A7 | `docs/planning/f32h-ahci-wake/audit.md`; `docs/artifacts/turn53-artifacts/p12-ahci-classification.md`; `docs/planning/ARM64_CPU0_SMP_INVESTIGATION.md` (3258); `docs/polling-allowlist.md` (91, 111); `kernel/src/drivers/ahci/mod.rs` |
+| A6 | `planning/f32t-xhci-msi/linux-ground-truth.md` (MSI part); `planning/green-program/sweeps/input-gui-aarch64-2026-09-06/EVIDENCE.md`, `evidence/source/482.txt`; `docs/polling-allowlist.md` (18) |
+| A7 | `planning/f32h-ahci-wake/audit.md`; `docs/artifacts/turn53-artifacts/p12-ahci-classification.md`; `planning/ARM64_CPU0_SMP_INVESTIGATION.md` (3258); `docs/polling-allowlist.md` (91, 111); `kernel/src/drivers/ahci/mod.rs` |
 | A8 | `kernel/src/net/tcp.rs`; `kernel/src/socket/tcp.rs` |
 | A9 | `kernel/src/drivers/virtio/gpu_pci.rs`; the four `turn1-artifacts` copies added by fb9d81ef (removed by #3246) |
 | A10 | `kernel/src/drivers/virtio/net_pci.rs`; `docs/polling-allowlist.md` (28) |
-| A11 | `kernel/src/signal/{constants,delivery,types}.rs`; `kernel/src/syscall/signal.rs`; `kernel/src/interrupts.rs`; `docs/planning/teardown-unification/{DESIGN,PLAN}.md`; `docs/suites/README.md`; `userspace/programs/src/signal_test.rs` |
+| A11 | `kernel/src/signal/{constants,delivery,types}.rs`; `kernel/src/syscall/signal.rs`; `kernel/src/interrupts.rs`; `planning/teardown-unification/{DESIGN,PLAN}.md`; `docs/suites/README.md`; `userspace/programs/src/signal_test.rs` |
 | A12 | `kernel/src/ipc/mqueue.rs`; `kernel/src/ipc/mqueue/store.rs`; `kernel/src/ipc/sysv/{msg,sem,shm,state}.rs` |
-| A13 | `docs/planning/KTHREAD_IMPLEMENTATION_PLAN.md` (including the BSD lines 512-513) |
-| A14 | `docs/planning/PTY_IMPLEMENTATION_PLAN.md` (including the BSD line 850); `kernel/src/tty/jobctl.rs` |
+| A13 | `planning/KTHREAD_IMPLEMENTATION_PLAN.md` (including the BSD lines 512-513) |
+| A14 | `planning/PTY_IMPLEMENTATION_PLAN.md` (including the BSD line 850); `kernel/src/tty/jobctl.rs` |
 | A15 | `kernel/src/fs/procfs/pid_stat.rs` |
-| A16 | `kernel/src/process/{manager,process}.rs`; `kernel/src/syscall/{wait,epoll,socket,fs,userptr}.rs`; `kernel/src/socket/{opts,types}.rs`; `userspace/libc-suite/abi_check.c`; `userspace/programs/src/{suite_memory,suite_time}.rs`; `tests/libc_sched_cpuset_host.py`; `tests/stdio-host/support.rs`; `docs/planning/x86-smp/X86-SMP-CENSUS-PLAN-2026-09-05.md` (names our own `ap_trampoline.S`) |
+| A16 | `kernel/src/process/{manager,process}.rs`; `kernel/src/syscall/{wait,epoll,socket,fs,userptr}.rs`; `kernel/src/socket/{opts,types}.rs`; `userspace/libc-suite/abi_check.c`; `userspace/programs/src/{suite_memory,suite_time}.rs`; `tests/libc_sched_cpuset_host.py`; `tests/stdio-host/support.rs`; `planning/x86-smp/X86-SMP-CENSUS-PLAN-2026-09-05.md` (names our own `ap_trampoline.S`) |
 | A17 | `docs/gui/{e22-2-u9b,gpu-abi,gpu,gt710-c3a}.md`; `docs/gui/provenance/gt710-c5{a,c,d}-sources.json`; `kernel/assets/kepler/manifest.json`; `kernel/src/gpu/gk208/caps.rs`; `libs/gpu-abi/src/lib.rs`; `libs/gpu-abi/tests/gk208_contract.rs`; `tests/fixtures/gt710_shader_controls/provenance.json`; `tests/gt710_caps_test.rs` |
-| A18 | `docs/gui/qemu-gl.md`; `docs/planning/arm64-catchup/{a3-epoxy-blob,a3-fix-design,a3-qemu-fork,a4-u7-ui-testing-baseline}.md` |
+| A18 | `docs/gui/qemu-gl.md`; `planning/arm64-catchup/{a3-epoxy-blob,a3-fix-design,a3-qemu-fork,a4-u7-ui-testing-baseline}.md` |
 | A19 | `.agents/skills/breenix-interrupt-syscall-development/SKILL.md`; `.claude/commands/os-research.md`; `.claude/skills/os-research/SKILL.md` |
 | Removed copies | `docs/artifacts/turn1-artifacts/linux-probe/*` and `linux-source/*` (six files, removed by #3246; `ehci-hcd.c` and `virtio_input.c` came from 361c5a6c and had no live consumer: A6, and `virtio/input_mmio.rs` predates them and holds evdev UAPI) |

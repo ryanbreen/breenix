@@ -1,3 +1,0 @@
-   Compiling kernel v0.1.0 (<isolated-checkout-153>/kernel)
-   Compiling breenix v0.1.0 (<isolated-checkout-162>)
-    Finished `release` profile [optimized] target(s) in 14.96s

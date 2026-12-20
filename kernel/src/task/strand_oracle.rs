@@ -518,7 +518,7 @@ fn report_strand(
     // happened, so the ASID census rides this period too: the same sampling
     // kthread context rather than a hot path.
     // claim-lint:ok: 13 census lines in the first of 3 strict boots, in
-    // docs/planning/green-program/aarch64-testing/serials/asid-ratchet/03-strict-boot1-serial.txt
+    // planning/green-program/aarch64-testing/serials/asid-ratchet/03-strict-boot1-serial.txt
     #[cfg(target_arch = "aarch64")]
     crate::arch_impl::aarch64::ttbr0::emit_asid_census();
     // The pinned-placement census, on the same period and in the same sampling

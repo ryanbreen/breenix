@@ -1,1 +1,0 @@
-  Test 3: FAIL (see /tmp/breenix_gate_3/serial_kernel.log)

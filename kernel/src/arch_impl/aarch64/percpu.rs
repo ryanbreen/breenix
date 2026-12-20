@@ -92,7 +92,7 @@ fn percpu_stack_install_permitted(addr: u64, site: &'static Location<'static>) -
 /// the useful location is the dispatch site, not this helper's line.
 ///
 /// It takes a `CpuId`, not a `usize`: the round-4 RCA
-/// (`docs/planning/t3g-prb/PRB-R4-RCA-IDENTITY.md`) showed the predicate was
+/// (`planning/t3g-prb/PRB-R4-RCA-IDENTITY.md`) showed the predicate was
 /// already shared with the setter and the two sides still disagreed, because
 /// the producer spent an index captured before interrupts were masked while the
 /// setter re-read the hardware. A value of this type can only come from a
@@ -796,7 +796,7 @@ impl Aarch64PerCpu {
     /// claim-lint:ok: 17 of 17 Rust-side publishes of either shadow word are
     /// printed by `every_shadow_publish_has_an_accounted_asid -- --nocapture`,
     /// recorded in
-    /// docs/planning/green-program/aarch64-testing/serials/asid-ratchet/05-suite-green-with-census.txt;
+    /// planning/green-program/aarch64-testing/serials/asid-ratchet/05-suite-green-with-census.txt;
     /// the 2 stores this cannot see are the assembly ones in `syscall_entry.S`.
     #[inline(always)]
     pub unsafe fn set_next_cr3(val: u64) {

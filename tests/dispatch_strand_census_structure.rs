@@ -95,7 +95,7 @@ fn the_surviving_record_census_in_the_dispatch_path_is_pinned() {
     // per-function breakdown of where the survivors sit; nothing mechanically
     // enforces that breakdown, and no per-record listing is claimed by this test.
     // claim-lint:ok: the per-function breakdown is the table in
-    // docs/planning/green-program/sockets/775-CENSUS-EQUIVALENCE-2026-09-04.md.
+    // planning/green-program/sockets/775-CENSUS-EQUIVALENCE-2026-09-04.md (#775).
     let context_switch = read("kernel/src/interrupts/context_switch.rs");
     let records = log_records(&context_switch);
 
@@ -109,7 +109,7 @@ fn the_surviving_record_census_in_the_dispatch_path_is_pinned() {
     histogram.sort();
 
     // Moved consciously by PR-1 of the critical-path logging drain
-    // (docs/planning/green-program/gates/CRITICAL-PATH-DEBT-PR1-2026-09-06.md),
+    // (planning/green-program/gates/CRITICAL-PATH-DEBT-PR1-2026-09-06.md),
     // which deleted the sixteen H1 calls that file's classification table names:
     // 2 debug, 10 error and 4 info. 30 -> 14, and the `debug` row is gone
     // rather than present with a count of 0, because a level with no records
@@ -231,7 +231,7 @@ fn replacement_census_is_wired_to_save_restore_exit_heartbeat_and_completion() {
     // scheduler's timer-block primitive rather than on anything the rest of the
     // kernel has to do for it.
     // claim-lint:ok: 6 zero-feature production boots are recorded in
-    // docs/planning/green-program/sockets/serials/775/round4/production/.
+    // planning/green-program/sockets/serials/775/round4/production/.
     assert!(census.contains("kthread_run(census_thread_fn, \"kstrandd\")"));
     // Both automatic emitters run in every profile: a stranded production boot
     // that never completes must still publish fresh snapshots, so neither the
@@ -435,7 +435,7 @@ fn the_staleness_bound_has_exactly_one_copy_in_the_repository() {
     // maximum wake-to-dispatch overrun plus margin, and that maximum is read
     // out of the document the census header names rather than copied here. A
     // bound below it would fail the gate on a latency #766 already recorded.
-    let rca_relative = "docs/planning/green-program/sockets/693-RCA-2026-09-02.md";
+    let rca_relative = "testdata/serials/766-wake-dispatch-overrun.txt";
     let rca = read(rca_relative);
     let distribution = rca
         .lines()

@@ -5,7 +5,7 @@
 //! TLS mapping, the argv/envp/auxv frame, and the main thread. Until the
 //! builder inserts a row into the process table, nothing else can reach that
 //! address space, so every error exit in between owns its release.
-//! claim-lint:ok: docs/planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md
+//! claim-lint:ok: planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md (#588)
 //!
 //! Two guards cover the two halves of that window, and between them there is no
 //! fallible step:
@@ -14,22 +14,22 @@
 //!   (kernel/src/memory/process_memory.rs) owns the boxed table. That is the
 //!   same guard exec already uses, and EXEC_FAILED_RELEASE_ORACLE is the proof
 //!   of its exactness.
-//! claim-lint:ok: docs/planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md
+//! claim-lint:ok: planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md (#588)
 //! * Once the table has moved into a local Process, UnpublishedProcess owns the
 //!   whole partially-built process and releases its table through the same
 //!   never-installed path on drop.
-//! claim-lint:ok: docs/planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md
+//! claim-lint:ok: planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md
 //!
 //! UnpublishedProcess::commit is the only way to get the process back out, and
 //! it disarms the release. A table that reaches a process-table row is
 //! therefore never released here, and a table that does not reach one is never
 //! dropped Undecided.
-//! claim-lint:ok: docs/planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md
+//! claim-lint:ok: planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md (#588)
 //!
 //! The release is release_mapped_leaves followed by retire_bounded, with no
 //! cross-CPU liveness grace period: the address space was never installed in
 //! TTBR0_EL1 or CR3, so no other CPU can be walking it.
-//! claim-lint:ok: docs/planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md
+//! claim-lint:ok: planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md (#588)
 //!
 //! The user stack is pages the table owns (process_memory::map_new_user_stack),
 //! so release_mapped_leaves returns its frames with the table's other leaves.
@@ -84,7 +84,7 @@ impl Drop for UnpublishedProcess {
             // first, then the table frames and the root, with no cross-CPU
             // liveness grace period. from_box keeps the table where it is
             // instead of unboxing and reallocating it.
-            // claim-lint:ok: docs/planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md
+            // claim-lint:ok: planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md (#588)
             drop(UnpublishedPageTable::from_box(page_table, self.pid));
         }
     }

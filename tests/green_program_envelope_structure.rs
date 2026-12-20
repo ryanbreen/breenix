@@ -1,4 +1,4 @@
-//! Widening detector for `docs/planning/green-program/WORKLOAD-ENVELOPES.md` (R4).
+//! Widening detector for `planning/green-program/WORKLOAD-ENVELOPES.md` (R4).
 //!
 //! The green program's one revert (Filesystem x86/aarch64/blended, root cause #728)
 //! happened because Filesystem was declared green against an x86 image that had
@@ -428,7 +428,7 @@ fn boot_tests_registry_stays_kthread_only() {
 // all 125 non-Spawn arms byte-identical, and Spawn flipping from an ENOSYS stub to
 // a real handler dispatch -- the census the mutation proof below reproduces
 // generically DOES change across exactly the commit that mattered. Recorded in
-// docs/planning/green-program/WORKLOAD-ENVELOPES.md's Detector section and in the
+// planning/green-program/WORKLOAD-ENVELOPES.md's Detector section and in the
 // R4 fix round's build notes.
 // ---------------------------------------------------------------------------
 

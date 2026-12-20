@@ -233,7 +233,7 @@ source "$SCRIPT_DIR/lib/gate-structure-preflight.sh"
 # concurrent-lane launcher sets this to a per-clone directory instead.
 # claim-lint:ok: #797, diff-empty against origin/main except one line
 # (BUILD_LOG) that only gained quotes -- see
-# docs/planning/green-program/gates/GATE-TMP-BASEDIR-2026-09-05.md
+# planning/green-program/gates/GATE-TMP-BASEDIR-2026-09-05.md
 BREENIX_GATE_TMP="${BREENIX_GATE_TMP:-/tmp}"
 # Both values derived from it are computed here because report_gate_failure
 # below reads them, but neither is JUDGED here: the two preflight checks that
@@ -256,7 +256,7 @@ OUTPUT_DIR="$BREENIX_GATE_TMP/breenix_x86_prod_profile"
 # variable is now operator-controlled).
 # claim-lint:ok: #797 F7 -- 42/56-char measurements and the beast rejection
 # test for a deliberately oversized value are in
-# docs/planning/green-program/gates/GATE-TMP-BASEDIR-2026-09-05.md
+# planning/green-program/gates/GATE-TMP-BASEDIR-2026-09-05.md
 CONSOLE_SOCK_PATH="$OUTPUT_DIR/console.sock"
 QEMU_PID=""
 # #884 review F9: PROMPT_BEFORE/PROMPT_AFTER are intentionally left
@@ -293,9 +293,9 @@ CONSOLE_PROMPT_LITERAL='breenix> '
 
 # ---------------------------------------------------------------------------
 # Per-function PCI facts, asserted against this script's own bytes (green arc,
-# docs/planning/green-program/bus/BUS-X86-ENUM-GATE-2026-09-04.md). Before this
+# planning/green-program/bus/BUS-X86-ENUM-GATE-2026-09-04.md). Before this
 # arc this gate carried no device assertion of any kind
-# (docs/planning/green-program/nic-bus/CONFIRM-NIC-x86-2026-09-02.md section 3
+# (planning/green-program/nic-bus/CONFIRM-NIC-x86-2026-09-02.md section 3
 # named it the missing leg).
 #
 # The kernel prints facts and nothing else:
@@ -315,7 +315,7 @@ CONSOLE_PROMPT_LITERAL='breenix> '
 # kernel/src/drivers/pci.rs::dump_enumerated_functions() and of the
 # derivations below, both readable in this repo; the measured
 # zero-feature-profile visibility is in
-# docs/planning/green-program/bus/BUS-X86-ENUM-GATE-2026-09-04.md.
+# planning/green-program/bus/BUS-X86-ENUM-GATE-2026-09-04.md.
 #
 # The one table in this script that maps a QEMU device model to the identity
 # the kernel's PCI_FN line prints for it:
@@ -715,7 +715,7 @@ FORK_SMOKE_PARENT_REAPED_PREFIX='[FORK_SMOKE:PARENT_REAPED child='
 # silently pass, so this fails safe rather than fails quiet.
 # claim-lint:ok: run with CHILD_EXIT_CODE mutated 37 -> 38, this pin is the
 # assertion that reddens while PARENT_REAPED stays 1 and crash markers stay 0 --
-# docs/planning/745-x86-fork/serials/review-round-2/b1-mutation-child-exit-38-gate-FAIL.txt
+# planning/745-x86-fork/serials/review-round-2/b1-mutation-child-exit-38-gate-FAIL.txt (#745)
 FORK_SMOKE_PARENT_REAPED_CODE_LITERAL=' code=37]'
 # fork_smoke's own top-level process (the one init directly spawns and
 # reaps here) exits 0 via its normal `main()` return once the PARENT branch
@@ -780,7 +780,7 @@ POLL_BOUND_SECONDS=240
 # the span from `Serial command task started` to the LAST pinned marker.
 # claim-lint:ok: "every marker assertion below it" is this file's own assertion
 # block; the timings that bound them are in
-# docs/planning/745-x86-fork/serials/review-round-2/liveness-window-remeasure-2026-09-02.txt
+# planning/745-x86-fork/serials/review-round-2/liveness-window-remeasure-2026-09-02.txt (#745)
 #
 # RE-MEASURED post-#745 (precheck C13(b) made this mandatory, not conditional:
 # the previous figure was taken before run_fork_smoke() and before TTY arm 14 --
@@ -801,9 +801,9 @@ POLL_BOUND_SECONDS=240
 # margin over it, without the "order of magnitude" POLL_BOUND_SECONDS margin
 # above, which would make every gate run needlessly slow for a bound this tight
 # to the measured figure. Raw timing artifact:
-# docs/planning/745-x86-fork/serials/review-round-2/liveness-window-remeasure-2026-09-02.txt.
+# planning/745-x86-fork/serials/review-round-2/liveness-window-remeasure-2026-09-02.txt.
 # claim-lint:ok: every figure above is a first-appearance timestamp from that
-# one file, not an estimate: docs/planning/745-x86-fork/serials/review-round-2/liveness-window-remeasure-2026-09-02.txt
+# one file, not an estimate (#745): planning/745-x86-fork/serials/review-round-2/liveness-window-remeasure-2026-09-02.txt
 LIVENESS_STIMULUS_BYTE=$'\n'
 LIVENESS_WINDOW_SECONDS=60
 
@@ -1176,7 +1176,7 @@ for _ in $(seq 1 "$POLL_BOUND_SECONDS"); do
     # so an ordinary run is unaffected): breaks before `reached` can ever be
     # set true, driving control into report_gate_failure below (via the
     # verdict assertion further down), which drains before its own kill --
-    # see docs/planning/green-program/failure-capture/PR-5-2026-09-06.md.
+    # see planning/green-program/failure-capture/PR-5-2026-09-06.md.
     if [ -n "${BREENIX_X86_PROD_FORCE_FAIL:-}" ]; then
         break
     fi
@@ -1244,7 +1244,7 @@ CAPTURE_LINES="$(gcd_pass_report)"
 PROMPT_BEFORE=$(marker_count "$CONSOLE_PROMPT_LITERAL")
 # #884 proof knob: forces the just-sampled PROMPT_BEFORE to 0, reproducing
 # the host-contention shape #884 reports on a real boot. Unset by default.
-# See docs/planning/green-program/gates/X86-PROD-GATE-884-ROUND-2026-09-06.md.
+# See planning/green-program/gates/X86-PROD-GATE-884-ROUND-2026-09-06.md.
 [ -z "${BREENIX_X86_PROD_FORCE_PROMPT_ABSENT:-}" ] || PROMPT_BEFORE=0
 python3 - "$OUTPUT_DIR/console.sock" "$LIVENESS_STIMULUS_BYTE" <<'STIMULUS'
 import socket
@@ -1355,7 +1355,7 @@ test "$(marker_count "$PCI_FN_E1000_ID")" -eq "$EXPECTED_E1000"
 # BAR is in.
 # claim-lint:ok: mechanical description of the awk predicate on the next
 # lines; the mutation that reddens it is recorded in
-# docs/planning/green-program/bus/BUS-X86-ENUM-GATE-2026-09-04.md.
+# planning/green-program/bus/BUS-X86-ENUM-GATE-2026-09-04.md (#784).
 PCI_FN_FACT_VIOLATIONS=$(printf '%s\n' "$PCI_FN_LINES" \
     | grep -F -e "$PCI_FN_VIRTIO_BLK_ID" -e "$PCI_FN_E1000_ID" \
     | awk '

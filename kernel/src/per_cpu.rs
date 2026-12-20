@@ -1372,7 +1372,7 @@ pub fn in_exception_cleanup_context() -> bool {
 /// (`classify_no_progress_kind` below) is the replacement oracle; where "R113"
 /// tags a counter or a comment on the split, it names the ruling this is the
 /// answer to, not a second round of the same number.
-// claim-lint:ok: docs/planning/green-program/sockets/772-DIAG-2026-09-03.md
+// claim-lint:ok: planning/green-program/sockets/772-DIAG-2026-09-03.md (#772)
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DispatchProgress {
     /// The mark does not describe this frame: either no dispatch is recorded,
