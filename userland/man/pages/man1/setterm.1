@@ -10,6 +10,7 @@ Write the selected controls to standard output.
 Use \-\-cursor, \-\-linewrap, \-\-bold, \-\-reverse, or \-\-underline with on or off.
 Use \-\-foreground and \-\-background with a color name or default.
 Use \-\-clear with all or rest to erase the screen or the area after the cursor.
+.\" claim-lint:ok: userland/setterm/src/lib.rs takes "all" and "rest" as the --clear operands.
 Use \-\-reset to request the terminal reset sequence.
 On a console, \-\-blank followed by minutes sets the idle timeout.
 Zero disables blanking.

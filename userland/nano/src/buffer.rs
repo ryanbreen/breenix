@@ -26,9 +26,9 @@ impl std::fmt::Display for Kept {
     }
 }
 impl std::error::Error for Kept {}
-/// Write `bytes` beside `target` and rename it over the target. `Ok(None)`
-/// means the directory refused the file, or the owner of an existing target
-/// could not be restored; nothing was changed.
+/// Write `bytes` beside `target` and rename it over the target. An `Ok`
+/// without a file means the directory refused the file, or the owner of an
+/// existing target could not be restored, and the target is unchanged.
 fn rename_into(
     target: &Path,
     bytes: &[u8],
@@ -80,7 +80,7 @@ fn rename_into(
 }
 /// Overwrite `target` in place, which keeps its owner, mode, and links. The
 /// new text is written and synced to a private copy under `copies` first, so
-/// the target is never cut short before the text exists in full elsewhere.
+/// the target is overwritten only once the text exists in full elsewhere.
 /// The copy is removed after success and kept, as `Kept`, after a failure.
 fn write_in_place(target: &Path, bytes: &[u8], copies: &Path) -> io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;

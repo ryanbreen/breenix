@@ -32,7 +32,7 @@ When the directory refuses the temporary file, or the file belongs to another
 account or has several hard links, nano writes the file in place instead, so
 its owner, mode, and links stay as they were.
 It first writes and syncs the new text to a private copy in TMPDIR (or /tmp),
-and only then overwrites the file, so the original is never cut short before
+and only then overwrites the file, so the original is overwritten only once
 the new text exists in full elsewhere.
 The status line then reads "Wrote file in place", and the copy is removed.
 If writing in place fails, the status line names the copy that holds the new text.
