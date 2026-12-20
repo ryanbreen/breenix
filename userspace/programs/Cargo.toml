@@ -24,6 +24,8 @@ dynamic = ["breenix-suite/dynamic"]
 ui-suite-artifacts = ["libuitest/suite-artifacts"]
 
 [dependencies]
+bu-locale = { path = "../../userland/crates/bu-locale" }
+bu-sys = { path = "../../userland/crates/bu-sys" }
 init-client = { package = "init", path = "../../userland/init" }
 libcollab = { path = "../../libs/libcollab", features = ["net"] }
 smbfs = { path = "../../libs/smbfs" }

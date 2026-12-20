@@ -442,10 +442,15 @@ s.split(", ")               // ["Hello", "World!"]
 
 ### Tab Completion
 
-- **Command position**: Searches PATH for matching executables
-- **Argument position**: Searches current or specified directory for files
-- **Single match**: Completes fully (adds space for commands, `/` for directories)
-- **Multiple matches**: Shows all options and completes common prefix
+Press Tab on the first word to complete a builtin, a JavaScript alias, or an
+executable on `PATH`. In arguments or after a slash, Tab completes a path.
+It escapes spaces and shell punctuation and adds `/` to directories. Use
+`~` for your home directory, `~user` for another account's home directory,
+or `$` to complete an environment variable's name.
+
+If several names match, Tab inserts their common prefix. Press Tab again
+to see the choices and continue editing at the same cursor position.
+For more than 100 choices, press `y` to show the list or `n` to dismiss it.
 
 ### Expression Results
 
