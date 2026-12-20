@@ -58,6 +58,14 @@ impl Source<'_> {
     }
 }
 
+/// What the name of a member's output file comes from.
+enum Origin {
+    Unknown,
+    Input,
+    /// The compressed file. The name is relative to this directory.
+    Stored(PathBuf),
+}
+
 /// How one input names its members.
 struct Naming {
     /// Each member has a file of its own.
@@ -177,21 +185,23 @@ impl Run {
         })
     }
 
-    /// Where a member goes, and whether its name was known.
-    fn plain_path(&self, input: &Path, header: &Header, names: Names) -> (PathBuf, bool) {
+    /// Where a member goes.
+    fn plain_path(&self, input: &Path, header: &Header, names: Names) -> (PathBuf, Origin) {
         let base = match &self.opts.dir {
             Some(dir) => dir.as_path(),
             None => input.parent().unwrap_or(Path::new("")),
         };
         if names != Names::Input {
             if let Some(path) = stored(&header.name, names == Names::Path) {
-                return (base.join(path), true);
+                return (base.join(path), Origin::Stored(base.to_owned()));
             }
         }
         let name = input.file_name().unwrap_or_default().as_bytes();
         match self.known_suffix(name) {
-            Some((stem, extension, _)) => (base.join(joined(&name[..stem], extension)), true),
-            _ => (base.join(joined(name, b".raw")), false),
+            Some((stem, extension, _)) => {
+                (base.join(joined(&name[..stem], extension)), Origin::Input)
+            }
+            _ => (base.join(joined(name, b".raw")), Origin::Unknown),
         }
     }
 
@@ -215,11 +225,11 @@ impl Run {
     }
 
     /// Create the output file. The message says why it was skipped.
-    fn create(&mut self, source: &Source, target: &Path) -> Option<Output> {
+    fn create(&mut self, source: &Source, target: &Path, root: Option<&Path>) -> Option<Output> {
         let destination = Destination {
             target,
             force: self.opts.force,
-            parents: self.opts.mode == Mode::Decompress && self.opts.names == Names::Path,
+            root,
         };
         let same = source.meta.as_ref().is_some_and(|from| {
             fs::metadata(target).is_ok_and(|to| (from.dev(), from.ino()) == (to.dev(), to.ino()))
@@ -428,14 +438,13 @@ impl Run {
     }
 
     /// The name of the next member, which is the first one if `first` is set.
-    /// The flag says whether it is the name of a file that can be created.
     fn name(
         &mut self,
         source: &Source,
         header: &Header,
         first: bool,
         naming: &mut Naming,
-    ) -> (PathBuf, bool) {
+    ) -> (PathBuf, Origin) {
         let several = !first || header.flags & MULTIPART != 0;
         if several && naming.names == Names::Input && !naming.warned {
             naming.warned = true;
@@ -451,7 +460,7 @@ impl Run {
         }
         match source.path.filter(|_| naming.files) {
             Some(path) => self.plain_path(path, header, naming.names),
-            None => ("<stdout>".into(), false),
+            None => ("<stdout>".into(), Origin::Unknown),
         }
     }
 
@@ -485,7 +494,7 @@ impl Run {
         // No member replaces a file before the last one has passed.
         let mut waiting = Vec::new();
         loop {
-            let (path, known) = self.name(source, &header, first, &mut naming);
+            let (path, origin) = self.name(source, &header, first, &mut naming);
             let mut own = None;
             let mut skipped = false;
             let mut target = bytes(&path).to_vec();
@@ -493,10 +502,10 @@ impl Run {
                 target = single.display();
             }
             if to_files {
-                if known {
-                    own = self.create(source, &path);
-                } else {
-                    self.error(source.name(), "unknown suffix -- ignored");
+                match &origin {
+                    Origin::Unknown => self.error(source.name(), "unknown suffix -- ignored"),
+                    Origin::Input => own = self.create(source, &path, None),
+                    Origin::Stored(root) => own = self.create(source, &path, Some(root)),
                 }
                 skipped = own.is_none();
             }
@@ -684,7 +693,7 @@ impl Run {
                         None => path.to_owned(),
                     };
                     let suffix = self.opts.suffix.as_deref().unwrap_or(b".lzo");
-                    own = self.create(source, &joined(bytes(&name), suffix));
+                    own = self.create(source, &joined(bytes(&name), suffix), None);
                     if own.is_none() {
                         return false;
                     }
@@ -769,7 +778,7 @@ impl Run {
                         return;
                     }
                 }
-                single = self.create(&source, &target);
+                single = self.create(&source, &target, None);
                 if single.is_none() {
                     return;
                 }

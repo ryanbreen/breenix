@@ -227,6 +227,32 @@ fn members_replace_nothing_until_the_whole_input_passes() {
 }
 
 #[test]
+fn stored_paths_do_not_go_through_links() {
+    let dir = Dir::new("stored-links");
+    for name in ["sub", "sub/deep", "in", "outside", "outside/deep"] {
+        fs::create_dir(dir.path(name)).unwrap();
+    }
+    dir.write("sub/deep/data", b"payload\n", 0o644);
+    dir.good(&["-P", "-o", "in/a.lzo", "sub/deep/data"]);
+    let outside = dir.path("outside/deep/data");
+    symlink("../outside", dir.path("in/sub")).unwrap();
+    for args in [&["-dP", "in/a.lzo"][..], &["-dfP", "in/a.lzo"]] {
+        assert_eq!(dir.lzop(args).status.code(), Some(1), "{args:?}");
+        assert!(!outside.exists(), "{args:?}");
+        assert_eq!(fs::read_dir(dir.path("outside/deep")).unwrap().count(), 0);
+    }
+    // Missing directories are made, and a link as the last part is replaced.
+    fs::remove_file(dir.path("in/sub")).unwrap();
+    dir.good(&["-dP", "in/a.lzo"]);
+    let restored = dir.path("in/sub/deep/data");
+    assert_eq!(fs::read(&restored).unwrap(), b"payload\n");
+    fs::remove_file(&restored).unwrap();
+    symlink("/dev/null", &restored).unwrap();
+    dir.good(&["-dfP", "in/a.lzo"]);
+    assert!(fs::symlink_metadata(&restored).unwrap().is_file());
+}
+
+#[test]
 fn names_cannot_leave_the_directory() {
     let dir = Dir::new("names");
     dir.write("name", b"data\n", 0o644);

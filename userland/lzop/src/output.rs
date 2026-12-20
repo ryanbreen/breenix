@@ -1,6 +1,7 @@
 //! Output files. Data goes to a scratch file that takes the place of the
 //! target only after the last check, so a failure leaves the target alone.
 use bu_diag::FilterOutput;
+use bu_sys::Entry;
 use std::{
     fs::{self, File, Metadata, OpenOptions, Permissions},
     io::{self, BufWriter, Write},
@@ -24,6 +25,7 @@ enum Kind {
         scratch: bu_sys::ScratchFile,
         file: BufWriter<File>,
         target: PathBuf,
+        root: Option<PathBuf>,
         force: bool,
     },
 }
@@ -37,14 +39,94 @@ pub struct Finished {
     scratch: bu_sys::ScratchFile,
     id: (u64, u64),
     target: PathBuf,
+    root: Option<PathBuf>,
     force: bool,
 }
 
 pub struct Destination<'a> {
     pub target: &'a Path,
     pub force: bool,
-    /// Create missing directories of the target.
-    pub parents: bool,
+    /// Set if the part of the target below this directory comes from a
+    /// compressed file.
+    pub root: Option<&'a Path>,
+}
+
+/// A path as the last call names it: relative to an open directory, or whole.
+struct Place<'a> {
+    dir: Option<File>,
+    name: &'a Path,
+}
+
+impl<'a> Place<'a> {
+    /// Directories below `root` are opened one by one without following links,
+    /// and stay open, so that a stored path cannot lead out of `root`.
+    fn find(root: Option<&Path>, path: &'a Path, create: bool) -> io::Result<Self> {
+        let Some(root) = root else {
+            return Ok(Self {
+                dir: None,
+                name: path,
+            });
+        };
+        let outside = || io::Error::other("path outside the directory");
+        let below = path.strip_prefix(root).map_err(|_| outside())?;
+        let name = Path::new(below.file_name().ok_or_else(outside)?);
+        let start = if root.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            root
+        };
+        let mut dir = Entry {
+            parent: None,
+            name: start,
+        }
+        .pin_directory()?;
+        for part in below.parent().into_iter().flat_map(Path::components) {
+            let entry = Entry {
+                parent: Some(&dir),
+                name: part.as_ref(),
+            };
+            let next = match entry.pin_directory_nofollow() {
+                Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
+                    entry.create_directory(0o777)?;
+                    entry.pin_directory_nofollow()
+                }
+                other => other,
+            }?;
+            dir = next;
+        }
+        Ok(Self {
+            dir: Some(dir),
+            name,
+        })
+    }
+
+    fn entry(&self) -> Entry<'_> {
+        Entry {
+            parent: self.dir.as_ref(),
+            name: self.name,
+        }
+    }
+
+    /// Another name in the same directory.
+    fn beside<'b>(&'b self, path: &'b Path) -> Entry<'b> {
+        let name = match &self.dir {
+            Some(_) => path.file_name().map_or(path, Path::new),
+            None => path,
+        };
+        Entry {
+            parent: self.dir.as_ref(),
+            name,
+        }
+    }
+
+    fn holds(&self, scratch: &Path, id: (u64, u64)) -> io::Result<()> {
+        let status = self.beside(scratch).status()?;
+        if (status.st_dev, status.st_ino) == id {
+            Ok(())
+        } else {
+            Err(io::Error::other("output changed"))
+        }
+    }
 }
 
 impl Destination<'_> {
@@ -52,13 +134,17 @@ impl Destination<'_> {
         let Self {
             target,
             force,
-            parents,
+            root,
         } = *self;
-        if !force && fs::symlink_metadata(target).is_ok() {
-            return Err(io::ErrorKind::AlreadyExists.into());
+        let place = Place::find(root, target, true)?;
+        match place.entry().status() {
+            Ok(_) if !force => return Err(io::ErrorKind::AlreadyExists.into()),
+            Ok(status) if status.is_dir() => return Err(io::ErrorKind::IsADirectory.into()),
+            _ => {}
         }
         // Follow links here. /dev/stdout is often a link to a device or pipe.
-        if let Ok(meta) = fs::metadata(target) {
+        // A stored name does not choose a device, and replaces one.
+        if let (None, Ok(meta)) = (root, fs::metadata(target)) {
             if meta.is_dir() {
                 return Err(io::ErrorKind::IsADirectory.into());
             }
@@ -69,22 +155,21 @@ impl Destination<'_> {
                 });
             }
         }
-        if parents {
-            if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
-                fs::create_dir_all(parent)?;
-            }
-        }
         let serial = SCRATCH.fetch_add(1, Ordering::Relaxed);
         let mut temp = target.with_file_name(format!(".lzop-{}-{serial}", std::process::id()));
         if temp == target {
             temp.set_extension("tmp");
         }
         let (scratch, file) = bu_sys::ScratchFile::create(temp)?;
+        // The scratch file was made by its path, so look for it in the directory.
+        let meta = file.metadata()?;
+        place.holds(scratch.path(), (meta.dev(), meta.ino()))?;
         Ok(Output {
             kind: Kind::File {
                 scratch,
                 file: BufWriter::new(file),
                 target: target.to_owned(),
+                root: root.map(Path::to_owned),
                 force,
             },
         })
@@ -131,15 +216,16 @@ impl Output {
         mode: Option<u32>,
         time: Option<SystemTime>,
     ) -> io::Result<Option<Finished>> {
-        let (scratch, file, target, force) = match self.kind {
+        let (scratch, file, target, root, force) = match self.kind {
             Kind::Stdout(mut out) => return out.flush().map(|()| None),
             Kind::Device(..) => return Ok(None),
             Kind::File {
                 scratch,
                 file,
                 target,
+                root,
                 force,
-            } => (scratch, file, target, force),
+            } => (scratch, file, target, root, force),
         };
         let file = file.into_inner().map_err(io::IntoInnerError::into_error)?;
         if let Some(source) = source {
@@ -167,6 +253,7 @@ impl Output {
             scratch,
             id: (meta.dev(), meta.ino()),
             target,
+            root,
             force,
         }))
     }
@@ -179,15 +266,14 @@ impl Finished {
 
     /// Give the file its name.
     pub fn publish(&self) -> io::Result<()> {
-        let meta = fs::symlink_metadata(self.scratch.path())?;
-        if (meta.dev(), meta.ino()) != self.id {
-            return Err(io::Error::other("output changed"));
-        }
+        let place = Place::find(self.root.as_deref(), &self.target, false)?;
+        place.holds(self.scratch.path(), self.id)?;
+        let from = place.beside(self.scratch.path());
         if self.force {
-            fs::rename(self.scratch.path(), &self.target)
+            from.rename(&place.entry())
         } else {
             // Unlike rename, this fails if the target has appeared meanwhile.
-            fs::hard_link(self.scratch.path(), &self.target)
+            from.link_to(&place.entry())
         }
     }
 }
