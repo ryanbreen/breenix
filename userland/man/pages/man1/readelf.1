@@ -1,0 +1,30 @@
+.TH READELF 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+readelf \- inspect ELF64 objects
+.SH SYNOPSIS
+.B readelf [OPTIONS] FILE ...
+.SH DESCRIPTION
+Select one or more reports for each file.
+This reader accepts little-endian ELF64 files and checks table offsets against the file size.
+.SH OPTIONS
+.TP
+.B \-h, \-l, \-S, \-e
+Show the ELF header, program headers, section headers, or all three.
+Use \-W to keep header entries on one line.
+.TP
+.B \-s, \-\-dyn-syms
+List symbols, or select the dynamic symbol table alone.
+Use \-C for Itanium C++ names.
+.TP
+.B \-d, \-n, \-r
+Show dynamic entries, notes, or relocations. Unrecognized relocation types appear as UNKNOWN.
+.TP
+.B \-x SECTION, \-p SECTION
+Dump bytes in hexadecimal or list strings with their offsets.
+Select a section by name or decimal index.
+.TP
+.B \-a
+Combine the available reports.
+.SH LIMITS
+Version tables, section groups, and architecture-specific records have limited decoding.
+This command does not fetch debug information.

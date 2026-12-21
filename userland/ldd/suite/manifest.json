@@ -1,0 +1,59 @@
+{
+  "format": 1,
+  "program": "ldd",
+  "binary": "ldd",
+  "cases": [
+    {
+      "id": "static",
+      "source": "gnu",
+      "argv": [
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "verbose",
+      "source": "gnu",
+      "argv": [
+        "-v",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "unused",
+      "source": "gnu",
+      "argv": [
+        "-u",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "data",
+      "source": "gnu",
+      "argv": [
+        "-d",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "functions",
+      "source": "gnu",
+      "argv": [
+        "-r",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "sectionless",
+      "source": "manual",
+      "argv": [
+        "demo"
+      ],
+      "fixture": "sectionless"
+    }
+  ]
+}

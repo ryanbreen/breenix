@@ -1,0 +1,72 @@
+{
+  "format": 1,
+  "program": "nm",
+  "binary": "nm",
+  "cases": [
+    {
+      "id": "names",
+      "source": "gnu",
+      "argv": [
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "external",
+      "source": "gnu",
+      "argv": [
+        "-gU",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "undefined",
+      "source": "gnu",
+      "argv": [
+        "-u",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "numeric",
+      "source": "gnu",
+      "argv": [
+        "-nS",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "portable",
+      "source": "gnu",
+      "argv": [
+        "-AP",
+        "-t",
+        "d",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "dynamic",
+      "source": "gnu",
+      "argv": [
+        "-D",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "demangle",
+      "source": "gnu",
+      "argv": [
+        "-C",
+        "-j",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    }
+  ]
+}

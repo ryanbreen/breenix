@@ -1,0 +1,8 @@
+
+Symbol table '.symtab' contains 5 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND 
+     1: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT    2 $d
+     2: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT    2 entry
+     3: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND ext
+     4: 0000000000000008     0 NOTYPE  WEAK   DEFAULT    2 other
