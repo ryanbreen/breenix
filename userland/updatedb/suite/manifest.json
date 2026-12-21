@@ -39,6 +39,20 @@
       "tree": [
         "db"
       ]
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "--bogus"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "operand",
+      "argv": [
+        "extra"
+      ],
+      "source": "manual"
     }
   ]
 }

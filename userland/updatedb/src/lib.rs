@@ -31,8 +31,17 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
     let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
         Ok(p) => p,
-        Err(e) => return diag.usage_os(&e, 1),
+        Err(e) => {
+            return match unknown(&args) {
+                Some(word) => invalid(&diag, word),
+                None => diag.usage_os(&e, 1),
+            }
+        }
     };
+    // The reference names any word it does not take, operands included.
+    if let Some(word) = parsed.operands.first() {
+        return invalid(&diag, word);
+    }
     for o in &parsed.options {
         match o.name {
             "help" => return diag.help(HELP, 0),
@@ -44,6 +53,24 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         Ok(status) => ExitCode::from(status),
         Err(e) => diag.error(e, 1),
     }
+}
+
+/// The first option word that names no option, for the reference's wording.
+fn unknown(args: &[OsString]) -> Option<&OsStr> {
+    args.iter()
+        .map(OsString::as_os_str)
+        .take_while(|a| a.as_bytes() != b"--")
+        .find(|a| match a.as_bytes() {
+            [b'-', b'-', word @ ..] => bu_opt::long_option(OPTIONS, word).is_err(),
+            [b'-', flags @ ..] => !flags.is_empty() && flags.iter().any(|&c| c != b'v'),
+            _ => false,
+        })
+}
+
+fn invalid(diag: &bu_diag::Diagnostics, word: &OsStr) -> ExitCode {
+    let mut reason = OsString::from("invalid option ");
+    reason.push(word);
+    diag.usage_os(&reason, 1)
 }
 
 use bu_regex::Regex;
@@ -117,9 +144,6 @@ fn encode(mut out: impl Write, names: &[PathBuf]) -> io::Result<()> {
 }
 
 fn run(p: Parsed) -> io::Result<u8> {
-    if !p.operands.is_empty() {
-        return Err(io::Error::other("unexpected operand"));
-    }
     let mut local = std::env::var_os("LOCALPATHS").unwrap_or_else(|| "/".into());
     let mut prune = std::env::var_os("PRUNEPATHS")
         .unwrap_or_else(|| "/tmp /usr/tmp /var/tmp /afs /proc /sys /dev".into());

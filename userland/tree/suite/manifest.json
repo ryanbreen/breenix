@@ -34,6 +34,31 @@
       "source": "gnu",
       "fixture": "data"
     },
-    {"id": "raw-bytes", "argv": [{"hex": "642f61ff62e9"}], "source": "gnu"}
+    {"id": "raw-bytes", "argv": [{"hex": "642f61ff62e9"}], "source": "gnu"},
+    {
+      "id": "bad-level",
+      "argv": [
+        "-L",
+        "0"
+      ],
+      "source": "gnu",
+      "fixture": "data"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing-bytes",
+      "argv": [
+        {
+          "hex": "61ff62"
+        }
+      ],
+      "source": "gnu"
+    }
   ]
 }

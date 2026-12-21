@@ -1,3 +1,5 @@
-prune	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 updatedb.findutils	locate 4.10.0-3
-absolute	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 updatedb.findutils	locate 4.10.0-3
-pruned	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 updatedb.findutils	locate 4.10.0-3
+prune	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 updatedb.findutils	locate 4.10.0-3
+absolute	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 updatedb.findutils	locate 4.10.0-3
+pruned	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 updatedb.findutils	locate 4.10.0-3
+bad-option	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 /usr/bin/updatedb --bogus	locate 4.10.0-3; manual: bcapture runs the script as updatedb.findutils, whose fixed 'updatedb:' prefix it then cannot normalize to {prog}; run in the image unprivileged as /usr/bin/updatedb, the installed name, it printed these two lines on stderr with both program slots normalized, and exited 1
+operand	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 /usr/bin/updatedb extra	locate 4.10.0-3; manual: bcapture runs the script as updatedb.findutils, whose fixed 'updatedb:' prefix it then cannot normalize to {prog}; run in the image unprivileged as /usr/bin/updatedb, the installed name, it printed these two lines on stderr with both program slots normalized, and exited 1
