@@ -1,4 +1,4 @@
-# Breenix's overlay on Breenix Wonderland's userland/Cargo.toml.
+# Breenix's overlay on Wonderland's userland/Cargo.toml.
 #
 # scripts/wonderland-import.py writes userland/Cargo.toml from Wonderland's manifest.
 # It merges these members into Wonderland's members, in sorted order, and appends every
@@ -10,7 +10,7 @@
 members = ["bbench", "btest", "crates/breenix-versions", "crates/bsh", "demos", "init", "setconsole", "setlogcons"]
 
 # Breenix's overlay starts here: scripts/wonderland-import.py appends the tables of
-# userland/Cargo.breenix.toml after Breenix Wonderland's manifest. Change them there,
+# userland/Cargo.breenix.toml after Wonderland's manifest. Change them there,
 # and keep Wonderland's tables above this line.
 
 # The crypto and SSH transport live in libbreenix. Their per-byte loops
