@@ -1,15 +1,5 @@
-names	linux-unsupported	host lacks the facility
-names	macos-unsupported	host lacks the facility
 names	freebsd-unsupported	host lacks the facility
-oldest	linux-unsupported	host lacks the facility
-oldest	macos-unsupported	host lacks the facility
 oldest	freebsd-unsupported	host lacks the facility
-newest	linux-unsupported	host lacks the facility
-newest	macos-unsupported	host lacks the facility
 newest	freebsd-unsupported	host lacks the facility
-environment	linux-unsupported	host lacks the facility
-environment	macos-unsupported	host lacks the facility
 environment	freebsd-unsupported	host lacks the facility
-list-full	linux-unsupported	host lacks the facility
-list-full	macos-unsupported	host lacks the facility
 list-full	freebsd-unsupported	host lacks the facility

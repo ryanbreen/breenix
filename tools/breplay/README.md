@@ -80,6 +80,13 @@ The split filters and zless preprocessor use the shell. The which suite
 looks up executable metadata without launching the named programs. It
 uses the command's default search path unless the fixture supplies PATH.
 
+On Linux and macOS, process selectors use btest's two named workers.
+Each has a private executable, an acknowledgement pipe, and an exit pipe.
+The host supplies its own account and root ancestor for guest-specific
+fields. Commands that can change a worker require a reviewed argument
+sequence. On Linux, commands that inspect protected proc records inherit
+the same Landlock domain as their workers from a dedicated case thread.
+
 The `kill` and `renice` fixtures substitute the PID of a sandboxed `cat` reading from
 a private pipe. After the command exits, the runner requires the specified
 signal or a live child that exits successfully on EOF. On macOS and FreeBSD the nested

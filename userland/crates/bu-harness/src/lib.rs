@@ -4,6 +4,7 @@
 pub mod compare;
 pub mod daemon;
 pub mod peer;
+pub mod process_fixture;
 pub mod scratch;
 pub mod screen;
 pub mod terminal;
