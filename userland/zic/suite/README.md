@@ -22,6 +22,11 @@ stderr, and exit status against the reference reader on the reference files.
 The shorter `-V` and `-i` cases run both readers on Wonderland's slim files.
 
 The `slim` suite cases share a western zone that starts recurring in 2007.
+Before downloading tzdata, the host check runs the zic case and decodes
+`out/West` to check the explicit transition, local types, leap records,
+and recurring footer. Run just this check from the repository root with
+`nice -n 15 python3 -c 'from pathlib import Path; from userland.zic.check_tzdata import check_slim; check_slim(Path("userland/zic/suite"))'`.
+
 To generate the zdump fixture, put the two Leap records from the zic fixture
 in `leaps`, run Wonderland's `zic -b slim -L leaps -d out -` with the zic
 case's input, and encode `out/West` as hex. Capture both cases with

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -16,6 +17,33 @@ RELEASE = "2025b"
 DIGEST = "11810413345fc7805017e27ea9fa4885fd74cd61b2911711ad038f5d28d71474"
 REGIONS = "northamerica europe asia africa australasia southamerica antarctica etcetera backward".split()
 IMAGE = (Path(__file__).parent / "suite/golden/ORACLE").read_text().split()[1]
+
+
+def check_slim(suite):
+    case = next(c for c in json.loads((suite / "manifest.json").read_text())["cases"]
+                if c["id"] == "slim")
+    fixture = suite / "fixtures" / (case["fixture"] + ".json")
+    leaps, = json.loads(fixture.read_text())["entries"]
+    with tempfile.TemporaryDirectory(dir="target") as work:
+        (Path(work) / leaps["path"]).write_text(leaps["text"])
+        subprocess.run([Path("userland/target/debug/zic").resolve(), *case["argv"]],
+                       cwd=work, input=(suite / "inputs/slim.in").read_bytes(), check=True)
+        data = (Path(work) / "out/West").read_bytes()
+
+    # The slim file's second header describes its 64-bit block (RFC 8536).
+    header = data.index(b"TZif", 4)
+    counts = struct.unpack_from(">6I", data, header + 20)
+    if counts != (0, 0, 2, 1, 2, 8):
+        raise ValueError(f"West: unexpected TZif counts {counts}")
+    block = header + 44
+    transition = struct.unpack_from(">qBiBBiBB8s", data, block)
+    if transition != (1173596400, 1, -18000, 0, 0, -14400, 1, 4, b"WST\0WDT\0"):
+        raise ValueError("West: expected the March 2007 transition to WDT")
+    records = block + 9 + 2 * 6 + 8  # Transition, two local types, and names.
+    if struct.unpack_from(">qiqi", data, records) != (1435708800, 1, 1483228801, 2):
+        raise ValueError("West: unexpected leap times or corrections")
+    if data[records + 24:] != b"\nWST5WDT4,M3.2.0/2,M11.1.0/2\n":
+        raise ValueError("West: unexpected recurring footer")
 
 
 def capture(suite, binary, cases):
@@ -140,6 +168,7 @@ def check(root, style, leaps):
 
 if __name__ == "__main__":
     Path("target").mkdir(exist_ok=True)
+    check_slim(Path(__file__).with_name("suite"))
     root = Path(tempfile.mkdtemp(prefix="tzdata-", dir="target"))
     print(root, flush=True)
     prepare(root)
