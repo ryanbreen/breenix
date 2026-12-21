@@ -539,6 +539,17 @@ class WonderlandImportTest(unittest.TestCase):
             "scripts/mirror.py": "TOOL = 'tools/tool'\n",
             "userland/btest/run.py": "TOOL = 'tools/tool/Cargo.toml'\n",
             "userland/cat/notes.py": "TOOL = 'tools/tool/Cargo.toml'\n",
+            # D3: the dry run's test joined the path to `repository`, which the scan did
+            # not count as the repository's top. Each spelling the tree uses for it.
+            "tests/spelling_test.py": (
+                "from pathlib import Path\n"
+                "repository = Path(__file__).resolve().parents[1]\n"
+                "REPO = root = BREENIX_ROOT = repository\n"
+                "A = repository / 'tools/tool/Cargo.toml'\n"
+                "B = REPO / 'tools/tool'\n"
+                "C = self.root / 'tools/tool'\n"
+                "D = BREENIX_ROOT / 'tools/tool/Cargo.toml'\n"
+                "E = crate / 'tools/tool/Cargo.toml'\n"),
         })
         deleted = "which the cut deletes"
         code, findings, stderr = self.carve_findings()
@@ -547,12 +558,16 @@ class WonderlandImportTest(unittest.TestCase):
             f"tests/boundary_test.py:4: names tools/tool/Cargo.toml, {deleted}",
             f"scripts/safety.py:1: names tools/tool/Cargo.toml, {deleted}",
             f"userland/btest/run.py:1: names tools/tool/Cargo.toml, {deleted}",
+            f"tests/spelling_test.py:4: names tools/tool/Cargo.toml, {deleted}",
+            f"tests/spelling_test.py:5: names tools/tool, {deleted}",
+            f"tests/spelling_test.py:6: names tools/tool, {deleted}",
+            f"tests/spelling_test.py:7: names tools/tool/Cargo.toml, {deleted}",
         })
         # The test reads the moving packages from the rules, as the real one now does.
         write(self.breenix, {"tests/boundary_test.py": "MOVES = 'scripts/wonderland.tsv'\n"})
         code, findings, stderr = self.carve_findings()
         self.assertNotIn(f"tests/boundary_test.py:4: names tools/tool/Cargo.toml, {deleted}", findings)
-        self.assertEqual(len(findings), 2, findings)
+        self.assertEqual(len(findings), 6, findings)
 
     def test_listing_and_digest_keep_path_bytes(self):
         spec = importlib.util.spec_from_file_location("wonderland_import", TOOL)

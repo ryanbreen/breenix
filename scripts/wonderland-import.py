@@ -671,6 +671,9 @@ RUST_LEXEME = re.compile(r'(//[^\n]*|/\*.*?\*/)|(\bb?r(#*)".*?"\3|b?"(?:\\.|[^\\
 OUTER_ATTRIBUTE, INNER_ATTRIBUTE = re.compile(r"#!?\["), re.compile(r"\s*#!\[")
 # The hosts Wonderland builds and tests on.
 HOSTS = ("macos", "linux", "freebsd")
+# The names Python code in the tree binds to the repository's top (ROOT, root, REPO,
+# repo, repository, BREENIX, BREENIX_ROOT, and the like), compared in lower case.
+REPOSITORY_NAMES = {"root", "repo", "repo_root", "repository", "breenix", "breenix_root"}
 
 
 class Side:
@@ -798,7 +801,8 @@ def compiled_on_hosts(text, code, position):
 
 def repository_base(tokens, end):
     """Whether the operand that ends before tokens[end] (the left side of a /) reaches
-    the repository's top: it names ROOT, __file__, or parents."""
+    the repository's top: it names __file__, parents, or a name the tree gives the top
+    (REPOSITORY_NAMES, in any case)."""
     depth = 0
     for token in reversed(tokens[:end]):
         if token.type == tokenize.OP and token.string in ")]}":
@@ -810,7 +814,8 @@ def repository_base(tokens, end):
         elif depth == 0 and (token.type in (tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT)
                              or token.type == tokenize.OP and token.string in ",=:"):
             return False
-        if token.type == tokenize.NAME and token.string in ("ROOT", "__file__", "parents"):
+        if token.type == tokenize.NAME and (token.string in ("__file__", "parents")
+                                            or token.string.lower() in REPOSITORY_NAMES):
             return True
     return False
 
