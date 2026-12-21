@@ -324,6 +324,9 @@ fn process_table(program: &str) -> bool {
             | "slabtop"
             | "iostat"
             | "pidstat"
+            // CPU counters, and the activity collector's samples.
+            | "mpstat"
+            | "sadc"
             // Open files, descriptors, and locks under each process.
             | "lsof"
             | "lsfd"
