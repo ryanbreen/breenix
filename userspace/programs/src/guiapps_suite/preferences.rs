@@ -20,8 +20,10 @@ const SPACE: u16 = 57;
 const DOWN: u16 = 108;
 /// The users suite's wheel fixture, the image's only administrator.
 const UW: &str = "uw";
-const UA_UID: u32 = 2001;
-const UW_UID: u32 = 2003;
+/// The uid the UI harness runs a user's app as (root's 0 aside): the
+/// desktop session's account. Each case that drives the window as a user
+/// makes that user at this uid.
+const SESSION_UID: &str = "1000";
 
 fn node<'a>(tree: &'a Tree, key: &str) -> Option<&'a Value> {
     if tree.root.key == key {
@@ -173,9 +175,10 @@ struct Account {
 }
 
 impl Account {
+    /// The session's account for one case: `name` at `SESSION_UID`.
     fn add(name: &'static str, password: &str, admin: bool) -> Result<Account, String> {
         let _ = tool("/usr/sbin/userdel", &["-r", name]);
-        tool("/usr/sbin/useradd", &["-m", "-s", "/bin/bsh", name])?;
+        tool("/usr/sbin/useradd", &["-m", "-s", "/bin/bsh", "-u", SESSION_UID, name])?;
         let account = Account { name };
         ac::change_password(Path::new("/"), name, b"", password.as_bytes())?;
         if admin {
@@ -196,6 +199,15 @@ impl Account {
 impl Drop for Account {
     fn drop(&mut self) {
         let _ = tool("/usr/sbin/userdel", &["-r", self.name]);
+    }
+}
+
+/// Puts a fixture account back in wheel when the case ends.
+struct Readmit(&'static str);
+
+impl Drop for Readmit {
+    fn drop(&mut self) {
+        let _ = tool("/usr/sbin/usermod", &["-aG", "wheel", self.0]);
     }
 }
 
@@ -368,7 +380,8 @@ pub fn add_admin_remove() -> CaseResult {
 
 pub fn non_admin_refused() -> CaseResult {
     // The window offers a standard account only its own password.
-    let mut t = launch("users", UA_UID)?;
+    let standard = Account::add("pfstd", "standard-pass1", false)?;
+    let mut t = launch("users", standard.uid()?)?;
     let tree = t.wait_tree(|tree| node(tree, "users").is_some())?;
     for key in ["add-user", "set-password", "admin", "remove-user"] {
         let b = button(&tree, key);
@@ -409,9 +422,17 @@ pub fn last_admin_kept() -> CaseResult {
     if wheel_members()? != [UW] {
         return Err(format!("wheel is not the uw fixture alone: {:?}", wheel_members()?).into());
     }
-    let mut t = launch("users", UW_UID)?;
+    // The window runs as the session's account, so for this case that
+    // account replaces uw as wheel's only member; uw goes back afterwards.
+    tool("/usr/bin/gpasswd", &["-d", UW, "wheel"])?;
+    let _uw_back = Readmit(UW);
+    let last = Account::add("pflast", "last-pass1", true)?;
+    if wheel_members()? != [last.name] {
+        return Err(format!("wheel is not pflast alone: {:?}", wheel_members()?).into());
+    }
+    let mut t = launch("users", last.uid()?)?;
     t.wait_tree(|tree| node(tree, "users").is_some_and(|v| v["admin"] == true))?;
-    select(&mut t, UW)?;
+    select(&mut t, last.name)?;
     let tree = t.wait_tree(|tree| button(tree, "admin")["disabled"] == "last-admin")?;
     if button(&tree, "remove-user")["disabled"] != "yourself" {
         return Err(format!("remove-user for yourself: {}", button(&tree, "remove-user")).into());
@@ -419,18 +440,19 @@ pub fn last_admin_kept() -> CaseResult {
     t.finish()?;
     let files = account_files()?;
     let offset = auth_log_len();
-    for (op, fields) in [("remove-user", &[&b""[..], b"uw"][..]), ("set-admin", &[&b""[..], b"uw", b"0"][..])] {
+    let login = last.name.as_bytes();
+    for (op, fields) in [("remove-user", &[&b""[..], login][..]), ("set-admin", &[&b""[..], login, b"0"][..])] {
         let (code, line) = helper(None, op, fields)?;
         if code != 1 || line != "bprefs-helper: the last administrator cannot be removed or demoted" {
-            return Err(format!("{op} uw as root: exit {code}: {line}").into());
+            return Err(format!("{op} {} as root: exit {code}: {line}", last.name).into());
         }
     }
-    if account_files()? != files || wheel_members()? != [UW] {
+    if account_files()? != files || wheel_members()? != [last.name] {
         return Err("a refused request changed the account files".into());
     }
     let lines = helper_lines(offset)?;
-    logged(&lines, "root", UW, "refused:last-admin", "remove-user")?;
-    logged(&lines, "root", UW, "refused:last-admin", "set-admin")?;
+    logged(&lines, "root", last.name, "refused:last-admin", "remove-user")?;
+    logged(&lines, "root", last.name, "refused:last-admin", "set-admin")?;
     Ok(())
 }
 
