@@ -1,0 +1,13 @@
+Usage: fixtured [OPTION]... DIRECTORY
+Serve the fixture in DIRECTORY/fixture.tsv until killed.
+
+  -l, --listen=ADDRESS  bind every service on ADDRESS (default: loopback)
+  -c, --check           read the fixture, list its services, and exit
+      --help            display this help and exit
+      --version         output version information and exit
+
+Each service row names a protocol (http, ftp, tftp, telnet, dns, whois, nc),
+a port, and what it answers. Once every socket is bound, fixtured prints one
+line per socket, then 'ready'. The one connection it opens is active-mode
+FTP data, to the address its control connection came from; PORT or EPRT
+naming any other address gets reply 501.

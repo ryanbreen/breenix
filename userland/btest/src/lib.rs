@@ -13,7 +13,8 @@ mod selection;
 mod vt;
 
 use bu_case::{identifier, json::Json, package_name, Suite};
-use bu_harness::{peer, process_fixture, terminal};
+use bu_fixture::peer;
+use bu_harness::{process_fixture, terminal};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;

@@ -1,0 +1,4 @@
+Domain Name: EXAMPLE.TEST
+Registrar: Fixture Registry
+Name Server: NS1.EXAMPLE.TEST
+Status: reserved for testing

@@ -701,7 +701,7 @@ HERE = ".".join(("127", "0", "0", "1"))
 
 
 def fetch(name, text, port, *, argv=("-q",), path=b"/note", login=b"http://", **more):
-    """One download from the peer in userland/crates/bu-harness/src/advisory.rs."""
+    """One download from the peer in userland/crates/bu-fixture/src/peer/advisory.rs."""
     more["env"] = {"LOOPBACK_PEER": "1"}
     case("wget", name, text, [*argv, Hex(login + f"{HERE}:{port}".encode() + path)], files=KEPT, **more)
 

@@ -529,3 +529,6 @@ logoutd	-R	-R:,--root: -h,--help
 #witness	ntpd	-c	minsane	-q	-c	sane.conf
 #witness	ntpd	-g	ignored	-qg	-c	full.conf
 #witness	ntpd	-n	foreground	-n	-c	full.conf
+# The integration battery runner and its fixture server (userland/batteries).
+battery	-p --sh -n -r --check	-p:,--path: --sh: --fixtured: --reference-path: --reference-sh: -n:,--runs: -r:,--record: --step-limit: --check --coverage: --json -k,--keep --help --version
+fixtured	-l -c	-l:,--listen: -c,--check --help --version
