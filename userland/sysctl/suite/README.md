@@ -7,12 +7,8 @@ of [the input file](inputs/config.in). The command and stdin cases write a tempo
 that default within the same invocation. Verify the file again before
 releasing the lock, including on a failed run.
 
-The Linux reference container cannot change UTS fields. Four manual
-cases check those writes and Breenix's own help. Four more manual cases,
-named `tree-`, run unprivileged on macOS, Linux, and Breenix:
-`BREENIX_SYSROOT` points sysctl at the recorded tree in
-[fixtures/tree.json](fixtures/tree.json), so `-a`, `-n`, `-w`, and `-p`
-read and write that copy, not the live system. The other cases use
+The Linux reference container cannot change UTS fields. The four manual
+cases check those writes and Breenix's own help. The other cases use
 `bcapture --linux`. The system case restricts writes to a nonexistent key.
 The host test uses a private tree to check actual configuration precedence.
 

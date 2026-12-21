@@ -1,3 +1,0 @@
-kernel.domainname = (none)
-kernel.ostype = Linux
-vm.dirty_ratio = 20

@@ -284,9 +284,7 @@ fn run(args: &[OsString], root: &Path, out: &mut dyn Write) -> io::Result<bool> 
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     bu_sys::restore_sigpipe();
     let args: Vec<_> = argv.skip(1).collect();
-    // A recorded proc(5) tree for the suites, as prtstat and pslog take.
-    let root = std::env::var_os("BREENIX_SYSROOT").unwrap_or_else(|| "/".into());
-    match run(&args, Path::new(&root), &mut io::stdout().lock()) {
+    match run(&args, Path::new("/"), &mut io::stdout().lock()) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {

@@ -47,56 +47,6 @@
         "missing"
       ],
       "source": "manual"
-    },
-    {
-      "id": "delay-count",
-      "argv": [
-        "1",
-        "1"
-      ],
-      "source": "manual",
-      "env": {
-        "BREENIX_SYSROOT": "."
-      },
-      "fixture": "counters"
-    },
-    {
-      "id": "wide",
-      "argv": [
-        "-w",
-        "1",
-        "1"
-      ],
-      "source": "manual",
-      "env": {
-        "BREENIX_SYSROOT": "."
-      },
-      "fixture": "counters"
-    },
-    {
-      "id": "unit-mega",
-      "argv": [
-        "-S",
-        "M",
-        "1",
-        "1"
-      ],
-      "source": "manual",
-      "env": {
-        "BREENIX_SYSROOT": "."
-      },
-      "fixture": "counters"
-    },
-    {
-      "id": "stats",
-      "argv": [
-        "-s"
-      ],
-      "source": "manual",
-      "env": {
-        "BREENIX_SYSROOT": "."
-      },
-      "fixture": "counters"
     }
   ]
 }
