@@ -2138,10 +2138,13 @@ name = "curl"
 version = "0.1.1"
 dependencies = [
  "bu-diag",
+ "bu-ftp",
  "bu-http",
  "bu-inet",
  "bu-opt",
  "bu-sys",
+ "bu-tftp",
+ "bu-time",
  "bu-tls",
 ]
 

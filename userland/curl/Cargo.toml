@@ -10,6 +10,9 @@ workspace = true
 
 [dependencies]
 bu-diag = { path = "../crates/bu-diag" }
+bu-ftp = { path = "../crates/bu-ftp" }
+bu-tftp = { path = "../crates/bu-tftp" }
+bu-time = { path = "../crates/bu-time" }
 bu-inet = { path = "../crates/bu-inet" }
 bu-opt = { path = "../crates/bu-opt" }
 bu-http = { path = "../crates/bu-http" }
