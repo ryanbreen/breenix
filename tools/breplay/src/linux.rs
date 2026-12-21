@@ -335,6 +335,8 @@ fn process_table(program: &str) -> bool {
             | "lslocks"
             // Socket tables under /proc/net, and their owners for -p.
             | "ss"
+            // A stop selected by --user alone reads process owners from proc(5).
+            | "start-stop-daemon"
     )
 }
 

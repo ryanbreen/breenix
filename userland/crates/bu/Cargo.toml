@@ -469,14 +469,6 @@ openvt = { path = "../../openvt" }
 setfont = { path = "../../setfont" }
 setkeycodes = { path = "../../setkeycodes" }
 showkey = { path = "../../showkey" }
-[target.'cfg(target_os = "breenix")'.dependencies]
-fadvise = { path = "../../fadvise" }
-ipcmk = { path = "../../ipcmk" }
-lsclocks = { path = "../../lsclocks" }
-prlimit = { path = "../../prlimit" }
-switch_root = { path = "../../switch_root" }
-telinit = { path = "../../telinit" }
-cron = { path = "../../cron" }
 crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
 start-stop-daemon = { path = "../../start-stop-daemon" }
@@ -487,6 +479,14 @@ poweroff = { path = "../../poweroff" }
 killall5 = { path = "../../killall5" }
 watchdog = { path = "../../watchdog" }
 runlevel = { path = "../../runlevel" }
+[target.'cfg(target_os = "breenix")'.dependencies]
+fadvise = { path = "../../fadvise" }
+ipcmk = { path = "../../ipcmk" }
+lsclocks = { path = "../../lsclocks" }
+prlimit = { path = "../../prlimit" }
+switch_root = { path = "../../switch_root" }
+telinit = { path = "../../telinit" }
+cron = { path = "../../cron" }
 expiry = { path = "../../expiry" }
 lslogins = { path = "../../lslogins" }
 logoutd = { path = "../../logoutd" }
