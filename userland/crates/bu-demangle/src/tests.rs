@@ -14,10 +14,14 @@ fn template_substitutions_and_qualifiers() {
 }
 
 #[test]
+fn source_name_length_counts_bytes() {
+    assert_eq!(demangle(b"_Z1\xff", true), b"\xff");
+}
+
+#[test]
 fn invalid_names_are_preserved() {
     for name in [
-        b"_Z1\xff".as_slice(),
-        b"_Z1fS0_",
+        b"_Z1fS0_".as_slice(),
         b"_Z99999999999999999999999999999",
         b"_ZN3fooEv,",
     ] {

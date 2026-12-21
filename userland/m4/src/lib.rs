@@ -782,11 +782,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rescans_across_an_expansion_boundary() {
+    fn rescanning_only_forwards_explicit_arguments() {
         let mut m = Processor::new(Vec::new(), false, false);
         m.process(
             b"stdin",
             b"define(`pair',`<$1,$2>')define(`name',`pair')name(`a,b',`\xff')",
+        )
+        .unwrap();
+        assert_eq!(m.out, b"<,>");
+
+        let mut m = Processor::new(Vec::new(), false, false);
+        m.process(
+            b"stdin",
+            b"define(`pair',`<$1,$2>')define(`name',`pair($@)')name(`a,b',`\xff')",
         )
         .unwrap();
         assert_eq!(m.out, b"<a,b,\xff>");
