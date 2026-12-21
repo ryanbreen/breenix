@@ -33,7 +33,16 @@ fn words(line: &[u8]) -> Result<Vec<Vec<u8>>> {
 }
 
 impl Disk {
+    fn fast_link<'a>(&self, inode: &'a [u8]) -> Option<&'a [u8]> {
+        let len = long(inode, 4);
+        let acl_sectors = if long(inode, 104) == 0 { 0 } else { self.size / 512 };
+        (word(inode, 0) >> 12 == 10 && len <= 60 && long(inode, 28) == acl_sectors)
+            .then(|| &inode[40..40 + len])
+    }
     fn pointers(&self, f: &mut File, inode: &[u8]) -> Result<Vec<usize>> {
+        if self.fast_link(inode).is_some() {
+            return Ok(Vec::new());
+        }
         let n = long(inode, 4).div_ceil(self.size);
         if n > 12 + self.size / 4 || (word(inode, 0) >> 12 == 8 && long(inode, 108) != 0) {
             return Err(Error::other("file exceeds single-indirect addressing"));
@@ -148,6 +157,11 @@ impl Disk {
                 .map_err(|_| bad())?;
             writeln!(out, "{key}: 0x{sec:08x} -- {date}")?;
         }
+        if let Some(target) = self.fast_link(&b) {
+            out.write_all(b"Fast link dest: \"")?;
+            out.write_all(target)?;
+            return writeln!(out, "\"");
+        }
         let blocks = self.pointers(f, &b)?;
         let list: Vec<_> = blocks
             .iter()
@@ -251,6 +265,10 @@ impl Session {
                         let blocks=d.pointers(f,&b)?;
                         let mut file=if cmd==b"dump"{Some(destination(f,OsStr::from_bytes(arg(1)?))?)}else{None};
                         if let Some(dest)=&file{dest.set_len(0)?}
+                        if let Some(target)=d.fast_link(&b){
+                            if let Some(dest)=&mut file{dest.write_all(target)?}
+                            else if cmd==b"cat"{out.write_all(target)?}
+                        }
                         let mut left=long(&b,4);
                         for block in blocks{
                             if cmd==b"blocks"{if block!=0{write!(out,"{block} ")?}continue}

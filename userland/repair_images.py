@@ -24,6 +24,18 @@ class Repair(unittest.TestCase):
         self.assertEqual(p.returncode == 0, success, p.stderr)
         return p.stdout
 
+    def test_inline_link(self):
+        image = bytearray(self.original)
+        inode = 5 * 1024 + 10 * 128
+        image[inode:inode + 8] = bytes.fromhex("ffa1000006000000")
+        image[inode + 40:inode + 46] = b"target"
+        self.disk.write_bytes(image)
+        self.assertIn(b'Fast link dest: "target"\n', self.command("debugfs", "-R", "stat <11>", "disk"))
+        self.assertEqual(self.command("debugfs", "-R", "cat <11>", "disk"), b"target")
+        self.command("debugfs", "-R", "dump <11> dest", "disk")
+        self.assertEqual((self.root / "dest").read_bytes(), b"target")
+        self.assertEqual(self.command("debugfs", "-R", "blocks <11>", "disk"), b"\n")
+
     def test_undo_and_mismatch(self):
         self.command("debugfs", "-w", "-z", "log", "-R", b"set_super_value volume_name A\xff", "disk")
         changed = self.disk.read_bytes()
