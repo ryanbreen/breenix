@@ -7,8 +7,9 @@
 #               import never writes it, and Wonderland must not contain it. Each owned
 #               package directory is a member in userland/Cargo.breenix.toml.
 #   generated   A file the import writes from Wonderland's copy and Breenix's overlay.
-# The carve, outside the roots. The cutover removes the moves, retires, and stays rows
-# with the paths they name; the copies rows outlive it. Wonderland's first commit takes
+# The carve, outside the roots. The cutover deletes the moves and retires rows with the
+# paths they name, and the stays rows while keeping their paths in Breenix; the copies
+# rows outlive it. Wonderland's first commit takes
 # the roots, less the owned and generated rows, and the moves and copies rows
 # (--carve-paths). The cut deletes the moves and retires rows from Breenix
 # (--cut-paths). --carve-check lists what either side would still read from the other.
