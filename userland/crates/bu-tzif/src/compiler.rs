@@ -92,18 +92,7 @@ impl Options {
         Ok(())
     }
     fn adjust(&self, z: &mut Zone, leaps: &[(i64, i32, bool)]) {
-        if !self.fat && self.lo.is_none() && self.hi.is_none() && leaps.is_empty() {
-            if let Some(start) = z.footer_start {
-                let kind = z.at(start).clone();
-                z.changes
-                    .retain(|(t, _)| *t <= start || self.redundant.is_some_and(|end| *t < end));
-                // Even an unchanged type can mark a new era. Dropping
-                // that marker would apply the footer to earlier years.
-                if z.changes.last().is_none_or(|(t, _)| *t < start) {
-                    z.changes.push((start, kind));
-                }
-            }
-        }
+        // Rolling leaps need the wall offset from the full rule expansion.
         let mut total = 0;
         for &(time, delta, rolling) in leaps {
             let t = if rolling {
@@ -115,11 +104,36 @@ impl Options {
             total += delta;
             z.leaps.push((at, total));
         }
-        for (time, _) in &mut z.changes {
-            let n = z.leaps.partition_point(|(t, _)| t <= time);
-            if n > 0 {
-                *time += i64::from(z.leaps[n - 1].1)
+        if self.lo.is_none() && self.hi.is_none() {
+            if let Some(start) = z.footer_start {
+                let kind = z.at(start).clone();
+                // Explicit times include leap corrections. Footer recurrences
+                // do not, so the handoff also affects the displayed seconds.
+                z.changes.retain(|(t, _)| {
+                    *t <= start
+                        || self.fat && *t <= i64::from(i32::MAX)
+                        || self.redundant.is_some_and(|end| *t < end)
+                });
+                // Even an unchanged type can mark a new era. Dropping
+                // that marker would apply the footer to earlier years.
+                if z.changes.last().is_none_or(|(t, _)| *t < start) {
+                    z.changes.push((start, kind));
+                }
             }
+        }
+        // Compare on the same time scale, including the correction
+        // already in force just before each leap.
+        let mut next = z.leaps.iter().peekable();
+        let mut correction = 0;
+        for (time, _) in &mut z.changes {
+            while let Some(&&(at, count)) = next.peek() {
+                if *time + correction < at {
+                    break;
+                }
+                correction = i64::from(count);
+                next.next();
+            }
+            *time += correction;
         }
         if let Some(lo) = self.lo {
             let kind = z.at(lo).clone();
