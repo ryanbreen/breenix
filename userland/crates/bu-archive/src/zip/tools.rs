@@ -381,7 +381,7 @@ _=>"[ARCHIVE]\nWrite the first member of a ZIP or gzip stream.",
         a.paths.extend([b"-".to_vec(), b"-".to_vec()]);
     }
     if a.names_stdin && !a.paths.is_empty() {
-        // The archive is always the first operand, wherever -@ stands, and
+        // The archive is the first operand wherever -@ stands, and
         // the names read come before the names given as operands. A line's
         // carriage return is dropped; other blanks are part of the name.
         let mut names = Vec::new();

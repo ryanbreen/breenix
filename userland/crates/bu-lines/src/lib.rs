@@ -86,6 +86,65 @@ pub struct Editor {
     failed: bool,
     /// Vim's script output: the input bytes as the session consumes them.
     record: Option<std::fs::File>,
+    /// The input lines ed has read from a script, when standard input is a
+    /// regular file.
+    script_lines: Option<Rc<LineCount>>,
+}
+
+/// Lines consumed from a reader: the newlines, and one more for a last line
+/// without one.
+#[derive(Default)]
+struct LineCount {
+    newlines: std::cell::Cell<usize>,
+    partial: std::cell::Cell<bool>,
+}
+impl LineCount {
+    fn lines(&self) -> usize {
+        self.newlines.get() + usize::from(self.partial.get())
+    }
+}
+
+/// Count the lines the session consumes.
+struct Counter<'a, R> {
+    inner: R,
+    count: &'a LineCount,
+}
+impl<R: BufRead> io::Read for Counter<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let available = self.fill_buf()?;
+        let n = available.len().min(buf.len());
+        buf[..n].copy_from_slice(&available[..n]);
+        self.consume(n);
+        Ok(n)
+    }
+}
+impl<R: BufRead> BufRead for Counter<'_, R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.inner.fill_buf()
+    }
+    fn consume(&mut self, amt: usize) {
+        if let Ok(bytes) = self.inner.fill_buf() {
+            let bytes = &bytes[..amt.min(bytes.len())];
+            let newlines = bytes.iter().filter(|&&b| b == b'\n').count();
+            self.count.newlines.set(self.count.newlines.get() + newlines);
+            if let Some(&last) = bytes.last() {
+                self.count.partial.set(last != b'\n');
+            }
+        }
+        self.inner.consume(amt)
+    }
+}
+
+/// Whether standard input is a regular file, which GNU ed reads as a script:
+/// measured, it names the script line in explained errors.
+fn stdin_is_regular() -> bool {
+    use std::os::fd::AsFd;
+    io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .map(std::fs::File::from)
+        .and_then(|f| f.metadata())
+        .is_ok_and(|m| m.is_file())
 }
 
 /// Copy the bytes the session consumes to the script output. A failed write
@@ -159,6 +218,9 @@ impl Editor {
         if !self.options.ex {
             writeln!(out, "?").map_err(|_| WRITE)?;
             if self.options.verbose {
+                if let Some(count) = &self.script_lines {
+                    write!(out, "script, line {}: ", count.lines()).map_err(|_| WRITE)?
+                }
                 writeln!(out, "{error}").map_err(|_| WRITE)?
             }
         } else if !self.options.script {
@@ -241,7 +303,13 @@ impl Editor {
             if let Err(err) = self.command(&line, input, out) {
                 self.checkpoint()?;
                 self.diagnose(err, out)?;
-                if !self.options.ex && !self.options.loose && !io::stdin().is_terminal() {
+                // A script stops at its first error even under -l, which
+                // then only keeps the exit status at 0 (measured).
+                let script = self.script_lines.is_some();
+                if !self.options.ex
+                    && (script || !self.options.loose)
+                    && !io::stdin().is_terminal()
+                {
                     return Err(err);
                 }
             } else if self.options.ex
@@ -282,6 +350,15 @@ impl Editor {
                 self.record = Some(record);
                 status
             }
+            None if !self.options.ex && stdin_is_regular() => {
+                let count = Rc::new(LineCount::default());
+                self.script_lines = Some(count.clone());
+                let mut input = Counter {
+                    inner: &mut reader,
+                    count: &count,
+                };
+                self.line_session(file, initial, &mut input)
+            }
             None => self.line_session(file, initial, &mut reader),
         };
         // Release the signal actions before vi acquires the same terminal.
@@ -297,6 +374,11 @@ impl Editor {
         let mut out = io::stdout().lock();
         if let Some(name) = file {
             if let Err(err) = self.open(name, &mut out) {
+                // Measured: GNU ed ends a script whose file it cannot open
+                // with status 2, after the system error alone.
+                if self.script_lines.is_some() {
+                    return 2;
+                }
                 if !self.options.quiet && !self.options.ex {
                     let _ = diagnostic(name, err);
                 }
@@ -364,6 +446,9 @@ impl Editor {
         };
         if out.flush().is_err() {
             return 1;
+        }
+        if self.script_lines.is_some() && self.options.loose {
+            return 0;
         }
         if result == Err("Unexpected end of file") && !self.options.ex {
             return 2;
