@@ -59,7 +59,7 @@ pub fn new_session(cmd: &mut Command, ctty: bool) {
     unsafe { cmd.pre_exec(move || session(ctty)) };
 }
 /// Make the child's working directory its root directory before exec
-/// (chroot(2)), so the program and every file it opens come from that tree.
+/// (chroot(2)), so the program and the paths it opens resolve inside that tree.
 /// Set the working directory with `Command::current_dir`, which std applies
 /// first. Needs a privileged parent.
 #[cfg(target_os = "breenix")]

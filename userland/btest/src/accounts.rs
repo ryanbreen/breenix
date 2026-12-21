@@ -133,7 +133,7 @@ mod tests {
         fs::write(&program, b"program").unwrap();
         let shell = dir.join("shell");
         fs::write(&shell, b"shell").unwrap();
-        // The fixture must supply all three account files.
+        // A fixture with two of the three account files is refused.
         for name in &FILES[..2] {
             fs::write(root.join(name), b"").unwrap();
         }

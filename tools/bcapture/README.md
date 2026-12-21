@@ -161,8 +161,8 @@ runuser, sudo, visudo, login, or sulogin gets SETUID, SETGID, and
 AUDIT_WRITE back, a private `/run`, and the host name `localhost`, so the
 reference can change identity, keep sudo's records, and resolve its own
 name as the guest does. Root cases of other commands keep the dropped set.
-A `BTEST_UNPRIVILEGED` case runs the reference as user and group 65534 with
-none of those capabilities, in a fixture directory that user owns. A
+A `BTEST_UNPRIVILEGED` case runs the reference as user and group 65534
+without those three capabilities, in a fixture directory that user owns. A
 `BTEST_ACCOUNTS` case mounts the fixture's `etc/passwd`, `etc/group`, and
 `etc/shadow` read-only over the image's, as btest's root directory for the
 case supplies them on the guest (see `userland/btest/README.md`).

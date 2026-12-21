@@ -448,7 +448,7 @@ pub mod launch {
         unsafe { cmd.pre_exec(move || session(ctty)) };
     }
     /// Make the child's working directory its root directory before exec
-    /// (chroot(2)), so the program and every file it opens come from that
+    /// (chroot(2)), so the program and the paths it opens resolve inside that
     /// tree. Set the working directory with `Command::current_dir`, which std
     /// applies first. Needs a privileged parent.
     pub fn root_at_working_dir(cmd: &mut Command) {
