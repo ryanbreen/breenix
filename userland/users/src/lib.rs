@@ -19,7 +19,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             if let [_, extra, ..] = p.operands.as_slice() {
                 return Err(bu_utmp::cli::extra_operand(extra));
             }
-            let mut names: Vec<_> = bu_utmp::current_or_empty(p.operands.first().copied())?
+            let mut names: Vec<_> = bu_utmp::listing(p.operands.first().copied())?
                 .into_iter()
                 .filter(bu_utmp::Record::active)
                 .map(|r| r.user)

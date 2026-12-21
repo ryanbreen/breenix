@@ -52,6 +52,38 @@
         "absent"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "directory-file",
+      "argv": [
+        "dir"
+      ],
+      "source": "gnu",
+      "fixture": "broken"
+    },
+    {
+      "id": "short-file",
+      "argv": [
+        "short"
+      ],
+      "source": "gnu",
+      "fixture": "broken"
+    },
+    {
+      "id": "partial-record",
+      "argv": [
+        "partial"
+      ],
+      "source": "gnu",
+      "fixture": "broken"
+    },
+    {
+      "id": "unreadable-file",
+      "argv": [
+        "locked"
+      ],
+      "source": "manual",
+      "fixture": "locked"
     }
   ]
 }

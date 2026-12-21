@@ -61,7 +61,7 @@ fn run(p: Parsed<'_>) -> io::Result<()> {
     let tty = mine
         .then(|| bu_sys::identity::session::terminal_name(0))
         .flatten();
-    let records = db::current_or_empty(file)?;
+    let records = db::listing(file)?;
     let selected = records.iter().filter(|r| {
         !mine
             || tty

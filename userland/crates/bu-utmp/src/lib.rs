@@ -236,14 +236,80 @@ pub fn current(file: Option<&OsStr>) -> io::Result<Vec<Record>> {
         Err(e) => Err(e),
     }
 }
-/// who and users read a named FILE they cannot read as an empty database.
-/// In the pinned image the reference printed no output and exited 0 for a
-/// missing file (the suites' absent-file cases), a directory, and a one-byte
-/// file. Only a named FILE is forgiven.
-pub fn current_or_empty(file: Option<&OsStr>) -> io::Result<Vec<Record>> {
-    match current(file) {
-        Err(_) if file.is_some() => Ok(Vec::new()),
-        result => result,
+/// The database who and users list: the live one, or a named FILE read as the
+/// reference reads it in the pinned image. A missing FILE (absent-file), a
+/// directory (directory-file), and a FILE its caller cannot read
+/// (unreadable-file) list no sessions. A FILE is read as whole records, so a
+/// partial record at its end is dropped (partial-record) and a FILE shorter
+/// than one record lists no sessions (short-file). Any other error reading FILE is
+/// reported with its name.
+pub fn listing(file: Option<&OsStr>) -> io::Result<Vec<Record>> {
+    match file {
+        Some(path) => named(path, fs::read(path)),
+        None => current(None),
+    }
+}
+fn named(path: &OsStr, data: io::Result<Vec<u8>>) -> io::Result<Vec<Record>> {
+    use io::ErrorKind::{IsADirectory, NotFound, PermissionDenied};
+    let data = match data {
+        Ok(data) => data,
+        Err(e) if matches!(e.kind(), NotFound | PermissionDenied | IsADirectory) => {
+            return Ok(Vec::new());
+        }
+        Err(e) => {
+            return Err(cli::fail(
+                [path.as_bytes(), b": ", bu_diag::file_error(&e).as_bytes()].concat(),
+            ));
+        }
+    };
+    // A length that fits neither record width is read at the native width.
+    let layout = Layout::detect(&data).unwrap_or_else(|_| Layout::native());
+    Ok(data
+        .chunks_exact(layout.size())
+        .map(|b| Record::decode(b, layout))
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn user(name: &[u8]) -> Vec<u8> {
+        Record {
+            kind: USER,
+            user: name.to_vec(),
+            ..Default::default()
+        }
+        .encode(Layout::native())
+        .unwrap()
+    }
+
+    #[test]
+    fn named_file_keeps_whole_records_and_drops_a_partial_tail() {
+        let mut data = user(b"zeta");
+        data.push(0);
+        let rows = named(OsStr::new("partial"), Ok(data)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].user, b"zeta");
+        assert!(named(OsStr::new("short"), Ok(vec![7])).unwrap().is_empty());
+    }
+
+    #[test]
+    fn named_file_reads_captured_errors_as_empty_and_reports_others() {
+        use io::ErrorKind::*;
+        for kind in [NotFound, PermissionDenied, IsADirectory] {
+            assert!(named(OsStr::new("f"), Err(kind.into())).unwrap().is_empty());
+        }
+        let e = named(
+            OsStr::from_bytes(b"bad\xff"),
+            Err(io::Error::from_raw_os_error(bu_sys::errno::EIO)),
+        )
+        .unwrap_err();
+        let d = e
+            .get_ref()
+            .and_then(|i| i.downcast_ref::<cli::Diagnostic>())
+            .expect("a diagnostic naming the file");
+        assert_eq!(d.text, b"bad\xff: Input/output error");
     }
 }
 fn writable(path: &Path) -> io::Result<File> {

@@ -6,7 +6,9 @@ users \- list login names
 .SH DESCRIPTION
 Read FILE or the current session database. Print one sorted line of names.
 A name occurs once for each active session. An empty database prints nothing.
-A FILE that cannot be read, such as a missing file or a directory, holds no sessions.
+A missing FILE, a directory, and a FILE the caller cannot read hold no sessions.
+FILE is read as whole records, and a partial record at its end is ignored.
+Any other error reading FILE is reported, and the exit status is 1.
 .SH EXAMPLE
 .EX
 users /run/utmp

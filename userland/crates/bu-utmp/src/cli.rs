@@ -12,7 +12,7 @@ use std::{
 /// standard error unchanged. `hint` adds the line that points at --help.
 #[derive(Debug)]
 pub struct Diagnostic {
-    text: Vec<u8>,
+    pub(crate) text: Vec<u8>,
     hint: bool,
 }
 impl fmt::Display for Diagnostic {
