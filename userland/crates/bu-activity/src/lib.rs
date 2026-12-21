@@ -39,7 +39,7 @@ fn lines(data: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 /// The reporters read proc(5) from /. Only a build with the test-only
 /// `fixture-root` feature reads a recorded tree from BREENIX_SYSROOT, for
-/// tests/userland_activity.py; shipped builds never consult it.
+/// tests/userland_activity.py; no workspace member enables that feature.
 fn root() -> Proc {
     #[cfg(feature = "fixture-root")]
     if let Some(root) = env::var_os("BREENIX_SYSROOT") {

@@ -2,7 +2,7 @@
 //! variable that redirected -w could aim a privileged write at any file.
 //!
 //! Both keys exist only in the planted tree, so on a live system, privileged
-//! or not, the read and the write find no key and change nothing.
+//! or not, the read and the write find no key and leave the system as it was.
 use std::{fs, path::PathBuf, process::Command};
 
 #[test]
