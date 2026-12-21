@@ -26,6 +26,7 @@ class TerminalRender(unittest.TestCase):
         if 'mod paint;' in terminal:
             model = 'mod paint {\n' + (ROOT / 'userspace/programs/src/bterm/paint.rs').read_text() + '\n}\n' + model
         fixture = fixture.replace('SELECTION_PATH', str(ROOT / 'userspace/programs/src/bterm/selection.rs'))
+        fixture = fixture.replace('RECT_PATH', str(ROOT / 'libs/libbui/src/rect.rs'))
         fixture = fixture.replace('// FONT_CODE', code).replace('// TERMINAL_CODE', model)
         with tempfile.TemporaryDirectory(prefix='bterm-render-') as directory:
             path = Path(directory)

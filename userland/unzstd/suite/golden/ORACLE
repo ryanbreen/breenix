@@ -3,3 +3,5 @@ test	sha256:fa30e09722abb63903904ab8acc01a63bc43155ba63f84f4be0eb9f40da30f60 unz
 file	sha256:fa30e09722abb63903904ab8acc01a63bc43155ba63f84f4be0eb9f40da30f60 unzstd	zstd 1.5.7+dfsg-1+deb13u1
 entropy	sha256:fa30e09722abb63903904ab8acc01a63bc43155ba63f84f4be0eb9f40da30f60 unzstd	zstd 1.5.7+dfsg-1+deb13u1
 replace	sha256:fa30e09722abb63903904ab8acc01a63bc43155ba63f84f4be0eb9f40da30f60 unzstd	zstd 1.5.7+dfsg-1+deb13u1
+missing	sha256:1c66286aa0f88e4d12f3c10a276cb7a8c6176872ba6b44dd015e495af66df6f8 unzstd	zstd 1.5.7+dfsg-1+deb13u1
+unsupported	sha256:1c66286aa0f88e4d12f3c10a276cb7a8c6176872ba6b44dd015e495af66df6f8 unzstd	zstd 1.5.7+dfsg-1+deb13u1

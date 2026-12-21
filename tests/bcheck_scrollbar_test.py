@@ -19,11 +19,10 @@ class Scrollbar(unittest.TestCase):
 use libbui::Rect;
 #[path="LAYOUT"] mod layout;
 use layout::Layout;
-#[derive(Clone,Copy)] struct Color([u8;3]);
-impl Color {fn rgb(r:u8,g:u8,b:u8)->Self {Self([b,g,r])}}
+use libgfx::color::Color;
 struct FrameBuf {width:usize,scale:i32,pixels:Vec<u8>}
 mod shapes {pub fn fill_rect(f:&mut super::FrameBuf,x:i32,y:i32,w:i32,h:i32,c:super::Color) {
- for y in y*f.scale..(y+h)*f.scale {for x in x*f.scale..(x+w)*f.scale {let at=(y as usize*f.width+x as usize)*4;f.pixels[at..at+3].copy_from_slice(&c.0);}}
+ for y in y*f.scale..(y+h)*f.scale {for x in x*f.scale..(x+w)*f.scale {let at=(y as usize*f.width+x as usize)*4;f.pixels[at..at+3].copy_from_slice(&[c.b,c.g,c.r]);}}
 }}
 use libbui::Theme;
 struct ScrollBar {rect:Rect,content_height:i32,view_height:i32,offset:i32,dragging:bool,drag_anchor:i32,enabled:bool,redraw:bool}

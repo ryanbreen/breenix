@@ -30,7 +30,7 @@ static SUITE: Suite = suite("window-manager", "Window manager", &[
         case("replay-report-fault", "Suppressing the production report loses the event after a positive delivery", cases::replay_faults),
     ]),
     category("startup", "bwm starts and shows clients", &[
-        case("desktop-control", "A completed empty desktop exposes the literal taskbar pixel", cases::desktop_control),
+        case("desktop-control", "A completed empty desktop reports no window and draws both bars at the screen edges", cases::desktop_control),
         case("claims-display", "A live bwm retains the compositor claim after composing a client", cases::claims_display),
         case("first-client", "A real client pattern and commit appear in completed device scanout", cases::first_client),
         case("existing-windows", "bwm adopts and composes a window created before it starts", cases::existing_windows),
@@ -38,7 +38,7 @@ static SUITE: Suite = suite("window-manager", "Window manager", &[
         case("supervisor-starts", "Production init desktop starts bwm and composes an independent client", cases::supervisor_starts),
     ]),
     category("composition", "Composition, chrome & repaint", &[
-        case("chrome-geometry", "Decorations and desktop bars occupy the literal rectangles and colours", cases::chrome),
+        case("chrome-geometry", "Reported window parts show apart from the desktop and show focus, rounded corners, and control hover", cases::chrome),
         case("overlap", "The higher client covers the lower client with its exact complete pattern", cases::overlap),
         case("cascade", "New windows cascade by 50 logical pixels on each axis", cases::cascade),
         case("client-update", "A new client commit replaces its pattern in completed device scanout", cases::client_update),
@@ -121,6 +121,10 @@ static SUITE: Suite = suite("window-manager", "Window manager", &[
         case("idle-cpu", "bwm and three static clients use at most two percent of one CPU over five seconds", cases::idle_cpu),
         case("latency-under-animation", "Four animating clients retain median 33 ms and max 100 ms input latency", cases::animation_latency),
         case("clipboard-latency", "Eighteen measured 64 KiB transfers between programs each finish within 50 ms", cases::clipboard_latency),
+    ]),
+    category("reference", "Whole-desktop reference pictures", &[
+        case("desktop-scale-1", "Two windows, the upper focused, both bars, and the pointer at rest at UI scale 1 match the approved desktop picture of their look", cases::desktop_reference_scale_1),
+        case("desktop-scale-2", "Two windows, the upper focused, both bars, and the pointer at rest at UI scale 2 match the approved desktop picture of their look", cases::desktop_reference_scale_2),
     ]),
 // No runner painting can overwrite a measured desktop; the scored GPU panel is drawn at the end.
 ]).defer_display();

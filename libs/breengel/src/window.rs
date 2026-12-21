@@ -96,6 +96,7 @@ impl Window {
 
     fn with_watcher(title: &[u8], width: u32, height: u32, font_watcher: FontWatcher) -> Result<Self, Error> {
         Self::validate_size(width, height)?;
+        crate::look::apply();
         let c = window::create(width, height, 2, 0)?;
         if let Err(e) = window::register(c.id, title) {
             let _ = window::destroy(c.id);

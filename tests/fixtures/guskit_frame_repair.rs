@@ -38,9 +38,10 @@ fn join_replay_then_raise_keeps_the_scanout_equal_to_the_committed_front() {
     let surface=||Surface::new(1148,831,libgfx::surface::Format::BGRX).unwrap();
     let mut win=Window {buffers:[surface(),surface()],used:[false;2],front:None,back:0,
         scene:surface(),damage:Clip::new(0,0,1148,831)};
-    // Core::join starts at 800x424; A.7's initial view is 1148x831.
-    let mut app=App {image:Canvas::new(800,424),width:1148,height:655,
-        layout:Layout::new(1),damage:None,tool:0,size:0,hue:0,sat:0,val:0,
+    // Core::join starts at 800x424; A.7's initial window is 1148x831.
+    let layout=Layout::new(1);let (width,height)=layout.content_size(1148,831);
+    let mut app=App {image:Canvas::new(800,424),width,height,
+        layout,damage:None,tool:0,size:0,hue:0,sat:0,val:0,
         recent:[[0;3];8],stroke:None,selected_color:None,palette:None,canvas_surface:None,
         picker:None,confirm:false,session:None,session_dialog:None,message:String::new(),
         file:None,directory:PathBuf::from("."),save_as:false};
@@ -55,10 +56,11 @@ fn join_replay_then_raise_keeps_the_scanout_equal_to_the_committed_front() {
     // A later metadata/status redraw reuses the older buffer with a delta replay.
     app.damage=Some(app.content_damage());
     present_frame(&mut win,&mut app,&MenuBar,&mut None,14.0).unwrap();
-    let i=176*1148+1103; // retained capture (1185,298), client origin (82,122)
-    assert_eq!(win.scene.pixels[i],Color::rgb(45,45,45));
+    // The canvas's first row, in the column the retained capture showed stale.
+    let i=layout.canvas_y as usize*1148+1103;
+    assert_eq!(win.scene.pixels[i],Theme::active().paint.back);
     assert_eq!(win.scene.pixels[i],win.buffers[win.front.unwrap()].pixels[i],
-        "screen (1185,298) must match the committed client pixel (1103,176)");
+        "the screen must match the committed client pixel");
     let mismatch=win.scene.pixels.iter().zip(&win.buffers[win.front.unwrap()].pixels)
         .position(|(shown,front)|shown!=front);
     assert_eq!(mismatch,None,"bwm's persistent scene must equal the whole committed front");

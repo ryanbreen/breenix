@@ -39,13 +39,15 @@ impl App {
 
 pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut Option<CachedFont>, font_size: f32) -> Result<(), String> {
     let l = app.layout;
+    let theme = Theme::active();
+    let colors = &theme.paint;
     // Input acknowledgments wait for this frame. Retain the hue-dependent picker
     // on the GPU so unchanged input redraws only copy its pixels.
     if app.palette.as_ref().is_none_or(|(hue, surface)| *hue != app.hue || surface.width() != l.palette.w as usize || surface.height() != l.palette.h as usize) {
         let mut palette = Surface::new(l.palette.w as usize, l.palette.h as usize, libgfx::surface::Format::BGRX)
             .map_err(|e| format!("picker surface: {e}"))?;
         palette.batch(|fb| {
-            fb.clear(Color::rgb(45, 45, 45));
+            fb.clear(colors.back);
             for x in 0..l.hue.w { let c = node::hsv_to_rgb(l.hue_at(l.hue.x + x), 255, 255); shapes::fill_rect(fb, x, l.hue.y - l.palette.y, 1, l.hue.h, Color::rgb(c[0], c[1], c[2])); }
             for y in 0..l.sv.h { for x in 0..l.sv.w { let (s,v) = l.sv_at(l.sv.x + x, l.sv.y + y); let c = node::hsv_to_rgb(app.hue,s,v); fb.put_pixel(x as usize, (y + l.sv.y - l.palette.y) as usize, Color::rgb(c[0],c[1],c[2])); } }
         });
@@ -77,21 +79,24 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     app.canvas_surface=cached;
     if let Some(damage) = app.damage { fb.push_clip(damage); }
     fb.batch(|fb| {
-    fb.clear(Color::rgb(45, 45, 45));
+    fb.clear(colors.back);
     for (i, label) in LABELS.iter().enumerate() {
         let r = l.tools[i];
-        shapes::fill_rect(fb, r.x, r.y, r.w, r.h, if i == app.tool { Color::rgb(100,140,220) } else { Color::rgb(60,60,60) });
+        shapes::fill_rect(fb, r.x, r.y, r.w, r.h, if i == app.tool { colors.tool_active } else { colors.tool });
         draw_label(fb, font.as_mut(), font_size, core::str::from_utf8(label).unwrap(), l.tool_text[i].0, l.tool_text[i].1, Clip::new(r.x,r.y,r.w,r.h));
     }
     for (i, label) in [b"S", b"M", b"L"].iter().enumerate() {
         let r = l.sizes[i];
-        shapes::fill_rect(fb, r.x, r.y, r.w, r.h, if i == app.size { Color::rgb(100,140,220) } else { Color::rgb(60,60,60) });
+        shapes::fill_rect(fb, r.x, r.y, r.w, r.h, if i == app.size { colors.tool_active } else { colors.tool });
         draw_label(fb, font.as_mut(), font_size, core::str::from_utf8(*label).unwrap(), l.size_text[i].0, l.size_text[i].1, Clip::new(r.x,r.y,r.w,r.h));
     }
     libgfx::blit::blit(fb, &app.palette.as_ref().expect("picker rendered above").1, l.palette.x, l.palette.y);
     let r = l.recent_label;
     draw_label(fb, font.as_mut(), font_size, "Recent:", l.recent_text.0, l.recent_text.1, Clip::new(r.x,r.y,r.w,r.h));
     for (r, c) in l.recent.iter().zip(&app.recent) { shapes::fill_rect(fb, r.x, r.y, r.w, r.h, Color::rgb(c[0], c[1], c[2])); }
+    // An image larger than the window's view of it still keeps the content inset.
+    let r = l.view(fb.width() as i32, fb.height() as i32);
+    fb.push_clip(Clip::new(r.x, r.y, r.w, r.h));
     let r = l.canvas(app.width, app.height);
     libgfx::blit::blit_scaled(fb, &app.canvas_surface.as_ref().expect("canvas rendered above").1, r.x, r.y, l.scale);
     if let Some(bounds) = app.stroke_bounds() {
@@ -102,31 +107,32 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
         patch.render_runs(|x,y,width,c| shapes::fill_rect(fb,
             r.x+(bounds.x+x as i32)*l.scale,r.y+(bounds.y+y as i32)*l.scale,width as i32*l.scale,l.scale,Color::rgb(c[0],c[1],c[2])));
     }
-    menu.draw(fb, &Theme::dark());
+    fb.pop_clip();
+    menu.draw(fb, theme);
     let r = l.status;
     if !app.status().is_empty() { draw_label(fb, font.as_mut(), font_size, app.status(), r.x, r.y, Clip::new(r.x,r.y,r.w,r.h)); }
-    if let Some(picker) = &app.picker { picker.draw(fb, &Theme::dark()); }
+    if let Some(picker) = &app.picker { picker.draw(fb, theme); }
     if let Some(dialog) = &app.session_dialog {
         let r = l.session;
-        shapes::fill_rect(fb, r.x, r.y, r.w, r.h, Theme::dark().panel_bg);
+        shapes::fill_rect(fb, r.x, r.y, r.w, r.h, theme.panel_bg);
         let title = if dialog.mode == session_dialog::Mode::Host { "Host Session" } else { "Join Session" };
         let r = l.session_title;
         draw_label(fb, font.as_mut(), font_size, title, r.x, r.y, Clip::new(r.x,r.y,r.w,r.h));
         if dialog.mode == session_dialog::Mode::Join {
             let r = l.address_label;
             draw_label(fb, font.as_mut(), font_size, "Address", r.x, r.y, Clip::new(r.x,r.y,r.w,r.h));
-            dialog.address.draw(fb, &Theme::dark());
+            dialog.address.draw(fb, theme);
         }
         let r = l.name_label;
         draw_label(fb, font.as_mut(), font_size, "Name", r.x, r.y, Clip::new(r.x,r.y,r.w,r.h));
-        dialog.name.draw(fb, &Theme::dark());
+        dialog.name.draw(fb, theme);
         let status = if dialog.model.status().is_empty() { app.message.as_str() } else { dialog.model.status() };
         let r = l.session_status;
         draw_label(fb, font.as_mut(), font_size, status, r.x, r.y, Clip::new(r.x,r.y,r.w,r.h));
     }
     if app.confirm {
         let r = l.confirm;
-        shapes::fill_rect(fb, r.x, r.y, r.w, r.h, Color::rgb(30,30,30));
+        shapes::fill_rect(fb, r.x, r.y, r.w, r.h, colors.confirm_back);
         let r = l.confirm_label;
         draw_label(fb, font.as_mut(), font_size, "Discard changes? D: discard  Esc: cancel", r.x, r.y, Clip::new(r.x,r.y,r.w,r.h));
     }

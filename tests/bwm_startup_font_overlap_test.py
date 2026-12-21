@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import subprocess
 import unittest
+from bwm_look_source import LOOK
 from suite_collection_test import run_rust
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -14,7 +15,7 @@ class FontOverlap(unittest.TestCase):
         block = source[source.index('    // The GPU core composes the desktop'):source.index('    let mut windows:')]
         if '    let claim_epoch = match session::claim()' in source and source.index('    let claim_epoch = match session::claim()') < source.index('    // The GPU core composes the desktop'):
             block = 'let claim_epoch=session::claim().unwrap();let scene_fd=0;let mut desktop_tree:Option<desktop_publish::Publisher>=None;let mut clock_wake:Option<()>=None;let _=clock.participate();\n'+block
-        run_rust(self, r'''
+        run_rust(self, LOOK + r'''
 use std::sync::{Mutex,mpsc::{channel,Sender,Receiver}};
 #[path="@PREP@"] pub mod startup_prepare;
 static READY:Mutex<Option<Receiver<()>>>=Mutex::new(None);
@@ -25,10 +26,10 @@ static TRACE:Mutex<Vec<String>>=Mutex::new(Vec::new());
 pub mod libuitest {pub mod startup {pub fn mark(name:&str){super::super::TRACE.lock().unwrap().push(name.into());}}}
 pub mod process {pub fn exit(_code:i32)->!{panic!("startup exited")}}
 mod render_requirements{pub const CHROME_PIPELINES:u32=0x38b;}
-const APPBAR_HEIGHT:usize=36;
 fn px(v:usize)->usize{v*2}
 struct Ui{scale:usize}fn ui()->Ui{Ui{scale:2}}
-fn ttf_font_size()->f32{14.0}
+mod ttf_font{pub type Error=String;}
+fn prepare_text(font:&mut CachedFont,labels:&[&[u8]],titles:&[&[u8]])->Result<(),ttf_font::Error>{assert!(titles.is_empty());font.prepare_labels(labels)}
 static DEVICE_READY:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 pub mod libgfx{pub mod stage{pub fn context_for(pipelines:u32)->Result<u64,String>{assert_eq!(pipelines,0x38b);super::super::DEVICE_READY.store(true,std::sync::atomic::Ordering::Relaxed);Ok(1)}}}
 mod session{pub fn claim()->Result<u64,String>{super::READY.lock().unwrap().as_ref().unwrap().recv_timeout(std::time::Duration::from_millis(250)).expect("font preparation still begins after the blocking compositor claim");Ok(7)}pub fn scene_fd()->Result<i32,String>{Ok(9)}}
@@ -40,7 +41,7 @@ struct Surface;
 fn paint_background(_fb:&mut Surface){RESUME.lock().unwrap().take().unwrap().send(()).unwrap();}
 struct Compositor{background:Surface}
 impl Compositor{fn open(w:u32,h:u32,appbar:u32,scale:u32)->Result<Self,String>{
- assert_eq!((w,h,appbar,scale),(2560,1600,72,2));
+ assert_eq!((w,h,appbar,scale),(2560,1600,px(look().appbar_height) as u32,2));
  assert!(DEVICE_READY.load(std::sync::atomic::Ordering::Relaxed),"font context must exist before reserving the compositor context");
  Ok(Self{background:Surface})
 }
@@ -54,8 +55,8 @@ struct CachedFont{prepared:bool}
 impl CachedFont {
  fn new(_font:Font,cap:usize)->Self{assert_eq!(cap,256);Self{prepared:false}}
  fn observe_phases(&mut self,observer:fn(&'static str)){observer("font-observed");}
- fn prepare_subpixel(&mut self,texts:&[&[u8]],size:f32)->Result<(),String>{
-  assert_eq!(texts,&[b"Breenix".as_slice(),b"00:00:00 ET".as_slice(),b"0123456789: ET".as_slice(),b"x-".as_slice()]);assert_eq!(size,28.0);
+ fn prepare_labels(&mut self,texts:&[&[u8]])->Result<(),String>{
+  for text in look::CHROME_TEXT.into_iter().chain([b"00:00:00 ET".as_slice()]){assert!(texts.contains(&text),"cold bar text {text:?}");}
   STARTED.lock().unwrap().take().unwrap().send(()).unwrap();
   HELD.lock().unwrap().as_ref().unwrap().recv_timeout(std::time::Duration::from_millis(250)).expect("background preparation remained serialized after the font join");
   self.prepared=true;Ok(())
@@ -68,7 +69,6 @@ impl CachedFont {
  let mut clock=Clock;let _=clock_wake::open;
  let _ = desktop_publish::Publisher::new;let _=session::scene_fd;let _=libgfx::stage::context_for;
  let _ = Compositor::paint_background;
- let _ = CachedFont::prepare_subpixel; let _ = ttf_font_size();
  let(screen_w,screen_h)=(2560usize,1600usize);let mut clock_text=*b"00:00:00 ET";
  let startup_titles:Vec<&[u8]>=Vec::new();
  @BLOCK@

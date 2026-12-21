@@ -37,6 +37,10 @@ name = "uitest_arena"
 path = "../../tests/uitest_arena.rs"
 
 [[test]]
+name = "desktop_snapshot"
+path = "../../tests/desktop_snapshot.rs"
+
+[[test]]
 name = "ui_messages"
 path = "../../tests/ui_messages.rs"
 

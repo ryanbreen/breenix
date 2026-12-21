@@ -44,6 +44,16 @@ fn command(template: &[u8]) -> io::Result<OsString> {
     Ok(OsString::from_vec(script))
 }
 
+/// The preprocessor wrote no data and opening the file itself failed.
+#[derive(Debug)]
+pub(crate) struct Fallback(pub io::Error);
+impl std::fmt::Display for Fallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::error::Error for Fallback {}
+
 pub(crate) struct InputFile {
     file: File,
     child: Option<Child>,
@@ -141,7 +151,8 @@ impl InputFile {
                     .wait()?
                     .success();
                 if !(double && success) {
-                    *self = Self::plain(&name)?;
+                    *self =
+                        Self::plain(&name).map_err(|e| io::Error::new(e.kind(), Fallback(e)))?;
                     return self.file.read(buf);
                 }
             }

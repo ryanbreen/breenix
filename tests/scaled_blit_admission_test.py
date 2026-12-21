@@ -11,6 +11,9 @@ import sys
 import tempfile
 import unittest
 
+from gt710_gr_live_unwind_test import item
+from libbui_source import libbui
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -90,16 +93,26 @@ path="main.rs"
 libgfx={path="../libgfx"}
 libbreenix={path="../libbreenix"}
 ''')
+            guskit = ROOT / 'userspace/programs/src/guskit'
+            layout = (guskit / 'layout.rs').read_text().replace('//!', '//')
+            node = (guskit / 'node.rs').read_text()
+            hsv = '\n'.join(item(node, name) for name in ('pub fn hue_at(', 'pub fn sv_at('))
             (path / 'app/main.rs').write_text(f'''
 use libgfx::{{surface::{{Surface,Format,Rect}},blit::blit_scaled}};
+{libbui()}
 // The app's actual work-area sizing, not a duplicated expected size.
 #[path="{ROOT}/userspace/programs/src/guskit/dimensions.rs"] mod dimensions;
+#[allow(dead_code)] #[path="{ROOT}/userspace/programs/src/bwm/look.rs"] mod look;
+#[allow(dead_code)] mod layout {{ use crate::libbui; {layout} }}
+#[allow(dead_code)] mod node {{ {hsv} }}
 fn main() {{
     for scale in [2,1] {{
         libbreenix::SCALE.store(scale,std::sync::atomic::Ordering::Relaxed);
-        let (w,h)=dimensions::initial_window(2560,1600,scale);
-        let top=dimensions::CANVAS_TOP as u32*scale;
-        let size=(w/scale,(h-top)/scale);
+        let (w,h)=dimensions::initial_window(2560,1600,scale,look::active().chrome_room());
+        let layout=layout::Layout::new(scale);
+        let (left,top)=(layout.canvas_x,layout.canvas_y as u32);
+        let size=layout.content_size(w,h);
+        let size=(size.0 as u32,size.1 as u32);
         assert!(size.0 as usize<=dimensions::MAX_WIDTH && size.1 as usize<=dimensions::MAX_HEIGHT);
         // First frame: default desktop and --join (before its first session poll),
         // then the explicit 200x120 host document after synchronization.
@@ -107,7 +120,7 @@ fn main() {{
             let src=Surface::new(sw as usize,sh as usize,Format::BGRX).unwrap();
             for clipped in [false,true] {{
                 let mut dst=Surface::new(w as usize,h as usize,Format::BGRX).unwrap();
-                let (x,y)=if clipped {{(-3,top as i32-1)}} else {{(0,top as i32)}};
+                let (x,y)=if clipped {{(-3,top as i32-1)}} else {{(left,top as i32)}};
                 let clip=if clipped {{Rect::new(5,top as i32+3,w as i32-14,h as i32-top as i32-11)}} else {{Rect::new(0,0,w as i32,h as i32)}};
                 dst.push_clip(clip);
                 libbreenix::DRAWS.with(|d|d.borrow_mut().clear());

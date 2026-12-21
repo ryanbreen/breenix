@@ -3,6 +3,7 @@
 use std::{
     ffi::OsStr,
     io::{self, Read, Result, Write},
+    os::unix::ffi::OsStrExt,
 };
 mod checksum;
 mod decode;
@@ -35,10 +36,49 @@ pub fn filter(file: &OsStr, out: impl Write) -> Result<()> {
     }
 }
 
+/// zstd's line for an input it cannot stat. `reason` is the errno text.
+/// zstd, unzstd, zstdcat, and zstdgrep report as zstd; names stay raw bytes.
+pub fn cannot_stat(file: &OsStr, reason: &str) -> Vec<u8> {
+    [
+        b"zstd: can't stat ",
+        file.as_bytes(),
+        b" : ",
+        reason.as_bytes(),
+        b" -- ignored \n",
+    ]
+    .concat()
+}
+
+/// zstd's line for an input that failed after it was opened.
+pub fn failed(file: &OsStr, reason: &str) -> Vec<u8> {
+    let name = if file == "-" {
+        b"/*stdin*\\".as_slice()
+    } else {
+        file.as_bytes()
+    };
+    [b"zstd: ", name, b": ", reason.as_bytes(), b" \n"].concat()
+}
+
 const BLOCK: usize = 128 << 10;
 const MAGIC: u32 = 0xfd2fb528;
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid Zstandard frame")
+}
+/// The input does not start with a frame.
+#[derive(Debug)]
+struct Unsupported;
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("unsupported format")
+    }
+}
+impl std::error::Error for Unsupported {}
+fn unsupported() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, Unsupported)
+}
+/// True when `e` reports input that does not start with a Zstandard frame.
+pub fn is_unsupported(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<Unsupported>())
 }
 fn check(ok: bool) -> Result<()> {
     if ok {

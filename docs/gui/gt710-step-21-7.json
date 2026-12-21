@@ -4,8 +4,8 @@
   "boardStep": "21.7",
   "title": "Event-driven bwm paced by published presentation, the performance cases, and the full suite gate",
   "basis": "origin/main 87775882 (fetched 2026-11-04), docs/suites/window-manager.json manifest order; cumulative",
-  "added": 8,
-  "total": 82,
+  "added": 10,
+  "total": 84,
   "reasons": {
     "performance": {
       "added": 7,
@@ -14,6 +14,10 @@
     "geometry": {
       "added": 1,
       "why": "Display mode round trip checks layout records, client resizes and isolated settings for issue #2956."
+    },
+    "reference": {
+      "added": 2,
+      "why": "The two whole-desktop reference pictures (ruling DEV-543(2)(a)). Their approved rows are ARM64 rows, so a GT 710 run reports its pictures as unapproved; each case needs a listed mode showing the same monitor at its UI scale."
     }
   },
   "cases": [
@@ -98,6 +102,8 @@
     "performance/frame-floor",
     "performance/idle-cpu",
     "performance/latency-under-animation",
-    "performance/clipboard-latency"
+    "performance/clipboard-latency",
+    "reference/desktop-scale-1",
+    "reference/desktop-scale-2"
   ]
 }
