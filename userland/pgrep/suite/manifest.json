@@ -71,7 +71,7 @@
       "argv": [
         "--cgroup=test"
       ],
-      "source": "manual"
+      "source": "gnu"
     },
     {
       "id": "namespace",

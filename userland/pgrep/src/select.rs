@@ -78,7 +78,8 @@ pub const HELP: &str =
 -u effective user  -U real user  -G real group  -r states  -O minimum age in seconds
 -H require a handler for --signal (default TERM)  -c print a count
 pgrep: -l show names, -a show arguments, -Q quote them, -d set a separator, --quiet omit output
---env NAME[=VALUE],... selects by environment. -L requires a locked -F file.
+--env NAME[=VALUE],... selects by environment, --cgroup PATH,... by cgroup v2 path.
+-L requires a locked -F file.
 pgrep and pidwait: -w selects individual threads.
 pkill: -q INTEGER queues a value. -SIGNAL or --signal selects the signal, -e reports deliveries
 Use --inverse for the complement (-v also works outside pkill).";
@@ -86,6 +87,7 @@ Use --inverse for the complement (-v also works outside pkill).";
 #[derive(Default)]
 struct Filter<'a> {
     env: Vec<&'a [u8]>,
+    cgroup: Vec<&'a [u8]>,
     parent: Vec<u32>,
     pid: Vec<u32>,
     group: Vec<u32>,
@@ -124,6 +126,16 @@ impl Filter<'_> {
             && (self.uid.is_empty() || includes(&self.uid, owner(proc, pid, b"Uid", 0)))
             && (self.euid.is_empty() || includes(&self.euid, owner(proc, pid, b"Uid", 1)))
             && (self.gid.is_empty() || includes(&self.gid, owner(proc, pid, b"Gid", 0)))
+            && (self.cgroup.is_empty() || self.in_cgroup(proc, pid))
+    }
+    // cgroups(7): the cgroup v2 line of /proc/PID/cgroup is "0::PATH". An
+    // unreadable file names no cgroup, so the process matches none.
+    fn in_cgroup(&self, proc: &Proc, pid: u32) -> bool {
+        proc.read(format!("{pid}/cgroup")).is_ok_and(|data| {
+            data.split(|&b| b == b'\n')
+                .filter_map(|line| line.strip_prefix(b"0::"))
+                .any(|path| self.cgroup.contains(&path))
+        })
     }
 }
 
@@ -243,7 +255,7 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
                 continue;
             }
             "ns" | "nslist" => return Err(syntax("namespace selection is unavailable")),
-            "cgroup" => return Err(syntax("cgroup selection is unavailable")),
+            "cgroup" => filter.cgroup.extend(words),
             "mrelease" => return Err(syntax("process_mrelease is unavailable")),
             "delimiter" | "shell-quote" | "quiet" if !list => {
                 return Err(syntax("output option requires pgrep"))
