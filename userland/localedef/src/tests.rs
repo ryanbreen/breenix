@@ -25,3 +25,12 @@ fn mismatched_section_is_an_error() {
     let mut compiler = Compiler::new(Charset::parse("ASCII").unwrap());
     assert!(compiler.parse(b"LC_NUMERIC\nEND LC_MONETARY\n", 0).is_err());
 }
+
+#[cfg(not(target_os = "breenix"))]
+#[test]
+fn host_archive_is_private() {
+    assert_ne!(
+        Path::new(SYSTEM).join(ARCHIVE),
+        Path::new("/usr/lib/locale/locale-archive")
+    );
+}

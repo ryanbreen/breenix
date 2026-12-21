@@ -116,7 +116,11 @@ pub fn filename(category: &str) -> &str {
 }
 
 pub const SYSTEM: &str = "/usr/lib/locale";
-pub const ARCHIVE: &str = "locale-archive";
+pub const ARCHIVE: &str = if cfg!(target_os = "breenix") {
+    "locale-archive"
+} else {
+    "wonderland-locale-archive"
+};
 
 pub fn load(name: &OsStr, category: &str, archive: &Database) -> Values {
     if name == "." || name == ".." || name.as_encoded_bytes().contains(&b'/') || name.is_empty() {
