@@ -24,16 +24,13 @@ fn ioerr(e: std::io::Error) -> String {
 fn path(v: &[u8]) -> &Path {
     Path::new(OsStr::from_bytes(v))
 }
-/// The day recorded as a password's last change. As the reference does, a
-/// caller may pin it with SOURCE_DATE_EPOCH (seconds) for reproducible
-/// files. A set-ID run always gets today, so its invoking user cannot move the
-/// aging of their own password.
+/// The day recorded as a password's last change. A caller whose real user ID
+/// is 0 may pin it with SOURCE_DATE_EPOCH (seconds) for reproducible files.
+/// Every other caller gets today, so no user can move the aging of their own
+/// password, whether or not the program runs set-ID.
 fn change_day() -> u32 {
     let pinned = std::env::var_os("SOURCE_DATE_EPOCH")
-        .filter(|_| {
-            let (real, effective) = bu_sys::user_ids();
-            real == effective
-        })
+        .filter(|_| bu_sys::user_ids().0 == 0)
         .and_then(|v| std::str::from_utf8(v.as_bytes()).ok()?.parse::<u64>().ok());
     match pinned {
         Some(seconds) => u32::try_from(seconds / 86400).unwrap_or(u32::MAX),

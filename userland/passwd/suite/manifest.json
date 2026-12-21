@@ -12,7 +12,10 @@
         "test"
       ],
       "fixture": "accounts",
-      "source": "gnu"
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "expire",
@@ -26,7 +29,10 @@
       "source": "gnu",
       "tree": [
         "db/etc/shadow"
-      ]
+      ],
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "lock",
@@ -42,7 +48,8 @@
         "db/etc/shadow"
       ],
       "env": {
-        "SOURCE_DATE_EPOCH": "1555200000"
+        "SOURCE_DATE_EPOCH": "1555200000",
+        "BTEST_ROOT": "1"
       }
     },
     {
@@ -59,7 +66,8 @@
         "db/etc/shadow"
       ],
       "env": {
-        "SOURCE_DATE_EPOCH": "1555200000"
+        "SOURCE_DATE_EPOCH": "1555200000",
+        "BTEST_ROOT": "1"
       }
     },
     {
@@ -76,7 +84,8 @@
         "db/etc/shadow"
       ],
       "env": {
-        "SOURCE_DATE_EPOCH": "1555200000"
+        "SOURCE_DATE_EPOCH": "1555200000",
+        "BTEST_ROOT": "1"
       }
     },
     {
@@ -88,8 +97,11 @@
         "nobody"
       ],
       "fixture": "accounts",
-      "source": "gnu"
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     }
   ],
-  "provenance": "bcapture --linux uses /work/db for the relative db prefix in the guest scratch directory."
+  "provenance": "bcapture --linux uses /work/db for the relative db prefix in the guest scratch directory. SOURCE_DATE_EPOCH pins the change day only when the real user ID is 0, so the suite runs as root on the guest; hosts run the cases that record no date unprivileged."
 }
