@@ -1,5 +1,5 @@
 use super::*;
-use std::{io::Read, os::fd::AsRawFd};
+use std::{io::Read, os::fd::AsFd};
 
 pub(super) fn prompt(message: &str) -> Result<Secret> {
     let tty = fs::OpenOptions::new()
@@ -7,7 +7,7 @@ pub(super) fn prompt(message: &str) -> Result<Secret> {
         .write(true)
         .open("/dev/tty")
         .map_err(ioerr)?;
-    ac::session::read_password(tty.as_raw_fd(), message)
+    session::read_password(tty.as_fd(), message)
 }
 
 pub(super) fn verify(stored: &[u8], input: &Secret) -> Result<()> {

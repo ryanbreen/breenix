@@ -1150,12 +1150,12 @@ dependencies = [
 name = "bu-shadow"
 version = "0.1.0"
 dependencies = [
+ "bu-accounts",
  "bu-crypt",
  "bu-diag",
  "bu-opt",
  "bu-sys",
  "bu-time",
- "libbreenix",
 ]
 
 [[package]]

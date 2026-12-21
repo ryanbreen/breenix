@@ -1,7 +1,7 @@
 //! Set-ID entry points never follow a caller-selected database path. Ordinary
 //! fixture binaries have no authority beyond that of the prefix owner.
 use super::*;
-use ac::session::Secret;
+use bu_sys::accounts::session::{self, Secret};
 use std::io::{self, Write};
 mod adduser;
 pub(super) mod deluser;

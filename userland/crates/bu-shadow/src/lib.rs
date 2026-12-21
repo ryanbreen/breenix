@@ -7,7 +7,7 @@ mod commands;
 mod edit;
 mod options;
 mod store;
-use libbreenix::accounts::{self as ac, parse, Result};
+use bu_accounts::{self as ac, parse, Result};
 use std::{
     ffi::{OsStr, OsString},
     fs,

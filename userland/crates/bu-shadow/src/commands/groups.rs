@@ -142,29 +142,19 @@ pub(super) fn enter(a: &Args, uid: u32, sg: Option<(&OsStr, Option<&[u8]>)>) -> 
         }
         passwords::verify(hash, &passwords::prompt("Password: ")?)?;
     }
-    let mut groups = ac::session::groups();
+    let mut groups = session::groups();
     for id in [bu_sys::real_gid(), gid] {
         if !groups.contains(&id) {
             groups.push(id)
         }
     }
-    let account = ac::Account {
-        name: std::str::from_utf8(&user[0])
-            .map_err(|_| "invalid login")?
-            .into(),
-        uid,
-        gid,
-        groups,
-        gecos: String::new(),
-        home: String::new(),
-        shell: String::new(),
-    };
+    let user_name = std::str::from_utf8(&user[0]).map_err(|_| "invalid login")?;
     {
         let _lock = ac::Lock::acquire(root)?;
         if Db::load(root)? != db {
             return Err("account database changed".into());
         }
-        ac::session::take_identity(&account)?;
+        session::take_identity(user_name, uid, gid, &groups)?;
     }
     // The identity change checks all saved IDs. No program lookup, home
     // traversal, or interpretation of the command happens before that point.
@@ -183,8 +173,8 @@ pub(super) fn enter(a: &Args, uid: u32, sg: Option<(&OsStr, Option<&[u8]>)>) -> 
             .env_clear()
             .env("HOME", path(&user[5]))
             .env("SHELL", path(&user[6]))
-            .env("USER", &account.name)
-            .env("LOGNAME", &account.name)
+            .env("USER", user_name)
+            .env("LOGNAME", user_name)
             .env("PATH", "/usr/bin:/bin")
             .current_dir(path(&user[5]));
         if let Some(term) = std::env::var_os("TERM") {
