@@ -1,0 +1,24 @@
+.TH LESSECHO 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+lessecho \- escape metacharacters for less
+.SH SYNOPSIS
+.B lessecho [\-a] [\-mCHAR] [\-eCHAR] [WORD]...
+.SH DESCRIPTION
+Separate words with spaces.
+Mark special bytes with \-m or their numeric values with \-n.
+Choose an escape with \-e or \-f (numeric).
+Use \-e\- to quote words containing special bytes, or \-a to quote every word.
+Choose delimiters with \-o and \-c, or numbers with \-p and \-d.
+.SH OPTIONS
+.nf
+\-a
+\-o ARG
+\-c ARG
+\-p ARG
+\-d ARG
+\-m ARG
+\-n ARG
+\-e ARG
+\-f ARG
+\-\-version
+.fi

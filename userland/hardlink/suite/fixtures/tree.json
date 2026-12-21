@@ -1,0 +1,19 @@
+{
+  "entries": [
+    {
+      "path": "a",
+      "kind": "file",
+      "hex": "73616d65"
+    },
+    {
+      "path": "b",
+      "kind": "file",
+      "hex": "73616d65"
+    },
+    {
+      "path": "c",
+      "kind": "file",
+      "hex": "73616e64"
+    }
+  ]
+}

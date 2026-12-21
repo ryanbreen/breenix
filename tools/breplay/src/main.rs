@@ -119,6 +119,8 @@ fn needs_echo(program: &str, case: &Case) -> bool {
                 | "flock"
                 | "nice"
                 | "nohup"
+                | "prlimit"
+                | "setpgid"
                 | "setsid"
                 | "stdbuf"
                 | "taskset"
