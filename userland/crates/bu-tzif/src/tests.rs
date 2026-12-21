@@ -56,3 +56,14 @@ fn change_after_epoch_and_byte_name() {
     assert_eq!(got.at(0).name, b"GMT");
     assert_eq!(got.at(1).name, b"+0545");
 }
+
+#[test]
+fn standard_time_advance_coincides_with_move_west() {
+    let mut db = Database::default();
+    db.parse(b"Rule X 2010 only - Mar lastSun 2:00s 1 D\nZone Test/East 4 - OLD 2010 Mar 28 2\n 3 X NEW\n").unwrap();
+    let z = db.compile(b"Test/East", 2039).unwrap();
+    let t = midnight(2010, 3, 28) - 2 * 3600;
+    assert!(!z.at(t - 1).dst);
+    assert!(z.at(t).dst);
+    assert_eq!(z.at(t).offset, 4 * 3600);
+}

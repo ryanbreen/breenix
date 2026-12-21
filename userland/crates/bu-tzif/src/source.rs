@@ -262,7 +262,7 @@ impl Database {
                 if start != i64::MIN
                     && t > start
                     && t <= start + z.at(start - 1).offset - base - save.seconds
-                    && r.when.basis == 0
+                    && matches!(r.when.basis, 0 | b'w' | b's')
                 {
                     t = start
                 }
