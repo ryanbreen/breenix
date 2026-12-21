@@ -4,6 +4,12 @@
   "binary": "zic",
   "cases": [
     {
+      "id": "slim",
+      "argv": ["-b", "slim", "-L", "leaps", "-d", "out", "-"],
+      "fixture": "slim",
+      "source": "gnu"
+    },
+    {
       "id": "rules",
       "argv": [
         "-b",

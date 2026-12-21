@@ -20,6 +20,7 @@ fn localtime_link_under_output_directory() {
     assert_eq!(rc, ExitCode::SUCCESS);
     let data = fs::read(root.join("localtime")).unwrap();
     assert!(valid(&data));
+    assert!(data.ends_with(b"\nJST-9\n"));
     assert_eq!(fs::read(root.join("Test/East")).unwrap(), data);
     fs::remove_dir_all(root).unwrap();
 }
@@ -55,6 +56,19 @@ fn change_after_epoch_and_byte_name() {
     let got = db.compile(b"Test/\xff", 2039).unwrap();
     assert_eq!(got.at(0).name, b"GMT");
     assert_eq!(got.at(1).name, b"+0545");
+    assert_eq!(got.tail, "<+0545>-5:45");
+}
+
+#[test]
+fn fixed_footer_uses_the_final_rule_result() {
+    let mut db = Database::default();
+    db.parse(
+        b"Rule X 2050 only - Mar 1 0 1 D\nRule X 2050 only - Oct 1 0 0 S\nZone West -5 X W%sT\n",
+    )
+    .unwrap();
+    let zone = db.compile(b"West", 2038).unwrap();
+    assert_eq!(zone.tail, "WST5");
+    assert!(zone.at(midnight(2050, 7, 1)).dst);
 }
 
 #[test]
