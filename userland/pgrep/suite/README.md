@@ -12,8 +12,9 @@ environment entries and `-L` for locked PID files. The thread selector
 `-w` applies to pgrep and pidwait. Only pkill queues a value with `-q`.
 The pinned Linux pidwait rejects `-w`, so thread selection follows the
 current pgrep(1) manual and uses host fixtures. Newer manual options
-`-p` and `--quiet` are outside this tally. Namespace, cgroup and memory
-release diagnostics do not count.
+`-p` and `--quiet` are outside this tally. `--cgroup` matches cgroup v2
+paths, so it selects no process where /proc/PID/cgroup is absent.
+Namespace and memory release diagnostics do not count.
 
 The Linux reference supplies deterministic static cases. Dynamic cases
 use btest's verified parent and child names. The parent holds the children
