@@ -8,12 +8,13 @@ fn scripts_produce_the_guest_screen_literals() {
         ("vt-screen", ["Hello red!", "moved", "", "", ""], Some((6, 9)), (5, 1)),
         ("scroll-region", ["top", "inserted", "two", "", "bottom"], None, (0, 0)),
         ("alt-screen", ["main restored", "", "", "", ""], None, (13, 0)),
-        ("utf8", ["Aé界�B", "", "", "", ""], None, (5, 0)),
+        // bterm's TermEmu is wide-cell: 界 takes two columns, so B ends at column 5.
+        ("utf8", ["Aé界�B", "", "", "", ""], None, (6, 0)),
     ] {
-        let mut vt = TermEmu::new(40, 10);
+        let mut vt = TermEmu::new_wide(40, 10);
         for byte in scripts::script(name).expect("named script") { vt.feed(&[*byte]); }
         for (y, expected) in lines.iter().enumerate() {
-            let line: String = (0..40).map(|x| vt.cell(x, y).ch).collect();
+            let line: String = (0..40).filter_map(|x| vt.view_text_char(x, y)).collect();
             assert_eq!(line.trim_end(), *expected, "{name} row {y}");
             for x in 0..40 {
                 let cell = vt.cell(x, y);

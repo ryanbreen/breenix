@@ -16,7 +16,8 @@ fn run<const N: usize>(name: &str, lines: [&str; N], red: bool, cursor: [usize; 
             && v["runs"].as_array().is_some_and(|rows| rows.iter().skip(N).all(|row| row == &json!([])))
     });
     if result.is_ok() { break; }
-    if libbreenix::time::now_monotonic().map_err(|e| e.to_string())?.as_nanos().saturating_sub(start) >= 10_000_000_000 { return Err(result.unwrap_err().into()); }
+    // Below the runner's 10 s case limit, so a mismatch is reported with the grid it saw.
+    if libbreenix::time::now_monotonic().map_err(|e| e.to_string())?.as_nanos().saturating_sub(start) >= 7_000_000_000 { return Err(result.unwrap_err().into()); }
     libbreenix::time::sleep_ms(10).map_err(|e| e.to_string())?;
     }
     Ok(t.finish()?)
@@ -24,7 +25,8 @@ fn run<const N: usize>(name: &str, lines: [&str; N], red: bool, cursor: [usize; 
 pub fn vt_screen() -> CaseResult { run("vt-screen", ["Hello red!", "moved", "", ""], true, [5, 1]) }
 pub fn scroll_region() -> CaseResult { run("scroll-region", ["top", "inserted", "two", "", "bottom"], false, [0, 0]) }
 pub fn alt_screen() -> CaseResult { run("alt-screen", ["main restored", "", "", ""], false, [13, 0]) }
-pub fn utf8() -> CaseResult { run("utf8", ["Aé界�B", "", "", ""], false, [5, 0]) }
+// bterm's terminal is wide-cell: 界 takes two columns (libvt's vt_scripts host test).
+pub fn utf8() -> CaseResult { run("utf8", ["Aé界�B", "", "", ""], false, [6, 0]) }
 
 pub fn keys() -> CaseResult {
     use libuitest::input::Modifier;
