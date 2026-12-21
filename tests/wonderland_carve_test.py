@@ -73,7 +73,7 @@ class WonderlandCarveTest(unittest.TestCase):
 
     def test_wonderland_reads_nothing_that_stays_in_breenix(self):
         # DEV-601(2), the other direction: what Wonderland needs is Wonderland's or a copy.
-        # Each of the 6 pairs left names a Breenix path, and Wonderland does not read it.
+        # Each of the 8 pairs left names a Breenix path, and Wonderland does not read it.
         # bu-diff's history test reads fixtures inside its crate (DEV-602(2)(d)), so it
         # has no pair here.
         names = {
@@ -87,6 +87,10 @@ class WonderlandCarveTest(unittest.TestCase):
             ("tests/bump_versions_test.py", "libs/libbreenix/src/lib.rs"),
             # Read only where the rules file exists, which is Breenix until the cut.
             ("tests/standalone_tools_test.py", "scripts/wonderland.tsv"),
+            # Changed-path strings handed to the battery selector, which reads no file
+            # by them: a change outside Wonderland selects no battery.
+            ("userland/batteries/selector_test.py", "kernel/src/main.rs"),
+            ("userland/batteries/selector_test.py", "docs/boot-path.md"),
         }
         result = subprocess.run([*TOOL, "--carve-check"], cwd=ROOT, capture_output=True, text=True)
         self.assertIn("carve check:", result.stderr)
