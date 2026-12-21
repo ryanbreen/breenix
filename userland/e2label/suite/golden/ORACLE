@@ -1,3 +1,7 @@
-read	sha256:e11940c65c4baf7b918185553076ee46f1a0417423da5efb34adbf1f346621de e2label	e2fsprogs 1.47.2-3+b12
-write	sha256:e11940c65c4baf7b918185553076ee46f1a0417423da5efb34adbf1f346621de e2label	e2fsprogs 1.47.2-3+b12
-truncate	sha256:e11940c65c4baf7b918185553076ee46f1a0417423da5efb34adbf1f346621de e2label	e2fsprogs 1.47.2-3+b12
+read	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 e2label	e2fsprogs 1.47.2-3+b12
+write	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 e2label	e2fsprogs 1.47.2-3+b12
+truncate	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 e2label	e2fsprogs 1.47.2-3+b12
+missing	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 e2label	e2fsprogs 1.47.2-3+b12
+missing-bytes	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 e2label	e2fsprogs 1.47.2-3+b12
+bad-magic	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 e2label	e2fsprogs 1.47.2-3+b12
+short-read	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 e2label	e2fsprogs 1.47.2-3+b12

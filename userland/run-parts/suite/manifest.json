@@ -31,6 +31,64 @@
       ],
       "source": "gnu",
       "fixture": "jobs"
+    },
+    {
+      "id": "missing-operand",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "--bogus",
+        "jobs"
+      ],
+      "source": "gnu",
+      "fixture": "jobs"
+    },
+    {
+      "id": "bad-regex",
+      "argv": [
+        "--regex",
+        "(",
+        "jobs"
+      ],
+      "source": "gnu",
+      "fixture": "jobs"
+    },
+    {
+      "id": "bad-umask",
+      "argv": [
+        "--umask=999",
+        "jobs"
+      ],
+      "source": "gnu",
+      "fixture": "jobs"
+    },
+    {
+      "id": "missing-dir",
+      "argv": [
+        "absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "not-dir",
+      "argv": [
+        "jobs/a"
+      ],
+      "source": "gnu",
+      "fixture": "jobs"
+    },
+    {
+      "id": "test-list",
+      "argv": [
+        "--test",
+        "--list",
+        "jobs"
+      ],
+      "source": "gnu",
+      "fixture": "jobs"
     }
   ]
 }

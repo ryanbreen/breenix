@@ -39,16 +39,90 @@ pub fn admin(name: &str, version: &str, mut argv: impl Iterator<Item = OsString>
             };
         }
     }
-    match bu_sys::default_sigpipe()
-        .and_then(|_| run(name, &line, &args, &mut out))
-        .and_then(|_| out.flush())
-    {
+    let result = bu_sys::default_sigpipe().and_then(|_| run(name, &line, &args, &mut out));
+    let flushed = out.flush();
+    match result.and(flushed) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            let _ = writeln!(io::stderr(), "{name}: {e}");
+            let mut err = io::stderr().lock();
+            if let Some(r) = e.get_ref().and_then(|r| r.downcast_ref::<Reported>()) {
+                let _ = err.write_all(&r.text);
+                return ExitCode::from(r.status);
+            }
+            let _ = writeln!(err, "{name}: {e}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// A failure already worded as the reference words it. `admin` writes the
+/// bytes unchanged, so an image name that is not UTF-8 survives.
+#[derive(Debug)]
+struct Reported {
+    text: Vec<u8>,
+    status: u8,
+}
+impl std::fmt::Display for Reported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&String::from_utf8_lossy(&self.text))
+    }
+}
+impl std::error::Error for Reported {}
+fn reported(text: Vec<u8>, status: u8) -> Error {
+    Error::other(Reported { text, status })
+}
+
+/// The superblock does not carry the ext2 signature.
+#[derive(Debug)]
+struct BadMagic;
+impl std::fmt::Display for BadMagic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Bad magic number in super-block")
+    }
+}
+impl std::error::Error for BadMagic {}
+
+/// Report a failure to open an image as the reference does: the reason,
+/// then the image name. dumpe2fs exits with the low byte of the error code
+/// (2 for a missing file, 19 for a bad signature, 36 for a short read), and
+/// says on standard output that it found no superblock. Errors that are not
+/// from the system, a short read, or the signature keep the plain form.
+fn open_failure(name: &str, path: &OsStr, e: Error, out: &mut impl Write) -> Error {
+    let magic = e.get_ref().is_some_and(|r| r.is::<BadMagic>());
+    let (reason, code) = if magic {
+        (e.to_string(), 19)
+    } else if e.kind() == io::ErrorKind::UnexpectedEof {
+        (
+            "Attempt to read block from filesystem resulted in short read".to_owned(),
+            36,
+        )
+    } else if let Some(errno) = e.raw_os_error() {
+        (
+            bu_diag::file_error(&e),
+            u8::try_from(errno).ok().filter(|&n| n != 0).unwrap_or(1),
+        )
+    } else {
+        return e;
+    };
+    let mut text = Vec::new();
+    if name == "e2freefrag" {
+        text.extend_from_slice(path.as_bytes());
+        text.extend_from_slice(format!(": {reason} while opening filesystem\n").as_bytes());
+        return reported(text, 1);
+    }
+    text.extend_from_slice(format!("{name}: {reason} while trying to open ").as_bytes());
+    text.extend_from_slice(path.as_bytes());
+    text.push(b'\n');
+    if name == "dumpe2fs" {
+        if let Err(w) = writeln!(out, "Couldn't find valid filesystem superblock.") {
+            return w;
+        }
+        return reported(text, code);
+    }
+    if !magic {
+        text.extend_from_slice(b"Couldn't find valid filesystem superblock.\n");
+    }
+    reported(text, 1)
 }
 
 fn run(name: &str, version_line: &str, args: &[OsString], out: &mut impl Write) -> Result<()> {
@@ -122,12 +196,16 @@ fn run(name: &str, version_line: &str, args: &[OsString], out: &mut impl Write) 
         _ => return Err(Error::other("expected an image")),
     };
     let modify = label.is_some() || name == "tune2fs" && p.options.iter().any(|o| o.name != "l");
-    let mut f = if modify {
-        bu_probe::image(Path::new(path), true)?
+    let opened = if modify {
+        bu_probe::image(Path::new(path), true)
     } else {
-        File::open(path)?
+        File::open(path)
+    }
+    .and_then(|mut f| Disk::signed(&mut f).map(|disk| (f, disk)));
+    let (mut f, mut disk) = match opened {
+        Ok(opened) => opened,
+        Err(e) => return Err(open_failure(name, path, e, out)),
     };
-    let mut disk = Disk::load(&mut f)?;
     match name {
         "tune2fs" | "e2label" => {
             if modify {
@@ -167,7 +245,12 @@ fn run(name: &str, version_line: &str, args: &[OsString], out: &mut impl Write) 
 
 fn lost_found() -> Result<()> {
     let dir = Path::new("lost+found");
-    fs::DirBuilder::new().mode(0o700).create(dir)?;
+    fs::DirBuilder::new().mode(0o700).create(dir).map_err(|e| {
+        reported(
+            format!("mkdir: {}\n", bu_diag::file_error(&e)).into_bytes(),
+            1,
+        )
+    })?;
     // Force directory growth before unlinking the placeholders. ext2
     // keeps the allocated directory blocks available for recovered files.
     let mut files = Vec::new();
@@ -239,7 +322,8 @@ fn tune(p: &Parsed<'_>, sb: &mut [u8], out: &mut impl Write) -> Result<()> {
                     Uuid::v4(seed)
                 }
             }
-            bytes => Uuid::parse(bytes).ok_or_else(|| Error::other("invalid UUID"))?,
+            // The reference follows this message with an empty line.
+            bytes => Uuid::parse(bytes).ok_or_else(|| Error::other("Invalid UUID format\n"))?,
         };
         sb[104..120].copy_from_slice(&uuid.0)
     }
@@ -299,7 +383,9 @@ fn tune(p: &Parsed<'_>, sb: &mut [u8], out: &mut impl Write) -> Result<()> {
         };
         if key == "r" {
             if n > blocks / 2 {
-                return Err(invalid());
+                return Err(Error::other(format!(
+                    "reserved blocks count is too big ({n})"
+                )));
             }
             put32(sb, off, n)
         } else {
@@ -355,6 +441,14 @@ struct Disk {
     count: usize,
 }
 impl Disk {
+    /// Check the signature before the layout, so a file that holds no ext2
+    /// filesystem is told apart from a damaged one.
+    fn signed(f: &mut File) -> Result<Self> {
+        if word(&read(f, 1024, 1024)?, 56) != 0xef53 {
+            return Err(Error::other(BadMagic));
+        }
+        Self::load(f)
+    }
     fn load(f: &mut File) -> Result<Self> {
         let sb = read(f, 1024, 1024)?;
         let log = long(&sb, 24);

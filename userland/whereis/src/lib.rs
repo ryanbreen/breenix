@@ -4,7 +4,7 @@
 use bu_diag::{Diagnostics, Reports};
 use std::{
     env,
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -220,7 +220,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                 b"--version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
                 _ => {}
             }
-            for &opt in &bytes[1..] {
+            for (at, &opt) in bytes.iter().enumerate().skip(1) {
                 match opt {
                     b'h' => return diag.help(HELP, 0),
                     b'V' => return diag.version(env!("CARGO_PKG_VERSION"), 0),
@@ -250,12 +250,13 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                         {
                             set.add(dir);
                         }
+                        // A directory list runs to -f; the reference refuses
+                        // one that runs to the end of the arguments.
+                        if args.peek().is_none() && !bytes[at + 1..].contains(&b'f') {
+                            return diag.error("option -f is missing", 1);
+                        }
                     }
-                    _ => {
-                        let mut error = OsString::from("invalid option: ");
-                        error.push(OsStr::from_bytes(bytes));
-                        return diag.usage_os(&error, 1);
-                    }
+                    _ => return diag.usage("bad usage", 1),
                 }
             }
             continue;

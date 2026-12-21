@@ -29,21 +29,57 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         return diag.error(e, 1);
     }
     let args: Vec<_> = argv.skip(1).collect();
-    let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
-        Ok(p) => p,
-        Err(e) => return diag.usage_os(&e, 1),
+    // The reference reads its words in order: --help or --version answers
+    // before a later word it does not take, and such a word is refused
+    // before a later --help. Only the options ahead of the first operand count.
+    let cut = match bu_opt::parse_native(OPTIONS, &args, true, |_| false) {
+        Ok(p) => p
+            .operands
+            .first()
+            .and_then(|word| args.iter().position(|a| std::ptr::eq(a.as_os_str(), *word)))
+            .unwrap_or(args.len()),
+        Err(_) => args.len(),
     };
-    for o in &parsed.options {
+    let (ahead, error) = bu_opt::getopt_partial(OPTIONS, &args[..cut]);
+    for o in &ahead.options {
         match o.name {
             "help" => return diag.help(HELP, 0),
             "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
             _ => {}
         }
     }
-    match run(parsed) {
+    if let Err(e) = error {
+        return match unknown(&args[..cut]) {
+            Some(word) => invalid(&diag, word),
+            None => diag.usage_os(&e, 1),
+        };
+    }
+    // The reference names any word it does not take, operands included.
+    if let Some(word) = args.get(cut) {
+        return invalid(&diag, word);
+    }
+    match run(ahead) {
         Ok(status) => ExitCode::from(status),
         Err(e) => diag.error(e, 1),
     }
+}
+
+/// The first option word that names no option, for the reference's wording.
+fn unknown(args: &[OsString]) -> Option<&OsStr> {
+    args.iter()
+        .map(OsString::as_os_str)
+        .take_while(|a| a.as_bytes() != b"--")
+        .find(|a| match a.as_bytes() {
+            [b'-', b'-', word @ ..] => bu_opt::long_option(OPTIONS, word).is_err(),
+            [b'-', flags @ ..] => !flags.is_empty() && flags.iter().any(|&c| c != b'v'),
+            _ => false,
+        })
+}
+
+fn invalid(diag: &bu_diag::Diagnostics, word: &OsStr) -> ExitCode {
+    let mut reason = OsString::from("invalid option ");
+    reason.push(word);
+    diag.usage_os(&reason, 1)
 }
 
 use bu_regex::Regex;
@@ -117,9 +153,6 @@ fn encode(mut out: impl Write, names: &[PathBuf]) -> io::Result<()> {
 }
 
 fn run(p: Parsed) -> io::Result<u8> {
-    if !p.operands.is_empty() {
-        return Err(io::Error::other("unexpected operand"));
-    }
     let mut local = std::env::var_os("LOCALPATHS").unwrap_or_else(|| "/".into());
     let mut prune = std::env::var_os("PRUNEPATHS")
         .unwrap_or_else(|| "/tmp /usr/tmp /var/tmp /afs /proc /sys /dev".into());
@@ -188,4 +221,25 @@ fn run(p: Parsed) -> io::Result<u8> {
     file.sync_all()?;
     fs::rename(guard.path(), dest)?;
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::main;
+    use std::process::ExitCode;
+
+    fn status(args: &[&str]) -> ExitCode {
+        main(["updatedb"].iter().chain(args).map(Into::into))
+    }
+
+    /// The reference reads its words in order (manual probe in the pinned
+    /// image; suite cases operand and operand-help pin the refusals).
+    #[test]
+    fn help_and_version_answer_before_a_later_word_they_do_not_take() {
+        assert_eq!(status(&["--help", "extra"]), ExitCode::SUCCESS);
+        assert_eq!(status(&["--version", "extra"]), ExitCode::SUCCESS);
+        assert_eq!(status(&["--help", "--bogus"]), ExitCode::SUCCESS);
+        assert_eq!(status(&["extra", "--help"]), ExitCode::from(1));
+        assert_eq!(status(&["--bogus", "--version"]), ExitCode::from(1));
+    }
 }
