@@ -683,7 +683,7 @@ pub(super) fn set_mode(arg: u64, len: u64) -> Result<u64, i64> {
         with_core(|c| {
             if !owner(tgid) { return Err(refusal(EPERM, abi::mode_phase::RECORD, "display owner changed")); }
             #[cfg(target_arch = "aarch64")]
-            { c.display.mode = a.index; }
+            publish_mode(c, a.index);
             if let Some(o) = c.display.stack.last_mut() { o.mode = a.index; }
             Ok(0)
         }).ok_or_else(|| refusal(ENODEV, abi::mode_phase::RECORD, "display device absent"))?
@@ -719,7 +719,7 @@ fn activate_mode_report(mode: u32) -> Result<crate::gk208::ModeAttempt, abi::Mod
     };
     with_core(|c| {
         c.native_console_restored();
-        c.display.mode = mode;
+        publish_mode(c, mode);
         attempt
     }).ok_or_else(|| abi::ModeReport::refused(mode, ENODEV, abi::mode_phase::RECORD,
         0, [0; 4], "display device absent"))
@@ -731,7 +731,17 @@ pub(super) fn activate_mode(mode: u32) -> Result<(), i64> {
     #[cfg(target_arch = "x86_64")]
     { activate_mode_report(mode).map(|_| ()).map_err(|report| report.errno) }
     #[cfg(target_arch = "aarch64")]
-    { with_core(|c| c.display.mode = mode).ok_or(ENODEV) }
+    { with_core(|c| publish_mode(c, mode)).ok_or(ENODEV) }
+}
+
+/// Make `mode` the current mode, and the pointer's extent with it. Tablet positions map onto
+/// the screen's pixels, so an owner's mode change that left the old extent would put the
+/// pointer elsewhere than the host placed it.
+fn publish_mode(c: &mut Core, mode: u32) {
+    c.display.mode = mode;
+    if let Some(m) = c.display.modes.get(mode as usize) {
+        super::arch::set_screen(m.width, m.height);
+    }
 }
 
 pub(super) fn active() -> bool {
