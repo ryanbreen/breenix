@@ -1,5 +1,32 @@
 use super::*;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn selector_targets_are_private() {
+    for program in ["pidwait", "pkill", "killall", "fuser", "skill", "snice"] {
+        let (_, suite) = suite(program);
+        for mut case in suite
+            .cases
+            .into_iter()
+            .filter(|c| c.env.contains_key("BTEST_PROCESS"))
+        {
+            assert_eq!(
+                unsupported(program, &case, &Default::default()),
+                None,
+                "{program}/{}",
+                case.id
+            );
+            if program != "pidwait" {
+                case.argv.push("unrelated".into());
+                assert_eq!(
+                    unsupported(program, &case, &Default::default()),
+                    Some(Reason::MissingFacility)
+                );
+            }
+        }
+    }
+}
+
 fn suite(program: &str) -> (PathBuf, Suite) {
     // Cross-built tests run from the package directory on the guest.
     let path = env::current_dir()

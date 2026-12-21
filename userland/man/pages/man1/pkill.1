@@ -40,6 +40,8 @@ are mutually exclusive.
 Choose the signal or queue it with a signed integer value. The first
 -SIGNAL word counts wherever it stands, even after -- or where an option
 expects a value. A second one is an invalid option.
+On macOS, \-q with KILL sends the signal directly because no handler can
+receive its value. Other queued deliveries are unavailable there.
 .TP
 .B \-e, \-c
 Report deliveries or print a count.
