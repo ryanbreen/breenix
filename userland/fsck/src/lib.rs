@@ -93,9 +93,9 @@ fn run(p: &Parsed<'_>, extra: &[OsString], out: &mut impl Write) -> io::Result<u
     }
     let mut jobs = Vec::new();
     if all {
-        // FSTAB_FILE steers only this walk, never an explicit operand.
+        // FSTAB_FILE steers this walk; the operand branch below does not read it.
         let table = std::env::var_os("FSTAB_FILE").unwrap_or_else(|| "/etc/fstab".into());
-        // A missing table lists nothing, as for the reference (case no-table).
+        // A missing table gives an empty walk, as for the reference (case no-table).
         let mut rows = match bu_mount::read(&table, false) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
             rows => rows?,
@@ -125,7 +125,7 @@ fn run(p: &Parsed<'_>, extra: &[OsString], out: &mut impl Write) -> io::Result<u
             jobs.push((row.source, row.target, row.kind));
         }
     } else {
-        // An operand's checker comes from -t or the probe, never from a table.
+        // An operand's checker comes from -t or the probe (test operand.rs).
         for path in &p.operands {
             let hint = types
                 .filter(|s| {

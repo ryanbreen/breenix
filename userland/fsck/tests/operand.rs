@@ -16,7 +16,7 @@ fn fstab_file_does_not_choose_an_operand_checker() {
         .output()
         .unwrap();
     fs::remove_dir_all(&root).unwrap();
-    // The probe finds no filesystem in zeros, so nothing is checked.
+    // The probe finds no filesystem in zeros, so fsck proposes no checker.
     assert_eq!(String::from_utf8_lossy(&run.stdout), "");
     assert_eq!(run.status.code(), Some(8));
 }
