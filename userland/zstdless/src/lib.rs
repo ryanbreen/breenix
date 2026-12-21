@@ -1,6 +1,7 @@
 //! zstdless(1). less opens each file itself through an input preprocessor,
 //! so a file that cannot be read is reported by zstd and then by less, as
-//! the reference does (case `missing`). The preprocessor receives the name
+//! the reference does (cases `missing`, `multi`, `multi-missing`, and
+//! `stdin`). The preprocessor receives the name
 //! as a quoted positional parameter rather than as shell source.
 #![forbid(unsafe_code)]
 use std::{
