@@ -127,11 +127,14 @@ fn renew(
     account: &accounts::Account,
     old: &session::Secret,
 ) -> Result<(), input::Stop> {
-    let first = input.secret(b"New password: ")?;
+    let mut first = input.secret(b"New password: ")?;
     if first.0 != input.secret(b"Retype new password: ")?.0 {
         return Err(input::Stop::Failed("the passwords do not match".into()));
     }
-    bu_shadow::renew(&account.name, old, &first).map_err(input::Stop::Failed)
+    // bu-shadow takes the portable secret; both copies are wiped on drop.
+    use bu_sys::accounts::session::Secret;
+    let (old, new) = (Secret(old.0.clone()), Secret(std::mem::take(&mut first.0)));
+    bu_shadow::renew(&account.name, &old, &new).map_err(input::Stop::Failed)
 }
 
 fn bytes(text: &OsStr) -> &[u8] {
