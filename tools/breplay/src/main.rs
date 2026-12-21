@@ -2,10 +2,6 @@
 #[cfg(test)]
 mod backlog;
 mod capture;
-#[path = "../../../userland/btest/src/compare.rs"]
-mod compare;
-#[path = "../../../userland/btest/src/daemon.rs"]
-mod daemon;
 #[cfg(target_os = "freebsd")]
 #[path = "freebsd.rs"]
 mod host;
@@ -18,18 +14,16 @@ mod host;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod job;
 mod options;
-#[path = "../../../userland/btest/src/peer.rs"]
-mod peer;
-#[path = "../../../userland/btest/src/scratch.rs"]
-mod scratch;
-#[cfg(target_os = "linux")]
-#[path = "../../../userland/btest/src/terminal.rs"]
-mod terminal;
 mod variants;
 
 use bu_case::{json::Json, Case, Fixture, Stdout, Suite};
+#[cfg(target_os = "linux")]
+use bu_harness::terminal;
+use bu_harness::{
+    compare, daemon, peer,
+    scratch::{self, remove_scratch, Scratch, SCRATCH_LIMIT},
+};
 use bu_sys::{process, signal};
-use scratch::{remove_scratch, Scratch, SCRATCH_LIMIT};
 use std::{
     env,
     ffi::OsString,

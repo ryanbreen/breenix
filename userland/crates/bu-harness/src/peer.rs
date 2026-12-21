@@ -1,9 +1,9 @@
-//! The parent binds before launching the client. Every reply stays on loopback.
+//! The parent binds before launching the client. Replies stay on loopback.
 #[path = "advisory.rs"]
 mod advisory;
 #[path = "download.rs"]
 mod download;
-#[path = "../../ntpd/suite/peer.rs"]
+#[path = "../../../ntpd/suite/peer.rs"]
 mod ntp;
 #[path = "submission.rs"]
 mod submission;
