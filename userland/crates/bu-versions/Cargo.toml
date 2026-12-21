@@ -415,6 +415,7 @@ zstdgrep = { path = "../../zstdgrep" }
 zstdless = { path = "../../zstdless" }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+battery = { path = "../../battery" }
 beep = { path = "../../beep" }
 cron = { path = "../../cron" }
 crond = { path = "../../crond" }
@@ -424,6 +425,7 @@ fadvise = { path = "../../fadvise" }
 fallocate = { path = "../../fallocate" }
 findfs = { path = "../../findfs" }
 findmnt = { path = "../../findmnt" }
+fixtured = { path = "../../fixtured" }
 ftpd = { path = "../../ftpd" }
 halt = { path = "../../halt" }
 init = { path = "../../init" }
@@ -461,6 +463,7 @@ watchdog = { path = "../../watchdog" }
 
 [target.'cfg(any(target_os = "linux", target_os = "breenix"))'.dev-dependencies]
 adjtimex = { path = "../../adjtimex" }
+battery = { path = "../../battery" }
 bbench = { path = "../../bbench" }
 beep = { path = "../../beep" }
 blockdev = { path = "../../blockdev" }
@@ -480,6 +483,7 @@ fbset = { path = "../../fbset" }
 fgconsole = { path = "../../fgconsole" }
 findfs = { path = "../../findfs" }
 findmnt = { path = "../../findmnt" }
+fixtured = { path = "../../fixtured" }
 ftpd = { path = "../../ftpd" }
 halt = { path = "../../halt" }
 hwclock = { path = "../../hwclock" }
