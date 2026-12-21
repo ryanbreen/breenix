@@ -137,6 +137,18 @@ class WonderlandImportTest(unittest.TestCase):
     def status(self):
         return git(self.breenix, "status", "--porcelain", "--untracked-files=all").decode()
 
+    def pin_by_hand(self, commit):
+        """Point Breenix's committed pin at commit, keeping its digest and repository, and
+        run the guard with --repo. The import refuses a commit whose shared copy differs
+        (D10), so this is how a test reaches the guard's own rejection of such a pin; the
+        commit must import the same pinned paths as the current pin."""
+        path = self.breenix / "userland/WONDERLAND"
+        lines = path.read_text().splitlines()
+        self.assertTrue(lines[0].startswith("commit "), lines)
+        path.write_text("\n".join([f"commit {commit}", *lines[1:]]) + "\n")
+        commit_all(self.breenix)
+        return tool(self.breenix, "--check", "--repo", self.wonderland)
+
     def test_first_import_is_byte_identical_and_guarded(self):
         split = tool(self.breenix, "--split")
         self.assertEqual(split.stdout.decode(),
@@ -605,7 +617,13 @@ class WonderlandImportTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(f"scripts/safety.py differs from Wonderland's copy at {renamed[:12]}".encode(),
                       result.stderr)
+        # A pin made by hand at that commit leaves Breenix's copy behind, and the guard says so.
+        result = self.pin_by_hand(renamed)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"scripts/safety.py differs from Wonderland's copy at {renamed[:12]}".encode(),
+                      result.stderr)
         # The other direction: Breenix renames it in its copy, at the first pin.
+        self.assertEqual(self.pin_by_hand(first).returncode, 0)
         write(self.breenix, {"scripts/safety.py": shared.replace("def check", "def verify")})
         commit_all(self.breenix)
         result = tool(self.breenix, "--check", "--repo", self.wonderland)
@@ -619,6 +637,9 @@ class WonderlandImportTest(unittest.TestCase):
         git(self.wonderland, "rm", "-q", "scripts/safety.py")
         gone = commit_all(self.wonderland)
         result = tool(self.breenix, "--commit", gone, "--repo", self.wonderland)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"scripts/safety.py is not in Wonderland's {gone[:12]}".encode(), result.stderr)
+        result = self.pin_by_hand(gone)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(f"scripts/safety.py is not in Wonderland's {gone[:12]}".encode(), result.stderr)
 
@@ -691,7 +712,7 @@ class WonderlandImportTest(unittest.TestCase):
         self.assertIn(f"scripts/safety.py has 2 lines marked `wonderland: cut` at Wonderland's "
                       f"{commit[:12]}; Breenix's copy deletes them".encode(), result.stdout)
         # A marked line whose first part Breenix's copy keeps, split at a form feed, differs,
-        # and the import refuses that pin (D10).
+        # the import refuses that pin (D10), and the guard refuses one made by hand.
         marked = shared.replace("    return 'tools/tool'", "    return 2\f'tools/tool'")
         write(self.breenix, {"scripts/safety.py": "def probe():\n    return 2\f\ndef check():\n"
                                                   "    return 1\n"})
@@ -699,6 +720,10 @@ class WonderlandImportTest(unittest.TestCase):
         write(self.wonderland, {"scripts/safety.py": marked})
         commit = commit_all(self.wonderland)
         result = tool(self.breenix, "--commit", commit, "--repo", self.wonderland)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"scripts/safety.py differs from Wonderland's copy at {commit[:12]}".encode(),
+                      result.stderr)
+        result = self.pin_by_hand(commit)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(f"scripts/safety.py differs from Wonderland's copy at {commit[:12]}".encode(),
                       result.stderr)
