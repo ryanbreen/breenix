@@ -161,7 +161,7 @@ static SUITE: Suite = suite(
         case("audit-log", "Account tools append a successful change to the protected authentication log", accounts_audit),
     ]),
     category("su", "su: passwords, wheel, login environment and the auth log", &[
-        case("setuid-set", "Exactly su, passwd, chsh, chfn, newgrp, gpasswd, expiry, sudo, and crontab are installed set-user-ID root", admin_setuid_set),
+        case("setuid-set", "Exactly su, passwd, chsh, chfn, newgrp, gpasswd, expiry, sudo, crontab, and bprefs-helper are installed set-user-ID root", admin_setuid_set),
         case("su-wrong-password-refused", "su refuses a wrong target password and accepts the right one", su_wrong_password),
         case("su-root-ok", "A wheel member becomes root with root's password", su_root_ok),
         case("su-nonwheel-refused", "su refuses root to a caller outside wheel without asking for a password", su_nonwheel_refused),
@@ -252,7 +252,8 @@ fn setuid_set() -> CaseResult {
 fn admin_setuid_set() -> CaseResult {
     setuid_set()?;
     for path in ["/bin/su", "/usr/bin/passwd", "/usr/bin/chsh", "/usr/bin/chfn",
-                 "/usr/bin/newgrp", "/usr/bin/gpasswd", "/usr/bin/expiry", "/usr/bin/sudo", "/usr/bin/crontab"] {
+                 "/usr/bin/newgrp", "/usr/bin/gpasswd", "/usr/bin/expiry", "/usr/bin/sudo", "/usr/bin/crontab",
+                 "/usr/libexec/breenix/bprefs-helper"] {
         attrs(Path::new(path), 0o4755, 0, 0, false)?;
     }
     for path in ["/usr/bin/wall", "/usr/bin/write"] {

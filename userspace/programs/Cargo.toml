@@ -28,6 +28,10 @@ bu-crypt = { path = "../../userland/crates/bu-crypt" }
 bu-locale = { path = "../../userland/crates/bu-locale" }
 bu-sys = { path = "../../userland/crates/bu-sys" }
 bu-initctl = { path = "../../userland/crates/bu-initctl" }
+bu-accounts = { path = "../../userland/crates/bu-accounts" }
+bu-login = { path = "../../userland/crates/bu-login" }
+bu-shadow = { path = "../../userland/crates/bu-shadow" }
+bu-utmp = { path = "../../userland/crates/bu-utmp" }
 libcollab = { path = "../../libs/libcollab", features = ["net"] }
 smbfs = { path = "../../libs/smbfs" }
 libsmb = { path = "../../libs/libsmb" }
@@ -649,6 +653,14 @@ path = "src/bfontpicker.rs"
 [[bin]]
 name = "blauncher"
 path = "src/blauncher.rs"
+
+[[bin]]
+name = "bprefs"
+path = "src/bprefs.rs"
+
+[[bin]]
+name = "bprefs-helper"
+path = "src/bprefs_helper.rs"
 
 [[bin]]
 name = "svc"

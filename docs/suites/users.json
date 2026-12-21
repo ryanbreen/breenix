@@ -506,7 +506,7 @@
       "cases": [
         {
           "id": "setuid-set",
-          "title": "Exactly su, passwd, chsh, chfn, newgrp, gpasswd, sudo, and crontab are installed set-user-ID root"
+          "title": "Exactly su, passwd, chsh, chfn, newgrp, gpasswd, expiry, sudo, crontab, and bprefs-helper are installed set-user-ID root"
         },
         {
           "id": "su-wrong-password-refused",

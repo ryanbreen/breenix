@@ -479,6 +479,7 @@ FONTSCONF
 
 Super+Super  = exec /usr/bin/blauncher
 Super+Return = exec /usr/bin/bterm
+Super+,      = exec /usr/bin/bprefs
 Alt+q        = close
 Alt+Tab      = focus_next
 Alt+Shift+Tab = focus_prev
@@ -783,6 +784,7 @@ FONTSCONF
 
 Super+Super  = exec /usr/bin/blauncher
 Super+Return = exec /usr/bin/bterm
+Super+,      = exec /usr/bin/bprefs
 Alt+q        = close
 Alt+Tab      = focus_next
 Alt+Shift+Tab = focus_prev
