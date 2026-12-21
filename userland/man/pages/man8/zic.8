@@ -41,6 +41,8 @@ Use a minimal compatibility block (slim, the default), or include transitions
 representable with signed 32-bit seconds (fat).
 When the final rules fit a TZ string, the footer describes future changes
 or gives the final fixed abbreviation and offset.
+Recurring rules omit the daylight offset when clocks advance one hour
+and omit each transition time that falls at 02:00 local wall time.
 .TP
 .B \-l zone
 Create localtime in the output tree. A dash removes the link.
@@ -55,6 +57,9 @@ Create the historical posixrules alias. A dash removes it.
 Read Leap records from this file. Explicit transition times include the
 accumulated correction. A stationary leap uses universal time, and a
 rolling leap uses local wall time.
+Fat output keeps explicit changes through at least the year following
+the last leap, unless restricted by
+.BR \-r .
 .TP
 .B \-m mode
 Set the output file permissions in octal.
