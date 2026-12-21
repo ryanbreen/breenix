@@ -107,6 +107,65 @@ impl<'a> Elf<'a> {
 // AAELF64 §5.7 and AMD64 psABI §4.4.
 fn relocation_name(machine: u16, r: u32) -> &'static str {
     match (machine, r) {
+        (183, 278) => "R_AARCH64_LDST8_ABS_LO12_NC",
+        (183, 279) => "R_AARCH64_TSTBR14",
+        (183, 280) => "R_AARCH64_CONDBR19",
+        (183, 284) => "R_AARCH64_LDST16_ABS_LO12_NC",
+        (183, 285) => "R_AARCH64_LDST32_ABS_LO12_NC",
+        (183, 299) => "R_AARCH64_LDST128_ABS_LO12_NC",
+        (183, 539) => "R_AARCH64_TLSIE_MOVW_GOTTPREL_G1",
+        (183, 540) => "R_AARCH64_TLSIE_MOVW_GOTTPREL_G0_NC",
+        (183, 541) => "R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21",
+        (183, 542) => "R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC",
+        (183, 543) => "R_AARCH64_TLSIE_LD_GOTTPREL_PREL19",
+        (183, 544) => "R_AARCH64_TLSLE_MOVW_TPREL_G2",
+        (183, 545) => "R_AARCH64_TLSLE_MOVW_TPREL_G1",
+        (183, 546) => "R_AARCH64_TLSLE_MOVW_TPREL_G1_NC",
+        (183, 547) => "R_AARCH64_TLSLE_MOVW_TPREL_G0",
+        (183, 548) => "R_AARCH64_TLSLE_MOVW_TPREL_G0_NC",
+        (183, 549) => "R_AARCH64_TLSLE_ADD_TPREL_HI12",
+        (183, 550) => "R_AARCH64_TLSLE_ADD_TPREL_LO12",
+        (183, 551) => "R_AARCH64_TLSLE_ADD_TPREL_LO12_NC",
+        (183, 552) => "R_AARCH64_TLSLE_LDST8_TPREL_LO12",
+        (183, 553) => "R_AARCH64_TLSLE_LDST8_TPREL_LO12_NC",
+        (183, 554) => "R_AARCH64_TLSLE_LDST16_TPREL_LO12",
+        (183, 555) => "R_AARCH64_TLSLE_LDST16_TPREL_LO12_NC",
+        (183, 556) => "R_AARCH64_TLSLE_LDST32_TPREL_LO12",
+        (183, 557) => "R_AARCH64_TLSLE_LDST32_TPREL_LO12_NC",
+        (183, 558) => "R_AARCH64_TLSLE_LDST64_TPREL_LO12",
+        (183, 559) => "R_AARCH64_TLSLE_LDST64_TPREL_LO12_NC",
+        (183, 570) => "R_AARCH64_TLSLE_LDST128_TPREL_LO12",
+        (183, 571) => "R_AARCH64_TLSLE_LDST128_TPREL_LO12_NC",
+        (183, 560) => "R_AARCH64_TLSDESC_LD_PREL19",
+        (183, 561) => "R_AARCH64_TLSDESC_ADR_PREL21",
+        (183, 562) => "R_AARCH64_TLSDESC_ADR_PAGE21",
+        (183, 563) => "R_AARCH64_TLSDESC_LD64_LO12",
+        (183, 564) => "R_AARCH64_TLSDESC_ADD_LO12",
+        (183, 565) => "R_AARCH64_TLSDESC_OFF_G1",
+        (183, 566) => "R_AARCH64_TLSDESC_OFF_G0_NC",
+        (183, 567) => "R_AARCH64_TLSDESC_LDR",
+        (183, 568) => "R_AARCH64_TLSDESC_ADD",
+        (183, 569) => "R_AARCH64_TLSDESC_CALL",
+        (183, 1028) => "R_AARCH64_TLS_DTPMOD64",
+        (183, 1029) => "R_AARCH64_TLS_DTPREL64",
+        (183, 1030) => "R_AARCH64_TLS_TPREL64",
+        (183, 1031) => "R_AARCH64_TLSDESC",
+        (62, 16) => "R_X86_64_DTPMOD64",
+        (62, 17) => "R_X86_64_DTPOFF64",
+        (62, 18) => "R_X86_64_TPOFF64",
+        (62, 19) => "R_X86_64_TLSGD",
+        (62, 20) => "R_X86_64_TLSLD",
+        (62, 21) => "R_X86_64_DTPOFF32",
+        (62, 22) => "R_X86_64_GOTTPOFF",
+        (62, 23) => "R_X86_64_TPOFF32",
+        (62, 24) => "R_X86_64_PC64",
+        (62, 25) => "R_X86_64_GOTOFF64",
+        (62, 26) => "R_X86_64_GOTPC32",
+        (62, 32) => "R_X86_64_SIZE32",
+        (62, 33) => "R_X86_64_SIZE64",
+        (62, 34) => "R_X86_64_GOTPC32_TLSDESC",
+        (62, 35) => "R_X86_64_TLSDESC_CALL",
+        (62, 36) => "R_X86_64_TLSDESC",
         (183, 0) => "R_AARCH64_NONE",
         (183, 257) => "R_AARCH64_ABS64",
         (183, 258) => "R_AARCH64_ABS32",
@@ -147,6 +206,12 @@ fn relocation_name(machine: u16, r: u32) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tls_and_load_relocations() {
+        assert_eq!(relocation_name(183, 549), "R_AARCH64_TLSLE_ADD_TPREL_HI12");
+        assert_eq!(relocation_name(183, 285), "R_AARCH64_LDST32_ABS_LO12_NC");
+        assert_eq!(relocation_name(62, 36), "R_X86_64_TLSDESC");
+    }
     use super::*;
 
     #[test]
