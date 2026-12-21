@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "program": "telinit",
+  "binary": "telinit",
+  "cases": [
+    {
+      "id": "invalid",
+      "argv": [
+        "7"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "extra",
+      "argv": [
+        "q",
+        "q"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "reload",
+      "argv": [
+        "q"
+      ],
+      "source": "manual"
+    }
+  ]
+}

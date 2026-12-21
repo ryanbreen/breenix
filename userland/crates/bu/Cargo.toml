@@ -19,6 +19,23 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+iconv = { path = "../../iconv" }
+locale = { path = "../../locale" }
+localedef = { path = "../../localedef" }
+zic = { path = "../../zic" }
+zdump = { path = "../../zdump" }
+tzselect = { path = "../../tzselect" }
+getfattr = { path = "../../getfattr" }
+setfattr = { path = "../../setfattr" }
+attr = { path = "../../attr" }
+anacron = { path = "../../anacron" }
+clockdiff = { path = "../../clockdiff" }
+cronnext = { path = "../../cronnext" }
+domainname = { path = "../../domainname" }
+logrotate = { path = "../../logrotate" }
+nisdomainname = { path = "../../nisdomainname" }
+tracepath = { path = "../../tracepath" }
+ypdomainname = { path = "../../ypdomainname" }
 funzip = { path = "../../funzip" }
 unzstd = { path = "../../unzstd" }
 zip = { path = "../../zip" }
@@ -304,6 +321,8 @@ znew = { path = "../../znew" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
+telinit = { path = "../../telinit" }
+cron = { path = "../../cron" }
 ntpd = { path = "../../ntpd" }
 ss = { path = "../../ss" }
 arp = { path = "../../arp" }

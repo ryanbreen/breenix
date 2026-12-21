@@ -1,0 +1,50 @@
+{
+  "format": 1,
+  "program": "anacron",
+  "binary": "anacron",
+  "cases": [
+    {
+      "id": "validate",
+      "argv": [
+        "-T",
+        "-t",
+        "tab"
+      ],
+      "source": "gnu",
+      "fixture": "validate"
+    },
+    {
+      "id": "run",
+      "argv": [
+        "-d",
+        "-q",
+        "-n",
+        "-f",
+        "-t",
+        "tab",
+        "-S",
+        "spool",
+        "job*"
+      ],
+      "source": "manual",
+      "fixture": "run",
+      "tree": [
+        "result"
+      ]
+    },
+    {
+      "id": "serial",
+      "argv": [
+        "-d",
+        "-q",
+        "-s",
+        "-t",
+        "tab",
+        "-S",
+        "spool"
+      ],
+      "source": "manual",
+      "fixture": "serial"
+    }
+  ]
+}

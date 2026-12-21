@@ -339,6 +339,15 @@ bin diff3 usr/bin 0755 0
 bin fincore usr/bin 0755 0
 bin file usr/bin 0755 0
 bin envsubst usr/bin 0755 0
+bin iconv usr/bin 0755 0
+bin locale usr/bin 0755 0
+bin localedef usr/bin 0755 0
+bin zic usr/sbin 0755 0
+bin zdump usr/bin 0755 0
+bin tzselect usr/bin 0755 0
+bin getfattr usr/bin 0755 0
+bin setfattr usr/bin 0755 0
+bin attr usr/bin 0755 0
 bin gettext usr/bin 0755 0
 bin ngettext usr/bin 0755 0
 bin ipcalc usr/bin 0755 0
@@ -417,6 +426,16 @@ bin deluser usr/sbin 0755 0
 bin delgroup usr/sbin 0755 0
 bin sudo usr/bin 4755 0
 bin crontab usr/bin 4755 0
+bin logrotate usr/sbin 0755 0
+bin anacron usr/sbin 0755 0
+bin cron usr/sbin 0755 0
+bin cronnext usr/bin 0755 0
+bin telinit sbin 0755 0
+bin tracepath usr/bin 0755 0
+bin clockdiff usr/bin 0755 0
+bin domainname bin 0755 0
+bin nisdomainname bin 0755 0
+bin ypdomainname bin 0755 0
 bin crond usr/sbin 0755 0
 bin logger usr/bin 0755 0
 bin run-parts usr/bin 0755 0
@@ -486,6 +505,7 @@ links usr/libexec/breenix/bu bu setfont setkeycodes setsid sha1sum sha224sum sha
 links usr/libexec/breenix/bu bu sha384sum sha512sum showkey shuf sleep sort split stat stdbuf
 links usr/libexec/breenix/bu bu curl dig dnsdomainname ftp ftpd getent host inetd nc nslookup ntpd ping rdate sendmail ss telnet telnetd tftp tftpd traceroute wget whois
 links usr/libexec/breenix/bu bu shutdown reboot halt poweroff killall5 watchdog
+links usr/libexec/breenix/bu bu logrotate anacron cron cronnext telinit tracepath clockdiff domainname nisdomainname ypdomainname
 links usr/libexec/breenix/bu bu crond crontab klogd logger run-parts start-stop-daemon syslogd
 links usr/libexec/breenix/bu bu arp ifconfig ifdown ifup ip netstat route
 links usr/libexec/breenix/bu bu fallocate lslocks slabtop
@@ -502,6 +522,7 @@ links usr/libexec/breenix/bu bu col colrm factor gzexe hostid look mcookie
 links usr/libexec/breenix/bu bu pathchk sum tsort ul zforce znew
 links usr/libexec/breenix/bu bu csplit fmt namei numfmt pr ptx rename shred uuidgen whereis
 links usr/libexec/breenix/bu bu diff3 fincore ipcalc locate pv sdiff ts updatedb uuidparse
+links usr/libexec/breenix/bu bu iconv locale localedef zic zdump tzselect getfattr setfattr attr
 links usr/libexec/breenix/bu bu envsubst file gettext ngettext
 links usr/libexec/breenix/bu bu zip zipinfo funzip zipnote zipsplit
 links usr/libexec/breenix/bu bu zstd unzstd zstdcat zstdgrep zstdless

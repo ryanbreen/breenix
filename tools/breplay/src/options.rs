@@ -184,7 +184,7 @@ impl Inventory {
         for &form in &self.forms {
             let matched = match form {
                 "@level" => {
-                    program == "init"
+                    matches!(program, "init" | "telinit")
                         && case.argv.len() == 1
                         && matches!(first, [b'0'..=b'6' | b's' | b'S' | b'q' | b'Q'])
                 }

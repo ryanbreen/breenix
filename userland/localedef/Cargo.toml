@@ -1,0 +1,17 @@
+[package]
+name = "localedef"
+version = "0.1.0"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish.workspace = true
+
+[dependencies]
+bu-io = { path = "../crates/bu-io" }
+bu-diag = { path = "../crates/bu-diag" }
+bu-locale = { path = "../crates/bu-locale" }
+bu-opt = { path = "../crates/bu-opt" }
+bu-sys = { path = "../crates/bu-sys" }
+locale = { path = "../locale" }
+
+[lints]
+workspace = true

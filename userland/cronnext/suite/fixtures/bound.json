@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "path": "table",
+      "kind": "file",
+      "mode": "0600",
+      "text": "*/5 * * * * echo later\n"
+    }
+  ]
+}

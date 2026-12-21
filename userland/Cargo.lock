@@ -32,6 +32,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "anacron"
+version = "0.1.0"
+dependencies = [
+ "bu-cron",
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "ar"
 version = "0.1.2"
 dependencies = [
@@ -51,6 +61,13 @@ version = "0.1.0"
 dependencies = [
  "bu-netcfg",
  "libbreenix",
+]
+
+[[package]]
+name = "attr"
+version = "0.1.0"
+dependencies = [
+ "bu-xattr",
 ]
 
 [[package]]
@@ -196,9 +213,11 @@ dependencies = [
  "adduser",
  "adjtimex",
  "agetty",
+ "anacron",
  "ar",
  "arch",
  "arp",
+ "attr",
  "awk",
  "b2sum",
  "base32",
@@ -231,6 +250,7 @@ dependencies = [
  "chvt",
  "cksum",
  "clear",
+ "clockdiff",
  "cmp",
  "col",
  "colcrt",
@@ -239,7 +259,9 @@ dependencies = [
  "comm",
  "cp",
  "cpio",
+ "cron",
  "crond",
+ "cronnext",
  "crontab",
  "csplit",
  "curl",
@@ -259,6 +281,7 @@ dependencies = [
  "dirname",
  "dmesg",
  "dnsdomainname",
+ "domainname",
  "dos2unix",
  "dosfsck",
  "dosfslabel",
@@ -306,6 +329,7 @@ dependencies = [
  "gawk",
  "getconf",
  "getent",
+ "getfattr",
  "getopt",
  "gettext",
  "getty",
@@ -328,6 +352,7 @@ dependencies = [
  "hostid",
  "hostname",
  "hwclock",
+ "iconv",
  "id",
  "ifconfig",
  "ifdown",
@@ -357,10 +382,13 @@ dependencies = [
  "link",
  "ln",
  "loadkeys",
+ "locale",
+ "localedef",
  "locate",
  "logger",
  "login",
  "logname",
+ "logrotate",
  "look",
  "ls",
  "lsblk",
@@ -405,6 +433,7 @@ dependencies = [
  "newgrp",
  "ngettext",
  "nice",
+ "nisdomainname",
  "nl",
  "nohup",
  "nologin",
@@ -469,6 +498,7 @@ dependencies = [
  "sed",
  "sendmail",
  "seq",
+ "setfattr",
  "setfont",
  "setkeycodes",
  "setsid",
@@ -509,6 +539,7 @@ dependencies = [
  "tar",
  "taskset",
  "tee",
+ "telinit",
  "telnet",
  "telnetd",
  "test",
@@ -522,6 +553,7 @@ dependencies = [
  "touch",
  "tput",
  "tr",
+ "tracepath",
  "traceroute",
  "tree",
  "true",
@@ -531,6 +563,7 @@ dependencies = [
  "tsort",
  "tty",
  "tune2fs",
+ "tzselect",
  "ul",
  "umount",
  "uname",
@@ -580,13 +613,16 @@ dependencies = [
  "xz",
  "xzcat",
  "yes",
+ "ypdomainname",
  "zcat",
  "zcmp",
  "zdiff",
+ "zdump",
  "zegrep",
  "zfgrep",
  "zforce",
  "zgrep",
+ "zic",
  "zip",
  "zipinfo",
  "zipnote",
@@ -689,8 +725,11 @@ dependencies = [
 name = "bu-cron"
 version = "0.1.0"
 dependencies = [
+ "bu-flate",
  "bu-sys",
+ "bu-syslog",
  "bu-time",
+ "bu-walk",
 ]
 
 [[package]]
@@ -1062,6 +1101,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-tzif"
+version = "0.1.0"
+
+[[package]]
 name = "bu-utmp"
 version = "0.1.0"
 dependencies = [
@@ -1094,6 +1137,19 @@ version = "0.1.0"
 dependencies = [
  "bu-bytes",
  "bu-locale",
+]
+
+[[package]]
+name = "bu-xattr"
+version = "0.1.0"
+dependencies = [
+ "basenc",
+ "bu-diag",
+ "bu-opt",
+ "bu-regex",
+ "bu-sys",
+ "bu-walk",
+ "libbreenix",
 ]
 
 [[package]]
@@ -1260,6 +1316,17 @@ name = "clear"
 version = "0.1.2"
 
 [[package]]
+name = "clockdiff"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-inet",
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "cmp"
 version = "0.1.4"
 dependencies = [
@@ -1347,6 +1414,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cron"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "crond",
+]
+
+[[package]]
 name = "crond"
 version = "0.1.0"
 dependencies = [
@@ -1354,6 +1429,16 @@ dependencies = [
  "bu-opt",
  "bu-sys",
  "bu-syslog",
+]
+
+[[package]]
+name = "cronnext"
+version = "0.1.0"
+dependencies = [
+ "bu-cron",
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1553,6 +1638,13 @@ version = "0.1.0"
 dependencies = [
  "hostname",
  "libbreenix",
+]
+
+[[package]]
+name = "domainname"
+version = "0.1.0"
+dependencies = [
+ "hostname",
 ]
 
 [[package]]
@@ -2017,6 +2109,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "getfattr"
+version = "0.1.0"
+dependencies = [
+ "bu-xattr",
+]
+
+[[package]]
 name = "getopt"
 version = "0.1.4"
 dependencies = [
@@ -2216,6 +2315,18 @@ dependencies = [
  "bu-opt",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "iconv"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-locale",
+ "bu-opt",
+ "bu-sys",
+ "locale",
 ]
 
 [[package]]
@@ -2507,6 +2618,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "locale"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-locale",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "localedef"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-locale",
+ "bu-opt",
+ "bu-sys",
+ "locale",
+]
+
+[[package]]
 name = "locate"
 version = "0.1.0"
 dependencies = [
@@ -2539,6 +2672,16 @@ name = "logname"
 version = "0.1.4"
 dependencies = [
  "id",
+]
+
+[[package]]
+name = "logrotate"
+version = "0.1.0"
+dependencies = [
+ "bu-cron",
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -2954,6 +3097,13 @@ version = "0.1.4"
 dependencies = [
  "bu-diag",
  "bu-sys",
+]
+
+[[package]]
+name = "nisdomainname"
+version = "0.1.0"
+dependencies = [
+ "hostname",
 ]
 
 [[package]]
@@ -3570,6 +3720,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "setfattr"
+version = "0.1.0"
+dependencies = [
+ "bu-xattr",
+]
+
+[[package]]
 name = "setfont"
 version = "0.1.4"
 dependencies = [
@@ -3959,6 +4116,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "telinit"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "init",
+]
+
+[[package]]
 name = "telnet"
 version = "0.1.0"
 dependencies = [
@@ -4095,6 +4260,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracepath"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-dns",
+ "bu-inet",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "traceroute"
 version = "0.1.0"
 dependencies = [
@@ -4180,6 +4356,15 @@ name = "tune2fs"
 version = "0.1.0"
 dependencies = [
  "bu-ext2",
+]
+
+[[package]]
+name = "tzselect"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-tzif",
 ]
 
 [[package]]
@@ -4641,6 +4826,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ypdomainname"
+version = "0.1.0"
+dependencies = [
+ "hostname",
+]
+
+[[package]]
 name = "zcat"
 version = "0.1.4"
 dependencies = [
@@ -4661,6 +4853,13 @@ dependencies = [
  "bu-diag",
  "bu-sys",
  "gzip",
+]
+
+[[package]]
+name = "zdump"
+version = "0.1.0"
+dependencies = [
+ "bu-tzif",
 ]
 
 [[package]]
@@ -4697,6 +4896,13 @@ dependencies = [
  "bu-zstd",
  "grep",
  "gzip",
+]
+
+[[package]]
+name = "zic"
+version = "0.1.0"
+dependencies = [
+ "bu-tzif",
 ]
 
 [[package]]

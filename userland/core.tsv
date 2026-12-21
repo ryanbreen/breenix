@@ -1,6 +1,8 @@
 # Workspace member paths. Top-level members are commands.
+anacron
 ar
 arch
+attr
 awk
 b2sum
 base32
@@ -22,6 +24,7 @@ chown
 chroot
 cksum
 clear
+clockdiff
 cmp
 col
 colcrt
@@ -30,6 +33,7 @@ column
 comm
 cp
 cpio
+cronnext
 csplit
 curl
 cut
@@ -44,6 +48,7 @@ dir
 dircolors
 dirname
 dnsdomainname
+domainname
 dos2unix
 dosfsck
 dosfslabel
@@ -82,6 +87,7 @@ funzip
 gawk
 getconf
 getent
+getfattr
 getopt
 gettext
 grep
@@ -96,6 +102,7 @@ hexedit
 host
 hostid
 hostname
+iconv
 id
 inetd
 infocmp
@@ -108,9 +115,12 @@ less
 lesskey
 link
 ln
+locale
+localedef
 locate
 logger
 logname
+logrotate
 look
 ls
 lzcat
@@ -142,6 +152,7 @@ nano
 nc
 ngettext
 nice
+nisdomainname
 nl
 nohup
 nologin
@@ -180,6 +191,7 @@ sdiff
 sed
 sendmail
 seq
+setfattr
 setsid
 setterm
 sfdisk
@@ -216,6 +228,7 @@ toe
 touch
 tput
 tr
+tracepath
 traceroute
 tree
 true
@@ -225,6 +238,7 @@ tset
 tsort
 tty
 tune2fs
+tzselect
 ul
 uname
 uncompress
@@ -262,13 +276,16 @@ xxd
 xz
 xzcat
 yes
+ypdomainname
 zcat
 zcmp
 zdiff
+zdump
 zegrep
 zfgrep
 zforce
 zgrep
+zic
 zip
 zipinfo
 zipnote
@@ -331,8 +348,10 @@ crates/bu-terminfo
 crates/bu-tftp
 crates/bu-time
 crates/bu-tls
+crates/bu-tzif
 crates/bu-utmp
 crates/bu-uuid
 crates/bu-walk
+crates/bu-xattr
 crates/bu-xz
 crates/bu-zstd

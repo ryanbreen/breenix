@@ -1,0 +1,27 @@
+.TH CRON 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+cron \- run personal schedules
+.SH SYNOPSIS
+.B cron [-nf] [-iP] [--spool DIR \-\-once]
+.SH DESCRIPTION
+Use the crond scheduler to run startup entries and then check each minute.
+Installed schedules run with the owning account's credentials.
+A private spool holds one file named crontab and runs as the caller.
+.SH OPTIONS
+.TP
+.B \-n, \-f
+Run in the foreground.
+.TP
+.B \-i
+Use polling, the native scheduling mode.
+.TP
+.B \-P
+Inherit PATH unless the table supplies its own value.
+.TP
+.B \-\-spool DIR
+Read a private schedule from DIR.
+.TP
+.B \-\-once
+Run startup entries in the private spool and wait for completion.
+.SH LIMITS
+Clustering, relaxed table permissions, alternate mail commands, output redirection to syslog, and debug categories are unavailable.
