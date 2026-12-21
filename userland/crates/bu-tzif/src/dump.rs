@@ -260,8 +260,7 @@ pub fn zdump(argv: impl Iterator<Item = OsString>, version: &str) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         if arg == "--version" {
-            println!("zdump (Wonderland) {version}");
-            return ExitCode::SUCCESS;
+            return bu_diag::Diagnostics("zdump").version(version, 0);
         }
         if arg == "--" {
             names.extend(args);

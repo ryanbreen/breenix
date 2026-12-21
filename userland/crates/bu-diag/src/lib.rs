@@ -144,6 +144,18 @@ pub fn stdout(
     bu_io::standard_output(FilterOutput, f)
 }
 
+/// The first line every Wonderland command prints for its version option,
+/// without the newline. Commands whose reference prints more lines (license,
+/// features) print them after this one.
+pub fn version_line(name: &str, version: &str) -> String {
+    format!("{name} (Breenix Wonderland) {version}")
+}
+
+/// Write the version line and its newline to standard output.
+pub fn print_version(name: &str, version: &str) -> io::Result<()> {
+    bu_io::stdout(|out| writeln!(out, "{}", version_line(name, version)))
+}
+
 pub struct Diagnostics<'a>(pub &'a str);
 impl Diagnostics<'_> {
     pub fn error(&self, reason: impl Display, status: u8) -> ExitCode {
@@ -247,17 +259,14 @@ impl Diagnostics<'_> {
     }
     pub fn report_version(&self, version: &str, status: u8) -> ExitCode {
         let mut out = Reports::default();
-        out.line(format_args!("{} (Breenix Wonderland) {version}", self.0));
+        out.line(format_args!("{}", version_line(self.0, version)));
         out.finish(self, status.into())
     }
     pub fn help(&self, text: &str, status: u8) -> ExitCode {
         self.finish(bu_io::stdout(|out| out.write_all(text.as_bytes())), status)
     }
     pub fn version(&self, version: &str, status: u8) -> ExitCode {
-        self.finish(
-            bu_io::stdout(|out| writeln!(out, "{} (Breenix Wonderland) {version}", self.0)),
-            status,
-        )
+        self.finish(print_version(self.0, version), status)
     }
 }
 

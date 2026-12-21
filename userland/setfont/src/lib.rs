@@ -70,6 +70,7 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) {
         bu_vt::DEVICE,
         Spec::new("help", None, Flag),
         Spec::new("license", None, Flag),
+        Spec::new("version", Some('V'), Flag),
     ];
     let args: Vec<_> = argv.skip(1).collect();
     let mut device = None;
@@ -82,6 +83,10 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) {
     for opt in parsed.options {
         match opt.name {
             "help" => return help(),
+            "version" => {
+                return bu_diag::print_version("setfont", env!("CARGO_PKG_VERSION"))
+                    .unwrap_or_else(|e| bu_run::fail("setfont", e.to_string(), 1))
+            }
             "license" => return output(include_str!("../fonts/LICENSE-DejaVu")),
             "console" => device = opt.value,
             "reset" => reset = true,

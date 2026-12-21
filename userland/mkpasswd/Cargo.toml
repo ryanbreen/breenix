@@ -1,12 +1,13 @@
 [package]
 name = "mkpasswd"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 license = "MIT OR Apache-2.0"
 publish.workspace = true
 
 [dependencies]
 bu-crypt = { path = "../crates/bu-crypt" }
+bu-diag = { path = "../crates/bu-diag" }
 bu-opt = { path = "../crates/bu-opt" }
 bu-screen = { path = "../crates/bu-screen" }
 

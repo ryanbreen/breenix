@@ -121,8 +121,8 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
         if s == "--version" {
             return writeln!(
                 io::stdout(),
-                "nc (Breenix Wonderland) {}",
-                env!("CARGO_PKG_VERSION")
+                "{}",
+                bu_diag::version_line("nc", env!("CARGO_PKG_VERSION"))
             );
         }
         if s == "--help" {

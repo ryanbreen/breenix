@@ -18,8 +18,8 @@ fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
             b"--version" => {
                 return writeln!(
                     io::stdout(),
-                    "rdate (Breenix Wonderland) {}",
-                    env!("CARGO_PKG_VERSION")
+                    "{}",
+                    bu_diag::version_line("rdate", env!("CARGO_PKG_VERSION"))
                 )
             }
             b"--help" => {

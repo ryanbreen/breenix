@@ -45,7 +45,10 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
             }
             b"--version" => {
                 let mut out = bu_diag::Reports::default();
-                out.line(format_args!("nice {}", env!("CARGO_PKG_VERSION")));
+                out.line(format_args!(
+                    "{}",
+                    bu_diag::version_line("nice", env!("CARGO_PKG_VERSION"))
+                ));
                 return out.finish(&bu_diag::Diagnostics("nice"), ExitCode::SUCCESS);
             }
             b"-" => break,

@@ -85,8 +85,8 @@ fn run(args: &[OsString]) -> Result<u8> {
     if args.first().is_some_and(|s| s == "--version") {
         writeln!(
             console,
-            "logsave (Breenix Wonderland) {}",
-            env!("CARGO_PKG_VERSION")
+            "{}",
+            bu_diag::version_line("logsave", env!("CARGO_PKG_VERSION"))
         )?;
         return Ok(0);
     }

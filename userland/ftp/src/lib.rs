@@ -291,7 +291,10 @@ fn run(args: &[OsString]) -> io::Result<()> {
                 return Ok(());
             }
             b"--version" | b"-V" => {
-                println!("ftp {}", env!("CARGO_PKG_VERSION"));
+                println!(
+                    "{}",
+                    bu_diag::version_line("ftp", env!("CARGO_PKG_VERSION"))
+                );
                 return Ok(());
             }
             b"--no-login" => b"n".as_slice(),

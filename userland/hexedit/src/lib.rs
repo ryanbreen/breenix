@@ -358,7 +358,10 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
             return Ok(());
         }
         Some(b"--version" | b"-V") => {
-            println!("hexedit {}", env!("CARGO_PKG_VERSION"));
+            println!(
+                "{}",
+                bu_diag::version_line("hexedit", env!("CARGO_PKG_VERSION"))
+            );
             return Ok(());
         }
         Some(b"--") => file = args.next(),

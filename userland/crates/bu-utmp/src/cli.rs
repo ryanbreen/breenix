@@ -30,7 +30,7 @@ pub fn command(
                 let info = "      --help      Show usage\n      --version   Show the release";
                 return diag.report_help(&format!("Usage: {name} {help}\n{info}\n"), 0);
             }
-            "version" => return diag.report_help(&format!("{name} {version}\n"), 0),
+            "version" => return diag.report_version(version, 0),
             _ => {}
         }
     }
