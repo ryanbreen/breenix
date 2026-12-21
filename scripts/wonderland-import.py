@@ -146,12 +146,12 @@ class Rules:
         return [root.rstrip(b"/") for root in self.roots]
 
     def owned_packages(self, has_file):
-        """Owned package directories directly under userland/, as member names.
-        has_file(path) says whether the tree being read has that file."""
+        """Owned package directories under userland/, as member paths such as
+        "crates/bsh". has_file(path) says whether the tree being read has that file."""
         names = []
         for entry in self.owned:
             name = entry[len(b"userland/"):-1]
-            if (entry.startswith(b"userland/") and entry.endswith(b"/") and b"/" not in name
+            if (entry.startswith(b"userland/") and entry.endswith(b"/")
                     and has_file(entry + b"Cargo.toml")):
                 names.append(os.fsdecode(name))
         return names

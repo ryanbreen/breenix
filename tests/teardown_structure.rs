@@ -10631,7 +10631,7 @@ fn init_identity_mechanism_is_cfg_free() {
 
 #[test]
 fn init_shell_role_is_conferred_by_argument_not_pid() {
-    let bsh = repo_text("userspace/programs/src/bsh.rs");
+    let bsh = repo_text("libs/libbsh/src/lib.rs");
     let bsh_mask = code_mask(&bsh);
     assert!(method_comparison_offsets(&bsh, &bsh_mask, "raw", "2").is_empty());
     assert!(method_comparison_offsets(&bsh, &bsh_mask, "raw", "3").is_empty());
