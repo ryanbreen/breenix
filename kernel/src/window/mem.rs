@@ -54,8 +54,10 @@ impl Mem {
         unsafe { &*self.page_ptr(0).cast::<breengel_abi::TreeReaderState>() }
     }
 
-    pub fn map_reader(self: &Arc<Self>, status: Arc<Mem>) -> Result<u64, i32> {
-        let lease = Arc::try_new(super::readers::Reader::attach(status)).map_err(|_| ENOMEM)?;
+    /// Map the memory read-only into the caller as one tree reader, counted in `status`. A
+    /// nonzero `grant` ties the mapping to that compositor claim (`revoke_claim`).
+    pub fn map_reader(self: &Arc<Self>, status: Arc<Mem>, grant: u64) -> Result<u64, i32> {
+        let lease = Arc::try_new(super::readers::Reader::attach(status, grant)).map_err(|_| ENOMEM)?;
         crate::ipc::shmem::map_window_reader(&self.obj, self.len, lease).map_err(|e| e as i32)
     }
 
@@ -156,6 +158,99 @@ pub fn unmap(mem: &Mem, start: u64) {
         {
             return;
         }
+    }
+}
+
+/// Remove the pages any address space has faulted in through tree mappings made with claim
+/// `grant`, which has ended. The walk covers each process's space, not only the holder's: a process that shares
+/// the holder's space without being in its thread group (`clone` with `CLONE_VM` alone) keeps
+/// that space after the holder exits or execs. The rows are taken in PID order, 16 at a time,
+/// as `ipc::shmem`'s resize walker takes them, and pages are removed 64 at a time with the
+/// space's locks dropped between batches; a fault cannot put one back, because
+/// `ipc::shmem::resolve_page` refuses an ended reader (`readers::Reader::ended`) under the same
+/// page-table lock. Window mappings are not copied by fork, so a fork still forming holds no such page.
+/// No registry lock or PROCESS_MANAGER held.
+pub fn revoke_claim(grant: u64) {
+    use crate::memory::address_space::AddressSpace;
+    use crate::memory::process_memory::Revoked;
+    const SPACES: usize = 16;
+    const PAGES: usize = 64;
+    debug_assert!(!super::readers::grant_live(grant));
+    // No mapping was made through this claim or a later one, so no page is left to remove
+    // (root's claims, typically).
+    if !super::readers::grant_used(grant) {
+        return;
+    }
+    let mut walked = 0u64;
+    loop {
+        let mut batch: [Option<(u64, Arc<AddressSpace>)>; SPACES] = Default::default();
+        let taken = crate::process::with_process_manager(|manager| {
+            let mut taken = 0;
+            for (pid, process) in manager.iter_processes() {
+                if taken == SPACES {
+                    break;
+                }
+                let pid = pid.as_u64();
+                let Some(space) = process.address_space.as_ref() else { continue };
+                if pid <= walked || batch[..taken].iter().flatten().any(|(_, seen)| Arc::ptr_eq(seen, space)) {
+                    continue;
+                }
+                batch[taken] = Some((pid, space.clone()));
+                taken += 1;
+            }
+            taken
+        })
+        .unwrap_or(0);
+        if taken == 0 {
+            return;
+        }
+        for (pid, space) in batch.iter().flatten() {
+            while revoke_in(space, grant, PAGES) == PAGES {
+                crate::task::scheduler::yield_current();
+            }
+            walked = walked.max(*pid);
+        }
+    }
+
+    /// Remove up to `limit` pages of `space` mapped through `grant`: the count removed.
+    fn revoke_in(space: &AddressSpace, grant: u64, limit: usize) -> usize {
+        // Taken ahead of waiting writers, as a fault that cannot yield takes it: the exit
+        // paths that end a claim may run where this CPU cannot be given up, and a writer
+        // parked on it would not run while a reader waited for it here. A writer that
+        // holds the lock holds it at a raised preemption depth and releases it.
+        let mapping = loop {
+            if let Some(mapping) = space.fault_mapping() {
+                break mapping;
+            }
+            core::hint::spin_loop();
+        };
+        let mut tables = space.tables();
+        let Some(table) = tables.table.as_deref_mut() else {
+            return 0;
+        };
+        let mut removed = 0;
+        for vma in mapping.vmas.iter() {
+            let made_with_grant = vma.shm.as_ref()
+                .and_then(|m| m.tree_reader.as_ref())
+                .is_some_and(|reader| reader.grant() == grant);
+            if !made_with_grant {
+                continue;
+            }
+            let mut cursor = vma.start.as_u64();
+            while let Some(page) = table.next_mapped_page(cursor, vma.end.as_u64()) {
+                cursor = page.start_address().as_u64() + PAGE_SIZE;
+                // A descriptor whose custody record disagrees is cleared and flushed by
+                // `revoke_page` itself; either way no translation is left.
+                if let Ok(Revoked::Leaf(leaf)) = table.revoke_page(page) {
+                    leaf.flush().release();
+                }
+                removed += 1;
+                if removed == limit {
+                    return removed;
+                }
+            }
+        }
+        removed
     }
 }
 

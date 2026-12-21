@@ -235,6 +235,9 @@ name = "bterm_exit_row"
 name = "bterm_keys"
 
 [[test]]
+name = "bterm_tab_close"
+
+[[test]]
 name = "bterm_selection"
 
 [[test]]

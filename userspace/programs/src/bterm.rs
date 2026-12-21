@@ -10,6 +10,9 @@
 //!   Ctrl+Plus/=  — increase font size
 //!   Ctrl+Minus   — decrease font size
 //!   Shift+PgUp/PgDn — scroll history by a page; wheel scrolls three rows
+//!
+//! A shell tab also closes when its shell exits, and the last one closes the window.
+//! A `-e` tab keeps its command's exit row until it is closed.
 
 #[path = "bterm/redraw.rs"]
 mod redraw;
@@ -33,6 +36,9 @@ mod paint;
 
 #[path = "bterm/cells.rs"]
 mod cells;
+
+#[path = "bterm/tab_close.rs"]
+mod tab_close;
 
 use libbreenix::window::abi::frame_stage;
 use std::process;
@@ -342,6 +348,21 @@ fn spawn_tab_cmd(cols: usize, rows: usize, width: u32, height: u32, args: &[Stri
     }
 }
 
+/// Close the tab at `index`, select its successor, and return true. For the last tab,
+/// return false and leave it in place: the caller closes the window instead.
+fn close_tab(tabs: &mut Vec<Tab>, tab_bar: &mut TabBar, index: usize) -> bool {
+    let Some(selected) = tab_close::selection_after_close(tabs.len(), tab_bar.selected(), index) else {
+        return false;
+    };
+    tabs.remove(index);
+    tab_bar.remove_tab(index);
+    tab_bar.set_selected(selected);
+    if let Some(tab) = tabs.get_mut(selected) {
+        tab.emu.invalidate();
+    }
+    true
+}
+
 fn make_static_label(s: &str) -> &'static [u8] {
     let boxed: Box<[u8]> = s.as_bytes().to_vec().into_boxed_slice();
     Box::leak(boxed)
@@ -497,15 +518,8 @@ fn main() {
                            || *keycode == breengel::keys::W
                         {
                             let sel = tab_bar.selected();
-                            if tabs.len() <= 1 {
+                            if !close_tab(&mut tabs, &mut tab_bar, sel) {
                                 close_requested = true;
-                                return Handled::Redraw;
-                            }
-                            tabs.remove(sel);
-                            tab_bar.remove_tab(sel);
-                            let new_sel = tab_bar.selected();
-                            if let Some(tab) = tabs.get_mut(new_sel) {
-                                tab.emu.invalidate();
                             }
                             return Handled::Redraw;
                         }
@@ -657,7 +671,8 @@ fn main() {
         prev_buttons = buttons;
 
         // ── 2. Read PTY output for ALL tabs (non-blocking) ──────────
-        for tab in tabs.iter_mut() {
+        let mut exited = Vec::new();
+        for (index, tab) in tabs.iter_mut().enumerate() {
             tab.flush_input();
             loop {
                 match io::read(tab.master_fd, &mut pty_buf) {
@@ -683,10 +698,23 @@ fn main() {
                             let row = format!("\r\n{}", exit_row::exit_row(status));
                             tab.emu.feed(row.as_bytes(), tab.master_fd);
                         }
+                        if tab_close::closes_on_exit(tab.show_exit) {
+                            exited.push(index);
+                        }
                     }
                 }
             }
         }
+        // A shell tab whose shell exited closes as Ctrl+W closes it. Closing the highest
+        // index first keeps the lower ones valid; the last tab closes the window.
+        let mut window_closed = false;
+        for &index in exited.iter().rev() {
+            if !close_tab(&mut tabs, &mut tab_bar, index) {
+                window_closed = true;
+                break;
+            }
+        }
+        if window_closed { break; }
 
         // ── 3. Render ───────────────────────────────────────────────
         let sel = tab_bar.selected();

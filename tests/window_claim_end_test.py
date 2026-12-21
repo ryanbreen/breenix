@@ -75,6 +75,11 @@ fn wait(_: &Queue, _: &u64, pending: impl FnOnce()->bool)->Result<(),i32> {
 mod events {
     pub fn completed() {}
 }
+mod readers {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    pub static ENDED: AtomicUsize = AtomicUsize::new(0);
+    pub fn grant_ended() { ENDED.fetch_add(1, Ordering::SeqCst); }
+}
 mod pipeline {
     pub fn record(stage: u32, _: u64, _: u64, _: u64) { assert_eq!(stage, 4); }
 }
@@ -92,8 +97,11 @@ fn claim_loss_is_observable_without_another_claim() {
     for id in [10, 20] {
         reg.windows.insert(id, Window { ring: Ring(vec![kernel_event(1)]), waits: Arc::default() });
     }
+    let ended = readers::ENDED.load(Ordering::SeqCst);
     let woken = ops::end_claim(&mut reg);
     assert!(reg.claim.is_none());
+    // The claim's grant ends with it (#4279).
+    assert!(readers::ENDED.load(Ordering::SeqCst) > ended);
     assert!(reg.compositor_tree.is_none());
     assert_eq!(reg.epoch, 8);
     assert_eq!(woken.len(), 2);
