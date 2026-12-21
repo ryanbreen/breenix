@@ -212,8 +212,6 @@ class StandaloneToolsTest(unittest.TestCase):
         # Wonderland whole, so on macOS, Linux, and FreeBSD it builds and runs from
         # Wonderland's packages and files alone. In Wonderland's tree they are the locked
         # packages under tools/. Cargo resolves each offline against its committed lock.
-        # The shell acid battery's runner and fuzz packages have no committed lock, so
-        # wonderland-import.py --carve-check reads their sources instead.
         repository = REPOSITORY
         moving = ([path for kind, path in rule_rows(RULES) if kind == "moves"]
                   if RULES.is_file() else ["tools/"])

@@ -12,6 +12,124 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests/fixtures/release-page"
 COMMIT = "1" * 40
+# speedbench's row table. Breenix's speedbench and Wonderland's page read the same copy.
+SPEED_ROWS = ROOT / "scripts/speedbench-rows.tsv"
+
+
+def run_page():
+    import runpy
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        return runpy.run_path(str(ROOT / "scripts/release-page.py"))
+    finally:
+        sys.path.pop(0)
+
+
+def acid_record():
+    """A shell acid record as Breenix's scripts/shell-acid.py writes one."""
+    def suites(first):
+        cases = {"a": {"result": "pass", "unasserted": ["stderr"]} if first else {"result": "fail", "differs": ["stdout"]},
+                 "b": {"result": "fail", "differs": ["stderr"]},
+                 "c": {"result": "unspecified", "differs": ["status"], "section": "XCU 2.15 set",
+                       "section_2017": "XCU 2.14 set"}}
+        results = [row["result"] for row in cases.values()]
+        return {"smoosh": {"upstream": "3" * 40, "passed": results.count("pass"), "failed": results.count("fail"),
+                           "unspecified": results.count("unspecified"), "cases": cases}}
+    return {"format": 2, "commit": COMMIT, "host": "linux", "arch": "aarch64", "shell": "psh",
+            "binary": "2" * 64, "suites": suites(True),
+            "references": {"dash": suites(False), "bash --posix": suites(True)}}
+
+
+class SpeedRowsTest(unittest.TestCase):
+    def test_the_page_scores_the_rows_of_the_copied_table(self):
+        # The rows speedbench can record, in its order, and the default-thread rows the
+        # release bar scores; a -T1 or --parallel=1 twin is recorded but not scored.
+        names, scored = [], []
+        for line in SPEED_ROWS.read_text(encoding="utf-8").splitlines():
+            if line and not line.startswith("#"):
+                name, _, _, options = line.split("\t")[:4]
+                names.append(name)
+                if "threads=single" not in options.split():
+                    scored.append(name)
+        page = run_page()
+        self.assertEqual(list(page["ALL_ROWS"]), names)
+        self.assertEqual(list(page["ROWS"]), scored)
+        self.assertIn("xz-6-T1.kernel", set(names) - set(scored))
+        self.assertIn("sort-words.single", set(names) - set(scored))
+        self.assertIn("rm-tree", scored)
+
+    def test_release_evidence(self):
+        load = run_page()["load_speed"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            row = {"status": "verified", "ratio": 1.0, "ci": [1.0, 1.0], "ours_bytes": 10, "ref_bytes": 10}
+            report = {"head": "a" * 40, "rows": [dict(row, host="linux", name=name)
+                                                  for name in ("rm-tree", "xz-6-T1.kernel")]}
+            spec = {"arch": "aarch64", "results": "results.json"}
+            (root / "results.json").write_text(json.dumps(report))
+            self.assertEqual([(r["name"], r["state"]) for r in load(spec, root, set())], [("rm-tree", "pass")])
+            report["smoke"] = True
+            (root / "results.json").write_text(json.dumps(report))
+            self.assertEqual(load(spec, root, set()), [])
+            report = {"head": "a" * 40, "rows": [dict(row, host="linux", name="no-such-row")]}
+            (root / "results.json").write_text(json.dumps(report))
+            with self.assertRaises(ValueError):
+                load(spec, root, set())
+
+
+class ShellAcidTest(unittest.TestCase):
+    """The page reads the shell acid records it is given (DEV-601(2)(d))."""
+
+    def write(self, folder, record):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{record['host']}-{record['arch']}.json").write_text(json.dumps(record))
+
+    def test_the_page_shows_a_record(self):
+        page = run_page()
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "shell-acid"
+            self.write(folder, acid_record())
+            rows = page["load_acid"](folder)
+            self.assertEqual(page["load_acid"](Path(directory)), [])
+        self.assertEqual(rows, [["Linux ARM64", shell, "Smoosh", f"{passed} of 3", str(2 - passed), "1", "1" * 12]
+                                for shell, passed in (("psh", 1), ("dash", 0), ("bash --posix", 1))])
+        data = {"commit": COMMIT, "mirror": None, "runs": [], "speed": [], "artifacts": [], "acid": rows}
+        sections = list(page["tables"](data, page["Core"](ROOT / "userland")))
+        text = page["render_markdown"](data, sections)
+        self.assertIn("| Linux ARM64 | dash | Smoosh | 0 of 3 |", text)
+        self.assertIn(f"]({page['SMOOSH_RUNNER']})", text)
+        self.assertIn(f'<a href="{page["SMOOSH_RUNNER"]}">', page["render_html"](data, sections))
+
+    def test_generated_seeds_and_shell_cases_share_a_release(self):
+        page = run_page()
+        run = acid_record()
+        seeds = dict(run, format=1, binary="4" * 64, references={},
+                     suites={"fuzz": {"cases": {"seed-0": {"result": "pass"}},
+                                      "passed": 1, "failed": 0, "unspecified": 0}})
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "shell-acid"
+            self.write(folder, run)
+            self.write(folder / "seeds", seeds)
+            rows = page["load_acid"](folder)
+            self.assertEqual([row[2] for row in rows], ["Smoosh", "Smoosh", "Smoosh", "Fuzz seeds"])
+            self.assertEqual(rows[-1][3:6], ["1 of 1", "0", "0"])
+            # One record per host, and a seed record is a standalone fuzz score.
+            self.write(folder / "seeds", run)
+            with self.assertRaises(ValueError):
+                page["load_acid"](folder)
+
+    def test_the_page_refuses_a_score_by_the_withdrawn_rule(self):
+        page = run_page()
+        with self.assertRaisesRegex(ValueError, "withdrawn"):
+            page["load_acid"](ROOT / "docs/portable/releases/654ca396/shell-acid")
+
+    def test_every_published_record_is_valid(self):
+        page = run_page()
+        paths = sorted((ROOT / "docs/portable/releases").glob("*/shell-acid/*.json"))
+        self.assertTrue(paths)
+        for path in paths:
+            record = page["check_acid"](json.loads(path.read_text()))
+            self.assertTrue(re.fullmatch(rf"{record['host']}-{record['arch']}", path.stem))
 
 
 class ReleasePageTest(unittest.TestCase):
@@ -173,8 +291,7 @@ class ReleasePageTest(unittest.TestCase):
             (self.base / "bin" / name).write_bytes(name.encode())
         for name in ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE"):
             (self.base / "userland" / name).write_text(name)
-        sys.path.insert(0, str(ROOT / "tools/speedbench"))
-        from bench import ROWS
+        rows_scored = run_page()["ROWS"]
 
         hosts = [("macos", "aarch64"), ("linux", "aarch64"), ("linux", "x86_64"), ("freebsd", "x86_64"),
                  ("breenix", "aarch64"), ("breenix", "x86_64")]
@@ -193,7 +310,7 @@ class ReleasePageTest(unittest.TestCase):
 
         def rows(report, systems):
             row = report["rows"][0]
-            report["rows"] = [{**row, "host": host, "name": name} for host in systems for name in ROWS]
+            report["rows"] = [{**row, "host": host, "name": name} for host in systems for name in rows_scored]
         shutil.copy(self.base / "speed.json", self.base / "x86.json")
         self.edit("speed.json", lambda r: rows(r, ["macos", "linux"]))
         self.edit("x86.json", lambda r: rows(r, ["linux"]))
@@ -447,7 +564,7 @@ class ReleasePageTest(unittest.TestCase):
 
     def test_evidence_from_another_commit_meets_nothing(self):
         self.complete()
-        from bench import ROWS
+        rows = len(run_page()["ROWS"])
         other = "5" * 40
         (self.base / "old.tsv").write_text((self.base / "freebsd.tsv").read_text().replace(COMMIT, other))
 
@@ -463,7 +580,7 @@ class ReleasePageTest(unittest.TestCase):
                                ("4. Suites", "Linux ARM64, bu links: recorded at 555555555555"),
                                ("5. Binaries", "Linux ARM64: no clean run of the bu links"),
                                ("5. Binaries", "Linux x86-64: sizes from another commit"),
-                               ("Speed", f"Linux x86-64: {len(ROWS)} of {len(ROWS)} rows from another commit")):
+                               ("Speed", f"Linux x86-64: {rows} of {rows} rows from another commit")):
             state, rest = self.state(summary, criterion)
             self.assertEqual(state, "open")
             self.assertIn(gap, rest)

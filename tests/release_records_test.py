@@ -1,7 +1,6 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -89,32 +88,30 @@ class RecordsTest(unittest.TestCase):
         self.assertIn("a run through links has the bu form", result.stderr)
 
     def test_links_run_needs_the_built_bu(self):
-        # A checkout with a build record for one architecture, as build.sh leaves it.
-        repo = self.base / "repo"
-        for name in ("scripts", "tools/breplay", "userspace/programs/aarch64"):
-            (repo / name).mkdir(parents=True)
-        for name in ("scripts/release_records.py", "tools/breplay/options.tsv"):
-            shutil.copy(ROOT / name, repo / name)
-        checker = repo / "scripts/userspace-manifest.py"
+        # The Breenix checkout that built the guest, given with --breenix (DEV-601(2)(d)):
+        # a build record for one architecture, as build.sh leaves it. The converter runs
+        # from this checkout and reads Breenix's files from the one it is given.
+        checkout = self.base / "guest-checkout"
+        for name in ("scripts", "userspace/programs/aarch64"):
+            (checkout / name).mkdir(parents=True)
+        checker = checkout / "scripts/userspace-manifest.py"
         checker.write_text("import sys\nsys.exit(sys.argv[1:] != ['check', '--arch', 'aarch64'])\n")
-        (repo / "userspace/programs/aarch64/.userspace-manifest.json").write_text(
+        (checkout / "userspace/programs/aarch64/.userspace-manifest.json").write_text(
             json.dumps({"elfs": {"bu.elf": "2" * 64, "head.elf": "3" * 64}}))
-        git = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        git = ["git", "-C", checkout, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
         for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "built"]):
             subprocess.run([*git, *args], check=True)
         commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
         path = self.base / "guest.json"
 
-        def convert(digest="2" * 64, commit=commit, arch=("--arch", "aarch64")):
+        def convert(digest="2" * 64, commit=commit, arch=("--arch", "aarch64"), given=("--breenix", checkout)):
             # The dispatcher's own suite is not a core command, so it needs no option matcher.
             suite = {"pkg": "bu", "binary": {"path": "/links/bu", "sha256": digest},
                      "passed": 1, "failed": 0, "cases": [{"id": "ps", "status": "pass"}]}
             path.write_text(json.dumps(
                 {"kind": "summary", "links": "/links", "selection": ["bu"], "unknown": [],
                  "tree": {"commit": commit, "dirty": False}, "suites": [suite]}))
-            return subprocess.run([sys.executable, repo / "scripts/release_records.py", "--btest", path,
-                                   "--form", "bu", *arch], capture_output=True, text=True,
-                                  env={**os.environ, "HOME": str(self.base)})
+            return self.script("release_records.py", "--btest", path, "--form", "bu", *arch, *given)
 
         def refused(reason, **change):
             result = convert(**change)
@@ -123,15 +120,16 @@ class RecordsTest(unittest.TestCase):
             self.assertIn(reason, result.stderr)
 
         refused("needs --arch", arch=())
+        refused("needs --breenix", given=())
         refused("is not the bu built", digest="3" * 64)
         refused("differs from checkout", commit=COMMIT)
         result = convert()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"bu\tps\tpass\t-\t{commit}\n", result.stdout)
         # Sources edited since the commit, then a build record that no longer matches them.
-        (repo / "edited.rs").write_text("")
+        (checkout / "edited.rs").write_text("")
         refused("differs from checkout")
-        (repo / "edited.rs").unlink()
+        (checkout / "edited.rs").unlink()
         checker.write_text("import sys\nsys.exit('sources changed')\n")
         subprocess.run([*git, "commit", "-qam", "changed"], check=True)
         commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()

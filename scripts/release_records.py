@@ -21,6 +21,13 @@ ACID_REFERENCES = ("dash", "bash --posix")
 # Smoosh's own runner, whose rules decide its score, at the commit that the cases come from.
 SMOOSH_RUNNER = ("https://github.com/mgree/smoosh/blob/cc67dbe6a4953e51431997eac025b5e3f46c3d2d"
                  "/tests/shell_tests.sh")
+# breplay's option inventory and manifest. Breenix keeps a copy of this file for its shell
+# acid battery, and its copy loses the marked lines at the cut, when tools/breplay moves to
+# Wonderland (scripts/wonderland-import.py --cut). Without them it has no inventory, and
+# refuses to save option records.
+BREPLAY = {}
+BREPLAY["options"] = ROOT / "tools/breplay/options.tsv"  # wonderland: cut
+BREPLAY["manifest"] = ROOT / "tools/breplay/Cargo.toml"  # wonderland: cut
 
 
 @dataclass(frozen=True)
@@ -36,7 +43,7 @@ def inventories():
     local = {}
     witnesses = {}
     result = {}
-    for line in (ROOT / "tools/breplay/options.tsv").read_text().splitlines():
+    for line in BREPLAY["options"].read_text().splitlines():
         if line.startswith(("#alias\t", "#family\t")):
             kind, command, family, names, *fields = line.split("\t")
             if command in families:
@@ -76,7 +83,8 @@ def inventories():
     return result, families, local, witnesses
 
 
-OPTIONS, ALIASES, LOCAL, WITNESSES = inventories()
+OPTIONS, ALIASES, LOCAL, WITNESSES = {}, {}, {}, {}
+OPTIONS, ALIASES, LOCAL, WITNESSES = inventories()  # wonderland: cut
 
 
 def workspace_commands():
@@ -182,18 +190,19 @@ def guest(summary):
     return tree["commit"], suites, binary
 
 
-def check_binary(binary, arch):
-    """The stamp names the synced sources, not the installed file that a links run measured."""
-    subprocess.run([sys.executable, ROOT / "scripts/userspace-manifest.py", "check", "--arch", arch],
-                   check=True, cwd=ROOT, stdout=sys.stderr)
-    built = ROOT / "userspace/programs" / ("aarch64" if arch == "aarch64" else "") / ".userspace-manifest.json"
+def check_binary(binary, arch, checkout):
+    """The stamp names the synced sources, not the installed file that a links run measured.
+    checkout is the Breenix checkout that built the guest's programs."""
+    subprocess.run([sys.executable, checkout / "scripts/userspace-manifest.py", "check", "--arch", arch],
+                   check=True, cwd=checkout, stdout=sys.stderr)
+    built = checkout / "userspace/programs" / ("aarch64" if arch == "aarch64" else "") / ".userspace-manifest.json"
     if json.loads(built.read_text())["elfs"]["bu.elf"] != binary:
         raise ValueError("the binary this run measured is not the bu built from its commit")
 
 
 def build_matcher():
     # Build the native matcher from this checkout. It only parses manifests.
-    manifest = ROOT / "tools/breplay/Cargo.toml"
+    manifest = BREPLAY["manifest"]
     subprocess.run([sys.executable, ROOT / "scripts/host_safety.py", "check",
                     "--manifest-path", manifest, "-p", "breplay"], check=True, cwd=ROOT)
     target = subprocess.check_output(["rustc", "--print", "host-tuple"], text=True).strip()
@@ -205,21 +214,26 @@ def build_matcher():
     return runner
 
 
-def save_guest(commit, suites, arch, binary):
+def save_guest(commit, suites, arch, binary, checkout):
+    """Cache a guest run's option records. checkout is the Breenix checkout that built the
+    guest, at the run's commit; the suite declarations come from it, and the option map
+    from this checkout's breplay."""
     # A links run is checked against the whole guest build, so no source may differ.
-    inputs = [] if binary else ["--", "userland", "tools/breplay"]
-    if (subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip() != commit
-            or subprocess.check_output(["git", "status", "--porcelain", *inputs], cwd=ROOT)):
+    inputs = [] if binary else ["--", "userland"]
+    if (subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip() != commit
+            or subprocess.check_output(["git", "status", "--porcelain", *inputs], cwd=checkout)):
         raise ValueError("guest commit differs from checkout")
     if binary:
-        check_binary(binary, arch)
+        check_binary(binary, arch, checkout)
     suites = {command: cases for command, cases in suites.items() if command in OPTIONS}
     if not suites:
         return
+    if subprocess.check_output(["git", "status", "--porcelain", "--", BREPLAY["manifest"].parent], cwd=ROOT):
+        raise ValueError("breplay differs from its commit here, so its option map would too")
     runner = build_matcher()
     form = {"form": "bu", "binary": binary} if binary else {"form": "individual"}
     for command, cases in suites.items():
-        output = subprocess.check_output([runner, "--option-map", ROOT / "userland" / command / "suite"])
+        output = subprocess.check_output([runner, "--option-map", checkout / "userland" / command / "suite"])
         options = coverage(command, cases, json.loads(output))
         rows = [dict(id=case, status=status, detail=None) for case, (status, _) in cases.items()]
         passed = sum(row["status"] == "pass" for row in rows)
@@ -275,9 +289,11 @@ def check_acid_suites(suites, version):
 
 
 def save_acid(record):
-    """Put one run's score beside the release's other published records."""
+    """Put one run's score in the records cache, beside the replay records of its commit.
+    The release page reads the records it is given, so a release copies this folder
+    beside its manifest (docs/portable/release-page.md)."""
     check_acid(record)
-    folder = ROOT / "docs/portable/releases" / record["commit"][:8] / "shell-acid"
+    folder = CACHE / record["commit"] / "shell-acid"
     # The standalone generator scores seeds. The battery replays reduced scripts.
     if record["format"] == 1 and set(record["suites"]) == {"fuzz"}:
         folder /= "seeds"
@@ -296,6 +312,8 @@ def main():
     parser.add_argument("--btest", type=Path, help="convert a saved guest summary to a case table on stdout")
     parser.add_argument("--arch", choices=("aarch64", "x86_64"), help="also cache guest option records")
     parser.add_argument("--form", choices=("bu", "individual"), default="individual")
+    parser.add_argument("--breenix", type=Path, metavar="DIR",
+                        help="with --arch, the Breenix checkout at the guest's commit, which built it")
     args = parser.parse_args()
     if args.btest:
         commit, suites, binary = guest(json.loads(args.btest.read_text()))
@@ -305,8 +323,12 @@ def main():
             parser.error("a run through links has the bu form, and a built suite the individual form")
         if binary and not args.arch:
             parser.error("a run through links needs --arch, to check its binary against that build")
+        if args.arch and not args.breenix:
+            parser.error("--arch needs --breenix DIR, the Breenix checkout at the guest's commit")
+        if args.arch and not OPTIONS:
+            parser.error("option records need breplay's option inventory, which this checkout lacks")
         if args.arch:
-            save_guest(commit, suites, args.arch, binary)
+            save_guest(commit, suites, args.arch, binary, args.breenix.resolve())
         print(*CASE_FIELDS, sep="\t")
         for command, cases in suites.items():
             for case, (status, _) in cases.items():
