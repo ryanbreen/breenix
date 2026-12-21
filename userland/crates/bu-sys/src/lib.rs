@@ -1,5 +1,14 @@
 //! Process and I/O support for Breenix userland commands.
 
+/// Overwrite secret bytes or words even when the buffer is about to be freed.
+pub fn wipe<T: Copy + Default>(buffer: &mut [T]) {
+    for slot in buffer {
+        // SAFETY: the mutable slice yields a valid, aligned &mut T.
+        // Copy rules out destructors that a volatile store would bypass.
+        unsafe { std::ptr::write_volatile(slot, T::default()) };
+    }
+}
+
 pub mod accounts;
 pub mod configuration;
 pub mod console;

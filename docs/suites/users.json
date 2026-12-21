@@ -401,6 +401,10 @@
           "title": "The shadow database is a root-owned regular file at mode 0600"
         },
         {
+          "id": "greeter",
+          "title": "The greeter has a private system identity and no password login"
+        },
+        {
           "id": "sudo-policy-0440",
           "title": "The admin policy is a root-owned regular file at mode 0440"
         },
@@ -472,7 +476,11 @@
         },
         {
           "id": "passwd-own",
-          "title": "passwd library verifies the old password and writes a fresh 100000-round hash for the caller"
+          "title": "passwd library verifies the old password and writes a fresh 500000-round hash for the caller"
+        },
+        {
+          "id": "password-budget",
+          "title": "One default password check takes at most one second"
         },
         {
           "id": "passwd-other-refused",

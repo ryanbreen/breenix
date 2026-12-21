@@ -138,16 +138,21 @@ pub fn renew(login: &str, old: &Secret, new: &Secret) -> Result<()> {
     let update = || {
         let before = snapshot(root)?;
         let mut db = before.clone();
-        let row = lookup(&db.passwords, name(login.as_bytes())?)?;
-        passwords::verify(&db.passwords[row][1], old)?;
-        db.passwords[row][1] = passwords::hash(&new.0, 100000)?;
-        db.passwords[row][2] = ac::today().to_string().into_bytes();
+        renew_row(&mut db, login, old, new)?;
         guarded(root, &before, |_| publish(root, &before, &db))
     };
     let result = update();
     bu_sys::replace_umask(mask);
     let audit = ac::audit(root, "passwd", login, result.is_ok());
     result.and(audit)
+}
+
+fn renew_row(db: &mut Db, login: &str, old: &Secret, new: &Secret) -> Result<()> {
+    let row = lookup(&db.passwords, name(login.as_bytes())?)?;
+    passwords::verify(&db.passwords[row][1], old)?;
+    db.passwords[row][1] = passwords::hash(&new.0, bu_crypt::DEFAULT_ROUNDS)?;
+    db.passwords[row][2] = ac::today().to_string().into_bytes();
+    Ok(())
 }
 
 fn publish(root: &Path, old: &Db, db: &Db) -> Result<()> {
