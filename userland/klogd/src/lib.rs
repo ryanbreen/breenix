@@ -208,14 +208,10 @@ fn sequenced(file: &Path, state: &Path, input: Option<&OsStr>) -> io::Result<u8>
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
 }
-/// A console level is a decimal number from 1 through 8.
+/// A console level is a decimal number from 1 through 8, with optional
+/// leading zeros and plus sign, as klogd has always accepted.
 fn console_level(v: &OsStr) -> Option<u8> {
-    let b = v.as_bytes();
-    if b.is_empty() || b.len() > 3 || !b.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    std::str::from_utf8(b)
-        .ok()?
+    v.to_str()?
         .parse::<u8>()
         .ok()
         .filter(|n| (1..=8).contains(n))
@@ -232,4 +228,36 @@ fn detach(args: &[OsString]) -> io::Result<()> {
         .stderr(Stdio::null());
     bu_sys::launch::new_session(&mut c, false);
     c.spawn().map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::console_level;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn console_levels_are_the_decimal_numbers_1_through_8() {
+        let level = |b: &[u8]| console_level(OsStr::from_bytes(b));
+        // Leading zeros and a plus sign were always accepted.
+        assert_eq!(level(b"1"), Some(1));
+        assert_eq!(level(b"8"), Some(8));
+        assert_eq!(level(b"0001"), Some(1));
+        assert_eq!(level(b"+1"), Some(1));
+        assert_eq!(level(b"+0008"), Some(8));
+        for wrong in [
+            &b"0"[..],
+            b"9",
+            b"256",
+            b"-1",
+            b"",
+            b"+",
+            b" 1",
+            b"1 ",
+            b"a\xff",
+            b"1\xff",
+        ] {
+            assert_eq!(level(wrong), None, "{wrong:?}");
+        }
+    }
 }
