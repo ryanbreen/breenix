@@ -145,15 +145,15 @@ impl Listing<'_> {
         let (min, max) = bounds();
         let limit = if lower { min } else { max };
         let utc = limit + correction(self.zone, limit).0;
-        // East of UTC the local limit comes first. West of UTC the
-        // offset may have changed by the time we reach the local limit.
-        let before = self.kind(limit - 1, max).offset;
-        let offset = if before > 0 {
+        // If local time still fits when footer evaluation stops, the
+        // last explicit offset takes over. It can push local time out
+        // of range immediately, even while UTC still has seconds left.
+        let before = utc - self.kind(limit - 1, max).offset;
+        let local = if before < max {
             before
         } else {
-            self.kind(utc, max).offset.min(0)
+            (utc - self.kind(max, max).offset).max(max)
         };
-        let local = utc - offset;
         let mut times = vec![
             if lower { i64::MIN } else { i64::MAX },
             utc - 1,
