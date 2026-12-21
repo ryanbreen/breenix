@@ -18,7 +18,7 @@ fn column(word: &[u8]) -> io::Result<String> {
         .split_whitespace()
         .find(|c| c.as_bytes().eq_ignore_ascii_case(word))
         .map(String::from)
-        .ok_or_else(|| io::Error::other("unknown column"))
+        .ok_or_else(|| io::Error::other(bu_mount::columns::UnknownColumn(word.to_vec())))
 }
 const HELP: &str = "Usage: lsfd [-p PID,...] [-Q EXPR] [-n] [-o LIST] [-r]\nList open files. Compare columns with ==, !=, <, >, or =~ and combine with and, or, and !.";
 
@@ -258,7 +258,12 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(argv) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("lsfd: {e}");
+            match bu_mount::columns::unknown_column("lsfd", &e) {
+                Some(line) => {
+                    let _ = io::stderr().write_all(&line);
+                }
+                None => eprintln!("lsfd: {e}"),
+            }
             ExitCode::FAILURE
         }
     }

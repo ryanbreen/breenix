@@ -67,7 +67,13 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         Ok(code)
     }) {
         Ok(code) => ExitCode::from(code),
-        Err(e) => diag.error(e, 1),
+        Err(e) => match bu_mount::columns::unknown_column("findmnt", &e) {
+            Some(line) => {
+                let _ = io::stderr().write_all(&line);
+                ExitCode::from(1)
+            }
+            None => diag.error(e, 1),
+        },
     }
 }
 
@@ -77,7 +83,7 @@ use std::collections::HashMap;
 fn cell(col: &str, m: &Mount, prefix: &str) -> Vec<u8> {
     let bytes = match col {
         "TARGET" => return [prefix.as_bytes(), m.target.as_bytes()].concat(),
-        "SOURCE" if m.root != "/" => {
+        "SOURCE" if !m.root.is_empty() && m.root != "/" => {
             return [m.source.as_bytes(), b"[", m.root.as_bytes(), b"]"].concat()
         }
         "SOURCE" => m.source.as_bytes(),
@@ -115,10 +121,25 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
         return Err(io::Error::other("too many operands"));
     }
     let fstab = has("fstab");
-    let mounts = if let Some(file) = val("tab-file") {
-        bu_mount::read(file, !fstab)?
-    } else if fstab {
-        bu_mount::read(OsStr::new("/etc/fstab"), false)?
+    let table = val("tab-file").or(fstab.then_some(OsStr::new("/etc/fstab")));
+    let mounts = if let Some(file) = table {
+        match bu_mount::read(file, val("tab-file").is_some() && !fstab) {
+            Ok(rows) => rows,
+            Err(e) => {
+                let reason = bu_diag::file_error(&e);
+                io::stderr().write_all(
+                    &[
+                        b"findmnt: can't read " as &[u8],
+                        file.as_bytes(),
+                        b": ",
+                        reason.as_bytes(),
+                        b"\n",
+                    ]
+                    .concat(),
+                )?;
+                return Ok(1);
+            }
+        }
     } else {
         bu_mount::mounts()?
     };
@@ -228,4 +249,14 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
     }
     table.print(out, &cols, !has("noheadings"), raw)?;
     Ok(0)
+}
+
+#[test]
+fn unknown_root_stays_empty_and_leaves_the_source_bare() {
+    let mut rows = bu_mount::parse(b"1 0 0:1 /sub /mnt rw - apfs /dev/disk3s1 rw\n", true).unwrap();
+    let mut m = rows.remove(0);
+    assert_eq!(cell("SOURCE", &m, ""), b"/dev/disk3s1[/sub]");
+    m.root = std::ffi::OsString::new();
+    assert_eq!(cell("SOURCE", &m, ""), b"/dev/disk3s1");
+    assert_eq!(cell("FSROOT", &m, ""), b"");
 }

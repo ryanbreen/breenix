@@ -18,6 +18,7 @@ basenc
 bc
 bits
 blkid
+blockdev
 bracket
 bunzip2
 bzcat
@@ -87,6 +88,7 @@ expand
 expr
 factor
 faillog
+fallocate
 false
 fatlabel
 fdisk
@@ -94,6 +96,8 @@ fgrep
 file
 fincore
 find
+findfs
+findmnt
 flock
 fmt
 fold
@@ -169,9 +173,13 @@ logrotate
 logsave
 look
 ls
+lsblk
 lscpu
+lsfd
 lsipc
 lsirq
+lslocks
+lsof
 lzcat
 lzma
 lzop
@@ -195,6 +203,7 @@ mknod
 mkpasswd
 mktemp
 more
+mount
 mountpoint
 mv
 namei
@@ -216,6 +225,7 @@ numfmt
 objcopy
 objdump
 od
+partprobe
 passwd
 paste
 patch
@@ -331,6 +341,7 @@ tty
 tune2fs
 tzselect
 ul
+umount
 uname
 uncompress
 unexpand

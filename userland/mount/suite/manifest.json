@@ -84,7 +84,8 @@
       "env": {
         "LIBMOUNT_MTAB": "mountinfo"
       }
-    }
+    },
+    {"id": "absent", "argv": ["-f", "-T", "fstab", "nowhere"], "fixture": "disk", "source": "gnu"}
   ],
   "provenance": "Listing and single-target remount use a private proc_pid_mountinfo(5) fixture. The other cases use mount --fake. No mount calls are issued."
 }
