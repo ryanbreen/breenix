@@ -33,3 +33,19 @@ class Commands(unittest.TestCase):
             real = run("hardlink", "-cv", ".", cwd=root)
             self.assertIn(f"Linking {root}/b to {root}/a (-4 B)", real.stdout)
             self.assertEqual((root / "a").stat().st_ino, kept)
+
+    def test_walk_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            locked = root / "locked"
+            locked.mkdir(mode=0)
+            for name in ["a", "b"]:
+                (root / name).write_bytes(b"same")
+            try:
+                result = run("hardlink", "-qc", locked if os.geteuid() else root / "missing",
+                             root / "a", root / "b")
+            finally:
+                locked.chmod(0o700)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(str(locked if os.geteuid() else root / "missing"), result.stderr)
+            self.assertTrue((root / "a").samefile(root / "b"))

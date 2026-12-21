@@ -148,7 +148,6 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let mut paths = HashSet::new();
     let mut total = 0;
     let start = std::time::Instant::now();
-    let mut result = Ok(());
     for (tree, operand) in p.operands.iter().enumerate() {
         let root = Path::new(operand);
         bu_walk::walk(
@@ -159,10 +158,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                 ..Default::default()
             },
             |path, event| {
-                if result.is_err() {
-                    return;
-                }
-                result = (|| -> io::Result<()> {
+                let result = (|| -> io::Result<()> {
                     if !matches!(event?,bu_walk::Event::Leaf(n) if !n.symlink) {
                         return Ok(());
                     }
@@ -210,10 +206,12 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                         .push(entry);
                     Ok(())
                 })();
+                if let Err(e) = result {
+                    warn("read", path, &e);
+                }
             },
         );
     }
-    result.unwrap_or_else(|e| fail(bu_run::file_error(&e)));
     let mut linked = 0;
     let mut saved = 0u64;
     let mut compared = 0u64;
@@ -246,9 +244,15 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             });
             let mut buckets: BTreeMap<Vec<u8>, Vec<(&Entry, Option<u64>)>> = BTreeMap::new();
             let hash = method != "memcmp" && entries.len() as u64 <= budget / 32;
-            for item in entries.iter() {
+            'items: for item in entries.iter() {
                 let digest = if hash {
-                    fingerprint(item, method, block)?
+                    match fingerprint(item, method, block) {
+                        Ok(bytes) => bytes,
+                        Err(e) => {
+                            warn("read", &item.path, &e);
+                            continue;
+                        }
+                    }
                 } else {
                     Vec::new()
                 };
@@ -289,8 +293,13 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                     if check_attrs {
                         xattrs += 1;
                     }
-                    if !equal(keep, item, block, check_attrs)? {
-                        continue;
+                    match equal(keep, item, block, check_attrs) {
+                        Ok(true) => (),
+                        Ok(false) => continue,
+                        Err(e) => {
+                            warn("compare", &item.path, &e);
+                            continue 'items;
+                        }
                     }
                     if list {
                         let mut print = |id: u64, path: &Entry| -> io::Result<()> {
@@ -306,7 +315,10 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                         print(group.unwrap(), item)?;
                     } else {
                         if !dry {
-                            replace(keep, item)?
+                            if let Err(e) = replace(keep, item) {
+                                warn("link", &item.path, &e);
+                                continue 'items;
+                            }
                         }
                         if !quiet && verbose != 0 {
                             if dry {
@@ -339,6 +351,13 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     run().unwrap_or_else(|e| fail(bu_run::file_error(&e)));
     ExitCode::SUCCESS
 }
+fn warn(action: &str, path: &Path, error: &io::Error) {
+    let mut message = OsString::from(format!("{NAME}: cannot {action} "));
+    message.push(path);
+    message.push(format!(": {}\n", bu_run::file_error(error)));
+    let _ = io::stderr().write_all(message.as_bytes());
+}
+
 struct Entry {
     path: PathBuf,
     tree: usize,
