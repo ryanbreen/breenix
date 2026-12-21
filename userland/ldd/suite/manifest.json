@@ -54,6 +54,15 @@
         "demo"
       ],
       "fixture": "sectionless"
+    },
+    {
+      "id": "versions",
+      "source": "gnu",
+      "argv": [
+        "-v",
+        "demo"
+      ],
+      "fixture": "versions"
     }
   ]
 }

@@ -6,7 +6,16 @@ readelf \- inspect ELF64 objects
 .SH DESCRIPTION
 Select one or more reports for each file.
 This reader accepts little-endian ELF64 files and checks table offsets against the file size.
+Each archive member has its own heading. Dynamic symbols and relocation
+references include version names when available.
 .SH OPTIONS
+.TP
+.B \-V, \-\-version\-info
+Show symbol version indices, definitions with their parents, and the
+versions required from each library.
+.TP
+.B \-c, \-\-archive\-index
+Group the archive index by member and show member header offsets.
 .TP
 .B \-h, \-l, \-S, \-e
 Show the ELF header, program headers, section headers, or all three.
@@ -26,5 +35,5 @@ Select a section by name or decimal index.
 .B \-a
 Combine the available reports.
 .SH LIMITS
-Version tables, section groups, and architecture-specific records have limited decoding.
+Section groups and architecture-specific records have limited decoding.
 This command does not fetch debug information.

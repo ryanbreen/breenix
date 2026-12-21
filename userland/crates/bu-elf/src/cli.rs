@@ -3,7 +3,7 @@ use super::Elf;
 pub use bu_opt::{Arg, Spec};
 use std::{
     ffi::{OsStr, OsString},
-    io::{self, Write},
+    io::{self, Read, Write},
     os::unix::ffi::OsStrExt,
     process::ExitCode,
 };
@@ -82,10 +82,77 @@ pub fn each(
     w: &mut dyn Write,
     mut show: impl FnMut(&Elf, &[u8], &mut dyn Write) -> Result,
 ) -> Result {
+    files(a, |file| {
+        let bytes = std::fs::read(file)?;
+        show(&Elf::parse(&bytes).map_err(bad)?, file.as_bytes(), w)
+    })
+}
+
+pub enum ArchiveReport {
+    None,
+    Members,
+    Map,
+    Index,
+}
+
+pub fn objects(
+    a: &Args,
+    w: &mut dyn Write,
+    report: ArchiveReport,
+    mut show: impl FnMut(&Elf, &[u8], Option<(&[u8], bu_ar::Header)>, &mut dyn Write) -> Result,
+) -> Result {
+    files(a, |file| {
+        let path = std::path::Path::new(file);
+        match bu_ar::Archive::detect(std::fs::File::open(path)?, path)? {
+            bu_ar::Input::Object(mut f) => {
+                let mut bytes = Vec::new();
+                f.read_to_end(&mut bytes)?;
+                show(&Elf::parse(&bytes).map_err(bad)?, file.as_bytes(), None, w)
+            }
+            bu_ar::Input::Archive(mut archive) => {
+                let path = file.as_bytes();
+                match report {
+                    ArchiveReport::None => (),
+                    ArchiveReport::Members => {
+                        write!(w, "In archive ")?;
+                        w.write_all(path)?;
+                        writeln!(w, ":")?;
+                    }
+                    ArchiveReport::Map => archive.print_map(None, w)?,
+                    ArchiveReport::Index => {
+                        archive.print_map(Some(path), w)?;
+                        if a.0
+                            .options
+                            .iter()
+                            .all(|o| matches!(o.name, "archive-index" | "wide"))
+                        {
+                            return Ok(());
+                        }
+                    }
+                }
+                let mut failed = false;
+                archive.visit(|name, bytes, header| match Elf::parse(bytes) {
+                    Ok(elf) => show(&elf, name, Some((file.as_bytes(), header)), w),
+                    Err(msg) => {
+                        failed = true;
+                        let mut err = io::stderr().lock();
+                        err.write_all(name)?;
+                        writeln!(err, ": {msg}")
+                    }
+                })?;
+                if failed {
+                    Err(bad(""))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    })
+}
+fn files(a: &Args, mut visit: impl FnMut(&OsStr) -> Result) -> Result {
     let mut failed = false;
     for file in a.files() {
-        let result = std::fs::read(file)
-            .and_then(|bytes| show(&Elf::parse(&bytes).map_err(bad)?, file.as_bytes(), w));
+        let result = visit(file);
         if let Err(e) = result {
             failed = true;
             if !e.to_string().is_empty() {

@@ -101,7 +101,8 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
         header = false;
         Ok(())
     };
-    each(a, w, |elf: &Elf, name, w| {
+    let report = ArchiveReport::None;
+    objects(a, w, report, |elf: &Elf, name, archive, w| {
         let mut counts = [0u128; 3];
         let mut lines = vec![];
         for s in &elf.sections {
@@ -141,7 +142,13 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                 .unwrap_or(0)
                 .max(4);
             w.write_all(name)?;
-            writeln!(w, "  :")?;
+            write!(w, "  ")?;
+            if let Some((path, _)) = archive {
+                write!(w, " (ex ")?;
+                w.write_all(path)?;
+                write!(w, ")")?;
+            }
+            writeln!(w, ":")?;
             writeln!(
                 w,
                 "{:<width$}   {:>size$}   {:>addr$}",
@@ -156,7 +163,11 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
             for (sum, v) in sums.iter_mut().zip(counts) {
                 *sum += v;
             }
-            row(w, name, counts)
+            if let Some((path, _)) = archive {
+                row(w, &[name, b" (ex ", path, b")"].concat(), counts)
+            } else {
+                row(w, name, counts)
+            }
         }
     })?;
     if a.has("totals") && mode != "sysv" {
