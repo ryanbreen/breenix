@@ -29,6 +29,35 @@ fn within(part: &str, inner: [i64; 4], whole: &str, outer: [i64; 4]) -> Result<(
     Err(format!("tree-mismatch: desktop {part} {inner:?} outside {whole} {outer:?}"))
 }
 
+/// The part of `bounds` on the screen `whole`, as bwm clips a node.
+fn on_screen([x, y, w, h]: [i64; 4], whole: [i64; 4]) -> [i64; 4] {
+    let (left, top) = (x.max(whole[0]), y.max(whole[1]));
+    [left, top, ((x + w).min(whole[0] + whole[2]) - left).max(0), ((y + h).min(whole[1] + whole[3]) - top).max(0)]
+}
+
+/// A window's state agrees with itself and with its place in the stack: its key names its id,
+/// its z is its place from the bottom, and a minimized window is hidden, unfocused, and has no
+/// part shown, while a shown one is clipped only by the screen.
+fn state(tree: &Tree, id: u64, z: usize, window: &Node) -> Result<(), String> {
+    let key = &window.key;
+    let lie = |field: &str| Err(format!("tree-mismatch: desktop {key} {field} value={} clip={:?} flags={:?}",
+        window.value, window.clip, window.flags));
+    if *key != format!("window-{id}") || window.parent.as_deref() != Some("desktop") { return lie("key/parent"); }
+    if window.value["z"].as_u64() != Some(z as u64) { return lie("z"); }
+    let Some(minimized) = window.value["minimized"].as_bool() else { return lie("minimized") };
+    if minimized {
+        let parts = tree.children.iter().filter(|node| node.parent.as_deref() == Some(key.as_str()));
+        if visible(window) || window.flags.contains(&Flag::Focused) || window.clip[2] != 0 || window.clip[3] != 0
+            || parts.clone().any(visible) {
+            return lie("minimized but shown");
+        }
+    } else if window.clip != on_screen(window.bounds, tree.root.bounds)
+        || visible(window) != (window.clip[2] > 0 && window.clip[3] > 0) {
+        return lie("clip/visible");
+    }
+    Ok(())
+}
+
 /// The desktop's structure as canonical JSON:
 ///
 /// - `windows`, from the bottom up: `title`, `owner`, `focused`, `minimized`, and the
@@ -38,14 +67,18 @@ fn within(part: &str, inner: [i64; 4], whole: &str, outer: [i64; 4]) -> Result<(
 /// - `buttons`, the app bar's from the left: `label`, `focused`, and `minimized`.
 /// - `pointer`: its shape, or null when bwm draws it on no frame.
 ///
-/// A tree with a part missing, cut short, or outside the part that holds it is refused.
+/// A tree with a part missing, cut short, or outside the part that holds it is refused, and so
+/// is one whose windows' z, focus, minimized state, or clip contradict each other.
 pub fn desktop_snapshot(tree: &Tree) -> Result<Value, String> {
     if tree.root.key != "desktop" || tree.root.flags.contains(&Flag::Truncated) {
         return Err(format!("tree-mismatch: desktop tree is {:?} {:?}", tree.root.key, tree.root.flags));
     }
     let mut rows = Vec::new();
-    for (id, window) in windows(tree) {
+    let mut focused = 0;
+    for (z, (id, window)) in windows(tree).enumerate() {
         let frame = window.bounds;
+        state(tree, id, z, window)?;
+        focused += usize::from(window.flags.contains(&Flag::Focused));
         let part = |name: &str| -> Result<[i64; 4], String> {
             let key = format!("{name}-{id}");
             let part = node(tree, &key)?;
@@ -71,6 +104,7 @@ pub fn desktop_snapshot(tree: &Tree) -> Result<Value, String> {
             "focused":window.flags.contains(&Flag::Focused), "minimized":window.value["minimized"],
             "frame":frame, "content":content, "title_bar":title_bar, "close":close, "minimize":minimize}));
     }
+    if focused > 1 { return Err(format!("tree-mismatch: desktop has {focused} focused windows")); }
     let (taskbar, clock, appbar) = (node(tree, "taskbar")?, node(tree, "clock")?, node(tree, "appbar")?);
     within("taskbar", taskbar.bounds, "screen", tree.root.bounds)?;
     within("appbar", appbar.bounds, "screen", tree.root.bounds)?;

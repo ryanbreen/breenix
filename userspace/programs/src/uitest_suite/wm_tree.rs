@@ -1,6 +1,6 @@
 //! Read bwm's live tree against what two apps of known size and order must give.
 use breenix_suite::suite::{check, CaseResult};
-use breengel::{tree::Tree, tree_page::Page};
+use breengel::{tree::{Flag, Role, Tree}, tree_page::Page};
 use libbreenix::{memory, window::{self, abi::{self, op}}};
 use libuitest::{desktop::{desktop_point, expect_desktop}, desktop_snapshot, Session};
 use serde_json::json;
@@ -28,9 +28,26 @@ fn status() -> Result<abi::CompositorStatus, String> {
 }
 /// Two windows of one client size, in unscaled pixels, the second cascaded 50 logical
 /// pixels down and right of the first. Where bwm's chrome puts their frames is bwm's to say.
-fn expect(tree: &Tree, owners: [u64; 2], scale: i64, screen: [i64; 2], minimized: bool) -> Result<(), String> {
+fn expect(tree: &Tree, ids: [u64; 2], owners: [u64; 2], scale: i64, screen: [i64; 2], minimized: bool) -> Result<(), String> {
     let shown = desktop_snapshot(tree)?;
     let top = usize::from(!minimized);
+    // The live windows, in order, each with the flags and value its state gives.
+    let nodes: Vec<_> = libuitest::desktop::windows(tree).collect();
+    if nodes.len() != 2 { return Err(format!("tree-mismatch desktop has {} windows", nodes.len())); }
+    for (index, (id, node)) in nodes.into_iter().enumerate() {
+        let hidden = minimized && index == 1;
+        let mut flags = vec![Flag::Enabled];
+        if !hidden { flags.push(Flag::Visible); }
+        if index == top { flags.push(Flag::Focused); }
+        let mut value = node.value.clone();
+        value.as_object_mut().into_iter().for_each(|fields| { fields.remove("paint"); fields.remove("input"); });
+        // Both frames lie on the screen: a shown window is clipped by nothing.
+        let clip = if hidden { [node.bounds[0], node.bounds[1], 0, 0] } else { node.bounds };
+        if id != ids[index] || node.role != Role::Window || node.flags != flags || node.clip != clip
+            || value != json!({"id":ids[index],"owner":owners[index],"z":index,"minimized":hidden,"chromeless":false}) {
+            return Err(format!("tree-mismatch desktop window {index} id/flags/clip/value: {node:?}"));
+        }
+    }
     let state = |index: usize| json!({"focused":index == top, "minimized":minimized && index == 1});
     let mut windows = [state(0), state(1)];
     let mut buttons = windows.clone();
@@ -50,7 +67,7 @@ fn expect(tree: &Tree, owners: [u64; 2], scale: i64, screen: [i64; 2], minimized
     }
     Ok(())
 }
-fn wait(reader: &Reader, owners: [u64; 2], scale: i64, screen: [i64; 2], minimized: bool) -> Result<Tree, String> {
+fn wait(reader: &Reader, ids: [u64; 2], owners: [u64; 2], scale: i64, screen: [i64; 2], minimized: bool) -> Result<Tree, String> {
     let end = Instant::now() + Duration::from_secs(2);
     let mut last = "unpublished compositor tree".to_string();
     loop {
@@ -59,7 +76,7 @@ fn wait(reader: &Reader, owners: [u64; 2], scale: i64, screen: [i64; 2], minimiz
             let after = status()?;
             if before.claim_epoch == after.claim_epoch && before.scene_version == after.scene_version
                 && tree.root.value["scene_version"] == json!(after.scene_version) {
-                match expect(&tree, owners, scale, screen, minimized) {
+                match expect(&tree, ids, owners, scale, screen, minimized) {
                     Ok(()) => return Ok(tree),
                     Err(error) => last = error,
                 }
@@ -73,7 +90,7 @@ pub fn wm_tree() -> CaseResult {
     let mut session = Session::desktop()?;
     let result = (|| -> Result<(), String> {
         let lower = session.launch_app(&[b"/usr/libexec/breenix/uitest-app_test", b"wm tree lower"], 0)?;
-        session.wait_window("wm tree lower")?;
+        let lower_id = session.wait_window("wm tree lower")?.id;
         let upper = session.launch_app(&[b"/usr/libexec/breenix/uitest-app_test", b"wm tree upper"], 0)?;
         let upper_id = session.wait_window("wm tree upper")?.id;
         let mode = libbreenix::gpu::current_mode().map_err(|e| e.to_string())?;
@@ -86,13 +103,13 @@ pub fn wm_tree() -> CaseResult {
         if reader.0.len != page { return Err(format!("the desktop's tree page is {} bytes, not {page}", reader.0.len)); }
         // Attaching is passive: a real pointer event wakes bwm after attachment.
         session.raw_motion(i32::MIN/2, i32::MIN/2)?;
-        let tree = wait(&reader, [lower,upper], scale, screen, false)?;
+        let tree = wait(&reader, [lower_id, upper_id], [lower, upper], scale, screen, false)?;
         // The pointer is at the origin: move to the upper window's minimize button.
         let (x, y) = desktop_point(&tree, &format!("minimize-{upper_id}"))?;
         session.raw_motion(x, y)?;
         session.raw_press(0x110)?;
         session.raw_release(0x110)?;
-        wait(&reader, [lower,upper], scale, screen, true).map(|_| ())
+        wait(&reader, [lower_id, upper_id], [lower, upper], scale, screen, true).map(|_| ())
     })();
     let teardown = session.teardown();
     result?;

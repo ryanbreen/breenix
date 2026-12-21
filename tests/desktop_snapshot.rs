@@ -148,6 +148,42 @@ fn a_desktop_with_a_part_missing_cut_short_or_out_of_place_is_refused() {
         tree.children[at(key)].bounds[axis] += by;
         assert!(desktop_snapshot(&tree).is_err(), "accepted {key} out of place");
     }
+    // A window whose state contradicts itself or its place: the upper one minimized yet shown
+    // and fully clipped, two windows at one z, or two focused.
+    let mut stack = two();
+    stack.minimize(2);
+    let hidden = SIZES[0].desktop(&stack, "");
+    desktop_snapshot(&hidden).unwrap();
+    let upper = hidden.children.iter().position(|node| node.key == "window-2").unwrap();
+    let lies: [(&str, &dyn Fn(&mut Tree)); 4] = [
+        ("a minimized window shown", &|tree| {
+            let node = &mut tree.children[upper];
+            node.flags.push(Flag::Visible);
+            node.clip = node.bounds;
+        }),
+        ("a minimized window shown at z 0", &|tree| {
+            let node = &mut tree.children[upper];
+            node.flags.push(Flag::Visible);
+            node.clip = node.bounds;
+            node.value["z"] = json!(0);
+        }),
+        ("two windows at one z", &|tree| tree.children[upper].value["z"] = json!(0)),
+        ("a minimized window's part shown", &|tree| {
+            let at = tree.children.iter().position(|node| node.key == "content-2").unwrap();
+            tree.children[at].flags.push(Flag::Visible);
+        }),
+    ];
+    for (lie, apply) in lies {
+        let mut tree = hidden.clone();
+        apply(&mut tree);
+        assert!(desktop_snapshot(&tree).is_err(), "accepted {lie}");
+    }
+    let mut tree = good.clone();
+    tree.children[0].flags.push(Flag::Focused);
+    assert!(desktop_snapshot(&tree).is_err(), "accepted two focused windows");
+    tree = good.clone();
+    tree.children[1].clip[2] -= 1;
+    assert!(desktop_snapshot(&tree).is_err(), "accepted a shown window clipped inside the screen");
     let mut bytes = vec![0; 2500];
     good.write(&mut bytes).unwrap();
     assert!(desktop_snapshot(&Tree::parse(&bytes).unwrap()).is_err(), "accepted a truncated tree");
