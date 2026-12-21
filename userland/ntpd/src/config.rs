@@ -1,4 +1,5 @@
-//! Client associations from ntp.conf. Only explicit unicast sources are used.
+//! Client associations from ntp.conf: its explicit unicast sources, or the
+//! servers DHCP offered when the file names no source.
 //!
 //! A configuration written for a full NTP server still starts this client.
 //! Three kinds of words are kept apart:
@@ -32,6 +33,67 @@ pub(super) struct Config {
     pub peers: Vec<Association>,
     /// `tos minsane`: fewer replies than this leave the clock alone.
     pub minsane: usize,
+    /// The file named no time sources, so the servers come from DHCP.
+    pub dhcp: bool,
+}
+
+/// Where the kernel's DHCP client lists the NTP servers of option 42, one
+/// `ntpserver ADDRESS` line each.
+pub(super) const PNP: &str = "/proc/net/pnp";
+
+/// The unicast servers DHCP offered, at the NTP port, up to 16. A missing or
+/// unreadable list gives an empty result for now.
+pub(super) fn dhcp(pnp: &Path) -> Vec<Association> {
+    let text = std::fs::read(pnp).unwrap_or_default();
+    let mut peers = Vec::new();
+    for line in text.split(|&b| b == b'\n') {
+        let Some(host) = line.strip_prefix(b"ntpserver ") else {
+            continue;
+        };
+        let Some(ip) = bu_inet::parse_ip(host.trim_ascii()) else {
+            continue;
+        };
+        if ip.is_unspecified()
+            || ip.is_multicast()
+            || matches!(ip, IpAddr::V4(v) if v.is_broadcast())
+        {
+            continue;
+        }
+        let peer = Association {
+            address: SocketAddr::new(ip, 123),
+            iburst: true,
+            disabled: false,
+            poll: 6,
+            skip: 0,
+        };
+        if peers.len() < MAX_PEERS && !known(&peers, &peer) {
+            peers.push(peer);
+        }
+    }
+    peers
+}
+
+/// Takes the servers DHCP offers at `pnp` this poll. A renewed lease that
+/// names other servers replaces the list; a server it keeps keeps its state.
+pub(super) fn lease(peers: &mut Vec<Association>, pnp: &Path) {
+    let offered = dhcp(pnp);
+    if offered
+        .iter()
+        .map(|p| p.address)
+        .eq(peers.iter().map(|p| p.address))
+    {
+        return;
+    }
+    let mut old = std::mem::take(peers);
+    *peers = offered
+        .into_iter()
+        .map(
+            |new| match old.iter().position(|p| p.address == new.address) {
+                Some(i) => old.swap_remove(i),
+                None => new,
+            },
+        )
+        .collect();
 }
 
 /// Directives for serving time, monitoring, reference clocks, and parts of
@@ -168,12 +230,14 @@ pub(super) fn load(path: &OsStr, warn: &mut dyn FnMut(String)) -> io::Result<Con
             peers.push(peer);
         }
     }
-    if peers.is_empty() {
+    let dhcp = reader.sources == 0;
+    if peers.is_empty() && !dhcp {
         return Err(reader.last);
     }
     Ok(Config {
         peers,
         minsane: reader.minsane,
+        dhcp,
     })
 }
 fn known(peers: &[Association], peer: &Association) -> bool {

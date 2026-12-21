@@ -131,6 +131,14 @@ pub fn command(
             profile.push_str(r#"(allow network-bind (local udp "*:*"))"#);
         }
     }
+    if program == "syslogd" && case.id == "inet" {
+        // -r binds a loopback UDP port, and --input sends each line to it.
+        profile.push_str(
+            r#"(allow network-bind (local udp "*:*"))
+            (allow network-inbound (local udp "localhost:*"))
+            (allow network-outbound (remote udp "localhost:*"))"#,
+        );
+    }
     if let Some(port) = crate::peer::port(program, &case.id) {
         // The sandbox accepts only its reserved loopback selector or a wildcard.
         profile.push_str(&format!(
@@ -183,7 +191,7 @@ pub fn command(
         profile.push_str(r#"(allow network-bind network-inbound (local udp "localhost:*"))"#);
         profile.push_str(r#"(allow network-outbound (remote udp "localhost:*"))"#);
     }
-    if program == "syslogd" && case.id == "route" {
+    if program == "syslogd" && matches!(case.id.as_str(), "route" | "inet") {
         // The fixture sends to its own pathname inside the case directory.
         profile.push_str(r#"(allow network-bind network-outbound (subpath (param "CASE")))"#);
     }

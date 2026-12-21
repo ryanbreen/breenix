@@ -1,0 +1,4 @@
+query	unsupported	host lacks the facility
+other	macos-unsupported	host lacks the facility
+fifo	macos-unsupported	host lacks the facility
+rr	macos-unsupported	host lacks the facility

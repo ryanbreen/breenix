@@ -40,6 +40,8 @@ terminal on completion. Return the child's exit status.
 .TP
 .B \-h, \-\-help, \-V, \-\-version
 Print usage or the version and exit.
+.SH NOTES
+On Linux, openvt sends the same virtual terminal requests to the kernel. macOS has no virtual terminals, so openvt finds no console there. When no console can be found it prints "Couldn't get a file descriptor referring to the console." and exits 1; a \-C device that is not a console is named instead, as "Couldn't open" followed by the device.
 .SH EXAMPLE
 .EX
 openvt -s -w -- /bin/bsh

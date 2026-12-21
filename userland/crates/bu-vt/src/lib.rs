@@ -1,14 +1,17 @@
-//! Text console ABI, docs/console/contract.md §§1.1–1.3 and 4.1.
-//! Request numbers from ioctl_list(2), VT layouts from ioctl_vt(2).
+//! Text console commands' shared parts, docs/console/contract.md
+//! sections 1.1 to 1.3 and 4.1. The requests are bu_sys::console's.
 use bu_diag::file_error;
 use bu_opt::{Arg, Parsed, Spec};
+use bu_sys::console;
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
-    io,
-    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    io::{self, Write},
+    os::unix::ffi::OsStrExt,
     path::Path,
 };
+
+pub use console::{log, redirect, set_log};
 
 pub const LAST: u8 = 8; // Contract §1.1.
 pub const DEVICE: Spec = Spec::new("console", Some('C'), Arg::Required);
@@ -65,103 +68,162 @@ pub fn checked<T>(name: &str, path: impl AsRef<OsStr>, result: io::Result<T>) ->
 
 pub fn open(path: impl AsRef<Path>, read: bool) -> io::Result<File> {
     // open(2): only the new session may claim a controlling terminal.
-    File::options()
-        .read(read)
-        .write(true)
-        .custom_flags(libbreenix::pty::O_NOCTTY)
-        .open(path)
+    let access = if read {
+        console::Access::ReadWrite
+    } else {
+        console::Access::Write
+    };
+    console::open(path.as_ref(), access, false)
 }
 
-pub fn control(name: &str, device: Option<&OsStr>) -> File {
-    let path = device.unwrap_or(OsStr::new("/dev/tty0"));
-    match open(path, false) {
-        Err(e) if device.is_none() && e.kind() == io::ErrorKind::PermissionDenied => {
-            checked(name, "/dev/tty", open("/dev/tty", false))
+/// Why no console could be reached. The words are the reference's, which
+/// prints them without the command's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Missing {
+    /// The named device did not open, or is not a console.
+    Device(OsString),
+    /// The default devices are not consoles.
+    Any,
+}
+
+impl Missing {
+    pub fn message(&self) -> Vec<u8> {
+        match self {
+            Self::Device(path) => [b"Couldn't open ", path.as_bytes()].concat(),
+            Self::Any => b"Couldn't get a file descriptor referring to the console.".to_vec(),
         }
-        result => checked(name, path, result),
+    }
+
+    pub fn exit(&self) -> ! {
+        let mut line = self.message();
+        line.push(b'\n');
+        let _ = io::stderr().lock().write_all(&line);
+        std::process::exit(1)
     }
 }
 
-#[cfg(any(target_os = "breenix", target_os = "linux"))]
-fn request(fd: &File, op: u64, arg: u64) -> io::Result<u64> {
-    use libbreenix::{
-        error::Error,
-        syscall::{nr, raw},
+/// Open `path` if it is a console: one that answers VT_GETSTATE. The open
+/// does not block, so a named FIFO or other device that would wait for a
+/// peer is refused at once; the descriptor carries only requests.
+pub fn console_at(path: &Path, read: bool) -> Option<File> {
+    let access = if read {
+        console::Access::ReadWrite
+    } else {
+        console::Access::Write
     };
-    use std::os::fd::AsRawFd;
-    // SAFETY: only the typed wrappers below supply arguments. Buffers
-    // have the contract's exact size and remain live until ioctl returns.
-    let rc = unsafe { raw::syscall3(nr::IOCTL, fd.as_raw_fd() as u64, op, arg) };
-    Error::from_syscall(rc as i64).map_err(|Error::Os(e)| io::Error::from_raw_os_error(e as i32))
+    console::open(path, access, true)
+        .ok()
+        .filter(|fd| console::state(fd).is_ok())
 }
 
-#[cfg(not(any(target_os = "breenix", target_os = "linux")))]
-fn request(_: &File, _: u64, _: u64) -> io::Result<u64> {
-    Err(io::ErrorKind::Unsupported.into())
+/// The console that requests go to: `device`, or else the first of
+/// /dev/tty0 and /dev/tty that is a console. tty0 is group-writable; a user
+/// logged in on a VT may instead have permission only on their own.
+pub fn find(device: Option<&OsStr>, read: bool) -> Result<File, Missing> {
+    locate(device, read).map(|(_, fd)| fd)
 }
 
+/// find(), with the path of the console it opened.
+pub fn locate(device: Option<&OsStr>, read: bool) -> Result<(&OsStr, File), Missing> {
+    if let Some(path) = device {
+        return console_at(Path::new(path), read)
+            .map(|fd| (path, fd))
+            .ok_or_else(|| Missing::Device(path.to_owned()));
+    }
+    ["/dev/tty0", "/dev/tty"]
+        .into_iter()
+        .find_map(|path| console_at(Path::new(path), read).map(|fd| (OsStr::new(path), fd)))
+        .ok_or(Missing::Any)
+}
+
+pub fn control(device: Option<&OsStr>) -> File {
+    find(device, false).unwrap_or_else(|missing| missing.exit())
+}
+
+/// The shown console and the mask of consoles in use (VT_GETSTATE).
 pub fn state(fd: &File) -> io::Result<(u8, u16)> {
-    let mut state = [0u16; 3];
-    request(fd, 0x5603, state.as_mut_ptr() as u64)?; // VT_GETSTATE
-    Ok((state[0] as u8, state[2]))
+    let state = console::state(fd)?;
+    Ok((state.active as u8, state.mask))
 }
 
+/// The first free console within the contract's range (VT_OPENQRY).
 pub fn free(fd: &File) -> io::Result<Option<u8>> {
-    let mut n = -1i32;
-    request(fd, 0x5600, (&raw mut n) as u64)?; // VT_OPENQRY
+    let n = console::free(fd)?;
     Ok(u8::try_from(n).ok().filter(|n| (1..=LAST).contains(n)))
 }
 
+/// Show console `n` and wait until it is shown.
 pub fn switch(fd: &File, n: u8) -> io::Result<()> {
-    request(fd, 0x5606, n.into())?; // VT_ACTIVATE
-    request(fd, 0x5607, n.into())?; // VT_WAITACTIVE
-    Ok(())
+    console::activate(fd, n.into())?;
+    console::wait_active(fd, n.into())
 }
 
 /// Turn console switching off, or on again. Only root may (contract 4.4).
 pub fn lock_switch(fd: &File, lock: bool) -> io::Result<()> {
-    request(fd, if lock { 0x560b } else { 0x560c }, 0).map(drop) // VT_LOCKSWITCH
+    console::lock_switch(fd, lock)
 }
 
+/// Free console `n`, or, for 0, each unused one (VT_DISALLOCATE).
 pub fn release(fd: &File, n: u8) -> io::Result<()> {
-    request(fd, 0x5608, n.into()).map(drop) // VT_DISALLOCATE
-}
-
-pub fn redirect(fd: &File) -> io::Result<()> {
-    request(fd, 0x541d, 0).map(drop) // TIOCCONS(2const), D5
-}
-
-// TIOCLINUX, Breenix subcodes from contract §4.1.
-pub fn set_log(fd: &File, n: u8) -> io::Result<()> {
-    let bytes = [11, n];
-    request(fd, 0x541c, bytes.as_ptr() as u64).map(drop)
-}
-
-pub fn log(fd: &File) -> io::Result<u8> {
-    let code = 17u8;
-    request(fd, 0x541c, (&raw const code) as u64).map(|n| n as u8)
+    console::release(fd, n.into())
 }
 
 // Contract §9.3. Snapshot just the unmodified positions a fixture uses.
-use libbreenix::kd;
-pub fn keyboard_mode(fd: &File) -> io::Result<i32> {
-    let mut mode = 0i32;
-    request(fd, kd::KDGKBMODE, (&raw mut mode) as u64)?;
-    Ok(mode)
+pub fn keyboard_mode(fd: &File) -> io::Result<u8> {
+    console::keyboard_mode(fd)
 }
-pub fn restore_mode(fd: &File, mode: i32) -> io::Result<()> {
-    request(fd, kd::KDSKBMODE, mode as u64).map(drop)
+pub fn restore_mode(fd: &File, mode: u8) -> io::Result<()> {
+    console::set_keyboard_mode(fd, mode)
 }
-pub fn key(fd: &File, index: u8) -> io::Result<kd::KbEntry> {
-    let mut entry = kd::KbEntry {
+
+/// One position of the plain keymap table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Key {
+    pub index: u8,
+    pub value: u16,
+}
+pub fn key(fd: &File, index: u8) -> io::Result<Key> {
+    Ok(Key {
         index,
-        ..Default::default()
-    };
-    request(fd, kd::KDGKBENT, (&raw mut entry) as u64)?;
-    Ok(entry)
+        value: console::key(fd, 0, index)?,
+    })
 }
-pub fn restore_key(fd: &File, entry: &kd::KbEntry) -> io::Result<()> {
-    request(fd, kd::KDSKBENT, entry as *const _ as u64).map(drop)
+pub fn restore_key(fd: &File, key: &Key) -> io::Result<()> {
+    console::set_key(fd, 0, key.index, key.value)
 }
 
 pub mod font;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_that_is_not_a_console_is_named() {
+        let missing = find(Some(OsStr::from_bytes(b"/dev/null")), false).unwrap_err();
+        assert_eq!(missing.message(), b"Couldn't open /dev/null");
+        let name = OsStr::from_bytes(b"/nonexistent/\xff");
+        assert_eq!(
+            find(Some(name), false).unwrap_err().message(),
+            b"Couldn't open /nonexistent/\xff"
+        );
+    }
+
+    #[test]
+    fn a_fifo_without_a_reader_is_refused_at_once() {
+        // A blocking open would wait until some process opens the FIFO to read.
+        let dir = std::env::temp_dir().join(format!("bu-vt-fifo-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let fifo = dir.join("device");
+        bu_sys::make_node(&fifo, bu_sys::S_IFIFO | 0o600, 0).unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let path = fifo.clone().into_os_string();
+        std::thread::spawn(move || {
+            let _ = send.send(find(Some(&path), false).map(drop));
+        });
+        let result = receive.recv_timeout(std::time::Duration::from_secs(10));
+        std::fs::remove_file(&fifo).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        assert_eq!(result.unwrap(), Err(Missing::Device(fifo.into_os_string())));
+    }
+}

@@ -19,7 +19,7 @@ const OPTIONS: &[Spec] = &[
     Spec::new("help", Some('h'), Arg::Flag),
     Spec::new("version", Some('V'), Arg::Flag),
 ];
-const HELP:&str="Usage: syslogd [-nSr] [-f FILE] [-p SOCKET] [-b ADDRESS] [-B PORT]\nRoute local datagrams using syslog.conf. Use -n for the foreground, -S to sync files, and -r to accept UDP.\n--input - sends each stdin line through the local socket and exits at EOF.";
+const HELP:&str="Usage: syslogd [-nSr] [-f FILE] [-p SOCKET] [-b ADDRESS] [-B PORT]\nRoute local datagrams using syslog.conf. Use -n for the foreground, -S to sync files, and -r to accept UDP.\n--input - sends each stdin line through the local socket, or with -r through UDP, and exits at EOF.";
 fn bad(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, s.to_owned())
 }
@@ -241,12 +241,48 @@ fn run(p: Parsed<'_>, args: &[OsString]) -> io::Result<u8> {
     }
     let local = UnixDatagram::bind(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o666))?;
+    let udp = if has("inet") {
+        let port = value("bind-port")
+            .unwrap_or(OsStr::new("514"))
+            .to_str()
+            .and_then(|s| s.parse::<u16>().ok())
+            .ok_or_else(|| bad("bad port"))?;
+        Some(match value("bind") {
+            Some(addr) => {
+                UdpSocket::bind((addr.to_str().ok_or_else(|| bad("bad address"))?, port))?
+            }
+            None => UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))?,
+        })
+    } else {
+        None
+    };
     let mut buf = [0; 65536];
     if has("input") {
+        // With -r each line arrives over UDP, as a remote host's would.
+        let target = match &udp {
+            Some(udp) => {
+                let mut at = udp.local_addr()?;
+                if at.ip().is_unspecified() {
+                    at.set_ip(Ipv4Addr::LOCALHOST.into());
+                }
+                Some((UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?, at))
+            }
+            None => None,
+        };
         for row in io::stdin().lock().split(b'\n') {
-            bu_syslog::send(path, &row?)?;
-            let n = local.recv(&mut buf)?;
-            route(&rules, &buf[..n], None, sync)?;
+            let row = row?;
+            let (n, peer) = match (&udp, &target) {
+                (Some(udp), Some((sender, at))) => {
+                    sender.send_to(&row, at)?;
+                    let (n, peer) = udp.recv_from(&mut buf)?;
+                    (n, Some(peer.ip()))
+                }
+                _ => {
+                    bu_syslog::send(path, &row)?;
+                    (local.recv(&mut buf)?, None)
+                }
+            };
+            route(&rules, &buf[..n], peer, sync)?;
         }
         fs::remove_file(path)?;
         return Ok(0);
@@ -255,18 +291,7 @@ fn run(p: Parsed<'_>, args: &[OsString]) -> io::Result<u8> {
     hup.flags = bu_sys::signal::SA_RESTART;
     sigaction(SIGHUP, Some(&hup), None)?;
     let (tx, rx) = std::sync::mpsc::sync_channel(64);
-    if has("inet") {
-        let port = value("bind-port")
-            .unwrap_or(OsStr::new("514"))
-            .to_str()
-            .and_then(|s| s.parse::<u16>().ok())
-            .ok_or_else(|| bad("bad port"))?;
-        let udp = match value("bind") {
-            Some(addr) => {
-                UdpSocket::bind((addr.to_str().ok_or_else(|| bad("bad address"))?, port))?
-            }
-            None => UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))?,
-        };
+    if let Some(udp) = udp {
         let remote = tx.clone();
         std::thread::spawn(move || {
             let mut data = [0; 65536];
