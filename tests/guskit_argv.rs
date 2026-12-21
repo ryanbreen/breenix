@@ -4,6 +4,8 @@ mod dimensions;
 #[allow(dead_code)]
 #[path = "../userspace/programs/src/bwm/look.rs"]
 mod look;
+#[path = "../userspace/programs/src/guskit/room.rs"]
+mod room;
 #[path = "../userspace/programs/src/guskit/options.rs"]
 mod options;
 use options::Options;

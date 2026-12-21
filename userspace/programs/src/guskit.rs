@@ -43,11 +43,12 @@ fn update_session_title<E>(
 #[path = "guskit/dimensions.rs"] mod dimensions;
 // bwm's look, of which Gus Kit reads only the room its bars and a window's frame take.
 #[allow(dead_code)]
-#[path = "bwm/look.rs"] mod chrome;
+#[path = "bwm/look.rs"] mod look;
+#[path = "guskit/room.rs"] mod room;
 /// The room bwm's chrome takes in the look the session chose, once `breengel::look::apply`
 /// has run.
 fn chrome_room() -> [u32; 2] {
-    chrome::Look::named(Theme::active_name()).unwrap_or(&chrome::Look::CURRENT).chrome_room()
+    look::Look::named(Theme::active_name()).unwrap_or(&look::Look::CURRENT).chrome_room()
 }
 #[path = "guskit/layout.rs"] mod layout;
 use layout::Layout;
@@ -633,7 +634,7 @@ mod tests {
     fn the_first_window_leaves_a_tenth_of_what_each_look_s_chrome_leaves() {
         // The size once held the old chrome's (4, 100), giving 1148x630 in every look.
         for name in ["current", "fixture", "alt"] {
-            let look = chrome::Look::named(name).unwrap();
+            let look = look::Look::named(name).unwrap();
             let frame = 2 * look.border_width;
             let room = (1280 - frame as u32, 800 - (look.taskbar_height + look.appbar_height + look.title_bar_height + frame) as u32);
             assert_eq!(dimensions::initial_window(1280, 800, 1, look.chrome_room()), (room.0 * 9 / 10, room.1 * 9 / 10), "{name}");
