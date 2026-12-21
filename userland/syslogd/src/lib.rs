@@ -199,14 +199,8 @@ fn route(
     let mut result = Ok(());
     for rule in rules.iter().filter(|r| r.matches(pri)) {
         let sent = if rule.action == b"-" {
-            // The stdout preview exposes the selected input without local
-            // metadata. A record from the network names its sender first.
-            let from = if peer.is_some() {
-                [host.as_bytes(), b" "].concat()
-            } else {
-                Vec::new()
-            };
-            io::stdout().write_all(&[&from, record.as_slice()].concat())
+            // The stdout preview exposes the selected input without local metadata.
+            io::stdout().write_all(&record)
         } else {
             deliver(&rule.action, wire, &line, peer.is_some(), sync)
         };
