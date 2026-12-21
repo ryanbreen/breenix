@@ -599,6 +599,10 @@ mod tests {
         for scale in [1,2] {
             let mut app=canvas_area_app(scale);
             let (w,h)=dimensions::initial_window(2560,1600,scale,chrome_room());
+            // As main does: without --canvas, the document is the first window's view.
+            let (cw,ch)=app.layout.content_size(w,h);
+            let image=Canvas::new(cw,ch);
+            (app.width,app.height,app.clean,app.history)=(cw,ch,image.digest(),History::new(image));
             app.resize_view(w,h);
             let r=app.layout.canvas(app.width,app.height);
             assert_eq!(r,app.layout.view(w as i32,h as i32));
