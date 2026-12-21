@@ -465,6 +465,15 @@ clockdiff	-I -T	-o -o1 -T:,--time-format: -I -h,--help -V,--version
 domainname	-v -F	-v,--verbose -F:,--file: -h,--help -V,--version
 nisdomainname	-v -F	-v,--verbose -F:,--file: -h,--help -V,--version
 ypdomainname	-v -F	-v,--verbose -F:,--file: -h,--help -V,--version
+iconv	-f -t -c -o	-f:,--from-code: -t:,--to-code: -l,--list -c -o:,--output: -s,--silent --verbose --help,-? --usage -V,--version
+locale	-a -c -k	-a,--all-locales -m,--charmaps -c,--category-name -k,--keyword-name -v,--verbose --help,-? --usage -V,--version
+localedef	-i -f -c --no-archive --list-archive	-f:,--charmap: -i:,--inputfile: -u:,--repertoire-map: -A:,--alias-file: -c,--force -v,--verbose --big-endian --little-endian --no-archive --no-hard-links --no-warnings: --posix --prefix: --quiet --replace --warnings: --add-to-archive --delete-from-archive --list-archive --help,-? --usage -V,--version
+zic	-d -b -p	-b: -D -d: -l: -L: -p: -m: -r: -R: -t: -u: -v --help --version
+zdump	-v -V -i -c -t	-i -v -V -c: -t: --help --version
+tzselect	-c -n	-c: -n: --help --version
+getfattr	-n -d -m -e -R --only-values	-n:,--name: -d,--dump -e:,--encoding: -h,--no-dereference -m:,--match: --absolute-names --only-values -R,--recursive -L,--logical -P,--physical --version --help
+setfattr	-n -v -x --restore	-n:,--name: -v:,--value: -x:,--remove: -h,--no-dereference -P,--physical --restore: --raw --version --help
+attr	-s -V -g -r -l -q	-s: -V: -g: -r: -l -q -L -R -S
 bits	-l -m -b -g -w	-b,--binary -g,--grouped-mask -e,--expand -l,--list -m,--mask -w:,--width: -f,--fail-width -h,--help -V,--version
 lessecho	-m -e -a	-a -o: -c: -p: -d: -m: -n: -e: -f: --version
 red	-s -p	-E,--extended-regexp -G,--traditional -l,--loose-exit-status -p:,--prompt: -q,--quiet,--silent -r,--restricted -s,--script -v,--verbose --strip-trailing-cr --unsafe-names -h,--help -V,--version

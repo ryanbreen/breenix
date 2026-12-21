@@ -19,6 +19,15 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+iconv = { path = "../../iconv" }
+locale = { path = "../../locale" }
+localedef = { path = "../../localedef" }
+zic = { path = "../../zic" }
+zdump = { path = "../../zdump" }
+tzselect = { path = "../../tzselect" }
+getfattr = { path = "../../getfattr" }
+setfattr = { path = "../../setfattr" }
+attr = { path = "../../attr" }
 bits = { path = "../../bits" }
 hardlink = { path = "../../hardlink" }
 isosize = { path = "../../isosize" }
