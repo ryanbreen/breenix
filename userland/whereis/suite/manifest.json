@@ -55,6 +55,26 @@
         "zero"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "no-args",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "-x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "no-files",
+      "argv": [
+        "-B",
+        "/dev"
+      ],
+      "source": "gnu"
     }
   ]
 }
