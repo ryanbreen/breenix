@@ -157,6 +157,9 @@ isosize
 join
 kill
 killall
+last
+lastb
+lastlog
 ldd
 less
 lessecho

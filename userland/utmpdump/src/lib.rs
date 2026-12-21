@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 use bu_opt::{Arg::*, Spec};
 use bu_time::{Timestamp, Zone};
-use bu_utmp::{self as db, Record, column};
+use bu_utmp::{self as db, column, Record};
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
@@ -89,7 +89,7 @@ Print bracketed fields from FILE or standard input.
   -o, --output    Write the result to OUTPUT";
 
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    db::cli::command(
+    db::cli::command_with_hint(
         "utmpdump",
         env!("CARGO_PKG_VERSION"),
         &argv.skip(1).collect::<Vec<_>>(),
@@ -114,7 +114,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             let mut input: Box<dyn Read> = if p.operands.is_empty() {
                 Box::new(io::stdin().lock())
             } else {
-                let mut file = File::open(path)?;
+                let mut file = File::open(path).map_err(|e| db::cli::cannot_open(path, &e))?;
                 if !rev && file.metadata()?.is_file() {
                     layout = Some(db::Layout::for_file(&mut file)?);
                 }

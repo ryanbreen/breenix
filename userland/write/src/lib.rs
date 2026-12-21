@@ -121,7 +121,14 @@ fn run(args: &[OsString]) -> io::Result<ExitCode> {
     ) {
         Ok(p) => p,
         Err(e) => {
-            err.write_all(&[b"write: ".as_slice(), e.as_bytes(), b"\n"].concat())?;
+            err.write_all(
+                &[
+                    b"write: ".as_slice(),
+                    e.as_bytes(),
+                    b"\nTry 'write --help' for more information.\n",
+                ]
+                .concat(),
+            )?;
             return Ok(ExitCode::FAILURE);
         }
     };
