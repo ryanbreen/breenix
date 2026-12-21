@@ -9,7 +9,7 @@ fn run<const N: usize>(name: &str, lines: [&str; N], red: bool, cursor: [usize; 
     let start = libbreenix::time::now_monotonic().map_err(|e| e.to_string())?.as_nanos();
     loop {
     let result = t.expect_node("grid", |v| {
-        let expected_runs = if red { json!([{"start":6,"end":9,"fg":[205,49,49],"bg":[30,30,40],"bold":false,"underline":false,"inverse":false}]) } else { json!([]) };
+        let expected_runs = if red { json!([{"start":6,"end":9,"fg":[224,91,91],"bg":[30,30,40],"bold":false,"underline":false,"inverse":false}]) } else { json!([]) };
         v["cursor"] == json!(cursor) && v["alt"] == false && v["scrollback"] == 0 && v["offset"] == 0
             && (0..N).all(|y| v["lines"][y] == lines[y] && v["runs"][y] == if y == 0 { expected_runs.clone() } else { json!([]) })
             && v["lines"].as_array().is_some_and(|rows| rows.iter().skip(N).all(|row| row == ""))

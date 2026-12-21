@@ -1,0 +1,5 @@
+estimate	sha256:a7bdf7de7a370cc242ac81f3fe8903d736fbd518d1678eebe969d092fb98a555 resize2fs	e2fsprogs 1.47.2-3+b12
+unchanged	sha256:a7bdf7de7a370cc242ac81f3fe8903d736fbd518d1678eebe969d092fb98a555 resize2fs	e2fsprogs 1.47.2-3+b12
+minimum	sha256:a7bdf7de7a370cc242ac81f3fe8903d736fbd518d1678eebe969d092fb98a555 resize2fs	e2fsprogs 1.47.2-3+b12
+shrink	sha256:a7bdf7de7a370cc242ac81f3fe8903d736fbd518d1678eebe969d092fb98a555 resize2fs	e2fsprogs 1.47.2-3+b12
+forced	sha256:a7bdf7de7a370cc242ac81f3fe8903d736fbd518d1678eebe969d092fb98a555 resize2fs	e2fsprogs 1.47.2-3+b12
