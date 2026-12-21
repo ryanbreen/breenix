@@ -430,7 +430,12 @@ fn run(args: &[OsString]) -> Result<ExitCode, ExitCode> {
         let mut bytes = Vec::new();
         bu_io::input(file)
             .and_then(|mut f| f.read_to_end(&mut bytes))
-            .map_err(|e| DIAG.operand(file, bu_diag::file_error(&e)))?;
+            .map_err(|e| {
+                DIAG.error(
+                    format_args!("{}: {}", bu_diag::input_name(file), bu_diag::file_error(&e)),
+                    1,
+                )
+            })?;
         data.push(bytes);
     }
     let mut index = Vec::new();
