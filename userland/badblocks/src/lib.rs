@@ -349,17 +349,21 @@ fn run(args: &[OsString], stdout: &mut impl Write) -> Result<()> {
     }
     let mut known = BTreeSet::new();
     if let Some(path) = value("i") {
-        let mut bytes = Vec::new();
-        if path == "-" {
-            io::stdin().read_to_end(&mut bytes)?;
+        let input: Box<dyn Read> = if path == "-" {
+            Box::new(io::stdin().lock())
         } else {
-            bytes = fs::read(path)?;
-        }
-        for word in bytes
-            .split(u8::is_ascii_whitespace)
-            .filter(|w| !w.is_empty())
-        {
-            known.insert(number(word)?);
+            Box::new(File::open(path)?)
+        };
+        let mut word = Vec::new();
+        // Treat EOF as a delimiter even if the last number has no newline.
+        for byte in io::BufReader::new(input).bytes().chain([Ok(b' ')]) {
+            let byte = byte?;
+            if !byte.is_ascii_whitespace() {
+                word.push(byte);
+            } else if !word.is_empty() {
+                known.insert(number(&word)?);
+                word.clear();
+            }
         }
     }
     let passes = num("p", 0)?;
