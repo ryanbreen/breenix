@@ -1102,3 +1102,14 @@ fn wave8_roundtrip_without_a_previous_private_table() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn system_accounts_omit_the_regular_maximum_age() {
+    let root = tree("system-age", false);
+    fs::write(root.join("etc/login.defs"), b"PASS_MAX_DAYS 90\n").unwrap();
+    let result = pinned(&root, "newusers -r", b"service::::Service:/:/bin/sh\n");
+    assert!(result.status.success(), "{result:?}");
+    let db = snapshot(&root).unwrap();
+    assert!(db.passwords[lookup(&db.passwords, b"service").unwrap()][4].is_empty());
+    fs::remove_dir_all(root).unwrap();
+}

@@ -13,7 +13,8 @@
       "fixture": "accounts",
       "source": "gnu",
       "tree": [
-        "db/etc/passwd"
+        "db/etc/passwd",
+        "db/etc/group"
       ]
     },
     {
