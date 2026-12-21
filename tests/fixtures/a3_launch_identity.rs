@@ -1,4 +1,8 @@
 use std::cell::RefCell;
+/// What the top of the screen holds before bwm draws it.
+const CLEARED: u32 = @CLEARED@;
+/// A drawn top bar: any colour of any look but cleared black.
+const READY: u32 = 0xff3a5f8c;
 struct Screen { pixels: Vec<u8>, record: [u8; 1024], width: u32, height: u32 }
 impl Screen { @SCREEN@ }
 #[derive(Default)]
@@ -59,32 +63,32 @@ fn record(backend:u32, context:u64, serial:u64, flags:u32, pixel:u32)->Screen {
 #[test]
 fn launch_requires_a_new_completed_composite_not_a_different_context() {
     // Native readback names the same channel for console and bwm.
-    assert!(ack(Ok(record(6,1,0,1,0)),record(6,1,1,3,0xff14161e)).unwrap(),
+    assert!(ack(Ok(record(6,1,0,1,0)),record(6,1,1,3,READY)).unwrap(),
         "GK208 console and bwm share context 1; the new completed composite must acknowledge");
     // Virtio names distinct device contexts; the same freshness rule applies.
-    assert!(ack(Ok(record(4,1,0,1,0)),record(4,8,1,3,0xff14161e)).unwrap());
+    assert!(ack(Ok(record(4,1,0,1,0)),record(4,8,1,3,READY)).unwrap());
     // A retained composite baseline must be advanced even if context changes.
     for serial in [0,6,7] {
-        assert!(!ack(Ok(record(6,1,7,3,0xff14161e)),record(6,2,serial,3,0xff14161e)).unwrap());
+        assert!(!ack(Ok(record(6,1,7,3,READY)),record(6,2,serial,3,READY)).unwrap());
     }
-    assert!(ack(Ok(record(6,1,7,3,0xff14161e)),record(6,1,8,3,0xff14161e)).unwrap());
-    assert!(!ack(Ok(record(6,1,0,1,0)),record(6,2,1,1,0xff14161e)).unwrap());
-    assert!(!ack(Ok(record(6,1,0,1,0)),record(6,2,1,3,0xff000000)).unwrap());
-    assert!(ack(Err("baseline unavailable".into()),record(6,1,1,3,0xff14161e)).is_err());
+    assert!(ack(Ok(record(6,1,7,3,READY)),record(6,1,8,3,READY)).unwrap());
+    assert!(!ack(Ok(record(6,1,0,1,0)),record(6,2,1,1,READY)).unwrap());
+    assert!(!ack(Ok(record(6,1,0,1,0)),record(6,2,1,3,CLEARED)).unwrap());
+    assert!(ack(Err("baseline unavailable".into()),record(6,1,1,3,READY)).is_err());
     let mut invalid=record(6,1,0,1,0); invalid.record[128..132].fill(0);
-    assert!(ack(Ok(invalid),record(6,1,1,3,0xff14161e)).is_err());
+    assert!(ack(Ok(invalid),record(6,1,1,3,READY)).is_err());
 }
 #[test]
 fn completed_observation_survives_failure_record_truncation() {
-    let s=record(6,1,42,3,0xff14161e);
-    let observation=WaitObservation { record:Some(s.record), pixel:Some(0xff14161e),
+    let s=record(6,1,42,3,READY);
+    let observation=WaitObservation { record:Some(s.record), pixel:Some(READY),
         error:Some("early plain scanout refusal ".repeat(100)) };
     let detail=observation.failure();
     failure_diagnostic("ready",&detail);
     let output=std::fs::read_to_string(@EVIDENCE@).unwrap();
     let first=output.lines().next().unwrap();
-    for value in ["last completed", "context=1", "serial=42", "flags=3", "pixel=Some(4279506462)"] {
-        assert!(first.contains(value),"missing {value} in first bounded diagnostic: {first}");
+    for value in ["last completed".into(), "context=1".into(), "serial=42".into(), "flags=3".into(), format!("pixel=Some({READY})")] {
+        assert!(first.contains(&value),"missing {value} in first bounded diagnostic: {first}");
     }
     assert!(detail.find("last completed").unwrap()<detail.find("last readback error").unwrap());
     for _ in 0..100 { failure_diagnostic("ready",&detail); }

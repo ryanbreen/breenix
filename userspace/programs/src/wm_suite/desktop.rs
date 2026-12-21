@@ -1,5 +1,6 @@
 //! The case controls processes and observes scanout; bwm alone places, routes and composes.
 use super::protocol::*;
+use breengel::tree::Tree;
 use breenix_suite::suite::{case_ms_left, check, spawn, CaseResult, Run};
 use libbreenix::types::{Fd, Pid};
 use libbreenix::{gpu, graphics, io, process, signal, time, window};
@@ -396,7 +397,10 @@ impl Screen {
         let at = ((y as u32 * self.width + x as u32) * 4) as usize;
         Ok(word(&self.pixels, at) | 0xff00_0000)
     }
-    pub fn client(&self, c: &Client) -> CaseResult {
+    /// Compare the client's content, where bwm reports it exposed, with its quadrant pattern.
+    /// The desktop tree says where the content is and what covers it: other windows and their
+    /// shadows, the app bar, the pointer, and the squares the frame's rounded corners cut.
+    pub fn client(&self, c: &Client, tree: &Tree) -> CaseResult {
         let w = c.info()?;
         check(
             self.contains(c.id, c.commit),
@@ -405,21 +409,20 @@ impl Screen {
                 c.id, c.commit
             ),
         )?;
-        for y in 0..c.height {
-            for x in 0..c.width {
-                let q = (if x >= c.width / 2 { 1 } else { 0 })
-                    + (if y >= c.height / 2 { 2 } else { 0 });
-                let expected = 0xff00_0000
-                    | (((c.seed * 37 + q * 61) % 256) << 16)
-                    | (((c.seed * 71 + q * 43) % 256) << 8)
-                    | ((c.seed * 17 + q * 97) % 256);
-                let got = self.pixel(w.x + x as i32, w.y + y as i32)?;
-                if got != expected {
-                    return Err(format!("bwm client {} at local {x},{y}: scanout {got:08x}, expected {expected:08x}", c.id).into());
-                }
-            }
-        }
-        Ok(())
+        let content = tree.children.iter().find(|n| n.key == format!("content-{}", c.id))
+            .ok_or_else(|| format!("desktop tree lacks content-{}", c.id))?;
+        let placed = [i64::from(w.x), i64::from(w.y), i64::from(c.width), i64::from(c.height)];
+        check(content.bounds == placed, &format!(
+            "desktop tree content-{} {:?}, LIST and the client's buffer {placed:?}", c.id, content.bounds))?;
+        let frame = libpixcheck::Frame::new(&self.pixels, self.width as usize, self.height as usize,
+            self.width as usize * 4, libpixcheck::Format::Bgrx).map_err(|e| format!("screen frame: {e:?}"))?;
+        let (half_w, half_h) = (c.width as usize / 2, c.height as usize / 2);
+        let seed = c.seed as usize;
+        libuitest::desktop::client_pixels(tree, c.id, frame, |x, y| {
+            let q = usize::from(x >= half_w) + 2 * usize::from(y >= half_h);
+            [((seed * 17 + q * 97) % 256) as u8, ((seed * 71 + q * 43) % 256) as u8,
+                ((seed * 37 + q * 61) % 256) as u8, 255]
+        }).map(|_| ()).map_err(|e| format!("bwm client {}: {e}", c.id).into())
     }
 }
 
@@ -453,6 +456,32 @@ pub struct Desktop {
     pub height: u32,
     pub scale: i32,
     startup: StartupTrace,
+    /// bwm's desktop tree, attached when a case first asks where something is.
+    reader: std::cell::OnceCell<DesktopTree>,
+    /// The case took its end picture early, before it restored what it changed.
+    pictured: bool,
+}
+
+impl Desktop {
+    /// Take the case's end picture of the desktop now. Only the `reference` cases have screen
+    /// checkpoints; in another case the call returns at once (`suite_screen::configured`).
+    pub fn picture(&mut self) {
+        breenix_suite::suite::screen_before_helper_drop();
+        self.pictured = true;
+    }
+}
+impl Drop for Desktop {
+    // The end picture is of the live desktop, so it is taken before bwm is stopped.
+    fn drop(&mut self) {
+        if !self.pictured { breenix_suite::suite::screen_before_helper_drop(); }
+    }
+}
+
+/// The cleared black that scanout holds before bwm draws the top bar.
+const CLEARED: u32 = 0xff00_0000;
+/// Where a case rests the pointer: clear of the cascade's first windows and of both bars.
+pub fn rest(d: &Desktop) -> (u32, u32) {
+    (d.width - 40, d.height - 100)
 }
 
 // Retain the last observation without printing or formatting on a successful poll.
@@ -569,6 +598,8 @@ impl Desktop {
             height: mode.height,
             scale: mode.scale as i32,
             startup,
+            reader: std::cell::OnceCell::new(),
+            pictured: false,
         };
         let mut observation = WaitObservation::default();
         let ready = until(4000, "bwm first completed desktop", || {
@@ -582,7 +613,7 @@ impl Desktop {
                 // read() validates Composed flags=3. Native readback contexts
                 // name a shared channel, so freshness comes from composition.
                 s.serial() > previous_serial
-                    && s.pixel(d.width as i32 / 2, 1).ok() == Some(0xff14161e)
+                    && s.pixel(d.width as i32 / 2, 1).ok().is_some_and(|top| top != CLEARED)
             }))
         });
         ready.map_err(|e| {
@@ -627,6 +658,27 @@ impl Desktop {
             }
         }
         String::from_utf8_lossy(&out).replace(['\n', '\r'], " ")
+    }
+    /// bwm's desktop tree at its current scene. The first call attaches the reader and then
+    /// rests the pointer, because bwm publishes only at the end of a turn after attachment.
+    pub fn tree(&self) -> Result<Tree, String> {
+        if self.reader.get().is_none() {
+            let _ = self.reader.set(DesktopTree::open()?);
+            let (x, y) = rest(self);
+            for x in [x - 1, x] {
+                breenix_suite::suite::hostpointer_acked(x, y, self.width, self.height, 0, 0)?;
+            }
+        }
+        self.reader.get().ok_or("desktop tree reader missing")?.read()
+    }
+    /// The middle of a desktop part's largest exposed rectangle (`close-7`, `title-7`, `app-7`).
+    pub fn point(&self, key: &str) -> Result<(i32, i32), String> {
+        libuitest::desktop::desktop_point(&self.tree()?, key)
+    }
+    /// Show `c`'s committed frame and check its pixels.
+    pub fn client(&mut self, c: &Client) -> CaseResult {
+        let s = self.shown(c)?;
+        s.client(c, &self.tree()?)
     }
     pub fn shown(&mut self, c: &Client) -> Result<Screen, String> {
         self.shown_after(c, c.commit)

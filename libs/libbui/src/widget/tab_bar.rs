@@ -1,14 +1,13 @@
 //! Horizontal tab bar widget for multi-view applications.
 
 use alloc::vec::Vec;
-use libgfx::color::Color;
 use libgfx::surface::Surface as FrameBuf;
 use crate::drawing as shapes;
 
 use crate::input::{InputState, WidgetEvent};
 use crate::rect::Rect;
 use crate::text;
-use crate::theme::Theme;
+use crate::theme::{Strip, Theme};
 
 /// A horizontal tab bar with clickable tab labels.
 ///
@@ -24,6 +23,9 @@ pub struct TabBar {
     selected: usize,
     scroll: usize,
     hovered: Option<usize>,
+    /// The sizes of a strip of pills, and whether the tabs are one.
+    strip: Strip,
+    pills: bool,
 }
 
 impl TabBar {
@@ -39,7 +41,16 @@ impl TabBar {
             selected: 0,
             scroll: 0,
             hovered: None,
+            strip: theme.strip,
+            pills: false,
         }
+    }
+
+    /// Draw the tabs as a slim strip whose selected tab is a rounded pill, from the left.
+    /// The theme's `strip` holds its sizes and colours.
+    pub fn with_pills(mut self) -> Self {
+        self.pills = true;
+        self
     }
 
     /// The index of the currently selected tab.
@@ -109,7 +120,7 @@ impl TabBar {
     }
 
     fn min_width(&self, index: usize) -> i32 {
-        let mut theme = Theme::dark();
+        let mut theme = Theme::current();
         theme.use_bitmap_font = self.bitmap_font;
         text::text_width(self.labels[index], &theme).saturating_add(16)
     }
@@ -129,7 +140,12 @@ impl TabBar {
     }
     fn tab_rect(&self, index: usize) -> Rect {
         if !self.overflowing() {
-            let w = self.rect.w / self.labels.len().max(1) as i32;
+            let count = self.labels.len().max(1) as i32;
+            if self.pills {
+                let w = ((self.rect.w - 2 * self.strip.margin) / count).clamp(0, self.strip.width);
+                return Rect::new(self.rect.x + self.strip.margin + index as i32 * w, self.rect.y, w, self.rect.h);
+            }
+            let w = self.rect.w / count;
             return Rect::new(self.rect.x + index as i32 * w, self.rect.y, w, self.rect.h);
         }
         let start: i32 = (0..index).map(|i| self.min_width(i)).sum();
@@ -205,7 +221,7 @@ impl TabBar {
             self.rect.y,
             self.rect.w,
             self.rect.h,
-            theme.panel_bg,
+            if self.pills { theme.strip.back } else { theme.panel_bg },
         );
 
         for (i, label) in self.labels.iter().enumerate() {
@@ -215,6 +231,19 @@ impl TabBar {
             }
             let is_selected = i == self.selected;
             let is_hovered = self.hovered == Some(i);
+
+            if self.pills {
+                let strip = &theme.strip;
+                let fill = if is_selected { Some(strip.active) }
+                    else if is_hovered { Some(strip.hover) } else { None };
+                if let Some(fill) = fill {
+                    let h = r.h - 2 * self.strip.rise;
+                    shapes::rounded_rect(fb, r.x + self.strip.side, r.y + self.strip.rise, r.w - 2 * self.strip.side, h, h / 2, fill);
+                }
+                let color = if self.enabled && is_selected { strip.text_active } else { strip.text };
+                text::draw_label(fb, label, &r, self.strip.text_size, color, theme);
+                continue;
+            }
 
             // Tab background
             let bg = if is_selected {
@@ -233,15 +262,14 @@ impl TabBar {
 
             // Separator between tabs
             if i > 0 {
-                let sep_color = Color::rgb(80, 80, 80);
-                shapes::fill_rect(fb, r.x, r.y + 2, 1, r.h - 4, sep_color);
+                shapes::fill_rect(fb, r.x, r.y + 2, 1, r.h - 4, theme.separator);
             }
 
             // Label
             let text_color = if !self.enabled {
                 theme.text_secondary
             } else if is_selected {
-                Color::WHITE
+                theme.text_active
             } else {
                 theme.text_secondary
             };

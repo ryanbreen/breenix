@@ -188,7 +188,7 @@ pub struct Widgets {
 }
 impl Widgets {
     pub fn new() -> Self {
-        let theme = Theme::dark();
+        let theme = Theme::fixture();
         let mut disabled = Button::new(rect(layout::DISABLED), b"Disabled");
         disabled.set_enabled(false);
         let mut amount = Slider::new(rect(layout::SLIDER), 0.0, 100.0);
@@ -226,7 +226,7 @@ impl Widgets {
             wrong_color: false,
             drop_key: false,
             frozen: None,
-            entry: TextField::new(rect(layout::ENTRY), 256),
+            entry: { let mut entry = TextField::new(rect(layout::ENTRY), 256); entry.set_theme(&theme); entry },
             submit: Button::new(rect(layout::SUBMIT), b"Submit"),
             disabled,
             accept: Checkbox::new(rect(layout::CHECKBOX), b"Accept"),

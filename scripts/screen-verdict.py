@@ -106,8 +106,17 @@ def reference_target(table, run, target):
     return target
 
 
+def case_looks(suite, serial):
+    """The look each case reports it was drawn in: `SUITE s VALUE c look-NAME=1bool`."""
+    looks = {}
+    for case, name in re.findall(rf'^SUITE {re.escape(suite)} VALUE ({CASE}) look-({NAME})=1bool$', serial, re.M):
+        if looks.setdefault(case, name) != name:
+            raise ValueError(f'{case} reports two looks')
+    return looks
+
+
 def score(manifest, serial, table, native=False, config=None, captures=None, ineligible=None, run=None, backend=None,
-          *, target=None):
+          *, target=None, look_differs=None):
     suite = manifest['id']
     proof = proof_mode(suite, serial, {} if run is None else run)
     declared = None if run is None else run.get('backend')
@@ -126,6 +135,21 @@ def score(manifest, serial, table, native=False, config=None, captures=None, ine
             raise ValueError(f'invalid table entry {(case, checkpoint)}')
     approved = {(case, checkpoint): row for (who, name, case, checkpoint), row in references.items()
                 if who == target and name == suite and (proof or checkpoint == 'end')}
+    # A picture approved for one look (the whole-desktop references, ruling DEV-543(2)) is
+    # judged only in a run whose case reports that look; a run in another look reports it.
+    looks = case_looks(suite, serial)
+    unjudged = set()
+    for key, row in list(approved.items()):
+        if 'look' not in row:
+            continue
+        reported = looks.get(key[0])
+        if reported is None:
+            raise ValueError(f'{key[0]} reports no look for its {row["look"]} picture')
+        if reported != row['look']:
+            del approved[key]
+            unjudged.add(key)
+            if look_differs is not None:
+                look_differs.append((key[0], key[1], reported, row['look']))
     required_pages = {}
     folded_cases = set()
     if proof and target == 'gt710' and suite == 'gpu':
@@ -223,7 +247,7 @@ def score(manifest, serial, table, native=False, config=None, captures=None, ine
             digest = path.read_text(encoding='utf-8').strip()
             if key not in records or digest != records[key]['sha']:
                 raise ValueError(f'host capture mismatch for {key[0]} {key[1]}')
-    extra = sorted(records.keys() - approved.keys())
+    extra = sorted(records.keys() - approved.keys() - unjudged)
     return len(approved), extra
 
 
@@ -244,17 +268,19 @@ def main():
             raise ValueError('--native requires a 64-hex --config')
         manifest = json.loads(args.manifest.read_text(encoding='utf-8'))
         table = json.loads(args.table.read_text(encoding='utf-8'))
-        ineligible = []
+        ineligible, look_differs = [], []
         count, extra = score(manifest, args.serial_log.read_text(encoding='utf-8'), table,
                              args.native, args.config, args.host_captures, ineligible,
                              json.loads(args.run.read_text(encoding='utf-8')) if args.run else {}, args.backend,
-                             target=args.target)
+                             target=args.target, look_differs=look_differs)
     except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
         print(f'SCREENS FAIL: {exc}')
         return 1
     print(f'SCREENS PASS approved={count} matched={count} unapproved={len(extra)}')
     for case, checkpoint, reason in ineligible:
         print(f'INELIGIBLE {case} {checkpoint} reason={reason}')
+    for case, checkpoint, look, approved in look_differs:
+        print(f'LOOK-DIFFERS {case} {checkpoint} look={look} approved={approved} (not judged)')
     for case, checkpoint in extra:
         print(f'UNAPPROVED {case} {checkpoint}')
     return 0

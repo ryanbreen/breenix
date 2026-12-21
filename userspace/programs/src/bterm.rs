@@ -59,9 +59,6 @@ const MIN_FONT_SIZE: f32 = 8.0;
 const MAX_FONT_SIZE: f32 = 32.0;
 const FONT_SIZE_STEP: f32 = 1.0;
 
-/// Tab bar height in logical UI units.
-const TAB_BAR_HEIGHT: i32 = 24;
-
 // ─── Window dimensions ──────────────────────────────────────────────────────
 
 const WIN_WIDTH: u32 = 750;
@@ -93,17 +90,27 @@ impl TermEmu {
     /// Paint changed cells: backgrounds as runs of one colour, then the characters
     /// at their cells' origins in as few draws as their colours allow, then the cursor's
     /// underline. A cell is drawn only when it lies inside the clip area, edge to edge.
-    fn render(&mut self, fb: &mut Surface, x_off: usize, y_off: usize,
-              clip_w: usize, clip_h: usize, cell_w: usize, cell_h: usize,
+    /// The rest of `area` around `grid` takes the terminal's background.
+    fn render(&mut self, fb: &mut Surface, area: Rect, grid: Rect, cell_w: usize, cell_h: usize,
               font_size: f32, bitmap_height: bitmap_font::RasterHeight, ttf: Option<&mut CachedFont>) {
         if !self.dirty { return; }
         self.dirty = false;
-        let max_x = (x_off + clip_w).min(fb.width());
-        let max_y = (y_off + clip_h).min(fb.height());
+        let (x_off, y_off) = (grid.x as usize, grid.y as usize);
+        let max_x = (x_off + grid.w as usize).min(fb.width());
+        let max_y = (y_off + grid.h as usize).min(fb.height());
         let rows = self.vt.size().1.min(max_y.saturating_sub(y_off) / cell_h.max(1));
         let cols = self.vt.size().0.min(max_x.saturating_sub(x_off) / cell_w.max(1));
-        let changed = self.paint.changes(&self.vt, &self.selection,
-            (x_off, y_off, cols, rows, cell_w, cell_h, font_size.to_bits()));
+        let geometry = (x_off, y_off, cols, rows, cell_w, cell_h, font_size.to_bits());
+        if self.paint.repaints(geometry) {
+            let (right, bottom) = (grid.x + (cols * cell_w) as i32, grid.y + (rows * cell_h) as i32);
+            let (edge, end) = (area.x + area.w, area.y + area.h);
+            let bg = libvt::BG_COLOR;
+            for (x, y, x1, y1) in [(area.x, area.y, edge, grid.y), (area.x, grid.y, grid.x, bottom),
+                (right, grid.y, edge, bottom), (area.x, bottom, edge, end)] {
+                shapes::fill_rect(fb, x, y, x1 - x, y1 - y, Color::rgb(bg.r, bg.g, bg.b));
+            }
+        }
+        let changed = self.paint.changes(&self.vt, &self.selection, geometry);
         if !changed.iter().any(|&cell| cell) { return; }
         let fg_of = |cell: &libvt::Cell, selected: bool| {
             let c = if cell.inverse ^ selected { cell.bg } else { cell.fg };
@@ -340,6 +347,14 @@ fn make_static_label(s: &str) -> &'static [u8] {
     Box::leak(boxed)
 }
 
+/// The terminal's area of `win`, below the tab strip, and the text grid's within it, inside
+/// the look's content inset.
+fn terminal_area(win: &Window, ui_scale: i32) -> (Rect, Rect) {
+    let top = Theme::active().strip.height * ui_scale;
+    let area = Rect::new(0, top, win.width() as i32, (win.height() as i32 - top).max(0));
+    (area, libbui::layout::content_rect(area, ui_scale as u32))
+}
+
 // ─── Main ───────────────────────────────────────────────────────────────────
 
 fn main() {
@@ -366,12 +381,11 @@ fn main() {
     let mut ui_scale = win.surface().expect("terminal surface").ui_scale() as i32;
     let (mut device_font_size, mut bitmap_height) = libbui::text::scaled_font(font_size, ui_scale as u32);
     let (mut cell_w, mut cell_h) = cells::cell_dims(ttf_font.as_mut(), font_size, ui_scale as u32);
-    let mut tab_bar_pixels = (TAB_BAR_HEIGHT * ui_scale) as u32;
-    // Calculate content area (below tab bar)
-    let mut content_w = win.width();
-    let mut content_h = win.height().saturating_sub(tab_bar_pixels);
-    let mut cols = (content_w as usize / cell_w).max(1);
-    let mut rows = (content_h as usize / cell_h).max(1);
+    let theme = Theme::active();
+    // The terminal's area below the tabs, and the grid's within it.
+    let (mut area, mut grid) = terminal_area(&win, ui_scale);
+    let mut cols = (grid.w as usize / cell_w).max(1);
+    let mut rows = (grid.h as usize / cell_h).max(1);
 
     // A normal window starts at a shell; -e runs the requested argv directly.
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -387,14 +401,13 @@ fn main() {
         }
         Some(command)
     } else { None };
-    let theme = Theme::dark();
     let label = if let Some(ref cmd) = exec_args { make_static_label(&cmd[0]) } else { make_tab_label() };
     let mut tab_bar = TabBar::new(
-        Rect::new(0, 0, win.width() as i32 / ui_scale, TAB_BAR_HEIGHT),
-        vec![label], &theme);
+        Rect::new(0, 0, win.width() as i32 / ui_scale, theme.strip.height),
+        vec![label], theme).with_pills();
     let mut tabs = vec![match exec_args {
-        Some(ref cmd) => spawn_tab_cmd(cols, rows, content_w, content_h, cmd, true),
-        None => spawn_tab(cols, rows, content_w, content_h),
+        Some(ref cmd) => spawn_tab_cmd(cols, rows, grid.w as u32, grid.h as u32, cmd, true),
+        None => spawn_tab(cols, rows, grid.w as u32, grid.h as u32),
     }];
 
     // Mouse state for InputState edge detection
@@ -472,7 +485,7 @@ fn main() {
                         {
                             let label = make_tab_label();
                             let idx = tab_bar.add_tab(label);
-                            tabs.push(spawn_tab(cols, rows, content_w, content_h));
+                            tabs.push(spawn_tab(cols, rows, grid.w as u32, grid.h as u32));
                             tab_bar.set_selected(idx);
                             if let Some(tab) = tabs.get_mut(idx) {
                                 tab.emu.dirty = true;
@@ -556,7 +569,7 @@ fn main() {
                     mouse_y = *y;
                     if buttons & 1 != 0 {
                         if let Some(tab) = tabs.get_mut(tab_bar.selected()) {
-                            tab.emu.selection.update(*x, *y, selection::Geometry { x: 0, y: tab_bar_pixels as i32, w: cell_w, h: cell_h }, tab.emu.vt.size());
+                            tab.emu.selection.update(*x, *y, selection::Geometry { x: grid.x, y: grid.y, w: cell_w, h: cell_h }, tab.emu.vt.size());
                             tab.emu.dirty = true;
                         }
                     }
@@ -566,8 +579,8 @@ fn main() {
                     mouse_y = *y;
                     if *button == breengel::buttons::LEFT {
                         if let Some(tab) = tabs.get_mut(tab_bar.selected()) {
-                            let g = selection::Geometry { x: 0, y: tab_bar_pixels as i32, w: cell_w, h: cell_h };
-                            if *pressed && *y >= g.y { tab.emu.selection.press(*x, *y, g, tab.emu.vt.size()); }
+                            let g = selection::Geometry { x: grid.x, y: grid.y, w: cell_w, h: cell_h };
+                            if *pressed && *y >= area.y { tab.emu.selection.press(*x, *y, g, tab.emu.vt.size()); }
                             if !*pressed { tab.emu.selection.release(*x, *y, g, tab.emu.vt.size()); }
                             tab.emu.dirty = true;
                         }
@@ -618,21 +631,19 @@ fn main() {
             ui_scale = win.surface().expect("terminal surface").ui_scale() as i32;
             (device_font_size, bitmap_height) = libbui::text::scaled_font(font_size, ui_scale as u32);
             (cell_w, cell_h) = cells::cell_dims(ttf_font.as_mut(), font_size, ui_scale as u32);
-            tab_bar_pixels = (TAB_BAR_HEIGHT * ui_scale) as u32;
-            content_w = win.width();
-            content_h = win.height().saturating_sub(tab_bar_pixels);
-            let new_cols = (content_w as usize / cell_w).max(1);
-            let new_rows = (content_h as usize / cell_h).max(1);
+            (area, grid) = terminal_area(&win, ui_scale);
+            let new_cols = (grid.w as usize / cell_w).max(1);
+            let new_rows = (grid.h as usize / cell_h).max(1);
             for tab in &mut tabs {
                 if resized.is_some() || new_cols != cols || new_rows != rows {
-                    tab.resize(new_cols, new_rows, content_w, content_h);
+                    tab.resize(new_cols, new_rows, grid.w as u32, grid.h as u32);
                 } else {
                     tab.emu.invalidate();
                 }
             }
             cols = new_cols;
             rows = new_rows;
-            tab_bar.set_rect(Rect::new(0, 0, content_w as i32 / ui_scale, TAB_BAR_HEIGHT));
+            tab_bar.set_rect(Rect::new(0, 0, win.width() as i32 / ui_scale, theme.strip.height));
         }
 
         // Pass mouse state to TabBar for tab switching
@@ -704,7 +715,7 @@ fn main() {
             trace(frame_stage::ACQUIRED);
 
             // Draw tab bar
-            tab_bar.draw(fb, &theme);
+            tab_bar.draw(fb, theme);
             trace(frame_stage::TABS);
 
             // Render active tab's terminal emulator into content area. The surface holds
@@ -712,10 +723,8 @@ fn main() {
             if let Some(tab) = tabs.get_mut(sel) {
                 tab.emu.render(
                     fb,
-                    0,
-                    tab_bar_pixels as usize,
-                    content_w as usize,
-                    content_h as usize,
+                    area,
+                    grid,
                     cell_w,
                     cell_h,
                     device_font_size,
@@ -729,7 +738,7 @@ fn main() {
             if let Some(tab) = tabs.get(sel) {
                 let bounds = [0, 0, i64::from(win.width()), i64::from(win.height())];
                 let mut value = terminal_node::terminal_value(&tab.emu.vt, sel, tabs.len(), win.mono_path(), font_size);
-                let fields = terminal_node::selection_fields(&tab.emu.vt, &tab.emu.selection, selection::Geometry { x: 0, y: tab_bar_pixels as i32, w: cell_w, h: cell_h });
+                let fields = terminal_node::selection_fields(&tab.emu.vt, &tab.emu.selection, selection::Geometry { x: grid.x, y: grid.y, w: cell_w, h: cell_h });
                 value.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
                 win.set_tree(breengel::tree::Tree { root: breengel::tree::Node {
                     key: "grid".into(), parent: None, role: breengel::tree::Role::Terminal,
@@ -747,16 +756,17 @@ fn main() {
                 Ok(()) if first_present => {
                     first_present = false;
                     print!("[bterm] first frame presented: {}x{}\n", win.width(), win.height());
-                    // Observe the selected tab's lower highlight in the committed GPU
-                    // front: section 14.3's accent at the scaled logical tab height.
+                    // Observe the selected tab's pill in the committed GPU front, left of
+                    // its centred label, at its scaled logical place.
                     let mut pixels = vec![0u8; win.width() as usize * win.height() as usize * 4];
                     match libbreenix::window::capture(win.id(), &mut pixels, None) {
                         Ok(_) => {
-                            let (x, y) = (4 * ui_scale as usize, (TAB_BAR_HEIGHT as usize - 1) * ui_scale as usize);
+                            let (x, y) = (16 * ui_scale as usize, theme.strip.height as usize / 2 * ui_scale as usize);
                             let at = (y * win.width() as usize + x) * 4;
-                            if pixels[at..at + 3] == [220, 130, 70] {
+                            let pill = theme.strip.active;
+                            if pixels[at..at + 3] == [pill.b, pill.g, pill.r] {
                                 print!("[bterm] tabs read back: bounds=0,0,{},{} window={}x{} scale={} highlight exact\n",
-                                    win.width(), tab_bar_pixels, win.width(), win.height(), ui_scale);
+                                    win.width(), area.y, win.width(), win.height(), ui_scale);
                             } else {
                                 print!("[bterm] tab layout FAILED: highlight at ({},{}) is {:?}\n", x, y, &pixels[at..at+3]);
                             }

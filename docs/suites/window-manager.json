@@ -69,7 +69,7 @@
       "cases": [
         {
           "id": "desktop-control",
-          "title": "A completed empty desktop exposes the literal taskbar pixel"
+          "title": "A completed empty desktop reports no window and draws both bars at the screen edges"
         },
         {
           "id": "claims-display",
@@ -99,7 +99,7 @@
       "cases": [
         {
           "id": "chrome-geometry",
-          "title": "Decorations and desktop bars occupy the literal rectangles and colours"
+          "title": "Reported window parts show apart from the desktop and show focus, rounded corners, and control hover"
         },
         {
           "id": "overlap",
@@ -410,6 +410,22 @@
         {
           "id": "clipboard-latency",
           "title": "Eighteen measured 64 KiB transfers between programs each finish within 50 ms"
+        }
+      ]
+    },
+    {
+      "id": "reference",
+      "title": "Whole-desktop reference pictures",
+      "cases": [
+        {
+          "id": "desktop-scale-1",
+          "title": "Two windows, the upper focused, both bars, and the pointer at rest at UI scale 1 match the approved desktop picture of their look",
+          "contract_section": "docs/gui/window-manager-suite.md §Whole-desktop references"
+        },
+        {
+          "id": "desktop-scale-2",
+          "title": "Two windows, the upper focused, both bars, and the pointer at rest at UI scale 2 match the approved desktop picture of their look",
+          "contract_section": "docs/gui/window-manager-suite.md §Whole-desktop references"
         }
       ]
     },

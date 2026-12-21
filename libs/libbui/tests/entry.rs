@@ -68,3 +68,19 @@ fn focus_wraps_skips_disabled_and_handles_no_enabled_entries() {
     f.set_enabled(2, false);
     assert_eq!(f.key(&tab), None);
 }
+#[test]
+fn caret_and_clicks_follow_the_font_the_field_is_drawn_with() {
+    // The alternate look draws with the bitmap font; the field once placed the caret and mapped
+    // clicks by the product's font whatever the look.
+    let alt = libbui::Theme::alt();
+    let mut f = TextField::new(Rect::new(0, 0, 200, 24), 30);
+    f.set_theme(&alt);
+    f.set_focused(true);
+    assert!(f.insert_str("iiii"));
+    let width = |text: &str| libbui::text::text_width(text.as_bytes(), &alt);
+    assert_eq!(f.cursor_x() - 4, width("iiii"));
+    // A click just past the second glyph puts the caret after it.
+    let x = 4 + width("ii") + 1;
+    f.update(&libbui::InputState { mouse_x: x, mouse_y: 10, mouse_down: true, mouse_pressed: true, mouse_released: false, time_ms: 1 });
+    assert_eq!(f.cursor(), 2);
+}

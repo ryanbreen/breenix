@@ -42,6 +42,8 @@ pub mod phases;
 pub mod capture_race;
 pub mod tree;
 pub mod input;
+pub mod desktop;
+pub use desktop::desktop_snapshot;
 
 pub mod clock;
 pub mod settle;

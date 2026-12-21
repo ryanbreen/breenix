@@ -107,7 +107,7 @@ def linux_runner(image, binary, *args):
         "docker", "run", "--rm", "--pull=never", "--network=none", "--read-only",
         "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=65534:65534",
         "--tmpfs=/tmp:exec,mode=1777", "--env=BREENIX_PREMERGE",
-        "--env=BREENIX_UI_WIDGETS",
+        "--env=BREENIX_UI_WIDGETS", "--env=BREENIX_LOOK",
         "--env=RUST_TEST_THREADS=8", "--env=RAYON_NUM_THREADS=8",
         "--volume", f"{ROOT}:{ROOT}:ro", "--workdir", str(cwd), *mounts,
         image, "/usr/bin/nice", "-n", "15", "/bin/sh", str(SCRIPT.with_suffix(".sh")),

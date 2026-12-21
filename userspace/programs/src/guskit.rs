@@ -41,6 +41,14 @@ fn update_session_title<E>(
 }
 
 #[path = "guskit/dimensions.rs"] mod dimensions;
+// bwm's look, of which Gus Kit reads only the room its bars and a window's frame take.
+#[allow(dead_code)]
+#[path = "bwm/look.rs"] mod chrome;
+/// The room bwm's chrome takes in the look the session chose, once `breengel::look::apply`
+/// has run.
+fn chrome_room() -> [u32; 2] {
+    chrome::Look::named(Theme::active_name()).unwrap_or(&chrome::Look::CURRENT).chrome_room()
+}
 #[path = "guskit/layout.rs"] mod layout;
 use layout::Layout;
 const NAMES: [&str; 7] = ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser"];
@@ -86,6 +94,8 @@ impl SessionDialog {
 }
 struct App {
     layout: Layout,
+    /// The window's size: only its view of the image takes the pointer.
+    window: (u32, u32),
     damage: Option<Clip>,
     width: usize, height: usize, history: History, clean: [u8; 32],
     tool: usize, size: usize, hue: u16, sat: u8, val: u8,
@@ -99,6 +109,7 @@ struct App {
 }
 impl App {
     fn resize_view(&mut self, width: u32, height: u32) {
+        self.window = (width, height);
         if self.session.is_some() { return; }
         let (width, height) = self.layout.content_size(width, height);
         self.width = self.width.max(width);
@@ -120,7 +131,8 @@ impl App {
                 damage = union(damage,Clip::new(r.x,r.y,r.w,r.h));
             } else {
                 self.canvas().render_changes(previous, |x,y,w,_| {
-                    damage = union(damage,Clip::new(x as i32*l.scale,y as i32*l.scale+l.canvas_y,w as i32*l.scale,l.scale));
+                    let r = l.canvas_part(x as i32, y as i32, w as i32, 1);
+                    damage = union(damage,Clip::new(r.x,r.y,r.w,r.h));
                 });
             }
         } else {
@@ -128,7 +140,8 @@ impl App {
             damage = union(damage,Clip::new(r.x,r.y,r.w,r.h));
         }
         if let Some(r) = self.stroke_bounds() {
-            damage = union(damage,Clip::new(r.x*l.scale,r.y*l.scale+l.canvas_y,r.w*l.scale,r.h*l.scale));
+            let r = l.canvas_part(r.x, r.y, r.w, r.h);
+            damage = union(damage,Clip::new(r.x,r.y,r.w,r.h));
         }
         damage
     }
@@ -214,7 +227,7 @@ impl App {
     fn open_picker(&mut self, save_as: bool) {
         let dir = self.file.as_ref().and_then(|p| p.parent()).filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("." )).to_path_buf();
         match Self::entries(&dir) {
-            Ok(entries) => { self.save_as = save_as; self.directory = dir; self.picker = Some(FilePicker::new(self.layout.logical(self.layout.picker), self.directory.to_string_lossy().as_bytes().to_vec(), entries, &Theme::dark())); },
+            Ok(entries) => { self.save_as = save_as; self.directory = dir; self.picker = Some(FilePicker::new(self.layout.logical(self.layout.picker), self.directory.to_string_lossy().as_bytes().to_vec(), entries, Theme::active())); },
             Err(e) => self.message = e,
         }
     }
@@ -233,7 +246,11 @@ impl App {
             FilePickerResult::Active => {},
         }
     }
+    /// The image's pixel under `(x, y)`, where the window shows it: the image past the view,
+    /// which paint and the published tree both clip away, takes no stroke.
     fn point(&self, x: i32, y: i32) -> Option<Point> {
+        let (w, h) = self.window;
+        self.layout.view(w as i32, h as i32).contains(x, y).then_some(())?;
         self.layout.point(x, y, self.width, self.height)
     }
     fn finish_stroke(&mut self) {
@@ -266,15 +283,15 @@ fn menu() -> MenuBar {
         Menu { label: b"Session", items: vec![MenuItem::new(b"Host Session...", HOST_SESSION, Shortcut::NONE), MenuItem::new(b"Join Session...", JOIN_SESSION, Shortcut::NONE)] },
         Menu { label: b"Edit", items: vec![MenuItem::disabled(b"Undo", UNDO, Shortcut::ctrl(b'Z')), MenuItem::disabled(b"Redo", REDO, Shortcut::ctrl_shift(b'Z'))] },
     ]);
-    menu.layout(&Theme::dark()); menu
+    menu.layout(Theme::active()); menu
 }
 fn draw_label(fb: &mut Surface, font: Option<&mut CachedFont>, size: f32, text: &str, x: i32, y: i32, clip: Clip) {
     let (size, raster) = libbui::text::scaled_font(size, fb.ui_scale());
     fb.push_clip(clip);
     if let Some(font) = font {
-        ttf_font::draw_text(fb, font, text, x, y, size, Color::WHITE);
+        ttf_font::draw_text(fb, font, text, x, y, size, Theme::active().paint.text);
     } else {
-        bitmap_font::draw_text_at(fb, text.as_bytes(), x as usize, y as usize, Color::WHITE, raster);
+        bitmap_font::draw_text_at(fb, text.as_bytes(), x as usize, y as usize, Theme::active().paint.text, raster);
     }
     fb.pop_clip();
 }
@@ -293,10 +310,11 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
     let l = app.layout;
     let canvas_bounds = l.canvas(app.width, app.height).as_tree_rect();
     let mut children = vec![node::canvas(canvas_bounds, app.width, app.height, app.canvas().digest()), node::status(l.status.as_tree_rect(), &node::Status { tool: NAMES[app.tool], size: ["small", "medium", "large"][app.size], color: app.color(), undo: app.undo_depth(), redo: app.redo_depth(), dirty: app.dirty(), file: app.file.as_ref().and_then(|p| p.to_str()), message: app.status(), font_path: win.display_path(), font_size })];
+    let view = l.view(win.width() as i32, win.height() as i32);
     children[0].clip = [canvas_bounds[0], canvas_bounds[1],
-        canvas_bounds[2].min(bounds[2]), canvas_bounds[3].min((bounds[3]-canvas_bounds[1]).max(0))];
+        canvas_bounds[2].min(i64::from(view.w)), canvas_bounds[3].min(i64::from(view.h))];
     if let Some(session)=&app.session { children.push(node::collab(bounds,&session.core.model)); }
-    children.extend(menu.tree_nodes("menu", Some("root"), Rect::new(0, 0, win.width() as i32 / l.scale, win.height() as i32 / l.scale), &Theme::dark()).into_iter().map(|mut n| { n.bounds = n.bounds.map(|v| v * i64::from(l.scale)); n.clip = n.clip.map(|v| v * i64::from(l.scale)); n }));
+    children.extend(menu.tree_nodes("menu", Some("root"), Rect::new(0, 0, win.width() as i32 / l.scale, win.height() as i32 / l.scale), Theme::active()).into_iter().map(|mut n| { n.bounds = n.bounds.map(|v| v * i64::from(l.scale)); n.clip = n.clip.map(|v| v * i64::from(l.scale)); n }));
     children.extend(node::tools(l.tools.map(|r| r.as_tree_rect()), NAMES[app.tool]));
     children.push(node::hue(l.hue.as_tree_rect())); children.push(node::sv(l.sv.as_tree_rect()));
     if app.picker.is_some() { children.push(Node { key: if app.save_as { "save-as" } else { "open" }.into(), parent: Some("root".into()), role: Role::Dialog, name: if app.save_as { "Save As" } else { "Open" }.into(), value: serde_json::json!({"directory":app.directory.to_string_lossy()}), bounds: l.picker.as_tree_rect(), clip: l.picker.as_tree_rect(), flags: vec![Flag::Enabled, Flag::Visible] }); }
@@ -353,13 +371,13 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             if let Some(dialog) = &mut app.session_dialog { dialog.update(&input); return Handled::Redraw; }
             if let Some(picker) = &mut app.picker { let result = picker.update(&input); app.picker_result(result); return Handled::Redraw; }
             let was_open = menu.is_open();
-            if let MenuEvent::Activated(action) = menu.update(&input, &Theme::dark()) { app.action(action); }
+            if let MenuEvent::Activated(action) = menu.update(&input, Theme::active()) { app.action(action); }
             if !was_open && !menu.is_open() { if pressed { app.press(x,y); } else { if let Some(point) = app.point(x,y) { if let Some(stroke) = &mut app.stroke { stroke.push(point); } } app.finish_stroke(); } }
         },
         Event::MouseMove { x,y } if !app.confirm => {
             if app.session_dialog.is_some() { return Handled::NoChange; }
             if let Some(picker) = &mut app.picker { let input = InputState::from_raw(x / app.layout.scale,y / app.layout.scale,0,0,delivered.time_ns / 1_000_000); let result = picker.update(&input); app.picker_result(result); }
-            else if menu.is_open() { let input = InputState::from_raw(x / app.layout.scale, y / app.layout.scale, 0, 0, delivered.time_ns / 1_000_000); menu.update(&input, &Theme::dark()); }
+            else if menu.is_open() { let input = InputState::from_raw(x / app.layout.scale, y / app.layout.scale, 0, 0, delivered.time_ns / 1_000_000); menu.update(&input, Theme::active()); }
             else if let (Some(point), Some(stroke)) = (app.point(x,y), &mut app.stroke) { stroke.push(point); }
             else { return Handled::NoChange; }
         },
@@ -385,15 +403,18 @@ fn dispatch_input(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Deliv
             None
         } else {
             let l = app.layout;
-            let stroke = before.into_iter().chain(app.stroke_bounds()).map(|r|
-                Clip::new(r.x*l.scale,r.y*l.scale+l.canvas_y,r.w*l.scale,r.h*l.scale)).reduce(union);
+            let stroke = before.into_iter().chain(app.stroke_bounds()).map(|r| {
+                let r = l.canvas_part(r.x, r.y, r.w, r.h);
+                Clip::new(r.x,r.y,r.w,r.h)
+            }).reduce(union);
             if matches!(delivered.event, Event::MouseMove { .. }) {
                 stroke
             } else {
                 let mut r = app.content_damage();
                 if let Some(stroke) = stroke { r = union(r,stroke); }
                 if controls != (app.tool,app.size,app.hue,app.sat,app.val,app.selected_color,app.recent) {
-                    r = union(r,Clip::new(0,22*l.scale,800*l.scale,l.canvas_y-22*l.scale));
+                    let menu = MENU_BAR_HEIGHT * l.scale;
+                    r = union(r,Clip::new(0,menu,800*l.scale,l.canvas_y-menu));
                 }
                 Some(r)
             }
@@ -427,13 +448,16 @@ fn main() {
     let options=Options::parse(std::env::args().skip(1)).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(2) });
     let mode = libbreenix::gpu::current_mode().expect("Gus Kit display mode");
     let scale = mode.scale.max(1);
+    // The look sizes the layout and the window, so it is chosen first, not when the window
+    // is created.
+    breengel::look::apply();
     let layout = Layout::new(scale);
-    let (window_width, window_height) = dimensions::initial_window(mode.width, mode.height, scale);
+    let (window_width, window_height) = dimensions::initial_window(mode.width, mode.height, scale, chrome_room());
     let (width,height) = if options.explicit_canvas { (options.width,options.height) }
         else { layout.content_size(window_width,window_height) };
     let next=options.file;
     let image = Canvas::new(width,height); let clean = image.digest();
-    let mut app = App { damage: None, layout, width,height,history: History::new(image),clean,tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0,0,0],[255,0,0],[0,255,0],[0,0,255],[255,255,0],[255,0,255],[0,255,255],[128,128,128]],confirm:false,quit:false,file:next.map(PathBuf::from),message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+    let mut app = App { damage: None, window: (window_width, window_height), layout, width,height,history: History::new(image),clean,tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0,0,0],[255,0,0],[0,255,0],[0,0,255],[255,255,0],[255,0,255],[0,255,255],[128,128,128]],confirm:false,quit:false,file:next.map(PathBuf::from),message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
     if let Some(path) = app.file.clone() { if path.exists() { app.apply_file_result(file_io::Request::Open(path).run()); } }
     if let Some((host,address,port,name))=options.session {
         let result=if host {collab::Session::host(address,port,&name,app.canvas().clone(),app.width,app.height)} else {collab::Session::join(address,port,&name)};
@@ -520,7 +544,7 @@ mod tests {
     fn canvas_area_app(scale: u32) -> App {
         let options = Options::parse(std::iter::empty()).unwrap();
         let image = Canvas::new(options.width, options.height);
-        App { damage: None, layout: Layout::new(scale), width:options.width,height:options.height,
+        App { damage: None, window: (4096, 4096), layout: Layout::new(scale), width:options.width,height:options.height,
             clean:image.digest(),history:History::new(image),tool:0,size:0,hue:0,sat:0,val:0,
             stroke:None,selected_color:None,recent:[[0;3];8],confirm:false,quit:false,file:None,
             message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,
@@ -557,15 +581,16 @@ mod tests {
     #[test]
     fn canvas_area_default_and_resize_cover_the_content_in_logical_pixels() {
         let mut app = canvas_area_app(2);
-        assert_eq!(app.layout.canvas(app.width,app.height), Rect::new(0,352,1600,848),
-            "the default 800x424 image fills the initial 800x600 logical window");
+        let l=app.layout;
         app.resize_view(1800,1400);
-        assert_eq!((app.width,app.height),(900,524));
-        assert_eq!(app.layout.canvas(app.width,app.height),Rect::new(0,352,1800,1048));
-        app.history.push({ let mut c=app.canvas().clone(); c.pencil(&[(899,523)],[3,4,5]); c });
+        let view=l.view(1800,1400);
+        assert_eq!((view.x,view.y,view.x+view.w,view.y+view.h),(l.canvas_x,l.canvas_y,1800-l.canvas_x,1400-l.canvas_x));
+        assert_eq!(l.canvas(app.width,app.height),view,"the image fills the window inside its inset");
+        let size=(app.width,app.height);
+        app.history.push({ let mut c=app.canvas().clone(); c.pencil(&[(size.0 as i32-1,size.1 as i32-1)],[3,4,5]); c });
         let digest=app.canvas().digest();
         app.resize_view(1600,1200);
-        assert_eq!((app.width,app.height),(900,524),"a smaller view never crops the image");
+        assert_eq!((app.width,app.height),size,"a smaller view never crops the image");
         assert_eq!(app.canvas().digest(),digest);
     }
 
@@ -573,10 +598,14 @@ mod tests {
     fn canvas_area_startup_fills_the_large_view_and_session_resize_keeps_the_document() {
         for scale in [1,2] {
             let mut app=canvas_area_app(scale);
-            let (w,h)=dimensions::initial_window(2560,1600,scale);
+            let (w,h)=dimensions::initial_window(2560,1600,scale,chrome_room());
+            // As main does: without --canvas, the document is the first window's view.
+            let (cw,ch)=app.layout.content_size(w,h);
+            let image=Canvas::new(cw,ch);
+            (app.width,app.height,app.clean,app.history)=(cw,ch,image.digest(),History::new(image));
             app.resize_view(w,h);
             let r=app.layout.canvas(app.width,app.height);
-            assert_eq!((r.w,r.h),(w as i32,h as i32-app.layout.canvas_y));
+            assert_eq!(r,app.layout.view(w as i32,h as i32));
             let mut core=collab::Core::host("Host",app.canvas().clone(),app.width,app.height);
             core.submit(DrawOp::Pencil {x0:17,y0:19,x1:17,y1:19,color:[0;3]});
             app.session=Some(collab::session_fixture(core));
@@ -589,21 +618,60 @@ mod tests {
     #[test]
     fn canvas_area_pointer_paints_the_logical_pixel_at_scale_two() {
         let mut app=canvas_area_app(2);
+        let (x,y)=(app.layout.canvas_x+35,app.layout.canvas_y+39);
         let mut menu=menu();
         for pressed in [true,false] {
             handle(&mut app,&mut menu,&Delivered {serial:1,time_ns:1,clicks:1,
-                event:Event::MouseButton {button:breengel::buttons::LEFT,pressed,x:35,y:391}});
+                event:Event::MouseButton {button:breengel::buttons::LEFT,pressed,x,y}});
         }
         let mut expected=Canvas::new(800,424);
         expected.pencil(&[(17,19)],[0;3]);
-        assert_eq!(app.canvas().digest(),expected.digest(),"device (35,391) maps to canvas (17,19)");
+        assert_eq!(app.canvas().digest(),expected.digest(),"35 and 39 device pixels into the canvas is its pixel (17,19)");
+    }
+
+    #[test]
+    fn the_first_window_leaves_a_tenth_of_what_each_look_s_chrome_leaves() {
+        // The size once held the old chrome's (4, 100), giving 1148x630 in every look.
+        for name in ["current", "fixture", "alt"] {
+            let look = chrome::Look::named(name).unwrap();
+            let frame = 2 * look.border_width;
+            let room = (1280 - frame as u32, 800 - (look.taskbar_height + look.appbar_height + look.title_bar_height + frame) as u32);
+            assert_eq!(dimensions::initial_window(1280, 800, 1, look.chrome_room()), (room.0 * 9 / 10, room.1 * 9 / 10), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_press_past_the_view_of_a_larger_image_leaves_it_unchanged() {
+        // Grown with a larger window, the image outlasts a shrink; the window then shows only
+        // part of it, and a press in the inset beyond that part painted a hidden pixel.
+        for scale in [1, 2] {
+            let mut app = canvas_area_app(scale);
+            app.resize_view(1000 * scale, 700 * scale);
+            app.resize_view(800 * scale, 600 * scale);
+            let view = app.layout.view(800 * scale as i32, 600 * scale as i32);
+            let digest = app.canvas().digest();
+            let mut menu = menu();
+            for (x, y) in [(view.x + view.w, view.y + 10), (800 * scale as i32 - 1, view.y + 10), (view.x + 10, view.y + view.h)] {
+                for pressed in [true, false] {
+                    handle(&mut app, &mut menu, &Delivered { serial: 1, time_ns: 1, clicks: 1,
+                        event: Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } });
+                }
+                assert_eq!(app.canvas().digest(), digest, "scale {scale}: a press at ({x}, {y}) past the view drew");
+            }
+            let (x, y) = (view.x + view.w - 1, view.y + 10);
+            for pressed in [true, false] {
+                handle(&mut app, &mut menu, &Delivered { serial: 1, time_ns: 1, clicks: 1,
+                    event: Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } });
+            }
+            assert_ne!(app.canvas().digest(), digest, "scale {scale}: the view's last column takes no stroke");
+        }
     }
 
     #[test]
     fn failed_and_ended_joins_allow_another_session_without_losing_the_canvas() {
         for end in [None, Some(libcollab::wire::Message::JoinRefused { reason: b"full".to_vec() }), Some(libcollab::wire::Message::Bye)] {
             let image = Canvas::new(20, 20);
-            let mut app = App { damage: None, layout: Layout::new(1), width:20,height:20,clean:image.digest(),history:History::new(image),
+            let mut app = App { damage: None, window: (4096, 4096), layout: Layout::new(1), width:20,height:20,clean:image.digest(),history:History::new(image),
                 tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
                 confirm:false,quit:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,canvas_surface:None,
                 session:Some(collab::session_fixture(collab::Core::join("Peer"))),session_dialog:None,file_io:file_io::State::default() };
@@ -629,7 +697,7 @@ mod tests {
     #[test]
     fn session_dialog_scaled_centres_focus_the_drawn_fields() {
         let image = Canvas::new(200, 120);
-        let mut app = App { damage: None, layout: Layout::new(2), width:200,height:120,clean:image.digest(),history:History::new(image),
+        let mut app = App { damage: None, window: (4096, 4096), layout: Layout::new(2), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
             confirm:false,quit:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
@@ -649,7 +717,7 @@ mod tests {
     #[test]
     fn session_dialog_inserts_physical_printable_keys_once() {
         let image = Canvas::new(200, 120);
-        let mut app = App { damage: None, layout: Layout::new(1), width:200,height:120,clean:image.digest(),history:History::new(image),
+        let mut app = App { damage: None, window: (4096, 4096), layout: Layout::new(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
             confirm:false,quit:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
@@ -678,7 +746,7 @@ mod tests {
     #[test]
     fn session_dialog_rejects_bad_address_after_tab_and_enter_text() {
         let image = Canvas::new(200, 120);
-        let mut app = App { damage: None, layout: Layout::new(1), width:200,height:120,clean:image.digest(),history:History::new(image),
+        let mut app = App { damage: None, window: (4096, 4096), layout: Layout::new(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
             confirm:false,quit:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
@@ -719,7 +787,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let image = Canvas::new(8, 8);
-        let mut app = App { damage: None, layout: Layout::new(1), width:8,height:8,clean:image.digest(),history:History::new(image),
+        let mut app = App { damage: None, window: (4096, 4096), layout: Layout::new(1), width:8,height:8,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
             confirm:false,quit:false,file:Some(dir.join("a.png")),message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
@@ -766,31 +834,35 @@ mod tests {
     #[test]
     fn passive_events_acknowledge_without_repainting_and_strokes_still_preview() {
         let image = Canvas::new(200, 120);
-        let mut app = App { damage: None, layout: Layout::new(1), width:200,height:120,clean:image.digest(),history:History::new(image),
+        let mut app = App { damage: None, window: (4096, 4096), layout: Layout::new(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
             confirm:false,quit:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
+        let l = app.layout;
+        let (x, y) = (l.canvas_x + 20, l.canvas_y + 10);
+        let (status, canvas) = (l.status, l.canvas(200, 120));
+        let whole = union(Clip::new(status.x,status.y,status.w,status.h), Clip::new(canvas.x,canvas.y,canvas.w,canvas.h));
         let mut redraw = false;
         let mut event = Delivered { serial:1,time_ns:1,clicks:0,
             event:Event::KeyRelease { keycode:25,modifiers:Modifiers::default() } };
         assert_eq!(dispatch_input(&mut app, &mut menu, &event, &mut redraw), Handled::NoChange);
         event.event = Event::Text { text:"p".into() };
         assert_eq!(dispatch_input(&mut app, &mut menu, &event, &mut redraw), Handled::NoChange);
-        event.event = Event::MouseMove { x:20,y:186 };
+        event.event = Event::MouseMove { x,y };
         assert_eq!(dispatch_input(&mut app, &mut menu, &event, &mut redraw), Handled::NoChange);
-        event.event = Event::MouseButton { button:breengel::buttons::LEFT,pressed:true,x:20,y:186 };
+        event.event = Event::MouseButton { button:breengel::buttons::LEFT,pressed:true,x,y };
         assert_eq!(dispatch_input(&mut app, &mut menu, &event, &mut redraw), Handled::Redraw);
         assert!(redraw);
-        assert_eq!(app.damage, Some(Clip::new(0,150,800,146)), "press redraws the uncached canvas and status");
+        assert_eq!(app.damage, Some(whole), "press redraws the uncached canvas and status");
         redraw = false;
-        event.event = Event::MouseMove { x:40,y:186 };
+        event.event = Event::MouseMove { x:x+20,y };
         assert_eq!(dispatch_input(&mut app, &mut menu, &event, &mut redraw), Handled::Redraw);
-        assert_eq!(app.damage, Some(Clip::new(20,186,21,1)), "motion damage is the union of the old and new preview");
+        assert_eq!(app.damage, Some(Clip::new(x,y,21,1)), "motion damage is the union of the old and new preview");
         assert_eq!(app.undo_depth(), 0, "preview must not commit the stroke");
-        event.event = Event::MouseButton { button:breengel::buttons::LEFT,pressed:false,x:40,y:186 };
+        event.event = Event::MouseButton { button:breengel::buttons::LEFT,pressed:false,x:x+20,y };
         assert_eq!(dispatch_input(&mut app, &mut menu, &event, &mut redraw), Handled::Redraw);
         assert!(redraw);
-        assert_eq!(app.damage, Some(Clip::new(0,150,800,146)), "release redraws the uncached canvas and status");
+        assert_eq!(app.damage, Some(whole), "release redraws the uncached canvas and status");
         assert_eq!(app.undo_depth(), 1);
     }
 }
