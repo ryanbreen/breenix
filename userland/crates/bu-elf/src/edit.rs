@@ -3,10 +3,10 @@ use crate::{Elf, Section};
 use std::{
     ffi::{OsStr, OsString},
     fs,
-    io::{Error, Result, Write},
+    io::{Error, Read, Result, Write},
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
-        fs::{OpenOptionsExt, PermissionsExt},
+        fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown},
     },
     path::Path,
     process::ExitCode,
@@ -36,7 +36,13 @@ fn path(bytes: &[u8]) -> &Path {
     Path::new(OsStr::from_bytes(bytes))
 }
 
-fn publish(target: &Path, data: &[u8], meta: &fs::Metadata, preserve: bool) -> Result<()> {
+fn publish(
+    target: &Path,
+    data: &[u8],
+    meta: &fs::Metadata,
+    preserve: bool,
+    in_place: bool,
+) -> Result<()> {
     let resolved;
     let dest = if target.is_symlink() {
         resolved = target.canonicalize()?;
@@ -55,15 +61,26 @@ fn publish(target: &Path, data: &[u8], meta: &fs::Metadata, preserve: bool) -> R
         .open(&temp)?;
     let result = (|| {
         file.write_all(data)?;
-        file.set_permissions(fs::Permissions::from_mode(
-            meta.permissions().mode() & 0o777,
-        ))?;
+
         if preserve {
             file.set_times(
                 fs::FileTimes::new()
                     .set_modified(meta.modified()?)
                     .set_accessed(meta.accessed()?),
             )?
+        }
+        let mut mode = meta.mode() & 0o777;
+        if in_place {
+            let staged = file.metadata()?;
+            if (staged.uid(), staged.gid()) != (meta.uid(), meta.gid()) {
+                fchown(&file, Some(meta.uid()), Some(meta.gid()))?;
+            }
+            // Restore special bits only after writes and ownership changes.
+            mode = meta.mode() & 0o7777;
+        }
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        if in_place && file.metadata()?.mode() & 0o7777 != mode {
+            return Err(bad("could not preserve mode"));
         }
         drop(file);
         fs::rename(&temp, dest)
@@ -75,11 +92,13 @@ fn publish(target: &Path, data: &[u8], meta: &fs::Metadata, preserve: bool) -> R
 }
 
 fn process(cmd: &str, args: &Args, input: &[u8], dest: &[u8]) -> Result<()> {
-    let meta = fs::metadata(path(input))?;
+    let mut source = fs::File::open(path(input))?;
+    let meta = source.metadata()?;
     if !meta.is_file() {
         return Err(bad("input is not a regular file"));
     }
-    let data = fs::read(path(input))?;
+    let mut data = Vec::new();
+    source.read_to_end(&mut data)?;
     let result = if cmd == "elfedit" {
         header::update(&data, args)?
     } else if cmd == "objcopy" && args.get("input-target") == Some(b"binary") {
@@ -110,7 +129,7 @@ fn process(cmd: &str, args: &Args, input: &[u8], dest: &[u8]) -> Result<()> {
             if out == input || out == dest {
                 return Err(bad("dump path is also an object operand"));
             }
-            publish(path(out), sec.data, &meta, false)?;
+            publish(path(out), sec.data, &meta, false, false)?;
         }
         bytes
     };
@@ -119,16 +138,28 @@ fn process(cmd: &str, args: &Args, input: &[u8], dest: &[u8]) -> Result<()> {
             .lock()
             .write_all(&[b"copy from ".as_slice(), input, b" to ", dest, b"\n"].concat())?;
     }
-    publish(path(dest), &result, &meta, args.has("preserve-dates"))
+    publish(
+        path(dest),
+        &result,
+        &meta,
+        args.has("preserve-dates"),
+        cmd == "strip" && dest == input,
+    )
 }
 
 fn execute(cmd: &str, version: &str, argv: impl Iterator<Item = OsString>) -> Result<()> {
     let args = Args::parse(cmd, argv)?;
     if args.has("help") {
-        let usage=match cmd{
-            "strip"=>"[-sgp] [-R SECTION] [-o OUTPUT] FILE...\nRemove static symbols, debugging data, or selected sections.",
-            "objcopy"=>"[-Sg] [-O binary] [-j SECTION] [-R SECTION] INPUT [OUTPUT]\nCopy an ELF image. Use --add-section or --dump-section with NAME=FILE.",
-            _=>"--output-FIELD VALUE FILE...\nSet type, mach, osabi, or abiversion. Restrict matches with --input-FIELD.",
+        let usage = match cmd {
+            "strip" => {
+                "[-sgp] [-R SECTION] [-o OUTPUT] FILE...\nRemove static symbols, debugging data, or selected sections."
+            }
+            "objcopy" => {
+                "[-Sg] [-O binary] [-j SECTION] [-R SECTION] INPUT [OUTPUT]\nCopy an ELF image. Use --add-section or --dump-section with NAME=FILE."
+            }
+            _ => {
+                "--output-FIELD VALUE FILE...\nSet type, mach, osabi, or abiversion. Restrict matches with --input-FIELD."
+            }
         };
         return writeln!(std::io::stdout().lock(), "Usage: {cmd} {usage}");
     }
@@ -179,4 +210,38 @@ pub fn run(cmd: &str, version: &str, argv: impl Iterator<Item = OsString>) -> Ex
             ExitCode::FAILURE
         }
     }
+}
+
+#[test]
+fn inplace_strip_preserves_identity_and_dates() {
+    let dir = std::env::temp_dir().join(format!("elf-strip-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let target = dir.join("asset.o");
+    let import = Args::parse(
+        "objcopy",
+        ["-Ibinary", "-Oelf64-x86-64"]
+            .into_iter()
+            .map(OsString::from),
+    )
+    .unwrap();
+    fs::write(
+        &target,
+        rewrite::from_binary(b"data", b"asset", &import).unwrap(),
+    )
+    .unwrap();
+    let file = fs::File::open(&target).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    file.set_permissions(fs::Permissions::from_mode(0o6755))
+        .unwrap();
+    let old = file.metadata().unwrap();
+    let name = target.as_os_str().as_bytes();
+    let options = Args::parse("strip", [OsString::from("-p")].into_iter()).unwrap();
+    process("strip", &options, name, name).unwrap();
+    let new = target.metadata().unwrap();
+    fs::remove_file(&target).unwrap();
+    fs::remove_dir(dir).unwrap();
+    assert_eq!(
+        (new.uid(), new.gid(), new.mode(), new.mtime()),
+        (old.uid(), old.gid(), old.mode(), old.mtime())
+    );
 }
