@@ -1,3 +1,4 @@
+bterm	none dircolors manual: Breenix only; no reference golden: TERM=bterm is Breenix's terminal and the reference database has no entry for it (dircolors -b there prints LS_COLORS='')	none
 sh	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 dircolors	coreutils 9.7-3
 csh	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 dircolors	coreutils 9.7-3
 conflict	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 dircolors	coreutils 9.7-3
@@ -5,3 +6,4 @@ raw-bytes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb0
 csh-hash	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 dircolors	coreutils 9.7-3
 native-name	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 dircolors	coreutils 9.7-3
 missing	sha256:8c6ceea3af8ff0eb8968b067bb63c85ef3e47270387180e5b13118819204229a dircolors	coreutils 9.7-3
+missing-bytes	sha256:8c6ceea3af8ff0eb8968b067bb63c85ef3e47270387180e5b13118819204229a dircolors	coreutils 9.7-3

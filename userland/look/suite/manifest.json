@@ -33,6 +33,7 @@
       "source": "gnu",
       "fixture": "term"
     },
-    {"id": "missing", "argv": ["q", "absent"], "source": "gnu"}
+    {"id": "missing", "argv": ["q", "absent"], "source": "gnu"},
+    {"id": "missing-bytes", "argv": ["q", {"hex": "65ff78"}], "source": "gnu"}
   ]
 }

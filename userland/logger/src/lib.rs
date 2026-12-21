@@ -28,24 +28,28 @@ const HELP:&str="Usage: logger [OPTIONS] [MESSAGE ...]\nSend the words as one re
 fn bad(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, s.to_owned())
 }
+/// A message that names an operand's exact bytes.
+#[derive(Debug)]
+struct Named(Vec<u8>);
+impl std::fmt::Display for Named {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0.escape_ascii())
+    }
+}
+impl std::error::Error for Named {}
+
 /// Name the part of FACILITY.LEVEL that does not parse, facility first.
 fn priority_error(value: &[u8]) -> io::Error {
     let (facility, level) = match value.iter().position(|&b| b == b'.') {
         Some(i) => (Some(&value[..i]), &value[i + 1..]),
         None => (None, value),
     };
-    if let Some(name) =
-        facility.filter(|f| bu_syslog::priority(&[f, &b".info"[..]].concat()).is_none())
-    {
-        return bad(&format!(
-            "unknown facility name: {}",
-            String::from_utf8_lossy(name)
-        ));
-    }
-    bad(&format!(
-        "unknown priority name: {}",
-        String::from_utf8_lossy(level)
-    ))
+    let message =
+        match facility.filter(|f| bu_syslog::priority(&[f, &b".info"[..]].concat()).is_none()) {
+            Some(name) => [&b"unknown facility name: "[..], name].concat(),
+            None => [&b"unknown priority name: "[..], level].concat(),
+        };
+    io::Error::new(io::ErrorKind::InvalidInput, Named(message))
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
@@ -75,7 +79,14 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(parsed) {
         Ok(n) => ExitCode::from(n),
         Err(e) => {
-            let _ = writeln!(io::stderr(), "logger: {e}");
+            let mut err = io::stderr().lock();
+            let _ = match e.get_ref().and_then(|e| e.downcast_ref::<Named>()) {
+                Some(Named(message)) => err
+                    .write_all(b"logger: ")
+                    .and_then(|_| err.write_all(message))
+                    .and_then(|_| err.write_all(b"\n")),
+                None => writeln!(err, "logger: {e}"),
+            };
             ExitCode::from(1)
         }
     }

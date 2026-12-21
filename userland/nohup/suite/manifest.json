@@ -35,6 +35,7 @@
     },
     {"id": "append", "argv": ["echo", "saved"], "source": "manual", "fixture": "append", "env": {"BTEST_TERMINAL": "1"}, "tree": ["nohup.out"]},
     {"id": "missing-command", "argv": ["no-such-command"], "source": "manual"},
-    {"id": "no-operand", "argv": [], "source": "manual"}
+    {"id": "no-operand", "argv": [], "source": "manual"},
+    {"id": "missing-command-bytes", "argv": [{"hex": "65ff78"}], "source": "manual"}
   ]
 }

@@ -60,7 +60,7 @@ fn prompt() -> io::Result<Vec<u8>> {
 /// (an unknown method) as a bare sentence.
 enum Failure {
     Prefixed(&'static str),
-    Bare(String),
+    Bare(Vec<u8>),
 }
 impl From<&'static str> for Failure {
     fn from(message: &'static str) -> Self {
@@ -86,11 +86,15 @@ fn run(args: &[OsString]) -> Result<String, Failure> {
         let value = || o.value.and_then(|s| s.to_str()).ok_or("invalid setting");
         match o.name {
             "method" => {
-                method = Some(match value()? {
-                    "sha-512" | "sha512" | "sha512crypt" | "$6$" => "$6$",
-                    "sha-256" | "sha256" | "sha256crypt" | "$5$" => "$5$",
-                    "help" => return Ok("sha-512\nsha-256".into()),
-                    other => return Err(Failure::Bare(format!("Invalid method '{other}'."))),
+                method = Some(match o.value.unwrap_or_default().as_bytes() {
+                    b"sha-512" | b"sha512" | b"sha512crypt" | b"$6$" => "$6$",
+                    b"sha-256" | b"sha256" | b"sha256crypt" | b"$5$" => "$5$",
+                    b"help" => return Ok("sha-512\nsha-256".into()),
+                    other => {
+                        return Err(Failure::Bare(
+                            [&b"Invalid method '"[..], other, b"'.\n"].concat(),
+                        ))
+                    }
                 })
             }
             "salt" => salt = Some(value()?),
@@ -168,7 +172,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             ExitCode::FAILURE
         }
         Err(Failure::Bare(e)) => {
-            eprintln!("{e}");
+            let _ = io::stderr().lock().write_all(&e);
             ExitCode::FAILURE
         }
     }

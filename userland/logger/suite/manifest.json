@@ -49,6 +49,8 @@
       "source": "gnu"
     },
     {"id": "bad-facility", "argv": ["--no-act", "-p", "bogus.info", "x"], "source": "gnu"},
-    {"id": "bad-level", "argv": ["--no-act", "-p", "user.bogus", "x"], "source": "gnu"}
+    {"id": "bad-level", "argv": ["--no-act", "-p", "user.bogus", "x"], "source": "gnu"},
+    {"id": "bad-facility-bytes", "argv": ["--no-act", "-p", {"hex": "65ff782e696e666f"}, "x"], "source": "gnu"},
+    {"id": "bad-level-bytes", "argv": ["--no-act", "-p", {"hex": "757365722e65ff78"}, "x"], "source": "gnu"}
   ]
 }

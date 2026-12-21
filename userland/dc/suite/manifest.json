@@ -147,14 +147,14 @@
         "-e",
         "10 2.5^p"
       ],
-      "source": "manual"
+      "source": "gnu"
     },
     {
       "id": "library",
       "argv": [
         "lib"
       ],
-      "source": "manual",
+      "source": "gnu",
       "fixture": "library"
     },
     {

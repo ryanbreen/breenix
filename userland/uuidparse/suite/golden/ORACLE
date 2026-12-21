@@ -1,3 +1,4 @@
 versions	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 uuidparse	uuid-runtime 2.41.5-0+deb13u1
 pipe	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 uuidparse	uuid-runtime 2.41.5-0+deb13u1
 bad-column	sha256:8c6ceea3af8ff0eb8968b067bb63c85ef3e47270387180e5b13118819204229a uuidparse	uuid-runtime 2.41.5-0+deb13u1
+bad-column-bytes	sha256:8c6ceea3af8ff0eb8968b067bb63c85ef3e47270387180e5b13118819204229a uuidparse	uuid-runtime 2.41.5-0+deb13u1

@@ -54,11 +54,21 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     }
     match run(parsed) {
         Ok(status) => ExitCode::from(status),
-        Err(e) => diag.error(e, 2),
+        Err(e) => match e.get_ref().and_then(|e| e.downcast_ref::<Usage>()) {
+            Some(Usage(reason)) => {
+                complain(&[
+                    b"diff3: ",
+                    reason.as_bytes(),
+                    b"\ndiff3: Try 'diff3 --help' for more information.\n",
+                ]);
+                ExitCode::from(2)
+            }
+            None => diag.error(e, 2),
+        },
     }
 }
 
-use std::{ffi::OsStr, io::Read, ops::Range, os::unix::ffi::OsStrExt};
+use std::{ffi::OsStr, fs::File, io::Read, ops::Range, os::unix::ffi::OsStrExt};
 
 type Lines<'a> = Vec<&'a [u8]>;
 type Hunk = [Range<usize>; 3];
@@ -173,39 +183,90 @@ fn ed_block(out: &mut impl Write, start: usize, bytes: &[u8]) -> io::Result<()> 
     Ok(())
 }
 
+/// A usage error. The operand keeps its exact bytes.
+#[derive(Debug)]
+struct Usage(OsString);
+impl std::fmt::Display for Usage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", bu_diag::option_value(&self.0))
+    }
+}
+impl std::error::Error for Usage {}
+
 fn operand_usage(reason: &str, operand: &OsStr) -> io::Error {
-    io::Error::other(format!(
-        "{reason} '{}'\ndiff3: Try 'diff3 --help' for more information.",
-        operand.to_string_lossy()
-    ))
+    let mut message = OsString::from(reason);
+    message.push(" '");
+    message.push(operand);
+    message.push("'");
+    io::Error::other(Usage(message))
 }
 
-// The reference compares BASE with THEIRS before MINE with BASE, and a
-// comparison names the files it cannot read before diff3 gives up.
-fn read_inputs(operands: &[&OsStr]) -> io::Result<Option<[Vec<u8>; 3]>> {
+fn complain(parts: &[&[u8]]) {
+    let mut err = io::stderr().lock();
+    for part in parts {
+        let _ = err.write_all(part);
+    }
+}
+
+// The reference compares BASE with THEIRS, then MINE with THEIRS. Each
+// comparison opens both of its files before reading either, so a missing
+// file stops it before standard input is read, and a binary file fails
+// only a comparison whose two files differ.
+fn read_inputs(operands: &[&OsStr], text: bool) -> io::Result<Option<[Vec<u8>; 3]>> {
+    const FAILED: &[u8] = b"diff3: subsidiary program 'diff' failed (exit status 2)\n";
     let mut files: [Vec<u8>; 3] = Default::default();
-    for group in [&[1, 2][..], &[0]] {
+    let mut loaded = [false; 3];
+    for pair in [[1, 2], [0, 2]] {
+        let mut opened = Vec::new();
         let mut failed = false;
-        for &i in group {
-            let result = if operands[i] == "-" {
-                bu_sys::stdin().and_then(|mut input| input.read_to_end(&mut files[i]).map(drop))
-            } else {
-                std::fs::read(operands[i]).map(|data| files[i] = data)
-            };
-            if let Err(e) = result {
-                failed = true;
-                let mut err = io::stderr().lock();
-                let _ = err
-                    .write_all(b"diff: ")
-                    .and_then(|_| err.write_all(operands[i].as_bytes()))
-                    .and_then(|_| writeln!(err, ": {}", bu_diag::file_error(&e)));
+        for i in pair.into_iter().filter(|&i| !loaded[i]) {
+            if operands[i] == "-" {
+                opened.push((i, None));
+                continue;
+            }
+            match File::open(operands[i]) {
+                Ok(file) => opened.push((i, Some(file))),
+                Err(e) => {
+                    failed = true;
+                    complain(&[
+                        b"diff: ",
+                        operands[i].as_bytes(),
+                        format!(": {}\n", bu_diag::file_error(&e)).as_bytes(),
+                    ]);
+                }
             }
         }
         if failed {
-            let _ = writeln!(
-                io::stderr().lock(),
-                "diff3: subsidiary program 'diff' failed (exit status 2)"
-            );
+            complain(&[FAILED]);
+            return Ok(None);
+        }
+        for (i, file) in opened {
+            let result = match file {
+                Some(mut file) => file.read_to_end(&mut files[i]),
+                None => bu_sys::stdin().and_then(|mut input| input.read_to_end(&mut files[i])),
+            };
+            if let Err(e) = result {
+                let message = format!(": {}\n", bu_diag::file_error(&e));
+                complain(&[
+                    b"diff: ",
+                    operands[i].as_bytes(),
+                    message.as_bytes(),
+                    FAILED,
+                ]);
+                return Ok(None);
+            }
+            loaded[i] = true;
+        }
+        let [a, b] = pair.map(|i| &files[i]);
+        if !text && a != b && (a.contains(&0) || b.contains(&0)) {
+            let [x, y] = pair.map(|i| operands[i].as_bytes());
+            complain(&[
+                b"diff3: diff failed: Binary files ",
+                x,
+                b" and ",
+                y,
+                b" differ\n",
+            ]);
             return Ok(None);
         }
     }
@@ -224,7 +285,9 @@ fn run(p: Parsed) -> io::Result<u8> {
         3 => {}
         _ => return Err(operand_usage("extra operand", p.operands[3])),
     }
-    if p.operands.iter().filter(|&&v| v == "-").count() > 1 {
+    // THEIRS takes part in both comparisons, so the reference refuses a
+    // second '-' only beside it; MINE and BASE may both read stdin.
+    if p.operands[2] == "-" && (p.operands[0] == "-" || p.operands[1] == "-") {
         return Err(io::Error::other(
             "'-' specified for more than one input file",
         ));
@@ -251,12 +314,9 @@ fn run(p: Parsed) -> io::Result<u8> {
         }
     }
     let mode = mode.unwrap_or(if merge { "show-all" } else { "report" });
-    let Some(files) = read_inputs(&p.operands)? else {
+    let Some(files) = read_inputs(&p.operands, text)? else {
         return Ok(2);
     };
-    if !text && files.iter().any(|data| data.contains(&0)) {
-        return Err(io::Error::other("binary files differ"));
-    }
     let lines: [Lines; 3] = files
         .each_ref()
         .map(|d| d.split_inclusive(|&c| c == b'\n').collect());

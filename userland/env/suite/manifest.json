@@ -51,12 +51,12 @@
         "/bin/sh",
         "-s"
       ],
-      "source": "manual"
+      "source": "gnu"
     },
     {
       "id": "inherit-ignore",
       "argv": ["--ignore-signal=PIPE", "env", "nice", "-n0", "nohup", "/bin/sh", "-s"],
-      "source": "manual"
+      "source": "gnu"
     },
     {
       "id": "inherit-default",

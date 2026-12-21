@@ -66,16 +66,17 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let file = rest.first().copied().unwrap_or(&default);
     let input = match std::fs::File::open(file) {
         Ok(f) => BufReader::new(f),
-        // The reference names the file as given and exits 1 (bcapture, util-linux 2.41.5).
+        // The reference names the file by its exact bytes and exits 1
+        // (bcapture, util-linux 2.41.5).
         Err(e) => {
-            return diag.error(
-                format_args!(
-                    "{}: {}",
-                    bu_diag::option_value(file),
-                    bu_diag::file_error(&e)
-                ),
-                1,
-            )
+            use std::io::Write;
+            use std::os::unix::ffi::OsStrExt;
+            let mut err = std::io::stderr().lock();
+            let _ = err
+                .write_all(b"look: ")
+                .and_then(|_| err.write_all(file.as_bytes()))
+                .and_then(|_| writeln!(err, ": {}", bu_diag::file_error(&e)));
+            return ExitCode::from(1);
         }
     };
     let accept = |u: &Unit| {

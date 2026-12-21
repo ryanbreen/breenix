@@ -22,6 +22,7 @@
       ],
       "source": "gnu"
     },
-    {"id": "bad-column", "argv": ["-o", "BOGUS"], "source": "gnu"}
+    {"id": "bad-column", "argv": ["-o", "BOGUS"], "source": "gnu"},
+    {"id": "bad-column-bytes", "argv": ["-o", {"hex": "555549442c65ff78"}], "source": "gnu"}
   ]
 }

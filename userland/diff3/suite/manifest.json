@@ -81,6 +81,13 @@
       "fixture": "extra"
     },
     {"id": "missing", "argv": ["mine", "base", "absent"], "source": "gnu", "fixture": "sample"},
-    {"id": "missing-operand", "argv": ["mine", "base"], "source": "gnu", "fixture": "sample"}
+    {"id": "missing-operand", "argv": ["mine", "base"], "source": "gnu", "fixture": "sample"},
+    {"id": "binary", "argv": ["bin", "base", "theirs"], "source": "gnu", "fixture": "binary"},
+    {"id": "binary-same", "argv": ["bin", "bin", "bin"], "source": "gnu", "fixture": "binary"},
+    {"id": "binary-text", "argv": ["-a", "bin", "base", "theirs"], "source": "gnu", "fixture": "binary"},
+    {"id": "stdin-twice", "argv": ["-", "-", "theirs"], "source": "gnu", "fixture": "sample"},
+    {"id": "stdin-theirs", "argv": ["mine", "-", "-"], "source": "gnu", "fixture": "sample"},
+    {"id": "missing-both", "argv": ["mine", "absent", "absent2"], "source": "gnu", "fixture": "sample"},
+    {"id": "extra-operand", "argv": ["mine", "base", "theirs", {"hex": "65ff78"}], "source": "gnu", "fixture": "sample"}
   ]
 }

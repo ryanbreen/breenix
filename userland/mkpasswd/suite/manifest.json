@@ -27,6 +27,7 @@
       ],
       "source": "gnu"
     },
-    {"id": "bad-method", "argv": ["-m", "nosuch", "secret"], "source": "gnu"}
+    {"id": "bad-method", "argv": ["-m", "nosuch", "secret"], "source": "gnu"},
+    {"id": "bad-method-bytes", "argv": ["-m", {"hex": "65ff78"}, "secret"], "source": "gnu"}
   ]
 }
