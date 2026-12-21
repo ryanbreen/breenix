@@ -627,8 +627,9 @@ pub(super) fn modes(arg: u64, len: u64) -> Result<u64, i64> {
 pub(super) fn set_mode(arg: u64, len: u64) -> Result<u64, i64> {
     let tgid = caller()?;
     let text = !owner(tgid);
-    let root = text && crate::process::privilege::current_identity().is_ok_and(|c| c.euid == 0);
-    if text && (!root || !with_core(|c| c.display.stack.is_empty()).unwrap_or(false)) {
+    // The first mode set, before anyone owns the display: root or the seat's owner.
+    let permitted = text && crate::fs::devfs::seat::admit_current().is_some();
+    if text && (!permitted || !with_core(|c| c.display.stack.is_empty()).unwrap_or(false)) {
         return Err(EPERM);
     }
     let detailed = len == core::mem::size_of::<abi::ModeReport>() as u64;
@@ -650,7 +651,7 @@ pub(super) fn set_mode(arg: u64, len: u64) -> Result<u64, i64> {
         }
         if text {
             let select = || {
-                let mode = with_core(|c| super::text_mode::select(&c.display.modes, a.index, root,
+                let mode = with_core(|c| super::text_mode::select(&c.display.modes, a.index, permitted,
                     c.display.stack.is_empty())).ok_or(ENODEV)??;
                 // Hold the canvas before acquiring the GPU transition. The
                 // renderer can finish its in-flight pass without waiting on us.

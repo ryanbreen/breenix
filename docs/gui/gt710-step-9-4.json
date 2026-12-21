@@ -4,12 +4,12 @@
   "boardMilestone": "25.4",
   "title": "Full native acceptance (plan PR 9.4)",
   "basis": "origin/main 37bea492 (2026-11-01), docs/suites/breengel.json manifest order; cumulative",
-  "added": 3,
-  "total": 401,
+  "added": 8,
+  "total": 406,
   "reasons": {
     "isolation": {
-      "added": 2,
-      "why": "x86 still dispatches syscalls 410-412 (kernel/src/syscall/handler.rs:494-496) and fb_draw answers EINVAL, not ENOSYS; retiring the x86 CPU framebuffer path makes both pass."
+      "added": 7,
+      "why": "x86 still dispatches syscalls 410-412 (kernel/src/syscall/handler.rs:494-496) and fb_draw answers EINVAL, not ENOSYS; retiring the x86 CPU framebuffer path makes both pass. The five console-seat cases (seat-unowned-refused, seat-owner-admitted, seat-assign-revokes, seat-assign-root-only, and window-owner-uid) joined the manifest after steps 9.1 to 9.3 were fixed, so they enter here."
     },
     "composition": {
       "added": 1,
@@ -321,6 +321,11 @@
     "isolation/killable",
     "isolation/quiet-errors",
     "isolation/controls-latched",
+    "isolation/seat-unowned-refused",
+    "isolation/seat-owner-admitted",
+    "isolation/seat-assign-revokes",
+    "isolation/seat-assign-root-only",
+    "isolation/window-owner-uid",
     "composition/compose-position",
     "composition/compose-overlap",
     "composition/compose-offscreen",

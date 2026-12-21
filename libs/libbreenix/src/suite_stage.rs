@@ -1639,9 +1639,11 @@ pub(super) fn begin() -> Result<(), String> {
     if let Some(s) = SHOW.lock().unwrap().as_mut() { s.measured = Some((serial, s.requested)); }
     Ok(())
 }
-/// The cases whose property is the kernel's screen itself, or the depth of the ownership
-/// stack: they start above the kernel's screen (ruling B29).
-const ABOVE_KERNEL_SCREEN: [&str; 3] = ["composition/ownership-stack", "panel/kernel-screens", "panel/boot-ribbon"];
+/// The cases whose property is the kernel's screen itself, the depth of the ownership
+/// stack, or the first mode set, which needs an empty stack: they start above the kernel's
+/// screen (ruling B29).
+const ABOVE_KERNEL_SCREEN: [&str; 5] = ["composition/ownership-stack", "panel/kernel-screens", "panel/boot-ribbon",
+    "isolation/seat-unowned-refused", "isolation/seat-owner-admitted"];
 /// Before a case runs (ruling B29): the stage keeps the display, and the case's own
 /// takeover nests above it, so the matrix stays on screen until the case presents and is
 /// restored when it ends, without the console showing between cases. The cases above the

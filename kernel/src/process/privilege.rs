@@ -47,8 +47,8 @@ pub enum Operation {
     KernelLog,
     /// Reading or controlling the tracing framework (`/proc/trace`).
     Trace,
-    /// The sound device. Until a login session owns its devices (the main
-    /// path's graphical login), only root plays sound.
+    /// The sound device. Root plays sound, and so does the owner of the
+    /// console seat (`fs::devfs::seat`), which `syscall::audio` admits.
     Audio,
     /// Revoking the controlling terminal from the descriptions open on it
     /// (vhangup), which getty does before each login.

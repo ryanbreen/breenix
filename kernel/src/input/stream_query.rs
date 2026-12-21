@@ -55,7 +55,8 @@ pub fn try_ledger() -> Result<alloc::string::String, i32> {
             8 => "gesture-cancelled",
             9 => "overflow",
             10 => "ring-full",
-            _ => "compositor-died",
+            11 => "compositor-died",
+            _ => "seat-revoked",
         };
         let _ = writeln!(out, "{serial} {name} {} {why}", d.window);
     }

@@ -5,6 +5,7 @@ pub(crate) mod kit;
 pub(crate) mod handoff;
 mod windows;
 mod isolation;
+mod seat;
 pub(crate) mod composition;
 mod events;
 mod scanout;
