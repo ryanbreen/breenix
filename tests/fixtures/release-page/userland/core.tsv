@@ -1,7 +1,0 @@
-# command
-echo
-gzip
-uname
-# Dispatcher and support packages
-crates/bu
-crates/bu-sys

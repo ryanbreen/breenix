@@ -61,7 +61,6 @@ def check_core():
 # keeps a copy of this file, and its copy loses the marked line at the cut, when
 # tools/breplay moves to Wonderland (scripts/wonderland-import.py --cut).
 PROBES = {}
-PROBES["probe"] = ROOT / "tools/breplay/Cargo.toml"  # wonderland: cut
 
 
 def replay(package, staged, original):
