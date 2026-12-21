@@ -154,9 +154,14 @@ fn main() {
     // running system's /tmp, /run and /etc, so it leaves them as they are.
     if pid == 1 && !sequence_entry {
         match libbreenix::etc_reconcile::prepare(std::path::Path::new("/")) {
-            Ok(conflicts) => for name in conflicts {
-                println!("[etc-reconcile] kept local /etc/{}; wrote .factory sibling", name);
-            },
+            Ok(report) => {
+                for name in &report.conflicts {
+                    println!("[etc-reconcile] kept local /etc/{}; wrote .factory sibling", name);
+                }
+                if let Some(line) = report.restored_line() {
+                    println!("{line}");
+                }
+            }
             Err(why) => println!("[init] layout preparation failed; continuing boot: {}", why),
         }
     }

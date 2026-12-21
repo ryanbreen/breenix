@@ -1065,8 +1065,10 @@ pub fn log(root: &Path, record: &super::session::Record<'_>) -> Result<()> {
 
 /// Add required factory system entries through the same lock and publication
 /// protocol as the tools. Existing lines, including disabled ones, win.
-pub fn reconcile_system(root: &Path, checkpoint: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+/// Returns the rows added back, as `FILE NAME` in publication order.
+pub fn reconcile_system(root: &Path, checkpoint: &mut dyn FnMut() -> Result<()>) -> Result<Vec<String>> {
     let _lock = Lock::acquire(root)?;
+    let mut restored = Vec::new();
     // Shadow first for new entries, just as useradd; this also seeds an absent
     // database before the general factory reconciler handles ordinary defaults.
     for (name, mode) in [("shadow", 0o600), ("group", 0o644), ("passwd", 0o644)] {
@@ -1083,6 +1085,7 @@ pub fn reconcile_system(root: &Path, checkpoint: &mut dyn FnMut() -> Result<()>)
             Err(e) => return Err(e.to_string()),
         };
         let mut merged = present.clone().unwrap_or_default();
+        let mut added = Vec::new();
         for line in incoming.lines() {
             let valid = match name {
                 "passwd" => parse::Passwd::parse(line.as_bytes()).is_some(),
@@ -1103,11 +1106,13 @@ pub fn reconcile_system(root: &Path, checkpoint: &mut dyn FnMut() -> Result<()>)
                 }
                 merged.extend_from_slice(line.as_bytes());
                 merged.push(b'\n');
+                added.push(format!("{name} {}", line_name(line)));
             }
         }
         if present.as_ref() != Some(&merged) {
             replace(root, name, &merged, mode, checkpoint)?;
+            restored.append(&mut added);
         }
     }
-    Ok(())
+    Ok(restored)
 }

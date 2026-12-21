@@ -304,7 +304,7 @@ impl Drop for Scratch {
     }
 }
 
-/// Hold the writer lock throughout. Stage every file before publishing,
+/// Hold the writer lock throughout. Stage each file before publishing,
 /// and restore the original bytes on a reported rename or sync failure.
 pub fn replace_set(
     root: &Path,
