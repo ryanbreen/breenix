@@ -54,8 +54,10 @@ impl Mem {
         unsafe { &*self.page_ptr(0).cast::<breengel_abi::TreeReaderState>() }
     }
 
-    pub fn map_reader(self: &Arc<Self>, status: Arc<Mem>) -> Result<u64, i32> {
-        let lease = Arc::try_new(super::readers::Reader::attach(status)).map_err(|_| ENOMEM)?;
+    /// Map the memory read-only into the caller as one tree reader, counted in `status`. A
+    /// nonzero `grant` ties the mapping to that compositor claim (`revoke_claim`).
+    pub fn map_reader(self: &Arc<Self>, status: Arc<Mem>, grant: u64) -> Result<u64, i32> {
+        let lease = Arc::try_new(super::readers::Reader::attach(status, grant)).map_err(|_| ENOMEM)?;
         crate::ipc::shmem::map_window_reader(&self.obj, self.len, lease).map_err(|e| e as i32)
     }
 
@@ -156,6 +158,63 @@ pub fn unmap(mem: &Mem, start: u64) {
         {
             return;
         }
+    }
+}
+
+/// Remove every page thread group `holder` has faulted in through a tree mapping made with
+/// claim `grant`, which has ended. Pages are removed a batch at a time with the space's locks
+/// dropped between batches; a fault cannot put one back, because `ipc::shmem::resolve_page`
+/// refuses an ended reader (`readers::Reader::ended`) under the same page-table lock. No
+/// registry lock or PROCESS_MANAGER held.
+pub fn revoke_claim(holder: u64, grant: u64) {
+    use crate::memory::process_memory::Revoked;
+    const BATCH: usize = 64;
+    debug_assert!(!super::readers::grant_live(grant));
+    // Every thread of a group runs on one address space.
+    let Some(space) = crate::process::with_process_manager(|manager| {
+        manager.iter_processes().find_map(|(pid, process)| {
+            (process.thread_group_id.unwrap_or(pid.as_u64()) == holder)
+                .then(|| process.address_space.clone())
+                .flatten()
+        })
+    })
+    .flatten() else {
+        return;
+    };
+    loop {
+        let mapping = space.read();
+        let mut tables = space.tables();
+        let Some(table) = tables.table.as_deref_mut() else {
+            return;
+        };
+        let mut removed = 0;
+        'vmas: for vma in mapping.vmas.iter() {
+            let made_with_grant = vma.shm.as_ref()
+                .and_then(|m| m.tree_reader.as_ref())
+                .is_some_and(|reader| reader.grant() == grant);
+            if !made_with_grant {
+                continue;
+            }
+            let mut cursor = vma.start.as_u64();
+            while let Some(page) = table.next_mapped_page(cursor, vma.end.as_u64()) {
+                cursor = page.start_address().as_u64() + PAGE_SIZE;
+                // A descriptor whose custody record disagrees is cleared and flushed by
+                // `revoke_page` itself; either way no translation is left.
+                if let Ok(Revoked::Leaf(leaf)) = table.revoke_page(page) {
+                    leaf.flush().release();
+                }
+                removed += 1;
+                if removed == BATCH {
+                    break 'vmas;
+                }
+            }
+        }
+        drop(tables);
+        drop(mapping);
+        if removed < BATCH {
+            return;
+        }
+        crate::task::scheduler::yield_current();
     }
 }
 

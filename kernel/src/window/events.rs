@@ -246,6 +246,9 @@ pub fn completed() {
 pub struct PresentationFile {
     queue: Arc<WaitQueueHead>,
     read: core::sync::atomic::AtomicU64,
+    /// The compositor claim it was opened through, or 0 when root opened it. Checked on each
+    /// use: once that claim ends, a read is refused and poll reports a hang-up.
+    grant: u64,
 }
 impl core::fmt::Debug for PresentationFile {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -253,13 +256,18 @@ impl core::fmt::Debug for PresentationFile {
     }
 }
 impl PresentationFile {
-    pub fn new() -> Result<Self, i32> {
+    pub fn new(grant: u64) -> Result<Self, i32> {
         let queue = if let Some(queue) = COMPLETION_QUEUE.get() { queue.clone() } else {
             let queue = Arc::try_new(WaitQueueHead::new()).map_err(|_| breengel_abi::errno::ENOMEM)?;
             COMPLETION_QUEUE.call_once(|| queue).clone()
         };
         Ok(Self { queue, read: core::sync::atomic::AtomicU64::new(
-            COMPLETIONS.load(core::sync::atomic::Ordering::Acquire)) })
+            COMPLETIONS.load(core::sync::atomic::Ordering::Acquire)), grant })
+    }
+
+    /// Whether the claim it was opened through still lives (always, for root's).
+    fn admitted(&self) -> bool {
+        self.grant == 0 || super::readers::grant_live(self.grant)
     }
 }
 impl crate::ipc::object::IpcFile for PresentationFile {
@@ -270,13 +278,17 @@ impl crate::ipc::object::IpcFile for PresentationFile {
         st.st_blksize = 4096;
     }
     fn poll_events(&self) -> i16 {
-        if COMPLETIONS.load(core::sync::atomic::Ordering::Acquire)
+        // A claim's end is a completion (`ops::claim_ended`), which wakes this queue.
+        if !self.admitted() {
+            crate::ipc::poll::events::POLLHUP
+        } else if COMPLETIONS.load(core::sync::atomic::Ordering::Acquire)
             != self.read.load(core::sync::atomic::Ordering::Acquire) {
             crate::ipc::poll::events::POLLIN
         } else { 0 }
     }
     fn poll_queue(&self) -> Option<Arc<WaitQueueHead>> { Some(self.queue.clone()) }
     fn read(&self, buf: u64, count: usize) -> Result<u64, u64> {
+        if !self.admitted() { return Err(breengel_abi::errno::EPERM as u64); }
         if count < 8 { return Err(breengel_abi::errno::EINVAL as u64); }
         let generation = COMPLETIONS.load(core::sync::atomic::Ordering::Acquire);
         crate::syscall::userptr::copy_to_user(buf as *mut u64, &generation)
