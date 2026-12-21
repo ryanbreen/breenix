@@ -1,5 +1,6 @@
 //! Process selectors from pgrep(1) and killall(1). All patterns and output
 //! stay in the byte domain, including arguments read from proc_pid_cmdline(5).
+#![forbid(unsafe_code)]
 mod killall;
 mod select;
 #[cfg(test)]

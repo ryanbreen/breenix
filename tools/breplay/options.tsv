@@ -92,7 +92,6 @@ mke2fs,mkfs-ext2,mkfs.ext2	-t -L -m -b -N	-t: -L: -m: -b: -N: -c -C: -d: -D -e: 
 e2fsck,fsck-ext2,fsck.ext2	-f -y -n -p	-f -y -n -p -a -b: -B: -c -C: -d -D -E: -F -j: -k -l: -L: -r -t -v -V -z:
 #witness	fsck-minix	-a	auto	-a	disk
 #witness	fsck-minix	-r	repair	-r	disk
-#witness	init	@level	reload	q
 #witness	telinit	@level	reload	q
 #witness	nologin	@no-args	no-args
 #witness	tracepath	-l	length	-4	-n	-m	2	-p	44444	-l	-1	invalid
@@ -359,7 +358,6 @@ vlock	-a -c	-a,--all -c,--current -n,--new -s,--disable-sysrq -t:,--timeout: -h,
 deluser	--system --group	--system --group --remove-home --remove-all-files --backup --backup-to: --backup-suffix: --only-if-empty --quiet --verbose --debug
 addgroup	--system	--system --group --gid: --firstgid: --lastgid: --allow-bad-names --home: --shell: --disabled-password --disabled-login --quiet --verbose --debug
 delgroup	--system	--system --group --only-if-empty --quiet --verbose --debug
-init	@level	@level
 shutdown	-h -r -c -P -k	-a -k -r -h -P -H -f -F -n -c -q -Q -t:
 reboot	-f -p	-f -p -w -d -n -i -h
 halt	-f -p	-f -p -w -d -n -i -h
@@ -435,10 +433,8 @@ ps	@aux -e -f -o --sort -p -u --forest -L	@aux -A -a -d -e -N,--deselect -C: -G:
 pstree	-p -a -u -h -s	-a,--arguments -A,--ascii -c,--compact-not -C:,--color: -g,--show-pgids -G,--vt100 -h,--highlight-all -H:,--highlight-pid: -k,--kthreads -l,--long -n,--numeric-sort -N:,--ns-sort: -p,--show-pids -P,--show-paths -s,--show-parents -S,--ns-changes -t,--thread-names -T,--hide-threads -u,--uid-changes -U,--unicode -V,--version -Z,--security-context
 pwdx	@pid	-V,--version -h,--help @pid
 runlevel	@no-args	@no-args
-setconsole	@device	-r,--reset @device
 setfont	@font -O	-N:,--default8x: --font-height: -d,--double -o:,--output-font: -om:,--output-consolemap: -ou:,--output-unicodemap: -O:,--output-fullfont: -m:,--consolemap: -u:,--unicodemap: -C:,--console: -f,--force -R,--reset -v,--verbose -V,--version -h,--help @font
 setkeycodes	@scancode-keycode	-C:,--console: -V,--version -h,--help @scancode-keycode
-setlogcons	@vt	-C:,--console: -V,--version -h,--help @vt
 showkey	-k -s -a	-h,--help -s,--scancodes -k,--keycodes -a,--ascii -V,--version
 stdbuf	-o -e	-i:,--input: -o:,--output: -e:,--error: --help --version
 sysctl	-a -w -p -n	-n,--values -e,--ignore -N,--names -q,--quiet -w,--write -p?,--load?,-f? -a,--all,-A,-X --deprecated -b,--binary --system -r:,--pattern: -h,--help,-d -V,--version -o -x

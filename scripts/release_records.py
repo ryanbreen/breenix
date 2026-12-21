@@ -1,4 +1,10 @@
-"""Store a breplay result from stdin, or convert a saved btest summary."""
+"""Store a breplay result from stdin.
+
+This module is shared: Wonderland's release page and Breenix's shell acid battery both
+import it, and it holds only host-neutral code that reads no path Breenix alone keeps.
+Converting a Breenix guest's btest summary is Breenix's, in a module of its own that
+imports this one (DEV-602(2)(c)).
+"""
 import argparse
 from dataclasses import dataclass
 import json
@@ -21,6 +27,13 @@ ACID_REFERENCES = ("dash", "bash --posix")
 # Smoosh's own runner, whose rules decide its score, at the commit that the cases come from.
 SMOOSH_RUNNER = ("https://github.com/mgree/smoosh/blob/cc67dbe6a4953e51431997eac025b5e3f46c3d2d"
                  "/tests/shell_tests.sh")
+# breplay's option inventory and manifest. Breenix keeps a copy of this file for its shell
+# acid battery, and its copy loses the marked lines at the cut, when tools/breplay moves to
+# Wonderland (scripts/wonderland-import.py --cut). Without them it has no inventory, and
+# refuses to save option records.
+BREPLAY = {}
+BREPLAY["options"] = ROOT / "tools/breplay/options.tsv"  # wonderland: cut
+BREPLAY["manifest"] = ROOT / "tools/breplay/Cargo.toml"  # wonderland: cut
 
 
 @dataclass(frozen=True)
@@ -30,13 +43,14 @@ class Inventory:
 
 
 # Keep the raw spelling inventory for validating each individual record.
-# Only the release page combines evidence across names in the same run.
-def inventories():
+# Only the release page combines evidence across names in the same run. The text is
+# options.tsv's, or that with a host repository's own rows after it.
+def inventories(text):
     families = {}
     local = {}
     witnesses = {}
     result = {}
-    for line in (ROOT / "tools/breplay/options.tsv").read_text().splitlines():
+    for line in text.splitlines():
         if line.startswith(("#alias\t", "#family\t")):
             kind, command, family, names, *fields = line.split("\t")
             if command in families:
@@ -76,7 +90,8 @@ def inventories():
     return result, families, local, witnesses
 
 
-OPTIONS, ALIASES, LOCAL, WITNESSES = inventories()
+OPTIONS, ALIASES, LOCAL, WITNESSES = {}, {}, {}, {}
+OPTIONS, ALIASES, LOCAL, WITNESSES = inventories(BREPLAY["options"].read_text())  # wonderland: cut
 
 
 def workspace_commands():
@@ -143,57 +158,9 @@ def save(record, commit):
     print(dest, file=sys.stderr)
 
 
-def guest(summary):
-    """Read the final btest summary, never the stream of progress events."""
-    tree = summary["tree"]
-    if (summary["kind"] != "summary" or summary["unknown"] or tree["dirty"] is not False
-            or not re.fullmatch(COMMIT, tree["commit"]) or "error" in summary or "reportError" in summary):
-        raise ValueError("expected a clean btest summary with known packages")
-    links = bool(summary.get("links"))
-    binaries = set()
-    suites = {}
-    for suite in summary["suites"]:
-        command = suite["pkg"]
-        if (not re.fullmatch(r"[a-z0-9]+(?:[-_][a-z0-9]+)*", command) or command in suites
-                or "status" in suite or "error" in suite or "recordError" in suite
-                or ("binary" in suite) != links or ("build" in suite) == links
-                or not links and suite["build"]["status"] != "ok" or not suite["cases"]):
-            raise ValueError("expected one fresh build, or installed binary, and case record per command")
-        if links:
-            if not re.fullmatch(r"[0-9a-f]{64}", suite["binary"]["sha256"]):
-                raise ValueError("invalid binary digest")
-            binaries.add(suite["binary"]["sha256"])
-        cases = {}
-        for row in suite["cases"]:
-            case = row["id"]
-            if case in cases or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", case):
-                raise ValueError("invalid or repeated guest case")
-            status = {"pass": "pass", "fail": "fail", "error": "fail"}[row["status"]]
-            cases[case] = (status, None)
-        passed = sum(status == "pass" for status, _ in cases.values())
-        if (suite["passed"], suite["failed"]) != (passed, len(cases) - passed):
-            raise ValueError("guest counts disagree with cases")
-        suites[command] = cases
-    if not suites or sorted(suites) != sorted(summary["selection"]):
-        raise ValueError("guest suites disagree with selection")
-    binary = None
-    if links:
-        binary, = binaries
-    return tree["commit"], suites, binary
-
-
-def check_binary(binary, arch):
-    """The stamp names the synced sources, not the installed file that a links run measured."""
-    subprocess.run([sys.executable, ROOT / "scripts/userspace-manifest.py", "check", "--arch", arch],
-                   check=True, cwd=ROOT, stdout=sys.stderr)
-    built = ROOT / "userspace/programs" / ("aarch64" if arch == "aarch64" else "") / ".userspace-manifest.json"
-    if json.loads(built.read_text())["elfs"]["bu.elf"] != binary:
-        raise ValueError("the binary this run measured is not the bu built from its commit")
-
-
 def build_matcher():
     # Build the native matcher from this checkout. It only parses manifests.
-    manifest = ROOT / "tools/breplay/Cargo.toml"
+    manifest = BREPLAY["manifest"]
     subprocess.run([sys.executable, ROOT / "scripts/host_safety.py", "check",
                     "--manifest-path", manifest, "-p", "breplay"], check=True, cwd=ROOT)
     target = subprocess.check_output(["rustc", "--print", "host-tuple"], text=True).strip()
@@ -203,28 +170,6 @@ def build_matcher():
     runner, = [item["executable"] for item in map(json.loads, build.splitlines())
                if item.get("executable") and item["target"]["name"] == "breplay"]
     return runner
-
-
-def save_guest(commit, suites, arch, binary):
-    # A links run is checked against the whole guest build, so no source may differ.
-    inputs = [] if binary else ["--", "userland", "tools/breplay"]
-    if (subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip() != commit
-            or subprocess.check_output(["git", "status", "--porcelain", *inputs], cwd=ROOT)):
-        raise ValueError("guest commit differs from checkout")
-    if binary:
-        check_binary(binary, arch)
-    suites = {command: cases for command, cases in suites.items() if command in OPTIONS}
-    if not suites:
-        return
-    runner = build_matcher()
-    form = {"form": "bu", "binary": binary} if binary else {"form": "individual"}
-    for command, cases in suites.items():
-        output = subprocess.check_output([runner, "--option-map", ROOT / "userland" / command / "suite"])
-        options = coverage(command, cases, json.loads(output))
-        rows = [dict(id=case, status=status, detail=None) for case, (status, _) in cases.items()]
-        passed = sum(row["status"] == "pass" for row in rows)
-        save(dict(host="breenix", arch=arch, **form, program=command, cases=rows, options=options,
-                  passed=passed, failed=len(rows) - passed, unsupported=0), commit)
 
 
 def tally_acid(cases):
@@ -275,9 +220,11 @@ def check_acid_suites(suites, version):
 
 
 def save_acid(record):
-    """Put one run's score beside the release's other published records."""
+    """Put one run's score in the records cache, beside the replay records of its commit.
+    The release page reads the records it is given, so a release copies this folder
+    beside its manifest (docs/portable/release-page.md)."""
     check_acid(record)
-    folder = ROOT / "docs/portable/releases" / record["commit"][:8] / "shell-acid"
+    folder = CACHE / record["commit"] / "shell-acid"
     # The standalone generator scores seeds. The battery replays reduced scripts.
     if record["format"] == 1 and set(record["suites"]) == {"fuzz"}:
         folder /= "seeds"
@@ -291,30 +238,10 @@ def save_acid(record):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--commit", help="full Breenix commit of the host build")
-    parser.add_argument("--btest", type=Path, help="convert a saved guest summary to a case table on stdout")
-    parser.add_argument("--arch", choices=("aarch64", "x86_64"), help="also cache guest option records")
-    parser.add_argument("--form", choices=("bu", "individual"), default="individual")
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--commit", required=True, help="full commit of the host build")
     args = parser.parse_args()
-    if args.btest:
-        commit, suites, binary = guest(json.loads(args.btest.read_text()))
-        if args.commit and args.commit != commit:
-            parser.error("guest commit mismatch")
-        if args.arch and (args.form == "bu") != bool(binary):
-            parser.error("a run through links has the bu form, and a built suite the individual form")
-        if binary and not args.arch:
-            parser.error("a run through links needs --arch, to check its binary against that build")
-        if args.arch:
-            save_guest(commit, suites, args.arch, binary)
-        print(*CASE_FIELDS, sep="\t")
-        for command, cases in suites.items():
-            for case, (status, _) in cases.items():
-                print(command, case, status, "-", commit, sep="\t")
-    elif args.commit and not args.arch:
-        save(json.load(sys.stdin), args.commit)
-    else:
-        parser.error("supply --commit for breplay or --btest for a guest summary")
+    save(json.load(sys.stdin), args.commit)
 
 
 if __name__ == "__main__":

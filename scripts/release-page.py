@@ -27,8 +27,22 @@ from release_records import (ACID_REFERENCES, ACID_SUITES, ALIASES, CASE_FIELDS,
                              SMOOSH_RUNNER, WITNESSES, build_matcher, check_acid, coverage, directory)
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools/speedbench"))
-from bench import ALL_ROWS, ROWS
+
+
+def speed_rows(path):
+    """speedbench's rows in the table both repositories keep: every row a run can record,
+    and the default-thread rows the bar scores (a single-thread twin is not scored)."""
+    every, scored = {}, {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith("#"):
+            name, _, _, options = line.split("\t")[:4]
+            every[name] = None
+            if "threads=single" not in options.split():
+                scored[name] = None
+    return every, scored
+
+
+ALL_ROWS, ROWS = speed_rows(ROOT / "scripts/speedbench-rows.tsv")
 
 UNEXPLAINED = "no recorded reason"
 # The daily options that need root or change other processes.

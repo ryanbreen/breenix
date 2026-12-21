@@ -1,4 +1,5 @@
 //! lsipc(1). Use the same IPC_INFO and STAT_ANY enumeration as ipcs.
+#![forbid(unsafe_code)]
 use bu_sys::sysinfo::{ipc_ctl, ipc_entries, Ipc, Query};
 use std::{
     ffi::OsString,

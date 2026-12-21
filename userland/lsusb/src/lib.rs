@@ -1,5 +1,6 @@
 //! lsusb(8). The descriptor files carry the wire data. The K20 inventory
 //! adds topology, driver bindings and strings without control transfers.
+#![forbid(unsafe_code)]
 mod descriptors;
 mod inventory;
 

@@ -1,4 +1,5 @@
 //! pslog(1). Inspect descriptor links without opening their targets.
+#![forbid(unsafe_code)]
 use std::{
     ffi::OsString,
     io::{self, Write},

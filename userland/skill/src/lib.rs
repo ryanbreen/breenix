@@ -1,4 +1,5 @@
 //! procps skill(1) and snice(1). Resolve every selector before acting.
+#![forbid(unsafe_code)]
 use bu_proc::Proc;
 use bu_sys::{
     process::{setpriority, Scope},

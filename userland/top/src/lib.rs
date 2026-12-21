@@ -1,4 +1,5 @@
 //! Task monitor from top(1), sections 1 through 6.
+#![forbid(unsafe_code)]
 mod config;
 mod fields;
 mod frame;

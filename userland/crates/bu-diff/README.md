@@ -48,8 +48,8 @@ for the dense cases.
 
 ## Reproducing the search budgets and placements
 
-From the checkout root with Git history and the Debian bcapture images
-available, build the release binaries for bcapture, diff and patch.
+From the checkout root with the Debian bcapture images available, build
+the release binaries for bcapture, diff and patch.
 Use a new scratch directory. Capture once and reuse it for comparisons.
 
 ```sh
@@ -62,8 +62,12 @@ nice -n 15 python3 "$test_file" target/history - check-diff
 nice -n 15 python3 "$test_file" target/history - check-patch
 ```
 
-The test takes 600 modified Rust file pairs from the paths listed in
-`revisions()` at 758cc80290de. It computes shortest distances independently
+The test takes 600 modified Rust file pairs from
+`tests/data/history.tar.xz`, members `NNN/before` and `NNN/after` in
+order. They are the first 600 non-merge modifications, newest first, of
+the Rust sources under `userland`, `xtask/src`, `tools/bdev/src`,
+`tools/bcapture/src` and `userspace/programs` in Breenix's history at
+758cc80290de, so the test needs no Git history. It computes shortest distances independently
 of bu-diff. With two frontiers, the required depth is half the distance
 rounded up. The raw 99th percentile is 155. After excluding absent rows
 the maximum is 51. Moving the first half, third or quarter of each old

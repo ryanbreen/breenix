@@ -1,4 +1,5 @@
 //! pwdx(1), proc_pid_cwd(5). Keep symlink contents as bytes.
+#![forbid(unsafe_code)]
 use bu_proc::Proc;
 use std::io::{self, Write};
 fn run(p: &Proc, args: &[&[u8]], out: &mut dyn Write, err: &mut dyn Write) -> io::Result<u8> {

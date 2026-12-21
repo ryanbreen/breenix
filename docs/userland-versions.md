@@ -20,9 +20,12 @@ for example `ip`, `netstat`, `route`, `ss`, `setfont`, `ps`, `chsh`, `chfn`,
 `--version` works for them as well. The version goes up only when the command
 changes, so it tells you whether a box runs the bytes you expect.
 
-`crates/bu-versions` checks the first line of every installed name's
-`--version` against its manifest. Run `python3 crates/bu-versions/generate.py`
-in `userland/` after adding, removing, or renaming a command.
+`crates/bu-versions` runs `NAME --version` for the installed Wonderland names
+in its table and compares the first line with the name's manifest. Breenix's own
+programs (the members of `userland/Cargo.breenix.toml`) are left out of its table
+and its dependencies, so Wonderland's workspace resolves without them. Run
+`python3 crates/bu-versions/generate.py` in `userland/` after adding, removing, or
+renaming a command.
 
 ## The command that does not print a version
 

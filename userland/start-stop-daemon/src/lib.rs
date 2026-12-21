@@ -1,4 +1,5 @@
 //! start-stop-daemon
+#![forbid(unsafe_code)]
 #[cfg(test)]
 mod tests;
 use bu_opt::{Arg, Parsed, Spec};

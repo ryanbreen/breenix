@@ -1,4 +1,5 @@
 //! kbd_mode(1). Mode values and authority per console contract §9.3.
+#![forbid(unsafe_code)]
 use bu_keyboard::*;
 use std::{
     ffi::OsStr,

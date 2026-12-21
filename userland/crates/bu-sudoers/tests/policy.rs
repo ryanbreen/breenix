@@ -413,7 +413,7 @@ fn the_migration_keeps_every_decision() {
 
 #[test]
 fn images_ship_the_migrated_stock_policy() {
-    let script = include_str!("../../../../scripts/install-layout.sh");
+    let script = include_str!("data/install-layout.sh");
     let (_, rest) = script.split_once("<<'SUDOERS'\n").unwrap();
     let (shipped, _) = rest.split_once("SUDOERS\n").unwrap();
     let stock = parse_policy("permit %wheel as root nopass\n").unwrap();

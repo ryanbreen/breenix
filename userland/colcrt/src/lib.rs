@@ -1,5 +1,6 @@
 //! Place glyphs on half-line rows. The compact layout keeps an initial
 //! baseline for a leading underline and drops unused rows between glyphs.
+#![forbid(unsafe_code)]
 use bu_bytes::ByteSlice;
 use std::{
     ffi::OsString,

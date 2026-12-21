@@ -1,4 +1,5 @@
 //! w(1), proc_pid_stat(5), and proc_loadavg(5).
+#![forbid(unsafe_code)]
 use bu_opt::{Arg::Flag, Parsed, Spec};
 use bu_proc::{Proc, Stat};
 use bu_utmp::{self as db, column};

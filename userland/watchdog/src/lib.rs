@@ -1,4 +1,5 @@
 //! watchdog(8) device feeder and watchdog.conf(5) timing settings.
+#![forbid(unsafe_code)]
 use bu_opt::{
     Arg::{Flag, Required},
     Spec,

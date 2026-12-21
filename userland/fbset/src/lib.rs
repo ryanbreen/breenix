@@ -1,6 +1,7 @@
 //! fbset(1), fb.modes(5), xorg.conf(5) Monitor and Display sections,
 //! and docs/console/contract.md §1.5. MODES publishes sizes and scale,
 //! so only a database can supply dot clocks and sync intervals for X.
+#![forbid(unsafe_code)]
 #[cfg(test)]
 mod tests;
 use bu_sys::console::{self, Display};

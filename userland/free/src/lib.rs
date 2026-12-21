@@ -1,4 +1,5 @@
 //! free(1) units, fields and sampling. proc_meminfo(5) supplies KiB.
+#![forbid(unsafe_code)]
 use bu_proc::Counters;
 use std::time::Duration;
 #[derive(Default)]

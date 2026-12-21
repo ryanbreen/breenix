@@ -1,4 +1,5 @@
 //! prtstat(1), with one-based field numbers from proc_pid_stat(5).
+#![forbid(unsafe_code)]
 use bu_proc::{Proc, Stat};
 use std::{
     ffi::OsString,

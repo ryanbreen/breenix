@@ -9,6 +9,7 @@
 //! protocol: the `.pwd.lock` record lock, `NAME+` scratch files, and the
 //! journal directory under etc. The C-library calls go through bu-sys, so
 //! this crate builds the same way on Breenix, Linux, and macOS.
+#![forbid(unsafe_code)]
 pub mod journal;
 pub mod parse;
 pub mod policy;

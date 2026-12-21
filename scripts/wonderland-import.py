@@ -7,6 +7,12 @@
     scripts/wonderland-import.py --check [--repo CLONE]    the guard
     scripts/wonderland-import.py --split                   print Wonderland's userland/Cargo.toml
     scripts/wonderland-import.py --owned-paths             print Breenix's paths under the roots
+    scripts/wonderland-import.py --carve-paths             print what Wonderland's first commit
+                                                           takes (less the owned and generated rows)
+    scripts/wonderland-import.py --cut-paths               print what the cut deletes from Breenix
+    scripts/wonderland-import.py --carve-check             list what each side of the cut would
+                                                           read from the other
+    scripts/wonderland-import.py --cut                     the cutover's Breenix side
 
 Breenix keeps a copy of Wonderland at the same paths. scripts/wonderland.tsv names the
 import roots, the paths Breenix owns under them, and the two files the import generates.
@@ -39,28 +45,50 @@ writes or removes through a symlink.
 
 The guard reads the committed tree, HEAD (git ls-tree and git cat-file), not the
 working tree. It checks that userland/Cargo.toml is Wonderland's part followed by the
-overlay, that the overlay's members are the owned packages, and that Cargo.lock is
-current (`cargo metadata --locked`). Once HEAD has userland/WONDERLAND, it also
+overlay, that the overlay's members are the owned packages, that Cargo.lock is current
+(`cargo metadata --locked`), and that no Wonderland member depends on an owned package
+for any target or kind, dev dependencies included: Breenix's tree resolves such an edge,
+but Wonderland's cannot. It holds each copies row that names a source to it: HEAD's copy
+under the root has the same blob as HEAD's Breenix source. Once HEAD has userland/WONDERLAND, it also
 recomputes the digest from HEAD's imported files and Wonderland's part of HEAD's
 manifest, so a commit that edits an imported path or Wonderland's manifest fails;
 those change only through a Wonderland commit and a new pin. It then also refuses a
 working tree that differs from HEAD under the roots, so cargo reads HEAD's files: it
 reads every file there itself and compares its bytes and mode with HEAD's blob and mode,
 so no index flag (skip-worktree, assume-unchanged) or core.fileMode=false hides one. With
---repo it also checks that the pinned commit's files and manifest are HEAD's.
+--repo it also checks that the pinned commit's files and manifest are HEAD's, and holds
+every copies row to the pinned commit: Breenix's copy is Wonderland's file at the pin
+(less its marked lines, once the cut has trimmed them), and a copy under a root is its
+Breenix source, so neither repository's copy can change alone.
+
+Until the cut, the moves, copies, and retires rows hold the rest of the carve (plan
+sections 2.2 to 2.4). --carve-check reads the code (.py, .rs, and .sh) on each side and
+lists what would cross the cut: a Wonderland file that names a path only Breenix keeps
+or includes a file Wonderland lacks (Rust gated to Breenix aside), and a file Breenix
+keeps that names a path the cut deletes. It is the cut's checklist, not a host check:
+each finding is fixed or ruled on before the snapshot.
+
+--cut is the cutover's Breenix side, on a clean tree: it deletes the moves and retires
+paths, deletes from Breenix's copies each line that ends in `# wonderland: cut` (a line
+only Wonderland's copy keeps), drops the carve rows, and stages the result for the
+caller to commit. The carve check reads Breenix's copies without the marked lines.
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
 import dataclasses
 import fnmatch
 import hashlib
+import io
+import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import tokenize
 import tomllib
 from pathlib import Path
 
@@ -104,13 +132,23 @@ class Rules:
     roots: list[bytes]
     owned: list[bytes]
     generated: list[bytes]
+    # The carve (plan sections 2.2 to 2.4), outside the roots: Wonderland's paths that
+    # Breenix deletes at the cut, paths both keep a copy of, paths Breenix deletes
+    # without moving them, and paths that stay in Breenix alone.
+    moves: list[bytes] = dataclasses.field(default_factory=list)
+    copies: list[bytes] = dataclasses.field(default_factory=list)
+    retires: list[bytes] = dataclasses.field(default_factory=list)
+    stays: list[bytes] = dataclasses.field(default_factory=list)
+    # Copies of Breenix files that Wonderland's tests read, as (copy, source): the copy
+    # is Wonderland's, under a root; the source is Breenix's, outside the carve. The guard
+    # holds each copy equal to its source, before and after the cut.
+    sources: list[tuple[bytes, bytes]] = dataclasses.field(default_factory=list)
 
     def root_of(self, path):
         return next((root for root in self.roots if path.startswith(root)), None)
 
     def is_owned(self, path):
-        return any(path == entry.rstrip(b"/") or (entry.endswith(b"/") and path.startswith(entry))
-                   for entry in self.owned)
+        return under(path, self.owned)
 
     def aliases_breenix(self, path):
         """Whether a Wonderland path would land on a Breenix-owned or generated path on a
@@ -157,21 +195,42 @@ class Rules:
         return names
 
 
+def under(path, entries):
+    """Whether path is one of entries, or inside one that is a directory (ends in /)."""
+    return any(path == entry.rstrip(b"/") or (entry.endswith(b"/") and path.startswith(entry))
+               for entry in entries)
+
+
+def relative_path(value):
+    """Whether a rules path is relative and inside the tree."""
+    return not (value.startswith(b"/") or b"//" in value or any(
+        part in (b".", b"..") for part in value.rstrip(b"/").split(b"/")))
+
+
 def load_rules(breenix):
     path = Path(breenix) / RULES
     repository, roots, owned, generated = [], [], [], []
+    carve = {kind: [] for kind in CARVE_KINDS}
+    sources = []
     for number, line in enumerate(path.read_bytes().split(b"\n"), 1):
         if not line or line.startswith(b"#"):
             continue
         fields = line.split(b"\t")
+        kind = fields[0].decode(errors="replace")
+        if kind == "copies" and len(fields) == 4 and fields[1] and fields[2]:
+            for value in fields[1:3]:
+                if not relative_path(value):
+                    raise Refused(f"{RULES}:{number}: {show(value)} is not a relative path in the tree")
+            sources.append((fields[1], fields[2]))
+            continue
         if len(fields) != 3 or not fields[1]:
-            raise Refused(f"{RULES}:{number}: expected a kind, a path, and a note, separated by tabs")
-        kind, value = fields[0].decode(errors="replace"), fields[1]
+            raise Refused(f"{RULES}:{number}: expected a kind, a path, and a note, separated by tabs "
+                          f"(a copies row may name its Breenix source after the path)")
+        value = fields[1]
         if kind == "repository":
             repository.append(value.decode())
             continue
-        if value.startswith(b"/") or b"//" in value or any(
-                part in (b".", b"..") for part in value.rstrip(b"/").split(b"/")):
+        if not relative_path(value):
             raise Refused(f"{RULES}:{number}: {show(value)} is not a relative path in the tree")
         if kind == "root":
             if not value.endswith(b"/"):
@@ -181,14 +240,24 @@ def load_rules(breenix):
             owned.append(value)
         elif kind == "generated":
             generated.append(value)
+        elif kind in carve:
+            carve[kind].append(value)
         else:
             raise Refused(f"{RULES}:{number}: unknown kind {kind}")
-    rules = Rules(repository[0] if len(repository) == 1 else "", roots, owned, generated)
+    rules = Rules(repository[0] if len(repository) == 1 else "", roots, owned, generated,
+                  carve["moves"], carve["copies"], carve["retires"], carve["stays"], sources)
     if len(repository) != 1:
         raise Refused(f"{RULES}: expected one repository row, found {len(repository)}")
     for entry in owned + generated:
         if rules.root_of(entry) is None:
             raise Refused(f"{RULES}: {show(entry)} is not under an import root")
+    outside = rules.moves + rules.copies + rules.retires + rules.stays
+    for entry in outside:
+        if under(entry, roots) or any(root.startswith(entry.rstrip(b"/") + b"/") for root in roots):
+            raise Refused(f"{RULES}: {show(entry)} is under an import root; the roots move whole")
+        for other in outside:
+            if other != entry and other.endswith(b"/") and entry.startswith(other):
+                raise Refused(f"{RULES}: {show(entry)} is inside {show(other)}")
     for entry in owned:
         if any(other != entry and other.endswith(b"/") and entry.startswith(other) for other in owned):
             raise Refused(f"{RULES}: {show(entry)} is inside another owned directory")
@@ -196,7 +265,18 @@ def load_rules(breenix):
                              (OVERLAY, "owned", owned), (PIN, "owned", owned)):
         if name not in rows:
             raise Refused(f"{RULES}: {show(name)} must be a {kind} row")
-    if len(set(roots + owned + generated)) != len(roots + owned + generated):
+    for copy, source in sources:
+        if rules.root_of(copy) is None or rules.is_owned(copy) or copy in generated:
+            raise Refused(f"{RULES}: the copy {show(copy)} is not under an import root, outside "
+                          f"the owned and generated rows; it lands in Wonderland's tree")
+        if under(source, roots):
+            raise Refused(f"{RULES}: the source {show(source)} is under an import root; a copy's "
+                          f"source is Breenix's own file")
+        if under(source, rules.moves + rules.copies + rules.retires):
+            raise Refused(f"{RULES}: the source {show(source)} is in the carve; a copy's source "
+                          f"stays in Breenix")
+    every = roots + owned + generated + outside + [copy for copy, _ in sources]
+    if len(set(every)) != len(every):
         raise Refused(f"{RULES}: a path appears twice")
     return rules
 
@@ -616,6 +696,363 @@ def run_import(breenix, rules, source, commit, worktree):
           f"{len(removed)} removed, digest {value[:16]}")
 
 
+# ----- the carve check -----
+
+CODE = (".py", ".rs", ".sh")
+# A repository path in code: relative to the file (./, ../, or /../, as after
+# concat!(env!("CARGO_MANIFEST_DIR"), ...)) or to the repository's top.
+PATH_WORD = re.compile(r"(?<![\w.~$-])((?:\.{1,2}/|/\.\./)?[A-Za-z0-9_.+*-]+(?:/[A-Za-z0-9_.+*-]+)+/?)")
+# A file Rust reads at compile time.
+SOURCE_INCLUDE = re.compile(r'#\[path\s*=\s*"([^"]+)"\s*\]|\binclude(?:_str|_bytes)?!\(\s*"([^"]+)"')
+# A Rust comment (group 1), a string literal (group 2, raw hashes in 3), or a character.
+RUST_LEXEME = re.compile(r'(//[^\n]*|/\*.*?\*/)|(\bb?r(#*)".*?"\3|b?"(?:\\.|[^\\"])*")'
+                         r"|b?'(?:\\.|[^\\'\n])'", re.S)
+OUTER_ATTRIBUTE, INNER_ATTRIBUTE = re.compile(r"#!?\["), re.compile(r"\s*#!\[")
+# The hosts Wonderland builds and tests on.
+HOSTS = ("macos", "linux", "freebsd")
+# A line of a shared copy that only Wonderland's copy keeps ends in this comment; the
+# cut deletes it from Breenix's copy.
+CUT_MARK = "# wonderland: cut"
+# The rows that hold the carve until the cut.
+CARVE_KINDS = ("moves", "copies", "retires", "stays")
+# The names Python code in the tree binds to the repository's top (ROOT, root, REPO,
+# repo, repository, BREENIX, BREENIX_ROOT, and the like), compared in lower case.
+REPOSITORY_NAMES = {"root", "repo", "repo_root", "repository", "breenix", "breenix_root"}
+
+
+class Side:
+    """A set of repository files, and the directories that hold them."""
+
+    def __init__(self, files):
+        self.files = set(files)
+        self.directories = {"/".join(path.split("/")[:depth]) for path in self.files
+                            for depth in range(1, path.count("/") + 1)}
+
+    def __contains__(self, path):
+        return path in self.files or path in self.directories
+
+
+def candidates(source, word):
+    """The repository paths word may name from the file source: a relative word against
+    source's directory and each directory above it, any other word against the top. A
+    glob names the directory before its first wildcard."""
+    stem = re.split(r"[*?\[{]", word)[0].rstrip("/")
+    if not stem.strip("./"):
+        return []
+    if word.startswith(("./", "../", "/../")):
+        parts = source.split("/")[:-1]
+        found = (os.path.normpath("/".join([*parts[:depth], stem.lstrip("/")]))
+                 for depth in range(len(parts), -1, -1))
+        return [path for path in found if not path.startswith("..")]
+    return [os.path.normpath(stem)]
+
+
+def rust_lexemes(text):
+    """(code, strings): text with its comments and literals blanked, newlines kept, and
+    each string literal as (offset of its contents, its contents)."""
+    pieces, strings, last = [], [], 0
+    for match in RUST_LEXEME.finditer(text):
+        pieces += [text[last:match.start()], re.sub(r"[^\n]", " ", match[0])]
+        last = match.end()
+        if match[2]:
+            start = match[2].index('"') + 1
+            strings.append((match.start() + start,
+                            match[2][start:len(match[2]) - 1 - len(match[3] or "")]))
+    return "".join(pieces + [text[last:]]), strings
+
+
+def cfg_value(predicate, host):
+    """True or False when a cfg predicate is known on a host, None when it is not:
+    features, and test, which Wonderland's checks build."""
+    predicate = predicate.strip()
+    call = re.fullmatch(r"(all|any|not)\s*\((.*)\)", predicate, re.S)
+    if call:
+        terms, depth, start = [], 0, 0
+        for index, char in enumerate(call[2] + ","):
+            depth += (char == "(") - (char == ")")
+            if char == "," and depth == 0:
+                if call[2][start:index].strip():
+                    terms.append(cfg_value(call[2][start:index], host))
+                start = index + 1
+        if call[1] == "not":
+            return None if len(terms) != 1 or terms[0] is None else not terms[0]
+        wanted = call[1] == "any"
+        if wanted in terms:
+            return wanted
+        return None if None in terms else not wanted
+    pair = re.fullmatch(r'(target_os|target_family)\s*=\s*"([^"]*)"', predicate)
+    if pair:
+        return pair[2] == (host if pair[1] == "target_os" else "unix")
+    return {"unix": True, "windows": False}.get(predicate)
+
+
+def gated_off(text, code, start, end, inner=False):
+    """Whether a cfg attribute between start and end is false on every Wonderland host.
+    With inner, only the inner attributes that lead the span count."""
+    while match := (INNER_ATTRIBUTE.match if inner else OUTER_ATTRIBUTE.search)(code, start, end):
+        depth = 0
+        for start in range(match.end() - 1, end):
+            depth += (code[start] == "[") - (code[start] == "]")
+            if depth == 0:
+                break
+        cfg = re.fullmatch(r"cfg\s*\((.*)\)", text[match.end():start].strip(), re.S)
+        if cfg and all(cfg_value(cfg[1], host) is False for host in HOSTS):
+            return True
+        start += 1
+    return False
+
+
+def element(code, position, step):
+    """Where the statement, item, field, or argument around position ends in the
+    direction of step (-1 or 1): at a separator or an unmatched bracket, outside the
+    bracketed groups it passes."""
+    opening, closing = ("([", ")]") if step > 0 else (")]", "([")
+    depth, index = 0, position
+    while (index > 0) if step < 0 else (index < len(code)):
+        char = code[index - 1] if step < 0 else code[index]
+        if char in opening:
+            depth += 1
+        elif char in closing:
+            if depth == 0:
+                break
+            depth -= 1
+        elif depth == 0 and char in ";{},":
+            break
+        index += step
+    return index
+
+
+def compiled_on_hosts(text, code, position):
+    """Whether the code at position can reach a build on a Wonderland host, tests
+    included: no cfg false on every host on its own statement or item, on a block around
+    it, or as an inner attribute of the file or such a block. A file that only its
+    parent's `mod` declaration gates counts as compiled."""
+    if gated_off(text, code, element(code, position, -1), element(code, position, 1)):
+        return False
+    depth, scopes = 0, [0]
+    for index in range(position - 1, -1, -1):
+        if code[index] == "}":
+            depth += 1
+        elif code[index] == "{":
+            if depth:
+                depth -= 1
+                continue
+            if gated_off(text, code, element(code, index, -1), index):
+                return False
+            scopes.append(index + 1)
+    return not any(gated_off(text, code, scope, position, inner=True) for scope in scopes)
+
+
+def repository_base(tokens, end):
+    """Whether the operand that ends before tokens[end] (the left side of a /) reaches
+    the repository's top: it names __file__, parents, or a name the tree gives the top
+    (REPOSITORY_NAMES, in any case)."""
+    depth = 0
+    for token in reversed(tokens[:end]):
+        if token.type == tokenize.OP and token.string in ")]}":
+            depth += 1
+        elif token.type == tokenize.OP and token.string in "([{":
+            if depth == 0:
+                return False
+            depth -= 1
+        elif depth == 0 and (token.type in (tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT)
+                             or token.type == tokenize.OP and token.string in ",=:"):
+            return False
+        if token.type == tokenize.NAME and (token.string in ("__file__", "parents")
+                                            or token.string.lower() in REPOSITORY_NAMES):
+            return True
+    return False
+
+
+def python_strings(text):
+    """(line, contents) of each string a Python file may use as a repository path. A
+    string statement (a docstring) is prose, and a string joined with / to a base that
+    does not reach the repository's top (see repository_base) is relative to that base."""
+    try:
+        tokens = [token for token in tokenize.generate_tokens(io.StringIO(text).readline)
+                  if token.type not in (tokenize.COMMENT, tokenize.NL)]
+    except (tokenize.TokenError, SyntaxError):
+        return []
+    opened, middle, closed = (getattr(tokenize, name, None)
+                              for name in ("FSTRING_START", "FSTRING_MIDDLE", "FSTRING_END"))
+    statement = (tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT)
+    found, first = [], None
+    for index, token in enumerate(tokens):
+        if token.type == opened:
+            first = index
+        elif token.type == closed:
+            first = None
+        elif token.type == tokenize.STRING or (token.type == middle and first is not None):
+            begin = index if token.type == tokenize.STRING else first
+            before = tokens[begin - 1] if begin else None
+            if (token.type == tokenize.STRING and (before is None or before.type in statement)
+                    and index + 1 < len(tokens) and tokens[index + 1].type == tokenize.NEWLINE):
+                continue
+            if (before is not None and before.type == tokenize.OP and before.string == "/"
+                    and not repository_base(tokens, begin - 1)):
+                continue
+            value = token.string
+            if token.type == tokenize.STRING:
+                try:
+                    value = ast.literal_eval(value)
+                except (ValueError, SyntaxError):
+                    continue
+                if isinstance(value, bytes):
+                    value = value.decode(errors="replace")
+            found.append((token.start[0], value))
+    return found
+
+
+def named_paths(path, text):
+    """(line, word) of each repository path the code of a .py, .rs, or .sh file names,
+    outside comments and Python's string statements. Rust reaches the repository only
+    relative to its sources or CARGO_MANIFEST_DIR, so its strings count only when they
+    start with ./, ../, or /../; its include! and #[path] are left to rust_includes."""
+    if path.endswith(".py"):
+        pieces = python_strings(text)
+    elif path.endswith(".rs"):
+        _, strings = rust_lexemes(text)
+        arguments = {match.start(1) if match[1] else match.start(2)
+                     for match in SOURCE_INCLUDE.finditer(text)}
+        pieces = [(text.count("\n", 0, offset) + 1, value) for offset, value in strings
+                  if offset not in arguments]
+    else:
+        pieces = [(number, re.split(r"(?:^|\s)#", line, maxsplit=1)[0])
+                  for number, line in enumerate(text.splitlines(), 1)]
+    words = [(line + piece[:match.start()].count("\n"), match[1])
+             for line, piece in pieces for match in PATH_WORD.finditer(piece)]
+    if path.endswith(".rs"):
+        words = [(line, word) for line, word in words if word.startswith(("./", "../", "/../"))]
+    return words
+
+
+def rust_includes(path, text):
+    """(line, target) of each file a Rust source reads with include!, include_str!,
+    include_bytes!, or #[path] where a Wonderland host compiles it, tests included."""
+    code, _ = rust_lexemes(text)
+    found = []
+    for match in SOURCE_INCLUDE.finditer(text):
+        if code[match.start()] != text[match.start()] or not compiled_on_hosts(text, code, match.start()):
+            continue
+        target = os.path.normpath(os.path.join(os.path.dirname(path), match[1] or match[2]))
+        if not target.startswith(".."):
+            found.append((text.count("\n", 0, match.start()) + 1, target))
+    return found
+
+
+def newline_lines(data):
+    """str or bytes split after each newline, and only there: a marked line runs from one
+    newline to the next, so no other line break can split it."""
+    newline = "\n" if isinstance(data, str) else b"\n"
+    parts = data.split(newline)
+    return [part + newline for part in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
+
+
+def is_marked(line):
+    """Whether a line (str or bytes) ends in CUT_MARK, as only Wonderland's copy keeps."""
+    return line.rstrip().endswith(CUT_MARK if isinstance(line, str) else CUT_MARK.encode())
+
+
+def cut_lines(text):
+    """Breenix's copy of a shared file after the cut: text without the lines that end in
+    CUT_MARK (Wonderland's own lines, such as host_safety.py's breplay probe). Every
+    other line keeps its place, blank where a marked line was, so line numbers hold."""
+    return "".join("\n" if is_marked(line) else line for line in newline_lines(text))
+
+
+def run_cut(breenix, rules):
+    """The cutover's Breenix side: delete the moves and retires paths, delete the marked
+    lines from Breenix's copies, and drop the carve rows from the rules. It stages the
+    changes and leaves the commit to the caller, as an import does."""
+    if git(breenix, "status", "--porcelain", "--untracked-files=no"):
+        raise Refused("the tree has uncommitted changes; commit or set them aside before the cut")
+    for entry in rules.moves + rules.retires:
+        git(breenix, "rm", "-r", "-q", "--", os.fsdecode(entry.rstrip(b"/")))
+    trimmed = 0
+    for entry in rules.copies:
+        path = Path(breenix, os.fsdecode(entry))
+        text = path.read_text(encoding="utf-8")
+        kept = "".join(line for line in newline_lines(text) if not is_marked(line))
+        if kept != text:
+            path.write_text(kept, encoding="utf-8")
+            git(breenix, "add", "--", os.fsdecode(entry))
+            trimmed += 1
+    lines = (Path(breenix) / RULES).read_bytes().split(b"\n")
+    kept_rows = [line for line in lines
+                 if line.split(b"\t", 1)[0].decode(errors="replace") not in CARVE_KINDS
+                 or line.count(b"\t") == 3]
+    (Path(breenix) / RULES).write_bytes(b"\n".join(kept_rows))
+    git(breenix, "add", "--", RULES)
+    print(f"wonderland-import: cut {len(rules.moves + rules.retires)} paths, trimmed {trimmed} "
+          f"copies, and dropped {len(lines) - len(kept_rows)} carve rows")
+    return 0
+
+
+def carve_check(breenix, rules):
+    """List what each side of the cut would read from the other.
+
+    Wonderland takes the roots (less the owned paths) and the moves and copies rows.
+    Its files' code must name no path that stays only in Breenix, and its Rust must
+    include no file Wonderland lacks. Breenix keeps its own files and the copies; their
+    code must name nothing the cut deletes (the moves and retires rows). It reads code
+    only (.py, .rs, and .sh), skips comments and Python's docstrings, and does not
+    follow imports. It reads the working tree's tracked and untracked files."""
+    out = git(breenix, "ls-files", "-z", "-c", "-o", "--exclude-standard")
+    listed = sorted({path for path in out.split(b"\0") if path})
+    listed = [path for path in listed if os.path.isfile(os.path.join(os.fsencode(breenix), path))]
+    files = [os.fsdecode(path) for path in listed]
+    imported = {os.fsdecode(path) for path in listed
+                if under(path, rules.roots) and not rules.is_owned(path)}
+    carve = imported | {os.fsdecode(path) for path in listed
+                        if under(path, rules.moves + rules.copies)}
+    deleted = {os.fsdecode(path) for path in listed if under(path, rules.moves + rules.retires)}
+    wonderland, breenix_only = Side(carve), Side(set(files) - carve)
+    kept, cut = Side(set(files) - deleted), Side(deleted)
+
+    def read(path):
+        try:
+            return Path(breenix, path).read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            return None
+
+    def first(path, word, home, away):
+        found = candidates(path, word)
+        if any(candidate in home for candidate in found):
+            return None
+        return next((candidate for candidate in found if candidate in away), None)
+
+    copies = {os.fsdecode(entry) for entry in rules.copies}
+    data = {os.fsdecode(copy) for copy, _ in rules.sources}
+    findings = []
+    for path in files:
+        if not path.endswith(CODE) or (path in deleted and path not in carve) or path in data:
+            continue
+        body = read(path)
+        if body is None:
+            continue
+        # Breenix's copy loses the lines marked as Wonderland's at the cut.
+        kept_body = cut_lines(body) if path in copies else body
+        if path in carve:
+            if path.endswith(".rs"):
+                findings += [f"{path}:{line}: includes {target}, which Wonderland lacks"
+                             for line, target in rust_includes(path, body)
+                             if target not in wonderland.files and target in breenix_only.files]
+            for line, word in named_paths(path, body):
+                target = first(path, word, wonderland, breenix_only)
+                if target:
+                    findings.append(f"{path}:{line}: names {target}, which stays in Breenix")
+        if path not in imported and path not in deleted:
+            for line, word in named_paths(path, kept_body):
+                target = first(path, word, kept, cut)
+                if target:
+                    findings.append(f"{path}:{line}: names {target}, which the cut deletes")
+    for finding in findings:
+        print(finding)
+    print(f"wonderland-import: carve check: {len(findings)} findings in {len(files)} files",
+          file=sys.stderr)
+    return 1 if findings else 0
+
+
 # ----- the guard -----
 
 def uncommitted(breenix, head, rules):
@@ -649,8 +1086,88 @@ def uncommitted(breenix, head, rules):
     return dirty
 
 
-def check(breenix, rules, repo):
+def breenix_edges(breenix, rules, metadata, has_file):
+    """Rule 3 of the carve: no Wonderland member depends on a Breenix-owned package, for
+    any target and of any kind (dev dependencies included). Breenix's tree resolves such
+    an edge, so its lock passes, but Wonderland's tree lacks the package and cannot."""
+    userland = Path(breenix).resolve() / "userland"
+    owned = {(userland / name).resolve(): f"userland/{name}"
+             for name in rules.owned_packages(has_file)}
+    members = set(metadata["workspace_members"])
     problems = []
+    for package in metadata["packages"]:
+        directory = Path(package["manifest_path"]).resolve().parent
+        if package["id"] not in members or directory in owned:
+            continue
+        reached = sorted({owned[Path(dependency["path"]).resolve()]
+                          for dependency in package["dependencies"]
+                          if dependency.get("path") and Path(dependency["path"]).resolve() in owned})
+        for name in reached:
+            problems.append(f"Wonderland's {directory.relative_to(userland.parent).as_posix()} "
+                            f"depends on Breenix's package {name}; Wonderland's workspace cannot "
+                            f"resolve it")
+    return problems
+
+
+def marked_lines(data):
+    """A copy's lines marked as Wonderland's, by the rule --cut deletes them with; none
+    when the copy is not UTF-8, which the cut would refuse."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return []
+    return [line for line in newline_lines(text) if is_marked(line)]
+
+
+def without_cut_lines(data):
+    """A copy's bytes less the lines marked as Wonderland's, as --cut leaves Breenix's.
+    Each marked line goes whole, from newline to newline (DEV-605(2)(a))."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data
+    return "".join(line for line in newline_lines(text) if not is_marked(line)).encode("utf-8")
+
+
+def copies_at_pin(breenix, rules, repo, commit, notes):
+    """DEV-602(2)(a): every copies row's file at the pinned Wonderland commit against
+    Breenix's HEAD. A copy outside the roots must be Wonderland's bytes, or those bytes
+    less every marked line once the cut has trimmed them; a copy under a root is held to
+    its Breenix source. A change on either side fails until the other takes it.
+    DEV-605(2)(a): notes gets each agreeing copy's count of marked lines, so a reviewer
+    sees a marked line come or go."""
+
+    def blob(repository, name, path):
+        listed = git(repository, "ls-tree", "--full-tree", name, "--", os.fsdecode(path))
+        if not listed:
+            return None
+        oid = listed.split(b"\t", 1)[0].split(b" ")[2].decode()
+        return read_blobs(repository, [oid])[oid]
+
+    pairs = [(path, path) for path in rules.copies] + rules.sources
+    problems = []
+    for theirs_path, ours_path in pairs:
+        theirs = blob(repo, commit, theirs_path)
+        ours = blob(breenix, "HEAD", ours_path)
+        if theirs is None:
+            problems.append(f"{show(theirs_path)} is not in Wonderland's {commit[:12]}; {RULES} "
+                            f"names it in a copies row")
+        elif ours is None:
+            problems.append(f"{show(ours_path)} is not in HEAD; {RULES} names it in a copies row")
+        elif ours != theirs and (ours_path != theirs_path or ours != without_cut_lines(theirs)):
+            problems.append(f"{show(ours_path)} differs from Wonderland's copy at {commit[:12]} "
+                            f"({show(theirs_path)}); a shared file changes in both repositories "
+                            f"together (DEV-602(2)(a))")
+        elif ours_path == theirs_path and (count := len(marked_lines(theirs))):
+            notes.append(f"{show(theirs_path)} has {count} {'line' if count == 1 else 'lines'} "
+                         f"marked `{CUT_MARK}` at Wonderland's {commit[:12]}; Breenix's copy "
+                         f"{'keeps' if ours == theirs else 'deletes'} "
+                         f"{'it' if count == 1 else 'them'}")
+    return problems
+
+
+def check(breenix, rules, repo):
+    problems, notes = [], []
 
     def attempt(step):
         try:
@@ -682,6 +1199,14 @@ def check(breenix, rules, repo):
                    else entry in head)
         if entry != PIN and not present:
             problems.append(f"{RULES} names {show(entry)}, which HEAD does not have")
+    for copy, source in rules.sources:
+        listed = git(breenix, "ls-tree", "--full-tree", "HEAD", "--", os.fsdecode(source))
+        if copy not in head or not listed:
+            missing = copy if copy not in head else source
+            problems.append(f"{show(missing)} is not in HEAD; {RULES} names it in a copies row")
+        elif head[copy][1] != listed.split(b"\t", 1)[0].split(b" ")[2].decode():
+            problems.append(f"{show(copy)} differs from its Breenix source {show(source)}; "
+                            f"Wonderland's copy changes with the source (DEV-600(3)(c))")
     overlay = attempt(lambda: committed_text(OVERLAY))
     manifest = attempt(lambda: committed_text(MANIFEST))
     wonderland = None
@@ -695,10 +1220,12 @@ def check(breenix, rules, repo):
     # Cargo reads the working tree; with a pin, the check below makes it HEAD's.
     result = subprocess.run(["cargo", "metadata", "--format-version", "1", "--offline", "--locked"],
                             cwd=Path(breenix) / "userland", env=ENV,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if result.returncode != 0:
         tail = result.stderr.decode(errors="backslashreplace").strip().splitlines()[-1:]
         problems.append(f"{show(LOCK)} is not what the manifest resolves to: {' '.join(tail)}")
+    else:
+        problems.extend(breenix_edges(breenix, rules, json.loads(result.stdout), committed_file))
 
     pin = attempt(lambda: parse_pin(committed_text(PIN))) if PIN in head else None
     if pin is not None:
@@ -728,6 +1255,7 @@ def check(breenix, rules, repo):
                     if count:
                         problems.append(f"{count} pinned paths differ from {commit[:12]}: "
                                         f"{', '.join(paths)}")
+                    problems.extend(copies_at_pin(breenix, rules, repo, commit, notes))
                 attempt(against_clone)
     elif PIN not in head:
         if os.path.lexists(os.path.join(os.fsencode(breenix), PIN)):
@@ -739,6 +1267,8 @@ def check(breenix, rules, repo):
         if repo:
             problems.append(f"--repo needs a pin, and HEAD has no {show(PIN)}")
 
+    for note in notes:
+        print(f"wonderland-import: {note}")
     for problem in problems:
         print(f"wonderland-import: {problem}", file=sys.stderr)
     if problems:
@@ -757,6 +1287,13 @@ def main(argv=None):
     action.add_argument("--check", action="store_true", help="run the guard")
     action.add_argument("--split", action="store_true", help="print Wonderland's userland/Cargo.toml")
     action.add_argument("--owned-paths", action="store_true", help="print Breenix's paths under the roots")
+    action.add_argument("--carve-paths", action="store_true",
+                        help="print the paths Wonderland's first commit takes from Breenix")
+    action.add_argument("--cut-paths", action="store_true", help="print the paths the cut deletes")
+    action.add_argument("--carve-check", action="store_true",
+                        help="list what each side of the cut would read from the other")
+    action.add_argument("--cut", action="store_true",
+                        help="delete the cut paths and Wonderland's lines of the copies, and stage it")
     parser.add_argument("--repo", type=Path, help="a local clone of Wonderland, fetched beforehand")
     parser.add_argument("--breenix", type=Path, default=Path(__file__).resolve().parents[1],
                         help="the Breenix tree to import into or check (default: this one)")
@@ -770,10 +1307,17 @@ def main(argv=None):
         rules = load_rules(breenix)
         if args.check:
             return check(breenix, rules, args.repo)
-        if args.owned_paths:
-            for entry in rules.owned:
-                sys.stdout.buffer.write(entry + b"\n")
-            return 0
+        listed = {"owned_paths": rules.owned, "carve_paths": rules.roots + rules.moves + rules.copies,
+                  "cut_paths": rules.moves + rules.retires}
+        for name, entries in listed.items():
+            if getattr(args, name):
+                for entry in entries:
+                    sys.stdout.buffer.write(entry + b"\n")
+                return 0
+        if args.carve_check:
+            return carve_check(breenix, rules)
+        if args.cut:
+            return run_cut(breenix, rules)
         if args.split:
             overlay = read_text(breenix / os.fsdecode(OVERLAY), show(OVERLAY))
             sys.stdout.write(split(read_text(breenix / os.fsdecode(MANIFEST), show(MANIFEST)), overlay))

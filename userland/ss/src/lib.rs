@@ -1,4 +1,5 @@
 //! Internet socket inspection using proc_pid_net(5) and proc_pid_fd(5).
+#![forbid(unsafe_code)]
 use std::{
     collections::HashMap,
     ffi::OsString,

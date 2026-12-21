@@ -1,4 +1,5 @@
 //! ifup(8) and interfaces(5). Resolve logical stanzas before changing a link.
+#![forbid(unsafe_code)]
 use bu_netcfg::*;
 use std::{
     ffi::{OsStr, OsString},

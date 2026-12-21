@@ -19,9 +19,11 @@ evidence. A failure leaves an error record and makes the run fail.
 
 ## Inputs and commands
 
-[workloads.py](workloads.py) lists the top 40 in tier order, the commands
-added for startup, the arguments, and the verification rules. The original
-codec and grep rows live in [bench.py](bench.py). Linux uses absolute
+[speedbench-rows.tsv](../../scripts/speedbench-rows.tsv) lists the rows in run
+order: the codec and grep rows, the commands, the startup rows, their arguments,
+and the verification rules. Wonderland's release page scores the rows of its own
+copy of that file. [workloads.py](workloads.py) reads it and holds the top 40 in
+tier order and each command's owning crate. Linux uses absolute
 reference paths, including `/usr/bin/gawk` for awk. Native runs prefer GNU
 tools installed under their g-prefixed names. Other native references are
 informational. The cross-mount move, ps, and df require the container.

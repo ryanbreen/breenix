@@ -1,4 +1,5 @@
 //! stdbuf(1). Pass canonical byte counts to both standard stream runtimes.
+#![forbid(unsafe_code)]
 use bu_run::*;
 use std::ffi::OsStr;
 fn mode(value: &OsStr) -> Option<String> {

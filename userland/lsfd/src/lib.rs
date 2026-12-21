@@ -1,4 +1,5 @@
 //! lsfd(1), proc_pid_fd(5), and proc_pid_fdinfo(5).
+#![forbid(unsafe_code)]
 mod filter;
 use bu_holds::{
     escaped, files,
