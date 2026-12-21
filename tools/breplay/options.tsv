@@ -1,6 +1,15 @@
 # commands	daily names	full groups (comma joins aliases, : required per spelling, ? optional per spelling, @ operand form)
 # Each command in userland/core.tsv needs a row. Any other command the userland workspace builds can
 # have one. tests/release_records_test.py checks both.
+debugfs	-R -w -f	-R: -w -f: -b: -s: -D -V -c -i -d: -n -z:
+resize2fs	-P -M -f -p	-P -M -f -p -F -S: -z: -d: -b -s
+e2image	-r -a -n	-r -a -n -b: -B: -c -f -I -o: -O: -p -Q -s
+e2undo	-n -v -o	-n -v -o: -f -h -z:
+badblocks	-b -c -s -v -n -w -t -o	-b: -c: -s -v -n -w -t: -o: -e: -i: -p: -B -d: -S: -f -X
+logsave	-a -s	-a -s -v
+cfdisk	-r -z	-r,--read-only -z,--zero -L?,--color? --lock? -b:,--sector-size: -h,--help -V,--version
+# The question-mark aliases for help collide with the optional argument suffix.
+socat	-u -U -b -t -T -4	-u -U -b: -t: -T: -4 -6 -0 -V -h -hh -hhh -d,-d1 -d0 -dd,-d2 -ddd,-d3 -dddd,-d4 -D --experimental -ly? -lf: -ls -lp: -lu -lm? -lh -v -x -r: -R: -s -S: -g -L: -W: --statistics
 ping	-c -i -W -s -q -4	-c:,--count: -i:,--interval: -W:,--linger: -s:,--size: -q,--quiet -4 --address --mask --echo --timestamp -t:,--type: -d,--debug -f,--flood -l:,--preload: -n,--numeric -p:,--pattern: -R,--route -r,--ignore-routing -v,--verbose --ttl: -T:,--tos: -w:,--timeout: --ip-timestamp: --help -V,--version
 traceroute	-n -m -w -q -I	-n -m:,--max-hop: -w:,--wait: -q:,--tries: -I,--icmp -f:,--first-hop: -g:,--gateways: -M:,--type: -p:,--port: --resolve-hostnames -t:,--tos: --help --usage -V,--version -4 -6 -F,--dont-fragment -i:,--interface: -s:,--source: -z:,--sendwait:
 ip	-br -j -4 -c	-br,-brief -j,-json -4 -c?,-color? -V,-Version -h,-human,-human-readable -s,-statistics -d,-details -r,-resolve -iec -f:,-family: -6 -B -0 -l:,-loops: -o,-oneline -rc:,-rcvbuf: -t,-timestamp -ts,-tshort -n:,-netns: -N,-Numeric -a,-all -p,-pretty -force -b:,-batch: -echo -M -D @addr-show @addr-add @addr-change @addr-replace @addr-del @addr-save @addr-flush @addr-restore @addr-showdump @addr-dev @addr-scope @addr-metric @addr-to @addr-label @addr-up @addr-master @addr-type @addr-vrf @addr-nomaster @addr-proto @addr-peer @addr-broadcast @addr-anycast @addr-valid-lft @addr-preferred-lft @addr-home @addr-mngtmpaddr @addr-nodad @addr-optimistic @addr-noprefixroute @addr-autojoin @addr-temporary @addr-secondary @addr-primary @addr-tentative @addr-deprecated @addr-dadfailed @addr-dynamic @addr-permanent @link-show @link-set @link-add @link-delete @link-property @link-help @link-up @link-down @link-dev @link-group @link-type @link-arp @link-dynamic @link-multicast @link-allmulticast @link-promisc @link-protodown @link-protodown-reason @link-name @link-link @link-txqueuelen @link-address @link-broadcast @link-mtu @link-index @link-numtxqueues @link-numrxqueues @link-gso-max-size @link-gso-ipv4-max-size @link-gso-max-segs @link-gro-max-size @link-gro-ipv4-max-size @link-netns @link-alias @link-vf @link-xdp @link-xdpgeneric @link-xdpdrv @link-xdpoffload @link-master @link-nomaster @link-vrf @link-novrf @link-addrgenmode @link-mode @link-state @link-altname @route-show @route-flush @route-save @route-restore @route-get @route-add @route-del @route-change @route-append @route-replace @route-root @route-match @route-exact @route-table @route-vrf @route-proto @route-type @route-scope @route-tos @route-metric @route-ttl-propagate @route-via @route-dev @route-weight @route-onlink @route-pervasive @route-nexthop @route-nhid @route-encap @route-src @route-realm @route-mtu @route-advmss @route-window @route-rtt @route-rttvar @route-reordering @route-cwnd @route-ssthresh @route-realms @route-rto-min @route-initcwnd @route-initrwnd @route-features @route-quickack @route-congctl @route-pref @route-expires @route-fastopen-no-cookie @route-from @route-iif @route-oif @route-mark @route-ipproto @route-sport @route-dport @route-connected @route-fibmatch @neigh-show @neigh-add @neigh-del @neigh-change @neigh-replace @neigh-flush @neigh-get @neigh-lladdr @neigh-nud @neigh-proxy @neigh-dev @neigh-router @neigh-use @neigh-managed @neigh-extern-learn @neigh-extern-valid @neigh-protocol @neigh-to @neigh-vrf @neigh-nomaster @addr-cacheinfo @addr-multicast @addr-pointopoint @addr-loopback @link-vlan @link-spoofchk @link-trust @link-rate
@@ -82,6 +91,13 @@ e2fsck,fsck-ext2,fsck.ext2	-f -y -n -p	-f -y -n -p -a -b: -B: -c -C: -d -D -E: -
 #witness	fsck-minix	-a	auto	-a	disk
 #witness	fsck-minix	-r	repair	-r	disk
 #witness	init	@level	reload	q
+#witness	telinit	@level	reload	q
+#witness	tracepath	-l	length	-4	-n	-m	2	-p	44444	-l	-1	invalid
+#witness	tracepath	-m	hops	-b	-m	-1	invalid
+#witness	clockdiff	-T	format	-T	unknown	invalid
+#witness	domainname	-F	missing	-v	-F	absent
+#witness	nisdomainname	-F	missing	-v	-F	absent
+#witness	ypdomainname	-F	missing	-v	-F	absent
 #witness	shutdown	-c	cancel	-c
 #witness	watchdog	-F	foreground	-F	-c	null.conf
 #witness	getopt	-n	name	-n	demo	-o	a	--	-z
@@ -448,3 +464,22 @@ unzstd	-c -k -f -q -t -o --rm	-d,--decompress,--uncompress -z,--compress -t,--te
 zstdcat	-q	-d,--decompress,--uncompress -z,--compress -t,--test -l,--list -c,--stdout -f,--force -o: -k,--keep --rm -q,--quiet -v,--verbose -r -1 -2 -3 -4 -5 -6 -7 -8 -9 -10 -11 -12 -13 -14 -15 -16 -17 -18 -19 -20 -21 -22 --ultra --fast? -T:,--threads: --single-thread --auto-threads: --adapt? --long? -D: --patch-from: --rsyncable -C,--check --no-check --content-size --no-content-size --no-dictID -M:,--memory: --stream-size: --size-hint: --target-compressed-block-size: --sparse --no-sparse --pass-through --no-pass-through --filelist: --output-dir-flat: --output-dir-mirror: --format: -h,-H,--help -V,--version --no-progress --progress --show-default-cparams --exclude-compressed --trace: --train --train-cover? --train-fastcover? --train-legacy? --maxdict: --dictID: -b? -e: -i: -B: -S --priority: --zstd: --mmap --no-mmap
 zstdgrep	-i -n -c -F -q	-E,--extended-regexp -F,--fixed-strings -G,--basic-regexp -P,--perl-regexp -e:,--regexp: -f:,--file: -i,--ignore-case,-y,--y --no-ignore-case -v,--invert-match -w,--word-regexp -x,--line-regexp -c,--count --color?,--colour? -L,--files-without-match -l,--files-with-matches -m:,--max-count: -o,--only-matching -q,--quiet,--silent -s,--no-messages -b,--byte-offset -H,--with-filename -h,--no-filename --label: -n,--line-number -T,--initial-tab -Z,--null -z,--null-data -A:,--after-context: -B:,--before-context: -C:,--context: --group-separator: --no-group-separator -a,--text --binary-files: -I,--I -D:,--devices: -d:,--directories: -r,--recursive -R,--dereference-recursive --include: --exclude: --exclude-dir: --exclude-from: --line-buffered -U,--binary
 zstdless	@input -S	-R -S -N -F -X -i +G +F -m -M -P: -J -s -~ -#: -x: -r -u -U -e -E -K -I -a -A -g -G -p: -j: -t: -T: --lesskey-src: --header: --wordwrap --incsearch -k: -w -z: --file-size --follow-name --lesskey-content: --no-search-headers @input
+logrotate	-f -d -s -v	-f,--force -d,--debug -s:,--state: --skip-state-lock --wait-for-state-lock -v,--verbose -l:,--log: -m:,--mail: --usage -?,--help --version
+anacron	-f -n -s -d -q -t -S -T	-f -u -s -n -d -q -t: -T -S: -V -h
+cron	-n -i -P	-h -i -m: -n,-f -p -P -c -s -x: -V
+cronnext	-t -q -j	-i: -e: -s -a -t: -q: -j: -l -c -f -h -V
+telinit	@level	@level
+tracepath	-4 -n -b -l -m -p	-4 -6 -n -b -l: -m: -p: -e -V
+clockdiff	-I -T	-o -o1 -T:,--time-format: -I -h,--help -V,--version
+domainname	-v -F	-v,--verbose -F:,--file: -h,--help -V,--version
+nisdomainname	-v -F	-v,--verbose -F:,--file: -h,--help -V,--version
+ypdomainname	-v -F	-v,--verbose -F:,--file: -h,--help -V,--version
+iconv	-f -t -c -o	-f:,--from-code: -t:,--to-code: -l,--list -c -o:,--output: -s,--silent --verbose --help,-? --usage -V,--version
+locale	-a -c -k	-a,--all-locales -m,--charmaps -c,--category-name -k,--keyword-name -v,--verbose --help,-? --usage -V,--version
+localedef	-i -f -c --no-archive --list-archive	-f:,--charmap: -i:,--inputfile: -u:,--repertoire-map: -A:,--alias-file: -c,--force -v,--verbose --big-endian --little-endian --no-archive --no-hard-links --no-warnings: --posix --prefix: --quiet --replace --warnings: --add-to-archive --delete-from-archive --list-archive --help,-? --usage -V,--version
+zic	-d -b -p	-b: -D -d: -l: -L: -p: -m: -r: -R: -t: -u: -v --help --version
+zdump	-v -V -i -c -t	-i -v -V -c: -t: --help --version
+tzselect	-c -n	-c: -n: --help --version
+getfattr	-n -d -m -e -R --only-values	-n:,--name: -d,--dump -e:,--encoding: -h,--no-dereference -m:,--match: --absolute-names --only-values -R,--recursive -L,--logical -P,--physical --version --help
+setfattr	-n -v -x --restore	-n:,--name: -v:,--value: -x:,--remove: -h,--no-dereference -P,--physical --restore: --raw --version --help
+attr	-s -V -g -r -l -q	-s: -V: -g: -r: -l -q -L -R -S

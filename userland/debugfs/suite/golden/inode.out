@@ -1,0 +1,13 @@
+Inode: 2   Type: directory    Mode:  0755   Flags: 0x0
+Generation: 0    Version: 0x00000000
+User:     0   Group:     0   Size: 1024
+File ACL: 0
+Links: 2   Blockcount: 2
+Fragment:  Address: 0    Number: 0    Size: 0
+ctime: 0x00000000 -- Thu Jan  1 00:00:00 1970
+atime: 0x00000000 -- Thu Jan  1 00:00:00 1970
+mtime: 0x00000000 -- Thu Jan  1 00:00:00 1970
+BLOCKS:
+(0):7
+TOTAL: 1
+

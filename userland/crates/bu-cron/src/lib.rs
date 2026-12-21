@@ -1,5 +1,7 @@
 //! Personal crontab(5) records. Each job sees only preceding assignments.
 #![forbid(unsafe_code)]
+pub mod anacron;
+pub mod rotate;
 pub mod spool;
 use bu_time::{Timestamp, Zone};
 use std::{collections::BTreeMap, io};

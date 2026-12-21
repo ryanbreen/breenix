@@ -1,0 +1,58 @@
+{
+  "format": 1,
+  "program": "e2image",
+  "binary": "e2image",
+  "cases": [
+    {
+      "id": "metadata",
+      "argv": [
+        "-r",
+        "disk",
+        "raw"
+      ],
+      "source": "gnu",
+      "tree": [
+        "raw"
+      ],
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    },
+    {
+      "id": "allocated",
+      "argv": [
+        "-ra",
+        "disk",
+        "clone"
+      ],
+      "source": "gnu",
+      "tree": [
+        "clone"
+      ],
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    },
+    {
+      "id": "dry",
+      "argv": [
+        "-rn",
+        "disk",
+        "preview"
+      ],
+      "source": "gnu",
+      "tree": [
+        "preview"
+      ],
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    }
+  ]
+}

@@ -1,4 +1,8 @@
 //! SysV run levels over the Breenix supervisor's authenticated control socket.
+//! init(8)'s run-level client, halt(8), reboot(8), and shutdown(8) ask the
+//! supervisor through this crate, and the supervisor records boots and level
+//! changes with it.
+#![forbid(unsafe_code)]
 use bu_utmp::{self as db, Record};
 use std::{
     ffi::OsString,
@@ -125,15 +129,19 @@ pub fn send(line: &str) -> io::Result<()> {
         ))
     }
 }
-pub fn main(mut argv: impl Iterator<Item = OsString>) -> ExitCode {
+pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    client("init", argv)
+}
+
+pub fn client(name: &str, mut argv: impl Iterator<Item = OsString>) -> ExitCode {
     let level = argv.nth(1).unwrap_or_default();
     if level == "--help" {
-        return bu_sys::finish("init",writeln!(io::stdout(),"Usage: init LEVEL\n0 halts, 6 restarts, and 1 or S selects maintenance mode.\n2 through 5 select multi-user service levels. Q reloads the table."));
+        return bu_sys::finish(name,writeln!(io::stdout(),"Usage: {name} LEVEL\n0 halts, 6 restarts, and 1 or S selects maintenance mode.\n2 through 5 select multi-user service levels. Q reloads the table."));
     }
     let result = if argv.next().is_some() {
         Err(io::Error::other("expected one level"))
     } else {
         request(level.as_encoded_bytes()).and_then(send)
     };
-    bu_sys::finish("init", result)
+    bu_sys::finish(name, result)
 }

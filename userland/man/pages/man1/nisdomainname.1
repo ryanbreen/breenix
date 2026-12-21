@@ -1,0 +1,15 @@
+.TH NISDOMAINNAME 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+nisdomainname \- read or set the NIS domain
+.SH SYNOPSIS
+.B nisdomainname [-v] [-F FILE | NAME]
+.SH DESCRIPTION
+Print the current NIS domain followed by a newline. A privileged caller can supply a new value.
+The NIS name is independent of the DNS search suffix and the node name.
+.SH OPTIONS
+.TP
+.B \-F, \-\-file FILE
+Read the first nonempty name, discarding comments introduced by a number sign.
+.TP
+.B \-v, \-\-verbose
+Describe the operation on standard error.

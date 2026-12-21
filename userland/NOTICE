@@ -19,8 +19,9 @@ Unicode data
 
 The text files in data/unicode come from the Unicode Character Database 17.0.0
 (https://www.unicode.org/Public/17.0.0/ucd/). crates/bu-locale/src/width.rs and
-crates/bu-pcre/src/categories.rs are generated from that database. These terms
-apply to that data:
+crates/bu-pcre/src/categories.rs are generated from that database.
+crates/bu-locale/src/tables.rs comes from the Unicode Consortium's mapping
+files at https://www.unicode.org/Public/MAPPINGS/. These terms apply to the data:
 
 UNICODE LICENSE V3
 

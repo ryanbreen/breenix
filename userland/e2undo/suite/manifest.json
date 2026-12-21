@@ -1,0 +1,59 @@
+{
+  "format": 1,
+  "program": "e2undo",
+  "binary": "e2undo",
+  "cases": [
+    {
+      "id": "preview",
+      "argv": [
+        "-nv",
+        "changes",
+        "disk"
+      ],
+      "source": "gnu",
+      "tree": [
+        "disk"
+      ],
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    },
+    {
+      "id": "apply",
+      "argv": [
+        "changes",
+        "disk"
+      ],
+      "source": "gnu",
+      "tree": [
+        "disk"
+      ],
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    },
+    {
+      "id": "offset",
+      "argv": [
+        "-o",
+        "0",
+        "-v",
+        "changes",
+        "disk"
+      ],
+      "source": "gnu",
+      "tree": [
+        "disk"
+      ],
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    }
+  ]
+}

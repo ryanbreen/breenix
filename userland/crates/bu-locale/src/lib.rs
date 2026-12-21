@@ -1,6 +1,8 @@
-//! One UTF-8 locale. Collation has no normalization or language tailoring.
+//! Character encodings and the UTF-8 locale. Collation has no language tailoring.
 #![forbid(unsafe_code)]
 #![no_std]
+pub mod charset;
+mod tables;
 mod width;
 use core::cmp::Ordering;
 use width::WIDTHS;
