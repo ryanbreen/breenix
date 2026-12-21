@@ -19,6 +19,16 @@ fn spec(k: &Kind) -> Option<String> {
     };
     Some(format!("{n}{}", signed(-k.offset)))
 }
+pub(super) fn fixed(k: &Kind) -> Option<String> {
+    let text = spec(k)?;
+    if k.dst {
+        // RFC 8536 §3.3.1 allows year-round daylight time. Use the
+        // same offset for both types so the two boundaries coincide.
+        Some(format!("{text}{text},0/0,J365/24"))
+    } else {
+        Some(text)
+    }
+}
 fn signed(s: i64) -> String {
     let t = hms(s, ":");
     format!(

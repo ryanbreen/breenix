@@ -4,6 +4,13 @@
   "binary": "zdump",
   "cases": [
     {
+      "id": "slim",
+      "source": "gnu",
+      "fixture": "slim",
+      "env": {"TZDIR": "."},
+      "argv": ["-v", "-c", "2015,2018", "West"]
+    },
+    {
       "id": "compact",
       "argv": [
         "-i",
