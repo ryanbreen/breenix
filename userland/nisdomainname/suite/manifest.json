@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "program": "nisdomainname",
+  "binary": "nisdomainname",
+  "cases": [
+    {
+      "id": "missing",
+      "argv": [
+        "-v",
+        "-F",
+        "absent"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "version",
+      "argv": [
+        "-V"
+      ],
+      "source": "manual"
+    }
+  ]
+}

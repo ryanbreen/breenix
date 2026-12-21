@@ -1,0 +1,15 @@
+{
+  "entries": [
+    {
+      "path": "spool",
+      "kind": "directory",
+      "mode": "0700"
+    },
+    {
+      "path": "tab",
+      "kind": "file",
+      "mode": "0600",
+      "text": "1 0 first echo first; echo 20000101 > spool/second\n1000000 0 second echo unexpected\n"
+    }
+  ]
+}

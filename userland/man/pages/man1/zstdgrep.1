@@ -1,0 +1,14 @@
+.TH ZSTDGREP 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+zstdgrep \- search the decoded contents of Zstandard files
+.SH SYNOPSIS
+.B zstdgrep
+[ grep\-option ... ] pattern [ file ... ]
+.SH DESCRIPTION
+Feed each decoded stream to grep. With no files, read standard input.
+Use \-F for fixed strings, \-i for case folding, \-n for line numbers, \-c for counts, or \-q to test for a match.
+Supply patterns with \-e or \-f when they would be ambiguous as operands.
+.SH EXIT STATUS
+A match gives zero. No match gives one. A decoding or search failure gives two.
+.SH SEE ALSO
+grep(1), zstdcat(1)

@@ -42,7 +42,14 @@ pub(crate) const ISOLATION: &[Case] = &[
     pictured!("killable", "SIGKILL ends a process blocked in acquire or wait_event within 250 ms", isolation_killable),
     pictured!("quiet-errors", "1,000 failing window calls on one thread add nothing to that thread's kernel-output counter or to the unattributed counter; with `emit-diagnostic(path)` armed, each writer path of section 12.1 (direct writers, nested wrappers, the logger, a notice written out by another thread, and `emergency_print` into the unattributed counter) adds exactly its bytes, once, to the right counter, and a second emitting thread moves only its own", isolation_quiet_errors),
     pictured!("controls-latched", "In this suite boot the test controls are enabled because PID 1 is a suite binary, no op can clear or set the latch, and a child running `/sbin/init desktop` reports it is not PID 1 and makes no absence claim", isolation_controls_latched),
+    pictured!("seat-unowned-refused", "A process that does not own the seat is refused the display take-over, the first mode set, the compositor claim, the input event reader, and sound", seat_unowned_refused),
+    pictured!("seat-owner-admitted", "The seat's owner takes the display, sets the first mode, claims the compositor, opens the input event reader, and reaches sound", seat_owner_admitted),
+    pictured!("seat-assign-revokes", "Reassigning the seat ends the old owner's claim, pops its display ownership, ends its input reader, and refuses its next sound write", seat_assign_revokes),
+    pictured!("seat-assign-root-only", "Only root assigns the seat or changes its owner and mode, and its mode decides who opens it", seat_assign_root_only),
+    pictured!("window-owner-uid", "LIST reports each window's owner uid", window_owner_uid),
 ];
+
+use super::seat::{seat_assign_revokes, seat_assign_root_only, seat_owner_admitted, seat_unowned_refused, window_owner_uid};
 
 // ---------------------------------------------------------------------------------------
 // isolation: window authority & EFAULT safety (contract sections 17.4 to 17.6, 21, 22)

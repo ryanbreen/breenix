@@ -1,0 +1,60 @@
+.TH OBJCOPY 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+objcopy \- copy ELF objects and transform sections or symbols
+.SH SYNOPSIS
+.B objcopy
+[OPTION ...] INPUT [OUTPUT]
+.SH DESCRIPTION
+Write the edited image to OUTPUT, or replace INPUT if OUTPUT is absent.
+The complete file is staged before replacement by rename. Other hard
+links keep the old contents. Loadable segments retain their original
+positions in executable images.
+.SH OPTIONS
+.TP
+.B \-I binary, \-B ARCH
+Import raw bytes as a relocatable data section. Select the ELF target
+with \-O elf64-littleaarch64 or \-O elf64-x86-64. The resulting global
+symbols identify the start, end, and size of the data.
+.TP
+.B \-i[BREADTH], \-b OFFSET, \-\-interleave\-width=WIDTH
+Take WIDTH bytes starting at OFFSET in each group of BREADTH bytes.
+The default group size is four and the default width is one.
+.TP
+.B \-O binary
+Produce a flat image in load address order. Use \-\-gap\-fill=N for
+the padding byte and \-\-pad\-to=ADDRESS to extend the last range.
+.TP
+.B \-j PATTERN, \-R PATTERN
+Select sections to copy with \-j or exclude them with \-R.
+Use one selection method at a time.
+.TP
+.B \-S, \-g
+Remove static symbols and debugging data with \-S or just debugging
+information with \-g.
+.TP
+.B \-\-add\-section=NAME=FILE, \-\-update\-section=NAME=FILE
+Create or replace a section from FILE. Mapped sections must keep
+their size.
+.TP
+.B \-\-dump\-section=NAME=FILE
+Save the original contents of NAME separately in FILE.
+.TP
+.B \-\-rename\-section=OLD=NEW[,FLAGS]
+Change a section name and optionally set flags such as alloc, readonly,
+and code.
+.TP
+.B \-\-redefine\-sym=OLD=NEW, \-\-prefix\-symbols=PREFIX
+Replace one static symbol name or prefix each named static symbol.
+.TP
+.B \-L NAME, \-\-globalize\-symbol=NAME, \-W NAME
+Make a static symbol local, global, or weak.
+.TP
+.B \-\-only\-keep\-debug, \-\-add\-gnu\-debuglink=FILE
+Use the first option to create a debug companion. Use the second on the
+stripped copy to record its companion's base name and checksum.
+.SH LIMITS
+The editor accepts individual little-endian ELF64 files for AArch64 and
+x86-64. Input and output must fit in memory. Editing archives, loading
+plugins, and writing non-ELF object formats are unsupported.
+.SH SEE ALSO
+strip(1), readelf(1), elfedit(1)

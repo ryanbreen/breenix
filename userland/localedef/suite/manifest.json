@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "program": "localedef",
+  "binary": "localedef",
+  "cases": [
+    {
+      "id": "archive",
+      "argv": [
+        "--list-archive",
+        "--prefix=."
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-f",
+        "./map",
+        "-i",
+        "missing",
+        "./output"
+      ],
+      "source": "gnu",
+      "fixture": "missing"
+    },
+    {
+      "id": "numeric",
+      "argv": [
+        "-c",
+        "--quiet",
+        "--no-archive",
+        "-f",
+        "./map",
+        "-i",
+        "./source",
+        "./out"
+      ],
+      "source": "gnu",
+      "fixture": "numeric"
+    }
+  ]
+}

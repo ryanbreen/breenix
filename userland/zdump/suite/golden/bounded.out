@@ -1,0 +1,12 @@
+TestCity  -9223372036854775808 (gmtime failed) = -9223372036854775808 (localtime failed)
+TestCity  -67768040609744401 (gmtime failed) = -67768040609744401 (localtime failed)
+TestCity  -67768040609744400 (gmtime failed) = Thu Jan  1 00:00:00 -2147481748 TST isdst=0 gmtoff=3600
+TestCity  -67768040609740801 (gmtime failed) = Thu Jan  1 00:59:59 -2147481748 TST isdst=0 gmtoff=3600
+TestCity  Thu Jan  1 00:00:00 -2147481748 UT = Thu Jan  1 01:00:00 -2147481748 TST isdst=0 gmtoff=3600
+TestCity  Sun Mar 31 00:59:59 2024 UT = Sun Mar 31 01:59:59 2024 TST isdst=0 gmtoff=3600
+TestCity  Sun Mar 31 01:00:00 2024 UT = Sun Mar 31 03:00:00 2024 TDT isdst=1 gmtoff=7200
+TestCity  Wed Dec 31 22:59:59 2147485547 UT = Wed Dec 31 23:59:59 2147485547 TST isdst=0 gmtoff=3600
+TestCity  Wed Dec 31 23:00:00 2147485547 UT = 67768036191673200 (localtime failed)
+TestCity  Wed Dec 31 23:59:59 2147485547 UT = 67768036191676799 (localtime failed)
+TestCity  67768036191676800 (gmtime failed) = 67768036191676800 (localtime failed)
+TestCity  9223372036854775807 (gmtime failed) = 9223372036854775807 (localtime failed)

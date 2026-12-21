@@ -1,0 +1,46 @@
+.TH HARDLINK 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+hardlink \- share storage between identical regular files
+.SH SYNOPSIS
+.B hardlink [OPTIONS] FILE|DIRECTORY...
+.SH DESCRIPTION
+Work on idle trees.
+Compare bytes before replacing a duplicate by a hard link.
+By default mode, owner, group, and modification time must match.
+Use \-c for content alone or \-t to ignore timestamps.
+Inspect first with \-n.
+Use \-q for silence, \-v for detail, and \-l to list groups.
+Linked names share later writes.
+.SH OPTIONS
+.nf
+\-c, \-\-content
+\-b ARG, \-\-io\-size ARG
+\-d, \-\-respect\-dir
+\-f, \-\-respect\-name
+\-F, \-\-prioritize\-trees
+\-i ARG, \-\-include ARG
+\-l, \-\-list\-duplicates
+\-m, \-\-maximize
+\-M, \-\-minimize
+\-\-mount
+\-n, \-\-dry\-run
+\-o, \-\-ignore\-owner
+\-O, \-\-keep\-oldest
+\-p, \-\-ignore\-mode
+\-q, \-\-quiet
+\-r ARG, \-\-cache\-size ARG
+\-\-reflink[=VALUE]
+\-\-skip\-reflinks
+\-\-real\-size
+\-s ARG, \-\-minimum\-size ARG
+\-S ARG, \-\-maximum\-size ARG
+\-t, \-\-ignore\-time
+\-v, \-\-verbose
+\-x ARG, \-\-exclude ARG
+\-\-exclude\-subtree ARG
+\-X, \-\-respect\-xattrs
+\-y ARG, \-\-method ARG
+\-z, \-\-zero
+\-h, \-\-help
+\-V, \-\-version
+.fi

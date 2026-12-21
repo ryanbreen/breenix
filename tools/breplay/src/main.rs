@@ -119,6 +119,8 @@ fn needs_echo(program: &str, case: &Case) -> bool {
                 | "flock"
                 | "nice"
                 | "nohup"
+                | "prlimit"
+                | "setpgid"
                 | "setsid"
                 | "stdbuf"
                 | "taskset"
@@ -161,7 +163,8 @@ fn helpers(program: &str, case: &Case) -> Vec<&'static str> {
         ("split", "filter" | "verbose-filter") => names.push("cat"),
         ("zcmp", _) => names.push("cmp"),
         ("zdiff", _) => names.push("diff"),
-        ("zgrep" | "zegrep" | "zfgrep", _) | ("zmore", "pager") => names.push("grep"),
+        ("zstdless", _) => names.push("less"),
+        ("zstdgrep" | "zgrep" | "zegrep" | "zfgrep", _) | ("zmore", "pager") => names.push("grep"),
         ("zless", _) => names.extend(["less", "gzip"]),
         ("zmore", _) => names.push("more"),
         ("man", "pager") => names.push("head"),
@@ -205,6 +208,8 @@ fn shell(program: &str, case: &Case) -> bool {
             "dc" | "ed" | "gawk" => case.id == "shell",
             "top" => case.id == "inspect-shell",
             "run-parts" => case.id == "report",
+            "cron" => case.id == "startup",
+            "anacron" => matches!(case.id.as_str(), "run" | "serial"),
             "sed" => matches!(case.id.as_str(), "mode" | "permissions" | "shell"),
             "split" => case
                 .argv

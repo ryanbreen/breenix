@@ -1,0 +1,4 @@
+TestCity  Sun Mar 31 00:59:59 2024 UT = Sun Mar 31 01:59:59 2024 TST isdst=0 gmtoff=3600
+TestCity  Sun Mar 31 01:00:00 2024 UT = Sun Mar 31 03:00:00 2024 TDT isdst=1 gmtoff=7200
+TestCity  Sun Oct 27 00:59:59 2024 UT = Sun Oct 27 02:59:59 2024 TDT isdst=1 gmtoff=7200
+TestCity  Sun Oct 27 01:00:00 2024 UT = Sun Oct 27 02:00:00 2024 TST isdst=0 gmtoff=3600

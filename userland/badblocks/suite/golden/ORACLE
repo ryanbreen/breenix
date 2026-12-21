@@ -1,0 +1,4 @@
+scan	sha256:a7bdf7de7a370cc242ac81f3fe8903d736fbd518d1678eebe969d092fb98a555 badblocks	e2fsprogs 1.47.2-3+b12
+restore	sha256:a7bdf7de7a370cc242ac81f3fe8903d736fbd518d1678eebe969d092fb98a555 badblocks	e2fsprogs 1.47.2-3+b12
+destructive	sha256:a7bdf7de7a370cc242ac81f3fe8903d736fbd518d1678eebe969d092fb98a555 badblocks	e2fsprogs 1.47.2-3+b12
+compare	sha256:a7bdf7de7a370cc242ac81f3fe8903d736fbd518d1678eebe969d092fb98a555 badblocks	e2fsprogs 1.47.2-3+b12

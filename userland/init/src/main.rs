@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    init::main(std::env::args_os())
+    bu_initctl::main(std::env::args_os())
 }

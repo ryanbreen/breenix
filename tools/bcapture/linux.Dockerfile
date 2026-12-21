@@ -21,12 +21,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     lsof time pciutils usbutils adjtimex ncurses-bin tree openssh-client openssl rustc \
     iproute2 net-tools ifupdown hostname netcat-openbsd bind9-dnsutils bind9-host rdate tftp-hpa inetutils-telnet inetutils-ftp sendmail-bin \
     inetutils-inetd inetutils-ftpd inetutils-telnetd tftpd-hpa \
-    inetutils-ping inetutils-traceroute wget curl ntpsec \
+    inetutils-ping inetutils-traceroute iputils-tracepath iputils-clockdiff wget curl ntpsec \
+    logrotate anacron m4 \
     moreutils pv locate ipcalc-ng fdisk dosfstools e2fsprogs mount parted \
     less ed vim nano man-db groff-base kbd xterm fbset bsdextrautils \
-    gzip bzip2 xz-utils tar cpio binutils sharutils unzip zip ncompress lzip lzop file gettext-base \
+    gzip bzip2 xz-utils tar cpio binutils sharutils unzip zip zstd ncompress lzip lzop file gettext-base \
     && dpkg-query -W -f='${Package}\t${Version}\n' less ed vim nano man-db groff-base kbd xterm fbset \
-        gzip bzip2 xz-utils tar cpio binutils sharutils unzip zip ncompress lzip lzop file gettext-base \
+        gzip bzip2 xz-utils tar cpio binutils sharutils unzip zip zstd ncompress lzip lzop file gettext-base \
         > /usr/share/bcapture-versions \
     && ln -sf inetutils-inetd /usr/sbin/inetd \
     && test -x /usr/sbin/hwclock && test -x /usr/bin/ssh && test -x /usr/bin/openssl \
@@ -37,4 +38,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN apt-get update && apt-get install -y --no-install-recommends gettext locales \
     && dpkg-query -W -f='${Package}\t${Version}\n' gettext locales >> /usr/share/bcapture-versions \
     && localedef -i fr_FR -f UTF-8 fr_FR.UTF-8 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Linux extended attribute commands for the userland suites.
+RUN apt-get update && apt-get install -y --no-install-recommends attr \
+    && rm -rf /var/lib/apt/lists/*
+
+# Disk maintenance tools and the stream relay.
+RUN apt-get update && apt-get install -y --no-install-recommends logsave socat \
     && rm -rf /var/lib/apt/lists/*

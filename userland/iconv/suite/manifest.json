@@ -1,0 +1,84 @@
+{
+  "format": 1,
+  "program": "iconv",
+  "binary": "iconv",
+  "cases": [
+    {
+      "id": "latin",
+      "argv": [
+        "-f",
+        "ISO-8859-1",
+        "-t",
+        "UTF-8"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "wide",
+      "argv": [
+        "-f",
+        "UTF-8",
+        "-t",
+        "UTF-16LE"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "-f",
+        "UTF-8",
+        "-t",
+        "ASCII"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "omit",
+      "argv": [
+        "-c",
+        "-s",
+        "-f",
+        "UTF-8",
+        "-t",
+        "ASCII"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "incomplete",
+      "argv": [
+        "-f",
+        "UTF-8",
+        "-t",
+        "UTF-32BE"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "euro",
+      "argv": [
+        "--from-code=CP1252",
+        "--to-code=UTF-8"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "output",
+      "argv": [
+        "-f",
+        "ISO8859-1",
+        "-t",
+        "UTF-8",
+        "-o",
+        "result",
+        "data"
+      ],
+      "source": "gnu",
+      "fixture": "output",
+      "tree": [
+        "result"
+      ]
+    }
+  ]
+}

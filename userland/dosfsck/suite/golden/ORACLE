@@ -1,0 +1,5 @@
+check	sha256:e11940c65c4baf7b918185553076ee46f1a0417423da5efb34adbf1f346621de dosfsck	dosfstools 4.2-1.2
+auto	sha256:e11940c65c4baf7b918185553076ee46f1a0417423da5efb34adbf1f346621de dosfsck	dosfstools 4.2-1.2
+preen	sha256:e11940c65c4baf7b918185553076ee46f1a0417423da5efb34adbf1f346621de dosfsck	dosfstools 4.2-1.2
+yes	sha256:e11940c65c4baf7b918185553076ee46f1a0417423da5efb34adbf1f346621de dosfsck	dosfstools 4.2-1.2
+verbose	sha256:e11940c65c4baf7b918185553076ee46f1a0417423da5efb34adbf1f346621de dosfsck	dosfstools 4.2-1.2

@@ -1,0 +1,11 @@
+.TH E2LABEL 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+e2label \- read or replace an ext2 volume name
+.SH SYNOPSIS
+.B e2label IMAGE [NAME]
+.SH DESCRIPTION
+Without NAME, write the name and a newline. An empty NAME clears the
+label. Only the first 16 bytes fit in the superblock. Longer names
+produce a warning. Use an unmounted regular image for changes.
+.SH SEE ALSO
+tune2fs(8)

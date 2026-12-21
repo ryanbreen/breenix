@@ -1,0 +1,7 @@
+Usage: switch_root NEWROOT INIT [ARG]...
+For initial boot only.
+Move the mounted proc, dev, sys, and run trees under NEWROOT, move that mount over the old root, change root, and execute INIT.
+This implementation leaves the old root contents intact.
+A handoff can leave mounts moved even if INIT fails.
+-h,--help
+-V,--version

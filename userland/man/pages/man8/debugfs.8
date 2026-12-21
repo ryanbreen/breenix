@@ -1,0 +1,30 @@
+.TH DEBUGFS 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+debugfs \- inspect and edit classic ext2 images
+.SH SYNOPSIS
+.B debugfs [\-w] [\-b BYTES] [\-z LOG] [\-R REQUEST | \-f FILE] IMAGE
+.SH DESCRIPTION
+Read requests from the terminal, from FILE with \-f (a dash means
+standard input), or from one argument with \-R. Double quotes group
+spaces in a request. Start in the root directory. A file can be named
+by path or by an inode number inside angle brackets.
+.PP
+Use ls or ls \-p to list a directory, cd to enter one, and pwd to see
+the current directory. Use stat, blocks, cat, or dump FILE DEST to
+inspect an inode, find its blocks, read data, or copy it to a regular
+file. Single-indirect addressing is the largest supported mapping.
+Use stats to inspect filesystem parameters, testb to inspect a block
+bit, and testi to inspect an inode bit. End the session with quit.
+.SH EDITING
+Use \-w only with an offline regular image. Use \-z LOG to save the
+original blocks to a new undo file. Edits are staged until exit.
+The set_super_value request accepts volume_name, last_mounted,
+mnt_count, and max_mnt_count. The set_inode_field request takes a file,
+a field (uid, gid, links_count, or generation), and a decimal value.
+These edits bypass consistency checks. Keep an independent backup.
+.PP
+Use \-b to check the block size. Catastrophic mode (\-c) prohibits
+writes. Classic images have no metadata checksums to disable with \-n.
+Use \-V to display version information.
+.SH SEE ALSO
+e2undo(8), dumpe2fs(8)

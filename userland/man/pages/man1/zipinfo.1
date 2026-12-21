@@ -1,0 +1,27 @@
+.TH ZIPINFO 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+zipinfo \- list names and attributes in a ZIP archive
+.SH SYNOPSIS
+.B zipinfo
+[ \-12smlhtTzC ] archive [ pattern ... ] [ \-x pattern ... ]
+.SH DESCRIPTION
+List members in directory order. Quote patterns so the shell leaves them intact.
+After \-x, matching names are left out. Use \-C to fold ASCII case.
+.SH OPTIONS
+.TP
+.B \-1, \-2
+Print names only. With \-2, explicit summary switches also work.
+.TP
+.B \-s, \-m, \-l
+Select a short listing, add a percentage, or include compressed sizes.
+.TP
+.B \-h, \-t
+Show the archive header or totals. Combine with a listing switch to include members.
+.TP
+.B \-T
+Write sortable dates with seconds.
+.TP
+.B \-z
+Include the archive comment.
+.SH SEE ALSO
+zip(1), unzip(1)

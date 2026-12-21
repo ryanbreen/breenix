@@ -1,0 +1,29 @@
+.TH TRACEPATH 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+tracepath \- trace an IPv4 route with UDP
+.SH SYNOPSIS
+.B tracepath [-4nb] [-m HOPS] [-p PORT] [-l SIZE] DESTINATION
+.SH DESCRIPTION
+Send one UDP datagram at each increasing hop limit. The error queue supplies the reporting router on Breenix.
+A destination port rejection marks arrival. Each line includes elapsed milliseconds or reports a missing reply.
+.SH OPTIONS
+.TP
+.B \-4
+Use IPv4.
+.TP
+.B \-n
+Print numeric addresses.
+.TP
+.B \-b
+Show both the name and the address when lookup succeeds.
+.TP
+.B \-m HOPS
+Stop after this many hops. The default is 30.
+.TP
+.B \-p PORT
+Start with this destination port and advance it for each hop.
+.TP
+.B \-l SIZE
+Set the datagram size including both headers. The default is 60 bytes.
+.SH LIMITS
+Breenix lacks IP_MTU_DISCOVER. The path MTU column is omitted, and the packet size stays fixed. IPv6 and ICMP extensions are unavailable.

@@ -1,0 +1,37 @@
+.TH ELFEDIT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+elfedit \- change ELF identification fields
+.SH SYNOPSIS
+.B elfedit
+[INPUT-FILTER ...] OUTPUT-OPTION ... FILE ...
+.SH DESCRIPTION
+Check the selected input fields before changing any bytes in a file.
+Each edit replaces the named file by rename. Other hard links keep the
+previous bytes. Changing a header never translates the instructions.
+.SH OPTIONS
+.TP
+.B \-\-output\-type=TYPE
+Set the object type to rel, exec, or dyn.
+.TP
+.B \-\-output\-mach=MACHINE
+Choose i386, IAMCU, L1OM, K1OM, or x86-64.
+.TP
+.B \-\-output\-osabi=ABI
+Set the operating system convention. Examples include none, GNU,
+and FreeBSD. Linux is another spelling of GNU.
+.TP
+.B \-\-output\-abiversion=N
+Write the ABI version byte. N must be between 0 and 255.
+.TP
+.B \-\-input\-type, \-\-input\-mach, \-\-input\-osabi, \-\-input\-abiversion
+Require the specified original value. These options take the same values
+as their output counterparts.
+.TP
+.B \-\-enable\-x86\-feature=FEATURE, \-\-disable\-x86\-feature=FEATURE
+Set or clear ibt, shstk, lam_u48, or lam_u57 in an existing GNU property
+note in an x86-64 executable or shared object.
+.SH LIMITS
+Header fields can be edited in individual little-endian ELF32 and ELF64
+files. Archives are unsupported.
+.SH SEE ALSO
+readelf(1), objcopy(1)

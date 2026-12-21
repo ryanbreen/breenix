@@ -1,0 +1,4 @@
+
+Relocation section '.rela.text' at offset 0xc8 contains 1 entry:
+    Offset             Info             Type               Symbol's Value  Symbol's Name + Addend
+0000000000000000  0000000300000101 R_AARCH64_ABS64        0000000000000000 ext + 0

@@ -27,7 +27,7 @@ ui-suite-artifacts = ["libuitest/suite-artifacts"]
 bu-crypt = { path = "../../userland/crates/bu-crypt" }
 bu-locale = { path = "../../userland/crates/bu-locale" }
 bu-sys = { path = "../../userland/crates/bu-sys" }
-init-client = { package = "init", path = "../../userland/init" }
+bu-initctl = { path = "../../userland/crates/bu-initctl" }
 libcollab = { path = "../../libs/libcollab", features = ["net"] }
 smbfs = { path = "../../libs/smbfs" }
 libsmb = { path = "../../libs/libsmb" }

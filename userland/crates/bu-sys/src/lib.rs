@@ -9,7 +9,9 @@ pub fn wipe<T: Copy + Default>(buffer: &mut [T]) {
     }
 }
 
+pub mod accounts;
 pub mod configuration;
+pub mod console;
 pub mod cpu;
 pub mod errno;
 mod file_status;
@@ -17,6 +19,12 @@ mod file_status;
 pub use file_status::birth_time;
 pub mod handlers;
 pub mod icmp;
+pub mod klog;
+pub mod netcfg;
+pub mod nis;
+pub mod procinfo;
+pub mod sysinfo;
+pub mod util;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 pub mod utmpx;
 #[cfg(any(target_os = "breenix", target_os = "linux"))]

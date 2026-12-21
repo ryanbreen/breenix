@@ -1,0 +1,3 @@
+void run<int>(int)
+log(std::string)
+put(char const*, char const*)

@@ -1,0 +1,95 @@
+{
+  "format": 1,
+  "program": "objdump",
+  "binary": "objdump",
+  "cases": [
+    {
+      "id": "header",
+      "source": "gnu",
+      "argv": [
+        "-f",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "sections",
+      "source": "gnu",
+      "argv": [
+        "-h",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "symbols",
+      "source": "gnu",
+      "argv": [
+        "-t",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "relocations",
+      "source": "gnu",
+      "argv": [
+        "-r",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "dump",
+      "source": "gnu",
+      "argv": [
+        "-sj",
+        ".text",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "dynamic",
+      "source": "gnu",
+      "argv": [
+        "-T",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "private",
+      "source": "gnu",
+      "argv": [
+        "-p",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "disassemble-d",
+      "source": "manual",
+      "argv": [
+        "-d",
+        "demo"
+      ]
+    },
+    {
+      "id": "disassemble-all",
+      "source": "manual",
+      "argv": [
+        "-D",
+        "demo"
+      ]
+    },
+    {
+      "id": "disassemble-source",
+      "source": "manual",
+      "argv": [
+        "-S",
+        "demo"
+      ]
+    }
+  ]
+}

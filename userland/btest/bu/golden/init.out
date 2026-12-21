@@ -1,3 +1,0 @@
-Usage: init LEVEL
-0 halts, 6 restarts, and 1 or S selects maintenance mode.
-2 through 5 select multi-user service levels. Q reloads the table.

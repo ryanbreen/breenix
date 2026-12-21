@@ -69,11 +69,17 @@ if [ -f "$binaries/psh.elf" ]; then
 fi
 # Cargo package stems use hyphens. Keep the public dotted spellings
 # attached to the individual binaries across atomic btest replacements.
-for name in mkfs-minix fsck-minix mkfs-fat mkfs-vfat mkfs-ext2 fsck-ext2; do
+for name in mkfs-minix fsck-minix mkfs-fat mkfs-vfat mkfs-ext2 fsck-ext2 mkfs-msdos fsck-fat fsck-vfat fsck-msdos; do
     if [ -f "$root/usr/sbin/$name" ]; then
         ln -s "$name" "$root/usr/sbin/${name%-*}.${name#*-}"
     fi
 done
+if [ -f "$root/usr/bin/cxxfilt" ]; then
+    ln -s cxxfilt "$root/usr/bin/c++filt"
+fi
+if [ -f "$root/usr/sbin/mklost-found" ]; then
+    ln -s mklost-found "$root/usr/sbin/mklost+found"
+fi
 # The multi-call binary picks a command from the name it is run as. Relative
 # links follow an update of that one file. Hard links would not.
 if [ -f "$binaries/bu.elf" ]; then

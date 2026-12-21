@@ -1,0 +1,19 @@
+{
+  "entries": [
+    {
+      "path": "bin",
+      "kind": "file",
+      "hex": "6100620a"
+    },
+    {
+      "path": "base",
+      "kind": "file",
+      "hex": "6f6c640a780a73616d650a790a"
+    },
+    {
+      "path": "theirs",
+      "kind": "file",
+      "hex": "6f746865720a780a73616d650a790a6e65770a"
+    }
+  ]
+}

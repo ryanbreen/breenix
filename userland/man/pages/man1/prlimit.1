@@ -1,0 +1,37 @@
+.TH PRLIMIT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+prlimit \- read or change resource limits
+.SH SYNOPSIS
+.B prlimit [\-\-RESOURCE[=SOFT:HARD]] [\-p PID | COMMAND [ARG]...]
+.SH DESCRIPTION
+List process limits or set them before starting COMMAND.
+A single value sets both limits.
+An empty side keeps its previous value.
+Use \-1 or unlimited for infinity.
+Use \-p to select a process, \-o for columns, \-\-noheadings to omit titles, \-\-raw for space separation, and \-\-verbose for changes.
+.SH OPTIONS
+.nf
+\-\-noheadings
+\-o ARG, \-\-output ARG
+\-p ARG, \-\-pid ARG
+\-\-raw
+\-\-verbose
+\-c[=VALUE], \-\-core[=VALUE]
+\-d[=VALUE], \-\-data[=VALUE]
+\-e[=VALUE], \-\-nice[=VALUE]
+\-f[=VALUE], \-\-fsize[=VALUE]
+\-i[=VALUE], \-\-sigpending[=VALUE]
+\-l[=VALUE], \-\-memlock[=VALUE]
+\-m[=VALUE], \-\-rss[=VALUE]
+\-n[=VALUE], \-\-nofile[=VALUE]
+\-q[=VALUE], \-\-msgqueue[=VALUE]
+\-r[=VALUE], \-\-rtprio[=VALUE]
+\-s[=VALUE], \-\-stack[=VALUE]
+\-t[=VALUE], \-\-cpu[=VALUE]
+\-u[=VALUE], \-\-nproc[=VALUE]
+\-v[=VALUE], \-\-as[=VALUE]
+\-x[=VALUE], \-\-locks[=VALUE]
+\-y[=VALUE], \-\-rttime[=VALUE]
+\-h, \-\-help
+\-V, \-\-version
+.fi
