@@ -384,20 +384,22 @@ fn add(db: &mut Db, a: &Args, root: &Path, user: &[u8]) -> Result<()> {
         home.to_vec(),
         shell.to_vec(),
     ]);
-    let age = |key, fallback: &[u8]| {
+    // login.defs(5) takes -1, no limit, for an aging key it does not set,
+    // and the shadow field is then empty.
+    let age = |key| {
         if system {
             vec![]
         } else {
-            c.value(key, fallback).to_vec()
+            c.value(key, b"").to_vec()
         }
     };
     db.passwords.push(vec![
         user.to_vec(),
         b"!".to_vec(),
         change_day().to_string().into_bytes(),
-        age("PASS_MIN_DAYS", b"0"),
-        age("PASS_MAX_DAYS", b"99999"),
-        age("PASS_WARN_AGE", b"7"),
+        age("PASS_MIN_DAYS"),
+        age("PASS_MAX_DAYS"),
+        age("PASS_WARN_AGE"),
         vec![],
         age::date(
             a.get("expiredate")
