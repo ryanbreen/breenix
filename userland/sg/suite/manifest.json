@@ -14,7 +14,16 @@
       "env": {
         "BTEST_ROOT": "1"
       }
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "nosuch",
+        "-c",
+        "true"
+      ],
+      "source": "gnu"
     }
   ],
-  "provenance": "The staged command has no set-ID bit. A privileged child changes only its own credentials and prints the effective group from the image layout."
+  "provenance": "util-linux's sg takes GROUP [[-c] COMMAND]. The identity case changes the group, so it needs root."
 }

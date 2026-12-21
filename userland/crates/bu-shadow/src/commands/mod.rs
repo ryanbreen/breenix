@@ -62,6 +62,9 @@ pub(super) fn execute(tool: &str, a: &Args) -> Result<()> {
     {
         return Err("elevated invocation refused".into());
     }
+    if matches!(tool, "newgrp" | "sg") && !offline {
+        groups::require_listed(a)?;
+    }
     if tool == "sg" {
         return groups::forward(a);
     }

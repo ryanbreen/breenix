@@ -83,6 +83,25 @@ fn operands<'a>(a: &'a Args) -> (bool, &'a [&'a OsStr]) {
     }
 }
 
+/// The reference names an unknown group before it checks privilege, from the
+/// system's group file, which every user may read.
+pub(super) fn require_listed(a: &Args) -> Result<()> {
+    let Some(group) = operands(a).1.first() else {
+        return Ok(());
+    };
+    let file = fs::read("/etc/group").map_err(ioerr)?;
+    let mut prefix = group.as_bytes().to_vec();
+    prefix.push(b':');
+    if file
+        .split(|b| *b == b'\n')
+        .any(|line| line.starts_with(&prefix))
+    {
+        Ok(())
+    } else {
+        Err("no such group".into())
+    }
+}
+
 // sg has no installed privilege. Reparse only a fixed set of switches in
 // the installed newgrp, with the group following the end-of-options marker.
 pub(super) fn forward(a: &Args) -> Result<()> {

@@ -369,6 +369,10 @@ pub fn command(
             allow(&rules, Path::new(path), READ_FILE)?;
         }
     }
+    if matches!(program, "newgrp" | "sg") {
+        // The group is looked up in the group file before any privilege check.
+        allow(&rules, Path::new("/etc/group"), READ_FILE)?;
+    }
     // The redirect names localhost, so the second host differs.
     if program == "hostname" || program == "wget" && case.id == "cve-2021-31879-redirect-login" {
         allow(&rules, Path::new("/etc/hosts"), READ_FILE)?;

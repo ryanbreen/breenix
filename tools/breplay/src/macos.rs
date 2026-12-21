@@ -180,6 +180,10 @@ pub fn command(
         // The fixture sends to its own pathname inside the case directory.
         profile.push_str(r#"(allow network-bind network-outbound (subpath (param "CASE")))"#);
     }
+    if matches!(program, "newgrp" | "sg") {
+        // The group is looked up in the group file before any privilege check.
+        profile.push_str(r#"(allow file-read-data (literal "/private/etc/group"))"#);
+    }
     if program == "hostname" {
         // getaddrinfo(3) asks the system resolver, mDNSResponder(8).
         profile.push_str(
