@@ -293,6 +293,19 @@ impl Oracle {
                         || matches!(self.name(), "bash" | "run-parts")
                         || self.name() == "ldd" && case.is_some_and(|c| c.id == "versions"),
                 );
+                // Only these shadow tools need chroot into the private copy.
+                if accounts::rooted(self.name())
+                    && case.is_some_and(|c| accounts::fixture_root(&c.argv))
+                {
+                    cmd.arg("--cap-add=SYS_CHROOT");
+                }
+                // PAM needs its binary modules outside the scratch tree.
+                // Put the fixture at the root of this disposable container.
+                let account_root = matches!(self.name(), "newusers" | "groupmems")
+                    && case.is_some_and(|c| accounts::fixture_root(&c.argv));
+                if account_root {
+                    cmd.arg("--tmpfs=/etc:mode=0755,size=4m");
+                }
                 // GNU traceroute listens for UDP errors on a raw ICMP socket.
                 // Keep this capture in the private loopback-only namespace.
                 if path == "/usr/bin/traceroute"
@@ -361,14 +374,28 @@ impl Oracle {
                 // btest runs a BTEST_ACCOUNTS case in its own directory as the
                 // root directory. The reference reads the same three account
                 // files from the fixture in place of the image's.
-                if case.is_some_and(|c| c.env.get("BTEST_ACCOUNTS").is_some_and(|v| v == "1")) {
-                    for db in ["etc/passwd", "etc/group", "etc/shadow"] {
+                let fixture = matches!(self.name(), "expiry" | "lslogins")
+                    && case.is_some_and(|c| accounts::fixture_root(&c.argv));
+                if fixture
+                    || case.is_some_and(|c| c.env.get("BTEST_ACCOUNTS").is_some_and(|v| v == "1"))
+                {
+                    for file_name in ["etc/passwd", "etc/group", "etc/shadow"] {
+                        let db = if fixture {
+                            format!("db/{file_name}")
+                        } else {
+                            file_name.to_owned()
+                        };
                         let file = scratch.join(db).canonicalize()?;
                         if !file.starts_with(scratch.canonicalize()?) || !file.is_file() {
                             return Err("invalid account fixture".into());
                         }
-                        mount(&file, &format!("/{db}"));
+                        mount(&file, &format!("/{file_name}"));
                     }
+                }
+                if account_root {
+                    let driver = scratch.with_file_name("account-root.sh");
+                    fs::write(&driver, include_bytes!("account-root.sh"))?;
+                    mount(&driver, "/account-root.sh");
                 }
                 if process {
                     let driver = scratch.with_file_name("process.pl");
@@ -485,6 +512,9 @@ impl Oracle {
                     }
                 }
                 if case.is_some() {
+                    if account_root {
+                        cmd.args(["/bin/sh", "/account-root.sh"]);
+                    }
                     cmd.arg(path).arg("--bcapture-args");
                 } else {
                     cmd.arg(path);

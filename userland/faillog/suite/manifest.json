@@ -1,0 +1,73 @@
+{
+  "format": 1,
+  "program": "faillog",
+  "binary": "faillog",
+  "cases": [
+    {
+      "id": "all",
+      "argv": [
+        "-R",
+        "db",
+        "-a"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    },
+    {
+      "id": "user",
+      "argv": [
+        "-R",
+        "db",
+        "-u",
+        "alpha"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    },
+    {
+      "id": "reset",
+      "argv": [
+        "-R",
+        "db",
+        "-u",
+        "alpha",
+        "-r"
+      ],
+      "fixture": "accounts",
+      "source": "gnu",
+      "tree": [
+        "db/var/log/faillog"
+      ]
+    },
+    {
+      "id": "limits",
+      "argv": [
+        "-R",
+        "db",
+        "-u",
+        "alpha",
+        "-m",
+        "4",
+        "-l",
+        "30"
+      ],
+      "fixture": "accounts",
+      "source": "gnu",
+      "tree": [
+        "db/var/log/faillog"
+      ]
+    },
+    {
+      "id": "recent",
+      "argv": [
+        "-R",
+        "db",
+        "-t",
+        "1"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    }
+  ],
+  "provenance": "bcapture --linux expands db to the absolute path of the scratch copy."
+}

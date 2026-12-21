@@ -30,8 +30,14 @@ fn path(v: &[u8]) -> &Path {
 /// cannot move the aging of their own password with the variable, whether or
 /// not the program runs set-ID.
 fn change_day() -> u32 {
+    if bu_sys::user_ids().0 != 0 {
+        return ac::today();
+    }
+    source_day()
+}
+
+fn source_day() -> u32 {
     let pinned = std::env::var_os("SOURCE_DATE_EPOCH")
-        .filter(|_| bu_sys::user_ids().0 == 0)
         .and_then(|v| std::str::from_utf8(v.as_bytes()).ok()?.parse::<u64>().ok());
     match pinned {
         Some(seconds) => u32::try_from(seconds / 86400).unwrap_or(u32::MAX),
@@ -138,9 +144,18 @@ fn deferred() -> Result<bu_sys::SignalSet> {
 
 fn execute(tool: &str, version: &str, argv: &[OsString]) -> Result<()> {
     if let Some((help, specs)) = command_options::options(tool) {
-        let a = Args(
-            bu_opt::getopt_native(specs, argv).map_err(|_| "invalid option or missing value")?,
-        );
+        let a = Args(match bu_opt::getopt_native(specs, argv) {
+            Ok(parsed) => parsed,
+            Err(message) if tool == "lslogins" => {
+                use std::io::Write;
+                let mut stderr = std::io::stderr().lock();
+                stderr.write_all(b"lslogins: ").map_err(ioerr)?;
+                stderr.write_all(message.as_bytes()).map_err(ioerr)?;
+                writeln!(stderr, "\nTry 'lslogins --help' for more information.").map_err(ioerr)?;
+                return Err(String::new());
+            }
+            Err(_) => return Err("invalid option or missing value".into()),
+        });
         if a.has("help") {
             print!("{help}");
             return Ok(());

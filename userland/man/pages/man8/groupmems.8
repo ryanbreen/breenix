@@ -1,0 +1,32 @@
+.TH GROUPMEMS 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+groupmems \- manage a group membership list
+.SH SYNOPSIS
+.B groupmems [OPTIONS]
+.SH DESCRIPTION
+Choose one operation. Updates keep the public and protected membership lists together. The default target is the primary group of the caller.
+.SH OPTIONS
+.TP
+.B \-a, \-\-add LOGIN
+Add a member.
+.TP
+.B \-d, \-\-delete LOGIN
+Remove a member and their administrator entry.
+.TP
+.B \-g, \-\-group NAME
+Choose a group as administrator.
+.TP
+.B \-l, \-\-list
+Print the members.
+.TP
+.B \-p, \-\-purge
+Empty the member list.
+.TP
+.B \-R, \-\-root DIR
+Select an offline account tree owned by the caller.
+.TP
+.B \-h, \-\-help
+Display this summary.
+.TP
+.B \-\-version
+Print the program version.

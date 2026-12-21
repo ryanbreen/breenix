@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "program": "pwunconv",
+  "binary": "pwunconv",
+  "cases": [
+    {
+      "id": "convert",
+      "argv": [
+        "-R",
+        "db"
+      ],
+      "fixture": "accounts",
+      "source": "gnu",
+      "tree": [
+        "db/etc/passwd",
+        "db/etc/shadow"
+      ]
+    }
+  ],
+  "provenance": "bcapture --linux expands db to the absolute path of the scratch copy."
+}

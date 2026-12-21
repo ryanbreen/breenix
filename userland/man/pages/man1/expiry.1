@@ -1,0 +1,23 @@
+.TH EXPIRY 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+expiry \- check the caller’s password age
+.SH SYNOPSIS
+.B expiry [OPTIONS] -c | -f
+.SH DESCRIPTION
+An offline tree selects its UID zero entry. A forced change uses the normal password prompts. An expired account or an elapsed grace interval requires administrator intervention.
+.SH OPTIONS
+.TP
+.B \-c, \-\-check
+Return failure if the password needs renewal.
+.TP
+.B \-f, \-\-force
+Prompt for renewal when a change is due.
+.TP
+.B \-R, \-\-root DIR
+Select an offline account tree owned by the caller.
+.TP
+.B \-h, \-\-help
+Display this summary.
+.TP
+.B \-\-version
+Print the program version.

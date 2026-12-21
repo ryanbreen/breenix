@@ -1,0 +1,95 @@
+.TH LSLOGINS 1 "December 2026" "Breenix Wonderland"
+.SH NAME
+lslogins \- list accounts and login activity
+.SH SYNOPSIS
+.B lslogins [OPTIONS] [LOGIN]
+.SH DESCRIPTION
+Select logins by name or ID, or look up explicit group members. Lists use commas. An operand requests details for one account. Missing protected or historical data leaves empty cells.
+.SH OPTIONS
+.TP
+.B \-a, \-\-acc\-expiration
+Show password ages and account expiration.
+.TP
+.B \-\-btmp\-file FILE
+Read failed logins here.
+.TP
+.B \-c, \-\-colon\-separate
+Use colons between fields.
+.TP
+.B \-e, \-\-export
+Print quoted assignments.
+.TP
+.B \-f, \-\-failed
+Include the last failed login.
+.TP
+.B \-G, \-\-supp\-groups
+Include supplementary groups.
+.TP
+.B \-g, \-\-groups LIST
+Filter by explicit group membership.
+.TP
+.B \-L, \-\-last
+Include the last login.
+.TP
+.B \-l, \-\-logins LIST
+Select logins.
+.TP
+.B \-n, \-\-newline
+Print fields on separate lines.
+.TP
+.B \-\-noheadings
+Omit the heading.
+.TP
+.B \-\-notruncate
+Preserve full values.
+.TP
+.B \-o, \-\-output LIST
+Select columns or use + to append.
+.TP
+.B \-\-output\-all
+Show every column.
+.TP
+.B \-H, \-\-list\-columns
+Unavailable in the reference release.
+.TP
+.B \-p, \-\-pwd
+Include password status.
+.TP
+.B \-r, \-\-raw
+Skip column padding.
+.TP
+.B \-J, \-\-json
+Unavailable in the reference release.
+.TP
+.B \-s, \-\-system\-accs
+Select system accounts.
+.TP
+.B \-\-time\-format FORMAT
+Choose short, full, or iso dates.
+.TP
+.B \-u, \-\-user\-accs
+Select regular accounts.
+.TP
+.B \-\-wtmp\-file FILE
+Read successful logins here.
+.TP
+.B \-\-lastlog\-file FILE
+Read indexed login times here.
+.TP
+.B \-y, \-\-shell
+Use shell identifiers for headings.
+.TP
+.B \-Z, \-\-context
+Include the security context when available.
+.TP
+.B \-z, \-\-print0
+End records with a zero byte.
+.TP
+.B \-R, \-\-root DIR
+Select an offline account tree owned by the caller.
+.TP
+.B \-h, \-\-help
+Display this summary.
+.TP
+.B \-V, \-\-version
+Print the program version.

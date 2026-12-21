@@ -19,6 +19,14 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+chgpasswd = { path = "../../chgpasswd" }
+newusers = { path = "../../newusers" }
+groupmems = { path = "../../groupmems" }
+pwconv = { path = "../../pwconv" }
+pwunconv = { path = "../../pwunconv" }
+grpconv = { path = "../../grpconv" }
+grpunconv = { path = "../../grpunconv" }
+faillog = { path = "../../faillog" }
 bu-diag = { path = "../bu-diag" }
 addr2line = { path = "../../addr2line" }
 cxxfilt = { path = "../../cxxfilt" }
@@ -458,6 +466,9 @@ killall5 = { path = "../../killall5" }
 watchdog = { path = "../../watchdog" }
 runlevel = { path = "../../runlevel" }
 lastlog = { path = "../../lastlog" }
+expiry = { path = "../../expiry" }
+lslogins = { path = "../../lslogins" }
+logoutd = { path = "../../logoutd" }
 adjtimex = { path = "../../adjtimex" }
 chrt = { path = "../../chrt" }
 chvt = { path = "../../chvt" }

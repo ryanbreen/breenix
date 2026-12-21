@@ -1,0 +1,17 @@
+.TH GRPUNCONV 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+grpunconv \- restore password fields to group
+.SH SYNOPSIS
+.B grpunconv [OPTIONS]
+.SH DESCRIPTION
+Copy protected passwords to group before removing gshadow. The public file becomes readable with hashes in it. Aging or administrator fields are lost. Breenix login requires shadow records.
+.SH OPTIONS
+.TP
+.B \-R, \-\-root DIR
+Select an offline account tree owned by the caller.
+.TP
+.B \-h, \-\-help
+Display this summary.
+.TP
+.B \-\-version
+Print the program version.

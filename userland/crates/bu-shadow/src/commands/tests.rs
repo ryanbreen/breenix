@@ -343,7 +343,11 @@ fn only_root_pins_the_change_day() {
         let done = pinned(&root, line, input);
         let after = ac::today();
         assert!(done.status.success(), "{line}: {done:?}");
-        let user = if line.starts_with("chpasswd") { "ann" } else { &line[10..] };
+        let user = if line.starts_with("chpasswd") {
+            "ann"
+        } else {
+            &line[10..]
+        };
         let shadow = fs::read(root.join("etc/shadow")).unwrap();
         let row = shadow
             .split(|b| *b == b'\n')
@@ -1050,4 +1054,82 @@ fn a_file_that_a_lookup_misses_loses_nothing() {
         }
     }
     assert!(lost.is_empty(), "{lost:#?}");
+}
+
+#[test]
+fn wave8_batch_cost_and_opaque_bytes() {
+    let root = tree("batch-cost", false);
+    for (cmd, data) in [
+        (
+            "newusers",
+            &b"ann:abcdefgh\xff:1:10:note\xfe:/:/bin/sh\n"[..],
+        ),
+        ("chgpasswd", b"staff:abcdefgh\xff\n"),
+    ] {
+        let result = pinned(&root, cmd, data);
+        assert!(result.status.success(), "{cmd} {result:?}");
+    }
+    let db = snapshot(&root).unwrap();
+    assert_eq!(db.users[0][4], b"note\xfe");
+    let group = &db.secrets.as_ref().unwrap()[0][1];
+    for field in [&db.passwords[0][1], group] {
+        assert!(field.starts_with(b"$6$rounds=500000$"));
+        passwords::verify(field, &Secret(b"abcdefgh\xff".to_vec())).unwrap();
+    }
+    assert_ne!(group, &db.passwords[0][1]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn wave8_roundtrip_without_a_previous_private_table() {
+    let root = tree("roundtrip", true);
+    for (tool, file, original) in [
+        ("pw", "passwd", &b"ann:!:1:10:opaque\xff:/:/bin/sh\n"[..]),
+        ("grp", "group", &b"staff:!:10:ann\n"[..]),
+    ] {
+        let plain = root.join("etc").join(file);
+        let protected = root
+            .join("etc")
+            .join(if tool == "pw" { "shadow" } else { "gshadow" });
+        fs::write(&plain, original).unwrap();
+        fs::remove_file(&protected).unwrap();
+        for action in ["conv", "unconv"] {
+            let result = attempt(&root, &format!("{tool}{action}"));
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(protected.exists(), action == "conv");
+        }
+        assert_eq!(fs::read(plain).unwrap(), original);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn system_accounts_omit_the_regular_maximum_age() {
+    let root = tree("system-age", false);
+    fs::write(root.join("etc/login.defs"), b"PASS_MAX_DAYS 90\n").unwrap();
+    let result = pinned(&root, "newusers -r", b"service::::Service:/:/bin/sh\n");
+    assert!(result.status.success(), "{result:?}");
+    let db = snapshot(&root).unwrap();
+    assert!(db.passwords[lookup(&db.passwords, b"service").unwrap()][4].is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn wave8_pwunconv_preserves_live_login() {
+    let root = tree("live-unconv", true);
+    let result = convert::run(&root, "pwunconv", true);
+    assert_eq!(
+        result.unwrap_err(),
+        "login requires shadow, use -R with an offline tree"
+    );
+    assert!(original(&root));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn wave8_pwunconv_offline_diagnosis() {
+    let root = tree("offline-unconv", true);
+    convert::run(&root, "pwunconv", false).unwrap();
+    assert_eq!(Db::load(&root).err().unwrap(), "missing shadow");
+    fs::remove_dir_all(root).unwrap();
 }

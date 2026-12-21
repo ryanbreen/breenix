@@ -1,0 +1,35 @@
+.TH FAILLOG 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+faillog \- inspect or change failed login records
+.SH SYNOPSIS
+.B faillog [OPTIONS]
+.SH DESCRIPTION
+Records in /var/log/faillog are indexed by numeric user ID. With no selection, display users with failures. A range may omit either endpoint. Zero removes a failure limit.
+.SH OPTIONS
+.TP
+.B \-a, \-\-all
+Include empty records and act on unassigned IDs.
+.TP
+.B \-l, \-\-lock\-secs SECONDS
+Set the lock interval.
+.TP
+.B \-m, \-\-maximum COUNT
+Set the failure limit.
+.TP
+.B \-r, \-\-reset
+Clear the failure count.
+.TP
+.B \-t, \-\-time DAYS
+Select recent failures.
+.TP
+.B \-u, \-\-user LOGIN
+Select a name, ID, or ID range.
+.TP
+.B \-R, \-\-root DIR
+Select an offline account tree owned by the caller.
+.TP
+.B \-h, \-\-help
+Display this summary.
+.TP
+.B \-\-version
+Print the program version.
