@@ -198,7 +198,7 @@ fn apic_shift() -> Option<u32> {
     ((r.ecx >> 8) & 0xff == 1 && r.ebx & 0xffff != 0).then_some(r.eax & 31)
 }
 
-pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+pub(crate) fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     // A reader such as head closing the pipe ends top successfully.
     if let Err(e) = bu_sys::ignore_sigpipe() {
         eprintln!("top: {e}");
