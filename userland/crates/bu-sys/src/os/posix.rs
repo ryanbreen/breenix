@@ -447,6 +447,17 @@ pub mod launch {
         // fork. Std can start a child's group but not its session.
         unsafe { cmd.pre_exec(move || session(ctty)) };
     }
+    /// Make the child's working directory its root directory before exec
+    /// (chroot(2)), so the program and every file it opens come from that
+    /// tree. Set the working directory with `Command::current_dir`, which std
+    /// applies first. Needs a privileged parent.
+    pub fn root_at_working_dir(cmd: &mut Command) {
+        // SAFETY: the callback captures no state and makes one chroot system
+        // call on a one-byte path, which std converts on the stack, so it
+        // neither allocates nor takes a lock after the fork. Std has no hook
+        // between fork and exec without unsafe.
+        unsafe { cmd.pre_exec(|| super::credentials::chroot(c".")) };
+    }
     #[cfg(target_os = "freebsd")]
     pub use super::abi::signals::wait_signal;
     #[cfg(target_os = "macos")]
