@@ -25,7 +25,7 @@ class RecordsTest(unittest.TestCase):
 
         core, built = workspace_commands()
         # Two are packages. The last is a name that only the dispatcher spells with a dot.
-        outside = {"crond", "telinit", "mkfs.vfat"}
+        outside = {"cron", "telinit", "mkfs.vfat"}
         self.assertFalse(outside & core)
         self.assertLessEqual(outside, OPTIONS.keys())
         check_rows(core | outside, core, built)
