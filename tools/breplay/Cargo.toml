@@ -7,10 +7,9 @@ publish = false
 [workspace]
 
 [dependencies]
-bu-tls = { path = "../../userland/crates/bu-tls", features = ["fixture"] }
 bu-case = { path = "../../userland/crates/bu-case" }
+bu-harness = { path = "../../userland/crates/bu-harness" }
 bu-hash = { path = "../../userland/crates/bu-hash" }
-bu-locale = { path = "../../userland/crates/bu-locale" }
 libvt = { path = "../../libs/libvt" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -21,9 +20,6 @@ bu-sys = { path = "../../userland/crates/bu-sys" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 bu-sys = { path = "../../userland/crates/bu-sys" }
-# For userland/btest/src/terminal.rs, the PTY driver this runner shares with
-# btest on Linux. The runner's own Linux code no longer calls libbreenix.
-libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
 
 [[test]]
 name = "replay"

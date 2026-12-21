@@ -1,8 +1,8 @@
 //! Terminal state is copied by field. The kernel's shorter ioctl record stays private.
 #[cfg(target_os = "linux")]
 pub use crate::os::abi::tty::{
-    cfmakeraw, console_blank, poll_inputs, poll_output, poll_terminal, pty_closed, set_window_size,
-    window_size,
+    cfmakeraw, console_blank, poll_any, poll_inputs, poll_output, poll_terminal, pty_closed,
+    set_window_size, window_size,
 };
 #[cfg(target_os = "linux")]
 pub use crate::os::posix::flags::*;
@@ -15,7 +15,10 @@ use crate::{
 #[cfg(target_os = "breenix")]
 pub use libbreenix::pty::O_NOCTTY;
 #[cfg(target_os = "breenix")]
-use std::{io, os::fd::BorrowedFd};
+use std::{
+    io,
+    os::fd::{AsRawFd, BorrowedFd},
+};
 
 #[cfg(target_os = "breenix")]
 pub use tty::{cc, iflag, lflag, oflag, TCSADRAIN, TCSAFLUSH, TCSANOW};
@@ -68,6 +71,35 @@ pub fn set_window_size(fd: BorrowedFd<'_>, w: &Winsize) -> io::Result<()> {
             ws_ypixel: w.ws_ypixel,
         },
     )
+    .map_err(os_error)
+}
+
+/// Wait until a reader has input, hangs up, or fails, or a writer accepts
+/// output, or the timeout passes (never when negative). A descriptor in both
+/// lists is one poll entry.
+#[cfg(target_os = "breenix")]
+pub fn poll_any(
+    readers: &[BorrowedFd<'_>],
+    writers: &[BorrowedFd<'_>],
+    timeout_ms: i32,
+) -> io::Result<()> {
+    use libbreenix::io::{
+        poll_events::{POLLIN, POLLOUT},
+        PollFd,
+    };
+    let mut fds: Vec<PollFd> = Vec::new();
+    let wanted = readers.iter().map(|&fd| (fd, POLLIN));
+    for (fd, events) in wanted.chain(writers.iter().map(|&fd| (fd, POLLOUT))) {
+        match fds.iter_mut().find(|entry| entry.fd == fd.as_raw_fd()) {
+            Some(entry) => entry.events |= events,
+            None => fds.push(PollFd::new(descriptor(fd), events)),
+        }
+    }
+    libbreenix::io::poll_ns(
+        &mut fds,
+        u64::try_from(timeout_ms).ok().map(|ms| ms * 1_000_000),
+    )
+    .map(drop)
     .map_err(os_error)
 }
 

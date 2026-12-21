@@ -1,8 +1,7 @@
 //! Exercise the same PTY driver as bcapture on a Linux host.
 #![cfg(target_os = "linux")]
 
-#[path = "../src/terminal.rs"]
-pub mod terminal;
+use bu_harness::terminal;
 
 use bu_case::{json::Json, Script};
 use bu_screen::{Event, Terminal};

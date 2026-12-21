@@ -38,7 +38,7 @@ class OutsideSourcesTest(unittest.TestCase):
 
     def test_redirect_ports_are_assigned(self):
         """Without its port a wget case reaches no peer."""
-        ports = (ROOT / "userland/btest/src/peer.rs").read_text()
+        ports = (ROOT / "userland/crates/bu-harness/src/peer.rs").read_text()
         for item in cve.CASES:
             if "LOOPBACK_PEER" in (item["env"] or {}):
                 port = re.search(rb":(49\d{3})/", os.fsencode(item["argv"][-1])).group(1).decode()

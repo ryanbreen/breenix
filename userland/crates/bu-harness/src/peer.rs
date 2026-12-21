@@ -3,7 +3,7 @@
 mod advisory;
 #[path = "download.rs"]
 mod download;
-#[path = "../../ntpd/suite/peer.rs"]
+#[path = "../../../ntpd/suite/peer.rs"]
 mod ntp;
 #[path = "submission.rs"]
 mod submission;

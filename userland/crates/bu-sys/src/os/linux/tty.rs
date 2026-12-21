@@ -233,6 +233,29 @@ pub fn poll_inputs(input: &[BorrowedFd<'_>], timeout_ms: i32) -> io::Result<Vec<
     Ok(fds.iter().map(|fd| fd.revents != 0).collect())
 }
 
+/// Wait until a reader has input, hangs up, or fails, or a writer accepts
+/// output, or the timeout passes (never when negative). A descriptor in both
+/// lists is one poll(2) entry.
+pub fn poll_any(
+    readers: &[BorrowedFd<'_>],
+    writers: &[BorrowedFd<'_>],
+    timeout_ms: i32,
+) -> io::Result<()> {
+    let mut fds: Vec<PollFd> = Vec::new();
+    let wanted = readers.iter().map(|fd| (fd, POLLIN));
+    for (fd, events) in wanted.chain(writers.iter().map(|fd| (fd, POLLOUT))) {
+        match fds.iter_mut().find(|entry| entry.fd == fd.as_raw_fd()) {
+            Some(entry) => entry.events |= events,
+            None => fds.push(PollFd {
+                fd: fd.as_raw_fd(),
+                events,
+                revents: 0,
+            }),
+        }
+    }
+    wait_ready(&mut fds, timeout_ms)
+}
+
 pub(crate) fn poll_empty(timeout: i32) -> io::Result<()> {
     wait_ready(&mut [], timeout)
 }
