@@ -373,8 +373,36 @@ pub fn desktop_control() -> CaseResult {
             .ok_or_else(|| format!("desktop tree lacks {key}"))?;
         check(x == 0 && bw == w && bh > 0 && (y == 0) == (key == "taskbar") && (key == "taskbar" || y + bh == h),
             &format!("{key} [{x}, {y}, {bw}, {bh}] is not at the edge of a {w}x{h} screen"))?;
-        let middle = s.pixel((x + bw / 2) as i32, (y + bh / 2) as i32)?;
-        check(middle != 0xff00_0000, &format!("{key} is not drawn: {middle:08x}"))?;
+        bar_drawn(|x, y| s.pixel(x, y), [x, y, bw, bh], key == "taskbar").map_err(|e| format!("{key} is not drawn: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Whether a bar at `[x, y, w, h]`, on the screen's top edge or its bottom one, is drawn over the
+/// wallpaper. The wallpaper is a vertical gradient, with grid lines at least 48 rows apart; a bar
+/// is a tint over it. So at columns across the bar, the colour steps from the bar's middle to
+/// just beyond its edge by more than the wallpaper itself changes over the same distance further
+/// out, whatever the tint's colour. Each place is two adjacent rows, and each step the least of
+/// their pairs, so a grid line in one row neither stands in for a bar nor hides one.
+fn bar_drawn(pixel: impl Fn(i32, i32) -> Result<u32, String>, [x, y, w, h]: [i64; 4], top: bool) -> Result<(), String> {
+    let mid = (y + h / 2) as i32;
+    let (beyond, far) = if top { let b = (y + h + 2) as i32; (b, 2 * b - mid) }
+        else { let b = (y - 4) as i32; (b, 2 * b - mid) };
+    let differ = |a: u32, b: u32| (0..3).map(|i| ((a >> (8 * i)) & 0xff).abs_diff((b >> (8 * i)) & 0xff)).max().unwrap_or(0);
+    for k in 0..8 {
+        let column = (x + w * (2 * k + 1) / 16) as i32;
+        let step = |from: i32, to: i32| -> Result<u32, String> {
+            let mut least = u32::MAX;
+            for a in [from, from + 1] {
+                for b in [to, to + 1] { least = least.min(differ(pixel(column, a)?, pixel(column, b)?)); }
+            }
+            Ok(least)
+        };
+        let (edge, wallpaper) = (step(mid, beyond)?, step(beyond, far)?);
+        if edge < wallpaper + 3 {
+            return Err(format!("at x {column} the colour steps {edge} from row {mid} to {beyond}, \
+                and the wallpaper {wallpaper} from {beyond} to {far}"));
+        }
     }
     Ok(())
 }
