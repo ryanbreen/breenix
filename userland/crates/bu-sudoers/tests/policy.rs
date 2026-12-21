@@ -1,7 +1,7 @@
 //! The policy language: what parses, which rule decides, and that the one
 //! migration of the old policy keeps its decisions.
 use bu_sudoers::{load, Error, Person, Policy, Wish};
-use libbreenix::accounts::policy::{parse_policy, translate, Who};
+use bu_accounts::policy::{parse_policy, translate, Who};
 use std::{
     ffi::OsString,
     fs,
@@ -330,6 +330,21 @@ fn defaults_apply_in_order() {
     );
     assert!(!d.keeps(b"EDITOR", b"() { :; }"));
     assert_eq!(d.shown[2], b"env_keep+=\"EDITOR A_*\"");
+}
+
+/// mail_badpass reads. use_pty refuses the file, as any setting this sudo
+/// does not carry out does: accepting it would run the command on the
+/// caller's own terminal after the policy asked for a pseudoterminal.
+#[test]
+fn a_distribution_policy_reads() {
+    let rules = policy(
+        "Defaults\tenv_reset\nDefaults\tmail_badpass\n\
+         Defaults\tsecure_path=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n\
+         root\tALL=(ALL:ALL) ALL\n",
+    );
+    assert!(rules.defaults.mail_badpass);
+    assert!(read(b"Defaults\tuse_pty\nroot\tALL=(ALL:ALL) ALL\n").is_err());
+    assert!(read(b"Defaults insults\n").is_err());
 }
 
 /// The first matching rule decided in the old policy, and without one there

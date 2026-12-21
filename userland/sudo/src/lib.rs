@@ -14,9 +14,11 @@ mod list;
 mod request;
 mod stamp;
 
+use bu_accounts::{self as accounts, parse::PasswordAge, policy, Account, Database};
 use bu_login::{
     input::{self, Held, Input, Stop},
     launch::{self, Limits, Session, Start},
+    session::{self, LoginDefs},
     su,
 };
 use bu_sudoers::{Grant, Person, Policy, Wish};
@@ -24,13 +26,6 @@ use bu_sys::{
     handlers::caught,
     shell::{self, Fork},
     signal::{Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP},
-};
-use libbreenix::accounts::{
-    self,
-    parse::PasswordAge,
-    policy,
-    session::{self, LoginDefs},
-    Account, Database,
 };
 use request::{Mode, Refusal, Request, Shell};
 use stamp::Stamp;
@@ -145,21 +140,34 @@ fn group(word: &OsStr) -> Result<Group, u8> {
         .ok_or_else(|| fail(&[b"unknown group ", word.as_bytes()]))
 }
 
-/// The file a command names, with the symbolic links in its directory
-/// resolved. The rules judge this path, and it is what runs.
-fn resolve(word: &OsStr, search: &OsStr) -> Option<PathBuf> {
+/// A command's file as found, and the same file with the symbolic links in
+/// its directory resolved.
+struct Found {
+    /// The path as named or as found in the search path, which -l prints.
+    shown: PathBuf,
+    /// The resolved path: the rules judge it, and it is what runs.
+    real: PathBuf,
+}
+
+/// The file a command names.
+fn resolve(word: &OsStr, search: &OsStr) -> Option<Found> {
     let program = |path: PathBuf| {
         let meta = fs::metadata(&path).ok()?;
         if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
             return None;
         }
         let dir = fs::canonicalize(path.parent()?).ok()?;
-        Some(dir.join(path.file_name()?))
+        let real = dir.join(path.file_name()?);
+        Some(Found { shown: path, real })
     };
     let here = std::env::current_dir().ok();
     if word.as_bytes().contains(&b'/') {
         return match here {
-            Some(here) => program(here.join(word)),
+            Some(here) => program(here.join(word)).map(|found| Found {
+                // An absolute name is shown as written; a relative one, resolved.
+                shown: if Path::new(word).is_absolute() { word.into() } else { found.real.clone() },
+                real: found.real,
+            }),
             None => program(word.into()).filter(|_| Path::new(word).is_absolute()),
         };
     }
@@ -222,7 +230,7 @@ fn run(request: &Request, umask: u32, limits: &Limits) -> Result<u8, u8> {
             .user
             .as_deref()
             .map_or("root".into(), |user| user.to_string_lossy().into_owned()),
-        tty: session::terminal_name(0),
+        tty: session::stdin_terminal(),
         defs: LoginDefs::read(root()),
         stamp: Stamp::new(uid),
         caller,
@@ -251,7 +259,7 @@ impl Call<'_> {
     fn log(&self, refused: Option<&str>) -> accounts::Result<()> {
         accounts::log(
             root(),
-            &session::Record {
+            &accounts::session::Record {
                 program: NAME,
                 user: &self.caller.account.name,
                 target: &self.target,
@@ -327,15 +335,15 @@ impl Call<'_> {
                 request.long,
             ));
         } else {
-            let (path, args) = self.program()?;
+            let (found, args) = self.program()?;
             let wish = self.wish(&subject, &target, group.as_ref());
-            let Some(grant) = self.policy.decide(&wish, &path, &args) else {
+            let Some(grant) = self.policy.decide(&wish, &found.real, &args) else {
                 return Ok(1);
             };
             if request.long {
                 out.extend(list::rule(&grant));
             }
-            out.extend(path.as_os_str().as_bytes());
+            out.extend(found.shown.as_os_str().as_bytes());
             for arg in &args {
                 out.push(b' ');
                 out.extend(arg.as_bytes());
@@ -397,11 +405,11 @@ impl Call<'_> {
             group: group.map(|(name, gid)| (&name[..], *gid)),
         }
     }
-    fn program(&self) -> Result<(PathBuf, Vec<OsString>), u8> {
+    fn program(&self) -> Result<(Found, Vec<OsString>), u8> {
         let word = &self.request.command[0];
-        let path = resolve(word, &env::search_path(&self.policy.defaults))
+        let found = resolve(word, &env::search_path(&self.policy.defaults))
             .ok_or_else(|| self.refuse("not-found", &[word.as_bytes(), b": command not found"]))?;
-        Ok((path, self.request.command[1..].to_vec()))
+        Ok((found, self.request.command[1..].to_vec()))
     }
 
     fn start(&mut self, db: &Database, umask: u32, limits: &Limits) -> Result<u8, u8> {
@@ -412,9 +420,9 @@ impl Call<'_> {
         let mut shell = OsString::new();
         let (path, args, arg0) = match request.shell {
             None => {
-                let (path, args) = self.program()?;
-                let arg0 = path.clone().into_os_string();
-                (path, args, arg0)
+                let (found, args) = self.program()?;
+                let arg0 = found.real.clone().into_os_string();
+                (found.real, args, arg0)
             }
             Some(kind) => {
                 shell = match kind {
@@ -423,10 +431,11 @@ impl Call<'_> {
                         .filter(|shell| !shell.is_empty())
                         .unwrap_or_else(|| OsString::from(&self.caller.account.shell)),
                 };
-                let path =
-                    resolve(&shell, &env::search_path(&self.policy.defaults)).ok_or_else(|| {
+                let path = resolve(&shell, &env::search_path(&self.policy.defaults))
+                    .ok_or_else(|| {
                         self.refuse("not-found", &[shell.as_bytes(), b": command not found"])
-                    })?;
+                    })?
+                    .real;
                 let mut args = Vec::new();
                 if !request.command.is_empty() {
                     args = vec!["-c".into(), request::escaped(&request.command)];
@@ -508,7 +517,7 @@ impl Call<'_> {
             }
         }
         // The command gets the standard streams only.
-        libbreenix::io::close_range(3, u32::MAX)
+        bu_sys::accounts::session::close_from(3)
             .map_err(|e| fail(&[b"close files: ", e.to_string().as_bytes()]))?;
         let start = Start {
             name: NAME,
@@ -669,4 +678,22 @@ impl Call<'_> {
 fn print(text: &[u8]) -> Result<(), u8> {
     bu_io::stdout(|out| out.write_all(text))
         .map_err(|e| fail(&[b"write error: ", bu_diag::file_error(&e).as_bytes()]))
+}
+
+#[test]
+fn a_named_path_is_shown_as_written_and_judged_resolved() {
+    let base = std::env::temp_dir().join(format!("sudo-resolve-{}", std::process::id()));
+    let real = base.join("usr/bin");
+    fs::create_dir_all(&real).unwrap();
+    let tool = real.join("tool");
+    fs::write(&tool, b"").unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink("usr/bin", base.join("bin")).unwrap();
+    let named = base.join("bin/tool");
+    let found = resolve(named.as_os_str(), OsStr::new("")).unwrap();
+    let searched = resolve(OsStr::new("tool"), base.join("bin").as_os_str()).unwrap();
+    let canonical = fs::canonicalize(&tool).unwrap();
+    fs::remove_dir_all(&base).unwrap();
+    assert_eq!((found.shown, &found.real), (named, &canonical));
+    assert_eq!((searched.shown, searched.real), (base.join("bin/tool"), canonical));
 }

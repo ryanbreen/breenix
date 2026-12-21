@@ -6,3 +6,8 @@ mod breenix;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+
+mod lock;
+pub use lock::lock_whole_file;
+
+pub mod session;

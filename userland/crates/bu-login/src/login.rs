@@ -8,22 +8,16 @@ use super::{
     input::{self, Held, Input, Stop},
     issue::{self, files},
     launch::{self, Session, Start},
-    log, parse, renew, root, su, value,
+    log, parse, renew, root,
+    session::{self, LoginDefs, Status},
+    su, value,
 };
+use bu_accounts::{parse::PasswordAge, Account};
 use bu_opt::{Arg, Spec};
 use bu_sys::signal::{Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
 use bu_utmp::{
     session::{Origin, Store},
     LastLogin,
-};
-use libbreenix::{
-    accounts::{
-        parse::PasswordAge,
-        session::{self, LoginDefs, Status},
-        Account,
-    },
-    termios,
-    types::Fd,
 };
 use std::{
     ffi::{OsStr, OsString},
@@ -76,7 +70,7 @@ pub fn main(version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     if (session::real_uid(), bu_sys::user_ids().1) != (0, 0) {
         return fail("only root may run login");
     }
-    let Some(tty) = session::terminal_name(0) else {
+    let Some(tty) = session::stdin_terminal() else {
         return fail("standard input is not a terminal");
     };
     let host = value(&parsed, "").unwrap_or_default();
@@ -274,7 +268,7 @@ impl Login<'_> {
     }
     fn proof(&self, action: i32) -> Result<(), String> {
         if self.console {
-            termios::console_input_proof(Fd::STDIN, action).map_err(|e| e.to_string())?;
+            bu_sys::accounts::session::console_input_proof(io::stdin().as_fd(), action).map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -297,7 +291,7 @@ impl Login<'_> {
         let last = (u64::from(account.uid) <= self.config.number("LASTLOG_UID_MAX", u64::MAX))
             .then(|| self.warn("lastlog", store.last_login(&self.origin, account.uid)))
             .flatten();
-        if let Err(why) = session::grant_terminal(0, account) {
+        if let Err(why) = session::grant_terminal(io::stdin().as_fd(), account) {
             return fail(why);
         }
         let safe = self.config.value("LOGIN_ENV_SAFELIST").unwrap_or_default();

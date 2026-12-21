@@ -44,10 +44,7 @@ fn with_cleaner(root: &Path, operation: impl FnOnce() -> Result<()>, staged: boo
     drop(reader);
     // A foreground process group signal must not kill the cleaner alongside
     // the writer. Establish its group before the first scratch creation.
-    #[cfg(target_os = "breenix")]
-    let ready = libbreenix::process::setpgid(pid, 0).map_err(|e| e.to_string());
-    #[cfg(not(target_os = "breenix"))]
-    let ready: Result<()> = Ok(());
+    let ready = shell::set_group(pid, 0).map_err(ioerr);
     let result = ready.and_then(|_| operation());
     if result.is_ok() {
         let _ = writer.write_all(b".");

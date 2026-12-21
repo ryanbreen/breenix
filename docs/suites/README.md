@@ -2513,9 +2513,11 @@ reads the lease. `--case net-config` selects the five `net-` cases and `proc-dev
 `--case net-raw` selects the three `icmp-` cases, `proc-dev/socket-options`, and `proc-dev/tcp-urgent`;
 `--case net-raw-errors` selects `icmp-errors` and `tcp-urgent` alone.
 `--case password-groundwork` selects `layout/greeter` and the cases in
-`accounts`, `su`, `sudo`, and `login`. To exercise the boot reconciler, start
-with a disposable ext2 image missing the greeter rows in the live account
-files while keeping the rows in `/usr/share/factory/etc`.
+`accounts`, `su`, `sudo`, and `login`. It boots a disposable ext2 image made by
+`tools/account-staging/stage-greeter.py`, which removes the greeter rows from the
+live account files and keeps them in `/usr/share/factory/etc`. The scorer then
+requires init's `[etc-reconcile] restored factory account rows:` line naming the
+greeter in passwd, group, and shadow.
 `icmp-raw` sends an echo request to the default gateway, and `icmp-errors` sends probes to a
 documentation address (RFC 5737) with a time to live of 1, which the gateway must report.
 `icmp-datagram` and `icmp-errors` set `ping_group_range` and put back what it was.

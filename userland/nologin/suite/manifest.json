@@ -3,13 +3,12 @@
   "program": "nologin",
   "binary": "nologin",
   "cases": [
-    {
-      "id": "deny",
-      "argv": [
-        "-c",
-        "true"
-      ],
-      "source": "gnu"
-    }
+    {"id": "deny", "argv": ["-c", "true"], "source": "gnu"},
+    {"id": "no-args", "argv": [], "source": "gnu"},
+    {"id": "shell-options", "argv": ["-i", "-l", "-r", "--noprofile", "--norc", "--posix", "--init-file", "a", "--rcfile=b"], "source": "gnu"},
+    {"id": "command-bytes", "argv": ["--command", {"hex": "74727565ff"}], "source": "gnu"},
+    {"id": "unknown-option", "argv": ["--bad"], "source": "gnu"},
+    {"id": "invalid-short", "argv": ["-z"], "source": "gnu"},
+    {"id": "missing-argument", "argv": ["-c"], "source": "gnu"}
   ]
 }

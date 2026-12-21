@@ -55,17 +55,47 @@ class PasswordSelectionTests(unittest.TestCase):
               for group, name in (case.split("/") for case in cases[1:])),
             dict(id="ssh", cases=[dict(id="session")]),
         ])
+        restored = ("[etc-reconcile] restored factory account rows: "
+                    "shadow greeter, group greeter, passwd greeter")
         with tempfile.TemporaryDirectory() as directory:
             serial = Path(directory) / "serial.txt"
             for recorded in (cases, cases[1:], cases[:-1], cases + ["ssh/session"]):
                 count = len(recorded)
                 serial.write_text("\n".join([
+                    restored,
                     f"SUITE users START cases={count} only=password-groundwork",
                     *(f"SUITE users CASE {case} PASS ms=1" for case in recorded),
                     f"SUITE users DONE passed={count} failed=0 skipped=0 total={count} only=password-groundwork",
                 ]) + "\n")
                 ok, reason = SCORER.verdict(manifest, serial, [serial], only="password-groundwork")
                 self.assertEqual(ok, recorded == cases, reason)
+
+    def test_requires_init_to_restore_the_greeter_rows(self):
+        # An unstaged image passes layout/greeter without the reconciler adding
+        # anything, so the selection also needs init's restore line on serial.
+        cases = ["layout/greeter", "accounts/add", "su/env", "sudo/cache", "login/tty"]
+        manifest = dict(id="users", categories=[
+            dict(id="layout", cases=[dict(id="greeter")]),
+            *(dict(id=group, cases=[dict(id=name)])
+              for group, name in (case.split("/") for case in cases[1:])),
+        ])
+        prefix = "[etc-reconcile] restored factory account rows: "
+        with tempfile.TemporaryDirectory() as directory:
+            serial = Path(directory) / "serial.txt"
+            for line, expected in (
+                (None, False),
+                (prefix + "shadow greeter, group greeter", False),
+                (prefix + "shadow greeter, group greeter, passwd greeter", True),
+                ("[init] " + prefix + "passwd greeter, group greeter, shadow greeter, passwd tester", True),
+            ):
+                serial.write_text("\n".join([
+                    *([line] if line else []),
+                    "SUITE users START cases=5 only=password-groundwork",
+                    *(f"SUITE users CASE {case} PASS ms=1" for case in cases),
+                    "SUITE users DONE passed=5 failed=0 skipped=0 total=5 only=password-groundwork",
+                ]) + "\n")
+                ok, reason = SCORER.verdict(manifest, serial, [serial], only="password-groundwork")
+                self.assertEqual(ok, expected, (line, reason))
 
 
 class ToolchainTargetVerdictTests(unittest.TestCase):

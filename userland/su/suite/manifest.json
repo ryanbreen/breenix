@@ -3,22 +3,25 @@
   "program": "su",
   "binary": "su",
   "cases": [
-    {
-      "id": "unknown-option",
-      "argv": [
-        "--bad"
-      ],
-      "source": "gnu"
-    },
-    {
-      "id": "no-set-id",
-      "argv": [
-        "root",
-        "-c",
-        "id"
-      ],
-      "source": "manual"
-    }
+    {"id": "unknown-option", "argv": ["--bad"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "shell-command", "argv": ["-s", "/bin/sh", "-c", "echo \"$USER $HOME $SHELL\"", "nobody"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "dash", "argv": ["-", "-s", "/bin/sh", "-c", "pwd; echo \"$USER $HOME $SHELL\"", "root"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "login", "argv": ["-l", "-s", "/bin/sh", "-c", "pwd; echo \"$USER $LOGNAME\"", "root"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "login-long", "argv": ["--login", "--shell=/bin/sh", "--command=echo \"$USER\"", "root"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "preserve-m", "argv": ["-m", "-s", "/bin/sh", "-c", "echo \"u=$USER s=$SHELL\"", "nobody"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "preserve-p", "argv": ["-p", "-s", "/bin/sh", "-c", "echo \"u=$USER s=$SHELL\"", "nobody"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "login-preserve", "argv": ["-l", "-m", "-s", "/bin/sh", "-c", "echo \"$USER\"", "root"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "operands", "argv": ["-s", "/bin/sh", "nobody", "-c", "echo args $0 $1", "x", "y"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "fast", "argv": ["-f", "-s", "/bin/sh", "-c", "echo fast", "nobody"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "group", "argv": ["-g", "adm", "-s", "/bin/sh", "-c", "id -g -n", "nobody"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "supp-group", "argv": ["-G", "users", "-G", "adm", "-s", "/bin/sh", "-c", "id -G -n", "root"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "session-command", "argv": ["--session-command", "echo session", "-s", "/bin/sh", "nobody"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "whitelist", "argv": ["-w", "FOO", "-l", "-s", "/bin/sh", "-c", "echo \"[$FOO]\"", "root"], "source": "gnu", "env": {"BTEST_ROOT": "1", "FOO": "kept"}},
+    {"id": "no-pty", "argv": ["-T", "-s", "/bin/sh", "-c", "echo plain", "nobody"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "exit-status", "argv": ["-s", "/bin/sh", "-c", "exit 3", "nobody"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "unknown-user", "argv": ["nosuchuser"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "command-bytes", "argv": ["-s", "/bin/sh", "-c", {"hex": "6563686f2061ff62"}, "nobody"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "no-set-id", "argv": ["root", "-c", "id"], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}}
   ],
-  "provenance": "Sessions need the set-user-ID bit, which a build lacks. The users suite and bu-login/tests/sessions.py cover them."
+  "provenance": "A privileged suite: each case runs as root, so su needs no set-user-ID bit. The targets are root and nobody, whose entries Breenix and the reference image share. Password prompts for callers other than root are covered by the users suite and bu-login/tests/sessions.py."
 }

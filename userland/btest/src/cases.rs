@@ -1,10 +1,12 @@
+use crate::accounts::{self, Caller};
 use crate::fixture;
 use bu_case::{json::Json, Case, Fixture, Goldens, Stdout, MAX_OUTPUT};
 use bu_harness::process_fixture::Tree;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read};
 use std::os::fd::AsFd;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
@@ -48,17 +50,27 @@ const RESOURCE_CAPS: [(bu_sys::Resource, u64); 4] = [
 ];
 
 pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Result<Json, String> {
-    let uid = fs::read_to_string("/etc/passwd")
+    let (uid, gid) = fs::read_to_string("/etc/passwd")
         .map_err(|e| format!("/etc/passwd: {e}"))?
         .lines()
         .filter_map(|line| line.strip_prefix("btest:"))
-        .find_map(|line| line.split(':').nth(1)?.parse::<u32>().ok())
-        .filter(|&uid| uid != 0)
+        .find_map(|line| {
+            let mut ids = line.split(':').skip(1).map(|n| n.parse::<u32>().ok());
+            Some((ids.next()??, ids.next()??))
+        })
+        .filter(|&(uid, gid)| uid != 0 && gid != 0)
         .ok_or("no unprivileged btest account")?;
 
     let suite_dir = stage.join("suite");
     let suite = super::load_suite(&suite_dir)?;
     let privileged = fixture::privileged(&suite)?;
+    let callers = suite
+        .cases
+        .iter()
+        .map(|case| {
+            accounts::caller(case, privileged, (uid, gid)).map_err(|e| format!("{}: {e}", case.id))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let expected = if privileged { 0 } else { uid };
     if bu_sys::user_ids() != (expected, expected) {
         return Err("wrong supervisor credentials".into());
@@ -72,12 +84,20 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
         .mode(0o700)
         .create(&root)
         .map_err(|e| format!("{}: {e}", root.display()))?;
+    // The btest account passes through to the directories of its own cases.
+    if callers
+        .iter()
+        .any(|c| matches!(c, Caller::Unprivileged(..)))
+    {
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o711))
+            .map_err(|e| format!("{}: {e}", root.display()))?;
+    }
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut failed = 0;
     let mut cases = Vec::new();
     let mut stream_error = None;
     let mut remaining = SCRATCH_LIMIT;
-    for case in &suite.cases {
+    for (case, caller) in suite.cases.iter().zip(&callers) {
         let start = Instant::now();
         let scratch = root.join(&case.id);
         let budget = Scratch {
@@ -91,7 +111,7 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
                 &stage.join("bin").join(&suite.binary),
                 &budget,
                 deadline,
-                case,
+                (case, caller),
                 clock.as_ref(),
                 command,
             )
@@ -160,7 +180,7 @@ fn run_case(
     binary: &Path,
     budget: &Scratch<'_>,
     deadline: Instant,
-    case: &Case,
+    (case, caller): (&Case, &Caller),
     clock: Option<&crate::clock::Clock>,
     supervisor_args: &[String],
 ) -> Result<Option<String>, String> {
@@ -312,12 +332,33 @@ fn run_case(
                     | "BTEST_KMSG"
                     | "BTEST_CONSOLE"
                     | "BTEST_VT"
+                    | "BTEST_UNPRIVILEGED"
+                    | "BTEST_ACCOUNTS"
             )
         }))
         .args(args)
         .stdin(stdin)
         .stdout(stdout)
         .stderr(Stdio::piped());
+    match caller {
+        Caller::Root => {}
+        &Caller::Unprivileged(uid, gid) => {
+            std::os::unix::fs::chown(scratch, Some(uid), Some(gid))
+                .map_err(|e| format!("{}: {e}", scratch.display()))?;
+            // Std clears the supplementary groups before it changes the user.
+            command.uid(uid).gid(gid);
+        }
+        Caller::Accounts => {
+            // The program itself runs in the new root, not a job wrapper.
+            if command.get_program() != binary.as_os_str() {
+                return Err("BTEST_ACCOUNTS cannot run a job-control script".into());
+            }
+            accounts::prepare_root(scratch, binary, Path::new("/bin/sh"))
+                .map_err(|e| format!("account fixture: {e}"))?;
+            command.env("HOME", "/");
+            bu_sys::launch::root_at_working_dir(&mut command);
+        }
+    }
     if case.env.get("SHELL").is_some_and(|v| v == "{probe}") && routing.is_some() {
         command.env("SHELL", std::env::current_exe().map_err(|e| e.to_string())?);
     }

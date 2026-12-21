@@ -1,14 +1,14 @@
 //! Become the account, then replace this process with its program. Between
 //! the identity change and exec come the umask, the home directory, and the
 //! greeting, which must happen with the account's own rights.
-use super::{complain, config::Config, proxy};
+use super::{complain, config::Config, proxy, session};
 use bu_sys::{
     launch,
     shell::{self, Fork, Limit},
     signal::{self, *},
     Signal, SignalSet,
 };
-use libbreenix::accounts::{self, session, Account};
+use bu_accounts::{self as accounts, Account};
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
@@ -237,7 +237,7 @@ impl Start<'_> {
         let (master, slave) = bu_sys::process::terminal_pair()?;
         let outer = proxy::Outer::open(&master, &slave)?;
         // The account owns its terminal, as after a login.
-        session::grant_terminal(std::os::fd::AsRawFd::as_raw_fd(&slave), self.account)
+        session::grant_terminal(std::os::fd::AsFd::as_fd(&slave), self.account)
             .map_err(io::Error::other)?;
         let mut command = self.command();
         command
