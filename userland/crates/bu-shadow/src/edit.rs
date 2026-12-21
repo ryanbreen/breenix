@@ -490,6 +490,13 @@ pub fn user(db: &mut Db, tool: &str, a: &Args, root: &Path, user: &[u8], live: b
         db.passwords.remove(j);
         membership(db, a, user, None)?;
         if let Some(k) = index(&db.groups, user) {
+            // The user group stays while it has members, as the reference says.
+            if db.groups[k][2] == row[3] && !db.groups[k][3].is_empty() {
+                warning(
+                    tool,
+                    &[b"group ", user, b" not removed because it has other members."],
+                )
+            }
             if db.groups[k][2] == row[3]
                 && db.groups[k][3].is_empty()
                 && !db.users.iter().any(|u| u[3] == row[3])

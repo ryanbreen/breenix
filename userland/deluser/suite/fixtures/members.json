@@ -1,0 +1,44 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "db",
+      "mode": "0755"
+    },
+    {
+      "kind": "directory",
+      "path": "db/etc",
+      "mode": "0755"
+    },
+    {
+      "path": "db/etc/login.defs",
+      "kind": "file",
+      "mode": "0644",
+      "text": "USERGROUPS_ENAB yes\nGID_MIN 1000\nGID_MAX 60000\nSYS_GID_MIN 100\nSYS_GID_MAX 999\n"
+    },
+    {
+      "path": "db/etc/passwd",
+      "kind": "file",
+      "mode": "0644",
+      "text": "root:x:0:0::/root:/bin/sh\nann:x:1000:1000::/home/ann:/bin/sh\nsvc:x:100:100::/nonexistent:/usr/sbin/nologin\n"
+    },
+    {
+      "path": "db/etc/shadow",
+      "kind": "file",
+      "mode": "0600",
+      "text": "root:!:20000:0:99999:7:::\nann:!:20000:0:99999:7:::\nsvc:!:20000::::::\n"
+    },
+    {
+      "path": "db/etc/group",
+      "kind": "file",
+      "mode": "0644",
+      "text": "root:x:0:\nann:x:1000:svc\nsvc:x:100:\nteam:x:1100:ann,svc\nspare:x:102:\n"
+    },
+    {
+      "path": "db/etc/gshadow",
+      "kind": "file",
+      "mode": "0600",
+      "text": "root:!::\nann:!::svc\nsvc:!::\nteam:!::ann,svc\nspare:!::\n"
+    }
+  ]
+}

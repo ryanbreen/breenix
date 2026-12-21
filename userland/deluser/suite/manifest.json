@@ -153,6 +153,24 @@
         "db/etc/passwd",
         "db/etc/shadow"
       ]
+    },
+    {
+      "id": "only-if-empty",
+      "argv": [
+        "-R",
+        "db",
+        "--group",
+        "--only-if-empty",
+        "ann"
+      ],
+      "source": "manual",
+      "fixture": "members",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow",
+        "db/etc/passwd",
+        "db/etc/shadow"
+      ]
     }
   ],
   "provenance": "A fixture root avoids root privileges. Exit values are those of deluser(8)."
