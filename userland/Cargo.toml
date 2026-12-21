@@ -30,11 +30,6 @@ lto = "thin"
 overflow-checks = true
 incremental = false
 
-# The crypto and SSH transport live in libbreenix. Their per-byte loops
-# (ciphers, MACs, hashes, packet framing) are built for speed, not size.
-[profile.release.package.libbreenix]
-opt-level = 3
-
 [profile.release.package.bu-bzip2]
 opt-level = 3
 
@@ -57,6 +52,15 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.bu-regex]
+opt-level = 3
+
+# Breenix's overlay starts here: scripts/wonderland-import.py appends the tables of
+# userland/Cargo.breenix.toml after Breenix Wonderland's manifest. Change them there,
+# and keep Wonderland's tables above this line.
+
+# The crypto and SSH transport live in libbreenix. Their per-byte loops
+# (ciphers, MACs, hashes, packet framing) are built for speed, not size.
+[profile.release.package.libbreenix]
 opt-level = 3
 
 # bbench's build recipe. The Linux guest builds bbench in this workspace; Breenix

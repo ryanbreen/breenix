@@ -10,9 +10,9 @@ struct Row {
 
 const FG: Color = Color::rgb(204, 204, 204);
 const BG: Color = Color::rgb(30, 30, 40);
-const RED: Color = Color::rgb(205, 49, 49);
-const BLUE: Color = Color::rgb(36, 114, 200);
-const BRIGHT_RED: Color = Color::rgb(255, 109, 109);
+const RED: Color = Color::rgb(224, 91, 91);
+const BLUE: Color = Color::rgb(79, 136, 222);
+const BRIGHT_RED: Color = Color::rgb(255, 151, 151);
 
 #[test]
 fn current_sequences_are_independent_of_chunking() {
@@ -28,20 +28,20 @@ fn current_sequences_are_independent_of_chunking() {
         Row { name: "sgr", input: b"\x1b[1;31;44mA\x1b[22;91;49mB\x1b[0mC", lines: ["ABC     ", "        "], cursor: (3, 0), attributes: &[(0, 0, RED, BLUE, true), (1, 0, BRIGHT_RED, BG, false)] },
         Row { name: "sgr 30", input: b"\x1b[30mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(0, 0, 0) }, BG, false)] },
         Row { name: "sgr 90", input: b"\x1b[90mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(60, 60, 60) }, BG, false)] },
-        Row { name: "sgr 31", input: b"\x1b[31mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(205, 49, 49) }, BG, false)] },
-        Row { name: "sgr 91", input: b"\x1b[91mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(255, 109, 109) }, BG, false)] },
-        Row { name: "sgr 32", input: b"\x1b[32mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(13, 188, 121) }, BG, false)] },
-        Row { name: "sgr 92", input: b"\x1b[92mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(73, 248, 181) }, BG, false)] },
-        Row { name: "sgr 33", input: b"\x1b[33mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(229, 229, 16) }, BG, false)] },
-        Row { name: "sgr 93", input: b"\x1b[93mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(255, 255, 76) }, BG, false)] },
-        Row { name: "sgr 34", input: b"\x1b[34mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(36, 114, 200) }, BG, false)] },
-        Row { name: "sgr 94", input: b"\x1b[94mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(96, 174, 255) }, BG, false)] },
-        Row { name: "sgr 35", input: b"\x1b[35mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(188, 63, 188) }, BG, false)] },
-        Row { name: "sgr 95", input: b"\x1b[95mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(248, 123, 248) }, BG, false)] },
-        Row { name: "sgr 36", input: b"\x1b[36mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(17, 168, 205) }, BG, false)] },
-        Row { name: "sgr 96", input: b"\x1b[96mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(77, 228, 255) }, BG, false)] },
-        Row { name: "sgr 37", input: b"\x1b[37mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(229, 229, 229) }, BG, false)] },
-        Row { name: "sgr 97", input: b"\x1b[97mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(255, 255, 255) }, BG, false)] },
+        Row { name: "sgr 31", input: b"\x1b[31mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(224, 91, 91) }, BG, false)] },
+        Row { name: "sgr 91", input: b"\x1b[91mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(255, 151, 151) }, BG, false)] },
+        Row { name: "sgr 32", input: b"\x1b[32mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(70, 220, 70) }, BG, false)] },
+        Row { name: "sgr 92", input: b"\x1b[92mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(130, 255, 130) }, BG, false)] },
+        Row { name: "sgr 33", input: b"\x1b[33mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(255, 200, 60) }, BG, false)] },
+        Row { name: "sgr 93", input: b"\x1b[93mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(255, 255, 120) }, BG, false)] },
+        Row { name: "sgr 34", input: b"\x1b[34mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(79, 136, 222) }, BG, false)] },
+        Row { name: "sgr 94", input: b"\x1b[94mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(139, 196, 255) }, BG, false)] },
+        Row { name: "sgr 35", input: b"\x1b[35mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(220, 70, 220) }, BG, false)] },
+        Row { name: "sgr 95", input: b"\x1b[95mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(255, 130, 255) }, BG, false)] },
+        Row { name: "sgr 36", input: b"\x1b[36mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(70, 220, 220) }, BG, false)] },
+        Row { name: "sgr 96", input: b"\x1b[96mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(130, 255, 255) }, BG, false)] },
+        Row { name: "sgr 37", input: b"\x1b[37mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(180, 180, 180) }, BG, false)] },
+        Row { name: "sgr 97", input: b"\x1b[97mX", lines: ["X       ", "        "], cursor: (1, 0), attributes: &[(0, 0, const { Color::rgb(240, 240, 240) }, BG, false)] },
     ];
     for row in rows {
         for mode in 0..3 {
@@ -316,5 +316,28 @@ fn ris_recovers_from_an_interrupted_sequence() {
             vt.feed(b"ok");
             assert_eq!((vt.cell(0, 0).ch, vt.cell(1, 0).ch), ('o', 'k'), "{partial:?} chunk size {size}");
         }
+    }
+}
+
+/// WCAG 2 relative luminance of an sRGB color.
+fn luminance(c: Color) -> f64 {
+    let linear = |v: u8| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+}
+
+/// The palette's rule (ruling DEV-561(3)): SGR 31 to 37 (7 of 8 base colors; black is
+/// exempt) read at 4.5:1 or more on the default background, the WCAG 2 AA ratio for normal text.
+#[test]
+fn base_colors_other_than_black_reach_4_5_to_1_on_the_background() {
+    let back = luminance(libvt::BG_COLOR) + 0.05;
+    for code in 31..=37u8 {
+        let mut vt = TermEmu::new(2, 1);
+        vt.feed(&[b"\x1b[".as_slice(), code.to_string().as_bytes(), b"mX"].concat());
+        let fg = vt.cell(0, 0).fg;
+        let ratio = (luminance(fg) + 0.05) / back;
+        assert!(ratio >= 4.5, "SGR {code} {fg:?} is {ratio:.2}:1 on {:?}", libvt::BG_COLOR);
     }
 }
