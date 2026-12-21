@@ -1,6 +1,16 @@
 #[path = "../userspace/programs/src/bwm/gesture.rs"]
 mod gesture;
+#[allow(dead_code)] // Only the sizes are read here.
+#[path = "../userspace/programs/src/bwm/look.rs"]
+mod look;
 use gesture::{Drag, Edge, Resize, ResizeQueue};
+
+/// What the frame adds to its content, and the two bars, in logical units.
+fn chrome() -> (u32, u32, u32, u32) {
+    let look = look::active();
+    let border = 2 * look.border_width as u32;
+    (border, look.title_bar_height as u32 + border, look.taskbar_height as u32, look.appbar_height as u32)
+}
 
 #[test]
 fn drag_tracks_id_after_reorder_and_ends_on_removal() {
@@ -53,28 +63,31 @@ fn new_gesture_recovers_after_an_owner_refuses_the_previous_request() {
 
 #[test]
 fn crossing_opposite_edge_clamps_minimum_content_width() {
+    let (dw, _, _, _) = chrome();
     for scale in [1, 2] {
         let resize = Resize::new(10, Edge::Right, (300, 100), (100, 50, 200, 150));
-        assert_eq!(resize.size((0, 100), scale, 1000, 1000).0, 116 * scale);
+        assert_eq!(resize.size((0, 100), scale, 1000, 1000).0, (120 - dw) * scale);
         let left = Resize::new(10, Edge::Left, (100, 100), (100, 50, 200, 150));
-        assert_eq!(left.size((500, 100), scale, 1000, 1000).0, 116 * scale);
+        assert_eq!(left.size((500, 100), scale, 1000, 1000).0, (120 - dw) * scale);
     }
 }
 
 #[test]
 fn other_edges_preserve_the_untouched_dimension() {
+    let (dw, dh, _, _) = chrome();
     let base = (100, 50, 200, 150);
     for edge in [Edge::Top, Edge::Bottom, Edge::TopLeft, Edge::TopRight, Edge::BottomLeft, Edge::BottomRight] {
         let resize = Resize::new(42, edge, (100, 100), base);
         assert_eq!(resize.id, 42);
         let (w, h) = resize.size((100, 100), 1, 1000, 1000);
-        assert_eq!((w, h), (196, 114));
+        assert_eq!((w, h), (200 - dw, 150 - dh));
     }
     assert_eq!(Drag::new(42, (1, 1), (0, 0)).id(), Some(42));
 }
 
 #[test]
 fn offscreen_and_near_boundary_resizes_use_the_fixed_opposite_edge() {
+    let (dw, dh, top, bottom) = chrome();
     for scale in [1, 2] {
         let s = scale as i32;
         let size = |edge, origin: (i32, i32, usize, usize), motion: (i32, i32)| {
@@ -82,21 +95,18 @@ fn offscreen_and_near_boundary_resizes_use_the_fixed_opposite_edge() {
                 (origin.0 * s, origin.1 * s, origin.2 * scale, origin.3 * scale))
                 .size((motion.0 * s, motion.1 * s), scale as u32, 1920 * scale, 1080 * scale)
         };
+        let content = |w: u32, h: u32| ((w - dw) * scale as u32, (h - dh) * scale as u32);
         // A vertical edge must leave the horizontally offscreen window's width alone.
-        assert_eq!(size(Edge::Top, (1800, 600, 600, 300), (0, -100)),
-            (596 * scale as u32, 364 * scale as u32));
-        assert_eq!(size(Edge::Bottom, (1800, 600, 600, 300), (0, 100)),
-            (596 * scale as u32, 364 * scale as u32));
-        assert_eq!(size(Edge::Left, (1500, 600, 400, 300), (-900, 0)),
-            (1296 * scale as u32, 264 * scale as u32));
-        assert_eq!(size(Edge::Top, (100, 600, 400, 300), (0, -500)),
-            (396 * scale as u32, 764 * scale as u32));
-        assert_eq!(size(Edge::TopLeft, (1500, 600, 400, 300), (-900, -500)),
-            (1296 * scale as u32, 764 * scale as u32));
-        // Moving edges still stop at the desktop bounds.
+        assert_eq!(size(Edge::Top, (1800, 600, 600, 300), (0, -100)), content(600, 400));
+        assert_eq!(size(Edge::Bottom, (1800, 600, 600, 300), (0, 100)), content(600, 400));
+        assert_eq!(size(Edge::Left, (1500, 600, 400, 300), (-900, 0)), content(1300, 300));
+        assert_eq!(size(Edge::Top, (100, 600, 400, 300), (0, -500)), content(400, 800));
+        assert_eq!(size(Edge::TopLeft, (1500, 600, 400, 300), (-900, -500)), content(1300, 800));
+        // Moving edges still stop at the desktop bounds: the frame's top at the top bar, its
+        // bottom at the app bar.
         assert_eq!(size(Edge::TopLeft, (1500, 600, 400, 300), (-2000, -1000)),
-            (1896 * scale as u32, 836 * scale as u32));
+            content(1900, 900 - top));
         assert_eq!(size(Edge::BottomRight, (1500, 600, 400, 300), (1000, 1000)),
-            (416 * scale as u32, 408 * scale as u32));
+            content(420, 1080 - bottom - 600));
     }
 }

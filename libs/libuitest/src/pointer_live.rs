@@ -189,6 +189,16 @@ impl<'a> LivePointer<'a> {
             pause()?;
         }
     }
+    /// The desktop's structure at the current scene, for `expect_desktop`.
+    pub fn desktop_snapshot(&self) -> Result<serde_json::Value, String> {
+        crate::desktop_snapshot(&self.desktop_tree()?)
+    }
+    /// Move to a part of the desktop by its key (`close-7`, `app-7`, `clock`), as bwm reports it
+    /// now. The caller presses: these parts are the window manager's, and no client receives them.
+    pub fn move_to_desktop(&mut self, key: &str) -> Result<(), String> {
+        let point = crate::desktop::desktop_point(&self.desktop_tree()?, key)?;
+        self.move_to(point)
+    }
     /// Queue a physical key and return its kernel-authored source event.
     /// The caller chooses when to wait for delivered() or a WM disposition.
     pub fn send_key(&mut self, code: u16, pressed: bool) -> Result<Event, String> {

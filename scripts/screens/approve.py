@@ -34,6 +34,8 @@ DEV364 = 'coordinator (DEV-364, operator delegation)'
 DEV365 = 'coordinator (DEV-365, operator delegation)'
 PROOF_COORDINATORS = (DEV364, DEV365)
 COORDINATORS = (DEV362, *PROOF_COORDINATORS)
+# The desktop's looks (bwm's look.rs and libbui's theme.rs), for pictures approved in one look.
+LOOKS = ('current', 'fixture', 'alt')
 
 
 def agent_evidence(row):
@@ -275,9 +277,10 @@ def validate_table(table, path, pending=None, pending_verdicts=None):
 
     def entry(row):
         required = PICTURE | {'intent', 'approval'}
-        fields(row, required | ({'targets'} if version == 2 else set()), {'native'})
+        fields(row, required | ({'targets'} if version == 2 else set()), {'native', 'look'})
         key = picture(row)
         require(nonempty(row['intent']), 'invalid intent')
+        require('look' not in row or row['look'] in LOOKS, 'invalid look')
         a = row['approval']
         require(type(a) is dict, 'expected approval object')
         required = {'by', 'file', 'candidates', 'capture_run', 'capture_commit'}
@@ -323,7 +326,7 @@ def validate_table(table, path, pending=None, pending_verdicts=None):
     return SCREEN_TABLE['table_index'](table)
 
 
-def import_decisions(table, path, manifest, approval, target=None, verdicts=None):
+def import_decisions(table, path, manifest, approval, target=None, verdicts=None, look=None):
     require((table['version'] == 1 and target is None) or (table['version'] == 2 and target in ('arm64', 'gt710')),
             'version 2 requires an explicit target')
     coordinator = target == 'gt710'
@@ -362,6 +365,8 @@ def import_decisions(table, path, manifest, approval, target=None, verdicts=None
             continue
         row = rows[key]
         entry = {k: row[k] for k in PICTURE | {'intent'}}
+        if look is not None:
+            entry['look'] = look
         author = doc['by'] if coordinator else approval_author(doc, decision)
         entry['approval'] = dict(by=author, file=filename, candidates=candidate_id,
                                  capture_run=row['boot_id'], capture_commit=row['commit'])
@@ -510,6 +515,8 @@ def main():
     parser.add_argument('--target', choices=('arm64', 'gt710'), help='destination in a v2 table')
     parser.add_argument('--verdicts', type=Path, help='coordinator judge verdict file for --target gt710')
     parser.add_argument('--native', type=Path, metavar='RUN_DIRECTORY')
+    parser.add_argument('--look', choices=LOOKS,
+                        help='the look the approved pictures show; screen-verdict judges them only in that look')
     args = parser.parse_args()
     try:
         require((args.native is not None and args.candidates is None and args.approval is None) or
@@ -521,7 +528,8 @@ def main():
             require(args.target is None and args.verdicts is None, '--native selects the GT 710 target and uses no decisions')
             derive_native(table, args.table, args.native)
         else:
-            saved = import_decisions(table, args.table, args.candidates, args.approval, args.target, args.verdicts)
+            saved = import_decisions(table, args.table, args.candidates, args.approval, args.target, args.verdicts,
+                                     args.look)
         data = (json.dumps(table, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False) + '\n').encode()
         for filename, raw in saved.items():
             approval_path = args.table.parent / filename

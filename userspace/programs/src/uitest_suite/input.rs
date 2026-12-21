@@ -87,17 +87,19 @@ fn run(which: u8) -> Result<(), String> {
                 let other = launch(p.backend_mut().session(), b"pointer upper")?;
                 p.backend_mut().watch(other)?;
                 let lower = p.backend_mut().info(id)?;
-                let upper = p.backend_mut().info(other)?;
+                // The upper window's frame starts where bwm reports it; its shadow takes no click.
+                let desktop = p.backend_mut().desktop_tree()?;
+                let edge = crate::tree::node(&desktop, &format!("window-{other}"))?.bounds[0] as i32;
                 // The cascade exposes the left of the checkbox and covers its right.
                 let left = lower.x + 20 * scale;
                 let right = left + 180 * scale;
                 require(
-                    upper.x - 2 * scale > left && upper.x - 2 * scale < right,
+                    edge > left && edge < right,
                     "second window must partly cover accept",
                 )?;
                 let click = p.click(&Target::new(id, "accept"))?;
                 require(
-                    click.point.0 >= left && click.point.0 < upper.x - 2 * scale,
+                    click.point.0 >= left && click.point.0 < edge,
                     "click missed exposed checkbox strip",
                 )?;
                 delivered(click.press, id)?;
@@ -160,6 +162,7 @@ fn run(which: u8) -> Result<(), String> {
             }
             4 => {
                 let before = p.backend_mut().info(id)?;
+                let title = libuitest::desktop::desktop_point(&p.backend_mut().desktop_tree()?, &format!("title-{id}"))?;
                 let mut expected = Vec::new();
                 let start = (before.x + 340 * scale, before.y + 102 * scale);
                 let mut physical = start;
@@ -172,7 +175,7 @@ fn run(which: u8) -> Result<(), String> {
                             expected.push((physical.0 - before.x, physical.1 - before.y));
                         }
                         if index == 5 {
-                            let from = (before.x + 60 * scale, before.y - 16 * scale);
+                            let from = title;
                             let to = (from.0 + 40 * scale, from.1 + 30 * scale);
                             move_window(
                                 &mover,

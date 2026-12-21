@@ -197,16 +197,20 @@ static CASE_PID: AtomicU64 = AtomicU64::new(0);
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static RUNNER: AtomicU64 = AtomicU64::new(0);
 static RUNNER_RESOURCE: AtomicU64 = AtomicU64::new(0);
+static RUNNER_OWNS: AtomicBool = AtomicBool::new(true);
 static LINES: Mutex<String> = Mutex::new(String::new());
 
-pub(super) fn configured(suite: &str, option: &str) -> bool {
-    matches!(suite, "gpu" | "breengel") && option.trim() != "off"
+/// Checkpoints run in the GPU and BreenGL suites' cases, and in the window manager's
+/// `reference` cases, whose end pictures are the whole-desktop references (ruling DEV-543(2)(a)).
+pub(super) fn configured(suite: &str, case: &str, option: &str) -> bool {
+    (matches!(suite, "gpu" | "breengel") || (suite == "window-manager" && case.starts_with("reference/")))
+        && option.trim() != "off"
 }
 
-pub(super) fn begin(suite: &str) -> ClockMap {
+pub(super) fn begin(suite: &str, case: &str) -> ClockMap {
     static OPTION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let option = OPTION.get_or_init(|| std::fs::read_to_string("/proc/breenix/screen-checkpoints").unwrap_or_default());
-    ENABLED.store(configured(suite, option), Ordering::Relaxed);
+    ENABLED.store(configured(suite, case, option), Ordering::Relaxed);
     if !ENABLED.load(Ordering::Relaxed) { return ClockMap(core::ptr::null_mut()); }
     let ptr = libbreenix::memory::mmap(core::ptr::null_mut(), 4096,
         libbreenix::memory::PROT_READ | libbreenix::memory::PROT_WRITE,
@@ -223,6 +227,9 @@ pub(super) fn begin(suite: &str) -> ClockMap {
     let mut pixel = [0; 4];
     let mut rec = [0; r::SIZE];
     let status = gpu::readback(0, [0, 0, 1, 1], &mut pixel, 4, &mut rec);
+    // EPERM: the runner does not own the display, as in the window-manager suite, where
+    // bwm takes it. The scanout then holds no frame of the runner's to exclude.
+    RUNNER_OWNS.store(status != -gpu::abi::errno::EPERM, Ordering::Relaxed);
     RUNNER.store(if status == 0 { quad(&rec, r::CONTEXT) } else { 0 }, Ordering::Relaxed);
     RUNNER_RESOURCE.store(if status == 0 { quad(&rec, r::RESOURCE) } else { 0 }, Ordering::Relaxed);
     LINES.lock().unwrap().clear();
@@ -386,7 +393,7 @@ fn snapshot(name: &str) -> Snapshot {
         return Err("no-case-scanout".into());
     }
     if !native_crc_enabled() { if let Some(saved) = reuse_snapshot() { return saved; } }
-    if RUNNER.load(Ordering::Relaxed) == 0 { return Err("runner-unknown".into()); }
+    if RUNNER.load(Ordering::Relaxed) == 0 && RUNNER_OWNS.load(Ordering::Relaxed) { return Err("runner-unknown".into()); }
     let (status, caps) = gpu::caps();
     if status != 0 { return Err("caps-failed".into()); }
     let mode = gpu::current_mode().map_err(|_| "mode-failed")?;

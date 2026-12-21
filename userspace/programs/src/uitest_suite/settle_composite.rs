@@ -46,6 +46,11 @@ fn wait(mut condition: impl FnMut() -> Result<bool, String>) -> Result<(), Strin
     }
     Ok(())
 }
+/// Where to press a part of the desktop (`title-7`, `minimize-7`, `app-7`), as bwm reports it.
+fn desktop_point(session: &mut Session, key: &str) -> Result<(i32, i32), String> {
+    let tree = libuitest::input::LivePointer::new(session)?.desktop_tree()?;
+    libuitest::desktop::desktop_point(&tree, key)
+}
 /// Chrome events are WM-handled. Observe their actual source serials rather
 /// than treating the supervisor's injection acknowledgment as WM completion.
 struct Mouse {
@@ -168,16 +173,14 @@ fn run(which: u8) -> Result<(), String> {
         match which {
             0 => {
                 // Align the second window over the first using the real chrome
-                // drag. Client dimensions stay pixels; chrome uses mode scale.
+                // drag, from the title bar bwm reports.
                 session.launch_app(&[APP, b"composite cover"], 0)?;
                 let upper = session.wait_window("composite cover")?.id;
                 let lower = info(id)?;
                 let top = info(upper)?;
-                let scale = libbreenix::gpu::current_mode()
-                    .map_err(|e| e.to_string())?
-                    .scale as i32;
+                let title = desktop_point(&mut session, &format!("title-{upper}"))?;
                 let mut mouse = Mouse::new()?;
-                mouse.position(&mut session, top.x + 100, top.y - 16 * scale)?;
+                mouse.position(&mut session, title.0, title.1)?;
                 mouse.button(&mut session, true)?;
                 mouse.motion(&mut session, lower.x - top.x, lower.y - top.y)?;
                 mouse.button(&mut session, false)?;
@@ -323,14 +326,12 @@ fn run(which: u8) -> Result<(), String> {
                 )?;
             }
             5 => {
+                // The window's minimize control and its app bar button, where bwm reports them.
+                let minimize = desktop_point(&mut session, &format!("minimize-{id}"))?;
+                let button = desktop_point(&mut session, &format!("app-{id}"))?;
                 control.command("hold")?;
-                let w = info(id)?;
-                let mode = libbreenix::gpu::current_mode().map_err(|e| e.to_string())?;
-                let s = mode.scale as i32;
                 let mut mouse = Mouse::new()?;
-                // Literal chrome button geometry: 20 size, 4 padding, 2 border.
-                let serial =
-                    mouse.click(&mut session, w.x + w.width as i32 - 40 * s, w.y - 17 * s)?;
+                let serial = mouse.click(&mut session, minimize.0, minimize.1)?;
                 wait(|| Ok(info(id)?.flags & abi::win_flags::MINIMIZED != 0))?;
                 let stamp = session.step(0)?;
                 let generation = pixels(id)?;
@@ -354,8 +355,7 @@ fn run(which: u8) -> Result<(), String> {
                         .any(|e| e.id == id && e.pixel_gen >= generation),
                     "minimized fixture unexpectedly presented new pixels",
                 )?;
-                // First appbar button: left=4, height=28 at bottom, center within it.
-                mouse.position(&mut session, 24 * s, mode.height as i32 - 18 * s)?;
+                mouse.position(&mut session, button.0, button.1)?;
                 let release = held_composite(id, || {
                     session.raw_press(key::BUTTON_LEFT)?;
                     wait(|| Ok(info(id)?.flags & abi::win_flags::MINIMIZED == 0))

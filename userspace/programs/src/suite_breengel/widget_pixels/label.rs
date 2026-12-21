@@ -8,12 +8,12 @@ pub fn run() -> CaseResult {
     let paper=Color::rgb(13,27,41);
     for height in [16,3] {
         let mut got=super::ui_frame(80,40);got.reset(paper);
-        Label::new(Rect::new(10,8,12,height),b"ABCDEFGHIJKLM").draw(&mut got.fb(),&Theme::dark());
+        Label::new(Rect::new(10,8,12,height),b"ABCDEFGHIJKLM").draw(&mut got.fb(),&Theme::fixture());
         let mut expected=Guarded::bgrx(80*scale,40*scale);expected.reset(paper);
         {
             let mut fb = expected.fb();
             fb.push_clip(super::ui_rect(10,8,12,height));
-            super::sans_draw(&mut fb,b"...",10,8,Color::WHITE);
+            super::sans_draw(&mut fb,b"...",10,8,Theme::fixture().text_primary);
         }
         let mut ink=0;
         for y in 0..40*scale {for x in 0..80*scale {

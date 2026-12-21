@@ -22,3 +22,4 @@ pub mod surface;
 pub mod work;
 
 pub mod ttf_font;
+pub use ttf_font::smooth;

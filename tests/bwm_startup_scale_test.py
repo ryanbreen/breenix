@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from bwm_look_source import LOOK
 from gt710_gr_live_unwind_test import item
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -14,8 +15,7 @@ class StartupScale(unittest.TestCase):
         choice=source[start:source.index(';',start)+1]
         methods=item(config,'    pub(super) fn for_scale(')
         if 'fn for_display(' in config: methods+=item(config,'    pub(super) fn for_display(')
-        harness=r'''
-mod config { pub const TASKBAR_HEIGHT:usize=28; pub const APPBAR_HEIGHT:usize=36; }
+        harness=LOOK+r'''
 #[path="PLACEMENT"] mod placement;
 #[path="SWITCH"] mod switch_plan;
 mod bitmap_font {

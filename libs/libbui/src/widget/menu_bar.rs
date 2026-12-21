@@ -1,7 +1,6 @@
 //! Windows-style menu bar widget with pull-down dropdown menus.
 
 use alloc::vec::Vec;
-use libgfx::color::Color;
 use libgfx::surface::Surface as FrameBuf;
 use crate::drawing as shapes;
 
@@ -176,7 +175,7 @@ impl MenuBar {
     pub fn new(rect: Rect, menus: Vec<Menu>) -> Self {
         let top_rects = Self::compute_top_rects_approx(&rect, &menus);
         Self {
-            layout_theme: Theme::dark(),
+            layout_theme: Theme::current(),
             rect,
             menus,
             state: MenuState::Closed,
@@ -476,7 +475,7 @@ impl MenuBar {
             shapes::fill_rect(fb, r.x, r.y, r.w, r.h, bg);
 
             let text_color = if is_open {
-                Color::WHITE
+                theme.text_active
             } else {
                 theme.text_primary
             };
@@ -675,7 +674,7 @@ impl MenuBar {
             let text_color = if !item.enabled {
                 theme.text_secondary
             } else if is_hover {
-                Color::WHITE
+                theme.text_active
             } else {
                 theme.text_primary
             };

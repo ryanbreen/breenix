@@ -1,6 +1,6 @@
 //! Breenix Icon Kit showcase.
 use breengel::{Event, Handled, Window, tree::{Flag, Node, Role, Tree}};
-use libgfx::{color::Color, font, shapes};
+use libgfx::{font, shapes};
 use libicon::{icon::{Icon, IconState}, icons::{home::HomeIcon, arrow::ArrowIcon, search::SearchIcon, save::SaveIcon}};
 #[path = "biconkit/input.rs"] mod input;
 use input::{Input, icon_mouse_for, HOVER_RADIUS};
@@ -54,12 +54,13 @@ fn main() {
         let (preview_x,preview_y)=layout.preview();
         let px=|n| layout.text.px(n);
         let scale=layout.text.scale as usize;
-        let fb=win.surface().expect("surface"); fb.clear(Color::rgb(30,30,40));
-        font::draw_text(fb,b"ICON LIBRARY",px(20) as usize,px(15) as usize,Color::WHITE,2*scale);
-        for (i,icon) in grid.iter().enumerate() { let (x,y)=layout.grid_center(i); if i==input.selected { shapes::draw_rect(fb,x-px(25),y-px(25),px(50),px(50),Color::rgb(80,140,220)); } icon.draw(fb,x,y,px(40)); font::draw_text(fb,NAMES[i].as_bytes(),(x-NAMES[i].len() as i32*layout.text.cell_w/2).max(0) as usize,(y+px(20)+layout.text.line_h) as usize,Color::WHITE,scale); }
-        font::draw_text(fb,b"INTERACTIVE PREVIEW",px(20) as usize,px(235) as usize,Color::WHITE,2*scale); preview[input.selected].draw(fb,preview_x,preview_y,px(80));
-        font::draw_text(fb,state(preview[input.selected].state()).as_bytes(),(preview_x-font::text_width(state(preview[input.selected].state()).as_bytes(),scale) as i32/2).max(0) as usize,(preview_y+px(50)) as usize,Color::WHITE,scale);
-        font::draw_text(fb,b", Prev    . Next    Q Quit",px(20) as usize,(layout.height-px(30)).max(0) as usize,Color::WHITE,scale);
+        let colors=&libbui::Theme::active().icons;
+        let fb=win.surface().expect("surface"); fb.clear(colors.back);
+        font::draw_text(fb,b"ICON LIBRARY",px(20) as usize,px(15) as usize,colors.text,2*scale);
+        for (i,icon) in grid.iter().enumerate() { let (x,y)=layout.grid_center(i); if i==input.selected { shapes::draw_rect(fb,x-px(25),y-px(25),px(50),px(50),colors.selected); } icon.draw(fb,x,y,px(40)); font::draw_text(fb,NAMES[i].as_bytes(),(x-NAMES[i].len() as i32*layout.text.cell_w/2).max(0) as usize,(y+px(20)+layout.text.line_h) as usize,colors.text,scale); }
+        font::draw_text(fb,b"INTERACTIVE PREVIEW",px(20) as usize,px(235) as usize,colors.text,2*scale); preview[input.selected].draw(fb,preview_x,preview_y,px(80));
+        font::draw_text(fb,state(preview[input.selected].state()).as_bytes(),(preview_x-font::text_width(state(preview[input.selected].state()).as_bytes(),scale) as i32/2).max(0) as usize,(preview_y+px(50)) as usize,colors.text,scale);
+        font::draw_text(fb,b", Prev    . Next    Q Quit",px(20) as usize,(layout.height-px(30)).max(0) as usize,colors.text,scale);
         if let Err(error) = win.present() { eprintln!("[biconkit] present failed: {error}"); std::process::exit(1); }
     }
 }

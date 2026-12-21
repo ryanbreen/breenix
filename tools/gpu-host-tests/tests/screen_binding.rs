@@ -310,7 +310,7 @@ fn runner_and_console_bindings_cannot_publish_a_saved_picture() {
     RECORD_NAMES
         .set(("SUITE gpu ".into(), String::new()))
         .unwrap();
-    let _clock = screen::begin("gpu");
+    let _clock = screen::begin("gpu", "pipelines/copy");
     screen::enter_case();
     screen::judged_readback(&[0, 1, 2, 255, 3, 4, 5, 255], &observation(30));
     for (binding, name) in [(0, "unknown"), (10, "console"), (20, "runner")] {

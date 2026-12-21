@@ -3,7 +3,6 @@
 //! Tracks a scroll offset for content that exceeds the visible area.
 //! Renders a track with a draggable thumb.
 
-use libgfx::color::Color;
 use libgfx::surface::Surface as FrameBuf;
 use crate::drawing as shapes;
 
@@ -187,28 +186,27 @@ impl ScrollBar {
     /// Draw the scrollbar track and thumb.
     ///
     /// When `can_scroll()` is false (content fits in the view), nothing is drawn.
-    pub fn draw(&self, fb: &mut FrameBuf, _theme: &Theme) {
+    pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
         if !self.can_scroll() {
             return;
         }
 
         // Track background
-        let track_color = Color::rgb(40, 42, 48);
         shapes::fill_rect(
             fb,
             self.rect.x,
             self.rect.y,
             self.rect.w,
             self.rect.h,
-            track_color,
+            theme.scroll_track,
         );
 
         // Thumb — inset by 2px on sides, 1px top/bottom for a rounded appearance
         let thumb = self.thumb_rect();
         let thumb_color = if self.dragging {
-            Color::rgb(140, 150, 170)
+            theme.scroll_thumb_active
         } else {
-            Color::rgb(80, 85, 100)
+            theme.scroll_thumb
         };
         shapes::fill_rect(
             fb,
@@ -302,7 +300,7 @@ mod tests {
 
     #[test]
     fn published_thumb_is_the_drawing_thumb() {
-        let theme = Theme::dark();
+        let theme = Theme::current();
         for height in [12, 80, 173] {
             let mut bar = ScrollBar::new(Rect::new(10, 20, 12, height), 800, 160);
             for delta in [0, -3, -100, 2] {

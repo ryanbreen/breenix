@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
+from libbui_source import libbui
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -42,9 +43,11 @@ class AppsTextScale(unittest.TestCase):
             metrics = source('libs/libbui/src/text/metrics.rs')
             layout = source(f'userspace/programs/src/{app}/layout.rs')
             helper = item(source('libs/libbui/src/text.rs'), 'pub fn scaled_font(')
-            code = 'pub mod text { use crate::{bitmap_font, ttf_font::CachedFont};\n' + helper + '\n' + metrics.replace('use super::scaled_font;', '').replace('use libgfx::{bitmap_font, ttf_font::CachedFont};', '') + '\n}\n'
-            code += 'pub mod layout {\n' + layout + '\n}\n'
-            code += '''fn sample(font: &libfont::Font, scale: u32) -> (f32, Vec<i32>) {
+            code = libbui('pub mod text { use crate::{bitmap_font, ttf_font::CachedFont};\n' + helper + '\n' + metrics.replace('use super::scaled_font;', '').replace('use libgfx::{bitmap_font, ttf_font::CachedFont};', '') + '\n}\n')
+            code += 'pub mod layout {\nuse crate::libbui;\n' + layout + '\n}\n'
+            code += '''use libbui::text;
+#[allow(unused_imports)] use text::ScaledText;
+fn sample(font: &libfont::Font, scale: u32) -> (f32, Vec<i32>) {
 let l = layout::Layout::new(Some(font), 14.0, scale, 600 * scale as i32, 540 * scale as i32);
 ''' + projection + '\n}'
         else:
@@ -82,7 +85,10 @@ let l = layout::Layout::new(Some(font), 14.0, scale, 600 * scale as i32, 540 * s
             code = '#[allow(dead_code)] mod original {\n' + code.replace('fn sample(', 'pub fn sample(') + '\n}\nuse original::sample;'
         path = self.path / app
         rust = '''extern crate self as libgfx;
-extern crate self as libbui;
+pub mod color {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct Color { pub r: u8, pub g: u8, pub b: u8 }
+    impl Color { pub const WHITE: Self = Self::rgb(255, 255, 255); pub const fn rgb(r: u8, g: u8, b: u8) -> Self { Self { r, g, b } } }
+}
 pub mod ttf_font { pub type CachedFont = libfont::Font; }
 pub mod bitmap_font {
     #[derive(Clone, Copy, Debug)] pub enum RasterHeight { Size16, Size32 }
@@ -104,13 +110,13 @@ fn main() {
         subprocess.run([str(path)], check=True)
 
     def test_blog(self):
-        self.check_app('blog', 'let r=l.row_rect(2); (l.text.size,vec![l.text.cell_w,l.text.line_h,l.content_y,l.status_h,r[0],r[1],r[2],r[3]])')
+        self.check_app('blog', 'let r=l.row_rect(2); (l.text.size,vec![l.text.cell_w,l.text.line_h,l.content.x,l.content.y,l.content.w,l.content.h,l.status_h,r[0],r[1],r[2],r[3]])')
 
     def test_bcheck(self):
         self.check_app('bcheck', 'let fallback=layout::Layout::new(None,14.0,scale,600*scale as i32,540*scale as i32); let r=l.scroll_rect(); (l.text.size,vec![l.row_h,l.list_y,l.footer_h,fallback.text.cell_w,fallback.text.line_h,fallback.text.scale as i32,r[0],r[1],r[2],r[3]])')
 
     def test_bfontpicker(self):
-        self.check_app('bfontpicker', 'let preview=layout::Layout::new(Some(font),48.0,scale,600*scale as i32,540*scale as i32); let metrics=text::ScaledText::new(Some(font),48.0,scale); assert!(preview.preview_h >= 2*metrics.line_h+metrics.px(32)); let r=l.row_rect(2); assert_eq!(l.hit_row(r[0],r[1],0),Some(2)); assert_eq!(l.hit_row(-1,r[1],0),None); assert_eq!(l.hit_row(0,l.list_bottom,0),None); (l.text.size,vec![l.text.cell_w,l.text.line_h,l.list_top,l.row_h,l.preview_y,r[0],r[1],r[2],r[3]])')
+        self.check_app('bfontpicker', 'let preview=layout::Layout::new(Some(font),48.0,scale,600*scale as i32,540*scale as i32); let metrics=text::ScaledText::new(Some(font),48.0,scale); assert!(preview.preview_h >= 2*metrics.line_h+metrics.px(32)); let r=l.row_rect(2); assert_eq!(l.hit_row(r[0],r[1],0),Some(2)); assert_eq!(l.hit_row(r[0]-1,r[1],0),None); assert_eq!(l.hit_row(r[0],l.list_bottom,0),None); (l.text.size,vec![l.text.cell_w,l.text.line_h,l.list_top,l.row_h,l.preview_y,r[0],r[1],r[2],r[3]])')
 
     def test_blauncher(self):
         self.check_app('blauncher', 'let l=l.panel(3); let r=l.row_rect(2); assert_eq!(l.hit_row(r[0],r[1]),Some(2)); assert_eq!(l.hit_row(r[0]-1,r[1]),None); (l.text.size,vec![l.x,l.w,l.h,l.list_y,l.item_h,r[0],r[1],r[2],r[3]])')

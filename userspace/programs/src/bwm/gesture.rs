@@ -41,13 +41,16 @@ impl Resize {
         } else if matches!(self.edge, Edge::Right | Edge::TopRight | Edge::BottomRight) {
             width = width.min(screen_w as i32 - x.max(0)).max((120 * scale) as i32);
         }
+        // The frame stays between the bars, and the client gets the frame less its chrome.
+        let look = super::look::active();
+        let px = |units: usize| (units as u32 * scale) as i32;
         if matches!(self.edge, Edge::Top | Edge::TopLeft | Edge::TopRight) {
-            height = height.min(y + h as i32 - (28 * scale) as i32).max((116 * scale) as i32);
+            height = height.min(y + h as i32 - px(look.taskbar_height)).max((116 * scale) as i32);
         } else if matches!(self.edge, Edge::Bottom | Edge::BottomLeft | Edge::BottomRight) {
-            height = height.min(screen_h as i32 - (36 * scale) as i32 - y).max((116 * scale) as i32);
+            height = height.min(screen_h as i32 - px(look.appbar_height) - y).max((116 * scale) as i32);
         }
-        ((width - (4 * scale) as i32).clamp(1, 4096) as u32,
-         (height - (36 * scale) as i32).clamp(1, 4096) as u32)
+        ((width - px(2 * look.border_width)).clamp(1, 4096) as u32,
+         (height - px(look.title_bar_height + 2 * look.border_width)).clamp(1, 4096) as u32)
     }
 }
 

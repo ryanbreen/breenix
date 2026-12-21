@@ -140,7 +140,7 @@ fn run(which: u8) -> Result<(), String> {
                         .desktop_tree()?
                         .children
                         .iter()
-                        .any(|n| n.name == "Launcher"),
+                        .any(|n| n.role == libbui::tree::Role::Window && n.name == "Launcher"),
                     "launcher open before hotkey",
                 )?;
                 for pressed in [true, false, true, false] {
@@ -149,7 +149,7 @@ fn run(which: u8) -> Result<(), String> {
                 let end = Instant::now() + Duration::from_secs(2);
                 loop {
                     let tree = live.desktop_tree()?;
-                    if let Some(node) = tree.children.iter().find(|n| n.name == "Launcher") {
+                    if let Some(node) = tree.children.iter().find(|n| n.role == libbui::tree::Role::Window && n.name == "Launcher") {
                         require(
                             node.flags.contains(&libbui::tree::Flag::Visible),
                             "launcher tree node not visible",
