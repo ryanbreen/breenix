@@ -40,7 +40,7 @@ pub(super) fn report(e: &Elf, s: &Section, w: &mut dyn Write) -> Result {
         "Index: Entry            Address           Symbolic Address"
     )?;
 
-    // Track the last slot covered. A bitmap advances across every slot,
+    // Track the last slot covered. A bitmap advances by 63 slots,
     // including unset bits. An even word starts a new run.
     let mut base: Option<u64> = None;
     for (index, word) in words.enumerate() {
