@@ -288,6 +288,18 @@ impl Database {
                 save = &r.save;
                 z.change(t.max(start), era.kind(save));
             }
+            // The last finite rule can determine both the offset and
+            // the letters. Only fall back to a fixed TZ string if no
+            // open-ended rule can change that type again.
+            if era.until.is_none() && z.tail.is_empty() {
+                let final_type = era.kind(save);
+                if rules
+                    .iter()
+                    .all(|r| r.to != i64::MAX || era.kind(&r.save) == final_type)
+                {
+                    z.tail = posix::fixed(&final_type).unwrap_or_default();
+                }
+            }
             let end = until(save);
             if end <= start {
                 return Err("zone end times must increase");

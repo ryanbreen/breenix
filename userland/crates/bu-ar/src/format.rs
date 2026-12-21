@@ -43,12 +43,12 @@ pub(super) const FIXED: Attributes = Attributes {
     mode: 0o644,
 };
 
-pub(crate) struct Member {
+pub struct Member {
     pub name: Vec<u8>,
-    pub attrs: Attributes,
-    pub size: u64,
-    pub source: Source,
-    pub offset: u64,
+    pub(crate) attrs: Attributes,
+    pub(crate) size: u64,
+    pub(crate) source: Source,
+    pub(crate) offset: u64,
 }
 
 impl Member {

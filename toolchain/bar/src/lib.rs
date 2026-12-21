@@ -2,18 +2,15 @@
 
 //! Deterministic common archives per Solaris ar(3HEAD), with ELF gABI §5 symbols.
 
-// btest admits only userland and libs packages. Compile the same std-only
-// module here without adding an outside package to the self-host lockfile.
-#[path = "../../../userland/crates/bu-ar/src/lib.rs"]
-mod command;
-
 use bobj::ar::{self, IndexEntry};
 use bobj::elf::{Elf, ET_REL, SHN_UNDEF, STB_GLOBAL, STB_WEAK};
-use command::{Error, Member};
+use bu_ar::{Error, Member};
 use std::ffi::OsString;
 use std::fs::File;
 use std::path::Path;
 use std::process::ExitCode;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn encode(path: &Path, archive: &mut Option<File>, members: &[Member]) -> Result<Vec<u8>, Error> {
     let mut data = Vec::with_capacity(members.len());
@@ -83,8 +80,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         if (replace || operation == b"s" && inputs.is_empty())
             && !archive.as_encoded_bytes().starts_with(b"-")
         {
-            return command::run_with(args, Some(encode));
+            return bu_ar::run_with(VERSION, args, Some(encode));
         }
     }
-    command::run(args)
+    bu_ar::run(VERSION, args)
 }
