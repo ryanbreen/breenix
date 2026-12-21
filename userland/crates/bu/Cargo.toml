@@ -19,6 +19,18 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+addr2line = { path = "../../addr2line" }
+cxxfilt = { path = "../../cxxfilt" }
+elfedit = { path = "../../elfedit" }
+ldd = { path = "../../ldd" }
+m4 = { path = "../../m4" }
+nm = { path = "../../nm" }
+objcopy = { path = "../../objcopy" }
+objdump = { path = "../../objdump" }
+ranlib = { path = "../../ranlib" }
+readelf = { path = "../../readelf" }
+size = { path = "../../size" }
+strip = { path = "../../strip" }
 debugfs = { path = "../../debugfs" }
 resize2fs = { path = "../../resize2fs" }
 e2image = { path = "../../e2image" }

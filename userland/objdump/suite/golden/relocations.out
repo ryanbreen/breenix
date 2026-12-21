@@ -1,0 +1,8 @@
+
+symbol.o:     file format elf64-littleaarch64
+
+RELOCATION RECORDS FOR [.text]:
+OFFSET           TYPE              VALUE
+0000000000000000 R_AARCH64_ABS64   ext
+
+

@@ -1,0 +1,9 @@
+
+symbol.o:     file format elf64-littleaarch64
+
+SYMBOL TABLE:
+0000000000000000 g       .text	0000000000000000 entry
+0000000000000000         *UND*	0000000000000000 ext
+0000000000000008  w      .text	0000000000000000 other
+
+

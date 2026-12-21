@@ -1,0 +1,4 @@
+divert(2)end
+divert(1)middle
+divert(0)start
+m4wrap(`footer')
