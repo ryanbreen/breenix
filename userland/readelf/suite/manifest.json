@@ -1,0 +1,90 @@
+{
+  "format": 1,
+  "program": "readelf",
+  "binary": "readelf",
+  "cases": [
+    {
+      "id": "header",
+      "source": "gnu",
+      "argv": [
+        "-h",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "sections",
+      "source": "gnu",
+      "argv": [
+        "-SW",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "symbols",
+      "source": "gnu",
+      "argv": [
+        "-s",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "relocations",
+      "source": "gnu",
+      "argv": [
+        "-rW",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "segments",
+      "source": "gnu",
+      "argv": [
+        "-l",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "dynamic",
+      "source": "gnu",
+      "argv": [
+        "-d",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "notes",
+      "source": "gnu",
+      "argv": [
+        "-n",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "hex",
+      "source": "gnu",
+      "argv": [
+        "-x",
+        ".text",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    },
+    {
+      "id": "strings",
+      "source": "gnu",
+      "argv": [
+        "-p",
+        ".strtab",
+        "symbol.o"
+      ],
+      "fixture": "input"
+    }
+  ]
+}

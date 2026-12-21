@@ -1,0 +1,97 @@
+.TH SOCAT 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+socat \- relay bytes between two addresses
+.SH SYNOPSIS
+.B socat
+.RI [ options ] " left right"
+.SH DESCRIPTION
+Open the left address first and then the right one. Forward incoming
+bytes in both directions. On a stream socket, end of input shuts down
+the other socket's sending side so that its peer can finish replying.
+Each listener handles one connection.
+.SH OPTIONS
+.TP
+.BR \-u ", " \-U
+Copy only from left to right or only from right to left, respectively.
+.TP
+.BI \-b " bytes"
+Set the largest transfer per read. The default is 8192 bytes.
+.TP
+.BI \-t " seconds"
+Allow this long for a reply after the first end of input. The default
+is half a second.
+.TP
+.BI \-T " seconds"
+Exit after this much inactivity during transfer. A negative value
+removes the limit. Both time options accept fractional seconds.
+.TP
+.BR \-4 ", " \-6 ", " \-0
+Select IPv4 (the default), IPv6, or resolver order for network peers.
+.TP
+.BR \-v ", " \-x
+Trace transferred bytes as text or hexadecimal. The arrows > and <
+identify the direction.
+.TP
+.BI \-r " file"
+Save the bytes sent to the right. Use
+.B \-R
+to record bytes sent to the left.
+.TP
+.BR \-d ", " \-D ", " \-\-statistics
+Report activity, show descriptors at startup, or report the number of
+blocks and bytes in each direction on completion. Repeat
+.B \-d
+up to four times for more detail.
+.TP
+.BI \-lf " file"
+Append diagnostics to a file. Use
+.B \-ls
+to return to standard error or
+.B \-lp
+to set the name in errors.
+.TP
+.BI \-L " path"
+Create an exclusive lock file and remove it on normal exit.
+.TP
+.BR \-h ", " \-V
+Show usage or version information. Use
+.B \-hh
+for address modifiers.
+.SH ADDRESSES
+Append modifiers after commas. For example, readbytes=64 finishes
+after the first 64 input bytes on that side.
+.TP
+.BR STDIO ", " \-
+Read standard input and write standard output. For a single direction
+use STDIN, STDOUT, or STDERR.
+.TP
+.BR OPEN: path ", " CREATE: path
+Open a file or create and truncate one. File writes are restricted
+to regular files. Modifiers include creat, trunc, append, and mode
+(an octal value for a new file).
+.TP
+.BR TCP: host:port ", " TCP-LISTEN: port
+Connect to a stream or accept a peer. Append bind=address to choose
+a local interface for a listener. Use nodelay for immediate sends and
+connect-timeout=seconds to bound a connection attempt.
+.TP
+.BR UDP: host:port ", " UDP-LISTEN: port
+Send and receive datagrams. A listener selects its peer from the
+first arriving packet. Use a block size large enough for one packet.
+.TP
+.BR UNIX-CONNECT: path ", " UNIX-LISTEN: path
+Connect to or listen on a local stream socket. A listener leaves an
+existing path untouched. Set unlink-close=0 to keep the socket on exit.
+.TP
+.B PTY
+Allocate a pseudo-terminal. Use link=path to publish the slave name
+as a new symbolic link, rawer for byte transfers, and echo=0 to
+disable local echo. The relay holds the slave open for clients.
+Use a time or input limit if no other address supplies end of input.
+.SH EXAMPLES
+.nf
+socat \-u STDIN OPEN:record,creat,trunc
+socat PTY,link=terminal,rawer UNIX-CONNECT:control
+.fi
+.SH SEE ALSO
+nc(1), stty(1)

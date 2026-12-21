@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "program": "cxxfilt",
+  "binary": "cxxfilt",
+  "cases": [
+    {"id":"words","source":"gnu","argv":["-n","_Z4pushiPKc","_ZNK4List4sizeEv","_ZN4ListD1Ev","_ZTV4List","_Z4pushi,",{"hex":"5f5a31ff76"},{"hex":"5f5a31ff"}]},
+    {"id":"brief","source":"gnu","argv":["-p","_ZNK4List4sizeEv","_Z4pushiPKc"]},
+    {"id":"types","source":"gnu","argv":["-t","i","PKc","RKi","N3tab4NodeE","raw"]},
+    {"id":"extra","source":"gnu","argv":["-_","__Z4pushi","_foo"]},
+    {"id":"stream","source":"gnu","argv":["-s","gnu-v3"]},
+    {"id":"template","source":"gnu","argv":["-i","_Z3runIiEvT_","_Z3logSs","_Z3putPKcS0_"]}
+  ]
+}

@@ -17,7 +17,7 @@ fn scripts_produce_the_guest_screen_literals() {
             assert_eq!(line.trim_end(), *expected, "{name} row {y}");
             for x in 0..40 {
                 let cell = vt.cell(x, y);
-                let expected_fg = if y == 0 && red.is_some_and(|(start, end)| (start..end).contains(&x)) { Color::rgb(205,49,49) } else { Color::rgb(204,204,204) };
+                let expected_fg = if y == 0 && red.is_some_and(|(start, end)| (start..end).contains(&x)) { Color::rgb(224,91,91) } else { Color::rgb(204,204,204) };
                 assert_eq!(cell.fg, expected_fg, "{name} at {x},{y}");
                 assert_eq!((cell.bg, cell.bold, cell.underline, cell.inverse), (Color::rgb(30,30,40), false, false, false));
             }

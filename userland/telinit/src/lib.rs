@@ -5,5 +5,5 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::Exi
         return bu_diag::Diagnostics("telinit").version(env!("CARGO_PKG_VERSION"), 0);
     }
     let argv = program.into_iter().chain(argv);
-    init::client("telinit", argv)
+    bu_initctl::client("telinit", argv)
 }
