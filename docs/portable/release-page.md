@@ -140,11 +140,12 @@ an existing record. Keep the pipeline status, since the runner also reports
 failed comparisons in JSON. Saved case details retain only recognized
 unsupported reasons. Inspect the original runner output for diagnostics.
 
-For a guest, use the saved btest summary that bdev collected. To produce a
-five-column case table for the manifest, run
+For a Breenix guest, use the saved btest summary that bdev collected. Breenix
+converts it in its own tree, with a module that imports `release_records.py`.
+To produce a five-column case table for the manifest, run this in Breenix:
 
 ```sh
-nice -n 15 python3 scripts/release_records.py --btest PATH/TO/summary.json > PATH/TO/cases.tsv
+nice -n 15 python3 scripts/release_records_guest.py --btest PATH/TO/summary.json > PATH/TO/cases.tsv
 ```
 
 Add `--arch aarch64` or `--arch x86_64` to also save per-command JSON with

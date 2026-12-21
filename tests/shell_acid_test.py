@@ -219,6 +219,8 @@ class RecordTest(unittest.TestCase):
             kept = "".join("\n" if line.rstrip().endswith("# wonderland: cut") else line
                            for line in source.splitlines(keepends=True))
             (tree / "scripts/release_records.py").write_text(kept)
+            # Breenix's own guest conversion (DEV-602(2)(c)) imports the trimmed copy.
+            shutil.copy(ROOT / "scripts/release_records_guest.py", tree / "scripts")
             copy = runpy.run_path(str(tree / "scripts/release_records.py"))
             self.assertEqual((copy["OPTIONS"], copy["BREPLAY"]), ({}, {}))
             with mock.patch.dict(copy["save_acid"].__globals__, CACHE=tree / "cache"):
@@ -228,7 +230,7 @@ class RecordTest(unittest.TestCase):
                        "suites": [{"pkg": "echo", "build": {"status": "ok"}, "passed": 1, "failed": 0,
                                    "cases": [{"id": "literal", "status": "pass"}]}]}
             (tree / "guest.json").write_text(json.dumps(summary))
-            result = subprocess.run([sys.executable, tree / "scripts/release_records.py", "--btest",
+            result = subprocess.run([sys.executable, tree / "scripts/release_records_guest.py", "--btest",
                                      tree / "guest.json", "--arch", "aarch64", "--breenix", tree],
                                     capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)

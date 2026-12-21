@@ -1,4 +1,10 @@
-"""Store a breplay result from stdin, or convert a saved btest summary."""
+"""Store a breplay result from stdin.
+
+This module is shared: Wonderland's release page and Breenix's shell acid battery both
+import it, and it holds only host-neutral code that reads no path Breenix alone keeps.
+Converting a Breenix guest's btest summary is Breenix's, in a module of its own that
+imports this one (DEV-602(2)(c)).
+"""
 import argparse
 from dataclasses import dataclass
 import json
@@ -151,55 +157,6 @@ def save(record, commit):
     print(dest, file=sys.stderr)
 
 
-def guest(summary):
-    """Read the final btest summary, never the stream of progress events."""
-    tree = summary["tree"]
-    if (summary["kind"] != "summary" or summary["unknown"] or tree["dirty"] is not False
-            or not re.fullmatch(COMMIT, tree["commit"]) or "error" in summary or "reportError" in summary):
-        raise ValueError("expected a clean btest summary with known packages")
-    links = bool(summary.get("links"))
-    binaries = set()
-    suites = {}
-    for suite in summary["suites"]:
-        command = suite["pkg"]
-        if (not re.fullmatch(r"[a-z0-9]+(?:[-_][a-z0-9]+)*", command) or command in suites
-                or "status" in suite or "error" in suite or "recordError" in suite
-                or ("binary" in suite) != links or ("build" in suite) == links
-                or not links and suite["build"]["status"] != "ok" or not suite["cases"]):
-            raise ValueError("expected one fresh build, or installed binary, and case record per command")
-        if links:
-            if not re.fullmatch(r"[0-9a-f]{64}", suite["binary"]["sha256"]):
-                raise ValueError("invalid binary digest")
-            binaries.add(suite["binary"]["sha256"])
-        cases = {}
-        for row in suite["cases"]:
-            case = row["id"]
-            if case in cases or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", case):
-                raise ValueError("invalid or repeated guest case")
-            status = {"pass": "pass", "fail": "fail", "error": "fail"}[row["status"]]
-            cases[case] = (status, None)
-        passed = sum(status == "pass" for status, _ in cases.values())
-        if (suite["passed"], suite["failed"]) != (passed, len(cases) - passed):
-            raise ValueError("guest counts disagree with cases")
-        suites[command] = cases
-    if not suites or sorted(suites) != sorted(summary["selection"]):
-        raise ValueError("guest suites disagree with selection")
-    binary = None
-    if links:
-        binary, = binaries
-    return tree["commit"], suites, binary
-
-
-def check_binary(binary, arch, checkout):
-    """The stamp names the synced sources, not the installed file that a links run measured.
-    checkout is the Breenix checkout that built the guest's programs."""
-    subprocess.run([sys.executable, checkout / "scripts/userspace-manifest.py", "check", "--arch", arch],
-                   check=True, cwd=checkout, stdout=sys.stderr)
-    built = checkout / "userspace/programs" / ("aarch64" if arch == "aarch64" else "") / ".userspace-manifest.json"
-    if json.loads(built.read_text())["elfs"]["bu.elf"] != binary:
-        raise ValueError("the binary this run measured is not the bu built from its commit")
-
-
 def build_matcher():
     # Build the native matcher from this checkout. It only parses manifests.
     manifest = BREPLAY["manifest"]
@@ -212,33 +169,6 @@ def build_matcher():
     runner, = [item["executable"] for item in map(json.loads, build.splitlines())
                if item.get("executable") and item["target"]["name"] == "breplay"]
     return runner
-
-
-def save_guest(commit, suites, arch, binary, checkout):
-    """Cache a guest run's option records. checkout is the Breenix checkout that built the
-    guest, at the run's commit; the suite declarations come from it, and the option map
-    from this checkout's breplay."""
-    # A links run is checked against the whole guest build, so no source may differ.
-    inputs = [] if binary else ["--", "userland"]
-    if (subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip() != commit
-            or subprocess.check_output(["git", "status", "--porcelain", *inputs], cwd=checkout)):
-        raise ValueError("guest commit differs from checkout")
-    if binary:
-        check_binary(binary, arch, checkout)
-    suites = {command: cases for command, cases in suites.items() if command in OPTIONS}
-    if not suites:
-        return
-    if subprocess.check_output(["git", "status", "--porcelain", "--", BREPLAY["manifest"].parent], cwd=ROOT):
-        raise ValueError("breplay differs from its commit here, so its option map would too")
-    runner = build_matcher()
-    form = {"form": "bu", "binary": binary} if binary else {"form": "individual"}
-    for command, cases in suites.items():
-        output = subprocess.check_output([runner, "--option-map", checkout / "userland" / command / "suite"])
-        options = coverage(command, cases, json.loads(output))
-        rows = [dict(id=case, status=status, detail=None) for case, (status, _) in cases.items()]
-        passed = sum(row["status"] == "pass" for row in rows)
-        save(dict(host="breenix", arch=arch, **form, program=command, cases=rows, options=options,
-                  passed=passed, failed=len(rows) - passed, unsupported=0), commit)
 
 
 def tally_acid(cases):
@@ -307,36 +237,10 @@ def save_acid(record):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--commit", help="full Breenix commit of the host build")
-    parser.add_argument("--btest", type=Path, help="convert a saved guest summary to a case table on stdout")
-    parser.add_argument("--arch", choices=("aarch64", "x86_64"), help="also cache guest option records")
-    parser.add_argument("--form", choices=("bu", "individual"), default="individual")
-    parser.add_argument("--breenix", type=Path, metavar="DIR",
-                        help="with --arch, the Breenix checkout at the guest's commit, which built it")
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--commit", required=True, help="full commit of the host build")
     args = parser.parse_args()
-    if args.btest:
-        commit, suites, binary = guest(json.loads(args.btest.read_text()))
-        if args.commit and args.commit != commit:
-            parser.error("guest commit mismatch")
-        if args.arch and (args.form == "bu") != bool(binary):
-            parser.error("a run through links has the bu form, and a built suite the individual form")
-        if binary and not args.arch:
-            parser.error("a run through links needs --arch, to check its binary against that build")
-        if args.arch and not args.breenix:
-            parser.error("--arch needs --breenix DIR, the Breenix checkout at the guest's commit")
-        if args.arch and not OPTIONS:
-            parser.error("option records need breplay's option inventory, which this checkout lacks")
-        if args.arch:
-            save_guest(commit, suites, args.arch, binary, args.breenix.resolve())
-        print(*CASE_FIELDS, sep="\t")
-        for command, cases in suites.items():
-            for case, (status, _) in cases.items():
-                print(command, case, status, "-", commit, sep="\t")
-    elif args.commit and not args.arch:
-        save(json.load(sys.stdin), args.commit)
-    else:
-        parser.error("supply --commit for breplay or --btest for a guest summary")
+    save(json.load(sys.stdin), args.commit)
 
 
 if __name__ == "__main__":

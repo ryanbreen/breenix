@@ -46,9 +46,10 @@ class WonderlandCarveTest(unittest.TestCase):
         for option in ("--carve-paths", "--cut-paths"):
             paths = listed(option)
             # DEV-601(2)(a): the whole acid battery stays with it, and (e) the bump test
-            # that reads Breenix's btest.
+            # that reads Breenix's btest. DEV-602(2)(c): the guest conversion and its tests.
             for path in ("tools/speedbench/", "scripts/shell-acid.py", "tests/shell-acid/", "docs/shell-acid/",
-                         "tests/shell_acid_test.py", "tests/bump_versions_btest_test.py"):
+                         "tests/shell_acid_test.py", "tests/bump_versions_btest_test.py",
+                         "scripts/release_records_guest.py", "tests/release_records_guest_test.py"):
                 with self.subTest(option=option, path=path):
                     self.assertIn(path, stays)
                     self.assertNotIn(path, paths)
