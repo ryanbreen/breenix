@@ -61,6 +61,8 @@ pub struct Options {
     pub verify: bool,
     pub renumber: bool,
     pub ignore_dev: bool,
+    /// Write 2 as each directory's link count.
+    pub ignore_dirnlink: bool,
     pub no_owner: bool,
     pub unconditional: bool,
     pub uid: Option<u32>,
@@ -182,7 +184,8 @@ Create from a name list, unpack from stdin, or list an archive.
   -H bin|odc|newc|crc   select format     -0   read NUL-delimited names
   -d   make parents   -m   keep times    -v   show processed names
   --no-absolute-filenames   strip roots   -F FILE   use FILE as archive
-  --reproducible   normalize inode and device numbers"
+  --ignore-dirnlink   record 2 links for each directory
+  --reproducible   normalize inode and device numbers and directory links"
         ))
     }
 }
@@ -526,8 +529,10 @@ impl Options {
                     b"unconditional" if !tar => o.unconditional = true,
                     b"renumber-inodes" if !tar => o.renumber = true,
                     b"ignore-devno" if !tar => o.ignore_dev = true,
+                    b"ignore-dirnlink" if !tar => o.ignore_dirnlink = true,
                     b"reproducible" if !tar => {
                         o.ignore_dev = true;
+                        o.ignore_dirnlink = true;
                         o.renumber = true
                     }
                     _ => return Err(bad("unsupported archive option")),

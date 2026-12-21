@@ -330,6 +330,41 @@
       "env": {
         "BTEST_TERMINAL": "1"
       }
+    },
+    {
+      "id": "reproducible-dirs",
+      "argv": [
+        "-o",
+        "-H",
+        "newc",
+        "--reproducible",
+        "-R",
+        "0:0"
+      ],
+      "source": "gnu",
+      "fixture": "dirs"
+    },
+    {
+      "id": "ignore-dirnlink",
+      "argv": [
+        "-o",
+        "-H",
+        "odc",
+        "--ignore-dirnlink",
+        "--renumber-inodes",
+        "--ignore-devno",
+        "-R",
+        "0:0"
+      ],
+      "source": "gnu",
+      "fixture": "dirs"
+    },
+    {
+      "id": "list-symlink",
+      "argv": [
+        "-itv"
+      ],
+      "source": "gnu"
     }
   ]
 }
