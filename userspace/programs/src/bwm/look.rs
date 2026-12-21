@@ -24,6 +24,8 @@ const REPEAT: i32 = 128;
 
 /// The style values of the desktop's chrome.
 pub struct Look {
+    /// What `look=` in bwm.conf calls it.
+    pub name: &'static str,
     /// The radius of a window's outer corners.
     pub radius: i32,
     /// The title bar's height below the frame's border.
@@ -148,6 +150,7 @@ pub struct ErrorPanel {
 impl Look {
     /// The product's look.
     pub const CURRENT: Look = Look {
+        name: "current",
         radius: 10,
         title_bar_height: 26,
         border_width: 2,
@@ -209,6 +212,7 @@ impl Look {
     /// Saturated and deliberately unlike the product: what tests of drawing primitives render,
     /// so that no change of the product's look reaches them.
     pub const FIXTURE: Look = Look {
+        name: "fixture",
         radius: 6,
         title_bar_height: 24,
         border_width: 3,
@@ -271,6 +275,7 @@ impl Look {
     /// an app bar button have a fill and an underline. A behaviour test that fails
     /// only under this one has a style value written into it.
     pub const ALT: Look = Look {
+        name: "alt",
         radius: 14,
         title_bar_height: 30,
         border_width: 4,
@@ -359,10 +364,12 @@ static ACTIVE: OnceLock<&'static Look> = OnceLock::new();
 pub fn select(look: &'static Look) { let _ = ACTIVE.set(look); }
 
 /// The look in use. A process that has not selected one, as a host test has not, takes the
-/// one `BREENIX_LOOK` names, or the product's.
+/// one `BREENIX_LOOK` names in its environment, then the one it named while this program
+/// compiled (an image built for the alternate-look boot), then the product's.
 pub fn active() -> &'static Look {
-    ACTIVE.get_or_init(|| std::env::var("BREENIX_LOOK").ok()
-        .and_then(|name| Look::named(&name)).unwrap_or(&Look::CURRENT))
+    ACTIVE.get_or_init(|| std::env::var("BREENIX_LOOK").ok().and_then(|name| Look::named(&name))
+        .or_else(|| option_env!("BREENIX_LOOK").and_then(Look::named))
+        .unwrap_or(&Look::CURRENT))
 }
 
 // ─── Blending ───────────────────────────────────────────────────────────────

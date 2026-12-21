@@ -1100,6 +1100,77 @@ pub fn display_mode() -> CaseResult {
     }
 }
 
+/// A whole-desktop reference (ruling DEV-543(2)(a)): two windows, the upper one focused, both
+/// bars, no clock, and the pointer at rest, at UI scale `scale`. Its end picture is the
+/// reference `scripts/ui-refs record` re-records. The case checks the structure, and reports the
+/// look bwm drew with as `look-<name>`, so a picture in another look is not judged against it.
+fn desktop_reference(scale: u32) -> CaseResult {
+    let config = DisplayConfig::new()?;
+    let mut d = config.start()?;
+    let (status, modes) = libbreenix::gpu::modes();
+    check(status == 0, "MODES failed")?;
+    let original = modes.current_mode().ok_or("MODES lacks the current mode")?;
+    let monitor = |m: libbreenix::gpu::abi::Mode| (m.width / m.scale, m.height / m.scale);
+    let target = modes.mode_list().map(|(_, m)| m)
+        .find(|m| m.scale == scale && monitor(*m) == monitor(original))
+        .ok_or_else(|| format!("no listed mode shows the {:?} monitor at scale {scale}", monitor(original)))?;
+    let result = (|| -> CaseResult {
+        if target != original {
+            set_display_mode(target)?;
+            until(10_000, "the reference mode", || {
+                Ok(libbreenix::gpu::current_mode().map_err(|e| e.to_string())? == target)
+            })?;
+            (d.width, d.height, d.scale) = (target.width, target.height, target.scale as i32);
+        }
+        let a = Client::start(11)?;
+        placed(&a)?;
+        let b = Client::start(23)?;
+        placed(&b)?;
+        parked(&d)?;
+        d.shown(&a)?;
+        d.shown(&b)?;
+        let tree = d.tree()?;
+        check(tree.root.bounds == [0, 0, i64::from(target.width), i64::from(target.height)],
+            &format!("desktop {:?} is not the {}x{} reference mode", tree.root.bounds, target.width, target.height))?;
+        let snapshot = libuitest::desktop_snapshot(&tree)?;
+        libuitest::desktop::expect_desktop(&serde_json::json!({
+            "windows": [
+                {"title": "WM client 11", "owner": a.child.pid, "focused": false, "minimized": false},
+                {"title": "WM client 23", "owner": b.child.pid, "focused": true, "minimized": false}],
+            "clock": "",
+            "buttons": [
+                {"label": "WM client 11", "focused": false, "minimized": false},
+                {"label": "WM client 23", "focused": true, "minimized": false}]}), &snapshot)?;
+        let look = tree.root.value["look"].as_str().filter(|name| !name.is_empty()
+            && name.bytes().all(|b| b.is_ascii_lowercase()))
+            .ok_or_else(|| format!("the desktop tree names no look: {}", tree.root.value))?;
+        value(&format!("look-{look}"), 1, "bool", None);
+        // The picture is taken once two composites 100 ms apart, each holding both clients, agree.
+        let mut last: Option<Vec<u8>> = None;
+        until(5_000, "the reference desktop holding still", || {
+            let s = Screen::read()?;
+            if !(s.contains(a.id, a.commit) && s.contains(b.id, b.commit)) {
+                last = None;
+                return Ok(false);
+            }
+            let same = last.as_deref() == Some(s.pixels.as_slice());
+            last = Some(s.pixels);
+            if !same { time::sleep_ms(100).map_err(|e| e.to_string())?; }
+            Ok(same)
+        })?;
+        d.picture();
+        Ok(())
+    })();
+    let restored = if target != original { set_display_mode(original).map(|_| ()) } else { Ok(()) };
+    match (result, restored) {
+        (Err(error), Err(restore)) => Err(format!("{error:?}; restore original mode: {restore}").into()),
+        (Err(error), _) => Err(error),
+        (_, restored) => restored.map_err(|e| format!("restore original mode: {e}").into()),
+    }
+}
+pub fn desktop_reference_scale_1() -> CaseResult { desktop_reference(1) }
+pub fn desktop_reference_scale_2() -> CaseResult { desktop_reference(2) }
+
 pub fn close_request() -> CaseResult {
     let (mut d, mut c) = one()?;
     d.focus(&mut c)?;

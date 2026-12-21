@@ -414,6 +414,22 @@
       ]
     },
     {
+      "id": "reference",
+      "title": "Whole-desktop reference pictures",
+      "cases": [
+        {
+          "id": "desktop-scale-1",
+          "title": "Two windows, the upper focused, both bars, and the pointer at rest at UI scale 1 match the approved desktop picture of their look",
+          "contract_section": "docs/gui/window-manager-suite.md §Whole-desktop references"
+        },
+        {
+          "id": "desktop-scale-2",
+          "title": "Two windows, the upper focused, both bars, and the pointer at rest at UI scale 2 match the approved desktop picture of their look",
+          "contract_section": "docs/gui/window-manager-suite.md §Whole-desktop references"
+        }
+      ]
+    },
+    {
       "id": "input-core-remaining",
       "title": "input-core planned coverage",
       "cases": []

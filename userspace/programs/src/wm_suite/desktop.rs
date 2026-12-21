@@ -458,6 +458,23 @@ pub struct Desktop {
     startup: StartupTrace,
     /// bwm's desktop tree, attached when a case first asks where something is.
     reader: std::cell::OnceCell<DesktopTree>,
+    /// The case took its end picture early, before it restored what it changed.
+    pictured: bool,
+}
+
+impl Desktop {
+    /// Take the case's end picture of the desktop now. Only the `reference` cases have screen
+    /// checkpoints; in another case the call returns at once (`suite_screen::configured`).
+    pub fn picture(&mut self) {
+        breenix_suite::suite::screen_before_helper_drop();
+        self.pictured = true;
+    }
+}
+impl Drop for Desktop {
+    // The end picture is of the live desktop, so it is taken before bwm is stopped.
+    fn drop(&mut self) {
+        if !self.pictured { breenix_suite::suite::screen_before_helper_drop(); }
+    }
 }
 
 /// The cleared black that scanout holds before bwm draws the top bar.
@@ -582,6 +599,7 @@ impl Desktop {
             scale: mode.scale as i32,
             startup,
             reader: std::cell::OnceCell::new(),
+            pictured: false,
         };
         let mut observation = WaitObservation::default();
         let ready = until(4000, "bwm first completed desktop", || {

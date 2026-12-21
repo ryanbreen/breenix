@@ -109,7 +109,7 @@ fn the_run_takes_the_look_its_build_was_given() {
     // This crate's tests run in a Linux image. scripts/gui-style-guard.sh sets BREENIX_LOOK for
     // the build and the run; an image that drops it would test the product's look instead.
     let built = option_env!("BREENIX_LOOK").and_then(look::Look::named).unwrap_or(&look::Look::CURRENT); // look-guard:ok: the default an unset BREENIX_LOOK means
-    assert!(std::ptr::eq(look::active(), built), "the run's look is not the build's");
+    assert_eq!(look::active().name, built.name, "the run's look is not the build's");
 }
 
 #[test]

@@ -44,8 +44,10 @@ impl Publisher {
             }) { return Ok(()); }
             let pointer = pointer.map(|p| (shape_name(p.shape),
                 bounds(super::compositor::pointer_footprint(p, super::config::ui().scale as i32))));
-            let tree = super::desktop_tree::build(stack, windows.iter().map(state),
+            let mut tree = super::desktop_tree::build(stack, windows.iter().map(state),
                 &super::chrome::desktop_bars(windows, clock, font), pointer, screen, before.scene_version);
+            // The look bwm draws with, so a reference picture can say which look it shows.
+            tree.root.value["look"] = serde_json::json!(super::config::look().name);
             let mut after = abi::CompositorStatus::default();
             window::call(op::COMPOSITOR_STATUS, &mut after).map_err(|e| e.to_string())?;
             if before.claim_epoch != after.claim_epoch || before.scene_version != after.scene_version { return Ok(()); }

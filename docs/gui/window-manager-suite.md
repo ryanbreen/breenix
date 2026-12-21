@@ -47,6 +47,26 @@ clients and 300 epochs; memory uses eight clients, 60 warmup epochs and 600 meas
 epochs. The runner's named allowances are plan section 19's 20, 30 and 40 seconds;
 they do not change a latency, rate or memory bound.
 
+## Whole-desktop references
+
+The `reference` cases are the only whole-desktop pictures the suites compare (ruling
+DEV-543(2)(a)). `desktop-scale-1` and `desktop-scale-2` each start bwm with the clock hidden,
+switch to the listed mode that shows the same monitor at that UI scale when the current one
+does not, open two clients (seeds 11 and 23, the upper one focused), and rest the pointer.
+They check the desktop tree's structure: both windows, their titles, owners and focus, both
+app-bar buttons, and an empty clock. Each reports the look bwm drew with as a
+`look-<name>=1bool` VALUE. Once two composites 100 ms apart agree, the case takes its end
+picture, then puts the original mode back.
+
+These are the only window-manager cases with screen checkpoints. Their rows in
+`docs/suites/frames/screens.json` name the look they show, and `scripts/screen-verdict.py`
+judges a row only in a run that reports that look. A run in another look, such as the
+alternate-look guard boot, prints `LOOK-DIFFERS` for them instead. After a restyle,
+`scripts/ui-refs record` boots these two cases and exports their pictures as gallery
+candidates, and `scripts/ui-refs approve` imports the decision. The suites' other checks
+take chrome geometry from the desktop tree and colours from the look, so a restyle is meant to
+change only these two pictures; one boot of the GUI suites under the alternate look checks that.
+
 ## E18 interfaces required by the cases
 
 The GUI plan specifies input events, virtual devices, completion replay, a compositor

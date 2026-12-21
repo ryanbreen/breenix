@@ -199,14 +199,17 @@ static RUNNER: AtomicU64 = AtomicU64::new(0);
 static RUNNER_RESOURCE: AtomicU64 = AtomicU64::new(0);
 static LINES: Mutex<String> = Mutex::new(String::new());
 
-pub(super) fn configured(suite: &str, option: &str) -> bool {
-    matches!(suite, "gpu" | "breengel") && option.trim() != "off"
+/// Checkpoints run in the GPU and BreenGL suites' cases, and in the window manager's
+/// `reference` cases, whose end pictures are the whole-desktop references (ruling DEV-543(2)(a)).
+pub(super) fn configured(suite: &str, case: &str, option: &str) -> bool {
+    (matches!(suite, "gpu" | "breengel") || (suite == "window-manager" && case.starts_with("reference/")))
+        && option.trim() != "off"
 }
 
-pub(super) fn begin(suite: &str) -> ClockMap {
+pub(super) fn begin(suite: &str, case: &str) -> ClockMap {
     static OPTION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let option = OPTION.get_or_init(|| std::fs::read_to_string("/proc/breenix/screen-checkpoints").unwrap_or_default());
-    ENABLED.store(configured(suite, option), Ordering::Relaxed);
+    ENABLED.store(configured(suite, case, option), Ordering::Relaxed);
     if !ENABLED.load(Ordering::Relaxed) { return ClockMap(core::ptr::null_mut()); }
     let ptr = libbreenix::memory::mmap(core::ptr::null_mut(), 4096,
         libbreenix::memory::PROT_READ | libbreenix::memory::PROT_WRITE,

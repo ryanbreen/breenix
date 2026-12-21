@@ -122,6 +122,10 @@ static SUITE: Suite = suite("window-manager", "Window manager", &[
         case("latency-under-animation", "Four animating clients retain median 33 ms and max 100 ms input latency", cases::animation_latency),
         case("clipboard-latency", "Eighteen measured 64 KiB transfers between programs each finish within 50 ms", cases::clipboard_latency),
     ]),
+    category("reference", "Whole-desktop reference pictures", &[
+        case("desktop-scale-1", "Two windows, the upper focused, both bars, and the pointer at rest at UI scale 1 match the approved desktop picture of their look", cases::desktop_reference_scale_1),
+        case("desktop-scale-2", "Two windows, the upper focused, both bars, and the pointer at rest at UI scale 2 match the approved desktop picture of their look", cases::desktop_reference_scale_2),
+    ]),
 // No runner painting can overwrite a measured desktop; the scored GPU panel is drawn at the end.
 ]).defer_display();
 
