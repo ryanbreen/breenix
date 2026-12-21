@@ -329,9 +329,11 @@ fn split(wanted: &Tree, live: &Tree) -> BTreeSet<String> {
 
 /// The differences to install. Directories are created when missing and otherwise left alone.
 /// An old copy of a moved command goes only if it is still what a recorded sync put there.
+/// A whole sync also removes `busybox`, the names the survey found leading to BusyBox.
 pub(super) fn select(
     wanted: &Tree,
     live: &Tree,
+    busybox: &BTreeSet<String>,
     only: &[String],
     placed: &Tree,
 ) -> Result<Vec<Change>> {
@@ -372,7 +374,13 @@ pub(super) fn select(
         })
         .collect();
     if only.is_empty() {
-        removed.extend(old_busybox(wanted, live));
+        // An old image's BusyBox names, from the survey. Directories stay.
+        removed.extend(
+            busybox
+                .iter()
+                .filter(|path| !wanted.contains_key(*path))
+                .cloned(),
+        );
     }
     let moved = removed.into_iter().map(|path| (path, None));
     let installed = wanted
@@ -401,35 +409,6 @@ pub(super) fn select(
         });
     }
     Ok(changes)
-}
-
-/// An old image's BusyBox: /bin/busybox, whatever it is, and each name in the corpus
-/// directory or a command directory that is the same file as BusyBox in either place.
-/// Directories stay.
-fn old_busybox(wanted: &Tree, live: &Tree) -> BTreeSet<String> {
-    let corpus_busybox = format!("{OLD_CORPUS}/busybox");
-    let file = |entry: &Entry| matches!(entry.node, Node::File { .. });
-    let busybox: BTreeSet<_> = [OLD_BUSYBOX, &corpus_busybox]
-        .into_iter()
-        .filter_map(|path| live.get(path).filter(|entry| file(entry)))
-        .map(|entry| &entry.inode)
-        .collect();
-    let managed = |path: &str| {
-        path.rsplit_once('/').is_some_and(|(parent, name)| {
-            !name.is_empty() && (parent == OLD_CORPUS || COMMANDS.contains(&parent))
-        })
-    };
-    live.iter()
-        .filter(|(path, _)| !wanted.contains_key(*path))
-        .filter(|(path, entry)| {
-            if *path == OLD_BUSYBOX {
-                matches!(entry.node, Node::File { .. } | Node::Link { .. })
-            } else {
-                managed(path) && file(entry) && busybox.contains(&entry.inode)
-            }
-        })
-        .map(|(path, _)| path.clone())
-        .collect()
 }
 
 /// The paths to look at on the box: the wanted ones and their names in each command directory.
@@ -605,48 +584,72 @@ impl Live<'_> {
     }
 
     /// What a sync compares: the candidates, and for a whole sync an old image's BusyBox
-    /// names: /bin/busybox, each name in its corpus directory, and each name in a command
-    /// directory that is the same file as BusyBox. Only those are read, so the survey
-    /// hashes no other command.
-    pub fn survey(&self, wanted: &Tree, only: &[String]) -> Result<Tree> {
+    /// names: /bin/busybox, each name in its corpus directory, and each name in the corpus
+    /// or a command directory that leads to BusyBox's file, itself or through symbolic
+    /// links. Only those are read, so the survey hashes no other command. The second
+    /// result is the BusyBox names, which a whole sync removes.
+    pub fn survey(&self, wanted: &Tree, only: &[String]) -> Result<(Tree, BTreeSet<String>)> {
         let mut tree = self.inventory(&candidates(wanted))?;
-        if only.is_empty() {
-            let busybox = quote(&self.at(OLD_BUSYBOX));
-            let corpus = quote(&self.at(OLD_CORPUS));
-            // The three patterns cover hidden names too. An unmatched pattern stays as it
-            // is and names no file, which the loop skips.
-            let names: String = COMMANDS
+        if !only.is_empty() {
+            return Ok((tree, BTreeSet::new()));
+        }
+        let busybox = quote(&self.at(OLD_BUSYBOX));
+        let corpus = quote(&self.at(OLD_CORPUS));
+        // The three patterns cover hidden names too. An unmatched pattern stays as it is
+        // and names no file, which the loops skip.
+        let names = |directories: &[&str]| -> String {
+            directories
                 .iter()
                 .flat_map(|directory| {
                     let directory = quote(&self.at(directory));
                     ["*", ".[!.]*", "..?*"].map(|pattern| format!(" {directory}/{pattern}"))
                 })
-                .collect();
-            // The script runs with globbing off.
-            tree.extend(self.listing(&format!(
-                "look {busybox}\nset +f\nfor name in {corpus}/*; do look \"$name\"; done\n\
-                 boxes=\nfor name in {busybox} {corpus}/busybox; do\n\
-                 if [ -f \"$name\" ] && [ ! -L \"$name\" ]; then boxes=\"$boxes $(identity \"$name\")\"; fi\n\
-                 done\n\
-                 if [ -n \"$boxes\" ]; then\n\
-                 for name in{names}; do\n\
-                 [ -f \"$name\" ] && [ ! -L \"$name\" ] || continue\n\
-                 id=$(identity \"$name\")\n\
-                 case \" $boxes \" in *\" $id \"*) look \"$name\" ;; esac\n\
-                 done\nfi\nset -f\n"
-            ))?);
-        }
-        Ok(tree)
+                .collect()
+        };
+        let in_corpus = names(&[OLD_CORPUS]);
+        let everywhere = names(&[&[OLD_CORPUS][..], &COMMANDS].concat());
+        // The script runs with globbing off. BusyBox is the file at either of its own
+        // names, and a name is BusyBox's when the file it leads to has the same device
+        // and inode.
+        let (found, boxes) = self.lines(&format!(
+            "look {busybox}\nset +f\nfor name in{in_corpus}; do look \"$name\"; done\n\
+             if [ -L {busybox} ] || [ -f {busybox} ]; then printf 'busybox\\t%s\\n' {busybox}; fi\n\
+             boxes=\nfor name in {busybox} {corpus}/busybox; do\n\
+             if [ -f \"$name\" ] && [ ! -L \"$name\" ]; then boxes=\"$boxes $(identity \"$name\")\"; fi\n\
+             done\n\
+             if [ -n \"$boxes\" ]; then\n\
+             for name in{everywhere}; do\n\
+             [ -f \"$name\" ] || continue\n\
+             id=$(stat -L -c '%d:%i' \"$name\" 2> /dev/null) || continue\n\
+             case \" $boxes \" in *\" $id \"*) look \"$name\"; printf 'busybox\\t%s\\n' \"$name\" ;; esac\n\
+             done\nfi\nset -f\n"
+        ))?;
+        tree.extend(found);
+        Ok((tree, boxes))
     }
 
     /// The entries that `look` lines from a script describe.
     fn listing(&self, body: &str) -> Result<Tree> {
+        Ok(self.lines(body)?.0)
+    }
+
+    /// The entries that `look` lines describe, and the paths that `busybox` lines name.
+    fn lines(&self, body: &str) -> Result<(Tree, BTreeSet<String>)> {
         let mut tree = Tree::new();
+        let mut boxes = BTreeSet::new();
         let listing = self.script(body)?;
         for line in listing
             .split(|&byte| byte == b'\n')
             .filter(|line| !line.is_empty())
         {
+            if let Some(path) = line.strip_prefix(b"busybox\t") {
+                let path = name_text(path);
+                let path = path
+                    .strip_prefix(self.root)
+                    .ok_or("listing left the root")?;
+                boxes.insert(path.to_owned());
+                continue;
+            }
             let fields: Vec<_> = line
                 .splitn(3, |&byte| byte == b'\t')
                 .map(name_text)
@@ -684,7 +687,7 @@ impl Live<'_> {
             let inode = inode.into();
             tree.insert(path.into(), Entry { inode, node });
         }
-        Ok(tree)
+        Ok((tree, boxes))
     }
 
     /// The record for this image, and whether a sync or rollback stopped before its end.
@@ -1252,8 +1255,8 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     on_box(&mut |live, image| {
         // The box was free for other work during the build.
         let record = ready(live, repo, &image, &commit)?;
-        let found = live.survey(&wanted, &only)?;
-        let changes = select(&wanted, &found, &only, &placed(&record))?;
+        let (found, busybox) = live.survey(&wanted, &only)?;
+        let changes = select(&wanted, &found, &busybox, &only, &placed(&record))?;
         for change in &changes {
             let label = match (&change.old, &change.new) {
                 (_, None) => "REMOVE",
