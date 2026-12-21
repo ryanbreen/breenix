@@ -546,7 +546,7 @@ links usr/libexec/breenix/bu bu pmap printenv printf ps psh pstree pwd pwdx read
 links usr/libexec/breenix/bu bu renice reset resize rev rm rmdir script scriptreplay sed seq
 links usr/libexec/breenix/bu bu setfont setkeycodes setsid sha1sum sha224sum sha256sum
 links usr/libexec/breenix/bu bu sha384sum sha512sum showkey shuf sleep sort split stat stdbuf
-links usr/libexec/breenix/bu bu curl dig dnsdomainname ftp ftpd getent host inetd nc nslookup ntpd ping rdate sendmail ss telnet telnetd tftp tftpd traceroute wget whois
+links usr/libexec/breenix/bu bu curl dig dnsdomainname ftp ftpd getent host inetd nc nslookup ntpd ping rdate sendmail ss sshd telnet telnetd tftp tftpd traceroute wget whois
 links usr/libexec/breenix/bu bu shutdown reboot halt poweroff killall5 watchdog
 links usr/libexec/breenix/bu bu logrotate anacron cron cronnext telinit tracepath clockdiff domainname nisdomainname ypdomainname
 links usr/libexec/breenix/bu bu crond crontab klogd logger run-parts start-stop-daemon syslogd
