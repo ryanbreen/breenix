@@ -11,7 +11,7 @@ use libbui::{InputState, Rect, Theme, WidgetEvent};
 fn widget_set_reports_roles_values_flags_and_children() {
     let r = Rect::new(10, 20, 200, 100);
     let clip = Rect::new(0, 0, 400, 400);
-    let theme = Theme::dark();
+    let theme = *Theme::active();
     let mut button = Button::new(r, b"Submit");
     button.set_enabled(false);
     let mut check = Checkbox::new(r, b"Accept");
@@ -78,7 +78,7 @@ fn widget_set_reports_roles_values_flags_and_children() {
 
 #[test]
 fn scrolled_items_keep_keys_and_report_ancestor_clip_and_visibility() {
-    let theme = Theme::dark();
+    let theme = *Theme::active();
     let mut list = List::new(Rect::new(10, 20, 100, 40), 20, vec![
         ListItem::new("a", "Alpha"), ListItem::new("b", "Beta"), ListItem::new("c", "Gamma"),
     ]);

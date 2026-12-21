@@ -86,22 +86,6 @@ fn clock_ms() -> u64 {
 const WIN_W: u32 = 500;
 const WIN_H: u32 = 480;
 
-// Colors
-const BG: Color = Color::rgb(18, 20, 32);
-const FG: Color = Color::rgb(210, 215, 225);
-const TITLE_COLOR: Color = Color::rgb(80, 180, 255);
-const ACCENT: Color = Color::rgb(50, 60, 85);
-const BAR_BG: Color = Color::rgb(40, 44, 60);
-const BAR_PASS: Color = Color::rgb(40, 200, 80);
-const BAR_FAIL: Color = Color::rgb(220, 50, 50);
-const BAR_RUN: Color = Color::rgb(60, 140, 255);
-const COLOR_PASS: Color = Color::rgb(80, 220, 100);
-const COLOR_FAIL: Color = Color::rgb(240, 60, 60);
-const COLOR_RUN: Color = Color::rgb(80, 160, 255);
-const COLOR_PEND: Color = Color::rgb(90, 95, 110);
-const COLOR_CAT: Color = Color::rgb(100, 110, 140);
-const COLOR_HEADER_LINE: Color = Color::rgb(50, 60, 90);
-
 /// Compute the total content height of the test list (for scroll clamping).
 fn content_height(tests: &[TestDef], layout: &Layout) -> i32 {
     let mut y = 0i32;
@@ -170,20 +154,22 @@ fn render(fb: &mut Surface, tests: &[TestDef], scroll_offset: i32, ttf: &mut Opt
     let px = |n| layout.text.px(n);
     let font_size = layout.text.size;
     let bitmap_scale = layout.text.scale as usize;
-    let margin = px(12);
+    let content = layout.content;
+    let (margin, inner_w) = (content.x, content.w);
+    let colors = &libbui::Theme::active().check;
     let mut text = Text::default();
 
     // Background
-    fb.clear(BG);
+    fb.clear(colors.back);
 
     // Title
     let title = "BREENIX SELF-CHECK";
     let title_size = font_size * 2.0;
     let title_w = measure_text(ttf.as_mut(), title, title_size, 2 * bitmap_scale);
-    draw_text_scaled(&mut text, title, (w - title_w) / 2, px(10), title_size, TITLE_COLOR, 2 * bitmap_scale);
+    draw_text_scaled(&mut text, title, (w - title_w) / 2, content.y, title_size, colors.title, 2 * bitmap_scale);
 
     // Header line
-    shapes::fill_rect(fb, margin, layout.bar_y - px(4), w - margin * 2, px(1), COLOR_HEADER_LINE);
+    shapes::fill_rect(fb, margin, layout.bar_y - px(4), inner_w, px(1), colors.header_rule);
 
     // Overall progress bar
     let total = tests.len() as u32;
@@ -192,24 +178,24 @@ fn render(fb: &mut Surface, tests: &[TestDef], scroll_offset: i32, ttf: &mut Opt
     let running = tests.iter().filter(|t| t.status == TestStatus::Running).count() as u32;
     let completed = passed + failed;
 
-    let bar_w = (w - margin * 2) as u32;
-    shapes::fill_rect(fb, margin, layout.bar_y, bar_w as i32, layout.bar_h, BAR_BG);
+    let bar_w = inner_w as u32;
+    shapes::fill_rect(fb, margin, layout.bar_y, bar_w as i32, layout.bar_h, colors.bar_back);
 
     if total > 0 {
         // Pass segment
         let pass_w = (passed as u32 * bar_w / total) as i32;
         if pass_w > 0 {
-            shapes::fill_rect(fb, margin, layout.bar_y, pass_w, layout.bar_h, BAR_PASS);
+            shapes::fill_rect(fb, margin, layout.bar_y, pass_w, layout.bar_h, colors.bar_pass);
         }
         // Fail segment
         let fail_w = (failed as u32 * bar_w / total) as i32;
         if fail_w > 0 {
-            shapes::fill_rect(fb, margin + pass_w, layout.bar_y, fail_w, layout.bar_h, BAR_FAIL);
+            shapes::fill_rect(fb, margin + pass_w, layout.bar_y, fail_w, layout.bar_h, colors.bar_fail);
         }
         // Running segment (pulsing indicator)
         let run_w = (running as u32 * bar_w / total).max(if running > 0 { px(4) as u32 } else { 0 }) as i32;
         if run_w > 0 {
-            shapes::fill_rect(fb, margin + pass_w + fail_w, layout.bar_y, run_w, layout.bar_h, BAR_RUN);
+            shapes::fill_rect(fb, margin + pass_w + fail_w, layout.bar_y, run_w, layout.bar_h, colors.bar_run);
         }
     }
 
@@ -219,7 +205,7 @@ fn render(fb: &mut Surface, tests: &[TestDef], scroll_offset: i32, ttf: &mut Opt
     let pct_len = format_progress(&mut pct_buf, completed, total, pct);
     let pct_str = core::str::from_utf8(&pct_buf[..pct_len]).unwrap_or("");
     let pct_tw = measure_text(ttf.as_mut(), pct_str, font_size, bitmap_scale);
-    draw_text_scaled(&mut text, pct_str, (w - pct_tw) / 2, layout.bar_y + px(4), font_size, FG, bitmap_scale);
+    draw_text_scaled(&mut text, pct_str, (w - pct_tw) / 2, layout.bar_y + px(4), font_size, colors.text, bitmap_scale);
 
     // Visible area for test list
     let visible_top = layout.list_y;
@@ -248,9 +234,9 @@ fn render(fb: &mut Surface, tests: &[TestDef], scroll_offset: i32, ttf: &mut Opt
             // Only draw if visible
             if y >= visible_top && y + layout.category_h <= visible_bottom {
                 let cat_tw = measure_text(ttf.as_mut(), cat_label, font_size, bitmap_scale);
-                draw_text_scaled(&mut text, cat_label, margin, y, font_size, COLOR_CAT, bitmap_scale);
+                draw_text_scaled(&mut text, cat_label, margin, y, font_size, colors.category, bitmap_scale);
                 shapes::fill_rect(fb, margin + cat_tw + px(4), y + px(3),
-                                  w - margin * 2 - cat_tw - px(4), px(1), ACCENT);
+                                  layout.list_w - cat_tw - px(4), px(1), colors.rule);
             }
             y += layout.category_h;
         }
@@ -263,22 +249,22 @@ fn render(fb: &mut Surface, tests: &[TestDef], scroll_offset: i32, ttf: &mut Opt
         if y >= visible_top {
             // Status icon
             let (icon, icon_color): (&str, Color) = match test.status {
-                TestStatus::Pass    => ("OK", COLOR_PASS),
-                TestStatus::Fail    => ("!!", COLOR_FAIL),
-                TestStatus::Running => (">>", COLOR_RUN),
-                TestStatus::Pending => ("..", COLOR_PEND),
+                TestStatus::Pass    => ("OK", colors.pass),
+                TestStatus::Fail    => ("!!", colors.fail),
+                TestStatus::Running => (">>", colors.running),
+                TestStatus::Pending => ("..", colors.pending),
             };
             draw_text_scaled(&mut text, icon, margin + px(2), y, font_size, icon_color, bitmap_scale);
 
             // Test name
-            draw_text_scaled(&mut text, &test.name, margin + 3 * layout.text.cell_w + px(4), y, font_size, FG, bitmap_scale);
+            draw_text_scaled(&mut text, &test.name, margin + 3 * layout.text.cell_w + px(4), y, font_size, colors.text, bitmap_scale);
 
             // Status label
             let (label, label_color): (&str, Color) = match test.status {
-                TestStatus::Pass    => (test.verdict.as_str(), COLOR_PASS),
-                TestStatus::Fail    => (test.verdict.as_str(), COLOR_FAIL),
-                TestStatus::Running => ("RUN ", COLOR_RUN),
-                TestStatus::Pending => ("    ", COLOR_PEND),
+                TestStatus::Pass    => (test.verdict.as_str(), colors.pass),
+                TestStatus::Fail    => (test.verdict.as_str(), colors.fail),
+                TestStatus::Running => ("RUN ", colors.running),
+                TestStatus::Pending => ("    ", colors.pending),
             };
             let label_x = w / 2;
             draw_text_scaled(&mut text, label, label_x, y, font_size, label_color, bitmap_scale);
@@ -291,12 +277,12 @@ fn render(fb: &mut Surface, tests: &[TestDef], scroll_offset: i32, ttf: &mut Opt
 
     // Footer
     let footer_y = h - layout.footer_h + px(4);
-    shapes::fill_rect(fb, margin, footer_y - px(6), w - margin * 2, px(1), COLOR_HEADER_LINE);
+    shapes::fill_rect(fb, margin, footer_y - px(6), inner_w, px(1), colors.header_rule);
 
     let mut footer_buf = [0u8; 48];
     let footer_len = format_footer(&mut footer_buf, passed, failed, total - completed);
     let footer_str = core::str::from_utf8(&footer_buf[..footer_len]).unwrap_or("");
-    draw_text_scaled(&mut text, footer_str, margin, footer_y, font_size, FG, bitmap_scale);
+    draw_text_scaled(&mut text, footer_str, margin, footer_y, font_size, colors.text, bitmap_scale);
     text.finish(fb, ttf.as_mut());
 }
 
@@ -394,7 +380,7 @@ fn main() {
     let r = layout.scroll_rect();
     let bar_rect = Rect::new(r[0] / ui_scale, r[1] / ui_scale, r[2] / ui_scale, r[3] / ui_scale);
     let mut scroll_bar = ScrollBar::new(bar_rect, total_h, visible_h);
-    let theme = libbui::Theme::dark();
+    let theme = *libbui::Theme::active();
     // Present the scrollbar as soon as results become scrollable.
     if scroll_bar.can_scroll() && frame(&mut win, &tests, 0, &mut ttf_font, font_size, Some((&scroll_bar, &theme))).is_ok() {
         let mut pixels = vec![0u8; win.width() as usize * win.height() as usize * 4];
@@ -402,7 +388,9 @@ fn main() {
             Ok(_) => {
                 let x = bar_rect.x * ui_scale;
                 let y = bar_rect.y * ui_scale;
-                let samples = [(x, y, [48, 42, 40]), (x + 3 * ui_scale, y + 2 * ui_scale, [100, 85, 80])];
+                let (track, thumb) = (theme.scroll_track, theme.scroll_thumb);
+                let samples = [(x, y, [track.b, track.g, track.r]),
+                    (x + 3 * ui_scale, y + 2 * ui_scale, [thumb.b, thumb.g, thumb.r])];
                 let exact = samples.iter().all(|(x, y, want)| {
                     let at = (*y as usize * win.width() as usize + *x as usize) * 4;
                     pixels[at..at + 3] == *want

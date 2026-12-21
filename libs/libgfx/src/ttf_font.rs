@@ -19,6 +19,9 @@ use crate::{color::Color, device, surface::{Surface, Format, Box64, word}, work}
 #[path = "ttf_font_cache_tests.rs"]
 mod cache_tests;
 
+#[path = "smooth.rs"]
+pub mod smooth;
+
 pub type Error = FontError;
 
 /// A parsed font whose raster entry points render GPU targets and return readback.
@@ -74,10 +77,10 @@ impl Font {
 
 /// Uncached glyphs occupy disjoint rectangles of the process's scratch targets.
 /// Fresh rectangles retain the core's zeroed coverage, including LCD padding.
-struct ScratchSlot { owner: AtomicU64, targets: UnsafeCell<[Option<Scratch>; 2]>, geometry: UnsafeCell<Option<Geometry>> }
-// SAFETY: the targets and geometry are only reached with the PID-tagged owner lock held.
+struct ScratchSlot { owner: AtomicU64, targets: UnsafeCell<[Option<Scratch>; 2]>, geometry: UnsafeCell<Option<Geometry>>, shapes: UnsafeCell<Vec<smooth::Kept>> }
+// SAFETY: the targets, geometry and shapes are only reached with the PID-tagged owner lock held.
 unsafe impl Sync for ScratchSlot {}
-static SCRATCH: ScratchSlot = ScratchSlot { owner: AtomicU64::new(0), targets: UnsafeCell::new([None, None]), geometry: UnsafeCell::new(None) };
+static SCRATCH: ScratchSlot = ScratchSlot { owner: AtomicU64::new(0), targets: UnsafeCell::new([None, None]), geometry: UnsafeCell::new(None), shapes: UnsafeCell::new(Vec::new()) };
 
 struct ScratchHeld(u64);
 impl Drop for ScratchHeld { fn drop(&mut self) { SCRATCH.owner.store(self.0 << 1, Ordering::Release); } }
@@ -86,17 +89,18 @@ fn scratch_lock() -> Result<ScratchHeld, Error> {
     if me == 0 { return Err(Error::Device(-abi::errno::EIO)); }
     let inherited = device::acquire(&SCRATCH.owner, me);
     // A fork may copy either slot mid-update. Abandon foreign handles without reading them.
-    if inherited { unsafe { SCRATCH.targets.get().write([None, None]); SCRATCH.geometry.get().write(None); } }
+    if inherited { unsafe { SCRATCH.targets.get().write([None, None]); SCRATCH.geometry.get().write(None); SCRATCH.shapes.get().write(Vec::new()); } }
     Ok(ScratchHeld(me))
 }
 
-/// Release process-local uncached glyph targets and crossing storage at renderer shutdown.
+/// Release process-local uncached glyph targets, kept shapes and crossing storage at renderer shutdown.
 pub(crate) fn retire_scratch() -> Result<(), Error> {
     let _held = scratch_lock()?;
-    // SAFETY: scratch_lock owns both slots, and discards inherited handles first.
+    // SAFETY: scratch_lock owns the slots, and discards inherited handles first.
     unsafe {
         *SCRATCH.targets.get() = [None, None];
         *SCRATCH.geometry.get() = None;
+        *SCRATCH.shapes.get() = Vec::new();
     }
     Ok(())
 }
@@ -472,12 +476,17 @@ impl CachedFont {
     /// Prepare LCD coverage without drawing to a framebuffer. Device errors
     /// propagate; unsupported glyphs follow the drawing path's omission policy.
     pub fn prepare_subpixel(&mut self, texts: &[&[u8]], size: f32) -> Result<(), Error> {
+        self.prepare(texts, size, true)
+    }
+
+    /// `prepare_subpixel`, for LCD or grayscale coverage.
+    pub fn prepare(&mut self, texts: &[&[u8]], size: f32, lcd: bool) -> Result<(), Error> {
         let mut placed = Vec::new();
         for text in texts {
             placed.extend(glyphs_of(self, decode_utf8(text)).map(|glyph| (glyph, 0)));
         }
         let mut result = Ok(());
-        self.run_mode(&placed, Font::size26(size).unwrap_or(0), true, |got| {
+        self.run_mode(&placed, Font::size26(size).unwrap_or(0), lcd, |got| {
             if let Err(Error::Device(error)) = got { result = Err(Error::Device(error)); }
         });
         result
@@ -1100,6 +1109,21 @@ pub fn text_width(font: &mut CachedFont, text: &str, size: f32) -> i32 {
 pub fn text_width_bytes(font: &mut CachedFont, bytes: &[u8], size: f32) -> i32 {
     let glyphs: Vec<u16> = glyphs_of(font, decode_utf8(bytes)).collect();
     layout(font, glyphs.into_iter(), size, |_, _, _| {})
+}
+
+/// The columns the ink of `bytes` covers from its pen's start, without drawing.
+pub fn ink_bytes(font: &mut CachedFont, bytes: &[u8], size: f32) -> (i32, i32) {
+    use libfont::float::{ceil, floor};
+    let glyphs: Vec<u16> = glyphs_of(font, decode_utf8(bytes)).collect();
+    let scale = size / font.font().units_per_em() as f32;
+    let mut ink: Option<(i64, i64)> = None;
+    layout(font, glyphs.into_iter(), size, |font, glyph, dx| {
+        let Ok(m) = font.font().glyph_metrics(glyph) else { return };
+        if m.x_min == m.x_max { return; }
+        let (x0, x1) = (dx + floor(m.x_min as f32 * scale) as i64, dx + ceil(m.x_max as f32 * scale) as i64);
+        ink = Some(ink.map_or((x0, x1), |(a, b)| (a.min(x0), b.max(x1))));
+    });
+    ink.map_or((0, 0), |(x0, x1)| (x0 as i32, x1 as i32))
 }
 
 /// Reuse LCD coverage in the bounded GPU atlas, with the same eviction and accounting as

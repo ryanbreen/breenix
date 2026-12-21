@@ -32,14 +32,19 @@ fn key(c: &mut Client, chords: &str, code: u32) -> Result<abi::WindowEvent, Stri
     )
 }
 fn parked(d: &Desktop) -> Result<(), String> {
-    breenix_suite::suite::hostpointer_acked(
-        d.width - 40, d.height - 100, d.width, d.height, 0, 0,
-    ).map(|_| ())
+    let (x, y) = rest(d);
+    breenix_suite::suite::hostpointer_acked(x, y, d.width, d.height, 0, 0).map(|_| ())
 }
 fn content(d: &mut Desktop, c: &Client) -> CaseResult {
     parked(d)?;
     let commit = c.barrier()?;
-    d.shown_after(c, commit)?.client(c)
+    let s = d.shown_after(c, commit)?;
+    s.client(c, &d.tree()?)
+}
+/// Press a part of the desktop that bwm reports, such as `minimize-7` or `app-7`.
+fn press(d: &Desktop, key: &str) -> Result<(), String> {
+    let (x, y) = d.point(key)?;
+    d.click(x, y)
 }
 
 pub fn virtual_keyboard() -> CaseResult {
@@ -357,10 +362,49 @@ pub fn claims_display() -> CaseResult {
 pub fn desktop_control() -> CaseResult {
     let d = Desktop::start()?;
     let s = Screen::read()?;
-    check(
-        s.serial() != 0 && s.pixel(d.width as i32 / 2, 1)? == 0xff14161e,
-        "completed desktop control lacks the literal taskbar pixel",
-    )
+    check(s.serial() != 0, "desktop control has no completed composite")?;
+    // An empty desktop: no window, both bars at the screen's edges, each drawn.
+    let tree = d.tree()?;
+    libuitest::desktop::expect_desktop(&serde_json::json!({"windows": [], "buttons": []}),
+        &libuitest::desktop_snapshot(&tree)?)?;
+    let (w, h) = (i64::from(d.width), i64::from(d.height));
+    for key in ["taskbar", "appbar"] {
+        let [x, y, bw, bh] = tree.children.iter().find(|n| n.key == key).map(|n| n.bounds)
+            .ok_or_else(|| format!("desktop tree lacks {key}"))?;
+        check(x == 0 && bw == w && bh > 0 && (y == 0) == (key == "taskbar") && (key == "taskbar" || y + bh == h),
+            &format!("{key} [{x}, {y}, {bw}, {bh}] is not at the edge of a {w}x{h} screen"))?;
+        bar_drawn(|x, y| s.pixel(x, y), [x, y, bw, bh], key == "taskbar").map_err(|e| format!("{key} is not drawn: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Whether a bar at `[x, y, w, h]`, on the screen's top edge or its bottom one, is drawn over the
+/// wallpaper. The wallpaper is a vertical gradient, with grid lines at least 48 rows apart; a bar
+/// is a tint over it. So at columns across the bar, the colour steps from the bar's middle to
+/// just beyond its edge by more than the wallpaper itself changes over the same distance further
+/// out, whatever the tint's colour. Each place is two adjacent rows, and each step the least of
+/// their pairs, so a grid line in one row neither stands in for a bar nor hides one.
+fn bar_drawn(pixel: impl Fn(i32, i32) -> Result<u32, String>, [x, y, w, h]: [i64; 4], top: bool) -> Result<(), String> {
+    let mid = (y + h / 2) as i32;
+    let (beyond, far) = if top { let b = (y + h + 2) as i32; (b, 2 * b - mid) }
+        else { let b = (y - 4) as i32; (b, 2 * b - mid) };
+    let differ = |a: u32, b: u32| (0..3).map(|i| ((a >> (8 * i)) & 0xff).abs_diff((b >> (8 * i)) & 0xff)).max().unwrap_or(0);
+    for k in 0..8 {
+        let column = (x + w * (2 * k + 1) / 16) as i32;
+        let step = |from: i32, to: i32| -> Result<u32, String> {
+            let mut least = u32::MAX;
+            for a in [from, from + 1] {
+                for b in [to, to + 1] { least = least.min(differ(pixel(column, a)?, pixel(column, b)?)); }
+            }
+            Ok(least)
+        };
+        let (edge, wallpaper) = (step(mid, beyond)?, step(beyond, far)?);
+        if edge < wallpaper + 3 {
+            return Err(format!("at x {column} the colour steps {edge} from row {mid} to {beyond}, \
+                and the wallpaper {wallpaper} from {beyond} to {far}"));
+        }
+    }
+    Ok(())
 }
 
 pub fn first_client() -> CaseResult {
@@ -371,7 +415,7 @@ pub fn existing_windows() -> CaseResult {
     let c = Client::start(11)?;
     c.child.freeze()?;
     let mut d = Desktop::start()?;
-    d.shown(&c)?.client(&c)
+    d.client(&c)
 }
 pub fn independent_clients() -> CaseResult {
     let (mut d, a, b) = twin()?;
@@ -393,34 +437,67 @@ pub fn supervisor_starts() -> CaseResult {
     )
 }
 
+/// The chrome by what it must do, not by how it looks: bwm reports each window's parts, and the
+/// screen shows them apart from the desktop, shows focus, rounds the corners it says it rounds,
+/// and answers the pointer over a control.
 pub fn chrome() -> CaseResult {
-    let (mut d, c) = one()?;
+    let (mut d, a, b) = twin()?;
     parked(&d)?;
-    let s = d.shown(&c)?;
-    let w = c.info()?;
-    let k = d.scale;
-    for (x, y, colour) in [
-        (w.x - 2 * k, w.y, 0xff3c82ff),
-        (w.x + 8 * k, w.y - 30 * k, 0xff2864dc),
-        (w.x + w.width as i32 - 21 * k, w.y - 27 * k, 0xffc83232),
-        (d.width as i32 / 2, 1, 0xff14161e),
-        (1, d.height as i32 - 2, 0xff191c26),
-    ] {
-        check(
-            s.pixel(x, y)? == colour,
-            &format!(
-                "chrome at {x},{y}: {:08x}, expected {colour:08x}",
-                s.pixel(x, y)?
-            ),
-        )?;
-    }
+    let s = d.shown(&b)?;
+    let tree = d.tree()?;
+    let snapshot = libuitest::desktop_snapshot(&tree)?;
+    let [lower, upper] = [&snapshot["windows"][0], &snapshot["windows"][1]];
+    libuitest::desktop::expect_desktop(&serde_json::json!({"windows": [
+        {"owner": a.child.pid, "focused": false, "minimized": false},
+        {"owner": b.child.pid, "focused": true, "minimized": false}]}), &snapshot)?;
+    let rect = |row: &serde_json::Value, field: &str| -> Result<[i32; 4], String> {
+        row[field].as_array().filter(|r| r.len() == 4)
+            .map(|r| core::array::from_fn(|i| r[i].as_i64().unwrap_or(i64::MIN) as i32))
+            .ok_or_else(|| format!("desktop window {field} missing: {row}"))
+    };
+    let at = |x: i32, y: i32| s.pixel(x, y);
+    // A spot in a title bar left of its centred title, one bar height in from the frame's edge.
+    let title_spot = |row: &serde_json::Value| -> Result<(i32, i32), String> {
+        let [x, y, _, h] = rect(row, "title_bar")?;
+        Ok((x + h, y + h / 2))
+    };
+    let (upper_spot, lower_spot) = (title_spot(upper)?, title_spot(lower)?);
+    // The lower window's spot must be clear of the upper window and its shadow.
+    let paint: Vec<i64> = tree.children.iter().find(|n| n.key == format!("window-{}", b.id))
+        .and_then(|n| n.value["paint"].as_array())
+        .map(|r| r.iter().filter_map(serde_json::Value::as_i64).collect()).unwrap_or_default();
+    let (px, py) = (i64::from(lower_spot.0), i64::from(lower_spot.1));
+    check(paint.len() == 4 && !(px >= paint[0] && px < paint[0] + paint[2] && py >= paint[1] && py < paint[1] + paint[3]),
+        &format!("the lower title bar's spot {lower_spot:?} lies under the upper window's paint {paint:?}"))?;
+    // Beside the upper window, on its title bar's row, the desktop shows.
+    let frame = rect(upper, "frame")?;
+    let desktop_x = paint[0] as i32 + paint[2] as i32 + 1;
+    check(desktop_x < d.width as i32, "no desktop beside the upper window")?;
+    let desktop = at(desktop_x, upper_spot.1)?;
+    let (focused, unfocused) = (at(upper_spot.0, upper_spot.1)?, at(lower_spot.0, lower_spot.1)?);
+    check(focused != desktop, &format!("the focused title bar shows the desktop's {desktop:08x}"))?;
+    check(focused != unfocused, &format!("focused and unfocused title bars are both {focused:08x}"))?;
+    // Where bwm says the frame's corners are cut, the frame's own colour stops short of them.
+    let border = at(frame[0], frame[1] + frame[3] / 2)?;
+    let corner = at(frame[0], frame[1])?;
+    let rounded = !libuitest::desktop::cut_corners(&tree, b.id)?.is_empty();
+    check(!rounded || (corner != border && corner != focused),
+        &format!("bwm reports rounded corners and draws a square one: {corner:08x}"))?;
+    // A control answers the pointer: its centre changes once the pointer rests on it. The
+    // pointer's image lies right of and below its hot spot, so the hot spot sits there.
+    let [cx, cy, cw, ch] = rect(upper, "close")?;
+    let centre = (cx + cw / 2, cy + ch / 2);
+    let idle = at(centre.0, centre.1)?;
+    d.pointer(centre.0 + cw / 4, centre.1 + ch / 4, 0, 0)?;
+    until(1000, "close control under the pointer", || {
+        Ok(Screen::read()?.pixel(centre.0, centre.1)? != idle)
+    })?;
     Ok(())
 }
 pub fn overlap() -> CaseResult {
     let (mut d, a, b) = twin()?;
     parked(&d)?;
-    let s = d.shown(&b)?;
-    s.client(&b)?;
+    d.client(&b)?;
     let (a, b) = (a.info()?, b.info()?);
     check(
         a.x < b.x && b.x < a.x + a.width as i32 && a.y < b.y && b.y < a.y + a.height as i32,
@@ -457,7 +534,8 @@ pub fn frame_integrity() -> CaseResult {
     let (mut d, c) = one()?;
     parked(&d)?;
     let s = d.shown(&c)?;
-    s.client(&c)?;
+    let tree = d.tree()?;
+    s.client(&c, &tree)?;
     // The check itself must find a wrong colour and a missing provenance entry.
     let mut wrong = Screen {
         pixels: s.pixels.clone(),
@@ -469,13 +547,13 @@ pub fn frame_integrity() -> CaseResult {
     let p = ((w.y as u32 * s.width + w.x as u32) * 4) as usize;
     wrong.pixels[p] ^= 1;
     check(
-        wrong.client(&c).is_err(),
+        wrong.client(&c, &tree).is_err(),
         "client-pattern oracle accepted a corrupted content pixel",
     )?;
     wrong.pixels.clone_from(&s.pixels);
     wrong.record[196..200].copy_from_slice(&0u32.to_le_bytes());
     check(
-        wrong.client(&c).is_err(),
+        wrong.client(&c, &tree).is_err(),
         "client-pattern oracle accepted missing commit provenance",
     )
 }
@@ -490,8 +568,7 @@ pub fn click_raises() -> CaseResult {
     content(&mut d, &a)
 }
 fn minimize(d: &Desktop, c: &Client) -> Result<(), String> {
-    let w = c.info()?;
-    d.click(w.x + w.width as i32 - 39 * d.scale, w.y - 16 * d.scale)?;
+    press(d, &format!("minimize-{}", c.id))?;
     until(1000, "minimized visibility published", || {
         Ok(c.info()?.flags & win_flags::MINIMIZED != 0)
     })
@@ -502,7 +579,7 @@ pub fn minimize_hides() -> CaseResult {
     minimize(&d, &b)?;
     let commit = a.barrier()?;
     let s = d.shown_after(&a, commit)?;
-    s.client(&a)?;
+    s.client(&a, &d.tree()?)?;
     check(
         !s.contains(b.id, 0),
         "minimized client's content remains in the completed composite",
@@ -511,7 +588,7 @@ pub fn minimize_hides() -> CaseResult {
 pub fn restore() -> CaseResult {
     let (mut d, mut c) = one()?;
     minimize(&d, &c)?;
-    d.click(80 * d.scale, d.height as i32 - 18 * d.scale)?;
+    press(&d, &format!("app-{}", c.id))?;
     until(1000, "appbar restore", || {
         Ok(c.info()?.flags & win_flags::VISIBLE != 0)
     })?;
@@ -535,7 +612,7 @@ pub fn all_minimized() -> CaseResult {
         .into_iter()
         .filter(|w| w.flags & win_flags::MINIMIZED == 0)
     {
-        d.click(w.x + w.width as i32 - 39 * d.scale, w.y - 16 * d.scale)?;
+        press(&d, &format!("minimize-{}", w.id))?;
     }
     until(1000, "both clients minimized with no focus", || {
         Ok([a.info()?, b.info()?]
@@ -825,7 +902,7 @@ fn drag(d: &Desktop, from: (i32, i32), to: (i32, i32)) -> Result<(), String> {
 pub fn drag_move() -> CaseResult {
     let (mut d, c) = one()?;
     let w = c.info()?;
-    let p = (w.x + 50, w.y - 16 * d.scale);
+    let p = d.point(&format!("title-{}", c.id))?;
     drag(&d, p, (p.0 + 90, p.1 + 70))?;
     until(1000, "titlebar drag published geometry", || {
         Ok(c.info()?.x == w.x + 90 && c.info()?.y == w.y + 70)
@@ -892,6 +969,13 @@ pub fn resize_refused() -> CaseResult {
 pub fn resize_cross() -> CaseResult {
     let (mut d, mut c) = one()?;
     let w = c.info()?;
+    // bwm keeps a frame at least 120 logical pixels wide; the client gets that less the chrome
+    // beside its content, as the desktop tree reports the two.
+    let tree = d.tree()?;
+    let part = |key: String| tree.children.iter().find(|n| n.key == key).map(|n| n.bounds[2])
+        .ok_or_else(|| format!("desktop tree lacks {key}"));
+    let chrome = part(format!("window-{}", c.id))? - part(format!("content-{}", c.id))?;
+    let narrowest = (120 * i64::from(d.scale) - chrome) as u32;
     drag(
         &d,
         (w.x + w.width as i32 + 1, w.y + 80),
@@ -901,12 +985,12 @@ pub fn resize_cross() -> CaseResult {
         e.kind == kind::RESIZE_REQUESTED
     })?;
     check(
-        requested.width == ((120 - 4) * d.scale) as u32,
-        "crossing resize requested a huge or non-minimum width",
+        requested.width == narrowest,
+        &format!("crossing resize requested width {}, not the minimum {narrowest}", requested.width),
     )?;
     c.snapshot()?;
     check(
-        c.width == ((120 - 4) * d.scale) as u32,
+        c.width == narrowest,
         "crossing right edge did not clamp to minimum content width",
     )?;
     content(&mut d, &c)
@@ -947,21 +1031,17 @@ fn display_geometry(reply: &str, target: libbreenix::gpu::abi::Mode,
     let (status, modes) = libbreenix::gpu::modes();
     check(status == 0 && modes.current_mode() == Some(target), "MODES did not select requested entry")?;
     let mode = modes.current_mode().ok_or("MODES lacks current entry")?;
-    let (w, h, s) = (i64::from(mode.width), i64::from(mode.height), i64::from(mode.scale));
-    // Layout::for_mode's rule: 28 logical pixels above, 36 below.
-    let work = [0, 28 * s, w, h - 64 * s];
-    let expected = format!("ok {w}x{h} scale {s} taskbar 0,0,{w},{} appbar 0,{},{w},{} work 0,{},{w},{}\n",
-        28 * s, h - 36 * s, 36 * s, work[1], work[3]);
-    check(reply == expected, &format!("display reply geometry {reply:?}, expected {expected:?}"))?;
+    let (w, h) = (i64::from(mode.width), i64::from(mode.height));
+    // The client's Resize asks for the content rectangle bwm reports for its window.
+    let content = format!("content-{}", client.id);
     let mut observed = None;
     until(10_000, "mode tree and client Resize", || {
         client.snapshot()?;
         let desktop = tree.read()?;
         if desktop.root.bounds != [0, 0, w, h] { return Ok(false); }
-        let Some(node) = desktop.children.iter().find(|n| n.value["id"].as_u64() == Some(client.id)) else { return Ok(false); };
+        let Some(node) = desktop.children.iter().find(|n| n.key == content) else { return Ok(false); };
         if let Some(event) = client.events.iter().rev().find(|e| e.kind == kind::RESIZE_REQUESTED
-            && node.bounds[2] == i64::from(e.width) + 4 * s
-            && node.bounds[3] == i64::from(e.height) + 36 * s
+            && node.bounds[2..] == [i64::from(e.width), i64::from(e.height)]
             && (client.width, client.height) == (e.width, e.height)) {
             observed = Some((desktop.clone(), *event));
         }
@@ -969,16 +1049,34 @@ fn display_geometry(reply: &str, target: libbreenix::gpu::abi::Mode,
     })?;
     let (desktop, event) = observed.unwrap();
     check(desktop.root.bounds == [0, 0, w, h], "desktop bounds differ from MODES")?;
-    check(desktop.children.len() == 1, "display case did not retain exactly one client")?;
-    for node in &desktop.children {
+    // The bars span the screen at its top and bottom edges, and the work area is what lies between.
+    let bar = |key: &str| desktop.children.iter().find(|n| n.key == key).map(|n| n.bounds)
+        .ok_or_else(|| format!("desktop tree lacks {key}"));
+    let (taskbar, appbar) = (bar("taskbar")?, bar("appbar")?);
+    check(taskbar[..3] == [0, 0, w] && taskbar[3] > 0 && appbar[0] == 0 && appbar[2] == w
+        && appbar[3] > 0 && appbar[1] + appbar[3] == h && taskbar[3] < appbar[1],
+        &format!("bars taskbar {taskbar:?} appbar {appbar:?} do not span a {w}x{h} screen's edges"))?;
+    let work = [0, taskbar[3], w, appbar[1] - taskbar[3]];
+    let r = |[x, y, w, h]: [i64; 4]| format!("{x},{y},{w},{h}");
+    let expected = format!("ok {w}x{h} scale {} taskbar {} appbar {} work {}\n",
+        mode.scale, r(taskbar), r(appbar), r(work));
+    check(reply == expected, &format!("display reply geometry {reply:?}, expected {expected:?}"))?;
+    let windows: Vec<_> = libuitest::desktop::windows(&desktop).map(|(_, node)| node).collect();
+    check(windows.len() == 1, "display case did not retain exactly one client")?;
+    for node in windows {
         let [x, y, width, height] = node.bounds;
         check(x >= work[0] && y >= work[1] && width > 0 && height > 0
             && x + width <= work[0] + work[2] && y + height <= work[1] + work[3],
             &format!("window frame {:?} outside work area {work:?}", node.bounds))?;
         check(node.value["id"].as_u64() == Some(client.id), "tree names another client")?;
-        check(width == i64::from(event.width) + 4 * s && height == i64::from(event.height) + 36 * s,
-            "client Resize does not match decorated tree frame")?;
     }
+    // The snapshot refuses a content, title bar, or control outside the frame, and chrome that
+    // reaches into the content; the content is the size the client's Resize asked for.
+    let snapshot = libuitest::desktop_snapshot(&desktop)?;
+    let shown = &snapshot["windows"][0];
+    check(shown["content"].as_array().map(|r| r[2..] == [event.width, event.height])
+        == Some(true) && !shown["title_bar"].is_null(),
+        &format!("client Resize {}x{} does not match the decorated window {shown}", event.width, event.height))?;
     check((client.width, client.height) == (event.width, event.height), "client did not apply mode Resize")?;
     // Wait on the kernel completion receipt before comparing live MODES bindings.
     measure::completed_commit(client, client.commit)?;
@@ -1030,12 +1128,82 @@ pub fn display_mode() -> CaseResult {
     }
 }
 
+/// A whole-desktop reference (ruling DEV-543(2)(a)): two windows, the upper one focused, both
+/// bars, no clock, and the pointer at rest, at UI scale `scale`. Its end picture is the
+/// reference `scripts/ui-refs record` re-records. The case checks the structure, and reports the
+/// look bwm drew with as `look-<name>`, so a picture in another look is not judged against it.
+fn desktop_reference(scale: u32) -> CaseResult {
+    let config = DisplayConfig::new()?;
+    let mut d = config.start()?;
+    let (status, modes) = libbreenix::gpu::modes();
+    check(status == 0, "MODES failed")?;
+    let original = modes.current_mode().ok_or("MODES lacks the current mode")?;
+    let monitor = |m: libbreenix::gpu::abi::Mode| (m.width / m.scale, m.height / m.scale);
+    let target = modes.mode_list().map(|(_, m)| m)
+        .find(|m| m.scale == scale && monitor(*m) == monitor(original))
+        .ok_or_else(|| format!("no listed mode shows the {:?} monitor at scale {scale}", monitor(original)))?;
+    let result = (|| -> CaseResult {
+        if target != original {
+            set_display_mode(target)?;
+            until(10_000, "the reference mode", || {
+                Ok(libbreenix::gpu::current_mode().map_err(|e| e.to_string())? == target)
+            })?;
+            (d.width, d.height, d.scale) = (target.width, target.height, target.scale as i32);
+        }
+        let a = Client::start(11)?;
+        placed(&a)?;
+        let b = Client::start(23)?;
+        placed(&b)?;
+        parked(&d)?;
+        d.shown(&a)?;
+        d.shown(&b)?;
+        let tree = d.tree()?;
+        check(tree.root.bounds == [0, 0, i64::from(target.width), i64::from(target.height)],
+            &format!("desktop {:?} is not the {}x{} reference mode", tree.root.bounds, target.width, target.height))?;
+        let snapshot = libuitest::desktop_snapshot(&tree)?;
+        libuitest::desktop::expect_desktop(&serde_json::json!({
+            "windows": [
+                {"title": "WM client 11", "owner": a.child.pid, "focused": false, "minimized": false},
+                {"title": "WM client 23", "owner": b.child.pid, "focused": true, "minimized": false}],
+            "clock": "",
+            "buttons": [
+                {"label": "WM client 11", "focused": false, "minimized": false},
+                {"label": "WM client 23", "focused": true, "minimized": false}]}), &snapshot)?;
+        let look = tree.root.value["look"].as_str().filter(|name| !name.is_empty()
+            && name.bytes().all(|b| b.is_ascii_lowercase()))
+            .ok_or_else(|| format!("the desktop tree names no look: {}", tree.root.value))?;
+        value(&format!("look-{look}"), 1, "bool", None);
+        // The picture is taken once two composites 100 ms apart, each holding both clients, agree.
+        let mut last: Option<Vec<u8>> = None;
+        until(5_000, "the reference desktop holding still", || {
+            let s = Screen::read()?;
+            if !(s.contains(a.id, a.commit) && s.contains(b.id, b.commit)) {
+                last = None;
+                return Ok(false);
+            }
+            let same = last.as_deref() == Some(s.pixels.as_slice());
+            last = Some(s.pixels);
+            if !same { time::sleep_ms(100).map_err(|e| e.to_string())?; }
+            Ok(same)
+        })?;
+        d.picture();
+        Ok(())
+    })();
+    let restored = if target != original { set_display_mode(original).map(|_| ()) } else { Ok(()) };
+    match (result, restored) {
+        (Err(error), Err(restore)) => Err(format!("{error:?}; restore original mode: {restore}").into()),
+        (Err(error), _) => Err(error),
+        (_, restored) => restored.map_err(|e| format!("restore original mode: {e}").into()),
+    }
+}
+pub fn desktop_reference_scale_1() -> CaseResult { desktop_reference(1) }
+pub fn desktop_reference_scale_2() -> CaseResult { desktop_reference(2) }
+
 pub fn close_request() -> CaseResult {
     let (mut d, mut c) = one()?;
     d.focus(&mut c)?;
     c.clear()?;
-    let w = c.info()?;
-    d.click(w.x + w.width as i32 - 15 * d.scale, w.y - 16 * d.scale)?;
+    press(&d, &format!("close-{}", c.id))?;
     c.await_event("first close delivers CloseRequested", |e| {
         e.kind == kind::CLOSE_REQUESTED
     })?;
@@ -1093,10 +1261,10 @@ pub fn client_exec() -> CaseResult {
 }
 pub fn close_unresponsive() -> CaseResult {
     let (d, mut c) = one()?;
-    let w = c.info()?;
-    d.click(w.x + w.width as i32 - 15 * d.scale, w.y - 16 * d.scale)?;
+    let close = d.point(&format!("close-{}", c.id))?;
+    d.click(close.0, close.1)?;
     c.await_event("ignored first close", |e| e.kind == kind::CLOSE_REQUESTED)?;
-    d.click(w.x + w.width as i32 - 15 * d.scale, w.y - 16 * d.scale)?;
+    d.click(close.0, close.1)?;
     let mut status = None;
     until(1000, "second close terminates unresponsive owner", || {
         status = c.child.status()?;
@@ -1186,7 +1354,7 @@ pub fn restart_adopts() -> CaseResult {
     let begin = now();
     let composite = next.shown(&c);
     elapsed("first-composite", now().saturating_sub(begin), 2_000_000_000);
-    composite?.client(&c)
+    composite?.client(&c, &next.tree()?)
 }
 pub fn interaction_restart() -> CaseResult {
     let (mut d, mut c) = one()?;
@@ -1375,7 +1543,7 @@ pub fn wake_registry() -> CaseResult {
     d.shown(&a)?;
     time::sleep_ms(200)?;
     b.command(REGISTER, 0, 0)?;
-    d.shown(&b)?.client(&b)
+    d.client(&b)
 }
 pub fn stress_clients() -> CaseResult {
     let mut clock = measure::Clock::new()?;

@@ -15,6 +15,11 @@ use window::abi::{self, Plain};
 #[allow(dead_code)] // The imported client modules also expose unrelated window actions.
 #[path = "../../../libs/breengel/src/window.rs"]
 mod app_window;
+/// A window selects the session's look from bwm.conf before it is created; the host has no
+/// bwm.conf, and the events this test orders do not depend on the look.
+mod look {
+    pub(crate) fn apply() {}
+}
 #[path = "../../../userspace/programs/src/wm_suite/client_input.rs"]
 mod client_input;
 pub use event::buttons;

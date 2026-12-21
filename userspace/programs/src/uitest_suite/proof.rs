@@ -20,8 +20,9 @@ fn pixels(session: &mut Session, id: u64) -> Result<(u32, u32, Vec<u8>), String>
 }
 fn submit_color(session: &mut Session, id: u64, scale: usize) -> Result<ScenarioOutcome, String> {
     let (width, height, got) = pixels(session, id)?;
-    // A literal flat patch inside the button, away from its border and text.
-    let want = [60, 60, 60, 255].repeat(width as usize * height as usize);
+    // A flat patch inside the button, away from its border and text, in the scene's theme.
+    let fill = libbui::Theme::fixture().widget_bg;
+    let want = [fill.b, fill.g, fill.r, 255].repeat(width as usize * height as usize);
     let regions = [Rect {
         x: 282 * scale,
         y: 44 * scale,
@@ -97,10 +98,14 @@ pub fn fault_wrong_color() -> CaseResult {
                 })
             },
         });
+        let want = libbui::Theme::fixture().widget_bg;
         let evidence = format!(
-            "first={},{} got=#d02040 want=#3c3c3c",
+            "first={},{} got=#d02040 want=#{:02x}{:02x}{:02x}",
             282 * scale,
-            44 * scale
+            44 * scale,
+            want.r,
+            want.g,
+            want.b
         );
         let expected = if fault {
             Expected::Fault {
@@ -150,11 +155,12 @@ fn entry_reference(width: u32, height: u32, text: &str) -> Result<Vec<u8>, Strin
     .map_err(|e| e.to_string())?;
     let mut field =
         libbui::widget::text_field::TextField::new(libbui::Rect::new(20, 42, 240, 28), 256);
+    field.set_theme(&libbui::Theme::fixture());
     field.set_focused(true);
     if !field.insert_str(text) && !text.is_empty() {
         return Err("reference text refused".into());
     }
-    surface.batch(|s| field.draw(s, &libbui::Theme::dark()));
+    surface.batch(|s| field.draw(s, &libbui::Theme::fixture()));
     let mut pixels = vec![0; width as usize * height as usize * 4];
     surface
         .read(&mut pixels, width as usize * 4)
@@ -728,7 +734,8 @@ fn wm_checkpoint(
         libuitest::settle::settle_session(live.session(), &[(ids[0], 0), (ids[1], 0)], 0, &mut [])?;
         phase.finish();
         let phase = Phase::new("desktop-tree");
-        wm_checks::desktop(&live.desktop_tree()?, ids, owners, scale, screen, top)?;
+        let desktop = live.desktop_tree()?;
+        wm_checks::desktop(&desktop, ids, owners, scale, screen, top)?;
         phase.finish();
         let mut commits = [(0, 0, 0); 2];
         for (index, id) in ids.into_iter().enumerate() {
@@ -803,6 +810,8 @@ fn wm_checkpoint(
                     Format::Bgrx,
                 )
                 .map_err(|e| format!("WM screen frame: {e:?}"))?,
+                &desktop,
+                ids,
                 scale,
                 top,
             )?,

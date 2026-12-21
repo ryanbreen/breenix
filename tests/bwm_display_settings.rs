@@ -16,6 +16,9 @@ fn display_settings_parse_with_nonfatal_warnings() {
     assert!(!valid.clock_visible);
     assert!(valid.warnings.is_empty());
     assert_eq!(Settings::parse("display.scale=1\n").unwrap().display_scale, Some(1));
+    assert_eq!(defaults.look, None);
+    assert_eq!(Settings::parse("look=alt\n").unwrap().look.as_deref(), Some("alt"));
+    assert!(Settings::parse("look=alt\nlook=current\n").is_err());
     for data in ["1024x", "0x768", " 1024x768", "1024x768 ", "1024X768", "4294967296x768"] {
         let parsed = Settings::parse(&format!("display.mode={data}\n")).unwrap();
         assert_eq!(parsed.display_mode, None, "{data:?}");

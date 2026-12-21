@@ -59,6 +59,19 @@ pub fn draw_text(fb:&mut Surface,text:&[u8],x:i32,y:i32,c:Color,theme:&Theme) {
         with_font(|font|{ttf_font::draw_text_bytes(fb,font,text,x.saturating_mul(s),y.saturating_mul(s),size,c);});
     }
 }
+/// Draw a one-line label of logical `size` in `rect`, its capitals centred on the middle row.
+pub(crate) fn draw_label(fb:&mut Surface,text:&[u8],rect:&Rect,size:f32,c:Color,theme:&Theme) {
+    if theme.use_bitmap_font {return draw_text_centered(fb,text,rect,c,theme);}
+    let s=fb.ui_scale() as i32;
+    with_font(|font| {
+        let size=size*s as f32;
+        let width=ttf_font::text_width_bytes(font,text,size);
+        // DejaVu Sans capitals are 0.729 em tall.
+        let baseline=(rect.y*2+rect.h) as f32*s as f32/2.0+0.3645*size;
+        let y=(baseline-font.metrics(size).ascender+0.5) as i32;
+        ttf_font::draw_text_bytes(fb,font,text,rect.x.saturating_mul(s)+(rect.w.saturating_mul(s)-width)/2,y,size,c);
+    });
+}
 pub fn draw_text_centered(fb:&mut Surface,text:&[u8],rect:&Rect,c:Color,theme:&Theme) {
     if theme.use_bitmap_font {
         draw_text(fb,text,rect.x+(rect.w-text_width(text,theme))/2,rect.y+(rect.h-16)/2,c,theme);

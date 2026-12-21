@@ -21,6 +21,11 @@ pub struct Paint {
 impl Paint {
     pub fn invalidate(&mut self) { self.geometry = None; }
 
+    /// Whether the next `changes` repaints the whole grid, as for a new or resized surface.
+    pub fn repaints(&self, geometry: (usize, usize, usize, usize, usize, usize, u32)) -> bool {
+        self.geometry != Some(geometry)
+    }
+
     pub fn changes(&mut self, vt: &libvt::TermEmu, selection: &Selection,
         geometry: (usize, usize, usize, usize, usize, usize, u32)) -> Vec<bool> {
         let (_, _, cols, rows, _, _, _) = geometry;

@@ -1,6 +1,7 @@
 """Run Desktop::launch's baseline and acknowledgment against readback records."""
 from pathlib import Path
 import json
+import re
 import tempfile
 import unittest
 
@@ -21,6 +22,9 @@ class LaunchIdentity(unittest.TestCase):
         screen = item(desktop, 'impl Screen {')
         observation = item(desktop, 'impl WaitObservation {')
         fixture = (ROOT / 'tests/fixtures/a3_launch_identity.rs').read_text()
+        # The production check waits for a top bar that is drawn: anything but cleared black.
+        assert re.search(r'\.pixel\([^)]*\)\.ok\(\)\.is_some_and\(\|top\| top != CLEARED\)', ack), ack
+        cleared = re.search(r'\nconst CLEARED: u32 = (0x[0-9a-fA-F_]+);', desktop).group(1)
         for token, body in {
             '@BASELINE@': baseline,
             '@ACK@': ack,
@@ -29,6 +33,7 @@ class LaunchIdentity(unittest.TestCase):
             '@OBSERVATION@': observation,
             '@VALIDATE@': item(window, 'pub enum ObservationKind') + '\n'
                 + item(window, 'pub fn validate_scanout_observation('),
+            '@CLEARED@': cleared,
             '@QUAD@': item(desktop, 'pub fn quad('),
             '@DIAGNOSTIC@': item(desktop, 'pub fn failure_diagnostic('),
         }.items():

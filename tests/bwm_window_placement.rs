@@ -1,17 +1,17 @@
 //! Host tests for the placement used by bwm window discovery; run with rustc --test.
-mod config {
-    pub const TASKBAR_HEIGHT: usize = 28;
-    pub const APPBAR_HEIGHT: usize = 36;
-}
+#[allow(dead_code)] // Only the sizes are read here.
+#[path = "../userspace/programs/src/bwm/look.rs"]
+mod look;
 #[path = "../userspace/programs/src/bwm/placement.rs"]
 mod placement;
 
 #[test]
 fn cascaded_terminals_stay_between_the_bars() {
     for (width, height, scale) in [(2560, 1600, 2), (1280, 800, 1)] {
-        let top = 28 * scale;
-        let bottom = height - 36 * scale;
-        let window = [750 + 4 * scale, 550 + 36 * scale];
+        let look = look::active();
+        let top = look.taskbar_height * scale;
+        let bottom = height - look.appbar_height * scale;
+        let window = [750 + 2 * look.border_width * scale, 550 + (look.title_bar_height + 2 * look.border_width) * scale];
         for index in 0..32 {
             let (x, y) = placement::cascade_position(
                 [0, top, width, bottom - top], window, scale, index,
@@ -37,6 +37,8 @@ fn exact_fit_and_oversized_windows_keep_the_top_left_accessible() {
 #[test]
 fn mode_changes_keep_decorated_windows_reachable() {
     use placement::{fit, Frame, Layout, Rect};
+    let look = look::active();
+    let (top, bottom) = (look.taskbar_height, look.appbar_height);
     // The captured R240 EDID catalogue and the virtio catalogue, respectively.
     for catalogue in [&[(1024, 768, 1), (1280, 1024, 1), (2560, 2048, 2)][..],
                       &[(1280, 800, 1), (2560, 1600, 2)][..]] {
@@ -44,16 +46,16 @@ fn mode_changes_keep_decorated_windows_reachable() {
             let old = Layout::for_mode(old_w, old_h, old_scale);
             for &(width, height, scale) in catalogue {
                 let new = Layout::for_mode(width, height, scale);
-                assert_eq!(new.taskbar, Rect { x: 0, y: 0, width, height: 28 * scale });
-                assert_eq!(new.appbar, Rect { x: 0, y: (height - 36 * scale) as i32, width, height: 36 * scale });
-                assert_eq!(new.work, Rect { x: 0, y: (28 * scale) as i32, width, height: height - 64 * scale });
-                let decoration = [4 * old_scale, 36 * old_scale];
+                assert_eq!(new.taskbar, Rect { x: 0, y: 0, width, height: top * scale });
+                assert_eq!(new.appbar, Rect { x: 0, y: (height - bottom * scale) as i32, width, height: bottom * scale });
+                assert_eq!(new.work, Rect { x: 0, y: (top * scale) as i32, width, height: height - (top + bottom) * scale });
+                let decoration = [2 * look.border_width * old_scale, (look.title_bar_height + 2 * look.border_width) * old_scale];
                 let size = [750 + decoration[0], 550 + decoration[1]];
                 let mut positions = Vec::new();
                 for index in 0..32 {
                     positions.push(placement::cascade_position([0, old.work.y as usize, old.work.width, old.work.height], size, old_scale, index));
                 }
-                positions.extend([(old_w as i32 - size[0] as i32, (old_h - 36 * old_scale) as i32 - size[1] as i32),
+                positions.extend([(old_w as i32 - size[0] as i32, (old_h - bottom * old_scale) as i32 - size[1] as i32),
                                   (-5000, -5000), (10000, 10000)]);
                 for (x, y) in positions {
                     for dimensions in [size, [old_w + width, old_h + height]] {

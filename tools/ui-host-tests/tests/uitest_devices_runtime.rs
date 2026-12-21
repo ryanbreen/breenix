@@ -4,7 +4,7 @@ extern crate self as libbreenix;
 
 pub use breenix_sys::{gpu, memory};
 pub use libuitest::input::*;
-pub use libuitest::{app, messages, tree, Session};
+pub use libuitest::{app, desktop, desktop_snapshot, messages, tree, Session};
 
 pub mod suite {
     pub mod control {

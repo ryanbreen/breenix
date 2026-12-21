@@ -12,10 +12,9 @@ pub mod window {
 mod session {
     pub struct WindowInfo { pub x: i32, pub y: i32, pub flags: u32 }
 }
-mod config {
-    pub const BORDER_WIDTH: usize = 2;
-    pub const TITLE_BAR_HEIGHT: usize = 32;
-}
+#[allow(dead_code)] // Only the sizes are read here.
+#[path = "../userspace/programs/src/bwm/look.rs"]
+mod look;
 #[path = "../userspace/programs/src/bwm/adopt.rs"]
 mod adopt;
 
@@ -27,8 +26,8 @@ fn published_content_round_trips_to_frame_and_back() {
             for flags in [VISIBLE, MINIMIZED, VISIBLE | FOCUSED] {
                 let info = session::WindowInfo { x: 123, y: 87, flags };
                 let (x, y) = adopt::frame_origin(&info, chromeless, scale).unwrap();
-                let border = if chromeless { 0 } else { config::BORDER_WIDTH * scale } as i32;
-                let title = if chromeless { 0 } else { config::TITLE_BAR_HEIGHT * scale } as i32;
+                let border = if chromeless { 0 } else { look::active().border_width * scale } as i32;
+                let title = if chromeless { 0 } else { look::active().title_bar_height * scale } as i32;
                 assert_eq!((x + border, y + title + border), (info.x, info.y));
             }
         }
