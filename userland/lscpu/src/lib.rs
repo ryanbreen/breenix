@@ -401,7 +401,15 @@ fn size_text(bytes: u64, raw: bool) -> String {
 }
 // proc_cpuinfo(5): ARM publishes one processor record per online CPU.
 fn read(root: &Path, summary: &mut BTreeMap<&'static str, Vec<u8>>) -> Result<Vec<Cpu>, OsString> {
-    let data = std::fs::read(root.join("proc/cpuinfo")).map_err(|e| e.to_string())?;
+    let path = root.join("proc/cpuinfo");
+    let data = std::fs::read(&path).map_err(|e| {
+        use std::os::unix::ffi::OsStringExt;
+        let mut text = b"failed to determine number of CPUs: ".to_vec();
+        text.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        text.extend_from_slice(b": ");
+        text.extend_from_slice(bu_diag::file_error(&e).as_bytes());
+        OsString::from_vec(text)
+    })?;
     let mut rows = Vec::new();
     for line in data.split(|&b| b == b'\n') {
         let Some(i) = line.iter().position(|&b| b == b':') else {
