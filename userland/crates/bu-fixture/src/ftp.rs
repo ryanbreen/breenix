@@ -1,7 +1,8 @@
 //! FTP from RFC 959, with EPSV and EPRT from RFC 2428 and SIZE and MDTM
 //! from RFC 3659. Any user and password log in. The tree is read-only;
 //! uploads stay in memory, visible to later sessions, for the server's
-//! lifetime. Passive data uses the control port plus one.
+//! lifetime. Passive data uses the control port plus one; active data goes
+//! only to the control connection's own address.
 use crate::fixture::Tree;
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -162,6 +163,7 @@ fn discard_waiting(listener: &TcpListener) -> io::Result<()> {
 pub(crate) fn session(stream: TcpStream, shared: &Shared) -> io::Result<()> {
     let mut input = BufReader::new(&stream);
     let mut out = &stream;
+    let peer = stream.peer_addr()?.ip().to_canonical();
     out.write_all(b"220 Fixture FTP server ready.\r\n")?;
     let mut cwd = String::new();
     let mut binary = false;
@@ -213,11 +215,15 @@ pub(crate) fn session(stream: TcpStream, shared: &Shared) -> io::Result<()> {
                 let port = shared.data.local_addr()?.port();
                 format!("229 Entering Extended Passive Mode (|||{port}|).\r\n").into_bytes()
             }
+            // The data connection goes only to the host the control
+            // connection came from, so no client can aim the server at
+            // another host (RFC 2577's bounce attack).
             "PORT" | "EPRT" => match active(&verb, arg) {
-                Some(addr) => {
+                Some(addr) if addr.ip().to_canonical() == peer => {
                     data = Data::Active(addr);
                     format!("200 {verb} command successful.\r\n").into_bytes()
                 }
+                Some(_) => b"501 Data address must be the client's own.\r\n".to_vec(),
                 None => b"501 Bad address.\r\n".to_vec(),
             },
             "SIZE" | "MDTM" => {
@@ -392,6 +398,52 @@ mod tests {
         };
         assert!(talk(&["PASV", "QUIT"]).is_empty());
         assert_eq!(talk(&["EPSV", "QUIT"]), b"body");
+        server.join().unwrap();
+    }
+
+    /// PORT and EPRT name the data address; only the control connection's
+    /// own peer is accepted, so the server cannot be aimed at another host.
+    #[test]
+    fn active_data_goes_only_to_the_control_peer() {
+        let control = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let passive = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let client_data = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut tree = Tree::default();
+        tree.files.insert("f".into(), b"body".to_vec());
+        let address = control.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let shared = Shared::new(tree, passive);
+            session(control.accept().unwrap().0, &shared).unwrap();
+        });
+        let stream = TcpStream::connect(address).unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut reply = String::new();
+        reader.read_line(&mut reply).unwrap();
+        let mut ask = |line: &str| {
+            (&stream).write_all(format!("{line}\r\n").as_bytes()).unwrap();
+            let mut reply = String::new();
+            reader.read_line(&mut reply).unwrap();
+            reply
+        };
+        let [p1, p2] = client_data.local_addr().unwrap().port().to_be_bytes();
+        let port = client_data.local_addr().unwrap().port();
+        for refused in [
+            "PORT 192,0,2,1,4,1".to_owned(),
+            "PORT 10,0,2,15,4,1".to_owned(),
+            "EPRT |1|192.0.2.1|1025|".to_owned(),
+            format!("EPRT |2|::1|{port}|"),
+        ] {
+            assert_eq!(ask(&refused), "501 Data address must be the client's own.\r\n", "{refused}");
+        }
+        // A refused PORT leaves no active address behind.
+        assert_eq!(ask("RETR f"), "425 Use PORT or PASV first.\r\n");
+        assert_eq!(ask(&format!("PORT 127,0,0,1,{p1},{p2}")), "200 PORT command successful.\r\n");
+        assert_eq!(ask("RETR f"), "150 Opening data connection.\r\n");
+        let mut body = Vec::new();
+        client_data.accept().unwrap().0.read_to_end(&mut body).unwrap();
+        assert_eq!(body, b"body");
+        // The transfer's own reply is the next line, ahead of QUIT's.
+        assert_eq!(ask("QUIT"), "226 Transfer complete.\r\n");
         server.join().unwrap();
     }
 

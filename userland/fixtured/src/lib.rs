@@ -23,8 +23,9 @@ Serve the fixture in DIRECTORY/fixture.tsv until killed.
 
 Each service row names a protocol (http, ftp, tftp, telnet, dns, whois, nc),
 a port, and what it answers. Once every socket is bound, fixtured prints one
-line per socket, then 'ready'. It never connects anywhere except to an FTP
-client's own data port.
+line per socket, then 'ready'. The one connection it opens is active-mode
+FTP data, to the address its control connection came from; PORT or EPRT
+naming any other address gets reply 501.
 ";
 
 pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
