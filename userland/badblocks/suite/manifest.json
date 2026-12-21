@@ -1,0 +1,68 @@
+{
+  "format": 1,
+  "program": "badblocks",
+  "binary": "badblocks",
+  "cases": [
+    {
+      "id": "scan",
+      "argv": [
+        "-s",
+        "-v",
+        "-b",
+        "1024",
+        "-c",
+        "2",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image"
+    },
+    {
+      "id": "restore",
+      "argv": [
+        "-n",
+        "-t",
+        "0x55",
+        "disk"
+      ],
+      "source": "gnu",
+      "tree": [
+        "disk"
+      ],
+      "fixture": "image"
+    },
+    {
+      "id": "destructive",
+      "argv": [
+        "-w",
+        "-t",
+        "0xaa",
+        "disk",
+        "2",
+        "1"
+      ],
+      "source": "gnu",
+      "tree": [
+        "disk"
+      ],
+      "fixture": "image"
+    },
+    {
+      "id": "compare",
+      "argv": [
+        "-t",
+        "0x55",
+        "-o",
+        "list",
+        "disk",
+        "2",
+        "1"
+      ],
+      "source": "gnu",
+      "tree": [
+        "list"
+      ],
+      "fixture": "image"
+    }
+  ]
+}

@@ -75,7 +75,7 @@ pub fn run(name: &'static str, argv: impl Iterator<Item = OsString>) -> ExitCode
         Plan::Record(true) if bu_sys::user_ids().1 != 0 => {
             Err(io::Error::other("permission denied"))
         }
-        Plan::Record(true) => init::records().shutdown(),
+        Plan::Record(true) => bu_initctl::records().shutdown(),
         Plan::Stop(action, force, record) => {
             #[cfg(target_os = "breenix")]
             if !flags.contains(&b'n') && bu_sys::user_ids().1 == 0 {
@@ -88,7 +88,7 @@ pub fn run(name: &'static str, argv: impl Iterator<Item = OsString>) -> ExitCode
             if !record {
                 line.push_str(" no-wtmp")
             }
-            init::send(&line)?;
+            bu_initctl::send(&line)?;
             writeln!(io::stdout(), "{name}: shutdown accepted")
         }
     });

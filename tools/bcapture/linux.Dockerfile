@@ -43,3 +43,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends gettext locales
 # Linux extended attribute commands for the userland suites.
 RUN apt-get update && apt-get install -y --no-install-recommends attr \
     && rm -rf /var/lib/apt/lists/*
+
+# Disk maintenance tools and the stream relay.
+RUN apt-get update && apt-get install -y --no-install-recommends logsave socat \
+    && rm -rf /var/lib/apt/lists/*
