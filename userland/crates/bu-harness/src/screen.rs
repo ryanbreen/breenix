@@ -3,7 +3,7 @@ use libvt::TermEmu;
 
 #[test]
 fn replay_history_waits_for_recall() {
-    let suite = bu_case::Suite::parse(include_str!("../../less/suite/manifest.json")).unwrap();
+    let suite = bu_case::Suite::parse(include_str!("../../../less/suite/manifest.json")).unwrap();
     let case = suite.cases.iter().find(|c| c.id == "history").unwrap();
     let wait = case
         .script
@@ -42,7 +42,7 @@ fn text_end(vt: &TermEmu, row: usize, mut col: usize, text: &str) -> Option<usiz
     Some(col)
 }
 
-pub(super) fn wait_matches(vt: &TermEmu, step: &Step) -> bool {
+pub fn wait_matches(vt: &TermEmu, step: &Step) -> bool {
     let Step::Wait {
         row,
         col,
@@ -72,7 +72,7 @@ pub(super) fn wait_matches(vt: &TermEmu, step: &Step) -> bool {
     }
 }
 
-pub(super) fn screen(vt: &TermEmu, colors: bool) -> String {
+pub fn screen(vt: &TermEmu, colors: bool) -> String {
     use std::fmt::Write;
     let (cols, rows) = vt.size();
     let (x, y) = vt.cursor();

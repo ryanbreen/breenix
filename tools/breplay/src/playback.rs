@@ -1,15 +1,13 @@
 use super::read_settings;
 use crate::{job::Job, Operation};
 use bu_case::{Script, Step, MAX_OUTPUT};
+use bu_harness::screen as display;
 use libvt::TermEmu;
 use std::{
     fs::File,
     io::{self, Write},
     process::Command,
 };
-
-#[path = "../../../userland/btest/src/screen.rs"]
-mod display;
 
 pub(super) fn closed(script: &Script) -> bool {
     matches!(

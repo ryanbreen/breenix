@@ -1,15 +1,11 @@
 //! Shared by the guest supervisor and the static Linux bcapture driver.
+use crate::screen::{self as display, screen, wait_matches};
 use bu_case::{Script, Step, MAX_OUTPUT};
-use libbreenix::{
-    error::Error,
-    io::{
-        poll_events::{POLLIN, POLLOUT},
-        poll_ns, PollFd,
-    },
-    process::{getsid, waitpid, wifstopped, WNOHANG, WUNTRACED},
-    signal::{kill, sigprocmask, SIGCHLD, SIGCONT, SIG_BLOCK, SIG_SETMASK},
-    termios::*,
-    Errno, Fd,
+use bu_sys::{
+    errno::EIO,
+    shell::{foreground_group, session_of, wait},
+    signal::{kill, sigprocmask, SIGCHLD, SIGCONT, SIGSTOP, SIG_BLOCK, SIG_SETMASK},
+    terminal::{poll_any, set_window_size, window_size, Winsize, TCSANOW},
 };
 use libvt::TermEmu;
 use std::{
@@ -18,18 +14,15 @@ use std::{
     os::fd::{AsFd, AsRawFd},
     os::unix::process::ExitStatusExt,
     process::{Child, Command, ExitStatus, Stdio},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
-fn fd(file: &impl AsRawFd) -> Fd {
-    Fd::from_raw(file.as_raw_fd() as u64)
-}
-fn os(Error::Os(e): Error) -> io::Error {
-    io::Error::from_raw_os_error(e as i32)
-}
+// The TCGETS record holds the first 19 control characters (the Linux ioctl
+// ABI, which Breenix's kernel shares).
+const TCGETS_CONTROLS: usize = 19;
 
 // Initial PTY attributes from the pinned Linux image (stty -g, termios(3)
-// and the libbreenix TCGETS layout). Keep host defaults out of comparisons.
+// and the TCGETS layout). Keep host defaults out of comparisons.
 fn initial() -> bu_sys::Termios {
     let mut t = bu_sys::Termios {
         c_iflag: 0x500,
@@ -44,30 +37,22 @@ fn initial() -> bu_sys::Termios {
 
 fn settings(master: &File, out: &mut Vec<u8>, phase: &str) -> io::Result<()> {
     let t = bu_sys::terminal_attributes(master.as_fd())?;
-    let w = get_winsize(fd(master)).map_err(os)?;
+    let w = window_size(master.as_fd())?;
     write!(
         out,
         "{phase} {}x{} {:x}:{:x}:{:x}:{:x}:{}",
         w.ws_row, w.ws_col, t.c_iflag, t.c_oflag, t.c_cflag, t.c_lflag, t.c_line
     )?;
-    #[cfg(not(target_os = "linux"))]
-    let controls = &IoctlTermios::from(t).c_cc;
-    #[cfg(target_os = "linux")]
     // The capture records only the TCGETS prefix of the POSIX array.
-    let controls = &t.c_cc[..IoctlTermios::default().c_cc.len()];
-    for c in controls {
+    for c in &t.c_cc[..TCGETS_CONTROLS] {
         write!(out, ":{c:x}")?;
     }
     writeln!(out)
 }
 
-#[path = "screen.rs"]
-mod display;
-use display::{screen, wait_matches};
-
 #[test]
 fn incremental_search_waits_for_the_complete_prompt() {
-    let suite = bu_case::Suite::parse(include_str!("../../less/suite/manifest.json")).unwrap();
+    let suite = bu_case::Suite::parse(include_str!("../../../less/suite/manifest.json")).unwrap();
     let case = suite.cases.iter().find(|c| c.id == "incremental").unwrap();
     let steps = &case.script.as_ref().unwrap().steps;
     let wait = steps
@@ -127,29 +112,33 @@ pub fn command(program: &std::ffi::OsStr, script: Option<&Script>) -> io::Result
 pub fn job(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()> {
     let mut cmd = Command::new(args.next().ok_or(io::ErrorKind::InvalidInput)?);
     cmd.args(args);
-    let mut saved = Termios::default();
-    tcgetattr(Fd::STDOUT, &mut saved).map_err(os)?;
+    let saved = bu_sys::terminal_attributes(io::stdout().as_fd())?;
     let restore = bu_sys::launch::monitor(&mut cmd, 0, false)?;
     let child = Session(cmd.spawn()?, None);
     let pid = child.0.id() as i32;
     loop {
-        let mut status = 0;
-        waitpid(pid, &mut status, WUNTRACED).map_err(os)?;
-        if !wifstopped(status) {
+        // A hanging wait returns a status or an error.
+        let Some((_, status)) = wait(pid, true, true)? else {
+            continue;
+        };
+        // The wait also reports the continue sent below. The job still runs.
+        if status.continued() {
+            continue;
+        }
+        if status.stopped_signal().is_none() {
             restore();
             drop(child);
-            let status = ExitStatus::from_raw(status);
             if let Some(signal) = status.signal() {
                 // Like a shell, take back the tty on abnormal termination.
                 // Normal exit and suspension must expose the job's own settings.
-                tcsetattr(Fd::STDOUT, TCSANOW, &saved).map_err(os)?;
-                kill(std::process::id() as i32, signal).map_err(os)?;
+                bu_sys::set_terminal_attributes(io::stdout().as_fd(), TCSANOW, &saved)?;
+                kill(std::process::id() as i32, signal)?;
             }
             std::process::exit(status.code().unwrap_or(125));
         }
         // Mirror the stop without touching the job's terminal settings.
-        kill(std::process::id() as i32, libbreenix::signal::SIGSTOP).map_err(os)?;
-        kill(-pid, SIGCONT).map_err(os)?;
+        kill(std::process::id() as i32, SIGSTOP)?;
+        kill(-pid, SIGCONT)?;
     }
 }
 
@@ -157,15 +146,14 @@ pub fn job(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()>
 struct Session(Child, Option<u32>);
 
 fn resize(master: &File, vt: &mut TermEmu, rows: u16, cols: u16) -> io::Result<()> {
-    set_winsize(
-        fd(master),
+    set_window_size(
+        master.as_fd(),
         &Winsize {
             ws_row: rows,
             ws_col: cols,
             ..Winsize::default()
         },
-    )
-    .map_err(os)?;
+    )?;
     vt.resize(cols.into(), rows.into());
     Ok(())
 }
@@ -175,19 +163,14 @@ fn resize(master: &File, vt: &mut TermEmu, rows: u16, cols: u16) -> io::Result<(
 fn wait_stopped(pid: i32, deadline: Instant) -> io::Result<()> {
     let mask = 1u64 << (SIGCHLD - 1);
     let mut old = 0;
-    sigprocmask(SIG_BLOCK, Some(&mask), Some(&mut old)).map_err(os)?;
+    sigprocmask(SIG_BLOCK, Some(&mask), Some(&mut old))?;
     let result = (|| loop {
-        let mut status = 0;
-        if waitpid(pid, &mut status, WUNTRACED | WNOHANG)
-            .map_err(os)?
-            .raw()
-            != 0
-        {
-            return if wifstopped(status) {
-                Ok(())
-            } else {
-                Err(io::Error::other("child exited before stopping"))
-            };
+        match wait(pid, false, true)? {
+            // A continue from an earlier step is not the stop this step expects.
+            Some((_, status)) if status.continued() => continue,
+            Some((_, status)) if status.stopped_signal().is_some() => return Ok(()),
+            Some(_) => return Err(io::Error::other("child exited before stopping")),
+            None => (),
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() || bu_sys::launch::wait_signal(mask, Some(left))?.is_none() {
@@ -197,14 +180,14 @@ fn wait_stopped(pid: i32, deadline: Instant) -> io::Result<()> {
             ));
         }
     })();
-    sigprocmask(SIG_SETMASK, Some(&old), None).map_err(os)?;
+    sigprocmask(SIG_SETMASK, Some(&old), None)?;
     result
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         if let Some(job) = self.1 {
-            if getsid(job as i32).is_ok_and(|sid| sid.raw() == u64::from(self.0.id())) {
+            if session_of(job as i32).is_ok_and(|sid| i64::from(sid) == i64::from(self.0.id())) {
                 let _ = bu_sys::kill_process_group(job);
             }
         }
@@ -288,9 +271,11 @@ pub fn run(
                 Ok(0) => closed = true,
                 Ok(n) => {
                     if job_control && count == 0 {
-                        let group = tcgetpgrp(fd(&master)).map_err(os)?;
-                        if group <= 1 || getsid(group).map_err(os)?.raw() != u64::from(child.0.id())
-                        {
+                        let group = foreground_group(master.as_raw_fd());
+                        if group < 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        if group <= 1 || i64::from(session_of(group)?) != i64::from(child.0.id()) {
                             return Err(io::Error::other("missing foreground job"));
                         }
                         child.1 = Some(group as u32);
@@ -299,7 +284,7 @@ pub fn run(
                     received.extend_from_slice(&buffer[..n]);
                     vt.feed(&buffer[..n]);
                 }
-                Err(e) if e.raw_os_error() == Some(Errno::EIO as i32) => closed = true,
+                Err(e) if e.raw_os_error() == Some(EIO) => closed = true,
                 Err(e) if transient(&e) => (),
                 Err(e) => return Err(e),
             }
@@ -408,7 +393,7 @@ pub fn run(
                             } else {
                                 child.1.unwrap_or(child.0.id())
                             };
-                            kill(pid as i32, *n).map_err(os)?;
+                            kill(pid as i32, *n)?;
                         }
                         Step::Screen { colors } => {
                             out.extend_from_slice(screen(&vt, *colors).as_bytes())
@@ -424,28 +409,43 @@ pub fn run(
             status = child.0.try_wait()?;
             continue;
         }
-        let mut fds = Vec::new();
+        let (mut readers, mut writers) = (Vec::new(), Vec::new());
         if !closed {
-            let events = if vt.replies.is_empty() {
-                POLLIN
-            } else {
-                POLLIN | POLLOUT
-            };
-            fds.push(PollFd::new(fd(&master), events));
+            readers.push(master.as_fd());
+            if !vt.replies.is_empty() {
+                writers.push(master.as_fd());
+            }
         }
         if !err_closed {
-            fds.push(PollFd::new(fd(&stderr), POLLIN));
+            readers.push(stderr.as_fd());
         }
         if let Some((writer, _)) = &pipe {
-            fds.push(PollFd::new(fd(writer), POLLOUT));
+            writers.push(writer.as_fd());
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        match poll_ns(&mut fds, Some(left.as_nanos() as u64)) {
-            Ok(_) | Err(Error::Os(Errno::EINTR)) => (),
-            Err(e) => return Err(os(e)),
+        match poll_any(&readers, &writers, milliseconds(left)) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
+            Err(e) => return Err(e),
         }
     }
 }
+
+// poll(2) counts whole milliseconds. Round up so that a wait does not end
+// before the deadline.
+fn milliseconds(left: Duration) -> i32 {
+    i32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
+}
+
+#[test]
+fn poll_timeout_rounds_up_and_saturates() {
+    assert_eq!(milliseconds(Duration::ZERO), 0);
+    assert_eq!(milliseconds(Duration::from_nanos(1)), 1);
+    assert_eq!(milliseconds(Duration::from_micros(2_500)), 3);
+    assert_eq!(milliseconds(Duration::from_millis(7)), 7);
+    assert_eq!(milliseconds(Duration::from_secs(u64::MAX)), i32::MAX);
+}
+
 fn transient(e: &io::Error) -> bool {
     matches!(
         e.kind(),

@@ -4,6 +4,7 @@ use bu_case::Case;
 use bu_sys::Resource;
 pub use bu_sys::{kill_process_group, nonblocking};
 use std::{
+    ffi::CStr,
     fs::File,
     io,
     os::{
@@ -152,6 +153,30 @@ const EXECUTE: u64 = 1;
 const WRITE_FILE: u64 = 1 << 1;
 const READ_FILE: u64 = 1 << 2;
 const READ_DIR: u64 = 1 << 3;
+
+/// Name a file for a Landlock rule without opening it for I/O.
+fn path_only(path: &CStr) -> io::Result<OwnedFd> {
+    // Linux open(2) O_PATH on arm64 and x86-64, checked by
+    // path_only_refuses_reads. Std's custom_flags cannot pass it: on
+    // aarch64 musl std masked it out with the access mode bits, and the
+    // descriptor read /dev/null.
+    const O_PATH: u32 = 0x200000;
+    bu_sys::shell::open(path, O_PATH)
+}
+
+#[test]
+fn path_only_refuses_reads() {
+    use std::io::Read;
+    // open(2): read(2) on an O_PATH descriptor fails with EBADF, where a
+    // read-only open of /dev/null reads end of file.
+    const EBADF: i32 = 9;
+    let mut byte = [0];
+    assert_eq!(File::open("/dev/null").unwrap().read(&mut byte).unwrap(), 0);
+    let error = File::from(path_only(c"/dev/null").unwrap())
+        .read(&mut byte)
+        .unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(EBADF), "{error:?}");
+}
 
 fn allow(rules: &OwnedFd, path: &Path, access: u64) -> io::Result<()> {
     let file = File::open(path)
@@ -405,13 +430,13 @@ pub fn command(
     }
     // open(2): O_PATH names the device without opening it. The runner
     // may have no controlling terminal when it registers /dev/tty.
-    for device in ["/dev/null", "/dev/tty"] {
-        let file = libbreenix::fs::File::open(device, libbreenix::fs::O_PATH)
-            .map_err(|e| io::Error::other(format!("open Landlock path {device}: {e}")))?;
+    for (device, name) in [(c"/dev/null", "/dev/null"), (c"/dev/tty", "/dev/tty")] {
+        let file = path_only(device)
+            .map_err(|e| io::Error::other(format!("open Landlock path {name}: {e}")))?;
         allow_fd(
             &rules,
-            Path::new(device),
-            file.fd().raw() as i32,
+            Path::new(name),
+            file.as_raw_fd(),
             READ_FILE | WRITE_FILE,
         )?;
     }

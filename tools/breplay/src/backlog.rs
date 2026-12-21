@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn selector_targets_are_private() {
     for program in ["pidwait", "pkill", "killall", "fuser", "skill", "snice"] {
