@@ -7,6 +7,27 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
             "test-root/keep-size", "test-root/punch-hole", "test-root/zero-range", "test-root/rmdir-loop", "test-root/vt-lock",
         ]);
     }
+    if suite == "users" && only == Some("password-groundwork") {
+        return Some(&[
+            "layout/greeter", "accounts/useradd-entries", "accounts/useradd-home-0700",
+            "accounts/useradd-duplicate-refused", "accounts/useradd-options",
+            "accounts/userdel-removes", "accounts/userdel-busy-refused",
+            "accounts/userdel-home-owner-refused", "accounts/usermod-groups",
+            "accounts/usermod-lock-expire", "accounts/groupadd-groupdel",
+            "accounts/lock-serializes", "accounts/libc-lock-shared",
+            "accounts/interrupted-write-intact", "accounts/passwd-own", "accounts/password-budget",
+            "accounts/passwd-other-refused", "accounts/id-output", "accounts/malformed-isolated",
+            "accounts/audit-log", "su/setuid-set", "su/su-wrong-password-refused", "su/su-root-ok",
+            "su/su-nonwheel-refused", "su/su-dash-env", "su/su-logged", "su/passwd-command",
+            "sudo/sudo-wheel-ok", "sudo/sudo-nonwheel-refused", "sudo/sudo-wrong-password",
+            "sudo/sudo-env-reset", "sudo/sudo-bad-policy-mode-refused", "sudo/sudo-cache-session",
+            "sudo/sudo-policy-rules", "sudo/sudo-last-match", "sudo/sudo-argv-no-shell",
+            "sudo/sudo-logged", "login/login-user", "login/login-bad-password-refused",
+            "login/login-root-refused", "login/login-locked-refused",
+            "login/login-expired-refused", "login/login-tty-owned", "login/login-umask",
+            "login/logout-tty-restored", "login/logout-revokes-terminal",
+        ]);
+    }
     if suite == "users" && only == Some("proc-devices") {
         return Some(&[
             "proc-dev/locks", "proc-dev/slabinfo", "proc-dev/tpgid", "proc-dev/fd-links",

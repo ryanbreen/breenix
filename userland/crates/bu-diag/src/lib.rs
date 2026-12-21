@@ -144,12 +144,7 @@ pub fn stdout(
     bu_io::standard_output(FilterOutput, f)
 }
 
-/// The first line every Wonderland command prints for its version option,
-/// without the newline. Commands whose reference prints more lines (license,
-/// features) print them after this one.
-pub fn version_line(name: &str, version: &str) -> String {
-    format!("{name} (Breenix Wonderland) {version}")
-}
+pub use bu_bytes::version_line;
 
 /// Write the version line and its newline to standard output.
 pub fn print_version(name: &str, version: &str) -> io::Result<()> {

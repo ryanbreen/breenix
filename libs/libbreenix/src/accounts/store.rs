@@ -951,7 +951,7 @@ pub fn change_password(root: &Path, name: &str, old: &[u8], new: &[u8]) -> Resul
         let mut out = [0; crate::crypto::sha512_crypt::MAX_OUTPUT];
         let n = crate::crypto::sha512_crypt::sha512_crypt(
             new,
-            &format!("$6$rounds=100000${salt}"),
+            &format!("$6$rounds={}${salt}", super::DEFAULT_ROUNDS),
             &mut out,
         )?;
         let mut f: Vec<String> = s.fields.iter().map(|v| text(v)).collect();
