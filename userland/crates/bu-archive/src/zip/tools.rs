@@ -8,7 +8,7 @@ use std::{
 };
 mod inspect;
 mod record;
-use record::{Archive, Item};
+use record::{Archive, Input, Item};
 #[cfg(test)]
 mod tests;
 
@@ -229,19 +229,17 @@ impl Archive {
                 !a.has(b'f')
             };
             if update {
-                let mut raw = Vec::new();
-                if let Some(m) = &meta {
-                    if m.is_symlink() {
-                        raw = fs::read_link(p)?.into_os_string().into_vec()
-                    } else if !dir {
-                        raw = fs::read(p)?
+                let input = match &meta {
+                    None => Input::Stdin,
+                    Some(m) if m.is_symlink() => {
+                        Input::Bytes(fs::read_link(p)?.into_os_string().into_vec())
                     }
-                } else {
-                    io::stdin().read_to_end(&mut raw)?;
-                }
+                    Some(_) if dir => Input::Bytes(Vec::new()),
+                    Some(_) => Input::File(p.to_owned()),
+                };
                 let mut item = Item::new(
                     name,
-                    raw,
+                    input,
                     meta.as_ref().map_or(FILE | 0o600, MetadataExt::mode),
                     time,
                     a.level,
@@ -254,26 +252,7 @@ impl Archive {
                         item.entry.extra.extend(seconds.to_le_bytes());
                     }
                 }
-                if !a.has(b'q') {
-                    let mut out: Box<dyn Write> = if a.paths[0] == b"-" {
-                        Box::new(io::stderr())
-                    } else {
-                        Box::new(io::stdout())
-                    };
-                    let e = &item.entry;
-                    out.write_all(if index.is_some() {
-                        b"updating: "
-                    } else {
-                        b"  adding: "
-                    })?;
-                    out.write_all(&e.name)?;
-                    let how = if e.method == 8 { "deflated" } else { "stored" };
-                    writeln!(
-                        out,
-                        " ({how} {}%)",
-                        ((e.size - e.compressed) * 100 + e.size / 2) / e.size.max(1)
-                    )?;
-                }
+                item.updating = index.is_some();
                 if let Some(i) = index {
                     item.entry.comment = std::mem::take(&mut self.items[i].entry.comment);
                     self.items[i] = item
@@ -311,18 +290,13 @@ impl Archive {
                 self.add(a, path(p), &mut seen)?
             }
         }
-        if a.has(b'z') {
-            self.comment.clear();
-            for s in io::stdin().lock().split(b'\n') {
-                let s = s?;
-                if s == b"." {
-                    break;
-                }
-                if !self.comment.is_empty() {
-                    self.comment.extend(b"\r\n")
-                }
-                self.comment.extend(s)
-            }
+        self.read_comment = a.has(b'z');
+        if !a.has(b'q') {
+            self.progress = Some(if a.paths[0] == b"-" {
+                Box::new(io::stderr())
+            } else {
+                Box::new(io::stdout())
+            });
         }
         Ok(
             a.has(b'z')

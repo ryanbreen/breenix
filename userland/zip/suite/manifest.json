@@ -56,6 +56,12 @@
       "cross_decode": true
     },
     {
+      "id": "stream",
+      "argv": ["-q", "-", "-"],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
       "id": "update",
       "argv": [
         "-qu",
