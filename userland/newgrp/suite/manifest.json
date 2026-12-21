@@ -26,5 +26,5 @@
       }
     }
   ],
-  "provenance": "util-linux's newgrp takes GROUP [[-c] COMMAND]. The identity case changes the group, so it needs root."
+  "provenance": "util-linux's newgrp takes GROUP [[-c] COMMAND]. The identity case changes the group, so it needs root. The missing case looks the group up in the system's /etc/group, so hosts.tsv keeps it for the guest, whose group file the image defines."
 }
