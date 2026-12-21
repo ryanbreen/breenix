@@ -9,6 +9,7 @@ mod keyboard;
 mod kmsg;
 mod links;
 mod peer;
+mod process_fixture;
 mod selection;
 mod terminal;
 mod vt;
@@ -48,7 +49,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     };
     let args = command.get(1..).unwrap_or_default();
     match args {
-        [action] if action == "__fixture" => ExitCode::from(u8::from(fixture::worker().is_err())),
+        [action] if action == "__fixture" => ExitCode::from(u8::from(process_fixture::worker().is_err())),
         [action, number] if action == "__vt-restore" => {
             ExitCode::from(u8::from(vt::restore(number).is_err()))
         }

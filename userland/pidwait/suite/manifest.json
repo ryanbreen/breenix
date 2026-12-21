@@ -48,6 +48,38 @@
       ],
       "fixture": "unlocked",
       "source": "gnu"
+    },
+    {
+      "id": "oldest",
+      "argv": [
+        "-c",
+        "-o",
+        "-x",
+        "-u",
+        "{uid}",
+        "-P",
+        "{parent}",
+        "{name}|{peer}"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_PROCESS": "exit"
+      }
+    },
+    {
+      "id": "newest",
+      "argv": [
+        "-c",
+        "-n",
+        "-f",
+        "-P",
+        "{parent}",
+        "/({name}|{peer}) __fixture$"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_PROCESS": "exit-peer"
+      }
     }
   ]
 }

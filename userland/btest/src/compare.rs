@@ -16,6 +16,29 @@ pub(super) fn check(
         Some(code) => code.to_string(),
         None => format!("signal:{}", status.signal().ok_or("unknown exit status")?),
     };
+    // Drain stdout normally so a variable-length map cannot trigger SIGPIPE.
+    // Compare whole lines, including their terminators, after fixture expansion.
+    let out = if let Some(lines) = case.env.get("BTEST_STDOUT_LINES") {
+        let count = lines
+            .to_str()
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .ok_or("invalid stdout line count")?;
+        let end = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| **b == b'\n')
+                .nth(count - 1)
+                .map(|(i, _)| i + 1)
+        };
+        if end(&goldens.out) != Some(goldens.out.len()) {
+            return Err("wrong number of golden lines".into());
+        }
+        &out[..end(out).unwrap_or(out.len())]
+    } else {
+        out
+    };
     let diagnostic = match &case.fuzz {
         Some(spec) => spec.check(&status, err)?,
         None => err,

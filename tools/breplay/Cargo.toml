@@ -7,6 +7,7 @@ publish = false
 [workspace]
 
 [dependencies]
+bu-proc = { path = "../../userland/crates/bu-proc" }
 bu-tls = { path = "../../userland/crates/bu-tls", features = ["fixture"] }
 bu-case = { path = "../../userland/crates/bu-case" }
 bu-hash = { path = "../../userland/crates/bu-hash" }

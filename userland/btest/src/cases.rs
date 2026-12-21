@@ -1,4 +1,4 @@
-use crate::fixture::{self, Tree};
+use crate::{fixture, process_fixture::Tree};
 use bu_case::{json::Json, Case, Fixture, Goldens, Stdout, MAX_OUTPUT};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read};
@@ -124,7 +124,9 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
                 .run(case, run)
                 .unwrap_or_else(|e| Err(format!("clock fixture: {e}"))),
             // dnsdomainname is hostname -d and takes the same fixture.
-            None if matches!(suite.program.as_str(), "hostname" | "dnsdomainname") && privileged => {
+            None if matches!(suite.program.as_str(), "hostname" | "dnsdomainname")
+                && privileged =>
+            {
                 fixture::hostname(case, run)
                     .map_err(|e| format!("hostname fixture: {e}"))
                     .and_then(|r| r)
@@ -208,7 +210,12 @@ fn run_case(
             .map_err(|e| format!("materialize {fixture}: {e}"))?;
     }
     let input = suite.join("inputs").join(format!("{}.in", case.input_id()));
-    let tree = Tree::start(case, scratch).map_err(|e| format!("process fixture: {e}"))?;
+    let mut tree = case
+        .env
+        .get("BTEST_PROCESS")
+        .map(|_| Tree::start(case, scratch, File::open(std::env::current_exe()?)?))
+        .transpose()
+        .map_err(|e| format!("process fixture: {e}"))?;
     let mut args = case.argv.clone();
     if (binary.ends_with("ping") || binary.ends_with("traceroute")) && case.id == "gateway" {
         let gateway = fixture::gateway().map_err(|e| format!("default route: {e}"))?;
@@ -321,6 +328,7 @@ fn run_case(
                     | "BTEST_HOST_EXPECT"
                     | "BTEST_IPC"
                     | "BTEST_PROCESS"
+                    | "BTEST_STDOUT_LINES"
                     | "BTEST_TIME"
                     | "BTEST_TERMINAL"
                     | "BTEST_KMSG"
@@ -394,7 +402,7 @@ fn run_case(
                 case.stdout,
                 terminal,
                 &mut log,
-                None,
+                (None, None),
                 budget,
             )
         })?
@@ -407,7 +415,7 @@ fn run_case(
                     case.stdout,
                     terminal,
                     &mut log,
-                    None,
+                    (None, None),
                     budget,
                 )
             })
@@ -428,7 +436,7 @@ fn run_case(
             case.stdout,
             terminal,
             &mut log,
-            keyboard.as_mut(),
+            (keyboard.as_mut(), tree.as_mut()),
             budget,
         )
     };
@@ -558,7 +566,7 @@ fn execute(
     stdout: Stdout,
     terminal: Option<&Path>,
     log: &mut crate::kmsg::Log,
-    mut keyboard: Option<&mut crate::keyboard::Fixture>,
+    (mut keyboard, mut tree): (Option<&mut crate::keyboard::Fixture>, Option<&mut Tree>),
     budget: &Scratch<'_>,
 ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
     if Instant::now() >= deadline {
@@ -621,6 +629,10 @@ fn execute(
         err.drain().map_err(|e| format!("stderr: {e}"))?;
         if status.is_none() {
             budget.check()?;
+            if let Some(tree) = tree.as_mut() {
+                tree.observe(&out.bytes)
+                    .map_err(|e| format!("process fixture: {e}"))?;
+            }
             if let Some(fixture) = keyboard.as_mut() {
                 fixture
                     .observe(&err.bytes, &out.bytes, group.child.id())

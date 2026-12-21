@@ -13,6 +13,7 @@ dependencies = [
  "bu-case",
  "bu-hash",
  "bu-locale",
+ "bu-proc",
  "bu-sys",
  "bu-tls",
  "libbreenix",
@@ -48,6 +49,13 @@ dependencies = [
 [[package]]
 name = "bu-locale"
 version = "0.1.0"
+
+[[package]]
+name = "bu-proc"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
 
 [[package]]
 name = "bu-sys"
