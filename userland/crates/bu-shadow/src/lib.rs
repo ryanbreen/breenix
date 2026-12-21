@@ -26,8 +26,9 @@ fn path(v: &[u8]) -> &Path {
 }
 /// The day recorded as a password's last change. A caller whose real user ID
 /// is 0 may pin it with SOURCE_DATE_EPOCH (seconds) for reproducible files.
-/// Every other caller gets today, so no user can move the aging of their own
-/// password, whether or not the program runs set-ID.
+/// A caller with another real user ID gets today, so a user who is not root
+/// cannot move the aging of their own password with the variable, whether or
+/// not the program runs set-ID.
 fn change_day() -> u32 {
     let pinned = std::env::var_os("SOURCE_DATE_EPOCH")
         .filter(|_| bu_sys::user_ids().0 == 0)

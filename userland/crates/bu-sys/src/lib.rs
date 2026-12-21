@@ -9,9 +9,9 @@ pub fn wipe<T: Copy + Default>(buffer: &mut [T]) {
     }
 }
 
-/// The OS string made of exactly these bytes. Names, arguments, and the
-/// environment are arbitrary bytes on every target this crate serves, so no
-/// byte is lost or replaced.
+/// The OS string made of exactly these bytes. On the Unix targets this crate
+/// builds for, names, arguments, and environment values are byte strings, so
+/// the conversion keeps each byte as it is.
 pub fn os_string(bytes: Vec<u8>) -> std::ffi::OsString {
     std::os::unix::ffi::OsStringExt::from_vec(bytes)
 }
