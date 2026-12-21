@@ -1,0 +1,80 @@
+.TH ZIC 8 "December 2026" "Breenix Wonderland" "Administration"
+.SH NAME
+zic \- compile civil time rules into zone files
+.SH SYNOPSIS
+.B zic
+.RB [ \-Dv ]
+.RB [ \-b " slim|fat" ]
+.RB [ \-d " directory" ]
+.RB [ \-l " zone" ]
+.RB [ \-L " leaps" ]
+.RB [ \-m " mode" ]
+.RB [ \-p " zone" ]
+.RB [ \-r " range" ]
+.RB [ \-R " @seconds" ]
+.RB [ \-t " file" ]
+.RB [ \-u " owner[:group]" ]
+.RI [ file ...]
+.SH DESCRIPTION
+Read Zone, Rule, and Link records from each file.
+A dash names standard input.
+Install a TZif file for each zone and a hard link for each alias.
+.PP
+A Zone record gives a name, an offset east of universal time, a rule
+set or fixed seasonal adjustment, an abbreviation format, and an optional
+end date.
+Continue a zone with an end date on the next record, omitting the keyword
+and name.
+A Rule record gives a set name, start and end years, a dash, a month,
+a day selector, a clock reading, an adjustment, and substitution text.
+A Link record gives a target followed by its alias.
+.SH OPTIONS
+.TP
+.B \-d directory
+Choose the output tree. The default is /usr/share/zoneinfo.
+.TP
+.B \-D
+Require existing parent directories.
+.TP
+.B \-b slim|fat
+Use a minimal compatibility block (slim, the default), or include transitions
+representable with signed 32-bit seconds (fat).
+.TP
+.B \-l zone
+Create localtime in the output tree. A dash removes the link.
+.TP
+.B \-t file
+Set the localtime destination explicitly.
+.TP
+.B \-p zone
+Create the historical posixrules alias. A dash removes it.
+.TP
+.B \-L file
+Read Leap records from this file.
+.TP
+.B \-m mode
+Set the output file permissions in octal.
+.TP
+.B \-u owner[:group]
+Set ownership by name or number. An empty field preserves that ID.
+.TP
+.B \-r [@start][/@end]
+Retain data from start through the second before end, in seconds from
+the epoch. Use the placeholder abbreviation \-00 outside the range.
+.TP
+.B \-R @seconds
+Keep explicit changes up to the given epoch time even for recurring rules.
+.TP
+.B \-v
+Warn about chained aliases and unusual abbreviation lengths.
+.TP
+.B \-\-help, \-\-version
+Show usage or version information and exit.
+.SH LIMITS
+Input years range from \-10000 through 10000.
+Recurring rules without a representable POSIX footer are expanded
+through at least 2501.
+Use a trusted directory for installation.
+.SH SEE ALSO
+.BR zdump (8),
+.BR tzselect (8)

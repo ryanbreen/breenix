@@ -2,6 +2,7 @@
 anacron
 ar
 arch
+attr
 awk
 b2sum
 base32
@@ -86,6 +87,7 @@ funzip
 gawk
 getconf
 getent
+getfattr
 getopt
 gettext
 grep
@@ -100,6 +102,7 @@ hexedit
 host
 hostid
 hostname
+iconv
 id
 inetd
 infocmp
@@ -112,6 +115,8 @@ less
 lesskey
 link
 ln
+locale
+localedef
 locate
 logger
 logname
@@ -186,6 +191,7 @@ sdiff
 sed
 sendmail
 seq
+setfattr
 setsid
 setterm
 sfdisk
@@ -232,6 +238,7 @@ tset
 tsort
 tty
 tune2fs
+tzselect
 ul
 uname
 uncompress
@@ -273,10 +280,12 @@ ypdomainname
 zcat
 zcmp
 zdiff
+zdump
 zegrep
 zfgrep
 zforce
 zgrep
+zic
 zip
 zipinfo
 zipnote
@@ -339,8 +348,10 @@ crates/bu-terminfo
 crates/bu-tftp
 crates/bu-time
 crates/bu-tls
+crates/bu-tzif
 crates/bu-utmp
 crates/bu-uuid
 crates/bu-walk
+crates/bu-xattr
 crates/bu-xz
 crates/bu-zstd

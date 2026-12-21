@@ -1,0 +1,6 @@
+defaults	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 locale	libc-bin 2.41-12+deb13u5
+charmap	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 locale	libc-bin 2.41-12+deb13u5
+numeric	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 locale	libc-bin 2.41-12+deb13u5
+categories	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 locale	libc-bin 2.41-12+deb13u5
+installed	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 locale	libc-bin 2.41-12+deb13u5
+unknown	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 locale	libc-bin 2.41-12+deb13u5
