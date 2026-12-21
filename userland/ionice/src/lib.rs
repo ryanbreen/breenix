@@ -203,7 +203,7 @@ fn exec_error(cmd: &OsStr, e: io::Error) -> (OsString, u8) {
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     bu_sys::restore_sigpipe();
     let args: Vec<_> = argv.skip(1).collect();
-    let (error, status) = match run(&args, bu_machine::process::ioprio, &mut io::stdout().lock()) {
+    let (error, status) = match run(&args, bu_sys::klog::ioprio, &mut io::stdout().lock()) {
         Ok(words) => {
             let Some((cmd, rest)) = words.split_first() else {
                 return ExitCode::SUCCESS;

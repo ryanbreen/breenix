@@ -1,0 +1,4 @@
+{prog}: tcgetattr: Inappropriate ioctl for device
+{prog}: tcgetattr: Inappropriate ioctl for device
+{prog}: tcgetattr: Inappropriate ioctl for device
+{prog}: tcsetattr: Inappropriate ioctl for device

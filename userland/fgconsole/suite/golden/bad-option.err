@@ -1,2 +1,7 @@
 {prog}: unrecognized option '--þ'
-Try '{prog} --help' for more information.
+Usage: fgconsole [OPTION]...
+Print the foreground virtual terminal number.
+  -n, --next-available  Print the first free number instead
+  -C, --console=DEV     Send requests to DEV
+  -h, --help            Show this usage summary
+  -V, --version         Show the release

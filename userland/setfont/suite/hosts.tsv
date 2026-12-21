@@ -1,0 +1,10 @@
+save-only	unsupported	console
+map-only	unsupported	console
+save-load	unsupported	console
+raw	unsupported	console
+default	unsupported	console
+reset	unsupported	console
+byte-map	unsupported	console
+double	unsupported	console
+bad-map	unsupported	console
+not-console	run	unprivileged

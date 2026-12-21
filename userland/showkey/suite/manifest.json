@@ -4,8 +4,11 @@
   "binary": "showkey",
   "provenance": "showkey(1), keymaps(5), docs/console/contract.md sections 4 and 9.3. Layout charts are cited in the maps.",
   "cases": [
-    {"id":"keys","argv":["-k"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"keys"},"timeout_ms":15000},
-    {"id":"scan","argv":["-s"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"scan"},"timeout_ms":15000},
-    {"id":"ascii","argv":["-a"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"ascii"},"timeout_ms":15000}
+    {"id": "keys", "argv": ["-k"], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_KEYBOARD": "keys"}, "timeout_ms": 15000},
+    {"id": "scan", "argv": ["-s"], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_KEYBOARD": "scan"}, "timeout_ms": 15000},
+    {"id": "ascii", "argv": ["-a"], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_KEYBOARD": "ascii"}, "timeout_ms": 15000},
+    {"id": "no-console", "argv": [], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}},
+    {"id": "ascii-no-terminal", "argv": ["-a"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "ascii-pipe", "argv": ["-a"], "source": "gnu", "env": {"BTEST_ROOT": "1"}}
   ]
 }

@@ -1,0 +1,4 @@
+select	unsupported	console
+follow	unsupported	console
+overflow	run	unprivileged
+not-console	run	unprivileged

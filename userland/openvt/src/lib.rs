@@ -130,7 +130,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     if has("exec") && has("wait") {
         invalid("--exec cannot wait for a child")
     }
-    let control = vt::control("openvt", None);
+    let control = vt::control(None);
     let (saved, mask) = vt::checked("openvt", "VT_GETSTATE", vt::state(&control));
     let mut cmd = if has("user") {
         vt::checked("openvt", "foreground session", owner_login(&control, saved))

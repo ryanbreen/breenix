@@ -23,6 +23,8 @@ Show usage.
 .TP
 .BR \-V ", " \-\-version
 Show the release.
+.SH NOTES
+On Linux, chvt sends the same virtual terminal requests to the kernel. macOS has no virtual terminals, so chvt finds no console there. When no console can be found it prints "Couldn't get a file descriptor referring to the console." and exits 1; a \-C device that is not a console is named instead, as "Couldn't open" followed by the device.
 .SH EXAMPLE
 .EX
 chvt 2

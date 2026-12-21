@@ -9,7 +9,6 @@ publish.workspace = true
 bu-sys = { path = "../crates/bu-sys" }
 bu-diag = { path = "../crates/bu-diag" }
 bu-opt = { path = "../crates/bu-opt" }
-bu-machine = { path = "../crates/bu-machine" }
 bu-sched = { path = "../crates/bu-sched" }
 
 [lints]

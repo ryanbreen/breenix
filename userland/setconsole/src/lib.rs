@@ -25,7 +25,7 @@ const LOCK: &str = "/run/breenix/setconsole/lock";
 fn hold() -> io::Result<()> {
     // stdin is the target, stdout the startup acknowledgement, stderr null.
     // Drop any extra descriptors inherited from the shell.
-    libbreenix::io::close_range(3, u32::MAX).map_err(|e| io::Error::other(e.to_string()))?;
+    bu_sys::accounts::session::close_from(3)?;
     let socket = UnixListener::bind(SOCKET)?;
     io::stdout().write_all(b"+")?;
     io::stdout().flush()?;

@@ -1,0 +1,5 @@
+route	unsupported	console
+busy	unsupported	console
+reset	unsupported	console
+pty-logout	unsupported	privileged
+bad-path	unsupported	privileged

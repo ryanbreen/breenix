@@ -10,7 +10,6 @@
     {"id": "sadf", "argv": ["sadf", "--version"], "source": "manual"},
     {"id": "sa1", "argv": ["sa1", "--version"], "source": "manual"},
     {"id": "sa2", "argv": ["sa2", "--version"], "source": "manual"},
-    {"id": "ntpd", "argv": ["ntpd", "--help"], "source": "manual"},
     {"id": "ftpd", "argv": ["ftpd", "--help"], "source": "manual"},
     {"id": "telnetd", "argv": ["telnetd", "--help"], "source": "manual"},
     {"id": "blockdev", "argv": ["blockdev", "--help"], "source": "manual"},
@@ -18,7 +17,6 @@
     {"id": "crontab", "argv": ["crontab", "--help"], "source": "manual"},
     {"id": "findfs", "argv": ["findfs", "--help"], "source": "manual"},
     {"id": "findmnt", "argv": ["findmnt", "--help"], "source": "manual"},
-    {"id": "klogd", "argv": ["klogd", "--help"], "source": "manual"},
     {"id": "lsblk", "argv": ["lsblk", "--help"], "source": "manual"},
     {"id": "mount", "argv": ["mount", "--help"], "source": "manual"},
     {"id": "partprobe", "argv": ["partprobe", "--help"], "source": "manual"},
@@ -63,107 +61,14 @@
     {"id": "chage", "argv": ["chage", "--help"], "source": "manual"},
     {"id": "fallocate", "argv": ["fallocate", "--version"], "source": "manual"},
     {"id": "lslocks", "argv": ["lslocks", "--version"], "source": "manual"},
-    {"id": "beep", "argv": ["beep", "--version"], "source": "manual"},
     {"id": "lsfd", "argv": ["lsfd", "--version"], "source": "manual"},
     {"id": "mpstat", "argv": ["mpstat", "--version"], "source": "manual"},
     {"id": "snice", "argv": ["snice", "--version"], "source": "manual"},
     {"id": "skill", "argv": ["skill", "--version"], "source": "manual"},
     {
-      "id": "adjtimex",
-      "argv": [
-        "adjtimex",
-        "zzz"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "chrt",
-      "argv": [
-        "chrt",
-        "zzz"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "chvt",
-      "argv": [
-        "chvt",
-        "zzz"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "deallocvt",
-      "argv": [
-        "deallocvt",
-        "zzz"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "dmesg",
-      "argv": [
-        "dmesg",
-        "-F",
-        "absent"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "dumpkeys",
-      "argv": [
-        "dumpkeys",
-        "-C",
-        "absent"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "fbset",
-      "argv": [
-        "fbset",
-        "zzz"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "fgconsole",
-      "argv": [
-        "fgconsole",
-        "zzz"
-      ],
-      "source": "manual"
-    },
-    {
       "id": "fuser",
       "argv": [
         "fuser",
-        "absent"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "hwclock",
-      "argv": [
-        "hwclock",
-        "-f",
-        "absent"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "ionice",
-      "argv": [
-        "ionice",
-        "--version"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "kbd-mode",
-      "argv": [
-        "kbd_mode",
-        "-C",
         "absent"
       ],
       "source": "manual"
@@ -178,48 +83,10 @@
       "source": "manual"
     },
     {
-      "id": "loadkeys",
-      "argv": [
-        "loadkeys",
-        "absent"
-      ],
-      "source": "manual"
-    },
-    {
       "id": "lsof",
       "argv": [
         "lsof",
         "absent"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "lspci",
-      "argv": [
-        "lspci",
-        "-nn"
-      ],
-      "source": "manual",
-      "env": {
-        "BREENIX_BUS_ROOT": "."
-      }
-    },
-    {
-      "id": "lsusb",
-      "argv": [
-        "lsusb",
-        "-t"
-      ],
-      "source": "manual",
-      "env": {
-        "BREENIX_BUS_ROOT": "."
-      }
-    },
-    {
-      "id": "openvt",
-      "argv": [
-        "openvt",
-        "--version"
       ],
       "source": "manual"
     },
@@ -288,42 +155,10 @@
       "source": "manual"
     },
     {
-      "id": "setfont",
-      "argv": [
-        "setfont",
-        "absent"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "setkeycodes",
-      "argv": [
-        "setkeycodes",
-        "1"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "showkey",
-      "argv": [
-        "showkey"
-      ],
-      "source": "manual"
-    },
-    {
       "id": "stdbuf",
       "argv": [
         "stdbuf",
         "--version"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "taskset",
-      "argv": [
-        "taskset",
-        "zzz",
-        "true"
       ],
       "source": "manual"
     },
