@@ -1113,3 +1113,23 @@ fn system_accounts_omit_the_regular_maximum_age() {
     assert!(db.passwords[lookup(&db.passwords, b"service").unwrap()][4].is_empty());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn wave8_pwunconv_preserves_live_login() {
+    let root = tree("live-unconv", true);
+    let result = convert::run(&root, "pwunconv", true);
+    assert_eq!(
+        result.unwrap_err(),
+        "login requires shadow, use -R with an offline tree"
+    );
+    assert!(original(&root));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn wave8_pwunconv_offline_diagnosis() {
+    let root = tree("offline-unconv", true);
+    convert::run(&root, "pwunconv", false).unwrap();
+    assert_eq!(Db::load(&root).err().unwrap(), "missing shadow");
+    fs::remove_dir_all(root).unwrap();
+}

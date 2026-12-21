@@ -118,7 +118,7 @@ pub(super) fn execute(tool: &str, a: &Args) -> Result<()> {
     match tool {
         "logoutd" => return porttime::run(&root, offline),
         "faillog" => return faillog::run(&root, a),
-        "pwconv" | "pwunconv" | "grpconv" | "grpunconv" => return convert::run(&root, tool),
+        "pwconv" | "pwunconv" | "grpconv" | "grpunconv" => return convert::run(&root, tool, live),
         _ => {}
     }
     if tool == "newgrp" {

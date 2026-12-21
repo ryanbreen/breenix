@@ -2,9 +2,9 @@
 .SH NAME
 pwunconv \- restore password fields to passwd
 .SH SYNOPSIS
-.B pwunconv [OPTIONS]
+.B pwunconv \-R DIR
 .SH DESCRIPTION
-Copy protected passwords to passwd before removing shadow. The public file becomes readable with hashes in it. Aging or administrator fields are lost. Breenix login requires shadow records.
+Copy protected passwords to passwd before removing shadow. The public file becomes readable with hashes in it. Aging or administrator fields are lost. Breenix login requires shadow records. The command refuses the live root, even when selected explicitly. Use pwconv before booting the converted tree.
 .SH OPTIONS
 .TP
 .B \-R, \-\-root DIR

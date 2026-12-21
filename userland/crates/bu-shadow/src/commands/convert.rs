@@ -122,7 +122,10 @@ fn convert(root: &Path, group: bool, undo: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn run(root: &Path, tool: &str) -> Result<()> {
+pub(super) fn run(root: &Path, tool: &str, live: bool) -> Result<()> {
+    if live && tool == "pwunconv" {
+        return Err("login requires shadow, use -R with an offline tree".into());
+    }
     let previous = deferred()?;
     let result = cleanup::journaled(root, || {
         let _lock = ac::Lock::acquire_prefix(root)?;

@@ -349,7 +349,7 @@ Move password fields into shadow.
             ];
             Some((
                 r#"Usage: pwunconv [OPTIONS]
-Restore password fields to passwd.
+Restore password fields to passwd in an offline tree only.
   -R, --root DIR  Select an offline account tree owned by the caller.
   -h, --help  Display this summary.
   --version  Print the program version.
