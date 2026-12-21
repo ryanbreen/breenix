@@ -4,3 +4,5 @@ selected	unsupported	privileged
 excluded	unsupported	privileged
 missing	run	unprivileged
 all	run	unprivileged
+missing-then-real	run	unprivileged
+quiet-missing-then-real	run	unprivileged
