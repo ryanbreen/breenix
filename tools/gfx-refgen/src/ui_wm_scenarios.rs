@@ -35,6 +35,9 @@ fn window(id: u64, title: &str, owner: u32, at: [i64; 2], scale: u32) -> desktop
         owner,
         bounds: [x, y, w, h],
         paint: [reach[0], reach[1], reach[2] - reach[0], reach[3] - reach[1]],
+        // bwm's resize margin (RESIZE_GRAB in its config.rs), input geometry rather than a look
+        // token; the scenario checks carry it through unjudged.
+        input: [x - 8 * s, y - 8 * s, w + 16 * s, h + 16 * s],
         content: [x + border, y + bar + border, SCENE[0] * s, SCENE[1] * s],
         corners: if l.rounded(frame, scale as i32) { i64::from(l.radius) * s } else { 0 },
         chrome: Some(desktop_tree::Chrome { title: [x, y, w, bar], close: control(0), minimize: control(1) }),

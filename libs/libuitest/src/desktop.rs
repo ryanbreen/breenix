@@ -107,8 +107,16 @@ pub fn expect_desktop(expected: &Value, actual: &Value) -> Result<(), String> {
     differs("desktop", expected, actual).map_or(Ok(()), |detail| Err(format!("tree-mismatch: {detail}")))
 }
 
-/// What hides a desktop node: the frames of the windows over it, and the app bar, which bwm
-/// draws over windows. A frame's shadow takes no click.
+/// A rectangle a window's value names, such as its `paint` or `input`.
+fn window_rect(window: &Node, field: &str) -> Result<[i64; 4], String> {
+    let rect: Vec<i64> = window.value[field].as_array().ok_or(format!("desktop window {field} missing"))?
+        .iter().filter_map(Value::as_i64).collect();
+    rect.try_into().map_err(|_| format!("desktop window {field} is not a rectangle"))
+}
+
+/// What hides a desktop node: what takes the clicks of the windows over it (each frame and its
+/// resize margin), and the app bar, which bwm draws over windows. A frame's shadow past the
+/// margin takes no click.
 fn covers(tree: &Tree, key: &str) -> Result<Vec<[i64; 4]>, String> {
     let target = node(tree, key)?;
     let window = if target.role == Role::Window { Some(key) }
@@ -125,9 +133,11 @@ fn covers(tree: &Tree, key: &str) -> Result<Vec<[i64; 4]>, String> {
     let siblings = tree.children.iter().filter(move |node| target.role != Role::Window && node.key != key
         && node.parent.is_some() && node.parent == target.parent
         && { let [nx, ny, nw, nh] = node.bounds; nx >= x && ny >= y && nx + nw <= x + w && ny + nh <= y + h });
-    Ok(windows(tree).map(|(_, node)| node).filter(|node| visible(node) && above(node)).map(|node| node.bounds)
-        .chain(siblings.map(|node| node.bounds))
-        .chain([node(tree, "appbar")?.bounds]).collect())
+    let mut hidden = windows(tree).map(|(_, node)| node).filter(|node| visible(node) && above(node))
+        .map(|node| window_rect(node, "input")).collect::<Result<Vec<_>, _>>()?;
+    hidden.extend(siblings.map(|node| node.bounds));
+    hidden.push(node(tree, "appbar")?.bounds);
+    Ok(hidden)
 }
 
 /// Where to press a part of the desktop: the middle of its largest exposed rectangle.
@@ -163,9 +173,7 @@ pub fn client_pixels(tree: &Tree, window: u64, screen: Frame<'_>, expected: impl
     let mut hidden = vec![node(tree, "appbar")?.bounds];
     for (_, other) in windows(tree).filter(|(_, other)| visible(other)
         && other.value["z"].as_u64().is_some_and(|other| other > z)) {
-        let paint: Vec<i64> = other.value["paint"].as_array().ok_or("desktop window paint missing")?
-            .iter().filter_map(Value::as_i64).collect();
-        hidden.push(paint.try_into().map_err(|_| "desktop window paint is not a rectangle")?);
+        hidden.push(window_rect(other, "paint")?);
     }
     hidden.extend(tree.children.iter().find(|node| node.key == "pointer").map(|node| node.bounds));
     hidden.extend(cut_corners(tree, window)?);

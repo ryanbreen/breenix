@@ -74,7 +74,7 @@ pub fn desktop(
             || n.flags != flags
             || n.value
                 != json!({"id":ids[index],"owner":owners[index],"z":z,
-                "minimized":false,"chromeless":false,"paint":n.value["paint"]})
+                "minimized":false,"chromeless":false,"paint":n.value["paint"],"input":n.value["input"]})
         {
             return Err(mismatch("title/bounds/z/focus/owner"));
         }

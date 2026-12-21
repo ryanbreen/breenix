@@ -18,6 +18,9 @@ pub(super) struct WindowState<'a> {
     pub bounds: Bounds,
     /// Everything the window paints: the frame and the shadow around it.
     pub paint: Bounds,
+    /// What takes the window's clicks: the frame and, for a framed window, the resize margin
+    /// around it.
+    pub input: Bounds,
     /// The client's pixels.
     pub content: Bounds,
     /// The side of the squares at the frame's corners that its curve cuts.
@@ -73,7 +76,8 @@ pub(super) fn build<'a>(stack: &Stack, windows: impl IntoIterator<Item = WindowS
         let key = format!("window-{id}");
         let title = if win.chrome.is_none() { win.title.strip_prefix('\x01').unwrap_or(win.title) } else { win.title };
         children.push(node(key.clone(), "desktop", Role::Window, title,
-            json!({"id":id,"owner":win.owner,"z":z,"minimized":minimized,"chromeless":win.chrome.is_none(),"paint":win.paint}),
+            json!({"id":id,"owner":win.owner,"z":z,"minimized":minimized,"chromeless":win.chrome.is_none(),"paint":win.paint,
+                "input":win.input}),
             win.bounds, !minimized, stack.focus() == Some(*id)));
         let mut part = |name: &str, role, label: &str, value, bounds| {
             parts.push(node(format!("{name}-{id}"), &key, role, label, value, bounds, !minimized, false));

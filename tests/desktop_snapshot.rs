@@ -19,12 +19,12 @@ use stack::Stack;
 const SCREEN: [i64; 2] = [400, 300];
 const CLIENT: [i64; 2] = [160, 100];
 
-/// Chrome sizes: the title bar, the frame, the corner, the shadow, and the bars.
+/// Chrome sizes: the title bar, the frame, the corner, the shadow, the bars, and the resize margin.
 #[derive(Clone, Copy)]
-struct Sizes { title: i64, border: i64, corner: i64, shadow: i64, bar: i64 }
+struct Sizes { title: i64, border: i64, corner: i64, shadow: i64, bar: i64, grab: i64 }
 const SIZES: [Sizes; 2] = [
-    Sizes { title: 20, border: 2, corner: 8, shadow: 12, bar: 20 },
-    Sizes { title: 31, border: 5, corner: 15, shadow: 25, bar: 28 },
+    Sizes { title: 20, border: 2, corner: 8, shadow: 12, bar: 20, grab: 4 },
+    Sizes { title: 31, border: 5, corner: 15, shadow: 25, bar: 28, grab: 8 },
 ];
 
 impl Sizes {
@@ -34,17 +34,21 @@ impl Sizes {
         let button = |place: i64| [x + frame[2] - place * 14, y + 4, 10, 10];
         WindowState { id, title, owner: 100 + id as u32, bounds: frame,
             paint: [x - s, y - s, frame[2] + 2 * s, frame[3] + 2 * s],
+            input: [x - self.grab, y - self.grab, frame[2] + 2 * self.grab, frame[3] + 2 * self.grab],
             content: [x + b, y + t + b, CLIENT[0], CLIENT[1]], corners: self.corner,
             chrome: Some(Chrome { title: [x, y, frame[2], t], close: button(1), minimize: button(2) }) }
     }
 
     /// Two overlapping windows, "Lower" at (30, 40) and "Upper" 50 pixels along each axis.
-    fn desktop(self, stack: &Stack, clock: &str) -> Tree {
+    fn desktop(self, stack: &Stack, clock: &str) -> Tree { self.pair(stack, clock, [80, 90]) }
+
+    /// "Lower" at (30, 40) and "Upper" at `upper`.
+    fn pair(self, stack: &Stack, clock: &str, upper: [i64; 2]) -> Tree {
         let bar = self.bar;
         let bars = Bars { taskbar: [0, 0, SCREEN[0], bar], clock, clock_bounds: [300, 0, 90, bar - 1],
             appbar: [0, SCREEN[1] - bar, SCREEN[0], bar],
             buttons: vec![(1, [4, SCREEN[1] - bar + 2, 50, 14]), (2, [60, SCREEN[1] - bar + 2, 50, 14])] };
-        desktop_tree::build(stack, [self.window(1, "Lower", [30, 40]), self.window(2, "Upper", [80, 90])],
+        desktop_tree::build(stack, [self.window(1, "Lower", [30, 40]), self.window(2, "Upper", upper)],
             &bars, Some(("arrow", [380, 60, 12, 18])), SCREEN, 5)
     }
 }
@@ -170,6 +174,26 @@ fn a_press_lands_on_the_exposed_part_and_never_on_a_window_over_it() {
         let tree = sizes.desktop(&stack, "");
         assert!(desktop_point(&tree, "close-2").is_err(), "a minimized window's control took a press");
         inside(&tree, "app-2");
+    }
+}
+
+#[test]
+fn a_press_stays_out_of_the_resize_margin_of_a_window_over_it() {
+    // The upper window's margin takes clicks beside its frame: a press on the lower window's
+    // close control there resized the upper window instead.
+    for sizes in SIZES {
+        let close = |tree: &Tree| tree.children.iter().find(|node| node.key == "close-1").unwrap().bounds;
+        let lower = close(&sizes.pair(&two(), "", [80, 90]));
+        // Upper's frame starts past the control's middle, its margin reaching back over it.
+        let tree = sizes.pair(&two(), "", [lower[0] + sizes.grab * 3 / 2, 40]);
+        desktop_snapshot(&tree).unwrap();
+        let (x, y) = desktop_point(&tree, "close-1").unwrap();
+        let (x, y) = (i64::from(x), i64::from(y));
+        let [cx, cy, cw, ch] = close(&tree);
+        assert!(x >= cx && x < cx + cw && y >= cy && y < cy + ch, "({x}, {y}) is off close-1");
+        let input: Vec<i64> = tree.children[1].value["input"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
+        assert!(!(x >= input[0] && x < input[0] + input[2] && y >= input[1] && y < input[1] + input[3]),
+            "the press ({x}, {y}) is in the upper window's input {input:?}");
     }
 }
 

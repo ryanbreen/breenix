@@ -135,10 +135,10 @@ fn canned_stack_reports_literal_windows_in_policy_order() {
     stack.adopt(&[(7, 1, false, true, false), (42, 0, true, false, true)]);
     // Metadata discovery order intentionally differs from stacking order.
     let windows = [
-        WindowState { id: 7, title: "Editor", owner: 81, bounds: [1000, 70, 320, 200], paint: [990, 65, 340, 220],
+        WindowState { id: 7, title: "Editor", owner: 81, bounds: [1000, 70, 320, 200], paint: [990, 65, 340, 220], input: [992, 62, 336, 216],
             content: [1003, 95, 314, 172], corners: 9, chrome: Some(Chrome {
                 title: [1000, 70, 320, 22], close: [1290, 73, 16, 16], minimize: [1260, 73, 16, 16] }) },
-        WindowState { id: 42, title: "\x01Palette", owner: 82, bounds: [-10, 20, 100, 80], paint: [-10, 20, 100, 80],
+        WindowState { id: 42, title: "\x01Palette", owner: 82, bounds: [-10, 20, 100, 80], paint: [-10, 20, 100, 80], input: [-10, 20, 100, 80],
             content: [-10, 20, 100, 80], corners: 0, chrome: None },
     ];
     let tree = build(&stack, windows, &bars(vec![(7, [4, 775, 60, 20])]), Some(("arrow", [600, 400, 12, 18])), [1280, 800], 91);
@@ -149,13 +149,13 @@ fn canned_stack_reports_literal_windows_in_policy_order() {
     let [lower, upper, rest @ ..] = &tree.children[..] else { unreachable!() };
     assert_eq!((&*lower.key, lower.parent.as_deref(), lower.role, &*lower.name),
         ("window-42", Some("desktop"), Role::Window, "Palette"));
-    assert_eq!(lower.value, serde_json::json!({"id":42,"owner":82,"z":0,"minimized":true,"chromeless":true,"paint":[-10,20,100,80]}));
+    assert_eq!(lower.value, serde_json::json!({"id":42,"owner":82,"z":0,"minimized":true,"chromeless":true,"paint":[-10,20,100,80],"input":[-10,20,100,80]}));
     assert_eq!(lower.bounds, [-10,20,100,80]);
     assert_eq!(lower.clip, [0,20,0,0]);
     assert_eq!(lower.flags, [Flag::Enabled]);
     assert_eq!((&*upper.key, upper.parent.as_deref(), upper.role, &*upper.name),
         ("window-7", Some("desktop"), Role::Window, "Editor"));
-    assert_eq!(upper.value, serde_json::json!({"id":7,"owner":81,"z":1,"minimized":false,"chromeless":false,"paint":[990,65,340,220]}));
+    assert_eq!(upper.value, serde_json::json!({"id":7,"owner":81,"z":1,"minimized":false,"chromeless":false,"paint":[990,65,340,220],"input":[992,62,336,216]}));
     assert_eq!(upper.bounds, [1000,70,320,200]);
     assert_eq!(upper.clip, [1000,70,280,200]);
     assert_eq!(upper.flags, [Flag::Enabled, Flag::Visible, Flag::Focused]);

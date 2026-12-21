@@ -73,6 +73,7 @@ fn state(win: &super::desk::Window) -> WindowState<'_> {
         owner: win.owner_pid,
         bounds: bounds(win.frame()),
         paint: bounds([x0, y0, x1, y1]),
+        input: bounds(win.input()),
         content: bounds(win.content_rect()),
         corners: i64::from(win.corners()),
         chrome: (!win.chromeless).then(|| Chrome {
