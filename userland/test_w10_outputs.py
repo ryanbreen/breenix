@@ -1,7 +1,9 @@
 """Run with the command binaries in target/debug or the directory in BIN."""
 import os
 from pathlib import Path
+import pty
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -58,3 +60,26 @@ class Commands(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(run("fadvise", "-a", "willneed", __file__).returncode, 1)
         self.assertEqual(run("fadvise", "-l", "9007199254740992K", __file__).returncode, 1)
+
+    def test_process_group(self):
+        # The PTY session leader must launch a child. Running setpgid
+        # directly as the leader would satisfy both checks before exec.
+        for foreground in (False, True):
+            with self.subTest(foreground=foreground):
+                pid, master = pty.fork()
+                if pid == 0:
+                    probe = ("import os, sys; "
+                             "sys.exit(0 if os.getpid() == os.getpgrp() and "
+                             "(os.tcgetpgrp(0) == os.getpgrp()) == "
+                             f"{foreground} else 1)")
+                    flags = ["-f"] if foreground else []
+                    try:
+                        result = subprocess.run([BIN / "setpgid", *flags,
+                                                 sys.executable, "-c", probe], timeout=10)
+                        os._exit(0 if result.returncode == 0 else 1)
+                    except Exception:
+                        os._exit(2)
+                try:
+                    self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0)
+                finally:
+                    os.close(master)
