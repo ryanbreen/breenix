@@ -40,8 +40,7 @@ pub(crate) fn absolute_prefix(program: &str, args: &[OsString]) -> (Vec<OsString
         let mut full = b"/work/".to_vec();
         full.extend_from_slice(bytes);
         restore.push((full.clone(), bytes.to_vec()));
-        // SAFETY: the bytes join an ASCII prefix to an OsStr's encoded bytes.
-        unsafe { OsString::from_encoded_bytes_unchecked(full) }
+        bu_sys::os_string(full)
     };
     let mut next_is_prefix = false;
     for arg in args {
@@ -56,8 +55,7 @@ pub(crate) fn absolute_prefix(program: &str, args: &[OsString]) -> (Vec<OsString
             out.push(arg.clone());
             next_is_prefix = true;
         } else if let Some(path) = bytes.strip_prefix(b"--prefix=") {
-            // SAFETY: a suffix after an ASCII '=' of an OsStr's encoded bytes.
-            let path = unsafe { OsStr::from_encoded_bytes_unchecked(path) };
+            let path = bu_sys::os_str(path);
             let mut joined = OsString::from("--prefix=");
             joined.push(absolute(path));
             out.push(joined);
@@ -115,5 +113,21 @@ mod tests {
         restore(&mut stream, &pairs);
         assert_eq!(stream, b"(db//home/test) x/y dbx");
         assert_eq!(absolute_prefix("gpasswd", &args).0, args);
+    }
+
+    #[test]
+    fn prefixes_that_are_not_utf8_keep_their_bytes() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let args = vec![
+            OsString::from("-P"),
+            OsString::from_vec(b"d\xffb".to_vec()),
+            OsString::from_vec(b"--prefix=x\xfe".to_vec()),
+        ];
+        let (out, pairs) = absolute_prefix("useradd", &args);
+        let bytes: Vec<&[u8]> = out.iter().map(|a| a.as_bytes()).collect();
+        assert_eq!(bytes, [&b"-P"[..], b"/work/d\xffb", b"--prefix=/work/x\xfe"]);
+        let mut stream = b"/work/d\xffb /work/x\xfe".to_vec();
+        restore(&mut stream, &pairs);
+        assert_eq!(stream, b"d\xffb x\xfe");
     }
 }

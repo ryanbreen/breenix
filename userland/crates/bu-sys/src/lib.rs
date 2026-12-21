@@ -9,6 +9,18 @@ pub fn wipe<T: Copy + Default>(buffer: &mut [T]) {
     }
 }
 
+/// The OS string made of exactly these bytes. Names, arguments, and the
+/// environment are arbitrary bytes on every target this crate serves, so no
+/// byte is lost or replaced.
+pub fn os_string(bytes: Vec<u8>) -> std::ffi::OsString {
+    std::os::unix::ffi::OsStringExt::from_vec(bytes)
+}
+
+/// The OS string slice made of exactly these bytes, as for [`os_string`].
+pub fn os_str(bytes: &[u8]) -> &std::ffi::OsStr {
+    std::os::unix::ffi::OsStrExt::from_bytes(bytes)
+}
+
 pub mod accounts;
 pub mod configuration;
 pub mod console;

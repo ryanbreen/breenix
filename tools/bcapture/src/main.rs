@@ -1,3 +1,5 @@
+// Byte conversions that need unsafe code come from bu-sys (DEV-498).
+#![forbid(unsafe_code)]
 use bu_case::{Case, Fixture, Goldens, Stdout, Suite, MAX_OUTPUT};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
