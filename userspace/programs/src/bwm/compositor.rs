@@ -6,8 +6,9 @@
 //! userspace: within each damaged rectangle of its persistent scene target C, the desktop,
 //! then each window bottom to top (its shadow blended over what lies beneath, its frame's
 //! rounded outline from D, its content from the alias inside that outline, and the curve of
-//! its border), the app bar from D and the pointer on top. Each of those is encoded only where
-//! no opaque part of a window above it, or the app bar, covers it. The stream ends with the copy of C into
+//! its border), the app bar from D and the pointer on top. The desktop and each window are
+//! encoded within the bounds of what the app bar and the opaque parts of the windows above
+//! leave of them, and not at all where those cover them. The stream ends with the copy of C into
 //! whichever of the two scanout targets A and B is not shown. COMPOSITE (window op 19)
 //! validates and submits that stream, waits for it and presents the target. No client pixel
 //! passes through the CPU.
@@ -35,7 +36,7 @@ const ADMISSION_WAIT_MS: u32 = 5000;
 /// Bound each of the two independent readback buffers, while amortizing transfer
 /// setup over larger rectangles than the former 32-row calls.
 const CHECK_BAND_BYTES: u32 = 4 * 1024 * 1024;
-/// The most pieces a layer's visible region may split into before it is drawn whole.
+/// The most pieces the still-visible region may split into before it is taken as its bounds.
 const MAX_VISIBLE_PARTS: usize = 32;
 
 /// How long one composite retries a snapshot that went stale or busy.
@@ -554,16 +555,15 @@ impl Compositor {
         for &d in rects {
             out.extend([cmd::SCISSOR, 6, d[0] as u32, d[1] as u32, d[2] as u32, d[3] as u32]);
             let (shown, desktop_shown) = self.visible(d, layers, &contents);
-            for &v in &desktop_shown {
+            if let Some(v) = desktop_shown {
                 copy(out, desktop, [0, 0], [0, 0, w, h], v);
             }
-            for ((layer, content), parts) in layers.iter().zip(&contents).zip(&shown) {
-                for &v in parts {
-                    match layer.frame {
-                        Some(frame) => self.encode_window(out, frame, *content, v),
-                        None => if let Some((sample, r)) = *content {
-                            copy(out, sample, [r[0], r[1]], r, v);
-                        }
+            for ((layer, content), v) in layers.iter().zip(&contents).zip(shown) {
+                let Some(v) = v else { continue };
+                match layer.frame {
+                    Some(frame) => self.encode_window(out, frame, *content, v),
+                    None => if let Some((sample, r)) = *content {
+                        copy(out, sample, [r[0], r[1]], r, v);
                     }
                 }
             }
@@ -585,22 +585,26 @@ impl Compositor {
         encode::copy(out, self.scene, [0, 0, self.width, self.height], self.scanout[self.next], [0, 0]);
     }
 
-    /// What of `d` each layer, and the desktop beneath them, can still show: `d` less the app
-    /// bar and the opaque parts of the layers above. On virgl a piece of a shadow, a border
-    /// curve or a corner run is a draw of its own, so a layer is encoded where it shows. A
-    /// region split past `MAX_VISIBLE_PARTS` is drawn whole; drawing more is safe.
-    fn visible(&self, d: [i32; 4], layers: &[Layer], contents: &[Option<(u64, [i32; 4])>]) -> (Vec<Vec<[i32; 4]>>, Vec<[i32; 4]>) {
+    /// The part of `d` to encode each layer in, and the desktop beneath them: the bounds of what
+    /// `d` less the app bar and the opaque parts of the layers above leaves showing, when some
+    /// of it shows. On virgl a piece of a shadow, a border curve or a corner run is a draw of
+    /// its own, so a layer is encoded once, inside those bounds. Drawing a layer where a window
+    /// above covers it is safe, since the topmost window opaque at a pixel draws there later;
+    /// so is a region split past `MAX_VISIBLE_PARTS`, which is taken whole as its bounds.
+    fn visible(&self, d: [i32; 4], layers: &[Layer], contents: &[Option<(u64, [i32; 4])>]) -> (Vec<Option<[i32; 4]>>, Option<[i32; 4]>) {
         let mut open = vec![d];
         subtract_rect(&mut open, [0, self.appbar_top, self.width as i32, self.height as i32]);
-        let mut shown = vec![Vec::new(); layers.len()];
+        let mut shown = vec![None; layers.len()];
         for (index, (layer, content)) in layers.iter().zip(contents).enumerate().rev() {
-            shown[index] = if open.len() > MAX_VISIBLE_PARTS { vec![d] } else { open.clone() };
+            shown[index] = bounds(&open);
             for cover in self.opaque(layer, *content) {
                 subtract_rect(&mut open, cover);
             }
+            if open.len() > MAX_VISIBLE_PARTS {
+                open = bounds(&open).into_iter().collect();
+            }
         }
-        if open.len() > MAX_VISIBLE_PARTS { open = vec![d]; }
-        (shown, open)
+        (shown, bounds(&open))
     }
 
     /// The parts of a layer a frame paints opaquely, whatever lies beneath: a frame's outline
@@ -1029,6 +1033,11 @@ fn content_rect(layer: &Layer, windows: &[wabi::SceneWindow]) -> Option<(u64, [i
     let [x, y, cw, ch] = layer.content;
     let (w, h) = (cw.min(s.width as i32), ch.min(s.height as i32));
     (w > 0 && h > 0).then_some((s.sample, [x, y, x + w, y + h]))
+}
+
+/// The bounding rectangle of `rects`, when the slice holds at least one.
+fn bounds(rects: &[[i32; 4]]) -> Option<[i32; 4]> {
+    rects.iter().copied().reduce(|a, r| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])])
 }
 
 fn intersect(a: [i32; 4], b: [i32; 4]) -> Option<[i32; 4]> {

@@ -59,7 +59,7 @@ impl Compositor {
  fn damage_rects(&self,_:bool,_:&[[i32;4]],_:&[wabi::Rect])->Vec<[i32;4]>{vec![[0,0,128,80]]}
  fn encode_window(&self,_:&mut Vec<u32>,_:Frame,_:Option<(u64,[i32;4])>,_:[i32;4]){panic!("the fixture's window has no frame")}
  // Occlusion is bwm_occlusion's subject: here the layers and the desktop draw the whole of `d`.
- fn visible(&self,d:[i32;4],layers:&[Layer],_:&[Option<(u64,[i32;4])>])->(Vec<Vec<[i32;4]>>,Vec<[i32;4]>){(vec![vec![d];layers.len()],vec![d])}
+ fn visible(&self,d:[i32;4],layers:&[Layer],_:&[Option<(u64,[i32;4])>])->(Vec<Option<[i32;4]>>,Option<[i32;4]>){(vec![Some(d);layers.len()],Some(d))}
  // COMPOSE_METHODS
 }
 // CONTENT_RECT
