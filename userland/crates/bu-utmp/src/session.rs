@@ -76,7 +76,11 @@ impl Store<'_> {
     }
 
     pub fn refused(&self, origin: &Origin<'_>, pid: u32, user: &[u8]) -> io::Result<()> {
-        append_within(&self.path(FAILED), &origin.record(LOGIN, pid, user), LOGIN_WAIT)
+        append_within(
+            &self.path(FAILED),
+            &origin.record(LOGIN, pid, user),
+            LOGIN_WAIT,
+        )
     }
 
     /// The account's last login, replaced by this one.
@@ -128,7 +132,10 @@ mod tests {
         });
 
         // init closes the row first, so the next getty adds no second logout.
-        sweep(&dir.join("run/utmp"), &dir.join("var/log/wtmp"), |pid| pid == 9).unwrap();
+        sweep(&dir.join("run/utmp"), &dir.join("var/log/wtmp"), |pid| {
+            pid == 9
+        })
+        .unwrap();
         store.ended(&line).unwrap();
         let history = read(&fs::read(dir.join("var/log/wtmp")).unwrap()).unwrap();
         let logouts = history.iter().filter(|row| row.kind == DEAD).count();

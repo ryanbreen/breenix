@@ -65,6 +65,42 @@
       "tree": [
         "disk"
       ]
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing-bytes",
+      "argv": [
+        {
+          "hex": "61ff62"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "zeros",
+      "argv": [
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "zeros"
+    },
+    {
+      "id": "too-long",
+      "argv": [
+        "disk",
+        "ABCDEFGHIJKL"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "tree": [
+        "disk"
+      ]
     }
   ]
 }

@@ -2,6 +2,7 @@
 addgroup
 addr2line
 adduser
+adjtimex
 agetty
 anacron
 ar
@@ -16,8 +17,10 @@ base64
 basename
 basenc
 bc
+beep
 bits
 blkid
+blockdev
 bracket
 bunzip2
 bzcat
@@ -34,6 +37,7 @@ chmod
 chown
 chpasswd
 chroot
+chrt
 chsh
 cksum
 clear
@@ -64,6 +68,7 @@ dig
 dir
 dircolors
 dirname
+dmesg
 dnsdomainname
 domainname
 dos2unix
@@ -87,6 +92,7 @@ expand
 expr
 factor
 faillog
+fallocate
 false
 fatlabel
 fdisk
@@ -94,6 +100,8 @@ fgrep
 file
 fincore
 find
+findfs
+findmnt
 flock
 fmt
 fold
@@ -135,6 +143,7 @@ hexedit
 host
 hostid
 hostname
+hwclock
 iconv
 id
 ifconfig
@@ -144,6 +153,7 @@ inetd
 infocmp
 infotocap
 install
+ionice
 ip
 ipcalc
 ipcrm
@@ -153,6 +163,10 @@ isosize
 join
 kill
 killall
+klogd
+last
+lastb
+lastlog
 ldd
 less
 lessecho
@@ -169,9 +183,15 @@ logrotate
 logsave
 look
 ls
+lsblk
 lscpu
+lsfd
 lsipc
 lsirq
+lslocks
+lsof
+lspci
+lsusb
 lzcat
 lzma
 lzop
@@ -195,6 +215,7 @@ mknod
 mkpasswd
 mktemp
 more
+mount
 mountpoint
 mv
 namei
@@ -212,10 +233,12 @@ nohup
 nologin
 nproc
 nslookup
+ntpd
 numfmt
 objcopy
 objdump
 od
+partprobe
 passwd
 paste
 patch
@@ -305,6 +328,7 @@ tabs
 tac
 tail
 tar
+taskset
 tee
 telnet
 test
@@ -331,6 +355,7 @@ tty
 tune2fs
 tzselect
 ul
+umount
 uname
 uncompress
 unexpand
@@ -449,6 +474,7 @@ crates/bu-quote
 crates/bu-regex
 crates/bu-roff
 crates/bu-run
+crates/bu-sched
 crates/bu-screen
 crates/bu-shadow
 crates/bu-sudoers

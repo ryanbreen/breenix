@@ -1,6 +1,6 @@
 //! Board interface from the published BusyBox adjtimex manual. Breenix
 //! applies a microsecond offset with adjtimex(2)'s finite single-shot slew.
-use bu_machine::timex::{self, Request, State};
+use bu_sys::klog::{self as timex, Request, State};
 use std::{
     ffi::{OsStr, OsString},
     io::{self, Write},

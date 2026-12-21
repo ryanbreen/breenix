@@ -13,6 +13,24 @@
         "-"
       ],
       "source": "manual"
+    },
+    {
+      "id": "bad-level",
+      "argv": [
+        "-c",
+        "9"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bytes-level",
+      "argv": [
+        "-c",
+        {
+          "hex": "61ff"
+        }
+      ],
+      "source": "gnu"
     }
   ]
 }

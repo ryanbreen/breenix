@@ -169,11 +169,35 @@ pub fn read(path: &OsStr, info: bool) -> io::Result<Vec<Mount>> {
     File::open(path)?.take(LIMIT + 1).read_to_end(&mut data)?;
     parse(&data, info)
 }
+#[cfg(any(target_os = "breenix", target_os = "linux"))]
 pub fn mounts() -> io::Result<Vec<Mount>> {
     match read(OsStr::new("/proc/self/mountinfo"), true) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => read(OsStr::new("/proc/mounts"), false),
         other => other,
     }
+}
+/// macOS and FreeBSD list mounts through getmntinfo(3), which gives each
+/// one's source, target, and type. The fields it does not give stay empty,
+/// the root within the mounted file system included.
+#[cfg(not(any(target_os = "breenix", target_os = "linux")))]
+pub fn mounts() -> io::Result<Vec<Mount>> {
+    Ok(bu_sys::mounts()?
+        .into_iter()
+        .map(|m| Mount {
+            id: None,
+            parent: None,
+            device: None,
+            root: OsString::new(),
+            source: m.source,
+            target: m.target,
+            kind: m.kind,
+            options: OsString::new(),
+            vfs: OsString::new(),
+            super_options: OsString::new(),
+            propagation: "",
+            pass: 0,
+        })
+        .collect())
 }
 /// Children before parents, including stacked mounts. Without IDs use path components.
 pub fn descendants(rows: &[Mount], base: usize) -> Vec<usize> {

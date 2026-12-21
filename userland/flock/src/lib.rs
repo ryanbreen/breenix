@@ -109,7 +109,13 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<i32> {
         if tail.is_empty() {
             (number(path), tail)
         } else {
-            file = open(path).unwrap_or_else(|e| fail("flock", file_error(&e), 66));
+            file = open(path).unwrap_or_else(|e| {
+                let mut message = std::ffi::OsString::from("cannot open lock file ");
+                message.push(path);
+                message.push(": ");
+                message.push(file_error(&e));
+                fail("flock", message, 66)
+            });
             (file.as_raw_fd(), tail)
         }
     };

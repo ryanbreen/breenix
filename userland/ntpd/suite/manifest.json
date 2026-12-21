@@ -24,6 +24,32 @@
       "fixture": "full",
       "source": "manual",
       "env": {"LOOPBACK_PEER":"1"}
+    },
+    {
+      "id": "minsane",
+      "argv": [
+        "-q",
+        "-c",
+        "sane.conf"
+      ],
+      "source": "manual",
+      "fixture": "sane",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "foreground",
+      "argv": [
+        "-n",
+        "-c",
+        "full.conf"
+      ],
+      "source": "manual",
+      "fixture": "full",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
     }
   ]
 }

@@ -43,6 +43,9 @@ pub enum ObjectKind {
     Set(Vec<JsValue>),
     /// A command function resolved from PATH (stores the command name).
     CommandFunction(StringId),
+    /// A property getter (index into native function table). Reading the
+    /// property that holds it calls the function with no arguments.
+    NativeGetter(u32),
 }
 
 /// The state of a Promise.
@@ -164,6 +167,17 @@ impl JsObject {
     pub fn new_native_function(native_index: u32) -> Self {
         Self {
             kind: ObjectKind::NativeFunction(native_index),
+            properties: Vec::new(),
+            elements: Vec::new(),
+            prototype: None,
+            marked: false,
+        }
+    }
+
+    /// Create a property getter backed by a native function.
+    pub fn new_native_getter(native_index: u32) -> Self {
+        Self {
+            kind: ObjectKind::NativeGetter(native_index),
             properties: Vec::new(),
             elements: Vec::new(),
             prototype: None,

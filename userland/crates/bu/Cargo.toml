@@ -137,6 +137,17 @@ fsck-minix = { path = "../../fsck-minix" }
 mkfs = { path = "../../mkfs" }
 mkfs-minix = { path = "../../mkfs-minix" }
 mountpoint = { path = "../../mountpoint" }
+blockdev = { path = "../../blockdev" }
+findfs = { path = "../../findfs" }
+findmnt = { path = "../../findmnt" }
+lsblk = { path = "../../lsblk" }
+mount = { path = "../../mount" }
+partprobe = { path = "../../partprobe" }
+umount = { path = "../../umount" }
+fallocate = { path = "../../fallocate" }
+lslocks = { path = "../../lslocks" }
+lsfd = { path = "../../lsfd" }
+lsof = { path = "../../lsof" }
 wipefs = { path = "../../wipefs" }
 logger = { path = "../../logger" }
 run-parts = { path = "../../run-parts" }
@@ -420,6 +431,20 @@ ifup = { path = "../../ifup" }
 ip = { path = "../../ip" }
 netstat = { path = "../../netstat" }
 route = { path = "../../route" }
+ntpd = { path = "../../ntpd" }
+klogd = { path = "../../klogd" }
+beep = { path = "../../beep" }
+adjtimex = { path = "../../adjtimex" }
+chrt = { path = "../../chrt" }
+dmesg = { path = "../../dmesg" }
+hwclock = { path = "../../hwclock" }
+ionice = { path = "../../ionice" }
+lspci = { path = "../../lspci" }
+lsusb = { path = "../../lsusb" }
+taskset = { path = "../../taskset" }
+last = { path = "../../last" }
+lastb = { path = "../../lastb" }
+lastlog = { path = "../../lastlog" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
@@ -430,24 +455,11 @@ prlimit = { path = "../../prlimit" }
 switch_root = { path = "../../switch_root" }
 telinit = { path = "../../telinit" }
 cron = { path = "../../cron" }
-ntpd = { path = "../../ntpd" }
-blockdev = { path = "../../blockdev" }
-findfs = { path = "../../findfs" }
-findmnt = { path = "../../findmnt" }
-lsblk = { path = "../../lsblk" }
-mount = { path = "../../mount" }
-partprobe = { path = "../../partprobe" }
-umount = { path = "../../umount" }
 telnetd = { path = "../../telnetd" }
 ftpd = { path = "../../ftpd" }
 crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
-klogd = { path = "../../klogd" }
 start-stop-daemon = { path = "../../start-stop-daemon" }
-fallocate = { path = "../../fallocate" }
-lslocks = { path = "../../lslocks" }
-beep = { path = "../../beep" }
-lsfd = { path = "../../lsfd" }
 iostat = { path = "../../iostat" }
 pidstat = { path = "../../pidstat" }
 sa1 = { path = "../../sa1" }
@@ -456,8 +468,6 @@ sadc = { path = "../../sadc" }
 sadf = { path = "../../sadf" }
 sar = { path = "../../sar" }
 mpstat = { path = "../../mpstat" }
-last = { path = "../../last" }
-lastb = { path = "../../lastb" }
 shutdown = { path = "../../shutdown" }
 reboot = { path = "../../reboot" }
 halt = { path = "../../halt" }
@@ -465,30 +475,20 @@ poweroff = { path = "../../poweroff" }
 killall5 = { path = "../../killall5" }
 watchdog = { path = "../../watchdog" }
 runlevel = { path = "../../runlevel" }
-lastlog = { path = "../../lastlog" }
 expiry = { path = "../../expiry" }
 lslogins = { path = "../../lslogins" }
 logoutd = { path = "../../logoutd" }
-adjtimex = { path = "../../adjtimex" }
-chrt = { path = "../../chrt" }
 chvt = { path = "../../chvt" }
 deallocvt = { path = "../../deallocvt" }
-dmesg = { path = "../../dmesg" }
 dumpkeys = { path = "../../dumpkeys" }
 fbset = { path = "../../fbset" }
 fgconsole = { path = "../../fgconsole" }
-hwclock = { path = "../../hwclock" }
-ionice = { path = "../../ionice" }
 kbd_mode = { path = "../../kbd_mode" }
 loadkeys = { path = "../../loadkeys" }
-lsof = { path = "../../lsof" }
-lspci = { path = "../../lspci" }
-lsusb = { path = "../../lsusb" }
 openvt = { path = "../../openvt" }
 setfont = { path = "../../setfont" }
 setkeycodes = { path = "../../setkeycodes" }
 showkey = { path = "../../showkey" }
-taskset = { path = "../../taskset" }
 
 [[test]]
 name = "entry"

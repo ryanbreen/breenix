@@ -379,11 +379,7 @@ pub(super) fn run(args: &[OsString], out: &mut impl Write) -> Result<u8> {
         return Err(usage("conflicting repair modes"));
     }
     writeln!(out, "fsck.fat 4.2 (2021-01-31)")?;
-    let mut f = if readonly {
-        File::open(path)?
-    } else {
-        bu_probe::image(Path::new(path), true)?
-    };
+    let mut f = open(path, !readonly)?;
     let mut disk = Disk::load(&mut f)?;
     if has("v") {
         disk.verbose(out)?

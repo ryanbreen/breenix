@@ -1,0 +1,14 @@
+[package]
+name = "libbsh"
+version = "0.1.0"
+edition = "2021"
+description = "The Breenish shell: /bin/bsh in userspace/programs, and btest's adapter in userland/crates/bsh"
+
+[dependencies]
+breenish-js = { path = "../breenish-js" }
+bu-locale = { path = "../../userland/crates/bu-locale" }
+bu-sys = { path = "../../userland/crates/bu-sys" }
+libbreenix = { path = "../libbreenix", features = ["std"] }
+
+# Keep stable Cargo from loading the kernel workspace through this path dependency.
+[workspace]

@@ -6,7 +6,7 @@ use std::{
     process::ExitCode,
 };
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    bu_utmp::cli::command(
+    bu_utmp::cli::command_with_hint(
         "users",
         env!("CARGO_PKG_VERSION"),
         &argv.skip(1).collect::<Vec<_>>(),
@@ -16,10 +16,10 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         ],
         "[FILE]\nList active login names in sorted order, once per session.",
         |p| {
-            if p.operands.len() > 1 {
-                return Err(bu_utmp::cli::extra());
+            if let [_, extra, ..] = p.operands.as_slice() {
+                return Err(bu_utmp::cli::extra_operand(extra));
             }
-            let mut names: Vec<_> = bu_utmp::current(p.operands.first().copied())?
+            let mut names: Vec<_> = bu_utmp::listing(p.operands.first().copied())?
                 .into_iter()
                 .filter(bu_utmp::Record::active)
                 .map(|r| r.user)

@@ -7,7 +7,7 @@
 # Breenix's profiles. Edit this file and userland/Cargo.toml together until the cut;
 # the guard (scripts/wonderland-import.py --check) holds them equal.
 [workspace]
-members = ["bbench", "bsshd", "btest", "demos", "init", "setconsole", "setlogcons"]
+members = ["bbench", "bsshd", "btest", "crates/bsh", "demos", "init", "setconsole", "setlogcons"]
 
 # Breenix's overlay starts here: scripts/wonderland-import.py appends the tables of
 # userland/Cargo.breenix.toml after Breenix Wonderland's manifest. Change them there,
