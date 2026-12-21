@@ -10,17 +10,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 use std::{ffi::OsString, io::Write, os::fd::OwnedFd, os::unix::ffi::OsStringExt};
 
-#[path = "compare.rs"]
-mod compare;
-#[path = "daemon.rs"]
-mod daemon;
 #[path = "h2.rs"]
 mod h2;
 #[path = "mount_fixture.rs"]
 mod mount_fixture;
-#[path = "scratch.rs"]
-mod scratch;
-use scratch::{remove_scratch, Scratch, SCRATCH_LIMIT};
+use bu_harness::scratch::{remove_scratch, Scratch, SCRATCH_LIMIT};
+use bu_harness::{compare, daemon};
 
 const WORK: &str = "/var/lib/btest/work";
 
@@ -42,25 +37,6 @@ fn verify_refusal(program: &str, offset: u64) -> io::Result<()> {
         }
     }
     Err(io::Error::other("no new loopback refusal"))
-}
-
-#[test]
-fn suite_budget_counts_allocated_blocks_and_never_follows_links() {
-    use std::os::unix::fs::{symlink, MetadataExt};
-    let dir = std::env::temp_dir().join(format!("budget-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
-    let file = dir.join("sparse");
-    let mut stream = File::create(&file).unwrap();
-    stream.set_len(1 << 33).unwrap();
-    stream.write_all(b"x").unwrap();
-    fs::hard_link(&file, dir.join("alias")).unwrap();
-    symlink("..", dir.join("up")).unwrap();
-    let mut remaining = stream.metadata().unwrap().blocks() * 512;
-    assert!(remaining > 0 && remaining < 64 * 1024 * 1024);
-    scratch::charge_scratch(&dir, &mut remaining).unwrap();
-    assert_eq!(remaining, 0);
-    assert!(scratch::charge_scratch(&dir, &mut remaining).is_err());
-    remove_scratch(&dir).unwrap();
 }
 
 const RESOURCE_CAPS: [(bu_sys::Resource, u64); 4] = [

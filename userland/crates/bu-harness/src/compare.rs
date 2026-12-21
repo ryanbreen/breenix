@@ -3,7 +3,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::ExitStatus;
 
-pub(super) fn check(
+pub fn check(
     case: &Case,
     binary: &Path,
     scratch: &Path,
@@ -62,7 +62,7 @@ pub(super) fn check(
 
 /// Fill `{uname:X}` with the system field that uname(1) prints for `-X`.
 /// The golden fixes which fields appear, their order, and the separators.
-pub(super) fn system(
+pub fn system(
     text: &mut Vec<u8>,
     query: impl Fn(char) -> Result<Vec<u8>, String>,
 ) -> Result<(), String> {
@@ -84,7 +84,7 @@ pub(super) fn system(
     Ok(())
 }
 
-pub(super) fn gateway(text: &mut Vec<u8>, ip: std::net::Ipv4Addr) {
+pub fn gateway(text: &mut Vec<u8>, ip: std::net::Ipv4Addr) {
     replace(text, b"{gateway}", ip.to_string().as_bytes());
 }
 

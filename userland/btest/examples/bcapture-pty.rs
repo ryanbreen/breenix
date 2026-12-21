@@ -1,6 +1,5 @@
 //! Static in-container front end. Keep the program's native argv and env.
-#[path = "../src/terminal.rs"]
-mod terminal;
+use bu_harness::terminal;
 
 use std::{
     io::{self, Read, Write},

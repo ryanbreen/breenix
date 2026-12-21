@@ -8,18 +8,6 @@ pub(crate) use libbreenix::fs;
 use libbreenix::types::Timespec as NativeTime;
 pub(crate) use libbreenix::{signal, termios as tty};
 
-// The guest runner's terminal records use the existing TCGETS encoding.
-impl From<Termios> for tty::IoctlTermios {
-    fn from(value: Termios) -> Self {
-        native_attributes(&value).into()
-    }
-}
-
-impl From<tty::IoctlTermios> for Termios {
-    fn from(value: tty::IoctlTermios) -> Self {
-        attributes(value.into())
-    }
-}
 #[cfg(target_os = "breenix")]
 pub(crate) fn status(s: fs::Stat) -> Status {
     // The ARM64 record has narrower nlink and blksize fields.

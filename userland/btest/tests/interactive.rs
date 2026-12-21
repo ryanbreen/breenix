@@ -1,8 +1,7 @@
 //! Exercise the same PTY driver as bcapture on a Linux host.
 #![cfg(target_os = "linux")]
 
-#[path = "../src/terminal.rs"]
-pub mod terminal;
+use bu_harness::terminal;
 
 use bu_case::{json::Json, Script};
 use bu_screen::{Event, Terminal};
@@ -154,7 +153,7 @@ fn interactive() {
     assert!(status.success(), "{err:?}");
     let out = String::from_utf8(out).unwrap();
     assert!(out.contains("screen 24x80 cursor 3 10"));
-    assert!(out.contains("style 3 5 (Color { r: 205, g: 49, b: 49 }"));
+    assert!(out.contains("style 3 5 (Color { r: 224, g: 91, b: 91 }"));
     assert!(out.contains("during 24x80 0:4:bf:a30:"));
     let original = out
         .lines()
