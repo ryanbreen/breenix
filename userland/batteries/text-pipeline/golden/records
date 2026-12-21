@@ -1,0 +1,1312 @@
+battery-records 1
+step 1
+line 33
+head -n 1 people.csv > header.csv
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 da4ebe59a8fc6182d1396fb5a47b78f1c44c9629916ccfaceca1fe9994ae0c22 header.csv
+end
+step 2
+line 32
+tail -n +2 people.csv > rows.csv
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 026535dc68658edb7dcd361fd5e570c6a9795f7170b5a8cc31f61f8bd3d8e79c rows.csv
+end
+step 3
+line 14
+wc -l rows.csv
+status 0
+stdout 12
+16 rows.csv
+
+stderr 0
+
+end
+step 4
+line 32
+cut -d, -f2,3 rows.csv | head -5
+status 0
+stdout 73
+Ada Park,eng
+Bram Ortiz,ops
+Cleo Varga,eng
+Dev Moran,sales
+Esme Hall,eng
+
+stderr 0
+
+end
+step 5
+line 39
+cut -d , -f 3 rows.csv | sort | uniq -c
+status 0
+stdout 49
+      6 eng
+      3 hr
+      3 ops
+      4 sales
+
+stderr 0
+
+end
+step 6
+line 47
+sort -t, -k5,5nr -k2,2 rows.csv > by-salary.csv
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 a61360c7d1d2f58507c6b67c9b65cd2428fba8bdc2f76be8e71a75dc3bb9f1bb by-salary.csv
+end
+step 7
+line 23
+head -n 3 by-salary.csv
+status 0
+stdout 121
+115,Opal Grey,eng,Lisbon,10400,2014-01-20
+105,Esme Hall,eng,Oslo,9900,2016-02-29
+101,Ada Park,eng,Lisbon,9200,2019-03-04
+
+stderr 0
+
+end
+step 8
+line 60
+sort -t, -k3,3 -k1,1n rows.csv | cut -d, -f1,3 > by-dept.csv
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 a530e2e048e6e1d6c4d0e8537f29483b6c330eccf63f1fd103c6f8e42853c089 by-dept.csv
+end
+step 9
+line 18
+cat -n by-dept.csv
+status 0
+stdout 245
+     1	101,eng
+     2	103,eng
+     3	105,eng
+     4	108,eng
+     5	112,eng
+     6	115,eng
+     7	109,hr
+     8	111,hr
+     9	116,hr
+    10	102,ops
+    11	106,ops
+    12	113,ops
+    13	104,sales
+    14	107,sales
+    15	110,sales
+    16	114,sales
+
+stderr 0
+
+end
+step 10
+line 156
+awk -F, '{ total[$3] += $5; count[$3]++ } END { for (d in total) printf "%s %d %.1f\n", d, total[d], total[d] / count[d] }' rows.csv | sort > dept-stats.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 6fd1d797321f2ea06621e02683375b10f88e064a3abb44599e040984fa6a6152 dept-stats.txt
+end
+step 11
+line 18
+cat dept-stats.txt
+status 0
+stdout 69
+eng 55600 9266.7
+hr 18400 6133.3
+ops 19200 6400.0
+sales 25000 6250.0
+
+stderr 0
+
+end
+step 12
+line 73
+awk -F, -v floor=7000 '$5 >= floor { print $2 }' rows.csv > well-paid.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 5bef1c449134e16ddeea44bbb7404337248624bcad5066cbd894d2d37bce19a0 well-paid.txt
+end
+step 13
+line 19
+wc -l well-paid.txt
+status 0
+stdout 16
+8 well-paid.txt
+
+stderr 0
+
+end
+step 14
+line 24
+grep -c ',eng,' rows.csv
+status 0
+stdout 2
+6
+
+stderr 0
+
+end
+step 15
+line 56
+grep -n 'Oslo' rows.csv | cut -d: -f1 | paste -s -d' ' -
+status 0
+stdout 12
+2 5 9 10 12
+
+stderr 0
+
+end
+step 16
+line 64
+grep -v -e ',sales,' -e ',hr,' rows.csv | cut -d, -f2 > tech.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 0431f375d4ba58762869a54cc3afe5f29c85776d0fd8bf0e2f52d1ec8c57a5aa tech.txt
+end
+step 17
+line 22
+sed -n '2,4p' tech.txt
+status 0
+stdout 32
+Bram Ortiz
+Cleo Varga
+Esme Hall
+
+stderr 0
+
+end
+step 18
+line 37
+sed -e 's/,/\t/g' rows.csv > rows.tsv
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 a2247e7392fc2bb7de44d4a98e193cea557dbbf78d6ba2943fcc4ffcf0f03c7d rows.tsv
+end
+step 19
+line 27
+cut -f 4 rows.tsv | sort -u
+status 0
+stdout 18
+Lisbon
+Oslo
+Quito
+
+stderr 0
+
+end
+step 20
+line 31
+expand -t 16 rows.tsv | head -3
+status 0
+stdout 273
+101             Ada Park        eng             Lisbon          9200            2019-03-04
+102             Bram Ortiz      ops             Oslo            6100            2020-11-23
+103             Cleo Varga      eng             Lisbon          8800            2018-07-15
+
+stderr 0
+
+end
+step 21
+line 43
+unexpand -a -t 8 rows.tsv | od -c | head -4
+status 0
+stdout 288
+0000000   1   0   1  \t   A   d   a       P   a   r   k  \t   e   n   g
+0000020  \t   L   i   s   b   o   n  \t   9   2   0   0  \t   2   0   1
+0000040   9   -   0   3   -   0   4  \n   1   0   2  \t   B   r   a   m
+0000060       O   r   t   i   z  \t   o   p   s  \t   O   s   l   o  \t
+
+stderr 0
+
+end
+step 22
+line 46
+tr ',' ':' < rows.csv | sort -t: -k6 | head -4
+status 0
+stdout 162
+115:Opal Grey:eng:Lisbon:10400:2014-01-20
+109:Iris Bauer:hr:Oslo:5900:2015-12-01
+105:Esme Hall:eng:Oslo:9900:2016-02-29
+114:Nils Haas:sales:Quito:6900:2016-11-05
+
+stderr 0
+
+end
+step 23
+line 27
+tr 'a-z' 'A-Z' < header.csv
+status 0
+stdout 31
+ID,NAME,DEPT,CITY,SALARY,START
+
+stderr 0
+
+end
+step 24
+line 44
+tr -d '0-9' < rows.csv | tr -s '-' | head -3
+status 0
+stdout 74
+,Ada Park,eng,Lisbon,,-
+,Bram Ortiz,ops,Oslo,,-
+,Cleo Varga,eng,Lisbon,,-
+
+stderr 0
+
+end
+step 25
+line 51
+cut -d, -f1,2 rows.csv | sort -t, -k1,1 > names.csv
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 3f9b829e9d5e8648ad7aa12bcde241b090d557f32998d77f3c2cdc0df213a9ed names.csv
+end
+step 26
+line 52
+cut -d, -f1,4 rows.csv | sort -t, -k1,1 > cities.csv
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 b2bb5b3b4f56455c666c01a3e07a595031df5f8d4c61cfde423da9510fff330f cities.csv
+end
+step 27
+line 42
+join -t, names.csv cities.csv > joined.csv
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 ed967c8e778a72991fc71b63745a4f5b464f3445a6918ac20e8037bdcc7519e5 joined.csv
+end
+step 28
+line 63
+join -t , -1 1 -2 1 -o 1.2,2.2 names.csv cities.csv | tail -n 4
+status 0
+stdout 66
+Mona Diaz,Lisbon
+Nils Haas,Quito
+Opal Grey,Lisbon
+Pia Wolfe,Quito
+
+stderr 0
+
+end
+step 29
+line 42
+paste -d'|' names.csv cities.csv | head -3
+status 0
+stdout 74
+101,Ada Park|101,Lisbon
+102,Bram Ortiz|102,Oslo
+103,Cleo Varga|103,Lisbon
+
+stderr 0
+
+end
+step 30
+line 55
+awk -F, 'NR % 2 == 0' rows.csv | cut -d, -f1 > even.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 7772be9d9384b42f580688d2d6b1023bcc17b68e220b3f30c1ad1684ffcfa23d even.txt
+end
+step 31
+line 52
+cut -d, -f1 rows.csv | comm -23 - even.txt > odd.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 b4935636c0bc3ec5c19d513ec579c47dc5fd6774a1c76656ad3124aefcd3f8d4 odd.txt
+end
+step 32
+line 33
+comm -12 even.txt odd.txt | wc -l
+status 0
+stdout 2
+0
+
+stderr 0
+
+end
+step 33
+line 22
+paste even.txt odd.txt
+status 0
+stdout 64
+102	101
+104	103
+106	105
+108	107
+110	109
+112	111
+114	113
+116	115
+
+stderr 0
+
+end
+step 34
+line 57
+sort -t, -k6 rows.csv | cut -d, -f6 | cut -c1-4 | uniq -c
+status 0
+stdout 130
+      1 2014
+      1 2015
+      2 2016
+      1 2017
+      2 2018
+      2 2019
+      2 2020
+      2 2021
+      2 2022
+      1 2023
+
+stderr 0
+
+end
+step 35
+line 42
+cut -d, -f6 rows.csv | sort -r | head -n 2
+status 0
+stdout 22
+2023-04-30
+2022-05-02
+
+stderr 0
+
+end
+step 36
+line 22
+wc -l -w -c access.log
+status 0
+stdout 26
+  20  200 1762 access.log
+
+stderr 0
+
+end
+step 37
+line 60
+cut -d' ' -f1 access.log | sort | uniq -c | sort -k1,1nr -k2
+status 0
+stdout 136
+      6 alpha.example.test
+      5 gamma.example.test
+      4 beta.example.test
+      3 delta.example.test
+      2 epsilon.example.test
+
+stderr 0
+
+end
+step 38
+line 49
+awk '{ print $9 }' access.log | sort -n | uniq -c
+status 0
+stdout 84
+     12 200
+      1 201
+      1 304
+      1 401
+      1 403
+      3 404
+      1 500
+
+stderr 0
+
+end
+step 39
+line 66
+grep -E '" (4|5)[0-9]{2} ' access.log | cut -d'"' -f2 > errors.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 84e5349fd14c72cf62d813c12f213fcd2f9b86ad6a532e4c84e7748eebd47d55 errors.txt
+end
+step 40
+line 14
+cat errors.txt
+status 0
+stdout 150
+POST /api/login HTTP/1.1
+GET /missing HTTP/1.1
+DELETE /api/items/7 HTTP/1.1
+GET /favicon.ico HTTP/1.1
+PUT /api/items/3 HTTP/1.1
+GET /missing HTTP/1.1
+
+stderr 0
+
+end
+step 41
+line 49
+grep -o '/api/[a-z]*' access.log | sort | uniq -c
+status 0
+stdout 38
+      6 /api/items
+      2 /api/login
+
+stderr 0
+
+end
+step 42
+line 103
+awk '{ bytes[$1] += $10 } END { for (h in bytes) print bytes[h], h }' access.log | sort -nr > bytes.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 f35369fe034d9bdf8f4dd159e771e841c5243791eb89ec001259d9a9fd8bd2eb bytes.txt
+end
+step 43
+line 19
+head -n 2 bytes.txt
+status 0
+stdout 50
+91436 alpha.example.test
+12736 gamma.example.test
+
+stderr 0
+
+end
+step 44
+line 94
+sed -E 's/^([a-z]+)\.example\.test .*"([A-Z]+) ([^ ]+) .*/\1 \2 \3/' access.log > requests.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 ffee726e54bad08bfe5337c4ba248a5ab484e4a32d6109eb91538128b02e5964 requests.txt
+end
+step 45
+line 42
+sort -k2,2 -k1,1 -s requests.txt | head -6
+status 0
+stdout 144
+epsilon DELETE /api/items/7
+alpha GET /index.html
+alpha GET /img/logo.png
+alpha GET /index.html
+alpha GET /about.html
+alpha GET /img/banner.jpg
+
+stderr 0
+
+end
+step 46
+line 53
+grep -F 'POST' requests.txt | cut -d' ' -f1 | sort -u
+status 0
+stdout 12
+alpha
+gamma
+
+stderr 0
+
+end
+step 47
+line 38
+awk '$2 == "GET"' requests.txt | wc -l
+status 0
+stdout 3
+15
+
+stderr 0
+
+end
+step 48
+line 78
+cut -d'[' -f2 access.log | cut -d']' -f1 | cut -d: -f2-3 | uniq -c | tail -n 3
+status 0
+stdout 42
+      1 10:12
+      1 10:13
+      1 10:14
+
+stderr 0
+
+end
+step 49
+line 43
+grep -i 'items' access.log | grep -w -c 200
+status 0
+stdout 2
+3
+
+stderr 0
+
+end
+step 50
+line 52
+sed -n '/10:05/,/10:09/p' access.log | cut -d' ' -f1
+status 0
+stdout 115
+alpha.example.test
+gamma.example.test
+delta.example.test
+beta.example.test
+alpha.example.test
+epsilon.example.test
+
+stderr 0
+
+end
+step 51
+line 28
+tac requests.txt | head -n 3
+status 0
+stdout 62
+gamma GET /missing
+beta GET /index.html
+delta GET /robots.txt
+
+stderr 0
+
+end
+step 52
+line 31
+nl -b a -w 3 -s ') ' errors.txt
+status 0
+stdout 180
+  1) POST /api/login HTTP/1.1
+  2) GET /missing HTTP/1.1
+  3) DELETE /api/items/7 HTTP/1.1
+  4) GET /favicon.ico HTTP/1.1
+  5) PUT /api/items/3 HTTP/1.1
+  6) GET /missing HTTP/1.1
+
+stderr 0
+
+end
+step 53
+line 25
+cat -A poem.txt | head -4
+status 0
+stdout 151
+The kettle sings before the dawn,$
+^Iand steam climbs up the window pane;$
+the cat is curled, the lamp is on,$
+and somewhere north it starts to rain.$
+
+stderr 0
+
+end
+step 54
+line 23
+cat -s poem.txt | wc -l
+status 0
+stdout 3
+14
+
+stderr 0
+
+end
+step 55
+line 27
+cat -b poem.txt | tail -n 3
+status 0
+stdout 123
+    10	    and file it where the others lie.
+    11	Tomorrow brings another piece;
+    12	tonight the kettle keeps us dry.
+
+stderr 0
+
+end
+step 56
+line 21
+grep -c '^$' poem.txt
+status 0
+stdout 2
+3
+
+stderr 0
+
+end
+step 57
+line 32
+fold -w 20 -s poem.txt | head -6
+status 0
+stdout 95
+The kettle sings 
+before the dawn,
+	and steam 
+climbs up the 
+window pane;
+the cat is curled, 
+
+stderr 0
+
+end
+step 58
+line 33
+fmt -w 40 poem.txt > poem-fmt.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 bbaf3583d42e9626281b1cc9da9bb2bddd3f5bbed909ca3aea9d08233de78f16 poem-fmt.txt
+end
+step 59
+line 16
+cat poem-fmt.txt
+status 0
+stdout 423
+The kettle sings before the dawn,
+	and steam climbs up the window
+	pane;
+the cat is curled, the lamp is on,
+and somewhere north it starts to rain.
+
+
+A ledger waits beside the bread:
+columns of numbers, neat and small.
+The pencil, blunt, the margins red,
+the totals drift and sprawl.
+
+We fold the paper, crease by crease,
+    and file it where the others lie.
+Tomorrow brings another piece; tonight
+the kettle keeps us dry.
+
+stderr 0
+
+end
+step 60
+line 31
+fmt -u -w 72 poem.txt | head -3
+status 0
+stdout 137
+The kettle sings before the dawn,
+	and steam climbs up the window pane;
+the cat is curled, the lamp is on, and somewhere north it starts
+
+stderr 0
+
+end
+step 61
+line 94
+tr -cs 'A-Za-z' '\n' < poem.txt | tr 'A-Z' 'a-z' | sort | uniq -c | sort -k1,1nr -k2 | head -8
+status 0
+stdout 102
+     12 the
+      5 and
+      2 crease
+      2 is
+      2 it
+      2 kettle
+      1 a
+      1 another
+
+stderr 0
+
+end
+step 62
+line 43
+tr -cs 'A-Za-z' '\n' < poem.txt | grep -c .
+status 0
+stdout 3
+75
+
+stderr 0
+
+end
+step 63
+line 22
+rev poem.txt | head -2
+status 0
+stdout 72
+,nwad eht erofeb sgnis elttek ehT
+;enap wodniw eht pu sbmilc maets dna	
+
+stderr 0
+
+end
+step 64
+line 54
+awk 'length($0) > 30 { n++ } END { print n }' poem.txt
+status 0
+stdout 3
+10
+
+stderr 0
+
+end
+step 65
+line 43
+expand -t 4 poem.txt | cut -c1-12 | head -3
+status 0
+stdout 39
+The kettle s
+    and stea
+the cat is c
+
+stderr 0
+
+end
+step 66
+line 37
+sed '/^$/d' poem.txt > poem-dense.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 51ffc134ec9c03917f91317634001ac07a9dfaa230602877bd1c6f48450b04f7 poem-dense.txt
+end
+step 67
+line 20
+wc -L poem-dense.txt
+status 0
+stdout 18
+44 poem-dense.txt
+
+stderr 0
+
+end
+step 68
+line 39
+pr -2 -t -w 72 poem-dense.txt | head -5
+status 0
+stdout 338
+The kettle sings before the dawn,   The pencil, blunt, the margins red,
+	and steam climbs up the win the totals drift and sprawl.
+the cat is curled, the lamp is on,  We fold the paper, crease by crease
+and somewhere north it starts to ra 	and file it where the others li
+A ledger waits beside the bread:    Tomorrow brings another piece;
+
+stderr 0
+
+end
+step 69
+line 34
+nl -b t -n rz poem.txt | tail -n 4
+status 0
+stdout 167
+000009	We fold the paper, crease by crease,
+000010	    and file it where the others lie.
+000011	Tomorrow brings another piece;
+000012	tonight the kettle keeps us dry.
+
+stderr 0
+
+end
+step 70
+line 39
+csplit -s -f part poem.txt '/^$/' '{1}'
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 f2f8439549a8324bf84f264f9a1b8e4415d2af46420a0b5ca7352891e37ca33e part00
+file 0644 01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b part01
+file 0644 cc72e9c9d7dc6ec27223d5666704b8eb674357f3419779a7f60e68d65fe41889 part02
+end
+step 71
+line 26
+wc -l part00 part01 part02
+status 0
+stdout 43
+  4 part00
+  1 part01
+ 10 part02
+ 15 total
+
+stderr 0
+
+end
+step 72
+line 38
+diff poem.txt poem-dense.txt | head -5
+status 0
+stdout 20
+5,6d4
+< 
+< 
+11d8
+< 
+
+stderr 0
+
+end
+step 73
+line 52
+diff -u poem.txt poem-fmt.txt | tail -n +3 | head -8
+status 0
+stdout 209
+@@ -1,5 +1,6 @@
+ The kettle sings before the dawn,
+-	and steam climbs up the window pane;
++	and steam climbs up the window
++	pane;
+ the cat is curled, the lamp is on,
+ and somewhere north it starts to rain.
+ 
+
+stderr 0
+
+end
+step 74
+line 27
+cmp poem.txt poem-dense.txt
+status 1
+stdout 49
+poem.txt poem-dense.txt differ: char 147, line 5
+
+stderr 0
+
+end
+step 75
+line 44
+sed 's/kettle/teapot/g' poem.txt > poem2.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 8fa03733573c43a0b1f3b0c15a8ba271416cb68dbb73fb1290fc908ca69485ba poem2.txt
+end
+step 76
+line 39
+diff -c poem.txt poem2.txt | tail -n +4
+status 0
+stdout 674
+*** 1,4 ****
+! The kettle sings before the dawn,
+  	and steam climbs up the window pane;
+  the cat is curled, the lamp is on,
+  and somewhere north it starts to rain.
+--- 1,4 ----
+! The teapot sings before the dawn,
+  	and steam climbs up the window pane;
+  the cat is curled, the lamp is on,
+  and somewhere north it starts to rain.
+***************
+*** 12,15 ****
+  We fold the paper, crease by crease,
+      and file it where the others lie.
+  Tomorrow brings another piece;
+! tonight the kettle keeps us dry.
+--- 12,15 ----
+  We fold the paper, crease by crease,
+      and file it where the others lie.
+  Tomorrow brings another piece;
+! tonight the teapot keeps us dry.
+
+stderr 0
+
+end
+step 77
+line 28
+sha256sum poem.txt poem2.txt
+status 0
+stdout 151
+e83acf861858704849374cd1f9da585a4247b2af6a94e9c4a6765d0c7963c123  poem.txt
+8fa03733573c43a0b1f3b0c15a8ba271416cb68dbb73fb1290fc908ca69485ba  poem2.txt
+
+stderr 0
+
+end
+step 78
+line 26
+md5sum poem.txt > poem.md5
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 8c17f4ceac633aad6a946edaca5c919d1a72ecbe57afb583b6e9e6176c538dbc poem.md5
+end
+step 79
+line 18
+md5sum -c poem.md5
+status 0
+stdout 13
+poem.txt: OK
+
+stderr 0
+
+end
+step 80
+line 14
+cksum poem.txt
+status 0
+stdout 23
+166569498 422 poem.txt
+
+stderr 0
+
+end
+step 81
+line 31
+base64 poem-dense.txt | head -2
+status 0
+stdout 154
+VGhlIGtldHRsZSBzaW5ncyBiZWZvcmUgdGhlIGRhd24sCglhbmQgc3RlYW0gY2xpbWJzIHVwIHRo
+ZSB3aW5kb3cgcGFuZTsKdGhlIGNhdCBpcyBjdXJsZWQsIHRoZSBsYW1wIGlzIG9uLAphbmQgc29t
+
+stderr 0
+
+end
+step 82
+line 34
+base64 -w 0 header.csv | base64 -d
+status 0
+stdout 31
+id,name,dept,city,salary,start
+
+stderr 0
+
+end
+step 83
+line 24
+sort words.txt | uniq -d
+status 0
+stdout 15
+apple
+fig
+pear
+
+stderr 0
+
+end
+step 84
+line 30
+sort -f words.txt | uniq -i -c
+status 0
+stdout 184
+      3 Apple
+      2 Banana
+      1 cherry
+      1 date
+      2 fig
+      1 grape
+      1 kiwi
+      2 Lemon
+      1 mango
+      1 nectarine
+      1 olive
+      3 pear
+      1 quince
+
+stderr 0
+
+end
+step 85
+line 27
+sort -u words.txt | head -4
+status 0
+stdout 25
+Apple
+Banana
+Lemon
+apple
+
+stderr 0
+
+end
+step 86
+line 36
+sort -r words.txt | uniq | tail -n 3
+status 0
+stdout 19
+Lemon
+Banana
+Apple
+
+stderr 0
+
+end
+step 87
+line 45
+grep -x -i 'apple' words.txt | sort | uniq -c
+status 0
+stdout 28
+      1 Apple
+      2 apple
+
+stderr 0
+
+end
+step 88
+line 43
+tr 'a-z' 'A-Z' < words.txt | sort | uniq -u
+status 0
+stdout 52
+CHERRY
+DATE
+GRAPE
+KIWI
+MANGO
+NECTARINE
+OLIVE
+QUINCE
+
+stderr 0
+
+end
+step 89
+line 27
+split -l 7 words.txt chunk.
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 f7b4db9801b39c720427ca703593521e32944373af6cd03102f8b9f60ba445f2 chunk.aa
+file 0644 0bfbbdf37840421435abb1bab8fe9961222dd92c55e3f930bb86084f53131e96 chunk.ab
+file 0644 16681e0db1658718992057077418d26516ed2a1b43616478ff6bce10dc99b18f chunk.ac
+end
+step 90
+line 32
+wc -l chunk.aa chunk.ab chunk.ac
+status 0
+stdout 49
+  7 chunk.aa
+  7 chunk.ab
+  6 chunk.ac
+ 20 total
+
+stderr 0
+
+end
+step 91
+line 40
+cat chunk.ab chunk.ac chunk.aa | sort -c
+status 1
+stdout 0
+
+stderr 25
+sort: -:2: disorder: fig
+
+end
+step 92
+line 29
+sort words.txt > words.sorted
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 3235e8ad6117db2bbe096cc8a54e5c40cd5b8add3f9382cde251439885ff5f08 words.sorted
+end
+step 93
+line 52
+sort chunk.aa chunk.ab chunk.ac | cmp - words.sorted
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 94
+line 14
+tsort deps.txt
+status 0
+stdout 46
+build
+editor
+coreutils
+shell
+libm
+libc
+kernel
+
+stderr 0
+
+end
+step 95
+line 73
+awk '{ print $2 }' deps.txt | sort | uniq -c | sort -k1,1nr -k2 | head -3
+status 0
+stdout 45
+      3 libc
+      2 shell
+      1 coreutils
+
+stderr 0
+
+end
+step 96
+line 29
+sort -n sizes.txt | tail -n 2
+status 0
+stdout 19
+1048576
+3221225472
+
+stderr 0
+
+end
+step 97
+line 27
+numfmt --to=iec < sizes.txt
+status 0
+stdout 33
+512
+1.5K
+1.0M
+42
+64K
+3.0G
+7
+977K
+
+stderr 0
+
+end
+step 98
+line 59
+numfmt --to=si --suffix=B --padding=8 < sizes.txt | head -4
+status 0
+stdout 36
+    512B
+   1.6kB
+   1.1MB
+     42B
+
+stderr 0
+
+end
+step 99
+line 54
+sort -n sizes.txt | numfmt --to=iec-i | paste -s -d, -
+status 0
+stdout 38
+7,42,512,1.5Ki,64Ki,977Ki,1.0Mi,3.0Gi
+
+stderr 0
+
+end
+step 100
+line 32
+seq -w 1 3 12 | paste -s -d' ' -
+status 0
+stdout 12
+01 04 07 10
+
+stderr 0
+
+end
+step 101
+line 9
+seq -s: 5
+status 0
+stdout 10
+1:2:3:4:5
+
+stderr 0
+
+end
+step 102
+line 27
+factor 3221225472 999999 42
+status 0
+stdout 109
+3221225472: 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3
+999999: 3 3 3 7 11 13 37
+42: 2 3 7
+
+stderr 0
+
+end
+step 103
+line 23
+expr 9200 + 8800 + 9900
+status 0
+stdout 6
+27900
+
+stderr 0
+
+end
+step 104
+line 34
+od -A d -t x1 header.csv | head -2
+status 0
+stdout 109
+0000000 69 64 2c 6e 61 6d 65 2c 64 65 70 74 2c 63 69 74
+0000016 79 2c 73 61 6c 61 72 79 2c 73 74 61 72 74 0a
+
+stderr 0
+
+end
+step 105
+line 58
+sort -t, -k5,5n rows.csv | tee sorted-rows.csv | tail -n 1
+status 0
+stdout 42
+115,Opal Grey,eng,Lisbon,10400,2014-01-20
+
+stderr 0
+
+file 0644 6ba3f1763d476df19bbe216733f0a5b38e6e99fbb1b5317ed5ed91f8bb39cc9a sorted-rows.csv
+end
+step 106
+line 69
+cat sorted-rows.csv rows.csv | sort | uniq -c | awk '$1 != 2' | wc -l
+status 0
+stdout 2
+0
+
+stderr 0
+
+end
+step 107
+line 57
+cut -d, -f2 sorted-rows.csv | sed 's/ /_/' | column -c 60
+status 0
+stdout 165
+Dev_Moran	Kira_Lund	Ada_Park
+Jon_Okafor	Nils_Haas	Leo_Marsh
+Iris_Bauer	Mona_Diaz	Esme_Hall
+Bram_Ortiz	Gita_Novak	Opal_Grey
+Finn_Reyes	Hugo_Sato
+Pia_Wolfe	Cleo_Varga
+
+stderr 0
+
+end

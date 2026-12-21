@@ -1,0 +1,3 @@
+# Inputs, fixtures, and goldens are byte-exact: the reference wrote the CR
+# bytes in the records (ftp, telnet, and curl replies), and the steps read them.
+** -text

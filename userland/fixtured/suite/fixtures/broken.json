@@ -1,0 +1,5 @@
+{"entries": [
+  {"path": "site", "kind": "directory"},
+  {"path": "site/fixture.tsv", "kind": "file", "text": "http\t18180\tGET\t/\t200\ttext/plain\t../outside.txt\n"},
+  {"path": "outside.txt", "kind": "file", "text": "outside the fixture\n"}
+]}

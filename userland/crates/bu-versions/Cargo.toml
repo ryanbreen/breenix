@@ -451,11 +451,13 @@ zstdgrep = { path = "../../zstdgrep" }
 zstdless = { path = "../../zstdless" }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+battery = { path = "../../battery" }
 cron = { path = "../../cron" }
 crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
 expiry = { path = "../../expiry" }
 fadvise = { path = "../../fadvise" }
+fixtured = { path = "../../fixtured" }
 ftpd = { path = "../../ftpd" }
 halt = { path = "../../halt" }
 init = { path = "../../init" }
@@ -485,6 +487,7 @@ telinit = { path = "../../telinit" }
 watchdog = { path = "../../watchdog" }
 
 [target.'cfg(any(target_os = "linux", target_os = "breenix"))'.dev-dependencies]
+battery = { path = "../../battery" }
 bbench = { path = "../../bbench" }
 btest = { path = "../../btest" }
 cron = { path = "../../cron" }
@@ -492,6 +495,7 @@ crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
 expiry = { path = "../../expiry" }
 fadvise = { path = "../../fadvise" }
+fixtured = { path = "../../fixtured" }
 ftpd = { path = "../../ftpd" }
 halt = { path = "../../halt" }
 init = { path = "../../init" }
