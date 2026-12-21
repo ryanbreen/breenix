@@ -39,6 +39,7 @@ struct Source {
     pending: VecDeque<u8>,
     expanded: usize,
     eof: bool,
+    silent: bool,
 }
 
 struct Processor<W> {
@@ -148,7 +149,7 @@ impl<W: Write> Processor<W> {
             f.pending.push_front(b);
         }
     }
-    fn source(&mut self, name: &[u8], reader: impl Read + 'static) {
+    fn source(&mut self, name: &[u8], reader: impl Read + 'static, silent: bool) {
         self.files.push(Source {
             name: name.to_vec(),
             line: 1,
@@ -156,17 +157,32 @@ impl<W: Write> Processor<W> {
             pending: VecDeque::new(),
             expanded: 0,
             eof: false,
+            silent,
         });
     }
 
     // Only request bytes the scanner actually needs. Lookahead may span
     // an include boundary, but must not advance the caller's line number.
     fn peek(&mut self, mut index: usize) -> Result<Option<u8>> {
-        for f in self.files.iter_mut().rev() {
+        for depth in (0..self.files.len()).rev() {
+            let (parents, inputs) = self.files.split_at_mut(depth);
+            let f = &mut inputs[0];
             while index >= f.pending.len() && !f.eof {
                 self.out.flush()?;
                 let mut buf = [0; 8192];
-                let n = f.reader.read(&mut buf)?;
+                let n = match f.reader.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        // End only this input. Lookahead may already have
+                        // buffered bytes from it or from a nested include.
+                        if !f.silent {
+                            self.status = 1;
+                            Self::report_file_error(parents, &f.name, e)?;
+                        }
+                        0
+                    }
+                };
                 f.eof = n == 0;
                 f.pending.extend(&buf[..n]);
             }
@@ -214,7 +230,10 @@ impl<W: Write> Processor<W> {
         Ok(len != 0)
     }
     fn location(&self) -> Bytes {
-        let Some(f) = self.files.last() else {
+        Self::location_in(&self.files)
+    }
+    fn location_in(files: &[Source]) -> Bytes {
+        let Some(f) = files.last() else {
             return b"m4: ".to_vec();
         };
         [b"m4:", f.name.as_slice(), b":", &decimal(f.line), b": "].concat()
@@ -346,7 +365,7 @@ impl<W: Write> Processor<W> {
         self.stream(name, io::Cursor::new(text.to_vec()))
     }
     fn stream(&mut self, name: &[u8], reader: impl Read + 'static) -> Result<()> {
-        self.source(name, reader);
+        self.source(name, reader, false);
         while !self.exit {
             let Some(b) = self.peek(0)? else { break };
             self.resume();
@@ -675,7 +694,7 @@ impl<W: Write> Processor<W> {
                 args.join(&b' ')
             }),
             "include" | "sinclude" => match self.open(x) {
-                Ok((name, reader)) => self.source(&name, reader),
+                Ok((name, reader)) => self.source(&name, reader, op == "sinclude"),
                 Err(e) if op == "include" => self.file_error(x, e)?,
                 _ => (),
             },
@@ -805,15 +824,40 @@ impl<W: Write> Processor<W> {
         io::stderr().write_all(&[self.location().as_slice(), msg, b"\n"].concat())
     }
     fn file_error(&mut self, path: &[u8], err: io::Error) -> Result<()> {
+        self.status = 1;
+        Self::report_file_error(&self.files, path, err)
+    }
+    fn report_file_error(files: &[Source], path: &[u8], err: io::Error) -> Result<()> {
         let msg = err.to_string();
         let msg = msg.split(" (os error").next().unwrap_or(&msg);
-        self.diagnostic(&[b"cannot open `", path, b"': ", msg.as_bytes()].concat())
+        io::stderr().write_all(
+            &[
+                Self::location_in(files).as_slice(),
+                b"cannot open `",
+                path,
+                b"': ",
+                msg.as_bytes(),
+                b"\n",
+            ]
+            .concat(),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_include_resumes_at_the_caller() {
+        for (op, status) in [("include", 1), ("sinclude", 0)] {
+            let mut m = Processor::new(Vec::new(), false, false);
+            m.process(b"stdin", format!("a\n{op}(`.')b\nc\n").as_bytes())
+                .unwrap();
+            assert_eq!(m.out, b"a\nb\nc\n");
+            assert_eq!(m.status, status);
+        }
+    }
 
     #[test]
     fn rescanning_only_forwards_explicit_arguments() {
