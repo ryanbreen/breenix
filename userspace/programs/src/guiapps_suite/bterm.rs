@@ -111,6 +111,13 @@ pub fn tabs() -> CaseResult {
             Err(libbreenix::error::Error::Os(libbreenix::errno::Errno::ESRCH)))
             && !std::path::Path::new(&format!("/proc/{session}/stat")).exists())
     })?;
+    // A shell that exits closes its tab the way Ctrl+W does.
+    t.key(20, &[Modifier::Ctrl])?;
+    expect_tab(&mut t, 1, 2)?;
+    t.expect_text("bsh />")?;
+    t.type_line("exit")?;
+    expect_tab(&mut t, 0, 1)?;
+    t.expect_text("one")?;
     Ok(t.finish()?)
 }
 
