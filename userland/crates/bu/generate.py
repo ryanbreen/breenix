@@ -71,7 +71,11 @@ def row(name, families):
     library = {"test": "test_expr", "true": "r#true", "false": "r#false"}.get(package, package.replace("-", "_"))
     entry = f"{library}::main"
 
-    implementation = (ROOT / family / "src/lib.rs").read_text()
+    # A family whose package is a binary only (init, since its library moved to
+    # bu-initctl) keeps its entry point in main.rs.
+    source_dir = ROOT / family / "src"
+    library_file = source_dir / "lib.rs"
+    implementation = (library_file if library_file.exists() else source_dir / "main.rs").read_text()
     if "bu_ext2::admin" in implementation or "bu_fat::admin" in implementation:
         policy = "Default"
     elif "bu_sys::restore_sigpipe()" in implementation:

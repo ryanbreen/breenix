@@ -5,6 +5,7 @@ arch
 attr
 awk
 b2sum
+badblocks
 base32
 base64
 basename
@@ -18,6 +19,7 @@ bzip2
 cal
 captoinfo
 cat
+cfdisk
 chgrp
 chmod
 chown
@@ -40,6 +42,7 @@ cut
 date
 dc
 dd
+debugfs
 df
 diff
 diff3
@@ -56,7 +59,9 @@ du
 dumpe2fs
 e2freefrag
 e2fsck
+e2image
 e2label
+e2undo
 echo
 ed
 egrep
@@ -123,6 +128,7 @@ locate
 logger
 logname
 logrotate
+logsave
 look
 ls
 lzcat
@@ -189,6 +195,7 @@ rename
 renice
 reset
 resize
+resize2fs
 rev
 rm
 rmdir
@@ -215,6 +222,7 @@ shuf
 skill
 sleep
 snice
+socat
 sort
 split
 stat

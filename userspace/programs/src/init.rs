@@ -132,7 +132,7 @@ fn main() {
         std::env::args_os().nth(1).as_deref().and_then(|s| s.to_str()),
         Some("service-io-check" | "bssh-oracle" | "suite" | "shell" | "console" | "desktop" | "full-console" | "default")
     ) {
-        let result = init_client::main(std::env::args_os());
+        let result = bu_initctl::main(std::env::args_os());
         std::process::exit(i32::from(result != std::process::ExitCode::SUCCESS));
     }
     if std::env::args().nth(1).as_deref() == Some("service-io-check") {
@@ -165,7 +165,7 @@ fn main() {
         // Boot scripts may start blogd before the service supervisor exists.
         // Publish once, after /run is cleared, for each init mode and architecture.
         publish_log_boot_id(true);
-        if let Err(error) = init_client::records().boot() {
+        if let Err(error) = bu_initctl::records().boot() {
             eprintln!("[init] boot accounting: {error}");
         }
     }
@@ -277,7 +277,7 @@ fn finish_boot_checks() {
 
 // Retry a busy database on the next supervisor pass or blocking reap.
 fn sweep_logins() -> bool {
-    if let Err(error) = init_client::reap() {
+    if let Err(error) = bu_initctl::reap() {
         if error.kind() == std::io::ErrorKind::WouldBlock {
             return true;
         }

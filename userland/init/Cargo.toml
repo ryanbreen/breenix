@@ -6,11 +6,7 @@ license = "MIT OR Apache-2.0"
 publish.workspace = true
 
 [dependencies]
-bu-utmp = { path = "../crates/bu-utmp" }
-bu-sys = { path = "../crates/bu-sys" }
-
-[target.'cfg(target_os = "breenix")'.dependencies]
-libbreenix.workspace = true
+bu-initctl = { path = "../crates/bu-initctl" }
 
 [lints]
 workspace = true

@@ -18,6 +18,7 @@ const COMMANDS: &[Command] = &[
     ("attr", "attr", Pipe::Ignore, attr::main),
     ("awk", "gawk", Pipe::Default, awk::main),
     ("b2sum", "cksum", Pipe::Default, b2sum::main),
+    ("badblocks", "badblocks", Pipe::Ignore, badblocks::main),
     ("base32", "basenc", Pipe::Ignore, base32::main),
     ("base64", "basenc", Pipe::Ignore, base64::main),
     ("basename", "basename", Pipe::Default, basename::main),
@@ -35,6 +36,7 @@ const COMMANDS: &[Command] = &[
     ("cal", "cal", Pipe::Ignore, cal::main),
     ("captoinfo", "tic", Pipe::Ignore, captoinfo::main),
     ("cat", "cat", Pipe::Default, cat::main),
+    ("cfdisk", "cfdisk", Pipe::Ignore, cfdisk::main),
     #[cfg(target_os = "breenix")]
     ("chage", "chage", Pipe::Ignore, chage::main),
     #[cfg(target_os = "breenix")]
@@ -77,6 +79,7 @@ const COMMANDS: &[Command] = &[
     ("dd", "dd", Pipe::Default, dd::main),
     #[cfg(target_os = "breenix")]
     ("deallocvt", "deallocvt", Pipe::Ignore, deallocvt::main),
+    ("debugfs", "debugfs", Pipe::Default, debugfs::main),
     #[cfg(target_os = "breenix")]
     ("delgroup", "delgroup", Pipe::Ignore, delgroup::main),
     #[cfg(target_os = "breenix")]
@@ -101,7 +104,9 @@ const COMMANDS: &[Command] = &[
     ("dumpkeys", "dumpkeys", Pipe::Ignore, dumpkeys::main),
     ("e2freefrag", "e2freefrag", Pipe::Default, e2freefrag::main),
     ("e2fsck", "e2fsck", Pipe::Default, e2fsck::main),
+    ("e2image", "e2image", Pipe::Default, e2image::main),
     ("e2label", "e2label", Pipe::Default, e2label::main),
+    ("e2undo", "e2undo", Pipe::Default, e2undo::main),
     ("echo", "echo", Pipe::Default, echo::main),
     ("ed", "ed", Pipe::Ignore, ed::main),
     ("egrep", "grep", Pipe::Default, egrep::main),
@@ -237,6 +242,7 @@ const COMMANDS: &[Command] = &[
     ("login", "login", Pipe::Ignore, login::main),
     ("logname", "id", Pipe::Default, logname::main),
     ("logrotate", "logrotate", Pipe::Ignore, logrotate::main),
+    ("logsave", "logsave", Pipe::Ignore, logsave::main),
     ("look", "look", Pipe::Default, look::main),
     ("ls", "ls", Pipe::Default, ls::main),
     #[cfg(target_os = "breenix")]
@@ -355,6 +361,7 @@ const COMMANDS: &[Command] = &[
     ("renice", "renice", Pipe::Inherit, renice::main),
     ("reset", "reset", Pipe::Ignore, reset::main),
     ("resize", "resize", Pipe::Ignore, resize::main),
+    ("resize2fs", "resize2fs", Pipe::Default, resize2fs::main),
     ("rev", "rev", Pipe::Default, rev::main),
     ("rm", "rm", Pipe::Default, rm::main),
     ("rmdir", "rmdir", Pipe::Default, rmdir::main),
@@ -409,6 +416,7 @@ const COMMANDS: &[Command] = &[
     ("slabtop", "slabtop", Pipe::Default, slabtop::main),
     ("sleep", "sleep", Pipe::Default, sleep::main),
     ("snice", "skill", Pipe::Ignore, snice::main),
+    ("socat", "socat", Pipe::Ignore, socat::main),
     ("sort", "sort", Pipe::Default, sort::main),
     ("split", "split", Pipe::Default, split::main),
     #[cfg(target_os = "breenix")]

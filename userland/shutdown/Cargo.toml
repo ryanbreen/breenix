@@ -6,7 +6,7 @@ license = "MIT OR Apache-2.0"
 publish.workspace = true
 
 [dependencies]
-init = { path = "../init" }
+bu-initctl = { path = "../crates/bu-initctl" }
 bu-sys = { path = "../crates/bu-sys" }
 bu-utmp = { path = "../crates/bu-utmp" }
 
