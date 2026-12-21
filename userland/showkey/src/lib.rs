@@ -158,9 +158,9 @@ fn ascii() -> io::Result<()> {
 /// Without a terminal on standard input the reference reports the failed
 /// attribute read three times, shows the bytes it reads up to Ctrl-D or
 /// end of input, reports the failed restore, and exits 0 (cases
-/// ascii-no-terminal and ascii-pipe). Restoring needs saved attributes,
-/// which the failed read never produced, so the restore is reported with
-/// that read's error rather than attempted.
+/// ascii-no-terminal and ascii-pipe). Restoring needs the saved
+/// attributes the failed read did not return, so the restore is reported
+/// with that read's error rather than attempted.
 fn ascii_without_terminal(e: io::Error, out: &mut impl Write) -> io::Result<()> {
     let reason = bu_diag::file_error(&e);
     let mut err = io::stderr().lock();

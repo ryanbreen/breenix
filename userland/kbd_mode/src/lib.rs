@@ -27,8 +27,8 @@ keycodes (-k), scan bytes (-s), or disabled (-d). Use -f for raw or disabled inp
 }
 
 /// The -C device, or else standard input alone. Raw or disabled input
-/// leaves a console unusable, so without -C kbd_mode never reaches for the
-/// controlling terminal or the foreground console the way the other
+/// leaves a console unusable, so without -C kbd_mode does not fall back to
+/// the controlling terminal or the foreground console as the other
 /// keyboard commands do.
 fn keyboard<T>(
     console: Option<&OsStr>,
