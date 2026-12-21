@@ -55,8 +55,7 @@
     {
       "id": "bad-magic",
       "argv": [
-        "-T",
-        "disk"
+        "-AT"
       ],
       "source": "gnu",
       "fixture": "zeros-table",
@@ -106,6 +105,27 @@
       "env": {
         "FSTAB_FILE": "absent"
       }
+    },
+    {
+      "id": "auto-entry",
+      "argv": [
+        "-ATN"
+      ],
+      "source": "gnu",
+      "fixture": "auto-table",
+      "env": {
+        "FSTAB_FILE": "table"
+      }
+    },
+    {
+      "id": "dry-run-missing",
+      "argv": [
+        "-N",
+        "-t",
+        "minix",
+        "/absent-fsck-image"
+      ],
+      "source": "gnu"
     }
   ],
   "provenance": "bcapture --linux. Use the local release identity and display fixture paths relative to the scratch directory."
