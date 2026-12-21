@@ -1,6 +1,6 @@
 [package]
 name = "bu"
-version = "0.1.4"
+version = "0.1.5"
 edition.workspace = true
 license = "MIT OR Apache-2.0"
 publish.workspace = true
@@ -19,6 +19,7 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+bu-diag = { path = "../bu-diag" }
 addr2line = { path = "../../addr2line" }
 cxxfilt = { path = "../../cxxfilt" }
 elfedit = { path = "../../elfedit" }

@@ -241,8 +241,8 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             "ping",
             writeln!(
                 io::stdout(),
-                "ping (Breenix Wonderland) {}",
-                env!("CARGO_PKG_VERSION")
+                "{}",
+                bu_diag::version_line("ping", env!("CARGO_PKG_VERSION"))
             ),
         );
     }

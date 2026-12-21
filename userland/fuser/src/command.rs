@@ -69,7 +69,13 @@ pub(super) fn run(
                 return Ok(0);
             }
             b"--version" | b"-V" => {
-                bu_diag::stdout(|out| writeln!(out, "fuser {}", env!("CARGO_PKG_VERSION")))?;
+                bu_diag::stdout(|out| {
+                    writeln!(
+                        out,
+                        "{}",
+                        bu_diag::version_line("fuser", env!("CARGO_PKG_VERSION"))
+                    )
+                })?;
                 return Ok(0);
             }
             b"--verbose" => b"v",

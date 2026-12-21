@@ -35,7 +35,10 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>, out: &mut bu_diag::Report
             return ExitCode::SUCCESS;
         }
         Some(b"-V" | b"--version") => {
-            out.line(format_args!("renice {}", env!("CARGO_PKG_VERSION")));
+            out.line(format_args!(
+                "{}",
+                bu_diag::version_line("renice", env!("CARGO_PKG_VERSION"))
+            ));
             return ExitCode::SUCCESS;
         }
         Some(b"-n" | b"--relative" | b"--priority") => {

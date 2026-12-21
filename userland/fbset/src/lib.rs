@@ -170,6 +170,10 @@ fn run(argv: impl Iterator<Item = OsString>) {
                 return bu_diag::stdout(|out| out.write_all(HELP.as_bytes()))
                     .unwrap_or_else(|e| bu_run::fail("fbset", e.to_string(), 1))
             }
+            b"--version" => {
+                return bu_diag::print_version("fbset", env!("CARGO_PKG_VERSION"))
+                    .unwrap_or_else(|e| bu_run::fail("fbset", e.to_string(), 1))
+            }
             b"-t" | b"--timings" | b"-pixclock" | b"-left" | b"-right" | b"-upper" | b"-lower"
             | b"-hslen" | b"-vslen" | b"-hsync" | b"-vsync" | b"-csync" | b"-gsync"
             | b"-extsync" | b"-sync" | b"-bcast" | b"-laced" | b"-double" => bu_run::fail(

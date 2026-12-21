@@ -113,8 +113,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
                 return bu_diag::Diagnostics("uptime").report_help("Usage: uptime [-p | -s]\nShow the clock, uptime and load. Use -p for duration or -s for boot time.\n", 0);
             }
             "version" => {
-                return bu_diag::Diagnostics("uptime")
-                    .report_help(concat!("uptime ", env!("CARGO_PKG_VERSION"), "\n"), 0);
+                return bu_diag::Diagnostics("uptime").report_version(env!("CARGO_PKG_VERSION"), 0);
             }
             _ => {}
         }

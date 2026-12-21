@@ -64,6 +64,9 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         [help] if help == "--help" => {
             bu_diag::Diagnostics("btest").report_help(&format!("{USAGE}\n"), 0)
         }
+        [version] if version == "--version" => {
+            bu_diag::Diagnostics("btest").report_version(env!("CARGO_PKG_VERSION"), 0)
+        }
         [action, flag, _, options @ ..]
             if action == "select"
                 && flag == "--changed"

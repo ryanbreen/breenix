@@ -279,7 +279,8 @@ pub(super) fn info(name: &str, version: &str, c: &Command) -> ExitCode {
                 out.line(format_args!("XZ_VERSION={n}\nLIBLZMA_VERSION={n}"))
             } else {
                 out.line(format_args!(
-                    "{name} (Breenix Wonderland) {version}\nbu-xz {version}"
+                    "{}\nbu-xz {version}",
+                    bu_diag::version_line(name, version)
                 ))
             }
         }

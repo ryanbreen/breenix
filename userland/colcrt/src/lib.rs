@@ -163,7 +163,11 @@ Show half-line text on separate rows. Use - to omit underlining and -2 to retain
                     )
                 }
                 b"-V" | b"--version" => {
-                    return writeln!(io::stdout(), "colcrt {}", env!("CARGO_PKG_VERSION"))
+                    return writeln!(
+                        io::stdout(),
+                        "{}",
+                        bu_diag::version_line("colcrt", env!("CARGO_PKG_VERSION"))
+                    )
                 }
                 b"--" => {
                     operands = true;

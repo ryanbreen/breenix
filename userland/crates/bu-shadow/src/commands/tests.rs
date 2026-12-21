@@ -297,7 +297,7 @@ fn a_command_in_its_own_process() {
     let tool = words.next().unwrap().into_string().unwrap();
     let mut argv = vec!["-R".into(), root];
     argv.extend(words);
-    crate::execute(&tool, &argv).unwrap()
+    crate::execute(&tool, "0.0.0", &argv).unwrap()
 }
 
 /// Run an account command, with an editor that leaves the file as it is.

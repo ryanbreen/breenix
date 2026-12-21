@@ -278,7 +278,7 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> Result<(), OsString> {
             }
             "version" => {
                 bu_diag::stdout(|out| {
-                    writeln!(out, "scriptreplay (Breenix Wonderland) {}", env!("CARGO_PKG_VERSION"))
+                    writeln!(out, "{}", bu_diag::version_line("scriptreplay", env!("CARGO_PKG_VERSION")))
                 })
                 .map_err(|e| e.to_string())?;
                 return Ok(());

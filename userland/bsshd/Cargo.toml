@@ -1,6 +1,6 @@
 [package]
 name = "bsshd"
-version = "0.1.1"
+version = "0.1.2"
 edition.workspace = true
 license = "MIT OR Apache-2.0"
 publish.workspace = true
@@ -10,6 +10,7 @@ name = "bsshd"
 path = "src/bsshd.rs"
 
 [dependencies]
+bu-diag = { path = "../crates/bu-diag" }
 bu-utmp = { path = "../crates/bu-utmp" }
 libbreenix = { workspace = true }
 

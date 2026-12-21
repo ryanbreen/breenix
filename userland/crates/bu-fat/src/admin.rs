@@ -211,14 +211,20 @@ impl Disk {
         Ok(())
     }
 }
-pub fn admin(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+pub fn admin(name: &str, version: &str, mut argv: impl Iterator<Item = OsString>) -> ExitCode {
     let mut out = io::stdout().lock();
-    let args = argv.skip(1).collect::<Vec<_>>();
+    // The version line names the command as invoked (dosfsck, fsck.vfat);
+    // `name` selects the tool.
+    let invoked = argv.next();
+    let shown = invoked
+        .as_deref()
+        .and_then(|arg0| Path::new(arg0).file_name())
+        .and_then(OsStr::to_str)
+        .unwrap_or(name);
+    let line = bu_diag::version_line(shown, version);
+    let args = argv.collect::<Vec<_>>();
     if args.len() == 1 && args[0] == "--version" {
-        return if writeln!(out, "{name} (Breenix Wonderland) {version}")
-            .and_then(|_| out.flush())
-            .is_ok()
-        {
+        return if writeln!(out, "{line}").and_then(|_| out.flush()).is_ok() {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
@@ -229,7 +235,7 @@ pub fn admin(name: &str, version: &str, argv: impl Iterator<Item = OsString>) ->
         if check {
             check::run(&args, &mut out)
         } else {
-            label(&args, &mut out).map(|_| 0)
+            label(&line, &args, &mut out).map(|_| 0)
         }
     });
     match result.and_then(|status| {
@@ -314,7 +320,7 @@ fn stamp(entry: &mut [u8]) -> Result<()> {
     );
     Ok(())
 }
-fn label(args: &[OsString], out: &mut impl Write) -> Result<()> {
+fn label(version_line: &str, args: &[OsString], out: &mut impl Write) -> Result<()> {
     let specs = [
         Spec::new("volume-id", Some('i'), Arg::Flag),
         Spec::new("reset", Some('r'), Arg::Flag),
@@ -328,7 +334,7 @@ fn label(args: &[OsString], out: &mut impl Write) -> Result<()> {
         return writeln!(out,"Usage: fatlabel [-i] [-r] [-c 850] IMAGE [VALUE]\nRead or set a FAT label, select the hexadecimal serial with -i, or reset with -r.");
     }
     if has("version") {
-        return writeln!(out, "fatlabel 4.2 (2021-01-31)");
+        return writeln!(out, "{version_line}");
     }
     if p.options
         .iter()

@@ -16,6 +16,7 @@ pub(super) fn options(tool: &str) -> Option<(&'static str, &'static [Spec])> {
                 Spec::new("quiet", Some('q'), Arg::Flag),
                 Spec::new("prefix", Some('P'), Arg::Required),
                 Spec::new("help", Some('h'), Arg::Flag),
+                Spec::new("version", None, Arg::Flag),
                 Spec::new("root", Some('R'), Arg::Required),
             ];
             Some((
@@ -33,6 +34,7 @@ Change a password or inspect its status.
   -w, --warndays DAYS  Set the warning interval.
   -q, --quiet  Omit the success message.
   -P, --prefix DIR  Read and update account files below DIR.
+      --version  Print the program version.
   -h, --help  Show usage.
   -R, --root DIR  Use an offline account tree owned by the caller.
 "#,
@@ -46,6 +48,7 @@ Change a password or inspect its status.
                 Spec::new("sha-rounds", Some('s'), Arg::Required),
                 Spec::new("prefix", Some('P'), Arg::Required),
                 Spec::new("help", Some('h'), Arg::Flag),
+                Spec::new("version", None, Arg::Flag),
                 Spec::new("root", Some('R'), Arg::Required),
             ];
             Some((
@@ -55,6 +58,7 @@ Read login:password pairs from standard input and commit them together.
   -c, --crypt-method METHOD  Choose SHA256 or SHA512 (default).
   -s, --sha-rounds N  Set the SHA iteration count (default 500000).
   -P, --prefix DIR  Read and update account files below DIR.
+      --version  Print the program version.
   -h, --help  Show usage.
   -R, --root DIR  Use an offline account tree owned by the caller.
 "#,
@@ -116,6 +120,7 @@ Change the public profile fields.
                 Spec::new("remove-password", Some('r'), Arg::Flag),
                 Spec::new("restrict", Some('R'), Arg::Flag),
                 Spec::new("help", Some('h'), Arg::Flag),
+                Spec::new("version", None, Arg::Flag),
                 Spec::new("root", Some('Q'), Arg::Required),
             ];
             Some((
@@ -127,6 +132,7 @@ Maintain group access and protected group records.
   -M, --members LIST  Replace the comma-separated members.
   -r, --remove-password  Permit members only.
   -R, --restrict  Lock the group password.
+      --version  Print the program version.
   -h, --help  Show usage.
   -Q, --root DIR  Use an offline account tree owned by the caller.
 "#,
@@ -137,11 +143,13 @@ Maintain group access and protected group records.
             const SPECS: &[Spec] = &[
                 Spec::new("command", Some('c'), Arg::Required),
                 Spec::new("help", Some('h'), Arg::Flag),
+                Spec::new("version", None, Arg::Flag),
             ];
             Some((
                 r#"Usage: newgrp [-] [GROUP]
 Start a shell with the selected group. A dash requests a login environment.
   -c, --command TEXT  Execute TEXT with /bin/sh.
+      --version  Print the program version.
   -h, --help  Show usage.
 "#,
                 SPECS,
@@ -151,11 +159,13 @@ Start a shell with the selected group. A dash requests a login environment.
             const SPECS: &[Spec] = &[
                 Spec::new("command", Some('c'), Arg::Required),
                 Spec::new("help", Some('h'), Arg::Flag),
+                Spec::new("version", None, Arg::Flag),
             ];
             Some((
                 r#"Usage: sg [-] GROUP [[-c] COMMAND]
 Run a command under a selected group through newgrp.
   -c, --command TEXT  Execute TEXT with /bin/sh.
+      --version  Print the program version.
   -h, --help  Show usage.
 "#,
                 SPECS,
@@ -168,6 +178,7 @@ Run a command under a selected group through newgrp.
                 Spec::new("passwd", Some('p'), Arg::Flag),
                 Spec::new("quiet", Some('q'), Arg::Flag),
                 Spec::new("help", Some('h'), Arg::Flag),
+                Spec::new("version", None, Arg::Flag),
                 Spec::new("root", Some('R'), Arg::Required),
             ];
             Some((
@@ -177,6 +188,7 @@ Edit the password database under the password lock.
   -g, --group  Choose group records.
   -p, --passwd  Choose user records.
   -q, --quiet  Suppress the unchanged message.
+      --version  Print the program version.
   -h, --help  Show usage.
   -R, --root DIR  Use an offline account tree owned by the caller.
 "#,
@@ -190,6 +202,7 @@ Edit the password database under the password lock.
                 Spec::new("passwd", Some('p'), Arg::Flag),
                 Spec::new("quiet", Some('q'), Arg::Flag),
                 Spec::new("help", Some('h'), Arg::Flag),
+                Spec::new("version", None, Arg::Flag),
                 Spec::new("root", Some('R'), Arg::Required),
             ];
             Some((
@@ -199,6 +212,7 @@ Edit the group database under the password lock.
   -g, --group  Choose group records.
   -p, --passwd  Choose user records.
   -q, --quiet  Suppress the unchanged message.
+      --version  Print the program version.
   -h, --help  Show usage.
   -R, --root DIR  Use an offline account tree owned by the caller.
 "#,
@@ -218,6 +232,7 @@ Edit the group database under the password lock.
                 Spec::new("uid", None, Arg::Required),
                 Spec::new("gid", None, Arg::Required),
                 Spec::new("help", Some('h'), Arg::Flag),
+                Spec::new("version", None, Arg::Flag),
                 Spec::new("root", Some('R'), Arg::Required),
             ];
             Some((
@@ -233,6 +248,7 @@ Create a local user or group, or enroll an existing user.
   --ingroup GROUP  Select an existing primary group.
   --uid ID  Choose a user ID.
   --gid ID  Choose a group ID.
+      --version  Print the program version.
   -h, --help  Show usage.
   -R, --root DIR  Use an offline account tree owned by the caller.
 "#,

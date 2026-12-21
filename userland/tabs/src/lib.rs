@@ -17,7 +17,11 @@ fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
         let s = a.to_str().ok_or_else(invalid)?;
         let preset = match s {
             "-V" | "--version" => {
-                return writeln!(io::stdout(), "tabs {}", env!("CARGO_PKG_VERSION"))
+                return writeln!(
+                    io::stdout(),
+                    "{}",
+                    bu_diag::version_line("tabs", env!("CARGO_PKG_VERSION"))
+                )
             }
             "--help" => {
                 return writeln!(

@@ -216,7 +216,13 @@ fn run(args: &[OsString], root: &Path, out: &mut dyn Write) -> io::Result<bool> 
         return Ok(true);
     }
     if has("version") {
-        bu_diag::stdout(|out| writeln!(out, "sysctl {}", env!("CARGO_PKG_VERSION")))?;
+        bu_diag::stdout(|out| {
+            writeln!(
+                out,
+                "{}",
+                bu_diag::version_line("sysctl", env!("CARGO_PKG_VERSION"))
+            )
+        })?;
         return Ok(true);
     }
     let mut pattern = None;

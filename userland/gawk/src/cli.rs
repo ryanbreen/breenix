@@ -385,7 +385,7 @@ fn parse_options(
             let s = syntax(bytes);
             match opt.name {
                 "help" => return output(help(name)),
-                "version" => return output(format!("{name} (Breenix Wonderland) {version}\n")),
+                "version" => return output(format!("{}\n", bu_diag::version_line(name, version))),
                 "copyright" => {
                     return output(format!("Breenix Wonderland gawk\n{}", bu_diag::LICENSE))
                 }

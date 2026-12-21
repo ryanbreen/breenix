@@ -68,7 +68,7 @@ impl Search {
                         std::process::exit(0)
                     }
                     "version" => {
-                        info(format_args!("{name} (Breenix Wonderland) {version}"))?;
+                        info(format_args!("{}", bu_diag::version_line(name, version)))?;
                         std::process::exit(0)
                     }
                     "directories"

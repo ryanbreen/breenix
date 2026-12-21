@@ -44,7 +44,11 @@ const HELP: &str = "Usage: nano [options] [+line[,column]] [file ...]
   -R  restrict file access       -v  open for viewing
   -L  preserve a missing final newline
 Ctrl+O writes, Ctrl+W searches, and Ctrl+X closes the buffer.";
-fn config(args: &[OsString], restricted: bool) -> io::Result<Option<(Config, Vec<Buffer>)>> {
+fn config(
+    args: &[OsString],
+    restricted: bool,
+    version: &str,
+) -> io::Result<Option<(Config, Vec<Buffer>)>> {
     use bu_opt::{Arg::*, Spec};
     let specs = [
         Spec::new("backup", Some('B'), Flag),
@@ -140,7 +144,8 @@ fn config(args: &[OsString], restricted: bool) -> io::Result<Option<(Config, Vec
             "softwrap" => o.wrap = true,
             "emptyline" => o.empty = true,
             "version" => {
-                writeln!(io::stdout(), "nano {}", env!("CARGO_PKG_VERSION"))?;
+                let name = if restricted { "rnano" } else { "nano" };
+                writeln!(io::stdout(), "{}", bu_diag::version_line(name, version))?;
                 return Ok(None);
             }
             "help" => {
@@ -771,9 +776,9 @@ fn selection(b: &Buffer, cut: bool) -> std::ops::Range<usize> {
         (end + 1).min(b.data.len())
     }
 }
-fn run(argv: impl Iterator<Item = OsString>, restricted: bool) -> io::Result<()> {
+fn run(argv: impl Iterator<Item = OsString>, restricted: bool, version: &str) -> io::Result<()> {
     let args = argv.skip(1).collect::<Vec<_>>();
-    let Some((o, mut buffers)) = config(&args, restricted)? else {
+    let Some((o, mut buffers)) = config(&args, restricted, version)? else {
         return Ok(());
     };
     let mut tty = Terminal::open()?;
@@ -834,8 +839,9 @@ fn run(argv: impl Iterator<Item = OsString>, restricted: bool) -> io::Result<()>
     }
     Ok(())
 }
-pub fn entry(argv: impl Iterator<Item = OsString>, restricted: bool) -> ExitCode {
-    if let Err(e) = run(argv, restricted) {
+/// Run nano, or rnano when `restricted`; `version` is the command's own.
+pub fn entry(argv: impl Iterator<Item = OsString>, restricted: bool, version: &str) -> ExitCode {
+    if let Err(e) = run(argv, restricted, version) {
         eprintln!("nano: {e}");
         ExitCode::FAILURE
     } else {
@@ -853,5 +859,6 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                     .map(|n| n.as_bytes().starts_with(b"r"))
             })
             .unwrap_or(false),
+        env!("CARGO_PKG_VERSION"),
     )
 }
