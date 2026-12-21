@@ -44,7 +44,9 @@ current (`cargo metadata --locked`). Once HEAD has userland/WONDERLAND, it also
 recomputes the digest from HEAD's imported files and Wonderland's part of HEAD's
 manifest, so a commit that edits an imported path or Wonderland's manifest fails;
 those change only through a Wonderland commit and a new pin. It then also refuses a
-working tree that differs from HEAD under the roots, so cargo reads HEAD's files. With
+working tree that differs from HEAD under the roots, so cargo reads HEAD's files: it
+reads every file there itself and compares its bytes and mode with HEAD's blob and mode,
+so no index flag (skip-worktree, assume-unchanged) or core.fileMode=false hides one. With
 --repo it also checks that the pinned commit's files and manifest are HEAD's.
 """
 
@@ -224,27 +226,36 @@ def commit_listing(repo, commit, rules):
     return listing
 
 
+def worktree_paths(repo, rules):
+    """Paths under the roots in a worktree's index or its files, except ignored untracked
+    ones. git lists the paths; it is never asked whether a file changed."""
+    out = git(repo, "ls-files", "-z", "-c", "-o", "--exclude-standard", "--", *rules.pathspecs())
+    return set(filter(None, out.split(b"\0")))
+
+
+def read_entry(full):
+    """(mode, bytes) of the file or symlink at full, or None when there is none."""
+    try:
+        status = os.lstat(full)
+    except (FileNotFoundError, NotADirectoryError):
+        return None  # an index entry whose file, or a parent directory, is gone
+    if os.path.islink(full):
+        return SYMLINK, os.readlink(full)
+    if not os.path.isfile(full):
+        return None
+    with open(full, "rb") as file:
+        return EXECUTABLE if status.st_mode & 0o100 else REGULAR, file.read()
+
+
 def worktree_listing(repo, rules):
     """Files under the roots in a worktree, tracked or not, except ignored ones."""
     algorithm = object_format(repo)
-    out = git(repo, "ls-files", "-z", "-c", "-o", "--exclude-standard", "--", *rules.pathspecs())
     listing, contents = {}, {}
-    for path in sorted(set(filter(None, out.split(b"\0")))):
-        full = os.path.join(os.fsencode(repo), path)
-        try:
-            status = os.lstat(full)
-        except (FileNotFoundError, NotADirectoryError):
-            continue  # an index entry whose file, or a parent directory, is gone
-        if os.path.islink(full):
-            mode, data = SYMLINK, os.readlink(full)
-        elif os.path.isfile(full):
-            mode = EXECUTABLE if status.st_mode & 0o100 else REGULAR
-            with open(full, "rb") as file:
-                data = file.read()
-        else:
-            continue
-        listing[path] = (mode, object_id(data, algorithm))
-        contents[path] = data
+    for path in sorted(worktree_paths(repo, rules)):
+        entry = read_entry(os.path.join(os.fsencode(repo), path))
+        if entry is not None:
+            listing[path] = (entry[0], object_id(entry[1], algorithm))
+            contents[path] = entry[1]
     return listing, contents
 
 
@@ -607,12 +618,35 @@ def run_import(breenix, rules, source, commit, worktree):
 
 # ----- the guard -----
 
-def uncommitted(breenix, rules):
-    """Paths under the roots where the index or the working tree differs from HEAD,
-    untracked files included and ignored ones not."""
-    out = git(breenix, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames",
-              "--", *rules.pathspecs())
-    return sorted(record[3:] for record in out.split(b"\0") if record)
+def uncommitted(breenix, head, rules):
+    """Paths under the roots where the working tree differs from HEAD's listing: a file
+    whose bytes or mode are not HEAD's blob and mode, one of HEAD's files that is missing
+    or reached through a symlinked directory, and a file HEAD lacks (ignored untracked
+    files aside). It reads every file itself and never asks git whether one changed:
+    git status passes over skip-worktree and assume-unchanged entries, and
+    core.fileMode=false hides a mode change."""
+    algorithm = object_format(breenix)
+    top = os.fsencode(breenix)
+    real_directories = {}
+
+    def under_real_directories(path):
+        parts = path.split(b"/")[:-1]
+        for depth in range(1, len(parts) + 1):
+            directory = b"/".join(parts[:depth])
+            if directory not in real_directories:
+                full = os.path.join(top, directory)
+                real_directories[directory] = os.path.isdir(full) and not os.path.islink(full)
+            if not real_directories[directory]:
+                return False
+        return True
+
+    dirty = []
+    for path in sorted(head.keys() | worktree_paths(breenix, rules)):
+        entry = read_entry(os.path.join(top, path)) if under_real_directories(path) else None
+        here = None if entry is None else (entry[0], object_id(entry[1], algorithm))
+        if here != head.get(path):
+            dirty.append(path)
+    return dirty
 
 
 def check(breenix, rules, repo):
@@ -668,7 +702,7 @@ def check(breenix, rules, repo):
 
     pin = attempt(lambda: parse_pin(committed_text(PIN))) if PIN in head else None
     if pin is not None:
-        dirty = attempt(lambda: uncommitted(breenix, rules))
+        dirty = attempt(lambda: uncommitted(breenix, head, rules))
         if dirty:
             problems.append(f"the working tree differs from HEAD under the import roots: "
                             f"{', '.join(map(show, dirty[:10]))}; the guard checks the "

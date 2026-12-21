@@ -350,6 +350,37 @@ class WonderlandImportTest(unittest.TestCase):
             self.assertIn(b"differ from the pin", result.stderr)
         self.assertIn(b"differ from " + self.first[:12].encode() + b": userland/NOTICE", result.stderr)
 
+    def test_guard_reads_the_working_tree_past_index_flags(self):
+        # The review's reproduction: HEAD matches the pin, and the working tree edits
+        # userland/NOTICE and the manifest's panic strategy under an index flag that
+        # keeps git status quiet. Each flag must still fail the guard.
+        self.pin_first()
+        notice = self.breenix / "userland/NOTICE"
+        manifest = self.breenix / "userland/Cargo.toml"
+        saved = manifest.read_bytes()
+        paths = ("userland/NOTICE", "userland/Cargo.toml")
+        for flag in ("--skip-worktree", "--assume-unchanged"):
+            with self.subTest(flag):
+                git(self.breenix, "update-index", flag, *paths)
+                notice.write_text("different\n")
+                manifest.write_bytes(saved.replace(b'panic = "abort"', b'panic = "unwind"'))
+                self.assertEqual(self.status(), "")
+                result = tool(self.breenix, "--check")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(b"differs from HEAD under the import roots: userland/Cargo.toml, "
+                              b"userland/NOTICE", result.stderr)
+                notice.write_text("notice\n")
+                manifest.write_bytes(saved)
+                git(self.breenix, "update-index", flag.replace("--", "--no-", 1), *paths)
+        self.assertEqual(tool(self.breenix, "--check").returncode, 0)
+        # A mode change git status hides (core.fileMode=false) fails it too.
+        git(self.breenix, "config", "core.fileMode", "false")
+        notice.chmod(0o755)
+        self.assertEqual(self.status(), "")
+        result = tool(self.breenix, "--check")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(b"differs from HEAD under the import roots: userland/NOTICE", result.stderr)
+
     def test_guard_rejects_manifest_drift(self):
         path = self.breenix / "userland/Cargo.toml"
         good = path.read_text()
