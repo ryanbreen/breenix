@@ -119,16 +119,29 @@ fn inspect(e: &Elf, path: &Path, parents: &[PathBuf], a: &Args) -> Result<Librar
     }
     let (mut imports, mut exports) = (vec![], vec![]);
     if a.has("unused") || a.has("function-relocs") || a.has("data-relocs") {
-        for table in e.sections.iter().filter(|s| s.kind == 11) {
-            for s in e.symbols(table).map_err(bad)? {
+        // Undefined calls can have STT_NOTYPE. DT_JMPREL identifies lazy
+        // references even when the symbol carries no function type.
+        let data_only = !a.has("function-relocs") && !a.has("unused");
+        for (index, table) in e.sections.iter().enumerate().filter(|(_, s)| s.kind == 11) {
+            let mut lazy = HashSet::new();
+            if data_only {
+                for rel in e.sections.iter().filter(|s| {
+                    matches!(s.kind, 4 | 9)
+                        && s.link as usize == index
+                        && entries.contains(&(23, s.addr))
+                }) {
+                    for row in e.relocations(rel).map_err(bad)? {
+                        lazy.insert((row.info >> 32) as usize);
+                    }
+                }
+            }
+            for (i, s) in e.symbols(table).map_err(bad)?.into_iter().enumerate() {
                 if s.bind() == 0 || s.name.is_empty() {
                     continue;
                 }
                 if s.shndx != 0 {
                     exports.push(s.name.to_vec())
-                } else if s.bind() != 2
-                    && (s.kind() != 2 || a.has("function-relocs") || a.has("unused"))
-                {
+                } else if s.bind() != 2 && (!data_only || (s.kind() != 2 && !lazy.contains(&i))) {
                     imports.push(s.name.to_vec())
                 }
             }
