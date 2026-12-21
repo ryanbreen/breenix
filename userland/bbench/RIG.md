@@ -594,7 +594,7 @@ lie inside driver-map-touch; create, stat and unlink inside small-files-sync, an
 they end before the work they cause). Rows that compare toolchains (each system's
 own compiler, std and linker), user-space code (the crypto, and the libc's malloc
 and memcpy that copy-bytes and the malloc rows time: glibc's on Linux,
-libbreenix-libc's on Breenix), or the SSH servers (OpenSSH with PAM against bsshd)
+libbreenix-libc's on Breenix), or the SSH servers (OpenSSH with PAM against sshd)
 report in their own tables. `memory.copy` (retired) and
 `network.bsync-upload` (R240 only) report in no table. driver-map-touch times
 `mmap`, the touches and the `munmap` that releases the mapping (`unmap_ns`).

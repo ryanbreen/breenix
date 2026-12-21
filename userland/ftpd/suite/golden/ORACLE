@@ -1,1 +1,2 @@
-unknown-option	sha256:f80a7c7fc7d05686750b8213b483b376897000bcda3b260432d73fbc1b17e9f4 ftpd	inetutils-ftpd 2:2.6-3+deb13u3
+unknown-option	sha256:fa333c675675bc8a6e5159212237139d9ae10a1fc988c303ee8d5e31afb148d3 ftpd	inetutils-ftpd 2:2.6-3+deb13u3
+daemon	sha256:fa333c675675bc8a6e5159212237139d9ae10a1fc988c303ee8d5e31afb148d3 ftpd	inetutils-ftpd 2:2.6-3+deb13u3

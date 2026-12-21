@@ -43,7 +43,7 @@ class Machine:
 
 class Console:
     def __init__(self, machine): self.machine = machine
-    def service_log(self, name): return '[stdout] bsshd: host key ED25519 ' + PIN + ' (loaded)'
+    def service_log(self, name): return '[stdout] sshd: host key ED25519 ' + PIN + ' (loaded)'
     def logout(self): pass
     def run(self, command):
         ops = self.machine.ops
@@ -178,7 +178,7 @@ class DriverTest(unittest.TestCase):
         records['physicalReclamation'] = dict(generation='vm-1', install=results['broken']['install'])
         self.assertTrue(API['score'](json.loads((ROOT / 'docs/suites/server.json').read_text()),
             json.loads((ROOT / 'docs/efforts/path.json').read_text()), records,
-            '[stdout] bsshd: host key ED25519 ' + PIN + ' (loaded)\n',
+            '[stdout] sshd: host key ED25519 ' + PIN + ' (loaded)\n',
             self.ops.machine.identity() | dict(id='initial'), SHA, []).startswith('PASS:'))
 
     def test_upgrade_audit_keeps_gaps_with_their_boot(self):

@@ -63,6 +63,7 @@ mod residency;
 pub use residency::resident_pages;
 mod scratch;
 pub mod screen;
+pub mod server;
 pub mod shell;
 mod stdio;
 #[cfg(not(target_os = "breenix"))]

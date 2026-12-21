@@ -1,7 +1,7 @@
 //! A stock OpenSSH client (/usr/bin/ssh) against a minimal server built on
 //! this crate's packet Framer and its production server key exchange
 //! (kex::server_key_exchange: negotiation, key derivation, strict KEX and
-//! the key installation bsshd uses), over loopback TCP. For each cipher the client pipes 200 KiB through
+//! the key installation sshd uses), over loopback TCP. For each cipher the client pipes 200 KiB through
 //! an exec channel that echoes it back, so both directions carry bulk data
 //! in full-size packets. Host-key checking stays strict, against a known
 //! hosts file holding the test's own key. One case sets a small RekeyLimit,

@@ -41,6 +41,13 @@
           "terminal_only": true
         }
       ]
+    },
+    {
+      "id": "usage",
+      "argv": [
+        "-Z"
+      ],
+      "source": "manual"
     }
   ]
 }

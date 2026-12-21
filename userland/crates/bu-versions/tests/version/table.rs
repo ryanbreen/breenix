@@ -25,7 +25,7 @@ const COMMANDS: &[Row] = &[
     ("bits", "bits", portable!(::bits::main)),
     ("blkid", "blkid", portable!(::blkid::main)),
     ("blockdev", "blockdev", portable!(::blockdev::main)),
-    ("bsshd", "bsshd", None),
+    ("sshd", "sshd", None),
     ("btest", "btest", system!(::btest::main)),
     ("bunzip2", "bunzip2", portable!(::bunzip2::main)),
     ("bzcat", "bzcat", portable!(::bzcat::main)),

@@ -8,6 +8,8 @@ const DISK: u8 = 1;
 const INT: u8 = 2;
 const SNMP: u8 = 4;
 const IPV6: u8 = 8;
+/// Names cannot hold NUL, so the four system names are NUL-separated.
+const SYSTEM: &[u8] = b"system";
 
 #[derive(Debug)]
 pub(super) struct FileError(PathBuf, bool);
@@ -37,6 +39,7 @@ impl FileError {
 fn failure(path: &Path, corrupt: bool) -> io::Error {
     io::Error::other(FileError(path.into(), corrupt))
 }
+#[derive(Clone)]
 pub(super) struct Record {
     pub time: u64,
     pub fields: BTreeMap<Vec<u8>, Vec<u8>>,
@@ -56,9 +59,22 @@ impl Record {
     pub fn get(&self, key: &[u8]) -> &[u8] {
         self.fields.get(key).map_or(&[], Vec::as_slice)
     }
+    /// The system that took the sample, which a replay reports instead of
+    /// the system reading the file. Older samples carry none.
+    pub fn system(&self) -> Option<System> {
+        let mut parts = self.fields.get(SYSTEM)?.split(|&b| b == 0);
+        let system = [(); 4].map(|_| parts.next().map(<[u8]>::to_vec));
+        match (system, parts.next()) {
+            ([Some(os), Some(host), Some(release), Some(arch)], None) => {
+                Some([os, host, release, arch])
+            }
+            _ => None,
+        }
+    }
     pub fn sample(flags: u8) -> Result<Self> {
         let p = root();
         let mut rec = Self::new(seconds()?);
+        rec.fields.insert(SYSTEM.to_vec(), live_system()?.join(&0));
         for (file, bit) in [
             ("stat", 0),
             ("uptime", 0),

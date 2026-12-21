@@ -30,6 +30,19 @@
       ],
       "source": "manual",
       "fixture": "replay"
+    },
+    {
+      "id": "database-replay",
+      "argv": [
+        "-d",
+        "sample",
+        "--",
+        "-u",
+        "-r",
+        "-d"
+      ],
+      "source": "manual",
+      "fixture": "history"
     }
   ]
 }

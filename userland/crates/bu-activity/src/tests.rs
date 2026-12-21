@@ -30,3 +30,25 @@ fn history_replays_bytes_and_rejects_torn_tail() {
     bytes.pop();
     assert!(history::Record::read(&mut &bytes[..]).is_err());
 }
+#[test]
+fn replay_reports_the_recording_system() {
+    let mut sample = history::Record::new(100);
+    assert!(sample.system().is_none());
+    sample
+        .fields
+        .insert(b"system".to_vec(), b"Linux\0h\xff\x006.1\0aarch64".to_vec());
+    let mut bytes = vec![];
+    sample.write(&mut bytes).unwrap();
+    let decoded = history::Record::read(&mut &bytes[..]).unwrap().unwrap();
+    assert_eq!(
+        decoded.system().unwrap(),
+        [&b"Linux"[..], b"h\xff", b"6.1", b"aarch64"].map(<[u8]>::to_vec)
+    );
+    let mut out = vec![];
+    header(&mut out, 0, 2, &decoded.system().unwrap()).unwrap();
+    assert!(out.starts_with(b"Linux 6.1 (h\xff) \t"));
+    sample
+        .fields
+        .insert(b"system".to_vec(), b"Linux\0h\x006.1".to_vec());
+    assert!(sample.system().is_none());
+}

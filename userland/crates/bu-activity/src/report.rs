@@ -1,6 +1,7 @@
 //! Live and archived sar observations share the same rate calculations.
 use super::*;
 use history::Record;
+#[derive(Clone)]
 struct Row {
     kind: &'static str,
     label: Vec<u8>,
@@ -398,10 +399,84 @@ struct Printer<'a, W> {
     format: u8,
     options: &'a Args,
     first: bool,
-    headings: std::collections::BTreeSet<&'static str>,
+    /// The activity of the last row shown; a new one starts with a heading.
+    last: &'static str,
     gauges: BTreeMap<&'static str, (Vec<f64>, u64)>,
+    recorded: Option<System>,
 }
-impl<W: Write> Printer<'_, W> {
+impl<'a, W: Write> Printer<'a, W> {
+    fn new(w: &'a mut W, format: u8, options: &'a Args) -> Self {
+        Self {
+            w,
+            format,
+            options,
+            first: true,
+            last: "",
+            gauges: BTreeMap::new(),
+            recorded: None,
+        }
+    }
+    /// The system that recorded the latest sample. Restart and comment
+    /// records carry none, and a file with no recorded system names this one.
+    fn system(&mut self, r: &Record) -> Result<System> {
+        if let Some(s) = r.system() {
+            self.recorded = Some(s)
+        }
+        self.recorded.clone().map_or_else(live_system, Ok)
+    }
+    fn clock(&self, time: u64) -> Result<String> {
+        if self.options.has(b'U') && !matches!(self.format, b'j' | b'x') {
+            Ok(time.to_string())
+        } else if self.format != 0 && !self.options.has(b'T') {
+            bu_time::Zone::utc()
+                .format(
+                    bu_time::Timestamp::new(time.try_into().map_err(|_| invalid())?, 0)
+                        .map_err(|_| invalid())?,
+                    "%Y-%m-%d %T",
+                )
+                .map_err(|_| invalid())
+        } else {
+            stamp(
+                time,
+                if self.format == 0 {
+                    "%T"
+                } else {
+                    "%Y-%m-%d %T"
+                },
+            )
+        }
+    }
+    /// The database formats mark UTC times unless -U or -T is given.
+    fn zone(&self) -> &'static str {
+        if self.options.has(b'U') || self.options.has(b'T') {
+            ""
+        } else {
+            " UTC"
+        }
+    }
+    /// A restart or comment line among the rows of a text or database report.
+    fn note(&mut self, r: &Record, text: &[u8]) -> Result<()> {
+        let time = self.clock(r.time)?;
+        if self.format == 0 {
+            write!(self.w, "{time:<11}  ")?;
+        } else {
+            let [_, host, _, _] = self.system(r)?;
+            let sep = if self.format == b'd' { ";" } else { "\t" };
+            self.w.write_all(&host)?;
+            write!(self.w, "{sep}-1{sep}{time}{}{sep}", self.zone())?;
+        }
+        self.w.write_all(text)?;
+        writeln!(self.w)
+    }
+    fn restart(&mut self, r: &Record, cpus: usize) -> Result<()> {
+        let (text, gap) = if self.format == 0 {
+            ("LINUX RESTART", "\n")
+        } else {
+            ("LINUX-RESTART", "")
+        };
+        write!(self.w, "{gap}")?;
+        self.note(r, format!("{text}\t({cpus} CPU)").as_bytes())
+    }
     fn start(&mut self) -> Result<()> {
         match self.format {
             b'j' => write!(self.w, "{{\"sysstat\":{{\"hosts\":[{{\"statistics\":["),
@@ -439,30 +514,34 @@ impl<W: Write> Printer<'_, W> {
             _ => Ok(()),
         }
     }
-    fn show(&mut self, r: &Record, dt: f64, rows: Vec<Row>, average: bool) -> Result<()> {
-        let w = &mut self.w;
+    /// Rows for the interval from `start` to sample `r`. A text heading
+    /// carries the interval's start time.
+    fn show(
+        &mut self,
+        r: &Record,
+        start: u64,
+        dt: f64,
+        rows: Vec<Row>,
+        average: bool,
+    ) -> Result<()> {
+        let host = if matches!(self.format, b'd' | b'p') {
+            let [_, host, _, _] = self.system(r)?;
+            host
+        } else {
+            Vec::new()
+        };
         let time = if average {
             "Average:".into()
-        } else if self.options.has(b'U') && !matches!(self.format, b'j' | b'x') {
-            r.time.to_string()
-        } else if self.format != 0 && !self.options.has(b'T') {
-            bu_time::Zone::utc()
-                .format(
-                    bu_time::Timestamp::new(r.time.try_into().map_err(|_| invalid())?, 0)
-                        .map_err(|_| invalid())?,
-                    "%Y-%m-%d %T",
-                )
-                .map_err(|_| invalid())?
         } else {
-            stamp(
-                r.time,
-                if self.format == 0 {
-                    "%T"
-                } else {
-                    "%Y-%m-%d %T"
-                },
-            )?
+            self.clock(r.time)?
         };
+        let head = if average || self.format != 0 {
+            String::new()
+        } else {
+            self.clock(start)?
+        };
+        let zone = self.zone();
+        let w = &mut self.w;
         let dec = self.options.dec;
         if matches!(self.format, b'j' | b'x') {
             if !self.first && self.format == b'j' {
@@ -472,7 +551,6 @@ impl<W: Write> Printer<'_, W> {
             let tz = if self.options.has(b'T') { "" } else { "UTC" };
             return structured(w, &rows, &time, dt, self.format == b'x', dec, tz);
         }
-        let mut last = "";
         for mut row in rows {
             if self.format == 0 && matches!(row.kind, "memory" | "swap" | "queue") {
                 let (sums, count) = self
@@ -506,54 +584,46 @@ impl<W: Write> Printer<'_, W> {
                     }
                     writeln!(w, "}}")?;
                 }
-                b'd' | b'p' => {
-                    let host = bu_sys::system_fields()?;
-                    if self.format == b'd' {
-                        if kind != "event" && self.headings.insert(kind) {
-                            write!(w, "# hostname;interval;timestamp")?;
-                            if !label.is_empty() {
-                                write!(w, ";{kind}")?;
-                            }
-                            writeln!(w, ";{}", row.columns.replace(' ', ";"))?;
-                        }
-                        w.write_all(host[1].as_bytes())?;
-                        write!(w, ";{dt:.0};{time}")?;
-                        if !self.options.has(b'U') && !self.options.has(b'T') {
-                            write!(w, " UTC")?;
-                        }
+                b'd' => {
+                    if self.last != kind {
+                        write!(w, "# hostname;interval;timestamp")?;
                         if !label.is_empty() {
-                            write!(w, ";")?;
-                            w.write_all(if kind == "CPU" && label == b"all" {
-                                b"-1"
-                            } else {
-                                label
-                            })?;
+                            write!(w, ";{kind}")?;
                         }
-                        for (key, v) in fields {
-                            let digits = precision(key, dec);
-                            write!(w, ";{v:.digits$}")?;
-                        }
-                        writeln!(w)?
-                    } else {
-                        if row.columns.is_empty() {
-                            w.write_all(host[1].as_bytes())?;
-                            write!(w, "\t0\t{time}\t")?;
-                            w.write_all(label)?;
-                            writeln!(w)?
-                        }
-                        for (key, v) in fields {
-                            w.write_all(host[1].as_bytes())?;
-                            write!(w, "\t{dt:.0}\t{time}\t")?;
-                            w.write_all(if label.is_empty() { b"-" } else { label })?;
-                            writeln!(w, "\t{key}\t{v:.dec$}")?
-                        }
+                        writeln!(w, ";{}", row.columns.replace(' ', ";"))?;
+                    }
+                    w.write_all(&host)?;
+                    write!(w, ";{dt:.0};{time}{zone}")?;
+                    if !label.is_empty() {
+                        write!(w, ";")?;
+                        w.write_all(if kind == "CPU" && label == b"all" {
+                            b"-1"
+                        } else {
+                            label
+                        })?;
+                    }
+                    for (key, v) in fields {
+                        let digits = precision(key, dec);
+                        write!(w, ";{v:.digits$}")?;
+                    }
+                    writeln!(w)?
+                }
+                b'p' => {
+                    for (key, v) in fields {
+                        w.write_all(&host)?;
+                        write!(w, "\t{dt:.0}\t{time}{zone}\t")?;
+                        w.write_all(if label.is_empty() { b"-" } else { label })?;
+                        let digits = precision(key, dec);
+                        writeln!(w, "\t{key}\t{v:.digits$}")?
                     }
                 }
                 _ => {
-                    if !average && last != kind {
-                        write!(w, "\n{time:<11}")?;
+                    // Device names take a wider column than the others.
+                    let width = if kind == "DEV" { 10 } else { 8 };
+                    if self.last != kind {
+                        write!(w, "\n{:<11}", if average { &time } else { &head })?;
                         if !label.is_empty() {
-                            write!(w, "{kind:>8}")?
+                            write!(w, "{kind:>width$}")?
                         }
                         for key in row.columns.split_whitespace() {
                             write!(w, " {key:>9}")?
@@ -562,16 +632,17 @@ impl<W: Write> Printer<'_, W> {
                     }
                     write!(w, "{time:<11}")?;
                     if !label.is_empty() {
-                        write!(w, "{:pad$}", "", pad = 8usize.saturating_sub(label.len()))?;
+                        write!(w, "{:pad$}", "", pad = width.saturating_sub(label.len()))?;
                         w.write_all(label)?
                     }
-                    for (_, v) in fields {
-                        write!(w, " {v:9.dec$}")?
+                    for (key, v) in fields {
+                        let digits = precision(key, dec);
+                        write!(w, " {v:9.digits$}")?
                     }
                     writeln!(w)?
                 }
             }
-            last = kind;
+            self.last = kind;
             self.first = false;
         }
         w.flush()
@@ -598,61 +669,149 @@ fn source(o: &Args, now: u64) -> Result<PathBuf> {
     }
     Ok(path)
 }
+fn cpus(r: &Record) -> usize {
+    lines(r.get(b"stat"))
+        .filter(|l| l.starts_with(b"cpu"))
+        .count()
+        .saturating_sub(1)
+}
+/// A replayed interval, or a comment among them.
+enum Entry {
+    Interval {
+        r: Record,
+        start: u64,
+        dt: f64,
+        rows: Vec<Row>,
+    },
+    Comment(Record, Vec<u8>),
+}
+/// Text and the database formats show the samples between two restarts
+/// activity by activity: each activity under its own heading, its comments
+/// among its rows, and in text its own average over the whole span.
+fn flush(
+    o: &Args,
+    printer: &mut Printer<'_, impl Write>,
+    segment: &mut Vec<Entry>,
+    span: Option<(&Record, &Record)>,
+) -> Result<()> {
+    let mut kinds: Vec<&'static str> = vec![];
+    for entry in segment.iter() {
+        if let Entry::Interval { rows, .. } = entry {
+            for row in rows {
+                if !kinds.contains(&row.kind) {
+                    kinds.push(row.kind)
+                }
+            }
+        }
+    }
+    if kinds.is_empty() {
+        for entry in segment.iter() {
+            if let Entry::Comment(r, text) = entry {
+                printer.note(r, text)?
+            }
+        }
+    }
+    let average = match span {
+        Some((first, last)) if printer.format == 0 => {
+            let dt = elapsed(last)? - elapsed(first)?;
+            Some((first, last, dt, rows(o, first, last, dt)?))
+        }
+        _ => None,
+    };
+    for kind in kinds {
+        printer.last = "";
+        for entry in segment.iter() {
+            match entry {
+                Entry::Interval { r, start, dt, rows } => {
+                    let mine = rows.iter().filter(|x| x.kind == kind).cloned().collect();
+                    printer.show(r, *start, *dt, mine, false)?
+                }
+                Entry::Comment(r, text) => printer.note(r, text)?,
+            }
+        }
+        if let Some((first, last, dt, rows)) = &average {
+            let mine = rows.iter().filter(|x| x.kind == kind).cloned().collect();
+            printer.show(last, first.time, *dt, mine, true)?
+        }
+    }
+    printer.gauges.clear();
+    segment.clear();
+    Ok(())
+}
 fn playback(o: &Args, path: &Path, printer: &mut Printer<'_, impl Write>) -> Result<()> {
     let mut file = history::open(path)?;
-    let mut prev = None;
-    let mut baseline = None;
+    let mut prev: Option<Record> = None;
+    let mut baseline: Option<Record> = None;
     let mut remaining = o.numbers.get(1).copied().unwrap_or(u32::MAX);
     let spacing = o
         .value(b'i')
         .map(parse::<u64>)
         .transpose()?
         .unwrap_or(o.interval() as u64);
-    let mut first = true;
+    let grouped = matches!(printer.format, 0 | b'd' | b'p');
+    let mut headed = false;
+    let mut segment = Vec::new();
+    // Restart records carry no counters; the line names the next sample's CPUs.
+    let mut restart: Option<Record> = None;
+    let mut seen = 0;
     let mut events = Vec::new();
     printer.start()?;
     while let Some(r) = Record::read(&mut file)? {
-        if first && printer.format == 0 {
-            header(
-                printer.w,
-                r.time,
-                lines(r.get(b"stat"))
-                    .filter(|l| l.starts_with(b"cpu"))
-                    .count()
-                    .saturating_sub(1),
-            )?;
-            first = false
-        }
-        if r.fields.is_empty() || r.fields.contains_key(b"comment".as_slice()) {
-            let restart = r.fields.is_empty();
-            if restart {
+        let sample = !r.fields.is_empty() && !r.fields.contains_key(b"comment".as_slice());
+        if !sample {
+            let restarted = r.fields.is_empty();
+            if restarted {
+                if grouped {
+                    heading(printer, &mut headed, &r, seen)?;
+                    flush(
+                        o,
+                        printer,
+                        &mut segment,
+                        baseline.as_ref().zip(prev.as_ref()),
+                    )?;
+                    if let Some(old) = restart.take() {
+                        printer.restart(&old, seen)?
+                    }
+                    restart = Some(r);
+                    baseline = None;
+                    prev = None;
+                    continue;
+                }
                 printer.gauges.clear();
                 baseline = None;
                 prev = None
             }
-            if restart || o.has(b'C') {
-                let label = if restart {
-                    b"LINUX RESTART".as_slice()
+            if restarted || o.has(b'C') {
+                let label = if restarted {
+                    b"LINUX RESTART".to_vec()
                 } else {
-                    r.get(b"comment")
+                    r.get(b"comment").to_vec()
                 };
-                if matches!(printer.format, b'j' | b'x') {
-                    events.push((r.time, label.to_vec()));
-                    continue;
+                if grouped {
+                    segment.push(Entry::Comment(r, [b"COM ".as_slice(), &label].concat()));
+                } else if matches!(printer.format, b'j' | b'x') {
+                    events.push((r.time, label));
+                } else {
+                    printer.show(
+                        &r,
+                        r.time,
+                        0.,
+                        vec![Row {
+                            kind: "event",
+                            label,
+                            columns: "",
+                            values: vec![],
+                        }],
+                        false,
+                    )?
                 }
-                printer.show(
-                    &r,
-                    0.,
-                    vec![Row {
-                        kind: "event",
-                        label: label.to_vec(),
-                        columns: "",
-                        values: vec![],
-                    }],
-                    false,
-                )?
             }
             continue;
+        }
+        seen = cpus(&r);
+        heading(printer, &mut headed, &r, seen)?;
+        if let Some(old) = restart.take() {
+            printer.restart(&old, seen)?
         }
         let time = stamp(r.time, "%T")?;
         if time.as_bytes() < o.value(b's').unwrap_or(b"00:00:00")
@@ -666,7 +825,17 @@ fn playback(o: &Args, path: &Path, printer: &mut Printer<'_, impl Write>) -> Res
                 continue;
             }
             if dt > 0. {
-                printer.show(&r, dt, rows(o, old, &r, dt)?, false)?;
+                let rows = rows(o, old, &r, dt)?;
+                if grouped {
+                    segment.push(Entry::Interval {
+                        r: r.clone(),
+                        start: old.time,
+                        dt,
+                        rows,
+                    })
+                } else {
+                    printer.show(&r, old.time, dt, rows, false)?
+                }
                 if baseline.is_none() {
                     baseline = prev.take()
                 }
@@ -676,6 +845,14 @@ fn playback(o: &Args, path: &Path, printer: &mut Printer<'_, impl Write>) -> Res
                     break;
                 }
                 continue;
+            } else if grouped {
+                flush(
+                    o,
+                    printer,
+                    &mut segment,
+                    baseline.as_ref().zip(prev.as_ref()),
+                )?;
+                baseline = None;
             } else {
                 printer.gauges.clear();
                 baseline = None;
@@ -683,35 +860,45 @@ fn playback(o: &Args, path: &Path, printer: &mut Printer<'_, impl Write>) -> Res
         }
         prev = Some(r)
     }
-    if printer.format == 0 {
-        if let (Some(first), Some(last)) = (baseline, prev) {
-            let dt = elapsed(&last)? - elapsed(&first)?;
-            printer.show(&last, dt, rows(o, &first, &last, dt)?, true)?;
+    if grouped {
+        if let Some(old) = &restart {
+            heading(printer, &mut headed, old, seen)?;
+        }
+        flush(
+            o,
+            printer,
+            &mut segment,
+            baseline.as_ref().zip(prev.as_ref()),
+        )?;
+        if let Some(old) = restart.take() {
+            printer.restart(&old, seen)?
         }
     }
     printer.finish(&events)
 }
+/// The text report's system line, once, before its first row or restart.
+fn heading(
+    printer: &mut Printer<'_, impl Write>,
+    headed: &mut bool,
+    r: &Record,
+    cpus: usize,
+) -> Result<()> {
+    if !*headed && printer.format == 0 {
+        let system = printer.system(r)?;
+        header(printer.w, r.time, cpus, &system)?;
+        *headed = true
+    }
+    Ok(())
+}
 fn summarize(o: &Args, path: &Path, now: u64) -> Result<()> {
+    // A day with no activity file has nothing to summarize: sa2 then writes
+    // no report and succeeds, as the reference does.
     if !path.exists() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "no daily activity file",
-        ));
+        return Ok(());
     }
     let dir = history::dir();
     let mut buf = vec![];
-    playback(
-        o,
-        path,
-        &mut Printer {
-            w: &mut buf,
-            format: 0,
-            options: o,
-            first: true,
-            headings: Default::default(),
-            gauges: BTreeMap::new(),
-        },
-    )?;
+    playback(o, path, &mut Printer::new(&mut buf, 0, o))?;
     let long = path.file_name().is_some_and(|s| s.as_bytes().len() == 10);
     let report = dir.join(stamp(now, if long { "sar%Y%m%d" } else { "sar%d" })?);
     let tmp = dir.join(format!(".sar-{}", std::process::id()));
@@ -766,18 +953,7 @@ pub(super) fn run(name: &str, o: &Args, w: &mut impl Write) -> Result<()> {
         } else {
             0
         };
-        return playback(
-            o,
-            &path,
-            &mut Printer {
-                w,
-                format: fmt,
-                options: o,
-                first: true,
-                headings: Default::default(),
-                gauges: BTreeMap::new(),
-            },
-        );
+        return playback(o, &path, &mut Printer::new(w, fmt, o));
     }
     let save = |r: &Record| -> Result<()> {
         if o.has(b'o') {
@@ -808,19 +984,19 @@ pub(super) fn run(name: &str, o: &Args, w: &mut impl Write) -> Result<()> {
             .filter(|l| l.starts_with(b"cpu"))
             .count()
             .saturating_sub(1),
+        &first.system().map_or_else(live_system, Ok)?,
     )?;
     save(&first)?;
-    let mut print = Printer {
-        w,
-        format: 0,
-        options: o,
-        first: true,
-        headings: Default::default(),
-        gauges: BTreeMap::new(),
-    };
+    let mut print = Printer::new(w, 0, o);
     if o.interval() == 0 {
         let dt = elapsed(&first)?;
-        return print.show(&first, dt, rows(o, &Record::new(0), &first, dt)?, false);
+        return print.show(
+            &first,
+            first.time,
+            dt,
+            rows(o, &Record::new(0), &first, dt)?,
+            false,
+        );
     }
     let mut prev = None;
     for _ in 0..o.count() {
@@ -832,12 +1008,12 @@ pub(super) fn run(name: &str, o: &Args, w: &mut impl Write) -> Result<()> {
         if dt <= 0. {
             return Err(invalid());
         }
-        print.show(&r, dt, rows(o, old, &r, dt)?, false)?;
+        print.show(&r, old.time, dt, rows(o, old, &r, dt)?, false)?;
         prev = Some(r)
     }
     if let Some(r) = prev {
         let dt = elapsed(&r)? - elapsed(&first)?;
-        print.show(&r, dt, rows(o, &first, &r, dt)?, true)?
+        print.show(&r, first.time, dt, rows(o, &first, &r, dt)?, true)?
     }
     Ok(())
 }

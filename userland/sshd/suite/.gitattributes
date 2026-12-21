@@ -1,0 +1,10 @@
+# The reference ends its log lines with CR LF; those bytes are payload.
+golden/absent-key.err binary
+golden/bad-keyword.err binary
+golden/bad-port-line.err binary
+golden/bad-root-login.err binary
+golden/missing-argument.err binary
+golden/no-argument.err binary
+golden/other-bytes.err binary
+golden/unknown-option.err binary
+golden/unsupported-keyword.err binary

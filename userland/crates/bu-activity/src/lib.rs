@@ -1,5 +1,6 @@
 //! Activity reporters. Proc counters use the same guest accounting and
 //! time conventions as mpstat. Names and paths remain arbitrary bytes.
+#![forbid(unsafe_code)]
 use bu_proc::Proc;
 use std::{
     collections::BTreeMap,
@@ -63,16 +64,22 @@ fn stamp(time: u64, fmt: &str) -> Result<String> {
         .and_then(|t| zone.format(t, fmt))
         .map_err(|_| invalid())
 }
-fn header(w: &mut impl Write, time: u64, count: usize) -> Result<()> {
+/// A system's operating system, host, release, and machine names.
+type System = [Vec<u8>; 4];
+fn live_system() -> Result<System> {
     let [os, host, release, _, arch, _] = bu_sys::system_fields()?;
+    Ok([os, host, release, arch].map(|s| s.as_bytes().to_vec()))
+}
+fn header(w: &mut impl Write, time: u64, count: usize, system: &System) -> Result<()> {
+    let [os, host, release, arch] = system;
     for part in [os, release] {
-        w.write_all(part.as_bytes())?;
+        w.write_all(part)?;
         write!(w, " ")?
     }
     write!(w, "(")?;
-    w.write_all(host.as_bytes())?;
+    w.write_all(host)?;
     write!(w, ") \t{} \t_", stamp(time, "%m/%d/%y")?)?;
-    w.write_all(arch.as_bytes())?;
+    w.write_all(arch)?;
     writeln!(w, "_\t({count} CPU)")
 }
 fn uptime(p: &Proc) -> Result<f64> {

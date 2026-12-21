@@ -872,7 +872,7 @@ refused rather than taken for a RAM-disk root (`[boot] boot intent refused: ...`
 | A persistent boot (`target persistent`) | the system partition | the home partition |
 
 Test boots are given only the test root's GUID. The `persistent` target is the default boot (the
-services, bsshd, the boot script and getty on the six virtual terminals) with the USB keyboard replug exercise, so a
+services, sshd, the boot script and getty on the six virtual terminals) with the USB keyboard replug exercise, so a
 persistent boot measures `usb-keyboard` in full the first time the operator types. A tests boot's `tests` item gives
 the offset and length of the BXTEST image that follows the intent in the same RAM disk; the testing kernel takes that
 image as its test disk.
@@ -1121,7 +1121,7 @@ commit's E6 pins. A box whose toolchain is not the commit's needs a staged versi
 `BREENIX_E6_DEVBOX`. The trial stays up after SSH
 confirms the generation and the installer reads back the staged inventory. `--inject paired-no-commit`
 exercises the automatic rollback. `--inject upgrade-no-ssh` gives the trial slot an invalid loader, and
-`--inject upgrade-service-down` a `/usr/sbin/bsshd` that cannot run (server remote-upgrade's broken and
+`--inject upgrade-service-down` a `/usr/sbin/sshd` that cannot run (server remote-upgrade's broken and
 probe-failure cases); each exits 0 only after the rollback. The deploy's receipt (`live-flash.json` in the
 session's record) records the roots it retained and reclaimed, the reboot and rollback start times, and the
 SSH attempts the trial left unanswered. `metal-run install-persistent --rollback` swaps CURRENT and PREVIOUS with
@@ -1136,29 +1136,29 @@ those legacy operations. The tools refuse the legacy image path once CURRENT is 
 
 ### SSH and the machine state store
 
-The persistent install runs bsshd on port 22 and no telnetd: x86 images start no telnet service.
+The persistent install runs sshd on port 22 and no telnetd: x86 images start no telnet service.
 
 - **Logins** are publickey only (ssh-ed25519, rsa-sha2-256 and rsa-sha2-512 user keys), against the account's
   `~/.ssh/authorized_keys`. The file, `~/.ssh`, the home directory and each directory above it must be owned by root
   or the account and not writable by group or others, and a symbolic link is refused. Key options are not
   implemented, so a line that carries them is ignored. There is no password login, an unknown user is refused,
-  and bsshd refuses root (an account with uid 0).
-- **Sessions** run as the account: bsshd sets its supplementary groups, gid and uid, confirms that root cannot be
+  and sshd refuses root (an account with uid 0).
+- **Sessions** run as the account: sshd sets its supplementary groups, gid and uid, confirms that root cannot be
   regained, then starts the account's shell as a login shell in its home with `HOME`, `USER`, `LOGNAME`, `SHELL`,
   `PATH` and the client's `TERM`.
 - **The host key** is `/etc/ssh/ssh_host_ed25519_key` (RFC 8709), generated from the kernel's random pool on the
-  first start that finds no key, root's and mode 0600. bsshd prints `bsshd: host key ED25519 SHA256:...` on each
+  first start that finds no key, root's and mode 0600. sshd prints `sshd: host key ED25519 SHA256:...` on each
   start, on the console and the serial port; compare it with `ssh-keygen -lf` output before trusting the key. A key
-  file that others can read, that is not root's, that is a symbolic link or that does not parse stops bsshd rather
+  file that others can read, that is not root's, that is a symbolic link or that does not parse stops sshd rather
   than being replaced.
 
-bsshd sends its SSH identification before reading the client's (RFC 4253 section
+sshd sends its SSH identification before reading the client's (RFC 4253 section
 4.2), including for `ssh-keyscan`. It offers, in this order,
 `chacha20-poly1305@openssh.com` (draft-ietf-sshm-chacha20-poly1305),
 `aes256-gcm@openssh.com` (RFC 5647's packet format with the negotiation in
 draft-miller-sshm-aes-gcm) and `aes128-ctr` with HMAC-SHA256, and it applies
 strict KEX (draft-ietf-sshm-strict-kex) when the client offers it. chacha20 is
-negotiated only under strict KEX, so a client without it gets AES. bsshd
+negotiated only under strict KEX, so a client without it gets AES. sshd
 answers a key re-exchange the client starts after login (OpenSSH does once a
 connection reaches its RekeyLimit), and a connection ends rather than reuse a
 sequence number under one set of keys. Its AES is
@@ -1169,7 +1169,7 @@ The [server suite](../suites/README.md#server-host-driven-persistent-categories)
 measures these properties from the boot host on a persistent boot.
 
 **The machine state store.** The original ext2 installer used `/.breenix-shared` to seed machine-owned
-accounts and SSH keys. Legacy boots that expose the store still reconcile it before bsshd starts
+accounts and SSH keys. Legacy boots that expose the store still reconcile it before sshd starts
 (`libs/libbreenix/src/ssh/machine_state.rs`). The live BreenFS system keeps its original writable
 `/etc`, along with the existing host key and account files. Changes to site provisioning fields are
 handled by the legacy installer. Edit the live account and key files to administer the running system.
@@ -1177,7 +1177,7 @@ handled by the legacy installer. Edit the live account and key files to administ
 | In the store | Reconciled as |
 |---|---|
 | `etc/passwd`, `etc/group`, `etc/shadow` | Each line replaces the generation's line for the same name or is added; a passwd line with uid 0, or with a uid another account has, is refused |
-| `etc/ssh/*` | Copied into `/etc/ssh` with its mode; bsshd adds a key it generates here |
+| `etc/ssh/*` | Copied into `/etc/ssh` with its mode; sshd adds a key it generates here |
 | `var/lib/accounts/pending/<account>` | Once the home partition is mounted, added to the account's `~/.ssh/authorized_keys` (home and `~/.ssh` 0700, the file 0600, created when absent), then removed |
 
 The store must be root's and mode 0700, and each file read from it root's and not group- or world-writable (the
@@ -1227,7 +1227,7 @@ oracle logs in with it: `[BSSH_PUBKEY_ORACLE:right=ok:wrong=refused:PASS]` for t
 
 After its boot checks and boot script, init supervises the services in `/etc/breenix/services`
 (format and restart policy in `libs/libbreenix/src/services.rs`; the shipped tables are
-`libs/libbreenix/src/service-tables/`). On x86 the table holds bsshd, the loopback SSH check,
+`libs/libbreenix/src/service-tables/`). On x86 the table holds sshd, the loopback SSH check,
 blogd, `ntp` (the time client) and the gettys on tty2 to tty6 and the console. The table is a
 factory file: `etc-reconcile` installs it on persistent installs and keeps a local edit with a
 `.factory` sibling.
@@ -1237,16 +1237,16 @@ without login terminals so its desktop startup leaves those gettys out; explicit
 `init console` selects the login terminals instead. These scope choices also apply
 to `svc reload`, including definitions added under `/run/breenix/services.d/`.
 
-- **Needs.** bsshd needs `entropy`: init starts it once a non-blocking `getrandom` succeeds, and
+- **Needs.** sshd needs `entropy`: init starts it once a non-blocking `getrandom` succeeds, and
   prints `[init] random pool ready; ...`. The time client needs `network-up`: `/proc/net/pnp`
   shows a DHCP lease or a manual configuration. A waiting service holds up nothing else, so the
   gettys start on the first pass whatever the pool's state (#2086); the loopback SSH check runs
-  as a separate `init bssh-oracle` process once bsshd runs. claim-lint:ok: `start_due` and `conditions` in
+  as a separate `init bssh-oracle` process once sshd runs. claim-lint:ok: `start_due` and `conditions` in
   `userspace/programs/src/init_services.rs`.
 - **Restarts.** A service restarts by its policy (`always`, `on-failure`, `never`) 1 s after it
   exits. Each further failure within 10 s of starting doubles the wait (2, 4, 8 s); the fifth in a
   row prints `[init] NAME is crash-looping: ...` and the service then restarts every 60 s until a
-  run lasts 10 s. bsshd sets SO_REUSEADDR, so a restarted bsshd binds port 22 while its
+  run lasts 10 s. sshd sets SO_REUSEADDR, so a restarted sshd binds port 22 while its
   predecessor's sessions remain. claim-lint:ok: `after_exit` and its host tests in
   `libs/libbreenix/src/services.rs`.
 - **Stopping.** `svc stop` sends SIGTERM and, after the service's stop timeout (5 s unless the
@@ -1262,7 +1262,7 @@ to `svc reload`, including definitions added under `/run/breenix/services.d/`.
   random pool or the network becoming ready, a table reload) go to `/var/log/init.log`, each record
   headed with the supervisor's monotonic clock in milliseconds, so they never land in a console
   session. The console keeps its own session's start and end, the crash-loop report (also logged)
-  and the bsshd and SSH oracle receipts. An init that publishes no state (`init console`) keeps
+  and the sshd and SSH oracle receipts. An init that publishes no state (`init console`) keeps
   every notice on the console. claim-lint:ok: `Notices` in `userspace/programs/src/init_services.rs` (#2282).
 
 `init console` supervises only the table's gettys. The [server suite](../suites/README.md#server-host-driven-persistent-categories)
@@ -1278,8 +1278,8 @@ and writes records tagged `[stdout]` or `[stderr]` into `/var/log/NAME.log`.
 A service gets EOF on stdin; getty copies its own diagnostics to its log before
 execing login, whose terminal traffic stays on that terminal. Daemon output stays in
 its service log, including the SSH host-key fingerprint. The supervisor emits
-only complete bsshd listening and BSSH oracle receipts for serial boot gates. The server suite reads the current
-boot's protected bsshd log over the leased SOL console before trusting its SSH key.
+only complete sshd listening and BSSH oracle receipts for serial boot gates. The server suite reads the current
+boot's protected sshd log over the leased SOL console before trusting its SSH key.
 
 Each file starts with `BREENIX-LOG 1 boot=ID source=NAME limit=262144 archives=4`.
 init publishes the ID in `/run/breenix/boot-id` and prints it on the console.

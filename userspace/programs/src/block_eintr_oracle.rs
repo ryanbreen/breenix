@@ -65,7 +65,7 @@ use libbreenix::{sigaction, Sigaction};
 /// First large file: the ELF whose load is where #575 was originally observed.
 const FILE_A: &str = "/usr/bin/bwm";
 /// Second, distinct large file — the leaked-gate probe.
-const FILE_B: &str = "/usr/sbin/bsshd";
+const FILE_B: &str = "/usr/sbin/sshd";
 /// Minimum payload size; overlap with the child's exit is not implied by it.
 const MIN_BYTES: u64 = 256 * 1024;
 /// Stage 1's child sleep before exit.

@@ -73,6 +73,8 @@ ifdown	-a -v	-a,--all -v,--verbose
 #alias	sha512sum	cksum	@sha512sum	binary	-b	data	empty
 # Each #witness row gives a command, an option, and a reviewed case with its exact argv.
 # The case exits nonzero because the option took effect. Only that option is credited.
+#witness	tftpd	-l	listen-elsewhere	-l	-a	192.0.2.1:6969	.
+#witness	tftpd	-s	secure-one	-s	.	extra
 #witness	e2fsck	-y	repair	-fy	disk
 #witness	e2fsck	-p	preen	-fp	disk
 fdisk	-l	-l,--list -b:,--sector-size: -B,--protect-boot -c?,--compatibility? -L?,--color? -x,--list-details --lock? -n,--noauto-pt --nocheck-collisions -o:,--output: --bytes -s,--getsz -t:,--type: -u?,--units? -C:,--cylinders: -H:,--heads: -S:,--sectors: -w:,--wipe: -W:,--wipe-partitions: -V,--version
@@ -394,6 +396,7 @@ inetd	-d	-d,--debug
 tftpd	-l -s -c	-l,--listen -s,--secure -c,--create
 telnetd	-a -D -h	-a:,--authmode: -D?,--debug? -h,--no-hostinfo
 ftpd	-D -A -l	-D,--daemon -A,--anonymous-only -l,--logging
+sshd	-D -f -h -p -t	-D -e -f: -h: -p: -t -V
 ntpd	-q -g -n -c	-q,--quit -g,--panicgate -n,--nofork -c:,--configfile:
 # Keep every spelling in the daily usage row. The board caps daily credit at eight.
 # The 150 groups exclude Metalink, FTPS, and the EGD entropy source.

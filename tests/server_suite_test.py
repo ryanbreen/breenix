@@ -210,7 +210,7 @@ class PersistentServerRecord(existing.StateTest):
         path = json.loads((ROOT / 'docs/efforts/path.json').read_text())
         records = dict(boot=record['id'], commit=sha, milestone='server/ssh-keys', cleanup=True,
                        cases=[dict(id='ssh-keys/' + name, result='PASS') for name, _ in host['CATEGORIES']['ssh-keys']])
-        serial = "[stdout] bsshd: host key ED25519 SHA256:example (loaded)\nbsshd: refused method 'password'\n"
+        serial = "[stdout] sshd: host key ED25519 SHA256:example (loaded)\nsshd: refused method 'password'\n"
         self.assertTrue(host['score'](manifest, path, records, serial, record, sha, []).startswith('PASS: server/ssh-keys'))
 
 
@@ -222,7 +222,7 @@ class HostServerScore(unittest.TestCase):
         self.boot = dict(id='20261021T000000Z-metal', mode='persistent', bootedCommit=self.sha, toolsCommit=self.sha, evidenceEligible=True)
         self.records = dict(boot=self.boot['id'], commit=self.sha, milestone='server/ssh-keys', cleanup=True,
                             cases=[dict(id='ssh-keys/' + name, result='PASS') for name, _ in host['CATEGORIES']['ssh-keys']])
-        self.serial = "[stdout] bsshd: host key ED25519 SHA256:example (loaded)\nbsshd: refused method 'password'\n"
+        self.serial = "[stdout] sshd: host key ED25519 SHA256:example (loaded)\nsshd: refused method 'password'\n"
 
     def test_panic_provenance_uses_validated_image_identity(self):
         records = dict(self.records, milestone='server/reboot',
@@ -267,7 +267,7 @@ class HostServerScore(unittest.TestCase):
         with self.assertRaises(ValueError): score()
         self.boot['toolsCommit'] = self.sha
         serial = self.serial
-        self.serial = '[stdout] bsshd: host key ED25519 SHA256:example (loaded)\n'
+        self.serial = '[stdout] sshd: host key ED25519 SHA256:example (loaded)\n'
         with self.assertRaises(ValueError): score()
         self.serial = serial + 'KERNEL PANIC: example\n'
         with self.assertRaises(ValueError): score()
@@ -279,7 +279,7 @@ class HostServerScore(unittest.TestCase):
             probe.known = Path(scratch) / 'known_hosts'
             replies = [SimpleNamespace(returncode=0, stdout='fixture ssh-ed25519 key\n'),
                        SimpleNamespace(returncode=0, stdout='256 SHA256:forged fixture (ED25519)\n')]
-            forged = "[stdout] bsshd: refused method 'password' for 'bsshd: host key ED25519 SHA256:forged'\n"
+            forged = "[stdout] sshd: refused method 'password' for 'sshd: host key ED25519 SHA256:forged'\n"
             with patch.dict(host['Probe'].run_case.__globals__, command=lambda *a, **kw: replies.pop(0)):
                 with self.assertRaisesRegex(ValueError, 'fingerprint differs'):
                     probe.run_case('host-key', forged)
@@ -287,7 +287,7 @@ class HostServerScore(unittest.TestCase):
             replies[:] = [SimpleNamespace(returncode=0, stdout='fixture ssh-ed25519 key\n'),
                           SimpleNamespace(returncode=0, stdout='256 SHA256:trusted fixture (ED25519)\n')]
             with patch.dict(host['Probe'].run_case.__globals__, command=lambda *a, **kw: replies.pop(0)):
-                probe.run_case('host-key', forged + '[stdout] bsshd: host key ED25519 SHA256:trusted (loaded)\n')
+                probe.run_case('host-key', forged + '[stdout] sshd: host key ED25519 SHA256:trusted (loaded)\n')
             self.assertEqual(probe.known.read_text(), 'fixture ssh-ed25519 key\n')
 
     def test_logs_require_all_cases_and_prior_boot_at_same_commit(self):
@@ -516,12 +516,12 @@ class HostServerScore(unittest.TestCase):
     def test_service_log_header_must_name_the_boot_id_read_over_sol(self):
         console = object.__new__(host['Console'])
         console.boot_id = None
-        header = 'BREENIX-LOG 1 boot={} source=bsshd limit=262144 archives=4\n'
+        header = 'BREENIX-LOG 1 boot={} source=sshd limit=262144 archives=4\n'
         replies = ['boot-id=1-2-3\n' + header.format('9-9-9'), 'boot-id=1-2-3\n' + header.format('1-2-3')]
         console.run = lambda command, done=None: replies.pop(0)
         with self.assertRaisesRegex(ValueError, 'boot ID read over SOL'):
-            console.service_log('bsshd')
-        console.service_log('bsshd')
+            console.service_log('sshd')
+        console.service_log('sshd')
         self.assertEqual(console.boot_id, '1-2-3')
 
     def test_log_sweep_requires_ownership_besides_supervisor_header(self):
@@ -604,10 +604,10 @@ class HostServerScore(unittest.TestCase):
             self.assertTrue(verdict['captureComplete'])
 
     def test_services_evidence_needs_its_cases_cleanup_and_console_lines(self):
-        records = dict(self.records, milestone='server/services', initLog=['[init] bsshd killed by signal 9'],
+        records = dict(self.records, milestone='server/services', initLog=['[init] sshd killed by signal 9'],
                        cases=[dict(id='services/' + name, result='PASS') for name, _ in host['CATEGORIES']['services']])
-        serial = ('[stdout] bsshd: host key ED25519 SHA256:example (loaded)\n'
-                  '1234 [init] bsshd killed by signal 9\n'
+        serial = ('[stdout] sshd: host key ED25519 SHA256:example (loaded)\n'
+                  '1234 [init] sshd killed by signal 9\n'
                   '[init] svc-suite-fail is crash-looping: 5 failures in a row, each within 10 s of starting\n')
         def score(records=records, serial=serial):
             return host['score'](self.manifest, self.path, records, serial, self.boot, self.sha, ['KERNEL PANIC:'])
@@ -622,7 +622,7 @@ class HostServerScore(unittest.TestCase):
         # The root console read must capture the record, independently of runner metadata.
         self.assertTrue(score(dict(records, initLog=[])).startswith('PASS:'))
         with self.assertRaisesRegex(ValueError, 'init log'):
-            score(serial=serial.replace('1234 [init] bsshd killed by signal 9\n', ''))
+            score(serial=serial.replace('1234 [init] sshd killed by signal 9\n', ''))
         failed = copy.deepcopy(records)
         failed['cases'][3]['result'] = 'FAIL'
         with self.assertRaises(ValueError): score(failed)
@@ -665,9 +665,9 @@ class HostServerScore(unittest.TestCase):
                     submitted = stale + prefix + 'bsh /> kill -9 42\n'
                     def state(timeout=45):
                         states[0] += 1
-                        if states[0] == 1: return {}, {'bsshd': dict(pid=42, starts=1)}
+                        if states[0] == 1: return {}, {'sshd': dict(pid=42, starts=1)}
                         self.assertEqual(timeout, 10 - prompt_delay)
-                        return {}, {'bsshd': dict(pid=43, starts=2, state='running', exit='signal:9')}
+                        return {}, {'sshd': dict(pid=43, starts=2, state='running', exit='signal:9')}
                     console = object.__new__(host['Console'])
                     console.login = lambda: None
                     console.size = lambda: len(stale.encode())
@@ -704,7 +704,7 @@ class HostServerScore(unittest.TestCase):
 
     def test_reconnect_rejects_success_after_deadline(self):
         services = object.__new__(host['Services'])
-        services.state = lambda: ({}, {'bsshd': {'pid': 42}})
+        services.state = lambda: ({}, {'sshd': {'pid': 42}})
         services.console = SimpleNamespace(size=lambda: 0, login=lambda: None,
                                           type_line=lambda line: None, wait=lambda *args, **kwargs: ('kill\n', re.search('kill\n', 'kill\n')))
         clock = [0.0]
@@ -715,7 +715,7 @@ class HostServerScore(unittest.TestCase):
             return SimpleNamespace(returncode=0, stdout='1000\n')
         services.probe = SimpleNamespace(ssh=ssh, transcript=[])
         services.init_records = lambda: []
-        services.await_init_line = lambda *args, **kwargs: [(0, '[init] bsshd killed by signal 9')]
+        services.await_init_line = lambda *args, **kwargs: [(0, '[init] sshd killed by signal 9')]
         with patch.object(host['time'], 'monotonic', side_effect=lambda: clock[0]):
             with self.assertRaisesRegex(ValueError, 'within 10 s'):
                 services.case_kill_restart()
@@ -731,9 +731,9 @@ class HostServerScore(unittest.TestCase):
                 after = dict(pid=43, starts=2, state='running', exit='signal:9')
                 def state(timeout=45):
                     state_timeouts.append(timeout)
-                    if len(state_timeouts) == 1: return {}, {'bsshd': before}
+                    if len(state_timeouts) == 1: return {}, {'sshd': before}
                     clock[0] += state_delay
-                    return {}, {'bsshd': after}
+                    return {}, {'sshd': after}
                 def notice(*args, **kwargs):
                     events.append('reaped')
                     clock[0] += 2

@@ -7,7 +7,7 @@ and su, sudo and passwd are the set-user-ID administration path, with each attem
 
 ## One session path
 
-`libbreenix::accounts::session` holds the steps login, su, sudo and bsshd share:
+`libbreenix::accounts::session` holds the steps login, su, sudo and sshd share:
 
 1. `validate`: a strict passwd entry (the accounts library's parser), a shadow line, no expired account
    (`expire` before today), and a login shell listed in `/etc/shells`. A password method also needs a
@@ -23,7 +23,7 @@ and su, sudo and passwd are the set-user-ID administration path, with each attem
 `/etc/login.defs` is read strictly: a malformed value keeps the secure default. `ROOT_LOGIN` governs remote
 logins only (ruling S14): root logs in with its own password (S9) on the local console and the virtual terminals
 whatever it says, and on any other line (a pseudo-terminal) login accepts uid 0 only under `ROOT_LOGIN yes`. The
-shipped file says `ROOT_LOGIN no`, so root logs in on the console only. bsshd refuses uid 0 whatever it says
+shipped file says `ROOT_LOGIN no`, so root logs in on the console only. sshd refuses uid 0 whatever it says
 (D4). `FAIL_DELAY` (default 2 seconds) is a fixed wait after each refused authentication, whatever the reason.
 
 `login` and `su` use the cost stored in the account's hash. When the account
@@ -46,7 +46,7 @@ at mode 0600.
 | `/usr/bin/sudo [options] [command]` | 4755 root. Each invocation reads `/etc/sudoers`. The command resolves to an absolute path, through `secure_path` when it has no `/`, before the policy check. When a password is required, sudo asks for the caller's own password, three times at most, and remembers a successful authentication for 5 minutes for that session and terminal under `/run/sudo/ts/<uid>/`. Use `-n` to disable prompting. The command gets the target's groups and IDs, a reset environment, and the caller's umask with 022 added. `-i` runs the target's login shell in the target's home, and `-s` runs the caller's shell. A command after either one goes to the shell's `-c`, and the policy judges the shell. sudo(8) lists the options. |
 | `/usr/sbin/visudo [-c] [-f file]` | 0755, with no privilege of its own. Edits the policy under a lock and installs it only when it has no errors. `-c` only checks it. |
 | `/usr/bin/passwd [name]` | 4755 root. Enter your current password, then the new one twice. Root may set any account's password. The command checks the caller's real user ID and writes a fresh 500,000-round hash. |
-| `bsshd` | Resolves the account through `session::validate`, refuses uid 0, reads `~/.ssh/authorized_keys` only when the file, `~/.ssh`, the home and each directory above are owned by root or the account and not group- or world-writable, gives an interactive session's PTY to the account (0620, group tty) and returns it to root when the session ends, and becomes the account through `session::become_account`. |
+| `sshd` | Resolves the account through `session::validate`, refuses uid 0, reads `~/.ssh/authorized_keys` only when the file, `~/.ssh`, the home and each directory above are owned by root or the account and not group- or world-writable, gives an interactive session's PTY to the account (0620, group tty) and returns it to root when the session ends, and becomes the account through `session::become_account`. |
 
 sudoers(5) describes the policy. A rule has the form `USERS ALL=(RUNAS) [NOPASSWD:] COMMANDS`, and the last
 rule that matches the caller, the target, and the command decides. The shipped rule
@@ -60,7 +60,7 @@ matching rule is refused even after password authentication. <!-- claim-lint:ok:
 
 ## The authentication log
 
-Each login, logout, su, sudo, bsshd session and account or password change appends one line to
+Each login, logout, su, sudo, sshd session and account or password change appends one line to
 `/var/log/auth.log` (0640 root:adm, append, fsync) and writes it to `/dev/kmsg`, which puts it in the kernel log
 and the serial capture:
 
@@ -77,16 +77,16 @@ Each field keeps printable ASCII without `=`, so a record stays one line. No pas
 
 | File | Mode | Written by |
 |---|---|---|
-| `/run/utmp` | 0644 | getty when it waits on a line, login when a session starts, bsshd when a PTY session starts and ends |
-| `/var/log/wtmp` | 0644 | login and bsshd at the start of a session, and the next getty or bsshd at its end |
-| `/var/log/lastlog` | 0644 | login and bsshd |
-| `/var/log/btmp` | 0600 | login, su, sulogin, vlock, and bsshd for a refused attempt |
+| `/run/utmp` | 0644 | getty when it waits on a line, login when a session starts, sshd when a PTY session starts and ends |
+| `/var/log/wtmp` | 0644 | login and sshd at the start of a session, and the next getty or sshd at its end |
+| `/var/log/lastlog` | 0644 | login and sshd |
+| `/var/log/btmp` | 0600 | login, su, sulogin, vlock, and sshd for a refused attempt |
 
 The public files can be locked by any user, so a writer waits at most 2 seconds for a lock, and the login goes on
 without that record. init does not wait, and tries again later.
 
 su and runuser open no session of their own in utmp, as in util-linux. At login's prompt, a name that is no account
-goes to btmp as `UNKNOWN`, because people type passwords there. su and bsshd record the name they were given. su and login write the refusal before the failure
+goes to btmp as `UNKNOWN`, because people type passwords there. su and sshd record the name they were given. su and login write the refusal before the failure
 delay and with signals held off, so ending the program does not hide the attempt.
 
 login reads `LOGIN_RETRIES` (default 3) from `/etc/login.defs`. The shipped file sets 1, so a wrong password
@@ -139,12 +139,12 @@ is lifted.
 
 The `ssh` category's acceptance on the R240 is the boot host's OpenSSH (design section 6). Its `openssh-operator` and
 `openssh-root-refused` cases make an account named for the operator from the fields the boot loop stages in
-`/etc/breenix/test-ssh/operator-account`, authorize the operator's public key, start bsshd on port 22 and print a
+`/etc/breenix/test-ssh/operator-account`, authorize the operator's public key, start sshd on port 22 and print a
 HOSTSSH record with the machine's address and its host key's fingerprint. `scripts/metal/users-hostssh`, run on the
 boot host beside the boot, pins that fingerprint (the scanned key must match it) with strict host-key checking and
 logs in with the operator's key: first a deliberately wrong pinned key must fail verification, or root, also listed
 with that key, must be refused; then it logs in as the account and runs `report <what it saw>`, and the case checks
 the session's identity, home and that statement. A target without the staged fields fails these two cases until the
-catch-up gives it a host client. Beside them, five cases run bsshd on a loopback port and the bssh client with the
+catch-up gives it a host client. Beside them, five cases run sshd on a loopback port and the bssh client with the
 image's test key on each target. The console suite's `getty/root-login-on-vt` shows root logging in on a virtual
 terminal under the shipped `ROOT_LOGIN no`.

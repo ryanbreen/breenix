@@ -13,7 +13,11 @@
       ],
       "source": "gnu",
       "steps": [
-        {"resize": true, "rows": 512, "cols": 80},
+        {
+          "resize": true,
+          "rows": 512,
+          "cols": 80
+        },
         {
           "wait": "%idle",
           "row": 4,
@@ -37,6 +41,13 @@
       "env": {
         "TERM": "xterm"
       }
+    },
+    {
+      "id": "usage",
+      "argv": [
+        "-Z"
+      ],
+      "source": "manual"
     }
   ]
 }

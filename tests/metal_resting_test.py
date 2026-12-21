@@ -269,7 +269,7 @@ class InitialSSHTest(unittest.TestCase):
         lab.ended = lambda boot: True
         lab.lease = lambda: dict(id='returned', kind='persistent')
         def read(boot, name):
-            return {'serial.txt': 'bsshd: listening on port\nbreenix-manager: booting current ' + 'a' * 40,
+            return {'serial.txt': 'sshd: listening on port\nbreenix-manager: booting current ' + 'a' * 40,
                     'ended': '1', 'run.json': json.dumps(dict(startedAt=2))}[name]
         lab.read = read
         with patch('time.sleep'):

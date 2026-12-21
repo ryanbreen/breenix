@@ -3,7 +3,7 @@
 //! `init` launches this program on every aarch64 image, but the kernel seam that
 //! drives the handoff races is `boot_tests`-only. On a production kernel `val3`
 //! carries no meaning and no thread in the system would ever wake these waits,
-//! so the driver has to be self-limiting or it wedges `init` before `bsshd`.
+//! so the driver has to be self-limiting or it wedges `init` before `sshd`.
 //!
 //! Stage 0 is the arming handshake. An armed kernel answers the probe sentinel
 //! with `PROBE_ACK`, a success value no ordinary `FUTEX_WAIT` can return. An

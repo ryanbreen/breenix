@@ -1,0 +1,2 @@
+option requires an argument -- p
+usage: sshd [-DetV] [-f config_file] [-h host_key_file] [-p port]

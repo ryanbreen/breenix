@@ -27,7 +27,7 @@ it does not credit entropy or substitute a time/PID generator.
 ## Secure consumer reached at boot
 
 [Issue #2086](https://github.com/ryanbreen/breenix/issues/2086) records the default
-init path: `start_bsshd` followed by synchronous `run_bssh_pubkey_oracle` creates
+init path: `start_sshd` followed by synchronous `run_bssh_pubkey_oracle` creates
 SSH session keys while Parallels and VMware can still have an unready pool.
 The optional `BREENIX_BSSH_AUTORUN` path also starts SSH handshakes. These reads
 must remain secure; defer the handshakes until credited entropy is available.

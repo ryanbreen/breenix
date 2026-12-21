@@ -722,7 +722,7 @@ class CoverageTests(unittest.TestCase):
         for expected in ("kernel-arm64:boot_tests,capture_selftest", "kernel-x86:xhci_fault_inject",
                          "kernel-arm64:boot_tests,percpu_stack_custody_oracle", "kernel-x86:disable_x86_prod_init",
                          "kernel-x86:kthread_stress_test", "kernel-x86:vmnet", "kernel-arm64:gpu_fault_acceptance",
-                         "rust-crates:tests/serial_rx_host", "rust-toolchain:bcc", "rust-userland:bsshd",
+                         "rust-crates:tests/serial_rx_host", "rust-toolchain:bcc", "rust-userland:sshd",
                          "python-scripts:scripts/test_claim_lint.py", "python-sdk:sdk/tests/image_test.py"):
             self.assertIn(expected, ids)
         # The graphics driver runs these crates one test at a time; their work counters are process-wide.

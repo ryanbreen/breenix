@@ -1440,7 +1440,7 @@ mod tests {
         let pending = store.join("var/lib/accounts/pending/operator");
         assert_eq!(fs::read_to_string(&pending).unwrap(), format!("{}\n", KEY));
         assert_eq!(mode(&pending), 0o600);
-        // What the first generation's bsshd and the box keep there survives the next install.
+        // What the first generation's sshd and the box keep there survives the next install.
         fs::create_dir(store.join("etc/ssh")).unwrap();
         fs::write(store.join("etc/ssh/ssh_host_ed25519_key"), b"host key").unwrap();
         fs::write(store.join("etc/shadow"), "operator:$6$set-on-the-box:::::::\n").unwrap();

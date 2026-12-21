@@ -120,22 +120,22 @@ fn observe(
                     .map_err(|error| error.to_string())?;
                 break;
             }
-            if let Some(record) = line.strip_prefix("bsshd: host key ED25519 ") {
+            if let Some(record) = line.strip_prefix("sshd: host key ED25519 ") {
                 fingerprint = record.split_whitespace().next().map(str::to_owned);
-            } else if line.starts_with("bsshd: listening on ") {
+            } else if line.starts_with("sshd: listening on ") {
                 let fp = fingerprint
                     .as_deref()
-                    .ok_or("bsshd did not report its host key")?;
+                    .ok_or("sshd did not report its host key")?;
                 case_diagnostic(&format!(
                     "{ready_record} nonce={nonce} fp={fp} peer={peer} user={} uid={} gid={}",
                     account.name, account.uid, account.gid
                 ));
-            } else if let Some(record) = line.strip_prefix("bsshd: lease-end ") {
+            } else if let Some(record) = line.strip_prefix("sshd: lease-end ") {
                 end = Some(record.trim_end().to_owned());
             }
         }
         if let Some(status) = exited {
-            let end = end.ok_or("bsshd exited without its lease-end record")?;
+            let end = end.ok_or("sshd exited without its lease-end record")?;
             case_diagnostic(&format!("{end_record} nonce={nonce} {end}"));
             if status.success() && end == "reason=done refused=0" {
                 return Ok(());
@@ -143,7 +143,7 @@ fn observe(
             return Err(format!("SSH lease failed: {end}"));
         }
         if case_ms_left() < 1_500 {
-            return Err("bsshd did not end the SSH lease".into());
+            return Err("sshd did not end the SSH lease".into());
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -166,7 +166,7 @@ fn lease(
         .map_err(|error| error.to_string())?;
     let result = (|| {
         let log = File::open(&log_path).map_err(|error| error.to_string())?;
-        let mut child = Command::new("/usr/sbin/bsshd")
+        let mut child = Command::new("/usr/sbin/sshd")
             .args(["--allow-peer", &peer.to_string(), "--lease-done"])
             .arg(done)
             .stdin(Stdio::null())

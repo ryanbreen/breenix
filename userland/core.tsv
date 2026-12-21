@@ -1,4 +1,5 @@
 # Workspace member paths. Top-level members are commands.
+# Dispatcher and support packages
 addgroup
 addr2line
 adduser
@@ -118,6 +119,7 @@ fsck-minix
 fsck-msdos
 fsck-vfat
 ftp
+ftpd
 funzip
 fuser
 gawk
@@ -159,6 +161,7 @@ infocmp
 infotocap
 install
 ionice
+iostat
 ip
 ipcalc
 ipcrm
@@ -224,6 +227,7 @@ mktemp
 more
 mount
 mountpoint
+mpstat
 mv
 namei
 nano
@@ -253,6 +257,7 @@ patch
 pathchk
 pgrep
 pidof
+pidstat
 pidwait
 ping
 pinky
@@ -291,6 +296,11 @@ rnano
 route
 run-parts
 runuser
+sa1
+sa2
+sadc
+sadf
+sar
 script
 scriptlive
 scriptreplay
@@ -323,6 +333,7 @@ socat
 sort
 split
 ss
+sshd
 stat
 stdbuf
 strings
@@ -342,6 +353,7 @@ tar
 taskset
 tee
 telnet
+telnetd
 test
 tftp
 tftpd
@@ -434,9 +446,9 @@ zstd
 zstdcat
 zstdgrep
 zstdless
-# Dispatcher and support packages
 crates/bu
 crates/bu-accounts
+crates/bu-activity
 crates/bu-ar
 crates/bu-archive
 crates/bu-bytes

@@ -71,10 +71,10 @@ Coordinator rulings:
 | Crash safety | Unproven: ext2 is unjournaled, and the installer's fault injection does not model torn writes or power loss. |
 | Filesystem code | ext2 only, with no filesystem interface: open files hold ext2 handles, and 47 files outside the ext2 module name it. Writes go through a 512 KiB write-through block copy; there is no page cache. |
 | Network | BCM5720 with DHCP, gateway and DNS on each persistent boot; the networking suite passes on the test root. |
-| SSH | `bsshd` listens on port 2222. Its host key and one authorized key are compiled in, it accepts a development password, and sessions run as root; `telnetd` serves an unauthenticated root shell on loopback. S1 closes these doors. |
+| SSH | `sshd` listens on port 2222. Its host key and one authorized key are compiled in, it accepts a development password, and sessions run as root; `telnetd` serves an unauthenticated root shell on loopback. S1 closes these doors. |
 | Entropy | Ready at boot from RDRAND and RDSEED, so #2086 (SSH blocking on an unready pool) does not apply on the R240; it does on the VMs. |
 | Users | `/etc/passwd` holds root and nobody, and console `login` accepts only root. |
-| Services | init starts `bsshd` once, with no restart; only the gettys respawn. `blogd` starts only on ARM64, and no service starts `ntp_client`. |
+| Services | init starts `sshd` once, with no restart; only the gettys respawn. `blogd` starts only on ARM64, and no service starts `ntp_client`. |
 | Time | The RTC reads about five hours behind UTC (a boot powered on at 18:54 UTC printed 13:54). |
 | Staying up | Persistent sessions last only while a lab lease holds; there is no reboot or power-off call and no watchdog driver. The FADT offers a reset register. |
 | Toolchain | No compiler, assembler or linker on the box. The SDK cross-builds C and Rust on the Mac against our headers and static `libc.a`. Linking is static only. |
@@ -123,14 +123,14 @@ root.
    into `/.breenix-shared` (S8), an upgrade replaces the host key, so no upgrade may rely on a pinned key before
    then.
    *R240 acceptance:* `install-persistent` of the commit; an OpenSSH login from the boot host with strict host-key
-   checking against the fingerprint in the first boot's protected bsshd log; the password and a wrong key refused; no listener on
+   checking against the fingerprint in the first boot's protected sshd log; the password and a wrong key refused; no listener on
    the telnet port.
 2. **The users effort** (`kernel-checks` through `operator-login`), in [its design](../users/design.md).
 3. **`services` (`server/services`).** init reads a service table (`/etc/breenix/services`: command, user, restart
    policy, dependencies such as network-up), restarts with backoff, reports crash loops, stops gracefully and keeps
-   state under `/run`; a `svc` tool reports and controls it. `bsshd`, `blogd`, the time client and the gettys move
-   into it. `bsshd` starts once the entropy pool is ready and does not hold up the gettys (#2086).
-   *R240 acceptance:* after `kill -9` of `bsshd` in a persistent session, an OpenSSH reconnect within the restart window.
+   state under `/run`; a `svc` tool reports and controls it. `sshd`, `blogd`, the time client and the gettys move
+   into it. `sshd` starts once the entropy pool is ready and does not hold up the gettys (#2086).
+   *R240 acceptance:* after `kill -9` of `sshd` in a persistent session, an OpenSSH reconnect within the restart window.
 4. **`logs` (`server/logs`).** `blogd` runs on x86, and each service's stdout and stderr go to its own file under
    `/var/log`, rotated by size and headed with the boot ID; records say when lines were lost.
    *R240 acceptance:* a persistent session's service logs read back after a reboot, each headed with its boot's ID, and a
@@ -169,7 +169,7 @@ brings `watchdog` to it.
 
 1. `server`'s `ssh-keys` first: the box must not stay reachable with the doors open (S1).
 2. Alongside it, the users effort's `kernel-checks` and `layout`, which touch the kernel, the image builders and the
-   installer rather than `bsshd`. `layout` precedes `services` and `logs`, which need shared `/var` and `/run`.
+   installer rather than `sshd`. `layout` precedes `services` and `logs`, which need shared `/var` and `/run`.
 3. In parallel, needing little R240 time: the filesystem effort's `fs-interface` (after the users effort's
    neutral-attribute check, so the interface carries `InodeAttrs`), `buffer-cache` and the host-harness milestones
    `format` through `snapshots`; and the toolchain effort's `deliver` (after the users effort's `login`, uploading

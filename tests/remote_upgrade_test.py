@@ -215,8 +215,8 @@ class PairedUpgradeCases(unittest.TestCase):
                           upgrade_cases=runpy.run_path(str(Path(__file__).resolve().parents[1]
                                                            / 'scripts/metal/upgrade_cases.py')),
                           parse_state=lambda text: (None, {name: dict(starts=1, state='running', pid=5)
-                                                           for name in ('bsshd', 'ntp')}),
-                          Services=SimpleNamespace(REQUIRED=['bsshd', 'ntp']))
+                                                           for name in ('sshd', 'ntp')}),
+                          Services=SimpleNamespace(REQUIRED=['sshd', 'ntp']))
         return module, suite, state
 
     def test_each_case_deploys_a_pair_in_the_running_session(self):
@@ -388,7 +388,7 @@ class PairedUpgradeCases(unittest.TestCase):
                 logins.append(self)
 
             def service_log(self, name):
-                return 'bsshd: host key ED25519 ' + key[0] + '\n'
+                return 'sshd: host key ED25519 ' + key[0] + '\n'
 
             def logout(self):
                 self.out = True

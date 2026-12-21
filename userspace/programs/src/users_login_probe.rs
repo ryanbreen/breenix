@@ -1,5 +1,5 @@
 //! The users suite's login shell (`suite_users_login.rs`). login, su, sudo and
-//! bsshd start it as an account's shell or command; it prints one line with
+//! sshd start it as an account's shell or command; it prints one line with
 //! what the session gave it and exits 0:
 //!
 //! `PROBE uid=R,E,S gid=R,E,S groups=G,... umask=0MMM cwd=... argv0=... tty=UID:GID:MODE

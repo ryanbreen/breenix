@@ -644,7 +644,7 @@
         },
         {
           "id": "ssh-root-refused",
-          "title": "bsshd refuses root's key, and the same key logs in as an ordinary account"
+          "title": "sshd refuses root's key, and the same key logs in as an ordinary account"
         },
         {
           "id": "ssh-groups",
