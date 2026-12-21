@@ -4806,6 +4806,7 @@ dependencies = [
  "bu-initctl",
  "bu-sys",
  "bu-utmp",
+ "wall",
 ]
 
 [[package]]

@@ -1,3 +1,3 @@
-transition	sha256:e831b457e31477b128370c167e3deea03c2b017bc5b5c25a91ec20d2a5268505 runlevel	sysvinit-core 3.06-4
-first	sha256:e831b457e31477b128370c167e3deea03c2b017bc5b5c25a91ec20d2a5268505 runlevel	sysvinit-core 3.06-4
-absent	sha256:e831b457e31477b128370c167e3deea03c2b017bc5b5c25a91ec20d2a5268505 runlevel	sysvinit-core 3.06-4
+transition	sha256:6cc7b797aa9a23efa95d6abd387dec97a5a13fcde11999ddc5d3b6e48d7806ee runlevel	sysvinit-core 3.06-4
+first	sha256:6cc7b797aa9a23efa95d6abd387dec97a5a13fcde11999ddc5d3b6e48d7806ee runlevel	sysvinit-core 3.06-4
+absent	sha256:6cc7b797aa9a23efa95d6abd387dec97a5a13fcde11999ddc5d3b6e48d7806ee runlevel	sysvinit-core 3.06-4

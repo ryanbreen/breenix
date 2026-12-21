@@ -51,7 +51,9 @@ column
 comm
 cp
 cpio
+crond
 cronnext
+crontab
 csplit
 curl
 cut
@@ -140,6 +142,7 @@ grpunconv
 gunzip
 gzexe
 gzip
+halt
 hardlink
 hd
 head
@@ -169,6 +172,7 @@ join
 kbd_mode
 kill
 killall
+killall5
 klogd
 last
 lastb
@@ -258,6 +262,7 @@ ping
 pinky
 pkill
 pmap
+poweroff
 pr
 printenv
 printf
@@ -278,6 +283,7 @@ rdate
 readelf
 readlink
 realpath
+reboot
 red
 rename
 renice
@@ -290,6 +296,7 @@ rmdir
 rnano
 route
 run-parts
+runlevel
 runuser
 script
 scriptlive
@@ -314,6 +321,7 @@ sha512sum
 showkey
 shred
 shuf
+shutdown
 size
 skill
 slabtop
@@ -323,6 +331,7 @@ socat
 sort
 split
 ss
+start-stop-daemon
 stat
 stdbuf
 strings
@@ -399,6 +408,7 @@ vmstat
 w
 wall
 watch
+watchdog
 wc
 wget
 whereis
@@ -464,6 +474,7 @@ crates/bu-holds
 crates/bu-http
 crates/bu-human
 crates/bu-inet
+crates/bu-initctl
 crates/bu-io
 crates/bu-keyboard
 crates/bu-lines

@@ -34,6 +34,29 @@
         "exit 1"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "stop-oknodo",
+      "argv": [
+        "-K",
+        "-o",
+        "-p",
+        "absent.pid",
+        "-x",
+        "/bin/sh",
+        "-n",
+        "sh",
+        "-u",
+        "0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "no-match",
+      "argv": [
+        "-K"
+      ],
+      "source": "gnu"
     }
   ]
 }

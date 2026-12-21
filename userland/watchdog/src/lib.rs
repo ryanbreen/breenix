@@ -110,11 +110,19 @@ fn drive(
     // Opening arms the counter. Even a refused SETTIMEOUT needs a magic close.
     result.and(issue(Event::Close).map(|_| ()))
 }
+/// The device refused the request itself: ENOTTY on Linux and Breenix, and
+/// ENODEV for a character device's unknown request on macOS and FreeBSD.
+fn unsupported(error: &io::Error) -> bool {
+    let code = error.raw_os_error();
+    code == Some(bu_sys::errno::ENOTTY)
+        || cfg!(any(target_os = "macos", target_os = "freebsd"))
+            && code == Some(bu_sys::errno::ENODEV)
+}
 fn device(file: &mut File, event: Event) -> io::Result<i32> {
     use std::os::fd::AsFd;
     match event {
         Event::Set(n) => bu_sys::watchdog_ioctl(file.as_fd(), Some(n)).map_err(|error| {
-            if error.raw_os_error() == Some(bu_sys::errno::ENOTTY) {
+            if unsupported(&error) {
                 io::Error::other("device does not support watchdog requests")
             } else {
                 error
