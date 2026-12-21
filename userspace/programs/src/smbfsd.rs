@@ -5,6 +5,8 @@ use std::{
 };
 #[path = "smbfsd/request_loop.rs"]
 mod request_loop;
+#[path = "smbfsd/shares.rs"]
+mod shares;
 fn run() -> Result<(), String> {
     let a: Vec<_> = std::env::args().skip(1).collect();
     if a.len() != 3 {
@@ -60,6 +62,24 @@ fn run() -> Result<(), String> {
 }
 
 fn main() {
+    // mount(8) runs these two helper forms for SMB, so the portable mount
+    // command needs no SMB code. Each prints mount's own diagnostics.
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["--mount", source, directory, options] => {
+            if let Err(e) = shares::mount_smb(source, directory, options, false) {
+                eprintln!("mount: {e}");
+                std::process::exit(32);
+            }
+            return;
+        }
+        ["--mount-all"] => {
+            let failed = shares::mount_all_from(std::path::Path::new("/etc/shares")).is_err();
+            let flushed = io::stdout().flush().is_ok();
+            std::process::exit(i32::from(failed || !flushed));
+        }
+        _ => {}
+    }
     if let Err(e) = run() {
         eprintln!("smbfsd: {e}");
         std::process::exit(1);

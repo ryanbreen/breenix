@@ -71,8 +71,37 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     }
 }
 
+/// Breenix serves SMB shares through smbfsd, which mount runs as its helper.
 #[cfg(target_os = "breenix")]
-mod shares;
+const SMB_HELPER: &str = "/sbin/smbfsd";
+
+/// The status of a helper that has already reported its own failure.
+#[cfg(target_os = "breenix")]
+#[derive(Debug)]
+struct HelperStatus(u8);
+#[cfg(target_os = "breenix")]
+impl std::fmt::Display for HelperStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "helper exited with status {}", self.0)
+    }
+}
+#[cfg(target_os = "breenix")]
+impl std::error::Error for HelperStatus {}
+
+/// Run the SMB helper with these arguments after flushing our own output, so
+/// that its lines follow ours. Its exit status becomes mount's.
+#[cfg(target_os = "breenix")]
+fn smb_helper(args: &[&OsStr], out: &mut impl Write) -> io::Result<()> {
+    out.flush()?;
+    let status = std::process::Command::new(SMB_HELPER).args(args).status()?;
+    match status.code() {
+        Some(0) => Ok(()),
+        code => Err(io::Error::other(HelperStatus(
+            code.and_then(|c| u8::try_from(c).ok()).unwrap_or(32),
+        ))),
+    }
+}
+
 const REMOUNT: u64 = 32;
 const BIND: u64 = 4096;
 const REC: u64 = 16384;
@@ -236,17 +265,16 @@ impl Request<'_> {
         if !has("fake") {
             #[cfg(target_os = "breenix")]
             if kind == "smb" {
-                fn text(s: &OsStr) -> io::Result<&str> {
-                    s.to_str()
-                        .ok_or_else(|| io::Error::other("invalid SMB configuration encoding"))
+                if [&source, &target, &self.opts.data]
+                    .iter()
+                    .any(|s| s.to_str().is_none())
+                {
+                    return Err(io::Error::other("invalid SMB configuration encoding"));
                 }
-                return shares::mount_smb(
-                    text(&source)?,
-                    text(&target)?,
-                    text(&self.opts.data)?,
-                    false,
-                )
-                .map_err(io::Error::other);
+                return smb_helper(
+                    &[OsStr::new("--mount"), &source, &target, &self.opts.data],
+                    out,
+                );
             }
             let attach = |bits| bu_sys::disk::attach(&source, &target, kind, bits, &self.opts.data);
             if flags & BIND != 0 && flags & REMOUNT == 0 && flags & !(BIND | REC) != 0 {
@@ -300,6 +328,10 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
     let status = |result: io::Result<()>| match result {
         Ok(()) => 0,
         Err(e) => {
+            #[cfg(target_os = "breenix")]
+            if let Some(helper) = e.get_ref().and_then(|e| e.downcast_ref::<HelperStatus>()) {
+                return helper.0;
+            }
             Diagnostics("mount").error(bu_diag::file_error(&e), 32);
             32
         }
@@ -452,13 +484,24 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
         }
     }
     if !all {
-        return Err(io::Error::other("entry absent from fstab"));
+        // The reference names /etc/fstab here even when -T chose the table.
+        io::stderr().write_all(
+            &[
+                b"mount: " as &[u8],
+                p.operands[0].as_bytes(),
+                b": can't find in /etc/fstab.\n",
+            ]
+            .concat(),
+        )?;
+        return Ok(1);
     }
+    // Breenix's /etc/shares table belongs to the SMB helper, which reports
+    // its own lines and failures.
     #[cfg(target_os = "breenix")]
     if val("fstab").is_none()
         && !has("fake")
         && matches(OsStr::new("smb"))
-        && shares::mount_all_from(Path::new("/etc/shares")).is_err()
+        && smb_helper(&[OsStr::new("--mount-all")], out).is_err()
     {
         return Ok(1);
     }

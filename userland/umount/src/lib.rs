@@ -121,10 +121,27 @@ fn dispatch(
         }
     }
     for &arg in &p.operands {
+        // The reference stops at an operand it cannot resolve, with status 1,
+        // even under --quiet.
         let full = if has("no-canonicalize") {
             None
         } else {
-            std::fs::canonicalize(arg).ok()
+            match std::fs::canonicalize(arg) {
+                Ok(full) => Some(full),
+                Err(e) => {
+                    io::stderr().write_all(
+                        &[
+                            b"umount: " as &[u8],
+                            arg.as_bytes(),
+                            b": ",
+                            bu_diag::file_error(&e).as_bytes(),
+                            b"\n",
+                        ]
+                        .concat(),
+                    )?;
+                    return Ok(1);
+                }
+            }
         };
         let target = full.as_deref().map(Path::as_os_str).unwrap_or(arg);
         let Some(i) = rows

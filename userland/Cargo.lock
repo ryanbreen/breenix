@@ -3345,13 +3345,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "libsmb"
-version = "0.1.0"
-dependencies = [
- "libbreenix",
-]
-
-[[package]]
 name = "libvt"
 version = "0.1.0"
 dependencies = [
@@ -3538,6 +3531,7 @@ version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-holds",
+ "bu-mount",
  "bu-proc",
  "bu-regex",
 ]
@@ -3584,7 +3578,6 @@ version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-holds",
- "bu-machine",
  "bu-proc",
  "bu-sys",
 ]
@@ -3821,7 +3814,6 @@ dependencies = [
  "bu-opt",
  "bu-probe",
  "bu-sys",
- "smbfs",
 ]
 
 [[package]]
@@ -4828,14 +4820,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "smbfs"
-version = "0.1.0"
-dependencies = [
- "libsmb",
- "ufs-abi",
-]
-
-[[package]]
 name = "snice"
 version = "0.1.1"
 dependencies = [
@@ -5341,10 +5325,6 @@ dependencies = [
  "bu-opt",
  "bu-tzif",
 ]
-
-[[package]]
-name = "ufs-abi"
-version = "0.1.0"
 
 [[package]]
 name = "ul"

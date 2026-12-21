@@ -49,7 +49,9 @@ pub fn create(kind: Ipc, size: u64, mode: u32) -> Result<i32> {
 }
 
 pub fn semaphore(id: i32, index: u64, op: i32) -> Result<u64> {
-    let index = index.try_into().map_err(|_| Error::from(ErrorKind::InvalidInput))?;
+    let index = index
+        .try_into()
+        .map_err(|_| Error::from(ErrorKind::InvalidInput))?;
     // SAFETY: GETVAL, GETNCNT, GETZCNT, and GETPID take no fourth argument.
     result(unsafe { semctl(id, index, op) })
 }

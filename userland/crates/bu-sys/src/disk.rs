@@ -1,14 +1,19 @@
 //! Linux LP64 mount(2) and blockdev(8) requests on both supported architectures.
+//! macOS and FreeBSD take neither Linux's mount flags and option string nor
+//! its block-device requests, so there both refuse as unsupported.
 #[cfg(target_os = "breenix")]
 use libbreenix::syscall::{nr, raw};
+#[cfg(any(target_os = "breenix", target_os = "linux"))]
 use std::{
-    ffi::{CString, OsStr},
-    io,
-    os::{
-        fd::{AsRawFd, BorrowedFd},
-        unix::ffi::OsStrExt,
-    },
+    ffi::CString,
+    os::{fd::AsRawFd, unix::ffi::OsStrExt},
 };
+use std::{ffi::OsStr, io, os::fd::BorrowedFd};
+
+#[cfg(not(any(target_os = "breenix", target_os = "linux")))]
+pub fn attach(_: &OsStr, _: &OsStr, _: &OsStr, _: u64, _: &OsStr) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
 
 #[cfg(target_os = "breenix")]
 fn result(ret: u64) -> io::Result<()> {
@@ -19,6 +24,7 @@ fn result(ret: u64) -> io::Result<()> {
     }
 }
 
+#[cfg(any(target_os = "breenix", target_os = "linux"))]
 pub fn attach(
     source: &OsStr,
     target: &OsStr,
@@ -85,6 +91,11 @@ pub enum Block {
     Size = 0x80081272,
 }
 impl Block {
+    #[cfg(not(any(target_os = "breenix", target_os = "linux")))]
+    pub fn apply(self, _: BorrowedFd<'_>) -> io::Result<u64> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    #[cfg(any(target_os = "breenix", target_os = "linux"))]
     pub fn apply(self, file: BorrowedFd<'_>) -> io::Result<u64> {
         // The supported requests transfer a native int, unsigned long, or u64.
         // Both Breenix targets and their Linux counterparts are little-endian.

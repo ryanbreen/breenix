@@ -1,0 +1,7 @@
+allocate	refused-name	macos
+punch	macos-unsupported	host lacks the facility
+dig	macos-unsupported	host lacks the facility
+keep	macos-unsupported	host lacks the facility
+mixed	unsupported	host lacks the facility
+zero	unsupported	host lacks the facility
+allocate	create	2

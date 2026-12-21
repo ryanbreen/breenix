@@ -107,7 +107,13 @@ mod counters {
         // SAFETY: sysctlbyname(3) reads the terminated name and writes at
         // most len bytes into the private buffer. A null new value reads.
         let status = unsafe {
-            sysctlbyname(name.as_ptr(), value.as_mut_ptr(), &mut len, std::ptr::null(), 0)
+            sysctlbyname(
+                name.as_ptr(),
+                value.as_mut_ptr(),
+                &mut len,
+                std::ptr::null(),
+                0,
+            )
         };
         if status < 0 {
             return Err(Error::last_os_error());

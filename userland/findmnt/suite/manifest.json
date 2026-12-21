@@ -65,6 +65,7 @@
       ],
       "fixture": "disk",
       "source": "gnu"
-    }
+    },
+    {"id": "unreadable", "argv": ["-F", "missing"], "source": "gnu"}
   ]
 }

@@ -2,3 +2,5 @@ lazy	unsupported	privileged
 force	unsupported	privileged
 selected	unsupported	privileged
 excluded	unsupported	privileged
+missing	run	unprivileged
+all	run	unprivileged

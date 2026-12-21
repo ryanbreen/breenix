@@ -12,12 +12,12 @@ mod macos;
 
 #[cfg(target_os = "breenix")]
 use breenix as backend;
+#[cfg(target_os = "breenix")]
+pub use breenix::{cpu_affinity, set_cpu_affinity};
 #[cfg(target_os = "linux")]
 use linux as backend;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 use macos as backend;
-#[cfg(target_os = "breenix")]
-pub use breenix::{cpu_affinity, set_cpu_affinity};
 #[cfg(target_os = "macos")]
 pub use macos::{boot_time, memory};
 
