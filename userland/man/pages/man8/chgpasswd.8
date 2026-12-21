@@ -1,0 +1,29 @@
+.TH CHGPASSWD 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+chgpasswd \- set group passwords in one batch
+.SH SYNOPSIS
+.B chgpasswd [OPTIONS]
+.SH DESCRIPTION
+Supply group:password records on standard input. The entire batch must validate before publication. Plain passwords use the same SHA512 policy as passwd.
+.SH OPTIONS
+.TP
+.B \-c, \-\-crypt\-method METHOD
+Select SHA512. Other methods are unavailable.
+.TP
+.B \-e, \-\-encrypted
+Import stored fields directly.
+.TP
+.B \-m, \-\-md5
+Request MD5, which the login policy rejects.
+.TP
+.B \-s, \-\-sha\-rounds COUNT
+Set the SHA512 cost within the login policy.
+.TP
+.B \-R, \-\-root DIR
+Select an offline account tree owned by the caller.
+.TP
+.B \-h, \-\-help
+Display this summary.
+.TP
+.B \-\-version
+Print the program version.

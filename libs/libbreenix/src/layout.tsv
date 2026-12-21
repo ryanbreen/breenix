@@ -445,6 +445,17 @@ bin chfn usr/bin 4755 0
 bin newgrp usr/bin 4755 0
 bin gpasswd usr/bin 4755 0
 bin sg usr/bin 0755 0
+bin chgpasswd usr/sbin 0755 0
+bin newusers usr/sbin 0755 0
+bin groupmems usr/sbin 0755 0
+bin pwconv usr/sbin 0755 0
+bin pwunconv usr/sbin 0755 0
+bin grpconv usr/sbin 0755 0
+bin grpunconv usr/sbin 0755 0
+bin expiry usr/bin 4755 0
+bin faillog usr/bin 0755 0
+bin lslogins usr/bin 0755 0
+bin logoutd usr/sbin 0755 0
 bin chpasswd usr/sbin 0755 0
 bin vipw usr/sbin 0755 0
 bin visudo usr/sbin 0755 0
@@ -518,6 +529,7 @@ links usr/libexec/breenix/bu bu tune2fs dumpe2fs e2label e2freefrag mklost-found
 links usr/libexec/breenix/bu bu fdisk sfdisk mkfs-fat mkfs-vfat mkdosfs mke2fs mkfs-ext2 e2fsck mkfs.fat mkfs.vfat mkfs.ext2
 links usr/libexec/breenix/bu bu blkid fsck fsck-minix mkfs mkfs-minix mountpoint umount wipefs mkfs.minix fsck.minix
 links usr/libexec/breenix/bu bu mkpasswd useradd userdel usermod groupadd groupdel groupmod pwck grpck chage
+links usr/libexec/breenix/bu bu chgpasswd newusers groupmems pwconv pwunconv grpconv grpunconv expiry faillog lslogins logoutd
 links usr/libexec/breenix/bu bu passwd chpasswd chsh chfn gpasswd newgrp sg vipw vigr adduser
 links usr/libexec/breenix/bu bu addr2line c++filt cxxfilt elfedit ldd m4 nm objcopy objdump ranlib readelf size strip
 links usr/libexec/breenix/bu bu [ adjtimex ar arch awk b2sum base32 base64 basename basenc bc

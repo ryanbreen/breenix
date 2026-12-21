@@ -111,9 +111,9 @@ pub fn check(db: &mut Db, tool: &str, a: &Args, root: &Path) -> Result<()> {
 }
 
 #[derive(Default)]
-struct Defaults(BTreeMap<Vec<u8>, Vec<u8>>);
+pub(super) struct Defaults(BTreeMap<Vec<u8>, Vec<u8>>);
 impl Defaults {
-    fn load(root: &Path) -> Result<Self> {
+    pub(super) fn load(root: &Path) -> Result<Self> {
         let mut config = Self::default();
         for file in ["login.defs", "default/useradd"] {
             if file.contains('/') {
@@ -127,34 +127,42 @@ impl Defaults {
                 }
             }
             if let Some(bytes) = read(root, file, 0o644)? {
-                for line in bytes.split(|b| *b == b'\n') {
-                    let line = line.split(|b| *b == b'#').next().unwrap().trim_ascii();
-                    if let Some(i) = line
-                        .iter()
-                        .position(|b| b.is_ascii_whitespace() || *b == b'=')
-                    {
-                        config
-                            .0
-                            .insert(line[..i].to_vec(), line[i + 1..].trim_ascii().to_vec());
-                    }
-                }
+                config.parse(&bytes);
             }
         }
         Ok(config)
     }
-    fn value<'a>(&'a self, key: &str, fallback: &'a [u8]) -> &'a [u8] {
+    pub(super) fn parse(&mut self, bytes: &[u8]) {
+        for line in bytes.split(|b| *b == b'\n') {
+            let line = line.split(|b| *b == b'#').next().unwrap().trim_ascii();
+            if let Some(i) = line
+                .iter()
+                .position(|b| b.is_ascii_whitespace() || *b == b'=')
+            {
+                self.0
+                    .insert(line[..i].to_vec(), line[i + 1..].trim_ascii().to_vec());
+            }
+        }
+    }
+    pub(super) fn value<'a>(&'a self, key: &str, fallback: &'a [u8]) -> &'a [u8] {
         self.0
             .get(key.as_bytes())
             .map(Vec::as_slice)
             .unwrap_or(fallback)
     }
-    fn number(&self, key: &str, default: u32) -> Result<u32> {
+    pub(super) fn number(&self, key: &str, default: u32) -> Result<u32> {
         self.0
             .get(key.as_bytes())
             .map(|v| number(v))
             .unwrap_or(Ok(default))
     }
-    fn id(&self, rows: &Table, kind: &str, system: bool, explicit: Option<u32>) -> Result<u32> {
+    pub(super) fn id(
+        &self,
+        rows: &Table,
+        kind: &str,
+        system: bool,
+        explicit: Option<u32>,
+    ) -> Result<u32> {
         let used: BTreeSet<_> = rows.iter().map(|r| number(&r[2])).collect::<Result<_>>()?;
         if let Some(id) = explicit {
             if id == 0 || used.contains(&id) {
@@ -172,7 +180,7 @@ impl Defaults {
             let next = used
                 .range(..=max)
                 .next_back()
-                .map_or(1, |id| id + 1)
+                .map_or(1, |id| id.saturating_add(1))
                 .max(min);
             (next <= max && next != u32::MAX).then_some(next)
         };
@@ -496,7 +504,11 @@ pub fn user(db: &mut Db, tool: &str, a: &Args, root: &Path, user: &[u8], live: b
             if db.groups[k][2] == row[3] && !db.groups[k][3].is_empty() {
                 warning(
                     tool,
-                    &[b"group ", user, b" not removed because it has other members."],
+                    &[
+                        b"group ",
+                        user,
+                        b" not removed because it has other members.",
+                    ],
                 )
             }
             if db.groups[k][2] == row[3]

@@ -1,0 +1,17 @@
+.TH LOGOUTD 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+logoutd \- enforce terminal login hours
+.SH SYNOPSIS
+.B logoutd [OPTIONS]
+.SH DESCRIPTION
+Run in the foreground under supervision. Each /etc/porttime line gives terminals, users, and permitted times separated by colons. An empty time list denies access. With an offline root, report denied logins and terminals once without sending signals.
+.SH OPTIONS
+.TP
+.B \-R, \-\-root DIR
+Select an offline account tree owned by the caller.
+.TP
+.B \-h, \-\-help
+Display this summary.
+.TP
+.B \-\-version
+Print the program version.

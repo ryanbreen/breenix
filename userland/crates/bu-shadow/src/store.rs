@@ -144,8 +144,9 @@ impl Db {
             )
         };
         Ok(Self {
-            users: required("passwd", 0o644)?,
+            // Diagnose an unconverted tree before rejecting public password fields.
             passwords: required("shadow", 0o600)?,
+            users: required("passwd", 0o644)?,
             groups: required("group", 0o644)?,
             secrets: read(root, "gshadow", 0o600)?
                 .map(|s| decode(&s, "gshadow"))

@@ -1,0 +1,152 @@
+{
+  "format": 1,
+  "program": "lslogins",
+  "binary": "lslogins",
+  "cases": [
+    {
+      "id": "raw",
+      "argv": [
+        "-R",
+        "db",
+        "-r",
+        "-o",
+        "UID,USER,GECOS",
+        "-l",
+        "alpha,beta"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    },
+    {
+      "id": "members",
+      "argv": [
+        "-R",
+        "db",
+        "-g",
+        "team",
+        "--noheadings",
+        "-o",
+        "USER"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    },
+    {
+      "id": "export",
+      "argv": [
+        "-R",
+        "db",
+        "-e",
+        "-o",
+        "USER,UID",
+        "-l",
+        "alpha"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    },
+    {
+      "id": "colon",
+      "argv": [
+        "-R",
+        "db",
+        "-c",
+        "-o",
+        "UID,USER",
+        "-l",
+        "beta"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    },
+    {
+      "id": "regular",
+      "argv": [
+        "-R",
+        "db",
+        "-u",
+        "-o",
+        "USER",
+        "--noheadings"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    },
+    {
+      "id": "password",
+      "argv": [
+        "-R",
+        "db",
+        "-rp",
+        "-l",
+        "alpha"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    },
+    {
+      "id": "age",
+      "argv": [
+        "-R",
+        "db",
+        "-ra",
+        "-l",
+        "beta",
+        "--time-format",
+        "iso"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    },
+    {
+      "id": "history",
+      "argv": [
+        "-R",
+        "db",
+        "-rLf",
+        "-l",
+        "alpha,beta",
+        "--wtmp-file",
+        "wtmp",
+        "--btmp-file",
+        "btmp",
+        "--lastlog-file",
+        "lastlog"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    },
+    {
+      "id": "json",
+      "argv": [
+        "-R",
+        "db",
+        "-J"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    },
+    {
+      "id": "columns",
+      "argv": [
+        "-R",
+        "db",
+        "--list-columns"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    },
+    {
+      "id": "conflict",
+      "argv": [
+        "-R",
+        "db",
+        "-r",
+        "-z"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    }
+  ],
+  "provenance": "bcapture --linux uses the private account fixture at the container root."
+}

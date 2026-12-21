@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "program": "expiry",
+  "binary": "expiry",
+  "cases": [
+    {
+      "id": "check",
+      "argv": [
+        "-R",
+        "db",
+        "-c"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    },
+    {
+      "id": "force",
+      "argv": [
+        "-R",
+        "db",
+        "-f"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    },
+    {
+      "id": "expired",
+      "argv": [
+        "-R",
+        "db",
+        "-c"
+      ],
+      "fixture": "expired",
+      "source": "gnu"
+    }
+  ],
+  "provenance": "bcapture --linux uses the private account fixture at the container root."
+}

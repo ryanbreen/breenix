@@ -38,6 +38,7 @@ const COMMANDS: &[Command] = &[
     ("cfdisk", "cfdisk", Pipe::Ignore, cfdisk::main),
     ("chage", "chage", Pipe::Ignore, chage::main),
     ("chfn", "chfn", Pipe::Ignore, chfn::main),
+    ("chgpasswd", "chgpasswd", Pipe::Ignore, chgpasswd::main),
     ("chgrp", "chown", Pipe::Default, chgrp::main),
     ("chmod", "chown", Pipe::Default, chmod::main),
     ("chown", "chown", Pipe::Default, chown::main),
@@ -106,10 +107,13 @@ const COMMANDS: &[Command] = &[
     ("envsubst", "envsubst", Pipe::Default, envsubst::main),
     ("ex", "vi", Pipe::Ignore, ex::main),
     ("expand", "expand", Pipe::Default, expand::main),
+    #[cfg(target_os = "breenix")]
+    ("expiry", "expiry", Pipe::Ignore, expiry::main),
     ("expr", "expr", Pipe::Default, expr::main),
     ("factor", "factor", Pipe::Default, factor::main),
     #[cfg(target_os = "breenix")]
     ("fadvise", "fadvise", Pipe::Inherit, fadvise::main),
+    ("faillog", "faillog", Pipe::Ignore, faillog::main),
     #[cfg(target_os = "breenix")]
     ("fallocate", "fallocate", Pipe::Ignore, fallocate::main),
     ("false", "false", Pipe::Default, r#false::main),
@@ -156,9 +160,12 @@ const COMMANDS: &[Command] = &[
     ("grep", "grep", Pipe::Default, grep::main),
     ("groupadd", "groupadd", Pipe::Ignore, groupadd::main),
     ("groupdel", "groupdel", Pipe::Ignore, groupdel::main),
+    ("groupmems", "groupmems", Pipe::Ignore, groupmems::main),
     ("groupmod", "groupmod", Pipe::Ignore, groupmod::main),
     ("groups", "id", Pipe::Default, groups::main),
     ("grpck", "grpck", Pipe::Ignore, grpck::main),
+    ("grpconv", "grpconv", Pipe::Ignore, grpconv::main),
+    ("grpunconv", "grpunconv", Pipe::Ignore, grpunconv::main),
     ("gunzip", "gzip", Pipe::Default, gunzip::main),
     ("gzexe", "gzexe", Pipe::Default, gzexe::main),
     ("gzip", "gzip", Pipe::Default, gzip::main),
@@ -222,6 +229,8 @@ const COMMANDS: &[Command] = &[
     ("logger", "logger", Pipe::Ignore, logger::main),
     ("login", "login", Pipe::Ignore, login::main),
     ("logname", "id", Pipe::Default, logname::main),
+    #[cfg(target_os = "breenix")]
+    ("logoutd", "logoutd", Pipe::Ignore, logoutd::main),
     ("logrotate", "logrotate", Pipe::Ignore, logrotate::main),
     ("logsave", "logsave", Pipe::Ignore, logsave::main),
     ("look", "look", Pipe::Default, look::main),
@@ -237,6 +246,8 @@ const COMMANDS: &[Command] = &[
     ("lsirq", "lsirq", Pipe::Ignore, lsirq::main),
     #[cfg(target_os = "breenix")]
     ("lslocks", "lslocks", Pipe::Default, lslocks::main),
+    #[cfg(target_os = "breenix")]
+    ("lslogins", "lslogins", Pipe::Ignore, lslogins::main),
     #[cfg(target_os = "breenix")]
     ("lsof", "lsof", Pipe::Default, lsof::main),
     #[cfg(target_os = "breenix")]
@@ -283,6 +294,7 @@ const COMMANDS: &[Command] = &[
     ("nc", "nc", Pipe::Ignore, nc::main),
     ("netstat", "netstat", Pipe::Ignore, netstat::main),
     ("newgrp", "newgrp", Pipe::Ignore, newgrp::main),
+    ("newusers", "newusers", Pipe::Ignore, newusers::main),
     ("ngettext", "ngettext", Pipe::Default, ngettext::main),
     ("nice", "nice", Pipe::Inherit, nice::main),
     ("nisdomainname", "hostname", Pipe::Ignore, nisdomainname::main),
@@ -329,8 +341,10 @@ const COMMANDS: &[Command] = &[
     ("ptx", "ptx", Pipe::Default, ptx::main),
     ("pv", "pv", Pipe::Default, pv::main),
     ("pwck", "pwck", Pipe::Ignore, pwck::main),
+    ("pwconv", "pwconv", Pipe::Ignore, pwconv::main),
     ("pwd", "pwd", Pipe::Default, pwd::main),
     ("pwdx", "pwdx", Pipe::Default, pwdx::main),
+    ("pwunconv", "pwunconv", Pipe::Ignore, pwunconv::main),
     ("ranlib", "ranlib", Pipe::Ignore, ranlib::main),
     ("rdate", "rdate", Pipe::Ignore, rdate::main),
     ("readelf", "readelf", Pipe::Ignore, readelf::main),

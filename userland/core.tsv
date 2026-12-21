@@ -28,6 +28,7 @@ cat
 cfdisk
 chage
 chfn
+chgpasswd
 chgrp
 chmod
 chown
@@ -88,6 +89,7 @@ ex
 expand
 expr
 factor
+faillog
 false
 fatlabel
 fbset
@@ -121,9 +123,12 @@ gpasswd
 grep
 groupadd
 groupdel
+groupmems
 groupmod
 groups
 grpck
+grpconv
+grpunconv
 gunzip
 gzexe
 gzip
@@ -204,6 +209,7 @@ nano
 nc
 netstat
 newgrp
+newusers
 ngettext
 nice
 nisdomainname
@@ -240,8 +246,10 @@ pstree
 ptx
 pv
 pwck
+pwconv
 pwd
 pwdx
+pwunconv
 ranlib
 rdate
 readelf
