@@ -608,7 +608,7 @@ path = "src/tones.rs"
 
 [[bin]]
 name = "bsh"
-path = "src/bsh.rs"
+path = "src/bsh_main.rs"
 
 [[bin]]
 name = "bwm"
