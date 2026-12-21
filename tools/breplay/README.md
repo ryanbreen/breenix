@@ -9,9 +9,7 @@ Cargo tree and refuses a dependency on libbreenix. It compares the staged
 bytes with the current Cargo artifact before creating aliases or launching
 cases. Keep the checkout and Python 3 available. Use the original debug or
 release path so the guard can select the matching profile and target.
-On macOS, Linux, and FreeBSD the runner builds from Wonderland packages
-alone. Only edges gated to Breenix targets reach a Breenix package, and
-`tests/userland_workspace_test.py` checks that.
+The Linux-only dependencies of this runner use the Linux syscall ABI.
 
 For a multi-call link, pass `--package bu` to verify the Cargo artifact
 behind the link. Keep the suite manifest unchanged. Its program selects

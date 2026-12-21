@@ -21,6 +21,9 @@ bu-sys = { path = "../../userland/crates/bu-sys" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 bu-sys = { path = "../../userland/crates/bu-sys" }
+# For userland/btest/src/terminal.rs, the PTY driver this runner shares with
+# btest on Linux. The runner's own Linux code no longer calls libbreenix.
+libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
 
 [[test]]
 name = "replay"

@@ -15,6 +15,7 @@ dependencies = [
  "bu-locale",
  "bu-sys",
  "bu-tls",
+ "libbreenix",
  "libvt",
 ]
 

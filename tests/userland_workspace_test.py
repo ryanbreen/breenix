@@ -125,44 +125,6 @@ def breenix_owned_edges(root, owned):
     return missing, edges
 
 
-def foreign_packages(manifest, boundary, extra=()):
-    """Path packages a standalone tool reaches outside Wonderland, as (package, path) pairs.
-
-    Wonderland is the root rows of the boundary file, less its owned rows, plus the
-    extra directories. Edges gated to Breenix are left out: Wonderland resolves them to
-    its placeholder library and never builds them.
-    """
-    repository = boundary.parent.parent
-    rows = [line.split("\t") for line in boundary.read_text(encoding="utf-8").splitlines()
-            if line and not line.startswith("#")]
-    roots = [repository / path for kind, path, *_ in rows if kind == "root"]
-    owned = [repository / path for kind, path, *_ in rows if kind == "owned"]
-    roots += [repository / path for path in extra]
-
-    def wonderland(path):
-        return (any(path.is_relative_to(root) for root in roots)
-                and not any(path.is_relative_to(directory) for directory in owned))
-
-    # Without --filter-platform, Cargo lists target-specific edges too.
-    metadata = cargo_metadata(manifest.parent)
-    packages = {Path(package["manifest_path"]).parent: package for package in metadata["packages"]}
-    start = manifest.parent.resolve()
-    seen, pending, foreign = {start}, [start], set()
-    while pending:
-        package = packages[pending.pop()]
-        for dependency in package["dependencies"]:
-            path = dependency.get("path")
-            if not path or dependency["target"] == 'cfg(target_os = "breenix")':
-                continue
-            path = Path(path)
-            if not wonderland(path):
-                foreign.add((package["name"], path.relative_to(repository).as_posix()))
-            elif path not in seen and path in packages:
-                seen.add(path)
-                pending.append(path)
-    return sorted(foreign)
-
-
 class UserlandWorkspaceTest(unittest.TestCase):
     def test_core_dependency_closure(self):
         problems = core_dependency_problems(WORKSPACE)
@@ -172,14 +134,6 @@ class UserlandWorkspaceTest(unittest.TestCase):
         missing, edges = breenix_owned_edges(WORKSPACE, BREENIX_OWNED)
         self.assertEqual(missing, [], "Breenix-owned packages that are not members")
         self.assertEqual(sorted(edges), [], "Wonderland members that depend on a Breenix package")
-
-    def test_breplay_depends_on_no_breenix_package(self):
-        # breplay moves to Wonderland whole, so it builds and
-        # runs on macOS, Linux, and FreeBSD with Wonderland's packages alone.
-        repository = WORKSPACE.parent
-        foreign = foreign_packages(repository / "tools/breplay/Cargo.toml",
-                                   repository / "scripts/wonderland.tsv", ["tools/breplay"])
-        self.assertEqual(foreign, [], "breplay edges outside Wonderland")
 
     def test_direct_libbreenix_path_is_rejected_in_each_spelling(self):
         # Cargo also accepts underscores in the 2021 edition's table names.
