@@ -45,7 +45,7 @@ Steps read no standard input except through a redirection from the work tree.
 
 A command that another command runs belongs in the block too: the command
 of `find -exec`, `-execdir`, `-ok`, and `-okdir`, of `xargs` (`echo` when it
-names none), `env`, `nice`, `nohup`, `timeout`, and `time`, and each command
+is given no command), `env`, `nice`, `nohup`, `timeout`, and `time`, and each command
 in an `sh -c` or `bsh -c` string. A step whose command runs a command named
 only at run time is refused as a runner error (exit 2), because the block
 could not name it: awk's `system()` or a pipe, sed's `e` command or `s///e`

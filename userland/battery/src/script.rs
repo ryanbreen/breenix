@@ -16,7 +16,7 @@
 //!
 //! A command that another command runs counts as well: the target of
 //! `find -exec`, `-execdir`, `-ok`, and `-okdir`, of `xargs` (echo when it
-//! names none), `env`, `nice`, `nohup`, `timeout`, and `time`, and each
+//! is given no command), `env`, `nice`, `nohup`, `timeout`, and `time`, and each
 //! command in an `sh -c` or `bsh -c` string. A step whose command runs a
 //! command chosen only at run time is refused: awk's `system()` and pipes,
 //! sed's `e` command and `s///e` flag, an `!` in ed's or ex's commands,
@@ -167,7 +167,8 @@ const MAX_DEPTH: usize = 8;
 /// Where a simple command's standard input comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Stdin {
-    /// The runner's /dev/null, or the enclosing command's when it has none.
+    /// The runner's /dev/null, or the enclosing command's input when this
+    /// command has no redirection of its own.
     Null,
     /// The previous command of a pipeline, or a copied descriptor.
     Stream,

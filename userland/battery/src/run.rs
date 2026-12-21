@@ -115,7 +115,7 @@ fn sha256(path: &Path) -> io::Result<String> {
 
 type Tree = BTreeMap<Vec<u8>, Entry>;
 
-/// Walk the work directory, hashing every file. No digest is reused from
+/// Walk the work directory, hashing each file. No digest is reused from
 /// an earlier walk: a step can rewrite a file and restore its size and
 /// times (`cp -p`, `touch -r`, an extractor), so metadata cannot show that
 /// the contents are unchanged. A file whose name ends in one of `encoded`
