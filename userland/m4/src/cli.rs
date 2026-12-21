@@ -224,23 +224,21 @@ fn run(mut args: &[OsString]) -> Result<u8> {
             "debugfile" => m.set_debug(val)?,
             "synclines" => m.sync = true,
             "file" => {
-                let (path, text) = if val == b"-" {
-                    (b"stdin".to_vec(), {
-                        use std::io::Read;
-                        let mut input = Vec::new();
-                        io::stdin().lock().read_to_end(&mut input)?;
-                        input
-                    })
+                let result = if val == b"-" {
+                    m.stream(b"stdin", io::stdin())
                 } else {
-                    match m.file(val) {
-                        Ok(data) => data,
+                    match m.open(val) {
+                        Ok((name, reader)) => m.stream(&name, reader),
                         Err(e) => {
                             m.file_error(val, e)?;
                             continue;
                         }
                     }
                 };
-                if let Err(err) = m.process(&path, &text) {
+                if let Err(err) = result {
+                    if err.kind() == io::ErrorKind::BrokenPipe {
+                        return Ok(1);
+                    }
                     m.diagnostic(err.to_string().as_bytes())?;
                     m.exit = true;
                 }

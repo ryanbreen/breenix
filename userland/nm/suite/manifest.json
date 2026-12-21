@@ -67,6 +67,34 @@
         "symbol.o"
       ],
       "fixture": "input"
+    },
+    {
+      "id": "archive",
+      "source": "gnu",
+      "argv": [
+        "-s",
+        "pair.a"
+      ],
+      "fixture": "archive"
+    },
+    {
+      "id": "members",
+      "source": "gnu",
+      "argv": [
+        "-A",
+        "pair.a"
+      ],
+      "fixture": "archive"
+    },
+    {
+      "id": "versions",
+      "source": "gnu",
+      "argv": [
+        "-D",
+        "demo",
+        "libpair.so"
+      ],
+      "fixture": "versions"
     }
   ]
 }

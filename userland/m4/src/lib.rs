@@ -9,7 +9,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::Exi
 }
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
@@ -35,9 +35,11 @@ struct Call {
 struct Source {
     name: Bytes,
     line: usize,
-    // Queue length on return and before the next original input byte.
-    end: usize,
-    next: usize,
+    reader: Box<dyn Read>,
+    pending: VecDeque<u8>,
+    expanded: usize,
+    eof: bool,
+    silent: bool,
 }
 
 struct Processor<W> {
@@ -47,7 +49,6 @@ struct Processor<W> {
     right: Bytes,
     comment: Bytes,
     stop: Bytes,
-    input: VecDeque<u8>,
     files: Vec<Source>,
     stack: Vec<Call>,
     dirs: Vec<PathBuf>,
@@ -116,7 +117,6 @@ impl<W: Write> Processor<W> {
             right: vec![39],
             comment: vec![b'#'],
             stop: vec![10],
-            input: VecDeque::new(),
             files: vec![],
             stack: vec![],
             dirs: vec![],
@@ -143,51 +143,97 @@ impl<W: Write> Processor<W> {
         }
     }
     fn prepend(&mut self, text: &[u8]) {
+        let f = self.files.last_mut().unwrap();
+        f.expanded += text.len();
         for &b in text.iter().rev() {
-            self.input.push_front(b)
+            f.pending.push_front(b);
         }
     }
-    fn source(&mut self, name: &[u8], text: &[u8]) {
-        let end = self.input.len();
-        self.prepend(text);
+    fn source(&mut self, name: &[u8], reader: impl Read + 'static, silent: bool) {
         self.files.push(Source {
             name: name.to_vec(),
             line: 1,
-            end,
-            next: self.input.len(),
+            reader: Box::new(reader),
+            pending: VecDeque::new(),
+            expanded: 0,
+            eof: false,
+            silent,
         });
     }
-    fn pop(&mut self) -> Option<u8> {
-        let n = self.input.len();
-        let byte = self.input.pop_front()?;
-        while self.files.len() > 1 && self.files.last()?.end >= n {
+
+    // Only request bytes the scanner actually needs. Lookahead may span
+    // an include boundary, but must not advance the caller's line number.
+    fn peek(&mut self, mut index: usize) -> Result<Option<u8>> {
+        for depth in (0..self.files.len()).rev() {
+            let (parents, inputs) = self.files.split_at_mut(depth);
+            let f = &mut inputs[0];
+            while index >= f.pending.len() && !f.eof {
+                self.out.flush()?;
+                let mut buf = [0; 8192];
+                let n = match f.reader.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        // End only this input. Lookahead may already have
+                        // buffered bytes from it or from a nested include.
+                        if !f.silent {
+                            self.status = 1;
+                            Self::report_file_error(parents, &f.name, e)?;
+                        }
+                        0
+                    }
+                };
+                f.eof = n == 0;
+                f.pending.extend(&buf[..n]);
+            }
+            if let Some(&b) = f.pending.get(index) {
+                return Ok(Some(b));
+            }
+            index -= f.pending.len();
+        }
+        Ok(None)
+    }
+    fn resume(&mut self) {
+        while self.files.len() > 1
+            && self
+                .files
+                .last()
+                .is_some_and(|f| f.eof && f.pending.is_empty())
+        {
             self.files.pop();
         }
-        if let Some(f) = self.files.last_mut() {
-            if f.next == n {
-                f.next -= 1;
-                f.line += usize::from(byte == 10)
-            }
+    }
+    // Called only after lookahead has established that the byte exists.
+    fn pop(&mut self) -> u8 {
+        self.resume();
+        let f = self.files.last_mut().unwrap();
+        let b = f.pending.pop_front().unwrap();
+        if f.expanded > 0 {
+            f.expanded -= 1;
+        } else {
+            f.line += usize::from(b == 10);
         }
-        Some(byte)
+        b
     }
     fn discard(&mut self, n: usize) {
         for _ in 0..n {
             self.pop();
         }
     }
-    fn starts(&self, s: &[u8]) -> bool {
-        !s.is_empty()
-            && self.input.len() >= s.len()
-            && self
-                .input
-                .iter()
-                .take(s.len())
-                .copied()
-                .eq(s.iter().copied())
+    fn starts(&mut self, delimiter: fn(&Self) -> &[u8]) -> Result<bool> {
+        let len = delimiter(self).len();
+        for i in 0..len {
+            if self.peek(i)? != Some(delimiter(self)[i]) {
+                return Ok(false);
+            }
+        }
+        Ok(len != 0)
     }
     fn location(&self) -> Bytes {
-        let Some(f) = self.files.last() else {
+        Self::location_in(&self.files)
+    }
+    fn location_in(files: &[Source]) -> Bytes {
+        let Some(f) = files.last() else {
             return b"m4: ".to_vec();
         };
         [b"m4:", f.name.as_slice(), b":", &decimal(f.line), b": "].concat()
@@ -243,30 +289,31 @@ impl<W: Write> Processor<W> {
         [self.left.as_slice(), s, &self.right].concat()
     }
     fn delimited(&mut self, comment: bool) -> Result<()> {
-        let (open, close) = if comment {
-            (self.comment.clone(), self.stop.clone())
+        let open: fn(&Self) -> &[u8] = if comment { |m| &m.comment } else { |m| &m.left };
+        let close: fn(&Self) -> &[u8] = if comment { |m| &m.stop } else { |m| &m.right };
+        self.discard(open(self).len());
+        let mut text = if comment {
+            open(self).to_vec()
         } else {
-            (self.left.clone(), self.right.clone())
+            Vec::new()
         };
-        self.discard(open.len());
-        let mut text = if comment { open.clone() } else { Vec::new() };
         let mut depth = 1;
         loop {
-            if self.starts(&close) {
+            if self.starts(close)? {
                 depth -= 1;
-                self.discard(close.len());
+                self.discard(close(self).len());
                 if depth > 0 || comment {
-                    text.extend(&close)
+                    text.extend(close(self))
                 }
                 if depth == 0 {
                     break;
                 }
-            } else if !comment && self.starts(&open) {
+            } else if !comment && self.starts(open)? {
                 depth += 1;
-                self.discard(open.len());
-                text.extend(&open);
-            } else if let Some(b) = self.pop() {
-                text.push(b)
+                self.discard(open(self).len());
+                text.extend(open(self));
+            } else if self.peek(0)?.is_some() {
+                text.push(self.pop())
             } else if comment {
                 break;
             } else {
@@ -278,16 +325,15 @@ impl<W: Write> Processor<W> {
     fn word(&mut self) -> Result<()> {
         let mut name = Vec::new();
         while self
-            .input
-            .front()
-            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .peek(0)?
+            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
         {
-            name.push(self.pop().unwrap())
+            name.push(self.pop())
         }
         let Some(def) = self.defs.get(&name).and_then(|v| v.last()).cloned() else {
             return self.literal(&name);
         };
-        let parens = self.input.front() == Some(&b'(');
+        let parens = self.peek(0)? == Some(b'(');
         if !parens
             && matches!(def,Definition::Builtin(n) if !matches!(n,"changequote"|"changecom"|"divert"|"divnum"|"dnl"|"dumpdef"|"m4exit"|"sysval"|"traceon"|"traceoff"|"undivert"|"__file__"|"__line__"|"__program__"|"debugfile"|"debugmode"))
         {
@@ -316,17 +362,18 @@ impl<W: Write> Processor<W> {
         }
     }
     fn process(&mut self, name: &[u8], text: &[u8]) -> Result<()> {
-        self.source(name, text);
+        self.stream(name, io::Cursor::new(text.to_vec()))
+    }
+    fn stream(&mut self, name: &[u8], reader: impl Read + 'static) -> Result<()> {
+        self.source(name, reader, false);
         while !self.exit {
-            let Some(&b) = self.input.front() else { break };
-            while self.files.len() > 1 && self.files.last().unwrap().end >= self.input.len() {
-                self.files.pop();
-            }
-            if self.starts(&self.left) {
+            let Some(b) = self.peek(0)? else { break };
+            self.resume();
+            if self.starts(|m| &m.left)? {
                 self.delimited(false)?;
                 continue;
             }
-            if self.starts(&self.comment) {
+            if self.starts(|m| &m.comment)? {
                 self.delimited(true)?;
                 continue;
             }
@@ -465,12 +512,18 @@ impl<W: Write> Processor<W> {
         entries.push(value);
     }
     fn file(&self, name: &[u8]) -> io::Result<(Bytes, Bytes)> {
+        let (path, mut file) = self.open(name)?;
+        let mut data = Vec::new();
+        file.read_to_end(&mut data)?;
+        Ok((path, data))
+    }
+    fn open(&self, name: &[u8]) -> io::Result<(Bytes, std::fs::File)> {
         let path = std::path::Path::new(OsStr::from_bytes(name));
-        let mut err = std::fs::read(path);
+        let mut err = std::fs::File::open(path);
         if path.is_relative() && err.is_err() {
             for dir in &self.dirs {
                 let path = dir.join(path);
-                err = std::fs::read(&path);
+                err = std::fs::File::open(&path);
                 if let Ok(text) = err {
                     return Ok((path.as_os_str().as_bytes().to_vec(), text));
                 }
@@ -614,8 +667,8 @@ impl<W: Write> Processor<W> {
                 self.stop = if y.is_empty() { vec![10] } else { y.to_vec() };
             }
             "dnl" => {
-                while let Some(b) = self.pop() {
-                    if b == 10 {
+                while self.peek(0)?.is_some() {
+                    if self.pop() == 10 {
                         break;
                     }
                 }
@@ -640,8 +693,8 @@ impl<W: Write> Processor<W> {
             } else {
                 args.join(&b' ')
             }),
-            "include" | "sinclude" => match self.file(x) {
-                Ok((name, text)) => self.source(&name, &text),
+            "include" | "sinclude" => match self.open(x) {
+                Ok((name, reader)) => self.source(&name, reader, op == "sinclude"),
                 Err(e) if op == "include" => self.file_error(x, e)?,
                 _ => (),
             },
@@ -771,15 +824,40 @@ impl<W: Write> Processor<W> {
         io::stderr().write_all(&[self.location().as_slice(), msg, b"\n"].concat())
     }
     fn file_error(&mut self, path: &[u8], err: io::Error) -> Result<()> {
+        self.status = 1;
+        Self::report_file_error(&self.files, path, err)
+    }
+    fn report_file_error(files: &[Source], path: &[u8], err: io::Error) -> Result<()> {
         let msg = err.to_string();
         let msg = msg.split(" (os error").next().unwrap_or(&msg);
-        self.diagnostic(&[b"cannot open `", path, b"': ", msg.as_bytes()].concat())
+        io::stderr().write_all(
+            &[
+                Self::location_in(files).as_slice(),
+                b"cannot open `",
+                path,
+                b"': ",
+                msg.as_bytes(),
+                b"\n",
+            ]
+            .concat(),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_include_resumes_at_the_caller() {
+        for (op, status) in [("include", 1), ("sinclude", 0)] {
+            let mut m = Processor::new(Vec::new(), false, false);
+            m.process(b"stdin", format!("a\n{op}(`.')b\nc\n").as_bytes())
+                .unwrap();
+            assert_eq!(m.out, b"a\nb\nc\n");
+            assert_eq!(m.status, status);
+        }
+    }
 
     #[test]
     fn rescanning_only_forwards_explicit_arguments() {

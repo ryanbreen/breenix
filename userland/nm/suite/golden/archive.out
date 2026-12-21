@@ -1,0 +1,14 @@
+
+Archive index:
+twice in long-library-name.o
+nextval in long-library-name.o
+_start in main.o
+
+long-library-name.o:
+0000000000000008 T nextval
+0000000000000000 T twice
+
+main.o:
+0000000000000000 T _start
+                 U nextval
+                 U twice

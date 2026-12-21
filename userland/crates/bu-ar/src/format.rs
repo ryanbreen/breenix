@@ -8,13 +8,13 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 8] = b"!<arch>\n";
+pub(super) const MAGIC: &[u8; 8] = b"!<arch>\n";
 pub(super) const THIN: &[u8; 8] = b"!<thin>\n";
 const HEADER: usize = 60;
 pub(super) const SHORT: usize = 15; // ar_name is 16 bytes including '/'.
 
 // Callers check the range against the containing file or member first.
-pub(super) fn read_table(file: &mut File, size: usize) -> Result<Vec<u8>> {
+pub(super) fn read_table(file: &mut (impl Read + ?Sized), size: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(size)?;
     bytes.resize(size, 0);
