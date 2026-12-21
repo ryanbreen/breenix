@@ -41,7 +41,10 @@ libs/libbreenix/src/layout.tsv. A program is placed by a `bin` row other than th
 refuses, before any write, when any destination (an imported or removed path, the
 manifest, the lock, or the pin) is not a plain path under a root, passes through a
 symlinked directory, or, for the three files it writes itself, is a symlink: it never
-writes or removes through a symlink.
+writes or removes through a symlink. It refuses as well when a copies row's file
+at the commit it imports (a --from import's worktree HEAD) and Breenix's committed file
+differ, by the rule the guard with --repo holds them to below, so the pin step never
+takes a shared copy that changed on one side alone (D10).
 
 The guard reads the committed tree, HEAD (git ls-tree and git cat-file), not the
 working tree. It checks that userland/Cargo.toml is Wonderland's part followed by the
@@ -622,7 +625,10 @@ def remove_empty_parents(breenix, path, rules):
 
 
 def run_import(breenix, rules, source, commit, worktree):
-    """source: (listing, contents or None, repo). Refuses before writing anything."""
+    """source: (listing, contents or None, repo), where repo holds commit (for --from,
+    the worktree). Refuses before writing anything, including when a copies row's file
+    at commit and Breenix's committed file differ (D10): the pin step holds the shared
+    copies as the guard with --repo does, so neither side's change passes alone."""
     listing, contents, repo = source
     for root in rules.roots:
         if not any(path.startswith(root) for path in listing):
@@ -636,6 +642,14 @@ def run_import(breenix, rules, source, commit, worktree):
     if listing[MANIFEST][0] != REGULAR:
         raise Refused(f"Wonderland {commit[:12]}'s {show(MANIFEST)} is not a regular, "
                       f"non-executable file")
+    notes = []
+    problems = copies_at_pin(breenix, rules, repo, commit, notes)
+    if problems:
+        for problem in problems[:-1]:
+            print(f"wonderland-import: {problem}", file=sys.stderr)
+        raise Refused(f"{problems[-1]}\nwonderland-import: refused {commit[:12]}: "
+                      f"{len(problems)} shared {'copy differs' if len(problems) == 1 else 'copies differ'} "
+                      f"from Breenix's HEAD; nothing was written")
 
     def load(paths):
         if contents is not None:
@@ -694,6 +708,8 @@ def run_import(breenix, rules, source, commit, worktree):
         raise Refused(f"after the import, {count} imported paths differ from Wonderland "
                       f"(a .gitignore rule may hide them): {', '.join(paths)}")
     write_pin(breenix, commit, value, rules.repository, worktree)
+    for note in notes:
+        print(f"wonderland-import: {note}")
     print(f"wonderland-import: imported {commit[:12]}: {len(changed)} files written, "
           f"{len(removed)} removed, digest {value[:16]}")
 
@@ -1344,7 +1360,7 @@ def main(argv=None):
             # Compare the files themselves with HEAD's, so a change git status does not
             # report (core.fileMode=false hides a mode change) still marks the pin.
             dirty = listing != commit_listing(tree, commit, rules)
-            run_import(breenix, rules, (listing, contents, None), commit, worktree=dirty)
+            run_import(breenix, rules, (listing, contents, tree), commit, worktree=dirty)
         return 0
     except Refused as error:
         print(f"wonderland-import: {error}", file=sys.stderr)
