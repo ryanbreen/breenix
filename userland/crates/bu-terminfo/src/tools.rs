@@ -2,6 +2,40 @@ use super::*;
 use source::{parse, render, resolve};
 use std::io::Read;
 
+/// A diagnostic in the reference's words, kept as bytes so that names that
+/// are not UTF-8 reach stderr unchanged. `prefix` puts the command's name
+/// first; `usage` follows the message with the command's synopsis.
+#[derive(Debug)]
+struct Message {
+    text: Vec<u8>,
+    prefix: bool,
+    usage: bool,
+}
+impl std::fmt::Display for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.text.escape_ascii())
+    }
+}
+impl std::error::Error for Message {}
+fn message(parts: &[&[u8]], prefix: bool, usage: bool) -> io::Error {
+    io::Error::other(Message {
+        text: parts.concat(),
+        prefix,
+        usage,
+    })
+}
+fn compiler_usage(name: &str) -> String {
+    format!("{name} [-e names] [-o dir] [-R name] [-v[n]] [-V] [-w[n]] [-1aCDcfGgIKLNrsTtUx] source-file")
+}
+/// The one-line synopsis the reference prints after an option error.
+fn synopsis(name: &str) -> String {
+    match name {
+        "toe" => "usage: toe [-ahsuUV] [-v n] [file...]".into(),
+        "infocmp" => "Usage: infocmp [options] [-A directory] [-B directory] [termname...]".into(),
+        _ => format!("Usage: {}", compiler_usage(name)),
+    }
+}
+
 pub(super) struct Options {
     flags: Vec<u8>,
     pub width: usize,
@@ -67,7 +101,13 @@ impl Options {
                     } else if !required.contains(&f) {
                         continue;
                     } else {
-                        args.next().ok_or_else(bad)?
+                        args.next().ok_or_else(|| {
+                            message(
+                                &[b"option requires an argument -- '", &[f], b"'"],
+                                true,
+                                true,
+                            )
+                        })?
                     };
                     match f {
                         b'A' | b'B' => o.dirs[(f - b'A') as usize] = Some(v.into()),
@@ -80,17 +120,20 @@ impl Options {
                                 .collect()
                         }
                         b'w' => {
-                            o.width = v.to_str().and_then(|s| s.parse().ok()).ok_or_else(bad)?
+                            o.width = v.to_str().and_then(|s| s.parse().ok()).ok_or_else(|| {
+                                message(
+                                    &[b"Expected a number, not \"", v.as_bytes(), b"\""],
+                                    false,
+                                    false,
+                                )
+                            })?
                         }
                         b's' => o.sort = *v.as_bytes().first().ok_or_else(bad)?,
                         b'u' | b'U' => o.files.push(v),
                         _ => (),
                     }
                 } else if !allowed.contains(&f) {
-                    return Err(io::Error::other(format!(
-                        "unsupported option -{}",
-                        f as char
-                    )));
+                    return Err(message(&[b"invalid option -- '", &[f], b"'"], true, true));
                 }
                 if b"CILK".contains(&f) {
                     o.flags.retain(|x| !b"CILK".contains(x));
@@ -115,7 +158,10 @@ fn load(p: &OsStr) -> io::Result<Vec<u8>> {
 fn toe(o: &Options, out: &mut dyn Write) -> io::Result<()> {
     if o.has(b'u') || o.has(b'U') {
         let mut graph = BTreeMap::<Vec<u8>, Vec<Vec<u8>>>::new();
-        for e in parse(&load(o.files.first().ok_or_else(bad)?)?, o)? {
+        let source = o.files.first().ok_or_else(bad)?;
+        let data =
+            load(source).map_err(|_| message(&[b"can't open ", source.as_bytes()], true, false))?;
+        for e in parse(&data, o)? {
             for parent in &e.uses {
                 let (key, val) = if o.has(b'u') {
                     (e.id(), parent.as_slice())
@@ -142,8 +188,13 @@ fn toe(o: &Options, out: &mut dyn Write) -> io::Result<()> {
         if !dir.is_dir() && o.files.is_empty() {
             continue;
         }
+        // A directory that cannot be read is skipped without an error, as
+        // the reference does in the suite's absent-dir case.
+        let Ok(subs) = fs::read_dir(&dir) else {
+            continue;
+        };
         let mut rows = BTreeMap::new();
-        for sub in fs::read_dir(&dir)? {
+        for sub in subs {
             let sub = sub?;
             if !sub.file_type()?.is_dir() {
                 continue;
@@ -181,20 +232,39 @@ fn toe(o: &Options, out: &mut dyn Write) -> io::Result<()> {
 fn describe(o: &Options, out: &mut dyn Write) -> io::Result<()> {
     let mut files = o.files.clone();
     if files.is_empty() {
-        files.push(env::var_os("TERM").ok_or_else(bad)?)
+        files.push(
+            env::var_os("TERM")
+                .ok_or_else(|| message(&[b"environment variable TERM not set"], true, false))?,
+        )
     }
     let entries = files
         .iter()
         .enumerate()
         .map(|(i, n)| {
             let d = o.dirs[i.min(1)].as_deref();
-            lookup(n.as_bytes(), d).or_else(|e| {
-                if d.is_none() && e.kind() == io::ErrorKind::NotFound {
-                    Entry::load(n).map(|x| (x, PathBuf::from("built-in")))
-                } else {
-                    Err(e)
-                }
-            })
+            lookup(n.as_bytes(), d)
+                .or_else(|e| {
+                    if d.is_none() && e.kind() == io::ErrorKind::NotFound {
+                        Entry::load(n).map(|x| (x, PathBuf::from("built-in")))
+                    } else {
+                        Err(e)
+                    }
+                })
+                .map_err(|e| {
+                    if e.kind() == io::ErrorKind::NotFound {
+                        message(
+                            &[
+                                b"error: no match in terminfo database for terminal type \"",
+                                n.as_bytes(),
+                                b"\"",
+                            ],
+                            true,
+                            false,
+                        )
+                    } else {
+                        e
+                    }
+                })
         })
         .collect::<io::Result<Vec<_>>>()?;
     let (e, from) = &entries[0];
@@ -317,12 +387,31 @@ fn run(name: &str, version: &str, o: Options, out: &mut dyn Write) -> io::Result
         return describe(&o, out);
     }
     if o.files.len() > 1 {
-        return Err(io::Error::other(format!("Too many file names.  Usage:\n\t{name} [-e names] [-o dir] [-R name] [-v[n]] [-V] [-w[n]] [-1aCDcfGgIKLNrsTtUx] source-file")));
+        return Err(io::Error::other(format!(
+            "Too many file names.  Usage:\n\t{}",
+            compiler_usage(name)
+        )));
     }
     let data = if let Some(f) = o.files.first() {
-        load(f)?
+        load(f).map_err(|e| {
+            if name == "tic" {
+                let reason = bu_diag::file_error(&e);
+                message(
+                    &[b"cannot open '", f.as_bytes(), b"': ", reason.as_bytes()],
+                    true,
+                    false,
+                )
+            } else {
+                e
+            }
+        })?
     } else if name == "captoinfo" {
         load(&env::var_os("TERMCAP").unwrap_or_else(|| "/etc/termcap".into()))?
+    } else if name == "tic" {
+        return Err(io::Error::other(format!(
+            "File name needed.  Usage:\n\t{}",
+            compiler_usage(name)
+        )));
     } else {
         return Err(bad());
     };
@@ -371,7 +460,24 @@ pub fn command(name: &str, version: &str, argv: impl Iterator<Item = OsString>) 
     {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{name}: {e}");
+            let mut err = io::stderr().lock();
+            let _ = match e.get_ref().and_then(|r| r.downcast_ref::<Message>()) {
+                Some(m) => {
+                    let mut text = if m.prefix {
+                        format!("{name}: ").into_bytes()
+                    } else {
+                        vec![]
+                    };
+                    text.extend_from_slice(&m.text);
+                    text.push(b'\n');
+                    if m.usage {
+                        text.extend_from_slice(synopsis(name).as_bytes());
+                        text.push(b'\n');
+                    }
+                    err.write_all(&text)
+                }
+                None => writeln!(err, "{name}: {e}"),
+            };
             ExitCode::FAILURE
         }
     }

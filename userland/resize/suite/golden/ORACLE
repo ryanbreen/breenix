@@ -1,3 +1,6 @@
 sun	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a resize	xterm 398-1
 vt	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a resize	xterm 398-1
 csh	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a resize	xterm 398-1
+vt100-size	sha256:bd7b048d11fad0e37b3d5c341417e0c6e80f4b2ffe7cfd637f583a36ff300bbd resize	xterm 398-1
+bad-size	sha256:bd7b048d11fad0e37b3d5c341417e0c6e80f4b2ffe7cfd637f583a36ff300bbd resize -s x y	xterm 398-1; manual: bcapture requires usage text to be written by hand; run in the image unprivileged; it printed this one synopsis line on stderr and exited 1, as the golden does
+unknown-option	sha256:bd7b048d11fad0e37b3d5c341417e0c6e80f4b2ffe7cfd637f583a36ff300bbd resize -z	xterm 398-1; manual: bcapture requires usage text to be written by hand; run in the image unprivileged; it printed this one synopsis line on stderr and exited 1, as the golden does

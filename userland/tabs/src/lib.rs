@@ -1,88 +1,114 @@
 use bu_terminfo::Entry;
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io::{self, Write},
+    os::unix::ffi::OsStrExt,
     process::ExitCode,
 };
-fn invalid() -> io::Error {
-    io::Error::other("invalid tab stop list")
+
+const USAGE: &str = "Usage: tabs [-dn] [-T type] [-interval | stop,...]
+Use +N for relative stops. Inspect with -d and suppress changes with -n.";
+
+/// What goes to stderr: the whole text, so names that are not UTF-8 reach it unchanged.
+struct Failure(Vec<u8>);
+impl From<io::Error> for Failure {
+    fn from(e: io::Error) -> Self {
+        Self(format!("tabs: {e}\n").into_bytes())
+    }
 }
-fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
+fn invalid() -> Failure {
+    Failure(b"tabs: invalid tab stop list\n".to_vec())
+}
+fn usage() -> Failure {
+    Failure(format!("{USAGE}\n").into_bytes())
+}
+
+fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Failure> {
     let mut term = env::var_os("TERM").unwrap_or_else(|| "xterm".into());
     let (mut debug, mut dry) = (false, false);
-    let mut list = String::new();
+    let mut list = Vec::<u8>::new();
     let mut margin = 0usize;
     while let Some(a) = args.next() {
-        let s = a.to_str().ok_or_else(invalid)?;
-        let preset = match s {
-            "-V" | "--version" => {
-                return writeln!(
+        let preset: &[u8] = match a.as_bytes() {
+            b"-V" | b"--version" => {
+                return Ok(writeln!(
                     io::stdout(),
                     "{}",
                     bu_diag::version_line("tabs", env!("CARGO_PKG_VERSION"))
-                )
+                )?)
             }
-            "--help" => {
-                return writeln!(
-                    io::stdout(),
-                    "Usage: tabs [-dn] [-T type] [-interval | stop,...]
-Use +N for relative stops. Inspect with -d and suppress changes with -n."
-                )
-            }
-            "-d" => {
+            b"--help" => return Ok(writeln!(io::stdout(), "{USAGE}")?),
+            b"-d" => {
                 debug = true;
                 continue;
             }
-            "-dn" | "-nd" => {
+            b"-dn" | b"-nd" => {
                 debug = true;
                 dry = true;
                 continue;
             }
-            "-n" => {
+            b"-n" => {
                 dry = true;
                 continue;
             }
-            "-T" => {
-                term = args.next().ok_or_else(invalid)?;
+            b"-T" => {
+                term = args.next().ok_or_else(usage)?;
                 continue;
             }
-            s if s.starts_with("-T") => {
-                term = s[2..].into();
+            s if s.starts_with(b"-T") => {
+                term = OsStr::from_bytes(&s[2..]).to_owned();
                 continue;
             }
-            s if s.starts_with("+m") => {
+            s if s.starts_with(b"+m") => {
                 margin = if s.len() == 2 {
                     10
                 } else {
-                    s[2..].parse().map_err(|_| invalid())?
+                    std::str::from_utf8(&s[2..])
+                        .ok()
+                        .and_then(|n| n.parse().ok())
+                        .ok_or_else(invalid)?
                 };
                 continue;
             }
-            "-a" => "1,10,16,36,72",
-            "-a2" => "1,10,16,40,72",
-            "-c" => "1,8,12,16,20,55",
-            "-c2" => "1,6,10,14,49",
-            "-c3" => "1,6,10,14,18,22,26,30,34,38,42,46,50,54,58,62,67",
-            "-f" => "1,7,11,15,19,23",
-            "-p" => "1,5,9,13,17,21,25,29,33,37,41,45,49,53,57,61",
-            "-s" => "1,10,55",
-            "-u" => "1,12,20,44",
-            s if s.starts_with('-') => &s[1..],
+            b"-a" => b"1,10,16,36,72",
+            b"-a2" => b"1,10,16,40,72",
+            b"-c" => b"1,8,12,16,20,55",
+            b"-c2" => b"1,6,10,14,49",
+            b"-c3" => b"1,6,10,14,18,22,26,30,34,38,42,46,50,54,58,62,67",
+            b"-f" => b"1,7,11,15,19,23",
+            b"-p" => b"1,5,9,13,17,21,25,29,33,37,41,45,49,53,57,61",
+            b"-s" => b"1,10,55",
+            b"-u" => b"1,12,20,44",
+            [b'-', digits @ ..] if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) => {
+                digits
+            }
+            [b'-', ..] => return Err(usage()),
             s => {
                 if !list.is_empty() {
-                    list.push(',')
+                    list.push(b',')
                 }
-                list.push_str(s);
+                list.extend_from_slice(s);
                 continue;
             }
         };
-        list = preset.into();
+        list = preset.to_vec();
     }
-    if list.is_empty() {
-        list = "8".into()
+    // The reference names the first byte that cannot be part of a stop list.
+    if let Some(&c) = list.iter().find(|c| !b"0123456789,+ ".contains(c)) {
+        return Err(Failure(
+            [b"tabs: unexpected character found '", &[c][..], b"'\n"].concat(),
+        ));
     }
-    let db = Entry::load(&term)?;
+    let list = String::from_utf8(list).expect("checked ASCII");
+    let list = if list.is_empty() { "8".into() } else { list };
+    let db = Entry::load(&term).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            Failure([b"'", term.as_bytes(), b"': unknown terminal type.\n"].concat())
+        } else {
+            e.into()
+        }
+    })?;
     let width = env::var("COLUMNS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
@@ -116,7 +142,14 @@ Use +N for relative stops. Inspect with -d and suppress changes with -n."
         }
     }
     let (Some(clear), Some(set)) = (db.text("tbc"), db.text("hts")) else {
-        return Err(io::Error::other("terminal lacks hardware tab stops"));
+        return Err(Failure(
+            [
+                b"tabs: terminal type '",
+                term.as_bytes(),
+                b"' cannot reset tabs\n",
+            ]
+            .concat(),
+        ));
     };
     let mut out = io::stdout().lock();
     if !dry {
@@ -155,11 +188,11 @@ Use +N for relative stops. Inspect with -d and suppress changes with -n."
         writeln!(out)?;
         writeln!(out, "{}", vec!["*"; stops.len()].join("\t"))?;
     }
-    out.flush()
+    Ok(out.flush()?)
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    if let Err(e) = run(argv.skip(1)) {
-        eprintln!("tabs: {e}");
+    if let Err(Failure(text)) = run(argv.skip(1)) {
+        let _ = io::stderr().lock().write_all(&text);
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

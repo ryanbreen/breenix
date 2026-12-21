@@ -34,6 +34,7 @@
         "true"
       ],
       "source": "manual"
-    }
+    },
+    {"id": "bad-mode-bytes", "argv": ["-o", {"hex": "61ff62"}, "true"], "source": "manual"}
   ]
 }

@@ -96,8 +96,13 @@ fn safe(n: &[u8]) -> io::Result<()> {
         Ok(())
     }
 }
+fn unknown() -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, "unknown terminal type")
+}
+/// A name that cannot be a database file (empty, hidden, or with a slash)
+/// names no terminal, so it is reported as unknown like any other.
 fn lookup(n: &[u8], root: Option<&Path>) -> io::Result<(Entry, PathBuf)> {
-    safe(n)?;
+    safe(n).map_err(|_| unknown())?;
     for base in root.map_or_else(roots, |p| vec![p.to_owned()]) {
         for dir in [
             OsStr::from_bytes(&n[..1]).to_owned(),
@@ -119,10 +124,7 @@ fn lookup(n: &[u8], root: Option<&Path>) -> io::Result<(Entry, PathBuf)> {
             }
         }
     }
-    Err(io::Error::new(
-        io::ErrorKind::NotFound,
-        "unknown terminal type",
-    ))
+    Err(unknown())
 }
 impl Entry {
     fn id(&self) -> &[u8] {
