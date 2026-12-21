@@ -1,6 +1,8 @@
 //! The parent binds before launching the client. Replies stay on loopback.
 #[path = "advisory.rs"]
 mod advisory;
+#[path = "clients.rs"]
+mod clients;
 #[path = "download.rs"]
 mod download;
 #[path = "../../../ntpd/suite/peer.rs"]
@@ -14,6 +16,8 @@ use std::{
     time::Duration,
 };
 const TIME: Duration = Duration::from_secs(4);
+/// A port with no listener, for refused-connection cases.
+const CLOSED: u16 = 49380;
 fn check(ok: bool) -> io::Result<()> {
     if ok {
         Ok(())
@@ -25,11 +29,12 @@ pub fn port(program: &str, id: &str) -> Option<u16> {
     Some(match (program, id) {
         ("dig", "mx") => 49351,
         ("dig", "reverse") => 49352,
+        ("dig", "trace") => 49385,
         ("host", "mail") => 49353,
         ("nslookup", "mail") => 49354,
         ("nc", "stream") => 49355,
         ("nc", "datagram") => 49356,
-        ("rdate", "clock") => 49357,
+        ("rdate", "clock" | "silent") => 49357,
         ("tftp", "download") => 49358,
         ("tftp", "upload") => 49359,
         ("telnet", "escape") => 49360,
@@ -72,7 +77,13 @@ pub fn port(program: &str, id: &str) -> Option<u16> {
         ("curl", "redirect" | "netrc") => 49412,
         ("whois", "lookup") => 49413,
         ("whois", "local") => 49415,
-        ("curl", "fail") => 49414,
+        ("curl", "fail" | "fail-shown") => 49414,
+        ("curl", "found") => 49401,
+        ("wget", "recursive") => 49404,
+        ("wget", "spider-found") => 49386,
+        ("nc", "zero") => 49387,
+        // start() binds no socket for CLOSED, so these cases see a refusal.
+        ("whois" | "telnet" | "rdate", "refused") => CLOSED,
         _ => return None,
     })
 }
@@ -88,11 +99,11 @@ impl Peer {
             listener: None,
             bound: None,
         };
-        let Some(port) = port(program, id) else {
+        let Some(port) = port(program, id).filter(|&p| p != CLOSED) else {
             return Ok(p);
         };
         let addr = (Ipv4Addr::LOCALHOST, port);
-        if matches!(port, 49355 | 49357 | 49360 | 49363..=49368 | 49401..=49407 | 49409..=49415 | 49421..=49430)
+        if matches!(port, 49355 | 49357 | 49360 | 49363..=49368 | 49386 | 49387 | 49401..=49407 | 49409..=49415 | 49421..=49430)
         {
             let listener = TcpListener::bind(addr)?;
             p.listener = Some(listener.try_clone()?);
@@ -117,6 +128,8 @@ impl Peer {
                         download::serve(stream, listener, port)
                     }
                     49421..=49430 => advisory::serve(stream, listener, port),
+                    49386 => clients::spider(stream, listener),
+                    49387 => clients::probe(stream),
                     49405 => bu_tls::fixture::serve(stream),
                     49410 => bu_tls::fixture::serve_retry(stream, 32).map(drop),
                     49363..=49365 => submission::ftp(stream, port),
@@ -141,6 +154,8 @@ impl Peer {
             let socket = UdpSocket::bind(addr)?;
             if matches!(port, 49361 | 49431) {
                 p.bound = Some(socket)
+            } else if port == 49385 {
+                p.worker = Some(thread::spawn(move || clients::trace(socket)));
             } else {
                 socket.set_read_timeout(Some(TIME))?;
                 p.worker = Some(thread::spawn(move || datagram(socket, port)));

@@ -42,6 +42,21 @@
       "env": {
         "LOOPBACK_PEER": "1"
       }
+    },
+    {
+      "id": "bad-mode",
+      "argv": [
+        "-m",
+        "bogus",
+        {
+          "hex": "3132372e302e302e31"
+        },
+        "49380",
+        "-c",
+        "get",
+        "data"
+      ],
+      "source": "gnu"
     }
   ]
 }
