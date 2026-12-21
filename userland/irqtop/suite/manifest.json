@@ -48,6 +48,14 @@
         "BOGUS"
       ],
       "source": "manual"
+    },
+    {
+      "id": "sort-column",
+      "argv": [
+        "-s",
+        "BOGUS"
+      ],
+      "source": "manual"
     }
   ]
 }

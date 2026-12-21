@@ -38,6 +38,14 @@
         "BOGUS"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "sort-column",
+      "argv": [
+        "-s",
+        "BOGUS"
+      ],
+      "source": "gnu"
     }
   ]
 }
