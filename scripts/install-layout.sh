@@ -40,6 +40,7 @@ for elf in "$binaries"/*.elf; do
     name=${elf##*/}; name=${name%.elf}
     case "$name" in
         suite-transfer-fixture|suite-toolchain|suite-rust-host|suite-cxx-runtime) continue ;;
+        userland-*) name=${name#userland-} ;;
     esac
     while read -r kind pattern destination mode gid; do
         [ "$kind" = bin ] || continue

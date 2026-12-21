@@ -30,6 +30,10 @@ const ROOTS: [&str; 3] = ["/bin", "/sbin", "/usr"];
 const IMAGE_RECORDS: &str = "/usr/lib/breenix";
 /// A command belongs in one of these. PATH lists several, so a moved command's old copy goes.
 const COMMANDS: [&str; 4] = ["/bin", "/sbin", "/usr/bin", "/usr/sbin"];
+/// Images from before DEV-559 hold BusyBox: its name on PATH, and the libc suite's corpus
+/// directory, where it has a hard link for each applet. A whole sync removes both.
+const OLD_BUSYBOX: &str = "/bin/busybox";
+const OLD_CORPUS: &str = "/usr/libexec/breenix/libc/bin";
 
 /// What the boot image holds besides the userland: the kernel, the files it compiles
 /// from outside kernel/, its linker and assembler, the x86 boot configuration, the
@@ -359,13 +363,18 @@ pub(super) fn select(
         BTreeSet::new()
     };
     let mut changes = Vec::new();
-    let moved = candidates(wanted)
+    let mut removed: BTreeSet<_> = candidates(wanted)
         .into_iter()
         .filter(|path| !wanted.contains_key(path))
         .filter(|path| {
-            live.get(path).is_some_and(|entry| placed.get(path) == Some(entry))
+            live.get(path)
+                .is_some_and(|entry| placed.get(path) == Some(entry))
         })
-        .map(|path| (path, None));
+        .collect();
+    if only.is_empty() {
+        removed.extend(old_busybox(wanted, live));
+    }
+    let moved = removed.into_iter().map(|path| (path, None));
     let installed = wanted
         .iter()
         .map(|(path, entry)| (path.clone(), Some(entry)));
@@ -392,6 +401,34 @@ pub(super) fn select(
         });
     }
     Ok(changes)
+}
+
+/// An old image's BusyBox: /bin/busybox, whatever it is, and each name in the corpus
+/// directory that is the same file as BusyBox there or on PATH. Directories stay.
+fn old_busybox(wanted: &Tree, live: &Tree) -> BTreeSet<String> {
+    let corpus_busybox = format!("{OLD_CORPUS}/busybox");
+    let file = |entry: &Entry| matches!(entry.node, Node::File { .. });
+    let busybox: BTreeSet<_> = [OLD_BUSYBOX, &corpus_busybox]
+        .into_iter()
+        .filter_map(|path| live.get(path).filter(|entry| file(entry)))
+        .map(|entry| &entry.inode)
+        .collect();
+    let in_corpus = |path: &str| {
+        path.strip_prefix(OLD_CORPUS)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+    };
+    live.iter()
+        .filter(|(path, _)| !wanted.contains_key(*path))
+        .filter(|(path, entry)| {
+            if *path == OLD_BUSYBOX {
+                matches!(entry.node, Node::File { .. } | Node::Link { .. })
+            } else {
+                in_corpus(path) && file(entry) && busybox.contains(&entry.inode)
+            }
+        })
+        .map(|(path, _)| path.clone())
+        .collect()
 }
 
 /// The paths to look at on the box: the wanted ones and their names in each command directory.
@@ -563,8 +600,28 @@ impl Live<'_> {
             .into_iter()
             .map(|path| format!("look {}\n", quote(&self.at(path))))
             .collect();
+        self.listing(&body)
+    }
+
+    /// What a sync compares: the candidates, and for a whole sync an old image's BusyBox
+    /// names, which are /bin/busybox and each name in its corpus directory.
+    pub fn survey(&self, wanted: &Tree, only: &[String]) -> Result<Tree> {
+        let mut tree = self.inventory(&candidates(wanted))?;
+        if only.is_empty() {
+            // The script runs with globbing off.
+            tree.extend(self.listing(&format!(
+                "look {}\nset +f\nfor name in {}/*; do look \"$name\"; done\nset -f\n",
+                quote(&self.at(OLD_BUSYBOX)),
+                quote(&self.at(OLD_CORPUS))
+            ))?);
+        }
+        Ok(tree)
+    }
+
+    /// The entries that `look` lines from a script describe.
+    fn listing(&self, body: &str) -> Result<Tree> {
         let mut tree = Tree::new();
-        let listing = self.script(&body)?;
+        let listing = self.script(body)?;
         for line in listing
             .split(|&byte| byte == b'\n')
             .filter(|line| !line.is_empty())
@@ -1174,7 +1231,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     on_box(&mut |live, image| {
         // The box was free for other work during the build.
         let record = ready(live, repo, &image, &commit)?;
-        let found = live.inventory(&candidates(&wanted))?;
+        let found = live.survey(&wanted, &only)?;
         let changes = select(&wanted, &found, &only, &placed(&record))?;
         for change in &changes {
             let label = match (&change.old, &change.new) {

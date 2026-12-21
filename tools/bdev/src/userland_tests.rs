@@ -677,6 +677,54 @@ fn a_local_command_with_a_shipped_name_stays() {
 }
 
 #[test]
+fn a_whole_sync_takes_an_old_image_s_busybox_off_the_box() {
+    let fixture = Fixture::new();
+    let corpus = "usr/libexec/breenix/libc/bin";
+    fs::create_dir_all(fixture.path("box").join(corpus)).unwrap();
+    // Images before psh was the shell had one file under these six names.
+    fixture.installed("bin/busybox", "box");
+    let applets = ["busybox", "cat", "sh"].map(|name| format!("{corpus}/{name}"));
+    let shell_names = ["bin/sh", "bin/ash"].map(str::to_owned);
+    for name in shell_names.iter().chain(&applets) {
+        let name = fixture.path("box").join(name);
+        fs::hard_link(fixture.path("box/bin/busybox"), name).unwrap();
+    }
+    // A file of the box's own in that directory is another file, and stays.
+    fixture.installed(&format!("{corpus}/notes"), "box");
+    let wanted = Tree::from([
+        ("/bin/sh".into(), link("../usr/bin/psh")),
+        ("/bin/ash".into(), link("../usr/bin/psh")),
+        fixture.built("usr/bin/psh", "psh", "755"),
+    ]);
+    let paths = |only: &[String]| -> Vec<String> {
+        let live = fixture.with(|live| live.survey(&wanted, only).unwrap());
+        let changes = select(&wanted, &live, only, &Tree::new()).unwrap();
+        changes.into_iter().map(|change| change.path).collect()
+    };
+    let shell = ["/bin/ash", "/bin/sh", "/usr/bin/psh"];
+    assert_eq!(paths(&["sh".into(), "ash".into()]), shell);
+    let mut gone = vec!["/bin/busybox".to_owned()];
+    gone.extend(applets.iter().map(|name| format!("/{name}")));
+    assert_eq!(paths(&[])[..3], shell);
+    assert_eq!(paths(&[])[3..], gone);
+    let original = (fixture.contents(), fixture.inode("bin/sh"));
+    install_and_roll_back(&fixture, &wanted, &[], None);
+    assert_eq!((fixture.contents(), fixture.inode("bin/busybox")), original);
+    assert_eq!(fixture.inode(&applets[1]), original.1);
+    // Once the corpus is gone, /bin/busybox still goes, whatever file it is.
+    for name in &applets {
+        fs::remove_file(fixture.path("box").join(name)).unwrap();
+    }
+    fs::remove_file(fixture.path("box/bin/busybox")).unwrap();
+    fixture.installed("bin/busybox", "another");
+    assert_eq!(paths(&[])[3..], ["/bin/busybox"]);
+    fs::remove_file(fixture.path("box/bin/busybox")).unwrap();
+    symlink("../usr/bin/psh", fixture.path("box/bin/busybox")).unwrap();
+    assert_eq!(paths(&[])[3..], ["/bin/busybox"]);
+    assert_eq!(paths(&["sh".into()]), shell[1..]);
+}
+
+#[test]
 fn a_command_that_is_a_link_brings_the_file_it_runs() {
     let fixture = Fixture::new();
     let directory = entry(
@@ -897,7 +945,7 @@ fn a_file_is_not_put_over_a_directory() {
 fn install_and_roll_back(fixture: &Fixture, wanted: &Tree, only: &[&str], failing: Option<&str>) {
     let names: Vec<_> = only.iter().map(|name| name.to_string()).collect();
     fixture.with(|live| {
-        let found = live.inventory(&candidates(wanted)).unwrap();
+        let found = live.survey(wanted, &names).unwrap();
         let changes = select(wanted, &found, &names, &Tree::new()).unwrap();
         assert!(!changes.is_empty());
         let (record, _) = live.record(&image("base")).unwrap();

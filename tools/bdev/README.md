@@ -196,7 +196,11 @@ package whose file a sync has replaced.
 A sync does not remove a command that the target commit no longer has. If the command
 moved to another of those four directories, the old copy goes only when it is still what
 a recorded sync installed. Otherwise the sync prints `KEEP` and leaves it, as the first
-sync after an image does. A sync does not touch `/etc`, `/lib`,
+sync after an image does. An image from before BusyBox left Breenix still has it, as
+`/bin/busybox` and as the libc suite's corpus in `/usr/libexec/breenix/libc/bin`, where
+each applet is a hard link to it. A whole sync removes `/bin/busybox`, whatever file it is,
+and each name in that directory that is the same file as BusyBox; the directories stay, and
+a rollback brings the names back. A sync with `--only` leaves them. A sync does not touch `/etc`, `/lib`,
 or the image's own records in `/usr/lib/breenix`. New services and configuration
 therefore arrive with the next image.
 

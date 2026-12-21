@@ -1,6 +1,7 @@
 /*
  * libc suite, posix-sys category: processes, descriptors, files, regular expressions,
- * <ctype.h>, <libgen.h> and broken-down time, as POSIX.1-2024 specifies them. Each case
+ * <ctype.h>, <libgen.h>, broken-down time, and the padding of %f fields, as POSIX.1-2024
+ * and ISO C specify them. Each case
  * works in the scratch directory the suite runs it in.
  */
 #define _POSIX_C_SOURCE 202405L
@@ -257,6 +258,55 @@ static const char *rename_replaces(void) {
     return PASS;
 }
 
+/* rename changes a file's name, not the file: the new name has the same file and bytes. */
+static const char *rename_absent_target(void) {
+    char buf[32];
+    struct stat before, after;
+    CHECK(h_put_file("src", "kept contents\n") == 0, "could not create the file");
+    CHECK(stat("src", &before) == 0, "stat of the source failed");
+    errno = 0;
+    EXPECT_RET_ERRNO("stat of the absent destination", stat("dst", &after), -1, ENOENT);
+    EXPECT_INT("rename to an absent destination", rename("src", "dst"), 0);
+    EXPECT_INT("length at the new name", h_read_file("dst", buf, sizeof buf), 14);
+    EXPECT_STR("contents at the new name", buf, "kept contents\n");
+    CHECK(stat("dst", &after) == 0 && S_ISREG(after.st_mode), "the new name is not a regular file");
+    CHECK(after.st_ino == before.st_ino && after.st_dev == before.st_dev,
+          "the new name is another file than the one renamed");
+    EXPECT_INT("link count at the new name", after.st_nlink, 1);
+    errno = 0;
+    EXPECT_RET_ERRNO("open of the old name", open("src", O_RDONLY), -1, ENOENT);
+    return PASS;
+}
+
+/* Field width, precision and the 0 flag of the f conversion (ISO C 7.23.6.1). */
+static const char *printf_float_pad(void) {
+    static const struct {
+        const char *format;
+        double value;
+        const char *text;
+    } cases[] = {
+        { "%05.1f", 3.14159, "003.1" },
+        { "%5.2f", 3.14159, " 3.14" },
+        { "%05.1f", -3.14159, "-03.1" },
+        { "%-6.2f|", 3.14159, "3.14  |" },
+        { "%05.1f", 123.456, "123.5" },
+    };
+    char buf[64];
+    FILE *f = fopen("out", "w");
+    CHECK(f != NULL, "fopen for writing failed");
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        int n = snprintf(buf, sizeof buf, cases[i].format, cases[i].value);
+        EXPECT_INT("snprintf length", n, h_strlen(cases[i].text));
+        EXPECT_STR("snprintf", buf, cases[i].text);
+        CHECK(fprintf(f, cases[i].format, cases[i].value) == n, "fprintf wrote another length");
+        CHECK(fputc('\n', f) == '\n', "fputc failed");
+    }
+    CHECK(fclose(f) == 0, "fclose failed");
+    EXPECT_INT("length of what fprintf wrote", h_read_file("out", buf, sizeof buf), 32);
+    EXPECT_STR("what fprintf wrote", buf, "003.1\n 3.14\n-03.1\n3.14  |\n123.5\n");
+    return PASS;
+}
+
 static const char *unlink_rmdir(void) {
     char buf[8];
     CHECK(h_put_file("a", "keep") == 0, "could not create the file");
@@ -509,6 +559,8 @@ const struct libc_case libc_cases[] = {
     { "read-write-copy", read_write_copy },
     { "stat-mode-size", stat_mode_size },
     { "rename-replaces", rename_replaces },
+    { "rename-absent-target", rename_absent_target },
+    { "printf-float-pad", printf_float_pad },
     { "unlink-rmdir", unlink_rmdir },
     { "mkdir-errors", mkdir_errors },
     { "mkstemp-unique", mkstemp_unique },

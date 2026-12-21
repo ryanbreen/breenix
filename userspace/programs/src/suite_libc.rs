@@ -277,6 +277,8 @@ static SUITE: Suite = suite("libc", "C library", &[
         case("read-write-copy", "A read and write loop copies 70001 bytes of every byte value exactly, and read returns 0 at end of file", c_case),
         case("stat-mode-size", "stat reports the type, the permission bits under umask 022, the size, and the link count; lstat reports a symbolic link and stat follows it", c_case),
         case("rename-replaces", "rename replaces an existing file, is a no-op for the same name, fails with ENOENT for a missing file, and fails with ENOTEMPTY or EEXIST onto a non-empty directory", c_case),
+        case("rename-absent-target", "rename to an absent name keeps the same regular file and its contents at the new name, and the old name is gone", c_case),
+        case("printf-float-pad", "snprintf and fprintf pad %f to its field width with spaces, or with zeros after the sign under the 0 flag: %05.1f gives 003.1 and %5.2f gives \" 3.14\"", c_case),
         case("unlink-rmdir", "unlink removes the name while an open descriptor still reads the data, fails with ENOENT for a missing name, and rmdir refuses a non-empty directory", c_case),
         case("mkdir-errors", "mkdir creates nested directories one level at a time and fails with EEXIST, ENOENT, or ENOTDIR as POSIX lists", c_case),
         case("mkstemp-unique", "mkstemp replaces XXXXXX with a unique name, creates the file with mode 0600, and fails with EINVAL for a short template", c_case),
