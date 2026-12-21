@@ -28,6 +28,7 @@ root	libs/libvt/	the terminal emulator breplay plays records through
 owned	userland/bbench/	Breenix's benchmark rig
 owned	userland/bsshd/	Breenix's SSH server
 owned	userland/btest/	Breenix's guest test runner
+owned	userland/crates/breenix-versions/	Breenix's own programs' version check (its overlay version table)
 owned	userland/crates/bsh/	the shell's suite adapter
 owned	userland/demos/	the demos' adapter
 owned	userland/init/	Breenix's PID 1

@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -147,6 +148,23 @@ class UserlandWorkspaceTest(unittest.TestCase):
         missing, edges = breenix_owned_edges(WORKSPACE, BREENIX_OWNED)
         self.assertEqual(missing, [], "Breenix-owned packages that are not members")
         self.assertEqual(sorted(edges), [], "Wonderland members that depend on a Breenix package")
+
+    def test_breenix_programs_have_version_rows(self):
+        # DEV-600(3)(d), the dry run's D1: Wonderland's bu-versions table leaves out
+        # Breenix's own programs, so Breenix's overlay table checks their --version
+        # lines. A program is an owned package beside the commands (not under crates/)
+        # that builds a binary of its own name: src/main.rs or a [[bin]] table.
+        programs = sorted(
+            name for name in BREENIX_OWNED if "/" not in name
+            and ((WORKSPACE / name / "src/main.rs").is_file()
+                 or tomllib.loads((WORKSPACE / name / "Cargo.toml").read_text()).get("bin")))
+        self.assertIn("init", programs)
+        table = WORKSPACE / "crates/breenix-versions/tests/version/table.rs"
+        rows = re.findall(r'^\s*\("([^"]+)", "([^"]+)",', table.read_text(encoding="utf-8"), re.M) \
+            if table.is_file() else []
+        self.assertEqual(sorted(name for name, _ in rows), programs,
+                         "Breenix's programs and the rows of its overlay version table")
+        self.assertEqual([name for name, package in rows if name != package], [])
 
     def test_direct_libbreenix_path_is_rejected_in_each_spelling(self):
         # Cargo also accepts underscores in the 2021 edition's table names.

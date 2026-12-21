@@ -213,6 +213,17 @@ name = "breenish-js"
 version = "0.1.0"
 
 [[package]]
+name = "breenix-versions"
+version = "0.1.0"
+dependencies = [
+ "bbench",
+ "btest",
+ "init",
+ "setconsole",
+ "setlogcons",
+]
+
+[[package]]
 name = "bsh"
 version = "0.1.0"
 dependencies = [
