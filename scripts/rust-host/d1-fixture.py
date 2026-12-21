@@ -10,6 +10,11 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 REPLAY = ROOT / "toolchain/rust-host/d1/x86_64-mac.json"
+# bar's path dependency bu-ar, its own path dependencies, and the userland
+# workspace manifest their edition and lints inherit from.
+SHARED = ["userland/Cargo.toml", *(f"userland/crates/{name}/{part}"
+          for name in ("bu-ar", "bu-bytes", "bu-locale", "bu-quote")
+          for part in ("Cargo.toml", "src"))]
 MIB = 1 << 20
 BLOCK = 4096
 
@@ -29,7 +34,7 @@ def main(tree, mkfs, disk):
         if git("rev-parse", f"HEAD:toolchain/{name}").decode().strip() != expected:
             raise ValueError(f"toolchain/{name} changed since the D1 Mac twin replay")
     workspace = [f"toolchain/{name}" for name in ("Cargo.toml", "Cargo.lock")]
-    workspace.append("userland/crates/bu-ar/src")
+    workspace.extend(SHARED)
     for name in replay["workspace"].keys() - {"Cargo.toml", "Cargo.lock"}:
         workspace.extend([f"toolchain/{name}/Cargo.toml", f"toolchain/{name}/src"])
     tree.mkdir()
