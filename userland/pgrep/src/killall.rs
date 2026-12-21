@@ -175,7 +175,9 @@ pub fn run(proc: &Proc, args: Parsed<'_>, sig: i32) -> io::Result<bool> {
 }
 
 // psmisc 23.7 in the pinned image asks on stdout, with no newline, and names
-// the action "Kill" only for the default SIGTERM.
+// the action "Kill" only for SIGTERM, default or named (bcapture --linux of
+// `killall -i peer`, with and without -s TERM and -s KILL, answered y and n,
+// against the loopback peer driver running as process 1).
 #[test]
 fn prompt_names_the_signal_on_stdout() {
     let (proc, row) = fixture("prompt", "worker");
