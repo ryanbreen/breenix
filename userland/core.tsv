@@ -34,6 +34,7 @@ chown
 chpasswd
 chroot
 chsh
+chvt
 cksum
 clear
 clockdiff
@@ -53,6 +54,7 @@ cxxfilt
 date
 dc
 dd
+deallocvt
 debugfs
 delgroup
 deluser
@@ -70,6 +72,7 @@ dosfsck
 dosfslabel
 du
 dumpe2fs
+dumpkeys
 e2freefrag
 e2fsck
 e2image
@@ -87,7 +90,9 @@ expr
 factor
 false
 fatlabel
+fbset
 fdisk
+fgconsole
 fgrep
 file
 fincore
@@ -146,6 +151,7 @@ ipcs
 irqtop
 isosize
 join
+kbd_mode
 kill
 killall
 ldd
@@ -154,6 +160,7 @@ lessecho
 lesskey
 link
 ln
+loadkeys
 locale
 localedef
 locate
@@ -210,6 +217,7 @@ numfmt
 objcopy
 objdump
 od
+openvt
 passwd
 paste
 patch
@@ -260,6 +268,8 @@ sed
 sendmail
 seq
 setfattr
+setfont
+setkeycodes
 setpgid
 setsid
 setterm
@@ -270,6 +280,7 @@ sha224sum
 sha256sum
 sha384sum
 sha512sum
+showkey
 shred
 shuf
 size
@@ -421,6 +432,7 @@ crates/bu-http
 crates/bu-human
 crates/bu-inet
 crates/bu-io
+crates/bu-keyboard
 crates/bu-lines
 crates/bu-locale
 crates/bu-login
@@ -454,6 +466,7 @@ crates/bu-tls
 crates/bu-tzif
 crates/bu-utmp
 crates/bu-uuid
+crates/bu-vt
 crates/bu-walk
 crates/bu-xattr
 crates/bu-xz

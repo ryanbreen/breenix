@@ -46,7 +46,6 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("chrt", "chrt", Pipe::Inherit, chrt::main),
     ("chsh", "chsh", Pipe::Ignore, chsh::main),
-    #[cfg(target_os = "breenix")]
     ("chvt", "chvt", Pipe::Default, chvt::main),
     ("cksum", "cksum", Pipe::Default, cksum::main),
     ("clear", "clear", Pipe::Ignore, clear::main),
@@ -73,7 +72,6 @@ const COMMANDS: &[Command] = &[
     ("date", "date", Pipe::Default, date::main),
     ("dc", "dc", Pipe::Default, dc::main),
     ("dd", "dd", Pipe::Default, dd::main),
-    #[cfg(target_os = "breenix")]
     ("deallocvt", "deallocvt", Pipe::Ignore, deallocvt::main),
     ("debugfs", "debugfs", Pipe::Default, debugfs::main),
     ("delgroup", "delgroup", Pipe::Ignore, delgroup::main),
@@ -94,7 +92,6 @@ const COMMANDS: &[Command] = &[
     ("dosfslabel", "fatlabel", Pipe::Default, dosfslabel::main),
     ("du", "du", Pipe::Default, du::main),
     ("dumpe2fs", "dumpe2fs", Pipe::Default, dumpe2fs::main),
-    #[cfg(target_os = "breenix")]
     ("dumpkeys", "dumpkeys", Pipe::Ignore, dumpkeys::main),
     ("e2freefrag", "e2freefrag", Pipe::Default, e2freefrag::main),
     ("e2fsck", "e2fsck", Pipe::Default, e2fsck::main),
@@ -117,10 +114,8 @@ const COMMANDS: &[Command] = &[
     ("fallocate", "fallocate", Pipe::Ignore, fallocate::main),
     ("false", "false", Pipe::Default, r#false::main),
     ("fatlabel", "fatlabel", Pipe::Default, fatlabel::main),
-    #[cfg(target_os = "breenix")]
     ("fbset", "fbset", Pipe::Ignore, fbset::main),
     ("fdisk", "fdisk", Pipe::Default, fdisk::main),
-    #[cfg(target_os = "breenix")]
     ("fgconsole", "chvt", Pipe::Default, fgconsole::main),
     ("fgrep", "grep", Pipe::Default, fgrep::main),
     ("file", "file", Pipe::Default, file::main),
@@ -201,7 +196,6 @@ const COMMANDS: &[Command] = &[
     ("irqtop", "irqtop", Pipe::Ignore, irqtop::main),
     ("isosize", "isosize", Pipe::Inherit, isosize::main),
     ("join", "join", Pipe::Default, join::main),
-    #[cfg(target_os = "breenix")]
     ("kbd_mode", "kbd_mode", Pipe::Ignore, kbd_mode::main),
     ("kill", "kill", Pipe::Ignore, kill::main),
     ("killall", "pgrep", Pipe::Ignore, killall::main),
@@ -221,7 +215,6 @@ const COMMANDS: &[Command] = &[
     ("lesskey", "lesskey", Pipe::Ignore, lesskey::main),
     ("link", "link", Pipe::Default, link::main),
     ("ln", "ln", Pipe::Default, ln::main),
-    #[cfg(target_os = "breenix")]
     ("loadkeys", "loadkeys", Pipe::Ignore, loadkeys::main),
     ("locale", "locale", Pipe::Default, locale::main),
     ("localedef", "localedef", Pipe::Default, localedef::main),
@@ -305,7 +298,6 @@ const COMMANDS: &[Command] = &[
     ("objcopy", "objcopy", Pipe::Ignore, objcopy::main),
     ("objdump", "objdump", Pipe::Ignore, objdump::main),
     ("od", "od", Pipe::Ignore, od::main),
-    #[cfg(target_os = "breenix")]
     ("openvt", "openvt", Pipe::Ignore, openvt::main),
     #[cfg(target_os = "breenix")]
     ("partprobe", "partprobe", Pipe::Default, partprobe::main),
@@ -379,9 +371,7 @@ const COMMANDS: &[Command] = &[
     ("sendmail", "sendmail", Pipe::Ignore, sendmail::main),
     ("seq", "seq", Pipe::Default, seq::main),
     ("setfattr", "setfattr", Pipe::Ignore, setfattr::main),
-    #[cfg(target_os = "breenix")]
     ("setfont", "setfont", Pipe::Ignore, setfont::main),
-    #[cfg(target_os = "breenix")]
     ("setkeycodes", "setkeycodes", Pipe::Ignore, setkeycodes::main),
     ("setpgid", "setpgid", Pipe::Inherit, setpgid::main),
     ("setsid", "setsid", Pipe::Inherit, setsid::main),
@@ -393,7 +383,6 @@ const COMMANDS: &[Command] = &[
     ("sha256sum", "cksum", Pipe::Default, sha256sum::main),
     ("sha384sum", "cksum", Pipe::Default, sha384sum::main),
     ("sha512sum", "cksum", Pipe::Default, sha512sum::main),
-    #[cfg(target_os = "breenix")]
     ("showkey", "showkey", Pipe::Ignore, showkey::main),
     ("shred", "shred", Pipe::Default, shred::main),
     ("shuf", "shuf", Pipe::Default, shuf::main),

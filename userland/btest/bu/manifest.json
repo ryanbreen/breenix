@@ -85,52 +85,11 @@
       "source": "manual"
     },
     {
-      "id": "chvt",
-      "argv": [
-        "chvt",
-        "zzz"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "deallocvt",
-      "argv": [
-        "deallocvt",
-        "zzz"
-      ],
-      "source": "manual"
-    },
-    {
       "id": "dmesg",
       "argv": [
         "dmesg",
         "-F",
         "absent"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "dumpkeys",
-      "argv": [
-        "dumpkeys",
-        "-C",
-        "absent"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "fbset",
-      "argv": [
-        "fbset",
-        "zzz"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "fgconsole",
-      "argv": [
-        "fgconsole",
-        "zzz"
       ],
       "source": "manual"
     },
@@ -160,28 +119,11 @@
       "source": "manual"
     },
     {
-      "id": "kbd-mode",
-      "argv": [
-        "kbd_mode",
-        "-C",
-        "absent"
-      ],
-      "source": "manual"
-    },
-    {
       "id": "killall",
       "argv": [
         "killall",
         "-s",
         "0"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "loadkeys",
-      "argv": [
-        "loadkeys",
-        "absent"
       ],
       "source": "manual"
     },
@@ -214,14 +156,6 @@
       "env": {
         "BREENIX_BUS_ROOT": "."
       }
-    },
-    {
-      "id": "openvt",
-      "argv": [
-        "openvt",
-        "--version"
-      ],
-      "source": "manual"
     },
     {
       "id": "pgrep",
@@ -284,29 +218,6 @@
       "argv": [
         "pwdx",
         "zzz"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "setfont",
-      "argv": [
-        "setfont",
-        "absent"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "setkeycodes",
-      "argv": [
-        "setkeycodes",
-        "1"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "showkey",
-      "argv": [
-        "showkey"
       ],
       "source": "manual"
     },
