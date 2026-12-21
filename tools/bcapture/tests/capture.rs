@@ -89,6 +89,33 @@ fn fixture_stdin_diagnostic_and_repeatability() {
 }
 
 #[test]
+fn manual_provenance_rows_survive_recapture() {
+    let tmp = tempdir().unwrap();
+    let suite = tmp.path();
+    fs::create_dir(suite.join("golden")).unwrap();
+    fs::write(
+        suite.join("manifest.json"),
+        r#"{"format":1,"program":"cat","binary":"cat","cases":[
+        {"id":"bad","source":"gnu","argv":["-z"]},
+        {"id":"custom","source":"manual","argv":["--help"]}]}"#,
+    )
+    .unwrap();
+    let manual = "custom\tsha256:00 cat --help\tmanual: usage text\tcoreutils 9.7-3\n";
+    fs::write(
+        suite.join("golden/ORACLE"),
+        format!("bad\tstale\n{manual}gone\tsha256:00 cat\tmanual: removed\tcoreutils 9.7-3\n"),
+    )
+    .unwrap();
+    capture(suite);
+    let record = fs::read_to_string(suite.join("golden/ORACLE")).unwrap();
+    let rows: Vec<_> = record.lines().collect();
+    assert_eq!(rows.len(), 2, "{record}");
+    // The coreutils rows select the pinned Linux reference.
+    assert!(rows[0].starts_with("bad\tsha256:"), "{record}");
+    assert_eq!(format!("{}\n", rows[1]), manual);
+}
+
+#[test]
 fn yes_prefixes_match_committed_streams_and_sigpipe() {
     let original = Path::new("../../userland/yes/suite");
     let tmp = tempdir().unwrap();

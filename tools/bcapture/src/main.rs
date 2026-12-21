@@ -827,7 +827,7 @@ fn run() -> Result<()> {
     // Keep recaptures of pinned suites on Linux even when the caller
     // omits the backend flag. Standalone backend probes have no record.
     let record = dir.join("golden/ORACLE");
-    let coreutils = record.try_exists()? && fs::read_to_string(record)?.contains("\tcoreutils ");
+    let coreutils = record.try_exists()? && fs::read_to_string(&record)?.contains("\tcoreutils ");
     let oracle = if flag == Some("--linux") || coreutils {
         Oracle::linux(&suite.binary)?
     } else {
@@ -931,6 +931,22 @@ fn run() -> Result<()> {
             format!("{}\n", result.status).as_bytes(),
         )?;
         records.push_str(&format!("{id}\t{provenance}\n"));
+    }
+    // A manual case's row records the reference run that bcapture could not
+    // make. Keep it, and drop rows for cases the manifest no longer has.
+    if record.try_exists()? {
+        let manual: Vec<_> = suite
+            .cases
+            .iter()
+            .filter(|c| c.source != "gnu")
+            .map(|c| c.id.as_str())
+            .collect();
+        for row in fs::read_to_string(&record)?.lines() {
+            if manual.contains(&row.split('\t').next().unwrap_or_default()) {
+                records.push_str(row);
+                records.push('\n');
+            }
+        }
     }
     stage("ORACLE".into(), records.as_bytes())?;
     for (file, path) in staged {

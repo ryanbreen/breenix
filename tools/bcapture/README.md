@@ -168,6 +168,12 @@ case ID to the oracle and version in tab-separated fields.
 Manual files stay untouched. A suite with only manual cases has
 nothing to capture and returns an error.
 
+A manual case that a reference can run still gets an `ORACLE` row, written
+by hand after running that reference in the pinned image: the case ID, the
+image ID and command line, `manual:` with the reason bcapture could not
+record it, and the package version last. A recapture keeps the rows of
+the manifest's manual cases.
+
 Run `cargo test --locked --manifest-path tools/bcapture/Cargo.toml`
 with Homebrew coreutils, Docker and the built Linux image available. The yes comparison opts
 its portable prefix cases into capture in a temporary manifest.
