@@ -121,7 +121,7 @@ mod counters {
     /// Memory counters in KiB under their proc_meminfo(5) names, so free(1)
     /// and vmstat(8) read one record on Linux, macOS, and Breenix. Mach's
     /// host statistics lack shared memory, buffer, and reclaimable slab
-    /// counters, so memory() reports 0 for them.
+    /// counters, so the record omits Shmem, Buffers, and SReclaimable.
     /// Cached is the file-backed pages. Available is what remains outside
     /// wired, compressed, and nonpurgeable anonymous pages.
     pub fn memory() -> Result<Vec<(&'static str, u64)>> {
@@ -151,14 +151,11 @@ mod counters {
             ("MemTotal", total),
             ("MemFree", kib(stats.free)),
             ("MemAvailable", total.saturating_sub(held)),
-            ("Buffers", 0),
             ("Cached", kib(stats.external)),
             ("SwapTotal", word(0)),
             ("SwapFree", word(1)),
             ("Active", kib(stats.active)),
             ("Inactive", kib(stats.inactive)),
-            ("Shmem", 0),
-            ("SReclaimable", 0),
         ])
     }
 
