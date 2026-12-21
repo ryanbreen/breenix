@@ -255,9 +255,18 @@ fn stream_entry(
     let wide = size.is_none_or(reserve_wide);
     e.flags |= DESCRIPTOR;
     e.needed = 20;
+    // Stored data has no end marker. A pipe reader needs the length
+    // up front to locate the descriptor.
+    if let (0, Some(len)) = (e.method, size) {
+        e.size = len;
+        e.compressed = len;
+    }
     let local = header(e, wide, None, &[])?;
     out.write_all(&local)?;
     payload(e, prefix.as_slice().chain(input), out, level)?;
+    if e.method == 0 && size.is_some_and(|len| len != e.size) {
+        return Err(bad("file size changed while storing"));
+    }
     if !wide && e.size.max(e.compressed) >= LIMIT {
         return Err(bad("file grew beyond classic ZIP size"));
     }

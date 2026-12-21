@@ -2,6 +2,30 @@ use super::*;
 use std::io::Cursor;
 
 #[test]
+fn funzip_reads_stored_file_on_stdout() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../zip/suite/inputs/stream.in");
+    let expected = fs::read(&path).unwrap();
+    assert!(expected.len() > 65536);
+    let item = Item::new(b"data".to_vec(), Input::File(path), 0o100644, 946684800, 0).unwrap();
+    let mut archive = Archive {
+        items: vec![item],
+        ..Default::default()
+    };
+    let mut bytes = Vec::new();
+    archive
+        .write(record::Output::Stream(&mut bytes), &[0])
+        .unwrap();
+    let mut decoded = Vec::new();
+    bu_flate::first_member(
+        &mut bytes.as_slice(),
+        &mut decoded,
+        &mut bu_flate::Work::default(),
+    )
+    .unwrap();
+    assert_eq!(decoded, expected);
+}
+
+#[test]
 fn edit_and_extract_binary_member() {
     let input = b"test\xff\0".repeat(300);
     let item = Item::new(
