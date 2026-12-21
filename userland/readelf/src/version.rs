@@ -18,6 +18,21 @@ fn offset(pos: usize) -> String {
     }
 }
 
+fn version_name(w: &mut dyn Write, name: &[u8]) -> Result {
+    // GNU uses a signed field width for the closing parenthesis.
+    w.write_all(b"(")?;
+    w.write_all(name)?;
+    field(w, b")", 12usize.abs_diff(name.len()))
+}
+
+#[test]
+fn long_version_names_keep_row_spacing() {
+    let mut out = Vec::new();
+    version_name(&mut out, b"LIBSELINUX_1.0").unwrap();
+    version_name(&mut out, b"GLIBC_ABI_DT_RELR").unwrap();
+    assert_eq!(out, b"(LIBSELINUX_1.0) (GLIBC_ABI_DT_RELR)    ");
+}
+
 pub(super) fn report(e: &Elf, versions: &Versions, w: &mut dyn Write) -> Result {
     let mut found = false;
     for s in &e.sections {
@@ -55,7 +70,7 @@ pub(super) fn report(e: &Elf, versions: &Versions, w: &mut dyn Write) -> Result 
                             _ => versions.lookup(raw).map_or(b"???".as_slice(), |v| v.name),
                         };
                         write!(w, "{index:4x}{}", if raw & 0x8000 == 0 { ' ' } else { 'h' })?;
-                        field(w, &[b"(".as_slice(), name, b")"].concat(), 13)?;
+                        version_name(w, name)?;
                     }
                     writeln!(w)?;
                 }

@@ -386,18 +386,30 @@ fn symbols(a: &Args, e: &Elf, s: &Section, w: &mut dyn Write, versions: &Version
                 v.suffix(&mut suffix, true);
             }
         }
-        let available = 21usize.saturating_sub(suffix.len()).max(5);
-        if !a.has("wide") && name.len() > available {
-            w.write_all(&name[..available - 5])?;
-            w.write_all(b"[...]")?
-        } else {
-            w.write_all(name)?
-        }
-        w.write_all(&suffix)?;
+        symbol_name(w, name, &suffix, a.has("wide"))?;
         writeln!(w)?
     }
     Ok(())
 }
+fn symbol_name(w: &mut dyn Write, name: &[u8], suffix: &[u8], wide: bool) -> Result {
+    let available = 21usize.saturating_sub(suffix.len());
+    if !wide && name.len() > available {
+        w.write_all(&name[..available.saturating_sub(5)])?;
+        w.write_all(b"[...]")?
+    } else {
+        w.write_all(name)?
+    }
+    w.write_all(suffix)?;
+    Ok(())
+}
+
+#[test]
+fn long_version_suffix_limits_short_names() {
+    let mut out = Vec::new();
+    symbol_name(&mut out, b"errno", b"@GLIBC_PRIVATE (18)", false).unwrap();
+    assert_eq!(out, b"[...]@GLIBC_PRIVATE (18)");
+}
+
 fn relocs(e: &Elf, s: &Section, w: &mut dyn Write, wide: bool, versions: &Versions) -> Result {
     let rows = e.relocations(s).map_err(bad)?;
     write!(w, "\nRelocation section '")?;
