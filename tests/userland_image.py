@@ -27,7 +27,7 @@ DESTINATIONS = dict.fromkeys("""
     last lastb lastlog mesg nologin pinky users utmpdump w who
 """.split(), 'bin')
 DESTINATIONS.update(dict.fromkeys(('crond', 'klogd', 'start-stop-daemon', 'syslogd'), 'usr/sbin'))
-DESTINATIONS.update(bracket='usr/libexec/breenix', bsshd='usr/sbin',
+DESTINATIONS.update(bracket='usr/libexec/breenix', sshd='usr/sbin',
                     setconsole='usr/sbin', setlogcons='usr/sbin')
 BU = Path('usr/libexec/breenix/bu')
 

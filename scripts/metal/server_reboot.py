@@ -121,7 +121,7 @@ def run(api, args):
                 boot = json.loads(read(current, 'run.json'))
                 if ended(current): raise ValueError('boot ended before the reboot case could connect')
                 capture = machine.read('serial.txt', required=False)
-                if capture is not None and 'bsshd: listening on 0.0.0.0:22' in capture: break
+                if capture is not None and 'sshd: listening on 0.0.0.0:22' in capture: break
                 if time.monotonic() >= deadline: raise ValueError('persistent boot never reached SSH')
                 time.sleep(2)
             if (boot.get('bootedCommit'), boot.get('toolsCommit'), boot.get('mode'), boot.get('evidenceEligible')) != (args.sha, args.sha, 'persistent', True):
@@ -132,7 +132,7 @@ def run(api, args):
                 probe.port = int(machine.reboot_site()['SERVER_SSH_PORT'])
                 probe.common[probe.common.index('-p') + 1] = str(probe.port)
             console = machine.console(site['CONSOLE_USER'], site['CONSOLE_PASSWORD'])
-            probe.run_case('host-key', console.service_log('bsshd'))
+            probe.run_case('host-key', console.service_log('sshd'))
             return console
         console = connect()
         resources = []
@@ -175,8 +175,8 @@ def run(api, args):
                     state = probe.ssh('cat /run/breenix/services')
                     probe.require(state)
                     _, after = api['parse_state'](state.stdout)
-                    if after['bsshd']['state'] != 'running' or after['bsshd']['starts'] <= before['bsshd']['starts']:
-                        raise ValueError('refusal did not restart bsshd')
+                    if after['sshd']['state'] != 'running' or after['sshd']['starts'] <= before['sshd']['starts']:
+                        raise ValueError('refusal did not restart sshd')
                     console.run('svc reload')
                     records['refusalRecovery'] = dict(serial=read(current, 'serial.txt')[offset:], before=before, after=after)
                 elif name == 'panic-reset':
@@ -346,7 +346,7 @@ def score_qemu(records, boot, sha, fatal_patterns):
         receipts = [e for e in events if e.get('event') == 'requested-shutdown']
         if len(receipts) != 1 or receipts[0].get('action') != action:
             raise ValueError('missing authenticated shutdown receipt')
-        if 'bsshd: listening on 0.0.0.0:22' not in transition['afterSerial']:
+        if 'sshd: listening on 0.0.0.0:22' not in transition['afterSerial']:
             raise ValueError('successor did not reach SSH at this commit')
         if action == 'reboot':
             resets = [e for e in events if e.get('event') == 'requested-reset-observed']

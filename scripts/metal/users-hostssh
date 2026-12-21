@@ -5,7 +5,7 @@
 
 Run on the boot host beside an R240 boot of `--mode suite --suite users`
 (docs/suites/README.md, "Users & permissions"). The ssh category's OpenSSH
-cases start bsshd on port 22 and print one record each:
+cases start sshd on port 22 and print one record each:
 
     SUITE users HOSTSSH ssh/<case> seq=N try=account|root addr=A.B.C.D port=22 user=NAME fp=SHA256:...
 

@@ -495,7 +495,7 @@ def finish_cycle(run, phase, exit_status):
         filesystem = 'ext2' if phase == 'rescue' else 'breenfs'
         verified = (clean and shutdown_verified(events)
                     and f'[boot] {filesystem} root filesystem mounted' in serial
-                    and 'bsshd: listening on 0.0.0.0:22' in serial
+                    and 'sshd: listening on 0.0.0.0:22' in serial
                     and has_cycle_probe(run, cycle, phase, boot.name))
     if phase == 'migrate' or phase == 'rescue':
         cycle['boots'].pop('return', None)
@@ -607,7 +607,7 @@ def verify_retirement_boot(boot, phase, generation):
     lines = clean_serial(boot)
     probe = json.loads((boot / MIGRATION_PROBE).read_text()) if (boot / MIGRATION_PROBE).is_file() else None
     if (not probe or '[boot] breenfs root filesystem mounted' not in lines
-            or 'bsshd: listening on 0.0.0.0:22' not in lines
+            or 'sshd: listening on 0.0.0.0:22' not in lines
             or not shutdown_verified(retirement_events(boot))):
         raise ValueError(f'{phase} boot did not supply its verification receipts')
     validate_cycle_probe(probe, boot.name, phase, generation)

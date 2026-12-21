@@ -1,4 +1,4 @@
-//! Test-root SSH fixture. The host pins bsshd's key from serial and ends the
+//! Test-root SSH fixture. The host pins sshd's key from serial and ends the
 //! lease through the operator fixture's normal bsh exec path.
 
 use breenix_suite::suite::{case, category, suite, CaseResult, Suite};

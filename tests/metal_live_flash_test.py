@@ -190,7 +190,7 @@ class PairedFlashTest(unittest.TestCase):
             tree, inputs, before, after = (Path(root) / part for part in ('tree', 'inputs', 'before', 'after'))
             for part in (inputs, before, after):
                 part.mkdir()
-            for path in ('sbin/init', 'usr/sbin/bsshd'):
+            for path in ('sbin/init', 'usr/sbin/sshd'):
                 (tree / path).parent.mkdir(parents=True, exist_ok=True)
                 (tree / path).write_bytes(b'\x7fELF ' + path.encode())
                 (tree / path).chmod(0o755)
@@ -201,7 +201,7 @@ class PairedFlashTest(unittest.TestCase):
             self.flash['prepare_inventory'](after, inputs)
             rows = [{line.split('\t')[0]: line.rstrip('\n').split('\t')
                      for line in (stage / 'inventory.tsv').read_text().splitlines()} for stage in (before, after)]
-            daemon = b'/usr/sbin/bsshd'.hex()
+            daemon = b'/usr/sbin/sshd'.hex()
             self.assertEqual({k: v for k, v in rows[0].items() if k != daemon},
                              {k: v for k, v in rows[1].items() if k != daemon})
             old, new = rows[0][daemon], rows[1][daemon]

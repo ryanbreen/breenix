@@ -11,7 +11,7 @@
 //!   staged for the account. They are added to the account's
 //!   `~/.ssh/authorized_keys` once the home partition is mounted, then removed.
 //!
-//! init calls `reconcile` at boot, before bsshd starts; bsshd calls
+//! init calls `reconcile` at boot, before sshd starts; sshd calls
 //! `keep_host_key` after it generates a host key, so the next generation gets
 //! the same key. The store and each file read from it must be root's,
 //! writable by root only and not a symbolic link; the store and the private

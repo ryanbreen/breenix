@@ -1967,7 +1967,7 @@ class Driver:
                 self.event('requested-shutdown', observed_at=observed_at, action=request[1])
                 if request[1] == 'poweroff':
                     raise Finish(m.EXIT_DONE, 'the kernel requested power-off after clean shutdown')
-        if (self.requested_reset_at is not None and 'bsshd: listening on ' in line
+        if (self.requested_reset_at is not None and 'sshd: listening on ' in line
                 and self.kernel_started and 'manager-slot' in self.seen and self.fatal_at is None):
             self.event('requested-reboot-ready', observed_at=observed_at, commit=self.args.commit)
             self.requested_reset_at = None

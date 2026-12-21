@@ -4,9 +4,6 @@
 //! these out, because Wonderland's workspace does not have them (DEV-600(3)(d)).
 //! The test binary is its own multi-call program: it runs each program's entry
 //! in a child process named after the program.
-//!
-//! bsshd forks through libbreenix, whose fork needs the guest's libc, so no
-//! host builds it here; its version is checked on the box.
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
 use std::path::Path;

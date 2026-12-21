@@ -54,3 +54,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends logsave socat \
 RUN apt-get update && apt-get install -y --no-install-recommends sudo vlock \
     && dpkg-query -W -f='${Package}\t${Version}\n' sudo vlock >> /usr/share/bcapture-versions \
     && rm -rf /var/lib/apt/lists/*
+
+# The SSH server, for sshd's option and configuration checks (-t). Its own
+# package scripts would generate host keys; the suites supply their own.
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-server \
+    && dpkg-query -W -f='${Package}\t${Version}\n' openssh-server >> /usr/share/bcapture-versions \
+    && rm -f /etc/ssh/ssh_host_* \
+    && rm -rf /var/lib/apt/lists/*

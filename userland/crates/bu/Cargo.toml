@@ -445,6 +445,17 @@ taskset = { path = "../../taskset" }
 last = { path = "../../last" }
 lastb = { path = "../../lastb" }
 lastlog = { path = "../../lastlog" }
+ftpd = { path = "../../ftpd" }
+iostat = { path = "../../iostat" }
+mpstat = { path = "../../mpstat" }
+pidstat = { path = "../../pidstat" }
+sa1 = { path = "../../sa1" }
+sa2 = { path = "../../sa2" }
+sadc = { path = "../../sadc" }
+sadf = { path = "../../sadf" }
+sar = { path = "../../sar" }
+sshd = { path = "../../sshd" }
+telnetd = { path = "../../telnetd" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 chvt = { path = "../../chvt" }
@@ -476,16 +487,6 @@ prlimit = { path = "../../prlimit" }
 switch_root = { path = "../../switch_root" }
 telinit = { path = "../../telinit" }
 cron = { path = "../../cron" }
-telnetd = { path = "../../telnetd" }
-ftpd = { path = "../../ftpd" }
-iostat = { path = "../../iostat" }
-pidstat = { path = "../../pidstat" }
-sa1 = { path = "../../sa1" }
-sa2 = { path = "../../sa2" }
-sadc = { path = "../../sadc" }
-sadf = { path = "../../sadf" }
-sar = { path = "../../sar" }
-mpstat = { path = "../../mpstat" }
 expiry = { path = "../../expiry" }
 lslogins = { path = "../../lslogins" }
 logoutd = { path = "../../logoutd" }

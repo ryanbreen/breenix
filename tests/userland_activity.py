@@ -89,8 +89,11 @@ class Activity(unittest.TestCase):
 
     def test_daily(self):
         report = self.output("sar", "-C", "-urd", "-f", self.archive())
-        for text in ("LINUX RESTART", "Sleep mode", "marker", "200.00", "900.00"):
+        for text in ("LINUX RESTART", "Sleep mode", "marker"):
             self.assertIn(text, report)
+        # kB columns are whole numbers, as the reference prints them.
+        for text in (" 200 0 800 80.00 ", " 900 0 100 10.00 "):
+            self.assertIn(text, " ".join(report.split()))
         self.output("sa2", "-A")
         daily, = self.root.glob("sar*")
         for data in (report, daily.read_text()):
@@ -100,7 +103,7 @@ class Activity(unittest.TestCase):
 
     def test_average(self):
         report = self.output("sar", "-r", "-f", self.archive())
-        self.assertIn("Average: 550.00", " ".join(report.split()))
+        self.assertIn("Average: 550 0 450 45.00 ", " ".join(report.split()))
 
     def test_unavailable(self):
         (self.proc / "1/io").unlink()

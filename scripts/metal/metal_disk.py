@@ -196,8 +196,8 @@ def stage(directory, inputs, boot_id, commit, site, build, mode='console', suite
         # Its kernel, init and console still boot; the previous generation is untouched.
         import subprocess
         debugfs, = metal_root.require_e2fsprogs('debugfs')
-        subprocess.run([debugfs, '-w', '-R', 'rm /usr/sbin/bsshd', str(image)], check=True, capture_output=True)
-        check = subprocess.run([debugfs, '-R', 'stat /usr/sbin/bsshd', str(image)], check=True, capture_output=True)
+        subprocess.run([debugfs, '-w', '-R', 'rm /usr/sbin/sshd', str(image)], check=True, capture_output=True)
+        check = subprocess.run([debugfs, '-R', 'stat /usr/sbin/sshd', str(image)], check=True, capture_output=True)
         if b'Inode:' in check.stdout or b'File not found' not in check.stderr:
             raise ValueError('SSH fault did not remove the candidate daemon')
     if no_ssh and root_fs == 'breenfs':

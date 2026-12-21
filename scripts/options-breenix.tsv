@@ -4,7 +4,6 @@
 # the shared inventory and hands it to breplay with --option-map --extra-rows. Each owned
 # command with a suite has a row, or a #none line where it has no option inventory;
 # tests/release_records_guest_test.py checks both.
-#none	bsshd	no option inventory
 #none	btest	no option inventory
 #none	demos	no option inventory
 #witness	init	@level	reload	q

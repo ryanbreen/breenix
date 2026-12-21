@@ -27,7 +27,6 @@ repository	https://github.com/ryanbreen/wonderland	Breenix Wonderland, consumed 
 root	userland/	the commands, their crates, man pages, and suites
 root	libs/libvt/	the terminal emulator breplay plays records through
 owned	userland/bbench/	Breenix's benchmark rig
-owned	userland/bsshd/	Breenix's SSH server
 owned	userland/btest/	Breenix's guest test runner
 owned	userland/crates/breenix-versions/	Breenix's own programs' version check (its overlay version table)
 owned	userland/crates/bsh/	the shell's suite adapter

@@ -620,7 +620,7 @@ class DriverPersistentTest(unittest.TestCase):
         (d.dir / 'definition').mkdir(exist_ok=True)
         metal_persist.update_disk(slots={'current': {'commit': new}})
         screen = ('breenix-manager: screen read back identical', 'contains')
-        ready = ('bsshd: listening', 'contains')
+        ready = ('sshd: listening', 'contains')
 
         def load():
             d.required_stages = [[screen, ready]]
@@ -788,7 +788,7 @@ class DriverPersistentTest(unittest.TestCase):
         sent = []
         d.console_send = lambda text, paced=False: sent.append(text)
         d.line_start = 100
-        d.challenge_persistent('Breenix login: bsshd: starting on port 22')
+        d.challenge_persistent('Breenix login: sshd: starting on port 22')
         self.assertEqual(sent, [''])
         d.line_start = 200
         d.challenge_persistent('Breenix login: ')
