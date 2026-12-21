@@ -272,7 +272,7 @@
       "id": "list-command",
       "argv": [
         "-l",
-        "true"
+        "/bin/true"
       ],
       "source": "gnu",
       "env": {
