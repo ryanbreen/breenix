@@ -177,7 +177,8 @@ pub fn mounts() -> io::Result<Vec<Mount>> {
     }
 }
 /// macOS and FreeBSD list mounts through getmntinfo(3), which gives each
-/// one's source, target, and type. The fields it does not give stay empty.
+/// one's source, target, and type. The fields it does not give stay empty,
+/// the root within the mounted file system included.
 #[cfg(not(any(target_os = "breenix", target_os = "linux")))]
 pub fn mounts() -> io::Result<Vec<Mount>> {
     Ok(bu_sys::mounts()?
@@ -186,7 +187,7 @@ pub fn mounts() -> io::Result<Vec<Mount>> {
             id: None,
             parent: None,
             device: None,
-            root: "/".into(),
+            root: OsString::new(),
             source: m.source,
             target: m.target,
             kind: m.kind,

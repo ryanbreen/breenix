@@ -33,6 +33,7 @@ basenc = { path = "../../basenc" }
 bc = { path = "../../bc" }
 bits = { path = "../../bits" }
 blkid = { path = "../../blkid" }
+blockdev = { path = "../../blockdev" }
 bracket = { path = "../../bracket" }
 bunzip2 = { path = "../../bunzip2" }
 bzcat = { path = "../../bzcat" }
@@ -102,6 +103,7 @@ expand = { path = "../../expand" }
 expr = { path = "../../expr" }
 factor = { path = "../../factor" }
 faillog = { path = "../../faillog" }
+fallocate = { path = "../../fallocate" }
 false = { path = "../../false" }
 fatlabel = { path = "../../fatlabel" }
 fdisk = { path = "../../fdisk" }
@@ -109,6 +111,8 @@ fgrep = { path = "../../fgrep" }
 file = { path = "../../file" }
 fincore = { path = "../../fincore" }
 find = { path = "../../find" }
+findfs = { path = "../../findfs" }
+findmnt = { path = "../../findmnt" }
 flock = { path = "../../flock" }
 fmt = { path = "../../fmt" }
 fold = { path = "../../fold" }
@@ -184,9 +188,13 @@ logrotate = { path = "../../logrotate" }
 logsave = { path = "../../logsave" }
 look = { path = "../../look" }
 ls = { path = "../../ls" }
+lsblk = { path = "../../lsblk" }
 lscpu = { path = "../../lscpu" }
+lsfd = { path = "../../lsfd" }
 lsipc = { path = "../../lsipc" }
 lsirq = { path = "../../lsirq" }
+lslocks = { path = "../../lslocks" }
+lsof = { path = "../../lsof" }
 lzcat = { path = "../../lzcat" }
 lzma = { path = "../../lzma" }
 lzop = { path = "../../lzop" }
@@ -210,6 +218,7 @@ mknod = { path = "../../mknod" }
 mkpasswd = { path = "../../mkpasswd" }
 mktemp = { path = "../../mktemp" }
 more = { path = "../../more" }
+mount = { path = "../../mount" }
 mountpoint = { path = "../../mountpoint" }
 mv = { path = "../../mv" }
 namei = { path = "../../namei" }
@@ -231,6 +240,7 @@ numfmt = { path = "../../numfmt" }
 objcopy = { path = "../../objcopy" }
 objdump = { path = "../../objdump" }
 od = { path = "../../od" }
+partprobe = { path = "../../partprobe" }
 passwd = { path = "../../passwd" }
 paste = { path = "../../paste" }
 patch = { path = "../../patch" }
@@ -346,6 +356,7 @@ tty = { path = "../../tty" }
 tune2fs = { path = "../../tune2fs" }
 tzselect = { path = "../../tzselect" }
 ul = { path = "../../ul" }
+umount = { path = "../../umount" }
 uname = { path = "../../uname" }
 uncompress = { path = "../../uncompress" }
 unexpand = { path = "../../unexpand" }
@@ -421,9 +432,6 @@ crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
 expiry = { path = "../../expiry" }
 fadvise = { path = "../../fadvise" }
-fallocate = { path = "../../fallocate" }
-findfs = { path = "../../findfs" }
-findmnt = { path = "../../findmnt" }
 ftpd = { path = "../../ftpd" }
 halt = { path = "../../halt" }
 init = { path = "../../init" }
@@ -434,10 +442,7 @@ last = { path = "../../last" }
 lastb = { path = "../../lastb" }
 lastlog = { path = "../../lastlog" }
 logoutd = { path = "../../logoutd" }
-lsblk = { path = "../../lsblk" }
 lsclocks = { path = "../../lsclocks" }
-lsfd = { path = "../../lsfd" }
-lslocks = { path = "../../lslocks" }
 lslogins = { path = "../../lslogins" }
 lspci = { path = "../../lspci" }
 lsusb = { path = "../../lsusb" }
@@ -463,7 +468,6 @@ watchdog = { path = "../../watchdog" }
 adjtimex = { path = "../../adjtimex" }
 bbench = { path = "../../bbench" }
 beep = { path = "../../beep" }
-blockdev = { path = "../../blockdev" }
 btest = { path = "../../btest" }
 chrt = { path = "../../chrt" }
 chvt = { path = "../../chvt" }
@@ -475,11 +479,8 @@ dmesg = { path = "../../dmesg" }
 dumpkeys = { path = "../../dumpkeys" }
 expiry = { path = "../../expiry" }
 fadvise = { path = "../../fadvise" }
-fallocate = { path = "../../fallocate" }
 fbset = { path = "../../fbset" }
 fgconsole = { path = "../../fgconsole" }
-findfs = { path = "../../findfs" }
-findmnt = { path = "../../findmnt" }
 ftpd = { path = "../../ftpd" }
 halt = { path = "../../halt" }
 hwclock = { path = "../../hwclock" }
@@ -495,19 +496,13 @@ lastb = { path = "../../lastb" }
 lastlog = { path = "../../lastlog" }
 loadkeys = { path = "../../loadkeys" }
 logoutd = { path = "../../logoutd" }
-lsblk = { path = "../../lsblk" }
 lsclocks = { path = "../../lsclocks" }
-lsfd = { path = "../../lsfd" }
-lslocks = { path = "../../lslocks" }
 lslogins = { path = "../../lslogins" }
-lsof = { path = "../../lsof" }
 lspci = { path = "../../lspci" }
 lsusb = { path = "../../lsusb" }
-mount = { path = "../../mount" }
 mpstat = { path = "../../mpstat" }
 ntpd = { path = "../../ntpd" }
 openvt = { path = "../../openvt" }
-partprobe = { path = "../../partprobe" }
 pidstat = { path = "../../pidstat" }
 poweroff = { path = "../../poweroff" }
 prlimit = { path = "../../prlimit" }
@@ -529,5 +524,4 @@ switch_root = { path = "../../switch_root" }
 taskset = { path = "../../taskset" }
 telinit = { path = "../../telinit" }
 telnetd = { path = "../../telnetd" }
-umount = { path = "../../umount" }
 watchdog = { path = "../../watchdog" }

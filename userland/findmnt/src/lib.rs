@@ -83,7 +83,7 @@ use std::collections::HashMap;
 fn cell(col: &str, m: &Mount, prefix: &str) -> Vec<u8> {
     let bytes = match col {
         "TARGET" => return [prefix.as_bytes(), m.target.as_bytes()].concat(),
-        "SOURCE" if m.root != "/" => {
+        "SOURCE" if !m.root.is_empty() && m.root != "/" => {
             return [m.source.as_bytes(), b"[", m.root.as_bytes(), b"]"].concat()
         }
         "SOURCE" => m.source.as_bytes(),
@@ -249,4 +249,14 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
     }
     table.print(out, &cols, !has("noheadings"), raw)?;
     Ok(0)
+}
+
+#[test]
+fn unknown_root_stays_empty_and_leaves_the_source_bare() {
+    let mut rows = bu_mount::parse(b"1 0 0:1 /sub /mnt rw - apfs /dev/disk3s1 rw\n", true).unwrap();
+    let mut m = rows.remove(0);
+    assert_eq!(cell("SOURCE", &m, ""), b"/dev/disk3s1[/sub]");
+    m.root = std::ffi::OsString::new();
+    assert_eq!(cell("SOURCE", &m, ""), b"/dev/disk3s1");
+    assert_eq!(cell("FSROOT", &m, ""), b"");
 }
