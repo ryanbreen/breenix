@@ -143,7 +143,19 @@ impl Archive {
                 out.write_all(b"creating: ")?;
                 line(&mut out, file.as_os_str().as_bytes())?
             }
-            self.save(&file, &indices, false)?
+            if let Err(e) = self.save(&file, &indices, false) {
+                let Some(Create(cause)) = e.get_ref().and_then(|x| x.downcast_ref()) else {
+                    return Err(e);
+                };
+                let reason = bu_diag::file_error(cause);
+                eprintln!("zipsplit error: {reason}");
+                let lines: &[&[u8]] = &[
+                    b"zipsplit error: Could not create output file (",
+                    file.as_os_str().as_bytes(),
+                    b")\n",
+                ];
+                return Err(fail(out, lines, 15));
+            }
         }
         Ok(())
     }

@@ -184,10 +184,22 @@ impl Search {
         let status = child.wait()?;
         if let Err(e) = decode {
             if e.kind() != io::ErrorKind::BrokenPipe {
-                if name == "zstdgrep" {
-                    eprintln!("{name}: {}: {e}", file.to_string_lossy());
+                if name != "zstdgrep" {
+                    return Ok(2);
                 }
-                return Ok(2);
+                // zstd reports an input it cannot stat, and the result is
+                // grep's on the empty stream (case `missing`).
+                let stat = (file != "-")
+                    .then(|| std::fs::metadata(file).err())
+                    .flatten();
+                if let Some(stat) = stat {
+                    let line = bu_zstd::cannot_stat(file, &bu_diag::file_error(&stat));
+                    let _ = io::stderr().write_all(&line);
+                } else {
+                    let line = bu_zstd::failed(file, &bu_diag::file_error(&e));
+                    let _ = io::stderr().write_all(&line);
+                    return Ok(2);
+                }
             }
         }
         Ok(match status.code() {
