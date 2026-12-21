@@ -3,7 +3,7 @@ mod options;
 mod output;
 mod record;
 
-use bu_machine::klog;
+use bu_sys::klog;
 use options::{Follow, Options};
 use output::{Clock, Output};
 use std::{

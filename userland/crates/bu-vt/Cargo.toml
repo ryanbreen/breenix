@@ -9,8 +9,7 @@ publish.workspace = true
 bu-diag = { path = "../bu-diag" }
 bu-opt = { path = "../bu-opt" }
 bu-run = { path = "../bu-run" }
-libbreenix = { workspace = true }
+bu-sys = { path = "../bu-sys" }
 
-[lints.rust]
-unsafe_op_in_unsafe_fn = "deny"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
+[lints]
+workspace = true

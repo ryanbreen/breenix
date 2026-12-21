@@ -2,7 +2,7 @@
 .SH NAME
 fbset \- inspect or select a console display mode
 .SH SYNOPSIS
-.B fbset [\-i] [\-s] [\-x] [\-db FILE] [MODE]
+.B fbset [\-i] [\-s] [\-x] [\-db FILE] [\-fb DEVICE] [MODE]
 .SH DESCRIPTION
 Show the current display settings or request a named mode. Select a
 mode offered by the display device while the text console owns the
@@ -19,12 +19,17 @@ Show the current mode.
 Look up mode names in FILE.
 The visible and virtual dimensions must agree and the depth must be 32.
 .TP
+.B \-fb DEVICE
+Report this frame buffer device. Off Breenix the default is /dev/fb0.
+.TP
 .B \-x
 Print an X Modeline using the named entry's timing fields. Without
 timings, print an X Modes entry for the selected resolution. The GPU
 reports dimensions and scale only.
 .PP
 Breenix selects whole modes. Individual timing adjustments are unavailable.
+.SH NOTES
+Off Breenix, fbset reports the frame buffer device named by \-fb, or /dev/fb0, and refuses to select a mode. It names the device it could not open, as "open" followed by the device and the error, or the request a device refused, as "ioctl FBIOGET_VSCREENINFO:" followed by the error, and exits 1.
 .SH EXAMPLE
 .EX
 fbset -i

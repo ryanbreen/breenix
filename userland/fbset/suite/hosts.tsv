@@ -1,0 +1,8 @@
+info	unsupported	console
+show	unsupported	console
+mode	unsupported	console
+database	unsupported	console
+timing	unsupported	console
+unknown	unsupported	console
+missing-device	run	unprivileged
+not-framebuffer	run	unprivileged

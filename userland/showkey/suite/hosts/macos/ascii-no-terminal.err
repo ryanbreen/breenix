@@ -1,0 +1,4 @@
+{prog}: tcgetattr: No such device
+{prog}: tcgetattr: No such device
+{prog}: tcgetattr: No such device
+{prog}: tcsetattr: No such device

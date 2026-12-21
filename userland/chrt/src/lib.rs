@@ -1,6 +1,6 @@
 //! chrt(1)
-use bu_machine::process::*;
 use bu_sched::{execute, number, threads};
+use bu_sys::klog::*;
 // sched_setscheduler(2), libc crate SCHED_* and SCHED_RESET_ON_FORK.
 const POLICIES: [(&str, u32, &str); 5] = [
     ("other", 0, "OTHER"),
@@ -133,7 +133,12 @@ fn run(argv: impl Iterator<Item = OsString>, out: &mut bu_diag::Reports) -> Resu
                 p | if has("reset-on-fork") { RESET } else { 0 },
                 priority,
             )
-            .map_err(|e| format!("failed to set pid {id}'s policy: {e}"))?;
+            .map_err(|e| {
+                format!(
+                    "failed to set pid {id}'s policy: {}",
+                    bu_diag::file_error(&e)
+                )
+            })?;
             if verbose {
                 report(out, id, tid, "new")?
             }

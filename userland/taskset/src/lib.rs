@@ -1,7 +1,7 @@
 //! taskset(1)
-use bu_machine::process::*;
 use bu_opt::{Arg::*, Spec};
 use bu_sched::{execute, number, threads};
+use bu_sys::klog::*;
 use std::ffi::OsStr;
 use std::{ffi::OsString, io::Write};
 pub fn main(argv: impl Iterator<Item = OsString>) -> std::process::ExitCode {

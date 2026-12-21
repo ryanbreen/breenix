@@ -1,0 +1,11 @@
+us	unsupported	keyboard
+uk	unsupported	keyboard
+de	unsupported	keyboard
+fr	unsupported	keyboard
+dvorak	unsupported	keyboard
+default	unsupported	keyboard
+overlay	unsupported	keyboard
+bad-map	unsupported	keyboard
+xkb	run	unprivileged
+binary	run	unprivileged
+not-console	run	unprivileged
