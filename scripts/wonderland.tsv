@@ -15,6 +15,8 @@
 #   moves       Wonderland's file or directory; Breenix deletes it at the cut.
 #   copies      A file both repositories keep a copy of.
 #   retires     A Breenix file or directory the cut deletes without moving it.
+#   stays       A Breenix file or directory outside the roots that stays in Breenix
+#               alone (plan section 2.4), named so that no moves row takes it.
 repository	https://github.com/ryanbreen/wonderland	Breenix Wonderland, consumed at a pinned commit
 root	userland/	the commands, their crates, man pages, and suites
 root	libs/libvt/	the terminal emulator breplay plays records through
@@ -33,12 +35,10 @@ generated	userland/Cargo.toml	Wonderland's manifest, with the overlay merged in
 generated	userland/Cargo.lock	cargo generate-lockfile --offline
 moves	tools/breplay/	replays the suites on macOS, Linux, and FreeBSD
 moves	tools/bcapture/	captures the reference tools' output
-moves	tools/speedbench/	the speed rows; release-page.py imports it
 moves	docs/portable/	building, testing, and releasing the portable userland
 moves	docs/shell-acid/	the shell acid battery's notes
 moves	scripts/release-page.py	the release page
 moves	scripts/release_records.py	the saved replay and acid records
-moves	scripts/shell-acid.py	runs the shell acid battery against psh
 moves	scripts/freebsd-chroot-jail.sh	the FreeBSD replay jail that docs/portable/freebsd-vm.md sets up
 moves	scripts/freebsd-seed.py	seeds the FreeBSD replay VM
 moves	scripts/freebsd-vm.sh	starts the FreeBSD replay VM
@@ -62,3 +62,6 @@ copies	docs/userland-versions.md	versions and the bump
 retires	scripts/portable-mirror.py	the retired mirror; Wonderland is upstream
 retires	scripts/portable-mirror/	the retired mirror's files
 retires	tests/portable_mirror_test.py	the retired mirror's tests
+stays	tools/speedbench/	the speed rows; it builds and reads the Breenix kernel (DEV-600(3)(a))
+stays	scripts/shell-acid.py	runs the shell acid battery against psh, on Breenix through bdev (DEV-600(3)(a))
+stays	scripts/gen-unicode-tables.py	writes libbreenix-libc's Unicode tables

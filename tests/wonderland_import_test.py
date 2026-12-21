@@ -467,7 +467,15 @@ class WonderlandImportTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.decode().splitlines(),
                          ["tools/tool/", "scripts/report.py", "scripts/mirror.py"])
+        # A stays row (section 2.4) is in neither list, and a path cannot both move and stay.
+        self.carve([("moves", "tools/tool/"), ("stays", "tools/bench/")])
+        self.assertEqual(tool(self.breenix, "--carve-paths").stdout.decode().splitlines(),
+                         ["userland/", "libs/libvt/", "tools/tool/"])
+        self.assertEqual(tool(self.breenix, "--cut-paths").stdout.decode().splitlines(),
+                         ["tools/tool/"])
         for rows, message in [([("moves", "userland/cat/")], b"userland/cat/ is under an import root"),
+                              ([("moves", "tools/bench/"), ("stays", "tools/bench/")],
+                               b"a path appears twice"),
                               ([("moves", "tools/tool/"), ("copies", "tools/tool/run.py")],
                                b"tools/tool/run.py is inside tools/tool/")]:
             with self.subTest(rows):

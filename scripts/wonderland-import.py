@@ -129,11 +129,12 @@ class Rules:
     owned: list[bytes]
     generated: list[bytes]
     # The carve (plan sections 2.2 to 2.4), outside the roots: Wonderland's paths that
-    # Breenix deletes at the cut, paths both keep a copy of, and paths Breenix deletes
-    # without moving them.
+    # Breenix deletes at the cut, paths both keep a copy of, paths Breenix deletes
+    # without moving them, and paths that stay in Breenix alone.
     moves: list[bytes] = dataclasses.field(default_factory=list)
     copies: list[bytes] = dataclasses.field(default_factory=list)
     retires: list[bytes] = dataclasses.field(default_factory=list)
+    stays: list[bytes] = dataclasses.field(default_factory=list)
 
     def root_of(self, path):
         return next((root for root in self.roots if path.startswith(root)), None)
@@ -195,7 +196,7 @@ def under(path, entries):
 def load_rules(breenix):
     path = Path(breenix) / RULES
     repository, roots, owned, generated = [], [], [], []
-    carve = {"moves": [], "copies": [], "retires": []}
+    carve = {kind: [] for kind in CARVE_KINDS}
     for number, line in enumerate(path.read_bytes().split(b"\n"), 1):
         if not line or line.startswith(b"#"):
             continue
@@ -222,13 +223,13 @@ def load_rules(breenix):
         else:
             raise Refused(f"{RULES}:{number}: unknown kind {kind}")
     rules = Rules(repository[0] if len(repository) == 1 else "", roots, owned, generated,
-                  carve["moves"], carve["copies"], carve["retires"])
+                  carve["moves"], carve["copies"], carve["retires"], carve["stays"])
     if len(repository) != 1:
         raise Refused(f"{RULES}: expected one repository row, found {len(repository)}")
     for entry in owned + generated:
         if rules.root_of(entry) is None:
             raise Refused(f"{RULES}: {show(entry)} is not under an import root")
-    outside = rules.moves + rules.copies + rules.retires
+    outside = rules.moves + rules.copies + rules.retires + rules.stays
     for entry in outside:
         if under(entry, roots) or any(root.startswith(entry.rstrip(b"/") + b"/") for root in roots):
             raise Refused(f"{RULES}: {show(entry)} is under an import root; the roots move whole")
@@ -681,7 +682,7 @@ HOSTS = ("macos", "linux", "freebsd")
 # cut deletes it from Breenix's copy.
 CUT_MARK = "# wonderland: cut"
 # The rows that hold the carve until the cut.
-CARVE_KINDS = ("moves", "copies", "retires")
+CARVE_KINDS = ("moves", "copies", "retires", "stays")
 # The names Python code in the tree binds to the repository's top (ROOT, root, REPO,
 # repo, repository, BREENIX, BREENIX_ROOT, and the like), compared in lower case.
 REPOSITORY_NAMES = {"root", "repo", "repo_root", "repository", "breenix", "breenix_root"}
