@@ -33,6 +33,7 @@
     {"id": "missing-output-argument", "argv": ["-o"], "source": "manual"},
     {"id": "extra-operand", "argv": ["a", "b"], "source": "manual"},
     {"id": "bad-binding", "argv": ["-o", "keys", "doc"], "fixture": "invalid", "source": "gnu", "tree": ["keys"]},
-    {"id": "missing-output", "argv": ["-o", "absent/keys", "bindings"], "fixture": "bindings", "source": "gnu"}
+    {"id": "missing-output", "argv": ["-o", "absent/keys", "bindings"], "fixture": "bindings", "source": "gnu"},
+    {"id": "missing-input", "argv": ["absent"], "source": "gnu"}
   ]
 }

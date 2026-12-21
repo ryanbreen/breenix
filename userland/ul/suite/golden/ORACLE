@@ -5,3 +5,5 @@ missing	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec 
 missing-bytes	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec ul	bsdextrautils 2.41.5-0+deb13u1
 missing-terminal	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec ul	bsdextrautils 2.41.5-0+deb13u1
 unknown-terminal	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec ul	bsdextrautils 2.41.5-0+deb13u1
+unknown-terminal-bytes	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec ul	bsdextrautils 2.41.5-0+deb13u1
+environment-terminal-bytes	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec ul	bsdextrautils 2.41.5-0+deb13u1
