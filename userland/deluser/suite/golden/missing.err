@@ -1,1 +1,1 @@
-{prog}: user 'nobody-here' does not exist
+fatal: The user `nobody-here' does not exist.

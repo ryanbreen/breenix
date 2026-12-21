@@ -214,7 +214,10 @@ pub fn main(tool: &str, version: &str, argv: impl Iterator<Item = OsString>) -> 
     match execute(tool, version, &argv.skip(1).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            if !e.is_empty() {
+            // adduser(8) reports as "fatal: ..." without its name.
+            if e.starts_with("fatal: ") {
+                eprintln!("{e}")
+            } else if !e.is_empty() {
                 eprintln!("{tool}: {e}")
             }
             ExitCode::from(exit_status(tool, &e))
@@ -223,6 +226,12 @@ pub fn main(tool: &str, version: &str, argv: impl Iterator<Item = OsString>) -> 
 }
 
 fn exit_status(tool: &str, error: &str) -> u8 {
+    if tool == "adduser"
+        && error.starts_with("fatal: The user `")
+        && error.ends_with("' already exists.")
+    {
+        return 11;
+    }
     if tool == "passwd" {
         return match error {
             "unlock would leave a passwordless account" => 3,
