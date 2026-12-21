@@ -1,0 +1,1 @@
+wire	none bu-netcfg manual: Breenix only; no reference golden: a unit check of bu-netcfg's request encoders, not a command's behaviour	none

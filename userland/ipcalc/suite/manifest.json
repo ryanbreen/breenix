@@ -35,6 +35,16 @@
         }
       ],
       "source": "gnu"
+    },
+    {
+      "id": "network",
+      "argv": [
+        "-nbm",
+        {
+          "hex": "302e302e312e31372f3232"
+        }
+      ],
+      "source": "gnu"
     }
   ]
 }

@@ -1,4 +1,0 @@
-Usage: route [-n] [-e] [-4]
-       route add|del DEST [netmask MASK] [gw ADDRESS] [metric N] [dev IFACE]
-Display IPv4 routes, or change one path. DEST can be default or a prefix.
-Use -n for numbers and -e for the netstat columns.

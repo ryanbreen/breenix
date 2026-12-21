@@ -168,6 +168,11 @@ fn execute(
             .collect(),
         _ => lookup::query(node, field)?,
     };
+    // hostname 3.25 prints nothing, not an empty line, for a name with no
+    // domain suffix.
+    if field == "domain" && result.is_empty() {
+        return Ok(());
+    }
     bu_diag::stdout(|out| {
         out.write_all(&result)?;
         out.write_all(b"\n")

@@ -3,6 +3,7 @@ addr2line
 anacron
 ar
 arch
+arp
 attr
 awk
 b2sum
@@ -116,10 +117,14 @@ hostid
 hostname
 iconv
 id
+ifconfig
+ifdown
+ifup
 inetd
 infocmp
 infotocap
 install
+ip
 ipcalc
 ipcrm
 ipcs
@@ -174,6 +179,7 @@ mv
 namei
 nano
 nc
+netstat
 ngettext
 nice
 nisdomainname
@@ -224,6 +230,7 @@ rev
 rm
 rmdir
 rnano
+route
 run-parts
 script
 scriptlive
@@ -252,6 +259,7 @@ snice
 socat
 sort
 split
+ss
 stat
 strings
 strip
@@ -387,6 +395,7 @@ crates/bu-lzw
 crates/bu-magic
 crates/bu-minix
 crates/bu-mount
+crates/bu-netcfg
 crates/bu-num
 crates/bu-opt
 crates/bu-pager

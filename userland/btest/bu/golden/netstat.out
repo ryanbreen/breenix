@@ -1,4 +1,0 @@
-Usage: netstat [-tulpna] | -r [-n] | -i [-a] | -s [-tu]
-Show Internet sockets. Select TCP (-t), UDP (-u), listeners (-l), or all
-states (-a). Include process names with -p and use numbers with -n.
-Use -r for routes, -i for interfaces, and -s for protocol counters.

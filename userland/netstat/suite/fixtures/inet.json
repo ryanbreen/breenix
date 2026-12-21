@@ -1,0 +1,50 @@
+{
+  "entries": [
+    {
+      "path": "proc",
+      "kind": "directory"
+    },
+    {
+      "path": "proc/net",
+      "kind": "directory"
+    },
+    {
+      "path": "proc/net/tcp",
+      "kind": "file",
+      "text": "sl\n 0: 0100007F:1F90 00000000:0000 0A 00000000:00000002 00:00000000 0 0 0 77\n"
+    },
+    {
+      "path": "proc/net/udp",
+      "kind": "file",
+      "text": "sl\n 0: 00000000:0035 00000000:0000 07 00000000:00000000 00:00000000 0 0 0 78\n"
+    },
+    {
+      "path": "proc/net/tcp6",
+      "kind": "file",
+      "text": "sl\n 0: 00000000000000000000000001000000:1F91 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 0 0 0 79\n"
+    },
+    {
+      "path": "proc/net/udp6",
+      "kind": "file",
+      "text": "sl\n 0: 00000000000000000000000001000000:1F92 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000 0 0 0 80\n"
+    },
+    {
+      "path": "proc/55",
+      "kind": "directory"
+    },
+    {
+      "path": "proc/55/comm",
+      "kind": "file",
+      "text": "demo\n"
+    },
+    {
+      "path": "proc/55/fd",
+      "kind": "directory"
+    },
+    {
+      "path": "proc/55/fd/3",
+      "kind": "file",
+      "text": "socket:[77]"
+    }
+  ]
+}

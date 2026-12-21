@@ -18,5 +18,10 @@ Includes and mappings are unsupported. Configuration and state each
 accept up to 4096 nonempty lines.
 .SH LIMITS
 Input files are limited to 1 MiB each and network tables to 4096 rows.
+.SH HOSTS
+On Linux the live tables come from procfs and changes go through the
+kernel's interface requests and rtnetlink. macOS has neither, so a
+live read or change there fails with "network configuration is not
+supported on this host".
 .SH SEE ALSO
 interfaces(5), ip(8)

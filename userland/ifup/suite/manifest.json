@@ -50,6 +50,36 @@
       "env": {
         "BU_NETCFG_ROOT": "."
       }
+    },
+    {
+      "id": "unknown",
+      "argv": [
+        "-n",
+        "-i",
+        "interfaces",
+        "--state-dir=.",
+        "nosuch"
+      ],
+      "source": "gnu",
+      "fixture": "net",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "auto-bytes",
+      "argv": [
+        "-a",
+        "--no-loopback",
+        "-i",
+        "interfaces",
+        "--state-dir=."
+      ],
+      "source": "gnu",
+      "fixture": "bytes",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
     }
   ]
 }

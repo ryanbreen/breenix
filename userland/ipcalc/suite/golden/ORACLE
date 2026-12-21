@@ -1,3 +1,4 @@
-prefix	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 ipcalc-ng	ipcalc-ng 1.0.3-2+b1
-v6	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 ipcalc-ng	ipcalc-ng 1.0.3-2+b1
-invalid	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 ipcalc-ng	ipcalc-ng 1.0.3-2+b1
+prefix	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 ipcalc-ng	ipcalc-ng 1.0.3-2+b1
+v6	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 ipcalc-ng	ipcalc-ng 1.0.3-2+b1
+invalid	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 ipcalc-ng	ipcalc-ng 1.0.3-2+b1
+network	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 ipcalc-ng	ipcalc-ng 1.0.3-2+b1

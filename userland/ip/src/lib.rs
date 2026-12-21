@@ -339,8 +339,11 @@ impl View<'_> {
                 writeln!(w)?
             }
         }
-        if self.dev.is_some() && !found {
-            return Err(io::Error::from_raw_os_error(19));
+        if let Some(dev) = self.dev.filter(|_| !found) {
+            return Err(refuse(
+                [b"Device \"", dev, b"\" does not exist.\n"].concat(),
+                1,
+            ));
         }
         Ok(())
     }

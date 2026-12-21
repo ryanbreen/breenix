@@ -99,7 +99,8 @@ write access.
 
 On Linux the suites of the commands that report on processes and the
 system (ps, top, pgrep, pkill, pidwait, killall, pidof, pstree, pmap, pwdx,
-fuser, skill, snice, free, uptime, vmstat, w, slabtop, iostat, and pidstat) can read
+fuser, skill, snice, free, uptime, vmstat, w, slabtop, iostat, pidstat, and ss)
+can read
 `/proc`, as well as `/etc/passwd` and `/etc/group`. They cannot write
 them. Other suites get only the narrower grants above. In the pinned
 container, the PID namespace limits the process table to the replay's
