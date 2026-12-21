@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "program": "ypdomainname",
+  "binary": "ypdomainname",
+  "cases": [
+    {
+      "id": "missing",
+      "argv": [
+        "-v",
+        "-F",
+        "absent"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "version",
+      "argv": [
+        "-V"
+      ],
+      "source": "manual"
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "program": "clockdiff",
+  "binary": "clockdiff",
+  "cases": [
+    {
+      "id": "format",
+      "argv": [
+        "-T",
+        "unknown",
+        "invalid"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "iso",
+      "argv": [
+        "-I"
+      ],
+      "source": "manual"
+    }
+  ]
+}

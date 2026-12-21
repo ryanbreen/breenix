@@ -1,0 +1,9 @@
+.TH TELINIT 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+telinit \- ask the service supervisor to change level
+.SH SYNOPSIS
+.B telinit LEVEL
+.SH DESCRIPTION
+The init client sends one request over the supervisor control socket and checks the reply.
+Use Q to reload service definitions, 1 or S for maintenance, and 2 through 5 for multi-user levels.
+Level 0 halts the system, and 6 restarts it. The supervisor checks the caller's credentials.

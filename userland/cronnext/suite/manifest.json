@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "program": "cronnext",
+  "binary": "cronnext",
+  "cases": [
+    {
+      "id": "select",
+      "argv": [
+        "-t",
+        "61",
+        "-q",
+        "600",
+        "-j",
+        "keep",
+        "table"
+      ],
+      "source": "manual",
+      "fixture": "select"
+    },
+    {
+      "id": "bound",
+      "argv": [
+        "-t",
+        "60",
+        "-q",
+        "240",
+        "table"
+      ],
+      "source": "manual",
+      "fixture": "bound"
+    }
+  ]
+}
