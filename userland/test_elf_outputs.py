@@ -48,3 +48,12 @@ class DynamicTools(unittest.TestCase):
         self.assertIn("undefined symbol: missing", data)
         self.assertNotIn("undefined symbol: call", data)
         self.assertIn("undefined symbol: call", self.command("ldd", "-r"))
+
+    def test_dynamic_reports(self):
+        self.assertIn("DYNAMIC", self.command("readelf", "-l"))
+        dynamic = self.command("readelf", "-d")
+        self.assertIn("NEEDED", dynamic)
+        self.assertIn("libused.so", dynamic)
+        self.assertRegex(self.command("readelf", "-n"), r"Build ID: [0-9a-f]{40}")
+        self.assertRegex(self.command("nm", "-D"), r" T demo\n")
+        self.assertRegex(self.command("objdump", "-T"), r"g    DF .text\s+[0-9a-f]+ demo\n")
