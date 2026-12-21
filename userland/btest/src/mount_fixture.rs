@@ -35,7 +35,9 @@ impl ScratchMount {
             path,
             server,
             held: None,
-            expect_detached: detach && id != "excluded",
+            // excluded filters the mount out; missing names no mount, and
+            // all selects a type the table lacks.
+            expect_detached: detach && !matches!(id, "excluded" | "missing" | "all"),
         };
         let mut line = [0; 6];
         mount

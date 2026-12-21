@@ -245,4 +245,11 @@ fn and_requires_every_list() {
         b"27\n"
     );
     assert_eq!(check(&f.0, &[b"-t", b"-a", b"-p28", file]).1, b"");
+    // A file that cannot be found still forms a list that nothing matches.
+    let missing = f.1.join("missing");
+    let (status, out, _) = check(
+        &f.0,
+        &[b"-t", b"-a", b"-p27", missing.as_os_str().as_bytes()],
+    );
+    assert_eq!((status, out), (1, vec![]));
 }

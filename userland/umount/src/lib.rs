@@ -121,26 +121,12 @@ fn dispatch(
         }
     }
     for &arg in &p.operands {
-        // The reference stops at an operand it cannot resolve, with status 1,
-        // even under --quiet.
-        let full = if has("no-canonicalize") {
-            None
+        let (full, unresolved) = if has("no-canonicalize") {
+            (None, None)
         } else {
             match std::fs::canonicalize(arg) {
-                Ok(full) => Some(full),
-                Err(e) => {
-                    io::stderr().write_all(
-                        &[
-                            b"umount: " as &[u8],
-                            arg.as_bytes(),
-                            b": ",
-                            bu_diag::file_error(&e).as_bytes(),
-                            b"\n",
-                        ]
-                        .concat(),
-                    )?;
-                    return Ok(1);
-                }
+                Ok(full) => (Some(full), None),
+                Err(e) => (None, Some(e)),
             }
         };
         let target = full.as_deref().map(Path::as_os_str).unwrap_or(arg);
@@ -148,6 +134,23 @@ fn dispatch(
             .iter()
             .rposition(|m| m.target == target || !recursive && m.source == arg)
         else {
+            // A network source such as //server/share names no local file,
+            // so an unresolved operand is an error only when no table row
+            // carries it. The reference then stops with status 1, even under
+            // --quiet.
+            if let Some(e) = unresolved {
+                io::stderr().write_all(
+                    &[
+                        b"umount: " as &[u8],
+                        arg.as_bytes(),
+                        b": ",
+                        bu_diag::file_error(&e).as_bytes(),
+                        b"\n",
+                    ]
+                    .concat(),
+                )?;
+                return Ok(1);
+            }
             if !has("quiet") {
                 missing(arg)?
             }
@@ -205,4 +208,22 @@ fn bulk_and_recursive_only_detach_selected_mounts() {
             ]
         );
     }
+}
+
+#[test]
+fn network_source_detaches_although_it_names_no_file() {
+    let rows =
+        bu_mount::parse(b"1 0 0:1 / /mnt/share rw - smbfs //server/share rw\n", true).unwrap();
+    let args = [OsString::from("//server/share")];
+    let p = bu_opt::getopt_native(OPTIONS, &args).unwrap();
+    let mut calls = Vec::new();
+    let status = dispatch(&p, &mut io::sink(), &rows, |target, mask| {
+        calls.push((target.to_owned(), mask));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        (status, calls),
+        (0, vec![(OsString::from("/mnt/share"), 0)])
+    );
 }

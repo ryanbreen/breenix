@@ -501,7 +501,18 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
     if val("fstab").is_none()
         && !has("fake")
         && matches(OsStr::new("smb"))
-        && smb_helper(&[OsStr::new("--mount-all")], out).is_err()
+        && match smb_helper(&[OsStr::new("--mount-all")], out) {
+            Ok(()) => false,
+            // The helper prints its own diagnostics; a helper that could not
+            // start has printed nothing.
+            Err(e) => {
+                if e.raw_os_error().is_some() {
+                    let mut err = io::stderr().lock();
+                    writeln!(err, "mount: {SMB_HELPER}: {}", bu_diag::file_error(&e))?;
+                }
+                true
+            }
+        }
     {
         return Ok(1);
     }

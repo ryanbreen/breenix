@@ -54,7 +54,13 @@ impl Selection {
         let id = Id::of(&meta);
         let block = meta.file_type().is_block_device();
         if !recurse && (block || meta.is_dir()) {
-            for mount in bu_sys::Mount::parse(&fs::read(p.procfs().join("mounts"))?)? {
+            // The live macOS system has no proc(5) table; a fixture root does.
+            let mounts = if p.native() {
+                bu_sys::mounts()?
+            } else {
+                bu_sys::Mount::parse(&fs::read(p.procfs().join("mounts"))?)?
+            };
+            for mount in mounts {
                 if block {
                     if !Path::new(&mount.source).is_absolute()
                         || !fs::metadata(&mount.source).is_ok_and(|m| {
@@ -171,8 +177,9 @@ impl Selection {
             }
             let pid_hit = self.pids.contains(&(s.pid, false));
             let user_hit = self.users.iter().any(|&(v, _)| Some(v) == id);
-            let files_named =
-                !self.internet.is_empty() || !self.objects.is_empty() || !self.devices.is_empty();
+            // A named file that could not be resolved still forms a list,
+            // one that no open file matches.
+            let files_named = !self.internet.is_empty() || self.operands > 0;
             // With -a, a process must pass each list it was given. Without
             // it, any one list selects it.
             let process_passes = (!self.pids.iter().any(|v| !v.1) || pid_hit)
@@ -210,8 +217,7 @@ impl Selection {
                     selected
                         || files_named
                             && (self.internet.is_empty() || !internet_hits.is_empty())
-                            && (self.objects.is_empty() && self.devices.is_empty()
-                                || !object_hits.is_empty())
+                            && (self.operands == 0 || !object_hits.is_empty())
                 } else {
                     selected || !internet_hits.is_empty() || !object_hits.is_empty()
                 };
