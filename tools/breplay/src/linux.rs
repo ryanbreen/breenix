@@ -411,6 +411,10 @@ pub fn command(
             allow(&rules, Path::new(path), READ_FILE)?;
         }
     }
+    if matches!(program, "newgrp" | "sg") {
+        // The group is looked up in the group file before any privilege check.
+        allow(&rules, Path::new("/etc/group"), READ_FILE)?;
+    }
     // The redirect names localhost, so the second host differs.
     // getent's loopback case reads the address's first host line.
     if matches!(program, "hostname" | "dnsdomainname")

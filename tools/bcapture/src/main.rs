@@ -1,3 +1,5 @@
+// Byte conversions that need unsafe code come from bu-sys (DEV-498).
+#![forbid(unsafe_code)]
 use bu_case::{Case, Fixture, Goldens, Stdout, Suite, MAX_OUTPUT};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -7,6 +9,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use tempfile::{tempdir, NamedTempFile};
 use wait_timeout::ChildExt;
+mod accounts;
 mod cross;
 use cross::Support;
 
@@ -702,6 +705,10 @@ fn capture(
         _ => Stdio::piped(),
     };
     let mut cmd = oracle.command(&root, Some(case), support)?;
+    let (container_args, prefixes) = match oracle {
+        Oracle::Brew(_) => (case.argv.clone(), Vec::new()),
+        _ => accounts::absolute_prefix(oracle.name(), &case.argv),
+    };
     match oracle {
         Oracle::Brew(_) => {
             cmd.args(&case.argv);
@@ -733,7 +740,7 @@ fn capture(
             // Inetutils ping is IPv4-only, and traceroute prints numeric
             // addresses by default. The board also asks for Linux's explicit
             // spellings. Replay passes them through to our commands.
-            let mut args = case.argv.as_slice();
+            let mut args = container_args.as_slice();
             if case.env.contains_key("LOOPBACK_PEER")
                 && matches!(
                     (
@@ -792,7 +799,8 @@ fn capture(
         Oracle::Debian(_) | Oracle::Linux { .. } => child.wait()?,
     };
     let mut out = out.join().unwrap()?;
-    let raw = err.join().unwrap()?;
+    let mut raw = err.join().unwrap()?;
+    accounts::restore(&mut raw, &prefixes);
     let tree = if tree {
         let end = out.len().checked_sub(8).ok_or("missing tree frame")?;
         let size = u64::from_le_bytes(out[end..].try_into()?) as usize;
@@ -805,6 +813,7 @@ fn capture(
     } else {
         None
     };
+    accounts::restore(&mut out, &prefixes);
     let diagnostic = String::from_utf8_lossy(&raw);
     if diagnostic.contains("Operation not permitted")
         || diagnostic.contains("Read-only file system")

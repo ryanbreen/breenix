@@ -1,1 +1,1 @@
-{prog}: root's account stays
+fatal: WARNING: You are just about to delete the root account (uid 0). Usually this is never required as it may render the whole system unusable. If you really want this, call deluser with parameter --no-preserve-root. Stopping now without having performed any action

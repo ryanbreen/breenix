@@ -91,7 +91,7 @@ pub(super) fn all(db: &Db, a: &Args, uid: u32) -> Result<()> {
 }
 
 pub(super) fn change(db: &mut Db, a: &Args, uid: u32, user: &[u8]) -> Result<()> {
-    let n = lookup(&db.passwords, user)?;
+    let n = user_row(&db.passwords, user)?;
     let row = &mut db.passwords[n];
     if a.has("status") {
         if updates(a) {
@@ -112,7 +112,7 @@ pub(super) fn change(db: &mut Db, a: &Args, uid: u32, user: &[u8]) -> Result<()>
             }
         }
         row[1] = new_password()?;
-        row[2] = ac::today().to_string().into_bytes();
+        row[2] = change_day().to_string().into_bytes();
         return Ok(());
     }
     if uid != 0 {
@@ -135,9 +135,14 @@ pub(super) fn change(db: &mut Db, a: &Args, uid: u32, user: &[u8]) -> Result<()>
         }
         row[1].remove(0);
     }
+    // The reference records the change day for -l and -u, even when the
+    // password was already locked.
+    if a.has("lock") || a.has("unlock") {
+        row[2] = change_day().to_string().into_bytes()
+    }
     if a.has("delete") {
         row[1].clear();
-        row[2] = ac::today().to_string().into_bytes()
+        row[2] = change_day().to_string().into_bytes()
     }
     if a.has("expire") {
         row[2] = b"0".to_vec()
@@ -193,12 +198,13 @@ pub(super) fn batch_from(db: &mut Db, a: &Args, mut stdin: impl Read) -> Result<
     // Check the whole input for malformed records even when the requested
     // method is unusable. Never stage a hash that session login will discard.
     let mut unsupported = method == b"SHA256";
-    for line in input.0[..used].split_inclusive(|b| *b == b'\n') {
+    for (line_no, line) in (1..).zip(input.0[..used].split_inclusive(|b| *b == b'\n')) {
         let line = line.strip_suffix(b"\n").unwrap_or(line);
-        let i = line
-            .iter()
-            .position(|b| *b == b':')
-            .ok_or("expected login:password")?;
+        let i = line.iter().position(|b| *b == b':').ok_or_else(|| {
+            format!(
+                "line {line_no}: missing new password\nchpasswd: error detected, changes ignored"
+            )
+        })?;
         let user = name(&line[..i])?;
         lookup(&db.users, user)?;
         let n = lookup(&db.passwords, user)?;
@@ -222,7 +228,7 @@ pub(super) fn batch_from(db: &mut Db, a: &Args, mut stdin: impl Read) -> Result<
         } else {
             hash(value, rounds)?
         };
-        db.passwords[n][2] = ac::today().to_string().into_bytes();
+        db.passwords[n][2] = change_day().to_string().into_bytes();
     }
     if unsupported {
         return Err("SHA256 is unsupported by login, use SHA512".into());

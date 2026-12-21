@@ -103,6 +103,25 @@ pub fn index(rows: &Table, name: &[u8]) -> Option<usize> {
 pub fn lookup(rows: &Table, name: &[u8]) -> Result<usize> {
     index(rows, name).ok_or_else(|| "unknown account or group".into())
 }
+/// The row of user `name`, or the reference's diagnostic when it is absent.
+pub fn user_row(rows: &Table, name: &[u8]) -> Result<usize> {
+    index(rows, name).ok_or_else(|| absent("user", name))
+}
+/// The row of group `name`, or the reference's diagnostic when it is absent.
+pub fn group_row(rows: &Table, name: &[u8]) -> Result<usize> {
+    index(rows, name).ok_or_else(|| absent("group", name))
+}
+/// `user 'NAME' does not exist`, with malformed bytes escaped, not replaced.
+fn absent(kind: &str, name: &[u8]) -> String {
+    format!("{kind} '{}' does not exist", shown(name))
+}
+/// `KIND 'NAME' already exists`.
+pub fn present(kind: &str, name: &[u8]) -> String {
+    format!("{kind} '{}' already exists", shown(name))
+}
+pub fn shown(name: &[u8]) -> impl std::fmt::Display + '_ {
+    bu_diag::option_value(OsStr::from_bytes(name))
+}
 pub fn members(value: &[u8]) -> impl Iterator<Item = &[u8]> {
     value.split(|b| *b == b',').filter(|v| !v.is_empty())
 }

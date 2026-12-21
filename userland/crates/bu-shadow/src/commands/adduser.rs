@@ -56,7 +56,7 @@ pub(super) fn prepare(db: &mut Db, a: &Args, user: &[u8]) -> Result<()> {
         {
             return Ok(());
         }
-        return Err("account already exists".into());
+        return Err(format!("fatal: The user `{}' already exists.", shown(user)));
     }
     db.reserve_login(user)?;
     let private = a.has("group") || !system && !a.has("ingroup") && !a.has("gid");
@@ -109,6 +109,8 @@ pub(super) fn prepare(db: &mut Db, a: &Args, user: &[u8]) -> Result<()> {
         if gid != b"users" && gid != db.groups[i][2] {
             options.push(option("groups", Some(b"users")));
         }
+    } else {
+        eprintln!("warn: The group `users' does not exist.");
     }
     if let Some(v) = a.get("comment") {
         options.push(option("comment", Some(v)))

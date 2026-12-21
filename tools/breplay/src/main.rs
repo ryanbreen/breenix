@@ -211,6 +211,8 @@ fn shell(program: &str, case: &Case) -> bool {
                 .iter()
                 .any(|a| a.as_bytes().starts_with(b"--filter=")),
             "zless" => true,
+            // The fixture editors are shell scripts.
+            "vipw" | "vigr" => true,
             "env" | "xargs" => case.argv.iter().any(|a| a == "/bin/sh"),
             "less" => {
                 case.env.contains_key("LESSOPEN")
@@ -237,6 +239,14 @@ fn private_target(program: &str, case: &Case) -> bool {
         [b"-s", b"0", b"{pid}"] | [b"-9", b"{pid}"] | [b"{pid}", b"-KILL"] | [b"-sKILL", b"{pid}"]
     )
 }
+
+/// The shadow and adduser tools, whose suites work on an account tree under
+/// `-P`/`--prefix` or `-R`/`--root` (gpasswd: `-Q`).
+const ACCOUNT_TOOLS: &[&str] = &[
+    "passwd", "chpasswd", "useradd", "usermod", "userdel", "groupadd", "groupmod", "groupdel",
+    "gpasswd", "chage", "chfn", "chsh", "grpck", "pwck", "vipw", "vigr", "adduser", "deluser",
+    "addgroup", "delgroup",
+];
 
 // A suite's hosts.tsv gives the reason. The checks below also keep a case
 // that needs the guest from running when its suite has no declaration.
@@ -321,6 +331,16 @@ fn unsupported(program: &str, case: &Case, variant: &variants::Variant<'_>) -> O
         !(matches!(program, "env" | "xargs" | "which") && *arg == "/bin/sh"
             || program == "flock" && *arg == "/proc/self/exe")
     });
+    // An account tool given a root directory reads its path arguments (homes,
+    // shells, skeletons) inside that tree, not on the host.
+    let rooted = ACCOUNT_TOOLS.contains(&program)
+        && case.argv.iter().any(|a| {
+            let a = a.as_bytes();
+            matches!(a, b"-P" | b"-R" | b"-Q" | b"--prefix" | b"--root")
+                || a.starts_with(b"--prefix=")
+                || a.starts_with(b"--root=")
+        });
+    let args = args.filter(|_| !rooted);
     for arg in args.chain(environment) {
         let bytes = arg.as_bytes();
         for value in bytes.split(|&b| b == b'=' || b == b':') {
