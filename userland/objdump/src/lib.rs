@@ -114,13 +114,6 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
             )?;
         }
         if all || a.has("private-headers") {
-            if e.machine == 183 {
-                writeln!(
-                    w,
-                    "private flags = {:#x}:",
-                    u32::from_le_bytes(e.bytes[48..52].try_into().unwrap())
-                )?
-            }
             if !e.programs.is_empty() {
                 writeln!(w, "\nProgram Header:")?
             }
@@ -132,6 +125,7 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                     4 => "NOTE",
                     6 => "PHDR",
                     7 => "TLS",
+                    0x6474e550 => "EH_FRAME",
                     0x6474e551 => "STACK",
                     0x6474e552 => "RELRO",
                     _ => "UNKNOWN",
@@ -148,22 +142,25 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                 writeln!(w, "\nDynamic Section:")?
             }
             for &(tag, val) in &entries {
+                if tag == 0 {
+                    break;
+                }
+                write!(w, "  {:20} ", bu_elf::dynamic_tag(tag))?;
                 if matches!(tag, 1 | 14 | 15 | 29) {
-                    write!(
-                        w,
-                        "  {:20} ",
-                        match tag {
-                            1 => "NEEDED",
-                            14 => "SONAME",
-                            15 => "RPATH",
-                            _ => "RUNPATH",
-                        }
-                    )?;
                     w.write_all(
                         bu_elf::string(e.dynstr(&entries).map_err(bad)?, val).map_err(bad)?,
                     )?;
                     writeln!(w)?
+                } else {
+                    writeln!(w, "{val:#018x}")?
                 }
+            }
+            if e.machine == 183 {
+                writeln!(
+                    w,
+                    "private flags = {:#x}:",
+                    u32::from_le_bytes(e.bytes[48..52].try_into().unwrap())
+                )?
             }
         }
         writeln!(w)?;

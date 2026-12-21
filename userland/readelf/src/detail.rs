@@ -86,42 +86,7 @@ pub(super) fn dynamic(e: &Elf, w: &mut dyn Write) -> Result {
     writeln!(w,"\nDynamic section at offset {offset:#x} contains {} entries:\n  Tag        Type                         Name/Value",entries.len())?;
     let strings = e.dynstr(&entries);
     for (tag, v) in entries {
-        let kind = match tag {
-            0 => "NULL",
-            1 => "NEEDED",
-            2 => "PLTRELSZ",
-            3 => "PLTGOT",
-            4 => "HASH",
-            5 => "STRTAB",
-            6 => "SYMTAB",
-            7 => "RELA",
-            8 => "RELASZ",
-            9 => "RELAENT",
-            10 => "STRSZ",
-            11 => "SYMENT",
-            12 => "INIT",
-            13 => "FINI",
-            14 => "SONAME",
-            15 => "RPATH",
-            16 => "SYMBOLIC",
-            17 => "REL",
-            18 => "RELSZ",
-            19 => "RELENT",
-            20 => "PLTREL",
-            21 => "DEBUG",
-            22 => "TEXTREL",
-            23 => "JMPREL",
-            24 => "BIND_NOW",
-            25 => "INIT_ARRAY",
-            26 => "FINI_ARRAY",
-            27 => "INIT_ARRAYSZ",
-            28 => "FINI_ARRAYSZ",
-            29 => "RUNPATH",
-            30 => "FLAGS",
-            0x6ffffef5 => "GNU_HASH",
-            0x6ffffffb => "FLAGS_1",
-            _ => "UNKNOWN",
-        };
+        let kind = bu_elf::dynamic_tag(tag);
         write!(w, " {tag:#018x} {:20} ", format!("({kind})"))?;
         match tag {
             1 | 14 | 15 | 29 => {
@@ -138,7 +103,23 @@ pub(super) fn dynamic(e: &Elf, w: &mut dyn Write) -> Result {
                 w.write_all(string(strings.map_err(bad)?, v).map_err(bad)?)?;
                 writeln!(w, "]")?
             }
-            2 | 8..=11 | 18 | 19 | 27 | 28 => writeln!(w, "{v} (bytes)")?,
+            20 if matches!(v, 7 | 17) => writeln!(w, "{}", bu_elf::dynamic_tag(v))?,
+            0x6ffffff9 | 0x6ffffffa | 0x6ffffffd | 0x6fffffff => writeln!(w, "{v}")?,
+            0x6ffffffb => {
+                write!(w, "Flags:")?;
+                let mut remaining = v;
+                for (bit, flag) in [(1, "NOW"), (0x08000000, "PIE")] {
+                    if v & bit != 0 {
+                        write!(w, " {flag}")?;
+                        remaining &= !bit;
+                    }
+                }
+                if remaining != 0 {
+                    write!(w, " {remaining:#x}")?;
+                }
+                writeln!(w)?
+            }
+            2 | 8..=11 | 18 | 19 | 27 | 28 | 33 | 35 | 37 => writeln!(w, "{v} (bytes)")?,
             _ => writeln!(w, "{v:#x}")?,
         }
     }
