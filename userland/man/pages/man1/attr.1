@@ -1,0 +1,51 @@
+.TH ATTR 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+attr \- manage extended attributes using short names
+.SH SYNOPSIS
+.B attr
+[\-LRSq] \-s NAME [\-V VALUE] PATH
+.br
+.B attr
+[\-LRSq] {\-g NAME | \-r NAME | \-l} PATH
+.SH DESCRIPTION
+Use names relative to the selected namespace.
+For example, the default name tag refers to user.tag.
+By default operations on a symbolic link address the link itself.
+.SH OPTIONS
+.TP
+.B \-s NAME
+Set an attribute from standard input. Newlines are part of the value.
+.TP
+.B \-V VALUE
+Use the argument as the value for \-s, leaving standard input untouched.
+.TP
+.B \-g NAME
+Read an attribute.
+.TP
+.B \-l
+List names and value lengths in bytes.
+.TP
+.B \-r NAME
+Remove the attribute.
+.TP
+.B \-q
+Suppress status text. A read writes the exact bytes, a list prints one
+name per line, and a successful write produces no output.
+.TP
+.B \-L
+Follow a symbolic link to its target.
+.TP
+.B \-R
+Use the privileged root namespace.
+.TP
+.B \-S
+Use the security namespace.
+.SH EXAMPLE
+Read a binary value into a file.
+.PP
+.EX
+attr \-qg thumbnail photo > preview
+.EE
+.SH SEE ALSO
+.BR getfattr (1),
+.BR setfattr (1)

@@ -1,0 +1,48 @@
+.TH ZDUMP 8 "December 2026" "Breenix Wonderland" "Administration"
+.SH NAME
+zdump \- display local times and zone changes
+.SH SYNOPSIS
+.B zdump
+.RB [ \-i | \-v | \-V ]
+.RB [ \-c " [first,]last" ]
+.RB [ \-t " [start,]end" ]
+.RI [ zone ...]
+.SH DESCRIPTION
+Print the current local date and time for each zone.
+A name can identify a TZif file or a POSIX time zone expression.
+Use a dash to read a TZif file from standard input.
+.SH OPTIONS
+.TP
+.B \-i
+List intervals with tab separators.
+The first row gives the initial offset and the remaining rows start
+with the local date and time after each change.
+Offsets are positive east of Greenwich.
+An extra 1 marks daylight saving time.
+.TP
+.B \-V
+For each change show the preceding second and the first second of the
+new interval in universal and local time.
+.TP
+.B \-v
+Also show clock and calendar limits.
+.TP
+.B \-c [first,]last
+Select changes at or after the start of year first and before the
+start of year last, using the Gregorian calendar and universal time.
+The default years are \-500 and 2500.
+.TP
+.B \-t [start,]end
+Select changes by seconds from the epoch.
+The start is inclusive and the end is exclusive.
+When both ranges are present, use their intersection.
+.TP
+.B \-\-help, \-\-version
+Show usage or version information and exit.
+.SH ENVIRONMENT
+.B TZDIR
+specifies the directory for relative zone names.
+The default is /usr/share/zoneinfo.
+.SH SEE ALSO
+.BR tzselect (8),
+.BR zic (8)

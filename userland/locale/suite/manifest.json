@@ -1,0 +1,59 @@
+{
+  "format": 1,
+  "program": "locale",
+  "binary": "locale",
+  "cases": [
+    {
+      "id": "defaults",
+      "argv": [],
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C",
+        "LANG": "C"
+      }
+    },
+    {
+      "id": "charmap",
+      "argv": [
+        "charmap"
+      ],
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C.UTF-8"
+      }
+    },
+    {
+      "id": "numeric",
+      "argv": [
+        "-ck",
+        "decimal_point",
+        "thousands_sep"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "categories",
+      "argv": [
+        "-k",
+        "LC_NUMERIC",
+        "LC_MESSAGES",
+        "LC_TIME"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "installed",
+      "argv": [
+        "-a"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "unknown",
+      "argv": [
+        "--bogus"
+      ],
+      "source": "gnu"
+    }
+  ]
+}
