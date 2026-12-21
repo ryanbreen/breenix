@@ -91,13 +91,14 @@ impl std::io::Write for Failing {
         Err(self.0.into())
     }
 }
-// Returns the status, stderr, and signals with a failing stdout, and the
-// stderr of the same run with a working one.
-fn with_stdout(
-    name: &str,
-    kind: std::io::ErrorKind,
-    args: &[&[u8]],
-) -> (u8, Vec<u8>, Vec<(i32, i32)>, Vec<u8>) {
+// A run with a failing stdout, and the stderr of the same run with a working one.
+struct Outcome {
+    status: u8,
+    err: Vec<u8>,
+    sent: Vec<(i32, i32)>,
+    table: Vec<u8>,
+}
+fn with_stdout(name: &str, kind: std::io::ErrorKind, args: &[&[u8]]) -> Outcome {
     let f = Fixture::new(name);
     let file = f.1.join("tree/sub/file");
     let mut argv = args.to_vec();
@@ -110,22 +111,27 @@ fn with_stdout(
     .unwrap();
     let (mut out, mut table) = (vec![], vec![]);
     run(&f.0, &argv, &mut out, &mut table, |_, _| Ok(())).unwrap();
-    (status, err, sent, table)
+    Outcome {
+        status,
+        err,
+        sent,
+        table,
+    }
 }
 // psmisc 23.7 ignores a reader that went away under an ignored SIGPIPE.
 #[test]
 fn gone_reader_keeps_status() {
-    let (status, err, _, table) = with_stdout("gone", std::io::ErrorKind::BrokenPipe, &[]);
-    assert_eq!((status, err), (0, table));
+    let o = with_stdout("gone", std::io::ErrorKind::BrokenPipe, &[]);
+    assert_eq!((o.status, o.err), (0, o.table));
 }
 // A full disk loses the PIDs: report it once, after the table and the
 // signals, with status 1.
 #[test]
 fn full_stdout_is_reported() {
-    let (status, err, sent, _) = with_stdout("full", std::io::ErrorKind::StorageFull, &[b"-vk"]);
-    assert_eq!(status, 1);
-    assert_eq!(sent, [(27, 9)]);
-    let text = String::from_utf8(err).unwrap();
+    let o = with_stdout("full", std::io::ErrorKind::StorageFull, &[b"-vk"]);
+    assert_eq!(o.status, 1);
+    assert_eq!(o.sent, [(27, 9)]);
+    let text = String::from_utf8(o.err).unwrap();
     assert!(text.contains("worker"), "{text}");
     assert!(
         text.ends_with("\nfuser: write error: No space left on device\n"),

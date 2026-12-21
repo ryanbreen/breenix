@@ -872,6 +872,7 @@ version = "0.1.0"
 dependencies = [
  "bu-diag",
  "bu-proc",
+ "bu-sys",
 ]
 
 [[package]]
