@@ -316,11 +316,11 @@ It keeps fresh private Cargo homes for nested builds. Artifact reuse requires Li
 private mount namespaces, which give each source tree and Cargo home stable compiler
 paths without sharing their locks. Uncached direct gates retain the host's normal build.
 The userspace cache hashes sources,
-local libraries, build/packing scripts, the pinned BusyBox, fonts, Cargo and mke2fs configuration,
+local libraries, build/packing scripts, fonts, Cargo and mke2fs configuration,
 profile/compiler-wrapper environment, a private external Rust library snapshot and each workspace toolchain identity. A key is published only after a
 clean rebuild produces byte-identical ELFs and disk images. Gate ext2 images populate through libext2fs for deterministic block placement, with explicit geometry, UUID, hash seed and creation time, then normalize
 inode timestamps/generations and backup superblock bookkeeping before that comparison.
-Every hit checks artifact checksums and copies images rather than sharing writable disks.
+Each hit checks artifact checksums and copies images rather than sharing writable disks.
 
 `breenix-runs run x86 --fresh` uses a disposable clean checkout and bypasses artifact
 reuse for timing comparisons on the same commit, and requires a previously verified

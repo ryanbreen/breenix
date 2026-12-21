@@ -238,12 +238,12 @@ fn btest_carry_requires_latest_bytes_and_image_commit() {
 #[test]
 fn applies_inventory_over_clone_and_resumes_at_each_file() {
     let payload: &[(&str, &str, u32, &str, &[u8])] = &[
-        ("/bin/busybox", "reg", 0o755, "/bin/busybox", b"busy"),
-        ("/bin/echo", "reg", 0o755, "/bin/busybox", b"busy"),
+        ("/bin/bu", "reg", 0o755, "/bin/bu", b"multi"),
+        ("/bin/echo", "reg", 0o755, "/bin/bu", b"multi"),
         ("/bin/first", "reg", 0o644, "-", b"same"),
         ("/bin/second", "reg", 0o644, "-", b"same"),
         ("/lib/runtime", "reg", 0o644, "-", b"runtime"),
-        ("/sbin/getty", "reg", 0o755, "/bin/busybox", b"busy"),
+        ("/sbin/getty", "reg", 0o755, "/bin/bu", b"multi"),
         ("/bin/su", "reg", 0o4755, "-", b"new-su"),
         ("/usr/link", "symlink", 0o777, "-", b"missing/target"),
         ("/usr/restore", "reg", 0o644, "-", b"required"),
@@ -258,14 +258,14 @@ fn applies_inventory_over_clone_and_resumes_at_each_file() {
         f.write("bin/su", b"pet", 0o4755);
         f.write("usr/pet", b"pet", 0o644);
         f.write("home/keep", b"home", 0o644);
-        f.write("bin/busybox", b"busy", 0o755);
-        f.write("bin/echo", b"busy", 0o755);
-        f.write("sbin/getty", b"busy", 0o755);
-        fs::hard_link(f.0.join("bin/busybox"), f.0.join("bin/pet-link")).unwrap();
+        f.write("bin/bu", b"multi", 0o755);
+        f.write("bin/echo", b"multi", 0o755);
+        f.write("sbin/getty", b"multi", 0o755);
+        fs::hard_link(f.0.join("bin/bu"), f.0.join("bin/pet-link")).unwrap();
         fs::remove_file(f.0.join("usr/restore")).unwrap();
         let inventory = f.inventory(payload);
         let have = installer::paired::have_fixture(&f.0, &inventory).unwrap();
-        for member in ["/bin/busybox", "/bin/echo", "/sbin/getty"] {
+        for member in ["/bin/bu", "/bin/echo", "/sbin/getty"] {
             assert!(!have.iter().any(|entry| entry == member));
         }
         let mut seen = 0;
@@ -292,10 +292,10 @@ fn applies_inventory_over_clone_and_resumes_at_each_file() {
         let carried = format!(".breenix-carried/{OLD}/bin/su");
         assert_eq!(f.read(&carried), b"pet");
         assert_eq!(f.meta(&carried).mode() & 0o6000, 0);
-        assert_eq!(f.read("bin/pet-link"), b"busy");
+        assert_eq!(f.read("bin/pet-link"), b"multi");
         assert_eq!(f.meta("bin/pet-link").nlink(), 1);
-        assert_eq!(f.meta("bin/busybox").nlink(), 3);
-        assert_eq!(f.meta("bin/busybox").ino(), f.meta("sbin/getty").ino());
+        assert_eq!(f.meta("bin/bu").nlink(), 3);
+        assert_eq!(f.meta("bin/bu").ino(), f.meta("sbin/getty").ino());
         assert_ne!(f.meta("bin/first").ino(), f.meta("bin/second").ino());
         assert_eq!(f.read("usr/pet"), b"pet");
         assert_eq!(f.read("home/keep"), b"home");

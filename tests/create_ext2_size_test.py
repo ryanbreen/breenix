@@ -14,9 +14,6 @@ class ImageSizeTest(unittest.TestCase):
             scripts = root / 'scripts'
             scripts.mkdir()
             (scripts / 'userspace-manifest.py').write_text('')
-            installer = scripts / 'install-libc-busybox.sh'
-            installer.write_text('#!/bin/sh\nexit 0\n')
-            installer.chmod(0o755)
             (root / 'userspace/programs').mkdir(parents=True)
             (root / 'fonts').mkdir()
             frames = root / 'docs/suites/frames'

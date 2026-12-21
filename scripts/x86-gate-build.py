@@ -45,7 +45,7 @@ FORWARDED = ('BREENIX_GATE_FRESH', 'BREENIX_BOOT_SUITE', 'BREENIX_QEMU_PROFILE',
              'BREENIX_SLOT_WORKTREE', 'BREENIX_SLOT_COMMIT')
 # Outputs a previous build left in the VM's tree; removed first, so a file the build no longer
 # produces cannot boot.
-STALE = ('userspace/programs/*.elf', 'userspace/programs/libc-busybox.links', 'target/test_binaries.img',
+STALE = ('userspace/programs/*.elf', 'target/test_binaries.img',
          'testdata/ext2.img', 'target/ext2.img', 'target/ext2-boot-target.img', 'target/release/qemu-uefi')
 CHUNK = 1 << 20
 

@@ -48,7 +48,7 @@ class ReleaseInventory(unittest.TestCase):
         self.elfs = self.repo / 'userspace/programs'
         (self.elfs / 'src').mkdir(parents=True)
         (self.elfs / 'src/init.rs').write_text('fn main() {}\n')
-        for name in ('init', 'bsh', 'libc-busybox'):
+        for name in ('init', 'bsh', 'libc-stdio_test'):
             (self.elfs / f'{name}.elf').write_bytes(b'\x7fELF ' + name.encode())
         # As in the repository, build outputs are not sources.
         (self.repo / '.gitignore').write_text('**/target/*\n')
@@ -59,7 +59,7 @@ class ReleaseInventory(unittest.TestCase):
                                '--arch', 'x86_64'], capture_output=True, text=True)
 
     def write(self, *expected):
-        return self.tool('write', '--expected', *(expected or ('init', 'bsh', 'libc-busybox')))
+        return self.tool('write', '--expected', *(expected or ('init', 'bsh', 'libc-stdio_test')))
 
     def assert_refused(self, result, reason):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -73,7 +73,7 @@ class ReleaseInventory(unittest.TestCase):
         self.assertEqual(set(generation['targets']),
                          {'x86_64-breenix', 'x86_64-breenix-c', 'x86_64-breenix-hosted'})
         self.assertEqual(len(generation['libc']), 2)
-        self.assertEqual(manifest['expected'], ['bsh', 'init', 'libc-busybox'])
+        self.assertEqual(manifest['expected'], ['bsh', 'init', 'libc-stdio_test'])
         self.assertEqual(self.tool('check').returncode, 0)
 
     def test_omitted_executable_is_refused(self):

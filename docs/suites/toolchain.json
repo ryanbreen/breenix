@@ -2,7 +2,7 @@
   "id": "toolchain",
   "title": "Native C toolchain",
   "area": "Toolchain",
-  "summary": "Breenix's own C compiler, assembler, static linker and make build and run programs on Breenix, rebuild themselves to identical bytes, and compile the libc suite and BusyBox.",
+  "summary": "Breenix's own C compiler, assembler, static linker and make build and run programs on Breenix, rebuild themselves to identical bytes, and compile the libc suite and Breenix's own C workload.",
   "binary": "/sbin/suite-toolchain",
   "timingSensitive": true,
   "categories": [
@@ -273,6 +273,10 @@
           "title": "Build math and compare each result with the reference"
         },
         {
+          "id": "posix-sys",
+          "title": "Build posix-sys and compare each result with the reference"
+        },
+        {
           "id": "pthread",
           "title": "Build pthread and compare each result with the reference"
         },
@@ -287,74 +291,58 @@
       ]
     },
     {
-      "id": "busybox",
-      "title": "BusyBox rebuilt offline on the box with its required applets",
+      "id": "c-workload",
+      "title": "Breenix's own C workload rebuilt offline on the box",
       "cases": [
         {
-          "id": "unpack",
-          "title": "Verify and unpack the pinned BusyBox archive"
+          "id": "sources",
+          "title": "Verify the staged workload sources against the build record"
         },
         {
-          "id": "patch",
-          "title": "Apply the pinned patch series"
+          "id": "generate",
+          "title": "Build the module generator with the native compiler and write the modules"
         },
         {
-          "id": "generators",
-          "title": "Build and run the native Kbuild configuration programs"
+          "id": "library",
+          "title": "Build the support library archive"
         },
         {
-          "id": "configure",
-          "title": "Apply the config and generate the applet build inputs"
+          "id": "group-1",
+          "title": "Build module group 1"
         },
         {
-          "id": "inventory",
-          "title": "Record the pinned Kbuild object goals in recipe order"
+          "id": "group-2",
+          "title": "Build module group 2"
         },
         {
-          "id": "build-libbb-1",
-          "title": "Build libbb object group 1"
+          "id": "group-3",
+          "title": "Build module group 3"
         },
         {
-          "id": "build-libbb-2",
-          "title": "Build libbb object group 2"
+          "id": "group-4",
+          "title": "Build module group 4"
         },
         {
-          "id": "build-libbb-3",
-          "title": "Build libbb object group 3"
+          "id": "commands",
+          "title": "Build the command objects and archive"
         },
         {
-          "id": "build-libbb-4",
-          "title": "Build libbb object group 4"
+          "id": "link",
+          "title": "Link the multi-call program from its archives"
         },
         {
-          "id": "build-applets-1",
-          "title": "Build applet object group 1"
+          "id": "selftest",
+          "title": "Every generated module's result matches the pinned digests"
         },
         {
-          "id": "build-applets-2",
-          "title": "Build applet object group 2"
-        },
-        {
-          "id": "build-applets-3",
-          "title": "Build applet object group 3"
-        },
-        {
-          "id": "build-applets-4",
-          "title": "Build applet object group 4"
-        },
-        {
-          "id": "link-and-list",
-          "title": "Link BusyBox, compare its applets and publish its paths"
-        },
-        {
-          "id": "required-usage",
-          "title": "Run required applets through the newly linked BusyBox"
+          "id": "usage",
+          "title": "The program's commands print what their specifications give"
         }
       ]
     },
     {
       "id": "gnu-workloads",
-      "title": "The GNU C and make extensions BusyBox's build needs",
+      "title": "The GNU C and make extensions the C workload's build uses",
       "cases": [
         {
           "id": "gnu-c-extensions",
@@ -365,8 +353,8 @@
           "title": "Build and run recipes using GNU make extensions"
         },
         {
-          "id": "kbuild-host-programs",
-          "title": "Run the newly built Kbuild host generators"
+          "id": "generator-repeatable",
+          "title": "The newly built module generator writes the same modules again"
         }
       ]
     },
@@ -377,17 +365,26 @@
         {
           "id": "four-objects-match-record",
           "title": "Native bas reproduces the recorded kernel assembly objects",
-          "targets": ["x86_64", "aarch64"]
+          "targets": [
+            "x86_64",
+            "aarch64"
+          ]
         },
         {
           "id": "breakpoint-roundtrip",
           "title": "A user breakpoint delivers SIGTRAP and resumes after the breakpoint instruction",
-          "targets": ["x86_64", "aarch64"]
+          "targets": [
+            "x86_64",
+            "aarch64"
+          ]
         },
         {
           "id": "privileged-encodings",
           "title": "Native bas matches the SDM bytes for the kernel instruction corpus",
-          "targets": ["x86_64", "aarch64"]
+          "targets": [
+            "x86_64",
+            "aarch64"
+          ]
         }
       ]
     }

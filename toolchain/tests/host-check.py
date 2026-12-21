@@ -269,13 +269,6 @@ def run(script):
             build_libc("aarch64-breenix", env)
             build_brt("x86_64-breenix", env)
             build_brt("aarch64-breenix", env)
-        if name == "bmake" and all(os.environ.get(pin) for pin in PINNED_CLANG):
-            build_libc("x86_64-breenix-c")
-            build_libc("aarch64-breenix")
-            from host_fixtures import stage_busybox_reference
-
-            stage_busybox_reference(llvm_tools()[0].parent)
-            test_args.extend(["--test-threads", "1"])
         return subprocess.call(["cargo", "test", "--locked", "-p", name, "--", *test_args], cwd=TOOLCHAIN)
 
     match script:
@@ -387,9 +380,6 @@ def run(script):
                 objects = bundle / "root/usr/share/breenix/toolchain/objs"
                 require_files(objects)
                 args = [objects, archive]
-        case "tests/toolchain_inventory_test.py":
-            cargo_bins()
-            args = []
         case "tests/toolchain_cc_corpus_test.py":
             missing = [name for name in (*PINNED_CLANG, *PINNED_LINKER) if not os.environ.get(name)]
             if missing:

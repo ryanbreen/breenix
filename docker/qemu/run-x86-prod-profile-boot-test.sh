@@ -1088,8 +1088,7 @@ BREENIX_PRINT_UEFI_IMAGE=1 cargo run --release ${FEATURE_ARGS[@]+"${FEATURE_ARGS
 UEFI_IMG=$(ls -t target/release/build/breenix-*/out/breenix-uefi.img | head -1)
 test -n "$UEFI_IMG"
 
-# #721 K9: create_ext2_disk.sh installs *.elf by glob with no manifest check (its
-# only missing-binary handling is the busybox warning) and this script does not
+# #721 K9: create_ext2_disk.sh installs *.elf by glob with no manifest check and this script does not
 # rebuild userspace itself -- so on a stale beast checkout where
 # `userspace/programs/build.sh --arch x86_64` has not been re-run since the exec
 # smoke binaries were added, /bin/exec_smoke would simply be absent from the

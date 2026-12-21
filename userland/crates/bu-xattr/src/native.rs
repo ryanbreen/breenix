@@ -7,6 +7,8 @@ pub use bu_sys::xattr::path::{get, list, remove, set};
 #[cfg(not(target_os = "breenix"))]
 pub use bu_sys::xattr::set as set_fd;
 
+// Named, not a glob: `use super::*` above also brings the crate's private `get` and `set`
+// commands, and two glob imports of one name are ambiguous.
 #[cfg(target_os = "breenix")]
 pub use guest::{get, list, remove, set, set_fd};
 #[cfg(target_os = "breenix")]

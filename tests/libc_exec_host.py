@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise BUSYBOX exec search and unsupported prctl without booting a guest.
+"""Exercise exec search and unsupported prctl without booting a guest.
 
 Compile the actual functions with mocked syscall outcomes; no other libc modules
 are built and no host libc source is used.

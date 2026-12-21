@@ -1500,39 +1500,38 @@ swift run breenix-runs run x86 --mode full --boots 1 --suite rust-std --gate-tim
 ## C library
 
 `libc` measures the libc effort in `docs/efforts/path.json`: Breenix's own clean-room C
-library, `libs/libbreenix-libc`, as C programs see it. Its 256 cases cover eight categories,
+library, `libs/libbreenix-libc`, as C programs see it. Its 241 cases cover eight categories,
 one per milestone: `stdio` (35), `string-stdlib` (33), `math` (35), `locale-wchar` (27),
-`dirent-glob` (23), `getopt-env` (31), `pthread` (37) and `busybox` (35). The contract is ISO
+`dirent-glob` (23), `getopt-env` (31), `pthread` (39), and `posix-sys` (18). The contract is ISO
 C17 and POSIX.1-2024, with Linux's ABI where POSIX leaves a choice open; each title names the
 rule its case checks, and titles that measure a Linux choice say so.
 
-The non-BusyBox cases are C functions in `userspace/libc-suite/<category>.c`.
+Each case is a C function in `userspace/libc-suite/<category>.c`.
 Each category is one program, `harness.c` plus the category's file, compiled against
 Breenix's libc headers and `libc.a` with `-std=c17 -fno-builtin -frounding-math` (so calls
 reach the library rather than the compiler, and the floating-point environment is honoured)
 and installed as `/usr/libexec/breenix/libc-<category>_test`. The suite runs it once per case
 as `libc-<category>_test <case> <fd>` in a scratch directory of its own under `/tmp`, with
-an environment consisting of `PATH=/usr/libexec/breenix/libc/bin`, `HOME=/tmp` and `LIBC_SUITE=1`.
+an environment consisting of `PATH=/usr/libexec/breenix`, `HOME=/tmp`, and `LIBC_SUITE=1`.
 The program writes `PASS`, `FAIL <message>` or `SKIP <message>` to descriptor `<fd>` and
 exits 0. Its harness builds that message with `write()` alone, so a broken stdio or
 `string.h` cannot garble the report of what broke; `userspace/libc-suite/case.h` gives the
 contract. `tests/suite_manifests.rs` checks that each C file's `libc_cases[]` table lists
 the manifest's cases in order.
 
-The busybox cases run applets of a BusyBox built against Breenix's libc, installed as
-`/usr/libexec/breenix/libc/bin/busybox` with its applet links beside it, and compare what the applet
-prints and its exit status with the expected values. `PATH` names only `/usr/libexec/breenix/libc/bin`,
-which holds the image's only BusyBox. Each applet has a case of its own
-(the shell has five), so one that does not behave is a recorded failure of its own. The
-builder records each configured applet's compile and link result in `applets.json` and
-fails when any of them fails; image construction requires the names in `required-applets`.
+The `posix-sys` cases drive the library's process, file and text interfaces directly from
+POSIX: `pipe`, `fork`, `execvp` along `PATH`, and `waitpid` status macros; `open` with
+`O_APPEND`, `O_TRUNC`, `O_EXCL`, and `dup2`; `read`/`write` copies; `stat` modes and sizes;
+`rename`, `unlink`, `rmdir`, `mkdir` errors, and `mkstemp`; `fchmod` and `futimens`; basic and
+extended regular expressions; `<ctype.h>` in the C locale; `basename` and `dirname`; and
+`gmtime` with `strftime`. Command behaviour itself is measured by each userland command's own
+btest suite.
 
 Until a category's program is built against Breenix's libc and installed, each of its cases
-fails saying the program is not installed; until that BusyBox is installed, each busybox
-case fails saying so. Each case uses the runner's default 10-second deadline; the program it
+fails saying the program is not installed. Each case uses the runner's default 10-second deadline; the program it
 starts gets until 1.5 seconds before it, and one still running then is killed and the case
-fails saying it did not finish. Threads cases bound every wait: timeouts are 50 ms and a
-thread that never arrives fails its case after 2 seconds.
+fails saying it did not finish. Threads cases bound each wait: timeouts are 50 ms and a
+thread that has not arrived after 2 seconds fails its case.
 
 ```bash
 scripts/boot-interactive.sh --mode suite --suite libc
