@@ -12,9 +12,9 @@ printed directory under `target` contains the inputs, captures, and
 ORACLE records.
 
 Build slim and fat trees with and without `-L leapseconds`. Each tree must
-have the same 597 names as the reference. Check for missing footers directly
-and compare fixed TZ strings byte for byte. Both readers can otherwise hide
-an absent footer by using the last explicit type.
+have the same 597 names as the reference. Compare fixed and recurring TZ
+strings byte for byte. Both readers can otherwise hide an absent footer
+by using the last explicit type, or accept different spellings of a rule.
 
 For each tree, run both readers over both compilers' files with `zdump -v`
 from year −500 through 2499, including the clock limits. Compare stdout,
@@ -24,8 +24,14 @@ The shorter `-V` and `-i` cases run both readers on Wonderland's slim files.
 The `slim` suite cases share a western zone that starts recurring in 2007.
 Before downloading tzdata, the host check runs the zic case and decodes
 `out/West` to check the explicit transition, local types, leap records,
-and recurring footer. Run just this check from the repository root with
-`nice -n 15 python3 -c 'from pathlib import Path; from userland.zic.check_tzdata import check_slim; check_slim(Path("userland/zic/suite"))'`.
+and recurring footer. The suite also compares the entire output tree
+with the pinned reference, including the digest of `out/West`.
+
+The host check compiles that same zone in fat mode with a final leap in
+December 2037 or June 2042. It compares every explicit 64-bit transition
+with the corresponding reference capture. The first leap table exposes a
+cutoff at the signed 32-bit limit. The second requires expanding the rules
+past 2038.
 
 To generate the zdump fixture, put the two Leap records from the zic fixture
 in `leaps`, run Wonderland's `zic -b slim -L leaps -d out -` with the zic

@@ -15,6 +15,13 @@ fn run(n: &mut Net, mut a: Args, w: &mut dyn Write) -> Result<()> {
             b"-n" => numeric = true,
             b"-e" => extended = true,
             b"-4" | b"-F" => (),
+            b"-A" => {
+                let (&word, tail) = rest.split_first().ok_or_else(invalid)?;
+                family(word)?;
+                a = tail;
+                continue;
+            }
+            _ if arg.len() > 2 && arg.starts_with(b"-A") => family(&arg[2..])?,
             _ => return Err(invalid()),
         }
         a = rest;

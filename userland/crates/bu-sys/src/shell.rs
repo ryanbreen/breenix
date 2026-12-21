@@ -165,6 +165,23 @@ pub fn set_group(pid: i32, group: i32) -> io::Result<()> {
     check(unsafe { setpgid(pid, group) }).map(|_| ())
 }
 
+/// The session of a process, or of the caller if `pid` is 0.
+pub fn session_of(pid: i32) -> io::Result<i32> {
+    #[cfg(target_os = "breenix")]
+    return libbreenix::process::getsid(pid)
+        .map(|sid| sid.raw() as i32)
+        .map_err(|libbreenix::error::Error::Os(errno)| io::Error::from_raw_os_error(errno as i32));
+    #[cfg(not(target_os = "breenix"))]
+    {
+        extern "C" {
+            fn getsid(pid: i32) -> i32;
+        }
+        // SAFETY: getsid(2) takes one integer and checks it. Std does not
+        // report sessions.
+        check(unsafe { getsid(pid) })
+    }
+}
+
 /// The foreground group of a terminal, or -1 if `fd` is not our terminal.
 pub fn foreground_group(fd: i32) -> i32 {
     extern "C" {

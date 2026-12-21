@@ -1,3 +1,7 @@
-listeners	sha256:ac6d32fef357a7383dcff64a55fa880e93d62aadb44673d7e9e7c2ebfdfda1a1 netstat	net-tools 2.10-1.3
-routes	sha256:ac6d32fef357a7383dcff64a55fa880e93d62aadb44673d7e9e7c2ebfdfda1a1 netstat	net-tools 2.10-1.3
-interfaces	sha256:ac6d32fef357a7383dcff64a55fa880e93d62aadb44673d7e9e7c2ebfdfda1a1 netstat	net-tools 2.10-1.3
+listeners	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 netstat	net-tools 2.10-1.3
+routes	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 netstat	net-tools 2.10-1.3
+interfaces	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 netstat	net-tools 2.10-1.3
+family	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 netstat	net-tools 2.10-1.3
+counters	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 netstat -s	net-tools 2.10-1.3; manual: the counters are the host's own, so a replay fixture stands in for /proc/net/snmp; run in the image, where the Tcp lines have the golden's layout
+bound	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 netstat -tulpn	net-tools 2.10-1.3; manual: the sockets and owners are the host's own, so a replay fixture stands in for /proc; run in the image as root with a TCP listener and a UDP socket bound; the golden keeps the reference's layout, with the fixture's values in place of the host's (PID/Program padded to 20)
+inet	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 netstat -A inet -tuln	net-tools 2.10-1.3; manual: the sockets are the host's own, so a replay fixture stands in for /proc; run in the image with TCP listeners on the IPv4 and IPv6 loopback addresses and a UDP socket on the IPv6 one, where -tuln listed tcp, tcp6, and udp6 rows and -A inet (also --protocol=inet and -Ainet) listed only the tcp row

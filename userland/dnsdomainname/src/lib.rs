@@ -24,8 +24,9 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             [b'-', flags @ ..]
                 if !flags.is_empty() && flags.iter().all(|b| b"sfdIiavV".contains(b)) => {}
             _ => {
+                // The reference exits 255 after its usage text.
                 eprintln!("{HELP}");
-                return ExitCode::FAILURE;
+                return ExitCode::from(255);
             }
         }
         args.push(arg)

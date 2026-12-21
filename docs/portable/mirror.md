@@ -19,8 +19,8 @@ nice -n 15 python3 scripts/portable-mirror.py target/breenix-wonderland
 | `support/no-breenix` | The placeholder for libbreenix |
 | `Cargo.toml`, `Cargo.lock`, and `rust-toolchain.toml` | Generated from Breenix's |
 
-breplay is not in the mirror. Its Linux build links libbreenix, which the
-core's license does not cover. `support/replay.py` fetches the runner's
+breplay is not in the mirror, which carries only `userland/`.
+`support/replay.py` fetches the runner's
 sources at the commit in `support/BREENIX-COMMIT`, builds breplay, and then
 links that tree's `userland` to the mirror checkout, so the macOS guard checks
 the mirror's own build. `BREENIX_REPOSITORY` selects another place to fetch
