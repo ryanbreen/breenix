@@ -71,6 +71,15 @@
         "49388"
       ],
       "source": "manual"
+    },
+    {
+      "id": "numeric-name",
+      "argv": [
+        "-n",
+        "localhost",
+        "49380"
+      ],
+      "source": "gnu"
     }
   ]
 }

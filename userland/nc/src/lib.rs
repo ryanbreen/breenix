@@ -14,8 +14,8 @@ const HELP: &str = "Usage: nc [-nuvz] [-w SECONDS] HOST PORT
 Copy bytes between standard I/O and a TCP stream or UDP socket (-u).
 Listen with -l, serve successive clients with -k, and describe the peer
 with -v. Use -p for the listening port or the local source port. -z only
-checks that the TCP port accepts a connection. Addresses are never looked
-up by name, so -n changes nothing.";
+checks that the TCP port accepts a connection. -n takes numeric addresses
+only and refuses a host name instead of looking it up.";
 fn usage() -> io::Error {
     io::Error::other(HELP)
 }
@@ -26,6 +26,7 @@ struct Options {
     udp: bool,
     verbose: bool,
     zero: bool,
+    numeric: bool,
     port: Option<u16>,
     timeout: Option<Duration>,
 }
@@ -148,7 +149,7 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                 b'u' => o.udp = true,
                 b'v' => o.verbose = true,
                 b'z' => o.zero = true,
-                b'n' => {}
+                b'n' => o.numeric = true,
                 b'p' | b'w' => {
                     let tail = &flags[i + 1..];
                     let value = if tail.is_empty() {
@@ -174,18 +175,16 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
     if o.keep && !o.listen {
         return Err(io::Error::other("must use -l with -k"));
     }
-    let port = if let Some(p) = o.port.filter(|_| o.listen) {
-        p
+    let (port, port_text) = if let Some(p) = o.port.filter(|_| o.listen) {
+        (p, p.to_string().into_bytes())
     } else {
         let operand = operands.pop().ok_or_else(usage)?;
-        bu_inet::service(
-            operand.as_encoded_bytes(),
-            if o.udp { b"udp" } else { b"tcp" },
-        )?
+        let text = operand.as_encoded_bytes();
+        (bu_inet::service(text, if o.udp { b"udp" } else { b"tcp" })?, text.to_vec())
     };
     let addresses = match operands.as_slice() {
         [] if o.listen => vec![SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port)],
-        [host] => bu_inet::endpoints(host.as_encoded_bytes(), port)?,
+        [host] => address(host.as_encoded_bytes(), &port_text, port, o.numeric)?,
         _ => return Err(usage()),
     };
     if o.udp {
@@ -248,10 +247,42 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
     }
     relay(socket, &o)
 }
+/// The addresses for HOST. With -n a host that is not a numeric address is
+/// refused, in the reference's words, instead of being looked up.
+fn address(host: &[u8], port_text: &[u8], port: u16, numeric: bool) -> io::Result<Vec<SocketAddr>> {
+    if numeric && bu_inet::parse_ip(host).is_none() && !host.contains(&b':') {
+        return Err(io::Error::other(Unresolved {
+            text: [
+                b"getaddrinfo for host \"",
+                host,
+                b"\" port ",
+                port_text,
+                b": Name or service not known",
+            ]
+            .concat(),
+        }));
+    }
+    bu_inet::endpoints(host, port)
+}
+/// A diagnostic whose bytes (a host or port operand) reach stderr unchanged.
+#[derive(Debug)]
+struct Unresolved {
+    text: Vec<u8>,
+}
+impl std::fmt::Display for Unresolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.text.escape_ascii())
+    }
+}
+impl std::error::Error for Unresolved {}
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(argv) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
+            if let Some(Unresolved { text }) = e.get_ref().and_then(|d| d.downcast_ref()) {
+                let _ = io::stderr().write_all(&[b"nc: ", &text[..], b"\n"].concat());
+                return ExitCode::FAILURE;
+            }
             eprintln!("nc: {e}");
             ExitCode::FAILURE
         }

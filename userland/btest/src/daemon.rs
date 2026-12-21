@@ -54,7 +54,9 @@ impl Client {
             }
             ("nc", "listen") => {
                 // nc -lnv announces its socket on stderr before it accepts.
-                // Connect from a fixed port only then, and check both lines.
+                // Connect only then, and check both lines. The client sends
+                // the first FIN, so its port waits in TIME_WAIT after the
+                // case; an ephemeral port keeps a rerun from colliding.
                 let (reader, writer) = io::pipe()?;
                 cmd.stderr(writer);
                 thread::spawn(move || {
@@ -64,7 +66,8 @@ impl Client {
                     err.read_line(&mut line)?;
                     check(line == "Listening on 127.0.0.1 49388\n")?;
                     let server = SocketAddr::from((LOCAL, 49388));
-                    let mut stream = bu_sys::connect_bound(server, 49389, Some(LIMIT))?;
+                    let mut stream = TcpStream::connect_timeout(&server, LIMIT)?;
+                    let client = stream.local_addr()?.port();
                     stream.set_read_timeout(Some(LIMIT))?;
                     let mut got = [0; 3];
                     stream.read_exact(&mut got)?;
@@ -76,7 +79,7 @@ impl Client {
                     check(rest.is_empty())?;
                     line.clear();
                     err.read_to_string(&mut line)?;
-                    check(line == "Connection received on 127.0.0.1 49389\n")
+                    check(line == format!("Connection received on 127.0.0.1 {client}\n"))
                 })
             }
             ("tftpd", "download") => {
