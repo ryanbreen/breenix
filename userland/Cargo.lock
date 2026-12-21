@@ -972,7 +972,7 @@ name = "bu-keyboard"
 version = "0.1.0"
 dependencies = [
  "bu-diag",
- "libbreenix",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1717,7 +1717,7 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-run",
- "libbreenix",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1895,9 +1895,9 @@ name = "chvt"
 version = "0.1.5"
 dependencies = [
  "bu-diag",
- "bu-machine",
  "bu-opt",
  "bu-sys",
+ "bu-vt",
 ]
 
 [[package]]
@@ -2506,7 +2506,7 @@ version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-run",
- "libbreenix",
+ "bu-sys",
 ]
 
 [[package]]
@@ -4544,7 +4544,6 @@ dependencies = [
  "bu-run",
  "bu-sys",
  "bu-vt",
- "libbreenix",
 ]
 
 [[package]]

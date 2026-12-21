@@ -27,9 +27,9 @@ keycodes (-k), scan bytes (-s), or disabled (-d). Use -f for raw or disabled inp
 
 fn run(args: Args) -> io::Result<()> {
     let device = if let Some(path) = &args.console {
-        Console::open(path)?
+        keyboard_at(path)?
     } else {
-        Console::stdin()?
+        keyboard_stdin()?
     };
     let current = device.mode()?;
     let modes = [

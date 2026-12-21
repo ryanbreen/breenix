@@ -1,8 +1,27 @@
 //! Console fixtures run under the privileged supervisor, outside the
 //! command's process group, so case termination cannot skip restoration.
 use bu_case::{Case, Goldens};
-use bu_machine::vt;
 use std::time::{Duration, Instant};
+
+mod vt {
+    use bu_sys::console;
+    use std::{fs::File, io, path::Path};
+
+    pub fn open(path: &Path) -> io::Result<File> {
+        console::open(path, console::Access::Write, true)
+    }
+    pub fn active(fd: &File) -> io::Result<u16> {
+        Ok(console::state(fd)?.active)
+    }
+    pub fn next_available(fd: &File) -> io::Result<Option<i32>> {
+        let next = console::free(fd)?;
+        Ok((next > 0).then_some(next))
+    }
+    pub fn switch(fd: &File, number: u64) -> io::Result<()> {
+        console::activate(fd, number)?;
+        console::wait_active(fd, number)
+    }
+}
 use std::{ffi::OsString, fs::File, io, path::Path, process::Command};
 
 pub fn restore(number: &str) -> io::Result<()> {

@@ -45,7 +45,7 @@ or translated bytes (-a). Stop after ten idle seconds or, for -a, Ctrl-D.",
 }
 fn run(args: Args) -> io::Result<()> {
     let mode = args.single(b"ksa")?.unwrap_or(b'k');
-    let dev = Console::stdin()?;
+    let dev = keyboard_stdin()?;
     let saved = dev.mode()?;
     let mut tty = Terminal::open_input(InputMode::Raw)?;
     let result = (|| {

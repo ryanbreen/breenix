@@ -1,160 +1,146 @@
-//! Text keyboard wire types, numbers and limits from libbreenix::kd and
-//! docs/console/contract.md §§4.1, 9.3. Keep raw pointers here.
-pub use libbreenix::kd::*;
+//! Text keyboard commands' shared parts. Modes and wire fields from
+//! ioctl_kd(2); Breenix's action values from docs/console/contract.md
+//! §§4.1, 9.3. The requests are bu_sys::console's.
+use bu_sys::console;
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
     io::{self, Write},
     os::{
         fd::AsFd,
-        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+        unix::ffi::OsStrExt,
     },
+    path::Path,
     process::ExitCode,
 };
 
 pub mod map;
 
+pub const K_RAW: u8 = 0;
+pub const K_XLATE: u8 = 1;
+pub const K_MEDIUMRAW: u8 = 2;
+pub const K_UNICODE: u8 = 3;
+pub const K_OFF: u8 = 4;
+
+// Breenix action values, contract §9.3. Names and modifier order from keymaps(5).
+pub const HOLE: u16 = 0xd800;
+pub const SHIFT: u16 = 0xd801;
+// Consecutive actions in order of increasing modifier weight.
+pub const ALTGR: u16 = SHIFT + 1;
+pub const CONTROL: u16 = ALTGR + 1;
+pub const ALT: u16 = CONTROL + 1;
+pub const SHIFTL: u16 = ALT + 1;
+pub const SHIFTR: u16 = SHIFTL + 1;
+pub const CTRLL: u16 = SHIFTR + 1;
+pub const CTRLR: u16 = CTRLL + 1;
+pub const CAPS_LOCK: u16 = 0xd810;
+pub const NUM_LOCK: u16 = 0xd811;
+pub const SCROLL_LOCK: u16 = 0xd812;
+pub const DECR_CONSOLE: u16 = 0xd820;
+pub const INCR_CONSOLE: u16 = 0xd821;
+pub const SCROLL_BACKWARD: u16 = 0xd822;
+pub const SCROLL_FORWARD: u16 = 0xd823;
+pub const CONSOLE_1: u16 = 0xd830;
+pub const F1: u16 = 0xd900;
+pub const DEAD: u16 = 0xda00;
+pub const LETTER: u16 = 0xdb00;
+pub const META: u16 = 0xdc00;
+pub const SPECIAL: u16 = 0xdd00;
+pub const META_F1: u16 = 0xde00;
+
 pub struct Console(pub File);
 
 impl Console {
     pub fn open(path: &OsStr) -> io::Result<Self> {
-        File::options()
-            .read(true)
-            .custom_flags(libbreenix::pty::O_NOCTTY)
-            .open(path)
-            .map(Self)
+        console::open(Path::new(path), console::Access::Read, false).map(Self)
     }
     pub fn stdin() -> io::Result<Self> {
         Ok(Self(io::stdin().as_fd().try_clone_to_owned()?.into()))
     }
-    #[cfg(target_os = "breenix")]
-    fn call(&self, request: u64, arg: u64) -> io::Result<i32> {
-        use libbreenix::{
-            error::Error,
-            syscall::{nr, raw},
-        };
-        use std::os::fd::AsRawFd;
-        // SAFETY: private callers pass the scalar or live wire buffer for request.
-        let result = unsafe { raw::syscall3(nr::IOCTL, self.0.as_raw_fd() as u64, request, arg) };
-        Error::from_syscall(result as i64)
-            .map(|n| n as i32)
-            .map_err(|Error::Os(e)| io::Error::from_raw_os_error(e as i32))
-    }
-    // Keep Breenix action codes off the host keyboard.
-    #[cfg(not(target_os = "breenix"))]
-    fn call(&self, _request: u64, _arg: u64) -> io::Result<i32> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-
-    fn object<T>(&self, request: u64, mut value: T) -> io::Result<T> {
-        self.call(request, std::ptr::addr_of_mut!(value) as u64)?;
-        Ok(value)
-    }
     pub fn mode(&self) -> io::Result<u8> {
-        Ok(self.object(KDGKBMODE, 0i32)? as u8)
+        console::keyboard_mode(&self.0)
     }
     pub fn set_mode(&self, n: u8) -> io::Result<()> {
-        self.call(KDSKBMODE, n.into()).map(drop)
+        console::set_keyboard_mode(&self.0, n)
     }
     pub fn entry(&self, table: u8, index: u8) -> io::Result<u16> {
-        Ok(self
-            .object(
-                KDGKBENT,
-                KbEntry {
-                    table,
-                    index,
-                    value: 0,
-                },
-            )?
-            .value)
+        console::key(&self.0, table, index)
     }
     pub fn bind(&self, table: u8, index: u8, value: u16) -> io::Result<()> {
-        self.object(
-            KDSKBENT,
-            KbEntry {
-                table,
-                index,
-                value,
-            },
-        )
-        .map(drop)
+        console::set_key(&self.0, table, index, value)
     }
     pub fn string(&self, function: u8) -> io::Result<Vec<u8>> {
-        let data = self.object(
-            KDGKBSENT,
-            KbString {
-                function,
-                string: [0; 512],
-            },
-        )?;
-        Ok(data.string.into_iter().take_while(|b| *b != 0).collect())
+        console::key_string(&self.0, function)
     }
     pub fn set_string(&self, function: u8, text: &[u8]) -> io::Result<()> {
-        let mut data = KbString {
-            function,
-            string: [0; 512],
-        };
-        if text.len() >= data.string.len() || text.contains(&0) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        data.string[..text.len()].copy_from_slice(text);
-        self.object(KDSKBSENT, data).map(drop)
+        console::set_key_string(&self.0, function, text)
     }
     pub fn accents(&self) -> io::Result<Vec<[u8; 3]>> {
-        let data = self.object(
-            KDGKBDIACR,
-            Accents {
-                count: 0,
-                triples: [[0; 3]; 256],
-            },
-        )?;
-        Ok(data.triples[..data.count as usize].to_vec())
+        console::accents(&self.0)
     }
     pub fn set_accents(&self, items: &[[u8; 3]]) -> io::Result<()> {
-        let mut data = Accents {
-            count: items.len() as u32,
-            triples: [[0; 3]; 256],
-        };
-        if items.len() > data.triples.len() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        data.triples[..items.len()].copy_from_slice(items);
-        self.object(KDSKBDIACR, data).map(drop)
+        console::set_accents(&self.0, items)
     }
     pub fn code(&self, scan: u8) -> io::Result<u8> {
-        Ok(self
-            .object(
-                KDGETKEYCODE,
-                Keycode {
-                    scancode: scan.into(),
-                    keycode: 0,
-                },
-            )?
-            .keycode as u8)
+        Ok(console::keycode(&self.0, scan.into())? as u8)
     }
     pub fn assign(&self, scan: u8, code: u8) -> io::Result<()> {
-        self.object(
-            KDSETKEYCODE,
-            Keycode {
-                scancode: scan.into(),
-                keycode: code.into(),
-            },
-        )
-        .map(drop)
+        console::set_keycode(&self.0, scan.into(), code.into())
     }
     // VT_GETSTATE, TIOCLINUX (contract §4.1).
     pub fn state(&self) -> io::Result<[u16; 3]> {
-        self.object(0x5603, [0; 3])
+        let state = console::state(&self.0)?;
+        Ok([state.active, state.signal, state.mask])
     }
     pub fn log_terminal(&self) -> io::Result<u8> {
-        let bytes = [17u8, 0];
-        Ok(self.call(0x541c, bytes.as_ptr() as u64)? as u8)
+        console::log(&self.0)
     }
     pub fn set_log(&self, n: u8) -> io::Result<()> {
-        self.object(0x541c, [11, n]).map(drop)
+        console::set_log(&self.0, n)
     }
 }
 
+/// No console could be reached. The words are the reference's, which
+/// prints them without the command's name.
+#[derive(Debug)]
+pub struct Unreachable(pub Option<OsString>);
+
+impl Unreachable {
+    pub fn message(&self) -> Vec<u8> {
+        match &self.0 {
+            Some(path) => [b"Couldn't open ", path.as_bytes()].concat(),
+            None => b"Couldn't get a file descriptor referring to the console.".to_vec(),
+        }
+    }
+}
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&String::from_utf8_lossy(&self.message()))
+    }
+}
+
+impl std::error::Error for Unreachable {}
+
+fn unreachable(path: Option<&OsStr>) -> io::Error {
+    io::Error::other(Unreachable(path.map(OsStr::to_owned)))
+}
+
+/// Open `path` if it is a keyboard: a console that reports its mode.
+pub fn keyboard_at(path: &OsStr) -> io::Result<Console> {
+    Console::open(path)
+        .ok()
+        .filter(|dev| dev.mode().is_ok())
+        .ok_or_else(|| unreachable(Some(path)))
+}
+
+/// Standard input, if it is a keyboard.
+pub fn keyboard_stdin() -> io::Result<Console> {
+    Console::stdin()
+        .ok()
+        .filter(|dev| dev.mode().is_ok())
+        .ok_or_else(|| unreachable(None))
+}
 pub fn error(msg: &str) -> io::Error {
     io::Error::other(msg.to_owned())
 }
@@ -166,16 +152,15 @@ pub struct Args {
     pub operands: Vec<OsString>,
 }
 impl Args {
+    /// The -C device, or else standard input or /dev/tty0, whichever is a
+    /// keyboard first.
     pub fn device(&self) -> io::Result<Console> {
         if let Some(path) = &self.console {
-            return Console::open(path);
+            return keyboard_at(path);
         }
-        if let Ok(fd) = Console::stdin() {
-            if fd.mode().is_ok() {
-                return Ok(fd);
-            }
-        }
-        Console::open(OsStr::new("/dev/tty0"))
+        keyboard_stdin()
+            .or_else(|_| keyboard_at(OsStr::new("/dev/tty0")))
+            .map_err(|_| unreachable(None))
     }
     pub fn has(&self, b: u8) -> bool {
         self.flags.contains(&b)
@@ -279,7 +264,11 @@ pub fn command(
     match execute() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            let _ = writeln!(io::stderr(), "{name}: {e}");
+            let mut err = io::stderr().lock();
+            let _ = match e.get_ref().and_then(|e| e.downcast_ref::<Unreachable>()) {
+                Some(missing) => err.write_all(&[missing.message(), b"\n".to_vec()].concat()),
+                None => writeln!(err, "{name}: {e}"),
+            };
             ExitCode::FAILURE
         }
     }

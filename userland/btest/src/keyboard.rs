@@ -144,7 +144,7 @@ impl Fixture {
             }
             "showkey" => {
                 cmd.stdin(dev.0.try_clone()?);
-                bu_machine::vt::switch(&dev.0, SPARE.into())?;
+                bu_vt::switch(&dev.0, SPARE as u8)?;
                 dev.set_mode(K_XLATE)?;
                 if id == "keys" {
                     dev.assign(UP, 200)?
@@ -204,7 +204,7 @@ impl Fixture {
                     "fr" => {
                         // Echo the physical Q position through the loaded AZERTY
                         // map. Wait for the input event before reading the cell.
-                        bu_machine::vt::switch(&dev.0, SPARE.into())?;
+                        bu_vt::switch(&dev.0, SPARE as u8)?;
                         dev.set_mode(K_XLATE)?;
                         let mut attrs = self.attrs;
                         bu_sys::terminal::cfmakeraw(&mut attrs);
@@ -318,7 +318,7 @@ impl Fixture {
             result = result.and(dev.set_log(self.log));
         }
         if dev.state().map(|s| s[0]).ok() != Some(self.foreground) {
-            result = result.and(bu_machine::vt::switch(&dev.0, self.foreground.into()));
+            result = result.and(bu_vt::switch(&dev.0, self.foreground as u8));
         }
         result?;
         check(

@@ -1,7 +1,6 @@
 //! Console contract §1.5. An empty bitmap denotes the built-in typeface.
 //! Each FONTX slot has 32 rows, including padding after the visible rows.
-use super::request;
-use libbreenix::console_font::*;
+use bu_sys::console;
 use std::{fs::File, io};
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -13,27 +12,9 @@ pub struct Font {
 
 impl Font {
     pub fn read(fd: &File) -> io::Result<Self> {
-        let mut rows = vec![[0; 32]; 512];
-        let mut font = ConsoleFontDesc {
-            charcount: 512,
-            chardata: rows.as_mut_ptr() as u64,
-            ..Default::default()
-        };
-        request(fd, GIO_FONTX, (&raw mut font) as u64)?;
-        rows.truncate(font.charcount.into());
-        let mut map = vec![[0; 2]; u16::MAX as usize];
-        let mut desc = UnimapDesc {
-            entry_ct: u16::MAX,
-            entries: map.as_mut_ptr() as u64,
-            ..Default::default()
-        };
-        request(fd, GIO_UNIMAP, (&raw mut desc) as u64)?;
-        map.truncate(desc.entry_ct.into());
-        Ok(Self {
-            height: font.charheight,
-            rows,
-            map,
-        })
+        let (height, rows) = console::font(fd)?;
+        let map = console::unicode_map(fd)?;
+        Ok(Self { height, rows, map })
     }
 
     pub fn install(&self, fd: &File) -> io::Result<()> {
@@ -48,18 +29,8 @@ impl Font {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         match (count, self.height) {
-            (0, 0) => {
-                request(fd, VT_FONTRESET, 0)?;
-            }
-            (256 | 512, 1..=32) => {
-                let font = ConsoleFontDesc {
-                    charcount: count as u16,
-                    charheight: self.height,
-                    chardata: self.rows.as_ptr() as u64,
-                    padding: 0,
-                };
-                request(fd, PIO_FONTX, (&raw const font) as u64)?;
-            }
+            (0, 0) => console::reset_font(fd)?,
+            (256 | 512, 1..=32) => console::set_font(fd, self.height, &self.rows)?,
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         }
         // Both font requests clear any previous explicit mapping.
@@ -71,14 +42,6 @@ impl Font {
 
     /// Replace only this VT's Unicode map without selecting a shared cell size.
     pub fn set_map(fd: &File, pairs: &[[u16; 2]]) -> io::Result<()> {
-        let desc = UnimapDesc {
-            entry_ct: pairs
-                .len()
-                .try_into()
-                .map_err(|_| io::ErrorKind::InvalidInput)?,
-            entries: pairs.as_ptr() as u64,
-            ..Default::default()
-        };
-        request(fd, PIO_UNIMAP, (&raw const desc) as u64).map(drop)
+        console::set_unicode_map(fd, pairs)
     }
 }

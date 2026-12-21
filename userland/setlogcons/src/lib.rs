@@ -20,7 +20,7 @@ Send kernel messages to terminal N. Omit N or use 0 to follow the display.
             std::process::exit(1)
         }
     };
-    let fd = vt::control("setlogcons", p.options.last().and_then(|o| o.value));
+    let fd = vt::control(p.options.last().and_then(|o| o.value));
     vt::checked("setlogcons", format!("tty{n}"), vt::set_log(&fd, n));
     std::process::ExitCode::SUCCESS
 }
