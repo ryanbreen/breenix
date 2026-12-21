@@ -63,8 +63,8 @@ pub(super) fn footer(era: &Era, rules: &[Rule]) -> Option<(String, i64)> {
         date(start.when, era.base, std.offset)?,
         date(end.when, era.base, dst.offset)?
     );
-    // The footer repeats both rules every year. It cannot cover
-    // the last year in which either occurrence was missing.
+    // A footer describes an annual cycle. Keep explicit transitions
+    // through the last year in which either rule was missing.
     let missing = |r: &Rule, prior: &Rule| {
         r.when.nominal(r.from - 1) - r.when.subtract(era.base, prior.save.seconds)
     };
