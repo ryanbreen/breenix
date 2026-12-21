@@ -92,8 +92,11 @@ pub fn padded(w: &mut dyn Write, s: &[u8], width: usize) -> Result<()> {
     w.write_all(s)?;
     write!(w, "{:width$}", "", width = width.saturating_sub(s.len()))
 }
+/// Run a network command. `version` is the command's own; ip, netstat and
+/// route also take -V for it, as their manuals do, and ip takes -Version.
 pub fn entry(
     cmd: &str,
+    version: &str,
     help: &str,
     args: impl Iterator<Item = std::ffi::OsString>,
     run: impl FnOnce(&mut Net, Args, &mut dyn Write) -> Result<()>,
@@ -101,8 +104,15 @@ pub fn entry(
     let args: Vec<_> = args.skip(1).collect();
     let argv: Vec<_> = args.iter().map(|a| a.as_encoded_bytes()).collect();
     let mut out = io::stdout().lock();
+    let short: &[&[u8]] = match cmd {
+        "ip" => &[b"-V", b"-Version"],
+        "netstat" | "route" => &[b"-V"],
+        _ => &[],
+    };
     let result = if argv == [b"--help"] {
         writeln!(out, "{help}")
+    } else if argv == [b"--version"] || argv.len() == 1 && short.contains(&argv[0]) {
+        writeln!(out, "{}", bu_diag::version_line(cmd, version))
     } else {
         Net::open().and_then(|mut n| {
             run(&mut n, &argv, &mut out)?;

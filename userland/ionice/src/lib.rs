@@ -98,7 +98,11 @@ fn run<'a>(
                     if opt.name == "help" {
                         writeln!(out, "{HELP}")
                     } else {
-                        writeln!(out, "ionice {}", env!("CARGO_PKG_VERSION"))
+                        writeln!(
+                            out,
+                            "{}",
+                            bu_diag::version_line("ionice", env!("CARGO_PKG_VERSION"))
+                        )
                     }
                 })
                 .map_err(|e| e.to_string())?;

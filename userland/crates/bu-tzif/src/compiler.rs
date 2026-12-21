@@ -272,8 +272,7 @@ pub fn zic(argv: impl Iterator<Item = OsString>, version: &str) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         if arg == "--version" {
-            println!("zic (Wonderland) {version}");
-            return ExitCode::SUCCESS;
+            return bu_diag::Diagnostics("zic").version(version, 0);
         }
         if arg == "--" {
             opts.files.extend(args);

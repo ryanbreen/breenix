@@ -339,7 +339,7 @@ impl Options {
                 }
                 b"--version" | b"-V" => {
                     bu_diag::stdout(|out| {
-                        writeln!(out, "{} (Breenix Wonderland) {version}", mode.name())
+                        writeln!(out, "{}", bu_diag::version_line(mode.name(), version))
                     })?;
                     return Ok(None);
                 }

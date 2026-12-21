@@ -102,7 +102,10 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     for a in argv.skip(1) {
         match a.as_encoded_bytes() {
             b"--version" | b"-V" => {
-                println!("prtstat {}", env!("CARGO_PKG_VERSION"));
+                println!(
+                    "{}",
+                    bu_diag::version_line("prtstat", env!("CARGO_PKG_VERSION"))
+                );
                 return ExitCode::SUCCESS;
             }
             b"--help" | b"-h" => {

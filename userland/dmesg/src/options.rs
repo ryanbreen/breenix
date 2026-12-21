@@ -199,7 +199,11 @@ impl<'a> Options<'a> {
                         FAC.join(" ")
                     )
                 } else {
-                    writeln!(out, "dmesg {}", env!("CARGO_PKG_VERSION"))
+                    writeln!(
+                        out,
+                        "{}",
+                        bu_diag::version_line("dmesg", env!("CARGO_PKG_VERSION"))
+                    )
                 }
             })
             .map_err(|e| e.to_string())?;

@@ -116,7 +116,7 @@ fn deferred() -> Result<bu_sys::SignalSet> {
     blocked.block().map_err(ioerr)
 }
 
-fn execute(tool: &str, argv: &[OsString]) -> Result<()> {
+fn execute(tool: &str, version: &str, argv: &[OsString]) -> Result<()> {
     if let Some((help, specs)) = command_options::options(tool) {
         let a = Args(
             bu_opt::getopt_native(specs, argv).map_err(|_| "invalid option or missing value")?,
@@ -126,7 +126,7 @@ fn execute(tool: &str, argv: &[OsString]) -> Result<()> {
             return Ok(());
         }
         if a.has("version") {
-            println!("{tool} (Wonderland) {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", bu_diag::version_line(tool, version));
             return Ok(());
         }
         return commands::execute(tool, &a);
@@ -136,6 +136,10 @@ fn execute(tool: &str, argv: &[OsString]) -> Result<()> {
         Args(bu_opt::getopt_native(options, argv).map_err(|_| "invalid option or missing value")?);
     if args.has("help") {
         print!("{help}");
+        return Ok(());
+    }
+    if args.has("version") {
+        println!("{}", bu_diag::version_line(tool, version));
         return Ok(());
     }
     let root = root_path(tool, &args)?;
@@ -187,8 +191,9 @@ pub fn debian(
     commands::deluser::main(tool, version, &argv.skip(1).collect::<Vec<_>>())
 }
 
-pub fn main(tool: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
-    match execute(tool, &argv.skip(1).collect::<Vec<_>>()) {
+/// Run a shadow tool; `version` is the command's own.
+pub fn main(tool: &str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+    match execute(tool, version, &argv.skip(1).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             if !e.is_empty() {

@@ -112,8 +112,8 @@ fn run(args: &[OsString]) -> io::Result<()> {
             b"--version" => {
                 return writeln!(
                     io::stdout(),
-                    "tftp (Breenix Wonderland) {}",
-                    env!("CARGO_PKG_VERSION")
+                    "{}",
+                    bu_diag::version_line("tftp", env!("CARGO_PKG_VERSION"))
                 )
             }
             b"--help" => {

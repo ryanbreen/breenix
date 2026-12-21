@@ -5,7 +5,7 @@ const HELP: &str = "Usage: arp [-an] [-i IFACE] [ADDRESS]
 Inspect the IPv4 neighbour cache. Use -a for one sentence per entry,
 -n for numeric addresses, and -d to remove a mapping.";
 pub fn main(args: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
-    entry("arp", HELP, args, run)
+    entry("arp", env!("CARGO_PKG_VERSION"), HELP, args, run)
 }
 fn run(n: &mut Net, a: Args, w: &mut dyn Write) -> Result<()> {
     let (mut all, mut numeric, mut del, mut dev, mut host) = (false, false, false, None, None);

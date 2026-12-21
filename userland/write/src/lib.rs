@@ -129,7 +129,11 @@ fn run(args: &[OsString]) -> io::Result<ExitCode> {
         if option.name == "help" {
             bu_sys::Stdout.write_all(HELP.as_bytes())?;
         } else {
-            writeln!(bu_sys::Stdout, "write {}", env!("CARGO_PKG_VERSION"))?;
+            writeln!(
+                bu_sys::Stdout,
+                "{}",
+                bu_diag::version_line("write", env!("CARGO_PKG_VERSION"))
+            )?;
         }
         return Ok(ExitCode::SUCCESS);
     }

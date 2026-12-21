@@ -177,6 +177,7 @@ fn command_status() {
     assert_eq!(
         main(
             "useradd",
+            "0.0.0",
             ["useradd", "--bogus"].into_iter().map(OsString::from)
         ),
         ExitCode::from(2)

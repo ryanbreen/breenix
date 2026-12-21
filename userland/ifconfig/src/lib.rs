@@ -5,7 +5,7 @@ const HELP: &str = "Usage: ifconfig [-a] [IFACE]
 List active interfaces or inspect one by name. Include down links with -a.
 An IPv4 address brings the link up unless down is requested.";
 pub fn main(args: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
-    entry("ifconfig", HELP, args, run)
+    entry("ifconfig", env!("CARGO_PKG_VERSION"), HELP, args, run)
 }
 fn run(n: &mut Net, a: Args, w: &mut dyn Write) -> Result<()> {
     let all = a.first().copied() == Some(b"-a");

@@ -123,6 +123,10 @@ fn run(mut argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                 println!("{HELP}");
                 return Ok(());
             }
+            b"-V" | b"--version" => {
+                println!("{}", bu_diag::version_line("ss", env!("CARGO_PKG_VERSION")));
+                return Ok(());
+            }
             b"--summary" => flags.push(b's'),
             b"--all" => flags.push(b'a'),
             b"state" => {

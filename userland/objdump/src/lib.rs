@@ -3,6 +3,7 @@ use std::{ffi::OsString, io::Write, process::ExitCode};
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     run(
         "objdump",
+        env!("CARGO_PKG_VERSION"),
         argv,
         &[
             Spec::new("archive-headers", Some('a'), Arg::Flag),

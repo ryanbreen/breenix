@@ -35,7 +35,11 @@ fn level(b: &[u8]) -> Option<i32> {
 }
 
 impl Options {
-    fn parse(name: &str, args: impl Iterator<Item = OsString>) -> Result<Option<Self>> {
+    fn parse(
+        name: &str,
+        version: &str,
+        args: impl Iterator<Item = OsString>,
+    ) -> Result<Option<Self>> {
         let mut o = Self {
             decode: name != "zstd",
             stdout: name == "zstdcat",
@@ -60,11 +64,7 @@ impl Options {
                     return Ok(None);
                 }
                 b"-V" | b"--version" => {
-                    writeln!(
-                        io::stdout(),
-                        "{name} (Wonderland) {}",
-                        env!("CARGO_PKG_VERSION")
-                    )?;
+                    writeln!(io::stdout(), "{}", bu_diag::version_line(name, version))?;
                     return Ok(None);
                 }
                 b"--decompress" | b"--uncompress" => o.decode = true,
@@ -229,10 +229,10 @@ impl Options {
 }
 
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    run("zstd", argv)
+    run("zstd", env!("CARGO_PKG_VERSION"), argv)
 }
-pub fn run(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
-    let o = match Options::parse(name, argv) {
+pub fn run(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let o = match Options::parse(name, version, argv) {
         Ok(Some(o)) => o,
         Ok(None) => return ExitCode::SUCCESS,
         Err(e) => {

@@ -85,7 +85,10 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "version" => {
-                println!("telnetd {}", env!("CARGO_PKG_VERSION"));
+                println!(
+                    "{}",
+                    bu_diag::version_line("telnetd", env!("CARGO_PKG_VERSION"))
+                );
                 return ExitCode::SUCCESS;
             }
             "no-hostinfo" => config.plain = true,

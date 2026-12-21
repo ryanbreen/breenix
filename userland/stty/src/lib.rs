@@ -15,6 +15,12 @@ use std::{
     process::ExitCode,
 };
 
+static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "{}\n",
+        bu_diag::version_line("stty", env!("CARGO_PKG_VERSION"))
+    )
+});
 const HELP: &str = "Usage: stty [-F DEVICE] [-a | -g | SETTING ...]
 Inspect or update a terminal. With no settings, show deviations from sane.
   -a, --all          List flags, characters, speeds and geometry
@@ -127,11 +133,7 @@ fn parse(args: &[OsString]) -> Result<Options<'_>> {
                     o.message = Some(HELP);
                     return Ok(o);
                 } else if value.is_none() && b"version".starts_with(name) {
-                    o.message = Some(concat!(
-                        "stty (Breenix Wonderland) ",
-                        env!("CARGO_PKG_VERSION"),
-                        "\n"
-                    ));
+                    o.message = Some(VERSION.as_str());
                     return Ok(o);
                 }
             } else if let Some(short) = bytes.strip_prefix(b"-").filter(|s| !s.is_empty()) {
