@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "program": "grpconv",
+  "binary": "grpconv",
+  "cases": [
+    {
+      "id": "convert",
+      "argv": [
+        "-R",
+        "db"
+      ],
+      "fixture": "accounts",
+      "source": "gnu",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow"
+      ]
+    }
+  ],
+  "provenance": "bcapture --linux expands db to the absolute path of the scratch copy."
+}

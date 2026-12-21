@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "program": "pwconv",
+  "binary": "pwconv",
+  "cases": [
+    {
+      "id": "convert",
+      "argv": [
+        "-R",
+        "db"
+      ],
+      "fixture": "accounts",
+      "env": {
+        "SOURCE_DATE_EPOCH": "1797811200"
+      },
+      "source": "gnu",
+      "tree": [
+        "db/etc/passwd",
+        "db/etc/shadow"
+      ]
+    }
+  ],
+  "provenance": "bcapture --linux expands db to the absolute path of the scratch copy. SOURCE_DATE_EPOCH fixes the change day to the day of capture."
+}

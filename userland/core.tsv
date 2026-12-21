@@ -28,6 +28,7 @@ cat
 cfdisk
 chage
 chfn
+chgpasswd
 chgrp
 chmod
 chown
@@ -83,8 +84,10 @@ env
 envsubst
 ex
 expand
+expiry
 expr
 factor
+faillog
 false
 fatlabel
 fdisk
@@ -116,9 +119,12 @@ gpasswd
 grep
 groupadd
 groupdel
+groupmems
 groupmod
 groups
 grpck
+grpconv
+grpunconv
 gunzip
 gzexe
 gzip
@@ -160,6 +166,7 @@ locate
 logger
 login
 logname
+logoutd
 logrotate
 logsave
 look
@@ -167,6 +174,7 @@ ls
 lscpu
 lsipc
 lsirq
+lslogins
 lzcat
 lzma
 lzop
@@ -197,6 +205,7 @@ nano
 nc
 netstat
 newgrp
+newusers
 ngettext
 nice
 nisdomainname
@@ -232,8 +241,10 @@ pstree
 ptx
 pv
 pwck
+pwconv
 pwd
 pwdx
+pwunconv
 ranlib
 rdate
 readelf

@@ -1,0 +1,70 @@
+{
+  "format": 1,
+  "program": "groupmems",
+  "binary": "groupmems",
+  "cases": [
+    {
+      "id": "list",
+      "argv": [
+        "-R",
+        "db",
+        "-g",
+        "staff",
+        "-l"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    },
+    {
+      "id": "add",
+      "argv": [
+        "-R",
+        "db",
+        "-g",
+        "staff",
+        "-a",
+        "base"
+      ],
+      "fixture": "accounts",
+      "source": "gnu",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow"
+      ]
+    },
+    {
+      "id": "delete",
+      "argv": [
+        "-R",
+        "db",
+        "-g",
+        "staff",
+        "-d",
+        "test"
+      ],
+      "fixture": "accounts",
+      "source": "gnu",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow"
+      ]
+    },
+    {
+      "id": "purge",
+      "argv": [
+        "-R",
+        "db",
+        "-g",
+        "staff",
+        "-p"
+      ],
+      "fixture": "accounts",
+      "source": "gnu",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow"
+      ]
+    }
+  ],
+  "provenance": "bcapture --linux expands db to the absolute path of the scratch copy."
+}

@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "program": "chgpasswd",
+  "binary": "chgpasswd",
+  "cases": [
+    {
+      "id": "import",
+      "argv": [
+        "-R",
+        "db",
+        "-e"
+      ],
+      "fixture": "accounts",
+      "source": "gnu",
+      "tree": [
+        "db/etc/gshadow"
+      ]
+    },
+    {
+      "id": "derive",
+      "argv": [
+        "-R",
+        "db",
+        "-c",
+        "SHA512",
+        "-s",
+        "500000"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
+    },
+    {
+      "id": "atomic",
+      "argv": [
+        "-R",
+        "db",
+        "-e"
+      ],
+      "fixture": "accounts",
+      "source": "gnu",
+      "tree": [
+        "db/etc/gshadow"
+      ]
+    }
+  ],
+  "provenance": "bcapture --linux expands db to the absolute path of the scratch copy."
+}

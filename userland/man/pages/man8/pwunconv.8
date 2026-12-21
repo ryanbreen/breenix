@@ -1,0 +1,17 @@
+.TH PWUNCONV 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+pwunconv \- restore password fields to passwd
+.SH SYNOPSIS
+.B pwunconv [OPTIONS]
+.SH DESCRIPTION
+Copy protected passwords to passwd before removing shadow. The public file becomes readable with hashes in it. Aging or administrator fields are lost. Breenix login requires shadow records.
+.SH OPTIONS
+.TP
+.B \-R, \-\-root DIR
+Select an offline account tree owned by the caller.
+.TP
+.B \-h, \-\-help
+Display this summary.
+.TP
+.B \-\-version
+Print the program version.

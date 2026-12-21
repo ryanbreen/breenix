@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "program": "logoutd",
+  "binary": "logoutd",
+  "cases": [
+    {
+      "id": "deny",
+      "argv": [
+        "-R",
+        "db"
+      ],
+      "fixture": "accounts",
+      "source": "manual"
+    }
+  ],
+  "provenance": "Offline porttime denial reports the login and terminal without signaling any process."
+}

@@ -343,7 +343,11 @@ fn only_root_pins_the_change_day() {
         let done = pinned(&root, line, input);
         let after = ac::today();
         assert!(done.status.success(), "{line}: {done:?}");
-        let user = if line.starts_with("chpasswd") { "ann" } else { &line[10..] };
+        let user = if line.starts_with("chpasswd") {
+            "ann"
+        } else {
+            &line[10..]
+        };
         let shadow = fs::read(root.join("etc/shadow")).unwrap();
         let row = shadow
             .split(|b| *b == b'\n')
@@ -1050,4 +1054,51 @@ fn a_file_that_a_lookup_misses_loses_nothing() {
         }
     }
     assert!(lost.is_empty(), "{lost:#?}");
+}
+
+#[test]
+fn wave8_batch_cost_and_opaque_bytes() {
+    let root = tree("batch-cost", false);
+    for (cmd, data) in [
+        (
+            "newusers",
+            &b"ann:abcdefgh\xff:1:10:note\xfe:/:/bin/sh\n"[..],
+        ),
+        ("chgpasswd", b"staff:abcdefgh\xff\n"),
+    ] {
+        let result = pinned(&root, cmd, data);
+        assert!(result.status.success(), "{cmd} {result:?}");
+    }
+    let db = snapshot(&root).unwrap();
+    assert_eq!(db.users[0][4], b"note\xfe");
+    let group = &db.secrets.as_ref().unwrap()[0][1];
+    for field in [&db.passwords[0][1], group] {
+        assert!(field.starts_with(b"$6$rounds=500000$"));
+        passwords::verify(field, &Secret(b"abcdefgh\xff".to_vec())).unwrap();
+    }
+    assert_ne!(group, &db.passwords[0][1]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn wave8_roundtrip_without_a_previous_private_table() {
+    let root = tree("roundtrip", true);
+    for (tool, file, original) in [
+        ("pw", "passwd", &b"ann:!:1:10:opaque\xff:/:/bin/sh\n"[..]),
+        ("grp", "group", &b"staff:!:10:ann\n"[..]),
+    ] {
+        let plain = root.join("etc").join(file);
+        let protected = root
+            .join("etc")
+            .join(if tool == "pw" { "shadow" } else { "gshadow" });
+        fs::write(&plain, original).unwrap();
+        fs::remove_file(&protected).unwrap();
+        for action in ["conv", "unconv"] {
+            let result = attempt(&root, &format!("{tool}{action}"));
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(protected.exists(), action == "conv");
+        }
+        assert_eq!(fs::read(plain).unwrap(), original);
+    }
+    fs::remove_dir_all(root).unwrap();
 }

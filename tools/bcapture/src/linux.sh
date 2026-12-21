@@ -1,5 +1,12 @@
 set -eu
 case "$1" in
+    groupmems|faillog)
+        if [ -x "/opt/records/$1" ]; then
+            printf '/opt/records/%s\t' "$1"
+            if [ "$1" = groupmems ]; then cat /opt/records/shadow-version
+            else grep '^login ' /opt/records/versions; fi
+            exit
+        fi ;;
     klogd) printf '/opt/records/klogd\tsysklogd 1.5.1-r5\n'; exit ;;
     crond) set -- cron ;;
     tftpd) set -- in.tftpd ;;

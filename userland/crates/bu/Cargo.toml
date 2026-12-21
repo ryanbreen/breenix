@@ -19,6 +19,17 @@ bu-archive = { path = "../bu-archive" }
 bu-pager = { path = "../bu-pager" }
 
 [dependencies]
+chgpasswd = { path = "../../chgpasswd" }
+newusers = { path = "../../newusers" }
+groupmems = { path = "../../groupmems" }
+pwconv = { path = "../../pwconv" }
+pwunconv = { path = "../../pwunconv" }
+grpconv = { path = "../../grpconv" }
+grpunconv = { path = "../../grpunconv" }
+expiry = { path = "../../expiry" }
+faillog = { path = "../../faillog" }
+lslogins = { path = "../../lslogins" }
+logoutd = { path = "../../logoutd" }
 bu-diag = { path = "../bu-diag" }
 addr2line = { path = "../../addr2line" }
 cxxfilt = { path = "../../cxxfilt" }
