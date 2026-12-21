@@ -338,6 +338,9 @@ fn plan<'a>(elf: &Elf<'a>, args: &Args, all: bool, debug: bool) -> Result<Vec<Ou
             && !matches!(s.kind, 2 | 3 | 4 | 9);
         removed[i] |= (selected
             || args.matches("remove-section", n)
+            // SHT_LLVM_ADDRSIG carries symbol indices. Omit this optional
+            // hint so a linker conservatively treats addresses as significant.
+            || (s.kind == 0x6fff_4c03 && s.flags & 2 == 0)
             || (debug && dbg)
             || (args.has("strip-dwo") && dwo)
             || (args.has("extract-dwo") && !dwo)
