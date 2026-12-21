@@ -61,7 +61,7 @@ every copies row to the pinned commit: Breenix's copy is Wonderland's file at th
 (less its marked lines, once the cut has trimmed them), and a copy under a root is its
 Breenix source, so neither repository's copy can change alone.
 
-Until the cut, the moves, copies, and retires rows hold the rest of the carve (plan
+Until the cut, the moves, copies, retires, and stays rows hold the rest of the carve (plan
 sections 2.2 to 2.4). --carve-check reads the code (.py, .rs, and .sh) on each side and
 lists what would cross the cut: a Wonderland file that names a path only Breenix keeps
 or includes a file Wonderland lacks (Rust gated to Breenix aside), and a file Breenix
@@ -69,9 +69,11 @@ keeps that names a path the cut deletes. It is the cut's checklist, not a host c
 each finding is fixed or ruled on before the snapshot.
 
 --cut is the cutover's Breenix side, on a clean tree: it deletes the moves and retires
-paths, deletes from Breenix's copies each line that ends in `# wonderland: cut` (a line
-only Wonderland's copy keeps), drops the carve rows, and stages the result for the
-caller to commit. The carve check reads Breenix's copies without the marked lines.
+paths, deletes from Breenix's copies each line that ends in `# wonderland: cut` (or, in
+markdown, `<!-- wonderland: cut -->`; a line only Wonderland's copy keeps), drops the
+moves, retires, and stays rows, and stages the result for the caller to commit. Every
+copies row outlives the cut, so the guard with --repo holds each copy at every later pin.
+The carve check reads Breenix's copies without the marked lines.
 """
 
 from __future__ import annotations
@@ -711,10 +713,14 @@ OUTER_ATTRIBUTE, INNER_ATTRIBUTE = re.compile(r"#!?\["), re.compile(r"\s*#!\[")
 # The hosts Wonderland builds and tests on.
 HOSTS = ("macos", "linux", "freebsd")
 # A line of a shared copy that only Wonderland's copy keeps ends in this comment; the
-# cut deletes it from Breenix's copy.
+# cut deletes it from Breenix's copy. Markdown ends the line in an HTML comment instead,
+# which a renderer hides.
 CUT_MARK = "# wonderland: cut"
-# The rows that hold the carve until the cut.
+CUT_MARKS = (CUT_MARK, "<!-- wonderland: cut -->")
+# The rows that hold the carve until the cut. The copies rows outlive it, so the guard
+# holds each shared copy at later pins too.
 CARVE_KINDS = ("moves", "copies", "retires", "stays")
+CUT_KINDS = ("moves", "retires", "stays")
 # The names Python code in the tree binds to the repository's top (ROOT, root, REPO,
 # repo, repository, BREENIX, BREENIX_ROOT, and the like), compared in lower case.
 REPOSITORY_NAMES = {"root", "repo", "repo_root", "repository", "breenix", "breenix_root"}
@@ -949,21 +955,24 @@ def newline_lines(data):
 
 
 def is_marked(line):
-    """Whether a line (str or bytes) ends in CUT_MARK, as only Wonderland's copy keeps."""
-    return line.rstrip().endswith(CUT_MARK if isinstance(line, str) else CUT_MARK.encode())
+    """Whether a line (str or bytes) ends in one of CUT_MARKS, as only Wonderland's copy
+    keeps."""
+    marks = CUT_MARKS if isinstance(line, str) else tuple(mark.encode() for mark in CUT_MARKS)
+    return line.rstrip().endswith(marks)
 
 
 def cut_lines(text):
     """Breenix's copy of a shared file after the cut: text without the lines that end in
-    CUT_MARK (Wonderland's own lines, such as host_safety.py's breplay probe). Every
+    one of CUT_MARKS (Wonderland's own lines, such as host_safety.py's breplay probe). Every
     other line keeps its place, blank where a marked line was, so line numbers hold."""
     return "".join("\n" if is_marked(line) else line for line in newline_lines(text))
 
 
 def run_cut(breenix, rules):
     """The cutover's Breenix side: delete the moves and retires paths, delete the marked
-    lines from Breenix's copies, and drop the carve rows from the rules. It stages the
-    changes and leaves the commit to the caller, as an import does."""
+    lines from Breenix's copies, and drop the moves, retires, and stays rows from the
+    rules. Every copies row stays, so the guard holds each copy after the cut (D7). It
+    stages the changes and leaves the commit to the caller, as an import does."""
     if git(breenix, "status", "--porcelain", "--untracked-files=no"):
         raise Refused("the tree has uncommitted changes; commit or set them aside before the cut")
     for entry in rules.moves + rules.retires:
@@ -979,12 +988,12 @@ def run_cut(breenix, rules):
             trimmed += 1
     lines = (Path(breenix) / RULES).read_bytes().split(b"\n")
     kept_rows = [line for line in lines
-                 if line.split(b"\t", 1)[0].decode(errors="replace") not in CARVE_KINDS
-                 or line.count(b"\t") == 3]
+                 if line.split(b"\t", 1)[0].decode(errors="replace") not in CUT_KINDS]
     (Path(breenix) / RULES).write_bytes(b"\n".join(kept_rows))
     git(breenix, "add", "--", RULES)
     print(f"wonderland-import: cut {len(rules.moves + rules.retires)} paths, trimmed {trimmed} "
-          f"copies, and dropped {len(lines) - len(kept_rows)} carve rows")
+          f"copies, dropped {len(lines) - len(kept_rows)} moves, retires, and stays rows, and "
+          f"kept {len(rules.copies) + len(rules.sources)} copies rows")
     return 0
 
 
@@ -1160,7 +1169,7 @@ def copies_at_pin(breenix, rules, repo, commit, notes):
                             f"together (DEV-602(2)(a))")
         elif ours_path == theirs_path and (count := len(marked_lines(theirs))):
             notes.append(f"{show(theirs_path)} has {count} {'line' if count == 1 else 'lines'} "
-                         f"marked `{CUT_MARK}` at Wonderland's {commit[:12]}; Breenix's copy "
+                         f"marked `wonderland: cut` at Wonderland's {commit[:12]}; Breenix's copy "
                          f"{'keeps' if ours == theirs else 'deletes'} "
                          f"{'it' if count == 1 else 'them'}")
     return problems

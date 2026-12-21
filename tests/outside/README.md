@@ -6,7 +6,10 @@ public description. No fix, patch, or exploit code was read.
 
 A case states the safe outcome by hand. It is not a capture of the reference
 program, which can have the same flaw. Each case is in the suite of the
-command it tests, its ID starts with `cve-`, and its source is `manual`.
+command it tests, its ID starts with `cve-`, and its source is `manual`. The one
+exception is a case whose pinned reference gives the same safe result when it
+is captured. The table marks that case `source="gnu"`, and the suite's ORACLE
+file records the capture.
 
 ```sh
 python3 tests/outside/cve.py          # check that the files match the table
@@ -14,7 +17,9 @@ python3 tests/outside/cve.py --write  # rewrite them after a change to it
 ```
 
 Do not edit the `cve-` rows, fixtures, inputs, or goldens in a suite. Change the
-table and write them again. `hostile.py` builds the damaged archives and streams
+table and write them again. The table writes its rows as one block and replaces
+that block where it stands. Hand-written cases may come before or after it, but
+not between its rows. `hostile.py` builds the damaged archives and streams
 from the published format descriptions. The replies that the `wget` cases
 receive are in `userland/crates/bu-fixture/src/peer/advisory.rs`.
 
