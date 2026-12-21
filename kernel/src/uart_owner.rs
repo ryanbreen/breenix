@@ -413,8 +413,8 @@ fn put<P: Port, const TEE: bool>(writer: P::Writer, byte: u8, ownership: &mut Ow
     held
 }
 
-/// Write a record's lead (`\r\n` or nothing) until a byte is refused, then
-/// report whether all went. A lead ends another writer's open line, which the
+/// Write a record's lead (`\r\n`, or an empty lead) until a byte is refused;
+/// false if one was. A lead ends another writer's open line, which the
 /// kernel log view holds as well, so it is captured as an ordinary byte
 /// whatever class this owner gave its own record (DEV-587).
 fn put_lead<P: Port, const TEE: bool>(
