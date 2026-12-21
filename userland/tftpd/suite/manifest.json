@@ -40,6 +40,16 @@
       "source": "gnu"
     },
     {
+      "id": "malformed-address",
+      "argv": [
+        "-l",
+        "-a",
+        "bogus",
+        "."
+      ],
+      "source": "gnu"
+    },
+    {
       "id": "secure-one",
       "argv": [
         "-s",

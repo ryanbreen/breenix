@@ -219,7 +219,9 @@ fn run(args: &[OsString], parsed: bu_opt::Parsed<'_>) -> io::Result<()> {
         );
     }
     if parsed.operands.is_empty() {
-        return Err(io::Error::other("specify export directories"));
+        return Err(io::Error::other(
+            "specify export directories, exactly one with -s",
+        ));
     }
     if has("secure") && parsed.operands.len() != 1 {
         return Err(logged(64, "-s exports exactly one directory"));
