@@ -53,6 +53,13 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
 }
 
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path, process::Command};
+/// The filesystem types with a checker in Wonderland.
+fn checked(kind: &[u8]) -> bool {
+    matches!(
+        kind,
+        b"minix" | b"ext2" | b"ext3" | b"ext4" | b"vfat" | b"fat"
+    )
+}
 fn run(p: &Parsed<'_>, extra: &[OsString], out: &mut impl Write) -> io::Result<u8> {
     let has = |n| p.options.iter().any(|o| o.name == n);
     if has("no") && (has("yes") || has("auto") || has("preen")) {
@@ -86,8 +93,13 @@ fn run(p: &Parsed<'_>, extra: &[OsString], out: &mut impl Write) -> io::Result<u
     }
     let mut jobs = Vec::new();
     if all {
+        // FSTAB_FILE steers this walk; the operand branch below does not read it.
         let table = std::env::var_os("FSTAB_FILE").unwrap_or_else(|| "/etc/fstab".into());
-        let mut rows = bu_mount::read(&table, false)?;
+        // A missing table gives an empty walk, as for the reference (case no-table).
+        let mut rows = match bu_mount::read(&table, false) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            rows => rows?,
+        };
         rows.sort_by_key(|r| (r.target != "/", r.pass));
         for row in rows {
             if row.pass == 0
@@ -95,6 +107,9 @@ fn run(p: &Parsed<'_>, extra: &[OsString], out: &mut impl Write) -> io::Result<u
                 || row.kind == "swap"
                 || row.kind == "ignore"
                 || types.is_some_and(|t| !bu_mount::matches(t, &row.kind))
+                // The walk passes over a type with no checker here (case
+                // unknown-type). The probe resolves auto (case auto-entry).
+                || row.kind != "auto" && !checked(row.kind.as_bytes())
             {
                 continue;
             }
@@ -110,6 +125,7 @@ fn run(p: &Parsed<'_>, extra: &[OsString], out: &mut impl Write) -> io::Result<u
             jobs.push((row.source, row.target, row.kind));
         }
     } else {
+        // An operand's checker comes from -t or the probe (test operand.rs).
         for path in &p.operands {
             let hint = types
                 .filter(|s| {
@@ -135,24 +151,27 @@ fn run(p: &Parsed<'_>, extra: &[OsString], out: &mut impl Write) -> io::Result<u
         .collect();
     let mut status = 0;
     for (i, (path, mount, mut kind)) in jobs.into_iter().enumerate() {
-        let mut file = match bu_probe::image(Path::new(&path), false) {
-            Ok(f) => f,
-            Err(e) => {
-                io::stderr().write_all(
-                    &[
-                        b"fsck: " as &[u8],
-                        path.as_bytes(),
-                        b": ",
-                        e.to_string().as_bytes(),
-                        b"\n",
-                    ]
-                    .concat(),
-                )?;
-                status |= 8;
-                continue;
-            }
-        };
+        // Only an image of unknown type is opened here, to probe it. With a
+        // known type the checker opens the image and reports a failure
+        // itself (cases missing and missing-bytes).
         if kind == "auto" {
+            let mut file = match bu_probe::image(Path::new(&path), false) {
+                Ok(f) => f,
+                Err(e) => {
+                    io::stderr().write_all(
+                        &[
+                            b"fsck: " as &[u8],
+                            path.as_bytes(),
+                            b": ",
+                            e.to_string().as_bytes(),
+                            b"\n",
+                        ]
+                        .concat(),
+                    )?;
+                    status |= 8;
+                    continue;
+                }
+            };
             let sig = bu_probe::probe(&mut file)?;
             let Some(fs) = sig.iter().find(|s| !s.partition) else {
                 status |= 8;
@@ -160,10 +179,7 @@ fn run(p: &Parsed<'_>, extra: &[OsString], out: &mut impl Write) -> io::Result<u
             };
             kind = fs.kind.into();
         }
-        if !matches!(
-            kind.as_bytes(),
-            b"minix" | b"ext2" | b"ext3" | b"ext4" | b"vfat" | b"fat"
-        ) {
+        if !checked(kind.as_bytes()) {
             status |= 8;
             continue;
         }

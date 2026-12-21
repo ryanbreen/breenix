@@ -25,6 +25,9 @@ pub mod accounts;
 pub mod configuration;
 pub mod console;
 pub mod cpu;
+pub mod disk;
+mod unmount;
+pub use unmount::unmount;
 pub mod errno;
 mod file_status;
 #[cfg(target_os = "linux")]

@@ -21,6 +21,7 @@
       ],
       "source": "gnu",
       "fixture": "sample"
-    }
+    },
+    {"id": "missing", "argv": ["missing"], "source": "gnu"}
   ]
 }

@@ -324,6 +324,10 @@ fn process_table(program: &str) -> bool {
             | "slabtop"
             | "iostat"
             | "pidstat"
+            // Open files, descriptors, and locks under each process.
+            | "lsof"
+            | "lsfd"
+            | "lslocks"
             // Socket tables under /proc/net, and their owners for -p.
             | "ss"
     )
@@ -331,7 +335,10 @@ fn process_table(program: &str) -> bool {
 
 pub fn shared_domain(program: &str, case: &Case) -> bool {
     case.env.contains_key("BTEST_PROCESS")
-        && matches!(program, "pgrep" | "pmap" | "pwdx" | "fuser" | "pidof")
+        && matches!(
+            program,
+            "pgrep" | "pmap" | "pwdx" | "fuser" | "pidof" | "lsof" | "lsfd"
+        )
 }
 
 fn restrict(rules: &OwnedFd) -> io::Result<()> {
@@ -406,7 +413,8 @@ pub fn command(
         // proc(5): read the container's process table without write access.
         allow(&rules, Path::new("/proc"), READ_FILE | READ_DIR)?;
     }
-    if crate::identity(program) || process_table(program) {
+    // namei -o and -l name the owner and group of each component.
+    if crate::identity(program) || process_table(program) || program == "namei" {
         for path in ["/etc/passwd", "/etc/group"] {
             allow(&rules, Path::new(path), READ_FILE)?;
         }
@@ -461,6 +469,8 @@ pub fn command(
     }
     let proc_entry = match (program, case.id.as_str()) {
         ("df", _) => Some((c"/proc/self/mounts", READ_FILE)),
+        // umount reads its own mount table, proc_pid_mountinfo(5), first.
+        ("umount", _) => Some((c"/proc/self/mountinfo", READ_FILE)),
         ("ls", "proc-self-fd" | "fd-color" | "fd-classify" | "fd-recursive") => {
             Some((c"/proc/self/fd", READ_DIR))
         }

@@ -45,6 +45,32 @@
           "exit": true
         }
       ]
+    },
+    {
+      "id": "verbose-no-tty",
+      "argv": [
+        "-v"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "-z"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "tty-invalid",
+      "argv": [
+        "x"
+      ],
+      "source": "gnu",
+      "steps": [
+        {
+          "exit": true
+        }
+      ]
     }
   ]
 }

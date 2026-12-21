@@ -43,6 +43,33 @@
       ],
       "source": "gnu",
       "fixture": "mix"
+    },
+    {
+      "id": "missing-bytes",
+      "argv": [
+        "-f",
+        {
+          "hex": "61ff"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-limit",
+      "argv": [
+        "-n",
+        "x",
+        "-f",
+        "absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "-z"
+      ],
+      "source": "gnu"
     }
   ]
 }
