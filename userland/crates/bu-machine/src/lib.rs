@@ -1,9 +1,4 @@
 //! Breenix integration commands also used on Linux.
-use bu_sys::Timespec;
-use std::{
-    io,
-    os::fd::{AsRawFd, BorrowedFd},
-};
 
 mod ipc;
 pub mod klog;
@@ -17,21 +12,7 @@ pub mod vt;
 pub use bu_sys::cpu::cpuid;
 pub use mounts::mounts_at;
 
-fn result(raw: u64) -> io::Result<u64> {
-    libbreenix::error::Error::from_syscall(raw as i64).map_err(os_error)
-}
-
-fn os_error(libbreenix::error::Error::Os(errno): libbreenix::error::Error) -> io::Error {
-    io::Error::from_raw_os_error(errno as i32)
-}
-
-fn descriptor(fd: BorrowedFd<'_>) -> libbreenix::Fd {
-    libbreenix::Fd::from_raw(fd.as_raw_fd() as u64)
-}
-
-fn timestamp(ts: libbreenix::types::Timespec) -> Timespec {
-    Timespec {
-        tv_sec: ts.tv_sec,
-        tv_nsec: ts.tv_nsec,
-    }
+#[cfg(any(target_os = "breenix", target_os = "linux"))]
+fn os_error(libbreenix::error::Error::Os(errno): libbreenix::error::Error) -> std::io::Error {
+    std::io::Error::from_raw_os_error(errno as i32)
 }

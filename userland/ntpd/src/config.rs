@@ -1,4 +1,5 @@
-//! Client associations from ntp.conf. Only explicit unicast sources are used.
+//! Client associations from ntp.conf. Only explicit unicast sources are used,
+//! or, when the file names none, the servers DHCP offered.
 //!
 //! A configuration written for a full NTP server still starts this client.
 //! Three kinds of words are kept apart:
@@ -32,6 +33,44 @@ pub(super) struct Config {
     pub peers: Vec<Association>,
     /// `tos minsane`: fewer replies than this leave the clock alone.
     pub minsane: usize,
+    /// The file named no time sources, so the servers come from DHCP.
+    pub dhcp: bool,
+}
+
+/// Where the kernel's DHCP client lists the NTP servers of option 42, one
+/// `ntpserver ADDRESS` line each.
+pub(super) const PNP: &str = "/proc/net/pnp";
+
+/// The unicast servers DHCP offered, at the NTP port, at most 16. A missing
+/// or unreadable list offers none yet.
+pub(super) fn dhcp(pnp: &Path) -> Vec<Association> {
+    let text = std::fs::read(pnp).unwrap_or_default();
+    let mut peers = Vec::new();
+    for line in text.split(|&b| b == b'\n') {
+        let Some(host) = line.strip_prefix(b"ntpserver ") else {
+            continue;
+        };
+        let Some(ip) = bu_inet::parse_ip(host.trim_ascii()) else {
+            continue;
+        };
+        if ip.is_unspecified()
+            || ip.is_multicast()
+            || matches!(ip, IpAddr::V4(v) if v.is_broadcast())
+        {
+            continue;
+        }
+        let peer = Association {
+            address: SocketAddr::new(ip, 123),
+            iburst: true,
+            disabled: false,
+            poll: 6,
+            skip: 0,
+        };
+        if peers.len() < MAX_PEERS && !known(&peers, &peer) {
+            peers.push(peer);
+        }
+    }
+    peers
 }
 
 /// Directives for serving time, monitoring, reference clocks, and parts of
@@ -168,12 +207,14 @@ pub(super) fn load(path: &OsStr, warn: &mut dyn FnMut(String)) -> io::Result<Con
             peers.push(peer);
         }
     }
-    if peers.is_empty() {
+    let dhcp = reader.sources == 0;
+    if peers.is_empty() && !dhcp {
         return Err(reader.last);
     }
     Ok(Config {
         peers,
         minsane: reader.minsane,
+        dhcp,
     })
 }
 fn known(peers: &[Association], peer: &Association) -> bool {

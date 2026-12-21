@@ -387,7 +387,7 @@ beep	-f -l -r	-e:,--device: --verbose,--debug -f: -l: -d: -D: -r: -n,--new -s -c
 start-stop-daemon	-S -K -b -m -p -x -u -n	-S,--start -K,--stop -T,--status --pid: --ppid: -p:,--pidfile: -x:,--exec: -n:,--name: -u:,--user: -g:,--group: -c:,--chuid: -s:,--signal: -a:,--startas: -r:,--chroot: -d:,--chdir: -N:,--nicelevel: -P:,--procsched: -I:,--iosched: -k:,--umask: -b,--background --notify-await --notify-timeout: -C,--no-close -O:,--output: -m,--make-pidfile --remove-pidfile -R:,--retry: -t,--test -o,--oknodo -q,--quiet -v,--verbose
 crond	-f -L	-f,--foreground -L:,--loglevel: -c:,--spool: --once
 crontab	-e -l -r -u	-u:,--user: -e,--edit -l,--list -r,--remove -i -n,--dry-run -c:,--spool:
-klogd	-c -n	-n,--no-detach -c:,--console: -f:,--file: --input:
+klogd	-c -n	-n,--no-detach -c:,--console: -f:,--file: --input: --state:
 inetd	-d	-d,--debug
 # The board counts listen, secure, and create. Standalone mode also has -L and -a.
 tftpd	-l -s -c	-l,--listen -s,--secure -c,--create
@@ -521,3 +521,13 @@ expiry	-c -f	-c,--check -f,--force -R:,--root: -h,--help
 faillog	-a -u -r -m -l -t	-a,--all -l:,--lock-secs: -m:,--maximum: -r,--reset -t:,--time: -u:,--user: -R:,--root: -h,--help
 lslogins	-l -g -o -u -r -e -c --noheadings	-a,--acc-expiration --btmp-file: -c,--colon-separate -e,--export -f,--failed -G,--supp-groups -g:,--groups: -L,--last -l:,--logins: -n,--newline --noheadings --notruncate -o:,--output: --output-all -H,--list-columns -p,--pwd -r,--raw -J,--json -s,--system-accs --time-format: -u,--user-accs --wtmp-file: --lastlog-file: -y,--shell -Z,--context -z,--print0 -R:,--root: -h,--help -V,--version
 logoutd	-R	-R:,--root: -h,--help
+# Lane 16. chrt's real-time policies are refused without privilege, klogd refuses a level
+# outside 1 to 8, and ntpd's failures come from the file -c names, -q's single attempt,
+# -g letting a large first offset through to clock_settime, and -n keeping it attached.
+#witness	chrt	-f	fifo	-f	1	true
+#witness	chrt	-r	rr	-r	1	true
+#witness	klogd	-c	bad-level	-c	9
+#witness	ntpd	-q	minsane	-q	-c	sane.conf
+#witness	ntpd	-c	minsane	-q	-c	sane.conf
+#witness	ntpd	-g	ignored	-qg	-c	full.conf
+#witness	ntpd	-n	foreground	-n	-c	full.conf

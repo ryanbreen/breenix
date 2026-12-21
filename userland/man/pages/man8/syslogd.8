@@ -8,6 +8,6 @@ Read local datagrams on the system socket (/run/log on Breenix), or on PATH with
 .PP
 \-f selects a file instead of /etc/syslog.conf. Each line contains a selector and destination. A trailing backslash continues a rule on the next line. Separate facilities by commas, and successive selectors by semicolons. A level includes more urgent messages. Use = for an exact level, ! for exclusion, and none to disable a facility.
 .PP
-Use an absolute file path, | followed by a named pipe path, @ followed by a forwarding destination, a list of login names, or * for all sessions. \-S synchronizes file writes. A leading dash disables synchronization for that file. Log entries include the time and local name or UDP source. A lone dash previews selected message bodies on standard output without adding local fields. HUP reloads the rules.
+Use an absolute file path, | followed by a named pipe path, @ followed by a forwarding destination, a list of login names, or * for all sessions. \-S synchronizes file writes. A leading dash disables synchronization for that file. Log entries include the time and local name or UDP source. A lone dash previews selected message bodies on standard output without adding local fields; a record received over UDP is preceded by its sender, as in a log file line. HUP reloads the rules.
 .PP
-\-\-input \- routes standard input lines through the selected local socket and exits at end of input.
+\-\-input \- routes standard input lines through the selected local socket and exits at end of input. With \-r each line goes instead through the UDP socket it binds (to 127.0.0.1 when the bind address is unspecified) and is routed as a record from that host; \-B 0 picks a free port.

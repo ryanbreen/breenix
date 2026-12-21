@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod rtc;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -156,6 +157,18 @@ const STEPOUT: Duration = Duration::from_secs(900);
 /// only lengthen it, and one reply after a long silence does not end it.
 const INTERVAL: Duration = Duration::from_secs(256);
 
+/// The step threshold, STEPT: after the first update, smaller offsets slew.
+const STEPT: i128 = 128_000_000;
+
+/// How one update moves the clock.
+#[derive(Debug, PartialEq)]
+enum Correction {
+    /// Set the clock to this time.
+    Step(bu_sys::Timespec),
+    /// Gradually move the clock by this many nanoseconds.
+    Slew(i64),
+}
+
 fn adjust(
     now: i128,
     offset: i128,
@@ -163,16 +176,24 @@ fn adjust(
     first: bool,
     spike: &mut Option<Spike>,
     at: Instant,
-    set: impl FnOnce(bu_sys::Timespec) -> io::Result<()>,
+    set: impl FnOnce(Correction) -> io::Result<()>,
 ) -> io::Result<()> {
     if offset.abs() > 1000 * NS && !*gate {
         let message = "clock offset exceeds 1000 seconds";
         let _ = bu_syslog::local(99, b"ntpd", message.as_bytes());
         return Err(io::Error::other(message));
     }
-    // RFC 5905 Figure 28. After synchronization, suppress a large
-    // correction until it persists for WATCH on the monotonic clock.
-    if !first && offset.abs() > 128_000_000 {
+    // RFC 5905 Figure 28. The first update steps; later ones within the step
+    // threshold slew, and never break the time scale's monotonicity.
+    if !first && offset.abs() <= STEPT {
+        *spike = None;
+        set(Correction::Slew(offset as i64))?;
+        *gate = false;
+        return Ok(());
+    }
+    // After synchronization, suppress a large correction until it persists
+    // for WATCH on the monotonic clock.
+    if !first {
         let wait = spike.get_or_insert(Spike {
             last: at,
             agreed: Duration::ZERO,
@@ -185,10 +206,10 @@ fn adjust(
     }
     *spike = None;
     let target = now + offset;
-    set(bu_sys::Timespec {
+    set(Correction::Step(bu_sys::Timespec {
         tv_sec: i64::try_from(target.div_euclid(NS)).map_err(io::Error::other)?,
         tv_nsec: target.rem_euclid(NS) as i64,
-    })?;
+    }))?;
     *gate = false;
     Ok(())
 }
@@ -208,7 +229,7 @@ impl Clock {
         result: &io::Result<Option<i128>>,
         now: i128,
         at: Instant,
-        set: impl FnOnce(bu_sys::Timespec) -> io::Result<()>,
+        set: impl FnOnce(Correction) -> io::Result<()>,
     ) -> io::Result<()> {
         if let Ok(Some(offset)) = *result {
             adjust(
@@ -235,35 +256,76 @@ fn combine(samples: &[Sample], minsane: usize) -> io::Result<Option<i128>> {
     }
 }
 
+/// The battery clock that each step updates.
+const RTC: &str = "/dev/rtc0";
+/// Linux's eleven-minute interval for copying a disciplined clock to the RTC.
+const RTC_INTERVAL: Duration = Duration::from_secs(660);
+
+fn denied(call: &str, e: io::Error) -> io::Error {
+    if e.raw_os_error() == Some(bu_sys::errno::EPERM) {
+        io::Error::other(format!("{call}: operation not permitted"))
+    } else {
+        io::Error::other(format!("{call}: {e}"))
+    }
+}
+
+fn correct(c: Correction, saved: &mut Option<Instant>) -> io::Result<()> {
+    let step = matches!(c, Correction::Step(_));
+    match c {
+        Correction::Step(t) => {
+            bu_sys::set_clock_time(0, &t).map_err(|e| denied("clock_settime", e))?
+        }
+        Correction::Slew(ns) => bu_sys::klog::slew(ns).map_err(|e| denied("adjtimex", e))?,
+    }
+    // A step always reaches the RTC; slews do so every eleven minutes.
+    if step || saved.is_none_or(|at| at.elapsed() >= RTC_INTERVAL) {
+        if let Err(e) = rtc::write(std::path::Path::new(RTC)) {
+            let _ = writeln!(io::stderr(), "ntpd: {RTC}: {e}");
+        }
+        *saved = Some(Instant::now());
+    }
+    Ok(())
+}
+
 fn synchronize(config: Config, quit: bool, gate: bool) -> io::Result<()> {
-    let Config { mut peers, minsane } = config;
+    let Config {
+        mut peers,
+        minsane,
+        dhcp,
+    } = config;
     let mut first = true;
     let mut clock = Clock {
         gate,
         synchronized: false,
         spike: None,
     };
+    let mut saved = None;
     loop {
         let next = Instant::now() + Duration::from_secs(64);
-        let result = collect(&mut peers, first).and_then(|samples| combine(&samples, minsane));
-        clock.poll(&result, now()?, Instant::now(), |t| {
-            bu_sys::set_clock_time(0, &t).map_err(|e| {
-                if e.raw_os_error() == Some(bu_sys::errno::EPERM) {
-                    io::Error::other("clock_settime: operation not permitted")
-                } else {
-                    io::Error::other(format!("clock_settime: {e}"))
-                }
-            })
-        })?;
+        if dhcp && peers.is_empty() {
+            peers = config::dhcp(std::path::Path::new(config::PNP));
+        }
+        // Until DHCP offers a server, the daemon waits for one.
+        let result = if peers.is_empty() {
+            Err(io::Error::other("no time servers configured"))
+        } else {
+            collect(&mut peers, first).and_then(|samples| combine(&samples, minsane))
+        };
+        clock.poll(&result, now()?, Instant::now(), |c| correct(c, &mut saved))?;
         match result {
             Ok(Some(_)) if quit => return Ok(()),
             Ok(_) => {}
-            Err(e) if quit || peers.iter().all(|p| p.disabled) => return Err(e),
+            Err(e) if quit || !dhcp && peers.iter().all(|p| p.disabled) => return Err(e),
             Err(e) => {
+                // Servers that refused service give way to DHCP's next offer.
+                if dhcp && peers.iter().all(|p| p.disabled) {
+                    peers.clear();
+                }
                 let _ = bu_syslog::local(100, b"ntpd", e.to_string().as_bytes());
             }
         }
-        first = false;
+        // An iburst goes to the first servers polled.
+        first = first && peers.is_empty();
         bu_sys::screen::poll_input(None, next.saturating_duration_since(Instant::now()))?;
     }
 }

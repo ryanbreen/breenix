@@ -21,14 +21,83 @@ fn isolated_spike() {
             seconds == 0,
             &mut spike,
             start + Duration::from_secs(seconds),
-            |t| {
-                applied.push(t.tv_sec);
+            |c| {
+                applied.push(c);
                 Ok(())
             },
         )
         .unwrap();
     }
-    assert_eq!(applied, [0, 0, 0]);
+    // The first update steps; the later small ones slew.
+    let ms = bu_sys::Timespec {
+        tv_sec: 0,
+        tv_nsec: 1_000_000,
+    };
+    assert_eq!(
+        applied,
+        [
+            Correction::Step(ms),
+            Correction::Slew(1_000_000),
+            Correction::Slew(1_000_000)
+        ]
+    );
+}
+
+#[test]
+fn offsets_within_the_step_threshold_slew_after_the_first() {
+    let mut applied = Vec::new();
+    for (first, offset) in [(true, 5), (false, -STEPT), (false, STEPT + 1)] {
+        adjust(
+            NS,
+            offset,
+            &mut false,
+            first,
+            &mut None,
+            Instant::now(),
+            |c| {
+                applied.push(c);
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+    // A step beyond the threshold waits for WATCH; the first one does not.
+    assert_eq!(
+        applied,
+        [
+            Correction::Step(bu_sys::Timespec {
+                tv_sec: 1,
+                tv_nsec: 5
+            }),
+            Correction::Slew(-128_000_000)
+        ]
+    );
+}
+
+#[test]
+fn dhcp_offers_servers_only_when_the_file_names_none() {
+    let dir = std::env::temp_dir().join(format!("ntpd-dhcp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pnp = dir.join("pnp");
+    std::fs::write(
+        &pnp,
+        b"#PROTO: DHCP\ndomain example\nnameserver 10.0.0.1\nntpserver 10.0.0.2\n\
+          ntpserver 10.0.0.2\nntpserver 224.0.0.1\nntpserver \xff\nntpserver 10.0.0.3\n",
+    )
+    .unwrap();
+    let hosts: Vec<_> = config::dhcp(&pnp)
+        .iter()
+        .map(|p| p.address.to_string())
+        .collect();
+    let absent = config::dhcp(&dir.join("absent"));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(hosts, ["10.0.0.2:123", "10.0.0.3:123"]);
+    assert!(absent.is_empty());
+    let (empty, _) = configure("empty", b"driftfile /x\n");
+    let empty = empty.unwrap();
+    assert!(empty.dhcp && empty.peers.is_empty());
+    let (named, _) = configure("named", b"server 127.0.0.1\n");
+    assert!(!named.unwrap().dhcp);
 }
 
 /// Polls at intervals of `step` seconds for a day with a clock that is 10 s
@@ -264,10 +333,10 @@ fn first_adjustment_consumes_panicgate() {
     .is_err());
     assert_eq!(
         applied,
-        [bu_sys::Timespec {
+        [Correction::Step(bu_sys::Timespec {
             tv_sec: 1499,
             tv_nsec: 750_000_000
-        }]
+        })]
     );
 }
 

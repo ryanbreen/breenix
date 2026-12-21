@@ -1,6 +1,6 @@
 use crate::{error_value, Result};
-use bu_machine::klog::Control;
 use bu_opt::{Arg::*, Spec};
+use bu_sys::klog::Control;
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;

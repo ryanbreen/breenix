@@ -135,27 +135,37 @@ fn replace(text: &mut Vec<u8>, key: &[u8], value: &[u8]) {
 
 /// `{random:N}` in stdout accepts the N letters or digits that mktemp(1)
 /// chose. `{random}` in the tree then requires the file of that name.
+/// A golden may hold several, as the fields of a random UUID do; each takes
+/// the bytes at its own place, and the tree names the first.
 fn random(goldens: &mut Goldens, actual: &[u8]) -> Result<(), String> {
     const OPEN: &[u8] = b"{random:";
-    let Some(at) = goldens.out.windows(OPEN.len()).position(|w| w == OPEN) else {
-        return Ok(());
-    };
-    let tail = &goldens.out[at + OPEN.len()..];
-    let digits = tail.iter().take_while(|b| b.is_ascii_digit()).count();
-    let count: usize = std::str::from_utf8(&tail[..digits])
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .filter(|&n| n > 0 && tail.get(digits) == Some(&b'}'))
-        .ok_or("invalid {random:N} in golden")?;
-    let name = actual
-        .get(at..)
-        .and_then(|s| s.get(..count))
-        .filter(|s| s.iter().all(u8::is_ascii_alphanumeric) && s.iter().any(|&b| b != b'X'))
-        .ok_or("expected a random name")?;
-    goldens
-        .out
-        .splice(at..at + OPEN.len() + digits + 1, name.iter().copied());
-    if let Some(tree) = &mut goldens.tree {
+    let mut first = None;
+    let mut from = 0;
+    while let Some(n) = goldens.out[from..]
+        .windows(OPEN.len())
+        .position(|w| w == OPEN)
+    {
+        let at = from + n;
+        let tail = &goldens.out[at + OPEN.len()..];
+        let digits = tail.iter().take_while(|b| b.is_ascii_digit()).count();
+        let count: usize = std::str::from_utf8(&tail[..digits])
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .filter(|&n| n > 0 && tail.get(digits) == Some(&b'}'))
+            .ok_or("invalid {random:N} in golden")?;
+        let name = actual
+            .get(at..)
+            .and_then(|s| s.get(..count))
+            .filter(|s| s.iter().all(u8::is_ascii_alphanumeric) && s.iter().any(|&b| b != b'X'))
+            .ok_or("expected a random name")?
+            .to_vec();
+        goldens
+            .out
+            .splice(at..at + OPEN.len() + digits + 1, name.iter().copied());
+        from = at + count;
+        first.get_or_insert(name);
+    }
+    if let (Some(name), Some(tree)) = (first, &mut goldens.tree) {
         let hex: String = name.iter().map(|b| format!("{b:02x}")).collect();
         replace(tree, b"{random}", hex.as_bytes());
     }
@@ -183,4 +193,34 @@ fn times(expected: &[u8], actual: &[u8]) -> Result<Vec<u8>, String> {
     }
     out.extend_from_slice(rest);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn goldens(out: &[u8]) -> Goldens {
+        Goldens {
+            tree: None,
+            out: out.to_vec(),
+            err: Vec::new(),
+            status: "0".into(),
+        }
+    }
+
+    #[test]
+    fn every_random_field_takes_its_own_bytes() {
+        let pattern = b"{random:8}-{random:4}-4{random:3}-{random:4}-{random:12}\n";
+        let uuid = b"ecf3b67b-9c82-48b7-9cb5-107f9e5bdcdf\n";
+        let mut g = goldens(pattern);
+        random(&mut g, uuid).unwrap();
+        assert_eq!(g.out, uuid);
+        // The fixed version digit still has to match.
+        let mut g = goldens(pattern);
+        random(&mut g, b"ecf3b67b-9c82-18b7-9cb5-107f9e5bdcdf\n").unwrap();
+        assert_ne!(g.out, b"ecf3b67b-9c82-18b7-9cb5-107f9e5bdcdf\n");
+        // A separator in place of a field's byte is not a random name.
+        let mut g = goldens(pattern);
+        assert!(random(&mut g, b"ecf3b67b-9c8--48b7-9cb5-107f9e5bdcdf\n").is_err());
+    }
 }

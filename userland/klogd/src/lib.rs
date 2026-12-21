@@ -11,10 +11,12 @@ const OPTIONS: &[Spec] = &[
     Spec::new("no-detach", Some('n'), Arg::Flag),
     Spec::new("file", Some('f'), Arg::Required),
     Spec::new("input", None, Arg::Required),
+    Spec::new("state", None, Arg::Required),
     Spec::new("help", Some('h'), Arg::Flag),
     Spec::new("version", Some('V'), Arg::Flag),
 ];
-const HELP:&str="Usage: klogd [-n] [-c LEVEL] [-f FILE]\nForward kernel records to the local log socket. Stay attached with -n.\n-c sets the console level (1 through 8). Use -f - for stdout and --input - for saved device records.";
+const HELP:&str="Usage: klogd [-n] [-c LEVEL] [-f FILE] [--state CURSOR]\nForward kernel records to the local log socket. Stay attached with -n.\n-c sets the console level (1 through 8). Use -f - for stdout and --input - for saved device records.\n--state CURSOR follows the kernel's sequenced snapshots into the bounded file family -f FILE, keeping its place in CURSOR.";
+mod cursor;
 fn bad(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, s.to_owned())
 }
@@ -47,6 +49,23 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             _ => (),
         }
     }
+    // The level is checked before anything else runs, and the refused value is
+    // echoed back byte for byte inside the angle brackets.
+    if let Some(v) = parsed
+        .options
+        .iter()
+        .rev()
+        .find(|o| o.name == "console")
+        .and_then(|o| o.value)
+    {
+        if console_level(v).is_none() {
+            let mut out = io::stderr().lock();
+            let _ = out.write_all(b"klogd: Invalid console logging level <");
+            let _ = out.write_all(v.as_bytes());
+            let _ = out.write_all(b"> specified.\n");
+            return ExitCode::from(1);
+        }
+    }
     match run(parsed, &args) {
         Ok(n) => ExitCode::from(n),
         Err(e) => {
@@ -56,7 +75,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     }
 }
 
-use bu_machine::klog::{self, Control};
+use bu_sys::klog::{self, Control};
 use std::{
     fs::{File, OpenOptions},
     io::{BufRead, Read},
@@ -70,23 +89,23 @@ fn run(p: Parsed<'_>, args: &[OsString]) -> io::Result<u8> {
             .find(|o| o.name == s)
             .and_then(|o| o.value)
     };
-    if !p.operands.is_empty() || value("input").is_some_and(|v| v != "-") {
+    let state = value("state");
+    if !p.operands.is_empty() || state.is_none() && value("input").is_some_and(|v| v != "-") {
         return Err(bad("unexpected argument"));
     }
-    let level = value("console")
-        .map(|v| {
-            v.to_str()
-                .and_then(|s| s.parse::<u8>().ok())
-                .filter(|n| (1..=8).contains(n))
-                .ok_or_else(|| bad("invalid console level"))
-        })
-        .transpose()?;
+    if state.is_some() && value("file").is_none_or(|f| f == "-") {
+        return Err(bad("--state needs -f FILE"));
+    }
+    let level = value("console").and_then(console_level);
     if !p.options.iter().any(|o| o.name == "no-detach") {
         detach(args)?;
         return Ok(0);
     }
     if let Some(level) = level {
         klog::control(Control::ConsoleLevel(level))?
+    }
+    if let (Some(state), Some(file)) = (state, value("file")) {
+        return sequenced(Path::new(file), Path::new(state), value("input"));
     }
     let mut out: Option<Box<dyn Write>> = match value("file") {
         Some(f) if f == "-" => Some(Box::new(io::stdout())),
@@ -138,6 +157,68 @@ fn run(p: Parsed<'_>, args: &[OsString]) -> io::Result<u8> {
         }
     }
     Ok(0)
+}
+/// Follow the kernel's sequenced snapshots into the bounded family at `file`,
+/// or apply the one snapshot `input` names (`-` for standard input) and stop.
+fn sequenced(file: &Path, state: &Path, input: Option<&OsStr>) -> io::Result<u8> {
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    let boot = boot.trim();
+    if let Some(input) = input {
+        let mut snapshot = Vec::new();
+        if input == "-" {
+            io::stdin().lock().read_to_end(&mut snapshot)?;
+        } else {
+            File::open(input)?.read_to_end(&mut snapshot)?;
+        }
+        cursor::Follower::restore(file, state, boot)?.apply(&snapshot)?;
+        return Ok(0);
+    }
+    let source = Path::new(cursor::SOURCE);
+    let mut snapshot = cursor::Snapshot::new();
+    let mut follower = None;
+    let mut failures = 0u64;
+    loop {
+        let result = (|| {
+            if follower.is_none() {
+                follower = Some(cursor::Follower::restore(file, state, boot)?);
+            }
+            follower.as_mut().unwrap().follow(&mut snapshot, source)
+        })();
+        match result {
+            // A kernel that publishes no snapshot never will.
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !source.exists() => {
+                return Err(io::Error::new(e.kind(), format!("{}: {e}", cursor::SOURCE)))
+            }
+            Err(e) => {
+                // An append may have reached disk without its cursor: restore
+                // the committed files and partial line before the next pass.
+                follower = None;
+                failures = failures.saturating_add(1);
+                if failures == 1 {
+                    eprintln!("klogd: kernel log unavailable; retrying: {e}");
+                }
+            }
+            Ok(()) if failures != 0 => {
+                eprintln!("klogd: kernel log recovered after failed attempts={failures}");
+                failures = 0;
+            }
+            Ok(()) => {}
+        }
+        // The kernel publishes no wakeup for new records; poll four times a second.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+/// A console level is a decimal number from 1 through 8.
+fn console_level(v: &OsStr) -> Option<u8> {
+    let b = v.as_bytes();
+    if b.is_empty() || b.len() > 3 || !b.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(b)
+        .ok()?
+        .parse::<u8>()
+        .ok()
+        .filter(|n| (1..=8).contains(n))
 }
 fn detach(args: &[OsString]) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
